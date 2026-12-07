@@ -683,4 +683,6 @@ button.retry-button { flex: none; min-height: 72rpx; margin: 0; padding: 0 20rpx
 
 button.load-more, button.import-submit { width: 100%; }
 
+.workbench-authorization-line { margin: 0 0 20rpx; padding: 14rpx 18rpx; border-radius: 12rpx; background: #f5ede2; color: #8d6238; font-size: 22rpx; line-height: 1.6; word-break: break-all; }
+.workbench-authorization-message { display: block; margin-top: 14rpx; color: #8c7d70; font-size: 26rpx; line-height: 1.6; }
 .import-hint { margin: 20rpx 0; color: #756b61; font-size: 25rpx; line-height: 1.6; overflow-wrap: anywhere; }

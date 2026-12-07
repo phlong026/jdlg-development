@@ -216,6 +216,7 @@ function videoCoverTimeLabel(time) {
 
 Page({
   data: {
+    authorization: null, authorizationLoading: true, authorizationMessage: '',
     id: '', loading: true, busy: false, mediaUploadMessage: '', error: '', denied: false, disabled: false, loginRequired: false, context: null,
     title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2',
     presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
@@ -232,6 +233,7 @@ Page({
   },
   onLoad(options) {
     this._unloaded = false;
+    this._resourceAuthorizationDenied = false;
     this._inlineAIGeneration = 0;
     this._inlineAIActive = null;
     this._inlineAIOriginal = null;
@@ -264,6 +266,7 @@ Page({
       this.setData({ context: null, title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2', presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {}, blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], galleryCaptionID: '', videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, legacyReadOnly: false, legacyBody: '', legacyMedia: [], layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [], documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false, notice: '', error: '', denied: false, disabled: false, busy: false, mediaUploadMessage: '', aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '' });
       this._publishSignature = ''; this._publishKey = ''; this._revokeSignature = ''; this._revokeKey = '';
       this._loaded = false;
+      this._resourceAuthorizationDenied = false;
       this._savedSignature = '';
       this._mediaUploadActive = null;
       this._contentSaveActive = null;
@@ -272,21 +275,71 @@ Page({
       this.setData({ settingsExpanded: false, mediaExpanded: false, moreExpanded: false });
     }
     this._token = token; this._actor = actor; this._epoch = (this._epoch || 0) + 1;
-    this.setData({ loginRequired: !token, loading: !!token && !this._loaded, busy: !!this._mediaUploadActive || !!this._contentSaveActive });
+    this.setData({ authorization: null, authorizationLoading: !!token, loginRequired: !token, loading: !!token && !this._loaded, busy: !!this._mediaUploadActive || !!this._contentSaveActive });
     if (token && !this._loaded) this.load(this._epoch);
-    else if (token && this._loaded) void this.resumeMediaPreviews(this._epoch);
+    else if (token && this._loaded) {
+      const epoch = this._epoch;
+      void this.checkWorkbenchAuthorization(epoch).then(allowed => { if (allowed && this.current(epoch)) return this.resumeMediaPreviews(epoch); });
+    }
   },
-  onHide() { this.setData({ keyboardHeight: 0 }); this.cancelGalleryDrag(); this.closeGalleryImagePreview(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
+  onHide() { this.setData({ authorizationLoading: true, keyboardHeight: 0 }); this._authorizationRequest = (this._authorizationRequest || 0) + 1; this.cancelGalleryDrag(); this.closeGalleryImagePreview(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
   onUnload() { this._unloaded = true; this.resetVideoCoverFrames(true); this.cancelGalleryDrag(); this.closeGalleryImagePreview(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ write: false, clearOriginal: true }); this._contentPublishActive = null; this._epoch = (this._epoch || 0) + 1; this.pauseLayoutVideos(); },
   current(epoch) { return epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
-  retry() { this._loaded = false; const epoch = (this._epoch || 0) + 1; this._epoch = epoch; this.load(epoch); },
+  retry() { const epoch = this._epoch = (this._epoch || 0) + 1; return this._loaded ? this.checkWorkbenchAuthorization(epoch) : this.load(epoch); },
+  handleAuthorizationFailure(error) {
+    const status = Number(error && error.statusCode);
+    if (![401, 403].includes(status) || this._unloaded || this._token !== String(wx.getStorageSync('token') || '')) return false;
+    this._epoch = (this._epoch || 0) + 1;
+    this._authorizationRequest = (this._authorizationRequest || 0) + 1;
+    this._resourceAuthorizationDenied = this._loaded === true && !!this.data.owner_id;
+    this._contentSaveActive = null; this._contentPublishActive = null; this._mediaUploadActive = null;
+    this.invalidateInlineSocialAI({ restore: true, clearOriginal: true, notice: '' });
+    this.pauseLayoutVideos();
+    // Keep the unsaved draft in memory, but remove preview/download controls and
+    // stop all pending operations until current entitlement and scope are checked.
+    this.setData({ authorization: null, authorizationLoading: false, authorizationMessage: error.message || '工作台授权已失效，请联系管理员。',
+      denied: status === 403, loginRequired: status === 401, busy: false, loading: false, preview: null,
+      previewBlocks: [], previewCover: null, previewLayoutBlocks: [], presentationView: null, moreExpanded: false, mediaExpanded: false, mediaUploadMessage: '' });
+    return true;
+  },
+  async checkWorkbenchAuthorization(epoch) {
+    const requestId = this._authorizationRequest = (this._authorizationRequest || 0) + 1;
+    this.setData({ authorization: null, authorizationLoading: true, authorizationMessage: '', denied: false });
+    try {
+      const authorization = await api.workbenchAuthorization();
+      if (!this.current(epoch) || this._unloaded || requestId !== this._authorizationRequest) return false;
+      if (authorization.allowed && this._resourceAuthorizationDenied) {
+        const context = await api.workbenchContext();
+        if (!this.current(epoch) || this._unloaded || requestId !== this._authorizationRequest) return false;
+        if (!context.enabled || context.can_manage === false || !(context.owners || []).includes(this.data.owner_id)) throw Object.assign(new Error('当前内容归属不可访问，请联系管理员。'), { statusCode: 403 });
+        if (this.data.id) await api.getContent(this.data.id);
+        if (!this.current(epoch) || this._unloaded || requestId !== this._authorizationRequest) return false;
+        this._resourceAuthorizationDenied = false;
+        this.setData({ context });
+      }
+      if (!authorization.allowed) {
+        this.handleAuthorizationFailure({ statusCode: 403, message: authorization.message });
+        this.setData({ authorization });
+        return false;
+      }
+      this.setData({ authorization, authorizationLoading: false, loading: false, denied: false, authorizationMessage: authorization.message });
+      return true;
+    } catch (error) {
+      if (!this.current(epoch) || this._unloaded || requestId !== this._authorizationRequest) return false;
+      this.invalidateInlineSocialAI({ restore: true, clearOriginal: true, notice: '' });
+      this.setData({ authorizationLoading: false, loading: false, denied: true, loginRequired: error.statusCode === 401, authorizationMessage: error.message || '暂时无法确认工作台授权，请重试。' });
+      return false;
+    }
+  },
   async load(suppliedEpoch) {
     if (!this._token) this._token = String(wx.getStorageSync('token') || '');
     if (!this._token) return;
     const epoch = suppliedEpoch || (this._epoch = (this._epoch || 0) + 1);
     this.setData({ loading: true, error: '', denied: false, disabled: false, loginRequired: false, videoStarted: {} });
     try {
+      if (!await this.checkWorkbenchAuthorization(epoch)) return;
+      this.setData({ loading: true });
       const context = await api.workbenchContext();
       if (!this.current(epoch)) return;
       if (!context.enabled || context.can_manage === false) { this.setData({ context, denied: context.can_manage === false, disabled: !context.enabled, loading: false }); return; }
@@ -332,7 +385,7 @@ Page({
         if (presentation === 'gallery') void this.hydrateGalleryThumbnails(epoch, assets, previews);
         else void this.hydratePrivatePaths(epoch, assets, previews);
       }
-    } catch (error) { if (this.current(epoch)) this.setData({ error: error.message || '编辑器加载失败', denied: error.statusCode === 403, loginRequired: error.statusCode === 401, loading: false }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ authorization: null, authorizationMessage: error.message || '暂时无法确认内容访问权限。', error: error.message || '编辑器加载失败', denied: true, loginRequired: error.statusCode === 401, loading: false }); }
   },
   editorWindow() { return wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync ? wx.getSystemInfoSync() : { windowWidth: 375, windowHeight: 667 }; },
   editorWidth() { return Math.max(1, Number(this.editorWindow().windowWidth || 375) - 64); },
@@ -454,6 +507,7 @@ Page({
       if (this.galleryImagePreviewCurrent(session)) {
         if ([401, 403].includes(Number(error?.statusCode))) {
           this.closeGalleryImagePreview();
+          this.handleAuthorizationFailure(error);
           wx.showToast({ title: error.message || '图片不可访问', icon: 'none' });
         } else {
           this.updateGalleryPreviewImage(index, '', 'error');
@@ -901,7 +955,7 @@ Page({
     const selected = { ...asset };
     if (asset.kind === 'image') {
       try { selected.local_path = await api.downloadWorkbenchMedia(asset.media_id); }
-      catch (_) { selected.preview_error = '私有媒体预览加载失败'; }
+      catch (error) { if (current() && this.handleAuthorizationFailure(error)) return; selected.preview_error = '私有媒体预览加载失败'; }
     }
     if (!current()) return;
     const media = mergeAssets(this.data.media, [selected]);
@@ -1329,7 +1383,11 @@ Page({
           this._inlineAIActive = null; this._inlineAITask = null; this._inlineAIGeneration += 1;
           this.setData({ aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '已生成', aiInlineCanRestore: this.data.presentation === 'article' || text !== original.postText, notice: '有未保存修改' });
         },
-        onError: message => restoreAfterFailure(message),
+        onError: (message, statusCode) => {
+          const active = current();
+          restoreAfterFailure(message);
+          if (active) this.handleAuthorizationFailure({ message, statusCode });
+        },
       });
       if (this._inlineAIActive === launch) this._inlineAITask = task;
       else if (task && typeof task.abort === 'function') { try { task.abort(); } catch (_) { /* 请求已结束 */ } }
@@ -1343,19 +1401,21 @@ Page({
       const playback = await api.workbenchVideoPlayback(asset.media_id);
       return current() ? { ...unavailable, url: playback.url, playback_expires_at: playback.expires_at, preview_error: '' } : unavailable;
     } catch (error) {
-      if (!current() || [401, 403].includes(Number(error && error.statusCode))) return unavailable;
+      if (!current()) return unavailable;
+      if (this.handleAuthorizationFailure(error)) return unavailable;
     }
     try {
       const localPath = await api.downloadWorkbenchMedia(asset.media_id);
       return current() ? { ...unavailable, local_path: localPath, preview_error: '' } : unavailable;
-    } catch (_) { return unavailable; }
+    } catch (error) { if (current()) this.handleAuthorizationFailure(error); return unavailable; }
   },
   async loadPrivatePaths(items, previews, layoutEpoch) {
+    const token = this._token;
     return Promise.all(items.map(async asset => {
       if (!previews.has(asset.media_id)) return { ...asset, local_path: '' };
       if (layoutEpoch !== undefined && asset.kind === 'video') return this.loadArticlePlayback(asset, layoutEpoch);
       try { return { ...asset, local_path: await api.downloadWorkbenchMedia(asset.media_id) }; }
-      catch (_) { return { ...asset, local_path: '', preview_error: '预览暂不可用' }; }
+      catch (error) { if (this.sameSaveAccount(token)) this.handleAuthorizationFailure(error); return { ...asset, local_path: '', preview_error: '预览暂不可用' }; }
     }));
   },
   async loadGalleryThumbnailPaths(items, previews) {
@@ -1416,7 +1476,7 @@ Page({
         ? { ...item, local_path: localPath, preview_error: '' } : item);
       this.setData({ media, ...blockViews(this.data.blocks, media), busy: false });
       this.updateVideoCoverPath();
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '私有媒体预览加载失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '私有媒体预览加载失败' }); }
   },
   setField(event) { if (!this.prepareInlineEditorMutation()) return; const field = event.currentTarget.dataset.field; this.setData({ [field]: event.detail.value, [`fieldErrors.${field}`]: '', error: '', preview: null, notice: '有未保存修改' }); },
   setVideoLayout(event) { if (!this.prepareInlineEditorMutation()) return; this.setData({ videoLayout: event.currentTarget.dataset.layout === 'douyin' ? 'douyin' : 'channels', error: '', preview: null, notice: '有未保存修改' }); },
@@ -1547,7 +1607,7 @@ Page({
           const media = mergeAssets(this.data.media, (page.items || []).filter(asset => asset.kind === 'image' || asset.kind === 'video'));
           this.setData({ media, documentCandidates: (page.items || []).filter(asset => asset.kind === 'document'), ...blockViews(this.data.blocks, media) });
         }
-      } catch (error) { if (this.sameSaveAccount(token) && this.data.owner_id === choice.owner_id) this.setData({ error: error.message || '素材加载失败，请重试选择素材' }); }
+      } catch (error) { if (this.sameSaveAccount(token) && this.data.owner_id === choice.owner_id && !this.handleAuthorizationFailure(error)) this.setData({ error: error.message || '素材加载失败，请重试选择素材' }); }
     };
     if (mediaIDs(this.data.blocks).length || this.data.cover_media_id || this.data.galleryUploadSlots.length) wx.showModal({ title: '切换内容归属？', content: '将移除当前媒体引用，标题和文字保留。', success: result => { if (result.confirm) void apply(); } });
     else void apply();
@@ -1767,7 +1827,7 @@ Page({
       const candidate = { ...asset, local_path: file.path };
       this.setData({ documentCandidates: mergeAssets(this.data.documentCandidates, [candidate]), notice: '原文件已上传，正在保存文档资料' });
       await this.archiveDocumentAsset(candidate, operation);
-    } catch (error) { if (this.documentOperationCurrent(operation)) { this.setData({ notice: '', error: error.message || '文档资料上传失败' }); wx.showToast({ title: error.message || '文档资料上传失败', icon: 'none' }); } }
+    } catch (error) { if (this.documentOperationCurrent(operation) && !this.handleAuthorizationFailure(error)) { this.setData({ notice: '', error: error.message || '文档资料上传失败' }); wx.showToast({ title: error.message || '文档资料上传失败', icon: 'none' }); } }
     finally { this.finishDocumentOperation(operation); }
   },
   async archiveDocument(event) {
@@ -1794,7 +1854,7 @@ Page({
       }
       this._loaded = true;
       this.setData({ id: saved.content_id, title, revision: saved.revision, version: saved.version, status: saved.status, body_format: 'document_v1', documentReadOnly: true, documentAsset: asset, legacyReadOnly: false, layoutReadOnly: false, notice: '' });
-    } catch (error) { if (this.documentOperationCurrent(operation)) this.setData({ notice: '原文件已上传，可在下方点「保存文档」重试', mediaExpanded: true, error: error.message || '保存文档失败' }); }
+    } catch (error) { if (this.documentOperationCurrent(operation) && !this.handleAuthorizationFailure(error)) this.setData({ notice: '原文件已上传，可在下方点「保存文档」重试', mediaExpanded: true, error: error.message || '保存文档失败' }); }
     finally { this.finishDocumentOperation(operation); }
   },
   async openDocument() {
@@ -1805,7 +1865,7 @@ Page({
       const filePath = await api.downloadWorkbenchMedia(asset.media_id);
       if (!this.current(epoch)) return;
       wx.openDocument({ filePath, showMenu: false, success: () => this.setData({ busy: false }), fail: () => this.setData({ busy: false, error: '原文件无法打开，请稍后重试' }) });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '原文件下载失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '原文件下载失败' }); }
   },
   async shareDocumentWithCustomer() {
     if (!this.data.documentReadOnly || this.data.serverReadOnly || !this.data.id || this.data.busy || this._documentCustomerShareActive) return;
@@ -1998,10 +2058,11 @@ Page({
           try {
             const cover = await api.uploadWorkbenchMedia(filePoster, 'image', this.data.owner_id, this.data.rights);
             if (sameMediaDraft() && cover && cover.media_id) { media.push({ ...cover, local_path: filePoster }); coverMediaID = cover.media_id; }
-          } catch (_) { coverWarning = '视频已上传，但自动封面生成失败，可手动选择封面'; }
+          } catch (error) { if (sameMediaDraft() && this.handleAuthorizationFailure(error)) return; coverWarning = '视频已上传，但自动封面生成失败，可手动选择封面'; }
         }
       } catch (error) {
         if (!sameMediaDraft()) { releaseBusy(); return; }
+        if (this.handleAuthorizationFailure(error)) return;
         failures += 1;
         lastError = error && error.message || '媒体上传失败';
       }
@@ -2059,7 +2120,7 @@ Page({
     return { blocks, draft: { title, body, body_format: 'article_v2', source_url: String(this.data.source_url || '').trim(), source_note: String(this.data.source_note || '').trim(), rights: this.data.rights, owner_id: this.data.owner_id, cover_media_id: this.data.cover_media_id, media_ids: this.data.layoutReadOnly ? this.data.layoutMediaIDs : mediaIDs(blocks), tags, pinned: this.data.pinned, expected_revision: this.data.revision } };
   },
   sameSaveAccount(token) {
-    return !this._unloaded && token === this._token && token === String(wx.getStorageSync('token') || '');
+    return !this._unloaded && !this.data.denied && !this.data.loginRequired && token === this._token && token === String(wx.getStorageSync('token') || '');
   },
   async persistDraft(input) {
     const signature = this.draftSignature();
@@ -2123,7 +2184,7 @@ Page({
       const saved = await this.persistDraft(input);
       if (!saved || !this.sameSaveAccount(token)) return;
       this.setData({ preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, busy: false, notice: saved.draftChanged ? '当前仍有未保存修改，请再次保存' : '草稿已保存' });
-    } catch (error) { if (this.sameSaveAccount(token)) this.setData({ busy: false, error: error.message || '保存草稿失败' }); }
+    } catch (error) { if (this.sameSaveAccount(token) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '保存草稿失败' }); }
   },
   publishKey(previewToken) {
     const signature = JSON.stringify([this.data.id, this.data.revision, previewToken || this.data.preview && this.data.preview.preview_token]);
@@ -2199,7 +2260,7 @@ Page({
       const presentationContent = previewCover ? { ...previewContent, cover: { ...(previewContent.cover || {}), url: previewCover.local_path || '' } } : previewContent;
       const presentationView = this.data.preview ? contentPresentation().buildContentPresentation(presentationContent, previewMedia, wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: this.editorWidth() + 64 }, { prefix: 'contentedit-preview', galleryIndex: this.data.presentationView && this.data.presentationView.galleryIndex || 0, descriptionExpanded: !!(this.data.presentationView && this.data.presentationView.descriptionExpanded) }) : this.data.presentationView;
       this.setData({ previewBlocks, previewCover, presentationView, presentationMediaErrors: presentationErrors(presentationView, previewMedia), busy: false });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '预览媒体重试失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '预览媒体重试失败' }); }
   },
   async saveAndPreview() {
     if (this.data.busy || this.data.aiInlineStreaming || this.blockInlineAIConflict()) return;
@@ -2221,7 +2282,7 @@ Page({
       if (signature !== this.draftSignature()) { this.setData({ busy: false, notice: '当前仍有未保存修改，请再次保存并预览' }); return; }
       this._previewLayoutMedia = view.layoutMedia;
       this.setData({ preview, previewBlocks: view.blocks, previewCover: view.cover, previewLayoutReadOnly: view.layoutReadOnly, previewLayoutBlocks: view.layoutBlocks, presentationView: view.presentation, presentationMediaErrors: view.errors, busy: false, notice: '' });
-    } catch (error) { if (this.sameSaveAccount(token)) this.setData({ busy: false, error: error.message || '保存预览失败' }); }
+    } catch (error) { if (this.sameSaveAccount(token) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '保存预览失败' }); }
   },
   async publish() {
     if (this.data.busy || this.data.aiInlineStreaming || this.blockInlineAIConflict()) return;
@@ -2265,6 +2326,7 @@ Page({
       if (!hasNewEdits) setTimeout(() => { if (this.sameSaveAccount(operation.token) && this.data.revision === publishedRevision) this.openPublished(); }, 600);
     } catch (error) {
       if (!sameTarget()) return;
+      if (this.handleAuthorizationFailure(error)) return;
       this._contentPublishActive = null;
       const invalidCheckpoint = error && (error.statusCode === 409 || error.statusCode === 401 || error.statusCode === 403);
       if (invalidCheckpoint) { this._directPublishCheckpoint = null; this._publishSignature = ''; this._publishKey = ''; }
@@ -2380,7 +2442,7 @@ Page({
     if (this.data.aiInlineStreaming || this.blockInlineAIConflict()) return;
     const epoch = this._epoch; this.setData({ busy: true, videoOptionsPanel: '', error: '' });
     try { const content = await api.revokeContent(this.data.id, this.data.revision, reason, this.revokeKey(reason)); if (this.current(epoch)) { this._revokeSignature = ''; this._revokeKey = ''; this.setData({ revision: content.revision, status: content.status, preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, busy: false, notice: '已撤回' }); } }
-    catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '撤回失败' }); }
+    catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '撤回失败' }); }
   },
   deleteDraft() {
     if (!this.data.id || this.data.status !== 'draft' || this.data.version !== 0 || this.data.busy || this.data.aiInlineStreaming || this.blockInlineAIConflict()) return;
@@ -2397,7 +2459,7 @@ Page({
       if (!this.current(epoch)) return;
       this.setData({ deleted: true, status: deleted.status, revision: deleted.revision, busy: false, notice: '草稿已删除，原媒体资料仍保留' });
       this.backToWorkbench();
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '删除草稿失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '删除草稿失败' }); }
   },
   backToWorkbench() {
     const epoch = this._epoch;

@@ -1376,6 +1376,7 @@ test('late candidate and home reads cannot unlock selection controls during a sa
   const home = page.loadHome(page.epoch);
   const candidates = page.loadCandidates(false);
   const saving = page.saveDraft();
+  await tick(); // The home read verifies the current owner scope before requesting the list.
   finishCandidates({ items: [] });
   finishHome({ items: [] });
   await Promise.all([home, candidates]);
@@ -2326,4 +2327,157 @@ test('the collection list keeps the first folder close to one compact bar with f
   assert.doesNotMatch(head.slice(0, head.indexOf('collectionSearchOpen')), /class="empty"|class="state"/);
   for (const text of ['>我的<', '>同事合集<', '>搜索<', '>筛选<', '>＋ 新建<']) assert.ok(template.includes(text), text);
   for (const aria of ['aria-label="我的合集"', 'aria-label="同事合集"', 'aria-label="搜索合集"', 'aria-label="筛选与排序"', 'aria-label="新建合集"']) assert.ok(template.includes(aria), aria);
+});
+
+for (const statusCode of [401, 403]) {
+  for (const action of ['open', 'preview']) {
+    test(`collection ${action} cover ${statusCode} returns to authorization instead of optional-cover fallback`, async () => {
+      const item = { content_id: 'source-a', content_version: 1, title: '私有作品', cover: { media_id: 'cover-a', url: 'https://api.example/private-cover' } };
+      const collection = { collection_id: 'collection-a', revision: 1, owner_id: 'owner-a', title: '私有合集', items: [item] };
+      const { page } = pageRuntime({
+        getCollection: async () => collection,
+        listCandidates: async () => ({ items: [] }),
+        previewCollection: async () => ({ preview_token: 'private-preview', collection }),
+        mediaURL: value => value,
+      }, 'designer-session', async () => { throw Object.assign(new Error('授权已失效'), { statusCode }); });
+      Object.assign(page, { visible: true, epoch: 1, account: 'designer-session' });
+      if (action === 'open') await page.openEditorByID('collection-a');
+      else {
+        page.setData({ editing: true, current: collection, title: collection.title, selectedItems: [item], dirty: false });
+        await page.previewCurrent();
+      }
+      await tick(); // Large selections hydrate covers after the editor/preview is rendered.
+      assert.equal(page.data.loginRequired, statusCode === 401);
+      assert.equal(page.data.denied, statusCode === 403);
+      assert.equal(page.data.preview, null);
+      assert.equal(page.data.current, null);
+      assert.equal(page.data.selectedItems.length, 0);
+      assert.equal(page.data.busy, false);
+      assert.equal(page.authorizationRecheck, true);
+    });
+  }
+}
+
+
+for (const target of ['selection', 'preview']) {
+  test(`collection ${target} cover revocation stops its bounded queue and ignores late images`, async () => {
+    const pending = [];
+    const items = Array.from({ length: 12 }, (_, index) => ({ content_id: 'source-' + index, content_version: 1, available: true, cover: { media_id: 'cover-' + index, url: '/cover-' + index } }));
+    const collection = { collection_id: 'collection-queue', revision: 1, owner_id: 'owner-a', title: '私有合集', items };
+    const { page } = pageRuntime({
+      getCollection: async () => collection,
+      listCandidates: async () => ({ items: [] }),
+      previewCollection: async () => ({ preview_token: 'private-preview', collection }),
+      mediaURL: url => url,
+    }, 'designer-session', url => new Promise((resolve, reject) => pending.push({ url, resolve, reject })));
+    Object.assign(page, { visible: true, epoch: 1, account: 'designer-session' });
+    if (target === 'selection') {
+      await page.openEditorByID(collection.collection_id);
+      page.setTitle({ detail: { value: '未保存名称' } });
+    } else {
+      page.setData({ editing: true, current: collection, title: collection.title, selectedItems: items.map(({ content_id, content_version }) => ({ content_id, content_version })), dirty: false });
+      await page.previewCurrent();
+    }
+    assert.equal(pending.length, 4);
+    pending[0].reject(Object.assign(new Error('授权已失效'), { statusCode: 403 }));
+    await tick();
+    assert.equal(page.data.denied, true);
+    assert.equal(page.authorizationRecheck, true);
+    assert.equal(page.data.preview, null);
+    for (const request of pending.slice(1)) request.resolve('wxfile://late-private-cover');
+    await tick();
+    assert.equal(pending.length, 4, 'revocation prevents starting the remaining private downloads');
+    assert.equal(page.data.selectedItems.some(item => item.cover_url), false, 'late siblings cannot restore a revoked image');
+    if (target === 'selection') {
+      assert.equal(page.data.title, '未保存名称');
+      assert.equal(page.data.dirty, true);
+    } else {
+      assert.equal(page.data.current, null);
+      assert.equal(page.data.selectedItems.length, 0);
+    }
+  });
+}
+
+test('collection delayed cover denial from another account cannot gate the new account', async () => {
+  const pending = [];
+  const { page, storage } = pageRuntime({
+    getCollection: async () => ({ collection_id: 'collection-old', owner_id: 'owner-old', title: '旧合集', items: [{ content_id: 'source-old', content_version: 1, cover: { media_id: 'cover-old', url: '/old-cover' } }] }),
+    workbenchContext: async () => ({ owners: ['owner-new'], owner_choices: [{ owner_id: 'owner-new' }] }),
+    listCollections: async () => ({ items: [{ collection_id: 'collection-new', title: '新账号合集', items: [] }] }),
+    listCandidates: async () => ({ items: [] }),
+    mediaURL: url => url,
+  }, 'designer-session', url => new Promise((resolve, reject) => pending.push({ url, resolve, reject })));
+  Object.assign(page, { visible: true, epoch: 1, account: 'designer-session' });
+  await page.openEditorByID('collection-old');
+  assert.equal(pending.length, 1);
+  storage.token = 'new-account';
+  page.onShow(); await tick();
+  pending[0].reject(Object.assign(new Error('旧账号授权失效'), { statusCode: 401 }));
+  await tick();
+  assert.equal(page.data.loginRequired, false);
+  assert.equal(page.data.denied, false);
+  assert.equal(page.data.current, null);
+  assert.equal(page.data.selectedItems.length, 0);
+  assert.equal(page.data.collections[0].collection_id, 'collection-new');
+});
+
+
+for (const saved of [false, true]) {
+  test(`collection foreground scope loss keeps a ${saved ? 'saved' : 'new'} draft in its original owner and gates before a failed list read`, async () => {
+    let owners = ['owner-old', 'owner-new'], listCalls = 0, saves = 0;
+    const oldCollection = { collection_id: 'collection-old', owner_id: 'owner-old', revision: 1, title: '原稿', items: [{ content_id: 'source-old', content_version: 1 }] };
+    const { page } = pageRuntime({
+      workbenchContext: async () => ({ owners, owner_choices: owners.map(owner_id => ({ owner_id })) }),
+      listCollections: async () => {
+        listCalls += 1;
+        if (listCalls > 1) throw new Error('目录暂时无法加载');
+        return { items: [] };
+      },
+      mutationKey: () => 'draft-intent',
+      getCollection: async () => oldCollection,
+      listCandidates: async () => ({ items: [] }),
+      saveCollection: async () => { saves += 1; return oldCollection; },
+      mediaURL: url => url,
+    });
+    page.onShow(); await tick();
+    if (saved) await page.openEditorByID(oldCollection.collection_id);
+    else await page.startCreate();
+    page.setTitle({ detail: { value: '尚未保存的新名称' } });
+    page.setData({ selectedItems: oldCollection.items });
+    assert.equal(page.draftInput().owner_id, 'owner-old');
+    owners = ['owner-new'];
+    page.onHide(); page.onShow(); await tick();
+    assert.equal(page.data.denied, true);
+    assert.equal(page.authorizationRecheck, true);
+    assert.equal(page.data.title, '尚未保存的新名称');
+    assert.equal(page.data.dirty, true);
+    assert.equal(page.draftInput().owner_id, 'owner-old', 'scope loss cannot move unsaved content to another owner');
+    assert.equal(page.data.collections.length + page.data.candidates.length, 0);
+    assert.equal(listCalls, 1, 'original draft ownership is verified before a catalog request can fail');
+    await page.saveDraft();
+    assert.equal(saves, 0);
+  });
+}
+
+test('collection foreground scope loss discards old owner cards even when the replacement catalog fails', async () => {
+  let owners = ['owner-old', 'owner-new'], calls = 0;
+  const { page } = pageRuntime({
+    workbenchContext: async () => ({ owners, owner_choices: owners.map(owner_id => ({ owner_id })) }),
+    listCollections: async () => {
+      calls += 1;
+      if (calls > 1) throw new Error('目录暂时无法加载');
+      // 这条线的合集列表一次读完整目录；第一轮要能读完，第二轮才模拟目录加载失败。
+      return { items: [{ collection_id: 'collection-old', owner_id: 'owner-old', items: [] }], next_cursor: '' };
+    },
+    mediaURL: url => url,
+  });
+  page.onShow(); await tick();
+  assert.equal(page.data.collections.length, 1);
+  owners = ['owner-new'];
+  page.onHide(); page.onShow(); await tick();
+  assert.equal(page.data.denied, false);
+  assert.equal(page.data.collections.length, 0);
+  assert.equal(page.data.nextCursor, '');
+  assert.equal(page.data.ownerChoices[page.data.ownerIndex].owner_id, 'owner-new');
+  assert.match(page.data.error, /目录暂时无法加载/);
 });

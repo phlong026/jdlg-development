@@ -6,6 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const root = path.join(__dirname, '../miniprogram/pages');
 function runtime(name, api = {}, channel) {
+  api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }) }, api);
   let definition;
   let token = 'account-one';
   const navigations = [];
@@ -15,6 +16,7 @@ function runtime(name, api = {}, channel) {
     console, setTimeout, clearTimeout, Date, Promise, Number, String, encodeURIComponent,
   });
   const page = { ...definition, data: structuredClone(definition.data), setData(value) { Object.assign(this.data, value); }, getOpenerEventChannel() { return channel; } };
+  page.data.authorization = { allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }; page.data.authorizationLoading = false;
   return { page, navigations, setToken(value) { token = value; } };
 }
 test('material drilldown passes its actual snapshot summary without changing statistics filters', () => {

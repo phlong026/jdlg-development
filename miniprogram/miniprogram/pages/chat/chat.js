@@ -6,6 +6,7 @@ const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const aiError_1 = require("../../utils/aiError");
 const promptReview_1 = require("../../utils/promptReview");
 const { startAIStream } = require('../../utils/ai-stream');
+const { workbenchAuthorization } = require('../../utils/phase3-api');
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
 const DEFAULT_CHAT_COST = 10;
@@ -24,6 +25,9 @@ Page({
     writingRequest: null,
     writingClosed: false,
     writingSequence: 0,
+    writingVisible: false,
+    writingAuthorizationRequest: 0,
+    writingStreamEpoch: 0,
     /**
      * 页面的初始数据
      */
@@ -48,14 +52,17 @@ Page({
         chatCost: DEFAULT_CHAT_COST,
         writingResultID: '',
         writingBusy: false,
+        writingAuthorization: null,
+        writingAuthorizationLoading: false,
+        writingAuthorizationMessage: '',
+        writingLoginRequired: false,
     },
     /**
      * 生命周期函数--监听页面加载
      */
     onLoad(options) {
-        this.loadChatPricing();
         const source = String(options.source || '');
-        const mode = String(options.mode || '');
+        const mode = source === 'content-writing' ? 'chat' : String(options.mode || '');
         const title = String(options.title || '').trim();
         const preset = String(options.preset || '').trim();
         this.setData({
@@ -63,7 +70,9 @@ Page({
             conversationTitle: title || this.data.conversationTitle,
         });
         if (source === 'content-writing' && mode === 'chat') {
+            this.writingClosed = false;
             this.writingToken = String(wx.getStorageSync('token') || '');
+            this.setData({ chatCost: 0, writingAuthorizationLoading: true });
             this.writingChannel = this.getOpenerEventChannel();
             this.writingChannel.on('contentWritingTask', (task) => {
                 if (this.writingToken !== String(wx.getStorageSync('token') || ''))
@@ -71,6 +80,8 @@ Page({
                 this.setData({ inputText: String(task && task.text || '').slice(0, 20000) });
             });
         }
+        else
+            this.loadChatPricing();
         if (mode === 'chat') {
             this.setData({
                 mode: 'chat',
@@ -91,11 +102,9 @@ Page({
      * 生命周期函数--监听页面显示
      */
     onShow() {
-        if (this.data.source === 'content-writing' && this.writingToken !== String(wx.getStorageSync('token') || '')) {
-            if (this.writingRequest)
-                this.writingRequest.abort();
-            this.writingRequest = null;
-            this.setData({ inputText: '', messages: [], writingResultID: '', writingBusy: false });
+        if (this.data.source === 'content-writing') {
+            this.writingVisible = true;
+            return this.checkWritingAuthorization();
         }
         // 如果还没有选择模式且有来源，显示弹窗
         if (!this.data.mode && this.data.source) {
@@ -104,15 +113,82 @@ Page({
             });
         }
     },
+    onHide() {
+        if (this.data.source !== 'content-writing')
+            return;
+        this.writingVisible = false;
+        this.writingAuthorizationRequest += 1;
+        this.invalidateWritingStream(this.data.writingBusy);
+        this.setData({ writingAuthorization: null, writingAuthorizationLoading: true });
+    },
     onUnload() {
         this.writingClosed = true;
+        this.writingVisible = false;
+        this.writingAuthorizationRequest += 1;
         if (this.writingChannel)
             this.writingChannel.off('contentWritingTask');
-        if (this.writingRequest && this.data.writingBusy)
-            this.writingRequest.abort();
+        if (this.data.source === 'content-writing')
+            this.invalidateWritingStream(true);
+    },
+    writingAccessReady() {
+        return this.writingVisible && !this.writingClosed && !this.data.writingAuthorizationLoading
+            && !!this.data.writingAuthorization?.allowed && !!this.writingToken
+            && this.writingToken === String(wx.getStorageSync('token') || '');
+    },
+    invalidateWritingStream(clearResult) {
+        this.writingStreamEpoch += 1;
+        const task = this.writingRequest;
+        this.writingRequest = null;
+        const busy = this.data.writingBusy;
+        this.setData({ writingBusy: false, waitingFirstChunk: false, streamingMessageId: '',
+            writingResultID: clearResult ? '' : this.data.writingResultID });
+        if (task && busy)
+            task.abort();
+    },
+    blockWritingAccess(message, loginRequired = false) {
+        this.invalidateWritingStream(true);
+        this.setData({ writingAuthorization: null, writingAuthorizationLoading: false,
+            writingAuthorizationMessage: message, writingLoginRequired: loginRequired });
+    },
+    async checkWritingAuthorization() {
+        if (this.data.source !== 'content-writing' || !this.writingVisible || this.writingClosed)
+            return false;
+        const request = ++this.writingAuthorizationRequest;
+        const token = String(wx.getStorageSync('token') || '');
+        if (!token || token !== this.writingToken) {
+            this.setData({ inputText: '', messages: [] });
+            this.blockWritingAccess(token ? '账号已变化，请返回内容创作页重新进入。' : '请先登录后使用设计师工作台。', !token);
+            return false;
+        }
+        if (this.data.writingBusy)
+            this.invalidateWritingStream(true);
+        this.setData({ writingAuthorization: null, writingAuthorizationLoading: true, writingAuthorizationMessage: '', writingLoginRequired: false });
+        const current = () => this.writingVisible && !this.writingClosed && request === this.writingAuthorizationRequest
+            && token === String(wx.getStorageSync('token') || '');
+        try {
+            const authorization = await workbenchAuthorization();
+            if (!current())
+                return false;
+            if (!authorization.allowed) {
+                this.blockWritingAccess(authorization.message || '请联系管理员开通工作台授权。');
+                this.setData({ writingAuthorization: authorization });
+                return false;
+            }
+            this.setData({ writingAuthorization: authorization, writingAuthorizationLoading: false });
+            return true;
+        }
+        catch (error) {
+            if (!current())
+                return false;
+            this.blockWritingAccess(error.message || '暂时无法确认工作台授权，请重试。', Number(error.statusCode) === 401);
+            return false;
+        }
+    },
+    goWritingLogin() {
+        wx.navigateTo({ url: '/pages/login/login' });
     },
     adoptWriting() {
-        if (this.data.source !== 'content-writing' || !this.writingChannel || this.data.writingBusy || this.writingClosed || this.writingToken !== String(wx.getStorageSync('token') || ''))
+        if (this.data.source !== 'content-writing' || !this.writingChannel || this.data.writingBusy || !this.writingAccessReady())
             return;
         const message = this.data.messages.find((item) => item.id === this.data.writingResultID && item.role === 'ai');
         if (!message || !message.content.trim())
@@ -172,6 +248,8 @@ Page({
      * 选择模式
      */
     selectMode(e) {
+        if (this.data.source === 'content-writing')
+            return;
         const mode = e.currentTarget.dataset.mode;
         if (mode === 'direct') {
             const prompt = String(this.data.inputText || '').trim();
@@ -308,7 +386,7 @@ Page({
      * 发送消息
      */
     onSendMessage() {
-        if (this.data.source === 'content-writing' && this.data.writingBusy)
+        if (this.data.source === 'content-writing' && (this.data.writingBusy || !this.writingAccessReady()))
             return;
         const text = this.data.inputText.trim();
         if (!text) {
@@ -362,7 +440,7 @@ Page({
                 return;
             }
             const writing = this.data.source === 'content-writing';
-            if (writing && (this.data.writingBusy || this.writingToken !== String(token)))
+            if (writing && (this.data.writingBusy || this.writingToken !== String(token) || !this.writingAccessReady()))
                 return;
             // 构建聊天历史
             const history = this.data.messages
@@ -504,7 +582,8 @@ Page({
         const input = this.data.inputText;
         const aiMessageId = `writing-${Date.now()}-${++this.writingSequence}`;
         let started = false;
-        const current = () => !this.writingClosed && this.writingToken === String(wx.getStorageSync('token') || '');
+        const streamEpoch = ++this.writingStreamEpoch;
+        const current = () => !this.writingClosed && this.writingToken === String(wx.getStorageSync('token') || '') && streamEpoch === this.writingStreamEpoch;
         const finish = (result = '', error = '') => {
             if (!current())
                 return;
@@ -539,7 +618,13 @@ Page({
                 this.updateAIMessage(aiMessageId, partial);
             },
             onDone: (result) => finish(result),
-            onError: (error) => finish('', error),
+            onError: (error, statusCode) => {
+                if (statusCode === 401 || statusCode === 403) {
+                    this.blockWritingAccess(error || (statusCode === 401 ? '登录已失效，请重新登录。' : '工作台授权已失效，请联系管理员。'), statusCode === 401);
+                    return;
+                }
+                finish('', error);
+            },
             onCancel: () => finish(),
         });
         if (this.data.writingBusy && current())

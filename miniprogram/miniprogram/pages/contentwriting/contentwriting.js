@@ -59,7 +59,7 @@ function writeAIRequestSequence(value) {
 }
 
 Page({
-  data: { videoBundle: false, videoCopy: null, videoSelections: { title: true, share_copy: true, moments_copy: true }, writingTypes, type: 'design', heading: '方案设计说明', example: writingTypes[0].example, exampleLabel: writingTypes[0].label, instruction: writingTypes[0].instruction, title: '', facts: '', result: '', error: '', notice: '', navigating: false, loginRequired: false, returnLabel: '带入编辑器', voiceActive: false, voicePartial: '', source: '', streaming: false, streamPartial: '', introPresets: [], introPresetIndex: -1 },
+  data: { authorization: null, authorizationLoading: true, authorizationError: '', videoBundle: false, videoCopy: null, videoSelections: { title: true, share_copy: true, moments_copy: true }, writingTypes, type: 'design', heading: '方案设计说明', example: writingTypes[0].example, exampleLabel: writingTypes[0].label, instruction: writingTypes[0].instruction, title: '', facts: '', result: '', error: '', notice: '', navigating: false, loginRequired: false, returnLabel: '带入编辑器', voiceActive: false, voicePartial: '', source: '', streaming: false, streamPartial: '', introPresets: [], introPresetIndex: -1 },
   onLoad(options) {
     wx.hideShareMenu();
     this._token = String(wx.getStorageSync('token') || '');
@@ -76,7 +76,6 @@ Page({
         this._returnChannel.on('writingAck', ack => this.receiveReturnAck(ack));
       }
     }
-    if (this._token) this.loadWritingTypes();
   },
   onShow() {
     wx.hideShareMenu();
@@ -93,9 +92,30 @@ Page({
     this._token = token;
     // 等待原页确认期间保持按钮锁；只有没有待确认回填时才解除。
     this.setData({ navigating: !!this._pendingReturn, loginRequired: !token });
-    if (token) this.loadWritingTypes();
+    return this.checkWorkbenchAuthorization();
   },
-  onHide() { this.cancelVoiceInput(); },
+  async checkWorkbenchAuthorization() {
+    const token = this._token;
+    const request = this._authorizationRequest = (this._authorizationRequest || 0) + 1;
+    this._visible = true;
+    this.setData({ authorization: null, authorizationLoading: !!token, authorizationError: '' });
+    if (!token) return;
+    const current = () => request === this._authorizationRequest && !this._unloaded && this._visible
+      && token === this._token && token === String(wx.getStorageSync('token') || '');
+    try {
+      const authorization = await api.workbenchAuthorization();
+      if (!current()) return;
+      this.setData({ authorization, authorizationLoading: false });
+      if (!authorization.allowed) { this.cancelStream(); return; }
+      this.loadWritingTypes();
+      if (this._pendingAutoGenerate) { this._pendingAutoGenerate = false; this.quickGenerate(); }
+    } catch (error) {
+      if (!current()) return;
+      this.cancelStream();
+      this.setData({ authorizationLoading: false, loginRequired: error.statusCode === 401, authorizationError: error.message || '暂时无法确认工作台授权，请重试。' });
+    }
+  },
+  onHide() { this._visible = false; this._authorizationRequest = (this._authorizationRequest || 0) + 1; this.setData({ authorizationLoading: true }); this.cancelVoiceInput(); },
   onUnload() {
     // 采纳成功已清理缓存，这里只补存「生成完没点采纳就返回」的结果。
     if (!this._returnSettled) this.persistAIResult(this.data.videoBundle && this.data.videoCopy ? JSON.stringify(this.data.videoCopy) : String(this.data.result || ''));
@@ -121,7 +141,10 @@ Page({
     this.setData({ title: String(payload.title || '').trim(), facts: String(payload.facts || '').trim().slice(0, 6000), notice: this._source === 'project_note' ? '已带入项目笔记' : '已带入当前草稿', error: '' });
     // 重新进入同一草稿实例时恢复上次生成但未采纳的文案；不满足匹配条件则不恢复。
     const restored = this.restoreAIResult();
-    if (!restored && this.data.videoBundle && payload.auto_generate === true) this.quickGenerate();
+    if (!restored && this.data.videoBundle && payload.auto_generate === true) {
+      if (this.data.authorization?.allowed && !this.data.authorizationLoading) this.quickGenerate();
+      else this._pendingAutoGenerate = true;
+    }
   },
   nextAIRequestID() {
     if (!this.canStoreAIResult()) { this._aiRequestID = (this._aiRequestID || 0) + 1; return this._aiRequestID; }
@@ -330,7 +353,7 @@ Page({
     ].join('\n\n');
   },
   quickGenerate(event) {
-    if (this.data.streaming || this.data.navigating) return;
+    if (this.data.streaming || this.data.navigating || this.data.authorizationLoading || !this.data.authorization?.allowed) return;
     const token = String(wx.getStorageSync('token') || '');
     if (!token || token !== this._token) { this.setData({ loginRequired: !token, error: '请使用当前账号登录后生成文案' }); return; }
     const action = event && event.currentTarget && event.currentTarget.dataset.action || '';
@@ -341,10 +364,11 @@ Page({
     const request = this._streamRequest = (this._streamRequest || 0) + 1;
     let settled = false;
     const current = () => !settled && !this._unloaded && request === this._streamRequest && token === this._token && token === String(wx.getStorageSync('token') || '');
-    const onError = message => {
+    const onError = (message, statusCode) => {
       if (!current()) return;
       settled = true; this._streamTask = null;
       this.setData({ streaming: false, streamPartial: '', notice: '', error: message });
+      if (statusCode === 401 || statusCode === 403) this.setData({ authorization: null, authorizationError: message, loginRequired: statusCode === 401 });
     };
     try {
       const task = startAIStream({
@@ -394,6 +418,9 @@ Page({
   goLogin() { wx.navigateTo({ url: '/pages/login/login', fail: () => this.setData({ error: '登录页面暂时无法打开，请稍后重试' }) }); },
   generateWriting(event) {
     if (this.data.navigating) return;
+    if (this.data.authorizationLoading || !this.data.authorization || !this.data.authorization.allowed) {
+      this.setData({ error: this.data.authorizationMessage || '请先确认工作台授权。' }); return;
+    }
     const token = String(wx.getStorageSync('token') || '');
     if (!token || token !== this._token) { this.setData({ loginRequired: !token, error: '请使用当前账号登录后生成文案' }); return; }
     const facts = String(this.data.facts || '').trim();

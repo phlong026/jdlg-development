@@ -33,6 +33,7 @@ function harness(api, options = {}) {
 function baseAPI(overrides = {}) {
   let sequence = 0;
   return Object.assign({
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }),
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a', 'owner-b'] }),
     mySharesContext: async () => ({ can_view: false, owners: [] }),
     listContents: async () => ({ items: [] }),
@@ -539,3 +540,33 @@ test('a previous account import result cannot unlock or overwrite the current op
   assert.equal(page.data.importBusy, false);
   assert.equal(page.data.imports[0].import_id, 'job-account-b');
 });
+
+for (const allowed of [true, false]) {
+  test(`an imported draft waits for authorization recheck and ${allowed ? 'remains recoverable after renewal' : 'is cleared after denial'}`, async () => {
+    let holdAuthorization = false, finishAuthorization, finishReuse;
+    const { page, navigations } = harness(baseAPI({
+      workbenchAuthorization: async () => holdAuthorization
+        ? new Promise(resolve => { finishAuthorization = resolve; })
+        : { allowed: true, status: 'active' },
+      workbenchContext: async () => ({ enabled: true, can_manage: true, content_reuse_enabled: true, owners: ['owner-a'] }),
+      reuseContent: () => new Promise(resolve => { finishReuse = resolve; }),
+    }));
+    page.onShow(); await tick(); await tick();
+    page.setImportURL({ detail: { value: 'https://www.jiadilingguang.com/share/s/owned-token' } });
+    page.setImportRights({ detail: { value: 'own' } });
+    const submission = page.submitImport();
+    holdAuthorization = true;
+    page.onHide(); page.onShow();
+    await tick();
+    assert.equal(page.data.authorizationLoading, true);
+    finishReuse({ content_id: 'created-draft', status: 'draft' });
+    await submission;
+    page.openReusedContent();
+    assert.deepEqual(navigations, []);
+    finishAuthorization({ allowed, status: allowed ? 'active' : 'expired', message: allowed ? '' : '授权已到期' });
+    await tick(); await tick();
+    page.openReusedContent();
+    assert.deepEqual(navigations, allowed ? ['/pages/contentedit/contentedit?id=created-draft'] : []);
+    assert.equal(page.data.importCreatedID, allowed ? 'created-draft' : '');
+  });
+}

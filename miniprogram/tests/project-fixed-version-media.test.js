@@ -14,6 +14,7 @@ function reader(fixed, overrides = {}) {
   let definition, token = 'session-token';
   const previews = [];
   const api = Object.assign({
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构' }),
     getProjectNoteProject: async () => ({ project, notes: [], versions: [] }),
     getProjectNoteVersion: async () => fixed,
     downloadProjectNoteMedia: async (_project, id) => '/tmp/' + id + '.jpg',
@@ -84,7 +85,7 @@ test('M07 media 404 is isolated only after the exact version remains authorized'
   assert.ok(page.data.versionMedia[0].preview_error);
 });
 
-test('M07 media authorization loss clears protected text and ignores other late downloads', async () => {
+test('M07 media authorization loss gates protected text and ignores other late downloads', async () => {
   for (const statusCode of [401, 403]) {
     const downloads = []; let finish;
     const page = reader(version(['image-one', 'image-two', 'image-three'].map(media_id => ({ media_id, kind: 'image' }))), {
@@ -95,11 +96,15 @@ test('M07 media authorization loss clears protected text and ignores other late 
       },
     });
     await page.openProject(project.project_id, 1); await tick();
-    assert.equal(page.data.versionView, null);
-    assert.equal(page.data.selectedProject, null);
+    assert.equal(page.data.authorization, null);
+    assert.equal(page.data.authorizationDenied, statusCode === 403);
+    assert.equal(page.data.loginRequired, statusCode === 401);
+    assert.equal(page.data.versionView.body, '正文应先显示');
+    assert.equal(page.data.versionMedia.some(item => !!item.local_path), false);
     assert.deepEqual(downloads, ['image-one', 'image-two']);
     finish('/tmp/late.jpg'); await page._versionMediaPromise;
-    assert.equal(page.data.versionMedia.length, 0);
+    assert.equal(page.data.versionMedia.some(item => !!item.local_path), false);
+    assert.equal(page.data.authorization, null);
     assert.equal(page.data.loginRequired, statusCode === 401);
   }
 });
@@ -113,9 +118,15 @@ test('M07 a 404 followed by failed access revalidation cannot leave the body vis
       downloadProjectNoteMedia: async () => { throw Object.assign(new Error('文件缺失'), { statusCode: 404 }); },
     });
     await page.openProject(project.project_id, 1); await page._versionMediaPromise;
-    assert.equal(page.data.versionView, null);
-    assert.equal(page.data.versionMedia.length, 0);
-    assert.equal(page.data.projectLoadFailed, true);
+    if (statusCode === 403) {
+      assert.equal(page.data.authorization, null);
+      assert.equal(page.data.authorizationDenied, true);
+      assert.equal(page.data.versionMedia.some(item => !!item.local_path), false);
+    } else {
+      assert.equal(page.data.versionView, null);
+      assert.equal(page.data.versionMedia.length, 0);
+      assert.equal(page.data.projectLoadFailed, true);
+    }
   }
 });
 

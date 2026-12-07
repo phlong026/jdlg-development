@@ -28,6 +28,7 @@ function workbench() {
   const navigations = [], modals = [];
   let definition;
   const api = {
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active' }),
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
     listContents: async () => ({ items: fixtures }),
     importCapabilities: async () => ({ enabled: false }),

@@ -13,6 +13,7 @@ const consultationSources=[
 ];
 const typedSources = new Set([
  ...consultationSources,
+ 'pages/my/my.ts', 'pages/chat/chat.ts',
  'utils/renovation-quota.ts', 'utils/renovation-itemized.ts', 'utils/renovation-v3.ts',
   'pages/index/index.ts', 'pages/contentreader/contentreader.ts', 'pages/documentpreview/documentpreview.ts',
   'utils/document-customer-share.ts', 'utils/costEstimateShare.ts',
@@ -43,6 +44,9 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'pages/index/index.ts',
  'pages/agentdetail/agentdetail.ts',
  'pages/agenthistory/agenthistory.ts',
+ 'utils/ai-stream.ts',
+ 'pages/my/my.ts',
+ 'pages/chat/chat.ts',
  'utils/ai-video-studio.ts',
  'utils/ai-video-studio-api.ts',
  'utils/ai-video-tutorial.ts',

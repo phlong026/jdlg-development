@@ -16,12 +16,14 @@ function renderer(file, imports = []) {
 }
 test('native note-list render exposes both floating actions and hides them during selection', { skip: !fs.existsSync(compiler) }, () => {
   const render = renderer('./pages/contentworkbench/contentworkbench.wxml', ['./pages/contentworkbench/content-card.wxml']);
-  const data = { __profileAccessMounted: true, view: 'studio', loading: false, context: { owner_choices: [] }, items: [{ content_id: 'note-first' }], visibleItems: [], organizationTags: [], organizing: false };
+  const data = { __profileAccessMounted: true, view: 'studio', loading: false, authorization: { allowed: true }, authorizationLoading: false, context: { owner_choices: [] }, items: [{ content_id: 'note-first' }], visibleItems: [], organizationTags: [], organizing: false };
   const normal = render(data);
   assert.match(normal, /organization-floating/); assert.match(normal, /加入合集/); assert.match(normal, /移出合集/);
   const selecting = render({ ...data, organizing: true, organizeMode: 'remove', selectedNoteCount: 2 });
   assert.doesNotMatch(selecting, /organization-floating/); assert.match(selecting, /选择移出位置/);
   assert.doesNotMatch(render({ ...data, loginRequired: true }), /organization-floating/);
+  // 重新核对授权期间创作者操作一并收起，核对了再放出来（与「＋ 新建内容」一致）。
+  assert.doesNotMatch(render({ ...data, authorizationLoading: true }), /organization-floating|studio-footer/);
 });
 test('tag sheet renders preservation as a fixed rule and identifies partial ownership', { skip: !fs.existsSync(compiler) }, () => {
   const render = renderer('./components/note-organization/note-organization.wxml');

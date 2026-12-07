@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '../miniprogram');
 
 function projectPage(api = {}) {
+  api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构' }) }, api);
   let definition;
   const storage = { token: 'session-token', userInfo: { id: 7 } };
   const wx = {
@@ -101,6 +102,7 @@ for (const nextProjectID of ['project-b', 'project-a']) test(`a late access-rech
   const page = projectPage({ getProjectNoteProject: () => new Promise(done => { resolve = done; }) });
   page.applyProjectDetail(detail({ package_delivery_count: 4, unresolved_feedback_count: 5, active_member_count: 6 }));
   const checking = page.revalidateProjectAccess();
+  await new Promise(done => setImmediate(done));
   // openProject increments this request identity for both a project switch and
   // a same-project refresh after a membership or feedback mutation.
   page._projectRequest = (page._projectRequest || 0) + 1;

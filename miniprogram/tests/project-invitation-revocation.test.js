@@ -96,12 +96,21 @@ for (const statusCode of [401, 403, 404]) test(`confirmed access loss clears pro
   assert.equal(page.data.memberInvitation, null);
   assert.equal(page.data.memberInvitationPath, '');
   assert.equal(page.data.memberInvitations.length, 0);
-  assert.equal(page.data.selectedProject, null);
   assert.equal(page._invitationAttempt, null);
-  assert.equal(page._loaded, false);
   assert.equal(page.data.busy, false);
   assert.equal(page.data.loginRequired, statusCode === 401);
-  assert.equal(page.data.projectLoadFailed, statusCode !== 401);
+  if (statusCode === 404) {
+    assert.equal(page.data.selectedProject, null);
+    assert.equal(page._loaded, false);
+    assert.equal(page.data.projectLoadFailed, true);
+    assert.equal(page.data.noteBody, '');
+  } else {
+    assert.equal(page.data.authorization, null);
+    assert.equal(page.data.authorizationDenied, statusCode === 403);
+    assert.equal(page.data.selectedProject.project_id, 'project-a', 'retain scope only behind the gate for a fresh recheck');
+    assert.equal(page._loaded, true);
+    assert.equal(page.data.noteBody, '未保存正文');
+  }
 });
 
 test('a pre-revocation invitation list cannot restore revoked links after bulk completion', async () => {

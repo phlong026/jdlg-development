@@ -125,6 +125,8 @@ function journey({ extension = 'js', token = '', profile = completeProfile, cach
   if (fromWorkbench) {
     load('pages/contentworkbench/contentworkbench');
     workbench = instantiate(pageDefinition);
+    // 工作台页只在「当前账号、授权核对通过」后打开作品（正常由 onShow 写入），这里直接给出已授权状态。
+    workbench.setData({ authorization: { allowed: true }, authorizationLoading: false });
   }
   if (defaultShare) context.Page({ data: {} }); else load(reader ? readerRoute : reportRoute);
   load('components/nickname-guard/nickname-guard');
@@ -141,6 +143,7 @@ function journey({ extension = 'js', token = '', profile = completeProfile, cach
   const h = {
     storage, server, requests, events, errors, editor, gate, tracking, navigations,
     openWorkbenchReport(id = reportID) {
+      workbench._token = storage.token;
       const dataset = { id: `costsnapshot:${id}`, route: reportRoute, kind: 'article', status: 'published', version: 5123, readOnly: true };
       workbench.openContent({ currentTarget: { dataset } });
       const url = navigations.at(-1);

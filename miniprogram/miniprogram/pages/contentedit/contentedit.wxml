@@ -2,9 +2,9 @@
 <view class="private-page">
  <navigation-bar title="{{preview ? '预览' : presentation === 'gallery' ? (id ? '图文笔记' : '新建图文笔记') : presentation === 'video' ? (id ? '视频笔记' : '新建视频笔记') : '编辑内容'}}" back="{{true}}" custom-back="{{true}}" bind:back="handleBack" background="#fbfaf7" variant="workbench" />
  <view class="page-body">
-  <view wx:if="{{loading}}" class="state" role="status">正在加载…</view>
+  <view wx:if="{{loading || authorizationLoading}}" class="state" role="status">正在加载…</view>
   <view wx:elif="{{loginRequired}}" class="state"><text>登录后编辑内容</text><button class="primary compact" bindtap="goLogin">去登录</button></view>
-  <view wx:elif="{{denied}}" class="state"><text>暂无内容管理权限</text><button class="secondary compact" bindtap="retry">重新检查</button></view>
+  <view wx:elif="{{denied}}" class="state"><text>{{authorization.title || '设计师工作台暂不可用'}}</text><text class="workbench-authorization-message">{{authorizationMessage || '请联系平台管理员重新授权。'}}</text><button class="secondary compact" bindtap="retry">重新检查</button></view>
   <view wx:elif="{{disabled}}" class="state">内容创作暂未开通</view>
   <block wx:else>
    <view wx:if="{{!preview && presentation !== 'gallery' && presentation !== 'video'}}" class="editor-hero"><view class="status-badge {{status}}">{{status === 'published' ? '已发布' : status === 'revoked' ? '已撤回' : status === 'deleted' ? '已删除' : '草稿'}}</view><view class="mini-actions"><button wx:if="{{presentation === 'article' && !deleted && !documentReadOnly && !legacyReadOnly}}" class="plain-action" bindtap="saveAndPreview" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">预览</button><button wx:if="{{!deleted && !documentReadOnly && !legacyReadOnly && id}}" class="plain-action editor-more" bindtap="toggleMore" aria-expanded="{{moreExpanded}}" aria-controls="content-more-menu" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">更多</button></view></view>

@@ -21,6 +21,7 @@ function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
   const storage = new Map([['token', 'account-a']]);
   const api = Object.assign({
     mySharesContext: async () => ({ can_view: true, owners: ['owner-a'] }),
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }),
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
     listContents: async query => { queries.push(query); return { items: [{ content_id: 'article-a', title: '庭院图文', type: 'article', status: 'draft', media: [] }, { content_id: 'video-a', title: '庭院视频', type: 'article', status: 'published', media: [{ kind: 'video', media_id: 'video-asset' }] }, { content_id: 'document-a', title: '庭院方案.pdf', type: 'document', status: 'draft', media: [{ kind: 'document', media_id: 'document-asset' }] }], next_cursor: 'page-2', as_of: '2026-10-27T00:00:00Z', metric_version: 'v1' }; },
     importCapabilities: async () => ({ enabled: true, platforms: [{ platform: 'wechat_article', available: true }] }),
@@ -39,6 +40,7 @@ function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
     setTimeout, clearTimeout, console, ...timerOverrides,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(JSON.parse(JSON.stringify(values)))) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
+  page.data.authorization = { allowed: true, status: 'active' }; page.data.authorizationLoading = false; page._token = 'account-a';
   return { page, queries, navigations, actionSheet: () => actionSheet };
 }
 
@@ -1105,4 +1107,17 @@ test('renaming a published document returns it to a confirmed draft while preser
 test('new-content sheet groups both document choices and explains supported formats below them', () => {
   const wxml = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/contentworkbench.wxml'), 'utf8');
   assert.match(wxml, /class="create-document-options"[\s\S]*>上传新文件<[\s\S]*>查看已有文档<[\s\S]*class="muted create-document-hint"/);
+});
+
+
+test('live content delete revocation clears the catalog and closes all creator menus', async () => {
+  const { page } = runtime({ deleteCreatedContent: async () => { throw Object.assign(new Error('授权到期'), { statusCode: 403 }); } });
+  page.onShow(); await tick(); await tick();
+  page.setData({ items: [{ content_id: 'draft-one', revision: 1 }], createMenuOpen: true, moreFiltersOpen: true });
+  await page.performContentDelete('draft-one', 1, page._epoch);
+  assert.equal(page.data.denied, true);
+  assert.equal(page.data.authorization, null);
+  assert.equal(page.data.items.length, 0);
+  assert.equal(page.data.createMenuOpen, false);
+  assert.equal(page.data.moreFiltersOpen, false);
 });

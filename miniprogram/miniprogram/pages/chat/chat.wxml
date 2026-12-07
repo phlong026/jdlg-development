@@ -12,6 +12,13 @@
     </view>
   </navigation-bar>
 
+  <view class="writing-access-state" wx:if="{{source === 'content-writing' && (writingAuthorizationLoading || !writingAuthorization.allowed)}}">
+    <text class="writing-access-title">{{writingAuthorizationLoading ? '正在确认工作台授权…' : writingAuthorization.title || '工作台暂不可用'}}</text>
+    <text class="writing-access-message" wx:if="{{!writingAuthorizationLoading}}">{{writingAuthorizationMessage || '请联系管理员开通机构授权后使用。'}}</text>
+    <button wx:if="{{!writingAuthorizationLoading && writingLoginRequired}}" bindtap="goWritingLogin">微信登录</button>
+    <button wx:elif="{{!writingAuthorizationLoading}}" bindtap="checkWritingAuthorization">重新检查授权</button>
+  </view>
+  <block wx:else>
   <!-- 选择模式弹窗 -->
   <view class="modal-overlay" wx:if="{{showModeModal}}" bindtap="closeModeModal">
     <view class="modal-content" catchtap="stopPropagation">
@@ -155,6 +162,7 @@
   </view>
 
   <intercept-modal />
+  </block>
 </view>
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

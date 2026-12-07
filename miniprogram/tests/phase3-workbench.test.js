@@ -29,7 +29,7 @@ function loadAPI(responseData = { items: [], next_cursor: 'next-one' }) {
 
 function pageHarness(name, api, wxOverrides = {}) {
   let sequence = 0;
-  api = { mutationKey: prefix => prefix + '-' + (++sequence), ...api };
+  api = { workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }), mutationKey: prefix => prefix + '-' + (++sequence), ...api };
   let definition;
   const source = fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8');
   const wx = Object.assign({
@@ -1135,8 +1135,10 @@ test('article playback falls back to a private download only for same-session re
   assert.equal((await page.loadPrivatePaths([video],selected,2))[0].local_path,'wxfile://'+video.media_id);
   mode=403;
   assert.equal((await page.loadPrivatePaths([video],selected,2))[0].local_path,'');
+  // 403 属于授权类失败：不回退下载之外，编辑器同时回到工作台授权门控，页面代际随之更新。
+  assert.equal(page.data.denied,true);
   mode=0;
-  const pending=page.loadPrivatePaths([video],selected,2);
+  const pending=page.loadPrivatePaths([video],selected,page._epoch);
   await tick(); token='other-session'; finish(new Error('network'));
   assert.equal((await pending)[0].local_path,'');
   assert.deepEqual(downloads,[video.media_id]);

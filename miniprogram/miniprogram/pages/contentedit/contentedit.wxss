@@ -1100,3 +1100,5 @@ button.video-add-card {
 .video-cover-picker-actions button { height: 80rpx; min-height: 80rpx; margin: 0; border-radius: 14rpx; font-size: 27rpx; }
 .video-cover-picker-library { flex: 1; border: 1rpx solid #d6b58e; background: #fffaf3; color: #745532; }
 .video-cover-picker-confirm { flex: 1; }
+
+.workbench-authorization-message { display: block; margin-top: 16rpx; font-size: 26rpx; line-height: 1.6; color: #8c7d70; }

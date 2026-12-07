@@ -51,3 +51,6 @@ button{margin:0;color:inherit}button::after{border:0}
 .collection-stat-card .card-copy{gap:6rpx}
 .collection-stat-card .metrics{gap:6rpx 14rpx}
 .collection-stat-card .visit-time{font-size:24rpx}
+
+.workbench-authorization-line { margin: 0 0 20rpx; padding: 14rpx 18rpx; border-radius: 12rpx; background: #f5ede2; color: #8d6238; font-size: 22rpx; line-height: 1.6; word-break: break-all; }
+.workbench-authorization-message { display: block; margin-top: 14rpx; color: #8c7d70; font-size: 26rpx; line-height: 1.6; }

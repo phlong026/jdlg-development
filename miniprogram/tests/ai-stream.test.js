@@ -30,7 +30,7 @@ function harness(options = {}) {
     Number,
     Uint8Array,
     require(id) {
-      if (id.endsWith('/parameter')) return { generateRequestParams: (...args) => { signs.push(args); return {}; }, paramsToHeaders: () => ({}) };
+      if (id.endsWith('/parameter')) return { generateRequestParams: (...args) => { signs.push(args); return { signedPath: args[2] }; }, paramsToHeaders: value => value };
       if (id.endsWith('/deviceFingerprint')) return { getCachedDeviceFingerprint: () => 'test-device' };
       throw new Error(`unexpected require ${id}`);
     },
@@ -52,7 +52,7 @@ function harness(options = {}) {
     chunkHandler({ data: bytes.buffer });
   };
   return {
-    requests, modals, signs, stream,
+    requests, modals, signs, stream, requestOptions,
     token: value => { token = value; },
     get cancels() { return cancels; },
     get aborts() { return aborts; },
@@ -228,4 +228,13 @@ test('402 keeps the signed billing error and settles exactly once', () => {
   assert.match(h.errors[0].message, /12/);
   assert.match(h.errors[0].message, /3/);
   assert.match(h.errors[0].message, /充值/);
+});
+
+
+test('revoked workbench writing shows the server authorization reason', () => {
+  const h = harness();
+  h.success(403, { code: 403, msg: '机构授权已到期，请联系管理员续期' });
+  assert.equal(h.errors[0].status, 403);
+  assert.equal(h.errors[0].message, '机构授权已到期，请联系管理员续期');
+  assert.deepEqual(h.done, []);
 });

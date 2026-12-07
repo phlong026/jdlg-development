@@ -247,7 +247,8 @@ function openAIStream(options, token, deviceID, path, expectedStones) {
         return;
       }
       if (res.statusCode !== 200) {
-        finish(false, res.data?.msg || `生成失败：${res.statusCode}`, res.statusCode);
+        const message = res.data && typeof res.data === 'object' && res.data.msg;
+        finish(false, message || (res.statusCode === 403 ? '工作台授权已失效，请联系管理员后重试。' : res.statusCode === 401 ? '登录已失效，请重新登录。' : `生成失败：${res.statusCode}`), res.statusCode);
         return;
       }
       processBytes(new Uint8Array(0), true);

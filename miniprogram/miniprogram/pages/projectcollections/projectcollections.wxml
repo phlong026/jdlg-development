@@ -4,7 +4,7 @@
   <navigation-bar title="{{editorMode === 'add' ? '添加内容' : (managing || editorMode === 'preview') ? '合集详情' : editing ? (current ? '编辑合集' : '新建合集') : dragID ? '我的合集' : (pendingItem ? '加入合集' : '内容创作')}}" back="{{true}}" custom-back="{{true}}" bind:back="goBack" background="#fbfaf7" />
   <view class="body">
     <view wx:if="{{loginRequired}}" class="state"><text class="state-title">登录后管理合集</text><button class="primary" bindtap="goLogin">去登录</button></view>
-    <view wx:elif="{{denied}}" class="state"><text class="state-title">暂无内容管理权限</text><button class="secondary" bindtap="retry">重新检查</button></view>
+    <view wx:elif="{{denied}}" class="state"><text class="state-title">设计师工作台暂不可用</text><text>{{error || '请联系管理员重新授权。'}}</text><button class="secondary" bindtap="retry">重新检查授权</button></view>
     <view wx:elif="{{loading}}" class="state">正在加载合集…</view>
     <view wx:elif="{{collectionTab !== 'others' && error && !editing && !quickCreateOpen && !collections.length && !ownerChoices.length}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="retry">重试</button></view>
 

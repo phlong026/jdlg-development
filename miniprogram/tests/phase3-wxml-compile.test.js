@@ -253,7 +253,7 @@ test('content workbench keeps filters mounted while only the authorized list rel
   vm.createContext(context);
   vm.runInContext(result.stdout, context);
   const tree = context.$gwx('./pages/contentworkbench/contentworkbench.wxml')({
-    __profileAccessMounted: true, view: 'studio', loginRequired: false, denied: false, disabled: false,
+    __profileAccessMounted: true, authorization: { allowed: true }, authorizationLoading: false, view: 'studio', loginRequired: false, denied: false, disabled: false,
     loading: true, loadingMore: false, error: '', context: { owner_choices: [
       { owner_id: 'company', display_name: '公司空间' }, { owner_id: 'personal', display_name: '个人空间' },
     ], stones_balance: -1, month_generations: -1 },

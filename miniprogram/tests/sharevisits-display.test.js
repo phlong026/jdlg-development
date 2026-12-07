@@ -5,7 +5,7 @@ const source=()=>fs.readFileSync(path.join(root,'sharevisits.ts'),'utf8').replac
 function runtime(items,stubs){
  stubs=stubs||{};
  let definition;const navigation=[], dialogs=[], toasts=[];
- const apiStub=Object.assign({listMyShares:async()=>({items}),listMyVisitors:async(query)=>({items:(stubs.__visitors||[]).filter(v=>!query.q||(v.nickname||'').includes(query.q))}),listMyContentStats:async()=>({items:[]}),listMyVisitorEntries:async()=>({items:[]})},stubs);
+ const apiStub=Object.assign({workbenchAuthorization:async()=>({allowed:true,status:'active'}),listMyShares:async()=>({items}),listMyVisitors:async(query)=>({items:(stubs.__visitors||[]).filter(v=>!query.q||(v.nickname||'').includes(query.q))}),listMyContentStats:async()=>({items:[]}),listMyVisitorEntries:async()=>({items:[]})},stubs);
  vm.runInNewContext(source(),{Page:o=>definition=o,wx:{getStorageSync:()=> 'login-token',hideShareMenu(){},navigateTo:o=>navigation.push(o.url),showModal:o=>dialogs.push(o),showToast:o=>toasts.push(o)},require:id=>id.endsWith('/visitor-presentation')?require(path.join(root,'visitor-presentation')):apiStub,Promise,Date,Number,String,encodeURIComponent,setTimeout,clearTimeout,console});
  const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
  return {page,navigation,dialogs,toasts};
@@ -141,6 +141,8 @@ test('从指定素材的分享记录打开素材跟踪时用独立的统计范�
  page.onLoad({ tab: 'shares', content_id: 'shared-work', content_version: '2',
   route_key: 'pages/contentreader/contentreader', share_cursor: 'material-scoped-cursor' });
  page._token = 'login-token';
+ // 切换 Tab 只在授权通过后生效（正常由 onShow 核对后写入），这里直接给出已授权状态。
+ page.setData({ authorization: { allowed: true }, authorizationLoading: false });
  page.switchTab({ currentTarget: { dataset: { tab: 'materials' } } });
  assert.equal(requests[0].material_kind, 'content');
  assert.equal(requests[0].content_id, undefined);

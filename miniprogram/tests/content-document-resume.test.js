@@ -12,7 +12,7 @@ function deferred() { let resolve, reject; const promise = new Promise((yes, no)
 function harness(overrides = {}) {
   let definition, chooser, token = 'account-a';
   const calls = [];
-  const api = { uploadWorkbenchMedia: async () => asset, saveContent: async draft => { calls.push(draft); return saved; }, ...overrides };
+  const api = { workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }), uploadWorkbenchMedia: async () => asset, saveContent: async draft => { calls.push(draft); return saved; }, ...overrides };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentedit/contentedit.js'), 'utf8'), {
     Page: value => { definition = value; },
     wx: { getStorageSync: () => token, hideShareMenu() {}, showToast() {}, chooseMessageFile: value => { chooser = value; }, createVideoContext: () => ({ pause() {} }), getWindowInfo: () => ({ windowWidth: 375 }) },

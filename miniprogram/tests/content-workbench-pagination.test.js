@@ -12,6 +12,7 @@ function runtime(overrides = {}) {
   let definition;
   const calls = [], patches = [];
   const api = {
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active' }),
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
     mySharesContext: async () => ({ can_view: true, owners: ['owner-a'] }),
     importCapabilities: async () => ({ enabled: false, platforms: [] }),
@@ -246,3 +247,72 @@ test('unassigned uses its own server cursor, keeps matching cards when tag label
   assert.equal(calls.at(-1).cursor, undefined);
   assert.equal(collectionReads, 0);
 });
+
+for (const statusCode of [401, 403]) {
+  test(`a cover ${statusCode} clears waterfall cards and rejects a pending next page until authorization is rechecked`, async () => {
+    let rejectCover, finishPage, requests = 0;
+    const { page } = runtime({
+      // 这条线的内容封面走 downloadWorkbenchCover，被拒的桩落在它实际调用的接口上。
+      downloadWorkbenchCover: () => new Promise((_resolve, reject) => { rejectCover = reject; }),
+      listContents: async query => {
+        requests += 1;
+        if (query.cursor) return new Promise(resolve => { finishPage = resolve; });
+        if (requests > 1) return { items: [{ content_id: 'renewed', owner_id: 'owner-a' }] };
+        return { items: [{ content_id: 'private', owner_id: 'owner-a', cover: { kind: 'image', media_id: 'private-cover' } }], next_cursor: 'second' };
+      },
+    });
+    await page.load(true);
+    const more = page.loadMore();
+    await tick();
+    rejectCover(Object.assign(new Error('工作台授权已失效'), { statusCode }));
+    await tick();
+    assert.equal(page.data.authorization, null);
+    assert.equal(statusCode === 401 ? page.data.loginRequired : page.data.denied, true);
+    assert.deepEqual(page.data.items, []);
+    assert.deepEqual(page.data.visibleItems, []);
+    assert.deepEqual(page.data.contentGroups, []);
+    finishPage({ items: [{ content_id: 'late-private', owner_id: 'owner-a' }], next_cursor: 'third' });
+    await more;
+    assert.deepEqual(page.data.items, []);
+    assert.equal(page.data.next_cursor, '');
+    await page.retry();
+    assert.equal(page.data.authorization.allowed, true);
+    assert.deepEqual(page.data.items.map(item => item.content_id), ['renewed']);
+  });
+}
+
+for (const failRefresh of [false, true]) {
+  test(`a renewed owner scope clears old cards before its catalog ${failRefresh ? 'fails' : 'arrives'}`, async () => {
+  let scope = ['owner-a', 'owner-b'], finishPage, rejectPage, requests = 0;
+  const { page, calls } = runtime({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: scope }),
+    listContents: async () => {
+      requests += 1;
+      if (requests > 1) return new Promise((resolve, reject) => { finishPage = resolve; rejectPage = reject; });
+      return { items: [{ content_id: 'old-owner', owner_id: 'owner-a' }] };
+    },
+  });
+  page.setData({ ownerFilter: 'owner-a', searchTerm: '庭院', sort: 'page_views' });
+  await page.load(true);
+  scope = ['owner-b'];
+  page.onHide(); page.onShow();
+  await tick();
+  assert.deepEqual(page.data.items, []);
+  assert.deepEqual(page.data.visibleItems, []);
+  assert.deepEqual(page.data.contentGroups, []);
+  assert.deepEqual(page.data.context.owners, ['owner-b']);
+  assert.equal(page.data.ownerFilter, '');
+  assert.deepEqual(calls.at(-1), { limit: 20, sort: 'page_views', content_q: '庭院' });
+  if (failRefresh) rejectPage(new Error('目录暂时无法加载'));
+  else finishPage({ items: [{ content_id: 'new-owner', owner_id: 'owner-b' }] });
+  await tick();
+  assert.deepEqual(page.data.items.map(item => item.content_id), failRefresh ? [] : ['new-owner']);
+  if (failRefresh) {
+    assert.deepEqual(page.data.visibleItems, []);
+    assert.deepEqual(page.data.contentGroups, []);
+    assert.equal(page.data.error, '目录暂时无法加载');
+    assert.equal(page.data.ownerFilter, '');
+    assert.deepEqual(page.data.context.owners, ['owner-b']);
+  }
+  });
+}
