@@ -7,6 +7,7 @@
 - 已登录用户通过 `/phone/bind` 明确绑定时，手机号身份与有效账号资料在同一事务内更新；同时退休该有效账号及最多 5 级合并来源上的其他已验证手机号。其他有效账号占用时保持 `40901`，不按昵称或资料自动合并。
 - 已验证手机号仍挂在 `merged_source` 时，短信登录会先锁完整合并链，再锁手机号身份。仅当有效账号没有已验证手机号时，来源凭据才可迁入；有效账号已有另一已验证号码时，登录与注册路径都返回安全冲突，不能凭旧来源验证码挤掉现用号码。
 - 显式换绑退休的号码不再指向原账号。号码后来由独立用户真实持有并完成短信验证时，按首次注册创建独立账号，不能回到旧号所属账号。
+- 号码没有身份行、却已经挂在某个有效账号上（资料里留着这个号码，或老账号直接拿 `phone_<号码>` 当用户名）时，短信注册返回 `40906` 并拒绝：资料手机号没经过短信验证，不能凭一条验证码把它认领走；也不能另起一个空账号，否则用户「登录成功」却进了一个空号。原账号需先用其他方式登录，再通过 `/phone/bind` 完成验证。已被合并走的 `merged_source` 旧账号不在此列，它们资料里留下的号码按上一条视为已经退下来。
 - 模板下载现有兼容资格仍读取当前账号 `user_profiles.phone`；下载专用微信手机号授权不得自动生成短信登录身份。
 - 绑定号码发生变化时，旧的账号手机号业务联系同意会撤回并递增 revision。`user_provided` 线索保留，`account_bound` 与 `online_only` 按既有可见性规则处理；新号码需要重新明确同意。
 
@@ -22,6 +23,21 @@ FROM user_profiles p
 LEFT JOIN user_identities i
   ON i.identity_type = 'phone' AND i.identity_key = p.phone
 WHERE COALESCE(p.phone, '') <> '' AND i.id IS NULL;
+
+-- 挂在有效账号上却没有任何身份行的号码（资料手机号或历史 phone_ 用户名）：
+-- 部署后用该号码做短信注册会被 40906 拒绝，上线前应逐个确认归属。
+-- 2026-12-07 在生产库执行结果为 0 行。
+SELECT u.id AS user_id, 'profile_phone' AS source
+FROM user_profiles p
+JOIN users u ON u.id = p.user_id
+WHERE COALESCE(u.merge_status, 'normal') <> 'merged_source' AND COALESCE(p.phone, '') <> ''
+  AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.identity_type = 'phone' AND i.identity_key = p.phone)
+UNION ALL
+SELECT u.id, 'legacy_username'
+FROM users u
+WHERE u.user_type = 'miniprogram' AND COALESCE(u.merge_status, 'normal') <> 'merged_source'
+  AND u.username REGEXP '^phone_1[0-9]{10}$'
+  AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.identity_type = 'phone' AND i.identity_key = SUBSTRING(u.username, 7));
 
 -- 同号码的资料账号与已验证身份账号不同：必须人工确认，不自动认领。
 SELECT p.user_id AS profile_user_id,

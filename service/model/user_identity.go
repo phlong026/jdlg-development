@@ -18,6 +18,8 @@ var (
 	ErrMergedIdentityCycle               = errors.New("merged identity cycle detected")
 	ErrMergedIdentityDepth               = errors.New("merged identity chain exceeds limit")
 	ErrMergedIdentityInvalid             = errors.New("merged identity target is invalid")
+	// 号码挂在某个有效账号上却从未做过短信验证：不能靠短信登录把它认领走，也不能另起一个空账号。
+	ErrPhoneIdentityUnverifiedOwner = errors.New("phone is registered on an existing account but never verified")
 )
 
 type UserIdentity struct {
@@ -192,8 +194,15 @@ func (m *UserIdentityModel) RegisterPhoneUser(ctx context.Context, phone, device
 	if identityType != "" && !IsAllowedUserIdentityType(identityType) {
 		return nil, false, errors.New("unsupported identity type")
 	}
+	// 号码没有身份行，但可能已经挂在某个有效账号上（资料里留着，或老账号直接拿号码当用户名）。
+	// 这时不认领，也不另起一个空账号：资料手机号没经过短信验证，认领会带来盗号风险；
+	// 静默新建则让用户「登录成功」却进了一个空号。
+	if err := refuseUnverifiedPhoneOwnerOn(ctx, tx, phone); err != nil {
+		return nil, false, err
+	}
 
-	username := "phone_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	// 用户名总长不超过 32 个字符：按用户名使用的接口（如找回密码）把上限设在 32。
+	username := "phone_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:26]
 	result, err := tx.ExecContext(ctx, "INSERT INTO users(username,password,openid,unionid,user_type,can_withdraw,created_at,updated_at) VALUES (?,'',NULL,NULL,'miniprogram',0,NOW(),NOW())", username)
 	if err != nil {
 		return nil, false, err
@@ -213,6 +222,39 @@ func (m *UserIdentityModel) RegisterPhoneUser(ctx context.Context, phone, device
 	}
 	user, err := NewUserModel(m.DB).GetByID(userID)
 	return user, true, err
+}
+
+// refuseUnverifiedPhoneOwnerOn 在号码没有身份行时调用。号码登记在某个有效账号的资料里，
+// 或被某个有效账号用作历史用户名，都说明它挂在已有账号上却从未验证，应提示先登录原账号再显式绑定。
+// 已被合并走的旧账号不在此列：换绑或合并后退下来的号码就留在它们的资料里，
+// 日后被别人真实持有并完成短信验证时，必须能按新用户注册。
+func refuseUnverifiedPhoneOwnerOn(ctx context.Context, tx *sql.Tx, phone string) error {
+	const effectiveAccount = "COALESCE(u.merge_status, 'normal') <> 'merged_source'"
+	var ownerID int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT p.user_id
+		FROM user_profiles p
+		JOIN users u ON u.id = p.user_id
+		WHERE p.phone = ? AND `+effectiveAccount+`
+		LIMIT 1`, phone).Scan(&ownerID)
+	if err == nil {
+		return ErrPhoneIdentityUnverifiedOwner
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, `
+		SELECT u.id
+		FROM users u
+		WHERE u.username = ? AND `+effectiveAccount+`
+		LIMIT 1`, "phone_"+phone).Scan(&ownerID)
+	if err == nil {
+		return ErrPhoneIdentityUnverifiedOwner
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return nil
 }
 
 func (m *UserIdentityModel) ConfirmPhoneLogin(ctx context.Context, expectedOwnerID int64, phone, deviceID string) (*User, error) {

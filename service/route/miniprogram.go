@@ -314,6 +314,8 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			switch {
 			case errors.Is(err, model.ErrPhoneIdentityVerificationRequired):
 				c.JSON(http.StatusConflict, gin.H{"code": 40902, "msg": "该手机号存在未完成验证的账号绑定，请先使用原账号登录后重新绑定手机号，或联系客服处理"})
+			case errors.Is(err, model.ErrPhoneIdentityUnverifiedOwner):
+				c.JSON(http.StatusConflict, gin.H{"code": 40906, "msg": "该手机号已登记在现有账号上但尚未验证，请用微信登录原账号后绑定手机号，或联系客服处理"})
 			case errors.Is(err, model.ErrPhoneIdentityChanged):
 				c.JSON(http.StatusConflict, gin.H{"code": 40903, "msg": "手机号绑定已发生变化，请重新获取验证码后再试"})
 			case errors.Is(err, model.ErrPhoneIdentityConflict):

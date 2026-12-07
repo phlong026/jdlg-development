@@ -128,42 +128,75 @@ func TestBindPhoneAllowsAnExplicitlyMergedAccountIdentity(t *testing.T) {
 	assertPhoneIdentityState(t, db, 41, "13900000001")
 }
 
-func TestRegisterPhoneUserRollsBackAndRetriesWithoutClaimingAmbiguousLegacyRows(t *testing.T) {
+func TestRegisterPhoneUserRefusesUnverifiedPhoneRegisteredOnEffectiveAccount(t *testing.T) {
 	db := phoneIdentityTestDB(t)
-	phone := "13800000004"
-	if _, err := db.Exec("INSERT INTO users(id,username) VALUES (9,?)", "phone_"+phone); err != nil {
+	legacyPhone, profilePhone, retiredPhone := "13800000004", "13800000006", "13800000007"
+	// 9：老账号，用户名就是 phone_ 加号码，资料里也是这个号码，但从未做过短信验证。
+	// 10：有效账号，只有资料手机号（例如来自下载用的微信手机号授权）。
+	// 11 → 12：已被合并走的旧账号，资料里留着换绑后退下来的号码。
+	if _, err := db.Exec(`
+		INSERT INTO users(id,username,merge_status,merged_to_user_id) VALUES
+		(9,?,'normal',NULL),(10,'u10','normal',NULL),(11,'u11','merged_source',12),(12,'u12','normal',NULL)
+	`, "phone_"+legacyPhone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (9,?)", phone); err != nil {
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (9,?),(10,?),(11,?)", legacyPhone, profilePhone, retiredPhone); err != nil {
 		t.Fatal(err)
 	}
+
+	identities := NewUserIdentityModel(db)
+	// 挂在有效账号上却没验证过的号码：不认领，也不另起一个空账号把人分流过去。
+	for _, phone := range []string{legacyPhone, profilePhone} {
+		if _, isNew, err := identities.RegisterPhoneUser(context.Background(), phone, "device-1", "设计师"); !errors.Is(err, ErrPhoneIdentityUnverifiedOwner) || isNew {
+			t.Fatalf("unverified phone %s registered silently: isNew=%v err=%v", phone, isNew, err)
+		}
+	}
+	var users, legacyIdentities int
+	if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&users); err != nil || users != 4 {
+		t.Fatalf("refused signup changed users: %d %v", users, err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM user_identities WHERE user_id IN (9,10)").Scan(&legacyIdentities); err != nil || legacyIdentities != 0 {
+		t.Fatalf("legacy accounts gained identities: %d %v", legacyIdentities, err)
+	}
+	// 原账号登录后显式绑定，仍然能把号码验证到自己名下。
+	if err := identities.BindPhone(10, profilePhone); err != nil {
+		t.Fatalf("explicit binding by the owner failed: %v", err)
+	}
+	assertPhoneIdentityState(t, db, 10, profilePhone)
+	// 只留在已合并旧账号资料里的号码视为已经退下来，别人真实持有时照常注册。
+	user, isNew, err := identities.RegisterPhoneUser(context.Background(), retiredPhone, "device-2", "乡墅业主")
+	if err != nil || !isNew || user == nil || user.ID == 11 {
+		t.Fatalf("retired phone did not register independently: user=%+v isNew=%v err=%v", user, isNew, err)
+	}
+}
+
+func TestRegisterPhoneUserRollsBackAndRetries(t *testing.T) {
+	db := phoneIdentityTestDB(t)
+	phone := "13800000008"
 	if _, err := db.Exec("CREATE TRIGGER phone_profile_insert_failure BEFORE INSERT ON user_profiles FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture registration failure'"); err != nil {
 		t.Fatal(err)
 	}
 
 	identities := NewUserIdentityModel(db)
-	if _, _, err := identities.RegisterPhoneUser(context.Background(), phone, "device-1", "设计师"); err == nil {
-		t.Fatal("profile failure reported phone signup success")
+	if user, isNew, err := identities.RegisterPhoneUser(context.Background(), phone, "device-1", "设计师"); err == nil || isNew || user != nil {
+		t.Fatalf("profile failure reported phone signup success: user=%+v isNew=%v err=%v", user, isNew, err)
 	}
 	var created int
-	if err := db.QueryRow("SELECT COUNT(*) FROM users WHERE id<>9").Scan(&created); err != nil || created != 0 {
+	if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&created); err != nil || created != 0 {
 		t.Fatalf("failed signup left %d users: %v", created, err)
 	}
 	if _, err := db.Exec("DROP TRIGGER phone_profile_insert_failure"); err != nil {
 		t.Fatal(err)
 	}
 	user, isNew, err := identities.RegisterPhoneUser(context.Background(), phone, "device-1", "设计师")
-	if err != nil || !isNew || user == nil || user.ID == 9 {
+	if err != nil || !isNew || user == nil {
 		t.Fatalf("user=%+v isNew=%v err=%v", user, isNew, err)
 	}
 	assertPhoneIdentityState(t, db, user.ID, phone)
-	var legacyIdentityCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM user_identities WHERE user_id=9").Scan(&legacyIdentityCount); err != nil || legacyIdentityCount != 0 {
-		t.Fatalf("legacy identity count=%d err=%v", legacyIdentityCount, err)
-	}
-	var legacyPhone string
-	if err := db.QueryRow("SELECT phone FROM user_profiles WHERE user_id=9").Scan(&legacyPhone); err != nil || legacyPhone != phone {
-		t.Fatalf("legacy phone=%q err=%v", legacyPhone, err)
+	// 新账号的用户名要能被「按用户名」使用的接口接受（这些接口把用户名上限设为 32 个字符）。
+	var username string
+	if err := db.QueryRow("SELECT username FROM users WHERE id=?", user.ID).Scan(&username); err != nil || len(username) > 32 {
+		t.Fatalf("username=%q len=%d err=%v, want at most 32 characters", username, len(username), err)
 	}
 }
 
