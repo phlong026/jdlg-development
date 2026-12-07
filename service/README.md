@@ -228,6 +228,10 @@ REDIS_PASSWORD=
 WECHAT_APPID=your_appid
 WECHAT_APPSECRET=your_appsecret
 
+# 小程序虚拟支付
+# VIRTUAL_PAY_ADMIN_REFUND_ENABLED 管理端主动退款开关，默认关闭：发起退款会预扣灵石并向微信真实退款，
+# 需先在沙箱走通一笔完整退款再设为 true。关闭不影响微信侧发起的退款回执的收尾。
+
 # 企业客服配置
 ENTERPRISE_WECHAT_SERVICE_PHONE=13959877676
 ENTERPRISE_WECHAT_CUSTOMER_SERVICE_CORP_ID=ww673b3a4edf114110

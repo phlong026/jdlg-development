@@ -3,6 +3,7 @@ package route
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,10 +62,15 @@ func adminRefundFixture(t *testing.T) (VirtualPayDeps, *model.UserOrder, *virtua
 	return deps, order, cash
 }
 
+// adminRefundEnabledConfig 打开管理端主动退款的开关（默认关闭）。
+func adminRefundEnabledConfig() *config.Config {
+	return &config.Config{VirtualPay: config.VirtualPayConfig{AdminRefundEnabled: true}}
+}
+
 func adminRefundCall(t *testing.T, deps VirtualPayDeps, id int64, method, action, body string) (int, map[string]any) {
 	t.Helper()
 	engine := gin.New()
-	RegisterVirtualPayManagementRoutes(engine.Group("/management"), &config.Config{}, deps)
+	RegisterVirtualPayManagementRoutes(engine.Group("/management"), adminRefundEnabledConfig(), deps)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(method, fmt.Sprintf("/management/virtualpay/orders/%d/%s", id, action), bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -74,6 +80,38 @@ func adminRefundCall(t *testing.T, deps VirtualPayDeps, id int64, method, action
 		t.Fatal(err)
 	}
 	return rec.Code, envelope
+}
+
+// 发起退款会预扣灵石并向微信真实退款：整套流程经真实渠道验证之前不开放。
+func TestAdminRefundStaysClosedUntilEnabled(t *testing.T) {
+	deps, order, _ := adminRefundFixture(t)
+	engine := gin.New()
+	RegisterVirtualPayManagementRoutes(engine.Group("/management"), &config.Config{}, deps)
+	for _, call := range []struct{ method, action string }{
+		{http.MethodGet, "refund-preview"}, {http.MethodPost, "refund"},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(call.method, fmt.Sprintf("/management/virtualpay/orders/%d/%s", order.ID, call.action), bytes.NewBufferString("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "尚未开放") {
+			t.Fatalf("%s %s: status=%d body=%s", call.method, call.action, rec.Code, rec.Body.String())
+		}
+	}
+	var status string
+	var stones int64
+	if err := deps.UserOrderModel.DB.QueryRow(`SELECT status FROM user_orders WHERE id=?`, order.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if err := deps.UserOrderModel.DB.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deps.UserOrderModel.GetVirtualPayRefundAttempt(context.Background(), order.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("closed refund must not leave an attempt: %v", err)
+	}
+	if status != "success" || stones != 220 {
+		t.Fatalf("closed refund changed the order: status=%s stones=%d", status, stones)
+	}
 }
 
 func TestAdminRefundHTTPUsesOriginalCashAndSettlesOnlyMatchingReceipt(t *testing.T) {
@@ -207,7 +245,7 @@ func TestAdminRefundSignedSuccessSurvivesSettlementOutageAndLaterFailure(t *test
 	start := callRefundData(t, deps, order.ID, http.MethodPost, "refund", `{"expected_refund_fee_fen":1350}`)
 	id := start["out_refund_no"].(string)
 	keys := enabledOfficialConfig(t)
-	cfg := &config.Config{Wechat: config.WechatConfig{AppID: keys.AppID}, VirtualPay: config.VirtualPayConfig{Enabled: true, MessageToken: keys.CallbackToken, MessageEncodingAESKey: keys.EncodingAESKey}}
+	cfg := &config.Config{Wechat: config.WechatConfig{AppID: keys.AppID}, VirtualPay: config.VirtualPayConfig{Enabled: true, AdminRefundEnabled: true, MessageToken: keys.CallbackToken, MessageEncodingAESKey: keys.EncodingAESKey}}
 	router := gin.New()
 	RegisterWXMsgRoutes(router.Group("/api/v1"), cfg, deps)
 	RegisterVirtualPayManagementRoutes(router.Group("/management"), cfg, deps)

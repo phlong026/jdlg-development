@@ -106,7 +106,7 @@ func TestAdminRefundProcessingRetryReusesExactRequestOnce(t *testing.T) {
 	for range 2 {
 		go func() {
 			start.Wait()
-			result, err := refundVirtualPayRechargeOrder(context.Background(), &config.Config{}, deps, order.ID, input)
+			result, err := refundVirtualPayRechargeOrder(context.Background(), adminRefundEnabledConfig(), deps, order.ID, input)
 			results <- result
 			errs <- err
 		}()

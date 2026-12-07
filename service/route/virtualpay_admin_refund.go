@@ -150,7 +150,19 @@ func adminRefundResult(a *model.VirtualPayRefundAttempt) (*virtualPayRefundResul
 	return result, nil
 }
 
+// 管理端主动退款默认不开放：发起退款会预扣灵石并向微信真实退款，整套流程
+// 要先在真实渠道验证。微信侧发起的退款回执照常收尾，不受此开关影响。
+func requireAdminRefundEnabled(cfg *config.Config) error {
+	if cfg == nil || !cfg.VirtualPay.AdminRefundEnabled {
+		return errVirtualPayRefundBadRequest("主动退款功能尚未开放")
+	}
+	return nil
+}
+
 func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, orderID int64, input adminRefundInput) (*virtualPayRefundResult, error) {
+	if err := requireAdminRefundEnabled(cfg); err != nil {
+		return nil, err
+	}
 	if deps.UserOrderModel == nil || deps.UserModel == nil {
 		return nil, errors.New("虚拟支付退款服务未初始化")
 	}

@@ -406,6 +406,9 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 
 // buildVirtualPayRefundPreview 组装退款影响预览（T8）。
 func buildVirtualPayRefundPreview(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, orderID int64) (gin.H, error) {
+	if err := requireAdminRefundEnabled(cfg); err != nil {
+		return nil, err
+	}
 	if deps.UserOrderModel == nil || deps.UserModel == nil {
 		return nil, errors.New("虚拟支付退款服务未初始化")
 	}
