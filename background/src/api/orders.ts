@@ -175,12 +175,14 @@ export const refundVirtualPayOrder = async (
     id: string,
     reason: string | undefined,
     expectedRefundFeeFen: number,
-    expectedRefundId?: string,
+    previousRefundId?: string,
 ) => {
     const res = await post<VirtualPayRefundResult>(API_ENDPOINTS.ORDERS.VIRTUAL_PAY_REFUND(id), {
         reason: reason || '',
         expected_refund_fee_fen: expectedRefundFeeFen,
-        ...(expectedRefundId ? { expected_refund_id: expectedRefundId } : {}),
+        // 上一张退款单被微信拒绝后重新申请：带上它的单号，后端才会另起一张新退款单。
+        // expected_refund_id 只用于重试原退款单，发错字段后端会把旧结果原样返回。
+        ...(previousRefundId ? { previous_refund_id: previousRefundId } : {}),
     });
     return res.data!;
 };
