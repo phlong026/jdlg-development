@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	mysql "github.com/go-sql-driver/mysql"
@@ -105,6 +106,50 @@ func TestBindPhoneRejectsIdentityOwnedByAnotherUser(t *testing.T) {
 	err := NewUserIdentityModel(db).BindPhone(41, "13900000001")
 	if err == nil {
 		t.Fatal("phone owned by another user was reassigned")
+	}
+	assertPhoneIdentityState(t, db, 41, "13800000001")
+	assertPhoneIdentityState(t, db, 42, "13900000001")
+}
+
+// 绑定与短信登录同时命中同一个已归属号码：两条路径必须按相同顺序加锁（先账号、后身份行）。
+// 顺序不一致时登录等身份行、绑定等账号行，会被数据库判成死锁，其中一方拿到回滚错误。
+func TestBindPhoneAndLoginOnTheSameOwnedPhoneDoNotDeadlock(t *testing.T) {
+	db := phoneIdentityTestDB(t)
+	if _, err := db.Exec("INSERT INTO users(id,username,password) VALUES (41,'u41',''),(42,'u42','')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,'13800000001'),(42,'13900000001')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (41,'phone','13800000001',NOW()),(42,'phone','13900000001',NOW())"); err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(8)
+
+	identities := NewUserIdentityModel(db)
+	for attempt := 0; attempt < 150; attempt++ {
+		start := make(chan struct{})
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[0] = identities.BindPhone(42, "13800000001")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, errs[1] = identities.ConfirmPhoneLogin(context.Background(), 41, "13800000001", "device-1")
+		}()
+		close(start)
+		wg.Wait()
+		if !errors.Is(errs[0], ErrPhoneIdentityConflict) {
+			t.Fatalf("attempt %d: bind err=%v, want ErrPhoneIdentityConflict", attempt, errs[0])
+		}
+		if errs[1] != nil {
+			t.Fatalf("attempt %d: login err=%v", attempt, errs[1])
+		}
 	}
 	assertPhoneIdentityState(t, db, 41, "13800000001")
 	assertPhoneIdentityState(t, db, 42, "13900000001")

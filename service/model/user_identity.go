@@ -83,23 +83,38 @@ func (m *UserIdentityModel) BindPhone(userID int64, phone string) error {
 		return fmt.Errorf("解析账号失败: %w", err)
 	}
 
+	// 号码若已有归属：先无锁读出归属账号、锁它的账号链，再锁身份行。顺序与短信登录路径
+	// （先账号行、后身份行）一致，同一号码的绑定与登录同时进行时才不会互相等待。
 	var existingIdentityID, existingUserID int64
 	err = tx.QueryRowContext(ctx,
-		"SELECT id, user_id FROM user_identities WHERE identity_type = 'phone' AND identity_key = ? FOR UPDATE",
+		"SELECT id, user_id FROM user_identities WHERE identity_type = 'phone' AND identity_key = ?",
 		phone,
 	).Scan(&existingIdentityID, &existingUserID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("检查手机号归属失败: %w", err)
 	}
+	var existingEffectiveUserID int64
 	if err == nil {
-		existingEffectiveUserID, resolveErr := resolveMergedUserIDOn(ctx, tx, existingUserID)
-		if resolveErr != nil {
-			return fmt.Errorf("解析手机号归属失败: %w", resolveErr)
-		}
-		if existingEffectiveUserID != effectiveUserID {
-			return ErrPhoneIdentityConflict
+		if existingEffectiveUserID, err = resolveMergedUserIDOn(ctx, tx, existingUserID); err != nil {
+			return fmt.Errorf("解析手机号归属失败: %w", err)
 		}
 	}
+	var lockedIdentityID, lockedUserID int64
+	err = tx.QueryRowContext(ctx,
+		"SELECT id, user_id FROM user_identities WHERE identity_type = 'phone' AND identity_key = ? FOR UPDATE",
+		phone,
+	).Scan(&lockedIdentityID, &lockedUserID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("检查手机号归属失败: %w", err)
+	}
+	if err == nil && (lockedIdentityID != existingIdentityID || lockedUserID != existingUserID) {
+		// 加锁期间归属变了（被换绑，或别的账号刚占了位）：让用户重新获取验证码再试。
+		return ErrPhoneIdentityChanged
+	}
+	if lockedUserID > 0 && existingEffectiveUserID != effectiveUserID {
+		return ErrPhoneIdentityConflict
+	}
+	existingIdentityID = lockedIdentityID
 	accountUserIDs, err := mergedAccountUserIDsOn(ctx, tx, effectiveUserID)
 	if err != nil {
 		return fmt.Errorf("读取合并账号范围失败: %w", err)
