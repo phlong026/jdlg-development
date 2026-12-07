@@ -69,7 +69,7 @@ const initialMovePicker = () => ({
 const initial = () => ({
   ...initialCandidates(),
   ...initialMovePicker(),
-  loading: false, loadingMore: false, busy: false, loginRequired: false, denied: false,
+  loading: false, loadingMore: false, busy: false, loginRequired: false, denied: false, gestureHint: false,
   error: '', notice: '', collections: [], directoryRows: [], workTargets: [], workDragTargets: [], workPicker: null, filingWork: false, workDragKey: '', workTargetID: '', workDragTitle: '', nextCursor: '', editing: false, managing: false,
   collectionSearch: '', collectionSearchOpen: false, collectionFiltersOpen: false, collectionSortLabels: ['手动顺序', '最近更新'], collectionSortIndex: 0, withdrawnOnly: false, revokedCount: 0, expandedCollectionIDs: [], teamShareBusyID: '', managementCollection: null, managementChildren: [], managementFolderRows: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '',
   collectionTab: 'mine', discoverItems: [], discoverCursor: '', discoverLoaded: false, discoverLoading: false,
@@ -539,6 +539,7 @@ Page({
     this.setData({ collectionTab: tab, discoverFiltersOpen: false, discoverLoading: false, copyingCollectionID: '', discoverCopyError: '' },
       tab === 'mine' ? () => this.hydrateDirectoryCovers() : undefined);
     if (tab === 'others') return this.refreshDiscover();
+    this.refreshGestureHint();
   },
   discoveryReset(organizationID = '', preserveSelection = false, pickerOpen = false) {
     this._discoverRequest = null; this._discoverMemberRequest = null;
@@ -863,6 +864,7 @@ Page({
   },
   rebuildCollectionTree() {
     this.setData(this.directoryStateFor(this.data.collections), () => this.hydrateDirectoryCovers());
+    this.refreshGestureHint();
   },
   changeCollectionSort(event) {
     const index = Number(event.detail.value);
@@ -1438,6 +1440,7 @@ Page({
       const collections = this.folderSummaries(page.items || []);
       // 目录与拖拽写入的收尾放在同一次更新里落地，列表不会先回到旧位置再跳到新位置。
       this.setData({ collections, nextCursor: '', ...this.directoryStateFor(collections), ...settlePatch }, () => this.hydrateDirectoryCovers());
+      this.refreshGestureHint();
     } catch (error) {
       if (this.currentRequest(epoch) && !this.authorizationFailure(error)) this.setData({ error: error.message || '合集加载失败' });
     } finally {
@@ -1502,6 +1505,19 @@ Page({
     this._collectionSwipeTap = { id, until: Date.now() + 400 };
     if (this.data.pendingItem || this.data.busy) return;
     this.openCollectionMore({ currentTarget: { dataset: { id } } });
+    this.dismissGestureHint();
+  },
+  // The right swipe has no visual affordance, so a one-time hint carries the discovery.
+  // Using the gesture or tapping the hint's close retires it for the account's device.
+  gestureHintVisible() {
+    if (String(wx.getStorageSync('collection_gesture_hint') || '') === 'dismissed') return false;
+    return !this.data.dragID && this.data.collectionTab !== 'others' && !this.data.pendingItem &&
+      !this.data.editing && !this.data.managing && (this.data.directoryRows || []).length > 0;
+  },
+  refreshGestureHint() { this.setData({ gestureHint: this.gestureHintVisible() }); },
+  dismissGestureHint() {
+    try { wx.setStorageSync('collection_gesture_hint', 'dismissed'); } catch (_) { /* 存储不可用时仅本次隐藏 */ }
+    this.setData({ gestureHint: false });
   },
   startCollectionDrag(event) {
     const id = event.currentTarget.dataset.id;

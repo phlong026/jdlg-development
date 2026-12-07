@@ -17,6 +17,7 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
   const selectorQueries = [], pageScrolls = [];
   const wx = {
     getStorageSync: key => storage[key] || '',
+    setStorageSync: (key, value) => { storage[key] = value; },
     hideShareMenu() {},
     showShareMenu() {},
     navigateTo: options => { navigations.push(options.url); if(options.success) options.success(); },
@@ -2496,3 +2497,45 @@ for (const statusCode of [401, 403]) {
   });
 }
 
+
+test('swipe hint appears with the directory until dismissed once, and stays retired afterwards', async () => {
+  const row = { collection_id: 'root-a', title: '主合集', parent_id: '', owner_id: 'owner-a', revision: 1, status: 'draft' };
+  const api = {
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [] }),
+    listCollections: async () => ({ items: [row] }),
+  };
+  const { page, storage } = pageRuntime(api);
+  page.onShow(); await tick(); await tick();
+  assert.equal(page.data.gestureHint, true, '首次进入有合集的列表时提示右滑手势');
+
+  page.dismissGestureHint();
+  assert.equal(page.data.gestureHint, false);
+  assert.equal(storage.collection_gesture_hint, 'dismissed');
+
+  await page.loadHome(page.epoch);
+  assert.equal(page.data.gestureHint, false, '已手动关闭后不再出现');
+
+  delete storage.collection_gesture_hint;
+  await page.loadHome(page.epoch);
+  assert.equal(page.data.gestureHint, true, '清掉标记后（新设备/新会话）恢复提示');
+});
+
+test('a successful right swipe opens the row menu and retires the hint for good', () => {
+  const row = { collection_id: 'root-a', title: '主合集', parent_id: '', owner_id: 'owner-a', revision: 1, status: 'draft' };
+  const { page, storage, actionSheets } = pageRuntime({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [] }),
+    listCollections: async () => ({ items: [row] }),
+  });
+  page.visible = true; page.epoch = 1; page.account = 'designer-session';
+  page.setData({ gestureHint: true, collections: [row] });
+
+  page.startCollectionSwipe({ touches: [{ identifier: 1, clientX: 10, clientY: 100 }], currentTarget: { dataset: { id: 'root-a' } } });
+  page.endCollectionSwipe({ changedTouches: [{ identifier: 1, clientX: 90, clientY: 102 }], currentTarget: { dataset: { id: 'root-a' } } });
+  assert.equal(actionSheets.length, 1, '右滑打开行管理菜单');
+  assert.equal(page.data.gestureHint, false, '用过一次手势提示即退役');
+  assert.equal(storage.collection_gesture_hint, 'dismissed');
+
+  page.startCollectionSwipe({ touches: [{ identifier: 2, clientX: 90, clientY: 100 }], currentTarget: { dataset: { id: 'root-a' } } });
+  page.endCollectionSwipe({ changedTouches: [{ identifier: 2, clientX: 10, clientY: 102 }], currentTarget: { dataset: { id: 'root-a' } } });
+  assert.equal(actionSheets.length, 1, '左滑不打开菜单');
+});

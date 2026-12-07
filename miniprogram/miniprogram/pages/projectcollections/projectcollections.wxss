@@ -345,3 +345,6 @@ button.load-more { width: 100%; }
 .tree-row .team-share-switch[disabled] { opacity: .55; }
 .team-share-label { display: block; width: 100%; font-size: 21rpx; line-height: 38rpx; text-align: center; }
 .team-share-inherited { color: #8b7d70; font-size: 21rpx; line-height: 38rpx; white-space: nowrap; }
+.gesture-hint { display: flex; align-items: center; gap: 14rpx; margin-top: 18rpx; padding: 14rpx 20rpx; background: #f4efe6; border-radius: 14rpx; }
+.gesture-hint text { flex: 1; min-width: 0; color: #7b6d5f; font-size: 24rpx; line-height: 1.5; }
+.gesture-hint button { flex: none; margin: 0; padding: 0; background: transparent; color: #98652e; font-size: 24rpx; line-height: 1.5; }
