@@ -12,12 +12,23 @@ import (
 const (
 	maxDrawSourceOutputEdge   = 16384
 	maxDrawSourceOutputPixels = 16 << 20
+	// The limit for upstream results only guards against runaway images, so it
+	// must not reuse the output canvas limit: gemini's 4K 16:9 result is 5504×3072,
+	// just above that limit, and rejecting it discarded paid-for results.
+	// 32<<20 is 8192×4096, about twice the largest 4K result seen.
+	maxDrawGeneratedImagePixels = 32 << 20
 )
 
 func validDrawSourceOutputSize(width, height int) bool {
 	return width > 0 && height > 0 &&
 		width <= maxDrawSourceOutputEdge && height <= maxDrawSourceOutputEdge &&
 		width*height <= maxDrawSourceOutputPixels
+}
+
+func validDrawGeneratedImageSize(width, height int) bool {
+	return width > 0 && height > 0 &&
+		width <= maxDrawSourceOutputEdge && height <= maxDrawSourceOutputEdge &&
+		width*height <= maxDrawGeneratedImagePixels
 }
 
 // normalizeDrawOutput preserves matching images. Explicit dimensions can require
@@ -30,7 +41,7 @@ func normalizeDrawOutput(data []byte, targetWidth, targetHeight int, exactSize b
 	if err != nil {
 		return nil, fmt.Errorf("无法读取生成图片的尺寸: %w", err)
 	}
-	if !validDrawSourceOutputSize(header.Width, header.Height) {
+	if !validDrawGeneratedImageSize(header.Width, header.Height) {
 		return nil, fmt.Errorf("生成图片尺寸超出限制: %d×%d", header.Width, header.Height)
 	}
 

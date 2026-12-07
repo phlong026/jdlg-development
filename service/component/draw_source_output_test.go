@@ -10,6 +10,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"strings"
 	"testing"
 )
 
@@ -78,13 +79,60 @@ func TestNormalizeDrawSourceOutputFitsWithoutCropping(t *testing.T) {
 	}
 }
 
+func TestNormalizeDrawOutputKeepsUpstream4KImage(t *testing.T) {
+	// Production 2026-12-07: gemini's 4K 16:9 result is 5504×3072, 0.78% above the
+	// old limit. Three paid-for results were discarded and the task fell through
+	// to the third-choice model.
+	const width, height, targetWidth, targetHeight = 5504, 3072, 5000, 2797
+	red := color.RGBA{R: 240, A: 255}
+	blue := color.RGBA{B: 240, A: 255}
+	source := image.NewRGBA(image.Rect(0, 0, width, height))
+	draw.Draw(source, image.Rect(0, 0, width/2, height), image.NewUniform(red), image.Point{}, draw.Src)
+	draw.Draw(source, image.Rect(width/2, 0, width, height), image.NewUniform(blue), image.Point{}, draw.Src)
+
+	normalized, err := normalizeDrawOutput(encodeDrawSourceFixture(t, source, true), targetWidth, targetHeight, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := jpeg.Decode(bytes.NewReader(normalized))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Bounds() != image.Rect(0, 0, targetWidth, targetHeight) {
+		t.Fatalf("output dimensions = %v, want %d×%d", result.Bounds(), targetWidth, targetHeight)
+	}
+	assertDrawSourcePixel(t, result, image.Pt(100, targetHeight/2), red)
+	assertDrawSourcePixel(t, result, image.Pt(targetWidth-100, targetHeight/2), blue)
+	// 16:9 is slightly wider than 5000:2797, so fitting leaves a white band at the top and bottom.
+	assertDrawSourcePixel(t, result, image.Pt(targetWidth/2, 0), color.RGBA{R: 255, G: 255, B: 255, A: 255})
+}
+
+func TestValidDrawGeneratedImageSizeOnlyRejectsRunawayImages(t *testing.T) {
+	const limit = 32 << 20
+	for _, size := range []image.Point{
+		image.Pt(5504, 3072), image.Pt(8192, 4096), image.Pt(16384, 2048),
+	} {
+		if size.X*size.Y > limit || !validDrawGeneratedImageSize(size.X, size.Y) {
+			t.Errorf("%dx%d is within the limit and must be accepted", size.X, size.Y)
+		}
+	}
+	for _, size := range []image.Point{
+		image.Pt(8193, 4096), image.Pt(16385, 1), image.Pt(0, 16), image.Pt(16, -1),
+	} {
+		if validDrawGeneratedImageSize(size.X, size.Y) {
+			t.Errorf("%dx%d must stay rejected", size.X, size.Y)
+		}
+	}
+}
+
 func TestNormalizeDrawSourceOutputRejectsInvalidDimensionsOrData(t *testing.T) {
 	valid := encodeDrawSourceFixture(t, image.NewRGBA(image.Rect(0, 0, 16, 16)), false)
 	oversized := append([]byte(nil), valid...)
-	binary.BigEndian.PutUint32(oversized[16:20], 4097)
-	binary.BigEndian.PutUint32(oversized[20:24], 4097)
+	// 5793² is just above the generated-image limit; ordinary sizes such as 4097² are now accepted.
+	binary.BigEndian.PutUint32(oversized[16:20], 5793)
+	binary.BigEndian.PutUint32(oversized[20:24], 5793)
 	binary.BigEndian.PutUint32(oversized[29:33], crc32.ChecksumIEEE(oversized[12:29]))
-	if config, _, err := image.DecodeConfig(bytes.NewReader(oversized)); err != nil || config.Width != 4097 || config.Height != 4097 {
+	if config, _, err := image.DecodeConfig(bytes.NewReader(oversized)); err != nil || config.Width != 5793 || config.Height != 5793 {
 		t.Fatalf("oversized fixture header invalid: %+v, %v", config, err)
 	}
 	truncated := valid[:len(valid)-12]
@@ -108,6 +156,10 @@ func TestNormalizeDrawSourceOutputRejectsInvalidDimensionsOrData(t *testing.T) {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+	// The forged header must trip the size limit itself, not fail later while decoding.
+	if _, err := normalizeDrawOutput(oversized, 32, 32, false); err == nil || !strings.Contains(err.Error(), "生成图片尺寸超出限制") {
+		t.Fatalf("oversized upstream image was not rejected by the size limit: %v", err)
 	}
 }
 
