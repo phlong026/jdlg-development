@@ -1135,6 +1135,56 @@ func TestProjectNoteViewRecordsIdentifiedViewerWithoutCreatingReceipt(t *testing
 	}
 }
 
+// 原笔记删除后固定快照仍可读、仍可登记具名查看，但收件对象已随笔记退场，
+// 不得再宣称或排队一条无法送达的提醒。
+func TestArchivedProjectNoteViewKeepsFactWithoutQueuingUndeliverableNotice(t *testing.T) {	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, version, share := seedProjectNote(t, s, designer, 101)
+	s.NoticeRules.BrowseEnabled = true
+	if _, err := s.ProjectNoteDelete(ctx, designer, note.ID, note.Revision); err != nil {
+		t.Fatal(err)
+	}
+	shown, err := s.ProjectNoteReadShare(ctx, share.Token, 101)
+	if err != nil || shown.Version.ID != version.ID {
+		t.Fatalf("archived version unreadable: %v", err)
+	}
+	view, err := s.ProjectNoteViewShare(ctx, share.Token, 101, version.ID, "archived-view-test", true)
+	if err != nil || !view.Recorded {
+		t.Fatalf("archived view fact missing: %+v %v", view, err)
+	}
+	if view.Notify {
+		t.Fatal("archived snapshot view advertised a notification")
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	if _, found := rows["notice_event:archived-view-test"]; found {
+		t.Fatal("created a queue row for a reminder that cannot be delivered")
+	}
+}
+
+// 归档后的固定快照保留阅读，但不再接受新的主动阅读回执：客户无法对一份
+// 已退场的管理对象「确认已读」，已确认的历史回执不受影响。
+func TestProjectNoteArchivedSnapshotRemainsReadableWithoutNewReceipt(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, version, share := seedProjectNote(t, s, designer, 101)
+	s.NoticeRules.BrowseEnabled = true
+	if _, err := s.ProjectNoteDelete(ctx, designer, note.ID, note.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if shown, err := s.ProjectNoteReadShare(ctx, share.Token, 101); err != nil || shown.Version.ID != version.ID {
+		t.Fatalf("fixed archive cannot be read: %v", err)
+	}
+	if _, err := s.ProjectNoteOpenShare(ctx, share.Token, 101, "archive-receipt-blocked"); trackingStatus(err) != 410 {
+		t.Errorf("archived note accepted new receipt: %v", err)
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	for _, kind := range []string{projectNoteOpenKind, "notice_event"} {
+		if _, ok := rows[kind+":archive-receipt-blocked"]; ok {
+			t.Errorf("archived note wrote %s", kind)
+		}
+	}
+}
+
 func TestProjectNoteViewNoticeIsAtomicAndEligibilityRechecksShare(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)

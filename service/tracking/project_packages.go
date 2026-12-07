@@ -935,3 +935,18 @@ func (s *Service) ProjectPackageGetHistory(ctx context.Context, scope Scope, pro
 	})
 	return out, err
 }
+
+// projectPackageReceiptActive reports whether one fixed package version can
+// still carry new receipts and reminders. The version's note may have been
+// retired after delivery; the historical snapshot stays readable, but its
+// management target is gone, so nothing new may be raised against it.
+func projectPackageReceiptActive(r Repository, projectID, versionID string) (bool, error) {
+	version, err := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, versionID, "固定版本不存在")
+	if projectNoteMissing(err) {
+		return false, nil
+	}
+	if err != nil || version.ProjectID != projectID {
+		return false, err
+	}
+	return projectNoteReminderActive(r, version.NoteID)
+}

@@ -1715,6 +1715,15 @@ func (s *Service) ProjectNoteOpenShareWithVersionAndIdentity(ctx context.Context
 		}
 		now := s.Now().UTC()
 		out = ProjectNoteOpenFact{ID: eventID, ProjectID: view.Project.ID, NoteID: view.Version.NoteID, VersionID: view.Version.ID, ShareID: view.Share.ID, ActorID: actor, OperationID: operation.OperationID, ActualSharerID: stored.SharerID, Notify: actor != stored.SharerID, OpenedAt: now}
+		// 原笔记退场后固定快照仍可读，但不再接受新的主动回执，也不为它排队提醒；
+		// 已提交的历史回执不受影响。
+		if out.Notify {
+			if active, err := projectNoteReminderActive(r, out.NoteID); err != nil {
+				return err
+			} else if !active {
+				return fail(410, "当前方案无法发送阅读回执")
+			}
+		}
 		if err = r.Insert(projectNoteRecord(projectNoteOpenKind, eventID, view.Project.Owner, now, out, projectNoteActorKey(actor), "", view.Version.ID, view.Share.ID)); err != nil {
 			return err
 		}
@@ -1958,6 +1967,10 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 		if delivery.Revoked || !s.Now().Before(delivery.ExpiresAt) || delivery.SharerID != recipient || delivery.ProjectID != projectID || !projectPackageHasVersion(delivery.Items, versionID) {
 			return false, "", nil
 		}
+		// 版本的原笔记退场后，历史快照仍可读，但它的提醒对象已随之退场。
+		if active, err := projectPackageReceiptActive(r, projectID, versionID); !active {
+			return false, "", err
+		}
 	default:
 		return false, "", err
 	}
@@ -1974,6 +1987,17 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 func projectNoteMissing(err error) bool {
 	var missing *Error
 	return errors.As(err, &missing) && missing.Status == 404
+}
+
+// projectNoteReminderActive reports whether a note can still receive reminder
+// projections. A deleted note keeps its frozen snapshots readable but has no
+// active management target, so its reminders stop without failing the read.
+func projectNoteReminderActive(r Repository, noteID string) (bool, error) {
+	err := projectNoteRequireActive(r, noteID)
+	if projectNoteMissing(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // projectNoteNoticeProjectOpen rechecks that the project still belongs to the
