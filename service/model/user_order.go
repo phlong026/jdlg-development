@@ -587,11 +587,12 @@ func (m *UserOrderModel) MarkVirtualPayProviderTerminal(orderNo string) (bool, e
 
 // MarkRechargeSettlementReview durably blocks every automatic fulfillment
 // path after contradictory provider evidence or an ambiguous historical state.
+// A cancelled order belongs here too: its attested payment can still arrive.
 func (m *UserOrderModel) MarkRechargeSettlementReview(orderNo string) (bool, error) {
 	result, err := m.DB.Exec(
 		`UPDATE user_orders SET settlement_version = ?
 		 WHERE order_no = ? AND type = 'recharge'
-		   AND status IN ('pending', 'failed', 'delivering', 'success')
+		   AND status IN ('pending', 'failed', 'cancelled', 'delivering', 'success')
 		   AND COALESCE(settlement_version, 0) NOT IN (?, ?, ?)`,
 		RechargeSettlementVersionManualReview, orderNo,
 		RechargeSettlementVersionAtomic, RechargeSettlementVersionLegacyVerified, RechargeSettlementVersionManualReview,

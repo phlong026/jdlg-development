@@ -704,3 +704,93 @@ func TestSettleRechargeOrderTreatsWrongLedgerAsAmbiguousEvidence(t *testing.T) {
 		t.Fatalf("ambiguous wrong ledger caused credit: %d", stones)
 	}
 }
+
+// A reader can cancel a pending recharge that WeChat has already been paid
+// for, because the payment notice arrives late. The attested payment must
+// still be honoured, exactly as for a locally timed-out order.
+func TestSettleRechargeOrderHonoursAttestedPaymentForACancelledOrder(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "pay-cancelled", "cancelled", "recharge", "virtualpay")
+	if _, err := db.Exec(`INSERT INTO membership_plans(plan_code,title,recharge_amount_fen,duration_days) VALUES('month','月卡',1000,30)`); err != nil {
+		t.Fatal(err)
+	}
+
+	input := RechargeSettlementInput{OrderNo: "pay-cancelled", PayChannel: "virtualpay", AmountFen: 1000, SceneDesc: "虚拟支付充值", AllowFailed: true}
+	result, err := SettleRechargeOrder(db, input, time.Date(2026, 12, 8, 5, 0, 0, 0, time.Local))
+	if err != nil || !result.Settled {
+		t.Fatalf("cancelled settlement: result=%+v err=%v", result, err)
+	}
+	result, err = SettleRechargeOrder(db, input, time.Date(2026, 12, 8, 5, 1, 0, 0, time.Local))
+	if err != nil || !result.AlreadySettled {
+		t.Fatalf("duplicate settlement: result=%+v err=%v", result, err)
+	}
+
+	var stones, ledgerCount, memberCount int64
+	var status string
+	var version int
+	if err := db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM stone_records WHERE remark='pay-cancelled' AND type='recharge' AND amount=100`).Scan(&ledgerCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM user_memberships WHERE user_id=41 AND source_order_no='pay-cancelled'`).Scan(&memberCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT status, settlement_version FROM user_orders WHERE order_no='pay-cancelled'`).Scan(&status, &version); err != nil {
+		t.Fatal(err)
+	}
+	if stones != 110 || ledgerCount != 1 || memberCount != 1 || status != "success" || version != RechargeSettlementVersionAtomic {
+		t.Fatalf("inconsistent settlement: stones=%d ledger=%d membership=%d status=%q version=%d", stones, ledgerCount, memberCount, status, version)
+	}
+}
+
+// A cancelled order from before the atomic flow has no trustworthy history:
+// its attested payment goes to manual review like any other empty historical
+// row instead of failing as an unknown terminal state.
+func TestSettleRechargeOrderSendsACancelledLegacyOrderToReview(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "legacy-cancelled", "cancelled", "recharge", "wechatpay")
+	if _, err := db.Exec(`UPDATE user_orders SET settlement_version=0 WHERE order_no='legacy-cancelled'`); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "legacy-cancelled", PayChannel: "wechatpay", AmountFen: 1000, AllowFailed: true}, time.Now())
+	if !errors.Is(err, ErrRechargeSettlementRequiresReview) {
+		t.Fatalf("cancelled legacy order without evidence should require review, got %v", err)
+	}
+	var version int
+	var stones int64
+	if err := db.QueryRow(`SELECT settlement_version FROM user_orders WHERE order_no='legacy-cancelled'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones); err != nil {
+		t.Fatal(err)
+	}
+	if version != RechargeSettlementVersionManualReview || stones != 10 {
+		t.Fatalf("review marker=%d stones=%d", version, stones)
+	}
+}
+
+// A receipt that contradicts a cancelled order cannot be credited. It must
+// still leave the review marker behind, or the payment leaves no trace.
+func TestMarkRechargeSettlementReviewFlagsACancelledOrder(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "cancel-inconsistent", "cancelled", "recharge", "virtualpay")
+
+	changed, err := (&UserOrderModel{DB: db}).MarkRechargeSettlementReview("cancel-inconsistent")
+	if err != nil || !changed {
+		t.Fatalf("cancelled order was not flagged: changed=%v err=%v", changed, err)
+	}
+	var version int
+	var status string
+	if err := db.QueryRow(`SELECT status, settlement_version FROM user_orders WHERE order_no='cancel-inconsistent'`).Scan(&status, &version); err != nil {
+		t.Fatal(err)
+	}
+	if status != "cancelled" || version != RechargeSettlementVersionManualReview {
+		t.Fatalf("status=%q version=%d", status, version)
+	}
+}
