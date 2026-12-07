@@ -87,6 +87,12 @@ func (s *Service) IssueWechatIdentity(ctx context.Context, in WechatIdentityInpu
 		}
 		return WechatIdentity{}, ErrUnavailable
 	}
+	if !s.Config.Enabled || ctx.Err() != nil {
+		return WechatIdentity{}, ErrUnavailable
+	}
+	if in.Consent != s.Config.ConsentVersion {
+		return WechatIdentity{}, fail(400, "访问分析选择已变更")
+	}
 	principal := s.wechatPrincipal(openID)
 	if principal == "" {
 		return WechatIdentity{}, ErrUnavailable
@@ -141,6 +147,9 @@ var wechatClaimTimeout = 3 * time.Second
 // session, never as an alias of a device key. A session already linked to an
 // account is left alone, and a deleted account is never repopulated.
 func (s *Service) ClaimWechatIdentity(ctx context.Context, openID string, account int64) error {
+	if !s.Config.Enabled {
+		return nil
+	}
 	principal := s.wechatPrincipal(openID)
 	if principal == "" || account <= 0 {
 		return nil
