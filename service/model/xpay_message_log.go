@@ -65,13 +65,19 @@ CREATE TABLE IF NOT EXISTS xpay_message_logs (
   out_trade_no VARCHAR(64) NOT NULL COMMENT '商户订单号',
   raw_payload MEDIUMTEXT NULL COMMENT '原始推送内容(已解密)',
   processed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已处理',
+  pinned_success TINYINT(1) NOT NULL DEFAULT 0 COMMENT '已验签且业务匹配的成功退款候选',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_trade_event (out_trade_no, event),
   KEY idx_event_created (event, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='虚拟支付消息推送日志(幂等)';
 `
-	_, err := m.DB.Exec(schema)
-	return err
+	if _, err := m.DB.Exec(schema); err != nil {
+		return err
+	}
+	if _, err := m.DB.Exec(`ALTER TABLE xpay_message_logs ADD COLUMN pinned_success TINYINT(1) NOT NULL DEFAULT 0 COMMENT '已验签且业务匹配的成功退款候选' AFTER processed`); err != nil && !isMySQLDuplicateColumn(err) {
+		return err
+	}
+	return nil
 }
 
 // Insert 插入一条推送日志。
@@ -86,6 +92,92 @@ func (m *XPayMessageLogModel) Insert(log *XPayMessageLog) error {
 		return ErrXPayMessageDuplicated
 	}
 	return err
+}
+
+// SaveVerifiedCoinReceipt keeps the authenticated notification available for a
+// later confirmation or retry when settlement cannot complete on this request.
+func (m *XPayMessageLogModel) SaveVerifiedCoinReceipt(orderNo, openID, payload string) error {
+	_, err := m.DB.Exec(`INSERT INTO xpay_message_logs (event,openid,out_trade_no,raw_payload,processed)
+        VALUES ('xpay_coin_pay_notify',?,?,?,0)
+        ON DUPLICATE KEY UPDATE raw_payload=IF(processed=0,VALUES(raw_payload),raw_payload),
+                                openid=IF(processed=0,VALUES(openid),openid)`, openID, orderNo, payload)
+	return err
+}
+
+// SaveVerifiedRefundReceipt keeps the newest authenticated evidence while the
+// refund is still unprocessed. Once a matching success has been settled, later
+// duplicate/failure callbacks cannot overwrite the evidence used for audit.
+func (m *XPayMessageLogModel) SaveVerifiedRefundReceipt(orderNo, openID, payload string) error {
+	_, err := m.DB.Exec(`INSERT INTO xpay_message_logs (event,openid,out_trade_no,raw_payload,processed)
+		VALUES ('xpay_refund_notify',?,?,?,0)
+		ON DUPLICATE KEY UPDATE raw_payload=IF(processed=0 AND pinned_success=0,VALUES(raw_payload),raw_payload),
+		                        openid=IF(processed=0 AND pinned_success=0,VALUES(openid),openid)`, openID, orderNo, payload)
+	return err
+}
+
+type xpayMessageLogExecutor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func pinVerifiedRefundReceipt(executor xpayMessageLogExecutor, orderNo, openID, raw string) error {
+	_, err := executor.Exec(`INSERT INTO xpay_message_logs (event,openid,out_trade_no,raw_payload,processed,pinned_success)
+		VALUES ('xpay_refund_notify',?,?,?,0,1)
+		ON DUPLICATE KEY UPDATE raw_payload=IF(processed=0 AND pinned_success=0,VALUES(raw_payload),raw_payload),
+		                        openid=IF(processed=0 AND pinned_success=0,VALUES(openid),openid),
+		                        pinned_success=IF(processed=0,1,pinned_success)`, openID, orderNo, raw)
+	return err
+}
+
+func archiveVerifiedRefundFailure(executor xpayMessageLogExecutor, orderNo, raw string) error {
+	_, err := executor.Exec(`INSERT INTO xpay_message_logs (event,out_trade_no,raw_payload,processed,pinned_success)
+		VALUES ('xpay_refund_notify',?,?,1,0)
+		ON DUPLICATE KEY UPDATE raw_payload=IF(pinned_success=0,VALUES(raw_payload),raw_payload),
+		                        processed=IF(pinned_success=0,1,processed)`, orderNo, raw)
+	return err
+}
+
+func resetVerifiedRefundLogForNextAttempt(tx *sql.Tx, orderNo string) error {
+	var pinned bool
+	err := tx.QueryRow(`SELECT pinned_success FROM xpay_message_logs
+		WHERE event='xpay_refund_notify' AND out_trade_no=? FOR UPDATE`, orderNo).Scan(&pinned)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if pinned {
+		return ErrVirtualPayRefundConflict
+	}
+	_, err = tx.Exec(`UPDATE xpay_message_logs
+		SET raw_payload=NULL,openid='',processed=0,pinned_success=0
+		WHERE event='xpay_refund_notify' AND out_trade_no=? AND pinned_success=0`, orderNo)
+	return err
+}
+
+// PinVerifiedRefundReceipt protects a verified, business-matched success
+// candidate while downstream entitlement settlement is still retryable.
+func (m *XPayMessageLogModel) PinVerifiedRefundReceipt(orderNo, openID, raw string) error {
+	return pinVerifiedRefundReceipt(m.DB, orderNo, openID, raw)
+}
+
+// MarkVerifiedRefundProcessed stores the exact success receipt and its
+// processed marker in one statement. The first processed receipt is immutable:
+// neither a late failure nor another success can replace its audit evidence.
+func (m *XPayMessageLogModel) MarkVerifiedRefundProcessed(orderNo, openID, raw string) error {
+	_, err := m.DB.Exec(`INSERT INTO xpay_message_logs (event,openid,out_trade_no,raw_payload,processed,pinned_success)
+		VALUES ('xpay_refund_notify',?,?,?,1,1)
+		ON DUPLICATE KEY UPDATE raw_payload=IF(processed=0 AND pinned_success=0,VALUES(raw_payload),raw_payload),
+		                        openid=IF(processed=0 AND pinned_success=0,VALUES(openid),openid),
+		                        pinned_success=1,processed=1`, openID, orderNo, raw)
+	return err
+}
+
+func (m *XPayMessageLogModel) VerifiedCoinReceipt(orderNo string) (string, error) {
+	var payload string
+	err := m.DB.QueryRow(`SELECT COALESCE(raw_payload,'') FROM xpay_message_logs
+        WHERE out_trade_no=? AND event='xpay_coin_pay_notify'`, orderNo).Scan(&payload)
+	return payload, err
 }
 
 // MarkProcessed 将一条日志标记为已处理。

@@ -6,7 +6,7 @@ import (
 )
 
 // "仅看异常单"必须在服务端对全量数据筛选；前端只过滤当前页会漏掉其他页的异常单。
-// 约定：status 传 "exception" 表示 失败(failed)/待处理(pending)/卡发货(delivering>5min)/卡退款(refunding>10min)。
+// 约定：status 传 "exception" 表示 失败/待处理/卡发货/卡退款，以及 settlement_version=4 的待资金核对充值单。
 
 func TestBuildManagementWhereExceptionStatus(t *testing.T) {
 	m := &UserOrderModel{}
@@ -20,6 +20,9 @@ func TestBuildManagementWhereExceptionStatus(t *testing.T) {
 	}
 	if !strings.Contains(where, "o.status = 'refunding'") || !strings.Contains(where, "INTERVAL 10 MINUTE") {
 		t.Fatalf("exception 应包含卡退款(refunding>10min)条件，实际 WHERE: %s", where)
+	}
+	if !strings.Contains(where, "o.type = 'recharge'") || !strings.Contains(where, "COALESCE(o.settlement_version, 0) = 4") {
+		t.Fatalf("exception 应包含所有待资金核对充值单（包括 success），实际 WHERE: %s", where)
 	}
 	if strings.Contains(where, "o.status = ?") {
 		t.Fatalf("exception 不应再按单个状态等值匹配，实际 WHERE: %s", where)

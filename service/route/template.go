@@ -546,10 +546,14 @@ func resolveTemplateDownloadAccess(userOrderModel *model.UserOrderModel, userPro
 			phoneVerified = phone != ""
 		}
 	}
-	activeMembership, legacyRecharge, rechargeMember, err = resolveUserMembershipAccess(userMembershipModel, userOrderModel, userID)
+	access, accessErr := resolveUserMembershipAccess(userMembershipModel, userOrderModel, userID)
+	err = accessErr
 	if err != nil {
 		return phoneVerified, false, false, nil, false, err
 	}
+	activeMembership = access.ActiveMembership
+	legacyRecharge = access.LegacyRecharge
+	rechargeMember = access.HasEntitlement
 	canDownload = phoneVerified && rechargeMember
 	return phoneVerified, rechargeMember, canDownload, activeMembership, legacyRecharge, nil
 }
@@ -594,8 +598,8 @@ func appendTemplateDownloadState(resp gin.H, loggedIn bool, phoneVerified bool, 
 		return
 	}
 	if !rechargeMember {
-		resp["download_action_text"] = "充值后下载"
-		resp["download_action_hint"] = "当前模板图片下载仅对已完成标准充值的用户开放，标准充值成功后即可下载；若后续配置了具体会员时长，则按对应档位为准"
+		resp["download_action_text"] = "查看下载权益"
+		resp["download_action_hint"] = "下载模板图片需要有效的下载权益，请到充值中心查看当前权限和有效期"
 		return
 	}
 	resp["download_action_text"] = "下载当前图片"
@@ -1412,7 +1416,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "用户扩展信息服务不可用"})
 				return
 			}
-			phoneVerified, rechargeMember, canDownload, _, _, accessErr := resolveTemplateDownloadAccess(userOrderModel, userProfileModel, userMembershipModel, codeSession.UserID)
+			phoneVerified, rechargeMember, canDownload, dlMembership, _, accessErr := resolveTemplateDownloadAccess(userOrderModel, userProfileModel, userMembershipModel, codeSession.UserID)
 			if accessErr != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板下载资格失败: " + accessErr.Error()})
 				return
@@ -1422,7 +1426,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				return
 			}
 			if !rechargeMember {
-				c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "请先完成任意充值后再下载模板图片"})
+				c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "当前账号没有可用的模板下载权益，请到充值中心查看"})
 				return
 			}
 			if !canDownload {
@@ -1440,7 +1444,6 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				return
 			}
 			// 会员下载限制检查
-			_, _, _, dlMembership, _, _ := resolveTemplateDownloadAccess(userOrderModel, userProfileModel, userMembershipModel, codeSession.UserID)
 			if dlMembership != nil {
 				dl := component.NewDownloadLimiter(model.NewMembershipPlanModel(component.GetDB()), component.GetRedis())
 				if allowed, reason, limErr := dl.CheckDownloadAccess(codeSession.UserID, dlMembership, id, -1); limErr != nil {
@@ -1483,7 +1486,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "用户扩展信息服务不可用"})
 				return
 			}
-			phoneVerified, rechargeMember, canDownload, _, _, accessErr := resolveTemplateDownloadAccess(userOrderModel, userProfileModel, userMembershipModel, codeSession.UserID)
+			phoneVerified, rechargeMember, canDownload, dlMembership, _, accessErr := resolveTemplateDownloadAccess(userOrderModel, userProfileModel, userMembershipModel, codeSession.UserID)
 			if accessErr != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板下载资格失败: " + accessErr.Error()})
 				return
@@ -1493,7 +1496,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				return
 			}
 			if !rechargeMember {
-				c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "请先完成任意充值后再下载模板图片"})
+				c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "当前账号没有可用的模板下载权益，请到充值中心查看"})
 				return
 			}
 			if !canDownload {
@@ -1507,10 +1510,9 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 			}
 
 			// 会员下载限制检查（文件下载也需受限）
-			_, _, _, dlMembership2, _, _ := resolveTemplateDownloadAccess(userOrderModel, userProfileModel, userMembershipModel, codeSession.UserID)
-			if dlMembership2 != nil {
+			if dlMembership != nil {
 				dl2 := component.NewDownloadLimiter(model.NewMembershipPlanModel(component.GetDB()), component.GetRedis())
-				if allowed, reason, limErr := dl2.CheckDownloadAccess(codeSession.UserID, dlMembership2, id, imageIndex); limErr != nil {
+				if allowed, reason, limErr := dl2.CheckDownloadAccess(codeSession.UserID, dlMembership, id, imageIndex); limErr != nil {
 					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "检查下载限制失败: " + limErr.Error()})
 					return
 				} else if !allowed {
@@ -1528,7 +1530,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "当前模板暂无可下载图片"})
 				return
 			}
-			if dlMembership2 != nil {
+			if dlMembership != nil {
 				dl2 := component.NewDownloadLimiter(model.NewMembershipPlanModel(component.GetDB()), component.GetRedis())
 				dl2.RecordDownload(codeSession.UserID, id, imageIndex)
 			}

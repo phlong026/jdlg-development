@@ -1,6 +1,7 @@
 package virtualpay
 
 import (
+	"fmt"
 	"log"
 	"sync"
 )
@@ -84,4 +85,23 @@ func (c Config) AppKey() string {
 		return c.AppKeySandbox
 	}
 	return c.AppKeyProd
+}
+
+// AppKeyForEnv returns the signing key frozen on the original virtual-payment
+// order. Refund and query requests must not inherit the process-wide sandbox
+// switch because that switch may have changed after the payment completed.
+func (c Config) AppKeyForEnv(env int) (string, error) {
+	var appKey string
+	switch env {
+	case 0:
+		appKey = c.AppKeyProd
+	case 1:
+		appKey = c.AppKeySandbox
+	default:
+		return "", fmt.Errorf("virtualpay: env 必须为 0 或 1")
+	}
+	if appKey == "" {
+		return "", fmt.Errorf("virtualpay: env=%d 对应的 AppKey 未配置", env)
+	}
+	return appKey, nil
 }

@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"testing"
@@ -66,11 +67,30 @@ func TestExtractInnerFields_PicksKnownKeys(t *testing.T) {
 	}
 }
 
+func TestExtractInnerFields_RefundEvidence(t *testing.T) {
+	body := []byte(`{"Event":"xpay_refund_notify","MchOrderId":"VP-2","RetCode":0,"RetMsg":"ok","MchRefundId":"RFVP-2","WxRefundId":"wx-refund-2","RefundFee":100}`)
+	got, err := extractInnerFields(body)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if got.OutTradeNo != "VP-2" || got.MchOrderID != "VP-2" || got.RetCode == nil || *got.RetCode != 0 || got.RetMsg != "ok" || got.MchRefundID != "RFVP-2" || got.WxRefundID != "wx-refund-2" || got.RefundFee == nil || *got.RefundFee != 100 {
+		t.Fatalf("refund evidence wrong: %+v", got)
+	}
+
+	legacyCase, err := extractInnerFields([]byte(`{"event":"xpay_refund_notify","out_trade_no":"VP-3","ret_code":"5","mch_refund_id":"RFVP-3"}`))
+	if err != nil {
+		t.Fatalf("extract legacy case: %v", err)
+	}
+	if legacyCase.RetCode == nil || *legacyCase.RetCode != 5 || legacyCase.MchRefundID != "RFVP-3" {
+		t.Fatalf("legacy refund evidence wrong: %+v", legacyCase)
+	}
+}
+
 // The feature switch must fail closed to avoid old and new payment paths both
 // issuing goods during rollback.
 func TestHandleXPayPush_DisabledRejects(t *testing.T) {
 	cfg := &config.Config{VirtualPay: config.VirtualPayConfig{Enabled: false}}
-	_, _, _, err := handleXPayPush([]byte(`{}`), nil, cfg, VirtualPayDeps{})
+	_, _, _, err := handleXPayPush(context.Background(), []byte(`{}`), nil, cfg, VirtualPayDeps{})
 	if err == nil || !strings.Contains(err.Error(), "not enabled") {
 		t.Fatalf("expected not enabled error, got: %v", err)
 	}
@@ -83,7 +103,7 @@ func TestHandleXPayPush_BadSignatureRejects(t *testing.T) {
 		VirtualPay: config.VirtualPayConfig{Enabled: true, MessageToken: "tok", MessageEncodingAESKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"},
 	}
 	body := []byte(`{"encrypt":"AAAA","MsgSignature":"WRONG","timestamp":"1","Nonce":"n"}`)
-	_, _, _, err := handleXPayPush(body, nil, cfg, VirtualPayDeps{})
+	_, _, _, err := handleXPayPush(context.Background(), body, nil, cfg, VirtualPayDeps{})
 	if err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Fatalf("expected signature error, got: %v", err)
 	}

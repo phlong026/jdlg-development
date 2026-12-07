@@ -205,6 +205,7 @@ service/
 - 其中 `售后 / 异常工单中心` 当前会优先调用 `/api/v1/management/support-tickets/overview`、`/support-tickets`、`/:id`、`/:id/assign`、`/:id/status`、`/sync-system-exceptions` 做工单收口、分配和关闭
 - 其中 `报表导出中心` 当前会优先调用 `/api/v1/management/report-center/overview`、`/reports`、`/export` 做报表预览与 CSV 导出
 - 其中 `用户会员运营` 当前会优先调用 `/api/v1/management/membership-operations/overview`、`/users` 做会员用户总览、快到期/已过期筛选和来源订单排查
+- 历史模板下载会员上线前须按 [历史模板下载权益冻结](docs/LEGACY_DOWNLOAD_ENTITLEMENTS.md) 先建表并冻结真实旧订单；受管会员到期、停用或退款后不会回退到任意充值记录
 - 其中 `AI任务中心` 当前会优先调用 `/api/v1/management/ai/tasks`、`/ai/tasks/:id`、`/ai/video-tasks`、`/ai/video-tasks/:id` 做任务列表、详情和异常排查
 - 其中 `用户360工作台` 当前会优先调用 `/api/v1/management/users/:id/workbench` 做单用户聚合展示，避免前端分别拼多段接口；本轮已补充设备风险信息、同设备账号识别和风险标签返回
 
@@ -226,6 +227,10 @@ REDIS_PASSWORD=
 # 微信配置
 WECHAT_APPID=your_appid
 WECHAT_APPSECRET=your_appsecret
+
+# 小程序虚拟支付
+# VIRTUAL_PAY_ADMIN_REFUND_ENABLED 管理端主动退款开关，默认关闭：发起退款会预扣灵石并向微信真实退款，
+# 需先在沙箱走通一笔完整退款再设为 true。关闭不影响微信侧发起的退款回执的收尾。
 
 # 企业客服配置
 ENTERPRISE_WECHAT_SERVICE_PHONE=13959877676

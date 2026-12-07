@@ -23,6 +23,7 @@ const orders = [
   { id: 1, user_id: 11, username: 'wx_cae6b664', nickname: '张工', order_no: 'order-1', type: 'consume', order_category: 'consume', status: 'success', title: 'AI生成-ai_draw_single-3张', description: '', pay_channel: 'wechatpay', amount: -30, amount_fen: 0 },
   { id: 2, user_id: 22, username: 'wx_0f1e2d3c', nickname: '', order_no: 'order-2', type: 'consume', order_category: 'ai', status: 'success', title: 'AI生成-ai_draw_multi-4张', description: '', pay_channel: 'wechatpay', amount: -40, amount_fen: 0 },
   { id: 3, user_id: 33, username: 'wx_9a8b7c6d', order_no: 'order-3', type: 'consume', order_category: 'consume', status: 'success', title: 'AI生成-unknown_scene-1张', description: '', pay_channel: 'wechatpay', amount: -10, amount_fen: 0 },
+  { id: 4, user_id: 44, username: 'wx_review', nickname: '待核对客户', order_no: 'review-success', type: 'recharge', order_category: 'recharge', status: 'success', settlement_version: 4, title: '历史充值', description: '部分结算证据', pay_channel: 'virtualpay', pay_mode: 'short_series_coin', amount: 100, amount_fen: 1000 },
 ];
 const detail = id => {
   const order = orders.find(item => item.id === id);
@@ -124,7 +125,7 @@ const internalCodes = /consume|ai_draw_|wx_/;
 test('手机订单卡片只显示中文类型、场景中文名和昵称', async () => {
   const tree = await render({ mobile: true });
   const cards = byClass(tree, 'order-card');
-  assert.equal(cards.length, 3);
+  assert.equal(cards.length, 4);
   const [first, second, third] = cards.map(textOf);
   assert.doesNotMatch(first, internalCodes);
   assert.match(first, /AI消费/);
@@ -136,6 +137,24 @@ test('手机订单卡片只显示中文类型、场景中文名和昵称', async
   // 没有昵称时显示「微信用户 #ID」，不外露 wx_ 登录名；未知场景保持原样
   assert.match(second, /微信用户 #22/);
   assert.match(third, /AI生成-unknown_scene-1张/);
+});
+
+test('成功状态的 settlement_version=4 订单在卡片、表格和详情均明确待资金核对且只引导留痕工单', async () => {
+  const mobileTree = await render({ mobile: true });
+  const reviewCard = byClass(mobileTree, 'order-card').find(card => textOf(card).includes('review-success'));
+  assert.match(textOf(reviewCard), /待资金核对/);
+  assert.match(textOf(reviewCard), /转资金核对工单/);
+  assert.doesNotMatch(textOf(reviewCard), /立即发放|确认到账/);
+
+  const desktopTree = await render({ mobile: false });
+  const tableText = textOf(byClass(desktopTree, 'order-center-table')[0]);
+  assert.match(tableText, /review-success[\s\S]*待资金核对/);
+
+  const detailTree = await render({ mobile: true, orderId: 4 });
+  const drawerText = textOf(byClass(detailTree, 'order-drawer')[0]);
+  assert.match(drawerText, /待资金核对/);
+  assert.match(drawerText, /关闭工单只结束跟进，不会自动发放灵石、会员或退款/);
+  assert.match(drawerText, /转资金核对工单/);
 });
 
 test('桌面表格同样替换分类、场景代码和用户名', async () => {

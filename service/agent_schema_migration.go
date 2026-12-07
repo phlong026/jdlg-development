@@ -11,10 +11,12 @@ import (
 )
 
 const (
-	agentSchemaUpFile   = "agent_assistant_v1_up.sql"
-	agentSchemaDownFile = "agent_assistant_v1_down.sql"
-	agentDrawUpFile     = "agent_draw_v1_up.sql"
-	agentDrawDownFile   = "agent_draw_v1_down.sql"
+	agentSchemaUpFile                         = "agent_assistant_v1_up.sql"
+	agentSchemaDownFile                       = "agent_assistant_v1_down.sql"
+	agentDrawUpFile                           = "agent_draw_v1_up.sql"
+	agentDrawDownFile                         = "agent_draw_v1_down.sql"
+	legacyDownloadEntitlementsSchemaUpFile    = "legacy_download_entitlements_schema_up.sql"
+	legacyDownloadEntitlementsWatermarkUpFile = "legacy_download_entitlements_watermark_up.sql"
 )
 
 func agentSchemaLockName(database string) string {
@@ -22,10 +24,10 @@ func agentSchemaLockName(database string) string {
 	return fmt.Sprintf("jdlg:agent-schema:%x", digest[:16])
 }
 
-// runAgentSchemaMigration is deliberately limited to the paired manual, idempotent
-// Agent schema scripts. CREATE/DROP TABLE cannot be rolled back in MySQL, so a
-// failed attempt must remain retryable. Existing data migrations keep their
-// transaction semantics in runEmbeddedDataMigration.
+// runAgentSchemaMigration retains its historical name but is deliberately
+// limited by the switch below to reviewed manual, idempotent schema scripts.
+// MySQL DDL cannot be rolled back, so a failed attempt must remain retryable.
+// Existing DML migrations keep their transaction semantics elsewhere.
 func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, statements []string) (bool, error) {
 	opposite := agentSchemaDownFile
 	switch name {
@@ -36,6 +38,10 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 		opposite = agentDrawDownFile
 	case agentDrawDownFile:
 		opposite = agentDrawUpFile
+	case legacyDownloadEntitlementsSchemaUpFile:
+		opposite = ""
+	case legacyDownloadEntitlementsWatermarkUpFile:
+		opposite = ""
 	default:
 		return false, fmt.Errorf("unsupported Agent schema migration: %s", name)
 	}
@@ -86,10 +92,25 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 
 	// Invalidate the opposite state BEFORE DDL. If down stops after dropping
 	// one table, both a down retry and an up repair must be allowed to run.
-	if _, err := conn.ExecContext(ctx, "DELETE FROM app_data_migrations WHERE name = ?", opposite); err != nil {
-		return false, fmt.Errorf("reset opposite Agent migration completion: %w", err)
+	if opposite != "" {
+		if _, err := conn.ExecContext(ctx, "DELETE FROM app_data_migrations WHERE name = ?", opposite); err != nil {
+			return false, fmt.Errorf("reset opposite Agent migration completion: %w", err)
+		}
 	}
 	for i, statement := range statements {
+		if name == legacyDownloadEntitlementsWatermarkUpFile && strings.Contains(statement, "ADD COLUMN max_order_id") {
+			var exists int
+			if err := conn.QueryRowContext(ctx, `
+				SELECT COUNT(*)
+				FROM information_schema.columns
+				WHERE table_schema = ? AND table_name = 'legacy_download_entitlement_snapshots' AND column_name = 'max_order_id'
+			`, database.String).Scan(&exists); err != nil {
+				return false, fmt.Errorf("inspect legacy watermark column: %w", err)
+			}
+			if exists > 0 {
+				continue
+			}
+		}
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			return false, fmt.Errorf("execute Agent migration %s statement %d: %w", name, i+1, err)
 		}

@@ -31,7 +31,7 @@ func TestParseWechatOrderEvidence_FlatShape(t *testing.T) {
 
 // 回包形状 B：order 嵌套（官方文档版本，status 为数字）。
 func TestParseWechatOrderEvidence_NestedShape(t *testing.T) {
-	raw := []byte(`{"errcode":0,"order":{"status":2,"order_fee":30000,"paid_fee":29900,"refund_fee":0,"left_fee":29900,"wx_order_id":"wx456"}}`)
+	raw := []byte(`{"errcode":0,"order":{"status":2,"order_type":0,"order_fee":30000,"coupon_fee":100,"paid_fee":29900,"refund_fee":0,"left_fee":29900,"wx_order_id":"wx456"}}`)
 	ev, err := ParseWechatOrderEvidence(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -42,14 +42,38 @@ func TestParseWechatOrderEvidence_NestedShape(t *testing.T) {
 	if ev.PaidFeeFen == nil || *ev.PaidFeeFen != 29900 {
 		t.Errorf("paid_fee wrong: %v", ev.PaidFeeFen)
 	}
+	if ev.CouponFeeFen == nil || *ev.CouponFeeFen != 100 || ev.OrderType == nil || *ev.OrderType != 0 {
+		t.Errorf("coupon/order_type wrong: coupon=%v type=%v", ev.CouponFeeFen, ev.OrderType)
+	}
 	if ev.LeftFeeFen == nil || *ev.LeftFeeFen != 29900 {
 		t.Errorf("left_fee wrong: %v", ev.LeftFeeFen)
 	}
 	if ev.WxpayOrderID != "wx456" {
 		t.Errorf("wx_order_id 别名解析失败: %q", ev.WxpayOrderID)
 	}
-	if got := ComparePaidAmount(30000, ev); got != AmountMatchMismatch {
-		t.Errorf("match=%q want mismatch", got)
+	if got := ComparePaidAmount(30000, ev); got != AmountMatchMatch {
+		t.Errorf("match=%q want match", got)
+	}
+}
+
+func TestComparePaidAmountRequiresExplicitValidDiscountArithmetic(t *testing.T) {
+	orderFee, paidFee, couponFee, paymentType := int64(1000), int64(900), int64(100), int64(0)
+	ev := &WechatOrderEvidence{OrderFeeFen: &orderFee, PaidFeeFen: &paidFee, CouponFeeFen: &couponFee, OrderType: &paymentType}
+	if got := ComparePaidAmount(1000, ev); got != AmountMatchMatch {
+		t.Fatalf("valid coupon arithmetic = %q", got)
+	}
+	couponFee = 99
+	if got := ComparePaidAmount(1000, ev); got != AmountMatchMismatch {
+		t.Fatalf("invalid coupon arithmetic = %q", got)
+	}
+	ev.CouponFeeFen = nil
+	if got := ComparePaidAmount(1000, ev); got != AmountMatchMismatch {
+		t.Fatalf("unexplained discount = %q", got)
+	}
+	refundType := int64(1)
+	ev.OrderType = &refundType
+	if got := ComparePaidAmount(1000, ev); got != AmountMatchMismatch {
+		t.Fatalf("refund order type = %q", got)
 	}
 }
 

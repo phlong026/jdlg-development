@@ -84,29 +84,15 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			return
 		}
 
-		// 邀请码绑定与奖励：新用户或未绑定过邀请人的用户，填写邀请码可得双方各50灵石（邀请码由后端 6 位唯一码解析）
-		if req.InviteCode != "" && inviteRelationModel != nil && userModel != nil && stoneRecordModel != nil && userDBModel != nil {
-			inviteeID := result.User.ID
-			hasInviter, _ := inviteRelationModel.HasInviter(inviteeID)
-			if !hasInviter {
-				var inviterID int64
-				var ok bool
-				if userInviteCodeModel != nil {
-					inviterID, ok = userInviteCodeModel.ResolveInviteCodeToUserID(req.InviteCode)
-				} else {
-					inviterID, ok = 0, false
-				}
-				if ok && inviterID > 0 && inviterID != inviteeID {
-					inviter, err := userDBModel.GetByID(inviterID)
-					if err == nil && inviter != nil {
-						if err := inviteRelationModel.Create(inviterID, inviteeID); err == nil {
-							// 双方各得50灵石
-							userModel.AddStones(inviterID, 50)
-							userModel.AddStones(inviteeID, 50)
-							stoneRecordModel.Create(inviterID, "invite", 50, "邀请好友奖励", "")
-							stoneRecordModel.Create(inviteeID, "invite", 50, "被邀请注册奖励", "")
-						}
-					}
+		// 邀请关系、双方余额和明细必须一起成功；失败时让登录重试。
+		if req.InviteCode != "" {
+			_, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel)
+			if err != nil && !errors.Is(err, model.ErrReciprocalInvitation) {
+				log.Printf("[Invite] WeChat registration reward not settled: invitee=%d code=%q err=%v", result.User.ID, req.InviteCode, err)
+				// 邀请码背后的账号已不存在：邀请码作废，但新用户照常登录。
+				if !errors.Is(err, model.ErrInviteAccountMissing) {
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励发放失败，请重试登录"})
+					return
 				}
 			}
 		}
@@ -337,28 +323,14 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			return
 		}
 
-		// 邀请码绑定与奖励
-		if req.InviteCode != "" && inviteRelationModel != nil && userModel != nil && stoneRecordModel != nil && userDBModel != nil {
-			inviteeID := result.User.ID
-			hasInviter, _ := inviteRelationModel.HasInviter(inviteeID)
-			if !hasInviter {
-				var inviterID int64
-				var inviteOK bool
-				if userInviteCodeModel != nil {
-					inviterID, inviteOK = userInviteCodeModel.ResolveInviteCodeToUserID(req.InviteCode)
-				} else {
-					inviterID, inviteOK = 0, false
-				}
-				if inviteOK && inviterID > 0 && inviterID != inviteeID {
-					inviter, invErr := userDBModel.GetByID(inviterID)
-					if invErr == nil && inviter != nil {
-						if err := inviteRelationModel.Create(inviterID, inviteeID); err == nil {
-							userModel.AddStones(inviterID, 50)
-							userModel.AddStones(inviteeID, 50)
-							stoneRecordModel.Create(inviterID, "invite", 50, "邀请好友奖励", "")
-							stoneRecordModel.Create(inviteeID, "invite", 50, "被邀请注册奖励", "")
-						}
-					}
+		if req.InviteCode != "" {
+			_, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel)
+			if err != nil && !errors.Is(err, model.ErrReciprocalInvitation) {
+				log.Printf("[Invite] phone registration reward not settled: invitee=%d code=%q err=%v", result.User.ID, req.InviteCode, err)
+				// 邀请码背后的账号已不存在：邀请码作废，但新用户照常登录。
+				if !errors.Is(err, model.ErrInviteAccountMissing) {
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励暂未到账，请重新获取短信验证码后登录"})
+					return
 				}
 			}
 		}
@@ -3125,17 +3097,14 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 		inviteeID := codeSession.UserID
-		hasInviter, _ := inviteRelationModel.HasInviter(inviteeID)
-		if hasInviter {
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "您已绑定过邀请人，无法重复绑定", "data": gin.H{"bound": true}})
+		if userInviteCodeModel == nil || inviteRelationModel == nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "服务暂不可用"})
 			return
 		}
-		var inviterID int64
-		var ok bool
-		if userInviteCodeModel != nil {
-			inviterID, ok = userInviteCodeModel.ResolveInviteCodeToUserID(inviteCode)
-		} else {
-			inviterID, ok = 0, false
+		inviterID, ok, err := userInviteCodeModel.GetUserIDByCode(inviteCode)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取邀请码失败"})
+			return
 		}
 		if !ok || inviterID <= 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "邀请码无效"})
@@ -3145,23 +3114,25 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "不能绑定自己的邀请码"})
 			return
 		}
-		if userDBModel == nil || inviteRelationModel == nil || userModel == nil || stoneRecordModel == nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "服务暂不可用"})
+		created, err := inviteRelationModel.BindWithRewards(inviterID, inviteeID, 50)
+		if errors.Is(err, model.ErrReciprocalInvitation) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "双方已有邀请关系"})
 			return
 		}
-		inviter, err := userDBModel.GetByID(inviterID)
-		if err != nil || inviter == nil {
+		if errors.Is(err, model.ErrInviteAccountMissing) {
+			log.Printf("[Invite] invite code has no account: inviter=%d invitee=%d", inviterID, inviteeID)
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "邀请码无效"})
 			return
 		}
-		if err := inviteRelationModel.Create(inviterID, inviteeID); err != nil {
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "绑定失败，您可能已绑定过邀请人", "data": gin.H{"bound": true}})
+		if err != nil {
+			log.Printf("[Invite] registration reward not settled: inviter=%d invitee=%d err=%v", inviterID, inviteeID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "绑定失败，请稍后重试"})
 			return
 		}
-		userModel.AddStones(inviterID, 50)
-		userModel.AddStones(inviteeID, 50)
-		stoneRecordModel.Create(inviterID, "invite", 50, "邀请好友奖励", "")
-		stoneRecordModel.Create(inviteeID, "invite", 50, "被邀请注册奖励", "")
+		if !created {
+			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "您已绑定过邀请人，无法重复绑定", "data": gin.H{"bound": true}})
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
 			"msg":  "绑定成功，您与邀请人各获得 50 灵石",
@@ -3321,46 +3292,9 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		})
 	})
 
-	// 充值（灵石）
+	// Older clients use this path. Only an independently confirmed payment may credit a wallet.
 	r.POST("/user/recharge", simpleTokenAuth, func(c *gin.Context) {
-		codeSession := GetTokenCodeSession(c)
-		if codeSession == nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
-			return
-		}
-		var req struct {
-			Amount int64 `json:"amount" binding:"required,min=1"` // 充值灵石数量
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误"})
-			return
-		}
-		userID := codeSession.UserID
-		amount := req.Amount
-		if amount <= 0 || amount%10 != 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "充值金额需为整数元，按 1 元 = 10 灵石换算"})
-			return
-		}
-		if userModel == nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "服务不可用"})
-			return
-		}
-		if err := userModel.AddStones(userID, amount); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "充值失败: " + err.Error()})
-			return
-		}
-		if stoneRecordModel != nil {
-			_ = stoneRecordModel.Create(userID, "recharge", amount, "充值", "")
-		}
-		if userOrderModel != nil {
-			orderNo := model.GenerateOrderNo("ORD")
-			_ = userOrderModel.Create(userID, orderNo, "recharge", amount, "success", "充值", "")
-		}
-		c.JSON(http.StatusOK, gin.H{
-			"code": 0,
-			"msg":  "充值成功",
-			"data": gin.H{"amount": amount},
-		})
+		c.JSON(http.StatusGone, gin.H{"code": http.StatusGone, "msg": "请前往充值中心通过微信支付完成充值"})
 	})
 
 	// 获取用户任务历史（含 AI 绘画与 AI 生成视频，按创建时间倒序合并分页）
@@ -4150,16 +4084,13 @@ func RegisterCheckinRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessi
 	r.POST("/checkin", simpleTokenAuth, func(c *gin.Context) {
 		userID := c.GetInt64("userID")
 
-		// 检查今天是否已签到
-		todayCheckin, err := checkinModel.GetTodayCheckin(userID)
+		record, created, err := checkinModel.CheckinWithReward(userID)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "检查签到状态失败: " + err.Error(),
-			})
+			log.Printf("[Checkin] daily reward not settled: userID=%d err=%v", userID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "签到失败，请稍后重试"})
 			return
 		}
-		if todayCheckin != nil {
+		if !created {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"code": 400,
 				"msg":  "今天已经签到过了",
@@ -4167,75 +4098,29 @@ func RegisterCheckinRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessi
 			return
 		}
 
-		// 获取当前连续签到天数
-		consecutiveDays, err := checkinModel.GetConsecutiveDays(userID)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "获取连续签到天数失败: " + err.Error(),
-			})
-			return
-		}
-
-		// 计算新的连续天数（今天签到后）
-		newConsecutiveDays := consecutiveDays + 1
-
-		// 根据连续天数计算奖励
-		// 规则：
-		// 第1天 5，第2天 10，第3天 20，第4天 25，第5天 30，第6天 35，第7天及以后 40
-		var reward int64
-		switch {
-		case newConsecutiveDays == 1:
-			reward = 5
-		case newConsecutiveDays == 2:
-			reward = 10
-		case newConsecutiveDays == 3:
-			reward = 20
-		case newConsecutiveDays == 4:
-			reward = 25
-		case newConsecutiveDays == 5:
-			reward = 30
-		case newConsecutiveDays == 6:
-			reward = 35
-		case newConsecutiveDays == 7:
-			reward = 40
-		case newConsecutiveDays >= 8:
-			reward = 40
-		default:
-			reward = 5
-		}
-
-		// 创建签到记录
-		if err := checkinModel.CreateCheckin(userID, newConsecutiveDays, reward); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "创建签到记录失败: " + err.Error(),
-			})
-			return
-		}
-
-		// 增加用户灵石
-		if err := userModel.AddStones(userID, reward); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "增加灵石失败: " + err.Error(),
-			})
-			return
-		}
-		// 写入灵石明细（签到）
-		if stoneRecordModel != nil {
-			_ = stoneRecordModel.Create(userID, "checkin", reward, "每日签到", "")
-		}
-
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
 			"msg":  "签到成功",
 			"data": gin.H{
-				"consecutive_days": newConsecutiveDays,
-				"reward":           reward,
+				"consecutive_days": record.ConsecutiveDays,
+				"reward":           record.Reward,
 			},
 		})
 	})
+}
+
+func bindInviteCodeWithReward(inviteCode string, inviteeID int64, codeModel *model.UserInviteCodeModel, relationModel *model.InviteRelationModel) (bool, error) {
+	if codeModel == nil || relationModel == nil {
+		return false, errors.New("invite service unavailable")
+	}
+	inviterID, ok, err := codeModel.GetUserIDByCode(strings.TrimSpace(inviteCode))
+	if err != nil {
+		return false, err
+	}
+	if !ok || inviterID <= 0 || inviterID == inviteeID {
+		return false, nil
+	}
+	return relationModel.BindWithRewards(inviterID, inviteeID, 50)
 }
 
 // phoneRegex 手机号正则：11位数字，以1开头
