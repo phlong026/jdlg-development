@@ -18,7 +18,10 @@
         <view wx:for="{{pages}}" wx:key="page" class="document-page">
           <image wx:if="{{!item.error}}" src="{{item.local_path}}" mode="widthFix" lazy-load="{{true}}" data-page="{{item.page}}" data-src="{{item.local_path}}" bindtap="previewPage" bindload="pageImageLoaded" binderror="pageImageError" />
           <view wx:else class="page-error"><text>第 {{item.page}} 页显示失败</text><button class="secondary compact" data-page="{{item.page}}" bindtap="retryPreviewPage" disabled="{{loadingPage}}">重新加载</button></view>
-          <text class="page-number">{{item.page}} / {{totalPages}}</text>
+          <view class="page-footer">
+            <text class="page-number">{{item.page}} / {{totalPages}}</text>
+            <button wx:if="{{!item.error}}" class="page-save" data-page="{{item.page}}" bindtap="savePageForMoments" loading="{{savingPage === item.page}}" disabled="{{savingPage > 0 || !!originalAction || !!customerAction}}" aria-label="保存第 {{item.page}} 页图片">保存本页图片</button>
+          </view>
         </view>
       </view>
       <view wx:if="{{loadingPage}}" class="load-state"><view class="spinner small"></view><text>正在加载下一页…</text></view>

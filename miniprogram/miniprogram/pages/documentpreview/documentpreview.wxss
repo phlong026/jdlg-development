@@ -84,13 +84,36 @@ page {
   background: #fff;
 }
 
+.page-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
 .page-number {
   display: block;
   padding: 13rpx 18rpx;
   color: #9a8c80;
   font-size: 21rpx;
-  text-align: center;
+  text-align: left;
 }
+
+.page-save {
+  flex: none;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0 20rpx;
+  height: 48rpx;
+  line-height: 48rpx;
+  color: #8d755d;
+  font-size: 21rpx;
+  background: none;
+  border: none;
+}
+
+.page-save::after { border: none; }
 
 .page-error {
   display: flex;
