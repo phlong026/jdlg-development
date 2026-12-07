@@ -32,13 +32,15 @@ type ProjectNoteViewFact struct {
 // versionID names the frozen version the reader actually saw. A reader can
 // finish rendering while a live link advances, so the displayed snapshot is
 // kept when it belongs to the same note within the link's revision range;
-// fixed shares only accept their pinned version.
+// fixed shares only accept their pinned version. An empty versionID comes from
+// a client that cannot report what it displayed: the link's current version is
+// recorded, exactly as before the displayed version was introduced.
 func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor int64, versionID, eventID string, profileConfirmed bool) (ProjectNoteViewFact, error) {
 	var out ProjectNoteViewFact
 	if !validID(eventID) {
 		return out, fail(400, "查看事件标识无效")
 	}
-	if !validID(versionID) {
+	if versionID != "" && !validID(versionID) {
 		return out, fail(400, "展示版本标识无效")
 	}
 	if !profileConfirmed {
@@ -50,7 +52,7 @@ func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor 
 			return err
 		}
 		version := view.Version
-		if versionID != version.ID {
+		if versionID != "" && versionID != version.ID {
 			if !view.Share.Live {
 				return fail(409, "展示版本不属于当前分享")
 			}

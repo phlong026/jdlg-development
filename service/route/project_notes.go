@@ -565,8 +565,17 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			return
 		}
 		actor := deps.actor(c)
-		if !projectViewActorMatches(c, input.ActorID, actor) {
+		switch {
+		case input.VersionID == "" && input.ActorID == 0:
+			// 旧版小程序不上报展示版本与账号：沿用修复前的做法，按链接当前版本登记。
+			// 服务端会先于客户端上线，这段时间里这些读者的查看不能记不上。
+		case input.VersionID == "" || input.ActorID == 0:
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "展示版本与展示时的账号必须一起提供"})
 			return
+		default:
+			if !projectViewActorMatches(c, input.ActorID, actor) {
+				return
+			}
 		}
 		out, err := svc.ProjectNoteViewShare(c.Request.Context(), c.Param("token"), actor, input.VersionID, input.EventID, input.ProfileConfirmed)
 		trackingResponse(c, out, err)
