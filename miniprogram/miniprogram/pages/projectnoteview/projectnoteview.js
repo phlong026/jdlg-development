@@ -453,7 +453,9 @@ Page({
       : null;
     this._accountToken = accountToken;
     const epoch = this._epoch = (this._epoch || 0) + 1;
-    wx.hideShareMenu(); this.clearProtected(); this.setData({ loading: true, loginRequired: false, error: '' });
+    // 切后台时记下的「待打开附件」不能被开头的清理冲掉：同账号、同分享时清理后放回。
+    const wantedAttachment = draft ? this._attachmentWanted : '';
+    wx.hideShareMenu(); this.clearProtected(); this._attachmentWanted = wantedAttachment; this.setData({ loading: true, loginRequired: false, error: '' });
     try {
       const view = await this.readSharedView();
       if (!this.current(epoch)) return;
@@ -776,6 +778,9 @@ Page({
       // 下载途中页面代际变了（切后台被微信中断，或实时链接跟进新版本后的整页重载）：记住这次点击，
       // 等回到前台、重载完成后接着下载并打开。
       this._attachmentWanted = mediaID;
+      // 页面其实已经回到前台（例如切走又回来、重验完成后这次下载才被判定中断）：立刻接着来，
+      // 不把这次点击留到下一次回前台才冒出来。重验或重载还在进行时，resumeAttachment 会留着它等完成回调。
+      if (this._visible !== false) this.resumeAttachment();
       return;
     }
     if (!this.data.view || this._accessVerified === false) return;

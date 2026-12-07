@@ -4269,6 +4269,61 @@ test('an attachment download cut off by leaving the page resumes and opens on re
   assert.equal(page._attachmentWanted, '');
 });
 
+test('an attachment download that settles after the page is back opens right away, not on a later return', async () => {
+  const pendings = [], opened = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    downloadSharedProjectNoteMedia: (_token, id) => new Promise((resolve, reject) => { pendings.push({ id, resolve, reject }); }),
+  }, { getStorageSync: key => key === 'token' ? 'session-token' : '', openDocument: options => opened.push(options.filePath) });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: false }, version: { version_id: 'version-one', revision: 1, title: '方案', body_format: 'plain', body: '正文', media: [{ media_id: 'doc-one', kind: 'document', mime: 'application/pdf' }] }, feedbacks: [] };
+  page.onLoad({ pns: 'share-token-one' });
+  page._visible = true; page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, media: [{ media_id: 'doc-one', kind: 'document', mime: 'application/pdf', local_path: '', preview_pending: true }] });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const opening = page.openAttachment({ currentTarget: { dataset: { id: 'doc-one' } } });
+  page.onHide();
+  await page.onShow();
+  assert.equal(pendings.length, 1, '回前台的重验已完成，被打断的下载这时才结束');
+  pendings[0].reject(new Error('downloadFile:fail interrupted'));
+  await opening;
+  for (let i = 0; i < 6; i++) await tick();
+  assert.equal(pendings.length, 2, '页面已经回到前台：记下这次点击后立刻接着下载，不等下一次回前台');
+  pendings[1].resolve('/tmp/doc-one.pdf');
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(opened, ['/tmp/doc-one.pdf']);
+  assert.equal(page._attachmentWanted, '');
+});
+
+test('a full reload started by another asset keeps the attachment that was interrupted', async () => {
+  const pendings = [], views = [
+    { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '正文', media: [{ media_id: 'image-one', kind: 'image' }, { media_id: 'doc-one', kind: 'document', mime: 'application/pdf' }] }, feedbacks: [] },
+    { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '正文', media: [{ media_id: 'doc-one', kind: 'document', mime: 'application/pdf' }] }, feedbacks: [] },
+  ];
+  let reads = 1;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, 1)],
+    downloadSharedProjectNoteMedia: (_token, id) => new Promise((resolve, reject) => { pendings.push({ id, resolve, reject }); }),
+  }, { getStorageSync: key => key === 'token' ? 'session-token' : '' });
+  page.onLoad({ pns: 'live-share-token' });
+  page._visible = true; page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: views[0], media: [
+    { media_id: 'image-one', kind: 'image', local_path: '', preview_pending: true },
+    { media_id: 'doc-one', kind: 'document', mime: 'application/pdf', local_path: '', preview_pending: true }] });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const opening = page.openAttachment({ currentTarget: { dataset: { id: 'doc-one' } } });
+  const stale = page.queueReaderMedia(['image-one']);
+  pendings[1].reject(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+  await stale;
+  // 附件的下载在页面隐藏期间被微信中断；回前台时版本已更新，转入整页重载。
+  page.onHide();
+  pendings[0].reject(new Error('downloadFile:fail interrupted'));
+  await opening;
+  await page.onShow();
+  for (let i = 0; i < 8; i++) await tick();
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.deepEqual(pendings.filter(item => item.id === 'doc-one').length, 2, '整页重载没有冲掉这次点击，重载完成后接着下载新版本里的附件');
+});
+
 test('account switch blocks late media validation and stale-pointer reload', async () => {
   let token = 'account-a';
   const reads = [];
