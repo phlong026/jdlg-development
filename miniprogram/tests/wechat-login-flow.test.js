@@ -81,6 +81,8 @@ function loadLoginPage(extension, {
       ? vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/utils/wechat-login-agreement.js'), 'utf8') + '\nexports;', { exports: {}, wx, Promise })
       : name.endsWith('profile-validation')
       ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js'))
+      : name.endsWith('tracking/index')
+      ? { beginBusinessWechatLogin: () => ({ release() {} }) }
       : name.endsWith('deviceFingerprint')
       ? {
           getCachedDeviceFingerprint: () => 'device-fixture',

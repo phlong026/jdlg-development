@@ -7,6 +7,7 @@ import { confirmWechatLoginAgreement } from '../../utils/wechat-login-agreement'
 import { hasCompleteProfile } from '../nickname-guard/profile-validation';
 // 宿主页是否公开浏览页（决定"暂不登录"的导航行为），require 避免 TS 循环依赖。
 const { isPublicBrowseRoute } = require('../../utils/profile-access');
+const { beginBusinessWechatLogin } = require('../../utils/tracking/index');
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 
@@ -30,6 +31,7 @@ Component({
   lifetimes: {
     detached() {
       (this as any)._detached = true;
+      (this as any)._cancelWechatLogin?.();
       (this as any)._checkRevision = ((this as any)._checkRevision || 0) + 1;
     },
   },
@@ -40,6 +42,7 @@ Component({
     // 返回上一页（无上一页则回首页），拒绝登录不等于被留在空白页。
     onDismiss() {
       (this as any)._dismissed = true;
+      (this as any)._cancelWechatLogin?.();
       (this as any)._loginAttempt = ((this as any)._loginAttempt || 0) + 1;
       this.setData({ visible: false, checking: false, loggingIn: false });
       this.triggerEvent('dismissed');
@@ -169,6 +172,13 @@ Component({
       const attempt = ((this as any)._loginAttempt || 0) + 1;
       (this as any)._loginAttempt = attempt;
       const tokenAtStart = wx.getStorageSync('token');
+      // 业务登录从 code 换取到 token 落盘全程持有保护，静默换码在此期间一律让路。
+      const reservation = beginBusinessWechatLogin();
+      const releaseReservation = () => {
+        (this as any)._cancelWechatLogin = null;
+        reservation.release();
+      };
+      (this as any)._cancelWechatLogin = releaseReservation;
       const active = () => !(this as any)._detached && (this as any)._loginAttempt === attempt;
       const current = () => active() && tokenAtStart === wx.getStorageSync('token');
       this.setData({ loggingIn: true, error: '' });
@@ -179,6 +189,10 @@ Component({
           this.setData({ agreedPrivacy: true });
         }
 
+        // 已在途的静默换码先结束再取业务 code：两次 wx.login 并发会刷新登录态，
+        // 可能让他随后依赖 session_key 的动作（如手机号解密）失败。
+        await reservation.ready;
+        if (!current()) return;
         // 与登录页同一登录通道：wx.login 静默换取 code，后端按 openid 建号或登录。
         const loginRes = await new Promise<WechatMiniprogram.LoginSuccessCallbackResult>((resolve, reject) => {
           wx.login({ success: resolve, fail: reject });
@@ -213,12 +227,14 @@ Component({
         }
         wx.setStorageSync('token', body.data.token);
         wx.setStorageSync('userInfo', { ...body.data, token: body.data.token });
+        releaseReservation();
         await this.repeatCheck();
       } catch (error: any) {
         if (!current()) return;
         console.error('登录门禁登录失败:', error);
         wx.showToast({ title: error.message || '登录失败，请重试', icon: 'none' });
       } finally {
+        reservation.release();
         if (active()) this.setData({ loggingIn: false });
       }
     },

@@ -88,6 +88,8 @@ function loadCombined({ profileResponses = [completeProfile], deferProfiles = fa
     Component: value => { componentDefinition = value; },
     require: name => name.endsWith('profile-validation')
       ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js'))
+      : name.endsWith('tracking/index')
+        ? { beginBusinessWechatLogin: () => ({ release() {} }) }
       : name.endsWith('deviceFingerprint')
         ? { generateDeviceFingerprint: async () => 'device', getCachedDeviceFingerprint: () => 'device', cacheDeviceFingerprint() {} }
         : auth,
