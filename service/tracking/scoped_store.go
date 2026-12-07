@@ -65,6 +65,11 @@ type RecordQuery struct {
 	ExactVisitors bool
 	// ExcludeHiddenShares affects only the sharer's management list.
 	ExcludeHiddenShares bool
+	// ExcludePreparedShares keeps only share rows that are not preheated tokens.
+	// Forward counting reads real shares by creation window and resolves preheated
+	// tokens by their share_intent IDs, so preheat volume never enters the read budget.
+	// It must be pushed into the SQL WHERE clause for the same reason as Types.
+	ExcludePreparedShares bool
 	// WithoutExactSummary keeps only rows whose session lacks a complete
 	// projection without a legacy deferred marker. Current projections include
 	// future accepted events and create all their buckets; BuiltAt gates their use.
@@ -345,6 +350,10 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 	if !includes(q.Owners, row.Owner) || !includes(q.IDs, row.ID) {
 		return false, nil
 	}
+	// 预热排除只对分享记录有意义：其它类型与 SQL 的 1=0 一样一行都不返回。
+	if q.ExcludePreparedShares && row.Kind != "share" {
+		return false, nil
+	}
 	if q.ProjectDesigner > 0 {
 		var fact struct {
 			ProjectID string `json:"project_id"`
@@ -515,12 +524,15 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			original = link["visitor_key"]
 		}
 	case "share":
-		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares {
+		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares {
 			var sh Share
 			if json.Unmarshal(row.Payload, &sh) != nil {
 				return false, ErrUnavailable
 			}
 			if q.ExcludeHiddenShares && sh.HiddenFromMyShares {
+				return false, nil
+			}
+			if q.ExcludePreparedShares && sh.Prepared {
 				return false, nil
 			}
 			original, share, session = sh.Sharer, sh.ID, sh.Session

@@ -249,6 +249,14 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 		hidden := "JSON_EXTRACT(r.payload,'$.hidden_from_my_shares')"
 		where = append(where, "COALESCE(JSON_TYPE("+hidden+")='BOOLEAN' AND JSON_UNQUOTE("+hidden+")='true',FALSE)=FALSE")
 	}
+	if q.ExcludePreparedShares {
+		// Rows written before preheating existed carry no prepared field.
+		if kind != "share" {
+			where = append(where, "1=0")
+		} else {
+			where = append(where, "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.prepared')),'false')<>'true'")
+		}
+	}
 	if q.Content != "" {
 		column := "r.content_id"
 		if kind == "content" || kind == "legacy_catalog" {
