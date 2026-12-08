@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"service/model"
 )
@@ -95,8 +94,8 @@ func (x *runProcessorExecution) saveToolModelCall() error {
 	return err
 }
 
-// settleToolModelCall journals a model request a tool made before the tool runs
-// again, after a crash or a lost lease. It never sends anything.
+// settleToolModelCall records a recovered request. The journal does not contain
+// the model's result, so reopening the tool could charge for the same work twice.
 func (x *runProcessorExecution) settleToolModelCall() (bool, error) {
 	call := x.state.ToolModelCall
 	if call == nil {
@@ -105,12 +104,15 @@ func (x *runProcessorExecution) settleToolModelCall() (bool, error) {
 	if done, err := x.recordUsage(call.Fact); done {
 		return true, err
 	}
-	x.state.ToolModelCall = nil
-	if err := x.saveToolModelCall(); err != nil {
-		if errors.Is(err, ErrModelCallInvalid) {
-			return true, x.park("context_invalid", time.Minute, false)
-		}
+	if err := x.lease.fresh(); err != nil {
 		return true, err
 	}
-	return false, nil
+	const code = "provider_outcome_unknown"
+	status, stepStatus := model.AgentRunStatusFailed, "failed"
+	if x.lease.userCancel.Load() {
+		status, stepStatus = model.AgentRunStatusCancelled, "skipped"
+	}
+	step := x.toolStep(stepStatus)
+	step.ErrorCode, step.ErrorMessage = code, runProcessorMessage(code)
+	return true, x.toolTerminal(status, code, step, runToolEvent("tool.completed", step))
 }
