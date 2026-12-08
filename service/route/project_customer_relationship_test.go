@@ -8,11 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
 	"service/model"
 	"service/tracking"
 	"strings"
 	"testing"
 	"time"
+
+	mysql "github.com/go-sql-driver/mysql"
 )
 
 type customerLinkDriver struct{}
@@ -133,8 +137,8 @@ func (r *pickerHandoffRows) Next(out []driver.Value) error {
 	return nil
 }
 
-// 「可关联客户」候选必须与关系核验同口径：核验只认经本人分享或本人项目的客户。
-// 按内容展示（MyVisitors）比核验宽，选择器若照单全收，用户选中就 403。
+// 「可关联客户」候选必须与关系核验同口径（2026-12-08 用户拍板放开为内容口径）：
+// 核验含内容分支后，选择器照客户查看的全量列，列出即可关联。
 func TestProjectCustomerPickerListsOnlyLinkableCustomers(t *testing.T) {
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	store := &myRouteStore{rows: map[string]tracking.Record{}}
@@ -155,7 +159,7 @@ func TestProjectCustomerPickerListsOnlyLinkableCustomers(t *testing.T) {
 			tracking.Event{ID: fmt.Sprintf("view-%d", id), Type: "page_view", Route: "pages/inspirationdetail/inspirationdetail", Version: 7, View: fmt.Sprintf("view-%d", id), Session: fmt.Sprintf("session-%d", id), Share: shareID, Occurred: now.Add(-time.Minute), Received: now.Add(-time.Minute)})
 	}
 	seedVisit(1, "u:11", "u:77") // 我的分享带来的客户
-	seedVisit(2, "u:22", "u:99") // 同事的分享带来的客户：看得见，但核验不认
+	seedVisit(2, "u:22", "u:99") // 同事的分享带来的客户：放开后同样可关联
 
 	db, _ := sql.Open("my-customer-project-link-test", "")
 	defer db.Close()
@@ -170,20 +174,8 @@ func TestProjectCustomerPickerListsOnlyLinkableCustomers(t *testing.T) {
 	for _, item := range page["items"].([]myProjectCustomerChoice) {
 		refs[item.CustomerRef] = true
 	}
-	if !refs["u:77"] || refs["u:99"] || len(refs) != 1 {
-		t.Fatalf("linkable candidates = %v, want only u:77; a customer listed here must pass the relationship check", refs)
-	}
-}
-
-// 写动作（关联项目、转线索）只认经本人分享的客户；展示按内容更宽，但展示不扩权。
-func TestSharerOnlyScopeKeepsWritesOnTheShareGraph(t *testing.T) {
-	scope := tracking.Scope{Tenant: "tenant", Actor: 11, Owners: []string{"company", "partner"}, View: true, ContentOwners: []string{"company"}}
-	linkable := sharerOnlyScope(scope)
-	if linkable.ContentOwners == nil || len(linkable.ContentOwners) != 0 || strings.Join(linkable.Owners, ",") != "company,partner" || linkable.Actor != 11 || !linkable.View {
-		t.Fatalf("sharerOnlyScope = %+v, want ContentOwners empty, Owners/View untouched", linkable)
-	}
-	if mutated := sharerOnlyScope(scope); len(mutated.Owners) != 2 {
-		t.Fatal("sharerOnlyScope must not mutate its argument")
+	if !refs["u:77"] || !refs["u:99"] || len(refs) != 2 {
+		t.Fatalf("linkable candidates = %v, want both u:77 and u:99 (content scope is now the linking scope)", refs)
 	}
 }
 
@@ -209,24 +201,18 @@ func TestMyCustomerDetailChecksRealContactReadinessAndKeepsConvertedStatus(t *te
 	detail := tracking.MyVisitorDetail{Visitor: tracking.Visitor{Key: "u:101", State: "identified", IdentityType: "乡墅业主"}}
 	scope := tracking.Scope{Actor: 7}
 	for _, tc := range []struct {
-		state     model.MyCustomerHandoff
-		can       bool
-		reachable bool
+		state model.MyCustomerHandoff
+		can   bool
 	}{
-		{model.MyCustomerHandoff{}, false, true},
-		{model.MyCustomerHandoff{ContactReady: true}, true, true},
-		{model.MyCustomerHandoff{Converted: true, Status: "contacted", Assigned: true}, false, true},
-		// 仅经内容可见（同事的分享、直接打开）的客户：资料再齐全也不能转。
-		{model.MyCustomerHandoff{ContactReady: true}, false, false},
+		{model.MyCustomerHandoff{}, false},
+		{model.MyCustomerHandoff{ContactReady: true}, true},
+		{model.MyCustomerHandoff{Converted: true, Status: "contacted", Assigned: true}, false},
 	} {
-		out, err := presentMyCustomerHandoff(context.Background(), customerHandoffFixture{tc.state}, scope, detail, tc.reachable)
+		out, err := presentMyCustomerHandoff(context.Background(), customerHandoffFixture{tc.state}, scope, detail)
 		if err != nil || out.CanConvertLead != tc.can || out.Handoff.Converted != tc.state.Converted {
 			t.Fatalf("contact gating failed: %+v %v", out, err)
 		}
-		if !tc.reachable && out.ConversionReason == "" {
-			t.Fatal("content-only visibility must explain why conversion is unavailable")
-		}
-		if !tc.can && tc.reachable && !tc.state.Converted && out.ConversionReason == "" {
+		if !tc.state.ContactReady && !tc.state.Converted && out.ConversionReason == "" {
 			t.Fatal("missing lawful contact guidance")
 		}
 	}
@@ -290,12 +276,134 @@ func TestMyCustomerHandoffUsesCurrentIdentityRoutingWithoutDroppingConsent(t *te
 		{"unknown", true, false},
 	} {
 		detail := tracking.MyVisitorDetail{Visitor: tracking.Visitor{Key: "u:101", State: "identified", IdentityType: tc.identity}}
-		out, err := presentMyCustomerHandoff(context.Background(), customerHandoffFixture{model.MyCustomerHandoff{ContactReady: tc.ready}}, tracking.Scope{Actor: 7}, detail, true)
+		out, err := presentMyCustomerHandoff(context.Background(), customerHandoffFixture{model.MyCustomerHandoff{ContactReady: tc.ready}}, tracking.Scope{Actor: 7}, detail)
 		if err != nil || out.CanConvertLead != tc.can {
 			t.Fatalf("identity=%q ready=%v out=%+v err=%v", tc.identity, tc.ready, out, err)
 		}
 		if !tc.can && out.ConversionReason == "" {
 			t.Fatal("missing conversion guidance")
+		}
+	}
+}
+
+// 2026-12-08 用户拍板：写口径放开为与展示一致——只要是我的内容，客户经同事的
+// 分享、直接打开进来也可关联项目、可转线索。内容分支的 SQL 语义必须上真库验证：
+// 内容归属上的非本人访问算数；其它归属不算；本人自看不算；删除标记优先。
+func TestProjectCustomerRelationshipContentBranchWithMySQL(t *testing.T) {
+	dsn := os.Getenv("JDLG_TEST_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("set JDLG_TEST_MYSQL_DSN to a disposable loopback MySQL database")
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("parse JDLG_TEST_MYSQL_DSN: %v", err)
+	}
+	host, _, err := net.SplitHostPort(cfg.Addr)
+	if err != nil || cfg.Net != "tcp" || (host != "127.0.0.1" && host != "localhost" && host != "::1") {
+		t.Fatalf("JDLG_TEST_MYSQL_DSN must use loopback TCP, got network=%q", cfg.Net)
+	}
+	// 核验查询在一条 SQL 里多次引用 tracking_records，会话级临时表不能重开：
+	// 建一个一次性真实库，跑完整库删除。
+	cfg.DBName = fmt.Sprintf("jdlg_link_branch_%d", time.Now().UnixNano())
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE DATABASE " + cfg.DBName + " CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec("DROP DATABASE IF EXISTS " + cfg.DBName) })
+	if _, err = db.Exec("USE " + cfg.DBName); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, ddl := range []string{`CREATE TABLE tracking_records (
+		tenant_id VARCHAR(64) NOT NULL, kind VARCHAR(24) NOT NULL, record_id VARCHAR(128) NOT NULL,
+		owner_id VARCHAR(64) NOT NULL DEFAULT '', visitor_key VARCHAR(128) NOT NULL DEFAULT '',
+		session_id VARCHAR(128) NOT NULL DEFAULT '', content_id VARCHAR(128) NOT NULL DEFAULT '',
+		share_id VARCHAR(128) NOT NULL DEFAULT '', occurred_at DATETIME(6) NOT NULL, payload JSON NOT NULL,
+		PRIMARY KEY (tenant_id, kind, record_id),
+		INDEX tracking_scope_time (tenant_id, kind, owner_id, occurred_at),
+		INDEX tracking_visitor_time (tenant_id, visitor_key, occurred_at)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`, `CREATE TABLE customer_service_events (
+		id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, event_type VARCHAR(64) NOT NULL,
+		source VARCHAR(64) NOT NULL DEFAULT '', payload JSON NULL
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`} {
+		if _, err = db.ExecContext(ctx, ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const tenant = "local-link-branch-fixture"
+	now := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
+	insert := func(recs ...tracking.Record) {
+		t.Helper()
+		for _, rec := range recs {
+			if _, err = db.ExecContext(ctx, `INSERT INTO tracking_records(tenant_id,kind,record_id,owner_id,visitor_key,session_id,share_id,occurred_at,payload) VALUES (?,?,?,?,?,?,?,?,?)`,
+				tenant, rec.Kind, rec.ID, rec.Owner, rec.Visitor, rec.Session, rec.Share, rec.At.UTC().Format("2006-01-02 15:04:05.999999"), string(rec.Payload)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	marshal := func(v any) json.RawMessage {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	sh77 := tracking.Share{ID: "share-77", Route: "pages/contentreader/contentreader", Content: "c-1", Version: 1, Owner: "company", Sharer: "u:7", Session: "designer-session", Channel: "app_message", Origin: "miniprogram", Expires: now.Add(time.Hour)}
+	srow := tracking.Record{Kind: "share", ID: "token-share-77", Owner: "company", At: now.Add(-2 * time.Hour), Payload: marshal(sh77)}
+	srow.Visitor, srow.Session, srow.Share = sh77.Sharer, sh77.Session, sh77.ID
+	event := func(id, owner string, at time.Time) tracking.Record {
+		return tracking.Record{Kind: "event", ID: id, Owner: owner, At: at, Payload: marshal(map[string]any{"event_id": id, "event_type": "page_view"})}
+	}
+	insert(srow,
+		event("view-77", "company", now.Add(-time.Hour)),
+		event("view-202", "company", now.Add(-50*time.Minute)),
+		event("view-203", "other", now.Add(-45*time.Minute)),
+		event("view-204", "company", now.Add(-40*time.Minute)),
+		event("view-205", "company", now.Add(-35*time.Minute)),
+		tracking.Record{Kind: "deletion", ID: "u:205", Owner: "company", At: now.Add(-30 * time.Minute), Payload: marshal(map[string]string{"visitor": "u:205"})},
+	)
+	fix := func(visitor string) {
+		t.Helper()
+		if _, err = db.ExecContext(ctx, `UPDATE tracking_records SET visitor_key=? WHERE tenant_id=? AND kind='event' AND record_id=?`, visitor, tenant, "view-"+strings.TrimPrefix(visitor, "u:")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fix("u:77")
+	fix("u:202")
+	fix("u:203")
+	fix("u:7")
+	fix("u:205")
+	if _, err = db.ExecContext(ctx, `UPDATE tracking_records SET session_id=? WHERE tenant_id=? AND kind='share' AND record_id=?`, "designer-session", tenant, "token-share-77"); err != nil {
+		t.Fatal(err)
+	}
+	// view-77 经 share-77 入场：入场分享盖在事件的 share_id 列上。
+	if _, err = db.ExecContext(ctx, `UPDATE tracking_records SET share_id=? WHERE tenant_id=? AND kind='event' AND record_id=?`, "share-77", tenant, "view-77"); err != nil {
+		t.Fatal(err)
+	}
+
+	scope := tracking.Scope{Tenant: tenant, Actor: 7, Owners: []string{"company", "other"}, ContentOwners: []string{"company"}}
+	for _, tc := range []struct {
+		ref  string
+		want bool
+	}{
+		{"u:77", true},  // 经我的分享（sharer 分支，回归）
+		{"u:202", true}, // 经同事的分享看过我的内容（内容分支）
+		{"u:203", false},
+		{"u:204", false}, // 只是设计师本人自看
+		{"u:205", false}, // 访问记录已删除
+	} {
+		query, args := projectCustomerRelationshipQuery(scope, tc.ref, 0)
+		var allowed bool
+		if err = db.QueryRowContext(ctx, query, args...).Scan(&allowed); err != nil {
+			t.Fatalf("%s: %v", tc.ref, err)
+		}
+		if allowed != tc.want {
+			t.Fatalf("%s allowed = %v, want %v", tc.ref, allowed, tc.want)
 		}
 	}
 }

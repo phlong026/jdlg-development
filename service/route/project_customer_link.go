@@ -22,18 +22,11 @@ type myCustomerHandoffReader interface {
 	MyCustomerHandoff(context.Context, int64, int64) (model.MyCustomerHandoff, error)
 }
 
-func presentMyCustomerHandoff(ctx context.Context, m myCustomerHandoffReader, scope tracking.Scope, detail tracking.MyVisitorDetail, shareGraphReachable bool) (myCustomerDetailResponse, error) {
+func presentMyCustomerHandoff(ctx context.Context, m myCustomerHandoffReader, scope tracking.Scope, detail tracking.MyVisitorDetail) (myCustomerDetailResponse, error) {
 	out := myCustomerDetailResponse{MyVisitorDetail: detail}
 	account, ok := trackingVisitorAccount(detail.Key)
 	if !ok {
 		out.ConversionReason = "请引导客户登录并在个人设置完成留资与业务联系授权"
-		return out, nil
-	}
-	// 展示口径比写口径宽：仅经内容可见（同事的分享、直接打开）的客户还没进
-	// 本人的分享链路，转线索按核验口径会失败，这里如实关掉并说明，而不是让
-	// 用户点了才报错。
-	if !shareGraphReachable {
-		out.ConversionReason = "该客户还没有经你的分享访问过，暂不能转为线索"
 		return out, nil
 	}
 	state, err := m.MyCustomerHandoff(ctx, scope.Actor, account)
@@ -102,8 +95,15 @@ func verifyMyCustomerRelationship(ctx context.Context, db *sql.DB, scope trackin
 
 // These are index/EXISTS predicates, not an application scan of the latest
 // 400 shares. A relationship remains verifiable when analytics moves windows.
+// 2026-12-08 用户拍板：写口径与展示口径一致——我的内容（ContentOwners）上的
+// 非本人访问也算关联依据（经同事的分享、直接打开都算）。
 func projectCustomerRelationshipQuery(scope tracking.Scope, ref string, customer int64) (string, []any) {
 	slots := strings.TrimSuffix(strings.Repeat("?,", len(scope.Owners)), ",")
+	content := scope.ContentOwners
+	if content == nil {
+		content = scope.Owners
+	}
+	contentSlots := strings.TrimSuffix(strings.Repeat("?,", len(content)), ",")
 	args := []any{scope.Tenant, ref, scope.Tenant, ref, projectCustomerActorKey(scope.Actor)}
 	for _, owner := range scope.Owners {
 		args = append(args, owner)
@@ -113,26 +113,27 @@ func projectCustomerRelationshipQuery(scope tracking.Scope, ref string, customer
 		args = append(args, owner)
 	}
 	args = append(args, ref, ref)
+	contentBranch := ""
+	if len(content) > 0 {
+		// 内容分支：客户在我的内容上有过非本人访问。归属与访客键都可走索引。
+		contentBranch = ` OR EXISTS(SELECT 1 FROM tracking_records seen WHERE seen.tenant_id=? AND seen.kind='event' AND seen.visitor_key=? AND seen.owner_id IN (` + contentSlots + `) AND seen.visitor_key<>?)`
+		args = append(args, scope.Tenant, ref)
+		for _, owner := range content {
+			args = append(args, owner)
+		}
+		args = append(args, projectCustomerActorKey(scope.Actor))
+	}
 	query := `SELECT NOT EXISTS(SELECT 1 FROM tracking_records tomb WHERE tomb.tenant_id=? AND tomb.kind='deletion' AND tomb.record_id=?) AND (
  EXISTS(SELECT 1 FROM tracking_records e JOIN tracking_records sh ON sh.tenant_id=e.tenant_id AND sh.kind='share' AND sh.owner_id=e.owner_id AND (sh.share_id=e.share_id OR (sh.share_id='' AND JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.share_id'))=e.share_id))
  WHERE e.tenant_id=? AND e.kind='event' AND e.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.sharer_id'))=? AND e.owner_id IN (` + slots + `))
  OR EXISTS(SELECT 1 FROM customer_service_events touch WHERE touch.user_id=? AND touch.event_type='share_intent_convert' AND touch.source='share_tracking_my' AND JSON_UNQUOTE(JSON_EXTRACT(touch.payload,'$.converted_by'))=?)
  OR EXISTS(SELECT 1 FROM tracking_records project WHERE project.tenant_id=? AND project.kind='note_project' AND project.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(project.payload,'$.designer_id'))=? AND project.owner_id IN (` + slots + `)
  AND NOT EXISTS(SELECT 1 FROM tracking_records deleted WHERE deleted.tenant_id=project.tenant_id AND deleted.kind='note_project_deletion' AND deleted.record_id=project.record_id)
- AND (JSON_UNQUOTE(JSON_EXTRACT(project.payload,'$.customer_ref'))=? OR EXISTS(SELECT 1 FROM tracking_records activity WHERE activity.tenant_id=project.tenant_id AND activity.owner_id=project.owner_id AND activity.kind IN ('note_open','note_feedback','note_confirm') AND activity.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(activity.payload,'$.project_id'))=project.record_id))))`
+ AND (JSON_UNQUOTE(JSON_EXTRACT(project.payload,'$.customer_ref'))=? OR EXISTS(SELECT 1 FROM tracking_records activity WHERE activity.tenant_id=project.tenant_id AND activity.owner_id=project.owner_id AND activity.kind IN ('note_open','note_feedback','note_confirm') AND activity.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(activity.payload,'$.project_id'))=project.record_id)))` + contentBranch + `)`
 	return query, args
 }
 
 func projectCustomerActorKey(actor int64) string { return "u:" + strconv.FormatInt(actor, 10) }
-
-// sharerOnlyScope narrows a display scope to the share graph, the same boundary
-// the relationship verifier enforces: writes stay on visits the actor's own
-// shares brought, even though the display scope reads by content.
-func sharerOnlyScope(scope tracking.Scope) tracking.Scope {
-	linkable := scope
-	linkable.ContentOwners = []string{}
-	return linkable
-}
 
 type myProjectCustomerChoice struct {
 	CustomerRef          string                  `json:"customer_ref"`
@@ -174,9 +175,9 @@ func myProjectCustomerChoices(ctx context.Context, svc *tracking.Service, m *mod
 		}
 		return map[string]any{"items": []myProjectCustomerChoice{{CustomerRef: f.Visitor, Nickname: name, ConversionStatus: status, Handoff: state}}, "next_cursor": "", "cursor": "", "as_of": svc.Now()}, nil
 	}
-	// 候选必须与关系核验同口径：核验只认经本人分享或本人项目的客户。展示口径
-	// （按内容）比核验宽，选择器若照单全收，用户选中就会撞 403。
-	list, err := svc.MyVisitors(ctx, sharerOnlyScope(scope), scope.Actor, f)
+	// 2026-12-08 用户拍板：写口径与展示口径一致，核验含内容分支——选择器照
+	// 客户查看的全量列，列出即可关联。
+	list, err := svc.MyVisitors(ctx, scope, scope.Actor, f)
 	if err != nil {
 		return nil, err
 	}

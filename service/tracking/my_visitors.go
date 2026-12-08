@@ -92,10 +92,6 @@ type MyVisitorDetail struct {
 	// EventsTruncated mirrors List.EventsTruncated: the event scan behind this
 	// detail hit its cap and kept only the newest visits.
 	EventsTruncated bool `json:"events_truncated,omitempty"`
-	// ShareGraphReachable reports whether this customer is visible on the share
-	// graph (the lead-conversion boundary), not just by content. It stays off
-	// the wire; the route folds it into can_convert_lead.
-	ShareGraphReachable bool `json:"-"`
 	Visitor
 	CanConvertLead bool           `json:"can_convert_lead"`
 	Intent         Intent         `json:"intent"`
@@ -1096,23 +1092,6 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 	out.EventsTruncated = truncated
 	dispAgg := foldMyVisitorAggregates(events, shares, f)
 	ruleAgg := foldMyVisitorAggregates(events, shares, ruleFilter)
-	// 写口径（转线索）与展示口径分离：记录该客户是否经本人的分享链路可见。
-	// shares 里既有本人的分享也有同事的入场分享，按 Sharer 区分。
-	mine := map[string]bool{}
-	for _, sh := range shares {
-		if sh.Sharer == actorVisitorKey(actor) {
-			mine[sh.ID] = true
-		}
-	}
-	shareGraph := false
-	if a, ok := dispAgg.visitors[f.Visitor]; ok {
-		for _, entry := range a.entries {
-			if mine[entry.ShareID] {
-				shareGraph = true
-				break
-			}
-		}
-	}
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
 		projectActivities, projectTruncated, err := s.myProjectCustomerActivities(ctx, r, scope, actor, f)
 		if err != nil {
@@ -1123,7 +1102,6 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		}
 		out.ProjectActivities = projectActivities[f.Visitor]
 		out.ProjectActivitiesTruncated = projectTruncated
-		out.ShareGraphReachable = shareGraph || len(projectActivities[f.Visitor]) > 0
 		a, ok := dispAgg.visitors[f.Visitor]
 		if !ok {
 			return fail(404, "访客记录不可访问")
