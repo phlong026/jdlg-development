@@ -36,7 +36,12 @@ for (const tc of cases) {
     assert.equal(value.length, tc.units);
     const calls = [];
     const page = projectPage({ createProjectNoteProject: async input => { calls.push(input); return { project_id: 'project-one', revision: 1, ...input }; } });
-    page.setData({ ownerID: 'owner-a', projectName: value, pageView: 'create' });
+    page.setData({ owners: ['owner-a'] });
+    page.openProjectCreation();
+    await page.createNoteWithKind({ currentTarget: { dataset: { kind: 'gallery' } } });
+    page.setProjectName({ detail: { value } });
+    assert.equal(page.data.noteTitle, Array.from(value.trim()).slice(0, 80).join(''));
+    assert.equal(page.data.projectNameTitleLimited, Array.from(value.trim()).length > 80);
     await page.createProjectNoteProject();
     assert.equal(calls.length, tc.units <= 100 ? 1 : 0);
     if (tc.units > 100) {

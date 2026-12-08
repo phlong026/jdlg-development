@@ -76,6 +76,32 @@ test('compiled multi-image preview presents the selected caption and native swip
   assert.match(rendered, /note-gallery-dot is-current/);
 });
 
+test('native project creation asks for the project name in the two note editors', { skip: !available }, () => {
+  const file = './pages/projectnotes/projectnotes.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const render = data => JSON.stringify(context.$gwx(file)({ __profileAccessMounted: true, ...data }));
+  const choice = render({ pageView: 'list', noteCreateSheetOpen: true, newProjectNote: true });
+  assert.match(choice, /createNoteWithKind/);
+  assert.doesNotMatch(choice, /setProjectName/);
+
+  for (const [noteLayout, mediaSection] of [['gallery', 'gallery-strip'], ['video', 'video-card-row']]) {
+    const editor = render({ pageView: 'editor', editorMode: 'edit', noteLayout, selectedProject: { project_id: '' },
+      newProjectNote: true, noteMedia: [], ownerChoices: [] });
+    assert.equal((editor.match(/setProjectName/g) || []).length, 1);
+    assert.doesNotMatch(editor, /setNoteTitle|createProjectNoteProject/);
+    assert.ok(editor.indexOf(mediaSection) < editor.indexOf('项目名称'));
+    assert.ok(editor.indexOf('项目名称') < editor.indexOf('layout-desc-input'));
+    assert.match(editor, /保存笔记时一并创建项目/);
+    const existing = render({ pageView: 'editor', editorMode: 'edit', noteLayout, selectedProject: { project_id: 'existing' }, noteMedia: [] });
+    assert.match(existing, /setNoteTitle/);
+    assert.doesNotMatch(existing, /setProjectName/);
+  }
+});
+
 test('native customer view renders upgraded image and video blocks', { skip: !available }, () => {
   const result = compile('./pages/projectnoteview/projectnoteview.wxml');
   assert.equal(result.status, 0, result.stderr || result.stdout);
