@@ -226,7 +226,7 @@ Page({
     presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
     galleryImagePreview: null, editorVideoPreview: null, editorVideoLoading: false,
     galleryUploadSlots: [], galleryTags: [], galleryTagInputOpen: false, galleryTagDraft: '',
-    videoCoverPicker: null, pendingVideoCover: null, videoCoverPath: '', videoCoverAutoLoading: false,
+    videoCoverPicker: null, videoCoverCandidates: null, pendingVideoCover: null, videoCoverPath: '', videoCoverAutoLoading: false,
     blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], galleryCaptionID: '', videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false,
     legacyReadOnly: false, legacyBody: '', legacyMedia: [], notice: '',
     layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [],
@@ -299,6 +299,8 @@ Page({
     this._authorizationRequest = (this._authorizationRequest || 0) + 1;
     this._resourceAuthorizationDenied = this._loaded === true && !!this.data.owner_id;
     this._contentSaveActive = null; this._contentPublishActive = null; this._mediaUploadActive = null;
+    this._videoCoverSource = null;
+    this._manualCoverRequest = null;
     // 在途的图集上传批次同时作废：批次循环的存活判据是 galleryBatchCurrent，置空后立刻停下，不再逐张重试。
     // 已选中但还没并进草稿的图片连同占位槽一起放弃：槽位留着会让重试/移除入口因为批次为空而静默失效，
     // 保存入口也会被它挡住（与正常收尾时 `_galleryBatch = null` 与清槽位同时做的写法一致）。
@@ -311,7 +313,9 @@ Page({
     this.setData({ authorization: null, authorizationLoading: false, authorizationMessage: error.message || '工作台授权已失效，请联系管理员。',
       denied: status === 403, loginRequired: status === 401, busy: false, loading: false, preview: null,
       previewBlocks: [], previewCover: null, previewLayoutBlocks: [], presentationView: null, moreExpanded: false, mediaExpanded: false, mediaUploadMessage: '',
+      videoCoverPicker: null, videoCoverCandidates: null, videoCoverAutoLoading: false,
       ...(abandonedSlots ? { galleryUploadSlots: [], notice: '未完成的图片已放弃，请重新选择。' } : {}) });
+    this.pruneVideoCoverFiles();
     return true;
   },
   async checkWorkbenchAuthorization(epoch) {
@@ -681,7 +685,7 @@ Page({
     this._manualCoverRequest = null;
     this._uploadedVideoCover = null;
     if (!this._unloaded) {
-      this.setData({ pendingVideoCover: null, videoCoverPicker: null, videoCoverAutoLoading: false,
+      this.setData({ pendingVideoCover: null, videoCoverPicker: null, videoCoverCandidates: null, videoCoverAutoLoading: false,
         ...(releaseAll ? { videoCoverPath: '' } : {}) });
       if (!releaseAll) this.updateVideoCoverPath();
     }
@@ -720,46 +724,61 @@ Page({
       }
     }
   },
-  async loadVideoCoverCandidates(preselect = false) {
+  async loadVideoCoverCandidates(preselect = false, reload = false) {
     const id = this.videoCoverSourceID();
     if (!id || !this.data.owner_id || !this.data.context?.video_cover_frames || !this.sameSaveAccount(this._token)) return;
     let source = this._videoCoverSource;
-    if (this.currentVideoCoverSource(source) && source.state !== 'failed') {
-      if (this.data.videoCoverPicker && source.state === 'ready') this.showVideoCoverSamples(source);
+    if (this.currentVideoCoverSource(source) && (source.state === 'loading' || source.state === 'ready' && !reload)) {
+      if (this.data.videoCoverPicker && source.duration) this.showVideoCoverSamples(source);
       return source.promise;
     }
     source = { id, owner: this.data.owner_id, token: this._token, originalCover: this.data.cover_media_id, state: 'loading', frames: [] };
     this._videoCoverSource = source;
     const current = () => this.currentVideoCoverSource(source);
-    if (preselect && !this.data.id) this.setData({ videoCoverAutoLoading: true });
-    if (this.data.videoCoverPicker) this.setData({ videoCoverPicker: { ...this.data.videoCoverPicker, loading: true, error: '' } });
+    const picker = this.data.videoCoverPicker;
+    this.setData({ videoCoverCandidates: { loading: true, frames: [], error: '' },
+      ...(preselect && !this.data.id ? { videoCoverAutoLoading: true } : {}),
+      ...(picker ? { videoCoverPicker: { ...picker, loading: true, error: '' } } : {}) });
+    this.pruneVideoCoverFiles();
     source.promise = (async () => {
       try {
         const result = await this.readVideoCoverFrames(source, undefined, current);
         if (!result || !current()) return;
         const { duration, frames } = result;
-        const recommended = frames.find(frame => frame.recommended) || frames[0];
-        Object.assign(source, { state: frames.length ? 'ready' : 'failed', duration, frames });
+        source.duration = duration;
+        source.frames = frames;
+        this.setData({ videoCoverCandidates: {
+          loading: false, frames,
+          error: !frames.length ? '暂时没有可用画面' : frames.length < Math.min(5, duration) ? '部分画面暂不可用' : '',
+        } });
+        if (this.data.videoCoverPicker) this.showVideoCoverSamples(source);
         const canSetDefault = () => current() && preselect && !this.data.id && !this.data.pendingVideoCover
           && !this.data.videoCoverPicker && this.data.cover_media_id === source.originalCover;
         if (canSetDefault()) {
-          const first = frames.find(frame => frame.time === 0)
-            || (await this.readVideoCoverFrames(source, 0, canSetDefault))?.frames[0];
+          let first = frames.find(frame => frame.time === 0);
+          if (!first) {
+            try { first = (await this.readVideoCoverFrames(source, 0, canSetDefault))?.frames[0]; }
+            catch (error) {
+              if (!current() || this.handleAuthorizationFailure(error)) return;
+              // The five candidates remain usable if the extra opening frame is unavailable.
+              first = frames.find(frame => frame.recommended) || frames[0];
+            }
+          }
           if (first && canSetDefault()) {
             this.setData({ pendingVideoCover: { ...first, video: id }, preview: null });
             this.updateVideoCoverPath();
           }
         }
-        if (this.data.videoCoverPicker) this.showVideoCoverSamples(source);
-        else if (preselect && !recommended) this.setData({ notice: '未生成候选封面，可点「封面」手动选帧' });
+        source.state = frames.length ? 'ready' : 'failed';
+        if (this.data.videoCoverPicker?.loading) this.showVideoCoverSamples(source);
       } catch (error) {
         // 授权或登录被拒：交回门控，不再当成「候选封面生成失败」。
-        if (this.handleAuthorizationFailure(error)) return;
-        if (!current()) return;
+        if (!current() || this.handleAuthorizationFailure(error)) return;
         source.state = 'failed';
         const message = error.message || '候选封面生成失败，请重试';
-        if (this.data.videoCoverPicker) this.setData({ videoCoverPicker: { ...this.data.videoCoverPicker, loading: false, error: message } });
-        else if (preselect) this.setData({ notice: '候选封面生成失败，可点「封面」重试' });
+        const currentPicker = this.data.videoCoverPicker;
+        this.setData({ videoCoverCandidates: { loading: false, frames: [], error: message },
+          ...(currentPicker ? { videoCoverPicker: { ...currentPicker, loading: false, error: message } } : {}) });
       } finally {
         if (current() && this.data.videoCoverAutoLoading) this.setData({ videoCoverAutoLoading: false });
       }
@@ -790,6 +809,28 @@ Page({
     this.pruneVideoCoverFiles();
   },
   chooseVideoCoverImage() { this.closeVideoCoverPicker(); this.openCoverPicker(); },
+  reloadVideoCoverCandidates() {
+    if (this.data.busy || this.data.serverReadOnly) return;
+    return this.loadVideoCoverCandidates(!this.data.id && !this.data.cover_media_id, true);
+  },
+  reportVideoCoverImageError(event) {
+    const { path } = event.currentTarget.dataset;
+    const source = this._videoCoverSource;
+    const frame = source?.frames.find(item => item.path === path);
+    if (!this.currentVideoCoverSource(source) || !frame || frame.loadFailed) return;
+    const frames = source.frames.map(item => item === frame ? { ...item, loadFailed: true } : item);
+    const picker = this.data.videoCoverPicker;
+    const selectionFailed = picker?.selected?.path === path;
+    const pendingFailed = this.data.pendingVideoCover?.path === path;
+    source.frames = frames;
+    this.setData({
+      videoCoverCandidates: { loading: false, frames, error: '部分画面加载失败' },
+      ...(pendingFailed ? { pendingVideoCover: null } : {}),
+      ...(picker ? { videoCoverPicker: { ...picker, frames,
+        ...(selectionFailed ? { selected: null, canConfirm: false, preview: pendingFailed ? '' : this.data.videoCoverPath } : {}) } } : {}),
+    });
+    if (pendingFailed) this.updateVideoCoverPath();
+  },
   showManualVideoCover() {
     const picker = this.data.videoCoverPicker;
     if (!picker?.duration) return;
@@ -803,11 +844,17 @@ Page({
     this.setData({ videoCoverPicker: { ...picker, mode: 'candidates', seeking: false, error: '' } });
   },
   selectVideoCoverFrame(event) {
-    const picker = this.data.videoCoverPicker;
-    const time = Number(event.currentTarget.dataset.time);
-    const frame = picker?.frames.find(item => item.time === time);
+    const source = this._videoCoverSource;
+    const { time, path, inline } = event.currentTarget.dataset;
+    if (!this.currentVideoCoverSource(source) || this.data.busy || this.data.serverReadOnly) return;
+    const frame = source.frames.find(item => item.time === Number(time) && (!path || item.path === path));
     if (!frame) return;
-    this.useVideoCoverPreview(picker, frame);
+    if (frame.loadFailed) return this.reloadVideoCoverCandidates();
+    if (inline === true || inline === 'true') {
+      if (this.prepareInlineEditorMutation()) this.applyVideoCoverFrame(source, frame);
+    } else if (this.data.videoCoverPicker) {
+      this.useVideoCoverPreview(this.data.videoCoverPicker, frame);
+    }
   },
   useVideoCoverPreview(picker, frame) {
     this.setData({ videoCoverPicker: { ...picker, position: frame.time, positionLabel: frame.label, preview: frame.path,
@@ -820,7 +867,7 @@ Page({
     const value = Number(event.detail.value);
     if (!picker?.duration || picker.mode !== 'manual' || picker.seeking || !Number.isFinite(value) || !this.currentVideoCoverSource(source)) return;
     const time = Math.min(picker.duration - 1, Math.max(0, Math.round(value)));
-    const cached = picker.frames.find(frame => frame.time === time);
+    const cached = picker.frames.find(frame => frame.time === time && !frame.loadFailed);
     if (cached) { this.useVideoCoverPreview(picker, cached); return; }
     const request = { time };
     this._manualCoverRequest = request;
@@ -831,25 +878,28 @@ Page({
       if (result && current()) this.useVideoCoverPreview(this.data.videoCoverPicker, result.frames[0]);
     } catch (error) {
       // 授权或登录被拒：交回门控；其余失败在选帧面板里提示。
-      if (this.handleAuthorizationFailure(error)) return;
-      if (current()) this.setData({ videoCoverPicker: { ...this.data.videoCoverPicker, seeking: false, error: error.message || '画面加载失败，请重试' } });
+      if (!current() || this.handleAuthorizationFailure(error)) return;
+      this.setData({ videoCoverPicker: { ...this.data.videoCoverPicker, seeking: false, error: error.message || '画面加载失败，请重试' } });
     }
   },
   retryVideoCoverFrames() {
     const picker = this.data.videoCoverPicker;
     if (picker?.mode === 'manual') return this.seekVideoCoverFrame({ detail: { value: picker.position } });
-    if (picker) return this.loadVideoCoverCandidates();
+    if (picker) return this.reloadVideoCoverCandidates();
   },
   confirmVideoCoverFrame() {
     const picker = this.data.videoCoverPicker;
     const source = this._videoCoverSource;
     if (!picker?.canConfirm || picker.seeking || !picker.selected || !this.currentVideoCoverSource(source)) return;
-    const selected = picker.selected;
-    const previous = this.data.pendingVideoCover;
-    const pending = previous?.path === selected.path ? previous : { ...selected, video: source.id };
-    this.setData({ pendingVideoCover: pending, preview: null, notice: '封面已选择，请保存' });
-    this.updateVideoCoverPath();
+    this.applyVideoCoverFrame(source, picker.selected);
     this.closeVideoCoverPicker();
+  },
+  applyVideoCoverFrame(source, frame) {
+    const previous = this.data.pendingVideoCover;
+    const pending = previous?.path === frame.path ? previous : { ...frame, video: source.id };
+    this.setData({ pendingVideoCover: pending, videoCoverAutoLoading: false, preview: null, notice: '封面已选择，请保存' });
+    this.updateVideoCoverPath();
+    this.pruneVideoCoverFiles();
   },
   applyImageCover(media, id) {
     this.setData({ media, cover_media_id: id, pendingVideoCover: null, preview: null, notice: '封面已选择，请保存' });

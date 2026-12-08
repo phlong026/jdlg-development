@@ -2312,6 +2312,79 @@ function videoCoverFixture({ existing = false, respond, upload, save } = {}) {
   return { page, writes, token, samples };
 }
 
+test('a video upload renders five candidate thumbnails beneath the video and clicking the fifth updates its preview', { skip: !fs.existsSync(wxmlCompiler) }, async () => {
+  const timepoints = [1000, 3000, 5000, 7000, 9000];
+  const calls = [];
+  const { page, writes } = videoCoverFixture({
+    respond: async (id, owner, time) => {
+      calls.push({ id, owner, time });
+      const frames = (time === undefined ? timepoints : [time]).map(time_ms => ({
+        time_ms, jpeg_base64: Buffer.from(String(time_ms)).toString('base64'), recommended: time_ms === 5000,
+      }));
+      return { duration_ms: 10000, frames };
+    },
+  });
+  const launch = { token: 'session-token', id: '', signature: page.draftSignature(false), handled: false, replaceVideo: true };
+  await page.receivePickedMedia({ kind: 'media', asset: { kind: 'video', media_id: 'uploaded-clip' } }, launch);
+  await page.loadVideoCoverCandidates();
+  assert.equal(writes.length, 6, 'five thumbnail files and the initial video cover');
+  assert.deepEqual(writes.slice(0, 5).map(write => Buffer.from(write.data, 'base64').toString()), timepoints.map(String));
+
+  const file = './pages/contentedit/contentedit.wxml';
+  const compiled = spawnSync(wxmlCompiler, [file, './components/content-presentation/content-presentation.wxml'], {
+    cwd: path.dirname(root), encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+  });
+  assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout);
+  const context = { window: {}, console };
+  vm.runInNewContext(compiled.stdout, context);
+  const allNodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(allNodes)] : [];
+  const render = () => allNodes(context.$gwx(file)({
+    ...page.data, __profileAccessMounted: true, __profileAccessReady: true, loading: false, authorizationLoading: false,
+  }));
+  const isClass = (node, name) => String(node.attr?.class || '').split(/\s+/).includes(name);
+  const buttons = () => render().filter(node => isClass(node, 'video-cover-candidate'));
+  assert.deepEqual(Array.from(buttons(), node => Number(node.attr['data-time'])), timepoints);
+  assert.equal(buttons().length, 5);
+  const clicked = buttons()[4];
+  page.selectVideoCoverFrame({ currentTarget: { dataset: { time: clicked.attr['data-time'], inline: clicked.attr['data-inline'] } } });
+  assert.equal(page.data.pendingVideoCover.time, 9000);
+  assert.equal(page.data.videoCoverPath, writes[4].filePath);
+  assert.ok(isClass(buttons()[4], 'selected'));
+  assert.ok(render().find(node => isClass(node, 'video-thumbnail')).children.some(node => node.tag === 'wx-image' && node.attr.src === writes[4].filePath));
+  assert.equal(calls.length, 2, 'selecting a ready thumbnail needs no new network request');
+});
+
+test('an unavailable opening frame preserves all five candidates and can select a generated frame', async () => {
+  const times = [1000, 3000, 5000, 7000, 9000];
+  const { page, writes } = videoCoverFixture({
+    respond: async (_id, _owner, time) => {
+      if (time === 0) throw new Error('开头画面暂不可用');
+      return { duration_ms: 10000, frames: times.map(time_ms => ({ time_ms, jpeg_base64: 'AQID', recommended: time_ms === 5000 })) };
+    },
+  });
+  await page.loadVideoCoverCandidates(true);
+  assert.equal(page.data.videoCoverCandidates.frames.length, 5);
+  assert.equal(page.data.videoCoverCandidates.error, '');
+  assert.equal(page.data.pendingVideoCover.time, 5000);
+  assert.equal(page.data.videoCoverPath, writes[2].filePath);
+  assert.equal(page.data.videoCoverAutoLoading, false);
+});
+
+test('a failed candidate has an actionable retry and a replaced frame cannot select the new video cover', async () => {
+  const { page, samples } = videoCoverFixture();
+  await page.loadVideoCoverCandidates(true);
+  const frame = page.data.videoCoverCandidates.frames[0];
+  const event = { currentTarget: { dataset: { time: frame.time, path: frame.path, inline: true } } };
+  page.reportVideoCoverImageError(event);
+  assert.equal(page.data.videoCoverCandidates.frames[0].loadFailed, true);
+  assert.match(page.data.videoCoverCandidates.error, /加载失败/);
+  await page.selectVideoCoverFrame(event);
+  assert.equal(page.data.videoCoverCandidates.frames.length, samples.length);
+  assert.notEqual(page.data.videoCoverCandidates.frames[0].path, frame.path);
+  page.selectVideoCoverFrame(event);
+  assert.equal(page.data.pendingVideoCover.time, 0, 'ignore a click from the previous frame strip');
+});
+
 test('video AI writing waits for the automatic cover to settle', () => {
   const { page, actionSheets } = loadEditor();
   page.setData({ presentation: 'video', videoCoverAutoLoading: true });
@@ -2669,6 +2742,9 @@ for (const statusCode of [401, 403]) {
     await coverPage.loadVideoCoverCandidates(true);
     assert.equal(coverPage.data.authorization, null);
     assert.equal(coverPage.data.denied, statusCode === 403);
+    assert.equal(coverPage.data.videoCoverCandidates, null);
+    assert.equal(coverPage.data.videoCoverPicker, null);
+    assert.equal(coverPage.data.videoCoverAutoLoading, false);
 
     const { page: thumbnailPage } = loadEditor({ downloadWorkbenchCover: async () => { throw denied(); } });
     thumbnailPage._loaded = true;

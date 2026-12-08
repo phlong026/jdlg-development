@@ -134,7 +134,20 @@
          <text class="video-add-plus" aria-hidden="{{true}}">+</text>
         </button>
        </view>
-       <view wx:if="{{videoCoverAutoLoading}}" class="video-cover-loading" role="status"><text>正在生成候选封面</text></view>
+       <view wx:if="{{videoBlocks.length && context.video_cover_frames && !serverReadOnly}}" class="video-inline-cover">
+        <view class="video-inline-cover-head">
+         <text>截取封面</text>
+         <button class="text-action" bindtap="chooseVideoCoverImage" disabled="{{busy}}">从素材库选图</button>
+        </view>
+        <view wx:if="{{videoCoverCandidates.loading}}" class="video-inline-cover-status" role="status">正在生成候选封面…</view>
+        <block wx:else>
+         <template wx:if="{{videoCoverCandidates.frames.length}}" is="video-cover-candidates" data="{{frames: videoCoverCandidates.frames, selectedPath: videoCoverPath, inline: true, busy}}" />
+         <view wx:if="{{!videoCoverCandidates || videoCoverCandidates.error}}" class="video-inline-cover-status" role="status">
+          <text wx:if="{{videoCoverCandidates.error}}">{{videoCoverCandidates.error}}</text>
+          <button class="text-action" bindtap="reloadVideoCoverCandidates" disabled="{{busy}}">{{videoCoverCandidates ? '重新生成' : '获取候选封面'}}</button>
+         </view>
+        </block>
+       </view>
        <view wx:if="{{editorVideoLoading}}" class="video-preview-status">
         <text class="video-loading" role="status">正在加载视频…</text>
        </view>
@@ -255,13 +268,7 @@
   <block wx:if="{{videoCoverPicker.mode === 'candidates'}}">
    <view wx:if="{{videoCoverPicker.loading}}" class="video-cover-picker-status" role="status"><text>正在生成候选画面…</text></view>
    <view wx:elif="{{videoCoverPicker.error}}" class="video-cover-picker-error" role="alert"><text>{{videoCoverPicker.error}}</text><button class="text-action" bindtap="retryVideoCoverFrames">重新生成</button></view>
-   <view wx:elif="{{videoCoverPicker.frames.length}}" class="video-cover-candidate-grid" role="list">
-    <button wx:for="{{videoCoverPicker.frames}}" wx:key="time" class="video-cover-candidate {{videoCoverPicker.selected && videoCoverPicker.selected.path === item.path ? 'selected' : ''}}" data-time="{{item.time}}" bindtap="selectVideoCoverFrame" role="listitem" aria-label="选择 {{item.label}} 的画面">
-     <image src="{{item.path}}" mode="aspectFill" />
-     <text class="video-cover-candidate-time">{{item.label}}</text>
-     <text wx:if="{{item.recommended}}" class="video-cover-candidate-mark">推荐</text>
-    </button>
-   </view>
+   <template wx:elif="{{videoCoverPicker.frames.length}}" is="video-cover-candidates" data="{{frames: videoCoverPicker.frames, selectedPath: videoCoverPicker.selected.path, inline: false, busy}}" />
    <view wx:else class="video-cover-picker-status"><text>暂时没有可用画面</text><button class="text-action" bindtap="retryVideoCoverFrames">重新生成</button></view>
   </block>
   <block wx:else>
@@ -276,6 +283,21 @@
   <button class="primary video-cover-picker-confirm" bindtap="confirmVideoCoverFrame" loading="{{videoCoverPicker.seeking}}" disabled="{{!videoCoverPicker.canConfirm || videoCoverPicker.seeking}}">使用此帧</button>
  </view>
 </view>
+
+<template name="video-cover-candidates">
+ <view class="video-cover-candidate-grid" aria-label="视频候选封面">
+  <button wx:for="{{frames}}" wx:key="time" class="video-cover-candidate {{selectedPath === item.path ? 'selected' : ''}}"
+   data-time="{{item.time}}" data-path="{{item.path}}" data-inline="{{inline}}" bindtap="selectVideoCoverFrame" disabled="{{busy}}"
+   aria-label="{{item.loadFailed ? '重新加载' : selectedPath === item.path ? '已选' : '选择'}} {{item.label}} 的画面">
+   <view class="video-cover-candidate-photo">
+    <text wx:if="{{item.loadFailed}}" class="video-cover-candidate-retry">重试</text>
+    <image wx:else src="{{item.path}}" mode="aspectFit" data-path="{{item.path}}" binderror="reportVideoCoverImageError" />
+    <text wx:if="{{selectedPath === item.path}}" class="video-cover-candidate-check" aria-hidden="true">✓</text>
+   </view>
+   <text class="video-cover-candidate-time">{{item.label}}</text>
+  </button>
+ </view>
+</template>
 
 <template name="editor-management-actions">
  <button wx:if="{{id && version > 0 && status !== 'revoked'}}" class="danger" bindtap="revoke" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">撤回发布</button>

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"image/color"
 	"image/jpeg"
 	"log"
@@ -34,6 +33,7 @@ type workbenchVideoCoverFrame struct {
 	TimeMS      int64  `json:"time_ms"`
 	JPEG        []byte `json:"jpeg_base64"`
 	Recommended bool   `json:"recommended"`
+	score       float64
 }
 
 func workbenchVideoFrameStore(svc *tracking.Service) *contentstorage.COSStore {
@@ -113,23 +113,24 @@ func registerWorkbenchVideoCoverFrames(writes *gin.RouterGroup, svc *tracking.Se
 }
 
 func resolveWorkbenchVideoCoverFrames(ctx context.Context, store *contentstorage.COSStore, tenant, id string, selected *int64) (contentstorage.VideoFrameSource, []workbenchVideoCoverFrame, error) {
-	// Keep cloud metadata and snapshots preferred, while reserving time for
-	// the local decoder if either CI operation fails or times out.
+	// Reserve time for reading the private MP4 when CI misses any requested frame.
 	ciCtx, cancelCI := context.WithTimeout(ctx, videoCoverCIBudget)
 	source, ciErr := store.VideoFrameSource(ciCtx, tenant, id)
-	frames := []workbenchVideoCoverFrame{}
+	var times []int64
+	var frames []workbenchVideoCoverFrame
 	if ciErr == nil {
 		if selected != nil && *selected >= source.DurationMS {
 			cancelCI()
 			return source, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "截帧时间超出视频范围"}
 		}
-		frames = captureWorkbenchVideoCoverFrames(ciCtx, id, source, selected, true, func(ctx context.Context, timeMS int64) ([]byte, error) {
+		times = workbenchVideoCoverTimes(source.DurationMS, selected)
+		frames = captureWorkbenchVideoCoverFrames(ciCtx, id, times, true, func(ctx context.Context, timeMS int64) ([]byte, error) {
 			return store.VideoFrameJPEG(ctx, tenant, id, timeMS, source.Portrait)
 		})
 	}
 	cancelCI()
-	if len(frames) != 0 {
-		return source, frames, nil
+	if len(times) > 0 && len(frames) == len(times) {
+		return source, recommendWorkbenchVideoCover(frames, selected), nil
 	}
 	local, err := openLocalWorkbenchVideoCover(ctx, store, tenant, id)
 	if err != nil {
@@ -137,33 +138,47 @@ func resolveWorkbenchVideoCoverFrames(ctx context.Context, store *contentstorage
 		if ciErr != nil {
 			return source, nil, &tracking.Error{Status: http.StatusServiceUnavailable, Message: "无法读取视频信息，请重试或选择图片封面"}
 		}
-		// CI already confirmed the duration, so the user can still try a manual frame.
-		return source, frames, nil
+		// Use intact cloud frames if the remaining timestamps could not be decoded.
+		return source, recommendWorkbenchVideoCover(frames, selected), nil
 	}
 	defer local.close()
 	if selected != nil && *selected >= local.source.DurationMS {
 		return local.source, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "截帧时间超出视频范围"}
 	}
-	return local.source, captureWorkbenchVideoCoverFrames(ctx, id, local.source, selected, false, local.frame), nil
+	if ciErr != nil {
+		source = local.source
+		times = workbenchVideoCoverTimes(source.DurationMS, selected)
+	}
+	missing := make([]int64, 0, len(times)-len(frames))
+	for _, timestamp := range times {
+		if timestamp < local.source.DurationMS && !slices.ContainsFunc(frames, func(frame workbenchVideoCoverFrame) bool {
+			return frame.TimeMS == timestamp
+		}) {
+			missing = append(missing, timestamp)
+		}
+	}
+	frames = append(frames, captureWorkbenchVideoCoverFrames(ctx, id, missing, false, local.frame)...)
+	slices.SortFunc(frames, func(a, b workbenchVideoCoverFrame) int {
+		return cmp.Compare(a.TimeMS, b.TimeMS)
+	})
+	return source, recommendWorkbenchVideoCover(frames, selected), nil
 }
 
-func captureWorkbenchVideoCoverFrames(ctx context.Context, id string, source contentstorage.VideoFrameSource, selected *int64, parallel bool, capture func(context.Context, int64) ([]byte, error)) []workbenchVideoCoverFrame {
-	times := make([]int64, 0, 5)
-	minimum := videoCoverMinCandidates
+func workbenchVideoCoverTimes(durationMS int64, selected *int64) []int64 {
 	if selected != nil {
-		times = append(times, *selected)
-		minimum = 1
-	} else {
-		// Keep samples away from the first and last frames, where fades are common.
-		for _, percent := range [...]int64{10, 30, 50, 70, 90} {
-			times = append(times, source.DurationMS*percent/100)
-		}
-		times = slices.Compact(times)
+		return []int64{*selected}
 	}
+	// Keep samples away from the first and last frames, where fades are common.
+	times := make([]int64, 0, videoCoverMaxCandidates)
+	for _, percent := range [...]int64{10, 30, 50, 70, 90} {
+		times = append(times, durationMS*percent/100)
+	}
+	return slices.Compact(times)
+}
 
+func captureWorkbenchVideoCoverFrames(ctx context.Context, id string, times []int64, parallel bool, capture func(context.Context, int64) ([]byte, error)) []workbenchVideoCoverFrame {
 	type result struct {
 		frame workbenchVideoCoverFrame
-		score float64
 		err   error
 	}
 	results := make([]result, len(times))
@@ -175,7 +190,7 @@ func captureWorkbenchVideoCoverFrames(ctx context.Context, id string, source con
 			if err == nil {
 				score, err = videoCoverFrameScore(data)
 			}
-			results[index] = result{frame: workbenchVideoCoverFrame{TimeMS: timestamp, JPEG: data}, score: score, err: err}
+			results[index] = result{frame: workbenchVideoCoverFrame{TimeMS: timestamp, JPEG: data, score: score}, err: err}
 		}
 		if parallel {
 			group.Go(take)
@@ -186,47 +201,38 @@ func captureWorkbenchVideoCoverFrames(ctx context.Context, id string, source con
 	group.Wait()
 
 	frames := make([]workbenchVideoCoverFrame, 0, len(times))
-	duplicates := make([]workbenchVideoCoverFrame, 0, len(times))
-	seen := make(map[[32]byte]bool, len(times))
-	bestScore := math.Inf(-1)
-	bestIndex := 0
 	var lastError error
 	for _, captured := range results {
 		if captured.err != nil {
 			lastError = captured.err
 			continue
 		}
-		digest := sha256.Sum256(captured.frame.JPEG)
-		if seen[digest] {
-			duplicates = append(duplicates, captured.frame)
-			continue
-		}
-		seen[digest] = true
-		if captured.score > bestScore {
-			bestScore, bestIndex = captured.score, len(frames)
-		}
+		// Identical JPEGs at distinct timestamps are valid candidates.
 		frames = append(frames, captured.frame)
 	}
 	if lastError != nil {
 		log.Printf("[content-workbench] warn operation=video_cover_capture asset=%s succeeded=%d attempted=%d error=%v",
-			id, len(frames)+len(duplicates), len(times), lastError)
+			id, len(frames), len(times), lastError)
 	}
-	if len(frames)+len(duplicates) < minimum {
-		// Keep the duration available so auto-candidate failure can fall back to a manual timestamp.
+	return frames
+}
+
+func recommendWorkbenchVideoCover(frames []workbenchVideoCoverFrame, selected *int64) []workbenchVideoCoverFrame {
+	minimum := videoCoverMinCandidates
+	if selected != nil {
+		minimum = 1
+	}
+	if len(frames) < minimum {
+		// Keep the duration available so manual recovery remains possible.
 		return []workbenchVideoCoverFrame{}
 	}
-	frames[bestIndex].Recommended = true
-	// Pad the picker back up to the full sample count with duplicate frames:
-	// they differ only in timestamp, which is still a meaningful choice.
-	unique := len(frames)
-	if pad := min(videoCoverMaxCandidates-unique, len(duplicates)); pad > 0 {
-		frames = append(frames, duplicates[:pad]...)
-		slices.SortFunc(frames, func(a, b workbenchVideoCoverFrame) int {
-			return cmp.Compare(a.TimeMS, b.TimeMS)
-		})
+	best := 0
+	for index := range frames {
+		if frames[index].score > frames[best].score {
+			best = index
+		}
 	}
-	log.Printf("[content-workbench] info operation=video_cover_frames asset=%s attempted=%d unique=%d returned=%d",
-		id, len(times), unique, len(frames))
+	frames[best].Recommended = true
 	return frames
 }
 

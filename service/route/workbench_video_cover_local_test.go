@@ -51,6 +51,7 @@ func TestWorkbenchVideoCoverUsesPrivateMP4WhenCIMetadataIsDenied(t *testing.T) {
 	var key string
 	var metadataCalls, objectReads int
 	denyMetadata := true
+	var partialJPEG []byte
 	transport := workbenchFrameTransport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/"+key || req.Header.Get("Authorization") == "" {
 			return nil, fmt.Errorf("unexpected COS key or authorization")
@@ -69,9 +70,15 @@ func TestWorkbenchVideoCoverUsesPrivateMP4WhenCIMetadataIsDenied(t *testing.T) {
 				data = []byte("<Response><MediaInfo><Stream><Video><Height>320</Height><Width>180</Width><Duration>2.000</Duration></Video></Stream></MediaInfo></Response>")
 			}
 		case req.Method == http.MethodGet && req.URL.Query().Get("ci-process") == "snapshot":
-			status = http.StatusForbidden
-			headers.Set("Content-Type", "application/xml")
-			data = []byte("<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>")
+			seconds, _ := strconv.ParseFloat(req.URL.Query().Get("time"), 64)
+			if len(partialJPEG) > 0 && seconds > 0 && seconds <= 1 {
+				headers.Set("Content-Type", "image/jpeg")
+				data = partialJPEG
+			} else {
+				status = http.StatusForbidden
+				headers.Set("Content-Type", "application/xml")
+				data = []byte("<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>")
+			}
 		case (req.Method == http.MethodHead || req.Method == http.MethodGet) && req.URL.RawQuery == "":
 			headers.Set("Content-Type", "video/mp4")
 			headers.Set("Content-Length", strconv.Itoa(len(input)))
@@ -159,6 +166,31 @@ func TestWorkbenchVideoCoverUsesPrivateMP4WhenCIMetadataIsDenied(t *testing.T) {
 	post(map[string]any{"owner_id": "owner-a", "time_ms": 2000}, http.StatusBadRequest)
 	if objectReads != readsBefore {
 		t.Fatal("out-of-range timestamp with valid CI metadata opened the local object")
+	}
+	partialJPEG = candidates[0].JPEG
+	readsBefore = objectReads
+	complete := parse(post(map[string]any{"owner_id": "owner-a"}, http.StatusOK))
+	if len(complete) != 5 || objectReads != readsBefore+1 {
+		t.Fatalf("partial cloud snapshots should be filled using one private MP4 read: frames=%d reads=%d", len(complete), objectReads-readsBefore)
+	}
+	recommendations = 0
+	for i, frame := range complete {
+		if frame.TimeMS != int64(200+i*400) {
+			t.Fatalf("unexpected candidate order at %d: %d", i, frame.TimeMS)
+		}
+		expected := partialJPEG
+		if i >= 3 {
+			expected = candidates[i].JPEG
+		}
+		if !bytes.Equal(frame.JPEG, expected) {
+			t.Fatalf("candidate %d did not use the expected cloud or local JPEG", i)
+		}
+		if frame.Recommended {
+			recommendations++
+		}
+	}
+	if recommendations != 1 {
+		t.Fatalf("got %d recommendations after filling cloud candidates", recommendations)
 	}
 	denyMetadata = true
 	input = []byte("non-MP4 bytes with a valid object checksum")
