@@ -3065,10 +3065,8 @@ test('a like that hits a newer version keeps the unsent comment draft', async ()
 
 test('the reading page shows comments, the comment bar and the composer only for link recipients', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
-  assert.match(template, /class="section-title">评论 \{\{feedbackRows.length\}\}<\/text>/);
+  assert.match(template, /wx:if="\{\{!memberMode && !canReturnToEditor\}\}" class="comments-card">\s*<view class="reader-tool-row">\s*<text class="reader-tool-title">评论 \{\{feedbackRows\.length\}\}<\/text>/);
   assert.doesNotMatch(template, /反馈给设计师|radio-group|setSatisfaction|提交反馈/);
-  const commentsPosition = template.indexOf('评论 {{feedbackRows.length}}');
-  assert.match(template.slice(template.lastIndexOf('<view', commentsPosition), commentsPosition), /wx:if="\{\{!memberMode && !canReturnToEditor\}\}" class="card comments-card"/);
   assert.match(template, /wx:elif="\{\{shareReady && view && !memberMode && !canReturnToEditor\}\}" class="comment-dock"/);
   const dock = template.slice(template.indexOf('class="comment-dock"'), template.indexOf('composer-mask'));
   assert.match(dock, /bindtap="openCommentComposer"/);
@@ -8213,7 +8211,7 @@ test('private preview uses the approved send-preview shell without changing coll
   assert.match(template, /再次编辑不会改变已发送内容/);
   assert.match(template, /bindtap="returnToEditor"/);
   assert.match(template, /open-type="share"[^>]*>发给客户</);
-  assert.match(template, /class="card comments-card"/);
+  assert.match(template, /class="comments-card"/);
   assert.match(template, /class="card confirm"/);
 });
 
@@ -8231,13 +8229,12 @@ test('private preview shows return-to-edit only to the real sharer', async () =>
 test('sender preview hides recipient collaboration panels while recipients keep them', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
   assert.match(template, /title="\{\{canReturnToEditor \? '发送预览' : '方案详情'\}\}"/);
-  for (const label of ['下载当前固定版本', '评论 {{feedbackRows.length}}', '此版本完整协作记录', '方案版本确认']) {
-    const position = template.indexOf(label);
-    assert.notEqual(position, -1, `missing recipient panel: ${label}`);
-    const openingView = template.lastIndexOf('<view', position);
-    assert.match(template.slice(openingView, position), /wx:if="\{\{!memberMode && !canReturnToEditor/);
+  for (const panel of ['reader-resources', 'comments-card']) {
+    assert.ok(template.includes('<view wx:if="{{!memberMode && !canReturnToEditor}}" class="' + panel + '">'));
   }
-  assert.match(template, /<text wx:if="\{\{!canReturnToEditor\}\}" class="footer">/);
+  assert.match(template, /wx:if="\{\{!memberMode && !canReturnToEditor && readerPanel === 'activity'\}\}" id="reader-activity"/);
+  assert.match(template, /wx:if="\{\{!memberMode && !canReturnToEditor && \(canConfirm \|\| confirmed\)\}\}" class="card confirm"/);
+  assert.match(template, /<text wx:if="\{\{memberMode\}\}" class="footer">/);
   assert.match(template, /wx:if="\{\{shareReady && canReturnToEditor\}\}" class="share-dock share-dock-split"><button class="secondary" bindtap="returnToEditor">返回编辑/);
   assert.match(template, /open-type="share">发给客户/);
 });
