@@ -38,7 +38,17 @@ func (f *readDocumentFake) TextLayer(_ context.Context, _ []byte, page int) ([]c
 
 func readDocumentArgs(t *testing.T, attachment, pages string) json.RawMessage {
 	t.Helper()
-	raw, err := json.Marshal(map[string]any{"attachment_id": attachment, "pages": json.RawMessage(pages)})
+	raw, err := json.Marshal(map[string]any{"attachment_id": attachment, "pages": json.RawMessage(pages), "page_from": nil, "page_to": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// readDocumentRangeArgs uses the page_from/page_to form.
+func readDocumentRangeArgs(t *testing.T, attachment, from, to string) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"attachment_id": attachment, "pages": nil, "page_from": json.RawMessage(from), "page_to": json.RawMessage(to)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,15 +73,16 @@ func TestReadDocumentDefinitionAndArguments(t *testing.T) {
 	}{
 		"one_page":         {readDocumentArgs(t, id, "[1]"), true},
 		"two_pages":        {readDocumentArgs(t, id, "[2,1]"), true},
-		"whole_range":      {readDocumentArgs(t, id, `{"from":1,"to":5}`), true},
-		"range_over_pages": {readDocumentArgs(t, id, `{"from":1,"to":20}`), false},
+		"whole_range":      {readDocumentRangeArgs(t, id, "1", "5"), true},
+		"range_over_pages": {readDocumentRangeArgs(t, id, "1", "20"), false},
 		"empty":            {readDocumentArgs(t, id, "[]"), true}, // empty means every page
+		"all_null":         {json.RawMessage(`{"attachment_id":"` + id + `","pages":null,"page_from":null,"page_to":null}`), true},
 		"not_pdf":          {readDocumentArgs(t, "att_22222222222222222222222222222222", "[1]"), false},
 		"foreign_id":       {readDocumentArgs(t, "att_33333333333333333333333333333333", "[1]"), false},
-		"bad_number":       {readDocumentArgs(t, id, `{"from":0}`), false},
+		"bad_number":       {readDocumentRangeArgs(t, id, "0", "2"), false},
 		"too_many":         {readDocumentArgs(t, id, "[1,2,3,4,5,6,7,8,9,10,11]"), false},
 		"duplicate":        {readDocumentArgs(t, id, "[1,1]"), false},
-		"extra_field":      {json.RawMessage(`{"attachment_id":"` + id + `","pages":[1],"prompt":"hi"}`), false},
+		"extra_field":      {json.RawMessage(`{"attachment_id":"` + id + `","pages":[1],"page_from":null,"page_to":null,"prompt":"hi"}`), false},
 	} {
 		_, err := tool.parse(readDocumentInvocation(tc.args), 5)
 		if tc.valid && err != nil || !tc.valid && !errors.Is(err, ErrToolResultInvalid) && !errors.Is(err, ErrImageToolInvalid) && err == nil {

@@ -15,18 +15,19 @@ import (
 // from the same reference later.
 const readDocumentPageEdge = 1024
 
+// Strict function-calling schemas reject oneOf/anyOf/allOf, so the page
+// selector is three nullable fields instead of a union: pages lists explicit
+// pages, page_from/page_to give an inclusive range, and leaving all of them
+// empty means every page.
 const readDocumentParameters = `{
   "type":"object",
   "properties":{
     "attachment_id":{"type":"string"},
-    "pages":{
-      "oneOf":[
-        {"type":"array","items":{"type":"integer","minimum":1,"maximum":500},"maxItems":20},
-        {"type":"object","properties":{"from":{"type":"integer","minimum":1,"maximum":500},"to":{"type":"integer","minimum":1,"maximum":500}},"required":["from","to"],"additionalProperties":false}
-      ]
-    }
+    "pages":{"type":["array","null"],"items":{"type":"integer","minimum":1,"maximum":500},"maxItems":20},
+    "page_from":{"type":["integer","null"],"minimum":1,"maximum":500},
+    "page_to":{"type":["integer","null"],"minimum":1,"maximum":500}
   },
-  "required":["attachment_id","pages"],
+  "required":["attachment_id","pages","page_from","page_to"],
   "additionalProperties":false
 }`
 
@@ -35,7 +36,7 @@ const maxReadDocumentPages = 20
 // ReadDocumentDefinition describes the document splitter to the model. It
 // never accepts a URL, object key or another conversation's attachment.
 func ReadDocumentDefinition() ToolDefinition {
-	return ToolDefinition{Name: "read_document", Description: "把本次用户上传的 PDF 按页渲染成图片，并提取每页的文字层（文字与坐标）。页码可指定数组或从 from 到 to 的范围；空数组表示全部页，最多 20 页。返回的图片是内部引用，供后续识别平面图和出彩平使用；只用于当前会话。PDF 的文字只用于理解内容，不作为绘图参考图。", Parameters: json.RawMessage(readDocumentParameters)}
+	return ToolDefinition{Name: "read_document", Description: "把本次用户上传的 PDF 按页渲染成图片，并提取每页的文字层（文字与坐标）。页码三选一：pages 列出具体页；或 page_from/page_to 给出起止范围；三者都留空表示全部页。最多 20 页。返回的图片是内部引用，供后续识别平面图和出彩平使用；只用于当前会话。PDF 的文字只用于理解内容，不作为绘图参考图。", Parameters: json.RawMessage(readDocumentParameters)}
 }
 
 type readDocumentToolInput struct {
@@ -94,7 +95,7 @@ func (*ReadDocumentTool) Definitions() []ToolDefinition {
 func (t *ReadDocumentTool) parse(in ToolInvocation, totalPages int) (readDocumentToolInput, error) {
 	var out readDocumentToolInput
 	obj, err := responsesJSONObject(in.Call.Arguments, 16<<10)
-	if err != nil || len(obj) != 2 || in.Call.Name != "read_document" {
+	if err != nil || len(obj) != 4 || in.Call.Name != "read_document" {
 		return out, ErrImageToolInvalid
 	}
 	id, ok := obj["attachment_id"].(string)
@@ -112,44 +113,78 @@ func (t *ReadDocumentTool) parse(in ToolInvocation, totalPages int) (readDocumen
 		return out, ErrImageToolInvalid
 	}
 	out.attachmentID = id
-	switch value := obj["pages"].(type) {
+	limit := int64(max(totalPages, 1))
+	pageNumber := func(name string) (int64, bool, error) {
+		value, exists := obj[name]
+		if !exists {
+			return 0, false, ErrImageToolInvalid
+		}
+		if value == nil {
+			return 0, false, nil
+		}
+		n, ok := value.(json.Number)
+		if !ok {
+			return 0, false, ErrImageToolInvalid
+		}
+		page, err := n.Int64()
+		if err != nil || page < 1 || page > 500 || page > limit {
+			return 0, false, ErrImageToolInvalid
+		}
+		return page, true, nil
+	}
+	first, hasFirst, err := pageNumber("page_from")
+	if err != nil {
+		return out, err
+	}
+	last, hasLast, err := pageNumber("page_to")
+	if err != nil {
+		return out, err
+	}
+	switch rawPages := obj["pages"].(type) {
+	case nil:
+		// Range form: both bounds required together; neither means every page.
+		if hasFirst != hasLast {
+			return out, ErrImageToolInvalid
+		}
+		if hasFirst {
+			if last < first || last-first+1 > maxReadDocumentPages {
+				return out, ErrImageToolInvalid
+			}
+			for page := first; page <= last; page++ {
+				out.pages = append(out.pages, int(page))
+			}
+			return out, nil
+		}
+		for page := int64(1); page <= limit && len(out.pages) < maxReadDocumentPages; page++ {
+			out.pages = append(out.pages, int(page))
+		}
+		return out, nil
 	case []any:
+		if hasFirst || hasLast {
+			return out, ErrImageToolInvalid
+		}
 		seen := map[int]bool{}
-		for _, item := range value {
+		for _, item := range rawPages {
 			n, ok := item.(json.Number)
 			if !ok {
 				return out, ErrImageToolInvalid
 			}
 			page, err := n.Int64()
-			if err != nil || page < 1 || page > int64(max(totalPages, 1)) || page > 500 || seen[int(page)] || len(out.pages) >= maxReadDocumentPages {
+			if err != nil || page < 1 || page > limit || seen[int(page)] || len(out.pages) >= maxReadDocumentPages {
 				return out, ErrImageToolInvalid
 			}
 			seen[int(page)] = true
 			out.pages = append(out.pages, int(page))
 		}
-	case map[string]any:
-		if len(value) != 2 {
-			return out, ErrImageToolInvalid
+		if len(out.pages) == 0 {
+			for page := int64(1); page <= limit && len(out.pages) < maxReadDocumentPages; page++ {
+				out.pages = append(out.pages, int(page))
+			}
 		}
-		from, okFrom := value["from"].(json.Number)
-		to, okTo := value["to"].(json.Number)
-		if !okFrom || !okTo {
-			return out, ErrImageToolInvalid
-		}
-		first, err1 := from.Int64()
-		last, err2 := to.Int64()
-		// last must fit this PDF too: a 5-page PDF asked for pages 1-20 must
-		// be refused here, or the render loop below indexes past sizes.
-		if err1 != nil || err2 != nil || first < 1 || last < first || last-first+1 > maxReadDocumentPages || last > 500 || first > int64(totalPages) || last > int64(totalPages) {
-			return out, ErrImageToolInvalid
-		}
-		for page := first; page <= last; page++ {
-			out.pages = append(out.pages, int(page))
-		}
+		return out, nil
 	default:
 		return out, ErrImageToolInvalid
 	}
-	return out, nil
 }
 
 // round1 keeps coordinates compact and stable in the tool output.
