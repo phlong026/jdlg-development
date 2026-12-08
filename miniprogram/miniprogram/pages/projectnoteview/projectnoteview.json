@@ -6,6 +6,7 @@
   "usingComponents": {
     "mini-icon": "/components/mini-icon/mini-icon",
     "login-guard": "/components/login-guard/login-guard",
-    "navigation-bar": "/components/navigation-bar/navigation-bar"
+    "navigation-bar": "/components/navigation-bar/navigation-bar",
+    "note-image-gallery": "/components/note-image-gallery/note-image-gallery"
   }
 }

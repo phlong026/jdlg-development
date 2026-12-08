@@ -187,6 +187,7 @@ Page({
     this.pauseRenderedVideos();
     this.stopReaderMedia();
     this._visible = false; this._epoch = (this._epoch || 0) + 1; this._openingImage = null; this.releaseLifecycleBusy();
+    this.closeProjectImageGallery();
     // 切后台后旧操作不会再写回，三个操作锁必须复位，避免返回时永久 loading。
     this.setData({ activityLoading: false, busy: false, likeBusy: false, composerKeyboardHeight: 0 });
     wx.hideShareMenu();
@@ -243,6 +244,7 @@ Page({
     this._accessAttempt = null;
     this._accessVerified = false;
     this._attachmentWanted = ''; this._readerTimedOut = false;
+    this.closeProjectImageGallery();
     this.stopReaderMedia();
     this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], originalImages: [], galleryPositions: {}, galleryNote: false, readerPanel: '', attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', commentComposerOpen: false, composerKeyboardHeight: 0, likeBusy: false, notice: '', busy: false });
   },
@@ -289,6 +291,10 @@ Page({
     const view = this.data.view || this._loadedView;
     const versionID = String(view && view.version && view.version.version_id || '');
     return api.downloadSharedProjectNoteMedia(this._shareToken, mediaID, this.sharedMediaIdentity(operationAttemptID(purpose)), versionID);
+  },
+  loadReaderOriginal(mediaID, purpose) {
+    if (this._memberProjectID) return require('../../utils/project-member-api').download(this._memberProjectID, this._memberVersionID, mediaID);
+    return this.loadSharedOriginal(mediaID, purpose);
   },
   async loadSharedAsset(asset, operationID) {
     if (!this._memberProjectID) {
@@ -528,7 +534,7 @@ Page({
     const cached = this.data.view;
     if (!cached) return this.loadShared();
     const epoch = this._epoch = (this._epoch || 0) + 1;
-    this._accessVerified = false; this.stopReaderMedia();
+    this._accessVerified = false; this.closeProjectImageGallery(); this.stopReaderMedia();
     wx.hideShareMenu(); this.setData({ loading: true, loginRequired: false, error: '', notice: '' });
     try {
       const view = await this.readSharedView();
@@ -824,9 +830,7 @@ Page({
     if (!this.data.media.some(item => item.media_id === mediaID && item.kind === 'image')) return;
     const epoch = this._epoch; this.setData({ busy: true, notice: '' });
     try {
-      const filePath = this._memberProjectID
-        ? await require('../../utils/project-member-api').download(this._memberProjectID, this._memberVersionID, mediaID)
-        : await this.loadSharedOriginal(mediaID, 'project-note-save-original');
+      const filePath = await this.loadReaderOriginal(mediaID, 'project-note-save-original');
       if (!this.current(epoch)) return;
       await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({ filePath, success: resolve, fail: () => reject(new Error('原图未保存，请检查相册权限后重试')) }));
       if (this.current(epoch)) this.setData({ busy: false, notice: '原图已保存到相册。' });
@@ -834,15 +838,19 @@ Page({
   },
   async openImage(event) {
     if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false || this._openingImage) return;
-    const mediaID = String(event.currentTarget.dataset.id || '');
+    const dataset = event.currentTarget.dataset || {};
+    const mediaID = String(dataset.id || '');
     if (!(this.data.media || []).some(item => item.media_id === mediaID && item.kind === 'image')) return;
+    if (dataset.gallery) {
+      const groups = this.data.view.version.body_format === 'article_v2' ? this.data.articleBlocks : this.data.mediaGroups;
+      const group = groups.find(item => item.kind === 'gallery' && item.key === dataset.gallery);
+      if (group) return this.openProjectImageGallery(group, mediaID, dataset.galleryItem);
+    }
     const epoch = this._epoch, attempt = {};
     this._openingImage = attempt;
     this.setData({ notice: '正在加载高清图片…' });
     try {
-      const filePath = this._memberProjectID
-        ? await require('../../utils/project-member-api').download(this._memberProjectID, this._memberVersionID, mediaID)
-        : await this.loadSharedOriginal(mediaID, 'project-note-open-image');
+      const filePath = await this.loadReaderOriginal(mediaID, 'project-note-open-image');
       if (!this.current(epoch) || this._accessVerified === false) return;
       this.setData({ notice: '' });
       wx.previewImage({ current: filePath, urls: [filePath], showmenu: false });
@@ -851,6 +859,50 @@ Page({
     } finally {
       if (this._openingImage === attempt) this._openingImage = null;
     }
+  },
+  async openProjectImageGallery(group, mediaID, slotID) {
+    const gallery = this.selectComponent?.('#projectNoteImageGallery');
+    if (!gallery || typeof gallery.open !== 'function') {
+      this.setData({ notice: '全屏图片暂时无法打开，请重试。' });
+      return;
+    }
+    const epoch = this._epoch, versionID = this.data.view.version.version_id;
+    const current = () => this.current(epoch) && this._accessVerified === true && this.data.view?.version?.version_id === versionID;
+    const images = group.items.map(item => ({ id: item.galleryItemKey, mediaID: item.media_id, preview: item.local_path }));
+    const selected = images.find(item => item.id === slotID && item.mediaID === mediaID)
+      || images.find(item => item.mediaID === mediaID);
+    if (!selected) return;
+
+    this.pauseRenderedVideos();
+    return gallery.open({
+      images,
+      currentID: selected.id,
+      startOriginal: true,
+      isCurrent: current,
+      load: async (id, variant) => {
+        if (!current()) throw new Error('图片已过期');
+        const slot = images.find(item => item.id === id);
+        const asset = slot && this.data.media.find(item => item.media_id === slot.mediaID && item.kind === 'image');
+        if (!asset) throw new Error('图片不可访问');
+        try {
+          const path = variant === 'original'
+            ? await this.loadReaderOriginal(asset.media_id, 'project-note-open-image')
+            : (await this.loadSharedAsset(asset, operationAttemptID('project-note-media-' + epoch))).local_path;
+          if (!current()) throw new Error('图片已过期');
+          return path;
+        } catch (error) {
+          if (current()) {
+            const status = Number(error && error.statusCode);
+            if (status === 409) await this.loadShared();
+            else if ([401, 403, 404].includes(status)) await this.readerFailure(error, '图片加载失败，请重试');
+          }
+          throw error;
+        }
+      },
+    });
+  },
+  closeProjectImageGallery() {
+    this.selectComponent?.('#projectNoteImageGallery')?.close?.();
   },
   async openAttachment(event) {
     const epoch = this._epoch;

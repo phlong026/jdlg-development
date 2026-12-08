@@ -80,6 +80,8 @@ test('an owner can read a live gallery in a separately compiled page package', {
   assert.match(output, /方案资料/);
   assert.match(output, /给业主看的正式方案说明/);
   assert.match(output, /1 \/ 4/);
+  assert.match(output, /"data-gallery":"note-gallery-0"[^}]*"data-gallery-item":"note-image-0-1"[^}]*"data-id":"photo-1"/);
+  assert.match(output, /"tag":"wx-note-image-gallery","attr":\{[^}]*"id":"projectNoteImageGallery"/);
   assert.match(output, /方案附件\.pdf/);
   assert.doesNotMatch(output, /内部图片说明/);
   for (const image of images) assert.equal(countRenderedMedia(tree, 'wx-image', image.local_path), 1);

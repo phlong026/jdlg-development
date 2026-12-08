@@ -97,6 +97,8 @@
   <block wx:if="{{commentComposerOpen}}"><view class="composer-mask" bindtap="closeCommentComposer"></view><view class="composer" style="transform:translateY(-{{composerKeyboardHeight}}px);padding-bottom:{{composerKeyboardHeight ? '16rpx' : 'calc(20rpx + env(safe-area-inset-bottom))'}}"><view class="composer-handle"></view><view class="composer-head"><text class="composer-title">写评论</text><text class="composer-close" bindtap="closeCommentComposer">关闭</text></view><view class="composer-field"><textarea class="composer-input" value="{{feedbackText}}" bindinput="setFeedbackText" bindfocus="composerKeyboardChange" bindkeyboardheightchange="composerKeyboardChange" bindblur="composerKeyboardClose" maxlength="500" fixed="{{true}}" adjust-position="{{false}}" show-confirm-bar="{{false}}" placeholder="说说你的想法" placeholder-class="composer-placeholder" /><text class="composer-count">{{feedbackText.length}} / 500</text></view><view class="composer-question"><text>这个方案您满意吗？</text><text class="composer-optional">（选填）</text></view><view class="composer-pills"><view wx:for="{{satisfactionOptions}}" wx:key="value" class="composer-pill {{satisfaction === item.value ? 'is-active' : ''}}" data-value="{{item.value}}" bindtap="pickSatisfaction">{{item.label}}</view></view><button class="primary composer-send" bindtap="submitFeedback" loading="{{busy}}" disabled="{{busy || !feedbackText}}">发送评论</button></view></block>
 </view>
 
+<note-image-gallery id="projectNoteImageGallery" custom-navigation="{{true}}" />
+
 <!-- note-document:generated:start -->
 <template name="managed-note-asset">
   <block wx:if="{{item.local_path}}">
@@ -112,7 +114,7 @@
       <swiper-item wx:for="{{gallery.items}}" wx:for-item="galleryItem" wx:key="galleryItemKey">
         <view class="note-gallery-slide">
           <template wx:if="{{managedMedia}}" is="managed-note-asset" data="{{item: galleryItem, gallery: true, mediaContext: mediaContext}}" />
-          <image wx:elif="{{galleryItem.local_path}}" class="note-gallery-image" src="{{galleryItem.local_path}}" mode="{{ownerGallery ? 'aspectFit' : 'aspectFill'}}" lazy-load="{{!ownerGallery}}" data-id="{{galleryItem.media_id}}" data-src="{{galleryItem.local_path}}" bindtap="openImage" binderror="{{viewportMedia ? 'onSharedNoteImageError' : ''}}" />
+          <image wx:elif="{{galleryItem.local_path}}" class="note-gallery-image" src="{{galleryItem.local_path}}" mode="{{ownerGallery ? 'aspectFit' : 'aspectFill'}}" lazy-load="{{!ownerGallery}}" data-id="{{galleryItem.media_id}}" data-gallery="{{gallery.key}}" data-gallery-item="{{galleryItem.galleryItemKey}}" data-src="{{galleryItem.local_path}}" bindtap="openImage" binderror="{{viewportMedia ? 'onSharedNoteImageError' : ''}}" />
           <button wx:elif="{{viewportMedia}}" class="note-media-missing" data-id="{{galleryItem.media_id}}" bindtap="loadReaderMediaItem">{{galleryItem.preview_error ? '图片加载失败，重试' : '点击加载图片'}}</button>
           <view wx:else class="note-gallery-missing">{{galleryItem.preview_pending ? '正在加载图片…' : '图片加载失败'}}</view>
         </view>

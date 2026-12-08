@@ -15,7 +15,7 @@
 .note-media image,.note-media video{display:block;max-width:100%;border-radius:16rpx;background:#eee8df}
 .note-media image{width:100%;height:auto}
 .note-caption{display:block;padding:14rpx 10rpx 0;color:#85786b;font-size:23rpx;line-height:1.6;text-align:center}
-.note-gallery{margin:28rpx 0}
+.note-document .note-gallery{margin:28rpx 0}
 .note-gallery-swiper{width:100%;border-radius:16rpx;background:#eee8df;overflow:hidden}
 .note-gallery-slide{width:100%;height:100%}
 .note-gallery-image{display:block;width:100%;height:100%}

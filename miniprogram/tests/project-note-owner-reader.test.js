@@ -67,6 +67,46 @@ test('touch swiping loads the next image when WeChat returns no viewport geometr
   assert.equal(page.data.articleBlocks[0].items[1].caption, '入户动线', '源图注仍可用于发送预览');
 });
 
+test('owner full-screen opens the selected gallery slide and loads other images only when shown', async () => {
+  const downloads = [];
+  let galleryOptions;
+  let closes = 0;
+  const page = loadReader({
+    getSharedProjectNote: async () => view,
+    downloadSharedProjectNoteMedia: async (token, id, identity, versionID, variant) => {
+      downloads.push([token, id, identity?.actor_id, versionID, variant]);
+      return '/tmp/' + id + '-' + (variant || 'original') + '.jpg';
+    },
+  }, { getStorageSync: key => key === 'token' ? 'test-session' : key === 'userInfo' ? { id: 101 } : '' });
+  page.selectComponent = selector => selector === '#projectNoteImageGallery' && {
+    open: async options => {
+      galleryOptions = options;
+      await options.load(options.currentID, 'original');
+    },
+    close: () => { closes++; },
+  };
+  page.onLoad({ pns: 'private-link-one' });
+  await page.loadShared();
+  downloads.length = 0;
+  const group = page.data.articleBlocks[0], selected = group.items[1];
+  await page.openImage({ currentTarget: { dataset: { id: selected.media_id, gallery: group.key, galleryItem: selected.galleryItemKey } } });
+  assert.ok(galleryOptions, 'the gallery tap must open the full-screen carousel');
+  assert.equal(galleryOptions.currentID, selected.galleryItemKey);
+  assert.equal(galleryOptions.startOriginal, true);
+  assert.equal(galleryOptions.images.map(image => image.id).join(','), group.items.map(image => image.galleryItemKey).join(','));
+  assert.equal(galleryOptions.images[0].preview, '/tmp/a-preview.jpg');
+  assert.deepEqual(downloads, [['private-link-one', 'b', 101, 'version-one', undefined]]);
+  await galleryOptions.load(group.items[0].galleryItemKey, 'preview');
+  assert.deepEqual(downloads[1], ['private-link-one', 'a', 101, 'version-one', 'preview']);
+
+  const before = closes;
+  page.onHide();
+  assert.equal(closes, before + 1);
+  assert.equal(galleryOptions.isCurrent(), false);
+  await assert.rejects(galleryOptions.load(group.items[0].galleryItemKey, 'preview'), /已过期/);
+  assert.equal(downloads.length, 2);
+});
+
 test('owner activity expands on demand and stays pinned to the displayed version', async () => {
   const history = [];
   const page = loadReader({
