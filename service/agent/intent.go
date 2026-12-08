@@ -98,21 +98,34 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 		r.Decision = "answer"
 		return r, model.ValidateAgentIntentRecord(*r)
 	}
-	// These workflows require page/room inventories and verified output coverage.
-	// A generic image tool cannot promise either structural or cross-room fidelity.
+	// These workflows became executable once the extended toolset is frozen at
+	// run creation (AGENT_TOOLS_ENABLED). Without it the historical honest
+	// refusals stand, because a generic single image tool cannot promise page,
+	// room or document coverage.
+	extended := runExtended(state.Tools)
 	switch plan.Workflow {
 	case "floorplan_color":
-		return unsupported("已理解彩平需求，并保留所选或全部平面图的范围。当前尚未接通平面图逐页识别、结构保持与完整覆盖校验，暂不能交付这项工作流。")
+		if !extended {
+			return unsupported("已理解彩平需求，并保留所选或全部平面图的范围。当前尚未接通平面图逐页识别、结构保持与完整覆盖校验，暂不能交付这项工作流。")
+		}
 	case "room_render":
-		return unsupported("已理解按平面图为各房间生成效果图并保持统一风格的需求。当前尚未接通房间清单与跨房间一致性校验，暂不能交付这项工作流。")
+		if !extended {
+			return unsupported("已理解按平面图为各房间生成效果图并保持统一风格的需求。当前尚未接通房间清单与跨房间一致性校验，暂不能交付这项工作流。")
+		}
 	case "design_document":
-		return unsupported("已理解完整设计方案PDF的需求，包括各层平面图、各房间效果图、设计说明、设计理念和材料表。当前尚未接通全屋成果汇总与PDF排版，暂不能交付完整方案文本。")
-	}
-	if plan.Workflow != "image" || plan.ExpectedOutput != "image" {
-		return clarify("请明确需要分析资料、生成图片还是制作完整设计方案，以及要处理哪些内容。")
-	}
-	if plan.Scope == "all" || plan.ExpectedCount != nil && *plan.ExpectedCount > 3 {
-		return unsupported("已保留完整处理范围。当前单次普通绘图最多生成3张图片，尚不能保证覆盖全部目标；请明确指定本次需要生成的图片，或等待批量工作流接通。")
+		if !extended {
+			return unsupported("已理解完整设计方案PDF的需求，包括各层平面图、各房间效果图、设计说明、设计理念和材料表。当前尚未接通全屋成果汇总与PDF排版，暂不能交付完整方案文本。")
+		}
+		if plan.Action != "generate" {
+			return clarify("完整设计方案册请从新建需求开始提出；已生成的方案请按房间或章节分轮接续打磨。")
+		}
+	default:
+		if plan.Workflow != "image" || plan.ExpectedOutput != "image" {
+			return clarify("请明确需要分析资料、生成图片还是制作完整设计方案，以及要处理哪些内容。")
+		}
+		if plan.Scope == "all" || plan.ExpectedCount != nil && *plan.ExpectedCount > 3 {
+			return unsupported("已保留完整处理范围。当前单次普通绘图最多生成3张图片，尚不能保证覆盖全部目标；请明确指定本次需要生成的图片，或等待批量工作流接通。")
+		}
 	}
 	if plan.Action == "revise" {
 		if state.SourceArtifactID == "" {
@@ -125,10 +138,17 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 	if len(plan.MissingInputs) > 0 || plan.Scope == "selected" && plan.ExpectedCount == nil {
 		return clarify("请补充本次要处理的对象、数量或必要参考资料，确认范围后再开始生成。")
 	}
-	if !state.Selection.Supports("function_call") || len(state.Tools) != 1 || state.Tools[0].Name != "generate_image" {
+	hasImageTool := false
+	for _, tool := range state.Tools {
+		if tool.Name == "generate_image" {
+			hasImageTool = true
+			break
+		}
+	}
+	if !state.Selection.Supports("function_call") || !hasImageTool {
 		return unsupported("已理解绘图需求，但当前模型或运行环境不具备可用的绘图工具调用能力。请切换支持工具调用的模型后提交。")
 	}
-	if r.Plan.ExpectedCount == nil {
+	if r.Plan.ExpectedCount == nil && !extended {
 		count := int64(1)
 		r.Plan.ExpectedCount = &count
 	}
@@ -232,10 +252,23 @@ func validateRunIntentContext(state *RunExecutionContext) error {
 	if plan.SourceArtifactID != "" && plan.SourceArtifactID != state.SourceArtifactID {
 		return ErrRunContextInvalid
 	}
-	if state.Intent.Decision == "execute" && (!state.Selection.Supports("function_call") || len(state.Tools) != 1 ||
-		plan.Action == "revise" && (plan.SourceArtifactID == "" || plan.SourceArtifactID != state.SourceArtifactID) ||
-		plan.Action == "generate" && state.SourceArtifactID != "") {
-		return ErrRunContextInvalid
+	if state.Intent.Decision == "execute" {
+		// Extended executions run the frozen multi-tool set; legacy executions
+		// stay pinned to exactly the single image tool and its source rules.
+		extended := runExtended(state.Tools)
+		hasImageTool := false
+		for _, tool := range state.Tools {
+			if tool.Name == "generate_image" {
+				hasImageTool = true
+				break
+			}
+		}
+		if !state.Selection.Supports("function_call") || !hasImageTool ||
+			!extended && (len(state.Tools) != 1 ||
+				plan.Action == "revise" && (plan.SourceArtifactID == "" || plan.SourceArtifactID != state.SourceArtifactID) ||
+				plan.Action == "generate" && state.SourceArtifactID != "") {
+			return ErrRunContextInvalid
+		}
 	}
 	if state.Intent.Decision == "answer" && (state.ToolCount != 0 || state.Phase == RunPhaseToolPending) {
 		return ErrRunContextInvalid

@@ -93,15 +93,26 @@ func ValidateAgentIntentPlan(p AgentIntentPlan) error {
 	return nil
 }
 
+// agentIntentExtendedWorkflow lists the batch workflows that execute through
+// the frozen multi-tool set instead of the single image tool. Their execute
+// records keep the generate-only, no-missing-input rules but drop the single
+// image workflow's count and scope ceilings.
+func agentIntentExtendedWorkflow(workflow string) bool {
+	return workflow == "floorplan_color" || workflow == "room_render" || workflow == "design_document"
+}
+
 func ValidateAgentIntentRecord(record AgentIntentRecord) error {
 	if record.Version != 1 || ValidateAgentIntentPlan(record.Plan) != nil ||
 		!agentIntentOneOf(record.Decision, "answer", "execute", "clarify", "unsupported") ||
 		!agentIntentText(record.Message, 2048) ||
 		record.Decision == "answer" && record.Plan.Action != "analyze" ||
-		record.Decision == "execute" && (record.Plan.AnalysisOnly || record.Plan.Workflow != "image" ||
-			!agentIntentOneOf(record.Plan.Action, "generate", "revise") || record.Plan.ExpectedOutput != "image" ||
-			record.Plan.Scope == "all" || len(record.Plan.MissingInputs) != 0 ||
-			record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount > 3) {
+		record.Decision == "execute" && (record.Plan.AnalysisOnly ||
+			!agentIntentOneOf(record.Plan.Action, "generate", "revise") ||
+			record.Plan.Workflow != "image" && !agentIntentExtendedWorkflow(record.Plan.Workflow) ||
+			record.Plan.Workflow == "image" && (record.Plan.ExpectedOutput != "image" ||
+				record.Plan.Scope == "all" || len(record.Plan.MissingInputs) != 0 ||
+				record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount > 3) ||
+			agentIntentExtendedWorkflow(record.Plan.Workflow) && (record.Plan.Action != "generate" || len(record.Plan.MissingInputs) != 0)) {
 		return ErrAgentIntentInvalid
 	}
 	return nil
