@@ -87,6 +87,34 @@ func runProcessorMySQLDB(t *testing.T) *sql.DB {
 	return db
 }
 
+// applyAgentMigrationFile runs a checked-in Agent migration the way production
+// does: comments dropped, split on semicolons, PREPARE/EXECUTE on one connection.
+func applyAgentMigrationFile(t *testing.T, ctx context.Context, db *sql.DB, name string) {
+	t.Helper()
+	raw, err := os.ReadFile("../sql/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			lines = append(lines, line)
+		}
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, statement := range strings.Split(strings.Join(lines, "\n"), ";") {
+		if strings.TrimSpace(statement) != "" {
+			if _, err := conn.ExecContext(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+	}
+}
+
 type runMySQLResponder func(context.Context, ResponsesRequest, func(string) error) (*ResponsesResult, error)
 
 func (f runMySQLResponder) Respond(ctx context.Context, request ResponsesRequest, delta func(string) error) (*ResponsesResult, error) {
@@ -100,6 +128,7 @@ func (f runMySQLUsage) Record(ctx context.Context, usage *model.AgentModelUsage)
 }
 
 type runMySQLTool struct {
+	testToolSteps
 	advance func(context.Context, ToolInvocation) (ToolOutcome, error)
 }
 
@@ -622,5 +651,94 @@ func TestAgentRunProcessorMySQLChildRecoveryAndCancellation(t *testing.T) {
 				t.Fatalf("tool.started replayed after recovery: %d %v", count, err)
 			}
 		})
+	}
+}
+
+// A tool's own model calls must pass the real state machine and land in the
+// same usage journal as the main loop's requests.
+func TestAgentRunProcessorMySQLMetersToolModelCalls(t *testing.T) {
+	plan := newLLMJSONTestLeaf(1)
+	db, repo, _, worker, receipt := runMySQLFixture(t, llmJSONTestRegistry(t, plan))
+	var main, internal atomic.Int32
+	worker.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
+		return runMySQLResponder(func(_ context.Context, request ResponsesRequest, _ func(string) error) (*ResponsesResult, error) {
+			if len(request.OutputSchema) > 0 {
+				internal.Add(1)
+				return runMySQLResult(`{"rooms":["主卧"]}`), nil
+			}
+			if main.Add(1) == 1 {
+				return processorTestCallResult(1, "analyze_plan", `{"page":1}`), nil
+			}
+			return runMySQLResult("已识别"), nil
+		}), nil
+	}
+	if claimed, err := worker.RunOnce(context.Background()); err != nil || !claimed {
+		t.Fatalf("claimed=%v err=%v", claimed, err)
+	}
+	r, err := repo.Find(context.Background(), 1, receipt.TaskNo)
+	if err != nil || r.Run.Status != model.AgentRunStatusCompleted || plan.calls != 1 || len(plan.errs) != 1 || plan.errs[0] != nil {
+		t.Fatalf("run with a metered tool call: status=%s code=%s calls=%d errs=%v err=%v", r.Run.Status, r.Run.ErrorCode, plan.calls, plan.errs, err)
+	}
+	// Two main-loop requests and the tool's one, each 100 input and 20 output tokens at 176 micro-USD.
+	var rows int
+	if err := db.QueryRow("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?", r.Run.ID).Scan(&rows); err != nil || rows != 3 ||
+		main.Load() != 2 || internal.Load() != 1 || r.Run.InputTokens != 300 || r.Run.OutputTokens != 60 || r.Run.EstimatedCostMicroUSD != 528 {
+		t.Fatalf("usage not journaled once per request: rows=%d main=%d internal=%d tokens=%d/%d cost=%d err=%v", rows, main.Load(), internal.Load(), r.Run.InputTokens, r.Run.OutputTokens, r.Run.EstimatedCostMicroUSD, err)
+	}
+}
+
+// Task progress a tool saves in one run is read back at the start of the next
+// run of the same conversation, through the real state, lease and ownership checks.
+func TestAgentRunProcessorMySQLTaskProgressCrossesRuns(t *testing.T) {
+	plan := newTaskStateTool()
+	registry := llmJSONTestRegistry(t, plan)
+	db, repo, cipher, worker, first := runMySQLFixture(t, registry)
+	ctx := context.Background()
+	if err := model.NewAITaskModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	applyAgentMigrationFile(t, ctx, db, "agent_tools_v1_up.sql")
+	tasks := model.NewAgentTaskModel(db)
+	worker.Tasks = tasks
+	var inputs []string
+	worker.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
+		return runMySQLResponder(func(_ context.Context, req ResponsesRequest, _ func(string) error) (*ResponsesResult, error) {
+			raw, _ := json.Marshal(req.InputItems)
+			inputs = append(inputs, string(raw))
+			// Once the tool has answered, the model wraps up.
+			if strings.Contains(string(raw), `\"version\":`) {
+				return runMySQLResult("已保存设计说明"), nil
+			}
+			return processorTestCallResult(1, "analyze_plan", `{"page":1}`), nil
+		}), nil
+	}
+	if claimed, err := worker.RunOnce(ctx); err != nil || !claimed {
+		t.Fatalf("first run: claimed=%v err=%v", claimed, err)
+	}
+	record, err := repo.Find(ctx, 1, first.TaskNo)
+	if err != nil || record.Run.Status != model.AgentRunStatusCompleted || plan.missing {
+		t.Fatalf("first run did not save task progress: status=%s err=%v missing=%v", record.Run.Status, err, plan.missing)
+	}
+	saved, err := tasks.Load(ctx, 1, record.Run.ConversationID)
+	if err != nil || saved == nil || saved.Version != 1 || string(saved.Document) != `{"sections":["设计说明"]}` {
+		t.Fatalf("task state after the first run: %+v err=%v", saved, err)
+	}
+	catalog, _ := agentCatalogTestService()
+	second, err := NewRunService(repo, catalog, cipher, registry).Create(ctx, 1, CreateRunInput{ClientRequestID: "mysql_progress_second", ModelCode: "design_pro", Prompt: "继续", ConversationID: first.ConversationID})
+	if err != nil || second.Status != model.AgentRunStatusQueued {
+		t.Fatalf("second run in the conversation: status=%s err=%v", second.Status, err)
+	}
+	if claimed, err := worker.RunOnce(ctx); err != nil || !claimed {
+		t.Fatalf("second run: claimed=%v err=%v", claimed, err)
+	}
+	if record, err = repo.Find(ctx, 1, second.TaskNo); err != nil || record.Run.Status != model.AgentRunStatusCompleted {
+		t.Fatalf("second run: status=%s err=%v", record.Run.Status, err)
+	}
+	// Round one starts blind; round two opens with what round one saved.
+	if strings.Contains(inputs[0], "任务进展") || !strings.Contains(inputs[2], "任务进展") || !strings.Contains(inputs[2], `\"document\":{\"sections\":[\"设计说明\"]}`) {
+		t.Fatalf("task progress did not cross runs: first=%s second=%s", inputs[0], inputs[2])
+	}
+	if saved, _ = tasks.Load(ctx, 1, record.Run.ConversationID); saved.Version != 2 {
+		t.Fatalf("second run did not extend the task state: %+v", saved)
 	}
 }

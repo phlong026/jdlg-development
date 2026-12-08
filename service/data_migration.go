@@ -144,7 +144,9 @@ func runEmbeddedDataMigration(ctx context.Context, db *sql.DB, name string) (boo
 
 	// MySQL DDL commits implicitly. Reviewed schema scripts need completion-only
 	// tracking and a shared lock, rather than the DML transaction path below.
-	if migrationName == agentSchemaUpFile || migrationName == agentSchemaDownFile || migrationName == agentDrawUpFile || migrationName == agentDrawDownFile || migrationName == legacyDownloadEntitlementsSchemaUpFile || migrationName == legacyDownloadEntitlementsWatermarkUpFile {
+	if migrationName == agentSchemaUpFile || migrationName == agentSchemaDownFile || migrationName == agentDrawUpFile || migrationName == agentDrawDownFile ||
+		migrationName == legacyDownloadEntitlementsSchemaUpFile || migrationName == legacyDownloadEntitlementsWatermarkUpFile ||
+		migrationName == agentToolsUpFile || migrationName == agentToolsDownFile {
 		return runAgentSchemaMigration(ctx, db, migrationName, statements)
 	}
 

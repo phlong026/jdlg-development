@@ -31,6 +31,12 @@ func NewImageToolRuntime(draw ImageDrawService, artifacts ImageArtifactWriter) *
 	return &ImageToolRuntime{draw: draw, artifacts: artifacts}
 }
 
+// ImageToolSpec is how the image tool registers: its progress label and the
+// fact that it executes through a billed child task.
+func ImageToolSpec() ToolSpec {
+	return ToolSpec{Label: "生成效果图", ChildTasks: true}
+}
+
 func (*ImageToolRuntime) Definitions() []ToolDefinition {
 	return []ToolDefinition{ImageToolDefinition()}
 }
@@ -83,9 +89,12 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	}
 	guard := model.AIDrawAgentGuard{RunID: run.ID, ConversationID: run.ConversationID,
 		LeaseOwner: run.LeaseOwner, ExecutionID: in.ExecutionID, RequestDigest: args.digest(),
-		AttachmentIDs: args.ReferenceAttachmentIDs, SourceArtifactID: args.SourceArtifactID}
+		AttachmentIDs: args.ReferenceAttachmentIDs, SourceArtifactID: args.SourceArtifactID,
+		InternalReferences: args.InternalReferences}
 	scene := "ai_draw_single"
-	referenceCount := len(args.ReferenceAttachmentIDs)
+	// The provider takes at most five images: uploads, the chosen source and
+	// stored files together. This is the same count the billing layer enforces.
+	referenceCount := len(args.ReferenceAttachmentIDs) + len(args.InternalReferences)
 	if args.SourceArtifactID != "" {
 		referenceCount++
 	}
@@ -150,6 +159,13 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		summaries := make([]model.AgentArtifactSummary, 0, len(artifacts))
 		for _, artifact := range artifacts {
 			summaries = append(summaries, artifact.Summary())
+		}
+		// Remember the produced images in task progress so build_document can
+		// assemble them later. The legacy single-image run has no Tasks.
+		if in.Tasks != nil {
+			if err := recordImageResults(ctx, in, summaries, args.Purpose, args.StepName); err != nil {
+				return ToolOutcome{}, err
+			}
 		}
 		out.Status = "completed"
 		out.Output, err = json.Marshal(struct {

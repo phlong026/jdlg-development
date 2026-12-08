@@ -480,7 +480,7 @@ func agentRunEvent(kind string, payload any) AgentEventInput {
 
 func validAgentRunEvent(event AgentEventInput) bool {
 	switch event.Type {
-	case "run.status", "step.updated", "message.delta", "tool.started", "tool.completed", "artifact.created", "run.completed", "run.failed", "run.cancelled":
+	case "run.status", "step.updated", "message.delta", "tool.started", "tool.completed", "artifact.created", "document.created", "run.completed", "run.failed", "run.cancelled":
 	default:
 		return false
 	}

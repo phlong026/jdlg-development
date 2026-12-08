@@ -158,17 +158,27 @@ func (p *RequestPool) executeAgentDrawTask(task *AITaskContext) (result *AITaskR
 	return result
 }
 
+// agentReferenceCount is how many private images a stored Agent request
+// names: its uploads, its chosen source and the files tools stored for it.
+func agentReferenceCount(payload map[string]interface{}) int {
+	count := 0
+	switch refs := payload["agent_reference_attachment_ids"].(type) {
+	case []interface{}:
+		count += len(refs)
+	case []string:
+		count += len(refs)
+	}
+	if objects, ok := payload["agent_reference_objects"].([]interface{}); ok {
+		count += len(objects)
+	}
+	if source, ok := payload["agent_source_artifact_id"].(string); ok && source != "" {
+		count++
+	}
+	return count
+}
+
 func (p *RequestPool) materializeAgentReferences(task *AITaskContext) error {
-	expected := 0
-	if refs, ok := task.Payload["agent_reference_attachment_ids"].([]interface{}); ok {
-		expected = len(refs)
-	}
-	if refs, ok := task.Payload["agent_reference_attachment_ids"].([]string); ok {
-		expected = len(refs)
-	}
-	if source, ok := task.Payload["agent_source_artifact_id"].(string); ok && source != "" {
-		expected++
-	}
+	expected := agentReferenceCount(task.Payload)
 	if expected > 5 {
 		return &agentDrawError{code: "reference_invalid"}
 	}

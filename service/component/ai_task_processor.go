@@ -431,9 +431,7 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 	hasImage := imageURL != "" || len(imageURLs) > 0
 	if trustedAgent {
 		imageURL, imageURLs = "", nil
-		refs, _ := payload["agent_reference_attachment_ids"].([]interface{})
-		source, _ := payload["agent_source_artifact_id"].(string)
-		hasImage = len(refs) > 0 || source != ""
+		hasImage = agentReferenceCount(payload) > 0
 	}
 	apiConfigData := p.getConfiguredAIConfig(taskType, hasImage)
 	if task.Scene == "new_minnan_tool_text_to_image" {

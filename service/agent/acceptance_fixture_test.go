@@ -13,7 +13,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -133,7 +132,7 @@ type acceptanceFixture struct {
 	service       *RunService
 	catalog       *CatalogService
 	cipher        *RunContextCipher
-	tools         *ImageToolRuntime
+	tools         ToolRuntime
 	draw          *acceptanceDraw
 	artifactFault *acceptanceArtifacts
 	artifacts     *model.AgentArtifactModel
@@ -221,6 +220,18 @@ func acceptancePDF() []byte {
 	return out.Bytes()
 }
 
+// acceptanceToolRegistry mirrors production wiring: the image tool registered
+// in a registry and enabled for new runs.
+func acceptanceToolRegistry(t *testing.T, image Tool) ToolRuntime {
+	t.Helper()
+	registry := NewToolRegistry()
+	if err := registry.Register(image, ImageToolSpec()); err != nil {
+		t.Fatal(err)
+	}
+	registry.Enable("generate_image")
+	return registry
+}
+
 func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
 	t.Helper()
 	db := runProcessorMySQLDB(t)
@@ -236,31 +247,9 @@ func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
 			t.Fatal(err)
 		}
 	}
-	ddl, err := os.ReadFile("../sql/agent_draw_v1_up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var lines []string
-	for _, line := range strings.Split(string(ddl), "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
-			lines = append(lines, line)
-		}
-	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Fixed checked-in migration strings contain no embedded semicolons. Keep
-	// PREPARE/EXECUTE on one connection, as the production migration runner does.
-	for _, statement := range strings.Split(strings.Join(lines, "\n"), ";") {
-		if strings.TrimSpace(statement) != "" {
-			if _, err := conn.ExecContext(ctx, statement); err != nil {
-				conn.Close()
-				t.Fatal(err)
-			}
-		}
-	}
-	conn.Close()
+	// Checked-in migrations run on one connection, as the production runner does.
+	applyAgentMigrationFile(t, ctx, db, "agent_draw_v1_up.sql")
+	applyAgentMigrationFile(t, ctx, db, "agent_tools_v1_up.sql")
 	if _, err := db.ExecContext(ctx, "UPDATE ai_pricing SET stones=CASE scene WHEN 'ai_draw_single' THEN 7 ELSE 11 END WHERE scene IN ('ai_draw_single','ai_draw_multi')"); err != nil {
 		t.Fatal(err)
 	}
@@ -287,9 +276,9 @@ func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
 	f.files = NewAttachmentService(model.NewAgentAttachmentModel(db), f.objects)
 	f.draw = &acceptanceDraw{AIDrawService: component.NewAIDrawService(f.store)}
 	f.artifactFault = &acceptanceArtifacts{model: f.artifacts}
-	f.tools = NewImageToolRuntime(f.draw, f.artifactFault)
+	f.tools = acceptanceToolRegistry(t, NewImageToolRuntime(f.draw, f.artifactFault))
 	f.service = NewRunService(f.runs, catalog, cipher, f.tools)
-	f.query = NewQueryService(model.NewAgentQueryModel(db), f.objects, f.objects)
+	f.query = NewQueryService(model.NewAgentQueryModel(db), f.objects, f.objects, f.tools)
 	cfg := &config.Config{}
 	cfg.COS.Prefix = "acceptance"
 	cfg.AI.LaoZhangAPIKey = "acceptance-draw-credential"
@@ -306,7 +295,7 @@ func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
 	preview := acceptancePNG(t, 180)
 	f.pool.AgentWatermark = func([]byte) ([]byte, error) { return append([]byte(nil), preview...), nil }
 	f.processor = component.NewAITaskProcessor(f.tasks, nil, nil, model.NewStoneRecordModel(db), nil, nil, nil, f.pool, cfg)
-	f.processor.SetPrivateReferenceResolver(NewDrawReferenceResolver(model.NewAgentDrawReferenceModel(db), f.files, f.artifacts, f.objects))
+	f.processor.SetPrivateReferenceResolver(NewDrawReferenceResolver(model.NewAgentDrawReferenceModel(db), f.files, f.artifacts, f.objects, newInternalAssetsFake()))
 	t.Cleanup(func() {
 		f.processor.Stop()
 		acceptanceWait(t, func() bool {

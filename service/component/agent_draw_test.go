@@ -185,6 +185,31 @@ func TestAgentDrawPrivateReferenceAtDequeue(t *testing.T) {
 	}
 }
 
+func TestAgentDrawCountsInternalReferencesAsPrivateImages(t *testing.T) {
+	p, task, _ := agentDrawFixture(t)
+	inputs := [][]byte{agentDrawPNG(t, 18), agentDrawPNG(t, 43)}
+	task.Payload["agent_reference_objects"] = []interface{}{map[string]interface{}{"object_key": "a"}, map[string]interface{}{"object_key": "b"}}
+	calls := 0
+	task.privateResolver = agentDrawResolverFunc(func(context.Context, string, int64) ([]PrivateReferenceImage, error) {
+		calls++
+		return []PrivateReferenceImage{{MIMEType: "image/png", Data: inputs[0]}, {MIMEType: "image/png", Data: inputs[1]}}, nil
+	})
+	if err := p.materializeAgentReferences(task); err != nil || calls != 1 || len(task.agentImages) != 2 {
+		t.Fatalf("internal references not materialized: %v calls=%d images=%d", err, calls, len(task.agentImages))
+	}
+	// The resolver must return exactly what the stored request names.
+	task.agentImages = nil
+	task.Payload["agent_reference_objects"] = append(task.Payload["agent_reference_objects"].([]interface{}), map[string]interface{}{"object_key": "c"})
+	if err := p.materializeAgentReferences(task); err == nil {
+		t.Fatal("a count mismatch was not refused")
+	}
+	if agentReferenceCount(map[string]interface{}{}) != 0 || agentReferenceCount(task.Payload) != 3 ||
+		agentReferenceCount(map[string]interface{}{"agent_reference_attachment_ids": []string{"a", "b"}, "agent_source_artifact_id": "s"}) != 3 ||
+		agentReferenceCount(map[string]interface{}{"agent_reference_attachment_ids": []interface{}{"a"}, "agent_reference_objects": []interface{}{}}) != 1 {
+		t.Fatal("reference count does not follow the stored request")
+	}
+}
+
 func TestAgentDrawLaoZhangUsesPrivateMultipartForReferenceImages(t *testing.T) {
 	for _, modelID := range []string{"gpt-image-2.5-sunburst-vip", "gpt-image-2.6-web"} {
 		t.Run(modelID, func(t *testing.T) {

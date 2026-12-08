@@ -112,7 +112,10 @@ func (*runServiceCatalogFixture) Connection(context.Context, ModelSelection) (Re
 	panic("create must not open a model connection")
 }
 
-type runServiceToolFixture struct{ calls int }
+type runServiceToolFixture struct {
+	testToolSteps
+	calls int
+}
 
 func (f *runServiceToolFixture) Definitions() []ToolDefinition {
 	f.calls++

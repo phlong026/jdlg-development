@@ -5,17 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"service/model"
-)
-
-const (
-	runProcessorMaxRequests = 6
-	runProcessorMaxTools    = 3
-	runProcessorMaxRetries  = 2
 )
 
 // RunProcessor owns no in-memory job truth. Configure its optional timing fields
@@ -29,15 +24,20 @@ type RunProcessor struct {
 	tools   ToolRuntime
 
 	ResponderFactory RunResponderFactory
-	Workers          int
-	LeaseDuration    time.Duration
-	RenewInterval    time.Duration
-	PollInterval     time.Duration
+	// Tasks, when set, gives extended runs the conversation's earlier progress
+	// and lets tools extend it. Configure before Run starts.
+	Tasks TaskStore
+	// Assets, when set, lets tools store files and show them to the model.
+	Assets        InternalAssetStore
+	Workers       int
+	LeaseDuration time.Duration
+	RenewInterval time.Duration
+	PollInterval  time.Duration
 }
 
 func NewRunProcessor(repo model.AgentRunRepository, catalog RunModelCatalog, files RunFileReader, cipher *RunContextCipher, usage RunUsageRecorder, tools ToolRuntime) *RunProcessor {
 	return &RunProcessor{repo: repo, catalog: catalog, files: files, cipher: cipher, usage: usage, tools: tools,
-		Workers: 2, LeaseDuration: 90 * time.Second, RenewInterval: 10 * time.Second, PollInterval: time.Second}
+		Workers: envInt(os.Getenv, "AGENT_WORKER_COUNT", 2, 1, 8), LeaseDuration: 90 * time.Second, RenewInterval: 10 * time.Second, PollInterval: time.Second}
 }
 
 // RunProcessorError contains an internal safe category, never a dependency error
@@ -45,6 +45,14 @@ func NewRunProcessor(repo model.AgentRunRepository, catalog RunModelCatalog, fil
 type RunProcessorError struct{ Code string }
 
 func (e *RunProcessorError) Error() string { return "Agent 任务处理暂不可用" }
+
+// runMaxToolFailures caps consecutive tool failures before the model must stop
+// calling tools and answer in text.
+const runMaxToolFailures = 4
+
+// runToolsClosedNote is appended to the input when the run may no longer
+// execute tools, so the model reports progress instead of starting new work.
+const runToolsClosedNote = "（系统提示：本轮已不能再调用工具。请不要调用任何工具，直接根据已有结果向用户说明：完成了什么、哪些没有完成或失败及原因、用户接下来可以怎么做。）"
 
 type runProcessorTiming struct{ lease, renew, poll time.Duration }
 
@@ -77,10 +85,20 @@ func (p *RunProcessor) Run(ctx context.Context) {
 		go func() {
 			defer group.Done()
 			for ctx.Err() == nil {
-				_, err := p.RunOnce(ctx)
-				if err != nil && ctx.Err() == nil {
-					log.Printf("[AgentRunProcessor] execution error type=%T", err)
-				}
+				// A panic from any tool must not take down this worker (or the
+				// process): the run keeps its lease and is recovered by lease
+				// expiry, exactly as a worker crash would be.
+				func() {
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							log.Printf("[AgentRunProcessor] worker recovered from panic: %v", recovered)
+						}
+					}()
+					_, err := p.RunOnce(ctx)
+					if err != nil && ctx.Err() == nil {
+						log.Printf("[AgentRunProcessor] execution error type=%T", err)
+					}
+				}()
 				timer := time.NewTimer(timing.poll)
 				select {
 				case <-ctx.Done():
@@ -121,7 +139,7 @@ func (p *RunProcessor) RunOnce(ctx context.Context) (bool, error) {
 		// even when cancellation was requested; never guess that child is stopped.
 		return true, x.park(code, time.Minute, false)
 	}
-	x.state = state
+	x.state, x.budget = state, runBudgetFor(state.Tools)
 	for {
 		if lease.lost.Load() {
 			return true, model.ErrAgentRunLeaseLost
@@ -275,7 +293,11 @@ type runProcessorExecution struct {
 	p        *RunProcessor
 	lease    *runProcessorLease
 	state    *RunExecutionContext
+	budget   runBudget
 	prepared []json.RawMessage
+	// images caches the tool images this claim sent, so a run does not
+	// download the same file for every model request.
+	images map[string][]byte
 }
 
 func (x *runProcessorExecution) save(cp model.AgentRunCheckpoint, seal bool) error {
@@ -399,6 +421,10 @@ func runProcessorMessage(code string) string {
 		return "本次任务已达到调用次数上限"
 	case "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid":
 		return "工具任务正在等待结果确认"
+	case "task_state_unavailable":
+		return "任务进展暂不可读取，正在等待处理"
+	case "internal_assets_unavailable":
+		return "工具产出的文件暂不可读取，正在等待处理"
 	case "tool_failed", "tool_cancelled":
 		return "工具任务未能完成"
 	case "insufficient_stones":

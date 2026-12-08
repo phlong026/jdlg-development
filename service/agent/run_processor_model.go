@@ -30,13 +30,13 @@ func (x *runProcessorExecution) prepare() (bool, error) {
 		return true, err
 	}
 	if len(x.state.Tools) == 0 && x.p.tools != nil && x.state.Selection.Supports("function_call") {
-		defs := x.p.tools.Definitions()
-		if len(defs) > 1 {
-			return true, x.finish(model.AgentRunStatusFailed, "tool_definition_invalid", runStandardStep("read_files", "failed"))
-		}
-		for _, def := range defs {
+		for _, def := range x.p.tools.Definitions() {
 			x.state.Tools = append(x.state.Tools, RunToolDefinition{Name: def.Name, Description: def.Description, Parameters: append(json.RawMessage(nil), def.Parameters...)})
 		}
+		if _, err := x.toolSchemas(); err != nil {
+			return true, x.finish(model.AgentRunStatusFailed, "tool_definition_invalid", runStandardStep("read_files", "failed"))
+		}
+		x.budget = runBudgetFor(x.state.Tools)
 	}
 	if err := x.prepareInputs(); err != nil {
 		return x.inputFailure(err)
@@ -51,7 +51,7 @@ func (x *runProcessorExecution) prepareInputs() error {
 	}
 	ctx, stop := x.lease.operation(true, 90*time.Second)
 	defer stop()
-	attachments := make([]AttachmentInput, 0, len(x.state.Attachments))
+	var attachments, images []AttachmentInput
 	for _, ref := range x.state.Attachments {
 		if x.p.files == nil {
 			return &RunProcessorError{Code: "files_unavailable"}
@@ -70,6 +70,19 @@ func (x *runProcessorExecution) prepareInputs() error {
 			hex.EncodeToString(hash[:]) != ref.SHA256 {
 			return &RunProcessorError{Code: "attachment_changed"}
 		}
+		if !x.extended() {
+			attachments = append(attachments, file)
+			continue
+		}
+		// Extended runs keep the context small across many model requests: a
+		// document tool reads PDFs page by page, and images travel as previews.
+		if ref.Kind == "pdf" && x.readsDocuments() {
+			continue
+		}
+		if ref.Kind == "image" {
+			images = append(images, file)
+			continue
+		}
 		attachments = append(attachments, file)
 	}
 	input, text, err := runInitialInput(x.state)
@@ -81,8 +94,37 @@ func (x *runProcessorExecution) prepareInputs() error {
 		return err
 	}
 	input = append(input, raw)
+	if len(images) > 0 {
+		raw, err = BuildResponsesThumbnailMessage(images)
+		if err != nil {
+			return err
+		}
+		input = append(input, raw)
+	}
+	if x.extended() && x.p.Tasks != nil {
+		progress, err := x.taskProgress(ctx)
+		if err != nil {
+			return &RunProcessorError{Code: "task_state_unavailable"}
+		}
+		if progress != nil {
+			input = append(input, progress)
+		}
+	}
 	x.prepared = input
 	return nil
+}
+
+// taskProgress loads what earlier rounds of this conversation saved.
+func (x *runProcessorExecution) taskProgress(ctx context.Context) (json.RawMessage, error) {
+	run := x.lease.claim.Run
+	state, err := x.p.Tasks.Load(ctx, run.UserID, run.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	if state == nil {
+		return nil, nil
+	}
+	return taskProgressInput(state), nil
 }
 
 func (x *runProcessorExecution) inputFailure(err error) (bool, error) {
@@ -103,13 +145,63 @@ func (x *runProcessorExecution) inputFailure(err error) (bool, error) {
 	} else if errors.As(err, &response) && response.Code == "input_too_large" {
 		code = "input_too_large"
 	}
+	if code == "task_state_unavailable" || code == "internal_assets_unavailable" {
+		// Storage trouble is worth waiting for; the run has not failed.
+		return true, x.park(code, 5*time.Second, false)
+	}
 	return true, x.finish(model.AgentRunStatusFailed, code, runStandardStep(x.lease.claim.Run.CurrentStage, "failed"))
 }
 
-func (x *runProcessorExecution) request() ResponsesRequest {
-	input := make([]json.RawMessage, 0, len(x.prepared)+len(x.state.Replay))
+// extended reports whether the run froze a tool beyond the image tool. Such a
+// run gets tool feedback, budget wrap-up and the tool failure protocol; the
+// single-image run keeps its terminal behaviour unchanged.
+func (x *runProcessorExecution) extended() bool { return runExtended(x.state.Tools) }
+
+// readsDocuments reports whether the run may read PDFs through the document
+// tool; only then can a PDF stay out of the model's context.
+func (x *runProcessorExecution) readsDocuments() bool {
+	for _, tool := range x.state.Tools {
+		if tool.Name == "read_document" {
+			return true
+		}
+	}
+	return false
+}
+
+func runToolsClosedInput() json.RawMessage {
+	raw, _ := json.Marshal(map[string]string{"type": "message", "role": "user", "content": runToolsClosedNote})
+	return raw
+}
+
+// toolsClosedReason reports why the run may no longer execute tools: "" while
+// tools remain available.
+func (x *runProcessorExecution) toolsClosedReason() string {
+	if !x.extended() {
+		return ""
+	}
+	switch {
+	case x.state.ToolsClosed, int(x.state.ToolCount) >= x.budget.toolCalls:
+		return "tool_limit"
+	case int(x.state.ToolFailures) >= runMaxToolFailures:
+		return "tool_failed"
+	}
+	return ""
+}
+
+// request builds the next model input. Stored image references are expanded
+// only here, so image bytes never enter the encrypted context. The closing
+// note goes last so the cached prefix of every earlier request stays identical.
+func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
+	replay, images, err := x.expandReplay()
+	if err != nil {
+		return ResponsesRequest{}, err
+	}
+	input := make([]json.RawMessage, 0, len(x.prepared)+len(replay)+1)
 	input = append(input, x.prepared...)
-	input = append(input, x.state.Replay...)
+	input = append(input, replay...)
+	if closed {
+		input = append(input, runToolsClosedInput())
+	}
 	tools := make([]ToolDefinition, 0, len(x.state.Tools))
 	if x.state.permitsTools() {
 		for _, def := range x.state.Tools {
@@ -118,13 +210,20 @@ func (x *runProcessorExecution) request() ResponsesRequest {
 	}
 	if x.state.planning() {
 		return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, MaxOutputTokens: 4096,
-			Instructions: runIntentInstructions, IntentFormat: true}
+			Instructions: runIntentInstructions, IntentFormat: true}, nil
 	}
-	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: 4096,
-		Instructions: runExecutionInstructions(x.state)}
+	instructions := runExecutionInstructions(x.state)
+	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: x.budget.outputTokens,
+		Instructions: instructions, InternalImages: images}, nil
 }
 
+// runExecutionInstructions layers the extended collaboration contract on top of
+// the base instructions; legacy single-image executions add the frozen intent
+// goal so the model cannot drift away from the approved plan.
 func runExecutionInstructions(state *RunExecutionContext) string {
+	if state != nil && runExtended(state.Tools) {
+		return runModelInstructions + runModelInstructionsTools
+	}
 	if state == nil || state.Intent == nil || state.Intent.Decision != "execute" {
 		return runModelInstructions
 	}
@@ -140,7 +239,7 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if x.lease.userCancel.Load() {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
 	}
-	if x.state.RequestSeq >= runProcessorMaxRequests {
+	if int(x.state.RequestSeq) >= x.budget.modelRequests {
 		return true, x.finish(model.AgentRunStatusFailed, "model_call_limit", runStandardStep(x.modelStage(), "failed"))
 	}
 	if x.p.catalog == nil || x.p.usage == nil {
@@ -152,27 +251,22 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if err := x.prepareInputs(); err != nil {
 		return x.inputFailure(err)
 	}
-	req := x.request()
+	// The last allowed request cannot use a tool result, so it closes tools too.
+	closed := x.toolsClosedReason() != "" || x.extended() && int(x.state.RequestSeq)+1 >= x.budget.modelRequests
+	req, err := x.request(closed)
+	if err != nil {
+		return x.inputFailure(err)
+	}
 	// Reject local serialization/size/schema failures before the paid-request
 	// journal marker. SDK still repeats these checks at the transport boundary.
 	if _, _, err := buildResponsesParams(req); err != nil {
 		return x.inputFailure(err)
 	}
-	connectCtx, connectStop := x.lease.operation(true, 10*time.Second)
-	connection, err := x.p.catalog.Connection(connectCtx, x.state.Selection)
-	connectStop()
+	responder, err := x.responder()
 	if err != nil {
 		if x.lease.userCancel.Load() {
 			return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
 		}
-		return true, x.park("model_unavailable", time.Minute, false)
-	}
-	factory := x.p.ResponderFactory
-	if factory == nil {
-		factory = func(c ResponsesConnection) (RunResponder, error) { return NewResponsesAdapter(c) }
-	}
-	responder, err := factory(connection)
-	if err != nil || responder == nil {
 		return true, x.park("model_unavailable", time.Minute, false)
 	}
 	x.state.RequestSeq++
@@ -229,6 +323,28 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	return false, err
 }
 
+// responder opens one provider connection for the run's model.
+func (x *runProcessorExecution) responder() (RunResponder, error) {
+	ctx, stop := x.lease.operation(true, 10*time.Second)
+	connection, err := x.p.catalog.Connection(ctx, x.state.Selection)
+	stop()
+	if err != nil {
+		return nil, err
+	}
+	factory := x.p.ResponderFactory
+	if factory == nil {
+		factory = func(c ResponsesConnection) (RunResponder, error) { return NewResponsesAdapter(c) }
+	}
+	responder, err := factory(connection)
+	if err != nil {
+		return nil, err
+	}
+	if responder == nil {
+		return nil, ErrUnavailable
+	}
+	return responder, nil
+}
+
 func runResponseCheckpoint(result *ResponsesResult, err error) *RunResponseCheckpoint {
 	pending := &RunResponseCheckpoint{Status: "failed", Usage: ResponsesUsage{State: "missing"}}
 	if result != nil {
@@ -265,7 +381,12 @@ func runResponseErrorCode(code string) string {
 }
 
 func (x *runProcessorExecution) setUsageRecord() {
-	pending := x.state.Pending
+	x.state.Pending.UsageRecord = x.usageRecordFor(x.state.Pending)
+}
+
+// usageRecordFor is the immutable fact of the run's current request: real
+// tokens when the provider reported them, an explicit unknown otherwise.
+func (x *runProcessorExecution) usageRecordFor(pending *RunResponseCheckpoint) model.AgentModelUsage {
 	catalog := x.state.Selection.Catalog
 	u := model.AgentModelUsage{RunID: x.lease.claim.Run.ID, UserID: x.lease.claim.Run.UserID, RequestSeq: x.state.RequestSeq,
 		ProviderCode: catalog.ProviderCode, ModelID: catalog.ModelID, ResponseID: pending.ResponseID,
@@ -300,7 +421,7 @@ func (x *runProcessorExecution) setUsageRecord() {
 			pending.Error = &ResponsesError{Code: "usage_invalid", RequestStarted: true}
 		}
 	}
-	pending.UsageRecord = u
+	return u
 }
 
 func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
@@ -311,18 +432,8 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 	// Only immutable facts from a successfully fenced UsagePending checkpoint
 	// reach Record. It opens its own transaction; no Run row is locked here.
 	if pending.Error == nil || pending.Error.RequestStarted {
-		if x.p.usage == nil {
-			return true, x.park("usage_unavailable", time.Minute, false)
-		}
-		fact := pending.UsageRecord
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(x.lease.parent), 5*time.Second)
-		err := x.p.usage.Record(ctx, &fact)
-		cancel()
-		if x.lease.lost.Load() {
-			return true, model.ErrAgentRunLeaseLost
-		}
-		if err != nil {
-			return true, x.park("usage_unavailable", 5*time.Second, false)
+		if done, err := x.recordUsage(pending.UsageRecord); done {
+			return true, err
 		}
 	}
 	if err := x.lease.fresh(); err != nil {
@@ -338,7 +449,7 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 	if pending.Error != nil {
 		failure := pending.Error
 		if failure.Retryable && failure.HTTPStatus == 429 && failure.RequestStarted && !failure.OutcomeUnknown &&
-			x.state.SafeRetryCount < runProcessorMaxRetries && x.state.RequestSeq < runProcessorMaxRequests {
+			int(x.state.SafeRetryCount) < x.budget.safeRetries && int(x.state.RequestSeq) < x.budget.modelRequests {
 			x.state.SafeRetryCount++
 			x.state.Phase, x.state.Pending = RunPhaseModelReady, nil
 			delay := time.Second << x.state.SafeRetryCount
@@ -364,8 +475,26 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 		if !x.state.permitsTools() {
 			return true, x.finish(model.AgentRunStatusFailed, "intent_tool_forbidden", nil)
 		}
-		if len(pending.ToolCalls) > runProcessorMaxTools-int(x.state.ToolCount) {
-			return true, x.finish(model.AgentRunStatusFailed, "tool_limit", nil)
+		if reason := x.toolsClosedReason(); reason != "" {
+			return true, x.finish(model.AgentRunStatusFailed, reason, nil)
+		}
+		if x.extended() && int(x.state.RequestSeq) >= x.budget.modelRequests {
+			return true, x.finish(model.AgentRunStatusFailed, "model_call_limit", nil)
+		}
+		if len(pending.ToolCalls) > x.budget.toolCalls-int(x.state.ToolCount) {
+			if !x.extended() {
+				return true, x.finish(model.AgentRunStatusFailed, "tool_limit", nil)
+			}
+			// Budget spent: do not start work whose result could not be used.
+			// The next request carries the closing note instead.
+			x.state.ToolsClosed, x.state.Phase, x.state.Pending = true, RunPhaseModelReady, nil
+			if err := x.save(model.AgentRunCheckpoint{Status: x.modelStatus(), Stage: x.modelStage()}, true); err != nil {
+				if errors.Is(err, ErrRunContextInvalid) {
+					return true, x.finish(model.AgentRunStatusFailed, "context_limit", nil)
+				}
+				return true, err
+			}
+			return false, nil
 		}
 		if !x.validNewToolCalls() {
 			return true, x.finish(model.AgentRunStatusFailed, "protocol_error", nil)
@@ -386,6 +515,24 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 	}
 	x.state.Phase = RunPhaseFinalizing
 	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusFinalizing, Stage: "finalize_result", Step: runStandardStep("finalize_result", "running")}, true)
+}
+
+// recordUsage journals one immutable request fact. done is true when the run
+// must stop here: it lost its lease or usage storage is unavailable.
+func (x *runProcessorExecution) recordUsage(fact model.AgentModelUsage) (bool, error) {
+	if x.p.usage == nil {
+		return true, x.park("usage_unavailable", time.Minute, false)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(x.lease.parent), 5*time.Second)
+	defer cancel()
+	err := x.p.usage.Record(ctx, &fact)
+	if x.lease.lost.Load() {
+		return true, model.ErrAgentRunLeaseLost
+	}
+	if err != nil {
+		return true, x.park("usage_unavailable", 5*time.Second, false)
+	}
+	return false, nil
 }
 
 func (x *runProcessorExecution) finalize() (bool, error) {

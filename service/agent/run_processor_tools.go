@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,25 +11,10 @@ import (
 	"service/model"
 )
 
+// A run keeps the tools it froze at start, even after they were disabled for
+// new runs; only a missing or changed definition parks it.
 func (x *runProcessorExecution) toolRuntimeMatches() bool {
-	if x.p.tools == nil || len(x.state.Tools) != 1 {
-		return false
-	}
-	current := x.p.tools.Definitions()
-	if len(current) != 1 || current[0].Name != x.state.Tools[0].Name || current[0].Name != "generate_image" {
-		return false
-	}
-	old, err := responsesJSONObject(x.state.Tools[0].Parameters, 16<<10)
-	if err != nil {
-		return false
-	}
-	next, err := responsesJSONObject(current[0].Parameters, 16<<10)
-	if err != nil {
-		return false
-	}
-	a, _ := json.Marshal(old)
-	b, _ := json.Marshal(next)
-	return bytes.Equal(a, b)
+	return x.p.tools != nil && x.p.tools.Serves(x.state.Tools)
 }
 
 func (x *runProcessorExecution) toolSchemas() (map[string]responsesToolSchema, error) {
@@ -76,7 +60,7 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 	}
 	for _, call := range x.state.Pending.ToolCalls {
 		schema, exists := schemas[call.Name]
-		if !exists || call.Name != "generate_image" || !responsesSafeID(call.CallID) || !responsesSafeID(call.OutputItemID) ||
+		if !exists || !responsesSafeID(call.CallID) || !responsesSafeID(call.OutputItemID) ||
 			seen[call.CallID] || call.Started || call.ChildTaskNo != "" || !responsesValidArguments(string(call.Arguments), schema) {
 			return false
 		}
@@ -130,9 +114,11 @@ func runToolExecutionID(runID int64, callID string) string {
 func (x *runProcessorExecution) toolStep(status string) *model.AgentRunStep {
 	call := x.state.Pending.ToolCalls[x.state.ToolIndex]
 	id := runToolExecutionID(x.lease.claim.Run.ID, call.CallID)
-	step := &model.AgentRunStep{StepCode: "generate_image_" + strconv.FormatUint(uint64(x.state.ToolCount), 10),
-		StepName: "生成效果图", StepOrder: 99 + x.state.ToolCount, Status: status,
-		ToolName: "generate_image", ToolCallID: &id, ChildTaskNo: call.ChildTaskNo}
+	// The sequence is the run-wide call count, so a retried step keeps its own
+	// place in progress instead of overwriting the failed attempt.
+	code := call.Name + "_" + strconv.FormatUint(uint64(x.state.ToolCount), 10)
+	step := &model.AgentRunStep{StepCode: code, StepName: x.p.tools.StepName(code), StepOrder: 99 + x.state.ToolCount, Status: status,
+		ToolName: call.Name, ToolCallID: &id, ChildTaskNo: call.ChildTaskNo}
 	if status == "completed" {
 		step.Progress = 100
 	}
@@ -150,10 +136,14 @@ func runToolEvent(kind string, step *model.AgentRunStep) model.AgentEventInput {
 
 func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if x.state.Pending == nil || x.state.ToolIndex < 0 || x.state.ToolIndex >= len(x.state.Pending.ToolCalls) ||
-		x.state.ToolCount < 1 || x.state.ToolCount > runProcessorMaxTools {
+		x.state.ToolCount < 1 || int(x.state.ToolCount) > x.budget.toolCalls {
 		return true, x.park("context_invalid", time.Minute, false)
 	}
 	if err := x.lease.fresh(); err != nil {
+		return true, err
+	}
+	// A tool that was interrupted mid model call has its request journaled first.
+	if done, err := x.settleToolModelCall(); done {
 		return true, err
 	}
 	call := &x.state.Pending.ToolCalls[x.state.ToolIndex]
@@ -196,14 +186,23 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	invocation := ToolInvocation{Claim: claim, ExecutionID: *step.ToolCallID,
 		Call:        ToolCall{CallID: call.CallID, Name: call.Name, OutputItemID: call.OutputItemID, Arguments: append(json.RawMessage(nil), call.Arguments...)},
 		ChildTaskNo: call.ChildTaskNo, AttachmentIDs: ids, SourceArtifactID: x.state.SourceArtifactID,
-		FrozenTarget: x.state.Intent, FrozenExecution: x.state.Version == 2, CancelRequested: x.lease.userCancel.Load()}
+		FrozenTarget: x.state.Intent, FrozenExecution: x.state.Version == 2, CancelRequested: x.lease.userCancel.Load(),
+		Model: &runModelCaller{x: x}, Tasks: x.p.Tasks, Assets: x.p.Assets,
+		TaskClaim: model.AgentTaskUpdate{RunID: x.lease.claim.Run.ID, UserID: x.lease.claim.Run.UserID, ConversationID: x.lease.claim.Run.ConversationID, LeaseOwner: x.lease.claim.Run.LeaseOwner}}
 	// Once cancellation is already known, allow the runtime to reconcile/cancel
 	// its actual child. Cancelling this operation immediately would strand it.
-	ctx, stop := x.lease.operation(!invocation.CancelRequested, 30*time.Second)
+	timeout := x.p.tools.Timeout(call.Name)
+	if timeout <= 0 {
+		timeout = toolDefaultTimeout
+	}
+	ctx, stop := x.lease.operation(!invocation.CancelRequested, timeout)
 	outcome, err := x.p.tools.Advance(ctx, invocation)
 	stop()
 	if x.lease.lost.Load() {
 		return true, model.ErrAgentRunLeaseLost
+	}
+	if errors.Is(err, ErrToolResultInvalid) {
+		return true, x.park("tool_result_invalid", time.Minute, false)
 	}
 	if err != nil {
 		// A start/poll timeout does not prove the child failed or was cancelled.
@@ -230,9 +229,8 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	var stepStatus, failure string
 	switch outcome.Status {
 	case "completed":
-		if call.ChildTaskNo == "" {
-			return true, x.park("tool_result_invalid", time.Minute, false)
-		}
+		// Child-task tools must bring back their task number; the registry
+		// enforces that per tool before the outcome reaches here.
 		stepStatus = "completed"
 	case "failed":
 		stepStatus, failure = "failed", "tool_failed"
@@ -252,14 +250,34 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if x.lease.userCancel.Load() {
 		return true, x.toolTerminal(model.AgentRunStatusCancelled, "user_cancelled", step, event)
 	}
-	if failure != "" {
+	var output json.RawMessage
+	if failure == "" {
+		x.state.ToolFailures = 0
+		output, err = BuildResponsesToolOutput(call.CallID, outcome.Output)
+	} else if !x.extended() {
 		return true, x.toolTerminal(model.AgentRunStatusFailed, failure, step, event)
+	} else {
+		// Hand the failure back so the model can correct its arguments or
+		// explain. Progress keeps the failed attempt with its business reason.
+		x.state.ToolFailures++
+		step.ErrorCode, step.ErrorMessage = failure, runProcessorMessage(failure)
+		output, err = buildToolFailureOutput(call.CallID, failure)
 	}
-	output, err := BuildResponsesToolOutput(call.CallID, outcome.Output)
 	if err != nil {
 		return true, x.toolTerminal(model.AgentRunStatusFailed, "tool_result_invalid", step, event)
 	}
+	// Images a completed tool stored follow its output, as references only.
+	var images json.RawMessage
+	if failure == "" && len(outcome.Images) > 0 {
+		var err error
+		if images, err = toolImageMessage(call.Name, outcome.Images, x.lease.claim.Run.UserID, x.lease.claim.Run.ConversationID); err != nil {
+			return true, x.park("tool_result_invalid", time.Minute, false)
+		}
+	}
 	x.state.Replay = append(x.state.Replay, output)
+	if images != nil {
+		x.state.Replay = append(x.state.Replay, images)
+	}
 	if x.state.ToolIndex+1 < len(x.state.Pending.ToolCalls) {
 		x.state.ToolIndex++
 		x.state.ToolCount++
@@ -280,6 +298,22 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 }
 
 func validRunChildTaskNo(value string) bool { return len(value) <= 40 && responsesSafeID(value) }
+
+// buildToolFailureOutput hands a failed tool back to the model with fixed
+// business wording only; upstream messages never enter the context.
+func buildToolFailureOutput(callID, code string) (json.RawMessage, error) {
+	retryable := code == "image_arguments_invalid" || code == "drawing_unavailable" || code == "image_generation_failed"
+	payload, err := json.Marshal(struct {
+		Status    string `json:"status"`
+		ErrorCode string `json:"error_code"`
+		Message   string `json:"message"`
+		Retryable bool   `json:"retryable"`
+	}{Status: "failed", ErrorCode: code, Message: runProcessorMessage(code), Retryable: retryable})
+	if err != nil {
+		return nil, err
+	}
+	return BuildResponsesToolOutput(callID, payload)
+}
 
 func (x *runProcessorExecution) toolTerminal(status, code string, step *model.AgentRunStep, event model.AgentEventInput) error {
 	return x.save(model.AgentRunCheckpoint{Status: status, Stage: step.StepCode, Step: step, ErrorCode: code,

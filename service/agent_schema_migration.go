@@ -17,6 +17,8 @@ const (
 	agentDrawDownFile                         = "agent_draw_v1_down.sql"
 	legacyDownloadEntitlementsSchemaUpFile    = "legacy_download_entitlements_schema_up.sql"
 	legacyDownloadEntitlementsWatermarkUpFile = "legacy_download_entitlements_watermark_up.sql"
+	agentToolsUpFile                          = "agent_tools_v1_up.sql"
+	agentToolsDownFile                        = "agent_tools_v1_down.sql"
 )
 
 func agentSchemaLockName(database string) string {
@@ -42,6 +44,10 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 		opposite = ""
 	case legacyDownloadEntitlementsWatermarkUpFile:
 		opposite = ""
+	case agentToolsUpFile:
+		opposite = agentToolsDownFile
+	case agentToolsDownFile:
+		opposite = agentToolsUpFile
 	default:
 		return false, fmt.Errorf("unsupported Agent schema migration: %s", name)
 	}

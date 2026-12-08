@@ -3,6 +3,7 @@
 const api = require('../../utils/agent-api');
 const { watchRun } = require('../../utils/agent-stream');
 const { createAgentDownload } = require('../../utils/agent-download');
+const { createAgentDocumentViewer } = require('../../utils/agent-document');
 const { formatNoteTime } = require('../../utils/note-time');
 const RUN = /^run_[0-9a-f]{32}$/, CONV = /^conv_[0-9a-f]{32}$/, ART = /^art_[0-9a-f]{32}$/, ATT = /^att_[0-9a-f]{32}$/;
 const labels = { queued: '等待执行', validating: '正在校验资料', preparing_files: '正在读取资料', understanding: '正在理解需求', waiting_tool: '正在准备绘图', executing_tool: '正在处理绘图', waiting_child_task: '效果图生成中', finalizing: '正在整理结果', retry_waiting: '稍后继续处理', cancel_requested: '正在取消', completed: '已完成', failed: '任务未完成', cancelled: '已取消' };
@@ -60,7 +61,7 @@ function validPending(value, userID, conversationID) {
 Page({
   data: {
     loading: true, error: '', hasSnapshot: false, title: '', status: '', statusLabel: '', connection: 'loading', connectionText: '',
-    createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], sourceArtifact: null, intentSummary: '', intentNotice: '',
+    createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], documents: [], sourceArtifact: null, intentSummary: '', intentNotice: '',
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, usageText: '', taskError: '',
     canContinue: false, canRetry: false, canCancel: false, cancelling: false,
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
@@ -68,13 +69,14 @@ Page({
     submitting: false, pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, submitError: '',
     historyOpen: false, historyLoading: false, historyError: '', historyRuns: [], historyHasMore: false, historyWindowed: false,
     downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false, downloadError: '',
+    documentBusy: false, documentAuthOpen: false, documentError: '',
   },
   onLoad(options) {
     this._destroyed = false; this._visible = true; this._epoch = (this._epoch || 0) + 1;
     const next = identity();
     if (!this._identity || !next || this._identity.token !== next.token || this._identity.userID !== next.userID) {
       this._intentTaskNo = '';
-      this.setData({ hasSnapshot: false, title: '', userPrompt: '', answerChunks: [], artifacts: [], attachments: [], sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
+      this.setData({ hasSnapshot: false, title: '', userPrompt: '', answerChunks: [], artifacts: [], documents: [], attachments: [], sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
         draft: '', draftCount: 0, historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false });
     }
     this._identity = next; this._taskNo = String(options && options.task_no || '');
@@ -86,7 +88,7 @@ Page({
     const account = identity();
     if (!this._identity || !account || account.token !== this._identity.token || account.userID !== this._identity.userID) {
       this.stopWork(); this._identity = account; this._pending = null; this._restoredKey = ''; this._snapshot = null; this._intentTaskNo = '';
-      this.setData({ hasSnapshot: false, title: '', artifacts: [], attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
+      this.setData({ hasSnapshot: false, title: '', artifacts: [], documents: [], attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
         historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false });
       this._visible = true; this.openInitial(); return;
     }
@@ -99,7 +101,7 @@ Page({
   stopWork() {
     this._epoch = (this._epoch || 0) + 1; this._historyEpoch = (this._historyEpoch || 0) + 1;
     if (this._watch) this._watch.stop(); this._watch = null;
-    if (this._download) this._download.close(); this._download = null;
+    if (this._download) this._download.close(); this._download = null; if (this._document) this._document.close(); this._document = null;
     this._submitting = false;
     this.setData({ submitting: false, cancelling: false, historyLoading: false, downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false });
   },
@@ -130,6 +132,7 @@ Page({
       sourceArtifact: null, intentSummary: '', intentNotice: '', historyOpen: false, taskError: '', submitError: '' });
     if (!preserveIntent) this.setData({ selectedSource: null, selectedAttachmentIDs: [], intentAttachments: [], draft: '', draftCount: 0 });
     this._download = createAgentDownload({ isCurrent: () => this.current(epoch), onState: patch => this.setData(patch), onSaved: () => wx.showToast({ title: '原图已保存', icon: 'success' }) });
+    this._document = createAgentDocumentViewer({ isCurrent: () => this.current(epoch), onState: patch => this.setData(patch) });
     this._watch = watchRun({ taskNo, isCurrent: () => this.current(epoch),
       onSnapshot: snapshot => { if (this.current(epoch)) this.applySnapshot(snapshot); },
       onEvent: frame => this.current(epoch) ? this.applyEvent(frame) : false,
@@ -166,7 +169,7 @@ Page({
   applySnapshot(snapshot) {
     if (!snapshot || snapshot.task_no !== this._taskNo || !CONV.test(snapshot.conversation_id) || !labels[snapshot.status]
       || (this._conversationID && snapshot.conversation_id !== this._conversationID) || !snapshot.user_message || !snapshot.assistant_message
-      || !Array.isArray(snapshot.attachments) || snapshot.attachments.length > 5 || !Array.isArray(snapshot.artifacts) || snapshot.artifacts.length > 3 || !Array.isArray(snapshot.steps) || snapshot.steps.length > 16
+      || !Array.isArray(snapshot.attachments) || snapshot.attachments.length > 5 || !Array.isArray(snapshot.artifacts) || snapshot.artifacts.length > 3 || (snapshot.documents !== undefined && (!Array.isArray(snapshot.documents) || snapshot.documents.length > 6)) || !Array.isArray(snapshot.steps) || snapshot.steps.length > 16
       || typeof snapshot.assistant_message.content_text !== 'string' || textBytes(snapshot.assistant_message.content_text) > 256 * 1024) {
       this.setData({ loading: false, error: '任务数据暂不可读取，请重试' }); if (this._watch) this._watch.stop(); this._watch = null; return;
     }
@@ -176,9 +179,14 @@ Page({
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
     const artifacts = (snapshot.artifacts || []).map(item => this.artifactView(item));
     const intent = intentView(snapshot.intent, snapshot.status);
+    const DOC = /^doc_[0-9a-f]{32}$/;
+    const documents = (snapshot.documents || []).filter(item => item && DOC.test(item.document_no)).map(item => ({
+      document_no: item.document_no, version_no: item.version_no, title: typeof item.title === 'string' && item.title.length <= 128 ? item.title : '设计方案',
+      cover_url: validURL(item.cover_url) ? item.cover_url : '', cover_unavailable: item.cover_unavailable === true,
+    }));
     this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, statusLabel: intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
       intentSummary: intent.summary, intentNotice: intent.notice,
-      userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact) : null,
+      userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, documents, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact) : null,
       steps: (snapshot.steps || []).map(item => ({ step_code: item.step_code, step_name: item.step_name, status: item.status, progress: item.progress,
         status_label: ({ pending: '待处理', running: '处理中', completed: '已完成', failed: '未完成', skipped: '已跳过' })[item.status] || '待确认' })),
       taskError: snapshot.error_message || '', canContinue: terminal(snapshot.status), canRetry: snapshot.status === 'failed' && snapshot.retryable === true,
@@ -355,6 +363,9 @@ Page({
   saveOriginal(event) { const item = this.data.artifacts.find(value => value.artifact_id === event.currentTarget.dataset.id); if (item && this._download) return this._download.save(item); },
   authorizeDownload(event) { if (this._download) return this._download.authorizePhone(event.detail && event.detail.code || ''); },
   closeDownloadAuth() { if (this._download) this._download.close(); },
+  openDocument(event) { const item = this.data.documents.find(value => value.document_no === event.currentTarget.dataset.id); if (item && this._document) return this._document.open(item); },
+  authorizeDocument(event) { if (this._document) return this._document.authorizePhone(event.detail && event.detail.code || ''); },
+  closeDocumentAuth() { if (this._document) this._document.close(); },
   goHistory() { if (this.current()) wx.navigateTo({ url: '/pages/agenthistory/agenthistory' }); },
   viewSource() { if (this.data.sourceArtifact && RUN.test(this.data.sourceArtifact.task_no)) this.startRun(this.data.sourceArtifact.task_no); },
   openRunHistory() { if (!this.current() || !this._snapshot) return; this.setData({ historyOpen: true }); this.loadRunHistory(true); },

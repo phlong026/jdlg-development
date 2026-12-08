@@ -23,15 +23,20 @@ const (
 	ResponsesMaxEventBytes    = 5 << 20
 	ResponsesMaxOutputBytes   = 4 << 20
 	ResponsesMaxTextBytes     = 256 << 10
-	responsesMaxToolBytes     = 64 << 10
-	responsesMaxInputItems    = 256
-	responsesMaxOutputItems   = 128
-	responsesMaxToolCalls     = 3
-	responsesDefaultTimeout   = 120 * time.Second
-	responsesMaxTimeout       = 5 * time.Minute
-	responsesDefaultTokens    = 4096
-	responsesMaxTokens        = 32768
-	responsesMaxInstructions  = 32 << 10
+	// Tool-produced images travel under their own budget: per request at most
+	// ResponsesMaxInternalImages images and ResponsesMaxInternalBytes in total.
+	ResponsesMaxInternalImages = 20
+	ResponsesMaxInternalBytes  = 24 << 20
+	responsesMaxToolBytes      = 64 << 10
+	responsesMaxInputItems     = 256
+	responsesMaxOutputItems    = 128
+	responsesMaxToolCalls      = 3
+	responsesMaxTools          = 16
+	responsesDefaultTimeout    = 120 * time.Second
+	responsesMaxTimeout        = 5 * time.Minute
+	responsesDefaultTokens     = 4096
+	responsesMaxTokens         = 32768
+	responsesMaxInstructions   = 32 << 10
 )
 
 // ResponsesConnection contains server-resolved credentials, never client input.
@@ -53,6 +58,14 @@ type ResponsesRequest struct {
 	Tools           []ToolDefinition  `json:"-"`
 	MaxOutputTokens int64             `json:"-"`
 	IntentFormat    bool              `json:"-"`
+	// OutputSchema asks for strict JSON output shaped by it. Such a request
+	// carries no tools and never streams to the user.
+	OutputSchema json.RawMessage `json:"-"`
+	SchemaName   string          `json:"-"`
+	// InternalImages counts the image parts expanded from tool-produced files
+	// in InputItems. They sit outside the five-upload limit but inside the
+	// internal image budget.
+	InternalImages int `json:"-"`
 }
 
 // ToolDefinition declares a server-owned schema. The adapter never executes it.

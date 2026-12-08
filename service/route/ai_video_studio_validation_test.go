@@ -55,6 +55,9 @@ func TestValidateAIVideoStudioDraftModes(t *testing.T) {
 			in.References = []aiVideoStudioReferenceInput{{MediaID: "media-21", MediaType: "image", Position: 1}}
 		}, wantErr: true},
 		{name: "text cannot carry media", mutate: func(in *aiVideoStudioDraftInput) { in.FirstFrameMediaID = "media-11" }, wantErr: true},
+		{name: "768p maximum duration", mutate: func(in *aiVideoStudioDraftInput) { in.Duration = 30 }},
+		{name: "768p over maximum", mutate: func(in *aiVideoStudioDraftInput) { in.Duration = 31 }, wantErr: true},
+		{name: "2k maximum duration", mutate: func(in *aiVideoStudioDraftInput) { in.Resolution = "2k"; in.Duration = 15 }},
 		{name: "2k duration capped", mutate: func(in *aiVideoStudioDraftInput) { in.Resolution = "2k"; in.Duration = 16 }, wantErr: true},
 	}
 	for _, tt := range tests {
@@ -66,6 +69,70 @@ func TestValidateAIVideoStudioDraftModes(t *testing.T) {
 				t.Fatalf("validate error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestStudioDurationAvailabilityFollowsConfiguredPrices(t *testing.T) {
+	unit := int64(2)
+	config := model.AIVideoStudioConfig{
+		Enabled: false, ProviderConfigured: true,
+		Modes:  map[string]bool{"text": true},
+		Limits: map[string]int{"max_concurrency": 1, "timeout_seconds": 900, "max_quantity": 1, "max_duration_768p": 30, "max_duration_2k": 15, "max_reference_images": 8, "max_reference_videos": 3, "max_reference_audios": 3, "max_reference_total": 12},
+		Prices: completeStudioPrices(unit),
+	}
+	config.Prices[1].Enabled = true
+	if err := validateAIVideoStudioConfig(config); err != nil {
+		t.Fatalf("disabled config should preserve delivery limits without inventing a long-tier price: %v", err)
+	}
+	if _, ok := studioPrice(config.Prices, "768p", 15); !ok {
+		t.Fatal("configured 768p base tier is unavailable at 15 seconds")
+	}
+	if _, ok := studioPrice(config.Prices, "768p", 16); ok {
+		t.Fatal("unpriced 768p long tier became available")
+	}
+	config.Enabled = true
+	if err := validateAIVideoStudioConfig(config); err == nil {
+		t.Fatal("enabled 30-second config accepted without a long-tier price")
+	}
+	state := studioReadiness(config, &model.AIVideoStudioStore{Ready: true}, nil)
+	if state.BillingReady || state.NewTasksReady {
+		t.Fatalf("invalid persisted runtime config exposed capabilities: %+v", state)
+	}
+	config.Limits["max_duration_768p"] = 15
+	config.Limits["max_duration_2k"] = 10
+	if err := validateAIVideoStudioConfig(config); err != nil {
+		t.Fatalf("enabled persisted lower duration limits should not require a long-tier price: %v", err)
+	}
+	config.Limits["max_duration_768p"] = 30
+	config.Limits["max_duration_2k"] = 15
+	config.Prices[3].Enabled = true
+	if err := validateAIVideoStudioConfig(config); err != nil {
+		t.Fatalf("enabled 30-second config with its own positive price should pass: %v", err)
+	}
+	if _, ok := studioPrice(config.Prices, "768p", 30); !ok {
+		t.Fatal("configured 768p long tier is unavailable at 30 seconds")
+	}
+}
+
+func TestStudioDurationCapabilitiesFailClosedForInvalidRuntimeConfig(t *testing.T) {
+	unit := int64(2)
+	config := model.AIVideoStudioConfig{
+		Enabled: true, ProviderConfigured: true,
+		Modes:  map[string]bool{"text": true},
+		Limits: map[string]int{"max_concurrency": 1, "timeout_seconds": 900, "max_quantity": 1, "max_duration_768p": 30, "max_duration_2k": 15, "max_reference_images": 8, "max_reference_videos": 3, "max_reference_audios": 3, "max_reference_total": 12},
+		Prices: completeStudioPrices(unit),
+	}
+	config.Prices[1].Enabled = true
+	readiness := studioReadiness(config, &model.AIVideoStudioStore{Ready: true}, nil)
+	resolutions, durations := studioDurationCapabilities(config, readiness)
+	if len(resolutions) != 0 || len(durations) != 0 {
+		t.Fatalf("invalid runtime config leaked duration capabilities: resolutions=%v durations=%v", resolutions, durations)
+	}
+	config.Prices[3].Enabled = true
+	readiness = studioReadiness(config, &model.AIVideoStudioStore{Ready: true}, nil)
+	resolutions, durations = studioDurationCapabilities(config, readiness)
+	if len(resolutions) != 1 || resolutions[0] != "768p" || len(durations["768p"].([]int)) == 0 {
+		t.Fatalf("valid priced duration capabilities missing: resolutions=%v durations=%v", resolutions, durations)
 	}
 }
 
@@ -231,12 +298,15 @@ func TestValidateAIVideoStudioPromptLengthBoundary(t *testing.T) {
 
 func TestStudioLimitsPreserveExplicitZeroReferenceLimits(t *testing.T) {
 	limits := studioLimitsFromConfig(model.AIVideoStudioConfig{Limits: map[string]int{
-		"max_quantity": 1, "max_duration_768p": 15, "max_duration_2k": 15,
+		"max_quantity": 1, "max_duration_768p": 15, "max_duration_2k": 10,
 		"max_reference_images": 0, "max_reference_videos": 0,
 		"max_reference_audios": 0, "max_reference_total": 0,
 	}})
 	if limits.ImageMax != 0 || limits.VideoMax != 0 || limits.AudioMax != 0 || limits.TotalMax != 0 {
 		t.Fatalf("explicit zero limits restored defaults: %+v", limits)
+	}
+	if limits.MaxDuration768p != 15 || limits.MaxDuration2k != 10 {
+		t.Fatalf("explicit persisted duration limits restored defaults: %+v", limits)
 	}
 }
 
@@ -272,7 +342,10 @@ func TestStudioReadinessClosesReferenceModeWithZeroCapacity(t *testing.T) {
 
 func TestStudioReadyPriceFailsClosedForModeAndTier(t *testing.T) {
 	unit := int64(2)
-	config := model.AIVideoStudioConfig{Prices: completeStudioPrices(unit)}
+	config := model.AIVideoStudioConfig{
+		Limits: map[string]int{"max_duration_768p": 30, "max_duration_2k": 15},
+		Prices: completeStudioPrices(unit),
+	}
 	config.Prices[1].Enabled = true
 	draft := model.AIVideoStudioDraft{Mode: "text", Resolution: "768p", Duration: 8}
 	closed := aiVideoStudioReadiness{ModeReadiness: map[string]gin.H{"text": {"enabled": false, "disabled_reason": "素材依赖未就绪"}}}
@@ -288,5 +361,12 @@ func TestStudioReadyPriceFailsClosedForModeAndTier(t *testing.T) {
 	draft.Duration = 16
 	if _, _, ok := studioReadyPrice(config, open, draft); ok {
 		t.Fatal("2K quote accepted an out-of-range duration")
+	}
+	config.Prices[3].Enabled = true
+	draft.Resolution = "768p"
+	draft.Duration = 30
+	config.Limits["max_duration_768p"] = 15
+	if _, _, ok := studioReadyPrice(config, open, draft); ok {
+		t.Fatal("previously quoted 768P long duration accepted after its configured limit was lowered")
 	}
 }

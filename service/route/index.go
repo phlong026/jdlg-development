@@ -2,8 +2,10 @@ package route
 
 import (
 	"context"
-	"github.com/gin-gonic/gin"
 	"log"
+	"os"
+
+	"github.com/gin-gonic/gin"
 	"service/agent"
 	"service/component"
 	"service/config"
@@ -135,12 +137,88 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentRuns := model.NewAgentRunModel(userDBModel.DB)
 		agentArtifacts := model.NewAgentArtifactModel(userDBModel.DB)
 		agentDraw := component.NewAIDrawService(model.NewAIDrawStore(userDBModel.DB))
-		agentTools := agent.NewImageToolRuntime(agentDraw, agentArtifacts)
+		// The registry owns what the model may call. Empty AGENT_TOOLS_ENABLED
+		// offers only the shipped image tool, so the default behaviour is
+		// unchanged. Further tools are registered and enabled by name.
+		agentTools := agent.NewToolRegistry()
+		if err := agentTools.Register(agent.NewImageToolRuntime(agentDraw, agentArtifacts), agent.ImageToolSpec()); err != nil {
+			log.Printf("[甲第助手] 图片工具注册失败，新任务将没有生图能力: %v", err)
+		}
+		agentDocuments := model.NewAgentDocumentModel(userDBModel.DB)
+		enabledTools := agent.EnabledToolsFromEnvironment()
+		if enabledTools["read_document"] {
+			if gs := os.Getenv("AGENT_PDF_GS"); gs != "" {
+				renderer, err := component.NewGhostscriptPageRenderer(gs)
+				if err != nil {
+					log.Printf("[甲第助手] Ghostscript 配置无效，拆分文档工具不可用: %v", err)
+				} else {
+					docTool := agent.NewReadDocumentTool(renderer)
+					docTool.PDF = func(ctx context.Context, userID int64, attachmentID string) (agent.AttachmentInput, error) {
+						return agentAttachments.Read(ctx, userID, attachmentID)
+					}
+					if err := agentTools.Register(docTool, agent.ReadDocumentToolSpec()); err != nil {
+						log.Printf("[甲第助手] 拆分文档工具注册失败: %v", err)
+					}
+				}
+			} else {
+				log.Printf("[甲第助手] AGENT_PDF_GS 未配置，拆分文档工具不可用")
+			}
+		}
+		if enabledTools["analyze_plan"] {
+			if err := agentTools.Register(agent.NewAnalyzePlanTool(), agent.AnalyzePlanToolSpec()); err != nil {
+				log.Printf("[甲第助手] 识别平面图工具注册失败: %v", err)
+			}
+		}
+		if enabledTools["save_section"] {
+			if err := agentTools.Register(agent.NewSaveSectionTool(), agent.SaveSectionToolSpec()); err != nil {
+				log.Printf("[甲第助手] 保存章节工具注册失败: %v", err)
+			}
+		}
+		if enabledTools["build_document"] {
+			proposalConfig := agent.ProposalPDFConfig{
+				PythonPath: os.Getenv("AGENT_PROPOSAL_PYTHON"), ScriptPath: os.Getenv("AGENT_PROPOSAL_SCRIPT"),
+				FontDir: os.Getenv("AGENT_PROPOSAL_FONT_DIR"), AssetRoot: os.Getenv("AGENT_PROPOSAL_ASSET_ROOT"),
+			}
+			renderer, err := agent.NewProposalPDFRenderer(proposalConfig)
+			if err != nil {
+				log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用: %v", err)
+			} else {
+				buildTool := agent.NewBuildDocumentTool(renderer)
+				buildTool.AssetRoot = proposalConfig.AssetRoot
+				artifactModel := model.NewAgentArtifactModel(userDBModel.DB)
+				artifactStore := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
+				// The image reader is per-request; the tool resolves ownership at
+				// render time through TaskClaim, so bind it in Advance instead.
+				buildTool.ImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
+					return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).Read(ctx, userID, conversationID, artifactID)
+				}
+				buildTool.Publish = (&agent.ProposalPublisher{
+					Objects: agent.NewCOSProposalStorage(component.GetCOSClient(), cfg), Documents: agentDocuments,
+				}).Publish
+				if err := agentTools.Register(buildTool, agent.BuildDocumentToolSpec()); err != nil {
+					log.Printf("[甲第助手] 汇编文档工具注册失败: %v", err)
+				}
+			}
+		}
+		if enabledTools["create_style"] {
+			styleTool := agent.NewCreateStyleTool()
+			styleTool.StyleRef = func(ctx context.Context, userID int64, attachmentID string) (agent.AttachmentInput, error) {
+				return agentAttachments.Read(ctx, userID, attachmentID)
+			}
+			if err := agentTools.Register(styleTool, agent.CreateStyleToolSpec()); err != nil {
+				log.Printf("[甲第助手] 确定风格工具注册失败: %v", err)
+			}
+		}
+		agentTools.Enable(agent.EnabledToolNames(enabledTools)...)
 		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
 		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)
-		agentQueries := agent.NewQueryService(model.NewAgentQueryModel(userDBModel.DB), agentAttachmentStorage, agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg))
+		agentQueries := agent.NewQueryService(model.NewAgentQueryModel(userDBModel.DB), agentAttachmentStorage, agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg), agentTools)
+		agentQueries.SetDocuments(agentDocuments)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
+		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentAttachmentStorage)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
+		agentWorker.Tasks = model.NewAgentTaskModel(userDBModel.DB)
+		agentWorker.Assets = agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg)
 		stopAgentRuns = startAgentRunProcessor(reportContext, userDBModel.DB, agentWorker, agentCipher)
 		stopAgentAttachments = startAgentAttachmentCleanup(reportContext, agentAttachments)
 		RegisterReportRoutes(miniprogram, miniprogramAI, v1, reportModule)

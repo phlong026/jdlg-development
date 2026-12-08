@@ -68,9 +68,44 @@ Endpoint 接受 HTTPS API base 或完整 `/responses` 地址，仅允许 443。�
 
 请求显式 `store:false`、`parallel_tool_calls:false`、SDK 重试次数为 0。PDF 和图片使用归属校验后的 data URL；TXT/MD 作为用户资料文本输入，不能提升为系统指令。一次最多 5 个附件、原始文件总计 40 MiB、编码后请求最多 64 MiB。普通请求默认 120 秒；SSE 总量最多 8 MiB，原始 output 最多 4 MiB，可见文本最多 256 KiB。
 
-只转发 `response.output_text.delta` 的可见文本，工具参数不会随着增量执行。必须收到有效 `response.completed` 才认为模型完成；EOF、缺失终态、failed 和 incomplete 都不能当成功。完整 output item 保留顺序和未知扩展字段，包括加密 reasoning，交由后续 Run 层加密保存；不得透传给前端。工具结果按 `call_id` 配对，A03 只提供 `generate_image` 声明和解析，实际执行由 A05 负责。
+只转发 `response.output_text.delta` 的可见文本，工具参数不会随着增量执行。必须收到有效 `response.completed` 才认为模型完成；EOF、缺失终态、failed 和 incomplete 都不能当成功。完整 output item 保留顺序和未知扩展字段，包括加密 reasoning，交由后续 Run 层加密保存；不得透传给前端。工具结果按 `call_id` 配对；工具声明由注册表提供（见下一节），实际执行由各工具运行时负责，生图为 A05。
 
 HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SDK 不自动重发潜在已计费请求。有效 usage 记录 input/cached/output token、请求价格快照及 response ID；缺失用量明确标记 `usage_unknown`，不能记为已确认零成本。`agent_model_usage` 的 `(run_id,request_seq)` 重放必须内容一致；单次插入与 Run 累计成本在同一事务中完成。
+
+### 工具注册表与单轮预算
+
+工具统一注册在 `ToolRegistry`：注册表决定模型能看到哪些工具、按工具名分发调用，并给执行进度里的工具步骤命名（步骤码形如 `generate_image_2`，序号是本轮的工具调用序数，最多 13）。`Enable` 只决定**新任务**拿到的工具；任务在创建时把工具定义冻结进加密上下文，之后即使开关关闭，进行中的任务仍按冻结的定义执行。工具被注销或定义改变时，进行中的任务暂停等待，不会带着不一致的工具继续跑。
+
+单轮预算按任务冻结的工具集决定，所以改配置或关开关都不会改变进行中任务的限额。只带 `generate_image`（或没有工具）的任务沿用上线时的限额：6 次模型请求、3 次工具调用、2 次限流重试、单次输出 4096 token。带其他工具的任务读取下表配置；非法值回落默认，超过上限的值被截断，配置错误不会解除限制。
+
+| 环境变量 | 默认 | 范围 | 说明 |
+| --- | --- | --- | --- |
+| `AGENT_RUN_MAX_MODEL_REQUESTS` | 16 | 1–64 | 每轮模型请求上限（含工具内部的模型调用） |
+| `AGENT_RUN_MAX_TOOL_CALLS` | 12 | 1–13 | 每轮工具调用上限；13 = 详情页 16 步减去 3 个固定步骤 |
+| `AGENT_RUN_MAX_OUTPUT_TOKENS` | 8192 | 1–32768 | 单次模型调用的输出上限 |
+| `AGENT_RUNS_PER_USER_ACTIVE` | 2 | 1–100 | 每人同时进行的任务数 |
+| `AGENT_RUNS_PER_USER_DAY` | 20 | 1–100000 | 每人每天的任务数 |
+| `AGENT_WORKER_COUNT` | 2 | 1–8 | 处理任务的 Worker 数 |
+
+工具内部发起的模型调用（识图、定风格等）通过 `ModelCaller` 走同一个流式通道，以严格的 JSON Schema 约束输出，并计入本轮的请求预算。每次请求发送前先在加密上下文里登记一条「用量未知」的事实，返回后换成真实用量再记账；进程崩溃时只会补记这两者之一，不会多记也不会漏记。同步执行的工具按注册表里的时限运行（默认 30 秒，最长 15 分钟）。
+
+任务进展存在会话级新表 `agent_tasks` 里（迁移 `agent_tools_v1_up.sql`，人工执行：`./applinux migrate agent_tools_v1_up.sql`，不进启动白名单）。每个会话一行，分目标、风格卡、页面与房间清单、文档、计数五个分区，由写入它的工具定义各自的结构，每个分区不超过 64 KiB 的合法 JSON。工具通过 `ToolInvocation.Tasks` 以本轮任务的身份（用户、会话、租约）写入，版本每次加一，持有过期副本的写入被拒。带生图以外工具的任务在每轮开始时读取任务进展，拼成不超过 8 KiB 的一段文字放在本轮需求之后带给模型；放不下的分区会被省略并点名。读取失败时任务等待重试，不判失败。
+
+工具产出的图片（拆出来的页面、识别用的局部图、生成结果的预览）不进加密上下文，也不发给用户：工具通过 `ToolInvocation.Assets` 把文件存进对象存储的 `agent/internal/{用户}/{会话}/{内容哈希}.png` 目录（私有读写，单文件不超过 10 MiB），在 `ToolOutcome.Images` 里只交回引用。处理器把引用作为一条紧跟工具结果的消息记进上下文，发请求时才读回字节展开成图片；单次请求最多 20 张、合计不超过 24 MiB，且与其它内容共用 40 MiB 的原始输入预算，放不下的图片换成「已省略」的文字说明，对象不存在或与引用不符的换成「读取失败」。存储暂时读不到时任务等待重试（`internal_assets_unavailable`），不判失败；工具交回别的会话的引用时任务按 `tool_result_invalid` 暂停。同一次占用内每个文件只读一次。
+
+内部文件也可以作为绘图参考。`AIDrawAgentGuard.InternalReferences` 随子任务一起冻结在 `ai_tasks.request_payload` 的 `agent_reference_objects` 里，重放时清单必须完全一致，否则按另一个请求处理、不重复扣费。创建子任务时逐个核对引用属于本用户本会话，并且与上传图、选定来源合计不超过五张，不满足的在扣费前拒绝；派发时按「选定来源 → 内部文件 → 上传图」的顺序读回，归属计划 `OwnedPlan` 会再次核对清单与归属。目前 `generate_image` 的参数还没有让模型指定内部文件，这一步在 M2 接上。
+
+额外工具通过 `AGENT_TOOLS_ENABLED`（逗号分隔的工具名）打开；留空时只有 `generate_image`，行为与上线时完全一致。工具的注册与 `Enable` 分开：没注册的工具即使写在开关里也不会提供给模型。Ghostscript 页面渲染器由 `AGENT_PDF_GS`（绝对路径）提供，只有启用 `read_document` 且该变量有效时才注册拆分文档工具；本机无 Ghostscript 时工具不可用，不影响其余流程。
+
+拆分文档工具把 PDF 每页渲染成图片、提取带坐标的文字层，图片以内部引用交回（加密上下文只存引用），文字只用于识别房间名。每页最多 20 页、长边 1024 像素；Ghostscript 在独立临时目录、默认安全模式、绝对路径下运行，有超时和输出大小上限。真实样本（黄总私宅1121.pdf，5 页）在服务器 Ghostscript 10.02.1 上验证过页数、尺寸、彩图与文字层。
+
+识别平面图工具接收拆分文档产出的页面引用与该页的文字层（文字 + 中心百分比坐标），用 `ModelCaller.JSON` 做一次严格 JSON 识别（楼层名、主体区域、每个空间的名称/类别/位置）。M0 实证文字层是必需的：只看图会把「接待区\学习区」误读成器械健身区。模型输出经过代码后处理：排除楼梯/电梯/设备/室外，合并相邻同类的重复框，越界框丢弃；清洗后的结果写入会话任务进展的 plan 分区（按页码覆盖），供后续出彩平与方案文本使用。越权引用、识图失败或记账耗尽时不会写入任务进展。
+
+确定风格工具用一次带记账的严格 JSON 模型调用，把用户指定的风格名、可选的本轮上传参考图和补充要求变成一份风格卡（配色含色值、材质、光线、家具语言、描述），写入会话任务进展的 style 分区。后续所有房间效果图共用同一份风格卡，保证风格统一。参考图只认本轮附件编号，读回时缩成预览；识图失败或预算耗尽不写状态。
+
+彩平合成 `ComposeColorPlan` 把图像模型产出的色块层放大到线稿分辨率、用 11×11 中值滤波洗掉模型自己画的细线，再与原线稿正片叠底：墙、门窗、尺寸、房间名全部来自原图，户型不变（M0 实测「直接改图」会重画线并丢失细节，不可用）。中值滤波用 256 桶直方图，每张图每像素 O(256)，大图上不会退化成排序的平方开销。
+
+`generate_image` 新增三个可选字段：`purpose`（color_plan/room_render/free）、`step_name`（本步中文名）和 `internal_references`（拆分文档等工具产出的内部图片引用）。旧参数不含这些字段，行为逐字不变；新字段全部进入请求摘要，引用变化时不会重用到别的付费子任务。内部引用必须属于本会话，且计入参考图总数与单/多图定价档位；合计上限仍为 5 张、每轮出图仍为 3 张。彩平的业务后处理（合成结果登记）留待 T2.6 真实样本验收时接上。
 
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
