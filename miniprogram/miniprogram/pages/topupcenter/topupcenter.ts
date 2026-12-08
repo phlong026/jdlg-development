@@ -230,6 +230,20 @@ function getDefaultMembershipSummary() {
 }
 
 function buildMembershipSummary(status?: MembershipStatus | null) {
+  if (status?.status === 'revoked') {
+    return {
+      membershipSummaryTitle: status.plan_title || '下载会员',
+      membershipSummaryHint: '当前会员权益已撤销。如需核对，请联系客服。',
+      membershipSummaryTag: '已撤销',
+    };
+  }
+  if (status?.status === 'active' && status.template_download_enabled === false) {
+    return {
+      membershipSummaryTitle: status.plan_title || '下载会员',
+      membershipSummaryHint: '当前会员的模板下载权限已关闭，请联系客服核对。',
+      membershipSummaryTag: '下载已停用',
+    };
+  }
   if (status?.status === 'active' && status.plan_title) {
     if (status.lifetime_membership) {
       return {

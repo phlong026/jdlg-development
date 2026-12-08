@@ -203,6 +203,10 @@ type VirtualPayConfig struct {
 	// 未配置时认证道具下单接口会返回 400，避免静默使用错误金额导致签名/对账问题。
 	CertDesignerFen   int64
 	CertEnterpriseFen int64
+	// 管理端主动退款会预扣灵石并向微信发起真实退款。整套流程在真实渠道验证、
+	// 已知问题修复之前保持关闭（VIRTUAL_PAY_ADMIN_REFUND_ENABLED=true 才开放）。
+	// 关闭不影响微信侧发起的退款回执的收尾。
+	AdminRefundEnabled bool
 }
 
 func initVirtualPayConfig() VirtualPayConfig {
@@ -270,6 +274,7 @@ func initVirtualPayConfig() VirtualPayConfig {
 		CoinRatio:             getEnvInt64("VIRTUAL_PAY_COIN_RATIO", 10),
 		CertDesignerFen:       getEnvInt64("VIRTUAL_PAY_CERT_DESIGNER_FEN", 0),
 		CertEnterpriseFen:     getEnvInt64("VIRTUAL_PAY_CERT_ENTERPRISE_FEN", 0),
+		AdminRefundEnabled:    getEnvBool("VIRTUAL_PAY_ADMIN_REFUND_ENABLED", false),
 	}
 }
 

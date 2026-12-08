@@ -102,6 +102,7 @@ func RegisterVirtualPayRoutes(
 			return
 		}
 
+		env := pickXPayEnv(cfg, req.Platform)
 		// 3. 落本地订单（pending）。报告重复 prepare 复用已冻结的订单号，
 		// 不采信客户端传入的 amount_fen/product_id/attach。
 		if req.PlanType == reportPlanType {
@@ -132,6 +133,7 @@ func RegisterVirtualPayRoutes(
 			}
 		} else {
 			input.OpenID = session.OpenID
+			input.XPayEnv = &env
 			input.OrderNo = model.GenerateOrderNo("VP")
 			if err := userOrderModel.CreateVirtualPayOrder(input); err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "创建订单失败: " + err.Error()})
@@ -139,7 +141,6 @@ func RegisterVirtualPayRoutes(
 			}
 		}
 		// 4. 组装 signData / 计算 paySig + signature
-		env := pickXPayEnv(cfg, req.Platform)
 		signData, err := buildVirtualPaySignData(cfg, env, input, input.XPayAttach)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "组装 signData 失败: " + err.Error()})
@@ -228,26 +229,50 @@ func confirmVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 //   - 补偿任务直接调用（补偿在服务端发起，无 userID 概念）
 func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, platform string) (string, error) {
 	if meta.Status == "success" {
-		// 幂等：已发货过，直接返回 PAID
+		if meta.Type == "recharge" && meta.SettlementVersion != model.RechargeSettlementVersionAtomic && meta.SettlementVersion != model.RechargeSettlementVersionLegacyVerified {
+			if err := applyVirtualPayOrderSuccess(deps, meta.OrderNo); err != nil {
+				return "REVIEW", fmt.Errorf("verify recharge order success: %w", err)
+			}
+		}
 		return string(virtualpay.OrderStatePaid), nil
 	}
-	if meta.Status == "delivering" {
+	if meta.Status == "delivering" && meta.Type == "recharge" {
+		if err := applyVirtualPayOrderSuccess(deps, meta.OrderNo); err != nil {
+			return "REVIEW", fmt.Errorf("verify delivering recharge: %w", err)
+		}
+		return string(virtualpay.OrderStatePaid), nil
+	}
+	if meta.Status == "delivering" && meta.Type != "recharge" {
 		// 另一路调用方正在执行发货，让前端继续轮询而不是误判失败
 		return string(virtualpay.OrderStatePaying), nil
 	}
-	if meta.Status != "pending" {
+	if meta.Status != "pending" && !(meta.Type == "recharge" && (meta.Status == "failed" || meta.Status == "delivering")) {
 		return strings.ToUpper(meta.Status), errBadParam("订单已结束: " + meta.Status)
 	}
 
-	accessToken, err := function.GetAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
+	if meta.Type == "recharge" && meta.SettlementVersion == model.RechargeSettlementVersionManualReview {
+		return "REVIEW", model.ErrRechargeSettlementRequiresReview
+	}
+	if meta.Type == "recharge" && meta.PayMode == "short_series_coin" {
+		return advanceCoinRecharge(cfg, deps, meta)
+	}
+	getAccessToken := deps.GetAccessToken
+	if getAccessToken == nil {
+		getAccessToken = function.GetAccessToken
+	}
+	accessToken, err := getAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
 	if err != nil {
 		return "", fmt.Errorf("get access_token: %w", err)
 	}
 
-	resp, err := virtualpay.QueryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
+	queryOrder := deps.QueryVirtualPayOrder
+	if queryOrder == nil {
+		queryOrder = virtualpay.QueryOrder
+	}
+	resp, err := queryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
 		OpenID:     meta.OpenID,
 		OutTradeNo: meta.OrderNo,
-		Env:        pickXPayEnv(cfg, platform),
+		Env:        orderXPayEnv(cfg, meta, platform),
 	})
 	if err != nil {
 		return "", fmt.Errorf("query_order: %w", err)
@@ -258,6 +283,12 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 
 	switch resp.State {
 	case virtualpay.OrderStatePaid:
+		if meta.Type != "recharge" && resp.OrderType != nil && *resp.OrderType != 0 && *resp.OrderType != 7 {
+			return "", errors.New("cash order type does not represent payment")
+		}
+		if amountErr := validateVirtualPayPaidAmount(deps, meta, resp); amountErr != nil {
+			return "REVIEW", amountErr
+		}
 		if applyErr := applyVirtualPayOrderSuccess(deps, meta.OrderNo); applyErr != nil {
 			return string(resp.State), fmt.Errorf("apply order success: %w", applyErr)
 		}
@@ -266,10 +297,36 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 			return string(resp.State), nil
 		}
 		return string(resp.State), nil
-	case virtualpay.OrderStateClosed, virtualpay.OrderStateRevoked:
-		_ = deps.UserOrderModel.UpdateStatus(meta.OrderNo, "failed")
+	case virtualpay.OrderStateDelivered:
+		if meta.Type == "recharge" {
+			// A concurrent worker may have just committed this same order.
+			changed, err := deps.UserOrderModel.MarkRechargeSettlementReview(meta.OrderNo)
+			if err != nil {
+				return "", fmt.Errorf("flag provider-only delivery: %w", err)
+			}
+			if !changed {
+				current, err := deps.UserOrderModel.GetVirtualPayOrderMeta(meta.OrderNo)
+				if err != nil {
+					return "", err
+				}
+				if current.Status == "success" && (current.SettlementVersion == model.RechargeSettlementVersionAtomic || current.SettlementVersion == model.RechargeSettlementVersionLegacyVerified) {
+					return string(virtualpay.OrderStatePaid), nil
+				}
+			}
+			return "REVIEW", model.ErrRechargeSettlementRequiresReview
+		}
 		return string(resp.State), nil
-	case virtualpay.OrderStatePaying, virtualpay.OrderStateNotPay:
+	case virtualpay.OrderStateClosed, virtualpay.OrderStateRevoked:
+		if _, markErr := deps.UserOrderModel.MarkVirtualPayProviderTerminal(meta.OrderNo); markErr != nil {
+			return string(resp.State), fmt.Errorf("mark provider terminal: %w", markErr)
+		}
+		return string(resp.State), nil
+	case virtualpay.OrderStateNotPay:
+		if _, markErr := deps.UserOrderModel.MarkVirtualPayUnpaidExpired(meta.OrderNo, virtualpayCompensateExpireMinutes); markErr != nil {
+			return string(resp.State), fmt.Errorf("mark unpaid expired: %w", markErr)
+		}
+		return string(resp.State), nil
+	case virtualpay.OrderStatePaying:
 		// 仍在支付中，前端轮询
 		return string(resp.State), nil
 	default:
@@ -297,7 +354,7 @@ func reportVirtualPayGoodsDelivered(ctx context.Context, cfg *config.Config, dep
 	if err := virtualpay.NotifyProvideGoods(ctx, accessToken, virtualpay.NotifyProvideGoodsRequest{
 		OpenID:     meta.OpenID,
 		OutTradeNo: meta.OrderNo,
-		Env:        pickXPayEnv(cfg, platform),
+		Env:        orderXPayEnv(cfg, meta, platform),
 	}); err != nil {
 		_ = deps.UserOrderModel.MarkDeliverReported(meta.OrderNo, false)
 		return err
@@ -430,6 +487,13 @@ func buildVirtualPaySignData(cfg *config.Config, env int, in *model.VirtualPayOr
 	default:
 		return "", errBadParam("未知的 pay_mode")
 	}
+}
+
+func orderXPayEnv(cfg *config.Config, meta *model.VirtualPayOrderMeta, platform string) int {
+	if meta.XPayEnv != nil {
+		return *meta.XPayEnv
+	}
+	return pickXPayEnv(cfg, platform)
 }
 
 // pickXPayEnv 决定 env 取值。iOS 必须 0；其它平台按 SandboxMode。
