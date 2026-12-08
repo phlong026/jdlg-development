@@ -424,3 +424,22 @@ func TestAgentIntentContextValidatesExtendedExecution(t *testing.T) {
 		t.Fatal("single-image execution rejected", err)
 	}
 }
+
+// Regression: an image-workflow plan with a null count arrives with the
+// extended toolset frozen (tools beyond generate_image enabled). The record
+// validator requires a count for image executions, so the resolver must fill
+// the default before validating regardless of the extended set.
+func TestAgentIntentImageWorkflowFillsCountWithExtendedTools(t *testing.T) {
+	_, _, state := runCipherFixture(t)
+	state.SourceArtifactID = ""
+	intentTestExtendTools(state)
+	plan := intentTestPlan()
+	plan.ExpectedCount = nil
+	record, err := resolveRunIntent(plan, state)
+	if err != nil || record.Decision != "execute" {
+		t.Fatalf("decision=%s err=%v", record.Decision, err)
+	}
+	if record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount != 1 {
+		t.Fatalf("image execution count=%v", record.Plan.ExpectedCount)
+	}
+}

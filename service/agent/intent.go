@@ -149,7 +149,10 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 	if !state.Selection.Supports("function_call") || !hasImageTool {
 		return unsupported("已理解绘图需求，但当前模型或运行环境不具备可用的绘图工具调用能力。请切换支持工具调用的模型后提交。")
 	}
-	if r.Plan.ExpectedCount == nil && !extended {
+	// The image workflow's record validation always requires a count (its
+	// per-run image ceiling), whether or not the frozen set also carries the
+	// extended tools. Extended batch workflows keep it empty on purpose.
+	if r.Plan.ExpectedCount == nil && plan.Workflow == "image" {
 		count := int64(1)
 		r.Plan.ExpectedCount = &count
 	}
