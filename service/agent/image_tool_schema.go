@@ -279,18 +279,25 @@ func (a ImageToolArguments) digest() string {
 }
 
 func (a ImageToolArguments) matchesFrozenTarget(record *model.AgentIntentRecord, allowed []string) bool {
-	if record == nil || model.ValidateAgentIntentRecord(*record) != nil || record.Decision != "execute" || record.Plan.ExpectedCount == nil {
+	if record == nil || model.ValidateAgentIntentRecord(*record) != nil || record.Decision != "execute" {
 		return false
 	}
 	plan := record.Plan
-	if a.GenerateCount < 1 || a.GenerateCount > *plan.ExpectedCount || a.DesignBrief.PreserveStructure != plan.PreserveStructure || a.SourceArtifactID != plan.SourceArtifactID {
+	// Legacy image executions pin the count to the approved ExpectedCount.
+	// Extended multi-tool executions may leave it unset; their image calls
+	// keep the per-turn three-image ceiling instead.
+	maxCount := int64(3)
+	if plan.ExpectedCount != nil {
+		maxCount = *plan.ExpectedCount
+	}
+	if a.GenerateCount < 1 || a.GenerateCount > maxCount || a.DesignBrief.PreserveStructure != plan.PreserveStructure || a.SourceArtifactID != plan.SourceArtifactID {
 		return false
 	}
 	return orderedSubset(a.ReferenceAttachmentIDs, allowed)
 }
 
 func frozenReferenceSubset(record *model.AgentIntentRecord, allowed []string) []string {
-	if record == nil || record.Decision != "execute" || record.Plan.ExpectedCount == nil {
+	if record == nil || record.Decision != "execute" {
 		return nil
 	}
 	subset := make([]string, 0, len(record.Plan.AttachmentIDs))

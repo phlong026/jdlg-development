@@ -58,6 +58,7 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 			}
 		}
 	}
+	extended := runExtended(x.state.Tools)
 	for _, call := range x.state.Pending.ToolCalls {
 		schema, exists := schemas[call.Name]
 		if !exists || !responsesSafeID(call.CallID) || !responsesSafeID(call.OutputItemID) ||
@@ -65,19 +66,24 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 			return false
 		}
 		if x.state.Version == 2 {
-			args, err := parseImageToolArguments(call.Arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
-			if err != nil {
+			if call.Name == "generate_image" {
+				args, err := parseImageToolArguments(call.Arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
+				if err != nil {
+					return false
+				}
+				if !args.matchesFrozenTarget(x.state.Intent, referenceSubset) {
+					return false
+				}
+				frozenRequested += args.GenerateCount
+			} else if !extended {
+				// A legacy single-image execution must not invent other tools.
 				return false
 			}
-			if !args.matchesFrozenTarget(x.state.Intent, referenceSubset) {
-				return false
-			}
-			frozenRequested += args.GenerateCount
 		}
 		seen[call.CallID] = true
 	}
 	if x.state.Version == 2 {
-		if x.state.Intent == nil || x.state.Intent.Plan.ExpectedCount == nil || frozenRequested > *x.state.Intent.Plan.ExpectedCount {
+		if x.state.Intent == nil || !extended && (x.state.Intent.Plan.ExpectedCount == nil || frozenRequested > *x.state.Intent.Plan.ExpectedCount) {
 			return false
 		}
 	}

@@ -701,10 +701,24 @@ func TestAgentRunProcessorMySQLTaskProgressCrossesRuns(t *testing.T) {
 	tasks := model.NewAgentTaskModel(db)
 	worker.Tasks = tasks
 	var inputs []string
+	execSeen := 0
 	worker.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
 		return runMySQLResponder(func(_ context.Context, req ResponsesRequest, _ func(string) error) (*ResponsesResult, error) {
 			raw, _ := json.Marshal(req.InputItems)
 			inputs = append(inputs, string(raw))
+			// The second run is created through Create, so it starts with the
+			// planning phase; the planner must return a resolvable goal JSON.
+			if req.IntentFormat {
+				return runMySQLResult(`{"action":"generate","workflow":"image","scope":"single","target":"继续当前方案","attachment_ids":[],"source_artifact_id":"","analysis_only":false,"preserve_structure":false,"reuse_style":false,"style":"","constraints":[],"expected_output":"image","expected_count":1,"missing_inputs":[],"question":""}`), nil
+			}
+			// The frozen-goal marker only exists in the approved execution of
+			// the second run: call the tool once there, then wrap up.
+			if strings.Contains(string(raw), "本次经应用校验的任务目标") {
+				execSeen++
+				if execSeen == 1 {
+					return processorTestCallResult(1, "analyze_plan", `{"page":1}`), nil
+				}
+			}
 			// Once the tool has answered, the model wraps up.
 			if strings.Contains(string(raw), `\"version\":`) {
 				return runMySQLResult("已保存设计说明"), nil
@@ -732,7 +746,7 @@ func TestAgentRunProcessorMySQLTaskProgressCrossesRuns(t *testing.T) {
 		t.Fatalf("second run: claimed=%v err=%v", claimed, err)
 	}
 	if record, err = repo.Find(ctx, 1, second.TaskNo); err != nil || record.Run.Status != model.AgentRunStatusCompleted {
-		t.Fatalf("second run: status=%s err=%v", record.Run.Status, err)
+		t.Fatalf("second run: status=%s err=%v code=%s message=%s", record.Run.Status, err, record.Run.ErrorCode, record.Run.ErrorMessage)
 	}
 	// Round one starts blind; round two opens with what round one saved.
 	if strings.Contains(inputs[0], "任务进展") || !strings.Contains(inputs[2], "任务进展") || !strings.Contains(inputs[2], `\"document\":{\"sections\":[\"设计说明\"]}`) {
