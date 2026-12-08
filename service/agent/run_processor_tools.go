@@ -213,16 +213,25 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	}
 	if err != nil {
 		var rejected *ResponsesError
-		if call.ChildTaskNo == "" && errors.As(err, &rejected) && !rejected.RequestStarted && !rejected.OutcomeUnknown &&
-			(rejected.Code == "invalid_input" || rejected.Code == "input_too_large") {
+		if call.ChildTaskNo == "" && errors.As(err, &rejected) && (rejected.OutcomeUnknown ||
+			!rejected.Retryable && (rejected.RequestStarted || rejected.Code == "invalid_input" || rejected.Code == "input_too_large")) {
+			// Model usage is recorded before the error reaches this path. An
+			// unconfirmed response cannot safely start another billable request.
+			code := runResponseErrorCode(rejected.Code)
+			if rejected.OutcomeUnknown {
+				code = "provider_outcome_unknown"
+			}
+			log.Printf("[AgentRunProcessor] tool model request ended: run=%d tool=%s code=%s http=%d", x.lease.claim.Run.ID, call.Name, code, rejected.HTTPStatus)
 			if x.lease.userCancel.Load() {
 				step = x.toolStep("skipped")
-				return true, x.toolTerminal(model.AgentRunStatusCancelled, "user_cancelled", step, runToolEvent("tool.completed", step))
+				if !rejected.OutcomeUnknown {
+					code = "user_cancelled"
+				}
+				return true, x.toolTerminal(model.AgentRunStatusCancelled, code, step, runToolEvent("tool.completed", step))
 			}
-			log.Printf("[AgentRunProcessor] tool model request rejected before send: run=%d tool=%s code=%s", x.lease.claim.Run.ID, call.Name, rejected.Code)
 			step = x.toolStep("failed")
-			step.ErrorCode, step.ErrorMessage = rejected.Code, runProcessorMessage(rejected.Code)
-			return true, x.toolTerminal(model.AgentRunStatusFailed, rejected.Code, step, runToolEvent("tool.completed", step))
+			step.ErrorCode, step.ErrorMessage = code, runProcessorMessage(code)
+			return true, x.toolTerminal(model.AgentRunStatusFailed, code, step, runToolEvent("tool.completed", step))
 		}
 		// A start/poll timeout does not prove the child failed or was cancelled.
 		return true, x.park("tool_pending_retry", 2*time.Second, false)

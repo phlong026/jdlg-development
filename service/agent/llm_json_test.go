@@ -216,7 +216,27 @@ func TestAgentRunProcessorStopsOnInvalidToolModelInput(t *testing.T) {
 	}
 }
 
-func TestAgentRunProcessorBackfillsUnknownUsageAfterCrashInToolModelCall(t *testing.T) {
+func TestAgentRunProcessorDoesNotRetryAnUnconfirmedToolModelRequest(t *testing.T) {
+	plan := newLLMJSONTestLeaf(1)
+	f := newProcessorTestFixture(t, llmJSONTestRegistry(t, plan))
+	f.responder.fn = func(_ context.Context, req ResponsesRequest, _ func(string) error, _ int) (*ResponsesResult, error) {
+		if len(req.OutputSchema) == 0 {
+			return alwaysCallPlan(1), nil
+		}
+		return nil, &ResponsesError{Code: "provider_error", HTTPStatus: 502, RequestStarted: true, OutcomeUnknown: true}
+	}
+	f.run(t)
+	record, _, _ := f.repo.snapshot()
+	if record.Run.Status != model.AgentRunStatusFailed || record.Run.ErrorCode != "provider_outcome_unknown" || f.responder.calls.Load() != 2 {
+		t.Fatalf("unconfirmed request must stop the run: status=%s code=%s calls=%d", record.Run.Status, record.Run.ErrorCode, f.responder.calls.Load())
+	}
+	_, facts := f.usage.snapshot()
+	if len(facts) != 2 || facts[2].RequestStatus != "usage_unknown" {
+		t.Fatalf("unconfirmed request must remain in the usage ledger: %v", facts)
+	}
+}
+
+func TestAgentRunProcessorRecoversToolUsageAfterCrashWithoutReissuingTheCall(t *testing.T) {
 	plan := newLLMJSONTestLeaf(1)
 	f := newProcessorTestFixture(t, llmJSONTestRegistry(t, plan))
 	trace := llmJSONTestResponder(f)
@@ -237,13 +257,14 @@ func TestAgentRunProcessorBackfillsUnknownUsageAfterCrashInToolModelCall(t *test
 	f.run(t)
 	record, _, _ = f.repo.snapshot()
 	_, facts := f.usage.snapshot()
-	if record.Run.Status != model.AgentRunStatusCompleted || plan.calls != 1 || len(trace.internal) != 2 || f.responder.calls.Load() != 4 {
-		t.Fatalf("run did not resume after the crash: status=%s code=%s calls=%d internal=%d model=%d", record.Run.Status, record.Run.ErrorCode, plan.calls, len(trace.internal), f.responder.calls.Load())
+	if record.Run.Status != model.AgentRunStatusFailed || record.Run.ErrorCode != "provider_outcome_unknown" ||
+		len(trace.internal) != 1 || f.responder.calls.Load() != 2 {
+		t.Fatalf("run must stop after recovering the interrupted request: status=%s code=%s internal=%d model=%d", record.Run.Status, record.Run.ErrorCode, len(trace.internal), f.responder.calls.Load())
 	}
 	lost := facts[2]
-	if len(facts) != 4 || lost.RequestStatus != "usage_unknown" || lost.ErrorCode != "usage_missing" || lost.EstimatedCostMicroUSD != 0 || lost.InputTokens != 0 ||
-		facts[1].RequestStatus != "success" || facts[3].RequestStatus != "success" || facts[4].RequestStatus != "success" {
-		t.Fatalf("the interrupted request must be backfilled as unknown, others as known: %v", facts)
+	if len(facts) != 2 || lost.RequestStatus != "usage_unknown" || lost.ErrorCode != "usage_missing" ||
+		lost.EstimatedCostMicroUSD != 0 || lost.InputTokens != 0 || facts[1].RequestStatus != "success" {
+		t.Fatalf("the interrupted request must be backfilled exactly once as unknown: %v", facts)
 	}
 }
 
