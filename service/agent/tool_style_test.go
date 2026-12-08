@@ -104,3 +104,24 @@ func TestCreateStyleToolSpecTimeout(t *testing.T) {
 		t.Fatal("style timeout below the registry minimum")
 	}
 }
+
+// A strict tool schema requires every property in required; production logged
+// "确定风格工具注册失败" because notes was optional and the registry refused it.
+func TestCreateStyleRegistersUnderStrictSchema(t *testing.T) {
+	registry := NewToolRegistry()
+	if err := registry.Register(NewCreateStyleTool(), CreateStyleToolSpec()); err != nil {
+		t.Fatalf("create_style registration: %v", err)
+	}
+	if unknown := registry.Enable("create_style"); len(unknown) != 0 {
+		t.Fatalf("enable reported unknown tools: %v", unknown)
+	}
+}
+
+func TestCreateStyleAcceptsNullNotes(t *testing.T) {
+	const id = "att_11111111111111111111111111111111"
+	tool := NewCreateStyleTool()
+	parsed, err := tool.parse(json.RawMessage(`{"style_name":"新宋式","reference_attachment_ids":[],"notes":null}`), []string{id})
+	if err != nil || parsed.name != "新宋式" || parsed.notes != "" {
+		t.Fatalf("null notes: %+v err=%v", parsed, err)
+	}
+}

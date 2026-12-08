@@ -33,9 +33,9 @@ const createStyleParameters = `{
   "properties":{
     "style_name":{"type":"string","minLength":1,"maxLength":128},
     "reference_attachment_ids":{"type":"array","maxItems":5,"items":{"type":"string"}},
-    "notes":{"type":"string","maxLength":2048}
+    "notes":{"type":["string","null"],"maxLength":2048}
   },
-  "required":["style_name","reference_attachment_ids"],
+  "required":["style_name","reference_attachment_ids","notes"],
   "additionalProperties":false
 }`
 
@@ -105,7 +105,7 @@ func (t *CreateStyleTool) parse(raw json.RawMessage, allowed []string) (createSt
 		seen[id] = true
 		out.reference = append(out.reference, id)
 	}
-	if rawNotes, exists := obj["notes"]; exists {
+	if rawNotes, exists := obj["notes"]; exists && rawNotes != nil {
 		notes, ok := rawNotes.(string)
 		if !ok || len(notes) > 2048 {
 			return out, ErrImageToolInvalid
