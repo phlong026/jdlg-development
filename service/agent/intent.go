@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"log"
 
 	"service/model"
 )
@@ -160,6 +161,27 @@ func (s *RunExecutionContext) planning() bool {
 	return s.Version == 2 && s.RequestPurpose == runPurposePlanning
 }
 
+// logIntentRejection records why a planner result was refused. The planner
+// JSON is the model's structured reading of the request, never attachment
+// bytes, so a bounded prefix is safe to keep for diagnosis.
+func logIntentRejection(stage string, pending *RunResponseCheckpoint, plan *model.AgentIntentPlan, state *RunExecutionContext) {
+	text, toolCalls, refused := "", 0, false
+	if pending != nil {
+		text, toolCalls, refused = pending.Text, len(pending.ToolCalls), pending.Refused
+	}
+	if len(text) > 400 {
+		text = text[:400]
+	}
+	planJSON := ""
+	if plan != nil {
+		if raw, err := json.Marshal(plan); err == nil && len(raw) <= 600 {
+			planJSON = string(raw)
+		}
+	}
+	log.Printf("[甲第助手] 意图拒绝 stage=%s refused=%v tool_calls=%d text_len=%d attachments=%d source=%q plan=%s text=%q",
+		stage, refused, toolCalls, len(text), len(state.Attachments), state.SourceArtifactID, planJSON, text)
+}
+
 func (s *RunExecutionContext) permitsTools() bool {
 	return s.Version == 1 || s.RequestPurpose == runPurposeExecution && s.Intent != nil && s.Intent.Decision == "execute"
 }
@@ -167,14 +189,17 @@ func (s *RunExecutionContext) permitsTools() bool {
 func (x *runProcessorExecution) acceptIntent() (bool, error) {
 	pending := x.state.Pending
 	if pending.Refused || len(pending.ToolCalls) != 0 {
+		logIntentRejection("refused_or_tools", pending, nil, x.state)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
 	plan, err := parseRunIntent(pending.Text)
 	if err != nil {
+		logIntentRejection("parse", pending, nil, x.state)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
 	record, err := resolveRunIntent(plan, x.state)
 	if err != nil {
+		logIntentRejection("resolve", pending, &plan, x.state)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
 	encoded, err := json.Marshal(record)
