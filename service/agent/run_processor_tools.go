@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"strconv"
 	"time"
 
@@ -211,6 +212,18 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		return true, x.park("tool_result_invalid", time.Minute, false)
 	}
 	if err != nil {
+		var rejected *ResponsesError
+		if call.ChildTaskNo == "" && errors.As(err, &rejected) && !rejected.RequestStarted && !rejected.OutcomeUnknown &&
+			(rejected.Code == "invalid_input" || rejected.Code == "input_too_large") {
+			if x.lease.userCancel.Load() {
+				step = x.toolStep("skipped")
+				return true, x.toolTerminal(model.AgentRunStatusCancelled, "user_cancelled", step, runToolEvent("tool.completed", step))
+			}
+			log.Printf("[AgentRunProcessor] tool model request rejected before send: run=%d tool=%s code=%s", x.lease.claim.Run.ID, call.Name, rejected.Code)
+			step = x.toolStep("failed")
+			step.ErrorCode, step.ErrorMessage = rejected.Code, runProcessorMessage(rejected.Code)
+			return true, x.toolTerminal(model.AgentRunStatusFailed, rejected.Code, step, runToolEvent("tool.completed", step))
+		}
 		// A start/poll timeout does not prove the child failed or was cancelled.
 		return true, x.park("tool_pending_retry", 2*time.Second, false)
 	}

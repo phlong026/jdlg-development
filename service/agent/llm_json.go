@@ -12,7 +12,7 @@ import (
 var (
 	// ErrModelCallLimit means the run's request budget is spent; nothing was sent.
 	ErrModelCallLimit = errors.New("agent run model request limit reached")
-	// ErrModelCallInvalid means the request was refused before anything was sent.
+	// ErrModelCallInvalid means the result or its recovery record could not be used.
 	ErrModelCallInvalid = errors.New("agent model call invalid")
 )
 
@@ -36,11 +36,15 @@ func (c *runModelCaller) JSON(ctx context.Context, call ModelJSONCall) (json.Raw
 	if tokens <= 0 {
 		tokens = x.budget.outputTokens
 	}
-	req := ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, Instructions: call.Instructions, InputItems: call.Input,
+	userMessage, err := json.Marshal(map[string]any{"type": "message", "role": "user", "content": call.UserContent})
+	if err != nil {
+		return nil, &ResponsesError{Code: "invalid_input"}
+	}
+	req := ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, Instructions: call.Instructions, InputItems: []json.RawMessage{userMessage},
 		MaxOutputTokens: tokens, OutputSchema: call.Schema, SchemaName: call.SchemaName}
 	// Refuse a malformed request before it consumes a request sequence.
 	if _, _, err := buildResponsesParams(req); err != nil {
-		return nil, ErrModelCallInvalid
+		return nil, err
 	}
 	responder, err := x.responder()
 	if err != nil {

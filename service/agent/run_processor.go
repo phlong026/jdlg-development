@@ -411,6 +411,8 @@ func runProcessorMessage(code string) string {
 		return "模型请求结果尚未确认，已暂停自动重试"
 	case "rate_limited":
 		return "模型服务繁忙，稍后重试"
+	case "invalid_input":
+		return "模型请求参数校验未通过"
 	case "input_too_large", "context_limit":
 		return "任务资料或上下文超过处理范围"
 	case "attachment_changed":

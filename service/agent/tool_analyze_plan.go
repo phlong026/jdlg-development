@@ -229,7 +229,7 @@ func (t *AnalyzePlanTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 	}
 	// Build one model input: the page image plus the page's text-layer
 	// coordinates, which M0 proved necessary to get room names right.
-	image := json.RawMessage(`{"type":"input_image","image_url":"data:` + input.reference.MIMEType + `;base64,` + base64.StdEncoding.EncodeToString(data) + `"}`)
+	image := json.RawMessage(`{"type":"input_image","detail":"auto","image_url":"data:` + input.reference.MIMEType + `;base64,` + base64.StdEncoding.EncodeToString(data) + `"}`)
 	layerJSON, err := json.Marshal(input.layer)
 	if err != nil {
 		return ToolOutcome{}, err
@@ -238,7 +238,7 @@ func (t *AnalyzePlanTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 	layer := json.RawMessage(`{"type":"input_text","text":` + mustJSONString(layerText) + `}`)
 	answer, err := in.Model.JSON(ctx, ModelJSONCall{Purpose: "analyze_plan", SchemaName: analyzePlanSchemaName,
 		Schema: json.RawMessage(analyzePlanSchema), Instructions: analyzePlanInstructions,
-		Input: []json.RawMessage{layer, image}, MaxOutputTokens: 6144})
+		UserContent: []json.RawMessage{layer, image}, MaxOutputTokens: 6144})
 	if err != nil {
 		if errors.Is(err, ErrModelCallLimit) {
 			return analyzePlanFailure("model_call_limit"), nil

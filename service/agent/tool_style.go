@@ -147,11 +147,11 @@ func (t *CreateStyleTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 		if err != nil {
 			preview, mime = image.Data, image.MIMEType
 		}
-		parts = append(parts, json.RawMessage(`{"type":"input_image","image_url":"data:`+mime+`;base64,`+base64.StdEncoding.EncodeToString(preview)+`"}`))
+		parts = append(parts, json.RawMessage(`{"type":"input_image","detail":"auto","image_url":"data:`+mime+`;base64,`+base64.StdEncoding.EncodeToString(preview)+`"}`))
 	}
 	answer, err := in.Model.JSON(ctx, ModelJSONCall{Purpose: "create_style", SchemaName: createStyleSchemaName,
 		Schema: json.RawMessage(createStyleSchema), Instructions: createStyleInstructions,
-		Input: parts, MaxOutputTokens: 2048})
+		UserContent: parts, MaxOutputTokens: 2048})
 	if err != nil {
 		if errors.Is(err, ErrModelCallLimit) {
 			return createStyleFailure("model_call_limit"), nil

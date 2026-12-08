@@ -64,6 +64,7 @@ func TestAgentResponsesAdapterReturnsStrictJSONText(t *testing.T) {
 // model calls and records what each of them returned.
 type llmJSONTestLeaf struct {
 	processorTestTool
+	input     []json.RawMessage
 	times     int
 	calls     int
 	errs      []error
@@ -81,8 +82,12 @@ func (l *llmJSONTestLeaf) Advance(ctx context.Context, in ToolInvocation) (ToolO
 	var last json.RawMessage
 	for l.calls < l.times {
 		l.calls++
+		input := l.input
+		if input == nil {
+			input = []json.RawMessage{json.RawMessage(`{"type":"input_text","text":"识别这一页"}`)}
+		}
 		raw, err := in.Model.JSON(ctx, ModelJSONCall{Purpose: "analyze_plan", SchemaName: "floor_plan", Schema: json.RawMessage(llmJSONTestSchema),
-			Instructions: "识别房间", Input: []json.RawMessage{json.RawMessage(`{"type":"message","role":"user","content":"识别这一页"}`)}})
+			Instructions: "识别房间", UserContent: input})
 		l.errs = append(l.errs, err)
 		if err != nil {
 			// An infrastructure failure is the processor's to retry, not the
@@ -164,6 +169,50 @@ func TestAgentRunProcessorMetersToolModelCalls(t *testing.T) {
 	}
 	if state := f.lastSealedState(t); state.RequestSeq != 3 || state.ToolModelCall != nil {
 		t.Fatalf("journal not closed after the call: seq=%d call=%+v", state.RequestSeq, state.ToolModelCall)
+	}
+}
+
+func TestAgentRunProcessorSendsAnalyzePlanModelInputAsOneUserMessage(t *testing.T) {
+	in, _ := analyseTestInvocation(t, 1, newInternalAssetsFake(), 41, 50)
+	capture := &planToolFakeModel{err: ErrModelCallInvalid}
+	in.Model = capture
+	if _, err := NewAnalyzePlanTool().Advance(context.Background(), in); !errors.Is(err, ErrModelCallInvalid) || len(capture.calls) != 1 {
+		t.Fatalf("did not capture the actual analysis request: %v", err)
+	}
+	plan := newLLMJSONTestLeaf(1)
+	plan.input = capture.calls[0].UserContent
+	f := newProcessorTestFixture(t, llmJSONTestRegistry(t, plan))
+	trace := llmJSONTestResponder(f)
+	f.run(t)
+	record, _, _ := f.repo.snapshot()
+	if record.Run.Status != model.AgentRunStatusCompleted || len(trace.internal) != 1 {
+		t.Fatalf("analysis request did not reach the responder: status=%s, code=%s, calls=%d", record.Run.Status, record.Run.ErrorCode, len(trace.internal))
+	}
+	items := trace.internal[0].InputItems
+	var message struct {
+		Type    string            `json:"type"`
+		Role    string            `json:"role"`
+		Content []json.RawMessage `json:"content"`
+	}
+	if len(items) != 1 || json.Unmarshal(items[0], &message) != nil || message.Type != "message" || message.Role != "user" ||
+		len(message.Content) != 2 || !strings.Contains(string(message.Content[0]), "input_text") || !strings.Contains(string(message.Content[1]), "input_image") {
+		t.Fatal("expected one user message carrying the text layer and page image")
+	}
+}
+
+func TestAgentRunProcessorStopsOnInvalidToolModelInput(t *testing.T) {
+	plan := newLLMJSONTestLeaf(1)
+	plan.input = []json.RawMessage{json.RawMessage(`{"type":"unsupported_content"}`)}
+	f := newProcessorTestFixture(t, llmJSONTestRegistry(t, plan))
+	trace := llmJSONTestResponder(f)
+	f.run(t)
+	record, _, _ := f.repo.snapshot()
+	if record.Run.Status != model.AgentRunStatusFailed || record.Run.ErrorCode != "invalid_input" || len(trace.internal) != 0 {
+		t.Fatalf("invalid input should finish without reaching the responder: status=%s code=%s calls=%d", record.Run.Status, record.Run.ErrorCode, len(trace.internal))
+	}
+	_, facts := f.usage.snapshot()
+	if len(facts) != 1 {
+		t.Fatalf("invalid tool input should not be metered: %d requests", len(facts))
 	}
 }
 

@@ -151,7 +151,7 @@ type ModelJSONCall struct {
 	SchemaName      string
 	Schema          json.RawMessage
 	Instructions    string
-	Input           []json.RawMessage
+	UserContent     []json.RawMessage // Text and images within one user message.
 	MaxOutputTokens int64
 }
 

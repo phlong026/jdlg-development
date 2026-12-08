@@ -114,7 +114,7 @@ func TestAnalyzePlanToolRecognisesAndSavesCleanedSpaces(t *testing.T) {
 	}
 	// The analysis used the stored page image and its text-layer coordinates,
 	// paid for through the run's metered model caller.
-	if len(modelCall.calls) != 1 || !strings.Contains(string(modelCall.calls[0].Instructions), "文字层") || len(modelCall.calls[0].Input) != 2 {
+	if len(modelCall.calls) != 1 || !strings.Contains(string(modelCall.calls[0].Instructions), "文字层") || len(modelCall.calls[0].UserContent) != 2 {
 		t.Fatalf("model call did not carry the page and text layer: %+v", modelCall.calls)
 	}
 	if len(tasks.claims) != 1 || len(tasks.state.Plan) == 0 {
