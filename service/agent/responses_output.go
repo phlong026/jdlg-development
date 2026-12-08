@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -28,12 +29,14 @@ func responsesCompleted(result *ResponsesResult, resp responses.Response, schema
 		total += len(raw)
 		if _, err := responsesJSONObject([]byte(raw), ResponsesMaxOutputBytes); err != nil ||
 			!responsesSafeID(item.ID) || seenItems[item.ID] {
+			log.Printf("[甲第助手] 输出 item 结构不合法 type=%s id=%q dup=%v", item.Type, item.ID, seenItems[item.ID])
 			return bad("protocol_error")
 		}
 		seenItems[item.ID] = true
 		switch item.Type {
 		case "message":
 			if item.Role != "assistant" || item.Status != "completed" || len(item.Content) == 0 {
+				log.Printf("[甲第助手] message item 不合法 role=%q status=%q content=%d", item.Role, item.Status, len(item.Content))
 				return bad("protocol_error")
 			}
 			for _, content := range item.Content {
@@ -61,6 +64,7 @@ func responsesCompleted(result *ResponsesResult, resp responses.Response, schema
 			// Encrypted state is opaque. Preserve it exactly, never send it to
 			// the text callback or reconstruct it from a reasoning summary.
 			if item.EncryptedContent == "" {
+				log.Printf("[甲第助手] reasoning item 缺少加密内容 id=%q", item.ID)
 				return bad("protocol_error")
 			}
 		case "function_call":

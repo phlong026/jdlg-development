@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -311,6 +312,12 @@ func (a *ResponsesAdapter) Respond(ctx context.Context, req ResponsesRequest, on
 			}
 			// Providers may resolve a configured model alias to a dated snapshot.
 			if !resp.JSON.Output.Valid() || len(resp.Output) == 0 || resp.Error.Code != "" {
+				kinds := make([]string, 0, len(resp.Output))
+				for _, item := range resp.Output {
+					kinds = append(kinds, string(item.Type)+"/"+string(item.Status))
+				}
+				log.Printf("[甲第助手] 终态输出不合法 output_valid=%v output_len=%d err_code=%q items=%v",
+					resp.JSON.Output.Valid(), len(resp.Output), resp.Error.Code, kinds)
 				return fail("protocol_error")
 			}
 			if result.Usage.State == "invalid" {
