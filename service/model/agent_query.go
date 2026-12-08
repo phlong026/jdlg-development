@@ -147,7 +147,7 @@ func agentQueryAttachments(ctx context.Context, tx *sql.Tx, run AgentQueryRun, r
 }
 
 func agentQuerySteps(ctx context.Context, tx *sql.Tx, run AgentQueryRun) ([]AgentQueryStep, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT s.step_code,s.step_name,s.status,s.tool_name,s.child_task_no,s.error_code,s.step_order,s.progress,s.started_at,s.completed_at
+	rows, err := tx.QueryContext(ctx, `SELECT s.step_code,s.step_name,s.status,s.tool_name,COALESCE(s.tool_result_summary,''),s.child_task_no,s.error_code,s.step_order,s.progress,s.started_at,s.completed_at
 		FROM agent_run_steps s JOIN agent_runs r ON r.id=s.run_id WHERE s.run_id=? AND r.user_id=? AND r.conversation_id=? ORDER BY s.step_order,s.id LIMIT 17`, run.ID, run.UserID, run.ConversationID)
 	if err != nil {
 		return nil, err
@@ -157,11 +157,11 @@ func agentQuerySteps(ctx context.Context, tx *sql.Tx, run AgentQueryRun) ([]Agen
 	seen := map[string]bool{}
 	for rows.Next() {
 		var step AgentQueryStep
-		if err := rows.Scan(&step.StepCode, &step.StepName, &step.Status, &step.ToolName, &step.ChildTaskNo, &step.ErrorCode, &step.StepOrder, &step.Progress, &step.StartedAt, &step.CompletedAt); err != nil {
+		if err := rows.Scan(&step.StepCode, &step.StepName, &step.Status, &step.ToolName, &step.ToolResultSummary, &step.ChildTaskNo, &step.ErrorCode, &step.StepOrder, &step.Progress, &step.StartedAt, &step.CompletedAt); err != nil {
 			return nil, err
 		}
 		if len(steps) == 16 || seen[step.StepCode] || !agentRunIdentifier.MatchString(step.StepCode) || len(step.StepCode) > 64 || !validAgentRunText(step.StepName, 512) || step.Progress > 100 ||
-			!validAgentRunText(step.ToolName, 64) || !validAgentRunText(step.ChildTaskNo, 40) || !validAgentRunText(step.ErrorCode, 64) {
+			!validAgentRunText(step.ToolName, 64) || !validAgentRunText(step.ToolResultSummary, 32<<10) || !validAgentRunText(step.ChildTaskNo, 40) || !validAgentRunText(step.ErrorCode, 64) {
 			return nil, errAgentQueryData
 		}
 		switch step.Status {

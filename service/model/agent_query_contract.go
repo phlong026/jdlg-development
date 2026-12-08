@@ -32,6 +32,7 @@ type AgentQueryMessage struct {
 
 type AgentQueryStep struct {
 	StepCode, StepName, Status, ToolName, ChildTaskNo, ErrorCode string
+	ToolResultSummary                                            string
 	StepOrder                                                    uint32
 	Progress                                                     uint8
 	StartedAt, CompletedAt                                       *time.Time

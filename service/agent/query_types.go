@@ -64,17 +64,20 @@ type QueryAttachmentView struct {
 }
 
 type QueryStepView struct {
-	StepCode     string     `json:"step_code"`
-	StepName     string     `json:"step_name"`
-	StepOrder    uint32     `json:"step_order"`
-	Status       string     `json:"status"`
-	Progress     uint8      `json:"progress"`
-	ToolName     string     `json:"tool_name,omitempty"`
-	ChildTaskNo  string     `json:"child_task_no,omitempty"`
-	ErrorCode    string     `json:"error_code,omitempty"`
-	ErrorMessage string     `json:"error_message,omitempty"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	StepCode  string `json:"step_code"`
+	StepName  string `json:"step_name"`
+	StepOrder uint32 `json:"step_order"`
+	Status    string `json:"status"`
+	Progress  uint8  `json:"progress"`
+	ToolName  string `json:"tool_name,omitempty"`
+	// ToolResultSummary is the bounded human-readable outcome of one tool call,
+	// used by the detail page to explain what a step actually produced.
+	ToolResultSummary string     `json:"tool_result_summary,omitempty"`
+	ChildTaskNo       string     `json:"child_task_no,omitempty"`
+	ErrorCode         string     `json:"error_code,omitempty"`
+	ErrorMessage      string     `json:"error_message,omitempty"`
+	StartedAt         *time.Time `json:"started_at,omitempty"`
+	CompletedAt       *time.Time `json:"completed_at,omitempty"`
 }
 
 type QueryArtifactView struct {

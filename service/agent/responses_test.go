@@ -319,3 +319,29 @@ func TestAgentResponsesOutputLimits(t *testing.T) {
 		})
 	}
 }
+
+// A closing request offers no tools. Some models still emit a function_call
+// after the text; nothing could execute it, so the streamed text is the answer
+// and the call is dropped rather than failing a run that already finished.
+func TestAgentResponsesIgnoresToolCallWhenNoToolsOffered(t *testing.T) {
+	body := &responsesTestBody{Reader: strings.NewReader(
+		responsesTestEvent(`{"type":"response.created","response":{"id":"resp_test","status":"in_progress"}}`) +
+			responsesTestEvent(`{"type":"response.output_text.delta","delta":"已生成三层彩平"}`) +
+			responsesTestTerminal("completed", responsesTestMessage+","+responsesTestCall, responsesTestUsage))}
+	a := responsesTestAdapter(t, responsesTestTransport(func(*http.Request) (*http.Response, error) {
+		return responsesTestReply(body, 200), nil
+	}))
+	req := responsesTestRequest(t) // no Tools: schemas stay empty
+	result, err := a.Respond(context.Background(), req, nil)
+	if err != nil {
+		t.Fatalf("closing request with a stray call: %v", err)
+	}
+	if result.Text != "完整答复" || len(result.ToolCalls) != 0 {
+		t.Fatalf("text=%q calls=%d", result.Text, len(result.ToolCalls))
+	}
+	for _, item := range result.OutputItems {
+		if strings.Contains(string(item), "function_call") {
+			t.Fatalf("dropped call leaked into replay: %s", item)
+		}
+	}
+}

@@ -177,7 +177,7 @@ func (s *QueryService) queryStep(record model.AgentQueryStep) (QueryStepView, er
 		return QueryStepView{}, ErrQueryUnavailable
 	}
 	code, message := queryError(record.ErrorCode)
-	return QueryStepView{StepCode: record.StepCode, StepName: name, StepOrder: record.StepOrder, Status: record.Status, Progress: record.Progress, ToolName: record.ToolName, ChildTaskNo: record.ChildTaskNo, ErrorCode: code, ErrorMessage: message, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
+	return QueryStepView{StepCode: record.StepCode, StepName: name, StepOrder: record.StepOrder, Status: record.Status, Progress: record.Progress, ToolName: record.ToolName, ToolResultSummary: queryStepSummary(record.ToolResultSummary), ChildTaskNo: record.ChildTaskNo, ErrorCode: code, ErrorMessage: message, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
 }
 
 func queryPreview(ctx context.Context, signer QueryPreviewSigner, key string) string {
@@ -501,4 +501,18 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 	}
 	result.Documents = s.documentViews(ctx, userID, record.Conversation.ID)
 	return result, nil
+}
+
+// queryStepSummary keeps one step's tool outcome bounded and single-line so a
+// detail row stays cheap to render on a phone.
+func queryStepSummary(raw string) string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return ""
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if runes := []rune(text); len(runes) > 200 {
+		text = string(runes[:200]) + "…"
+	}
+	return text
 }

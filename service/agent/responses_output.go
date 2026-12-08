@@ -66,6 +66,14 @@ func responsesCompleted(result *ResponsesResult, resp responses.Response, schema
 		case "function_call":
 			call := item.AsFunctionCall()
 			schema, known := schemas[call.Name]
+			// A closing request offers no tools, yet a model may still emit a
+			// call out of habit. Nothing could execute it and the answer is the
+			// text it already streamed, so the call is dropped instead of
+			// failing a run that has otherwise finished. A call for an unknown
+			// tool while tools are offered stays a protocol violation.
+			if len(schemas) == 0 {
+				continue
+			}
 			if !known || !responsesSafeID(call.CallID) || seenCalls[call.CallID] || call.Async || call.Namespace != "" ||
 				(call.Caller.Type != "" && call.Caller.Type != "direct") ||
 				(call.Status != "" && call.Status != responses.ResponseFunctionToolCallStatusCompleted) ||
