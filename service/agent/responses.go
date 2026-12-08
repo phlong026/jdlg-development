@@ -219,6 +219,12 @@ func (a *ResponsesAdapter) Respond(ctx context.Context, req ResponsesRequest, on
 		if code == "cancelled" {
 			result.Status = "cancelled"
 		}
+		// A protocol rejection means our contract and the gateway disagree;
+		// without the triggering event this is undiagnosable from events alone.
+		if code == "protocol_error" || code == "invalid_tool" || code == "usage_invalid" {
+			log.Printf("[甲第助手] 网关协议拒绝 code=%s http=%d last_event=%q last_raw=%s",
+				code, state.httpStatus, state.lastEventType, responsesDiagSnippet(state.lastEventRaw))
+		}
 		return result, state.safeError(code)
 	}
 	if a == nil || a.connection.HTTPClient == nil {
@@ -258,6 +264,11 @@ func (a *ResponsesAdapter) Respond(ctx context.Context, req ResponsesRequest, on
 			return fail(responsesContextCode(ctx.Err()))
 		}
 		event := stream.Current()
+		state.lastEventType = event.Type
+		state.lastEventRaw = []byte(event.RawJSON())
+		if len(state.lastEventRaw) > 400 {
+			state.lastEventRaw = state.lastEventRaw[:400]
+		}
 		if len(event.RawJSON()) > ResponsesMaxEventBytes {
 			return fail("output_too_large")
 		}

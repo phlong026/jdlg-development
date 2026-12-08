@@ -12,6 +12,10 @@ var errResponsesLimit = errors.New("responses size limit")
 type responsesRequestState struct {
 	started, accepted, terminal bool
 	httpStatus                  int
+	// Diagnosis only: the most recent stream event when a protocol rejection
+	// happens, so the gateway disagreement is visible in the app log.
+	lastEventType string
+	lastEventRaw  []byte
 }
 
 func (s *responsesRequestState) safeError(code string) *ResponsesError {

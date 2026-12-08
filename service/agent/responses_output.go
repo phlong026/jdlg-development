@@ -149,3 +149,15 @@ func responsesUsageCount(value any) (uint64, bool) {
 	count, err := strconv.ParseUint(string(num), 10, 64)
 	return count, err == nil
 }
+
+// responsesDiagSnippet bounds a raw event for the protocol-rejection log.
+func responsesDiagSnippet(raw []byte) string {
+	if len(raw) == 0 {
+		return `""`
+	}
+	text := string(raw)
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	return strconv.Quote(text)
+}
