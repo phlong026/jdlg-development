@@ -18,8 +18,7 @@ const countRenderedMedia = (node, tag, src) => {
     + Object.values(node.children || {}).reduce((count, child) => count + countRenderedMedia(child, tag, src), 0);
 };
 function compile(file) {
-  const shared = './components/project-note-document/note-document.wxml';
-  const files = /pages\/(?:projectnotes|projectnoteview|projectpackageview)\//.test(file) ? [file, shared] : /pages\/(?:contentedit|contentreader)\//.test(file) ? [file, './components/content-presentation/content-presentation.wxml'] : [file];
+  const files = /pages\/(?:contentedit|contentreader)\//.test(file) ? [file, './components/content-presentation/content-presentation.wxml'] : [file];
   if (/pages\/contentworkbench\//.test(file)) files.push('./pages/contentworkbench/content-card.wxml');
   // 页面自己带的 .wxs（项目笔记页筛素材用的那个）要和模板一起交给编译器。
   const script = file.replace(/\.wxml$/, '.wxs');
@@ -54,6 +53,37 @@ test('project draft preview and both recipient readers render the same ordered d
     assert.match(rendered, /article-heading/);
     assert.match(rendered, /article-quote/);
   }
+});
+
+test('an owner can read a live gallery in a separately compiled page package', { skip: !available }, () => {
+  const file = './pages/projectnoteview/projectnoteview.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const warnings = [];
+  const context = { window: {}, console: { ...console, warn: message => warnings.push(message) } };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const images = Array.from({ length: 4 }, (_, index) => ({
+    kind: 'image', media_id: 'photo-' + index, key: 'photo-' + index, local_path: '/tmp/project-photo-' + index + '.jpg',
+    caption: '内部图片说明',
+  }));
+  const attachment = { kind: 'document', media_id: 'file-one', key: 'file-one', title: '方案附件.pdf' };
+  const paragraph = { kind: 'paragraph', key: 'note-text', className: 'article-paragraph', text: '给业主看的正式方案说明。' };
+  const render = context.$gwx(file);
+  const tree = render({
+    __profileAccessMounted: true, shareReady: true, galleryNote: true, originalImages: images.map(image => image.media_id),
+    view: { project: { name: '现场发布会' }, share: { is_live: true }, version: { title: '现场发布会', revision: 1, body_format: 'article_v2' } },
+    articleBlocks: groupNoteImages([...images, paragraph], images), media: [...images, attachment], galleryPositions: {}, feedbackRows: [],
+  });
+  const output = JSON.stringify(tree);
+  assert.match(output, /现场发布会/);
+  assert.match(output, /方案资料/);
+  assert.match(output, /给业主看的正式方案说明/);
+  assert.match(output, /1 \/ 4/);
+  assert.match(output, /方案附件\.pdf/);
+  assert.doesNotMatch(output, /内部图片说明/);
+  for (const image of images) assert.equal(countRenderedMedia(tree, 'wx-image', image.local_path), 1);
+  assert.deepEqual(warnings, [], 'the reader package must contain its body templates');
 });
 
 test('compiled multi-image preview presents the selected caption and native swiper', { skip: !available }, () => {

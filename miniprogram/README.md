@@ -17,6 +17,8 @@ npm run test:tracking
 
 内容阅读与编辑预览的正文模板以 `miniprogram/components/content-presentation/content-presentation.wxml` 为唯一维护源。`npm run build:tracking` 将模板同步到内容阅读页、内容编辑页和项目笔记编辑页的生成标记内，保证页面单独编译时也携带正文定义；不要手改生成区。发布前运行 `npm run check:tracking` 与 `node --test tests/content-reader-package.test.js`，分别检查模板同步和图集、视频、文章及编辑预览的独立编译渲染。
 
+项目方案的正文模板以 `miniprogram/components/project-note-document/note-document.wxml` 为维护源。同一构建步骤会把它生成到业主方案详情、资料包方案详情和项目笔记页。发布前用 `node --test tests/phase3-wxml-compile.test.js` 验证三个页面单独编译后都能显示正文和媒体。
+
 图片发布清单为 `assets-cloud-manifest.json`，记录 45 张原图的字节数、SHA-256 和不可变 CDN 地址。当前发布前缀：
 
 `https://static.jiadilingguang.com/assets/miniprogram-releases/20261022-292ba168e0ef/`
