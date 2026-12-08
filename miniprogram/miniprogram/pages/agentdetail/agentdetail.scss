@@ -116,3 +116,10 @@ button[disabled] { color: #a59b90; opacity: .68; background: transparent; }
 .turn--divided { border-top: 1rpx solid #ece0d0; padding-top: 30rpx; }
 .work-step--running .work-step-name::after { content: '…'; color: #ad8145; animation: dotsFade 1.6s steps(4) infinite; }
 @keyframes dotsFade { 0% { opacity: .2; } 100% { opacity: 1; } }
+
+/* ── 效果图对齐：运行中步骤金色高亮 / 圆形发送钮 ───────────────── */
+.work-step--running .work-step-name { color: #ad8145; font-weight: 600; }
+.work-step--running .work-step-time { color: #ad8145; font-weight: 600; }
+.work-step--pending .work-step-time { color: #b8a896; }
+.send-button { width: 96rpx; height: 96rpx; min-width: 96rpx; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 40rpx; line-height: 1; }
+.msg-text { max-width: 78%; }
