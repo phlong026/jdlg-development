@@ -24,6 +24,9 @@ import (
 
 const (
 	videoCoverMinCandidates = 3
+	// Every sample point surfaces in the picker, even when a near-static video
+	// yields identical frames: distinct timestamps stay valid cover choices.
+	videoCoverMaxCandidates = 5
 	videoCoverCIBudget      = 5 * time.Second
 )
 
@@ -43,8 +46,10 @@ func workbenchVideoFrameStore(svc *tracking.Service) *contentstorage.COSStore {
 
 func registerWorkbenchVideoCoverFrames(writes *gin.RouterGroup, svc *tracking.Service, scope func(*gin.Context) tracking.Scope) {
 	perAccount := newTrackingPeerLimiter(10000, 20, time.Now)
-	// One batch requests up to five COS snapshots. Bound concurrent batches on this server.
-	active := make(chan struct{}, 2)
+	// One batch requests up to five COS snapshots. Keep headroom so a third or
+	// fourth editor does not bounce off the old two-batch cap with 429s; CI
+	// image processing accepts far more than four concurrent snapshot batches.
+	active := make(chan struct{}, 4)
 	writes.POST("/media/:id/video-cover-frames", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
 		current := scope(c)
@@ -211,13 +216,17 @@ func captureWorkbenchVideoCoverFrames(ctx context.Context, id string, source con
 		return []workbenchVideoCoverFrame{}
 	}
 	frames[bestIndex].Recommended = true
-	// A static scene still offers three different timestamps.
-	if len(frames) < minimum {
-		frames = append(frames, duplicates[:minimum-len(frames)]...)
+	// Pad the picker back up to the full sample count with duplicate frames:
+	// they differ only in timestamp, which is still a meaningful choice.
+	unique := len(frames)
+	if pad := min(videoCoverMaxCandidates-unique, len(duplicates)); pad > 0 {
+		frames = append(frames, duplicates[:pad]...)
 		slices.SortFunc(frames, func(a, b workbenchVideoCoverFrame) int {
 			return cmp.Compare(a.TimeMS, b.TimeMS)
 		})
 	}
+	log.Printf("[content-workbench] info operation=video_cover_frames asset=%s attempted=%d unique=%d returned=%d",
+		id, len(times), unique, len(frames))
 	return frames
 }
 

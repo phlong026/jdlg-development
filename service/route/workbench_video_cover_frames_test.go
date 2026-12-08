@@ -197,8 +197,10 @@ func TestWorkbenchVideoCoverFrames(t *testing.T) {
 		return envelope.Data.Frames
 	}
 	candidates := parse(post(videoID, owner, http.StatusOK))
-	if len(candidates) < 3 || len(candidates) >= 5 || frameCalls.Load() != 5 {
-		t.Fatalf("expected sampled and deduplicated candidates, got %d frames and %d calls", len(candidates), frameCalls.Load())
+	// Four of the five samples are the same black frame; a static scene must
+	// still surface the full five timestamps so every sample stays selectable.
+	if len(candidates) != 5 || frameCalls.Load() != 5 {
+		t.Fatalf("expected five timestamped candidates including duplicates, got %d frames and %d calls", len(candidates), frameCalls.Load())
 	}
 	recommendations := 0
 	for i, item := range candidates {
