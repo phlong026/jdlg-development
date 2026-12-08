@@ -484,6 +484,11 @@ func (s *Service) myShareMaterials(ctx context.Context, r Repository, scope Scop
 		material := VisitorContent{ID: share.Content, Version: share.Version, Route: share.Route, Title: version.Title, Type: version.Type, Status: version.Status, Accessible: true}
 		if version.Cover != nil && version.Cover.Kind == "image" && version.Cover.URL == "/api/v1/miniprogram/tracking/media/"+version.Cover.ID {
 			cover := *version.Cover
+			// The bare media path requires login for workbench content, which
+			// native image components cannot present. The /cover rendition of
+			// the same published reference stays publicly readable, the same
+			// contract project collections already rely on.
+			cover.URL += "/cover"
 			material.Cover = &cover
 			mediaIDs = appendUnique(mediaIDs, cover.ID)
 		}

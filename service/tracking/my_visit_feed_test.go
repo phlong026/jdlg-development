@@ -717,7 +717,9 @@ func TestMyVisitorEntriesIncludeAuthorizedVersionCover(t *testing.T) {
 		t.Fatalf("customer details: items=%+v err=%v", detail.Items, err)
 	}
 	for _, item := range detail.Items {
-		if item.Status != "published" || item.Version != 1 || item.Cover == nil || item.Cover.URL != cover.URL {
+		// Native image components load the /cover rendition anonymously; the
+		// bare media path would 401 for workbench content.
+		if item.Status != "published" || item.Version != 1 || item.Cover == nil || item.Cover.URL != cover.URL+"/cover" {
 			t.Fatalf("expected the authorized visit version cover, got %+v", item)
 		}
 	}
