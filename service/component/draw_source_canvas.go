@@ -40,9 +40,13 @@ func readDrawSourceAspect(payload map[string]interface{}) (drawCanvasSize, error
 	if width == 0 || height == 0 {
 		return drawCanvasSize{}, fmt.Errorf("无法识别主图尺寸，请重新上传或手动选择画面比例")
 	}
+	// The output canvas is a whole-number multiple of the reduced ratio, so a
+	// large photo whose sides share no divisor would need a canvas at least as
+	// large as the photo itself. Shrink the ratio until that canvas fits; the
+	// difference of a pixel or two is padded when the result is stored.
 	aspect := drawCanvasSize{width, height}.aspect()
-	if !validDrawSourceOutputSize(aspect.width, aspect.height) {
-		return drawCanvasSize{}, fmt.Errorf("这个原图比例所需的输出尺寸过大，请手动选择画面比例")
+	for divisor := 2; !validDrawSourceOutputSize(aspect.width, aspect.height); divisor++ {
+		aspect = drawCanvasSize{(width + divisor - 1) / divisor, (height + divisor - 1) / divisor}.aspect()
 	}
 	return aspect, nil
 }
@@ -138,9 +142,13 @@ func drawSourceProviderSize(aspect drawCanvasSize, preferredLongEdge int) drawCa
 			if minShort > maxShort {
 				continue
 			}
-			proportional := float64(longEdge*shortRatio) / float64(longRatio*drawProviderSizeStep)
-			shortEdge := int(math.Round(proportional)) * drawProviderSizeStep
-			shortEdge = min(max(shortEdge, minShort), maxShort)
+			fitted := int(math.Round(float64(longEdge*shortRatio)/float64(longRatio*drawProviderSizeStep))) * drawProviderSizeStep
+			if fitted > maxShort {
+				// The pixel cap leaves too few rows for this ratio at this edge.
+				// A shorter long edge keeps the picture whole instead of padded.
+				continue
+			}
+			shortEdge := max(fitted, minShort)
 			if aspect.width >= aspect.height {
 				return drawCanvasSize{longEdge, shortEdge}
 			}
