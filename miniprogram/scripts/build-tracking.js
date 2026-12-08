@@ -37,6 +37,7 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/document-customer-share.ts',
  'pages/documentpreview/documentpreview.ts',
  'utils/agent-api.ts',
+ 'utils/agent-markdown.ts',
  'utils/agent-stream.ts',
  'utils/agent-download.ts',
  'utils/agent-home.ts',

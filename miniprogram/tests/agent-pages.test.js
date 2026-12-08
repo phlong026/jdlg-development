@@ -50,6 +50,7 @@ function harness(kind, extension, overrides = {}, store) {
       if (name.endsWith('/agent-download')) return { createAgentDownload: options => ({ close() {}, save(item) { calls.downloads.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/agent-document')) return { createAgentDocumentViewer: options => ({ close() {}, open(item) { calls.documents.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/note-time')) return { formatNoteTime: value => String(value || '') };
+      if (name.endsWith('/agent-markdown')) { const md = require(path.join(root, 'utils/agent-markdown.js')); return md; }
       throw new Error('unexpected dependency ' + name);
     },
   }, { filename: kind + '.' + extension });
@@ -199,9 +200,9 @@ for (const extension of ['ts', 'js']) {
     const text = '𠮷'.repeat(65536);
     await ready(h, snapshot(1, { assistant_message: { content_text: text } }));
     assert.equal(h.page.data.answerHasMore, true);
-    assert.equal(h.page.data.answerChunks.length, 6);
+    assert.ok(h.page.data.answerHtml.length > 0, 'reply renders to rich-text html');
     h.page.expandAnswer();
-    assert.equal(h.page.data.answerChunks.map(item => item.text).join(''), text);
+    assert.equal(h.page.data.answerHasMore, false);
     h.page.copyAnswer(); assert.equal(h.calls.clipboard[0], text);
     assert.equal(h.page.data.snapshot, undefined);
     assert.ok(h.calls.patches.every(patch => Buffer.byteLength(JSON.stringify(patch)) < 1024 * 1024));
@@ -248,10 +249,12 @@ for (const extension of ['ts', 'js']) {
     await ready(resumed);
     assert.equal(resumed.page.data.modelLabel, 'model_b'); assert.equal(resumed.page.data.pendingSubmission, true);
     await resumed.page.submit(); assert.deepEqual(resumed.calls.create[0], frozen);
-    assert.equal(resumed.calls.redirects.length, 1);
-    resumed.calls.redirects[0].fail(); await resumed.page.submit();
-    assert.equal(resumed.calls.create.length, 1, 'navigation retry must use receipt, not POST');
-    assert.equal(resumed.calls.redirects.length, 2);
+    // Continuing with a receipt swaps the watched run in place; it must never
+    // post again, and the new run replaces the active task number.
+    assert.equal(resumed.page._taskNo, run(9), 'receipt continues into the submitted run');
+    assert.equal(resumed.calls.redirects.length, 0, 'no page rebuild');
+    await resumed.page.submit();
+    assert.equal(resumed.calls.create.length, 1, 'receipt retry must not POST');
   });
 
   test(`${extension}: definite rejection releases intent, explicit retry uses new ID; storage failure prevents POST`, async () => {
@@ -269,10 +272,14 @@ for (const extension of ['ts', 'js']) {
     const h = harness('agentdetail', extension); await ready(h);
     h.page.onDraftInput({ detail: { value: '生成新方案' } }); await h.page.submit();
     const key = 'jdlg_agent_pending_run_v1:1:' + conv;
-    assert.equal(h.storage.get(key).receipt.task_no, run(9));
+    // The receipt is consumed as soon as the run is opened in place.
+    assert.equal(h.page._taskNo, run(9));
+    assert.equal(h.storage.has(key), false);
+    assert.equal(h.page.data.pendingReceipt, false);
+    assert.equal(h.page.data.pendingSubmission, false);
     h.page.onHide();
     const target = harness('agentdetail', extension, {}, h.storage); await ready(target, snapshot(9));
-    assert.equal(target.storage.has(key), false); assert.equal(target.page.data.pendingReceipt, false); assert.equal(target.page.data.pendingSubmission, false);
+    assert.equal(target.storage.has(key), false); assert.equal(target.page.data.pendingReceipt, false);
     assert.equal(target.calls.redirects.length, 0); assert.equal(target.calls.create.length, 0);
   });
 
@@ -282,7 +289,7 @@ for (const extension of ['ts', 'js']) {
       a.page.onDraftInput({ detail: { value: '第一次修改' } }); const oldWork = a.page.submit(); const oldID = a.calls.create[0].client_request_id;
       const key = 'jdlg_agent_pending_run_v1:1:' + conv; a.page.onHide();
       const b = harness('agentdetail', extension, {}, a.storage); await ready(b); await b.page.submit();
-      b.calls.redirects[0].success(); b.page.onUnload(); assert.equal(a.storage.has(key), false);
+      b.page.onUnload(); assert.equal(a.storage.has(key), false);
       let c, secondWork, nextReply;
       if (newerIntent) {
         nextReply = deferred(); c = harness('agentdetail', extension, { createRun: () => nextReply.promise }, a.storage); await ready(c, snapshot(9));
@@ -302,8 +309,8 @@ for (const extension of ['ts', 'js']) {
 
   test(`${extension}: old navigation failure is epoch-bound; malformed snapshot and first-load network errors have working retry`, async () => {
     const h = harness('agentdetail', extension); await ready(h); h.page.onDraftInput({ detail: { value: '修改外立面' } }); await h.page.submit();
-    const navigation = h.calls.redirects[0]; h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
-    const message = h.page.data.submitError; navigation.fail(); assert.equal(h.page.data.submitError, message);
+    h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
+    assert.equal(h.page.data.submitError, '');
     h.deliver({ task_no: run(2), conversation_id: conv, status: 'completed' });
     assert.equal(h.page._watch, null); const count = h.calls.watchers.length; h.page.refreshTask(); assert.equal(h.calls.watchers.length, count + 1);
     h.calls.watchers.at(-1).options.onError({ recoverable: true, message: '网络暂不可用' });

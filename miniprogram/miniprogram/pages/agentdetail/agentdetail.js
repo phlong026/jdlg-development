@@ -4,6 +4,7 @@ const { watchRun } = require('../../utils/agent-stream');
 const { createAgentDownload } = require('../../utils/agent-download');
 const { createAgentDocumentViewer } = require('../../utils/agent-document');
 const { formatNoteTime } = require('../../utils/note-time');
+const { renderMarkdown, markdownToPlain } = require('../../utils/agent-markdown');
 const RUN = /^run_[0-9a-f]{32}$/, CONV = /^conv_[0-9a-f]{32}$/, ART = /^art_[0-9a-f]{32}$/, ATT = /^att_[0-9a-f]{32}$/;
 const labels = { queued: '等待执行', validating: '正在校验资料', preparing_files: '正在读取资料', understanding: '正在理解需求', waiting_tool: '正在准备绘图', executing_tool: '正在处理绘图', waiting_child_task: '效果图生成中', finalizing: '正在整理结果', retry_waiting: '稍后继续处理', cancel_requested: '正在取消', completed: '已完成', failed: '任务未完成', cancelled: '已取消' };
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
@@ -61,7 +62,8 @@ Page({
   data: {
     loading: true, error: '', hasSnapshot: false, title: '', status: '', statusLabel: '', connection: 'loading', connectionText: '',
     createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], documents: [], sourceArtifact: null, intentSummary: '', intentNotice: '',
-    answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, usageText: '', taskError: '',
+    answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, answerHtml: '', answerPlain: '', usageText: '', taskError: '',
+    turns: [], turnWorkOpen: {}, stepsOpen: true, expandedSteps: {}, stepsDone: 0, progressPercent: 0, currentStepLabel: '',
     canContinue: false, canRetry: false, canCancel: false, cancelling: false,
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
     draft: '', draftCount: 0, draftFocus: false, selectedAttachmentIDs: [], intentAttachments: [], selectedSource: null,
@@ -183,11 +185,11 @@ Page({
       document_no: item.document_no, version_no: item.version_no, title: typeof item.title === 'string' && item.title.length <= 128 ? item.title : '设计方案',
       cover_url: validURL(item.cover_url) ? item.cover_url : '', cover_unavailable: item.cover_unavailable === true,
     }));
+    const stepView = this.stepViews(snapshot.steps);
     this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, statusLabel: intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
       intentSummary: intent.summary, intentNotice: intent.notice,
       userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, documents, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact) : null,
-      steps: (snapshot.steps || []).map(item => ({ step_code: item.step_code, step_name: item.step_name, status: item.status, progress: item.progress,
-        status_label: ({ pending: '待处理', running: '处理中', completed: '已完成', failed: '未完成', skipped: '已跳过' })[item.status] || '待确认' })),
+      steps: stepView.steps, stepsDone: stepView.done, progressPercent: stepView.percent, currentStepLabel: stepView.current,
       taskError: snapshot.error_message || '', canContinue: terminal(snapshot.status), canRetry: snapshot.status === 'failed' && snapshot.retryable === true,
       canCancel: !terminal(snapshot.status) && !snapshot.cancel_requested && snapshot.status !== 'cancel_requested',
       usageText: snapshot.usage && snapshot.usage.unknown ? '部分模型用量待确认' : '',
@@ -202,13 +204,100 @@ Page({
     }
     this.restorePending(); this.renderIntentAttachments(); this.chooseModel();
   },
+  // One step row for the ledger: duration and the tool's own outcome summary,
+  // so a finished run explains what each step actually did.
+  stepViews(steps) {
+    const list = (steps || []).map(item => {
+      const status = item.status;
+      return { step_code: item.step_code, step_name: item.step_name, status, progress: item.progress,
+        status_label: ({ pending: '待处理', running: '处理中', completed: '已完成', failed: '未完成', skipped: '已跳过' })[status] || '待确认',
+        durationText: this.stepDuration(item.started_at, item.completed_at, status),
+        detail: typeof item.tool_result_summary === 'string' ? item.tool_result_summary : '',
+        isTool: typeof item.tool_name === 'string' && !!item.tool_name };
+    });
+    const done = list.filter(item => item.status === 'completed' || item.status === 'skipped').length;
+    const running = list.find(item => item.status === 'running');
+    return { steps: list, done, percent: list.length ? Math.round(done * 100 / list.length) : 0, current: running ? running.step_name : '' };
+  },
+  stepDuration(startedAt, completedAt, status) {
+    if (!startedAt) return '';
+    const start = Date.parse(startedAt);
+    if (!isFinite(start)) return '';
+    const end = completedAt ? Date.parse(completedAt) : (status === 'running' ? Date.now() : NaN);
+    if (!isFinite(end) || end < start) return '';
+    const sec = Math.max(0, Math.round((end - start) / 1000));
+    if (sec < 60) return sec + 's';
+    const rest = sec % 60;
+    return Math.floor(sec / 60) + 'm' + (rest ? rest + 's' : '');
+  },
+  totalDuration(startedAt, completedAt) {
+    if (!startedAt || !completedAt) return '';
+    const start = Date.parse(startedAt), end = Date.parse(completedAt);
+    if (!isFinite(start) || !isFinite(end) || end < start) return '';
+    const sec = Math.round((end - start) / 1000);
+    if (sec < 60) return sec + ' 秒';
+    const rest = sec % 60;
+    return Math.floor(sec / 60) + ' 分' + (rest ? rest + ' 秒' : '');
+  },
+  toggleTurnWork(event) {
+    const index = Number(event.currentTarget.dataset.turn);
+    if (!Number.isInteger(index) || index < 0) return;
+    const turnWorkOpen = Object.assign({}, this.data.turnWorkOpen);
+    turnWorkOpen[index] = !turnWorkOpen[index];
+    this.setData({ turnWorkOpen });
+  },
+  // One tap on a result opens the actions that used to need a full card.
+  openArtifact(event) {
+    const id = event.currentTarget.dataset.id;
+    const item = this.data.artifacts.find(value => value && value.artifact_id === id);
+    if (!item || !this.current()) return;
+    const actions = [];
+    if (item.preview_url) actions.push('查看大图');
+    actions.push('保存原图');
+    if (this.data.canContinue && !this.data.pendingSubmission && !this.data.submitting) actions.push('基于此图修改');
+    if (actions.length === 1) { this.saveOriginal({ currentTarget: { dataset: { id } } }); return; }
+    wx.showActionSheet({ itemList: actions, success: result => {
+      if (!this.current()) return;
+      const label = actions[result.tapIndex];
+      if (label === '查看大图') wx.previewImage({ current: item.preview_url, urls: [item.preview_url] });
+      else if (label === '保存原图') this.saveOriginal({ currentTarget: { dataset: { id } } });
+      else if (label === '基于此图修改') this.selectSource({ currentTarget: { dataset: { id } } });
+    } });
+  },
+  toggleSteps() { this.setData({ stepsOpen: !this.data.stepsOpen }); },
+  toggleStep(event) {
+    const code = event.currentTarget.dataset.code;
+    if (!code) return;
+    const expandedSteps = Object.assign({}, this.data.expandedSteps);
+    expandedSteps[code] = !expandedSteps[code];
+    this.setData({ expandedSteps });
+  },
+  // Freeze the turn the user just finished so "继续" can append in place
+  // instead of replacing everything they were reading.
+  archiveTurn() {
+    if (!this._snapshot) return;
+    const steps = this.data.steps.map(item => ({ step_code: item.step_code, step_name: item.step_name, status: item.status, durationText: item.durationText }));
+    const snap = this._snapshot || {};
+    const turn = {
+      taskNo: this._taskNo, prompt: this.data.userPrompt, statusLabel: this.data.statusLabel, createdAt: this.data.createdAt,
+      answerHtml: this.data.answerHtml, answerPlain: this.data.answerPlain,
+      steps, stepCount: steps.length, durationText: this.totalDuration(snap.started_at, snap.completed_at),
+      attachments: this.data.attachments.map(item => ({ attachment_id: item.attachment_id, file_name: item.file_name, file_kind: item.file_kind })),
+      artifacts: this.data.artifacts.map(item => ({ artifact_id: item.artifact_id, title: item.title, version_no: item.version_no,
+        thumbnail_url: item.thumbnail_url || item.preview_url, preview_url: item.preview_url })),
+      documents: this.data.documents.map(item => ({ document_no: item.document_no, title: item.title, version_no: item.version_no, cover_url: item.cover_url })),
+    };
+    this.setData({ turns: this.data.turns.concat([turn]).slice(-4) });
+  },
   artifactView(item) { return { artifact_id: item.artifact_id, parent_artifact_id: item.parent_artifact_id || '', task_no: item.task_no, child_task_no: item.child_task_no,
     download_image_index: item.download_image_index, version_no: item.version_no, title: item.title, description: item.description || '',
     preview_url: validURL(item.preview_url) ? item.preview_url : '', thumbnail_url: validURL(item.thumbnail_url) ? item.thumbnail_url : '', preview_unavailable: item.preview_unavailable }; },
   renderAnswer() {
     const text = this._snapshot && this._snapshot.assistant_message.content_text || '';
-    const parts = chunks(text);
-    this.setData({ answerChunks: (this.data.answerExpanded ? parts : parts.slice(0, 6)).map((text, index) => ({ key: String(index), text })), answerHasMore: !this.data.answerExpanded && parts.length > 6, hasAnswer: !!text });
+    // Markdown is rendered whole: splitting it into chunks would break tables
+    // and lists that span a chunk boundary. Collapsing happens in CSS.
+    this.setData({ answerHtml: renderMarkdown(text), answerPlain: markdownToPlain(text),
+      answerHasMore: !this.data.answerExpanded && Array.from(text).length > 420, hasAnswer: !!text.trim() });
   },
   expandAnswer() { this.setData({ answerExpanded: true }); this.renderAnswer(); },
   copyAnswer() { if (this.current() && this._snapshot) wx.setClipboardData({ data: this._snapshot.assistant_message.content_text || '' }); },
@@ -329,11 +418,16 @@ Page({
   openPendingTask() {
     const pending = this._pending;
     if (!this.current() || !pending || !pending.receipt) return;
-    const key = this.pendingKey(), account = this._identity, epoch = this._epoch;
-    wx.redirectTo({ url: '/pages/agentdetail/agentdetail?task_no=' + pending.receipt.task_no + '&conversation_id=' + pending.receipt.conversation_id,
-      success: () => { if (this.sameAccount(account)) this.clearPending(pending, key); },
-      fail: () => { if (this.current(epoch)) this.setData({ submitting: false, pendingReceipt: true, submitError: '任务已提交，页面打开失败，请点击下方按钮重试查看' }); },
-    });
+    const receipt = pending.receipt, key = this.pendingKey();
+    // Continue in place. redirectTo rebuilt the page, so the request the user
+    // had just approved vanished and they lost their scroll position; keeping
+    // the finished turn on screen and swapping the watched run preserves the
+    // conversation.
+    this.archiveTurn();
+    this._pending = null;
+    this.clearPending(pending, key);
+    this.setData({ pendingSubmission: false, pendingReceipt: false, submitError: '' });
+    this.startRun(receipt.task_no);
   },
   retryRun() {
     if (!this.current() || !this.data.canRetry || this.data.pendingSubmission || !this._snapshot) return;
@@ -352,6 +446,10 @@ Page({
     const id = event.currentTarget.dataset.id;
     const item = [...this.data.artifacts, this.data.sourceArtifact].find(value => value && value.artifact_id === id);
     if (item && item.preview_url && this.current()) wx.previewImage({ current: item.preview_url, urls: [item.preview_url] });
+  },
+  previewTurnArtifact(event) {
+    const url = event.currentTarget.dataset.url;
+    if (url && this.current()) wx.previewImage({ current: url, urls: [url] });
   },
   previewAttachment(event) { const item = this.data.attachments.find(value => value.attachment_id === event.currentTarget.dataset.id); if (item && item.file_kind === 'image' && item.preview_url && this.current()) wx.previewImage({ current: item.preview_url, urls: [item.preview_url] }); },
   previewFailed(event) {
