@@ -109,3 +109,10 @@ button[disabled] { color: #a59b90; opacity: .68; background: transparent; }
 .auth-description { display: block; margin: 26rpx 0; font-size: 26rpx; color: #927c63; line-height: 1.8; }
 .auth-button { margin-top: 28rpx; }
 .gold-button { flex: 1; padding: 20rpx 16rpx; border-radius: 40rpx; font-size: 25rpx; text-align: center; color: #fff; background: linear-gradient(135deg, #d8b680, #a77c45); }
+
+/* ── GPT 式细节：流式光标 / 多轮分割线 / 运行中省略号 ─────────── */
+.stream-cursor { display: inline-block; width: 4rpx; height: 30rpx; margin-left: 6rpx; background: linear-gradient(180deg, #d8b680, #a77c45); vertical-align: -4rpx; animation: cursorBlink 1s steps(2) infinite; }
+@keyframes cursorBlink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
+.turn--divided { border-top: 1rpx solid #ece0d0; padding-top: 30rpx; }
+.work-step--running .work-step-name::after { content: '…'; color: #ad8145; animation: dotsFade 1.6s steps(4) infinite; }
+@keyframes dotsFade { 0% { opacity: .2; } 100% { opacity: 1; } }

@@ -4,19 +4,39 @@ const api = require('../../utils/agent-api');
 const { formatNoteTime } = require('../../utils/note-time');
 const CONV = /^conv_[0-9a-f]{32}$/, RUN = /^run_[0-9a-f]{32}$/;
 const statuses = { queued: '等待执行', validating: '校验资料中', preparing_files: '读取资料中', understanding: '理解需求中', waiting_tool: '准备绘图中', executing_tool: '处理绘图中', waiting_child_task: '效果图生成中', finalizing: '整理结果中', retry_waiting: '稍后继续', cancel_requested: '取消中', completed: '已完成', failed: '未完成', cancelled: '已取消' };
+function dayLabel(timeText) {
+  const t = Date.parse(String(timeText || '').replace(' ', 'T'));
+  if (!isFinite(t)) return '更早';
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (t >= startOfToday) return '今天';
+  if (t >= startOfToday - 86400000) return '昨天';
+  return '更早';
+}
+
+function groupByDay(items) {
+  const groups = [];
+  for (const row of items) {
+    const last = groups[groups.length - 1];
+    if (last && last.label === row.day) last.items.push(row);
+    else groups.push({ label: row.day, items: [row] });
+  }
+  return groups;
+}
+
 function account() {
   const token = String(wx.getStorageSync('token') || ''), profile = wx.getStorageSync('userInfo') || {}, userID = Number(profile.id);
   return token && Number.isSafeInteger(userID) && userID > 0 && (!profile.token || profile.token === token) ? { token, userID } : null;
 }
 
 Page({
-  data: { items: [], loading: true, loadingMore: false, refreshing: false, error: '', hasMore: false, windowed: false },
+  data: { items: [], groups: [], loading: true, loadingMore: false, refreshing: false, error: '', hasMore: false, windowed: false },
   onLoad() { this._identity = account(); this._visible = true; this._destroyed = false; this._epoch = (this._epoch || 0) + 1; this._cursor = ''; this.setData({ items: [], loadingMore: false, refreshing: false, hasMore: false, windowed: false }); this.load(true); },
   onShow() {
     const next = account();
     if (!this._identity || !next || next.token !== this._identity.token || next.userID !== this._identity.userID) {
       this._identity = next; this._epoch += 1; this._cursor = ''; this._visible = true;
-      this.setData({ items: [], hasMore: false, windowed: false }); this.load(true); return;
+      this.setData({ items: [], groups: [], hasMore: false, windowed: false }); this.load(true); return;
     }
     if (!this._visible) { this._visible = true; this.load(true); }
   },
@@ -37,6 +57,7 @@ Page({
         const cover = item.cover_artifact || {}, url = cover.thumbnail_url || cover.preview_url || '';
         return { conversation_id: item.conversation_id, title: String(item.title || '助手会话'), task_no: item.last_run_task_no,
           status: item.last_run_status, status_label: statuses[item.last_run_status], time: formatNoteTime(item.last_message_at || item.created_at),
+          day: dayLabel(item.last_message_at || item.created_at),
           cover_url: /^https:\/\//.test(url) && url.length <= 8192 ? url : '', cover_failed: false };
       });
       const old = reset ? [] : this.data.items;
@@ -46,7 +67,7 @@ Page({
       const windowed = items.length > 80;
       if (windowed) items = rows;
       this._cursor = page.next_cursor;
-      this.setData({ items, hasMore: page.has_more === true && !!this._cursor, windowed: reset ? false : this.data.windowed || windowed });
+      this.setData({ items, groups: groupByDay(items), hasMore: page.has_more === true && !!this._cursor, windowed: reset ? false : this.data.windowed || windowed });
       if (windowed && typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ scrollTop: 0, duration: 0 });
     } catch (error) {
       if (this.current(epoch)) this.setData(Object.assign({ error: error.message || '历史记录读取失败，请重试' }, [401, 403].includes(error.statusCode) ? { items: [], hasMore: false } : {}));

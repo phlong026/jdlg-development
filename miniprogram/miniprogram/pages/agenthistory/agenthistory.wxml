@@ -7,10 +7,13 @@
       <view wx:if="{{loading && !items.length}}" class="state-card"><view class="loading-dot"></view><text>正在读取历史记录…</text></view>
       <view wx:elif="{{!loading && !items.length && !error}}" class="state-card"><view class="empty-mark">✧</view><text class="empty-title">还没有助手记录</text><text class="empty-description">回到首页，描述需求或上传资料，开始你的第一次创作。</text><button class="gold-button" bindtap="goHome">回首页发起任务</button></view>
       <text wx:if="{{windowed}}" class="window-note">正在查看更早记录，下拉刷新可返回最近任务。</text>
-      <view class="conversation-card" wx:for="{{items}}" wx:key="conversation_id" data-id="{{item.conversation_id}}" bindtap="openConversation" role="button" aria-label="{{item.title}}">
-        <image wx:if="{{item.cover_url && !item.cover_failed}}" class="conversation-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load data-id="{{item.conversation_id}}" binderror="coverFailed" />
-        <view wx:else class="conversation-placeholder"><text>✧</text><text class="placeholder-caption">甲地AI</text></view>
-        <view class="conversation-copy"><text class="conversation-title">{{item.title}}</text><text class="status status--{{item.status}}">{{item.status_label}}</text><text class="conversation-time">{{item.time}}</text></view><text class="chevron">›</text>
+      <view wx:for="{{groups}}" wx:for-item="group" wx:key="group.label" class="day-group">
+        <text class="day-label">{{group.label}}</text>
+        <view class="conversation-card" wx:for="{{group.items}}" wx:key="conversation_id" data-id="{{item.conversation_id}}" bindtap="openConversation" role="button" aria-label="{{item.title}}">
+          <image wx:if="{{item.cover_url && !item.cover_failed}}" class="conversation-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load data-id="{{item.conversation_id}}" binderror="coverFailed" />
+          <view wx:else class="conversation-placeholder"><text>✧</text><text class="placeholder-caption">甲地AI</text></view>
+          <view class="conversation-copy"><view class="conversation-head"><text class="conversation-title">{{item.title}}</text><text class="status status--{{item.status}}">{{item.status_label}}</text></view><text class="conversation-time">{{item.time}}</text></view><text class="chevron">›</text>
+        </view>
       </view>
       <button wx:if="{{hasMore}}" class="more-button" bindtap="more" disabled="{{loadingMore}}">{{loadingMore ? '正在加载…' : '加载更多记录'}}</button>
       <text wx:elif="{{items.length && !loading}}" class="end-note">已显示此分页范围内的全部记录</text>

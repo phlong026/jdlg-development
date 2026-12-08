@@ -63,9 +63,12 @@ func responsesCompleted(result *ResponsesResult, resp responses.Response, schema
 		case "reasoning":
 			// Encrypted state is opaque. Preserve it exactly, never send it to
 			// the text callback or reconstruct it from a reasoning summary.
+			// Some gateways omit encrypted_content on a final answer; dropping
+			// that item only weakens a future replay's reasoning chain, while
+			// failing here would discard a run whose text already streamed.
 			if item.EncryptedContent == "" {
-				log.Printf("[甲第助手] reasoning item 缺少加密内容 id=%q", item.ID)
-				return bad("protocol_error")
+				log.Printf("[甲第助手] reasoning item 缺少加密内容，跳过该块 id=%q", item.ID)
+				continue
 			}
 		case "function_call":
 			call := item.AsFunctionCall()

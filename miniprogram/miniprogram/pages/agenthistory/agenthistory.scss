@@ -28,3 +28,8 @@ button[disabled] { color: #b1a393; opacity: .7; }
 .error-card { background: #f8e9df; border-radius: 18rpx; padding: 24rpx; color: #a57354; font-size: 25rpx; line-height: 1.7; margin-bottom: 24rpx; }
 .more-button { width: 100%; padding: 26rpx; border-radius: 18rpx; background: #f8f0e4; color: #906e42; box-sizing: border-box; font-size: 25rpx; }
 .end-note, .window-note { display: block; padding: 20rpx; text-align: center; font-size: 22rpx; color: #ac9782; line-height: 1.7; }
+
+/* ── 日期分组（今天/昨天/更早） ───────────────────────────────── */
+.day-group { margin-bottom: 8rpx; }
+.day-label { display: block; padding: 26rpx 8rpx 14rpx; font-size: 26rpx; font-weight: 600; color: #8a6a45; }
+.conversation-head { display: flex; align-items: center; gap: 12rpx; min-width: 0; flex: 1; }

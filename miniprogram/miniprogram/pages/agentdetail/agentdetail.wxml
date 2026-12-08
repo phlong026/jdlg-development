@@ -5,7 +5,7 @@
       <view class="page-actions"><button class="text-button" bindtap="openRunHistory" disabled="{{!hasSnapshot}}">会话记录</button><button class="text-button" bindtap="goHistory">历史记录 ›</button></view>
 
       <!-- 对话流：已结束的轮次 + 当前轮次，结构一致 -->
-      <view wx:for="{{turns}}" wx:key="taskNo" class="turn">
+      <view wx:for="{{turns}}" wx:key="taskNo" class="turn {{index ? 'turn--divided' : ''}}">
         <view class="msg-user">
           <text class="msg-text" selectable>{{item.prompt}}</text>
           <view wx:if="{{item.attachments.length}}" class="msg-files">
@@ -94,7 +94,7 @@
 
           <!-- 助手回复：Markdown -->
           <block wx:if="{{hasAnswer}}">
-            <view class="msg-body {{answerExpanded ? '' : 'msg-body--clamped'}}"><rich-text nodes="{{answerHtml}}" selectable="{{true}}" /></view>
+            <view class="msg-body {{answerExpanded ? '' : 'msg-body--clamped'}}"><rich-text nodes="{{answerHtml}}" selectable="{{true}}" /><text wx:if="{{currentStepLabel}}" class="stream-cursor"></text></view>
             <view class="msg-tools">
               <button wx:if="{{answerHasMore}}" class="text-button" bindtap="expandAnswer">展开全部</button>
               <button class="text-button" bindtap="copyAnswer">复制</button>
