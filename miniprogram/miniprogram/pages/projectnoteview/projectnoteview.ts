@@ -589,11 +589,9 @@ Page({
       this.setData({ loading: false, shareReady: false, canConfirm: false, error: copy.text });
     }
   },
-  toggleReaderPanel(event) {
+  toggleReaderActivity() {
     if (!this._accessVerified || !this.data.shareReady || this.data.memberMode || this.data.canReturnToEditor) return;
-    const { panel } = event.currentTarget.dataset;
-    if (panel !== 'downloads' && panel !== 'activity') return;
-    const readerPanel = this.data.readerPanel === panel ? '' : panel;
+    const readerPanel = this.data.readerPanel === 'activity' ? '' : 'activity';
     this.setData({ readerPanel });
     if (readerPanel === 'activity' && !this.data.activityLoaded) return this.loadActivityHistory();
   },

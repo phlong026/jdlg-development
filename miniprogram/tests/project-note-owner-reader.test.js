@@ -67,7 +67,7 @@ test('touch swiping loads the next image when WeChat returns no viewport geometr
   assert.equal(page.data.articleBlocks[0].items[1].caption, '入户动线', '源图注仍可用于发送预览');
 });
 
-test('owner tools expand on demand and the activity request stays pinned to the displayed version', async () => {
+test('owner activity expands on demand and stays pinned to the displayed version', async () => {
   const history = [];
   const page = loadReader({
     getSharedProjectNote: async () => ({ ...view, version: { ...version, body_format: 'plain', body: '正文', media: [] } }),
@@ -75,22 +75,19 @@ test('owner tools expand on demand and the activity request stays pinned to the 
   });
   page.onLoad({ pns: 'private-link-one' });
   await page.loadShared();
-  const toggle = panel => page.toggleReaderPanel({ currentTarget: { dataset: { panel } } });
   assert.equal(page.data.readerPanel, '');
   assert.deepEqual(history, []);
-  await toggle('downloads');
-  assert.equal(page.data.readerPanel, 'downloads');
-  await toggle('activity');
+  await page.toggleReaderActivity();
   assert.equal(page.data.readerPanel, 'activity');
   assert.deepEqual(history, [['private-link-one', 'feedbacks', 'version-one']]);
-  await toggle('activity');
+  await page.toggleReaderActivity();
   assert.equal(page.data.readerPanel, '');
   page.setData({ canReturnToEditor: true });
-  await toggle('downloads');
+  await page.toggleReaderActivity();
   assert.equal(page.data.readerPanel, '');
 });
 
-test('the owner viewer keeps native image swiping, hides captions, and puts collapsed tools after the document', () => {
+test('the owner viewer keeps native image swiping, hides captions, and puts resources after the document', () => {
   const template = fs.readFileSync(reader + '.wxml', 'utf8');
   const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
   const gallery = document.slice(document.indexOf('<template name="note-gallery">'), document.indexOf('<template name="note-document">'));
@@ -99,7 +96,6 @@ test('the owner viewer keeps native image swiping, hides captions, and puts coll
   assert.match(gallery, /note-gallery-count/);
   assert.match(gallery, /wx:if="{{!ownerGallery && gallery.hasCaptions}}"/);
   assert.match(document, /wx:if="{{item.caption && \(!ownerGallery \|\| item.kind !== 'image'\)}}"/);
-  assert.ok(template.indexOf('class="reader-document"') < template.indexOf('data-panel="downloads"'));
-  assert.match(template, /readerPanel === 'downloads'[\s\S]*bindtap="exportSharedProjectNoteWord"[\s\S]*bindtap="saveOriginalImage"/);
+  assert.ok(template.indexOf('class="reader-document"') < template.indexOf('class="reader-resources"'));
   assert.match(template, /readerPanel === 'activity'[\s\S]*bindtap="loadActivityHistory"/);
 });

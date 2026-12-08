@@ -1,5 +1,6 @@
 @import "../../components/project-note-document/note-document.wxss";
 
+.reader-navigation{position:sticky;top:0;z-index:25;background:#fbf9f5}
 page{background:#fbf9f5;color:#2c251f}.page{min-height:100vh;padding:18rpx 28rpx 120rpx;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.state{min-height:65vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:30rpx;padding:40rpx;color:#75685b;text-align:center}
 .header{padding:8rpx 10rpx 14rpx}.project{display:inline-flex;padding:8rpx 18rpx;border-radius:999rpx;background:#f3ede5;color:#7e5a36;font-size:23rpx}.title{display:block;margin:20rpx 0 10rpx;font-size:42rpx;font-weight:650;line-height:1.35}.owner-project-title{display:block;margin:0 0 12rpx;color:#2c251f;font-family:"Songti SC",serif;font-size:66rpx;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
 .reader-note-heading{display:block;margin:0 0 12rpx;color:#2c251f;font-size:42rpx;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
@@ -21,10 +22,19 @@ page{background:#fbf9f5;color:#2c251f}.page{min-height:100vh;padding:18rpx 28rpx
 .reader-resources,.comments-card,.reader-panel{margin:0 10rpx}
 .reader-tool-row{display:flex;align-items:center;justify-content:space-between;gap:14rpx;min-height:98rpx;border-top:1rpx solid #e9e1d5}
 .reader-tool-title{color:#2c251f;font-size:28rpx;font-weight:650}
-.reader-link{display:flex;flex:none;align-items:center;gap:8rpx;width:auto!important;min-height:84rpx;margin:0;padding:0;color:#744b2e;background:transparent;font-size:25rpx;font-weight:600}
+.reader-link{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:8rpx;width:auto!important;min-height:84rpx;margin:0 0 0 auto!important;padding:0;color:#744b2e;background:transparent;font-size:25rpx;font-weight:600}
 .reader-link::after{border:0}
+.reader-files{margin-bottom:10rpx;border:1rpx solid #e9e1d5;border-radius:16rpx;background:#fffdf9}
+.reader-file{display:flex;align-items:center;justify-content:space-between;gap:18rpx;box-sizing:border-box;width:100%!important;min-height:80rpx;margin:0;padding:8rpx 18rpx;color:#2c251f;background:transparent;font-size:25rpx;text-align:left}
+.reader-file+.reader-file{border-top:1rpx solid #e9e1d5}
+.reader-file-name{flex:1;min-width:0;line-height:1.45;overflow-wrap:anywhere}
+.reader-file-action,.reader-originals-label{flex:none;color:#744b2e;font-size:25rpx;font-weight:600}
+.reader-originals{display:flex;align-items:center;gap:18rpx;padding:4rpx 0 14rpx}
+.reader-originals-strip{flex:1;width:0;min-width:0;white-space:nowrap}
+.reader-original{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:auto!important;min-width:102rpx;min-height:80rpx;margin:0 10rpx 0 0;padding:0 14rpx;vertical-align:middle;border:1rpx solid #d9c6b0;border-radius:14rpx;color:#744b2e;background:#fffdf9;font-size:24rpx}
+.reader-original:last-child{margin-right:0}
+.reader-file::after,.reader-original::after{border:0}
 .reader-panel{margin-bottom:16rpx;padding:16rpx;border:1rpx solid #e9e1d5;border-radius:16rpx;background:#fffdf9}
-.reader-resources .reader-panel{margin-left:0;margin-right:0}
 .reader-panel .secondary:first-child{margin-top:0}
 /* 评论区、底部输入条、评论输入面板 */
 .comment{display:flex;gap:16rpx;padding:22rpx 0;border-bottom:1rpx solid #f1eae0}

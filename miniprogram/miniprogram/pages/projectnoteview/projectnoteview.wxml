@@ -1,5 +1,7 @@
 <block wx:if="{{__profileAccessMounted}}">
-<navigation-bar title="{{canReturnToEditor ? '发送预览' : '方案详情'}}" variant="workbench" back="{{true}}" background="#fbf9f5" />
+<view class="reader-navigation">
+  <navigation-bar title="{{canReturnToEditor ? '发送预览' : '方案详情'}}" variant="workbench" back="{{true}}" background="#fbf9f5" />
+</view>
 <view class="page">
   <view wx:if="{{loading}}" class="state">正在核验账号与项目权限…</view>
   <view wx:elif="{{loginRequired}}" class="state"><button class="primary" bindtap="goLogin">重新登录</button></view>
@@ -29,9 +31,9 @@
     </view>
     <view class="reader-document">
       <template wx:if="{{view.version.body_format === 'article_v2' || view.version.body_format === 'rich_text'}}" is="note-document"
-        data="{{format: view.version.body_format, body: view.version.body, blocks: articleBlocks, media: media, groups: mediaGroups, galleryPositions: galleryPositions, allowAttachments: true, handleVideoErrors: true, viewportMedia: true, ownerGallery: !canReturnToEditor && galleryNote, leadTitle: !canReturnToEditor && galleryNote && view.project.name && view.version.title !== view.project.name ? view.version.title : ''}}" />
+        data="{{format: view.version.body_format, body: view.version.body, blocks: articleBlocks, media: media, groups: mediaGroups, galleryPositions: galleryPositions, allowAttachments: memberMode || canReturnToEditor, suppressUnavailableAttachments: true, handleVideoErrors: true, viewportMedia: true, ownerGallery: !canReturnToEditor && galleryNote, leadTitle: !canReturnToEditor && galleryNote && view.project.name && view.version.title !== view.project.name ? view.version.title : ''}}" />
       <block wx:else>
-        <template is="note-document" data="{{format: 'plain', body: '', media: media, groups: mediaGroups, galleryPositions: galleryPositions, allowAttachments: true, handleVideoErrors: true, viewportMedia: true, ownerGallery: !canReturnToEditor && galleryNote}}" />
+        <template is="note-document" data="{{format: 'plain', body: '', media: media, groups: mediaGroups, galleryPositions: galleryPositions, allowAttachments: memberMode || canReturnToEditor, suppressUnavailableAttachments: true, handleVideoErrors: true, viewportMedia: true, ownerGallery: !canReturnToEditor && galleryNote}}" />
         <text class="reader-body" selectable="{{true}}">{{view.version.body}}</text>
       </block>
     </view>
@@ -39,20 +41,28 @@
     <view wx:if="{{!memberMode && !canReturnToEditor}}" class="reader-resources">
       <view class="reader-tool-row">
         <text class="reader-tool-title">方案资料</text>
-        <button class="reader-link" data-panel="downloads" bindtap="toggleReaderPanel" aria-expanded="{{readerPanel === 'downloads'}}" aria-controls="reader-downloads">
+        <button class="reader-link" bindtap="exportSharedProjectNoteWord" disabled="{{busy}}">
           <mini-icon name="download" size="30rpx" color="#815739" />
-          <text>下载 Word{{originalImages.length ? ' / 原图' : ''}}</text>
+          <text>导出方案 Word</text>
         </button>
       </view>
-      <view wx:if="{{readerPanel === 'downloads'}}" id="reader-downloads" class="reader-panel">
-        <button class="secondary" bindtap="exportSharedProjectNoteWord" disabled="{{busy}}" loading="{{busy}}">导出 Word</button>
-        <button wx:for="{{originalImages}}" wx:key="*this" class="secondary" data-id="{{item}}" bindtap="saveOriginalImage" disabled="{{busy}}">保存原图{{index + 1}}</button>
+      <view wx:if="{{attachments.length}}" class="reader-files">
+        <button wx:for="{{attachments}}" wx:key="media_id" class="reader-file" data-id="{{item.media_id}}" bindtap="openAttachment" disabled="{{busy}}">
+          <text class="reader-file-name">{{item.title || '方案附件'}}</text>
+          <text class="reader-file-action">查看附件</text>
+        </button>
+      </view>
+      <view wx:if="{{originalImages.length}}" class="reader-originals">
+        <text class="reader-originals-label">保存原图</text>
+        <scroll-view class="reader-originals-strip" scroll-x="{{true}}">
+          <button wx:for="{{originalImages}}" wx:key="*this" class="reader-original" data-id="{{item}}" bindtap="saveOriginalImage" disabled="{{busy}}" aria-label="保存第{{index + 1}}张原图">第{{index + 1}}张</button>
+        </scroll-view>
       </view>
     </view>
     <view wx:if="{{!memberMode && !canReturnToEditor}}" class="comments-card">
       <view class="reader-tool-row">
         <text class="reader-tool-title">评论 {{feedbackRows.length}}</text>
-        <button class="reader-link" data-panel="activity" bindtap="toggleReaderPanel" aria-expanded="{{readerPanel === 'activity'}}" aria-controls="reader-activity">
+        <button class="reader-link" bindtap="toggleReaderActivity" aria-expanded="{{readerPanel === 'activity'}}" aria-controls="reader-activity">
           <text>协作记录</text>
           <mini-icon name="{{readerPanel === 'activity' ? 'chevron-down' : 'chevron-right'}}" size="28rpx" color="#815739" />
         </button>

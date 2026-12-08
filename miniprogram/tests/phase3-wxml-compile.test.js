@@ -71,7 +71,7 @@ test('an owner can read a live gallery in a separately compiled page package', {
   const paragraph = { kind: 'paragraph', key: 'note-text', className: 'article-paragraph', text: '给业主看的正式方案说明。' };
   const render = context.$gwx(file);
   const tree = render({
-    __profileAccessMounted: true, shareReady: true, galleryNote: true, originalImages: images.map(image => image.media_id),
+    __profileAccessMounted: true, shareReady: true, galleryNote: true, originalImages: images.map(image => image.media_id), attachments: [attachment],
     view: { project: { name: '现场发布会' }, share: { is_live: true }, version: { title: '现场发布会', revision: 1, body_format: 'article_v2' } },
     articleBlocks: groupNoteImages([...images, paragraph], images), media: [...images, attachment], galleryPositions: {}, feedbackRows: [],
   });
@@ -84,6 +84,41 @@ test('an owner can read a live gallery in a separately compiled page package', {
   assert.doesNotMatch(output, /内部图片说明/);
   for (const image of images) assert.equal(countRenderedMedia(tree, 'wx-image', image.local_path), 1);
   assert.deepEqual(warnings, [], 'the reader package must contain its body templates');
+});
+
+test('owner resources show a single attachment row, one Word export and a horizontal original selector', { skip: !available }, () => {
+  const file = './pages/projectnoteview/projectnoteview.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const attachments = [{ media_id: 'file-one', kind: 'document', key: 'file-one', title: '美丽乡村促进会简介.docx' }];
+  const originalImages = Array.from({ length: 12 }, (_, index) => 'photo-' + (index + 1));
+  const data = {
+    __profileAccessMounted: true, shareReady: true, originalImages, attachments,
+    view: { version: { title: '现场发布会', revision: 1, body_format: 'plain', body: '给业主看的正文' } },
+    media: attachments, feedbackRows: [],
+  };
+  const render = context.$gwx(file);
+  const owner = JSON.stringify(render(data));
+  const notesEnd = owner.indexOf('给业主看的正文');
+  const resourcesStart = owner.indexOf('方案资料');
+  assert.ok(notesEnd > -1 && resourcesStart > notesEnd);
+  assert.equal(owner.split('美丽乡村促进会简介.docx').length - 1, 1);
+  assert.ok(owner.indexOf('美丽乡村促进会简介.docx') > resourcesStart);
+  assert.equal(owner.split('exportSharedProjectNoteWord').length - 1, 1);
+  assert.match(owner, /导出方案 Word/);
+  assert.match(owner, /"tag":"wx-scroll-view","attr":\{[^{}]*"scrollX":true/);
+  assert.equal(owner.split('saveOriginalImage').length - 1, 12);
+  assert.match(owner, /第12张/);
+  assert.doesNotMatch(owner, /下载 Word \/ 原图|保存原图1|reader-downloads/);
+
+  const noImages = JSON.stringify(render({ ...data, originalImages: [] }));
+  assert.doesNotMatch(noImages, /保存原图|saveOriginalImage/);
+  const preview = JSON.stringify(render({ ...data, canReturnToEditor: true }));
+  assert.match(preview, /美丽乡村促进会简介\.docx/);
+  assert.doesNotMatch(preview, /导出方案 Word|saveOriginalImage/);
 });
 
 test('compiled multi-image preview presents the selected caption and native swiper', { skip: !available }, () => {
@@ -246,7 +281,7 @@ for (const [name, media, documentIDs, visualPaths] of richTextMatrix) {
       });
       if (page === 'projectnoteview') Object.assign(data, {
         view: { project: { name: '示例项目' }, version },
-        media, mediaGroups: groups, allowAttachments: true, handleVideoErrors: true,
+        media, mediaGroups: groups, attachments: documents,
       });
       if (page === 'projectpackageview') Object.assign(data, {
         pageView: 'version', versionView: { version }, media, mediaGroups: groups,
