@@ -20,6 +20,7 @@ import (
 	"service/function"
 	"service/model"
 	"service/processor"
+	"service/tracking"
 	"sort"
 	"strconv"
 	"strings"
@@ -1414,6 +1415,7 @@ func verifyEnterpriseWechatCallbackRequest(secret, timestamp, signature string, 
 
 // RegisterUserDataRoutes 注册用户数据相关路由（需要token认证）
 func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessionRedisModel, userModel *model.UserRedisModel, pricingModel *model.AIPricingModel, taskModel *model.AITaskModel, videoTaskModel *model.AIVideoTaskModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, inviteRelationModel *model.InviteRelationModel, userDBModel *model.UserModel, templateModel *model.TemplateModel, userProfileModel *model.UserProfileModel, userInviteCodeModel *model.UserInviteCodeModel, certificationModel *model.CertificationApplicationModel, designerReviewModel *model.DesignerReviewModel, designerFollowModel *model.DesignerFollowModel, aiToolModel *model.AIToolModel, cfg *config.Config) {
+	moderateUGC := newWechatUGCModerator(userDBModel)
 	// 简化版token认证中间件（只需要token，不需要其他签名参数）
 	simpleTokenAuth := func(c *gin.Context) {
 		token := c.GetHeader("token")
@@ -2218,6 +2220,9 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
 			return
 		}
+		if !checkWechatUGC(c, moderateUGC, codeSession.UserID, tracking.WechatTextSceneSocial, template.Name, template.Description) {
+			return
+		}
 		if err := generateTemplateDerivedImages(context.Background(), template, "templates/album_upload"); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "生成模板衍生图失败: " + err.Error()})
 			return
@@ -2519,6 +2524,9 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		if req.Description != nil {
 			// Description 中可能包含「提示词: xxx」，这里只替换描述部分，保留原有提示词
 			tpl.Description = strings.TrimSpace(*req.Description)
+		}
+		if !checkWechatUGC(c, moderateUGC, codeSession.UserID, tracking.WechatTextSceneSocial, tpl.Name, tpl.Description) {
+			return
 		}
 		if req.ImageURLs != nil {
 			cleanImages := make([]string, 0, len(req.ImageURLs))
@@ -2999,6 +3007,9 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		reviewer, err := userDBModel.GetByID(codeSession.UserID)
 		if err != nil || reviewer == nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "用户不存在或已失效，请重新登录"})
+			return
+		}
+		if !checkWechatUGC(c, moderateUGC, codeSession.UserID, tracking.WechatTextSceneComment, req.Content) {
 			return
 		}
 		reviewerName := strings.TrimSpace(reviewer.Username)

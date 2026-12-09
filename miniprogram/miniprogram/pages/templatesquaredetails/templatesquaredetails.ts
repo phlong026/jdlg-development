@@ -1,5 +1,6 @@
 ﻿// pages/templatesquaredetails/templatesquaredetails.ts
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
+import { contentModerationMessage } from '../../utils/content-moderation-message';
 import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
 import { resolveAssetPath, normalizeCosUrl } from '../../utils/asset';
 import { getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
@@ -411,7 +412,7 @@ Page({
               reject(new Error(data.msg || '评论发布失败'));
               return;
             }
-            reject(new Error(`请求失败: ${res.statusCode}`));
+            reject(new Error(contentModerationMessage(res.statusCode) || `请求失败: ${res.statusCode}`));
           },
           fail: reject,
         });

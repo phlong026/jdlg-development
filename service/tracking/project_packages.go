@@ -696,7 +696,7 @@ func (s *Service) ProjectPackageAddFeedback(ctx context.Context, token string, a
 	if text == "" || len(text) > 4000 || !projectNoteValidSatisfaction(satisfaction) || !validID(key) {
 		return out, fail(400, "反馈内容或幂等标识无效")
 	}
-	err := s.transaction(ctx, func(r Repository) error {
+	apply := func(r Repository, write bool) error {
 		view, err := s.projectPackageVersionIn(ctx, r, token, actor, versionID)
 		if err != nil {
 			return err
@@ -711,6 +711,9 @@ func (s *Service) ProjectPackageAddFeedback(ctx context.Context, token string, a
 			return nil
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
+		}
+		if !write {
+			return nil
 		}
 		now := s.Now().UTC()
 		out = ProjectNoteFeedback{ID: id, ProjectID: view.Package.Project.ID, VersionID: versionID, ShareID: delivery.ID, ActorID: actor, Text: text, Satisfaction: satisfaction, CreatedAt: now}
@@ -744,7 +747,16 @@ func (s *Service) ProjectPackageAddFeedback(ctx context.Context, token string, a
 			return s.OnNoticeEvent(sourceReadContext(ctx, r), notice)
 		}
 		return nil
-	})
+	}
+	if s.ModerateComment != nil {
+		if err := s.readTransaction(ctx, func(r Repository) error { return apply(r, false) }); err != nil || out.ID != "" {
+			return out, err
+		}
+		if err := s.ModerateComment(ctx, actor, text); err != nil {
+			return out, err
+		}
+	}
+	err := s.transaction(ctx, func(r Repository) error { return apply(r, true) })
 	return out, err
 }
 
