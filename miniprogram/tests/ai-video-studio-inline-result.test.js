@@ -187,3 +187,13 @@ test('use a completed video opens its exact batch and result', async () => {
   app.instance.useResult({currentTarget: {dataset: {id: 'first'}}});
   assert.equal(app.navigations.length, 1);
 });
+
+test('in-progress task opens batch details without selecting an output', async () => {
+  const app = runtime({ getBatch: async () => ({ status: 'running', results: [] }) });
+  await app.attach();
+  app.instance.openTaskDetail();
+  assert.deepEqual(app.navigations, ['/pages/aivideostudio/detail?batch_id=batch-first']);
+  app.switchAccount();
+  app.instance.openTaskDetail();
+  assert.equal(app.navigations.length, 1);
+});

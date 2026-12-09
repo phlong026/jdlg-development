@@ -138,12 +138,20 @@ Component({
         }
       }
     },
+    openTaskDetail() {
+      if (this.current() && this.data.batch) this.openDetail();
+    },
     useResult(event) {
       const id = event.currentTarget.dataset.id;
       if (!this.current() || !this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;
+      this.openDetail(id);
+    },
+    openDetail(resultID) {
+      const batch = '/pages/aivideostudio/detail?batch_id=' + encodeURIComponent(this._batchID);
+      const result = resultID ? '&result_id=' + encodeURIComponent(resultID) : '';
       wx.navigateTo({
-        url: '/pages/aivideostudio/detail?batch_id=' + encodeURIComponent(this._batchID) + '&result_id=' + encodeURIComponent(id),
-        fail: () => { if (this.current()) this.setData({ actionError: '未能打开成片，请重试' }); },
+        url: batch + result,
+        fail: () => { if (this.current()) this.setData({ actionError: '未能打开任务详情，请重试' }); },
       });
     },
     async play(event) {

@@ -1,12 +1,67 @@
 <block wx:if="{{__profileAccessMounted}}">
-  <navigation-bar class="studio-navigation" title="创作记录" variant="studio" back="{{true}}" background="#fbfaf7" />
-  <view class="page">
-    <view class="chips record-tabs"><text class="chip {{tab==='batches'?'chip-active':''}}" data-tab="batches" bindtap="switchTab">生成任务</text><text class="chip {{tab==='drafts'?'chip-active':''}}" data-tab="drafts" bindtap="switchTab">创作草稿</text></view>
-    <view wx:if="{{loading}}" class="state">加载中…</view>
-    <view wx:elif="{{error}}" class="state error"><text>{{error}}</text><button class="button-secondary" bindtap="load">重试</button></view>
-    <view wx:elif="{{!items.length}}" class="state">暂无{{tab==='drafts'?'草稿':'生成任务'}}</view>
-    <view wx:for="{{items}}" wx:key="id" class="card" data-index="{{index}}" bindtap="open"><view class="row"><text class="title grow">{{item.name}}</text><text class="badge">{{item.status_label}}</text></view><text class="meta">{{item.mode_label}} · {{item.time_label}}</text></view>
-    <button wx:if="{{hasMore}}" class="button-secondary" bindtap="loadMore" loading="{{loadingMore}}">加载更多</button>
+  <navigation-bar class="records-nav" title="创作记录" variant="studio" back="{{true}}" background="#F8F4EB" color="#29231D" />
+  <view class="records-page">
+    <view class="records-tabs" aria-label="选择记录类型">
+      <button class="records-tab {{tab === 'batches' ? 'records-tab--active' : ''}}" data-tab="batches" bindtap="switchTab" aria-pressed="{{tab === 'batches'}}">生成任务</button>
+      <button class="records-tab {{tab === 'drafts' ? 'records-tab--active' : ''}}" data-tab="drafts" bindtap="switchTab" aria-pressed="{{tab === 'drafts'}}">创作草稿</button>
+    </view>
+
+    <view wx:if="{{loading}}" class="records-state" aria-live="polite">正在加载…</view>
+    <view wx:elif="{{error}}" class="records-state" aria-live="polite">
+      <text>{{error}}</text>
+      <button class="records-retry" bindtap="load">重试</button>
+    </view>
+    <view wx:elif="{{!groups.length}}" class="records-state">
+      <mini-icon name="{{tab === 'drafts' ? 'file' : 'video'}}" size="42rpx" color="#a0856b" aria-hidden="true" />
+      <text>暂无{{tab === 'drafts' ? '草稿' : '生成任务'}}</text>
+    </view>
+
+    <view wx:for="{{groups}}" wx:for-item="group" wx:for-index="groupIndex" wx:key="key" class="records-group">
+      <view class="records-date"><text>{{group.label}}</text><view class="records-date-line" /></view>
+      <view
+        wx:for="{{group.items}}"
+        wx:for-index="itemIndex"
+        wx:key="id"
+        class="records-row"
+        hover-class="records-row--pressed"
+        data-id="{{item.id}}"
+        bindtap="open"
+        role="button"
+        aria-label="{{item.name}}，{{item.mode_label}}，{{item.time_label}}，{{item.status_label}}"
+      >
+        <view class="records-thumb" aria-hidden="true">
+          <image
+            wx:if="{{item.poster_url}}"
+            class="records-poster"
+            src="{{item.poster_url}}"
+            mode="aspectFill"
+            lazy-load="{{true}}"
+            data-id="{{item.id}}"
+            data-group-index="{{groupIndex}}"
+            data-item-index="{{itemIndex}}"
+            data-url="{{item.poster_url}}"
+            binderror="onPosterError"
+          />
+          <view wx:elif="{{item.working}}" class="records-spinner" />
+          <mini-icon wx:else name="{{tab === 'drafts' ? 'file' : 'video'}}" size="40rpx" color="#a0856b" />
+        </view>
+        <view class="records-copy">
+          <text class="records-name">{{item.name}}</text>
+          <text class="records-meta">{{item.mode_label}}{{item.time_label ? ' · ' + item.time_label : ''}}</text>
+        </view>
+        <text class="records-status records-status--{{item.status}}">{{item.status_label}}</text>
+        <mini-icon class="records-arrow" name="chevron-right" size="22rpx" color="#927b67" aria-hidden="true" />
+      </view>
+    </view>
+
+    <view wx:if="{{hasMore && !loading}}" class="records-pagination">
+      <text wx:if="{{moreError}}" class="records-more-error" aria-live="polite">{{moreError}}</text>
+      <view class="records-more-row">
+        <view class="records-date-line" />
+        <button class="records-more" bindtap="loadMore" loading="{{loadingMore}}" disabled="{{loadingMore}}">{{moreError ? '重试加载' : '加载更多'}}</button>
+        <view class="records-date-line" />
+      </view>
+    </view>
   </view>
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

@@ -18,7 +18,7 @@ for (const extension of ['ts', 'js']) test(`workbench ${extension} exposes three
   assert.doesNotMatch(menu, /aiVideoStudio/);
   assert.match(fs.readFileSync(path.resolve(__dirname, '../miniprogram/pages/my/my.wxml'), 'utf8'), /class="ai-video-entry[^"\n]*"[\s\S]*data-action="aiVideoStudio"/);
   assert.doesNotMatch(menu, /designerHome/);
-  assert.match(source, /pages\/aivideostudio\/generate/);
+  assert.match(source, /pages\/aivideostudio\/index/);
   assert.doesNotMatch(source.match(/if \(action === 'aiVideoStudio'\)[\s\S]{0,300}/)[0], /pages\/aivideo\/aivideo/);
 });
 
@@ -199,7 +199,9 @@ test('studio creation is the first actionable section and both record lists use 
   const root = path.resolve(__dirname, '../miniprogram/pages/aivideostudio');
   const markup = fs.readFileSync(path.join(root, 'index.wxml'), 'utf8');
   const source = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
-  assert.doesNotMatch(markup, /studio-hero|<image\s/);
+  assert.match(markup, /studio-cover[\s\S]*creation-cover\.jpg/);
+  assert.match(markup, /wx:if="\{\{item\.poster_url\}\}"[\s\S]*src="\{\{item\.poster_url\}\}"/);
+  assert.match(markup, /wx:else class="studio-record-icon/);
   assert.ok(markup.indexOf('data-kind="standard"') < markup.indexOf('创作记录'));
   assert.match(markup, /data-tab="drafts" bindtap="switchHistoryTab"/);
   assert.match(markup, /data-tab="batches" bindtap="switchHistoryTab"/);
@@ -207,7 +209,7 @@ test('studio creation is the first actionable section and both record lists use 
   vm.runInNewContext(source, { require: () => ({}), Page(value) {
     page = { ...value, setData(patch) { Object.assign(this.data, patch); } };
   } });
-  assert.equal(page.data.historyTab, 'drafts');
+  assert.equal(page.data.historyTab, 'batches');
   page.switchHistoryTab({ currentTarget: { dataset: { tab: 'batches' } } });
   assert.equal(page.data.historyTab, 'batches');
   page.switchHistoryTab({ currentTarget: { dataset: { tab: 'unrecognized' } } });

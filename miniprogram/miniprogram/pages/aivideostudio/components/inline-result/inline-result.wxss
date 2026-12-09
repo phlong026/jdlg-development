@@ -1,10 +1,10 @@
 .inline-result {
   margin: 24rpx 0;
   padding: 22rpx 24rpx;
-  border: 1rpx solid #e5d8c7;
+  border: 1rpx solid #e8ddcb;
   border-radius: 22rpx;
-  background: #fffaf3;
-  color: #33271e;
+  background: #fffcf7;
+  color: #29231d;
 }
 .result-header, .result-item-row, .result-error-row, .result-charge {
   display: flex;
@@ -26,9 +26,9 @@
   color: #74491f;
   font-size: 23rpx;
 }
-.result-status.completed, .result-status.partial_success { background: #e9eee1; color: #465c3b; }
+.result-status.completed, .result-status.partial_success { background: #e9eee1; color: #40593e; }
 .result-status.failed, .result-status.uncertain { background: #f6e3dc; color: #8c3d2c; }
-.result-collapse, .result-button {
+.result-collapse, .result-detail-link, .result-button {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -42,10 +42,11 @@
   font-size: 24rpx;
   line-height: 1.35;
 }
-.result-collapse { padding: 8rpx 12rpx; background: transparent; }
-.result-collapse::after, .result-button::after { border: 0; }
+.result-collapse, .result-detail-link { padding: 8rpx 12rpx; background: transparent; }
+.result-detail-link { color: #965a32; font-weight: 600; }
+.result-collapse::after, .result-detail-link::after, .result-button::after { border: 0; }
 .result-button[disabled] { color: #827062; background: #efe8de; }
-.result-message, .result-item-state, .result-charge { color: #695445; font-size: 24rpx; line-height: 1.5; }
+.result-message, .result-item-state, .result-charge { color: #776959; font-size: 24rpx; line-height: 1.5; }
 .result-message { display: block; margin-top: 12rpx; overflow-wrap: anywhere; }
 .result-error { color: #942f23; }
 .result-error-row { margin-top: 14rpx; }

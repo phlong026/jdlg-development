@@ -1,15 +1,16 @@
 <block wx:if="{{__profileAccessMounted}}">
-  <navigation-bar class="studio-navigation" title="AI 视频" variant="workbench" back="{{true}}" background="#f5ede0" />
+  <navigation-bar class="studio-navigation" title="AI 视频" variant="studio" back="{{true}}" background="#F8F4EB" color="#29231D" />
   <view class="studio-home">
     <view class="studio-create">
       <text class="studio-heading">新建创作</text>
       <view class="studio-mode studio-mode--primary" data-kind="standard" bindtap="newCreation" role="button" hover-class="studio-pressed">
-        <view class="studio-mode-icon"><mini-icon name="image" size="40rpx" aria-hidden="true" /></view>
-        <view class="studio-grow">
+        <image class="studio-cover" src="/pages/aivideostudio/assets/creation-cover.jpg" mode="aspectFill" aria-hidden="true" />
+        <view class="studio-cover-shade"></view>
+        <view class="studio-cover-content">
           <text class="studio-mode-title">文 / 图生视频</text>
           <text class="studio-meta">一句描述、一张图，或首尾两帧</text>
+          <view class="studio-cover-arrow" aria-hidden="true"></view>
         </view>
-        <view class="studio-mode-arrow"><mini-icon name="chevron-right" size="30rpx" aria-hidden="true" /></view>
       </view>
       <view class="studio-mode" data-kind="reference" bindtap="newCreation" role="button" hover-class="studio-pressed">
         <view class="studio-mode-icon"><mini-icon name="video" size="40rpx" aria-hidden="true" /></view>
@@ -31,10 +32,10 @@
 
     <view class="studio-tools">
       <view class="studio-tool" data-url="/pages/aivideostudio/materials" bindtap="navigate" role="button" hover-class="studio-pressed">
-        <mini-icon name="folder" size="32rpx" aria-hidden="true" /><text>我的素材</text>
+        <mini-icon name="folder" size="34rpx" aria-hidden="true" /><text class="studio-grow">我的素材</text><mini-icon name="chevron-right" size="22rpx" aria-hidden="true" />
       </view>
       <view class="studio-tool" data-url="/pages/aivideostudio/prompts" bindtap="navigate" role="button" hover-class="studio-pressed">
-        <mini-icon name="edit" size="32rpx" aria-hidden="true" /><text>我的提示词</text>
+        <mini-icon name="edit" size="34rpx" aria-hidden="true" /><text class="studio-grow">我的提示词</text><mini-icon name="chevron-right" size="22rpx" aria-hidden="true" />
       </view>
     </view>
 
@@ -49,8 +50,8 @@
         </view>
       </view>
       <view class="studio-tabs">
-        <view class="studio-tab {{historyTab === 'drafts' ? 'studio-tab--active' : ''}}" data-tab="drafts" bindtap="switchHistoryTab" role="button" aria-pressed="{{historyTab === 'drafts'}}">草稿</view>
-        <view class="studio-tab {{historyTab === 'batches' ? 'studio-tab--active' : ''}}" data-tab="batches" bindtap="switchHistoryTab" role="button" aria-pressed="{{historyTab === 'batches'}}">任务</view>
+        <view class="studio-tab {{historyTab === 'batches' ? 'studio-tab--active' : ''}}" data-tab="batches" bindtap="switchHistoryTab" role="button" aria-pressed="{{historyTab === 'batches'}}">生成任务</view>
+        <view class="studio-tab {{historyTab === 'drafts' ? 'studio-tab--active' : ''}}" data-tab="drafts" bindtap="switchHistoryTab" role="button" aria-pressed="{{historyTab === 'drafts'}}">创作草稿</view>
       </view>
       <view wx:if="{{loading}}" class="studio-state" aria-live="polite">正在读取创作记录…</view>
       <view wx:elif="{{error}}" class="studio-state studio-state--error" aria-live="polite">
@@ -82,7 +83,11 @@
         </view>
         <view wx:else class="studio-list">
           <view wx:for="{{batches}}" wx:key="batch_id" class="studio-record" data-id="{{item.batch_id}}" bindtap="openBatch" role="button" hover-class="studio-pressed">
-            <view class="studio-record-icon"><mini-icon name="play-circle" size="33rpx" aria-hidden="true" /></view>
+            <image wx:if="{{item.poster_url}}" class="studio-record-cover" src="{{item.poster_url}}" mode="aspectFill" data-id="{{item.batch_id}}" data-url="{{item.poster_url}}" binderror="onPosterError" aria-hidden="true" />
+            <view wx:else class="studio-record-icon studio-record-icon--{{item.status}}">
+              <view wx:if="{{item.status === 'running' || item.status === 'processing'}}" class="studio-record-clock" aria-hidden="true"></view>
+              <mini-icon wx:else name="play-circle" size="36rpx" aria-hidden="true" />
+            </view>
             <view class="studio-grow">
               <text class="studio-record-title">{{item.name || 'AI 视频任务'}}</text>
               <text class="studio-meta">{{item.mode_label}}{{item.created_at_label ? ' · ' + item.created_at_label : ''}}</text>

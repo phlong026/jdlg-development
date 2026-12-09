@@ -2,6 +2,7 @@
   <view class="result-header">
     <text class="result-heading">生成结果</text>
     <text wx:if="{{statusLabel}}" class="result-status {{batch.status}}">{{statusLabel}}</text>
+    <button wx:if="{{batch}}" class="result-detail-link" bindtap="openTaskDetail">任务详情</button>
     <button class="result-collapse" bindtap="close">收起</button>
   </view>
 

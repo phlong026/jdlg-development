@@ -997,7 +997,18 @@ Page({
   },
 
   ignoreLibraryTap() {},
-  openRecords() { this.stopAudioPreview(true); this.openLibrary('drafts'); },
+  openRecords() {
+    this.stopAudioPreview(true);
+    const session = this.session();
+    const draftID = this.data.draft_id;
+    const route = '/pages/aivideostudio/records';
+    wx.navigateTo({
+      url: draftID ? route + '?return_draft_id=' + encodeURIComponent(draftID) : route,
+      fail: () => {
+        if (this.ownsSession(session)) this.openLibrary('batches');
+      },
+    });
+  },
   openPrompts() { this.openLibrary('prompts'); },
   openLibrary(tab) {
     this._libraryPage = 0;

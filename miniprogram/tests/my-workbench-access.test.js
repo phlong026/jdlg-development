@@ -128,7 +128,7 @@ test('工作台授权不会授予 AI 视频资格，认证完成后使用独立�
   assert.equal(approvedAI, undefined);
   assert.equal(harness.page.data.isApprovedDesigner, true);
   harness.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'aiVideoStudio' } } });
-  assert.deepEqual(harness.navigations, ['/pages/aivideostudio/generate']);
+  assert.deepEqual(harness.navigations, ['/pages/aivideostudio/index']);
 });
 
 test('账号切换后旧请求不能把前一个账号的工作台重新显示', async () => {
@@ -363,7 +363,7 @@ test('旧认证用户未重新授权时无工作台入口，AI 视频仍按自�
   assert.equal(harness.page.data.workbenchMenuItems.length, 0);
   harness.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'aiVideoStudio' } } });
   // 这条线的 AI 视频独立入口直接进生成页。
-  assert.deepEqual(harness.navigations, ['/pages/aivideostudio/generate']);
+  assert.deepEqual(harness.navigations, ['/pages/aivideostudio/index']);
 });
 
 test('有效机构授权允许未认证用户进入工作台，认证标签和 AI 视频不会被提升', async () => {
