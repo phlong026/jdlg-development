@@ -45,10 +45,20 @@
             <text class="detail-output-title">第 {{index + 1}} 条视频</text>
             <text class="detail-badge detail-badge--{{item.status}}">{{item.status_label}}</text>
           </view>
-          <button wx:if="{{item.status === 'completed'}}" class="detail-canvas detail-play" data-index="{{index}}" bindtap="play" aria-label="全屏播放第 {{index + 1}} 条视频">
+          <block wx:if="{{players.length && players[0].resultID === item.result_id}}">
+            <view class="detail-canvas detail-player-canvas">
+              <video wx:for="{{players}}" wx:for-item="player" wx:key="key" id="studio-detail-video-{{player.key}}"
+                class="detail-player" src="{{player.src}}" data-player-key="{{player.key}}"
+                controls autoplay object-fit="contain" show-fullscreen-btn="{{true}}" binderror="onVideoPreviewError" />
+            </view>
+            <button class="detail-poster-return" bindtap="closeVideoPreview">返回封面</button>
+          </block>
+          <button wx:elif="{{item.status === 'completed'}}" class="detail-canvas detail-play"
+            data-index="{{index}}" bindtap="play" disabled="{{loadingPreviewID === item.result_id}}" aria-label="播放第 {{index + 1}} 条视频">
             <image wx:if="{{item.poster_url || (frames[0].id === 'first' && frames[0].url)}}" class="detail-poster" src="{{item.poster_url || frames[0].url}}" mode="{{snapshot.ratio && snapshot.ratio !== '16:9' ? 'aspectFit' : 'aspectFill'}}" aria-hidden="true" />
-            <view class="detail-play-icon" aria-hidden="true"></view>
-            <text wx:if="{{!item.poster_url && !(frames[0].id === 'first' && frames[0].url)}}" class="detail-state-title">播放视频</text>
+            <text wx:if="{{loadingPreviewID === item.result_id}}" class="detail-play-loading">正在加载…</text>
+            <view wx:else class="detail-play-icon" aria-hidden="true"></view>
+            <text wx:if="{{loadingPreviewID !== item.result_id && !item.poster_url && !(frames[0].id === 'first' && frames[0].url)}}" class="detail-state-title">播放视频</text>
             <text wx:if="{{!item.poster_url && frames[0].id === 'first' && frames[0].url}}" class="detail-preview-label">首帧参考</text>
             <text wx:if="{{item.duration_label}}" class="detail-duration">{{item.duration_label}}</text>
           </button>
@@ -60,6 +70,7 @@
             <text wx:if="{{item.error_message}}" class="detail-state-description">{{item.error_message}}</text>
             <text wx:elif="{{item.status === 'queued' || item.status === 'submitting' || item.status === 'submitted' || item.status === 'running' || item.status === 'processing'}}" class="detail-state-description">成片生成后会显示在这里</text>
           </view>
+          <text wx:if="{{previewError && previewError.resultID === item.result_id}}" class="detail-message detail-message--error" aria-live="polite">{{previewError.message}}</text>
           <text wx:if="{{item.status === 'completed' && item.error_message}}" class="detail-message" aria-live="polite">{{item.error_message}}</text>
 
           <template is="output-actions" wx:if="{{(results.length > 1 && item.status === 'completed') || (item.status !== 'completed' && item.playback_url)}}" data="{{item, index}}" />
@@ -174,7 +185,5 @@
   <view wx:if="{{!loading && results.length === 1 && results[0].status === 'completed'}}" class="detail-bottom-bar">
     <template is="output-actions" data="{{item: results[0], index: 0}}" />
   </view>
-
-  <fullscreen-video wx:if="{{previewURL}}" src="{{previewURL}}" bind:close="closeVideoPreview" bind:error="onVideoPreviewError" />
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

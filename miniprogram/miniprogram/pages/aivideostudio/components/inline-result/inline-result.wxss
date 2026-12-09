@@ -54,4 +54,7 @@
 .result-charge { margin: 6rpx 0 12rpx; column-gap: 18rpx; }
 .result-item { margin-top: 12rpx; padding: 12rpx 16rpx; border-radius: 14rpx; background: #fffdf9; }
 .result-item-title { font-size: 26rpx; }
+.result-player-frame { position: relative; margin-top: 12rpx; overflow: hidden; border-radius: 12rpx; background: #29231d; }
+.result-player-frame::before { content: ""; display: block; padding-top: 56.25%; }
+.result-player { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
 .result-cancel { margin-top: 16rpx; }

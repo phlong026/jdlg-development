@@ -94,7 +94,29 @@ page {
 .detail-status-symbol--failed, .detail-status-symbol--uncertain { border-color: #ba836b; color: #8b4c38; }
 
 .detail-play { gap: 12rpx; padding: 0; margin: 0; color: inherit; text-align: center; }
-.detail-play::after, .detail-action::after { border: 0; }
+.detail-play::after, .detail-action::after, .detail-poster-return::after { border: 0; }
+.detail-play[disabled] { background: #eee3d2; }
+.detail-player-canvas { background: #191512; }
+.detail-player { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+.detail-play-loading {
+  position: relative;
+  padding: 10rpx 16rpx;
+  border-radius: 10rpx;
+  background: rgba(39, 29, 20, 0.76);
+  color: #fffaf1;
+  font-size: 24rpx;
+}
+.detail-poster-return {
+  display: table;
+  width: auto;
+  min-height: 64rpx;
+  margin: 4rpx 0 0 auto;
+  padding: 0 12rpx;
+  background: transparent;
+  color: #965a32;
+  font-size: 24rpx;
+  line-height: 64rpx;
+}
 .detail-poster { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
 .detail-play-icon { position: relative; border: 2rpx solid #fffaf1; background: rgba(39, 29, 20, 0.60); }
 .detail-play-icon::before {

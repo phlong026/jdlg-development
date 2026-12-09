@@ -564,6 +564,7 @@ Page({
     this.pauseReferenceVideos();
     const url = String(item.media_url || item.url || '');
     if (!url || typeof wx.createInnerAudioContext !== 'function') { this.setData({ audioPreviewError: '音频暂时无法试听' }); return; }
+    if (this.data.inlinePreviewVisible) this.selectComponent?.('#studio-inline-result')?.closeVideoPreview();
     const player = wx.createInnerAudioContext();
     this._audioPlayer = player;
     this._audioMediaID = id;

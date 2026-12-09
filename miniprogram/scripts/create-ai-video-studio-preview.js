@@ -278,7 +278,7 @@ function getBatch(id) {
   const cost = Number(snapshot.duration || 5) * 10;
   return Promise.resolve({ ...batch, status, snapshot: { ...snapshot, name: batch.name, mode: batch.mode }, charge: { quoted_stones: cost, settled_stones: status === 'completed' ? cost : 0, released_stones: 0 }, results: [result], can_cancel: false });
 }
-function playback() { return Promise.resolve({ url: video }); }
+function playback() { return Promise.resolve({ url: '/assets/fixtures/courtyard-preview-5s.mp4' }); }
 
 module.exports = { ORIGIN: origin, capabilities, getDraft, createDraft, updateDraft, getMedia, quote, createBatch, idempotencyKey, pendingSubmission, listMedia, listPrompts, listDrafts, listBatches, getBatch, playback, polishCapabilities, polishQuote, createPolishTask, getPolishTask, pendingPolish, getPolishSubmission, cancelPolishTask };
 `;

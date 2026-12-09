@@ -19,8 +19,8 @@ const timeText = value => {
 };
 
 Page({
-  data: { loading: true, error: '', batch: null, snapshot: {}, frames: [], createdLabel: '', results: [], statusLabel: '', previewURL: '', adoptingResultID: '', cancelling: false, noteAdoptionOpen: false, adoptionStep: 'project', adoptionProjects: [], adoptionNotes: [], adoptionPositions: [], adoptionPosition: 0, adoptionCursor: '', adoptionLoading: false, adoptionError: '', adoptionProject: null, adoptionTarget: null, adoptionPending: false },
-  onLoad(options) { this._sessionEpoch = (this._sessionEpoch || 0) + 1; this._unloaded = false; this._frameHydration = null; this.id = options.batch_id; this.resultID = options.result_id || ''; this._token = String(wx.getStorageSync('token') || ''); this._visible = true; this.setData({ cancelling: false, adoptingResultID: '', previewURL: '' }); this.load(); },
+  data: { loading: true, error: '', batch: null, snapshot: {}, frames: [], createdLabel: '', results: [], statusLabel: '', players: [], loadingPreviewID: '', previewError: null, adoptingResultID: '', cancelling: false, noteAdoptionOpen: false, adoptionStep: 'project', adoptionProjects: [], adoptionNotes: [], adoptionPositions: [], adoptionPosition: 0, adoptionCursor: '', adoptionLoading: false, adoptionError: '', adoptionProject: null, adoptionTarget: null, adoptionPending: false },
+  onLoad(options) { this._sessionEpoch = (this._sessionEpoch || 0) + 1; this._unloaded = false; this._frameHydration = null; this._playbackAttempt = null; this.id = options.batch_id; this.resultID = options.result_id || ''; this._token = String(wx.getStorageSync('token') || ''); this._visible = true; this.setData({ cancelling: false, adoptingResultID: '', players: [], loadingPreviewID: '', previewError: null }); this.load(); },
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._token) {
@@ -58,7 +58,7 @@ Page({
     const epoch = this._epoch = (this._epoch || 0) + 1;
     if (!this.id) { this.setData({ loading: false, error: '任务标识无效' }); return; }
     const quiet = silent === true;
-    this.setData(quiet ? { error: '' } : { loading: true, error: '' });
+    this.setData(quiet ? { error: '' } : { loading: !this.data.batch, error: '' });
     try {
       const batch = await api.getBatch(this.id);
       if (!this.current(epoch)) return;
@@ -70,6 +70,7 @@ Page({
       });
       const outputs = this.resultID ? (batch.results || []).filter(item => item.result_id === this.resultID) : batch.results || [];
       if (this.resultID && !outputs.length) {
+        this.closeVideoPreview();
         this._frameHydration = null;
         this.setData({ loading: false, batch: null, frames: [], results: [], error: '所选成片已不可用，请返回创作记录' });
         return;
@@ -82,6 +83,8 @@ Page({
           retained: !!item.stable_media_id || ['retained', 'ready', 'completed'].includes(item.retention_status),
         });
       });
+      const previewResultID = this._playbackAttempt?.resultID || this.data.players[0]?.resultID;
+      if (previewResultID && !results.some(item => item.result_id === previewResultID && item.status === 'completed')) this.closeVideoPreview();
       this.setData({ loading: false, batch: Object.assign({}, batch, { charge: batch.charge || {} }), snapshot, results, createdLabel: timeText(batch.created_at), statusLabel: statusText(batch.status) });
       void this.loadFrames(snapshot, !quiet);
     } catch (error) {
@@ -149,32 +152,52 @@ Page({
     finally { if (this.ownsSession(session)) this.setData({ cancelling: false }); }
   },
   async play(event) {
+    const item = this.data.results[Number(event.currentTarget.dataset.index)];
+    if (item?.status !== 'completed' || !item.result_id || this._visible === false || !this.current()) return;
+    const resultID = item.result_id;
+    if (resultID === this._playbackAttempt?.resultID || resultID === this.data.players[0]?.resultID) return;
     const session = this.session();
-    const item = this.data.results[Number(event.currentTarget.dataset.index)], resultID = item && item.result_id;
-    if (!resultID || this._visible === false || !this.current()) return;
-    const attempt = this._playbackAttempt = {};
+    const key = this._playerKey = (this._playerKey || 0) + 1;
+    const attempt = this._playbackAttempt = { resultID };
+    const ownsAttempt = () => this.ownsSession(session) && this._playbackAttempt === attempt && this._visible !== false;
+    this.pauseActiveVideo();
+    this.setData({ players: [], loadingPreviewID: resultID, previewError: null });
     try {
       const value = await api.playback(resultID);
-      if (!this.ownsSession(session) || this._playbackAttempt !== attempt) return;
-      const results = this.data.results.slice(), index = results.findIndex(row => row.result_id === resultID);
+      if (!ownsAttempt()) return;
+      const results = this.data.results.slice();
+      const index = results.findIndex(row => row.result_id === resultID && row.status === 'completed');
       if (index < 0) return;
-      const url = String(value.url || value.playback_url || '');
+      const url = String(value?.url || value?.playback_url || '');
       if (!url) throw new Error('暂未取得播放地址，请重试');
-      const previewURL = url.startsWith('/') ? api.ORIGIN + url : url;
-      results[index] = Object.assign({}, results[index], { playback_url: previewURL });
-      this.setData({ results, previewURL, error: '' });
+      const src = url.startsWith('/') ? api.ORIGIN + url : url;
+      results[index] = Object.assign({}, results[index], { playback_url: src });
+      this.setData({ results, players: [{ key, resultID, src }] });
     } catch (error) {
-      if (this.ownsSession(session) && this._playbackAttempt === attempt) this.setData({ error: error.message || '播放地址获取失败' });
+      if (ownsAttempt()) this.setData({ previewError: { resultID, message: error.message || '播放地址获取失败' } });
+    } finally {
+      if (ownsAttempt()) {
+        this._playbackAttempt = null;
+        this.setData({ loadingPreviewID: '' });
+      }
     }
+  },
+  pauseActiveVideo() {
+    const player = this.data.players[0];
+    if (player && typeof wx.createVideoContext === 'function') wx.createVideoContext('studio-detail-video-' + player.key)?.pause();
   },
   closeVideoPreview() {
     this._playbackAttempt = null;
-    if (this.data.previewURL) this.setData({ previewURL: '' });
+    this.pauseActiveVideo();
+    if (this.data.players.length || this.data.loadingPreviewID || this.data.previewError) {
+      this.setData({ players: [], loadingPreviewID: '', previewError: null });
+    }
   },
-  onVideoPreviewError() {
-    if (!this.data.previewURL || !this.current() || this._visible === false) return;
+  onVideoPreviewError(event) {
+    const player = this.data.players[0];
+    if (!player || !this.current() || this._visible === false || String(player.key) !== String(event.currentTarget.dataset.playerKey)) return;
     this.closeVideoPreview();
-    this.setData({ error: '视频播放失败，请重新打开预览' });
+    this.setData({ previewError: { resultID: player.resultID, message: '视频播放失败，请重新播放' } });
   },
   download(event) {
     const item = this.data.results[Number(event.currentTarget.dataset.index)];

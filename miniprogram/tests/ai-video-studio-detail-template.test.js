@@ -75,16 +75,24 @@ test('原生详情区分排队和失败，不把缺失成片写成成功', t => 
   assert.doesNotMatch(failed, /等待生成结果|取消排队任务|播放视频|undefined 灵石/);
 });
 
-test('详情保留真实视频的回看、采用和全屏入口，登录前不渲染私有任务', t => {
+test('详情仅在选中的结果原位播放，仍显示采用和下载，登录前不渲染私有任务', t => {
   const render = fixture(t);
   if (!render) return;
   const state = {
-    previewURL: 'https://example.test/signed.mp4',
-    results: [{ result_id: 'done-1', status: 'completed', retained: true, status_label: '已完成', playback_url: 'https://example.test/signed.mp4' }],
+    players: [{ key: 2, resultID: 'done-2', src: 'https://example.test/signed.mp4' }],
+    results: [
+      { result_id: 'done-1', status: 'completed', retained: true },
+      { result_id: 'done-2', status: 'completed', retained: true },
+    ],
     noteAdoptionOpen: true, adoptionStep: 'project', adoptionProjects: [{ project_id: 'p1', name: '测试院落项目' }],
   };
   const page = render(state);
-  for (const text of ['fullscreen-video', 'signed.mp4', '保存相册', '用于内容创作', '插入项目笔记', '测试院落项目']) assert.ok(page.includes(text), text);
-  assert.doesNotMatch(page, /wx-video|"bindtap":"retain"/);
+  for (const text of ['wx-video', 'signed.mp4', '返回封面', '保存相册', '用于内容创作', '插入项目笔记', '测试院落项目']) assert.ok(page.includes(text), text);
+  assert.equal((page.match(/"tag":"wx-video"/g) || []).length, 1);
+  assert.match(page, /"showFullscreenBtn":true/);
+  assert.match(page, /"autoplay":true,"controls":true/);
+  assert.match(page, /"objectFit":"contain"/);
+  assert.ok(page.indexOf('第 2 条视频') < page.indexOf('signed.mp4') && page.indexOf('signed.mp4') < page.indexOf('生成参数'));
+  assert.doesNotMatch(page, /fullscreen-video|"bindtap":"retain"/);
   assert.doesNotMatch(render({ ...state, __profileAccessMounted: false }), /庭院漫游|signed.mp4/);
 });

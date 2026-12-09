@@ -148,7 +148,7 @@
     <view wx:if="{{error}}" class="message message-error" aria-live="polite">{{error}}</view>
     <view wx:if="{{notice}}" class="message" aria-live="polite">{{notice}}</view>
     <view id="studio-result-anchor" wx:if="{{inlineBatchId && !inlineResultCollapsed}}" class="section-block result-section">
-      <inline-result batch-id="{{inlineBatchId}}" bind:close="collapseInlineResult" bind:previewchange="onInlinePreviewChange" />
+      <inline-result id="studio-inline-result" batch-id="{{inlineBatchId}}" bind:close="collapseInlineResult" bind:previewchange="onInlinePreviewChange" />
     </view>
 
     <view class="bottom-bar">
