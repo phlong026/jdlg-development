@@ -234,7 +234,7 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 	})
 
 	v1.POST("/wxmsg/push", func(c *gin.Context) {
-		body, err := io.ReadAll(c.Request.Body)
+		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20))
 		if err != nil {
 			log.Printf("[WXMsg] read body err: %v", err)
 			c.JSON(http.StatusBadRequest, gin.H{"ErrCode": 1, "ErrMsg": "invalid request"})
@@ -252,6 +252,10 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 			c.JSON(status, gin.H{"ErrCode": 1, "ErrMsg": "notification not processed"})
 			return
 		}
+		if event == wechatAvatarReviewEvent && deps.ReceiveAvatarReview != nil {
+			c.String(http.StatusOK, "success")
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"ErrCode": 0, "ErrMsg": "ok"})
 	})
 }
@@ -264,7 +268,7 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 //   - 任意校验失败时 err 非空，但 event/outTradeNo/openID 仍尽力填，便于日志定位
 //   - 幂等命中（重复推送）返回 nil 错误，调用方按"已 ack"对待
 func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *config.Config, deps VirtualPayDeps) (event, outTradeNo, openID string, err error) {
-	if !cfg.VirtualPay.Enabled {
+	if !cfg.VirtualPay.Enabled && deps.ReceiveAvatarReview == nil {
 		return "", "", "", errors.New("virtualpay not enabled")
 	}
 
@@ -298,6 +302,17 @@ func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *
 	openID = inner.OpenID
 	if event == "" {
 		return "", outTradeNo, openID, errors.New("push missing Event")
+	}
+
+	// Media callbacks use the same AppID and signature, independent of whether
+	// the Mini Program currently allows virtual payments.
+	if event == wechatAvatarReviewEvent && deps.ReceiveAvatarReview != nil {
+		mediaCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		return event, "", "", deps.ReceiveAvatarReview(mediaCtx, plain)
+	}
+	if !cfg.VirtualPay.Enabled {
+		return "", "", "", errors.New("virtualpay not enabled")
 	}
 
 	// 持久保留已验签的代币通知，到账失败时客户端确认、定时任务均可重试。

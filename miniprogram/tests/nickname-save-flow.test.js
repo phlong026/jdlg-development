@@ -7,7 +7,7 @@ const ts = require('./report-runtime')('typescript');
 
 const root = path.resolve(__dirname, '..');
 
-function loadGuard(extension, { saveFails = false, uploadFails = false, deferUpload = false, deferSave = false, readbackFails = false, required = false, avatar = '', readbackAvatar, readbackID = 101, deferAvatarSave = false, malformedAvatarSave = false } = {}) {
+function loadGuard(extension, { saveFails = false, uploadFails = false, deferUpload = false, deferSave = false, readbackFails = false, required = false, avatar = '', readbackAvatar, readbackID = 101, deferAvatarSave = false, malformedAvatarSave = false, avatarResponse } = {}) {
   let definition;
   const storage = { token: 'test-token', userInfo: { id: 101, username: 'wx_test' } };
   const requests = [], events = [], toasts = [], uploads = [];
@@ -15,9 +15,16 @@ function loadGuard(extension, { saveFails = false, uploadFails = false, deferUpl
   const code = extension === 'ts'
     ? ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText
     : source;
+  const avatarReview = {};
+  let time = 0;
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/utils/avatar-review.js'), 'utf8'), {
+    exports: avatarReview,
+    Date: { now: () => time },
+    setTimeout(callback, delay) { time += delay; callback(); },
+  });
   vm.runInNewContext(code, {
     exports: {},
-    require: name => name.endsWith('profile-validation') ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js')) : name.endsWith('parameter')
+    require: name => name.endsWith('avatar-review') ? avatarReview : name.endsWith('profile-validation') ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js')) : name.endsWith('parameter')
       ? { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) }
       : name.endsWith('deviceFingerprint')
         ? { getCachedDeviceFingerprint: () => 'test-device' }
@@ -37,6 +44,7 @@ function loadGuard(extension, { saveFails = false, uploadFails = false, deferUpl
         if (deferSave && options.url.endsWith('/profile/nickname')) return;
         if (deferAvatarSave && options.url.endsWith('/profile/avatar')) return;
         if (malformedAvatarSave && options.url.endsWith('/profile/avatar')) return options.success({ statusCode: 200 });
+        if (avatarResponse && options.url.endsWith('/profile/avatar')) return options.success(avatarResponse());
         options.success({ statusCode: saveFails ? 500 : 200, data: saveFails ? { code: 500, msg: '保存失败' } : { code: 0 } });
       },
       uploadFile(options) {
@@ -285,4 +293,44 @@ test('昵称通过命名表单字段提交，完成按钮触发表单而不是�
   assert.match(wxml, /<input\b[^>]*name="nickname"[^>]*type="nickname"/);
   assert.match(wxml, /<button\b[^>]*form-type="submit"/);
   assert.match(wxml, /<button\b[^>]*open-type="chooseAvatar"[^>]*disabled="{{uploading \|\| saving}}"/);
+});
+
+test('required profile completion waits across pending avatar review without uploading again', async () => {
+  let status = 202;
+  const fixture = loadGuard('js', {
+    required: true,
+    avatarResponse: () => ({ statusCode: status, data: { code: status === 200 ? 0 : status } }),
+  });
+  fixture.instance.onChooseAvatar({ detail: { avatarUrl: 'wxfile://chosen-avatar' } });
+  await fixture.instance.onConfirm(formEvent('我的昵称'));
+  const avatarRequests = () => fixture.requests.filter(request => request.url.endsWith('/profile/avatar'));
+  const firstAttemptCount = avatarRequests().length;
+  assert.ok(firstAttemptCount > 1);
+  assert.equal(avatarRequests()[0].data.check_only, undefined);
+  assert.ok(avatarRequests().slice(1).every(request => request.data.check_only === true));
+  assert.equal(fixture.events.length, 0);
+  assert.equal(fixture.storage.userInfo.avatar, undefined);
+  assert.ok(fixture.toasts.some(title => /稍后查看/.test(title)));
+
+  status = 200;
+  await fixture.instance.onConfirm(formEvent('我的昵称'));
+  assert.equal(fixture.uploads.length, 1);
+  assert.equal(avatarRequests().length, firstAttemptCount + 1);
+  assert.equal(avatarRequests().at(-1).data.check_only, true);
+  assert.equal(fixture.events[0].name, 'completed');
+  assert.equal(fixture.storage.userInfo.avatar, 'https://cdn.example/avatar.png');
+});
+
+test('a rejected required avatar is discarded and never becomes the visible saved avatar', async () => {
+  const fixture = loadGuard('js', {
+    required: true,
+    avatarResponse: () => ({ statusCode: 422, data: { code: 422, msg: 'provider details' } }),
+  });
+  fixture.instance.onChooseAvatar({ detail: { avatarUrl: 'wxfile://rejected-avatar' } });
+  await fixture.instance.onConfirm(formEvent('我的昵称'));
+  assert.equal(fixture.instance.data.avatarTemp, '');
+  assert.equal(fixture.instance.data.avatarUrl, '');
+  assert.equal(fixture.storage.userInfo.avatar, undefined);
+  assert.equal(fixture.events.length, 0);
+  assert.equal(fixture.toasts.at(-1), '头像图片含违规信息，请更换后重试');
 });
