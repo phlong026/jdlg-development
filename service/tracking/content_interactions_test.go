@@ -401,3 +401,33 @@ func TestContentInteractionChecksEachContentRecordOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestModeratedCommentRevalidatesTargetBeforeWriting(t *testing.T) {
+	svc, scope, content := publishedInteractionFixture(t)
+	moderated := false
+	svc.ModerateComment = func(ctx context.Context, actor int64, text string) error {
+		moderated = true
+		if actor != 11 || text != "正常评论" {
+			t.Fatalf("unexpected moderation input %d %q", actor, text)
+		}
+		// Simulate access changing while WeChat evaluates the text.
+		_, err := svc.Revoke(ctx, scope, content.ID, content.Revision, "审核期间撤回", "moderated-comment-revoke")
+		return err
+	}
+	_, err := svc.AddContentComment(t.Context(), content.ID, content.Version, 11, " 正常评论 ")
+	if !moderated || err == nil {
+		t.Fatalf("comment written after revocation: moderated=%v err=%v", moderated, err)
+	}
+	if err := svc.readTransaction(t.Context(), func(r Repository) error {
+		rows, err := scopedRecords(r, contentCommentKind, RecordQuery{})
+		if err != nil {
+			return err
+		}
+		if len(rows) != 0 {
+			t.Fatalf("unexpected persisted comments: %d", len(rows))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

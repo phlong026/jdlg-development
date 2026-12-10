@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 // pages/ordermanagement/ordermanagement.ts
 const parameter_1 = require("../../utils/parameter");
+const content_moderation_message_1 = require("../../utils/content-moderation-message");
 const virtualpay_1 = require("../../utils/virtualpay");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const order_amount_1 = require("../../utils/order-amount");
@@ -417,7 +418,7 @@ Page({
                             }
                         }
                         else {
-                            reject(new Error(`请求失败: ${res.statusCode}`));
+                            reject(new Error((0, content_moderation_message_1.contentModerationMessage)(res.statusCode) || `请求失败: ${res.statusCode}`));
                         }
                     },
                     fail: reject,
