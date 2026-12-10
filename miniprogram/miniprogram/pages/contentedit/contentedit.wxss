@@ -1116,8 +1116,8 @@ button.video-cover-candidate.selected { border-color: #986b43; background: #fffa
 .video-cover-picker-slider { margin: 0 6rpx; }
 .video-cover-picker-time { display: flex; justify-content: space-between; margin: 0 6rpx; color: #998c80; font-size: 20rpx; }
 
-.video-cover-picker-actions { display: flex; flex: none; gap: 18rpx; padding: 20rpx 28rpx 24rpx; border-top: 1rpx solid #eee8e1; background: #fbfaf7; }
-.video-cover-picker-actions button { height: 80rpx; min-height: 80rpx; margin: 0; border-radius: 14rpx; font-size: 27rpx; }
+.video-cover-picker-actions { display: flex; flex: none; gap: 12rpx; padding: 20rpx 28rpx 24rpx; border-top: 1rpx solid #eee8e1; background: #fbfaf7; }
+.video-cover-picker-actions button { height: 80rpx; min-height: 80rpx; margin: 0; padding: 0 8rpx; border-radius: 14rpx; font-size: 26rpx; }
 .video-cover-picker-library { flex: 1; border: 1rpx solid #d6b58e; background: #fffaf3; color: #745532; }
 .video-cover-picker-confirm { flex: 1; }
 

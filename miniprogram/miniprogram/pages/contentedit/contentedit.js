@@ -682,6 +682,7 @@ Page({
   resetVideoCoverFrames(releaseAll = false) {
     this._videoCoverSource = null;
     this._manualCoverRequest = null;
+    this._videoCoverAlbumRequest = null;
     this._uploadedVideoCover = null;
     if (!this._unloaded) {
       this.setData({ pendingVideoCover: null, videoCoverPicker: null, videoCoverCandidates: null, videoCoverAutoLoading: false,
@@ -787,27 +788,63 @@ Page({
   showVideoCoverSamples(source) {
     const picker = this.data.videoCoverPicker;
     const pending = this.data.pendingVideoCover;
-    const position = pending?.time ?? source.frames.find(frame => frame.recommended)?.time ?? Math.floor(source.duration / 2);
+    const selected = pending?.time === undefined ? null : pending;
+    const position = selected?.time ?? source.frames.find(frame => frame.recommended)?.time ?? Math.floor(source.duration / 2);
     this.setData({ videoCoverPicker: { ...picker, frames: source.frames, duration: source.duration, position,
       positionLabel: videoCoverTimeLabel(position), preview: pending?.path || this.data.videoCoverPath,
-      selected: pending, canConfirm: !!pending, loading: false, error: '' } });
+      selected, canConfirm: !!selected, loading: false, error: '' } });
   },
   openVideoCoverPicker() {
-    if (!this.data.context?.video_cover_frames) return this.openCoverPicker();
     if (this.data.busy || this.data.serverReadOnly || this.data.documentReadOnly || this.data.legacyReadOnly
       || !this.videoCoverSourceID() || !this.prepareInlineEditorMutation()) return;
+    const canExtractFrames = !!this.data.context?.video_cover_frames;
     this.updateVideoCoverPath();
-    this.setData({ videoCoverPicker: { mode: 'candidates', preview: this.data.videoCoverPath, frames: [], loading: true,
+    this.setData({ videoCoverPicker: { mode: 'candidates', preview: this.data.videoCoverPath, frames: [], loading: canExtractFrames,
       seeking: false, error: '', canConfirm: false, position: 0, duration: 0, positionLabel: videoCoverTimeLabel(0) } });
-    return this.loadVideoCoverCandidates();
+    if (canExtractFrames) return this.loadVideoCoverCandidates();
   },
   closeVideoCoverPicker() {
     this._manualCoverRequest = null;
+    this._videoCoverAlbumRequest = null;
     if (!this.data.videoCoverPicker) return;
     this.setData({ videoCoverPicker: null });
     this.pruneVideoCoverFiles();
   },
   chooseVideoCoverImage() { this.closeVideoCoverPicker(); this.openCoverPicker(); },
+  chooseVideoCoverFromAlbum() {
+    const video = this.videoCoverSourceID(), token = this._token;
+    if (!video || !this.sameSaveAccount(token) || this._videoCoverAlbumRequest || this.data.busy
+      || this.data.serverReadOnly || this.data.documentReadOnly || this.data.legacyReadOnly) return;
+    if (!this.data.context?.media_upload_configured) { wx.showToast({ title: '媒体上传尚未配置', icon: 'none' }); return; }
+    if (!this.data.owner_id || !this.data.rights) { wx.showToast({ title: '请先确认内容归属和素材来源', icon: 'none' }); return; }
+    if (!this.prepareInlineEditorMutation()) return;
+
+    // 系统相册会触发 onShow，校验草稿身份而不是页面读取代次。
+    const request = { id: this.data.id, owner: this.data.owner_id, rights: this.data.rights };
+    this._videoCoverAlbumRequest = request;
+    const finish = () => {
+      if (this._videoCoverAlbumRequest !== request) return false;
+      this._videoCoverAlbumRequest = null;
+      return this.sameSaveAccount(token) && !this.data.busy && !this.data.serverReadOnly
+        && request.id === this.data.id && request.owner === this.data.owner_id && request.rights === this.data.rights
+        && video === this.videoCoverSourceID();
+    };
+    wx.chooseMedia({
+      count: 1, mediaType: ['image'], sourceType: ['album'], sizeType: ['compressed'],
+      success: result => {
+        if (!finish()) return;
+        const path = result.tempFiles?.[0]?.tempFilePath;
+        if (!path) { wx.showToast({ title: '未能读取图片，请重新选择', icon: 'none' }); return; }
+        this.stageVideoCover(video, { path });
+        this.closeVideoCoverPicker();
+      },
+      fail: error => {
+        if (finish() && !String(error?.errMsg || '').toLowerCase().includes('cancel')) {
+          wx.showToast({ title: '无法读取相册，请检查权限后重试', icon: 'none' });
+        }
+      },
+    });
+  },
   reloadVideoCoverCandidates() {
     if (this.data.busy || this.data.serverReadOnly) return;
     return this.loadVideoCoverCandidates(!this.data.id && !this.data.cover_media_id, true);
@@ -850,7 +887,7 @@ Page({
     if (!frame) return;
     if (frame.loadFailed) return this.reloadVideoCoverCandidates();
     if (inline === true || inline === 'true') {
-      if (this.prepareInlineEditorMutation()) this.applyVideoCoverFrame(source, frame);
+      if (this.prepareInlineEditorMutation()) this.stageVideoCover(source.id, frame);
     } else if (this.data.videoCoverPicker) {
       this.useVideoCoverPreview(this.data.videoCoverPicker, frame);
     }
@@ -890,12 +927,12 @@ Page({
     const picker = this.data.videoCoverPicker;
     const source = this._videoCoverSource;
     if (!picker?.canConfirm || picker.seeking || !picker.selected || !this.currentVideoCoverSource(source)) return;
-    this.applyVideoCoverFrame(source, picker.selected);
+    this.stageVideoCover(source.id, picker.selected);
     this.closeVideoCoverPicker();
   },
-  applyVideoCoverFrame(source, frame) {
+  stageVideoCover(video, selection) {
     const previous = this.data.pendingVideoCover;
-    const pending = previous?.path === frame.path ? previous : { ...frame, video: source.id };
+    const pending = previous?.path === selection.path ? previous : { ...selection, video };
     this.setData({ pendingVideoCover: pending, videoCoverAutoLoading: false, preview: null, notice: '封面已选择，请保存' });
     this.updateVideoCoverPath();
     this.pruneVideoCoverFiles();
@@ -2139,7 +2176,7 @@ Page({
       if (pending?.video && pending.video === this.videoCoverSourceID()) {
         cover = this._uploadedVideoCover?.path === pending.path && this._uploadedVideoCover.rights === input.draft.rights
           ? this._uploadedVideoCover.asset
-          : await api.uploadWorkbenchMedia(pending.path, 'image', operation.owner, input.draft.rights, '视频封面.jpg');
+          : await api.uploadWorkbenchMedia(pending.path, 'image', operation.owner, input.draft.rights, pending.time === undefined ? undefined : '视频封面.jpg');
         if (!current() || this.data.pendingVideoCover?.path !== pending.path || this.data.rights !== input.draft.rights) return null;
         if (!cover?.media_id) throw new Error('封面上传失败，请重试');
         this._uploadedVideoCover = { path: pending.path, rights: input.draft.rights, asset: cover };
