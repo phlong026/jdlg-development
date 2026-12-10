@@ -290,6 +290,8 @@ AI_VIDEO_MODEL=veo-3.1-landscape-fast-fl
 
 生图兼容 provider code 继续使用 `gpt-image-2-vip`，实际请求网关和模型由 `LAOZHANG_IMAGE_BASE_URL` 与 `LAOZHANG_IMAGE_MODEL` 决定；未配置或仅包含空白时使用上述默认值。数据库中的历史 Gemini 生图模板仍会经过兼容转换，后台修改普通生图地址不会覆盖这两项环境变量。修改后需重启 Go 服务生效。
 
+甲地灵光生产部署在 `service/bin/.env` 中设置 `LAOZHANG_API_KEY`。同一启动文件通过 `export AGENT_PROVIDER_KEY_LAOZHANG="$LAOZHANG_API_KEY"` 给智能体提供环境变量别名。智能体配置保存 `env:AGENT_PROVIDER_KEY_LAOZHANG` 引用，生图和聊天配置的 `api_key` 留空。更新 Key 后重新加载启动环境并重启 API。
+
 线上将 `LAOZHANG_IMAGE_MODEL` 设为 `gpt-image-2.6-web`。老张绘图主链失败时依次尝试 `gpt-image-2.5-sunburst-vip`、Gemini 3 Pro Image 和 Seedream 4.5。2.6 Web 成功出图按老张公开价为 0.03 美元/张，原生细节约 2K，4K 输出由约 2K 放大。[老张 GPT Image 2.6 文档](https://docs.laozhang.ai/en/api-capabilities/gpt-image-2-6)
 
 图生图的「跟随原图」请求使用 `canvas: "source"`。普通 `/ai/draw` 将 `original_image_url`、`source_width`、`source_height` 放在 `payload` 内。综合设计、亲子设计、乡村别墅和建筑换新使用顶层 `canvas` 与尺寸字段，后端从原有图片字段选出主图。首张用户上传的参考图可作为海报、文创和亲子模式的主图。宽高为主图按正确方向显示的整数像素尺寸。通用手动比例继续使用 `16:9`、`1:1`、`9:16`。

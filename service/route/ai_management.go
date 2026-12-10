@@ -11,11 +11,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"service/config"
 	"service/model"
-	"strings"
 )
 
 // AIPricingRequest AI计费配置请求
@@ -156,18 +159,20 @@ func lookupAIAPIConfig(m *model.AIAPIConfigModel, id int64, taskType, providerCo
 	return nil, nil
 }
 
-// probeAIEndpoint 向配置的接口地址发一个最小 POST 并按响应分类。
-// 无论 2xx/4xx/5xx，只要拿到 HTTP 响应就证明"地址与 TLS 正确"；401/403 说明
-// 地址对但密钥/鉴权方式配置有误——这正是测试要抓的东西。
-func probeAIEndpoint(ctx context.Context, config *model.AIAPIConfig) aiConfigTestResult {
+func newAIAPIConfigProbeRequest(ctx context.Context, config *model.AIAPIConfig) (*http.Request, error) {
 	payload := []byte(`{}`)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, config.APIEndpoint, bytes.NewReader(payload))
 	if err != nil {
-		return aiConfigTestResult{Category: "network_error", Message: "构造请求失败: " + err.Error()}
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	// 与真实调用一致的鉴权头注入（api_key_location）
+	if key := adminLaoZhangEnvKey(config.APIEndpoint); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+		return req, nil
+	}
+
+	// 其他供应商沿用配置的鉴权方式。
 	key := config.APIKey
 	switch config.APIKeyLocation {
 	case "header_bearer":
@@ -180,6 +185,18 @@ func probeAIEndpoint(ctx context.Context, config *model.AIAPIConfig) aiConfigTes
 		req.URL.RawQuery = q.Encode()
 	case "body":
 		// 空 JSON 探测即可，不注入（body 模式的真实模板各供应商不同）
+	}
+
+	return req, nil
+}
+
+// probeAIEndpoint 向配置的接口地址发一个最小 POST 并按响应分类。
+// 无论 2xx/4xx/5xx，只要拿到 HTTP 响应就证明"地址与 TLS 正确"；401/403 说明
+// 地址对但密钥/鉴权方式配置有误——这正是测试要抓的东西。
+func probeAIEndpoint(ctx context.Context, config *model.AIAPIConfig) aiConfigTestResult {
+	req, err := newAIAPIConfigProbeRequest(ctx, config)
+	if err != nil {
+		return aiConfigTestResult{Category: "network_error", Message: "构造请求失败: " + err.Error()}
 	}
 
 	// 禁止跟随重定向：公网端点可 302 到内网/http 地址，跟随会绕过 endpoint 校验
@@ -211,6 +228,17 @@ func probeAIEndpoint(ctx context.Context, config *model.AIAPIConfig) aiConfigTes
 	default:
 		return aiConfigTestResult{HTTPStatus: resp.StatusCode, Category: "server_error", Message: fmt.Sprintf("对端服务错误（HTTP %d）：稍后重试或检查供应商状态", resp.StatusCode)}
 	}
+}
+
+func adminLaoZhangEnvKey(endpoint string) string {
+	return config.LaoZhangEnvKey(endpoint, os.Getenv("LAOZHANG_API_KEY"))
+}
+
+func aiAPIConfigKeyDisplay(config *model.AIAPIConfig) (string, bool) {
+	if adminLaoZhangEnvKey(config.APIEndpoint) != "" {
+		return "", true
+	}
+	return model.MaskAPIKey(config.APIKey), config.APIKey != ""
 }
 
 func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricingModel, apiConfigModel *model.AIAPIConfigModel, pricingVersionModel *model.AIPricingVersionModel) {
@@ -330,6 +358,7 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 					json.Unmarshal([]byte(config.BodyTemplate), &bodyTemplate)
 				}
 
+				maskedKey, keyConfigured := aiAPIConfigKeyDisplay(config)
 				configsWithParsedJSON = append(configsWithParsedJSON, gin.H{
 					"id":                         config.ID,
 					"task_type":                  config.TaskType,
@@ -339,9 +368,9 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 					"is_active":                  config.IsActive,
 					"api_endpoint":               config.APIEndpoint,
 					"method":                     config.Method,
-					// 密钥只返回掩码与是否已配置，明文进出浏览器会被内存/缓存/截屏带出
-					"api_key":                    model.MaskAPIKey(config.APIKey),
-					"api_key_configured":         config.APIKey != "",
+					// 环境变量凭据只返回配置状态。
+					"api_key":                    maskedKey,
+					"api_key_configured":         keyConfigured,
 					"api_key_location":           config.APIKeyLocation,
 					"api_key_name":               config.APIKeyName,
 					"headers":                    headers,
@@ -425,6 +454,12 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 				return
 			}
 
+			useEnvKey := adminLaoZhangEnvKey(req.APIEndpoint) != ""
+			if useEnvKey {
+				req.APIKey = ""
+				req.APIKeyLocation = "header_bearer"
+				req.APIKeyName = "Authorization"
+			}
 			if req.APIKeyLocation == "" {
 				req.APIKeyLocation = "none"
 			}
@@ -491,7 +526,7 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 
 			// 空密钥不覆盖：列表接口只返回掩码，前端编辑时留空表示"保持原密钥不变"，
 			// 此处回填数据库中的原值，避免掩码或空串被写回配置
-			if strings.TrimSpace(req.APIKey) == "" {
+			if !useEnvKey && strings.TrimSpace(req.APIKey) == "" {
 				existing, err := apiConfigModel.GetExistingAPIKey(req.ID, req.TaskType, req.ProviderCode)
 				if err != nil {
 					c.JSON(http.StatusInternalServerError, gin.H{

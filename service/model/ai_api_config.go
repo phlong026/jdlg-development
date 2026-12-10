@@ -428,9 +428,8 @@ func addUniqueIndexIfNotExists(db *sql.DB, indexName string, ddl string) {
 	}
 }
 
-// InitDefaultConfigs 初始化默认AI API配置（如果不存在则插入）
-// 这里使用各供应商的环境变量 API Key（为空时保留空值，运行时仍会再次读取环境配置）
-func (m *AIAPIConfigModel) InitDefaultConfigs(laoZhangKey string, toAPIsKey string) error {
+// InitDefaultConfigs 初始化默认 AI API 配置。老张凭据在运行时从部署环境读取。
+func (m *AIAPIConfigModel) InitDefaultConfigs(toAPIsKey string) error {
 	// 默认配置列表
 	defaultConfigs := []AIAPIConfig{
 		{
@@ -441,7 +440,6 @@ func (m *AIAPIConfigModel) InitDefaultConfigs(laoZhangKey string, toAPIsKey stri
 			IsActive:                 true,
 			APIEndpoint:              "https://api2.laozhang.ai/v1/images/generations",
 			Method:                   "POST",
-			APIKey:                   laoZhangKey,
 			APIKeyLocation:           "header_bearer",
 			APIKeyName:               "Authorization",
 			Headers:                  `{"Content-Type": "application/json"}`,
@@ -471,7 +469,6 @@ func (m *AIAPIConfigModel) InitDefaultConfigs(laoZhangKey string, toAPIsKey stri
 			IsActive:                 true,
 			APIEndpoint:              "https://api.laozhang.ai/v1/chat/completions",
 			Method:                   "POST",
-			APIKey:                   laoZhangKey,
 			APIKeyLocation:           "header_bearer",
 			APIKeyName:               "Authorization",
 			Headers:                  `{"Content-Type": "application/json"}`,

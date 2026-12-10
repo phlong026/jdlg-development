@@ -678,6 +678,15 @@ func (p *AITaskProcessor) normalizeRuntimeAIConfigData(apiConfigData *AIAPIConfi
 	if apiConfigData == nil {
 		return nil
 	}
+	if taskType == "ai_chat" && p.cfg != nil {
+		if key := config.LaoZhangEnvKey(apiConfigData.APIEndpoint, p.cfg.AI.LaoZhangAPIKey); key != "" {
+			cloned := *apiConfigData
+			cloned.APIKey = key
+			cloned.APIKeyLocation = "header_bearer"
+			cloned.APIKeyName = "Authorization"
+			return &cloned
+		}
+	}
 	if taskType != "ai_draw" {
 		return apiConfigData
 	}

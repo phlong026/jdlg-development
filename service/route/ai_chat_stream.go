@@ -168,6 +168,9 @@ func serveChatStream(c *gin.Context, req ChatStreamRequest, codeSession *model.C
 		return
 	}
 	endpoint, apiKey := provider.endpoint, provider.apiKey
+	if provider.usesEnvKey {
+		apiKeyLocation, apiKeyName = "header_bearer", "Authorization"
+	}
 
 	if apiKey == "" {
 		if pricing.Stones > 0 {

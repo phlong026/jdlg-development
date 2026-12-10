@@ -18,6 +18,7 @@ func TestChatStreamProviderFollowsEffectiveConfiguration(t *testing.T) {
 		{"environment fallback", nil, "", "ark-test", "ark", false, arkBaseURL + "/responses", "ark-test"},
 		{"empty database keeps environment", &model.AIAPIConfig{}, "", "ark-test", "ark", false, arkBaseURL + "/responses", "ark-test"},
 		{"database default with no environment key", &model.AIAPIConfig{ProviderCode: "default", ProtocolType: "chat_sync", APIEndpoint: laozhangChatBaseURL + "/chat/completions", APIKey: "db-test"}, "", "", "laozhang", true, laozhangChatBaseURL + "/chat/completions", "db-test"},
+		{"official endpoint prefers environment key", &model.AIAPIConfig{APIEndpoint: laozhangChatBaseURL + "/chat/completions", APIKey: "db-test"}, "lao-test", "ark-test", "laozhang", true, laozhangChatBaseURL + "/chat/completions", "lao-test"},
 		{"database primary overrides ark environment", &model.AIAPIConfig{APIEndpoint: laozhangChatBaseURL + "/chat/completions", APIKey: "db-test"}, "", "ark-test", "laozhang", true, laozhangChatBaseURL + "/chat/completions", "db-test"},
 		{"database ark overrides primary environment", &model.AIAPIConfig{APIEndpoint: arkBaseURL + "/responses"}, "lao-test", "ark-test", "ark", false, arkBaseURL + "/responses", "ark-test"},
 		{"never use ark credential for primary", &model.AIAPIConfig{APIEndpoint: laozhangChatBaseURL + "/chat/completions"}, "", "ark-test", "laozhang", true, laozhangChatBaseURL + "/chat/completions", ""},
