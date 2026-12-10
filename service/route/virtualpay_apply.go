@@ -42,6 +42,7 @@ type VirtualPayDeps struct {
 	// inject deterministic fakes without replacing package globals.
 	SubmitVirtualPayRefund func(context.Context, string, virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error)
 	GetAccessToken         func(appID, appSecret string) (string, error)
+	ReceiveAvatarReview    func(context.Context, []byte) error
 	QueryVirtualPayOrder   func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error)
 }
 
