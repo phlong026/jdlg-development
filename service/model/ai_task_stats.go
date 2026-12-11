@@ -12,8 +12,8 @@ import (
 // processor 的健康检查创建、总览页的活动告警查询共用，保证读写一致。
 const SupportTicketSourceTypeAIProviderAlert = "ai_provider_alert"
 
-// ───────────────────────── 模型单价（成本估算的唯一数据源） ─────────────────────────
-// processor 结算落库、总览/定价页估算共用这一份；按模型名前缀匹配。
+// ───────────────────────── 模型单价（按模型汇总时使用的人民币估值） ─────────────────────────
+// 按模型名前缀匹配。新生图按请求规格估算，实扣只认逐笔对账记录。
 // 单价为供应商账单的量级估算（元/张），调价时同步更新这里并注明日期。
 var aiModelUnitCostYuan = []struct {
 	prefix string
@@ -23,6 +23,10 @@ var aiModelUnitCostYuan = []struct {
 	// 2026-11 老张两款按次模型均为 $0.03/张，沿用既有 VIP 的折算口径。
 	{config.LaoZhangWebImageModel, 0.20},
 	{config.LaoZhangVIPFallbackImageModel, 0.20},
+	{"gpt-image-2.6-sunburst", 0.20},
+	{"gemini-nano-banana-2.1", 0.30},
+	{"gemini-nano-banana-3", 0.23},
+	{"seedream-5-5-261028", 0.23},
 	{"gemini-3-pro-image-preview", 0.12},
 	{"seedream-4", 0.10},
 	{"gemini-3.1-flash-image-preview", 0.05},
