@@ -1,13 +1,18 @@
 import { reportPageLoadError } from '../utils/pageLoadError';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { getAIOverview, getAIOpsSettings, getAIPricingOpsList, getAIPricingVersions, saveAIOpsSettings, type AIOpsSettings, type AIPricingOpsItem, type AIPricingVersion, type AIOverviewData } from '../api/aiOverview';
+import { getAIOverview, getAIOpsSettings, getAIPricingOpsList, getAIPricingVersions, saveAIOpsSettings, type AIOpsSettings, type AIImageRoute, type AIPricingOpsItem, type AIPricingVersion, type AIOverviewData } from '../api/aiOverview';
 import { getAIAPIConfigList, saveAIAPIConfig, saveAIPricing, testAIAPIConfig, type AIAPIConfig, type AIAPIConfigTestResult } from '../api/ai';
 import './aiPricing.scss';
 import PageTitle from '../component/PageTitle';
 
 const formatPercent = (value: number, digits = 1) => `${(value * 100).toFixed(digits)}%`;
 const formatYuan = (value: number) => `¥${value.toFixed(2)}`;
+
+const imageRouteTitle = (route: AIImageRoute) => {
+    if (!route.agent) return `普通生图 ${route.quality}`;
+    return route.quality === '4K' ? '智能体 4K 服务端指定' : '智能体 2K 默认';
+};
 
 const protocolLabels: Record<string, string> = {
     openai_image_sync: '同步返回（OpenAI Image）',
@@ -308,7 +313,8 @@ const AIPricing: React.FC = () => {
     };
 
     const suppliers = overview?.suppliers ?? [];
-    const chain = overview?.chain ?? [];
+    const imageRoutes = overview?.image_routes ?? [];
+    const imageSpend = overview?.image_spend_7d;
     const lowMarginRows = useMemo(() => pricingList.filter((item) => item.usage_7d > 0 && item.margin_rate < 0.3), [pricingList]);
 
     /** 启用/停用切换：复用保存接口，密钥留空由后端回填原值；切换只影响新任务，停用后执行链路回落到内置配置 */
@@ -417,8 +423,8 @@ const AIPricing: React.FC = () => {
             ) : (
                 <>
                     <div className="aip-notice">
-                        本页面向<b>技术人员</b>（协议、请求模板、密钥）。降级顺序由后端执行链路决定，本页只读展示健康度与承接量；
-                        调整降级顺序需修改服务端配置并发版。协议与模板的完整表单在「AI 配置（旧版）」（⌘K 可达）。
+                        本页面面向<b>技术人员</b>，展示当前生图路由与近 7 日执行记录。超时、断开和未落盘结果先对账，不会自动按旧顺序重发。
+                        协议与模板的完整表单在「AI 配置（旧版）」（⌘K 可达）。
                     </div>
 
                     <section className="section-card aip-card">
@@ -483,23 +489,27 @@ const AIPricing: React.FC = () => {
                     </section>
 
                     <section className="section-card aip-card">
-                        <div className="aip-card-head"><h3>生图降级链（只读展示）</h3></div>
-                        <div className="aip-chain">
-                            {chain.map((node, index) => (
-                                <React.Fragment key={node.model}>
-                                    {index > 0 ? <span className="aip-chain-arrow">→</span> : null}
-                                    <span className="aip-chain-node">
-                                        <b>{node.provider_name}</b>
-                                        <small>{node.protocol_label}</small>
-                                    </span>
-                                </React.Fragment>
+                        <div className="aip-card-head"><h3>生图路线（当前只读）</h3></div>
+                        {imageRoutes.length ? <div className="aip-route-grid">
+                            {imageRoutes.map((route) => (
+                                <div key={`${route.agent}-${route.quality}`} className="aip-route-card">
+                                    <h4>{imageRouteTitle(route)}</h4>
+                                    <div><span>主模型</span><b>{route.primary}</b></div>
+                                    <div><span>次模型</span><b>{route.secondary || '不自动切换'}</b></div>
+                                    <div><span>手工备选</span><b>{route.manual || '人工对账后补图'}</b></div>
+                                    {route.rollout_percent != null && route.rollout_percent < 100 && route.legacy_model ? <div><span>灰度比例</span><b>{route.rollout_percent}% 新路线，{100 - route.rollout_percent}% 使用 {route.legacy_model}</b></div> : null}
+                                </div>
                             ))}
-                            <span className="aip-chain-note">主力失败自动切换备用；近 7 日各节点承接量见下方卡片</span>
-                        </div>
-                        {overview?.chain_suggestion ? (
-                            <div className={`aip-suggestion ${overview.chain_suggestion.suggested ? 'on' : ''}`}>
-                                <b>{overview.chain_suggestion.suggested ? '⚙ 调序建议' : '调序检查'}</b>
-                                <span>{overview.chain_suggestion.reason}</span>
+                        </div> : <div className="aip-empty">当前未返回生图路线</div>}
+                        <div className="aip-foot-note">只有服务端已确认未计费的失败才会改走次模型。手工备选不会自动提交。</div>
+                        {imageSpend ? (
+                            <div className="aip-spend-note">
+                                近 7 日上游尝试 {imageSpend.attempts} 次，已交付 {imageSpend.delivered} 张，待确认结果 {imageSpend.pending} 次，未对账 {Math.max(0, imageSpend.attempts - imageSpend.reconciled)} 次，已退 {imageSpend.refunded_stones} 灵石。
+                                {imageSpend.reconciled >= imageSpend.attempts && imageSpend.attempts > 0 && imageSpend.actual_usd != null
+                                    ? ` 实扣合计 $${imageSpend.actual_usd.toFixed(2)}，每交付张 $${(imageSpend.delivered > 0 ? imageSpend.actual_usd / imageSpend.delivered : 0).toFixed(4)}。`
+                                    : imageSpend.actual_usd == null
+                                        ? ` 尚无逐笔实扣对账，内部估算 $${imageSpend.estimated_usd.toFixed(2)}。`
+                                        : ` 已核 ${imageSpend.reconciled}/${imageSpend.attempts} 笔，已核实金额 $${imageSpend.actual_usd.toFixed(2)}，内部估算 $${imageSpend.estimated_usd.toFixed(2)}。`}
                             </div>
                         ) : null}
                     </section>
@@ -509,16 +519,16 @@ const AIPricing: React.FC = () => {
                             <div key={`${supplier.role}-${supplier.model}`} className={`aip-prov-card ${supplier.role === 'primary' ? 'primary' : ''} ${supplier.alerting ? 'alerting' : ''}`}>
                                 <div className="aip-prov-tags">
                                     <span className={`aip-prov-tag ${supplier.role === 'primary' ? 'main' : ''}`}>
-                                        {supplier.role === 'primary' ? '主力' : supplier.role === 'fallback_1' ? '备用 1' : supplier.role === 'fallback_2' ? '备用 2' : supplier.role === 'fallback_3' ? '备用 3' : '历史/其他'}
+                                        {supplier.role === 'primary' ? '主模型' : supplier.role === 'fallback_1' ? '次模型' : supplier.role === 'fallback_2' || supplier.role === 'fallback_3' ? '手工备选' : '历史/其他'}
                                     </span>
                                     {supplier.alerting ? <span className="aip-prov-tag alert">近1小时失败率超标</span> : null}
                                 </div>
                                 <h4>{supplier.provider_name || supplier.model}<small>{supplier.protocol_label}</small></h4>
                                 <div className="aip-prov-stats">
-                                    <div><span>7日调用</span><b>{supplier.total_7d.toLocaleString()}</b></div>
+                                    <div><span>7日任务数</span><b>{supplier.total_7d.toLocaleString()}</b></div>
                                     <div><span>失败率</span><b className={supplier.failed_rate_7d >= 0.1 ? 'bad' : supplier.failed_rate_7d >= 0.05 ? 'mid' : 'good'}>{formatPercent(supplier.failed_rate_7d)}</b></div>
                                     <div><span>平均耗时</span><b>{supplier.avg_seconds_7d > 0 ? `${supplier.avg_seconds_7d.toFixed(1)}s` : '—'}</b></div>
-                                    <div><span>估算成本</span><b>{formatYuan(supplier.cost_yuan_per_unit)}/张</b></div>
+                                    <div><span>内部估算</span><b>{formatYuan(supplier.cost_yuan_per_unit)}/张</b></div>
                                 </div>
                                 {supplier.note ? <div className="aip-prov-note">{supplier.note}</div> : null}
                             </div>

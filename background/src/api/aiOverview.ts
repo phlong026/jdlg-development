@@ -83,6 +83,30 @@ export interface AIOverviewAlert {
     created_at: string;
 }
 
+/** 当前生图路线由服务端返回，运营页不再复制默认降级顺序。 */
+export interface AIImageRoute {
+    quality: '2K' | '4K';
+    primary: string;
+    secondary: string;
+    manual: string;
+    agent: boolean;
+    rollout_percent?: number;
+    legacy_model?: string;
+}
+
+/**
+ * 供应商调用结果汇总。actual_usd 仅在已能逐笔对账时出现，避免把内部估值当成实际扣费。
+ */
+export interface AIImageSpend {
+    attempts: number;
+    delivered: number;
+    pending: number;
+    reconciled: number;
+    refunded_stones: number;
+    estimated_usd: number;
+    actual_usd?: number | null;
+}
+
 export interface AIOverviewData {
     kpi: {
         today: AIOverviewKPI;
@@ -96,6 +120,8 @@ export interface AIOverviewData {
     video_7d: { total: number; failed: number; segments: number; stones: number; cost_yuan: number };
     suppliers: AIOverviewSupplier[];
     chain: AIOverviewChainNode[];
+    image_routes?: AIImageRoute[];
+    image_spend_7d?: AIImageSpend;
     fallback_out_7d: number;
     fail_reasons: AIOverviewFailReason[];
     tools_top: AIOverviewToolTop[];

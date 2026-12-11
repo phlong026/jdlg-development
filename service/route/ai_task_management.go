@@ -9,7 +9,6 @@ import (
 
     "github.com/gin-gonic/gin"
 
-    "service/function"
     "service/model"
 )
 
@@ -154,11 +153,18 @@ func RegisterAITaskManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPr
             c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "任务不存在"})
             return
         }
+        attempts, err := taskModel.ImageAttempts(c.Request.Context(), task.TaskNo)
+        if err != nil {
+            c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取图片派发记录失败"})
+            return
+        }
         resolvedModel := task.GetResolvedModel()
         resolvedAPIEndpoint := task.GetResolvedAPIEndpoint()
         c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{
             "id": task.ID,
             "type": "image",
+            "image_attempts": attempts,
+            "image_retry_blocked": strings.HasPrefix(task.TaskNo, "agt_") || model.ImageRetryBlocked(attempts),
             "task_no": task.TaskNo,
             "user_id": task.UserID,
             "scene": task.Scene,
@@ -273,24 +279,25 @@ func RegisterAITaskManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPr
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "造价文档任务不支持在此重试（走专用流水线），请转工单人工处理"})
 			return
 		}
-		retryTask := &model.AITask{
-			TaskNo:         function.GenerateTaskNo(),
-			UserID:         task.UserID,
-			ToolID:         task.ToolID,
-			Scene:          task.Scene,
-			RequestPayload: task.RequestPayload,
-			Status:         "pending",
-			StonesUsed:     0,
+		attempts, err := taskModel.ImageAttempts(c.Request.Context(), task.TaskNo)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取生图对账记录失败，未重新执行"})
+			return
 		}
-		if err := taskModel.Create(retryTask); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "创建重试任务失败: " + err.Error()})
+		if model.ImageRetryBlocked(attempts) {
+			c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "该任务可能已产生上游费用或已交付图片，请先核账，禁止整单重发"})
+			return
+		}
+		retryTask, err := taskModel.CreateImageCompensation(task)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "创建补偿任务失败"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{
 			"new_task_id": retryTask.ID,
 			"new_task_no": retryTask.TaskNo,
 			"retry_of":    task.TaskNo,
-			"note":        "重试任务已入队，按当前启用配置执行，不重复扣费",
+			"note":        "同一原任务只创建一份补偿任务，不扣用户灵石，上游可能收取新的生成费用",
 		}})
 	})
 

@@ -216,6 +216,36 @@
 .aip-chain-arrow { color: var(--admin-text-muted); }
 .aip-chain-note { font-size: var(--admin-font-caption); }
 
+.aip-route-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+
+    @media (max-width: 1100px) { grid-template-columns: 1fr; }
+}
+
+.aip-route-card {
+    border: 1px solid var(--admin-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: var(--admin-surface-muted);
+
+    h4 { margin: 0 0 8px; font-size: var(--admin-font-body); color: var(--admin-text); }
+    > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px; padding: 3px 0; }
+    span { font-size: var(--admin-font-caption); color: var(--admin-text-muted); }
+    b { font-size: var(--admin-font-caption); color: var(--admin-text); overflow-wrap: anywhere; }
+}
+
+.aip-spend-note {
+    margin-top: 10px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--admin-surface-muted);
+    color: var(--admin-text-muted);
+    font-size: var(--admin-font-caption);
+    line-height: 1.6;
+}
+
 /* ───────── 供应商卡 ───────── */
 .aip-prov-grid {
     display: grid;
