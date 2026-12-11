@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	watermarkFace     font.Face
+	watermarkFont     *opentype.Font
 	watermarkFaceOnce sync.Once
 	watermarkLogo     image.Image
 	watermarkLogoOnce sync.Once
@@ -38,7 +38,6 @@ var (
 
 // loadWatermarkFace 尝试加载支持中文的 TTF，失败则返回 nil（将用 basicfont 兜底）
 func loadWatermarkFace() font.Face {
-	var face font.Face
 	watermarkFaceOnce.Do(func() {
 		// 支持 TTF 与 OTF（思源黑体等多为 OTF）
 		// 优先从可执行文件同目录查找，便于打包部署（exe 与 fonts 文件夹放一起即可）
@@ -73,19 +72,19 @@ func loadWatermarkFace() font.Face {
 			log.Printf("[watermark] 解析字体失败 %s: %v", loadedPath, err)
 			return
 		}
-		face, err = opentype.NewFace(parsed, &opentype.FaceOptions{
-			Size:    watermarkFontSize,
-			DPI:     72,
-			Hinting: font.HintingFull,
-		})
-		if err != nil {
-			log.Printf("[watermark] NewFace 失败: %v", err)
-			return
-		}
-		watermarkFace = face
+		watermarkFont = parsed
 		log.Printf("[watermark] 已加载字体 %s，字号 %d", loadedPath, watermarkFontSize)
 	})
-	return watermarkFace
+	if watermarkFont == nil {
+		return nil
+	}
+	// Each concurrently saved image needs its own glyph rasterizer.
+	face, err := opentype.NewFace(watermarkFont, &opentype.FaceOptions{Size: watermarkFontSize, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		log.Printf("[watermark] NewFace 失败: %v", err)
+		return nil
+	}
+	return face
 }
 
 // loadWatermarkLogo 从 assets/logo.png 加载水印 logo（打包后与可执行文件同目录的 assets 下）
@@ -136,6 +135,8 @@ func AddWatermark(imgData []byte, text string) ([]byte, error) {
 	face := loadWatermarkFace()
 	if face == nil {
 		face = basicfont.Face7x13
+	} else {
+		defer face.Close()
 	}
 
 	// 测量文字宽度，用于右下角对齐

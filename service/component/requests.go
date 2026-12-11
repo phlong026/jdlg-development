@@ -168,6 +168,7 @@ type AITaskContext struct {
 	CreatedAt       time.Time              `json:"created_at"` // 创建时间
 	ctx             context.Context        // 上下文（用于取消）
 	cancel          context.CancelFunc     // 取消函数
+	imageStore      *model.AITaskModel
 	agentTask       *model.AIDrawTask
 	agentDispatch   func(context.Context) error
 	privateResolver PrivateReferenceResolver
@@ -192,31 +193,35 @@ type AIAPIConfigData struct {
 
 // AITaskResult AI任务结果
 type AITaskResult struct {
-	TaskID             string                 `json:"task_id"`
-	TaskNo             string                 `json:"task_no"`
-	Success            bool                   `json:"success"`
-	ResultURL          string                 `json:"result_url"`     // OSS 带水印图 URL（默认返回）
-	ResultURLRaw       string                 `json:"result_url_raw"` // OSS 原图 URL（无水印，按规则下载）
-	ResultURLs         []string               `json:"result_urls"`
-	ResultURLsRaw      []string               `json:"result_urls_raw"`
-	ThumbnailURL       string                 `json:"thumbnail_url"`
-	ThumbnailURLs      []string               `json:"thumbnail_urls"`
-	UsedModel          string                 `json:"used_model"`
-	APIEndpoint        string                 `json:"api_endpoint"`
-	ProviderCode       string                 `json:"provider_code"`
-	ProviderName       string                 `json:"provider_name"`
-	ProtocolType       string                 `json:"protocol_type"`
-	ExternalTaskID     string                 `json:"external_task_id"`
-	ExternalStatus     string                 `json:"external_status"`
-	AttemptedModels    []string               `json:"attempted_models"`
-	AttemptedEndpoints []string               `json:"attempted_endpoints"`
-	ResultData         map[string]interface{} `json:"result_data"`
-	Error              string                 `json:"error"`
-	Duration           time.Duration          `json:"duration"`
-	AgentOutcome       string                 `json:"-"` // success/failed/uncertain; only DB-bound Agent execution
-	AgentErrorCode     string                 `json:"-"`
-	AgentManifest      *AgentImageManifest    `json:"-"`
-	PreDispatchFailure bool                   `json:"-"`
+	TaskID              string                 `json:"task_id"`
+	TaskNo              string                 `json:"task_no"`
+	Success             bool                   `json:"success"`
+	ResultURL           string                 `json:"result_url"`     // OSS 带水印图 URL（默认返回）
+	ResultURLRaw        string                 `json:"result_url_raw"` // OSS 原图 URL（无水印，按规则下载）
+	ResultURLs          []string               `json:"result_urls"`
+	ResultURLsRaw       []string               `json:"result_urls_raw"`
+	ThumbnailURL        string                 `json:"thumbnail_url"`
+	ThumbnailURLs       []string               `json:"thumbnail_urls"`
+	UsedModel           string                 `json:"used_model"`
+	APIEndpoint         string                 `json:"api_endpoint"`
+	ProviderCode        string                 `json:"provider_code"`
+	ProviderName        string                 `json:"provider_name"`
+	ProtocolType        string                 `json:"protocol_type"`
+	ExternalTaskID      string                 `json:"external_task_id"`
+	ExternalStatus      string                 `json:"external_status"`
+	AttemptedModels     []string               `json:"attempted_models"`
+	AttemptedEndpoints  []string               `json:"attempted_endpoints"`
+	ResultData          map[string]interface{} `json:"result_data"`
+	Error               string                 `json:"error"`
+	Duration            time.Duration          `json:"duration"`
+	AgentOutcome        string                 `json:"-"` // success/failed/uncertain; only DB-bound Agent execution
+	ImageQuality        string                 `json:"-"`
+	ImageReferenceCount int                    `json:"-"`
+	ImagePending        bool                   `json:"-"`
+	ImageModels         []string               `json:"image_models,omitempty"`
+	AgentErrorCode      string                 `json:"-"`
+	AgentManifest       *AgentImageManifest    `json:"-"`
+	PreDispatchFailure  bool                   `json:"-"`
 }
 
 // TaskCallbackFunc 任务完成回调函数类型
@@ -361,6 +366,9 @@ func (p *RequestPool) executeAITask(taskCtx *AITaskContext) *AITaskResult {
 	if taskCtx != nil && taskCtx.agentTask != nil {
 		return p.executeAgentDrawTask(taskCtx)
 	}
+	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && isLaoZhangImageRoute(taskCtx.APIConfig) && !hasImageAttemptBudget(taskCtx.ctx) {
+		return &AITaskResult{TaskNo: taskCtx.TaskNo, TaskID: taskCtx.TaskID, PreDispatchFailure: true, Error: "排队超时，未发起生图请求"}
+	}
 	if taskCtx != nil && taskCtx.agentDispatch != nil {
 		if err := taskCtx.agentDispatch(taskCtx.ctx); err != nil {
 			return &AITaskResult{TaskNo: taskCtx.TaskNo, TaskID: taskCtx.TaskID, AgentOutcome: "unchanged"}
@@ -372,17 +380,6 @@ func (p *RequestPool) executeAITask(taskCtx *AITaskContext) *AITaskResult {
 		TaskNo: taskCtx.TaskNo,
 	}
 
-	log.Printf("========================================")
-	log.Printf("[AI任务] 开始执行任务")
-	log.Printf("[AI任务] 任务编号: %s", taskCtx.TaskNo)
-	log.Printf("[AI任务] 任务类型: %s", taskCtx.TaskType)
-	log.Printf("[AI任务] 用户ID: %d", taskCtx.UserID)
-	log.Printf("[AI任务] 提示词: %s", truncateString(taskCtx.Prompt, 100))
-	if taskCtx.ImageURL != "" {
-		log.Printf("[AI任务] 图片URL: %s", taskCtx.ImageURL)
-	}
-	log.Printf("========================================")
-
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[AI任务] ❌ 任务执行异常(panic): TaskNo=%s, Error=%v", taskCtx.TaskNo, r)
@@ -391,6 +388,15 @@ func (p *RequestPool) executeAITask(taskCtx *AITaskContext) *AITaskResult {
 		}
 		result.Duration = time.Since(startTime)
 	}()
+
+	if taskCtx.TaskType == "ai_draw" {
+		if err := p.executeImageTaskWithFallbacks(taskCtx, result, getGenerateCountFromPayload(taskCtx.Payload)); err != nil {
+			result.Error = err.Error()
+			return result
+		}
+		result.Success = true
+		return result
+	}
 
 	// 1. 构建请求体
 	log.Printf("[AI任务] 步骤1: 构建请求体...")
@@ -469,83 +475,19 @@ func (p *RequestPool) executeAITask(taskCtx *AITaskContext) *AITaskResult {
 		ContentType: "application/json",
 	}
 
-	generateCount := 1
-	if taskCtx.TaskType == "ai_draw" {
-		generateCount = getGenerateCountFromPayload(taskCtx.Payload)
+	responseData, watermarkedURL, rawURL, err := p.executeSingleImageRequest(taskCtx, httpReq)
+	if err != nil {
+		result.Error = err.Error()
+		return result
 	}
-
-	if taskCtx.TaskType == "ai_draw" {
-		if err := p.executeImageTaskWithFallbacks(taskCtx, result, generateCount); err != nil {
-			result.Error = err.Error()
-			return result
-		}
-	} else {
-		if generateCount <= 1 {
-			responseData, watermarkedURL, rawURL, err := p.executeSingleImageRequest(taskCtx, httpReq)
-			if err != nil {
-				result.Error = err.Error()
-				return result
-			}
-			result.ResultData = responseData
-			result.ResultURL = watermarkedURL
-			result.ResultURLRaw = rawURL
-			if watermarkedURL != "" {
-				result.ResultURLs = []string{watermarkedURL}
-			}
-			if rawURL != "" {
-				result.ResultURLsRaw = []string{rawURL}
-			}
-		} else {
-			log.Printf("[AI任务] 步骤3-5: 开始批量生成 %d 张图片...", generateCount)
-			requests := make([]*HTTPRequest, 0, generateCount)
-			for i := 0; i < generateCount; i++ {
-				requests = append(requests, cloneHTTPRequest(httpReq))
-			}
-			apiStartTime := time.Now()
-			responses := DoHTTPRequestBatch(taskCtx.ctx, requests, generateCount)
-			apiDuration := time.Since(apiStartTime)
-			log.Printf("[AI任务] ✓ 批量API调用完成，请求数: %d，耗时: %v", len(responses), apiDuration)
-
-			watermarkedURLs := make([]string, 0, generateCount)
-			rawURLs := make([]string, 0, generateCount)
-			responseList := make([]interface{}, 0, generateCount)
-
-			for index, httpResp := range responses {
-				if httpResp == nil {
-					log.Printf("[AI任务] ⚠ 第 %d 张结果响应为空", index+1)
-					continue
-				}
-				responseData, watermarkedURL, rawURL, err := p.processImageHTTPResponse(taskCtx, httpResp)
-				if err != nil {
-					log.Printf("[AI任务] ⚠ 第 %d 张结果处理失败: %v", index+1, err)
-					continue
-				}
-				responseList = append(responseList, responseData)
-				if watermarkedURL != "" {
-					watermarkedURLs = append(watermarkedURLs, watermarkedURL)
-				}
-				if rawURL != "" {
-					rawURLs = append(rawURLs, rawURL)
-				}
-			}
-
-			if len(watermarkedURLs) == 0 {
-				result.Error = "批量生成失败：未获取到任何图片结果"
-				return result
-			}
-
-			result.ResultURLs = watermarkedURLs
-			result.ResultURLsRaw = rawURLs
-			result.ResultURL = watermarkedURLs[0]
-			if len(rawURLs) > 0 {
-				result.ResultURLRaw = rawURLs[0]
-			}
-			result.ResultData = map[string]interface{}{
-				"responses":       responseList,
-				"generated_count": len(watermarkedURLs),
-				"expected_count":  generateCount,
-			}
-		}
+	result.ResultData = responseData
+	result.ResultURL = watermarkedURL
+	result.ResultURLRaw = rawURL
+	if watermarkedURL != "" {
+		result.ResultURLs = []string{watermarkedURL}
+	}
+	if rawURL != "" {
+		result.ResultURLsRaw = []string{rawURL}
 	}
 
 	result.Success = true
@@ -591,18 +533,29 @@ func getGenerateCountFromPayload(payload map[string]interface{}) int {
 }
 
 func (p *RequestPool) executeSingleImageRequest(taskCtx *AITaskContext, httpReq *HTTPRequest) (map[string]interface{}, string, string, error) {
+	if body, ok := httpReq.Body.(map[string]interface{}); ok {
+		recordImageSize(taskCtx.ctx, body)
+		if taskCtx.TaskType == "ai_draw" && body["model"] == config.LaoZhangWebImageModel && isGPTImage2VipConfig(taskCtx.APIConfig) && (len(taskCtx.ImageURLs) > 0 || taskCtx.ImageURL != "") {
+			if err := p.prepareWebEdit(taskCtx, httpReq, body); err != nil {
+				return nil, "", "", err
+			}
+		}
+	}
 	apiStartTime := time.Now()
 	httpResp := DoHTTPRequest(taskCtx.ctx, httpReq)
 	apiDuration := time.Since(apiStartTime)
 	if httpResp.Error != nil {
 		log.Printf("[AI任务] ❌ API调用失败: %v (耗时: %v)", httpResp.Error, apiDuration)
-		return nil, "", "", fmt.Errorf("HTTP请求失败: %v", httpResp.Error)
+		return nil, "", "", fmt.Errorf("HTTP请求失败: %w", httpResp.Error)
 	}
 	log.Printf("[AI任务] ✓ API调用完成，状态码: %d，耗时: %v", httpResp.StatusCode, apiDuration)
 	return p.processImageHTTPResponse(taskCtx, httpResp)
 }
 
 func resolveAIRequestTimeout(taskCtx *AITaskContext) time.Duration {
+	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && isLaoZhangImageRoute(taskCtx.APIConfig) {
+		return imageAttemptTimeout(imageTaskQuality(taskCtx.Payload), countReferenceImages(taskCtx))
+	}
 	if taskCtx != nil {
 		if taskCtx.AttemptIndex == 0 {
 			return primaryAIRequestTimeout
@@ -621,10 +574,9 @@ func resolveAIRequestTimeout(taskCtx *AITaskContext) time.Duration {
 }
 
 func (p *RequestPool) processImageHTTPResponse(taskCtx *AITaskContext, httpResp *HTTPResponse) (map[string]interface{}, string, string, error) {
-	if httpResp.StatusCode >= 400 {
-		log.Printf("[AI任务] ❌ API返回错误状态码: %d", httpResp.StatusCode)
-		log.Printf("[AI任务] → 响应内容: %s", truncateString(string(httpResp.Body), 500))
-		return nil, "", "", fmt.Errorf("HTTP请求返回错误状态码: %d, Body: %s", httpResp.StatusCode, string(httpResp.Body))
+	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		cause := fmt.Errorf("HTTP请求返回错误状态码: %d", httpResp.StatusCode)
+		return nil, "", "", imageProviderFailure(httpResp.StatusCode, httpResp.Body, cause)
 	}
 
 	log.Printf("[AI任务] 步骤4: 解析API响应...")
@@ -635,7 +587,7 @@ func (p *RequestPool) processImageHTTPResponse(taskCtx *AITaskContext, httpResp 
 			"raw_data": true,
 		}
 	} else {
-		log.Printf("[AI任务] ✓ 响应JSON解析成功: %s", truncateString(string(httpResp.Body), 300))
+		log.Printf("[AI任务] ✓ 响应JSON解析成功，大小: %d bytes", len(httpResp.Body))
 	}
 
 	log.Printf("[AI任务] 步骤5: 保存结果到OSS（原图+水印图）...")
@@ -643,7 +595,7 @@ func (p *RequestPool) processImageHTTPResponse(taskCtx *AITaskContext, httpResp 
 	if err != nil {
 		log.Printf("[AI任务] ⚠ 保存到OSS失败: %v", err)
 		if taskCtx.TaskType == "ai_draw" {
-			return nil, "", "", fmt.Errorf("保存AI绘画结果失败: %v", err)
+			return nil, "", "", fmt.Errorf("保存AI绘画结果失败: %w", err)
 		}
 		return responseData, "", "", nil
 	}
@@ -662,17 +614,16 @@ func (p *RequestPool) executeNativeBatchImageRequest(taskCtx *AITaskContext, htt
 	apiDuration := time.Since(apiStartTime)
 	if httpResp.Error != nil {
 		log.Printf("[AI任务] ❌ 原生批量 API 调用失败: %v (耗时: %v)", httpResp.Error, apiDuration)
-		return nil, nil, nil, fmt.Errorf("HTTP请求失败: %v", httpResp.Error)
+		return nil, nil, nil, fmt.Errorf("HTTP请求失败: %w", httpResp.Error)
 	}
 	log.Printf("[AI任务] ✓ 原生批量 API 调用完成，状态码: %d，耗时: %v，期望张数: %d", httpResp.StatusCode, apiDuration, generateCount)
 	return p.processImageBatchHTTPResponse(taskCtx, httpResp, generateCount)
 }
 
 func (p *RequestPool) processImageBatchHTTPResponse(taskCtx *AITaskContext, httpResp *HTTPResponse, generateCount int) (map[string]interface{}, []string, []string, error) {
-	if httpResp.StatusCode >= 400 {
-		log.Printf("[AI任务] ❌ 原生批量 API 返回错误状态码: %d", httpResp.StatusCode)
-		log.Printf("[AI任务] → 响应内容: %s", truncateString(string(httpResp.Body), 500))
-		return nil, nil, nil, fmt.Errorf("HTTP请求返回错误状态码: %d, Body: %s", httpResp.StatusCode, string(httpResp.Body))
+	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		cause := fmt.Errorf("HTTP请求返回错误状态码: %d", httpResp.StatusCode)
+		return nil, nil, nil, imageProviderFailure(httpResp.StatusCode, httpResp.Body, cause)
 	}
 
 	var responseData map[string]interface{}
@@ -926,7 +877,7 @@ func shouldMergePayloadFieldToRequestBody(taskCtx *AITaskContext, key string) bo
 	case "prompt", "image", "image_url", "images", "image_urls", "reference_images", "original_image_urls", "reference_image_urls", "ordered_image_urls", "source_width", "source_height":
 		return false
 	}
-	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && isGeminiGenerateContentConfig(taskCtx.APIConfig) {
+	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && (isGeminiGenerateContentConfig(taskCtx.APIConfig) || isLaoZhangImageRoute(taskCtx.APIConfig)) {
 		return false
 	}
 	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && isToAPIsAsyncConfig(taskCtx.APIConfig) {
@@ -1021,6 +972,10 @@ func resolveExecutionMeta(taskCtx *AITaskContext, requestBody map[string]interfa
 		apiEndpoint = strings.TrimSpace(taskCtx.APIConfig.APIEndpoint)
 	}
 	modelText := extractModelFromValue(requestBody)
+	if taskCtx != nil && isGeminiGenerateContentConfig(taskCtx.APIConfig) {
+		// The Gemini API selects the model in the path, never in the payload.
+		return extractModelFromEndpoint(apiEndpoint), apiEndpoint
+	}
 	if modelText == "" && taskCtx != nil {
 		modelText = extractModelFromValue(taskCtx.Payload)
 	}
@@ -1052,13 +1007,6 @@ func isSeedreamAPIConfig(configData *AIAPIConfigData) bool {
 	}
 	bodyTemplate := strings.ToLower(configData.BodyTemplate)
 	return strings.Contains(bodyTemplate, "seedream-")
-}
-
-func getAIDrawAttemptRouteLabel(index int) string {
-	if index <= 0 {
-		return "主接口"
-	}
-	return fmt.Sprintf("备用接口%d", index)
 }
 
 func countReferenceImages(taskCtx *AITaskContext) int {
@@ -1140,79 +1088,6 @@ func summarizeGeminiRequestBody(body map[string]interface{}) (int, int, bool, []
 		}
 	}
 	return partsCount, inlineImageCount, hasImagePlaceholder, imageMimeTypes, aspectRatio, imageSize, unexpectedTopLevelFields
-}
-
-func (p *RequestPool) executeImageTaskWithFallbacks(taskCtx *AITaskContext, result *AITaskResult, generateCount int) error {
-	configs := make([]*AIAPIConfigData, 0, 1+len(taskCtx.FallbackConfigs))
-	if taskCtx.APIConfig != nil {
-		configs = append(configs, taskCtx.APIConfig)
-	}
-	configs = append(configs, taskCtx.FallbackConfigs...)
-	log.Printf("[AI任务] 绘图接口链路: requested_generate_count=%d, candidate_configs=%d", generateCount, len(configs))
-
-	attemptErrors := make([]string, 0, len(configs))
-	for index, configData := range configs {
-		if configData == nil {
-			continue
-		}
-
-		attemptCtx := *taskCtx
-		attemptCtx.APIConfig = cloneAIAPIConfigData(configData)
-		attemptCtx.AttemptIndex = index
-		configuredModel := resolveConfiguredModel(attemptCtx.APIConfig)
-		routeLabel := getAIDrawAttemptRouteLabel(index)
-		log.Printf("[AI任务] 开始尝试%s %d/%d: model=%s, endpoint=%s, requested_generate_count=%d", routeLabel, index+1, len(configs), configuredModel, attemptCtx.APIConfig.APIEndpoint, generateCount)
-
-		responseData, watermarkedURLs, rawURLs, usedModel, usedEndpoint, err := p.executeImageTaskAttempt(&attemptCtx, generateCount)
-		result.AttemptedModels = appendUniqueNonEmpty(result.AttemptedModels, usedModel)
-		result.AttemptedEndpoints = appendUniqueNonEmpty(result.AttemptedEndpoints, usedEndpoint)
-		if strings.TrimSpace(usedModel) != "" {
-			result.UsedModel = strings.TrimSpace(usedModel)
-		}
-		if strings.TrimSpace(usedEndpoint) != "" {
-			result.APIEndpoint = strings.TrimSpace(usedEndpoint)
-		}
-		if attemptCtx.APIConfig != nil {
-			result.ProviderCode = strings.TrimSpace(attemptCtx.APIConfig.ProviderCode)
-			result.ProviderName = strings.TrimSpace(attemptCtx.APIConfig.ProviderName)
-			result.ProtocolType = strings.TrimSpace(attemptCtx.APIConfig.ProtocolType)
-		}
-		if err == nil {
-			result.ResultData = responseData
-			result.ResultURLs = watermarkedURLs
-			result.ResultURLsRaw = rawURLs
-			result.ThumbnailURLs = extractThumbnailURLsFromResponse(responseData)
-			if len(watermarkedURLs) > 0 {
-				result.ResultURL = watermarkedURLs[0]
-			}
-			if len(rawURLs) > 0 {
-				result.ResultURLRaw = rawURLs[0]
-			}
-			if len(result.ThumbnailURLs) > 0 {
-				result.ThumbnailURL = result.ThumbnailURLs[0]
-			}
-			if responseData != nil {
-				if taskID, _ := responseData["external_task_id"].(string); strings.TrimSpace(taskID) != "" {
-					result.ExternalTaskID = strings.TrimSpace(taskID)
-				}
-				if status, _ := responseData["external_status"].(string); strings.TrimSpace(status) != "" {
-					result.ExternalStatus = strings.TrimSpace(status)
-				}
-			}
-			log.Printf("[AI任务] ✓ 当前命中%s: model=%s, endpoint=%s, requested_generate_count=%d, generated_count=%d", routeLabel, usedModel, usedEndpoint, generateCount, len(watermarkedURLs))
-			return nil
-		}
-
-		attemptErrors = append(attemptErrors, fmt.Sprintf("接口%d(%s): %v", index+1, usedEndpoint, err))
-		log.Printf("[AI任务] ⚠ %s失败: model=%s, endpoint=%s, requested_generate_count=%d, error=%v", routeLabel, usedModel, usedEndpoint, generateCount, err)
-		log.Printf("[AI任务] ⚠ 继续尝试下一个备用接口")
-	}
-
-	if len(attemptErrors) == 0 {
-		return fmt.Errorf("未找到可用的图像生成接口配置")
-	}
-
-	return fmt.Errorf("全部图像生成接口均失败: %s", strings.Join(attemptErrors, " | "))
 }
 
 func (p *RequestPool) executeImageTaskAttempt(taskCtx *AITaskContext, generateCount int) (map[string]interface{}, []string, []string, string, string, error) {
@@ -1306,6 +1181,9 @@ func (p *RequestPool) executeImageTaskAttempt(taskCtx *AITaskContext, generateCo
 	if generateCount <= 1 {
 		log.Printf("[AI任务] 当前走单次出图模式: model=%s", usedModel)
 		responseData, watermarkedURL, rawURL, err := p.executeSingleImageRequest(taskCtx, httpReq)
+		if usedModel == config.LaoZhangWebImageModel && hasReferenceImages {
+			usedEndpoint = httpReq.URL
+		}
 		if err != nil {
 			return nil, nil, nil, usedModel, usedEndpoint, err
 		}
@@ -1926,7 +1804,12 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 
 	// 自动替换占位符 {{prompt}} 和图片
 	if taskCtx.Prompt != "" {
-		replacePlaceholder(body, "{{prompt}}", taskCtx.Prompt)
+		prompt := taskCtx.Prompt
+		if taskCtx.TaskType == "ai_draw" && extractModelFromEndpoint(taskCtx.APIConfig.APIEndpoint) == nanoBanana3 {
+			// Nano Banana 3 bills every returned layer or variant, even in one request.
+			prompt += "\n本次仅输出一张完整图片，不要分层或额外输出其他版本。"
+		}
+		replacePlaceholder(body, "{{prompt}}", prompt)
 	}
 	rawImageURL := taskCtx.ImageURL
 	if rawImageURL == "" && len(taskCtx.ImageURLs) > 0 {
@@ -1951,7 +1834,15 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 	}
 
 	// 处理多图：展开为多个 inline_data
-	if len(taskCtx.ImageURLs) > 0 {
+	if isNanoBananaConfig(taskCtx.APIConfig) && (len(taskCtx.ImageURLs) > 0 || taskCtx.ImageURL != "") {
+		images, err := p.drawReferences(taskCtx, 14)
+		if err != nil {
+			return nil, err
+		}
+		if err := injectAgentImages(body, taskCtx.APIConfig, images); err != nil {
+			return nil, err
+		}
+	} else if len(taskCtx.ImageURLs) > 0 {
 		if isToAPIsAsyncConfig(taskCtx.APIConfig) {
 			setToAPIsReferenceImagePayload(body, taskCtx.APIConfig, taskCtx.ImageURLs)
 		} else if isGPTImage2VipConfig(taskCtx.APIConfig) {
@@ -2012,7 +1903,8 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 	// 绘画任务：根据 payload 计算并注入 {{aspect_ratio}} 和 {{image_size}}
 	if taskCtx.TaskType == "ai_draw" {
 		aspectRatio = GetAspectRatioFromPayload(taskCtx.Payload)
-		normalizedImageSize = GetImageSizeFromPayload(taskCtx.Payload)
+		qualityPayload := imageSizePayload(taskCtx)
+		normalizedImageSize = GetImageSizeFromPayload(qualityPayload)
 		requestImageSize = normalizedImageSize
 		if followSource || manualSize {
 			var aspect drawCanvasSize
@@ -2030,16 +1922,18 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 				return nil, err
 			}
 			var preferredLongEdge int
-			normalizedImageSize, preferredLongEdge = drawSourceQuality(taskCtx.Payload)
+			normalizedImageSize, preferredLongEdge = drawSourceQuality(qualityPayload)
 			aspectRatio = closestDrawAspect(aspect, drawSourceFallbackAspects)
+			if isNanoBananaConfig(taskCtx.APIConfig) {
+				aspectRatio = closestDrawAspect(aspect, nanoBananaAspects)
+			}
 			requestImageSize = normalizedImageSize
 			switch {
 			case isGPTImage2VipConfig(taskCtx.APIConfig):
-				switch resolveConfiguredModel(taskCtx.APIConfig) {
-				case config.LaoZhangWebImageModel, config.LaoZhangVIPFallbackImageModel, "gpt-image-2.5-flare-vip":
+				if acceptsDrawPixelSize(taskCtx.APIConfig) {
 					size := drawSourceProviderSize(aspect, preferredLongEdge)
 					requestImageSize = fmt.Sprintf("%dx%d", size.width, size.height)
-				default:
+				} else {
 					legacyAspect := closestDrawAspect(aspect, drawSourceLegacyGPTAspects)
 					requestImageSize = gptImage2VipPixelSizeMap[normalizedImageSize][legacyAspect]
 				}
@@ -2047,9 +1941,18 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 				requestImageSize = seedreamPixelSizeMap[normalizedImageSize][aspectRatio]
 			}
 		} else if isGPTImage2VipConfig(taskCtx.APIConfig) {
-			requestImageSize = GetGPTImage2VipSizeFromPayload(taskCtx.Payload)
+			requestImageSize = GetGPTImage2VipSizeFromPayload(qualityPayload)
+			if acceptsDrawPixelSize(taskCtx.APIConfig) {
+				var aspect drawCanvasSize
+				if _, err := fmt.Sscanf(aspectRatio, "%d:%d", &aspect.width, &aspect.height); err != nil {
+					return nil, fmt.Errorf("非法绘图比例: %w", err)
+				}
+				_, edge := drawSourceQuality(qualityPayload)
+				size := drawSourceProviderSize(aspect.aspect(), edge)
+				requestImageSize = fmt.Sprintf("%dx%d", size.width, size.height)
+			}
 		} else if isSeedreamAPIConfig(taskCtx.APIConfig) {
-			requestImageSize = GetSeedreamImageSizeFromPayload(taskCtx.Payload)
+			requestImageSize = GetSeedreamImageSizeFromPayload(qualityPayload)
 		}
 		if aspectRatio != "" {
 			replacePlaceholder(body, "{{aspect_ratio}}", aspectRatio)
@@ -2313,6 +2216,9 @@ func enforceAIDrawResolutionFields(body map[string]interface{}, apiConfig *AIAPI
 	}
 	if isGPTImage2VipConfig(apiConfig) {
 		stripGPTImage2VipDrawTopLevelFields(body)
+		if body["model"] == config.LaoZhangWebImageModel {
+			delete(body, "quality")
+		}
 		delete(body, "resolution")
 		if requestImageSize != "" {
 			body["size"] = requestImageSize
@@ -2691,9 +2597,9 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 	if imageData == nil {
 		remoteImageURL := extractImageURLFromResponse(responseData)
 		if remoteImageURL != "" {
-			log.Printf("[AI任务] 检测到远程图片URL，开始下载: %s", remoteImageURL)
+			log.Printf("[AI任务] 开始下载生图结果")
 			log.Printf("[AI任务] 远程结果图下载超时设置: %v", remoteResultDownloadTimeout)
-			downloadedData, downloadedExt, downloadedContentType, downloadErr := fetchRemoteImage(remoteImageURL)
+			downloadedData, downloadedExt, downloadedContentType, downloadErr := p.downloadDrawResult(taskCtx, remoteImageURL)
 			if downloadErr != nil {
 				if taskCtx.TaskType == "ai_draw" {
 					return "", "", fmt.Errorf("下载AI绘画结果失败: %v", downloadErr)
@@ -2735,6 +2641,9 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 		}
 	}
 
+	if err := validateNanoBanana4K(taskCtx, imageData); err != nil {
+		return "", "", err
+	}
 	followSource := taskCtx.TaskType == "ai_draw" && isDrawCanvasFollowSource(taskCtx.Payload)
 	manualSize := taskCtx.TaskType == "ai_draw" && isNewMinnanManualCanvas(taskCtx.Payload)
 	if followSource || manualSize {
@@ -2744,7 +2653,7 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 			var aspect drawCanvasSize
 			aspect, err = readDrawSourceAspect(taskCtx.Payload)
 			if err == nil {
-				_, preferredLongEdge := drawSourceQuality(taskCtx.Payload)
+				_, preferredLongEdge := drawSourceQuality(imageSizePayload(taskCtx))
 				target = aspect.outputSize(preferredLongEdge)
 			}
 		} else {
@@ -2758,6 +2667,14 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 			return "", "", fmt.Errorf("校验成图画布尺寸失败: %w", err)
 		}
 		contentType = http.DetectContentType(imageData)
+	} else if taskCtx.TaskType == "ai_draw" && isLaoZhangImageRoute(taskCtx.APIConfig) {
+		// A syntactically valid base64 value in a 200 response is not proof of a usable image.
+		header, _, decodeErr := image.DecodeConfig(bytes.NewReader(imageData))
+		if decodeErr != nil || !validDrawGeneratedImageSize(header.Width, header.Height) {
+			return "", "", fmt.Errorf("生图接口未返回有效图片")
+		}
+		contentType = http.DetectContentType(imageData)
+		ext = imageExtFromContentType(contentType)
 	}
 
 	now := time.Now()
@@ -2767,7 +2684,7 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 
 	uploadOne := func(keySuffix string, body []byte, ct string) (string, error) {
 		fileExt := ext
-		if followSource || manualSize {
+		if followSource || manualSize || taskCtx.TaskType == "ai_draw" && isLaoZhangImageRoute(taskCtx.APIConfig) {
 			ct = http.DetectContentType(body)
 			fileExt = imageExtFromContentType(ct)
 		}
@@ -2778,9 +2695,14 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 		}
 		uploadStartTime := time.Now()
 		log.Printf("[AI任务] 开始上传OSS对象: key=%s, content_type=%s, size=%d bytes", fullKey, ct, len(body))
-		_, e := p.cosClient.Object.Put(taskCtx.ctx, fullKey, bytes.NewReader(body), &cos.ObjectPutOptions{
-			ObjectPutHeaderOptions: &cos.ObjectPutHeaderOptions{ContentType: ct},
-		})
+		var e error
+		if taskCtx.TaskType == "ai_draw" {
+			e = p.putDrawObject(taskCtx, fullKey, body, ct)
+		} else {
+			_, e = p.cosClient.Object.Put(taskCtx.ctx, fullKey, bytes.NewReader(body), &cos.ObjectPutOptions{
+				ObjectPutHeaderOptions: &cos.ObjectPutHeaderOptions{ContentType: ct},
+			})
+		}
 		if e != nil {
 			return "", e
 		}
@@ -2807,6 +2729,11 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 	// 2. 加水印后上传
 	watermarkedData, wErr := AddWatermark(imageData, "")
 	if wErr != nil {
+		if taskCtx.TaskType == "ai_draw" && isLaoZhangImageRoute(taskCtx.APIConfig) {
+			if _, _, decodeErr := image.Decode(bytes.NewReader(imageData)); decodeErr != nil {
+				return "", "", fmt.Errorf("上游生成图片损坏: %w", decodeErr)
+			}
+		}
 		log.Printf("[AI任务] ⚠ 水印生成失败: %v，原图 URL 仍返回", wErr)
 		p.populateThumbnailURL(taskCtx, responseData, uploadOne, imageData)
 		return rawURL, rawURL, nil
@@ -2821,30 +2748,38 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 }
 
 func extractBase64ImageFromResponse(responseData map[string]interface{}) (string, string) {
-	// 1. 优先尝试新的 candidates[].content.parts[].inlineData 结构
-	if candidates, ok := responseData["candidates"].([]interface{}); ok && len(candidates) > 0 {
-		if first, ok := candidates[0].(map[string]interface{}); ok {
-			if content, ok := first["content"].(map[string]interface{}); ok {
-				if parts, ok := content["parts"].([]interface{}); ok && len(parts) > 0 {
-					if part0, ok := parts[0].(map[string]interface{}); ok {
-						if inlineData, ok := part0["inlineData"].(map[string]interface{}); ok {
-							data, _ := inlineData["data"].(string)
-							if data != "" {
-								mime, _ := inlineData["mimeType"].(string)
-								format := "png"
-								if strings.Contains(mime, "jpeg") || strings.Contains(mime, "jpg") {
-									format = "jpeg"
-								} else if strings.Contains(mime, "gif") {
-									format = "gif"
-								} else if strings.Contains(mime, "webp") {
-									format = "webp"
-								}
-								log.Printf("[AI任务] 从 candidates[0].content.parts[0].inlineData 提取到图片，mime=%s，format=%s", mime, format)
-								return data, format
-							}
-						}
-					}
-				}
+	// Gemini can prepend text or thought parts to the final image.
+	candidates, _ := responseData["candidates"].([]interface{})
+	for _, candidate := range candidates {
+		item, _ := candidate.(map[string]interface{})
+		content, _ := item["content"].(map[string]interface{})
+		parts, _ := content["parts"].([]interface{})
+		for _, raw := range parts {
+			part, _ := raw.(map[string]interface{})
+			if part["thought"] == true {
+				continue
+			}
+			inline, _ := part["inlineData"].(map[string]interface{})
+			if inline == nil {
+				inline, _ = part["inline_data"].(map[string]interface{})
+			}
+			data, _ := inline["data"].(string)
+			if data == "" {
+				continue
+			}
+			mime, _ := inline["mimeType"].(string)
+			if mime == "" {
+				mime, _ = inline["mime_type"].(string)
+			}
+			switch mime {
+			case "image/jpeg", "image/jpg":
+				return data, "jpeg"
+			case "image/gif":
+				return data, "gif"
+			case "image/webp":
+				return data, "webp"
+			default:
+				return data, "png"
 			}
 		}
 	}
@@ -3030,18 +2965,21 @@ func extractThumbnailURLsFromResponse(responseData map[string]interface{}) []str
 	return result
 }
 
-func fetchRemoteImage(imageURL string) ([]byte, string, string, error) {
+func fetchRemoteImage(ctx context.Context, imageURL string) ([]byte, string, string, error) {
 	startTime := time.Now()
-	req, err := http.NewRequest(http.MethodGet, imageURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", fmt.Errorf("远程图片地址或内容无效")
 	}
 
 	client := &http.Client{Timeout: remoteResultDownloadTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		log.Printf("[AI任务] 远程结果图请求失败: %v (耗时: %v)", err, time.Since(startTime))
-		return nil, "", "", err
+		log.Printf("[AI任务] 远程结果图请求失败，耗时 %v", time.Since(startTime))
+		if ctx.Err() != nil {
+			return nil, "", "", ctx.Err()
+		}
+		return nil, "", "", fmt.Errorf("获取远程图片失败")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -3050,10 +2988,14 @@ func fetchRemoteImage(imageURL string) ([]byte, string, string, error) {
 	}
 	log.Printf("[AI任务] 远程结果图响应成功: status=%d, content_length=%s, content_type=%s, 耗时=%v", resp.StatusCode, strings.TrimSpace(resp.Header.Get("Content-Length")), strings.TrimSpace(resp.Header.Get("Content-Type")), time.Since(startTime))
 
-	data, err := io.ReadAll(resp.Body)
+	const maxResultBytes = 64 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResultBytes+1))
+	if len(data) > maxResultBytes {
+		return nil, "", "", fmt.Errorf("结果图片超过单张限制")
+	}
 	if err != nil {
 		log.Printf("[AI任务] 远程结果图读取失败: %v (耗时: %v)", err, time.Since(startTime))
-		return nil, "", "", err
+		return nil, "", "", fmt.Errorf("远程图片地址或内容无效")
 	}
 	log.Printf("[AI任务] 远程结果图读取完成: size=%d bytes, 总耗时=%v", len(data), time.Since(startTime))
 
@@ -3161,7 +3103,7 @@ func DoHTTPRequest(ctx context.Context, req *HTTPRequest) *HTTPResponse {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, imageNetworkTimeout(ctx, timeout))
 	defer cancel()
 
 	// 序列化请求体
@@ -3200,16 +3142,28 @@ func DoHTTPRequest(ctx context.Context, req *HTTPRequest) *HTTPResponse {
 	}
 
 	// 发起请求
-	client := &http.Client{
-		Timeout: timeout,
+	client := &http.Client{Timeout: timeout}
+	trackedImage := httpReq.Method == http.MethodPost && currentImageReceipt(ctx) != nil
+	if trackedImage {
+		// A 307/308 redirect would otherwise replay a billable POST with its body.
+		httpReq.GetBody = nil
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		if err := markImageDispatched(ctx); err != nil {
+			resp.Error = err
+			resp.Duration = time.Since(startTime)
+			return resp
+		}
 	}
 	httpResp, err := client.Do(httpReq)
 	if err != nil {
-		resp.Error = fmt.Errorf("HTTP请求失败: %v", err)
+		resp.Error = fmt.Errorf("HTTP请求失败: %w", err)
 		resp.Duration = time.Since(startTime)
 		return resp
 	}
 	defer httpResp.Body.Close()
+	if trackedImage {
+		recordImageResponse(ctx, httpResp)
+	}
 
 	// 读取响应
 	resp.StatusCode = httpResp.StatusCode
@@ -3219,9 +3173,13 @@ func DoHTTPRequest(ctx context.Context, req *HTTPRequest) *HTTPResponse {
 		}
 	}
 
-	resp.Body, err = io.ReadAll(httpResp.Body)
+	if trackedImage {
+		resp.Body, err = agentDrawRead(httpResp.Body, agentDrawResponseLimit)
+	} else {
+		resp.Body, err = io.ReadAll(httpResp.Body)
+	}
 	if err != nil {
-		resp.Error = fmt.Errorf("读取响应体失败: %v", err)
+		resp.Error = fmt.Errorf("读取响应体失败: %w", err)
 	}
 
 	resp.Duration = time.Since(startTime)

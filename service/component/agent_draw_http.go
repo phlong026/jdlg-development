@@ -58,9 +58,11 @@ func (p *RequestPool) agentHTTPClient() *http.Client {
 	}
 	p.agentClientOnce.Do(func() {
 		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: agentDrawPublicSocket}
-		transport := &http.Transport{Proxy: nil, DialContext: dialer.DialContext, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 45 * time.Second,
+		// Synchronous generation may send no headers until the image is ready.
+		// agentDo applies a separate deadline to each generation, poll and download.
+		transport := &http.Transport{Proxy: nil, DialContext: dialer.DialContext, TLSHandshakeTimeout: 10 * time.Second,
 			IdleConnTimeout: 30 * time.Second, MaxIdleConns: 8, MaxIdleConnsPerHost: 2, MaxConnsPerHost: 4, DisableCompression: true}
-		p.agentClient = &http.Client{Transport: transport, Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		p.agentClient = &http.Client{Transport: transport, Timeout: aiTaskContextTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	})
 	return p.agentClient
 }
@@ -98,10 +100,10 @@ func (p *RequestPool) agentDo(ctx context.Context, request *HTTPRequest, limit i
 		}
 	}
 	timeout := request.Timeout
-	if timeout <= 0 || timeout > 5*time.Minute {
-		timeout = 150 * time.Second
+	if timeout <= 0 {
+		timeout = defaultAIRequestTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, imageNetworkTimeout(ctx, min(timeout, aiTaskContextTimeout)))
 	defer cancel()
 	method := request.Method
 	if method == "" {
@@ -122,11 +124,21 @@ func (p *RequestPool) agentDo(ctx context.Context, request *HTTPRequest, limit i
 		r.Header.Set("Content-Type", request.ContentType)
 	}
 	client := p.agentHTTPClient()
+	if method == http.MethodPost {
+		// Do not let a redirect or a custom transport replay private images.
+		r.GetBody = nil
+		if err := markImageDispatched(ctx); err != nil {
+			return 0, nil, err
+		}
+	}
 	response, err := client.Do(r)
 	if err != nil {
 		return 0, nil, &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
 	}
 	defer response.Body.Close()
+	if method == http.MethodPost {
+		recordImageResponse(ctx, response)
+	}
 	data, err := agentDrawRead(response.Body, limit)
 	return response.StatusCode, data, err
 }
