@@ -79,12 +79,16 @@ func imageRouteFor(quality string, agent bool) ImageRouteInfo {
 	route := ImageRouteInfo{Quality: "2K", Agent: agent, Primary: config.LaoZhangWebImageModel, Secondary: nanoBanana3, Manual: seedream55, LegacyModel: sunburst26, RolloutPercent: 100}
 	if quality == "4K" {
 		route.Quality = "4K"
-		route.Primary = nanoBanana21
+		route.Primary = nanoBanana3
+		route.Secondary = nanoBanana21
 		route.Manual = sunburst26
 	}
 	prefix := "LAOZHANG_IMAGE_"
 	if agent {
 		prefix = "LAOZHANG_AGENT_IMAGE_"
+		if quality == "4K" {
+			route.Primary = nanoBanana21
+		}
 		route.Secondary = ""
 		route.Manual = ""
 	}

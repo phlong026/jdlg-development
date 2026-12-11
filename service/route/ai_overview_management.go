@@ -57,6 +57,10 @@ func aiDrawSupplierChain(routes []component.ImageRouteInfo) []aiSupplierChainNod
 			return
 		}
 		if i, ok := seen[model]; ok {
+			// 同一模型可兼任其他档位的次模型。总览优先标出主模型，备注保留各档用途。
+			if role == "primary" {
+				chain[i].Role = role
+			}
 			chain[i].Note += "；" + note
 			return
 		}

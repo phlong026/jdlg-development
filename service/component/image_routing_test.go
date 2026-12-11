@@ -9,10 +9,15 @@ import (
 func TestImageRouteByTier(t *testing.T) {
 	p := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "fixture", LaoZhangImageModel: "gpt-image-2.6-sunburst"}}}
 	for _, tc := range []struct {
-		quality, model string
-		agent          bool
+		quality, model, secondary string
+		agent                     bool
 	}{
-		{"standard", "gpt-image-2.6-web", false}, {"hd", "gpt-image-2.6-web", false}, {"uhd", "gemini-nano-banana-2.1", false}, {"4K", "gemini-nano-banana-2.1", false}, {"", "gpt-image-2.6-web", true}, {"uhd", "gemini-nano-banana-2.1", true},
+		{"standard", "gpt-image-2.6-web", "gemini-nano-banana-3", false},
+		{"hd", "gpt-image-2.6-web", "gemini-nano-banana-3", false},
+		{"uhd", "gemini-nano-banana-3", "gemini-nano-banana-2.1", false},
+		{"4K", "gemini-nano-banana-3", "gemini-nano-banana-2.1", false},
+		{"", "gpt-image-2.6-web", "", true},
+		{"uhd", "gemini-nano-banana-2.1", "", true},
 	} {
 		for _, refs := range []bool{true, false} {
 			primary := p.getConfiguredAIConfig("ai_draw", refs)
@@ -26,8 +31,8 @@ func TestImageRouteByTier(t *testing.T) {
 				}
 				continue
 			}
-			if len(alternates) != 1 || resolveConfiguredModel(alternates[0]) != "gemini-nano-banana-3" || !strings.Contains(alternates[0].APIEndpoint, ":generateContent") || alternates[0].APIKey != "fixture" {
-				t.Fatal("expected only Nano Banana 3 as fallback")
+			if len(alternates) != 1 || resolveConfiguredModel(alternates[0]) != tc.secondary || !strings.Contains(alternates[0].APIEndpoint, ":generateContent") || alternates[0].APIKey != "fixture" {
+				t.Fatalf("quality=%s expected only %s as fallback", tc.quality, tc.secondary)
 			}
 			if refs && !strings.Contains(alternates[0].BodyTemplate, "inline_data") {
 				t.Fatal("fallback lost references")
@@ -43,7 +48,7 @@ func TestImageRouteSizeAndRollout(t *testing.T) {
 		}
 	}
 	t.Setenv("LAOZHANG_IMAGE_4K_MODEL", "gpt-image-2.6-web")
-	if got := imageRouteFor("4K", false).Primary; got != "gemini-nano-banana-2.1" {
+	if got := imageRouteFor("4K", false).Primary; got != "gemini-nano-banana-3" {
 		t.Fatal("must not route 4K to Web")
 	}
 	t.Setenv("LAOZHANG_IMAGE_2K_PERCENT", "0")

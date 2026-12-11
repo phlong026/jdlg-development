@@ -101,7 +101,7 @@ test('AI overview separates 2K, 4K and agent routes and marks unsettled spend as
     ...fixture,
     image_routes: [
       { quality: '2K', primary: 'gpt-image-2.6-web', secondary: 'gemini-nano-banana-3', manual: 'seedream-5-5-261028', agent: false, rollout_percent: 10, legacy_model: 'gpt-image-2.6-sunburst' },
-      { quality: '4K', primary: 'gemini-nano-banana-2.1', secondary: 'gemini-nano-banana-3', manual: 'gpt-image-2.6-sunburst-vip', agent: false },
+      { quality: '4K', primary: 'gemini-nano-banana-3', secondary: 'gemini-nano-banana-2.1', manual: 'gpt-image-2.6-sunburst', agent: false },
       { quality: '2K', primary: 'gpt-image-2.6-web', secondary: 'gemini-nano-banana-3', manual: '人工复核后补图', agent: true },
       { quality: '4K', primary: 'gemini-nano-banana-2.1', secondary: '', manual: '', agent: true },
     ],
@@ -114,6 +114,8 @@ test('AI overview separates 2K, 4K and agent routes and marks unsettled spend as
   assert.deepEqual(routeCards.map(node => node.props.route.quality), ['2K', '4K', '2K', '4K']);
   assert.deepEqual(routeCards.map(node => node.props.route.agent), [false, false, true, true]);
   assert.equal(routeCards[0].props.route.rollout_percent, 10);
+  const ordinary4K = textOf(routeCards[1].type(routeCards[1].props));
+  assert.match(ordinary4K, /主模型.*gemini-nano-banana-3.*次模型.*gemini-nano-banana-2\.1.*手工备选.*gpt-image-2\.6-sunburst/);
   const spend = nodes(page.tree, node => node.type?.name === 'ImageSpendSummary')[0];
   assert.equal(spend.props.spend.pending, 1);
   assert.equal(spend.props.spend.actual_usd, null);

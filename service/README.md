@@ -285,8 +285,8 @@ LAOZHANG_IMAGE_BASE_URL=https://api2.laozhang.ai
 LAOZHANG_IMAGE_MODEL=gpt-image-2.6-sunburst
 LAOZHANG_IMAGE_2K_MODEL=gpt-image-2.6-web
 LAOZHANG_IMAGE_2K_SECONDARY=gemini-nano-banana-3
-LAOZHANG_IMAGE_4K_MODEL=gemini-nano-banana-2.1
-LAOZHANG_IMAGE_4K_SECONDARY=gemini-nano-banana-3
+LAOZHANG_IMAGE_4K_MODEL=gemini-nano-banana-3
+LAOZHANG_IMAGE_4K_SECONDARY=gemini-nano-banana-2.1
 LAOZHANG_AGENT_IMAGE_2K_MODEL=gpt-image-2.6-web
 LAOZHANG_AGENT_IMAGE_4K_MODEL=gemini-nano-banana-2.1
 # 初次灰度示例。省略时为 100。设为 0 可独立退回原模型
@@ -307,7 +307,7 @@ AI_VIDEO_MODEL=veo-3.1-landscape-fast-fl
 | 入口 | 主模型 | 明确拒绝时的次模型 | 仅人工改配后用于新任务 |
 | --- | --- | --- | --- |
 | 普通 1K、2K | GPT Image 2.6 Web | Nano Banana 3 | Seedream 5.5（`seedream-5-5-261028`） |
-| 普通 4K | Nano Banana 2.1 | Nano Banana 3 | GPT Image 2.6 Sunburst |
+| 普通 4K | Nano Banana 3 | Nano Banana 2.1 | GPT Image 2.6 Sunburst（`gpt-image-2.6-sunburst`） |
 | 智能体默认 2K | GPT Image 2.6 Web | 无 | 无 |
 | 智能体服务端指定 4K | Nano Banana 2.1 | 无 | 无 |
 
