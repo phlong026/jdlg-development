@@ -87,6 +87,62 @@ function intent(plan = {}, decision = 'execute') {
 
 for (const extension of ['ts', 'js']) {
 
+  test(`${extension}: daily replies remain conversational, while architectural advice keeps its domain`, async () => {
+    const h = harness('agentdetail', extension);
+    const textRun = (action, domain) => snapshot(1, {
+      user_message: { role: 'user', content_text: '帮我写一条别墅推广文案' },
+      assistant_message: { role: 'assistant', content_text: '让生活回到庭院。' },
+      attachments: [], artifacts: [],
+      intent: intent({ action, domain, workflow: 'general', expected_output: 'text', scope: 'unspecified', analysis_only: action === 'analyze' }, 'answer'),
+    });
+    await ready(h, textRun('generate', 'general'));
+    for (const action of ['analyze', 'generate', 'revise']) {
+      h.deliver(textRun(action, 'general'));
+      assert.equal(h.page.data.intentSummary, '');
+      assert.equal(h.page.data.compactReply, true);
+      assert.equal(h.page.data.statusLabel, '已回复');
+      assert.equal(h.page.data.answerPlain, '让生活回到庭院。');
+    }
+    h.page.archiveTurn();
+    assert.equal(h.page.data.turns[0].compactReply, true);
+    h.deliver(textRun('analyze', 'architecture'));
+    assert.match(h.page.data.intentSummary, /建筑设计/);
+    assert.match(h.page.data.intentSummary, /仅分析/);
+    h.deliver(textRun('analyze', undefined));
+    assert.equal(h.page.data.intentSummary, '', 'legacy general replies cannot infer a design task from the prompt');
+    const withTool = textRun('analyze', 'general');
+    withTool.steps.push({ step_code: 'search_templates_1', step_name: '检索模板', status: 'completed', tool_name: 'search_templates' });
+    h.deliver(withTool);
+    assert.equal(h.page.data.compactReply, false, 'a real tool step stays inspectable');
+  });
+
+  test(`${extension}: only architectural images use design labels and generic tool statuses stay neutral`, async () => {
+    const h = harness('agentdetail', extension);
+    const steps = [{ step_code: 'generate_image_1', step_name: '生成效果图', status: 'running', tool_name: 'generate_image' }];
+    await ready(h, snapshot(1, { status: 'executing_tool', steps, intent: intent({ domain: 'general' }) }));
+    assert.equal(h.page.data.currentStepLabel, '生成图片');
+    assert.doesNotMatch(h.page.data.intentSummary, /设计|效果图/);
+    for (const status of ['waiting_tool', 'executing_tool', 'waiting_child_task']) {
+      h.page.applyEvent({ event: 'run.status', data: { task_no: run(1), status } });
+      assert.doesNotMatch(h.page.data.statusLabel, /绘图|效果图/);
+    }
+    const poster = { ...snapshot().artifacts[0], title: '设计效果图' };
+    h.deliver(snapshot(1, { artifacts: [poster], intent: intent({ domain: 'general' }) }));
+    h.page.selectSource({ currentTarget: { dataset: { id: poster.artifact_id } } });
+    assert.equal(h.page.data.selectedSource.title, '生成图片');
+    h.deliver(snapshot(1, { artifacts: [{ ...poster, title: '读书会海报' }], intent: intent({ domain: 'general' }) }));
+    assert.equal(h.page.data.selectedSource.title, '读书会海报');
+    h.deliver(snapshot(1, { status: 'executing_tool', steps, intent: intent({ domain: 'architecture' }) }));
+    assert.match(h.page.data.intentSummary, /效果图/);
+    assert.equal(h.page.data.currentStepLabel, '生成效果图');
+    h.deliver(snapshot(1, { intent: intent({ workflow: 'room_render' }) }));
+    assert.equal(h.page.data.isArchitecture, true, 'legacy architectural workflows still show the design disclaimer');
+    const history = harness('agenthistory', extension, { listConversations: () => Promise.resolve({
+      items: [{ ...row(1), last_run_status: 'executing_tool' }], next_cursor: '', has_more: false }) });
+    history.page.onLoad(); await tick();
+    assert.doesNotMatch(history.page.data.items[0].status_label, /绘图|效果图/);
+  });
+
   test(`${extension}: intent view preserves all-page scope and shows only known display labels`, async () => {
     const h = harness('agentdetail', extension);
     await ready(h, snapshot(1, { status: 'failed', intent: intent({ workflow: 'floorplan_color', scope: 'all', preserve_structure: true, reuse_style: true }, 'unsupported') }));
@@ -490,6 +546,49 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.calls.documents[0].document_no, docNo);
   });
 
+  test(`${extension}: recent conversation PDFs do not become results of new text, image or analysis turns`, async () => {
+    const h = harness('agentdetail', extension);
+    const documents = Array.from({ length: 6 }, (_, i) => ({ document_no: id('doc', i + 1), run_id: 50 + i, title: '旧方案' + i }));
+    const next = patch => snapshot(2, { documents, artifacts: [], ...patch });
+    await ready(h, snapshot(1, { documents, intent: intent({ domain: 'architecture', workflow: 'design_document', expected_output: 'pdf' }) }));
+    h.page.archiveTurn();
+    h.page.startRun(run(2));
+    for (const patch of [
+      { status: 'understanding' },
+      { intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer') },
+      { intent: intent({ domain: 'architecture', workflow: 'general', action: 'analyze', expected_output: 'text' }, 'answer') },
+    ]) {
+      h.deliver(next(patch));
+      assert.equal(h.page.data.documents.length, 0);
+      assert.equal(h.page.data.compactReply, true);
+    }
+    for (const workflow of ['image', 'floorplan_color', 'room_render']) {
+      h.deliver(next({ intent: intent({ workflow, domain: workflow === 'image' ? 'general' : 'architecture' }) }));
+      assert.equal(h.page.data.documents.length, 0);
+    }
+    h.page.openDocument({ currentTarget: { dataset: { id: documents[0].document_no } } });
+    assert.equal(h.calls.documents.length, 0);
+    h.page.openTurnDocument({ currentTarget: { dataset: { task: run(1), id: documents[0].document_no } } });
+    assert.equal(h.calls.documents[0].document_no, documents[0].document_no);
+    h.page.archiveTurn();
+    assert.equal(h.page.data.turns[1].documents.length, 0);
+  });
+
+  test(`${extension}: finishing a design turn never claims the whole job is complete in detail or history`, async () => {
+    const runs = ['floorplan_color', 'room_render', 'design_document'].map((workflow, index) =>
+      snapshot(index + 1, { intent: intent({ workflow, expected_output: workflow === 'design_document' ? 'pdf' : 'image' }) }));
+    const h = harness('agentdetail', extension, { getConversation: () => Promise.resolve({ runs, messages: [] }) });
+    await ready(h, runs[0]);
+    assert.equal(h.page.data.statusLabel, '本轮结束');
+    h.page.archiveTurn();
+    assert.equal(h.page.data.turns[0].statusLabel, '本轮结束');
+    h.page.openRunHistory(); await tick();
+    assert.deepEqual(plain(h.page.data.historyRuns.map(item => item.status_label)), ['本轮结束', '本轮结束', '本轮结束']);
+    const history = harness('agenthistory', extension, { listConversations: () => Promise.resolve({ items: [row(1)], next_cursor: '' }) });
+    history.page.onLoad(); await tick();
+    assert.equal(history.page.data.items[0].status_label, '本轮结束');
+  });
+
   test(`${extension}: expired current previews and PDF covers renew each stale URL once without creating work`, async () => {
     const docNo = 'doc_' + 'a'.repeat(32);
     let renewal = 1;
@@ -715,3 +814,40 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.page.data.artifacts[0].preview_url, 'https://example.invalid/current');
   });
 }
+
+const wcc = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+test('compiled detail shows text without a ledger and keeps recovery actions outside collapsed steps', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file);
+  const h = harness('agentdetail', 'js');
+  const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
+  const reply = { attachments: [], artifacts: [], intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer'),
+    assistant_message: { role: 'assistant', content_text: '周末读书会，欢迎参加！' } };
+  await ready(h, snapshot(1, { status: 'understanding', artifacts: [], attachments: [], assistant_message: { role: 'assistant', content_text: '' } }));
+  assert.doesNotMatch(screen(), /work-block/, 'before an intent arrives, do not flash a ledger for every short question');
+  assert.match(screen(), /正在理解需求/);
+  assert.match(screen(), /取消任务/);
+  h.deliver(snapshot(1, reply));
+  h.page.archiveTurn();
+  assert.match(screen(), /周末读书会/);
+  assert.doesNotMatch(screen(), /work-block|设计需求|生成效果图/);
+  h.deliver(snapshot(1, { ...reply, status: 'understanding' }));
+  assert.match(screen(), /取消任务/);
+  h.page.toggleSteps();
+  h.deliver(snapshot(1, { status: 'executing_tool', intent: intent({ domain: 'general' }) }));
+  assert.match(screen(), /取消任务/);
+  assert.doesNotMatch(screen(), /效果图|设计沟通/);
+  for (const steps of [[], snapshot().steps]) {
+    h.deliver(snapshot(1, { ...reply, status: 'failed', retryable: true, error_message: '资料读取失败', steps }));
+    assert.match(screen(), /资料读取失败/);
+    assert.match(screen(), /重试此任务/);
+    assert.doesNotMatch(screen(), /0\/0 步/);
+  }
+  h.deliver(snapshot(1, { status: 'cancelled', steps: [] }));
+  h.page.archiveTurn();
+  h.deliver(snapshot(1, reply));
+  assert.match(screen(), /已取消/);
+  assert.doesNotMatch(screen(), /已完成/);
+});

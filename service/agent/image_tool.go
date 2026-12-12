@@ -130,7 +130,18 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	}
 	// Create also verifies an existing child's immutable digest, before checking
 	// current prices or attachment availability. It never duplicates a charge.
-	prompt := args.prompt()
+	general := isGeneralImagePlan(in.FrozenTarget)
+	var prompt string
+	title := "设计效果图"
+	if general {
+		prompt = args.generalPrompt()
+		title = args.StepName
+		if title == "" {
+			title = "生成图片"
+		}
+	} else {
+		prompt = args.prompt()
+	}
 	resultLabel := args.StepName
 	payload := map[string]interface{}{
 		"prompt": prompt, "generate_count": args.GenerateCount,
@@ -196,7 +207,7 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	case "success":
 		artifacts, err := t.artifacts.EnsureFromChild(ctx, model.AgentArtifactEnsureInput{UserID: run.UserID,
 			Guard: guard, ChildTaskNo: childNo, SourceArtifactID: args.SourceArtifactID,
-			Title: "设计效果图", Description: imageArtifactDescription(prompt)})
+			Title: title, Description: imageArtifactDescription(prompt)})
 		if err != nil {
 			return ToolOutcome{}, err
 		}
@@ -209,7 +220,7 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		}
 		// Remember the produced images in task progress so build_document can
 		// assemble them later. The legacy single-image run has no Tasks.
-		if in.Tasks != nil && in.DesignTarget == nil {
+		if in.Tasks != nil && in.DesignTarget == nil && !general {
 			if err := recordImageResults(ctx, in, summaries, args.Purpose, resultLabel); err != nil {
 				return ToolOutcome{}, err
 			}

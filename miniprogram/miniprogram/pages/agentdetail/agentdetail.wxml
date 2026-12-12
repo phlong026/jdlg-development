@@ -13,13 +13,14 @@
           </view>
         </view>
         <view class="msg-assistant">
-          <view class="work-block" data-turn="{{index}}" bindtap="toggleTurnWork">
+          <text wx:if="{{item.intentSummary}}" class="hint">{{item.intentSummary}}</text>
+          <view wx:if="{{!item.compactReply}}" class="work-block" data-turn="{{index}}" bindtap="toggleTurnWork">
             <view class="work-head">
-              <text class="work-mark work-mark--{{item.status === 'failed' ? 'failed' : 'done'}}">{{item.status === 'failed' ? '!' : '✓'}}</text>
-              <text class="work-title">{{item.status === 'failed' ? '未完成' : '已完成'}} · {{item.stepCount}} 步{{item.durationText ? ' · ' + item.durationText : ''}}</text>
-              <text class="work-chevron {{turnWorkOpen[index] ? 'work-chevron--open' : ''}}">⌄</text>
+              <text class="work-mark">{{item.workMark}}</text>
+              <text class="work-title">{{item.statusLabel}}{{item.stepCount ? ' · ' + item.stepCount + ' 步' : ''}}{{item.durationText ? ' · ' + item.durationText : ''}}</text>
+              <text wx:if="{{item.stepCount}}" class="work-chevron {{turnWorkOpen[index] ? 'work-chevron--open' : ''}}">⌄</text>
             </view>
-            <view wx:if="{{turnWorkOpen[index]}}" class="work-steps">
+            <view wx:if="{{item.stepCount && turnWorkOpen[index]}}" class="work-steps">
               <view class="work-step work-step--{{step.status}}" wx:for="{{item.steps}}" wx:for-item="step" wx:key="step_code">
                 <text class="work-step-mark">{{step.status === 'completed' ? '✓' : step.status === 'failed' ? '!' : '·'}}</text>
                 <text class="work-step-name">{{step.step_name}}</text>
@@ -66,12 +67,12 @@
         <view class="msg-assistant">
           <text wx:if="{{intentSummary}}" class="hint">{{intentSummary}}</text>
           <!-- 工作中块：折叠时也能看到现在做什么 -->
-          <view class="work-block {{currentStepLabel ? 'work-block--running' : (status === 'failed' ? 'work-block--failed' : 'work-block--done')}}" bindtap="toggleSteps">
+          <view wx:if="{{!compactReply}}" class="work-block {{!canContinue ? 'work-block--running' : (status === 'failed' ? 'work-block--failed' : 'work-block--done')}}" bindtap="toggleSteps">
             <view class="work-head">
-              <text class="work-mark">{{status === 'failed' ? '!' : currentStepLabel ? '●' : '✓'}}</text>
-              <text class="work-title">{{status === 'failed' ? '未完成' : currentStepLabel ? '正在' + currentStepLabel + '…' : statusLabel}}</text>
-              <text class="work-time">{{stepsDone}}/{{steps.length}} 步</text>
-              <text class="work-chevron {{stepsOpen ? 'work-chevron--open' : ''}}">⌄</text>
+              <text class="work-mark">{{workMark}}</text>
+              <text class="work-title">{{currentStepLabel && status !== 'cancel_requested' ? '正在' + currentStepLabel + '…' : statusLabel}}</text>
+              <text wx:if="{{steps.length}}" class="work-time">{{stepsDone}}/{{steps.length}} 步</text>
+              <text wx:if="{{steps.length}}" class="work-chevron {{stepsOpen ? 'work-chevron--open' : ''}}">⌄</text>
             </view>
             <view wx:if="{{stepsOpen && steps.length}}" class="work-steps">
               <view class="work-step work-step--{{item.status}} {{item.isTool ? 'work-step--tool' : ''}}" wx:for="{{steps}}" wx:key="step_code" data-code="{{item.step_code}}" catchtap="toggleStep">
@@ -84,14 +85,15 @@
                   <text wx:if="{{item.detail}}" class="work-step-detail {{expandedSteps[item.step_code] ? '' : 'work-step-detail--folded'}}">{{item.detail}}</text>
                 </view>
               </view>
-              <view wx:if="{{taskError}}" class="work-error">
-                <text>{{taskError}}</text>
-                <button wx:if="{{canRetry}}" class="text-button" catchtap="retryRun" disabled="{{submitting || pendingSubmission}}">重试此任务</button>
-              </view>
-              <view wx:if="{{canCancel}}" class="work-actions"><button class="text-button" catchtap="cancelRun" disabled="{{cancelling}}">{{cancelling ? '正在提交取消…' : '取消任务'}}</button></view>
-              <text wx:if="{{status === 'cancel_requested'}}" class="hint">已收到取消请求，正在确认处理结果。</text>
             </view>
           </view>
+          <text wx:elif="{{!canContinue && !hasAnswer}}" class="hint">{{statusLabel}}</text>
+          <view wx:if="{{taskError || canRetry}}" class="work-error">
+            <text wx:if="{{taskError}}">{{taskError}}</text>
+            <button wx:if="{{canRetry}}" class="text-button" catchtap="retryRun" disabled="{{submitting || pendingSubmission}}">重试此任务</button>
+          </view>
+          <view wx:if="{{canCancel}}" class="work-actions"><button class="text-button" catchtap="cancelRun" disabled="{{cancelling}}">{{cancelling ? '正在提交取消…' : '取消任务'}}</button></view>
+          <text wx:if="{{status === 'cancel_requested'}}" class="hint">已收到取消请求，正在确认处理结果。</text>
 
           <!-- 助手回复：Markdown -->
           <block wx:if="{{hasAnswer}}">
@@ -111,7 +113,7 @@
               <text class="attach-badge">v{{item.version_no}}</text>
             </view>
           </view>
-          <text wx:if="{{artifacts.length}}" class="hint">AI 效果图用于设计沟通，精确尺寸与结构需专业复核。</text>
+          <text wx:if="{{artifacts.length && isArchitecture}}" class="hint">AI 效果图用于设计沟通，精确尺寸与结构需专业复核。</text>
 
           <view wx:if="{{documents.length}}" class="doc-list">
             <view class="doc-row" wx:for="{{documents}}" wx:key="document_no" data-id="{{item.document_no}}" bindtap="openDocument">
@@ -121,7 +123,7 @@
             </view>
           </view>
 
-          <view wx:if="{{!hasAnswer && !artifacts.length && !documents.length && !currentStepLabel && canContinue}}" class="msg-empty"><text>本次任务没有生成可展示成果</text><text class="hint">可以调整需求后继续提交。</text></view>
+          <view wx:if="{{!hasAnswer && !artifacts.length && !documents.length && status === 'completed'}}" class="msg-empty"><text>本次任务没有生成可展示成果</text><text class="hint">可以调整需求后继续提交。</text></view>
         </view>
 
         <view wx:if="{{connectionText}}" class="connection-note">{{connectionText}}</view>

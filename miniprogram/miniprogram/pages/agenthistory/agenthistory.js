@@ -2,7 +2,8 @@
 const api = require('../../utils/agent-api');
 const { formatNoteTime } = require('../../utils/note-time');
 const CONV = /^conv_[0-9a-f]{32}$/, RUN = /^run_[0-9a-f]{32}$/;
-const statuses = { queued: '等待执行', validating: '校验资料中', preparing_files: '读取资料中', understanding: '理解需求中', waiting_tool: '准备绘图中', executing_tool: '处理绘图中', waiting_child_task: '效果图生成中', finalizing: '整理结果中', retry_waiting: '稍后继续', cancel_requested: '取消中', completed: '已完成', failed: '未完成', cancelled: '已取消' };
+// This list only has the latest run status, not the overall project outcome.
+const statuses = { queued: '等待执行', validating: '校验资料中', preparing_files: '读取资料中', understanding: '理解需求中', waiting_tool: '准备工具中', executing_tool: '使用工具中', waiting_child_task: '等待处理结果', finalizing: '整理结果中', retry_waiting: '稍后继续', cancel_requested: '取消中', completed: '本轮结束', failed: '未完成', cancelled: '已取消' };
 function dayLabel(timeText) {
   const t = Date.parse(String(timeText || '').replace(' ', 'T'));
   if (!isFinite(t)) return '更早';

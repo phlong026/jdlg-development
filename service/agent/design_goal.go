@@ -400,7 +400,7 @@ func (g *designGoal) authorize(input string, run int64, history []RunHistoryMess
 		g.startBatch(run)
 		return true
 	}
-	if text == "继续" || text == "继续出图" {
+	if text == "继续" || text == "继续出图" || text == "继续建筑出图" {
 		g.startBatch(run)
 		return true
 	}
@@ -430,6 +430,21 @@ func (g *designGoal) reviewText() string {
 	}
 	return "\n待核实空间（本次未计价）：" + strings.Join(rows, "、") + "。如需出图，请回复「纳入 " + g.Review[0].ID + "」核对新报价。"
 }
+
+// Delivering a batch is independent of whether its attempt budget permits
+// another call. Waiting for the next batch or a quote is not a failed draw.
+func (g *designGoal) incompleteBatch(run int64) bool {
+	if g.Quote.ApprovedRun == 0 || g.BatchRun != run {
+		return false
+	}
+	for _, item := range g.Items {
+		if item.ArtifactID == "" && containsDesignID(g.BatchTargets, item.ID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *designGoal) allowsDrawing(run int64) bool {
 	if g.Note != "" || g.Quote.ApprovedRun == 0 || g.BatchRun != run {
 		return false

@@ -227,6 +227,31 @@ func TestDesignProcessorQuoteDrawThreeAndResume(t *testing.T) {
 		t.Fatalf("unapproved quote: status=%s code=%s progress=%q goals=%d children=%d", r.Run.Status, r.Run.ErrorCode, quote, len(g.Items), len(children))
 	}
 	targets := []string{"D1P1", "D1P1R1", "D1P1R2", "D1P1R3"}
+	t.Run("尝试耗尽仍缺图时不能宣告交付", func(t *testing.T) {
+		st := *tasks.state
+		exhausted := g
+		exhausted.Quote.ApprovedRun = 103
+		exhausted.startBatch(103)
+		exhausted.Attempts = 3
+		if err := exhausted.store(&st); err != nil {
+			t.Fatal(err)
+		}
+		f := designTestTurn(t, registry, &taskStateFake{state: &st}, assets, 103, "继续")
+		f.responder.fn = func(_ context.Context, req ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
+			if req.IntentFormat {
+				return processorTestResult(n, intentTestJSON(t, intentTestPlan())), nil
+			}
+			if slices.Contains(registryToolNames(req.Tools), "generate_image") {
+				t.Fatal("attempt limit reopened the drawing tool")
+			}
+			return processorTestResult(n, "已经全部交付。"), nil
+		}
+		designTestRun(t, f)
+		rec, text, _ := f.repo.snapshot()
+		if rec.Run.Status != model.AgentRunStatusFailed || rec.Run.ErrorCode != "design_incomplete" || !strings.Contains(text, "0/4") || len(children) != 0 {
+			t.Fatalf("exhausted batch status=%s code=%s progress=%s", rec.Run.Status, rec.Run.ErrorCode, text)
+		}
+	})
 	t.Run("同一报价确认请求回放原收据", func(t *testing.T) {
 		svc, repo, _, _, _ := newRunServiceFixture(t)
 		req := runServiceInputFixture()

@@ -6,21 +6,30 @@ const { createAgentDocumentViewer } = require('../../utils/agent-document');
 const { formatNoteTime } = require('../../utils/note-time');
 const { renderMarkdown, markdownToPlain } = require('../../utils/agent-markdown');
 const RUN = /^run_[0-9a-f]{32}$/, CONV = /^conv_[0-9a-f]{32}$/, ART = /^art_[0-9a-f]{32}$/, ATT = /^att_[0-9a-f]{32}$/, DOC = /^doc_[0-9a-f]{32}$/;
-const labels = { queued: '等待执行', validating: '正在校验资料', preparing_files: '正在读取资料', understanding: '正在理解需求', waiting_tool: '正在准备绘图', executing_tool: '正在处理绘图', waiting_child_task: '效果图生成中', finalizing: '正在整理结果', retry_waiting: '稍后继续处理', cancel_requested: '正在取消', completed: '已完成', failed: '任务未完成', cancelled: '已取消' };
+const labels = { queued: '等待执行', validating: '正在校验资料', preparing_files: '正在读取资料', understanding: '正在理解需求', waiting_tool: '正在准备工具', executing_tool: '正在使用工具', waiting_child_task: '正在等待处理结果', finalizing: '正在整理结果', retry_waiting: '稍后继续处理', cancel_requested: '正在取消', completed: '已完成', failed: '任务未完成', cancelled: '已取消' };
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
+function workMark(status, intent) {
+  if (status === 'failed') return '!';
+  if (status === 'cancelled') return '–';
+  if (status !== 'completed') return '●';
+  return intent && intent.decision === 'clarify' ? '?' : '✓';
+}
 const validURL = value => typeof value === 'string' && /^https:\/\//.test(value) && value.length <= 8192;
 const copy = value => JSON.parse(JSON.stringify(value));
 function textBytes(value) { try { return encodeURIComponent(value).replace(/%[A-F0-9]{2}|./g, 'x').length; } catch (_) { return Infinity; } }
 function intentView(value, status) {
-  const empty = { summary: '', notice: '', statusLabel: '' };
+  const empty = { summary: '', notice: '', statusLabel: '', isArchitecture: false, textReply: false };
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1
     || !value.plan || typeof value.plan !== 'object' || Array.isArray(value.plan)) return empty;
   const plan = value.plan;
   if (![value.decision, plan.action, plan.workflow, plan.scope].every(item => typeof item === 'string')) return empty;
+  // Old plans did not record a domain. Only the dedicated workflows establish it unambiguously.
+  const multiTurn = ['floorplan_color', 'room_render', 'design_document'].includes(plan.workflow);
+  const isArchitecture = plan.domain === 'architecture' || multiTurn;
   const actions = { analyze: '分析需求', generate: '生成', revise: '修改', clarify: '补充信息' };
-  const workflows = { general: '设计需求', image: '效果图', floorplan_color: '彩色平面图', room_render: '室内效果图', design_document: '方案文本', unknown: '待明确需求' };
+  const workflows = { general: isArchitecture ? '建筑设计' : '', image: isArchitecture ? '建筑效果图' : '图片', floorplan_color: '彩色平面图', room_render: '室内效果图', design_document: '设计方案册', unknown: '待明确需求' };
   const scopes = { single: '单项', selected: '指定范围', all: plan.workflow === 'floorplan_color' ? '全部平面图' : plan.workflow === 'room_render' ? '全部房间' : '全部内容', unspecified: '' };
-  const outcomes = { answer: '已回复', execute: '', clarify: '待补充', unsupported: '暂不支持' };
+  const outcomes = { answer: '已回复', execute: multiTurn ? '本轮结束' : '', clarify: '待补充', unsupported: '暂不支持' };
   if ([actions[plan.action], workflows[plan.workflow], scopes[plan.scope], outcomes[value.decision]].some(item => typeof item !== 'string')) return empty;
   // Build display copy from known values only. Model text, IDs and internal
   // metadata never become UI labels or implicitly select a revision source.
@@ -29,7 +38,10 @@ function intentView(value, status) {
   if (plan.preserve_structure === true) parts.push('保留结构');
   if (plan.reuse_style === true) parts.push('沿用风格');
   if (plan.expected_output === 'pdf') parts.push('PDF文档');
-  return { summary: parts.join(' · '),
+  return { summary: workflows[plan.workflow] ? parts.join(' · ') : '', isArchitecture,
+    hideDocuments: plan.workflow !== 'design_document' || value.decision !== 'execute',
+    generalImage: plan.workflow === 'image' && plan.domain === 'general',
+    textReply: value.decision === 'answer' && plan.workflow === 'general' && plan.expected_output === 'text',
     notice: value.decision === 'clarify' ? '需要补充信息，请查看助手回复。' : value.decision === 'unsupported' ? '当前暂不支持自动完成这类任务，请查看助手回复。' : '',
     statusLabel: status === 'completed' || (status === 'failed' && value.decision === 'unsupported') ? outcomes[value.decision] : '' };
 }
@@ -64,6 +76,7 @@ Page({
     createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], documents: [], sourceArtifact: null, intentSummary: '', intentNotice: '',
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, answerHtml: '', answerPlain: '', usageText: '', taskError: '',
     turns: [], turnWorkOpen: {}, stepsOpen: true, expandedSteps: {}, stepsDone: 0, progressPercent: 0, currentStepLabel: '',
+    compactReply: false, isArchitecture: false, workMark: '',
     canContinue: false, canRetry: false, canCancel: false, cancelling: false,
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
     draft: '', draftCount: 0, draftFocus: false, selectedAttachmentIDs: [], intentAttachments: [], selectedSource: null,
@@ -191,17 +204,22 @@ Page({
     this._snapshot = snapshot; this._conversationID = snapshot.conversation_id;
     const attachments = (snapshot.attachments || []).map(item => ({ attachment_id: item.attachment_id, file_name: item.file_name, file_kind: item.file_kind, file_size: item.file_size,
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
-    const artifacts = (snapshot.artifacts || []).map(item => this.artifactView(item));
     const intent = intentView(snapshot.intent, snapshot.status);
-    const documents = (snapshot.documents || []).filter(item => item && DOC.test(item.document_no)).map(item => ({
+    const artifacts = (snapshot.artifacts || []).map(item => this.artifactView(item, intent.generalImage));
+    const awaitingIntent = !snapshot.intent && ['queued', 'validating', 'preparing_files', 'understanding'].includes(snapshot.status);
+    // getRun also includes recent PDFs from other turns. Keep legacy publications
+    // readable, but do not present them as results of a new or unrelated task.
+    const documents = (awaitingIntent || intent.hideDocuments ? [] : snapshot.documents || []).filter(item => item && DOC.test(item.document_no)).map(item => ({
       document_no: item.document_no, version_no: item.version_no, title: typeof item.title === 'string' && item.title.length <= 128 ? item.title : '设计方案',
       cover_url: validURL(item.cover_url) ? item.cover_url : '', cover_unavailable: item.cover_unavailable === true,
     }));
-    const stepView = this.stepViews(snapshot.steps);
+    const stepView = this.stepViews(snapshot.steps, intent.isArchitecture);
+    const compactReply = (awaitingIntent || intent.textReply) && !stepView.steps.some(step => step.isTool) && !artifacts.length && !documents.length
+      && !snapshot.error_message && snapshot.status !== 'failed' && snapshot.status !== 'cancelled';
     this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, statusLabel: intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
-      intentSummary: intent.summary, intentNotice: intent.notice,
-      userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, documents, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact) : null,
-      steps: stepView.steps, stepsDone: stepView.done, progressPercent: stepView.percent, currentStepLabel: stepView.current,
+      intentSummary: intent.summary, intentNotice: intent.notice, compactReply, isArchitecture: intent.isArchitecture, workMark: workMark(snapshot.status, snapshot.intent),
+      userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, documents, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact, intent.generalImage) : null,
+      steps: stepView.steps, stepsDone: stepView.done, progressPercent: stepView.percent, currentStepLabel: terminal(snapshot.status) ? '' : stepView.current,
       taskError: snapshot.error_message || '', canContinue: terminal(snapshot.status), canRetry: snapshot.status === 'failed' && snapshot.retryable === true,
       canCancel: !terminal(snapshot.status) && !snapshot.cancel_requested && snapshot.status !== 'cancel_requested',
       usageText: snapshot.usage && snapshot.usage.unknown ? '部分模型用量待确认' : '',
@@ -270,10 +288,11 @@ Page({
   },
   // One step row for the ledger: duration and the tool's own outcome summary,
   // so a finished run explains what each step actually did.
-  stepViews(steps) {
+  stepViews(steps, isArchitecture) {
     const list = (steps || []).map(item => {
       const status = item.status;
-      return { step_code: item.step_code, step_name: item.step_name, status, progress: item.progress,
+      const name = item.tool_name === 'generate_image' && !isArchitecture ? '生成图片' : item.step_name;
+      return { step_code: item.step_code, step_name: name, status, progress: item.progress,
         status_label: ({ pending: '待处理', running: '处理中', completed: '已完成', failed: '未完成', skipped: '已跳过' })[status] || '待确认',
         durationText: this.stepDuration(item.started_at, item.completed_at, status),
         detail: typeof item.tool_result_summary === 'string' ? item.tool_result_summary : '',
@@ -344,7 +363,8 @@ Page({
     const snap = this._snapshot || {};
     const turn = {
       taskNo: this._taskNo, status: snap.status, prompt: this.data.userPrompt, statusLabel: this.data.statusLabel, createdAt: this.data.createdAt,
-      answerHtml: this.data.answerHtml, answerPlain: this.data.answerPlain,
+      answerHtml: this.data.answerHtml, answerPlain: this.data.answerPlain, compactReply: this.data.compactReply,
+      intentSummary: this.data.intentSummary, workMark: this.data.workMark,
       steps, stepCount: steps.length, durationText: this.totalDuration(snap.started_at, snap.completed_at),
       attachments: this.data.attachments.map(item => ({ attachment_id: item.attachment_id, file_name: item.file_name, file_kind: item.file_kind })),
       artifacts: this.data.artifacts.map(item => ({ artifact_id: item.artifact_id, title: item.title, version_no: item.version_no,
@@ -353,8 +373,9 @@ Page({
     };
     this.setData({ turns: this.data.turns.concat([turn]).slice(-4) });
   },
-  artifactView(item) { return { artifact_id: item.artifact_id, parent_artifact_id: item.parent_artifact_id || '', task_no: item.task_no, child_task_no: item.child_task_no,
-    download_image_index: item.download_image_index, version_no: item.version_no, title: item.title, description: item.description || '',
+  artifactView(item, generalImage) { return { artifact_id: item.artifact_id, parent_artifact_id: item.parent_artifact_id || '', task_no: item.task_no, child_task_no: item.child_task_no,
+    download_image_index: item.download_image_index, version_no: item.version_no,
+    title: generalImage && item.title === '设计效果图' ? '生成图片' : item.title, description: item.description || '',
     preview_url: validURL(item.preview_url) ? item.preview_url : '', thumbnail_url: validURL(item.thumbnail_url) ? item.thumbnail_url : '', preview_unavailable: item.preview_unavailable }; },
   renderAnswer() {
     const text = this._snapshot && this._snapshot.assistant_message.content_text || '';
@@ -378,7 +399,7 @@ Page({
       if (data.task_no !== this._taskNo || !labels[data.status] || terminal(data.status)) return false;
       this._snapshot.status = data.status;
       const currentStepLabel = terminal(data.status) ? '' : this.data.currentStepLabel;
-      this.setData({ status: data.status, statusLabel: labels[data.status], currentStepLabel, canContinue: false, canRetry: false,
+      this.setData({ status: data.status, statusLabel: labels[data.status], workMark: workMark(data.status), currentStepLabel, canContinue: false, canRetry: false,
         canCancel: this.data.canCancel && data.status !== 'cancel_requested' }); return true;
     }
     if (frame.event === 'step.updated') {

@@ -101,7 +101,7 @@ func (x *runProcessorExecution) prepareInputs() error {
 		}
 		input = append(input, raw)
 	}
-	if x.extended() && x.p.Tasks != nil {
+	if x.extended() && x.p.Tasks != nil && !x.state.generalTask() {
 		progress, err := x.taskProgress(ctx)
 		if err != nil {
 			return &RunProcessorError{Code: "task_state_unavailable"}
@@ -230,7 +230,11 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 			if !x.canOffer(def.Name) || closed && x.state.DesignPolicy {
 				continue
 			}
-			tools = append(tools, ToolDefinition{Name: def.Name, Description: def.Description, Parameters: def.Parameters})
+			description := def.Description
+			if def.Name == "generate_image" && isGeneralImagePlan(x.state.Intent) {
+				description = generalImageDescription
+			}
+			tools = append(tools, ToolDefinition{Name: def.Name, Description: description, Parameters: def.Parameters})
 		}
 	}
 	if x.p != nil && x.p.ProjectContext != nil && x.state.DesignPolicy {
@@ -279,6 +283,15 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 // the base instructions; legacy single-image executions add the frozen intent
 // goal so the model cannot drift away from the approved plan.
 func runExecutionInstructions(state *RunExecutionContext) string {
+	if state != nil && state.generalTask() {
+		if state.Intent.Decision == "execute" && state.Intent.Plan.ExpectedCount != nil {
+			return generalAssistantInstructions + "\n只生成用户要求的图片，最多 " + strconv.FormatInt(*state.Intent.Plan.ExpectedCount, 10) + " 张。修改时严格使用已选原图。"
+		}
+		return generalAssistantInstructions
+	}
+	if state != nil && state.Intent != nil && state.Intent.Decision == "answer" && state.Intent.Plan.Domain == "architecture" {
+		return architectureAdviceInstructions
+	}
 	if state != nil && runExtended(state.Tools) {
 		return runModelInstructions + runModelInstructionsTools
 	}

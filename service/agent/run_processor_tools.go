@@ -227,6 +227,10 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		FrozenTarget: x.state.Intent, FrozenExecution: x.state.Version == 2, CancelRequested: x.lease.userCancel.Load(),
 		Model: &runModelCaller{x: x}, Tasks: x.p.Tasks, Assets: x.p.Assets,
 		TaskClaim: model.AgentTaskUpdate{RunID: x.lease.claim.Run.ID, UserID: x.lease.claim.Run.UserID, ConversationID: x.lease.claim.Run.ConversationID, LeaseOwner: x.lease.claim.Run.LeaseOwner}}
+	if x.state.generalTask() {
+		// A regular PDF may be read without adding pages to the design brief.
+		invocation.Tasks = nil
+	}
 	if x.state.DesignDraft {
 		invocation.DraftGoalVersion = x.state.DesignVersion
 	}

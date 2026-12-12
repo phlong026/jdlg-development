@@ -29,14 +29,51 @@ func (x *runProcessorExecution) taskClaim() model.AgentTaskUpdate {
 	run := x.lease.claim.Run
 	return model.AgentTaskUpdate{RunID: run.ID, UserID: run.UserID, ConversationID: run.ConversationID, LeaseOwner: run.LeaseOwner}
 }
+
+// “活动方案草稿” and “给我一份初稿” are also everyday writing requests.
+// Keep the historic shorthand for a design conversation only.
+func designDraftRequest(prompt string, plan model.AgentIntentPlan) bool {
+	return plan.Domain != "general" && requestsDesignDraft(prompt)
+}
+
+// A prose choice such as “选择 第二版标题” cannot select a drawing.
 func designCommand(text string) bool {
-	switch strings.TrimSpace(text) {
-	case "继续", "继续出图", "更新方案册", "确认", "确认报价", "确认并开始":
+	switch text {
+	case "继续", "继续出图", "继续建筑出图", "更新方案册", "确认", "确认报价", "确认并开始":
 		return true
 	}
-	head, _, _ := strings.Cut(strings.TrimSpace(text), " ")
-	return head == "采用" || head == "选择" || head == "纳入" || head == "确认报价" || head == "风格"
+	parts := strings.Fields(text)
+	if len(parts) < 2 {
+		return false
+	}
+	switch parts[0] {
+	case "风格":
+		return strings.HasPrefix(text, "风格 ")
+	case "确认报价":
+		return len(parts) == 2 && len(parts[1]) == 10 && strings.Trim(parts[1], "0123456789abcdef") == ""
+	case "采用", "纳入", "选择":
+		if parts[0] != "选择" && len(parts) != 2 {
+			return false
+		}
+		for _, id := range parts[1:] {
+			if !designSelectionID(id) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
+
+func designSelectionID(id string) bool {
+	positive := func(s string) bool {
+		return s != "" && s[0] != '0' && strings.Trim(s, "0123456789") == ""
+	}
+	doc, rest, ok := strings.Cut(id, "P")
+	page, room, hasRoom := strings.Cut(rest, "R")
+	return ok && strings.HasPrefix(doc, "D") && positive(doc[1:]) && positive(page) && (!hasRoom || positive(room))
+}
+
 func refsForGoal(refs []RunAttachmentRef, ids []string) []string {
 	var out []string
 	for _, r := range refs {
@@ -53,14 +90,19 @@ func (x *runProcessorExecution) designIntent(ctx context.Context, plan model.Age
 	if !x.state.DesignPolicy {
 		return plan, nil
 	}
-	draft := requestsDesignDraft(x.state.Prompt)
+	plain := strings.TrimSpace(x.state.Prompt)
+	command := designCommand(plain)
+	if plan.Domain == "general" && !command {
+		return plan, nil
+	}
+	draft := designDraftRequest(plain, plan)
 	if x.p.Tasks == nil {
 		if draft {
 			plan.Action = "clarify"
 		}
 		return plan, nil
 	}
-	if !draft && !designCommand(x.state.Prompt) && x.state.SourceArtifactID == "" {
+	if !draft && !command && x.state.SourceArtifactID == "" {
 		return plan, nil
 	}
 	c := x.taskClaim()
@@ -79,22 +121,35 @@ func (x *runProcessorExecution) designIntent(ctx context.Context, plan model.Age
 	if g.Version == 0 {
 		return plan, nil
 	}
-	plain := strings.TrimSpace(x.state.Prompt)
-	if x.state.SourceArtifactID == "" && (plain == "继续" || plain == "确认" || plain == "确认报价" || plain == "确认并开始") && g.LastRun != c.RunID && (x.state.PreviousRunID == 0 || x.state.PreviousRunID != g.LastRun) {
-		// Another topic intervened. Only an explicit drawing instruction can
-		// reopen a previously paid workflow across that boundary.
-		plan.Action, plan.Workflow, plan.ExpectedOutput, plan.AnalysisOnly = "analyze", "general", "text", true
-		plan.ExpectedCount, plan.SourceArtifactID = nil, ""
+	adjacent := g.LastRun == c.RunID || g.LastRun != 0 && x.state.PreviousRunID == g.LastRun
+	if code, ok := strings.CutPrefix(plain, "确认报价 "); ok && code != g.Quote.Code {
+		plan.Action = "clarify"
 		return plan, nil
 	}
+	if plain == "继续出图" && !adjacent && plan.Domain != "" && x.state.SourceArtifactID == "" {
+		// After a topic change “出图” may refer to a poster, not the paid
+		// plan. Require an explicit target before either can draw.
+		plan.Action = "clarify"
+		return plan, nil
+	}
+	if x.state.SourceArtifactID == "" && (plain == "继续" || plain == "确认" || plain == "确认报价" || plain == "确认并开始") && !adjacent {
+		// Another topic intervened. Only an explicit drawing instruction can
+		// reopen a previously paid workflow across that boundary.
+		domain := "general"
+		if plan.Domain == "" {
+			domain = "" // preserve the continuation rules of in-flight legacy plans
+		}
+		return model.AgentIntentPlan{Domain: domain, Action: "analyze", Workflow: "general", Scope: "unspecified",
+			ExpectedOutput: "text", AnalysisOnly: true, Target: plain}, nil
+	}
 	if x.state.SourceArtifactID != "" {
-		if plan.Action == "revise" {
+		if plan.Action == "revise" && plan.ExpectedOutput == "image" && plan.Domain != "general" {
 			for _, item := range g.Items {
 				if item.ArtifactID == x.state.SourceArtifactID || item.Previous == x.state.SourceArtifactID && item.RunID == c.RunID {
 					x.state.DesignVersion = g.Version
 					x.state.RevisionTarget = item.ID
 					count := int64(1)
-					plan.Workflow, plan.Scope, plan.ExpectedOutput, plan.ExpectedCount = "image", "single", "image", &count
+					plan.Domain, plan.Workflow, plan.Scope, plan.ExpectedOutput, plan.ExpectedCount = "architecture", "image", "single", "image", &count
 					plan.SourceArtifactID, plan.PreserveStructure = x.state.SourceArtifactID, g.Intent.PreserveStructure
 					break
 				}
@@ -113,9 +168,10 @@ func (x *runProcessorExecution) designIntent(ctx context.Context, plan model.Age
 		}
 	}
 	prior := g.Intent
+	prior.Domain = "architecture"
 	if name, ok := strings.CutPrefix(plain, "风格 "); ok {
 		name = strings.TrimSpace(name)
-		if name == "" || len(name) > 256 || !g.needsStyleName(s) && !(g.LastRun == c.RunID && name == g.Intent.Style) {
+		if !adjacent && plan.Domain != "" || name == "" || len(name) > 256 || !g.needsStyleName(s) && !(g.LastRun == c.RunID && name == g.Intent.Style) {
 			return plan, nil
 		}
 		prior.Style, prior.ReuseStyle = name, false
@@ -340,7 +396,7 @@ func (x *runProcessorExecution) canOffer(name string) bool {
 	}
 	isLookup := name == "search_templates" || name == "search_project_notes"
 	if s.Intent.Decision == "answer" {
-		return isLookup || (name == "read_document" || name == "analyze_plan") && len(refsForGoal(s.Attachments, nil)) > 0
+		return isLookup || (name == "read_document" || name == "analyze_plan" && !s.generalTask()) && len(refsForGoal(s.Attachments, nil)) > 0
 	}
 	if s.Intent.Decision != "execute" {
 		return false
@@ -588,7 +644,8 @@ func (x *runProcessorExecution) endDesignTurn() error {
 	// artifacts count. A premature model final is a recoverable partial run.
 	closed := x.toolsClosedReason() != "" || int(x.state.RequestSeq) >= x.budget.modelRequests-1
 	status, code, step := model.AgentRunStatusCompleted, "", "completed"
-	unfinished := g.allowsDrawing(x.lease.claim.Run.ID) || g.imagesReady() && g.Intent.Workflow == "design_document" && g.Document == ""
+	incompleteBatch := g.incompleteBatch(x.lease.claim.Run.ID)
+	unfinished := g.imagesReady() && g.Intent.Workflow == "design_document" && g.Document == ""
 	if strings.HasPrefix(g.Note, "请先拆分") || strings.Contains(g.Note, "仍待识别") || strings.HasPrefix(g.Note, "需要先生成项目风格卡") {
 		unfinished = true
 	}
@@ -603,7 +660,7 @@ func (x *runProcessorExecution) endDesignTurn() error {
 			}
 		}
 	}
-	if unfinished && !closed {
+	if incompleteBatch || unfinished && !closed {
 		status, code, step = model.AgentRunStatusFailed, "design_incomplete", "failed"
 	}
 	if x.state.DesignDraft {

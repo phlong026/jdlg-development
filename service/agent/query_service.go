@@ -395,7 +395,12 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 	} else if record.SourceArtifact != nil {
 		return RunSnapshotView{}, ErrQueryUnavailable
 	}
-	result.Documents = s.documentViews(ctx, userID, record.Run.ConversationID, record.Run.ID)
+	// Older tasks may have published a booklet without recording an intent.
+	// Only booklet execution can publish one in a domain-aware task.
+	if result.Intent == nil || result.Intent.Plan.Domain == "" ||
+		result.Intent.Plan.Workflow == "design_document" && result.Intent.Decision == "execute" {
+		result.Documents = s.documentViews(ctx, userID, record.Run.ConversationID, record.Run.ID)
+	}
 	return result, nil
 }
 
