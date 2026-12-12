@@ -236,5 +236,8 @@ func phase3NoticeEligible(ctx context.Context, svc *tracking.Service, event noti
 	if projectNoticeKind(event.Kind) {
 		return svc.ProjectNoteNoticeEligible(ctx, event.ID, event.RecipientID, scope.Owners...)
 	}
-	return svc.NoticeEligible(ctx, event.ID, event.RecipientID, scope.Owners...)
+	if event.RecipientID != scope.Actor {
+		return false, nil
+	}
+	return svc.MyNoticeEligible(ctx, event.ID, scope)
 }

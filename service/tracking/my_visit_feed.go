@@ -4,15 +4,17 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"time"
 )
 
 // MyVisitFeedItem is one real public page view or named private project view
 // visible to the current designer. Heartbeats never create another card.
 type MyVisitFeedItem struct {
 	MyVisitEntry
-	Visitor Visitor     `json:"visitor"`
-	Type    string      `json:"type,omitempty"`
-	Source  VisitSource `json:"source"`
+	CheckCode string      `json:"check_code"`
+	Visitor   Visitor     `json:"visitor"`
+	Type      string      `json:"type,omitempty"`
+	Source    VisitSource `json:"source"`
 	// False alone proves no relationship. Only a verified same organization
 	// permits the colleague label. No issuer ID or profile is exposed here.
 	ShareRelation    string `json:"share_relation,omitempty"`
@@ -43,6 +45,86 @@ func coveringFilter(a, b Filter) Filter {
 		a.End = b.End
 	}
 	return a
+}
+
+// The project channel belongs only to personal customer queries. Public
+// tracking reports retain their existing source vocabulary.
+func (s *Service) normalizeMyVisitFilter(f Filter) (Filter, error) {
+	if f.Channel != "project" {
+		return s.Normalize(f)
+	}
+	f.Channel = ""
+	normalized, err := s.Normalize(f)
+	normalized.Channel = "project"
+	return normalized, err
+}
+
+type myVisitReads struct {
+	previewCutoff                     time.Time
+	events                            []myShareScanEvent
+	shares                            []Share
+	display, rules                    myVisitorAggregates
+	ruleFilter                        Filter
+	rule                              RuleConfig
+	mixed, truncated, intentTruncated bool
+}
+
+// Share one scan normally. If newer activity exhausted the budget before a
+// historical range, read that range directly, keeping the original snapshot.
+func (s *Service) readMyVisits(ctx context.Context, scope Scope, actor int64, f Filter) (myVisitReads, error) {
+	var reads myVisitReads
+	if f.RecentOnly {
+		events, shares, omitted, err := s.scanWorkbenchEvents(ctx, scope, actor, f)
+		if err != nil {
+			return reads, err
+		}
+		reads.events, reads.shares, reads.previewCutoff = events, shares, omitted
+		reads.display = foldMyVisitorAggregates(events, shares, f)
+		return reads, nil
+	}
+	err := s.readTransaction(ctx, func(r Repository) error {
+		var e error
+		reads.rule, reads.mixed, e = activeRule(r, ownerScope(scope, f.Owner), f.AsOf)
+		return e
+	})
+	if err != nil {
+		return reads, err
+	}
+	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -reads.rule.WindowDays), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner, Route: f.Route, Content: f.Content, ContentVersion: f.ContentVersion}
+	reads.ruleFilter = ruleFilter
+	scan := f
+	wantIntent := s.Config.IntentEnabled && !reads.mixed
+	if wantIntent {
+		scan = coveringFilter(f, ruleFilter)
+	}
+	events, shares, omitted, err := s.scanWorkbenchEvents(ctx, scope, actor, scan)
+	if err != nil {
+		return reads, err
+	}
+	if wantIntent {
+		reads.intentTruncated = !omitted.IsZero() && !omitted.Before(ruleFilter.Start)
+		if reads.intentTruncated {
+			if f.Intent != "" && f.Intent != "all" {
+				return reads, fail(422, "意向依据不全，请取消意向筛选后核对阅读记录")
+			}
+		} else {
+			reads.rules = foldMyVisitorAggregates(events, shares, ruleFilter)
+		}
+	}
+	if f.Channel == "project" {
+		reads.display.visitors = map[string]*myVisitorAccumulator{}
+		return reads, nil
+	}
+	reads.truncated = !omitted.IsZero() && !omitted.Before(f.Start)
+	if reads.truncated && f.End.Before(f.AsOf) {
+		events, shares, reads.truncated, err = s.myWorkbenchEventScan(ctx, scope, actor, f)
+		if err != nil {
+			return reads, err
+		}
+	}
+	reads.events, reads.shares = events, shares
+	reads.display = foldMyVisitorAggregates(events, shares, f)
+	return reads, nil
 }
 
 // myVisitMaterialRows also loads templates opened after a visitor followed a share.
@@ -86,36 +168,28 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 		return out, err
 	}
 	var err error
-	f, err = s.Normalize(f)
+	f, err = s.normalizeMyVisitFilter(f)
 	if err != nil {
 		return out, err
 	}
 	// This endpoint's time window always applies to visits, never share creation.
 	f.CreatedWindow = false
-	if f.Channel != "" && f.Channel != "all" && !visitChannels[f.Channel] {
-		return out, fail(400, "访问来源筛选无效")
+	// Search and intent may match a reader outside the first page. Complete
+	// the whole authorized filter before pagination whenever one is present.
+	f.RecentOnly = f.RecentOnly && f.Cursor == "" && f.Search == "" && f.Intent == "" && f.Visitor == "" &&
+		f.VisitorSearch == "" && f.Identity == "" && f.Channel == "" && f.Content == "" && f.Route == ""
+	if f.RecentOnly {
+		f.Limit = min(f.Limit, 20)
 	}
 	out.Snapshot = Snapshot{AsOf: f.AsOf, Metric: MetricVersion}
 	effective := ownerScope(scope, f.Owner)
-	// 规则先行（有界单读），扫描窗口由它放大；事件扫描跨事务分页（自带预算），
-	// 不进入下面的主只读事务——内存实现的互斥锁不可重入。
-	var rule RuleConfig
-	if e := s.readTransaction(ctx, func(r Repository) error {
-		var e error
-		rule, _, e = activeRule(r, effective, f.AsOf)
-		return e
-	}); e != nil {
-		return out, e
-	}
-	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(1), AsOf: f.AsOf, Owner: f.Owner}
-	events, shares, feedTruncated, err := s.myWorkbenchEventScan(ctx, scope, actor, coveringFilter(f, ruleFilter))
+	reads, err := s.readMyVisits(ctx, scope, actor, f)
 	if err != nil {
 		return out, err
 	}
-	out.EventsTruncated = feedTruncated
+	out.EventsTruncated, out.IntentTruncated, out.IntentWindowDays = reads.truncated, reads.intentTruncated, reads.rule.WindowDays
+	events, shares, display, rules := reads.events, reads.shares, reads.display, reads.rules
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
-		display := foldMyVisitorAggregates(events, shares, f)
-		rules := foldMyVisitorAggregates(events, shares, ruleFilter)
 		projectActivities, truncated, err := s.projectReadActivities(ctx, r, scope, actor, f, false)
 		if err != nil {
 			return err
@@ -123,11 +197,11 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 		out.ProjectActivitiesTruncated = truncated
 		facts := make([]factView, 0, len(display.visitors)+len(projectActivities))
 		for key := range display.visitors {
-			facts = append(facts, factView{PageView: PageView{ID: "my-visit-feed-" + key}, Visitor: key})
+			facts = append(facts, factView{Visitor: key})
 		}
 		for key := range projectActivities {
 			if display.visitors[key] == nil {
-				facts = append(facts, factView{PageView: PageView{ID: "my-visit-feed-project-" + key}, Visitor: key})
+				facts = append(facts, factView{Visitor: key})
 			}
 		}
 		profiles, revision, err := s.queryProfiles(ctx, r, facts)
@@ -135,7 +209,7 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 			return err
 		}
 		out.ProfileRevision = revision
-		intentFacts, err := s.myIntentFacts(ctx, r, scope, ruleFilter, rules.visitors, f.AsOf)
+		intentFacts, err := s.myIntentFacts(ctx, r, scope, reads)
 		if err != nil {
 			return err
 		}
@@ -149,6 +223,9 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 		items := make([]MyVisitFeedItem, 0)
 		visitorFor := func(key string) Visitor {
 			visitor := profiles[key]
+			if f.RecentOnly {
+				return visitor
+			}
 			if aggregate := display.visitors[key]; aggregate != nil {
 				visitor.Last, visitor.Views, visitor.Visible = aggregate.last, aggregate.views, aggregate.visible
 				visitor.Sessions, visitor.Shares = len(aggregate.sessions), len(aggregate.shares)
@@ -212,6 +289,20 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 			}
 			return items[i].View < items[j].View
 		})
+		if f.RecentOnly {
+			// Avoid claiming that an older project row (or an identical timestamp
+			// straddling the boundary) belongs in the newest 20 until verified.
+			end := min(f.Limit, len(items))
+			for end > 0 && !items[end-1].Occurred.After(reads.previewCutoff) {
+				end--
+			}
+			page := items[:end]
+			for i := range page {
+				page[i].ContentPageViews = 0
+			}
+			out.Items, out.SummaryPending = page, end > 0 || !reads.previewCutoff.IsZero() || truncated
+			return s.enrichVisitPage(ctx, r, effective, actor, page, shareIndex)
+		}
 		start, end, cursor, first, err := paginateDetail(f, len(items), "my-visit-feed-v1", actorVisitorKey(actor), scope)
 		if err != nil {
 			return err
@@ -265,16 +356,31 @@ func visitMaterialTargets(targets []Share, entry *MyVisitEntry, index map[string
 func (s *Service) enrichVisitPage(ctx context.Context, r Repository, scope Scope, actor int64, page []MyVisitFeedItem, index map[string]Share) error {
 	targets := make([]Share, 0, len(page))
 	issuers := map[int64]bool{}
+	peerCandidates := make([]int64, len(page))
 	ids := []int64{}
 	for i := range page {
 		it := &page[i]
+		// A support reference is only a lookup hint. It never grants access
+		// and is computed after authorization for the returned page only.
 		if it.ProjectID != "" {
+			it.CheckCode = "P-" + hash(scope.Tenant + "|note_view|" + it.View)[:16]
 			continue
 		}
+		it.CheckCode = "V-" + hash(scope.Tenant + "|page_view|" + it.View)[:16]
 		targets = visitMaterialTargets(targets, &it.MyVisitEntry, index)
-		if id, ok := visitorAccount(index[it.ShareID].Sharer); ok && it.ShareRelation == "other" && !issuers[id] {
-			issuers[id] = true
-			ids = append(ids, id)
+		// A current membership cannot establish the issuer's role on an
+		// earlier card. Only recheck peers for cards signed in this institution.
+		card := index[it.ShareID]
+		if it.ShareRelation != "other" || card.IssuerOrganizationID == nil ||
+			scope.OrganizationID <= 0 || *card.IssuerOrganizationID != scope.OrganizationID {
+			continue
+		}
+		if id, ok := visitorAccount(card.Sharer); ok {
+			peerCandidates[i] = id
+			if !issuers[id] {
+				issuers[id] = true
+				ids = append(ids, id)
+			}
 		}
 	}
 	materials, err := s.myShareMaterials(ctx, r, scope, myVisitMaterialRows(targets, nil, Filter{}))
@@ -293,7 +399,7 @@ func (s *Service) enrichVisitPage(ctx context.Context, r Repository, scope Scope
 		if it.ProjectID != "" {
 			continue
 		}
-		if id, ok := visitorAccount(index[it.ShareID].Sharer); ok && it.ShareRelation == "other" && colleagues[id] {
+		if id := peerCandidates[i]; id > 0 && colleagues[id] {
 			it.ShareRelation = "colleague"
 		}
 		if material, ok := materials[myVisitFeedContentKey(&it.MyVisitEntry, index)]; ok {

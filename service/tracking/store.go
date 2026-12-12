@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -245,6 +246,29 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 		addShareIn(&where, &args, q.Shares)
 	} else {
 		addIn(recordShareColumn(kind), q.Shares)
+	}
+	if scope := q.ShareScope; kind == "share" && scope != nil && scope.ContentOwners != nil {
+		// Match allowsShareOrganization before LIMIT, including same-owner cards.
+		issuer := "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.issuer_organization_id'))"
+		conditions := []string{}
+		if len(scope.ContentOwners) > 0 {
+			conditions = append(conditions, "r.owner_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(scope.ContentOwners)), ",")+")")
+			for _, owner := range scope.ContentOwners {
+				args = append(args, owner)
+			}
+		}
+		if scope.OrganizationID > 0 {
+			conditions = append(conditions, issuer+"=?")
+			args = append(args, strconv.FormatInt(scope.OrganizationID, 10))
+		}
+		if scope.CanUseLegacyShares() {
+			conditions = append(conditions, "("+issuer+" IS NULL AND r.occurred_at>=?)")
+			args = append(args, stamp(scope.LegacyShareSince))
+		}
+		if len(conditions) == 0 {
+			conditions = append(conditions, "1=0")
+		}
+		where = append(where, "("+strings.Join(conditions, " OR ")+")")
 	}
 	if kind == "share" && q.ExcludeHiddenShares {
 		hidden := "JSON_EXTRACT(r.payload,'$.hidden_from_my_shares')"

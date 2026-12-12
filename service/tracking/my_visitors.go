@@ -97,7 +97,9 @@ type MyVisitorDetail struct {
 	ProjectActivitiesTruncated bool                        `json:"project_activities_truncated,omitempty"`
 	// EventsTruncated mirrors List.EventsTruncated: the event scan behind this
 	// detail hit its cap and kept only the newest visits.
-	EventsTruncated bool `json:"events_truncated,omitempty"`
+	EventsTruncated  bool `json:"events_truncated,omitempty"`
+	IntentTruncated  bool `json:"intent_truncated,omitempty"`
+	IntentWindowDays int  `json:"intent_window_days,omitempty"`
 	Visitor
 	CanConvertLead bool           `json:"can_convert_lead"`
 	Intent         Intent         `json:"intent"`
@@ -185,85 +187,83 @@ func borrowedOwners(scope Scope, owner string) []string {
 	return out
 }
 
-// mySharedIDs returns the shares the actor really sent. A preheated token
-// without a forwarding gesture brings no visits and stays out. A share stops
-// attributing when its token expires, but its session may keep reporting for
-// sessionTail after entry, so the lookback is one lifetime plus that tail.
-func mySharedIDs(r Repository, scope Scope, actor int64, f Filter) ([]string, error) {
-	created := Filter{Start: f.Start.Add(-shareTokenLifetime - sessionTail), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner}
-	key := actorVisitorKey(actor)
-	owners := permittedOwners(scope, f.Owner)
-	// 只读本人作为分享人的行：分享行走 tracking_visitor_time 索引，意图事件同理。
-	// 先读意图：预热令牌占本人分享行的约八成，用背书名单精确补读令牌，不把整窗
-	// 令牌读进内存（重度用户的长窗口会把读预算撞满，四个端点一起 422）。
-	intents, err := scopedRecords(r, "event", RecordQuery{
-		Owners: owners, VisitorKeys: []string{key}, ExactVisitors: true, Types: []string{"share_intent"},
-		AtFrom: created.Start, AtBefore: created.End, AtThrough: f.AsOf, Descending: true,
-	})
+// A card can predate the visit by its lifetime plus the reporting tail of
+// a session that started just before expiry.
+func actorShareWindow(scope Scope, actor int64, f Filter) RecordQuery {
+	return RecordQuery{Owners: permittedOwners(scope, f.Owner), VisitorKeys: []string{actorVisitorKey(actor)}, ShareScope: &scope,
+		ExactVisitors: true, AtFrom: f.Start.Add(-shareTokenLifetime - sessionTail), AtThrough: f.AsOf}
+}
+
+// Non-prepared cards, including console links without a session, are
+// distribution records in their own right.
+func myPlainSharedIDs(r Repository, scope Scope, actor int64, f Filter) ([]string, error) {
+	q := actorShareWindow(scope, actor, f)
+	q.ExcludePreparedShares = true
+	rows, err := scopedRecords(r, "share", q)
 	if err != nil {
 		return nil, err
 	}
-	backed := []string{}
-	backedSet := map[string]bool{}
-	for _, row := range intents {
-		var ev Event
-		if json.Unmarshal(row.Payload, &ev) != nil || ev.Share == "" {
-			return nil, ErrUnavailable
-		}
-		if ev.Received.After(f.AsOf) {
-			continue
-		}
-		if !backedSet[ev.Share] {
-			backedSet[ev.Share] = true
-			backed = append(backed, ev.Share)
-		}
-	}
-	validate := func(row Record) (string, bool, error) {
-		var sh Share
-		// 与 decodeActorShare 的校验一致：容忍 share_id 列为空的回填前旧行；
-		// 不要求会话——控制台复制的分享没有会话也是真实发送。
-		if json.Unmarshal(row.Payload, &sh) != nil || sh.Sharer != key || sh.Owner != row.Owner || row.Share != "" && sh.ID != row.Share {
-			return "", false, nil
-		}
-		return sh.ID, true, nil
-	}
-	out := []string{}
-	seen := map[string]bool{}
-	add := func(id string) {
-		if !seen[id] {
-			out = append(out, id)
-			seen[id] = true
-		}
-	}
-	if len(backed) > 0 {
-		tokens, err := scopedRecords(r, "share", RecordQuery{
-			Owners: owners, VisitorKeys: []string{key}, ExactVisitors: true, Shares: backed,
-			AtFrom: created.Start, AtBefore: created.End, AtThrough: f.AsOf,
-		})
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		sh, owned, err := decodeActorShare(row, scope, actor)
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range tokens {
-			if id, ok, err := validate(row); err != nil {
-				return nil, err
-			} else if ok {
-				add(id)
-			}
+		if owned && !sh.Revoked && !sh.Prepared {
+			ids = append(ids, sh.ID)
 		}
 	}
-	// 未预热的分享（控制台复制等）本身就是发送，单独一读。
-	plain, err := scopedRecords(r, "share", RecordQuery{
-		Owners: owners, VisitorKeys: []string{key}, ExactVisitors: true, ExcludePreparedShares: true,
-		AtFrom: created.Start, AtBefore: created.End, AtThrough: f.AsOf,
-	})
+	return ids, nil
+}
+
+// Only the collection version picker needs cards with a gesture but no
+// opening. Limit its token lookup to this actor's reported share IDs.
+func mySharedIDs(r Repository, scope Scope, actor int64, f Filter) ([]string, error) {
+	out, err := myPlainSharedIDs(r, scope, actor, f)
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range plain {
-		if id, ok, err := validate(row); err != nil {
+	window := actorShareWindow(scope, actor, f)
+	query := window
+	query.Types = []string{"share_intent"}
+	rows, err := scopedRecords(r, "event", query)
+	if err != nil {
+		return nil, err
+	}
+	gestures := map[string][]myShareScanEvent{}
+	for _, row := range rows {
+		var ev Event
+		if json.Unmarshal(row.Payload, &ev) != nil {
+			return nil, ErrUnavailable
+		}
+		if ev.Share == "" || ev.Received.After(f.AsOf) {
+			continue
+		}
+		if len(gestures[ev.Share]) == 0 {
+			window.Shares = append(window.Shares, ev.Share)
+		}
+		gestures[ev.Share] = append(gestures[ev.Share], myShareScanEvent{row: row, ev: ev})
+	}
+	if len(window.Shares) == 0 {
+		return out, nil
+	}
+	tokens, err := scopedRecords(r, "share", window)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range tokens {
+		sh, owned, err := decodeActorShare(row, scope, actor)
+		if err != nil {
 			return nil, err
-		} else if ok {
-			add(id)
+		}
+		if !owned || !sh.Prepared || sh.Revoked || sh.Origin != "miniprogram" || sh.Session == "" || row.Share == "" {
+			continue
+		}
+		for _, g := range gestures[sh.ID] {
+			if shareIntentMatches(sh, row.At, g.row, g.ev) && g.ev.Occurred.Before(sh.Expires) {
+				out = append(out, sh.ID)
+				break
+			}
 		}
 	}
 	return out, nil
@@ -274,20 +274,28 @@ func mySharedIDs(r Repository, scope Scope, actor int64, f Filter) ([]string, er
 // (own share, a colleague's share, direct), plus visits brought by the
 // designer's own shares of other permitted content. The designer's own visits
 // are skipped inside SQL.
-// 事件按「新者优先」扫描并有硬上限（visitFeedEventCap）：超限时保留最近的访问并置
-// truncated，客户查看在大账号的大窗口下也能返回，而不是撞单事务读取预算直接 422。
-// 到顶即停，之后是否还有更旧的访问不再读取，所以到顶就按可能截断处理。
-// 读取按键集分页跨多个只读事务进行，每个事务的读取量独立受限。
 func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor int64, f Filter) ([]myShareScanEvent, []Share, bool, error) {
+	events, shares, omitted, err := s.scanWorkbenchEvents(ctx, scope, actor, f)
+	return events, shares, !omitted.IsZero(), err
+}
+
+// Keep one extra eligible event to identify which window actually lost data.
+// A full last page by itself does not prove there are more events.
+func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor int64, f Filter) ([]myShareScanEvent, []Share, time.Time, error) {
 	actorKey := actorVisitorKey(actor)
 	cap, pageSize := s.visitFeedEventCap(), 5000
-	scan := func(query RecordQuery) ([]myShareScanEvent, bool, error) {
+	if f.RecentOnly {
+		cap = min(cap, 200)
+	}
+	scan := func(query RecordQuery) ([]myShareScanEvent, error) {
 		query.AtFrom, query.AtThrough = f.Start, f.AsOf
-		query.Descending, query.Limit, query.Types = true, pageSize, visitFeedEventTypes(f)
+		// Keep a bounded page even when only one extra eligible event is
+		// needed. A run of excluded receipts must not cause a query per row.
+		query.Descending, query.Limit, query.Types = true, min(pageSize-1, cap)+1, visitFeedEventTypes(f)
 		query.ExcludeVisitorKeys = []string{actorKey}
 		out := []myShareScanEvent{}
 		cursorAt, cursorID := f.End.Add(15*time.Second), ""
-		for len(out) < cap {
+		for len(out) <= cap {
 			query.BeforeAt, query.BeforeID = cursorAt, cursorID
 			var page []Record
 			if e := s.readTransaction(ctx, func(r Repository) error {
@@ -295,7 +303,7 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 				page, err = pageRecords(r, "event", query)
 				return err
 			}); e != nil {
-				return nil, false, e
+				return nil, e
 			}
 			if len(page) == 0 {
 				break
@@ -303,27 +311,27 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 			for _, row := range page {
 				var ev Event
 				if json.Unmarshal(row.Payload, &ev) != nil {
-					return nil, false, ErrUnavailable
+					return nil, ErrUnavailable
 				}
 				// Share 列是入场分享，payload 是访客转发时产生的新分享：转发不是一次对我的访问。
 				if ev.Share != "" && ev.Share != row.Share || ev.Received.After(f.AsOf) || ev.Occurred.After(f.AsOf) || excludedMyShareEvent(ev) {
 					continue
 				}
 				out = append(out, myShareScanEvent{row: row, ev: ev})
-				if len(out) == cap {
-					return out, true, nil
+				if len(out) > cap {
+					return out, nil
 				}
 			}
-			if len(page) < pageSize {
+			if len(page) < query.Limit {
 				break
 			}
 			oldest := page[len(page)-1]
 			cursorAt, cursorID = oldest.At, oldest.ID
 		}
-		return out, false, nil
+		return out, nil
 	}
-	var shared []string
-	recovered := map[string]actorShareRow{}
+	var shared, sent []string
+	prepared := map[string]actorShareRow{}
 	borrowed := borrowedOwners(scope, f.Owner)
 	// Own content uses event time directly. Only collection version pickers
 	// need tokens that have no visit at all.
@@ -331,15 +339,19 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 		if e := s.readQueryTransaction(ctx, func(r Repository) error {
 			var err error
 			shareScope := scope
-			if f.MaterialKind != "collection" {
-				shareScope.Owners = borrowed
+			shareScope.Owners = borrowed
+			if f.MaterialKind == "collection" {
+				sent, err = mySharedIDs(r, scope, actor, f)
+				shared = sent
+			} else {
+				shared, err = myPlainSharedIDs(r, shareScope, actor, f)
 			}
-			shared, err = mySharedIDs(r, shareScope, actor, f)
 			if err != nil || len(borrowed) == 0 {
 				return err
 			}
-			rows, err := scopedRecords(r, "share", RecordQuery{Owners: borrowed, VisitorKeys: []string{actorKey}, ExactVisitors: true,
-				AtFrom: f.Start.Add(-shareTokenLifetime - sessionTail), AtThrough: f.AsOf, PreparedWithViewSince: f.Start})
+			query := actorShareWindow(shareScope, actor, f)
+			query.PreparedWithViewSince = f.Start
+			rows, err := scopedRecords(r, "share", query)
 			if err != nil {
 				return err
 			}
@@ -352,15 +364,17 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 				if e != nil {
 					return e
 				}
-				if !owned || known[sh.ID] || !sh.Prepared || sh.Revoked || sh.Origin != "miniprogram" {
+				if !owned || !sh.Prepared || sh.Revoked || sh.Origin != "miniprogram" {
 					continue
 				}
-				recovered[sh.ID] = actorShareRow{share: sh, at: row.At}
-				shared = append(shared, sh.ID)
+				prepared[sh.ID] = actorShareRow{share: sh, at: row.At}
+				if !known[sh.ID] {
+					shared = append(shared, sh.ID)
+				}
 			}
 			return nil
 		}); e != nil {
-			return nil, nil, false, e
+			return nil, nil, time.Time{}, e
 		}
 	}
 	prongs := []RecordQuery{{Owners: contentOwners(scope, f.Owner)}}
@@ -371,13 +385,12 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 	}
 	accepted := []myShareScanEvent{}
 	seen := map[string]bool{}
-	truncated := false
+	var omitted time.Time
 	for _, query := range prongs {
-		rows, hitCap, e := scan(query)
+		rows, e := scan(query)
 		if e != nil {
-			return nil, nil, false, e
+			return nil, nil, time.Time{}, e
 		}
-		truncated = truncated || hitCap
 		// 同一条访问可以同时经内容和分享两路读到：按记录 ID 去重。
 		for _, item := range rows {
 			if !seen[item.row.ID] {
@@ -386,7 +399,6 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 			}
 		}
 	}
-	truncated = truncated || len(accepted) > cap
 	if len(accepted) > cap {
 		// 两路各保留各自最新的一段；合并后仍按时间取最新，截断只丢最旧的访问。
 		sort.SliceStable(accepted, func(i, j int) bool {
@@ -395,13 +407,14 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 			}
 			return accepted[i].row.ID > accepted[j].row.ID
 		})
+		omitted = accepted[cap].row.At
 		accepted = accepted[:cap]
 	}
-	if len(recovered) > 0 {
+	if len(prepared) > 0 {
 		var err error
-		accepted, err = s.verifyPreparedViews(ctx, borrowed, f, recovered, accepted)
+		accepted, err = s.verifyPreparedViews(ctx, borrowed, f, prepared, accepted)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, time.Time{}, err
 		}
 	}
 	sessions := make([]string, 0, len(accepted))
@@ -438,7 +451,7 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 			}
 			return nil
 		}); e != nil {
-			return nil, nil, false, e
+			return nil, nil, time.Time{}, e
 		}
 	}
 	resolve := func(row Record) string { return resolvedMyShareVisitor(meta, row, f.AsOf) }
@@ -463,7 +476,7 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 			tombstones, e = scopedRecords(r, "deletion", RecordQuery{IDs: keys[:n]})
 			return e
 		}); e != nil {
-			return nil, nil, false, e
+			return nil, nil, time.Time{}, e
 		}
 		for _, row := range tombstones {
 			deleted[row.ID] = true
@@ -492,11 +505,9 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 	ids := []string{}
 	unique := map[string]bool{}
 	if f.MaterialKind == "collection" {
-		for _, id := range shared {
-			if _, inferred := recovered[id]; !inferred {
-				ids = append(ids, id)
-				unique[id] = true
-			}
+		for _, id := range sent {
+			ids = append(ids, id)
+			unique[id] = true
 		}
 	}
 	for _, item := range kept {
@@ -508,7 +519,7 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 	}
 	shares, err := s.mySharesByIDs(ctx, scope, actor, f, ids)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, time.Time{}, err
 	}
 	// Resolve the channel once for all views, including the customer list and drill-down.
 	resolved := make(map[string]entryShare, len(shares))
@@ -531,7 +542,7 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 			}
 			return nil
 		}); err != nil {
-			return nil, nil, false, err
+			return nil, nil, time.Time{}, err
 		}
 	}
 	for i := range kept {
@@ -540,12 +551,12 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 			kept[i].source = sourceOf(ev.Share, resolved, ev.Attribution)
 		}
 	}
-	return kept, shares, truncated, nil
+	return kept, shares, omitted, nil
 }
 
-// A prepared token is not a send. With no intent, admit only the exact
-// server-attributed page view and events belonging to that same opening.
-func (s *Service) verifyPreparedViews(ctx context.Context, borrowed []string, f Filter, recovered map[string]actorShareRow, accepted []myShareScanEvent) ([]myShareScanEvent, error) {
+// A delayed share gesture may establish a send, but must never broaden the
+// set of visitors a distributor can see. Verify the same evidence either way.
+func (s *Service) verifyPreparedViews(ctx context.Context, borrowed []string, f Filter, prepared map[string]actorShareRow, accepted []myShareScanEvent) ([]myShareScanEvent, error) {
 	type viewKey struct{ owner, share, session, view, visitor string }
 	key := func(i myShareScanEvent) viewKey {
 		return viewKey{i.row.Owner, i.row.Share, i.row.Session, i.ev.View, i.row.Visitor}
@@ -554,9 +565,10 @@ func (s *Service) verifyPreparedViews(ctx context.Context, borrowed []string, f 
 	children := map[string][]myShareScanEvent{}
 	for _, item := range accepted {
 		ev := item.ev
-		token, ok := recovered[item.row.Share]
+		token, ok := prepared[item.row.Share]
 		sh := token.share
 		if !ok || sh.Owner != item.row.Owner || ev.Share != sh.ID || ev.Type != "page_view" || ev.View == "" || ev.Session == "" || ev.Session != item.row.Session ||
+			sh.Session == "" || sh.Session == ev.Session || item.row.Visitor == "" || ev.Received.Before(token.at) ||
 			(ev.Attribution != "share" && ev.Attribution != "") || ev.Occurred.Before(token.at) || !ev.Occurred.Before(sh.Expires) {
 			continue
 		}
@@ -566,7 +578,13 @@ func (s *Service) verifyPreparedViews(ctx context.Context, borrowed []string, f 
 		// A collection's child route has a different content ID. The
 		// server's original entry must pin this exact collection version.
 		if ev.Attribution == "share" && sh.Route == projectCollectionReaderRoute && ev.Route == publishedReaderRoute {
-			children[ev.Session] = append(children[ev.Session], item)
+			if ev.CollectionID == "" && ev.CollectionVersion == 0 {
+				// Older events can only be verified while the original
+				// collection entry is still available in this session.
+				children[ev.Session] = append(children[ev.Session], item)
+			} else if ev.CollectionID == sh.Content && ev.CollectionVersion == sh.Version {
+				valid[key(item)] = true
+			}
 		}
 	}
 	if len(children) > 0 {
@@ -586,12 +604,13 @@ func (s *Service) verifyPreparedViews(ctx context.Context, borrowed []string, f 
 					if json.Unmarshal(row.Payload, &entry) != nil {
 						return ErrUnavailable
 					}
-					sh := recovered[entry.Share].share
+					sh := prepared[entry.Share].share
 					if entry.Session != row.ID || entry.Owner != sh.Owner || entry.CollectionID != sh.Content || entry.CollectionVersion != sh.Version || entry.Attribution != "share" || entry.Self || entry.Preview {
 						continue
 					}
 					for _, item := range children[row.ID] {
-						if item.ev.Share == entry.Share && item.row.Owner == entry.Owner {
+						if item.ev.Share == entry.Share && item.row.Owner == entry.Owner && item.ev.Route == entry.Route &&
+							item.ev.Content == entry.Content && item.ev.Version == entry.Version && item.row.Visitor == entry.Visitor {
 							valid[key(item)] = true
 						}
 					}
@@ -605,7 +624,7 @@ func (s *Service) verifyPreparedViews(ctx context.Context, borrowed []string, f 
 	}
 	keep := accepted[:0]
 	for _, item := range accepted {
-		if _, ok := recovered[item.row.Share]; !ok || valid[key(item)] {
+		if _, ok := prepared[item.row.Share]; !ok || valid[key(item)] {
 			keep = append(keep, item)
 		}
 	}
@@ -629,7 +648,6 @@ func (s *Service) mySharesByIDs(ctx context.Context, scope Scope, actor int64, f
 				if err != nil {
 					return err
 				}
-				share.issuedAt = row.At
 				out = append(out, share)
 			}
 			return nil
@@ -905,21 +923,20 @@ type myVisitorAggregates struct {
 // myIntentFacts 是链路内意向计算的输入。规则按 f.Owner 收敛后的归属解析；
 // 业务动作事实按规则窗口收集且 session 必须属于本人链路聚合结果。
 type myIntentFacts struct {
+	incomplete bool
 	rule       RuleConfig
 	mixedRules bool
 	business   map[string][]Record
 	overrides  map[string]Record
 }
 
-func (s *Service) myIntentFacts(ctx context.Context, r Repository, scope Scope, f Filter, ruleAgg map[string]*myVisitorAccumulator, now time.Time) (myIntentFacts, error) {
+func (s *Service) myIntentFacts(ctx context.Context, r Repository, scope Scope, reads myVisitReads) (myIntentFacts, error) {
+	f, ruleAgg, now := reads.ruleFilter, reads.rules.visitors, reads.ruleFilter.AsOf
 	out := myIntentFacts{business: map[string][]Record{}, overrides: map[string]Record{}}
 	effective := ownerScope(scope, f.Owner)
-	rule, mixed, err := activeRule(r, effective, now)
-	if err != nil {
-		return out, err
-	}
-	out.rule, out.mixedRules = rule, mixed
-	if mixed || !s.Config.IntentEnabled {
+	rule := reads.rule
+	out.rule, out.mixedRules, out.incomplete = rule, reads.mixed, reads.intentTruncated
+	if reads.mixed || !s.Config.IntentEnabled || len(ruleAgg) == 0 {
 		// 多归属规则不一致：与管理端一致返回 ScopeRequired 语义，不取事实。
 		return out, nil
 	}
@@ -982,6 +999,10 @@ func (s *Service) myIntentFacts(ctx context.Context, r Repository, scope Scope, 
 func (s *Service) myIntent(scope Scope, key string, a *myVisitorAccumulator, facts myIntentFacts, now time.Time) Intent {
 	rule := facts.rule
 	in := Intent{Level: "unknown", Reasons: []string{"证据不足，待判断"}, Rule: rule.Version, Start: now.AddDate(0, 0, -rule.WindowDays), End: now, Calculated: now, Thresholds: rule.RuleParameters, Exclusions: rule.Exclusions, ParticipatingMetrics: rule.Metrics, Timezone: rule.Timezone, OverrideState: "none", Evidence: []IntentEvidence{}}
+	if facts.incomplete {
+		in.Reasons = []string{"意向依据不全，暂不判断"}
+		return in
+	}
 	if facts.mixedRules {
 		in.ScopeRequired = true
 		in.Rule = "mixed"
@@ -1127,34 +1148,19 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 		return out, err
 	}
 	var err error
-	f, err = s.Normalize(f)
+	f.RecentOnly = false
+	f, err = s.normalizeMyVisitFilter(f)
 	if err != nil {
 		return out, err
-	}
-	if f.Channel != "" && f.Channel != "all" && !visitChannels[f.Channel] {
-		return out, fail(400, "访问来源筛选无效")
 	}
 	out.Snapshot = Snapshot{f.AsOf, MetricVersion}
 	effective := ownerScope(scope, f.Owner)
-	// 事件扫描跨事务分页（自带预算），不进入下面的主只读事务——内存实现的
-	// 互斥锁不可重入；规则读取与项目活动各自有界，留在主事务里。
-	var rule RuleConfig
-	if e := s.readTransaction(ctx, func(r Repository) error {
-		var e error
-		rule, _, e = activeRule(r, effective, f.AsOf)
-		return e
-	}); e != nil {
-		return out, e
-	}
-	// 一次扫描同时服务展示窗口与意向窗口：素材钻取时意向事实也只取该素材。
-	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner, Route: f.Route, Content: f.Content, ContentVersion: f.ContentVersion}
-	events, shares, truncated, err := s.myWorkbenchEventScan(ctx, scope, actor, coveringFilter(f, ruleFilter))
+	reads, err := s.readMyVisits(ctx, scope, actor, f)
 	if err != nil {
 		return out, err
 	}
-	out.EventsTruncated = truncated
-	dispAgg := foldMyVisitorAggregates(events, shares, f)
-	ruleAgg := foldMyVisitorAggregates(events, shares, ruleFilter)
+	out.EventsTruncated, out.IntentTruncated, out.IntentWindowDays = reads.truncated, reads.intentTruncated, reads.rule.WindowDays
+	events, shares, dispAgg, ruleAgg := reads.events, reads.shares, reads.display, reads.rules
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
 		projectActivities, projectTruncated, err := s.projectReadActivities(ctx, r, scope, actor, f, false)
 		if err != nil {
@@ -1164,18 +1170,15 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 			includeProjectCustomers(dispAgg.visitors, projectActivities)
 		}
 		out.ProjectActivitiesTruncated = projectTruncated
-		keys := make([]string, 0, len(dispAgg.visitors))
 		facts := make([]factView, 0, len(dispAgg.visitors))
 		for key := range dispAgg.visitors {
-			keys = append(keys, key)
-			facts = append(facts, factView{PageView: PageView{ID: "my-visitor-" + key}, Visitor: key})
+			facts = append(facts, factView{Visitor: key})
 		}
-		sort.Strings(keys)
 		profiles, _, err := s.queryProfiles(ctx, r, facts)
 		if err != nil {
 			return err
 		}
-		factsData, err := s.myIntentFacts(ctx, r, scope, ruleFilter, ruleAgg.visitors, f.AsOf)
+		factsData, err := s.myIntentFacts(ctx, r, scope, reads)
 		if err != nil {
 			return err
 		}
@@ -1266,37 +1269,22 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		return out, err
 	}
 	var err error
-	f, err = s.Normalize(f)
+	f.RecentOnly = false
+	f, err = s.normalizeMyVisitFilter(f)
 	if err != nil {
 		return out, err
 	}
 	if f.Visitor == "" {
 		return out, fail(400, "请指定访客")
 	}
-	if f.Channel != "" && f.Channel != "all" && !visitChannels[f.Channel] {
-		return out, fail(400, "访问来源筛选无效")
-	}
 	out.Snapshot = Snapshot{f.AsOf, MetricVersion}
 	effective := ownerScope(scope, f.Owner)
-	// 规则读取与事件扫描都跨事务分页（自带预算），不进入主只读事务——
-	// 内存实现的互斥锁不可重入。
-	var rule RuleConfig
-	if e := s.readTransaction(ctx, func(r Repository) error {
-		var e error
-		rule, _, e = activeRule(r, effective, f.AsOf)
-		return e
-	}); e != nil {
-		return out, e
-	}
-	// 一次扫描同时服务展示窗口与意向窗口：素材钻取时意向事实也只取该素材。
-	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner, Route: f.Route, Content: f.Content, ContentVersion: f.ContentVersion}
-	events, shares, truncated, err := s.myWorkbenchEventScan(ctx, scope, actor, coveringFilter(f, ruleFilter))
+	reads, err := s.readMyVisits(ctx, scope, actor, f)
 	if err != nil {
 		return out, err
 	}
-	out.EventsTruncated = truncated
-	dispAgg := foldMyVisitorAggregates(events, shares, f)
-	ruleAgg := foldMyVisitorAggregates(events, shares, ruleFilter)
+	out.EventsTruncated, out.IntentTruncated, out.IntentWindowDays = reads.truncated, reads.intentTruncated, reads.rule.WindowDays
+	events, shares, dispAgg, ruleAgg := reads.events, reads.shares, reads.display, reads.rules
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
 		projectActivities, projectTruncated, err := s.projectReadActivities(ctx, r, scope, actor, f, true)
 		if err != nil {
@@ -1309,7 +1297,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		out.ProjectActivitiesTruncated = projectTruncated
 		a, ok := dispAgg.visitors[f.Visitor]
 		if !ok {
-			if truncated || projectTruncated {
+			if out.EventsTruncated || projectTruncated {
 				return fail(422, "当前仅加载了部分记录，请缩短日期范围后重试")
 			}
 			return fail(404, "访客记录不可访问")
@@ -1330,7 +1318,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		}
 		page := entries[start:end]
 		shareIndex := sharesByID(shares)
-		out.Forwarding, err = customerForwarding(r, scope, f, a, events, shareIndex, truncated)
+		out.Forwarding, err = customerForwarding(r, scope, f, a, events, shareIndex, out.EventsTruncated)
 		if err != nil {
 			return err
 		}
@@ -1373,7 +1361,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		if err != nil {
 			return err
 		}
-		factsData, err := s.myIntentFacts(ctx, r, scope, ruleFilter, ruleAgg.visitors, f.AsOf)
+		factsData, err := s.myIntentFacts(ctx, r, scope, reads)
 		if err != nil {
 			return err
 		}
@@ -1479,6 +1467,7 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 				sort.Sort(sort.Reverse(sort.IntSlice(out.CollectionVersions)))
 			}
 		}
+		seenViews := map[string]bool{}
 		for _, item := range events {
 			key, ok := keyForEvent(item.ev, byID)
 			if !ok || !myMaterialKeyMatches(key, f) || (f.MaterialKind == "content" && item.ev.Route == projectCollectionReaderRoute) {
@@ -1491,6 +1480,15 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 				continue
 			}
 			if !within(item.ev.Occurred, f) {
+				continue
+			}
+			if isView {
+				if seenViews[item.ev.View] || !visitSourceMatches(item.source, f.Channel) {
+					continue
+				}
+				seenViews[item.ev.View] = true
+			} else if f.Channel != "" && f.Channel != "all" {
+				// A forward alone has no reader entry channel.
 				continue
 			}
 			stat := acc[key]

@@ -30,7 +30,7 @@ func (myScopeConn) Begin() (driver.Tx, error)           { return nil, driver.Err
 // Actor 22 has an institution license but explicit view denials for both its
 // personal owner and company owner. A manage flag cannot override those denials.
 func (myScopeConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if strings.Contains(query, "workbench_organization_members") {
+	if strings.Contains(query, "workbench_organization_members") && !strings.Contains(query, "tracking_access") {
 		return workbenchAuthorizationFixtureRows("miniprogram", "active", true), nil
 	}
 
@@ -435,5 +435,41 @@ func TestMyCustomerViewRoutesGateBehindEnvSwitch(t *testing.T) {
 				t.Fatalf("enabled=%v path=%s status=%d body=%s", test.enabled, path, response.Code, response.Body.String())
 			}
 		}
+	}
+}
+
+// An actor may distribute the same material for two organizations. The first
+// page and direct share lookup must both check the card, not just the owner.
+func TestMySharesScopeSeparatesOrganizationsBeforePaging(t *testing.T) {
+	db, state := designerScopeDB(t, map[int64]designerScopeAccount{41: {userType: "miniprogram", status: "active", licensed: true}})
+	state.shares = map[int64][]string{41: {"company"}}
+	scope, err := loadMiniTrackingMyScope(t.Context(), db, "tenant-a", 41)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &myRouteStore{rows: map[string]tracking.Record{}}
+	svc := tracking.New(store, tracking.Config{Tenant: scope.Tenant, Enabled: true, Routes: map[string]tracking.Route{"page": {Public: true, Title: "作品"}}})
+	for i, organization := range []int{1, 2, 2, 0} {
+		share := myRouteShare(fmt.Sprintf("issued-card-%d", i), "u:41", time.Now().Add(time.Duration(i-10)*time.Minute))
+		var fields map[string]any
+		if err := json.Unmarshal(share.Payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["issuer_organization_id"] = organization
+		share.Payload, err = json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows["share:"+share.ID] = share
+	}
+	list, err := svc.MyShares(t.Context(), scope, 41, tracking.Filter{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := list.Items.([]tracking.MyShare); len(got) != 1 || got[0].ID != "issued-card-0" || list.Cursor != "" {
+		t.Errorf("expected only the current institution card on page one, got %+v, has cursor=%v", got, list.Cursor != "")
+	}
+	if _, err := svc.MyShareVisits(t.Context(), scope, 41, "issued-card-1", tracking.Filter{}); err == nil {
+		t.Error("foreign institution visit detail was available by share ID")
 	}
 }

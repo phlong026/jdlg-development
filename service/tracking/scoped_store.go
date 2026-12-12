@@ -67,6 +67,8 @@ type RecordQuery struct {
 	// workbench uses it to skip the designer's own visits inside SQL: those rows
 	// are the larger half of one designer's events and never become cards.
 	ExcludeVisitorKeys []string
+	// ShareScope filters the issuer organization before the sharer's page limit.
+	ShareScope *Scope
 	// ExcludeHiddenShares affects only the sharer's management list.
 	ExcludeHiddenShares bool
 	// ExcludePreparedShares keeps only share rows that are not preheated tokens.
@@ -531,10 +533,13 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			original = link["visitor_key"]
 		}
 	case "share":
-		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares || !q.PreparedWithViewSince.IsZero() || q.ExcludeVisitorKeys != nil {
+		if q.ShareScope != nil || q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares || !q.PreparedWithViewSince.IsZero() || q.ExcludeVisitorKeys != nil {
 			var sh Share
 			if json.Unmarshal(row.Payload, &sh) != nil {
 				return false, ErrUnavailable
+			}
+			if q.ShareScope != nil && !q.ShareScope.allowsShareOrganization(sh, row.At) {
+				return false, nil
 			}
 			if q.ExcludeHiddenShares && sh.HiddenFromMyShares {
 				return false, nil

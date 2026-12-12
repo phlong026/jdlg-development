@@ -31,7 +31,7 @@ func (customerLinkConn) Prepare(string) (driver.Stmt, error) { return nil, drive
 func (customerLinkConn) Close() error                        { return nil }
 func (customerLinkConn) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
 func (customerLinkConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if strings.Contains(query, "workbench_organization_members") {
+	if strings.Contains(query, "workbench_organization_members") && !strings.Contains(query, "tracking_access") {
 		return workbenchAuthorizationFixtureRows("miniprogram", "active", true), nil
 	}
 	if strings.Contains(query, "FROM users u LEFT JOIN business_contact_consents") {
@@ -404,6 +404,32 @@ func TestProjectCustomerRelationshipContentBranchWithMySQL(t *testing.T) {
 		}
 		if allowed != tc.want {
 			t.Fatalf("%s allowed = %v, want %v", tc.ref, allowed, tc.want)
+		}
+	}
+
+	// Borrowed material alone may only authorize the customer relationship
+	// through a verifiable card from the current organization.
+	scope.ContentOwners = []string{}
+	scope.OrganizationID = 12
+	for _, since := range []time.Time{{}, srow.At, srow.At.Add(time.Millisecond)} {
+		scope.LegacyShareSince = since
+		query, args := projectCustomerRelationshipQuery(scope, "u:77", 77)
+		var allowed bool
+		if err := db.QueryRowContext(ctx, query, args...).Scan(&allowed); err != nil || allowed != since.Equal(srow.At) {
+			t.Fatalf("relationship with grant since %v: allowed=%v, err=%v", since, allowed, err)
+		}
+	}
+	scope.MultipleOrganizations = true
+	for _, issuer := range []int64{0, 11, 12} {
+		if issuer > 0 {
+			if _, err := db.ExecContext(ctx, `UPDATE tracking_records SET payload=JSON_SET(payload,'$.issuer_organization_id',CAST(? AS UNSIGNED)) WHERE tenant_id=? AND kind='share' AND record_id='token-share-77'`, issuer, tenant); err != nil {
+				t.Fatal(err)
+			}
+		}
+		query, args := projectCustomerRelationshipQuery(scope, "u:77", 77)
+		var allowed bool
+		if err := db.QueryRowContext(ctx, query, args...).Scan(&allowed); err != nil || allowed != (issuer == 12) {
+			t.Fatalf("relationship with issuer %d: allowed=%v, err=%v", issuer, allowed, err)
 		}
 	}
 }

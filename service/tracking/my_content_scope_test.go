@@ -566,7 +566,7 @@ func (c tempTrackingConn) Prepare(query string) (driver.Stmt, error) {
 	return c.Conn.Prepare(strings.ReplaceAll(query, "FROM tracking_records opened ", "FROM tracking_opened_snapshot opened "))
 }
 
-func mysqlTempRecords(t *testing.T) (*sql.DB, context.Context) {
+func mysqlTempRecords(t testing.TB) (*sql.DB, context.Context) {
 	t.Helper()
 	dsn := os.Getenv("JDLG_TEST_MYSQL_DSN")
 	if dsn == "" {
@@ -725,7 +725,7 @@ func TestMyWorkbenchEventScanWithMySQL(t *testing.T) {
 	}
 
 	s := New(NewSQLStore(db, 0, 0), Config{Tenant: tenant, Enabled: true})
-	scope := Scope{Tenant: tenant, Actor: 11, View: true, Owners: []string{"company", "partner"}, ContentOwners: []string{"company"}}
+	scope := Scope{Tenant: tenant, Actor: 11, View: true, OrganizationID: 1, LegacyShareSince: now.AddDate(0, 0, -90), Owners: []string{"company", "partner"}, ContentOwners: []string{"company"}}
 	f := Filter{Start: now.Add(-24 * time.Hour), End: now, AsOf: now}
 	kept, shares, truncated, err := s.myWorkbenchEventScan(ctx, scope, 11, f)
 	if err != nil {

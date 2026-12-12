@@ -13,6 +13,7 @@ func myVisitorsFixture(t *testing.T) (*Service, reviewStore, Scope, time.Time) {
 	t.Helper()
 	s, rows, scope, now := reviewFixture()
 	scope.Actor = 11
+	scope.OrganizationID, scope.LegacyShareSince = 1, now.AddDate(0, 0, -90)
 	scope.Owners = []string{"company"}
 	scope.Manage, scope.CRM, scope.Rules, scope.Delete = false, false, false, false
 	seedMyShare(rows, "share-1", "company", "u:11", now.Add(-3*time.Hour))

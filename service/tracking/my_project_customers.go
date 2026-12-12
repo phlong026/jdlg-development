@@ -3,7 +3,6 @@ package tracking
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -30,7 +29,7 @@ func emptyMyCustomerAccumulator() *myVisitorAccumulator {
 }
 
 func (s *Service) projectReadActivities(ctx context.Context, r Repository, scope Scope, actor int64, f Filter, detail bool) (map[string][]MyProjectCustomerActivity, bool, error) {
-	if f.Route != "" || f.Content != "" || f.ContentVersion != 0 || f.Channel != "" && f.Channel != "all" {
+	if f.Route != "" || f.Content != "" || f.ContentVersion != 0 || f.Channel != "" && f.Channel != "all" && f.Channel != "project" {
 		return nil, false, nil
 	}
 	if !detail {
@@ -39,16 +38,52 @@ func (s *Service) projectReadActivities(ctx context.Context, r Repository, scope
 	return s.myProjectCustomerActivitiesForKinds(ctx, r, scope, actor, f, []string{projectNoteViewKind, projectNoteOpenKind, projectNoteFeedbackKind, projectNoteConfirmKind})
 }
 
+// Client display time determines order. A late receipt must not consume a
+// slot or shift page two of a snapshot taken before that receipt arrived.
+func projectActivityPage(r Repository, kind string, q RecordQuery) ([]Record, error) {
+	if kind != projectNoteViewKind {
+		return pageRecords(r, kind, q)
+	}
+	var rows []Record
+	for len(rows) < q.Limit {
+		page, err := pageRecords(r, kind, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range page {
+			var view struct {
+				Received time.Time `json:"received_at"`
+			}
+			if json.Unmarshal(row.Payload, &view) != nil {
+				return nil, ErrUnavailable
+			}
+			if !view.Received.After(q.AtThrough) {
+				rows = append(rows, row)
+				if len(rows) == q.Limit {
+					break
+				}
+			}
+		}
+		if len(page) < q.Limit {
+			break
+		}
+		last := page[len(page)-1]
+		q.BeforeAt, q.BeforeID = last.At, last.ID
+	}
+	return rows, nil
+}
+
 func (s *Service) myProjectCustomerActivitiesForKinds(ctx context.Context, r Repository, scope Scope, actor int64, f Filter, kinds []string) (map[string][]MyProjectCustomerActivity, bool, error) {
 	out := map[string][]MyProjectCustomerActivity{}
 	if s.IsContentOperator == nil {
 		return out, false, nil
 	} // Existing accounts with no project capability still see public traffic.
-	projects := map[string]ProjectNoteProject{}
-	denied := map[string]bool{}
-	// The content grant depends on owner and designer. Both are fixed for
-	// every project under this owner within the same read transaction.
-	grants := map[string]bool{}
+	type candidate struct {
+		activity       MyProjectCustomerActivity
+		owner, visitor string
+	}
+	var candidates []candidate
+	var ids []string
 	truncated := false
 	for _, kind := range kinds {
 		query := RecordQuery{ProjectDesigner: actor, Owners: permittedOwners(scope, f.Owner), AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf, Descending: true, Limit: myProjectActivityLimit + 1}
@@ -56,7 +91,7 @@ func (s *Service) myProjectCustomerActivitiesForKinds(ctx context.Context, r Rep
 			query.VisitorKeys = []string{f.Visitor}
 			query.ExactVisitors = true
 		}
-		rows, err := pageRecords(r, kind, query)
+		rows, err := projectActivityPage(r, kind, query)
 		if err != nil {
 			return nil, false, err
 		}
@@ -84,42 +119,62 @@ func (s *Service) myProjectCustomerActivitiesForKinds(ctx context.Context, r Rep
 			if kind == projectNoteConfirmKind {
 				customer = fact.Confirmer
 			}
-			if customer <= 0 || customer == actor || fact.ProjectID == "" || denied[fact.ProjectID] {
-				continue
-			}
-			project, found := projects[fact.ProjectID]
-			if !found {
-				project, err = projectNoteLoadProject(r, fact.ProjectID)
-				if err != nil {
-					var te *Error
-					if errors.As(err, &te) && te.Status == 404 {
-						denied[fact.ProjectID] = true
-						continue
-					}
-					return nil, false, err
-				}
-				if project.DesignerID != actor || project.Owner != row.Owner || !scope.Allows(project.Owner) {
-					denied[fact.ProjectID] = true
-					continue
-				}
-				if _, checked := grants[project.Owner]; !checked {
-					err = s.projectNoteGrant(ctx, r, project)
-					if err != nil && !projectNoteMissing(err) {
-						return nil, false, err
-					}
-					grants[project.Owner] = err == nil
-				}
-				if !grants[project.Owner] {
-					denied[fact.ProjectID] = true
-					continue
-				}
-				projects[fact.ProjectID] = project
-			}
 			key := projectNoteActorKey(customer)
-			if row.Visitor != key || project.Owner != row.Owner {
+			if customer <= 0 || customer == actor || fact.ProjectID == "" || row.Visitor != key {
 				continue
 			}
-			out[key] = append(out[key], MyProjectCustomerActivity{Source: fact.Source, ID: row.ID, ProjectID: project.ID, ProjectName: project.Name, Title: fact.Title, VersionID: fact.VersionID, Revision: fact.Revision, Kind: kind, At: row.At})
+			ids = append(ids, fact.ProjectID)
+			activity := MyProjectCustomerActivity{Source: fact.Source, ID: row.ID, ProjectID: fact.ProjectID, Title: fact.Title, VersionID: fact.VersionID, Revision: fact.Revision, Kind: kind, At: row.At}
+			candidates = append(candidates, candidate{activity: activity, owner: row.Owner, visitor: key})
+		}
+	}
+	if len(ids) == 0 {
+		return out, truncated, nil
+	}
+	// Batch both lookups inside this read transaction. A project name must
+	// only be attached after checking current ownership, grant and deletion.
+	ids = uniqueSorted(ids)
+	records, err := scopedRecords(r, projectNoteProjectKind, RecordQuery{IDs: ids, Owners: permittedOwners(scope, f.Owner)})
+	if err != nil {
+		return nil, false, err
+	}
+	projects := make(map[string]ProjectNoteProject, len(records))
+	for _, row := range records {
+		var project ProjectNoteProject
+		if json.Unmarshal(row.Payload, &project) != nil || project.ID != row.ID {
+			return nil, false, ErrUnavailable
+		}
+		if project.DesignerID == actor && project.Owner == row.Owner && scope.Allows(row.Owner) {
+			projects[row.ID] = project
+		}
+	}
+	deletions, err := scopedRecords(r, projectNoteProjectDeletionKind, RecordQuery{IDs: ids})
+	if err != nil {
+		return nil, false, err
+	}
+	for _, row := range deletions {
+		var deletion ProjectNoteProjectDeletion
+		if json.Unmarshal(row.Payload, &deletion) != nil || !deletion.validFor(row.ID) {
+			return nil, false, ErrUnavailable
+		}
+		delete(projects, row.ID)
+	}
+	grants := map[string]bool{}
+	for _, item := range candidates {
+		project, ok := projects[item.activity.ProjectID]
+		if !ok || project.Owner != item.owner {
+			continue
+		}
+		if _, checked := grants[project.Owner]; !checked {
+			err := s.projectNoteGrant(ctx, r, project)
+			if err != nil && !projectNoteMissing(err) {
+				return nil, false, err
+			}
+			grants[project.Owner] = err == nil
+		}
+		if grants[project.Owner] {
+			item.activity.ProjectName = project.Name
+			out[item.visitor] = append(out[item.visitor], item.activity)
 		}
 	}
 	// Query tombstones once for the small, already authorized set of

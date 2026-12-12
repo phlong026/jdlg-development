@@ -228,7 +228,16 @@ func TestAccuracyAttributionMatchesAdminAcrossListsAndDetail(t *testing.T) {
 }
 
 func TestAccuracyOnlyVerifiedColleaguesGetColleagueLabel(t *testing.T) {
-	s, _, scope, now := myVisitorsFixture(t)
+	s, rows, scope, now := myVisitorsFixture(t)
+	scope.OrganizationID = 42
+	card, err := decode[Share](rows, "share", "token-share-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card.IssuerOrganizationID = &scope.OrganizationID
+	row := rows["share/token-share-3"]
+	row.Payload = marshal(card)
+	rows["share/token-share-3"] = row
 	verified := false
 	s.ResolveColleagues = func(_ context.Context, actor int64, ids []int64) (map[int64]bool, error) {
 		if actor != 11 || len(ids) != 1 || ids[0] != 22 {

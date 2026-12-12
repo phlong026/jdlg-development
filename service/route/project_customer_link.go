@@ -108,6 +108,22 @@ func projectCustomerRelationshipQuery(scope tracking.Scope, ref string, customer
 	for _, owner := range scope.Owners {
 		args = append(args, owner)
 	}
+	// The content branch below preserves personal and explicit grants. Sharing
+	// another owner's work only establishes a relationship for this institution.
+	issuerFilter := ""
+	if scope.ContentOwners != nil {
+		issuer := "JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.issuer_organization_id'))"
+		issuerFilter = " AND (FALSE"
+		if scope.OrganizationID > 0 {
+			issuerFilter += " OR " + issuer + "=?"
+			args = append(args, strconv.FormatInt(scope.OrganizationID, 10))
+		}
+		if scope.CanUseLegacyShares() {
+			issuerFilter += " OR (" + issuer + " IS NULL AND sh.occurred_at>=?)"
+			args = append(args, scope.LegacyShareSince.UTC().Format("2006-01-02 15:04:05.999999"))
+		}
+		issuerFilter += ")"
+	}
 	args = append(args, customer, scope.Actor, scope.Tenant, projectCustomerActorKey(scope.Actor), scope.Actor)
 	for _, owner := range scope.Owners {
 		args = append(args, owner)
@@ -125,7 +141,7 @@ func projectCustomerRelationshipQuery(scope tracking.Scope, ref string, customer
 	}
 	query := `SELECT NOT EXISTS(SELECT 1 FROM tracking_records tomb WHERE tomb.tenant_id=? AND tomb.kind='deletion' AND tomb.record_id=?) AND (
  EXISTS(SELECT 1 FROM tracking_records e JOIN tracking_records sh ON sh.tenant_id=e.tenant_id AND sh.kind='share' AND sh.owner_id=e.owner_id AND (sh.share_id=e.share_id OR (sh.share_id='' AND JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.share_id'))=e.share_id))
- WHERE e.tenant_id=? AND e.kind='event' AND e.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.sharer_id'))=? AND e.owner_id IN (` + slots + `))
+ WHERE e.tenant_id=? AND e.kind='event' AND e.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.sharer_id'))=? AND e.owner_id IN (` + slots + `)` + issuerFilter + `)
  OR EXISTS(SELECT 1 FROM customer_service_events touch WHERE touch.user_id=? AND touch.event_type='share_intent_convert' AND touch.source='share_tracking_my' AND JSON_UNQUOTE(JSON_EXTRACT(touch.payload,'$.converted_by'))=?)
  OR EXISTS(SELECT 1 FROM tracking_records project WHERE project.tenant_id=? AND project.kind='note_project' AND project.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(project.payload,'$.designer_id'))=? AND project.owner_id IN (` + slots + `)
  AND NOT EXISTS(SELECT 1 FROM tracking_records deleted WHERE deleted.tenant_id=project.tenant_id AND deleted.kind='note_project_deletion' AND deleted.record_id=project.record_id)
