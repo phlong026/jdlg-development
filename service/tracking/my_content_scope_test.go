@@ -3,6 +3,7 @@ package tracking
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -339,6 +340,9 @@ func TestMyVisitFeedShareProngOnlyReadsBorrowedOwners(t *testing.T) {
 	s, rows, scope, now := myVisitorsFixture(t)
 	scope.Owners = []string{"company", "partner"}
 	scope.ContentOwners = []string{"company"}
+	// Exercise the borrowed prong with a real borrowed share. Own shares alone
+	// no longer trigger a partner scan.
+	seedMyShare(rows, "share-partner", "partner", "u:11", now.Add(-2*time.Hour))
 	seedShareMetric(rows, "sent", "company", "u:11", "designer-session", "c-7", 1, now.Add(-3*time.Hour))
 	seedShareIntent(rows, "company", "u:11", "designer-session", "sid-sent", "app_message", now.Add(-179*time.Minute))
 	visitPV(rows, "view-sent", "company", "u:56", "session-56", "c-7", "sid-sent", now.Add(-6*time.Minute), 1500)
@@ -541,6 +545,27 @@ func TestVisitorExclusionRejectsListedRowsInMemory(t *testing.T) {
 
 // mysqlTempRecords opens the opt-in loopback MySQL and creates the tracking
 // table as a session-level temporary table, shaped like the production columns.
+// MySQL cannot reference a TEMPORARY table twice in a single statement.
+// Tests keep a second session-local snapshot for the 'opened' side of
+// the share-to-view lookup. Only the table name changes, all production
+// predicates and parameters still run against MySQL. No permanent DDL.
+type tempTrackingConnector struct{ driver.Connector }
+type tempTrackingConn struct {
+	driver.Conn
+	driver.ConnBeginTx
+}
+
+func (c tempTrackingConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return tempTrackingConn{conn, conn.(driver.ConnBeginTx)}, nil
+}
+func (c tempTrackingConn) Prepare(query string) (driver.Stmt, error) {
+	return c.Conn.Prepare(strings.ReplaceAll(query, "FROM tracking_records opened ", "FROM tracking_opened_snapshot opened "))
+}
+
 func mysqlTempRecords(t *testing.T) (*sql.DB, context.Context) {
 	t.Helper()
 	dsn := os.Getenv("JDLG_TEST_MYSQL_DSN")
@@ -555,10 +580,11 @@ func mysqlTempRecords(t *testing.T) (*sql.DB, context.Context) {
 	if err != nil || cfg.Net != "tcp" || (host != "127.0.0.1" && host != "localhost" && host != "::1") {
 		t.Fatalf("JDLG_TEST_MYSQL_DSN must use loopback TCP, got network=%q", cfg.Net)
 	}
-	db, err := sql.Open("mysql", dsn)
+	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	db := sql.OpenDB(tempTrackingConnector{connector})
 	t.Cleanup(func() { db.Close() })
 	db.SetMaxOpenConns(1) // 会话级临时表只在创建它的连接上可见
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -675,6 +701,14 @@ func TestMyWorkbenchEventScanWithMySQL(t *testing.T) {
 		view("view-partner-theirs", "partner", "u:44", "p-1", "share-partner-theirs", now.Add(-9*time.Minute)),
 		view("view-old", "company", "u:77", "c-1", "", now.Add(-30*time.Hour)),
 	)
+	prepared := share("share-recovered", "partner", "u:11", "designer-session", "p-1", now.Add(-2*time.Hour))
+	var card Share
+	if err := json.Unmarshal(prepared.Payload, &card); err != nil {
+		t.Fatal(err)
+	}
+	card.Prepared = true
+	prepared.Payload = marshal(card)
+	insert(tenant, prepared, view("view-recovered", "partner", "u:88", "p-1", card.ID, now.Add(-15*time.Minute)))
 	insert("local-workbench-other-tenant", view("view-other-tenant", "company", "u:88", "c-1", "", now.Add(-15*time.Minute)))
 	// 一页（5000 行）装不下的量，且每 7 行共用同一时间戳：页边界落在同一时间戳
 	// 中间，按键集倒序分页必须靠记录 ID 续读，在 SQL 里不丢不重。
@@ -683,9 +717,15 @@ func TestMyWorkbenchEventScanWithMySQL(t *testing.T) {
 		bulk = append(bulk, view(fmt.Sprintf("bulk-%05d", i), "company", "u:77", "c-1", "", now.Add(-3*time.Hour+time.Duration(i/7)*time.Second)))
 	}
 	insert(tenant, bulk...)
+	if _, err := db.ExecContext(ctx, "CREATE TEMPORARY TABLE tracking_opened_snapshot LIKE tracking_records"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO tracking_opened_snapshot SELECT * FROM tracking_records WHERE kind='event'"); err != nil {
+		t.Fatal(err)
+	}
 
 	s := New(NewSQLStore(db, 0, 0), Config{Tenant: tenant, Enabled: true})
-	scope := Scope{Tenant: tenant, Actor: 11, Owners: []string{"company", "partner"}, ContentOwners: []string{"company"}}
+	scope := Scope{Tenant: tenant, Actor: 11, View: true, Owners: []string{"company", "partner"}, ContentOwners: []string{"company"}}
 	f := Filter{Start: now.Add(-24 * time.Hour), End: now, AsOf: now}
 	kept, shares, truncated, err := s.myWorkbenchEventScan(ctx, scope, 11, f)
 	if err != nil {
@@ -701,10 +741,10 @@ func TestMyWorkbenchEventScanWithMySQL(t *testing.T) {
 			t.Fatalf("scan is not strictly ascending at %d: %s then %s", i, kept[i-1].row.ID, item.row.ID)
 		}
 	}
-	want := []string{"view-mine", "view-theirs", "view-direct", "view-partner-mine"}
+	want := []string{"view-mine", "view-theirs", "view-direct", "view-recovered", "view-partner-mine"}
 	hidden := []string{"view-self", "view-partner-theirs", "view-old", "view-other-tenant", "intent-mine", "intent-partner"}
-	if len(kept) != 12004 || truncated {
-		t.Fatalf("kept = %d rows truncated = %v, want 12004 complete", len(kept), truncated)
+	if len(kept) != 12005 || truncated {
+		t.Fatalf("kept = %d rows truncated = %v, want 12005 complete", len(kept), truncated)
 	}
 	for _, id := range want {
 		if !seen[id] {
@@ -727,8 +767,8 @@ func TestMyWorkbenchEventScanWithMySQL(t *testing.T) {
 	for _, sh := range shares {
 		ids = append(ids, sh.ID)
 	}
-	if strings.Join(ids, ",") != "share-mine,share-partner,share-theirs" {
-		t.Fatalf("entry shares = %v, want mine, my partner share and the colleague's", ids)
+	if strings.Join(ids, ",") != "share-mine,share-partner,share-recovered,share-theirs" {
+		t.Fatalf("entry shares = %v, want mine, my two partner shares and the colleague's", ids)
 	}
 	s.Config.VisitFeedEventCap = 100
 	if kept, _, truncated, err = s.myWorkbenchEventScan(ctx, scope, 11, f); err != nil || !truncated || len(kept) != 100 || kept[99].ev.View != "view-partner-mine" {

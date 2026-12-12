@@ -29,7 +29,7 @@ func myVisitorsFixture(t *testing.T) (*Service, reviewStore, Scope, time.Time) {
 	seedMyShareView(rows, "view-3", "company", "u:99", "session-3", "share-3", now.Add(-35*time.Minute), 3000)
 	// share_intent（客户转发意图）挂在 c-1 上
 	visitEvent(rows, "fwd-1", "company", "u:88", "session-2", "view-2", "c-1", now.Add(-39*time.Minute), Event{ID: "fwd-1", Type: "share_intent", Share: "share-2"})
-	// 视频事件挂在 view-1：观看了 3 秒，播放到 50%
+	// 视频事件挂在 view-1：观看了 3 秒，播放头在 50%，没有有效覆盖证据
 	visitEvent(rows, "video-1", "company", "u:77", "session-1", "view-1", "c-1", now.Add(-48*time.Minute), Event{ID: "video-1", Type: "video_progress", Share: "share-1", Watch: 3000, Position: 5000, Duration: 10000})
 	// visitEvent 不回填 rec.Share（真实事件由服务端从入场上下文盖章），fixture 补齐
 	for id, share := range map[string]string{"video-1": "share-1", "fwd-1": "share-2"} {
@@ -80,8 +80,8 @@ func TestMyVisitorsAggregatePerVisitorWithinOwnContent(t *testing.T) {
 	if chen.First.After(chen.Last) || chen.Visible <= 0 {
 		t.Fatalf("u:77 window wrong: first=%v last=%v visible=%d", chen.First, chen.Last, chen.Visible)
 	}
-	if chen.ContentCount != 1 || chen.VideoWatch != 3000 || chen.Progress != 50 {
-		t.Fatalf("u:77 contents/watch/progress = %d/%d/%d, want 1/3000/50", chen.ContentCount, chen.VideoWatch, chen.Progress)
+	if chen.ContentCount != 1 || chen.VideoWatch != 3000 || chen.Progress != 0 {
+		t.Fatalf("u:77 contents/watch/progress = %d/%d/%d, want 1/3000/0", chen.ContentCount, chen.VideoWatch, chen.Progress)
 	}
 	anon, ok := findMyVisitor(items, "u:88")
 	if !ok {
@@ -137,8 +137,8 @@ func TestMyVisitorEntriesTimelineIsPerVisitor(t *testing.T) {
 			t.Fatalf("他人 session 混入逐次明细: %+v", detail.Items)
 		}
 	}
-	if detail.Views != 2 || detail.VideoWatch != 3000 || detail.Progress != 50 {
-		t.Fatalf("页头汇总 = %d/%d/%d, want 2/3000/50", detail.Views, detail.VideoWatch, detail.Progress)
+	if detail.Views != 2 || detail.VideoWatch != 3000 || detail.Progress != 0 {
+		t.Fatalf("页头汇总 = %d/%d/%d, want 2/3000/0", detail.Views, detail.VideoWatch, detail.Progress)
 	}
 	// 最新的一条排在最前（降序）
 	if len(detail.Items) == 2 && detail.Items[0].View != "view-1b" {

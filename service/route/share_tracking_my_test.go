@@ -393,10 +393,9 @@ func TestMyCustomerReadsWithNullableLegacyMaterial(t *testing.T) {
 			}
 		})
 	}
-	// 每次读取只发一次批量解析，不能退化成逐个解析：客户查看与素材热度把本人
-	// 真正发出去的分享全部带回（含还没被看过的版本，供版本选择），57 个素材一次批量解析。
-	if connector.queries != 6 || connector.largestBatch != 57 {
-		t.Fatalf("legacy material queries = %d largest batch = %d, want 6 batched queries with the actor's 57 really-sent shares as the largest", connector.queries, connector.largestBatch)
+	// 只批量解析实际需要的素材，逐次列表不为当页以外的分享补取封面。
+	if connector.queries != 6 || connector.largestBatch != 20 {
+		t.Fatalf("legacy material queries = %d largest batch = %d, want 6 batched queries and at most 20 materials per page", connector.queries, connector.largestBatch)
 	}
 }
 

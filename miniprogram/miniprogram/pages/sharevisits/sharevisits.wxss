@@ -54,3 +54,8 @@ button{margin:0;color:inherit}button::after{border:0}
 
 .workbench-authorization-line { margin: 0 0 20rpx; padding: 14rpx 18rpx; border-radius: 12rpx; background: #f5ede2; color: #8d6238; font-size: 22rpx; line-height: 1.6; word-break: break-all; }
 .workbench-authorization-message { display: block; margin-top: 14rpx; color: #8c7d70; font-size: 26rpx; line-height: 1.6; }
+
+.customer-total{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8rpx;color:#645647;font-size:25rpx;margin:0 0 20rpx}
+.customer-order{display:flex;gap:6rpx;align-items:center;color:#875a30;padding:8rpx 0}
+.partial-results{padding:16rpx 20rpx;margin-bottom:20rpx;border-radius:12rpx;background:#fff0d8;color:#704519;font-size:26rpx;line-height:1.6}
+.partial-results button{display:inline-block;vertical-align:middle;margin:0 0 0 10rpx;padding:0 8rpx;width:auto;font-size:25rpx;color:#794412;text-decoration:underline;background:transparent;line-height:1.8}

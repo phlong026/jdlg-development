@@ -16,6 +16,21 @@ func registerProjectMemberReader(root *gin.RouterGroup, svc *tracking.Service, d
 		out, err := svc.ProjectNoteMemberVersion(c.Request.Context(), deps.actor(c), c.Param("id"), c.Param("version"))
 		trackingResponse(c, out, err)
 	})
+	root.POST("/member-projects/:id/versions/:version/views", func(c *gin.Context) {
+		var input struct {
+			EventID string `json:"event_id"`
+			ActorID int64  `json:"actor_id"`
+		}
+		if !projectNoteBind(c, &input) {
+			return
+		}
+		actor := deps.actor(c)
+		if !projectViewActorMatches(c, input.ActorID, actor) {
+			return
+		}
+		out, err := svc.ProjectNoteViewMemberVersion(c.Request.Context(), actor, c.Param("id"), c.Param("version"), input.EventID)
+		trackingResponse(c, out, err)
+	})
 	root.GET("/member-projects/:id/versions/:version/media/:media", func(c *gin.Context) {
 		asset, err := svc.ProjectNoteMemberMedia(c.Request.Context(), deps.actor(c), c.Param("id"), c.Param("version"), c.Param("media"))
 		if err != nil {

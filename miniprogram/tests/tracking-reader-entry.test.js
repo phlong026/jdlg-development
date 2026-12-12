@@ -1015,3 +1015,27 @@ test('an unsigned team card stays behind the private login guard', async()=>{
  assert.equal(t.page.onShareAppMessage().imageUrl,'/assets/team-share/note-chat.jpg');
  assert.equal(t.entries.length,0);
 });
+
+for (const action of ['hide', 'unload', 'switch', 'expired']) test('only a confirmed rendered basic view may finish after ' + action, async () => {
+  const t = runtime({ declined: true, initialToken: 'saved-account', profileGate: true, requiresLogin: true, deferAccountEntry: true });
+  await t.mount(direct); await untilReady(t.page); await settle();
+  assert.equal(t.entries.length, 1);
+  t.advance(1600);
+  t.hide();
+  if (action === 'unload') t.page.onUnload();
+  if (action === 'switch') await t.switchAccount();
+  if (action === 'expired') t.advance(90001);
+  t.releaseAccountEntry(); await settle(); await settle();
+  const count = ['switch', 'expired'].includes(action) ? 0 : 1;
+  assert.equal(t.events.length, count);
+  if (count) {
+    assert.equal(t.events[0].event_type, 'page_view');
+    assert.equal(t.events[0].event_id, t.entries[0].client_instance);
+    assert.equal(t.events[0].share_id, 'share:original_share');
+    assert.equal(t.storage.workbench_required_view_pending_v1, undefined);
+  }
+  if (action === 'hide') {
+    await t.show(); await settle();
+    assert.equal(t.events.length, 1);
+  }
+});

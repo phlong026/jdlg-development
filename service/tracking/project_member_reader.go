@@ -51,26 +51,9 @@ func (s *Service) ProjectNoteMemberDirectory(ctx context.Context, actor int64, p
 func (s *Service) ProjectNoteMemberVersion(ctx context.Context, actor int64, projectID, versionID string) (ProjectNoteShareView, error) {
 	var out ProjectNoteShareView
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		project, err := projectNoteLoadProject(r, projectID)
+		project, version, err := s.authorizedMemberVersion(ctx, r, actor, projectID, versionID)
 		if err != nil {
 			return err
-		}
-		if err = s.projectNoteReadAccess(ctx, r, project, actor); err != nil {
-			return err
-		}
-		version, err := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, versionID, "方案版本不可访问")
-		if err != nil {
-			return err
-		}
-		if version.ProjectID != project.ID {
-			return fail(404, "方案版本不可访问")
-		}
-		allowed, err := s.projectNoteMemberDeliveredVersions(r, project, actor, map[string]bool{version.ID: true})
-		if err != nil {
-			return err
-		}
-		if !allowed[version.ID] {
-			return fail(404, "方案尚未向当前成员共享，或分享已失效")
 		}
 		project.CurrentVersionID = ""
 		out = ProjectNoteShareView{Project: project, Version: version, Feedbacks: []ProjectNoteFeedback{}, Resolutions: []ProjectNoteFeedbackResolution{}}
@@ -148,4 +131,52 @@ func (s *Service) projectNoteMemberDeliveredVersions(r Repository, project Proje
 		}
 	}
 	return allowed, nil
+}
+
+// Reads and view registration share membership and delivery checks. A GET can
+// also be a prefetch or a media request and must never record an opening.
+func (s *Service) authorizedMemberVersion(ctx context.Context, r Repository, actor int64, projectID, versionID string) (ProjectNoteProject, ProjectNoteVersion, error) {
+	project, err := projectNoteLoadProject(r, projectID)
+	if err != nil {
+		return ProjectNoteProject{}, ProjectNoteVersion{}, err
+	}
+	if err = s.projectNoteReadAccess(ctx, r, project, actor); err != nil {
+		return ProjectNoteProject{}, ProjectNoteVersion{}, err
+	}
+	version, err := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, versionID, "方案版本不可访问")
+	if err != nil {
+		return ProjectNoteProject{}, ProjectNoteVersion{}, err
+	}
+	if version.ProjectID != project.ID {
+		return ProjectNoteProject{}, ProjectNoteVersion{}, fail(404, "方案版本不可访问")
+	}
+	allowed, err := s.projectNoteMemberDeliveredVersions(r, project, actor, map[string]bool{version.ID: true})
+	if err != nil {
+		return ProjectNoteProject{}, ProjectNoteVersion{}, err
+	}
+	if !allowed[version.ID] {
+		return ProjectNoteProject{}, ProjectNoteVersion{}, fail(404, "方案尚未向当前成员共享，或分享已失效")
+	}
+
+	return project, version, nil
+}
+
+func (s *Service) ProjectNoteViewMemberVersion(ctx context.Context, actor int64, projectID, versionID, eventID string) (ProjectNoteViewFact, error) {
+	var out ProjectNoteViewFact
+	if !validID(eventID) {
+		return out, fail(400, "查看事件标识无效")
+	}
+	err := s.transaction(ctx, func(r Repository) error {
+		project, version, err := s.authorizedMemberVersion(ctx, r, actor, projectID, versionID)
+		if err != nil {
+			return err
+		}
+		out, err = s.saveProjectView(ctx, r, project, ProjectNoteViewFact{
+			ID: eventID, ActorID: actor, Source: "project", NoteID: version.NoteID, VersionID: version.ID,
+			// This is a private member read, with no share sender, receipt or share notification.
+			Title: version.Title, Revision: version.Revision,
+		})
+		return err
+	})
+	return out, err
 }

@@ -107,7 +107,9 @@ test('客户查看返回前台及从分享记录切回时更新日期和快照�
  page.onShow();
  await settlePage();
  assert.equal(queries.at(-1).as_of, undefined);
- assert.equal(queries.at(-1).end, '2026-11-26T06:02:00.000Z');
+ assert.equal(queries.at(-1).end, '2026-11-26T16:00:00.000Z');
+ assert.equal(queries.at(-1).start, '2026-10-27T16:00:00.000Z');
+ assert.equal(page.data.customEndDate,'2026-11-26');
  assert.deepEqual(visitKeys(), ['while-hidden', 'first']);
 
  switchTab(page, 'shares');
@@ -117,7 +119,7 @@ test('客户查看返回前台及从分享记录切回时更新日期和快照�
  await settlePage();
  assert.equal(queries.length, 3);
  assert.equal(queries.at(-1).as_of, undefined);
- assert.equal(queries.at(-1).end, '2026-11-26T06:04:00.000Z');
+ assert.equal(queries.at(-1).end, '2026-11-26T16:00:00.000Z');
  assert.deepEqual(visitKeys(), ['while-on-another-tab', 'while-hidden', 'first']);
 
  record('before-retap', '2026-11-26T06:05:00.000Z');
@@ -125,7 +127,7 @@ test('客户查看返回前台及从分享记录切回时更新日期和快照�
  switchTab(page, 'customers');
  await settlePage();
  assert.equal(queries.at(-1).as_of, undefined);
- assert.equal(queries.at(-1).end, '2026-11-26T06:06:00.000Z');
+ assert.equal(queries.at(-1).end, '2026-11-26T16:00:00.000Z');
  assert.deepEqual(visitKeys(), ['before-retap', 'while-on-another-tab', 'while-hidden', 'first']);
 });
 
@@ -158,7 +160,7 @@ test('客户查看返回时保留已选历史段，回首段才更新查询时�
  assert.equal(page.data.shareWindowIndex, 0);
  assert.equal(queries.at(-1).share_cursor, undefined);
  assert.equal(queries.at(-1).as_of, undefined);
- assert.equal(queries.at(-1).end, '2026-11-26T06:02:00.000Z');
+ assert.equal(queries.at(-1).end, '2026-11-26T16:00:00.000Z');
 });
 
 test('自动刷新保留路由截止、素材筛选及自定义日期', async () => {
@@ -426,7 +428,7 @@ test('WXML保留三个业务视角并以逐次卡为主视图',()=>{
  assert.match(wxml,/item\.media_icon/);
  assert.match(wxml,/binderror="onVisitCoverError"/);
  assert.match(wxml,/catchtap="chooseCustomerView"/);assert.doesNotMatch(wxml,/class="feed-toolbar"/);
- assert.match(wxml,/class="customer-filters"[\s\S]*customerViewMode === 'visits'[\s\S]*sourceOptions[\s\S]*sortOptions/);
+ assert.match(wxml,/class="customer-filters"[\s\S]*sourceOptions[\s\S]*customerViewMode === 'people'[\s\S]*sortOptions/);
  assert.match(wxml,/wx:for="{{rangeOptions}}"/);assert.match(source(),/['"]自定义['"]/);assert.match(source(),/按客户汇总/);
 });
 
@@ -434,7 +436,8 @@ test('经同事分享进来的访问标为同事分享，不会写成来自我�
  const base={...feed[0]};
  const items=[
   {...base,view_id:'mine',share_id:'share-mine',source:{kind:'share',channel:'app_message'},shared_by_me:true},
-  {...base,view_id:'colleague',share_id:'share-colleague',source:{kind:'share',channel:'app_message'},shared_by_me:false},
+  {...base,view_id:'other',shared_by_me:false,share_id:'share-customer',source:{kind:'share',channel:'app_message'}},
+  {...base,view_id:'colleague',share_relation:'colleague',share_id:'share-colleague',source:{kind:'share',channel:'app_message'},shared_by_me:false},
   {...base,view_id:'direct',share_id:'',source:{kind:'direct'},shared_by_me:false},
   // 旧后端不带 shared_by_me：经分享进来的访问仍按我的分享显示。
   {...base,view_id:'legacy',share_id:'share-legacy',source:{kind:'share',channel:'app_message'}},
@@ -443,10 +446,33 @@ test('经同事分享进来的访问标为同事分享，不会写成来自我�
  ];
  const {page}=runtime(items);page._token='login-token';await page.loadCustomerVisits(true);
  const labels=Object.fromEntries(Array.from(page.data.customerVisits,row=>[row.visit_key,row.source_text]));
- assert.equal(page.data.customerVisits.length,5);
+ assert.equal(page.data.customerVisits.length,6);
+ assert.equal(labels.other,'他人分享 · 微信分享');
  assert.match(labels.mine,/来自我的分享/);
  assert.equal(labels.colleague,'同事分享 · 微信分享');
  assert.equal(labels.direct,'直接访问');
  assert.match(labels.legacy,/来自我的分享/);
  assert.equal(labels.orphan,'分享人未确认');
+});
+
+test('按人和按次保留渠道、按整份快照显示人数并区分两类截断', async()=>{
+ const queries=[];
+ const query=async q=>{queries.push(q);return {items:[],view_count:32,identified_count:7,anonymous_count:3,events_truncated:true,project_activities_truncated:true}};
+ const {page}=runtime([],{listMyVisits:query,listMyVisitors:query});
+ page.onLoad({});page._token='login-token';
+ await page.selectSource({detail:{value:1}});
+ page.data.customerViewMode='people';
+ await page.reloadCustomerView();
+ assert.deepEqual(queries.map(q=>q.channel),['app_message','app_message']);
+ assert.equal(page.data.customerSummary,'已统计 账号 7 · 匿名 3 · 查看 32 次');
+ assert.ok(page.data.eventsTruncated && page.data.projectActivitiesTruncated);
+ assert.match(page.customerContextQuery(),/channel=app_message/);
+ page.acceptShareWindow({events_truncated:true},true);
+ assert.ok(page.data.materialEventsTruncated);
+ page.narrowDates();assert.equal(page.data.customRangeOpen,true);
+ page.acceptShareWindow({identified_count:7,anonymous_count:3,view_count:32,project_only_count:2});
+ assert.equal(page.data.customerBreakdown,'看过公开内容的账号 5 · 仅看项目 2');
+ page.acceptShareWindow({identified_count:7,anonymous_count:3,view_count:32,project_only_count:2,events_truncated:true});
+ assert.equal(page.data.customerBreakdown,'');
+ page.clearAuthorizedData();assert.equal(page.data.customerSummary,'');
 });

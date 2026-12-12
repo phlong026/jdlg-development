@@ -309,3 +309,42 @@ test('server-created new sessions never reference previous views from another se
   assert.ok(events.filter(event => event.session_id !== first.session_id).every(event => event.previous_page_view_id === undefined));
   assert.ok(t.batches.flatMap(batch => batch.results).every(result => result.status === 'accepted'));
 });
+
+for (const delay of [0,2000,5000]) for (const exit of ['hide','unload','background']) {
+  test('visible reader records once at original time after '+exit+' with entry delay '+delay,async()=>{
+    const t=coreRuntime({deferFirst:delay>0,online:true});t.setAccount('a');
+    await t.mount('a',readerRoute,'original-card');t.advance(1600);
+    if(exit==='background') t.sdk.appHide();
+    t.sdk.hide('a',exit==='unload');
+    if(delay){t.advance(delay-1600);t.resolveFirst();await settle()}
+    if(exit!=='unload'){t.sdk.appShow();t.sdk.show('a');await settle()}
+    t.sdk.tick();await settle();await t.sdk.flush();
+    const visits=t.events().filter(e=>e.event_type==='page_view');
+    assert.equal(visits.length,1);assert.equal(visits[0].share_id,'share:original-card');
+    assert.equal(visits[0].occurred_at,new Date(1700000000000).toISOString());
+    assert.equal(visits[0].page_state,'visible');
+    assert.equal(visits[0].app_state,'foreground');
+  });
+}
+for(const reason of ['withdrawal','account','expiry','not-ready','blocked']){
+  test('late reader entry is discarded on '+reason,async()=>{
+    const t=coreRuntime({deferFirst:true,online:true});t.setAccount('a');
+    await t.mount('a',readerRoute,'private-card');t.advance(1600);
+    if(reason==='not-ready')t.sdk.ready('a',false);
+    if(reason==='blocked')t.sdk.block('a',true);
+    t.sdk.hide('a',true);
+    if(reason==='withdrawal'){t.sdk.configure(false,'');t.sdk.configure(true,'v1')}
+    if(reason==='account'){t.setAccount('b');t.sdk.tick();t.setAccount('a');t.sdk.tick()}
+    if(reason==='expiry')t.advance(100000);
+    t.resolveFirst();await settle();t.sdk.tick();await settle();
+    assert.equal(t.events().filter(e=>e.event_type==='page_view').length,0);
+  });
+}
+test('transient failure then closed reader retries only its own original view on next tick',async()=>{
+  const t=coreRuntime({failFirst:true,online:true}); t.setAccount('a');
+  await t.mount('a',readerRoute,'first');t.advance(1600);t.sdk.hide('a',true);
+  await t.mount('b',readerRoute,'second');t.advance(12000);t.sdk.tick();await settle();await t.sdk.flush();
+  const views=t.events().filter(e=>e.event_type==='page_view');
+  assert.deepEqual(views.map(v=>v.share_id).sort(),['share:first','share:second']);
+  assert.equal(t.sdk.context().share_id,'share:second');
+});

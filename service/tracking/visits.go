@@ -540,7 +540,7 @@ func (s *Service) entryShares(r Repository, scope Scope, f Filter, groups []*vis
 	}
 	// Read the whole sharer session: a slow device clock can date an accepted
 	// share_intent well before its share row, so the share time is no bound.
-	events, err := scopedRecords(r, "event", RecordQuery{Owners: owners, Sessions: sessions, AtThrough: f.AsOf})
+	events, err := scopedRecords(r, "event", RecordQuery{Owners: owners, Sessions: sessions, Types: []string{"share_intent"}, AtThrough: f.AsOf})
 	if err != nil {
 		return nil, err
 	}

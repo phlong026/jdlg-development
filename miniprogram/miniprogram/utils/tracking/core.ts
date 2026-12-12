@@ -16,6 +16,63 @@ function createTracker(io) {
   let queue = [], dropped = { expired: 0, capacity: 0, rejected: 0, storage: 0 };
   try { queue = io.load() || []; if (!Array.isArray(queue)) queue = []; } catch (_) { dropped.storage++; }
   const pages = new Map();
+  // Keep a short-lived, in-memory receipt only after an eligible page was
+  // displayed. No login, launch token or page reference goes into storage.
+  const delayed = new Set();
+  const receiptTTL = 90000;
+  let identityRevision = 0;
+  function validReceipt(open) {
+    const elapsed = io.mono() - open.mono;
+    return open.revision === identityRevision && open.session === io.account() && open.consent === consent &&
+      enabled && consent && !suspended && elapsed >= 0 && elapsed < receiptTTL && !open.cancelled;
+  }
+  function recordOpening(open, ctx) {
+    if (open.sent || !validReceipt(open) || !ctx?.entry_token || !ctx.session_id || ctx.content_accessible === false ||
+        ctx.is_preview || ctx.is_self_visit || !entryOwners.has(ctx)) return false;
+    open.sent = true; open.context = ctx;
+    delayed.delete(open);
+    event({ context: ctx, view: open.view, route: open.route, content: open.content, visible: true }, 'page_view', {
+      occurred_at: open.wall, client_monotonic_ms: Math.floor(open.mono), app_state: 'foreground', page_state: 'visible',
+      previous_page_view_id: undefined
+    });
+    void flush();
+    return true;
+  }
+  // Detach a completed display from navigation. A late response may record
+  // this one view, never install the old card on the next page.
+  function leavePending(p, retain) {
+    const pending = p.pendingEntry, open = pending?.opening;
+    if (open && !open.sent && p.ready && !p.blocked && !p.entryRejected && validReceipt(open) &&
+        (open.left || (p.visible && io.mono() > open.mono))) {
+      open.left = true;
+      if (!delayed.has(open) && delayed.size >= 32) {
+        const oldest = delayed.values().next().value;
+        oldest.cancelled = true; delayed.delete(oldest); dropped.capacity++;
+      }
+      delayed.add(open);
+      if (retain) { p.share = ''; p.handoff = ''; return; }
+    }
+    discardPending(p);
+  }
+  async function retryReceipt(open) {
+    if (!validReceipt(open)) { delayed.delete(open); return; }
+    if (open.busy || open.sent || io.mono() < open.retryAt || !foreground) return;
+    open.busy = true;
+    try {
+      const response = await requestEntry(open.body, () => validReceipt(open));
+      if (!recordOpening(open, response)) delayed.delete(open);
+    } catch (error) {
+      if ([400,401,403,404,410,422].includes(error?.statusCode)) delayed.delete(open);
+      else open.retryAt = io.mono() + HEARTBEAT;
+    } finally { open.busy = false; }
+  }
+  function retryDelayed() {
+    for (const open of delayed) {
+      if (!validReceipt(open)) { delayed.delete(open); continue; }
+      if (active?.visible && active.pendingEntry?.opening === open) continue;
+      void retryReceipt(open);
+    }
+  }
   const entryOwners = new WeakMap();
   let verifiedSession = null, verifiedOwner = null;
   try { if (io.loadDiagnostics) dropped = Object.assign(dropped,io.loadDiagnostics()||{}); } catch (_) {}
@@ -37,8 +94,8 @@ function createTracker(io) {
   async function requestEntry(body, isCurrent = () => true, mayReadReceipt = () => false) {
     const session = io.account();
     const entry = await io.entry(body, session, isCurrent);
-    // The page must still be visible when the transport starts. Only the exact
-    // open consultation may read an already-sent request after page hide.
+    // The original rendered view or its exact consultation may finish
+    // after hide. Neither may change the next page's entry credential.
     if (session !== io.account()) return null;
     if (!isCurrent()) return mayReadReceipt() ? entry : null;
     if (!entry?.entry_token) return entry;
@@ -101,16 +158,24 @@ function createTracker(io) {
     if (end && p.view) { event(p, 'page_end'); previous = p.view; previousSession = p.context.session_id; p.view = ''; }
     notifyObservation(p);
   }
-  function begin(p) {
+  function begin(p, opening = null) {
     if (!enabled || !consent || suspended || !foreground || active !== p || !p.visible || !p.ready || p.blocked || !p.context || !p.entryReady) return;
     // Cached pages own their credential too; business adapters and the next entry
     // must see the same context that is currently receiving visible heartbeats.
     context = p.context;
-    if (!p.view) { p.view = io.id(); p.previous = previousSession === p.context.session_id ? previous : ''; event(p, 'page_view'); }
+    if (!p.view) {
+      const original = opening && validReceipt(opening);
+      p.view = original ? opening.view : io.id();
+      p.previous = previousSession === p.context.session_id ? previous : '';
+      event(p, 'page_view', original ? { occurred_at: opening.wall, client_monotonic_ms: Math.floor(opening.mono) } : {});
+    }
     if (p.start == null) { p.segment = io.id(); p.seq = 0; p.start = io.mono(); }
     lastActivity = io.mono(); notifyObservation(p);
   }
   function boundary(reason, pendingLoginPage = null, keepConsultation = null) {
+    if (['disabled', 'identity_change', 'consent_change', 'idle'].includes(reason)) {
+      identityRevision++; delayed.clear();
+    }
     if (readerConsultation !== keepConsultation) readerConsultation = null;
     const pendingShare = pendingLoginPage ? pendingLoginPage.share : '';
     stop(active, true); epoch++; anonymousLink = null; context = null; previous = ''; previousSession = ''; opening = null; lastActivity = null;
@@ -151,16 +216,37 @@ function createTracker(io) {
     if (!p.pendingEntry || p.pendingEntry.epoch !== epoch) p.pendingEntry = { epoch, share: p.share || '', handoff: p.handoff || '', shareRevision: p.shareRevision, previous: context || anonymousLink };
     const pending = p.pendingEntry, old = pending.previous;
     const request = (p.request || 0) + 1; p.request = request; p.entering = true;
+    const open = pending.opening || (pending.opening = {
+      session: account, revision: identityRevision, consent, route: p.route, content: { ...p.content },
+      mono: io.mono(), wall: new Date(io.wall()).toISOString(), view: io.id(), retryAt: 0
+    });
+    if (open.busy || open.sent) { p.entering = false; return; }
+    open.busy = true;
     const isCurrent = () => request === p.request && version === epoch && account === io.account() && enabled && consent && !suspended;
     try {
-      const result = requestEntry({ route_key: p.route, content_id: p.content.id || undefined,
+      open.body = { route_key: p.route, content_id: p.content.id || undefined,
         content_version: p.content.version || undefined, share_token: pending.share || undefined,
         collection_id: p.content.collection_id || undefined, collection_version: p.content.collection_version || undefined,
         handoff_token: pending.share && pending.handoff || undefined,
-        previous_entry_token: old ? old.entry_token : undefined, consent_version: consent }, isCurrent,
+        previous_entry_token: old ? old.entry_token : undefined, consent_version: consent };
+      const result = requestEntry(open.body, () => isCurrent() || (open.left && validReceipt(open)),
         () => readerConsultation?.result === result && currentConsultation(readerConsultation, CONSULTATION_ENTRY_WAIT));
       pending.result = result;
       const response = await result;
+      if (open.left) {
+        const recorded = recordOpening(open, response);
+        if (!recorded) delayed.delete(open);
+        if (!isCurrent()) return;
+        if (recorded) {
+          p.context = response; p.entryReady = true; p.view = open.view; p.previous = '';
+          p.pendingEntry = null; p.share = ''; p.handoff = '';
+          begin(p);
+          return response;
+        }
+        if (response?.content_accessible === false || response?.is_preview || response?.is_self_visit) p.entryRejected = true;
+        discardPending(p);
+        return;
+      }
       if (!isCurrent()) return;
       if (!response || !response.entry_token || !response.session_id || response.content_accessible === false) { p.entryReady = false; return; }
       // The server can split a session (owner change, idle credential, etc.)
@@ -174,14 +260,18 @@ function createTracker(io) {
       if (response.share_id && (p.route === 'pages/collectionreader/collectionreader' || p.content.collection_id)) {
         response.collectionShareToken = pending.share || (old && old.session_id === response.session_id && old.share_id === response.share_id ? old.collectionShareToken : '') || '';
       }
-      anonymousLink = null; if (active === p) context = response; p.context = response; p.share = ''; p.handoff = ''; p.pendingEntry = null; p.entryReady = true; begin(p); flush();
+      anonymousLink = null; if (active === p) context = response; p.context = response; p.share = ''; p.handoff = ''; p.pendingEntry = null; p.entryReady = true; begin(p, open); flush();
       return response;
     } catch (error) {
+      if ([400,401,403,404,410,422].includes(error?.statusCode)) {
+        delayed.delete(open); open.cancelled = true;
+      } else open.retryAt = io.mono() + HEARTBEAT;
       if (request === p.request && version === epoch) {
         p.entryReady = false;
         p.entryRejected = [400,401,403,404,410,422].includes(error && error.statusCode);
       }
     } finally {
+      open.busy = false;
       // A late completion must not release or invalidate a newer content entry.
       if (request === p.request) {
         p.entering = false;
@@ -192,6 +282,13 @@ function createTracker(io) {
   function resume(p) {
     if (!p || active !== p || !foreground || !p.visible || !enabled || !consent || suspended) return;
     checkAccount();
+    const open = p.pendingEntry?.opening;
+    if (open?.left && (!validReceipt(open) || open.sent)) {
+      if (open.sent && validReceipt(open) && open.context) {
+        p.context = open.context; p.entryReady = true; p.view = open.view; p.previous = '';
+      }
+      discardPending(p);
+    }
     if (!p.entryReady && !p.entryRejected && p.ready && !p.entering) enter(p, p.share, !p.pendingEntry && !!p.share);
     else begin(p);
   }
@@ -283,7 +380,7 @@ function createTracker(io) {
       if (next && enabled === (flag === true) && consent === (version || '')) { suspended = false; checkAccount(); resume(active); return; }
       // A changed consent generation also invalidates cached hidden pages;
       // there may be no visible page on which enter() can do that immediately.
-      if (next && consent && consent !== version && !(active && foreground && active.visible)) boundary('consent_change');
+      if (next && consent && consent !== version) boundary('consent_change');
       if (!next) {
         // Only a config read awaiting the first explicit choice may retain the
         // current page's unconsumed launch token. Explicit denial/withdrawal,
@@ -327,11 +424,11 @@ function createTracker(io) {
       const p = pages.get(key); if (!p) return;
       if (readerConsultation && (p !== readerConsultation.page || !p.visible)) readerConsultation = null;
       checkAccount(p);
-      if (active && active !== p) { discardPending(active); active.visible = false; stop(active, true); }
+      if (active && active !== p) { leavePending(active, false); active.visible = false; stop(active, true); }
       active = p; p.visible = true;
       resume(p);
     },
-    hide(key, unload) { const p = pages.get(key); if (!p) return; stop(p, !!unload); p.visible = false; discardPending(p); if (unload) { pages.delete(key); if (active === p) active = null; } },
+    hide(key, unload) { const p = pages.get(key); if (!p) return; stop(p, !!unload); leavePending(p, !unload); p.visible = false; if (unload) { pages.delete(key); if (active === p) active = null; } },
     appShow(options) {
       checkAccount(); foreground = true;
       // WeChat may repeat the same launch query on ordinary foreground recovery.
@@ -356,10 +453,10 @@ function createTracker(io) {
           active = null;
         }
       } else resume(active);
-      flush();
+      retryDelayed(); flush();
     },
-    appHide() { stop(active, false); foreground = false; if (!consent && active) discardPending(active); flush(); },
-    tick() { checkAccount(); if (active && !active.entryReady && active.ready && foreground) resume(active); else sample(active); flush(); },
+    appHide() { stop(active, false); if (active) leavePending(active, true); foreground = false; if (!consent && active) discardPending(active); flush(); },
+    tick() { checkAccount(); retryDelayed(); if (active && !active.entryReady && active.ready && foreground) resume(active); else sample(active); flush(); },
     block(key, blocked) { const p = pages.get(key); if (!p) return; p.blocked = !!blocked; if (blocked) stop(p, false); else resume(p); },
     emit(key, type, extra) {
       checkAccount();

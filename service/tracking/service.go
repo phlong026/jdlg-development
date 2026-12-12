@@ -35,6 +35,7 @@ type Service struct {
 	ResolvePublicSnapshot     func(context.Context, string) (LegacyMetadata, error)
 	VerifyCRM                 func(context.Context, Scope, string, string, string) error
 	ResolveVisitorProfiles    VisitorProfileResolver
+	ResolveColleagues         func(context.Context, int64, []int64) (map[int64]bool, error)
 	// ModerateComment is checked before inserting a public or team comment.
 	ModerateComment func(context.Context, int64, string) error
 	// ModeratePublication checks the current draft before publishing an immutable version.

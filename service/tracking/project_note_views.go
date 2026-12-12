@@ -6,12 +6,14 @@ import (
 	"time"
 )
 
-// ProjectNoteViewFact records an account opening shared project content. A
+// ProjectNoteViewFact records an account opening authorized project content. A
 // package directory has no NoteID or VersionID.
 // It is separate from note_open, which remains the customer's explicit receipt.
 // SharerID and Notify follow ProjectNoteOpenFact: the account that sent the
-// share is told about the view unless it is the viewer.
+// share is told about the view unless it is the viewer. A direct member
+// read has no associated share or share notification.
 type ProjectNoteViewFact struct {
+	Source    string    `json:"view_source,omitempty"`
 	ID        string    `json:"event_id,omitempty"`
 	ProjectID string    `json:"project_id,omitempty"`
 	NoteID    string    `json:"note_id,omitempty"`
@@ -71,7 +73,7 @@ func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor 
 			version = displayed
 		}
 		out, err = s.saveProjectView(ctx, r, view.Project, ProjectNoteViewFact{
-			ID: eventID, ShareID: view.Share.ID, ActorID: actor, SharerID: stored.SharerID, Notify: actor != stored.SharerID,
+			Source: "share", ID: eventID, ShareID: view.Share.ID, ActorID: actor, SharerID: stored.SharerID, Notify: actor != stored.SharerID,
 			NoteID: version.NoteID, VersionID: version.ID, Title: version.Title, Revision: version.Revision,
 		})
 		return err
@@ -121,7 +123,7 @@ func (s *Service) projectPackageView(ctx context.Context, token string, actor in
 		}
 		var err error
 		out, err = s.saveProjectView(ctx, r, project, ProjectNoteViewFact{
-			ID: eventID, ShareID: delivery.ID, ActorID: actor, SharerID: delivery.SharerID, Notify: actor != delivery.SharerID, NoteID: noteID,
+			Source: "package", ID: eventID, ShareID: delivery.ID, ActorID: actor, SharerID: delivery.SharerID, Notify: actor != delivery.SharerID, NoteID: noteID,
 			VersionID: versionID, Title: title, Revision: revision,
 		})
 		return err
@@ -142,7 +144,7 @@ func (s *Service) saveProjectView(ctx context.Context, r Repository, project Pro
 	}
 	if old, err := decode[ProjectNoteViewFact](r, projectNoteViewKind, view.ID); err == nil {
 		if old.ProjectID != project.ID || old.ActorID != view.ActorID || old.ShareID != view.ShareID ||
-			old.VersionID != view.VersionID || old.NoteID != view.NoteID {
+			old.VersionID != view.VersionID || old.NoteID != view.NoteID || (old.Source == "project") != (view.Source == "project") {
 			return empty, fail(409, "查看事件标识已用于其他访问")
 		}
 		return old, nil

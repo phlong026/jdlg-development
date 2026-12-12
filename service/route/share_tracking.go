@@ -438,6 +438,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 	svc.ResolveLegacyContext = makeTrackingLegacyResolver(users.DB)
 	svc.ResolveLegacyBatchContext = makeTrackingLegacyBatchResolver(users.DB)
 	svc.ResolveVisitorProfiles = makeTrackingProfileResolver(users.DB)
+	svc.ResolveColleagues = makeTrackingColleagueResolver(users.DB)
 	moderateUGC := newWechatUGCModerator(users)
 	svc.ModerateComment = func(ctx context.Context, actor int64, text string) error {
 		return wechatUGCError(moderateUGC(ctx, actor, tracking.WechatTextSceneComment, text))

@@ -717,6 +717,10 @@ function wrapPage(definition) {
     return output;
   };
   const hide=(page,unload)=>{
+    // Only finish an already initiated, profile-confirmed single open. A
+    // pending config or unrendered page is not evidence of a reading.
+    const state=page.__requiredBasicView;
+    if(state?.busy && !state.complete && requiredViewCurrent(page,state)) state.left=true;
     page.__trackingPageVisible=false;
     if(page.__requiredBasicView?.timer){clearTimeout(page.__requiredBasicView.timer);page.__requiredBasicView.timer=null;}
     if(page.__requiredViewConfig?.timer){clearTimeout(page.__requiredViewConfig.timer);page.__requiredViewConfig.timer=null;}
@@ -911,6 +915,14 @@ function requiredViewCurrent(page,state){
  return page?.__requiredBasicView===state&&page.__trackingPageVisible===true&&page.data?.contentReady===true&&namedViewRendered(page)&&page.namedViewOpen.generation===state.generation&&
   state.account===sessionToken()&&!enabledConsent()&&choice.resolved===true&&choice.accepted===false;
 }
+function canFinishRequiredView(page,state){
+ if(requiredViewCurrent(page,state))return true;
+ if(!state.left||state.complete||state.account!==sessionToken()||state.consentRevision!==consentRevision||
+    state.invalidation!==entryInvalidation||enabledConsent()||config.enabled!==true)return false;
+ const now=mono(),choice=consentChoiceState(),profile=safely(()=>wx.getStorageSync('userInfo')||{},{});
+ return state.started!=null&&now!=null&&now>=state.started&&now-state.started<90000&&
+  choice.resolved===true&&choice.accepted===false&&profile.token===state.account&&Number(profile.id)===state.ownerID;
+}
 function scheduleRequiredViewRetry(page,state){
  if(!requiredViewCurrent(page,state)||state.complete||state.timer)return;
  state.attempts=(state.attempts||0)+1;
@@ -975,9 +987,9 @@ async function sendRequiredView(page,state){
  let identifier='';
  try{
   identifier=await state.identifier;
-  if(!requiredViewCurrent(page,state))return false;
+  if(!canFinishRequiredView(page,state))return false;
   if(!state.entry)state.entry=await api.request('/entry','POST',{...state.binding,consent_version:REQUIRED_VIEW_CONSENT,client_instance:identifier},undefined,true);
-  if(!requiredViewCurrent(page,state))return false;
+  if(!canFinishRequiredView(page,state))return false;
   const entry=state.entry;
   if(!entry?.entry_token||!entry.session_id||entry.content_accessible===false||Number(entry.account)!==state.ownerID){state.complete=true;return false;}
   const event={schema_version:1,sdk_version:'1.0.0',event_id:identifier,event_type:'page_view',occurred_at:state.occurredAt,
@@ -985,7 +997,7 @@ async function sendRequiredView(page,state){
    content_id:state.binding.content_id,content_version:state.binding.content_version,app_state:'foreground',page_state:'visible'};
   const result=nonReleaseEnv() ? {results:[{event_id:identifier,status:'accepted'}]}
    : await api.request('/events/batch','POST',{batch_id:identifier,events:[event]},entry.entry_token,true);
-  if(!requiredViewCurrent(page,state))return false;
+  if(!canFinishRequiredView(page,state))return false;
   const status=result?.results?.find(row=>row.event_id===identifier)?.status;
   if(status==='accepted'||status==='duplicate'){state.complete=true;state.attempts=0;clearRequiredViewPending(identifier);return true;}
   if(status==='rejected'){state.complete=true;clearRequiredViewPending(identifier);return false;}
@@ -1025,10 +1037,13 @@ function recordRequiredView(page,options={},generation=0){
   const binding={route_key:route,content_id:content.id,content_version:content.version,
    share_token:options.st||undefined,handoff_token:options.st&&options.ht||undefined,
    collection_id:content.collection_id||undefined,collection_version:content.collection_version||undefined};
-  const pending=readPendingRequiredViews().find(item=>item.owner_id===ownerID&&item.content_key===contentKey);
+  const pending=readPendingRequiredViews().find(item=>{
+   const age=Date.now()-Date.parse(item.occurred_at);
+   return age>=0&&age<90000&&item.owner_id===ownerID&&item.content_key===contentKey;
+  });
   const occurredAt=pending?pending.occurred_at:new Date().toISOString();
   const identifier=pending?Promise.resolve(pending.identifier):requiredViewID();
-  state=page.__requiredBasicView={key,account,ownerID,generation,binding,identifier,occurredAt,entry:null,busy:false,complete:false,attempts:0,timer:null};
+  state=page.__requiredBasicView={key,account,ownerID,generation,binding,identifier,occurredAt,started:mono(),consentRevision,invalidation:entryInvalidation,entry:null,busy:false,complete:false,attempts:0,timer:null};
   identifier.then(value=>{if(requiredViewCurrent(page,state))savePendingRequiredView({identifier:value,occurred_at:occurredAt,owner_id:ownerID,content_key:contentKey});},()=>{});
  }
  void sendRequiredView(page,state);

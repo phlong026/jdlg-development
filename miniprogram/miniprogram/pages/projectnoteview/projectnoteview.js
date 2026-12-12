@@ -203,6 +203,17 @@ Page({
   },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._accountToken === String(wx.getStorageSync('token') || ''); },
   namedViewAttempt(view, epoch) {
+    if (this._memberProjectID) {
+      const userID = currentAccountID(), versionID = this._memberVersionID;
+      if (!this.current(epoch) || !this._accessVerified || !this._accountToken || !Number.isSafeInteger(userID) || userID <= 0 ||
+          !versionID || view?.project?.project_id !== this._memberProjectID || view?.version?.version_id !== versionID ||
+          Number(view.project.designer_id) === userID) return null;
+      const signature = ['member', this._accountToken, userID, this._memberProjectID, versionID].join('\n');
+      if (this._namedViewAttempt?.signature !== signature) {
+        this._namedViewAttempt = { signature, projectID: this._memberProjectID, eventID: viewEventID(), versionID, userID };
+      }
+      return this._namedViewAttempt;
+    }
     if (!this.current(epoch) || this._memberProjectID || !this._shareToken || !view || !view.share || !view.version || designerPreview(view)) return null;
     const identity = this.__privateNoteIdentity;
     const user = wx.getStorageSync('userInfo') || {};
@@ -221,7 +232,9 @@ Page({
     if (!attempt) return;
     return sendRenderedShareView(attempt,
       () => this.namedViewAttempt(this.data.view, epoch) === attempt,
-      id => api.viewSharedProjectNote(this._shareToken, id, attempt.versionID, attempt.userID));
+      id => attempt.projectID
+        ? require('../../utils/project-member-api').view(attempt.projectID, attempt.versionID, id, attempt.userID)
+        : api.viewSharedProjectNote(this._shareToken, id, attempt.versionID, attempt.userID));
   },
   // 操作权限与阅读权限不同；素材缺失或无权确认时，先重验方案再决定是否清空。
   async readerFailure(error, fallback) {
@@ -269,6 +282,8 @@ Page({
     }
   },
   openMemberVersion(event) {
+    cancelRenderedShareView(this._namedViewAttempt);
+    this._namedViewAttempt = null;
     this._memberVersionID = String(event.currentTarget.dataset.id || '');
     return this.loadShared();
   },

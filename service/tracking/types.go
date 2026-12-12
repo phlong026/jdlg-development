@@ -366,6 +366,8 @@ type Snapshot struct {
 	Metric string    `json:"metric_version"`
 }
 type List struct {
+	ProjectOnlyCount           int    `json:"project_only_count,omitempty"`
+	ViewCount                  int    `json:"view_count,omitempty"`
 	CollectionVersions         []int  `json:"collection_versions,omitempty"`
 	UnassignedOnly             bool   `json:"unassigned_only,omitempty"`
 	TagID                      string `json:"tag_id,omitempty"`

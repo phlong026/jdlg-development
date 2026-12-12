@@ -26,7 +26,7 @@ function compactTime(value) {
 
 function projectActivityPresentation(item) {
   const namedVersion = !!item.version_id || Number(item.revision || 0) > 0;
-  const kindText = item.kind === 'note_view' ? (namedVersion ? '打开方案' : '打开资料包') : ({ note_open: '发送阅读回执', note_feedback: '提交反馈', note_confirm: '确认方案', project_linked: '已关联项目' })[item.kind] || '项目动态';
+  const kindText = item.kind === 'note_view' ? (item.view_source === 'project' ? '项目内查看' : item.view_source === 'share' ? '分享卡查看' : item.view_source === 'package' ? (namedVersion ? '资料包内方案' : '资料包目录') : namedVersion ? '打开方案' : '打开资料包') : ({ note_open: '发送阅读回执', note_feedback: '提交反馈', note_confirm: '确认方案', project_linked: '已关联项目' })[item.kind] || '项目动态';
   const content = [];
   if (item.title) content.push(String(item.title));
   if (Number(item.revision || 0) > 0) content.push('V' + Number(item.revision));
@@ -40,6 +40,8 @@ Page({
     const id = routeValue(options.id || options.share_id);
     this._visitor = visitorKey;
     this._entryFilters = {};
+    this._rollingDays = [0, 3, 7, 30][Number(options.range_index)];
+    if (['app_message', 'timeline', 'unknown', 'direct', 'code_link'].includes(options.channel)) this._entryFilters.channel = options.channel;
     if (options.share_cursor) this._entryFilters.share_cursor = routeValue(options.share_cursor);
     for (const key of ['as_of', 'start', 'end']) if (options[key] && !Number.isNaN(new Date(routeValue(options[key])).getTime())) this._entryFilters[key] = routeValue(options[key]);
     for (const key of ['content_id', 'route_key']) if (options[key]) this._entryFilters[key] = routeValue(options[key]);
@@ -84,7 +86,14 @@ Page({
     return context && context.cover && context.content_id === entry.content_id && Number(context.content_version) === entry.content_version && context.route_key === entry.route_key ? { ...entry, cover: context.cover } : entry;
   },
   current(epoch) { return epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
-  onPullDownRefresh() { const epoch = (this._epoch || 0) + 1; this._epoch = epoch; this._morePending = false; this._entryFilters = { ...(this._entryFilters || {}) }; delete this._entryFilters.as_of; delete this._entryFilters.share_cursor; this.setData({ as_of: '' }); return this.load(true, epoch).finally(() => wx.stopPullDownRefresh()); },
+  onPullDownRefresh() { const epoch = (this._epoch || 0) + 1; this._epoch = epoch; this._morePending = false; this._entryFilters = { ...(this._entryFilters || {}) }; delete this._entryFilters.as_of; delete this._entryFilters.share_cursor;
+    if (this._rollingDays) {
+      const day = 86400000, offset = 8 * 3600000;
+      const end = (Math.floor((Date.now() + offset) / day) + 1) * day - offset;
+      this._entryFilters.start = new Date(end - day * this._rollingDays).toISOString();
+      this._entryFilters.end = new Date(end).toISOString();
+    }
+    this.setData({ as_of: '' }); return this.load(true, epoch).finally(() => wx.stopPullDownRefresh()); },
   async load(reset, suppliedEpoch) {
     if (this._mode === 'customer') return this.loadCustomerEntries(reset, suppliedEpoch);
     if (!this._token) this._token = String(wx.getStorageSync('token') || '');
@@ -142,7 +151,7 @@ Page({
         title: entry.title && !String(entry.title).startsWith('pages/') ? entry.title : '分享内容',
         visible_text: duration(entry.visible_ms),
         watch_text: duration(entry.video_watch_ms),
-        progress: Number(entry.progress_pct || 0),
+        progress: entry.progress_available === true ? Number(entry.progress_pct || 0) : null,
       })).map(entry => this.withEntryCover(entry));
       const info = detail.visitor || detail;
       if (info.visitor_key && info.visitor_key !== this._visitor) throw new Error('访客已变更，请重新加载');
@@ -169,7 +178,7 @@ Page({
         customerContents: Number(detail.content_count || 0),
         customerDuration: duration(detail.visible_ms || info.visible_ms || 0),
         customerHasPublicViews: customerViews > 0,
-        customerMetricsText: customerViews === 0 && projectActivities.length > 0 ? `${projectActivities.length}条项目动态` : '',
+        customerMetricsText: detail.project_views > 0 ? '项目查看' + detail.project_views + '次' : customerViews === 0 && projectActivities.length > 0 ? `${projectActivities.length}条项目动态` : '',
         canConvertLead: detail.can_convert_lead === true && !(detail.customer_handoff && detail.customer_handoff.converted),
         leadConverted: !!(detail.customer_handoff && detail.customer_handoff.converted),
         handoffText: this.handoffLabel(detail.customer_handoff),
@@ -179,6 +188,7 @@ Page({
         projectActivitiesExpanded: false,
         projectActivityCount: projectActivities.length,
         projectActivitiesTruncated: detail.project_activities_truncated === true,
+        eventsTruncated: detail.events_truncated === true, projectViews: Number(detail.project_views || 0),
         intent_level: info.intent && info.intent.level ? info.intent.level : this.data.intent_level,
         loading: false, loadingMore: false,
       });

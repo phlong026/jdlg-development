@@ -720,7 +720,11 @@ func (s *Service) ProjectPackageAddFeedback(ctx context.Context, token string, a
 		if err = r.Insert(projectNoteRecord(projectNoteFeedbackKind, id, view.Package.Project.Owner, now, out, projectNoteActorKey(actor), view.Package.Project.ID, versionID, delivery.ID)); err != nil {
 			return err
 		}
-		if satisfaction == ProjectNoteSatisfactionNeedsAdjustment || satisfaction == ProjectNoteSatisfactionUnsatisfied {
+		mayRevise, err := feedbackMayReviseProject(r, view.Package.Project, actor, satisfaction)
+		if err != nil {
+			return err
+		}
+		if mayRevise {
 			current, drives, statusErr := projectNoteVersionDrivesStatus(r, view.Package.Project, versionID)
 			if statusErr != nil {
 				return statusErr

@@ -217,6 +217,7 @@ func recordShareColumn(kind string) string {
 // buildScopedQuery only interpolates fixed column names. Every caller value,
 // including limits, is bound. Identity aliases remain tenant/session scoped.
 func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []any) {
+	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.999999") }
 	where := []string{"r.tenant_id=?", "r.kind=?"}
 	args := []any{maxQueryPayloadBytes, tenant, kind}
 	addIn := func(column string, values []string) {
@@ -248,6 +249,14 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 	if kind == "share" && q.ExcludeHiddenShares {
 		hidden := "JSON_EXTRACT(r.payload,'$.hidden_from_my_shares')"
 		where = append(where, "COALESCE(JSON_TYPE("+hidden+")='BOOLEAN' AND JSON_UNQUOTE("+hidden+")='true',FALSE)=FALSE")
+	}
+	if !q.PreparedWithViewSince.IsZero() {
+		if kind != "share" || q.AtThrough.IsZero() {
+			where = append(where, "1=0")
+		} else {
+			where = append(where, "r.share_id<>'' AND JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.prepared'))='true' AND EXISTS(SELECT 1 FROM tracking_records opened WHERE opened.tenant_id=r.tenant_id AND opened.kind='event' AND opened.owner_id=r.owner_id AND opened.share_id=r.share_id AND opened.occurred_at>=? AND opened.occurred_at<=? AND JSON_UNQUOTE(JSON_EXTRACT(opened.payload,'$.event_type'))='page_view')")
+			args = append(args, stamp(q.PreparedWithViewSince), stamp(q.AtThrough))
+		}
 	}
 	if q.ExcludePreparedShares {
 		// Rows written before preheating existed carry no prepared field.
@@ -339,7 +348,6 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 			args = append(args, q.ProjectNoteActiveInvitationsAt.UTC().Format("2006-01-02T15:04:05.000000000"))
 		}
 	}
-	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.999999") }
 	if !q.AtFrom.IsZero() {
 		where = append(where, "r.occurred_at>=?")
 		args = append(args, stamp(q.AtFrom.Truncate(time.Microsecond)))

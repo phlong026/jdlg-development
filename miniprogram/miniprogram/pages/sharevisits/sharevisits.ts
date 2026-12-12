@@ -45,7 +45,7 @@ function displayChannel(value) {
   if (value === 'timeline') return '朋友圈';
   return '分享方式未记录';
 }
-function visitSourceText(source, shareID, sharedByMe) {
+function visitSourceText(source, shareID, sharedByMe, relation) {
   if (!source || source.kind === 'unknown') return '来源未确认';
   if (source.kind === 'direct') return '直接访问';
   if (['code_link', 'link', 'qrcode', 'qr_code'].includes(source.kind)) return '链接或扫码';
@@ -53,8 +53,10 @@ function visitSourceText(source, shareID, sharedByMe) {
   const channel = { app_message: '微信分享', timeline: '朋友圈' }[source.channel];
   // 入场分享的记录已经读不到：分不清链接是我的还是同事的，如实说未确认。
   if (source.reason === 'share_unresolved') return channel ? channel + ' · 分享人未确认' : '分享人未确认';
-  // 工作台按内容统计：我的内容经同事的分享进来也算，分享人不是本人时如实标出。
-  if (sharedByMe === false) return channel ? '同事分享 · ' + channel : '同事分享';
+  if (sharedByMe === false) {
+    const label = relation === 'colleague' ? '同事分享' : '他人分享';
+    return channel ? label + ' · ' + channel : label;
+  }
   // /my-visits 回传我的内容的访问与我的分享带来的访问，按人汇总和项目动态不使用此判断。
   if (typeof shareID === 'string' && shareID.trim()) return channel ? '来自我的分享 · ' + channel : '来自我的分享';
   return channel ? channel + ' · 分享人未确认' : '来源未确认';
@@ -68,8 +70,9 @@ function visitMedia(type, watch) {
 }
 function visitRange(days) {
   if (!days) return { start: '', end: '' };
-  const end = new Date(), start = new Date(end.getTime() - days * 86400000);
-  return { start: start.toISOString(), end: end.toISOString() };
+  // Same half-open Beijing calendar days as the admin query, including today.
+  const now = Date.now();
+  return customRange(localDate(now - (days - 1) * 86400000), localDate(now));
 }
 function localDate(value) {
   const date = value ? new Date(value) : new Date();
@@ -120,12 +123,13 @@ function compactTime(value) {
 Page({
   data: {
     authorization: null, authorizationLoading: true, authorizationError: '',
+    customerSummary: '', customerBreakdown: '', eventsTruncated: false, materialEventsTruncated: false, projectActivitiesTruncated: false,
     activeTab: 'customers', navigationTitle: '客户意向', contentFilter: '', contentVersion: 0, contentRoute: '', contentTitle: '', materialSummary: null,
     shareWindowCursor: '', shareWindowNext: '', shareWindowIndex: 0,
     rangeOptions: ['全部', '近3天', '近7天', '近30天', '自定义'], rangeIndex: 3, filterStart: '', filterEnd: '',
     customRangeOpen: false, customStartDate: '', customEndDate: '',
     intentOptions: ['全部意向', '高意向', '中意向', '低意向', '待判断'], intentIndex: 0,
-    sourceOptions: ['全部来源', '微信分享', '朋友圈', '来源未确认'], sourceIndex: 0, customerChannel: '',
+    sourceOptions: ['全部来源', '微信分享', '朋友圈', '来源未确认', '链接或扫码', '直接访问'], sourceIndex: 0, customerChannel: '',
     sortOptions: ['最近访问', '浏览次数', '停留时长'], sortIndex: 0,
     customerViewMode: 'visits', customerVisits: [], customerVisitsCursor: '', customerVisitsAsOf: '', customerVisitLoading: true, customerVisitLoadingMore: false, customerVisitError: '',
     customers: [], customers_cursor: '', customers_as_of: '', customerQuery: '', customerIntent: '', customerLoading: true, customerLoadingMore: false, customerError: '',
@@ -152,7 +156,7 @@ Page({
     this._hasRoutedRange = Boolean(routedStart || routedEnd);
     const normalizedIndex = Number.isInteger(rangeIndex) && rangeIndex >= 0 && rangeIndex <= 4 ? rangeIndex : 3;
     const rollingRange = visitRange([0, 3, 7, 30][normalizedIndex]);
-    this.setData({ rangeIndex: normalizedIndex, filterStart: routedStart || rollingRange.start, filterEnd: routedEnd || rollingRange.end, customStartDate: localDate(routedStart || rollingRange.start), customEndDate: localDate(routedEnd || rollingRange.end) });
+    this.setData({ rangeIndex: normalizedIndex, filterStart: routedStart || rollingRange.start, filterEnd: routedEnd || rollingRange.end, customStartDate: localDate(routedStart || rollingRange.start), customEndDate: localDate((routedEnd || rollingRange.end) ? Date.parse(routedEnd || rollingRange.end) - 1 : undefined) });
     const routedMode = options && options.view_mode === 'people' ? 'people' : 'visits';
     this.setData({ activeTab: tab, navigationTitle: '客户意向', customerViewMode: routedMode, contentFilter: routeValue(options && options.content_id), contentVersion: Number.isInteger(version) && version > 0 ? version : 0, contentRoute: routeValue(options && options.route_key), contentTitle: routeValue(options && options.title), shareWindowCursor: routedShareCursor, shareWindowIndex: 0 });
     if (collectionID) {
@@ -198,7 +202,7 @@ Page({
     const days = [0, 3, 7, 30][this.data.rangeIndex];
     if (days === undefined) return;
     const range = visitRange(days);
-    this.setData({ filterStart: range.start, filterEnd: range.end, customStartDate: localDate(range.start), customEndDate: localDate(range.end) });
+    this.setData({ filterStart: range.start, filterEnd: range.end, customStartDate: localDate(range.start), customEndDate: localDate(range.end ? Date.parse(range.end) - 1 : undefined) });
   },
   refreshCurrentCustomerWindow() {
     const { shareWindowIndex, contentFilter, contentRoute } = this.data;
@@ -222,6 +226,7 @@ Page({
     if (includeContent && this.data.contentRoute) query.route_key = this.data.contentRoute;
     return query;
   },
+  narrowDates() { return this.selectRange({ detail: { value: 4 } }); },
   selectRange(event) {
     const index = Number(event.currentTarget && event.currentTarget.dataset.index !== undefined ? event.currentTarget.dataset.index : event.detail.value), days = [0, 3, 7, 30][index];
     if (index === 4) { this.setData({ rangeIndex: 4, customRangeOpen: true }); return; }
@@ -232,7 +237,7 @@ Page({
     const range = visitRange(days);
     ['customers', 'materials', 'shares'].forEach(tab => this.bumpEpoch(tab));
     this._loadedTabs = {};
-    this.setData({ rangeIndex: index, customRangeOpen: false, filterStart: range.start, filterEnd: range.end, customerVisits: [], customers: [], materials: [], items: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', customers_as_of: '', materials_cursor: '', materials_as_of: '', next_cursor: '', as_of: '', metric_version: '', customerVisitError: '', customerError: '', materialError: '', error: '' });
+    this.setData({ rangeIndex: index, customRangeOpen: false, filterStart: range.start, filterEnd: range.end, customerSummary: '', customerBreakdown: '', eventsTruncated: false, materialEventsTruncated: false, projectActivitiesTruncated: false, customerVisits: [], customers: [], materials: [], items: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', customers_as_of: '', materials_cursor: '', materials_as_of: '', next_cursor: '', as_of: '', metric_version: '', customerVisitError: '', customerError: '', materialError: '', error: '' });
     return this.reloadActive();
   },
   setCustomStart(event) { this.setData({ customStartDate: event.detail.value }); },
@@ -242,7 +247,7 @@ Page({
     if (!range) { wx.showToast({ title: '请选择正确的起止日期', icon: 'none' }); return Promise.resolve(); }
     this.invalidateMaterialSummary();
     this._drillAsOf = ''; this.clearShareWindow(); ['customers', 'materials', 'shares'].forEach(tab => this.bumpEpoch(tab)); this._loadedTabs = {};
-    this.setData({ rangeIndex: 4, customRangeOpen: false, filterStart: range.start, filterEnd: range.end, customerVisits: [], customers: [], materials: [], items: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', customers_as_of: '', materials_cursor: '', materials_as_of: '', next_cursor: '', as_of: '', metric_version: '', customerVisitError: '', customerError: '', materialError: '', error: '' });
+    this.setData({ rangeIndex: 4, customRangeOpen: false, filterStart: range.start, filterEnd: range.end, customerSummary: '', customerBreakdown: '', eventsTruncated: false, materialEventsTruncated: false, projectActivitiesTruncated: false, customerVisits: [], customers: [], materials: [], items: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', customers_as_of: '', materials_cursor: '', materials_as_of: '', next_cursor: '', as_of: '', metric_version: '', customerVisitError: '', customerError: '', materialError: '', error: '' });
     return this.reloadActive();
   },
   selectIntent(event) {
@@ -251,7 +256,7 @@ Page({
     this.setData({ intentIndex: index, customerIntent: intent });
     return this.reloadCustomerView();
   },
-  selectSource(event) { const index = Number(event.detail.value), channel = ['', 'app_message', 'timeline', 'unknown'][index]; if (channel === undefined) return; this.setData({ sourceIndex: index, customerChannel: channel }); return this.loadCustomerVisits(true); },
+  selectSource(event) { const index = Number(event.detail.value), channel = ['', 'app_message', 'timeline', 'unknown', 'code_link', 'direct'][index]; if (channel === undefined) return; this.setData({ sourceIndex: index, customerChannel: channel }); return this.reloadCustomerView(); },
   selectSort(event) { const index = Number(event.detail.value); if (index < 0 || index > 2) return; this.setData({ sortIndex: index }); return this.loadCustomers(true); },
   setMaterialQuery(event) { this.setData({ materialQuery: event.detail.value }); },
   switchMaterialKind(event) {
@@ -314,7 +319,7 @@ Page({
       this._drillAsOf = '';
       this.clearShareWindow();
     }
-    if (tokenChanged) this.setData({ customerVisits: [], customers: [], materials: [], items: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', customers_as_of: '', materials_cursor: '', materials_as_of: '', next_cursor: '', as_of: '', customerVisitError: '', customerError: '', materialError: '', error: '' });
+    if (tokenChanged) this.setData({ customerSummary: '', customerBreakdown: '', eventsTruncated: false, materialEventsTruncated: false, projectActivitiesTruncated: false, customerVisits: [], customers: [], materials: [], items: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', customers_as_of: '', materials_cursor: '', materials_as_of: '', next_cursor: '', as_of: '', customerVisitError: '', customerError: '', materialError: '', error: '' });
     this._token = token;
     this._tokenInitialized = true;
     ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
@@ -343,7 +348,7 @@ Page({
   current(epoch) { return this.tokenAlive(epoch, 'customers'); },
   clearAuthorizedData() {
     ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
-    this.setData({ customerVisits: [], customers: [], materials: [], items: [], materialSummary: null,
+    this.setData({ customerSummary: '', customerBreakdown: '', eventsTruncated: false, materialEventsTruncated: false, projectActivitiesTruncated: false, customerVisits: [], customers: [], materials: [], items: [], materialSummary: null,
       customerVisitsCursor: '', customers_cursor: '', materials_cursor: '', next_cursor: '',
       customerVisitLoading: false, customerLoading: false, materialLoading: false, loading: false,
       customerVisitLoadingMore: false, customerLoadingMore: false, materialLoadingMore: false, loadingMore: false });
@@ -404,14 +409,25 @@ Page({
     this._shareWindows = ['']; this._windowAsOf = '';
     this.setData({ shareWindowCursor: '', shareWindowIndex: 0, shareWindowNext: '' });
   },
-  acceptShareWindow(page) {
+  acceptShareWindow(page, material = false) {
+    if (material) this.setData({ materialEventsTruncated: page.events_truncated === true });
+    else {
+      const partial = page.events_truncated === true || page.project_activities_truncated === true;
+      const accounts = Number(page.identified_count || 0), anonymous = Number(page.anonymous_count || 0);
+      const summary = page.view_count > 0 ? (partial ? '已统计 ' : '') + '账号 ' + accounts + ' · 匿名 ' + anonymous + ' · 查看 ' + page.view_count + ' 次' : '';
+      const projectOnly = Number(page.project_only_count || 0);
+      const customerBreakdown = !partial && projectOnly > 0 && projectOnly <= accounts
+        ? '看过公开内容的账号 ' + (accounts - projectOnly) + ' · 仅看项目 ' + projectOnly : '';
+      this.setData({ customerSummary: summary, customerBreakdown, eventsTruncated: page.events_truncated === true,
+        projectActivitiesTruncated: page.project_activities_truncated === true });
+    }
     this._windowAsOf = page.as_of || this._windowAsOf;
     const rebound = page.share_window && page.share_window.current_cursor || '';
     if (rebound) {
       this._shareWindows = this._shareWindows || [''];
       this._shareWindows[this.data.shareWindowIndex] = rebound;
     }
-    this.setData({ projectActivitiesTruncated: page.project_activities_truncated === true, shareWindowCursor: rebound || this.data.shareWindowCursor, shareWindowNext: page.share_window && page.share_window.next_cursor || '' });
+    this.setData({ shareWindowCursor: rebound || this.data.shareWindowCursor, shareWindowNext: page.share_window && page.share_window.next_cursor || '' });
   },
   nextShareWindow() {
     if (!this.data.shareWindowNext) return;
@@ -423,7 +439,7 @@ Page({
   resetShareWindow() { this._shareWindows = [(this._shareWindows || [''])[0] || '']; return this.changeShareWindow(0); },
   changeShareWindow(index) {
     ['customers', 'materials'].forEach(tab => this.bumpEpoch(tab)); this._loadedTabs = {};
-    this.setData({ shareWindowIndex: index, shareWindowCursor: (this._shareWindows || [''])[index] || '', shareWindowNext: '', customerVisits: [], customers: [], materials: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', materials_cursor: '', customers_as_of: '', materials_as_of: '' });
+    this.setData({ shareWindowIndex: index, shareWindowCursor: (this._shareWindows || [''])[index] || '', shareWindowNext: '', customerSummary: '', customerBreakdown: '', eventsTruncated: false, materialEventsTruncated: false, projectActivitiesTruncated: false, customerVisits: [], customers: [], materials: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', materials_cursor: '', customers_as_of: '', materials_as_of: '' });
     if (this.data.activeTab === 'customers') this.refreshCurrentCustomerWindow();
     return this.data.activeTab === 'materials' ? this.loadMaterials(true) : this.reloadCustomerView();
   },
@@ -462,10 +478,11 @@ Page({
     if (!reset && (this._customerMorePending || !this.data.customers_cursor)) return;
     const epoch = suppliedEpoch || this.bumpEpoch('customers');
     if (reset && this._customerMorePending && !this.tokenAlive(this._customerMorePending, 'customers')) this._customerMorePending = false;
-    if (reset) this.setData({ customerLoading: true, customerError: '', customers_cursor: '', customers_as_of: '' });
+    if (reset) this.setData({ customerSummary: '', customerBreakdown: '', eventsTruncated: false, projectActivitiesTruncated: false, customerLoading: true, customerError: '', customers_cursor: '', customers_as_of: '' });
     else { this._customerMorePending = epoch; this.setData({ customerLoadingMore: true }); }
     try {
       const query = { limit: 20, ...this.filterQuery(), sort: ['last_visit', 'page_views', 'visible_ms'][this.data.sortIndex || 0], as_of: this.data.customers_as_of || this._windowAsOf || undefined };
+      if (this.data.customerChannel) query.channel = this.data.customerChannel;
       if (this.data.customerIntent) query.intent = this.data.customerIntent;
       if (this.data.customerQuery) query.q = this.data.customerQuery;
       if (!reset) query.cursor = this.data.customers_cursor;
@@ -474,13 +491,14 @@ Page({
       this.acceptShareWindow(page);
       const rows = (page.items || []).map(item => {
         const projectActivityCount = Number(item.project_activity_count || 0);
-        const views = Number(item.page_views || 0);
+        const publicViews = Number(item.page_views || 0), projectViews = Number(item.project_views || 0);
+        const views = publicViews + projectViews;
         const durationText = formatDuration(item.visible_ms);
         return {
           visitor_key: item.visitor_key,
           ...visitorPresentation(item),
           project_activity_count: projectActivityCount, views,
-          activity_summary_text: views > 0 ? `累计${views}次 · 停留${durationText}` : projectActivityCount > 0 ? `${projectActivityCount}条项目动态` : '暂无访问记录',
+          activity_summary_text: projectViews ? [publicViews ? '公开内容' + publicViews + '次' : '', '项目查看' + projectViews + '次'].filter(Boolean).join(' · ') : views > 0 ? `累计${views}次 · 停留${durationText}` : projectActivityCount > 0 ? `${projectActivityCount}条项目动态` : '暂无访问记录',
           intent_level: item.intent && item.intent.level ? item.intent.level : '',
           last_visit_text: displayTime(item.last_visit), last_visit_short_text: compactTime(item.last_visit),
           duration_text: durationText,
@@ -501,7 +519,7 @@ Page({
     const item = this.data.customers[Number(event.currentTarget.dataset.index)];
     if (!item) return;
     const level = item.intent_level ? '&intent=' + encodeURIComponent(item.intent_level) : '';
-    wx.navigateTo({ url: '/pages/visitdetail/visitdetail?visitor=' + encodeURIComponent(item.visitor_key) + '&name=' + encodeURIComponent(item.nickname || '客户') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || '') + level + this.materialContextQuery() + '&as_of=' + encodeURIComponent(this.data.customers_as_of || '') + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '') });
+    wx.navigateTo({ url: '/pages/visitdetail/visitdetail?visitor=' + encodeURIComponent(item.visitor_key) + '&name=' + encodeURIComponent(item.nickname || '客户') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || '') + level + this.customerContextQuery() + this.materialContextQuery() + '&as_of=' + encodeURIComponent(this.data.customers_as_of || '') + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '') });
   },
   reloadCustomerVisits() { return this.loadCustomerVisits(true); },
   loadMoreCustomerVisits() { return this.loadCustomerVisits(false); },
@@ -511,7 +529,7 @@ Page({
     const epoch = typeof suppliedEpoch === 'number' ? suppliedEpoch : (reset ? this.bumpEpoch('customers') : this._epochCustomers);
     if (!epoch) return;
     if (reset && this._customerVisitMorePending && !this.tokenAlive(this._customerVisitMorePending, 'customers')) this._customerVisitMorePending = false;
-    if (reset) this.setData({ customerVisitLoading: true, customerVisitError: '', customerVisitsCursor: '', customerVisitsAsOf: '' });
+    if (reset) this.setData({ customerSummary: '', customerBreakdown: '', eventsTruncated: false, projectActivitiesTruncated: false, customerVisitLoading: true, customerVisitError: '', customerVisitsCursor: '', customerVisitsAsOf: '' });
     else { this._customerVisitMorePending = epoch; this.setData({ customerVisitLoadingMore: true }); }
     try {
       const query = { limit: 20, ...this.filterQuery(), as_of: this.data.customerVisitsAsOf || this._windowAsOf || undefined };
@@ -532,9 +550,9 @@ Page({
           ...visitorPresentation(visitor),
           intent_level: intentLevel, intent_text: visitIntentText(intentLevel), title: displayTitle(item), occurred_at: item.occurred_at, occurred_text: displayVisitTime(item.occurred_at), occurred_short_text: compactTime(item.occurred_at),
           is_private_project_view: privateProjectView,
-          project_context_text: privateProjectView ? (item.project_name ? item.project_name + ' · 专属项目' : '专属项目') : '',
+          project_context_text: privateProjectView ? [item.project_name, item.view_source === 'project' ? '项目内查看' : item.view_source === 'share' ? '分享卡查看' : item.view_source === 'package' ? (item.version_id ? '资料包内方案' : '资料包目录') : '专属项目'].filter(Boolean).join(' · ') : '',
           private_view_text: privateProjectView ? (item.version_id ? '查看方案' + (Number(item.revision || 0) > 0 ? ' · V' + Number(item.revision) : '') : '查看资料目录') : '',
-          source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id, item.shared_by_me), duration_short_text: privateProjectView ? '' : (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: privateProjectView ? '' : '累计' + Number(item.content_page_views || 1) + '次', duration_text: privateProjectView ? '' : watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
+          source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id, item.shared_by_me, item.share_relation), duration_short_text: privateProjectView ? '' : (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: privateProjectView ? '' : '累计' + Number(item.content_page_views || 1) + '次', duration_text: privateProjectView ? '' : watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
           progress_text: progressAvailable ? '进度' + Math.min(100, Math.max(0, Number(item.progress_pct || 0))) + '%' : '', views_text: '累计浏览' + Number(item.content_page_views || 1) + '次',
           coverAsset: item.cover || null, cover: '', cover_error: false, content_type: item.type || '', media_kind: media.kind, media_icon: media.icon,
           content_id: item.content_id || '', content_version: Number(item.content_version || 0), route_key: item.route_key || '',
@@ -590,7 +608,7 @@ Page({
   visitDetailURL(item) {
     if (!item || !item.visitor_key) return '';
     const level = item.intent_level ? '&intent=' + encodeURIComponent(item.intent_level) : '';
-    return '/pages/visitdetail/visitdetail?visitor=' + encodeURIComponent(item.visitor_key) + '&name=' + encodeURIComponent(item.nickname || '客户') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || '') + level + this.materialContextQuery() + '&as_of=' + encodeURIComponent(this.data.customerVisitsAsOf || '') + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '');
+    return '/pages/visitdetail/visitdetail?visitor=' + encodeURIComponent(item.visitor_key) + '&name=' + encodeURIComponent(item.nickname || '客户') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || '') + level + this.customerContextQuery() + this.materialContextQuery() + '&as_of=' + encodeURIComponent(this.data.customerVisitsAsOf || '') + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '');
   },
   openVisitCustomer(event) {
     const item = this.data.customerVisits[Number(event.currentTarget.dataset.index)], url = this.visitDetailURL(item);
@@ -599,6 +617,10 @@ Page({
     wx.navigateTo({ url, success: result => {
       if (account === String(wx.getStorageSync('token') || '') && item.cover && result.eventChannel && result.eventChannel.emit) result.eventChannel.emit('customerContext', { visitor_key: item.visitor_key, content_id: item.content_id, content_version: item.content_version, route_key: item.route_key, cover: item.cover });
     } });
+  },
+  customerContextQuery() {
+    const source = this.data.customerChannel ? '&channel=' + encodeURIComponent(this.data.customerChannel) : '';
+    return source + '&range_index=' + this.data.rangeIndex;
   },
   materialContextQuery() { return (this.data.contentFilter ? '&content_id=' + encodeURIComponent(this.data.contentFilter) : '') + (this.data.contentVersion ? '&content_version=' + encodeURIComponent(String(this.data.contentVersion)) : '') + (this.data.contentRoute ? '&route_key=' + encodeURIComponent(this.data.contentRoute) : '') + (this.data.contentTitle ? '&content_title=' + encodeURIComponent(this.data.contentTitle) : ''); },
   openVisitContent(event) { const item = this.data.customerVisits[Number(event.currentTarget.dataset.index)]; if (!item || item.can_manage_preview !== true) return; wx.navigateTo({ url: '/pages/contentreader/contentreader?management_preview=1&content_id=' + encodeURIComponent(item.content_id) + '&content_version=' + encodeURIComponent(String(item.content_version)) }); },
@@ -613,7 +635,7 @@ Page({
     const epoch = typeof suppliedEpoch === 'number' ? suppliedEpoch : (reset ? this.bumpEpoch('materials') : this._epochMaterials);
     if (!epoch) return;
     if (reset && this._materialMorePending && !this.tokenAlive(this._materialMorePending, 'materials')) this._materialMorePending = false;
-    if (reset) this.setData({ materialLoading: true, materialError: '', materials_cursor: '', materials_as_of: '' });
+    if (reset) this.setData({ materialEventsTruncated: false, materialLoading: true, materialError: '', materials_cursor: '', materials_as_of: '' });
     else { this._materialMorePending = epoch; this.setData({ materialLoadingMore: true }); }
     try {
       const { materialKind, collectionID, collectionVersion } = this.data;
@@ -626,7 +648,7 @@ Page({
       if (!reset) query.cursor = this.data.materials_cursor;
       const page = await api.listMyContentStats(query);
       if (!this.tokenAlive(epoch, 'materials')) return;
-      this.acceptShareWindow(page);
+      this.acceptShareWindow(page, true);
       const rows = (page.items || []).filter(item => {
         if ((item.route_key === COLLECTION_READER) !== (materialKind === 'collection')) return false;
         return !collectionID || item.content_id === collectionID && (!collectionVersion || publishedVersion(item.content_version) === collectionVersion);

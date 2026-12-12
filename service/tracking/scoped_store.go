@@ -74,6 +74,9 @@ type RecordQuery struct {
 	// tokens by their share_intent IDs, so preheat volume never enters the read budget.
 	// It must be pushed into the SQL WHERE clause for the same reason as Types.
 	ExcludePreparedShares bool
+	// Candidate IDs only. The caller still checks the actual accepted view,
+	// version, time, actor and authorization before exposing any traffic.
+	PreparedWithViewSince time.Time
 	// WithoutExactSummary keeps only rows whose session lacks a complete
 	// projection without a legacy deferred marker. Current projections include
 	// future accepted events and create all their buckets; BuiltAt gates their use.
@@ -355,7 +358,7 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 		return false, nil
 	}
 	// 预热排除只对分享记录有意义：其它类型与 SQL 的 1=0 一样一行都不返回。
-	if q.ExcludePreparedShares && row.Kind != "share" {
+	if (q.ExcludePreparedShares || !q.PreparedWithViewSince.IsZero()) && row.Kind != "share" {
 		return false, nil
 	}
 	if q.ProjectDesigner > 0 {
@@ -528,13 +531,22 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			original = link["visitor_key"]
 		}
 	case "share":
-		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares || q.ExcludeVisitorKeys != nil {
+		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares || !q.PreparedWithViewSince.IsZero() || q.ExcludeVisitorKeys != nil {
 			var sh Share
 			if json.Unmarshal(row.Payload, &sh) != nil {
 				return false, ErrUnavailable
 			}
 			if q.ExcludeHiddenShares && sh.HiddenFromMyShares {
 				return false, nil
+			}
+			if !q.PreparedWithViewSince.IsZero() {
+				if q.AtThrough.IsZero() || !sh.Prepared || row.Share == "" || q.VisitorKeys != nil && !includes(q.VisitorKeys, sh.Sharer) {
+					return false, nil
+				}
+				events, err := scopedRecords(r, "event", RecordQuery{Owners: []string{row.Owner}, Shares: []string{row.Share}, Types: []string{"page_view"}, AtFrom: q.PreparedWithViewSince, AtThrough: q.AtThrough, Limit: 1})
+				if err != nil || len(events) == 0 {
+					return false, err
+				}
 			}
 			if q.ExcludePreparedShares && sh.Prepared {
 				return false, nil

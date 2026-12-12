@@ -2088,7 +2088,11 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(ctx c
 		if err = r.Insert(projectNoteRecord(projectNoteFeedbackKind, id, view.Project.Owner, now, out, projectNoteActorKey(actor), view.Project.ID, view.Version.ID, view.Share.ID)); err != nil {
 			return err
 		}
-		if satisfaction == ProjectNoteSatisfactionNeedsAdjustment || satisfaction == ProjectNoteSatisfactionUnsatisfied {
+		mayRevise, err := feedbackMayReviseProject(r, view.Project, actor, satisfaction)
+		if err != nil {
+			return err
+		}
+		if mayRevise {
 			current, drivesStatus, statusErr := projectNoteVersionDrivesStatus(r, view.Project, view.Version.ID)
 			if statusErr != nil {
 				return statusErr
@@ -2400,4 +2404,23 @@ func (s *Service) ProjectNoteReadShareMediaWithIdentity(ctx context.Context, tok
 		return fail(404, "媒体不可访问")
 	})
 	return out, err
+}
+
+// A forwarded link permits feedback, never a status transition. Once
+// confirmed only the designated, still active confirmer may reopen a project.
+func feedbackMayReviseProject(r Repository, project ProjectNoteProject, actor int64, satisfaction string) (bool, error) {
+	if satisfaction != ProjectNoteSatisfactionNeedsAdjustment && satisfaction != ProjectNoteSatisfactionUnsatisfied {
+		return false, nil
+	}
+	if project.Status == ProjectNoteProjectStatusConfirmed && actor != project.ConfirmerID {
+		return false, nil
+	}
+	if _, err := projectNoteLoadMember(r, project.ID, actor); err != nil {
+		var denied *Error
+		if errors.As(err, &denied) && denied.Status == 403 {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }

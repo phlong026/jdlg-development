@@ -13,19 +13,18 @@ type MyVisitFeedItem struct {
 	Visitor Visitor     `json:"visitor"`
 	Type    string      `json:"type,omitempty"`
 	Source  VisitSource `json:"source"`
-	// SharedByMe tells a share-entered visit through whose link it arrived:
-	// the actor's own (true) or a colleague's (false). It says nothing about
-	// visits that arrived without a share. No omitempty: a false that never
-	// reaches the client would read as an unknown sharer, and an old client
-	// without the key defaults to the actor's own share.
-	SharedByMe        bool   `json:"shared_by_me"`
-	ContentPageViews  int    `json:"content_page_views"`
-	ProgressAvailable bool   `json:"progress_available"`
-	Kind              string `json:"kind,omitempty"`
-	ProjectID         string `json:"project_id,omitempty"`
-	ProjectName       string `json:"project_name,omitempty"`
-	VersionID         string `json:"version_id,omitempty"`
-	Revision          int    `json:"revision,omitempty"`
+	// False alone proves no relationship. Only a verified same organization
+	// permits the colleague label. No issuer ID or profile is exposed here.
+	ShareRelation    string `json:"share_relation,omitempty"`
+	SharedByMe       bool   `json:"shared_by_me"`
+	ContentPageViews int    `json:"content_page_views"`
+
+	ViewSource  string `json:"view_source,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	ProjectID   string `json:"project_id,omitempty"`
+	ProjectName string `json:"project_name,omitempty"`
+	VersionID   string `json:"version_id,omitempty"`
+	Revision    int    `json:"revision,omitempty"`
 }
 
 func myVisitFeedContentKey(entry *MyVisitEntry, shares map[string]Share) string {
@@ -33,10 +32,6 @@ func myVisitFeedContentKey(entry *MyVisitEntry, shares map[string]Share) string 
 		return key
 	}
 	return entry.Route + "\x00" + contentKey(entry.Content, entry.Version)
-}
-
-func myVisitFeedSourceMatches(source VisitSource, channel string) bool {
-	return visitSourceMatches(source, channel)
 }
 
 // coveringFilter spans two time windows so one scan can serve both.
@@ -121,16 +116,11 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
 		display := foldMyVisitorAggregates(events, shares, f)
 		rules := foldMyVisitorAggregates(events, shares, ruleFilter)
-		projectActivities := map[string][]MyProjectCustomerActivity{}
-		if f.Route == "" && f.Content == "" && f.ContentVersion == 0 && (f.Channel == "" || f.Channel == "all") {
-			var projectTruncated bool
-			projectActivities, projectTruncated, err = s.myProjectCustomerActivitiesForKinds(ctx, r, scope, actor, f, []string{projectNoteViewKind}, false)
-			if err != nil {
-				return err
-			}
-			out.ProjectActivitiesTruncated = projectTruncated
+		projectActivities, truncated, err := s.projectReadActivities(ctx, r, scope, actor, f, false)
+		if err != nil {
+			return err
 		}
-
+		out.ProjectActivitiesTruncated = truncated
 		facts := make([]factView, 0, len(display.visitors)+len(projectActivities))
 		for key := range display.visitors {
 			facts = append(facts, factView{PageView: PageView{ID: "my-visit-feed-" + key}, Visitor: key})
@@ -149,27 +139,10 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 		if err != nil {
 			return err
 		}
-		shareIndex := make(map[string]Share, len(shares))
-		groups := make([]*visitGroup, 0, len(shares))
-		for _, share := range shares {
-			shareIndex[share.ID] = share
-			groups = append(groups, &visitGroup{share: share.ID})
-		}
-		materials, err := s.myShareMaterials(ctx, r, effective, myVisitMaterialRows(shares, events, f))
-		if err != nil {
-			return err
-		}
-		entrySources, err := s.entryShares(r, effective, f, groups)
-		if err != nil {
-			return err
-		}
-
+		shareIndex := sharesByID(shares)
 		counts := map[string]int{}
 		for visitor, aggregate := range display.visitors {
 			for _, entry := range aggregate.entries {
-				if !myVisitFeedSourceMatches(sourceOf(entry.ShareID, entrySources), f.Channel) {
-					continue
-				}
 				counts[visitor+"\x00"+myVisitFeedContentKey(entry, shareIndex)]++
 			}
 		}
@@ -189,38 +162,29 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 			return visitor
 		}
 		for key, aggregate := range display.visitors {
+			if f.Visitor != "" && key != f.Visitor {
+				continue
+			}
 			visitor := visitorFor(key)
 			if !visitorListed(visitor, f) {
 				continue
 			}
 			for _, raw := range aggregate.entries {
 				entry := *raw
-				source := sourceOf(entry.ShareID, entrySources)
-				if !myVisitFeedSourceMatches(source, f.Channel) {
-					continue
-				}
-				item := MyVisitFeedItem{MyVisitEntry: entry, Visitor: visitor, Source: source}
-				// 经分享进来的访问要分清是我的链接还是同事的链接；直接访问不带分享。
-				// 入场分享的记录读不到时两边都不是，如实说明。
-				if sharer := entrySources[entry.ShareID].share.Sharer; source.Kind == "share" && sharer != "" {
-					item.SharedByMe = sharer == actorVisitorKey(actor)
-				} else if source.Kind == "share" {
-					item.Source.Reason = "share_unresolved"
-				}
-				item.ProgressAvailable = raw.coverageAvailable
-				if raw.coverageAvailable {
-					item.Progress = raw.coverageProgress
-				}
-				item.ContentPageViews = counts[key+"\x00"+myVisitFeedContentKey(raw, shareIndex)]
-				materialKey, ok := myEventContentKey(Event{Route: entry.Route, Content: entry.Content, Version: entry.Version, Share: entry.ShareID}, shareIndex)
-				if ok {
-					if material, exists := materials[materialKey]; exists {
-						item.Title, item.Cover, item.Type, item.Status = material.Title, material.Cover, material.Type, material.Status
+				item := MyVisitFeedItem{MyVisitEntry: entry, Visitor: visitor, Source: entry.source}
+				if item.Source.Kind == "share" {
+					sharer := shareIndex[entry.ShareID].Sharer
+					switch {
+					case sharer == "":
+						item.Source.Reason = "share_unresolved"
+					case sharer == actorVisitorKey(actor):
+						item.SharedByMe = true
+						item.ShareRelation = "self"
+					default:
+						item.ShareRelation = "other"
 					}
 				}
-				if strings.TrimSpace(item.Title) == "" || item.Title == item.Route || strings.HasPrefix(item.Title, "pages/") {
-					item.Title = s.myRouteTitle(item.Route)
-				}
+				item.ContentPageViews = counts[key+"\x00"+myVisitFeedContentKey(raw, shareIndex)]
 				items = append(items, item)
 			}
 		}
@@ -234,6 +198,7 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 					MyVisitEntry: MyVisitEntry{View: activity.ID, Occurred: activity.At, Title: activity.Title},
 					Visitor:      visitor,
 					Kind:         activity.Kind,
+					ViewSource:   activity.Source,
 					ProjectID:    activity.ProjectID,
 					ProjectName:  activity.ProjectName,
 					VersionID:    activity.VersionID,
@@ -251,11 +216,89 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 		if err != nil {
 			return err
 		}
-		out.Items, out.Cursor, out.FirstCursor = items[start:end], cursor, first
+		// Count people across the filtered snapshot before pagination. A
+		// public and a project view by the same account still count once.
+		seen := map[string]bool{}
+		for i := range items {
+			v := items[i].Visitor
+			if !seen[v.Key] {
+				seen[v.Key] = true
+				if v.State == "identified" {
+					out.Identified++
+					if display.visitors[v.Key] == nil {
+						out.ProjectOnlyCount++
+					}
+				} else {
+					out.Anonymous++
+				}
+			}
+		}
+		out.ViewCount = len(items)
+		page := items[start:end]
+		if err := s.enrichVisitPage(ctx, r, effective, actor, page, shareIndex); err != nil {
+			return err
+		}
+		out.Items, out.Cursor, out.FirstCursor = page, cursor, first
 		return nil
 	})
 	if err != nil {
 		return out, err
 	}
 	return out, nil
+}
+
+func visitMaterialTargets(targets []Share, entry *MyVisitEntry, index map[string]Share) []Share {
+	if sh, ok := index[entry.ShareID]; ok {
+		targets = append(targets, sh)
+	}
+	if entry.Content != "" && (entry.Route == templateTrackingRoute || entry.Route == publishedReaderRoute) {
+		targets = append(targets, Share{Route: entry.Route, Content: entry.Content, Version: entry.Version, Owner: entry.owner})
+	}
+	return targets
+}
+
+// Hydrate only the requested page. Filters, ordering and counts never depend
+// on the title/cover, so unrelated versions do not need a database lookup.
+func (s *Service) enrichVisitPage(ctx context.Context, r Repository, scope Scope, actor int64, page []MyVisitFeedItem, index map[string]Share) error {
+	targets := make([]Share, 0, len(page))
+	issuers := map[int64]bool{}
+	ids := []int64{}
+	for i := range page {
+		it := &page[i]
+		if it.ProjectID != "" {
+			continue
+		}
+		targets = visitMaterialTargets(targets, &it.MyVisitEntry, index)
+		if id, ok := visitorAccount(index[it.ShareID].Sharer); ok && it.ShareRelation == "other" && !issuers[id] {
+			issuers[id] = true
+			ids = append(ids, id)
+		}
+	}
+	materials, err := s.myShareMaterials(ctx, r, scope, myVisitMaterialRows(targets, nil, Filter{}))
+	if err != nil {
+		return err
+	}
+	var colleagues map[int64]bool
+	if len(ids) > 0 && s.ResolveColleagues != nil {
+		// An unavailable membership check may not create a colleague label.
+		if verified, e := s.ResolveColleagues(sourceReadContext(ctx, r), actor, ids); e == nil {
+			colleagues = verified
+		}
+	}
+	for i := range page {
+		it := &page[i]
+		if it.ProjectID != "" {
+			continue
+		}
+		if id, ok := visitorAccount(index[it.ShareID].Sharer); ok && it.ShareRelation == "other" && colleagues[id] {
+			it.ShareRelation = "colleague"
+		}
+		if material, ok := materials[myVisitFeedContentKey(&it.MyVisitEntry, index)]; ok {
+			it.Title, it.Cover, it.Type, it.Status = material.Title, material.Cover, material.Type, material.Status
+		}
+		if strings.TrimSpace(it.Title) == "" || it.Title == it.Route || strings.HasPrefix(it.Title, "pages/") {
+			it.Title = s.myRouteTitle(it.Route)
+		}
+	}
+	return nil
 }
