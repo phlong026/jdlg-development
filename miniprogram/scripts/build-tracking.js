@@ -41,6 +41,7 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/agent-stream.ts',
  'utils/agent-download.ts',
  'utils/agent-home.ts',
+ 'utils/agent-task-state.ts',
  'utils/agent-detail-input.ts',
  'utils/wechat-voice.ts',
  'pages/index/index.ts',

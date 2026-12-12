@@ -1,7 +1,7 @@
 // @ts-nocheck
 'use strict';
 
-const statuses = { completed: '已出图', running: '生成中', pending: '待生成', unavailable: '暂不可用' };
+const statuses = { completed: '已出图', running: '生成中', pending: '待生成', unavailable: '暂不可用', failed: '可补做', unknown: '待核实' };
 const secure = url => typeof url === 'string' && url.startsWith('https://') && url.length <= 8192 ? url : '';
 const title = item => item.room && item.floor ? item.floor + ' · ' + item.room : item.label;
 
@@ -12,6 +12,46 @@ function marker(box) {
     || x + width > 1 || y + height > 1) return '';
   const percent = value => Math.round(value * 10000) / 100 + '%';
   return 'left:' + percent(x) + ';top:' + percent(y) + ';width:' + percent(width) + ';height:' + percent(height);
+}
+
+const validTarget = id => /^D[1-9][0-9]{0,2}P[1-9][0-9]{0,2}(R[1-9][0-9]{0,2})?$/.test(id);
+const validToken = token => typeof token === 'string' && /^[0-9a-f]{32}$/.test(token);
+
+function isBatchCommand(prompt) {
+  const [command, token] = String(prompt || '').trim().split(/\s+/, 2);
+  return command === '按计划出图' && validToken(token);
+}
+
+// The raw authorization only belongs in the frozen request, not in a chat
+// bubble, conversation history, or an editable composer after reconnecting.
+function displayPrompt(prompt, design) {
+  if (!isBatchCommand(prompt)) return prompt || '';
+  const ids = prompt.trim().split(/\s+/).slice(2);
+  const labels = ids.map(id => design && design.rows.find(row => row.id === id));
+  return ids.length && ids.length <= 3 && labels.every(Boolean)
+    ? '按计划出图 · ' + labels.map(row => row.label).join('、')
+    : '按已确认的计划出图';
+}
+
+function prepareBatch(snapshot, rows) {
+  const { batch_token: token, unit_stones: unit } = snapshot.design_progress;
+  if (!['completed', 'failed', 'cancelled'].includes(snapshot.status) || !validToken(token)
+    || !Number.isSafeInteger(unit) || unit < 0 || !Number.isSafeInteger(unit * 3)) return null;
+  const eligible = rows.filter(row => row.status === 'pending' || row.status === 'failed');
+  if (!eligible.length || !eligible.every(row => validTarget(row.id))) return null;
+  const failures = eligible.filter(row => row.status === 'failed');
+  const allowed = new Set(eligible.map(row => row.id));
+  function selection(ids) {
+    const picks = [];
+    for (const id of ids) {
+      const row = eligible.find(candidate => candidate.id === id);
+      if (row && !picks.some(pick => pick.id === id) && picks.length < 3) picks.push({ id, label: row.label });
+    }
+    const batch = { picks, unit, cost: picks.length * unit, failedCount: failures.length };
+    const display = rows.map(row => ({ ...row, selectable: allowed.has(row.id), order: picks.findIndex(pick => pick.id === row.id) + 1 }));
+    return { designBatch: batch, designRows: display };
+  }
+  return { token, unit, eligible, failures, selection };
 }
 
 // Only send the featured drawing and its exact page through setData. Never
@@ -58,6 +98,7 @@ function prepareDesign(snapshot, artifactView) {
     const status = running ? 'running' : done === group.length ? 'completed' : 'pending';
     stages.push({ label, value: done + '/' + group.length, status });
   }
+  const unknown = items.filter(item => item.status === 'unknown').length;
   const active = !terminal && items.find(item => item.status === 'running');
   const plans = items.filter(item => item.kind === 'color_plan');
   const drawn = plans.length && plans.every(item => item.status === 'completed') && plans.length === floors.size;
@@ -89,10 +130,10 @@ function prepareDesign(snapshot, artifactView) {
     let hint = '';
     if (revising && current && revising.id === current.id) hint = '下方为修改前的原图。';
     else if (active && current && current.room && !selectedID) hint = '先看看' + current.room + '的效果。';
-    return { total: items.length, completed, stages, summary, hint, feature: current || null };
+    return { total: items.length, completed, stages, summary, hint, unknown, feature: current || null };
   }
-  return { rows, artifacts, view, feature };
+  return { rows, artifacts, view, feature, batch: prepareBatch(snapshot, rows) };
 }
 
-module.exports = { prepareDesign };
+module.exports = { prepareDesign, displayPrompt, isBatchCommand };
 export {};

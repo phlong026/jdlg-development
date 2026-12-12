@@ -109,7 +109,7 @@
           <text wx:if="{{status === 'cancel_requested' && designView}}" class="hint">已收到取消请求，正在确认处理结果。</text>
 
           <block wx:if="{{designView}}">
-            <text wx:if="{{status === 'cancelled' || status === 'failed'}}" class="work-error">{{statusLabel}}</text>
+            <text wx:if="{{!taskError && (status === 'cancelled' || status === 'failed')}}" class="work-error">{{statusLabel}}</text>
             <view class="design-summary" wx:if="{{!hasAnswer || !canContinue}}">{{designView.summary}}<text wx:if="{{designView.hint}}" class="design-hint">{{designView.hint}}</text></view>
             <view class="stage-list" bindtap="toggleSteps" aria-label="查看执行步骤" aria-role="button">
               <view class="stage stage--{{item.status}}" wx:for="{{designView.stages}}" wx:key="label">
@@ -143,8 +143,9 @@
                 <text wx:elif="{{designView.feature.room}}" class="muted">同层平面暂不可用</text>
               </view>
             </block>
+            <view wx:if="{{designView.unknown && canContinue}}" class="batch-warning">{{designView.unknown}} 张结果待核实，请先查看原任务，避免重复扣费。</view>
             <button class="design-total" bindtap="openDesignList">
-              <view class="layers"></view><text>整套出图  {{designView.completed}}/{{designView.total}} 张</text><text class="list-link">查看清单  ›</text>
+              <view class="layers"></view><text>整套出图  {{designView.completed}}/{{designView.total}} 张</text><text class="list-link">{{designBatch && !pendingSubmission && !pendingBlocked ? '安排出图' : '查看清单'}}  ›</text>
             </button>
           </block>
 
@@ -195,6 +196,10 @@
 
     </scroll-view>
     <view wx:if="{{hasSnapshot}}" class="composer-dock">
+      <view wx:if="{{showRunReminder && canCancel && !compactReply}}" class="run-reminder" aria-live="polite">
+        <text class="reminder-hint">{{reminderHint || (reminderSubscribed ? '本轮结束时将通过微信提醒你' : '离开后可在首页查看进度')}}</text>
+        <button class="reminder-button" bindtap="subscribeReminder" disabled="{{reminderBusy || reminderSubscribed}}">{{reminderSubscribed ? '已订阅 ✓' : reminderBusy ? '设置中…' : '本轮结束提醒我'}}</button>
+      </view>
       <view wx:if="{{selectedSource}}" class="selected-source"><text>修改：{{selectedSource.title}}{{selectedSource.version_no ? ' · 版本 ' + selectedSource.version_no : ''}}</text><button class="text-button" bindtap="clearSource" disabled="{{pendingSubmission || submitting}}">移除</button></view>
       <scroll-view wx:if="{{intentAttachments.length}}" scroll-x class="intent-files"><view class="intent-files-row"><button wx:for="{{intentAttachments}}" wx:key="attachment_id" class="intent-file" data-id="{{item.attachment_id}}" bindtap="toggleAttachment" disabled="{{pendingSubmission || submitting || uploading}}">{{item.file_name}}  ×</button></view></scroll-view>
       <view wx:if="{{submitError || inputError}}" class="submit-notice">{{submitError || inputError}}<button wx:if="{{voiceNeedsSettings}}" class="text-button" bindtap="openVoiceSettings">去设置</button></view>
@@ -228,14 +233,38 @@
       </view>
     </view>
     <view wx:if="{{designListOpen && designView}}" class="overlay" catchtap="closeDesignList" catchtouchmove="noop">
-      <view class="sheet" catchtap="noop">
-        <view class="sheet-heading"><text class="section-title">出图清单  {{designView.completed}}/{{designView.total}} 张</text><button class="text-button" bindtap="closeDesignList">关闭</button></view>
-        <text class="list-note">AI 效果图用于设计沟通，精确尺寸与结构需专业复核。</text>
-        <scroll-view class="history-scroll" scroll-y>
-          <button class="drawing-row {{designView.feature.id === item.id ? 'drawing-row--current' : ''}}" wx:for="{{designRows}}" wx:key="id" data-id="{{item.id}}" disabled="{{!item.available}}" bindtap="chooseDesignItem">
+      <view class="sheet {{designBatch ? 'batch-sheet' : ''}}" catchtap="noop">
+        <view class="sheet-heading"><text class="section-title">出图清单  {{designView.completed}}/{{designView.total}} 张</text><button class="text-button" bindtap="closeDesignList">{{designBatch ? '稍后再做' : '关闭'}}</button></view>
+        <block wx:if="{{designBatch && !pendingSubmission && !pendingBlocked}}">
+          <view class="batch-options">
+            <text>本批最多选 3 张</text>
+            <button class="batch-shortcut" bindtap="tryOneDesign">先试一张</button>
+            <button wx:if="{{designBatch.failedCount}}" class="batch-shortcut" bindtap="selectDesignFailures">只补失败 {{designBatch.failedCount > 3 ? '前 3' : designBatch.failedCount}} 张</button>
+          </view>
+        </block>
+        <text wx:else class="list-note">{{pendingSubmission || pendingBlocked ? '请先核对上次提交结果。' : 'AI 效果图用于设计沟通，精确尺寸与结构需专业复核。'}}</text>
+        <scroll-view class="history-scroll {{designBatch ? 'batch-scroll' : ''}}" scroll-y>
+          <button class="drawing-row {{designView.feature.id === item.id ? 'drawing-row--current' : ''}} {{item.order ? 'drawing-row--chosen' : ''}}" wx:for="{{designRows}}" wx:key="id" data-id="{{item.id}}" disabled="{{!item.available && (!item.selectable || pendingSubmission || pendingBlocked)}}" bindtap="chooseDesignItem">
+            <text wx:if="{{item.selectable && !pendingSubmission && !pendingBlocked}}" class="batch-number">{{item.order || ''}}</text>
             <text class="drawing-label">{{item.label}}</text><text class="drawing-state drawing-state--{{item.status}}">{{item.state}}{{item.available ? '  ›' : ''}}</text>
           </button>
         </scroll-view>
+        <view wx:if="{{designBatch && !pendingSubmission && !pendingBlocked}}" class="batch-footer">
+          <view wx:for="{{designBatch.picks}}" wx:key="id" class="batch-pick">
+            <text class="batch-number">{{index + 1}}</text>
+            <text class="drawing-label">{{item.label}}</text>
+            <button class="text-button" wx:if="{{index}}" data-id="{{item.id}}" bindtap="moveDesignUp" aria-label="上移{{item.label}}">上移</button>
+            <button class="text-button" data-id="{{item.id}}" bindtap="chooseDesignItem" aria-label="移除{{item.label}}">移除</button>
+          </view>
+          <text class="batch-note">仅执行本批，下一批等待确认。{{designView.unknown ? '待核实项不可补做。' : ''}}</text>
+          <view class="batch-checkout">
+            <view class="batch-price">
+              <text class="batch-cost">{{designBatch.picks.length}} 张 · {{designBatch.cost}} 灵石</text>
+              <text>{{designBatch.unit}} 灵石 / 张</text>
+            </view>
+            <button class="batch-confirm" bindtap="confirmDesignBatch" disabled="{{!designBatch.picks.length || submitting || uploading || voiceStage !== 'idle'}}">确认出图</button>
+          </view>
+        </view>
       </view>
     </view>
     <view wx:if="{{locatorOpen && designView.feature.planURL}}" class="overlay" catchtap="closeLocator" catchtouchmove="noop">

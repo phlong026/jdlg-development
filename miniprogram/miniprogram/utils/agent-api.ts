@@ -218,6 +218,24 @@ async function createRun(input) {
   }
 }
 
+function validNotificationTemplate(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(value);
+}
+
+async function getNotificationSettings(taskNo = '') {
+  if (taskNo !== '') validID(taskNo, RUN);
+  return request(PREFIX + '/notification-settings', 'GET', {}, { task_no: taskNo }, data =>
+    typeof data.enabled === 'boolean' && typeof data.subscribed === 'boolean'
+      && (data.enabled ? validNotificationTemplate(data.template_id) : data.template_id === ''));
+}
+
+async function subscribeRun(taskNo, templateId) {
+  validID(taskNo, RUN);
+  if (!validNotificationTemplate(templateId)) throw failure('当前提醒模板不可用', { statusCode: 400 });
+  return request(PREFIX + '/runs/' + taskNo + '/subscribe', 'POST', { template_id: templateId }, {},
+    data => data.task_no === taskNo && data.subscribed === true);
+}
+
 async function cancelRun(taskNo) {
   validID(taskNo, RUN);
   return request(PREFIX + '/runs/' + taskNo + '/cancel', 'POST', {}, {}, data => validReceipt(data) && data.task_no === taskNo);
@@ -393,5 +411,5 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { listModels, getRun, listConversations, getConversation, createRun, cancelRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { listModels, getRun, listConversations, getConversation, createRun, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
 export {};

@@ -7,7 +7,7 @@ const { createAgentDocumentViewer } = require('../../utils/agent-document');
 const { formatNoteTime } = require('../../utils/note-time');
 const { renderMarkdown, markdownToPlain } = require('../../utils/agent-markdown');
 const { createDetailInput } = require('../../utils/agent-detail-input');
-const { prepareDesign } = require('./design-view');
+const { prepareDesign, displayPrompt, isBatchCommand } = require('./design-view');
 const { createReplyReader } = require('./reply-reader');
 const RUN = /^run_[0-9a-f]{32}$/, CONV = /^conv_[0-9a-f]{32}$/, ART = /^art_[0-9a-f]{32}$/, ATT = /^att_[0-9a-f]{32}$/, DOC = /^doc_[0-9a-f]{32}$/;
 const labels = { queued: '等待执行', validating: '正在校验资料', preparing_files: '正在读取资料', understanding: '正在理解需求', waiting_tool: '正在准备工具', executing_tool: '正在使用工具', waiting_child_task: '正在等待处理结果', finalizing: '正在整理结果', retry_waiting: '稍后继续处理', cancel_requested: '正在取消', completed: '已完成', failed: '任务未完成', cancelled: '已取消' };
@@ -88,8 +88,9 @@ Page({
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, answerHtml: '', answerPlain: '', usageText: '', taskError: '',
     turns: [], turnWorkOpen: {}, stepsOpen: false, expandedSteps: {}, stepsDone: 0, progressPercent: 0, currentStepLabel: '',
     taskNo: '', scrollAnchor: '', rating: '', readingTask: '', moreOpen: false, preferencesOpen: false, refreshing: false, reusableFiles: [],
-    designView: null, designRows: [], designListOpen: false, locatorOpen: false, planWidth: 200, extraArtifacts: [],
+    designView: null, designRows: [], designBatch: null, designListOpen: false, locatorOpen: false, planWidth: 200, extraArtifacts: [],
     voiceStage: 'idle', voiceNeedsSettings: false, uploading: false, inputError: '',
+    showRunReminder: false, reminderBusy: false, reminderSubscribed: false, reminderHint: '',
     compactReply: false, isArchitecture: false, workMark: '',
     canContinue: false, canRetry: false, canCancel: false, cancelling: false,
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
@@ -131,9 +132,9 @@ Page({
   sameAccount(account) { const now = identity(); return !!account && !!now && account.token === now.token && account.userID === now.userID; },
   current(epoch) { return !this._destroyed && this._visible && this.sameAccount(this._identity) && (epoch === undefined || epoch === this._epoch); },
   clearConversation() {
-    this._design = null; this._selectedDesignID = ''; this._addedFiles = []; this._catalog = null;
+    this._design = null; this._rejectedBatchToken = ''; this._selectedDesignID = ''; this._addedFiles = []; this._catalog = null;
     this.setData({ turns: [], turnWorkOpen: {}, answerPlain: '', answerHtml: '', hasAnswer: false,
-      rating: '', designView: null, designRows: [], extraArtifacts: [], taskNo: '', readingTask: '',
+      rating: '', designView: null, designRows: [], designBatch: null, extraArtifacts: [], taskNo: '', readingTask: '',
       historyOpen: false, preferencesOpen: false, designListOpen: false, locatorOpen: false, moreOpen: false, reusableFiles: [], models: [], modelLabels: [] });
   },
   resetProjectMemory() {
@@ -153,8 +154,9 @@ Page({
     if (this._input) this._input.destroy(); this._input = null;
     if (this._reader) this._reader.stop(); this._reader = null;
     if (this._download) this._download.close(); this._download = null; if (this._document) this._document.close(); this._document = null;
-    this._submitting = false;
-    this.setData({ submitting: false, cancelling: false, historyLoading: false, downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false,
+    this._submitting = false; this._confirmingBatch = null; this._reminderTemplate = ''; this._reminderChecked = false;
+    this.setData({ showRunReminder: false, reminderBusy: false, reminderSubscribed: false, reminderHint: '',
+      submitting: false, cancelling: false, historyLoading: false, downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false,
       voiceStage: 'idle', uploading: false, voiceNeedsSettings: false, inputError: '', readingTask: '', moreOpen: false, preferencesOpen: false, refreshing: false });
   },
   async openInitial() {
@@ -183,7 +185,7 @@ Page({
     if (!preserveIntent) { this._modelChosen = false; this._chosenModelCode = ''; this._selectedDesignID = ''; this._addedFiles = []; this._filesTouched = false; }
     this.setData({ loading: true, error: '', hasSnapshot: false, answerChunks: [], answerExpanded: false, artifacts: [], documents: [], attachments: [], steps: [],
       sourceArtifact: null, intentSummary: '', intentNotice: '', historyOpen: false, taskError: '', submitError: '',
-      taskNo, designView: null, designRows: [], extraArtifacts: [], designListOpen: false, locatorOpen: false,
+      taskNo, designView: null, designRows: [], designBatch: null, extraArtifacts: [], designListOpen: false, locatorOpen: false,
       isArchitecture: false, rating: '', answerHtml: '', answerPlain: '', hasAnswer: false, canContinue: false,
       stepsOpen: false, expandedSteps: {}, scrollAnchor: '', planWidth: 200 });
     if (!preserveIntent) this.setData({ selectedSource: null, selectedAttachmentIDs: [], intentAttachments: [], draft: '', draftCount: 0 });
@@ -254,7 +256,15 @@ Page({
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
     const intent = intentView(snapshot.intent, snapshot.status);
     const artifacts = (snapshot.artifacts || []).map(item => this.artifactView(item, intent.generalImage));
+    const beforeBatch = this._design && this._design.batch;
     this._design = intent.showDesign ? prepareDesign(snapshot, item => this.artifactView(item)) : null;
+    if (this._design && this._design.batch && (this._design.batch.token === this._rejectedBatchToken || snapshot.error_code === 'design_plan_changed')) {
+      this._design.batch = null;
+    }
+    const batch = this._design && this._design.batch;
+    const keepPicks = batch && beforeBatch && batch.token === beforeBatch.token && batch.unit === beforeBatch.unit && this.data.designBatch;
+    const selection = batch ? batch.selection(keepPicks ? keepPicks.picks.map(pick => pick.id) : [])
+      : { designBatch: null, designRows: this._design ? this._design.rows : [] };
     const designView = this._design && this._design.view(this._selectedDesignID);
     const before = this.data.designView && this.data.designView.feature;
     const after = designView && designView.feature;
@@ -271,19 +281,22 @@ Page({
     }));
     const missingReport = intent.report && snapshot.status === 'completed' && !documents.length;
     let taskError = snapshot.error_message || '';
+    if (snapshot.error_code === 'design_plan_changed' && !taskError) taskError = '出图计划暂不可用，请重新核对清单和费用。';
     if (missingReport && !taskError) taskError = '暂时未取到 PDF 文件，请下拉刷新。';
     else if (intent.report && snapshot.status === 'failed' && !taskError && !documents.length) taskError = 'PDF 报告未生成，请稍后重试。';
     const stepView = this.stepViews(snapshot.steps, intent.isArchitecture);
     const compactReply = (awaitingIntent || intent.textReply) && !stepView.steps.some(step => step.isTool) && !artifacts.length && !documents.length
       && !snapshot.error_message && snapshot.status !== 'failed' && snapshot.status !== 'cancelled';
-    this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, statusLabel: missingReport ? '文件暂不可用' : intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
-      designView, extraArtifacts, designRows: this._design ? this._design.rows : [],
+    this.setData({ loading: false, error: '', hasSnapshot: true, title: displayPrompt(snapshot.title), status: snapshot.status, statusLabel: missingReport ? '文件暂不可用' : intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
+      designView, extraArtifacts, ...selection,
       designListOpen: !!designView && this.data.designListOpen, planWidth: sameFeature ? this.data.planWidth : 200,
       locatorOpen: sameFeature && !!after.planURL && this.data.locatorOpen,
       intentSummary: intent.summary, intentNotice: intent.notice, compactReply, isArchitecture: intent.isArchitecture, workMark: missingReport ? '!' : workMark(snapshot.status, snapshot.intent),
-      userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, documents, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact, intent.generalImage) : null,
+      userPrompt: displayPrompt(snapshot.user_message.content_text, this._design), attachments, artifacts, documents, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact, intent.generalImage) : null,
       steps: stepView.steps, stepsDone: stepView.done, progressPercent: stepView.percent, currentStepLabel: terminal(snapshot.status) ? '' : stepView.current,
-      taskError, canContinue: terminal(snapshot.status), canRetry: snapshot.status === 'failed' && snapshot.retryable === true,
+      taskError, canContinue: terminal(snapshot.status),
+      canRetry: snapshot.status === 'failed' && snapshot.retryable === true && !['provider_outcome_unknown', 'design_plan_changed'].includes(snapshot.error_code)
+        && !snapshot.design_progress && !isBatchCommand(snapshot.user_message.content_text),
       canCancel: !terminal(snapshot.status) && !snapshot.cancel_requested && snapshot.status !== 'cancel_requested',
       usageText: snapshot.usage && snapshot.usage.unknown ? '部分模型用量待确认' : '',
     });
@@ -304,7 +317,58 @@ Page({
       if (fresh) this.setData({ selectedSource: fresh });
     }
     this.restorePending(); this.renderIntentAttachments();
+    if (!compactReply && this.data.canCancel && !this._reminderChecked) {
+      this._reminderChecked = true;
+      this.loadReminder(this._epoch);
+    }
+    if (!this.data.canCancel && this.data.showRunReminder) this.setData({ showRunReminder: false, reminderBusy: false });
     this.loadProjectMemory(this._epoch);
+  },
+  async loadReminder(epoch) {
+    if (!wx.requestSubscribeMessage || !api.getNotificationSettings) return;
+    try {
+      const settings = await api.getNotificationSettings(this._taskNo);
+      if (!this.current(epoch) || !this.data.canCancel || !settings || settings.enabled !== true
+        || typeof settings.template_id !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(settings.template_id)) return;
+      this._reminderTemplate = settings.template_id;
+      this.setData({ showRunReminder: true, reminderSubscribed: settings.subscribed === true, reminderBusy: false, reminderHint: '' });
+    } catch (_) {
+      // A deployment without notification support still has in-app task progress.
+      if (this.current(epoch) && !this.data.reminderBusy) this.setData({ showRunReminder: false });
+    }
+  },
+  subscribeReminder() {
+    const epoch = this._epoch, task = this._taskNo, template = this._reminderTemplate;
+    const active = () => this.current(epoch) && this._taskNo === task && this.data.canCancel && this.data.showRunReminder;
+    if (!active() || !template || this.data.reminderBusy || this.data.reminderSubscribed) return;
+    this.setData({ reminderBusy: true, reminderHint: '' });
+    const fallback = message => {
+      if (active()) this.setData({ reminderBusy: false, reminderHint: message + '，可在首页查看任务进度。' });
+    };
+    // WeChat requires a direct gesture. Only register this run after an
+    // explicit 'accept' for its own template, never on page initialization.
+    try {
+      wx.requestSubscribeMessage({
+        tmplIds: [template],
+        success: async result => {
+          if (!active()) return;
+          if (!result || result[template] !== 'accept') { fallback('未开启提醒'); return; }
+          try {
+            const receipt = await api.subscribeRun(task, template);
+            if (!active()) return;
+            if (receipt && receipt.task_no === task && receipt.subscribed === true) {
+              this.setData({ reminderBusy: false, reminderSubscribed: true });
+            } else fallback('未确认提醒状态');
+          } catch (_) {
+            // A lost receipt may already have consumed a one-time opt-in.
+            if (!active()) return;
+            await this.loadReminder(epoch);
+            if (!this.data.reminderSubscribed) fallback('未确认提醒状态');
+          }
+        },
+        fail: () => fallback('微信提醒暂不可用'),
+      });
+    } catch (_) { fallback('微信提醒暂不可用'); }
   },
   async loadProjectMemory(epoch, force) {
     const account = this._identity, conversationID = this._conversationID;
@@ -407,9 +471,81 @@ Page({
     if (this._design && this.current()) this.setData({ designListOpen: true, locatorOpen: false });
   },
   closeDesignList() { this.setData({ designListOpen: false }); },
+  canArrangeBatch() {
+    return this.current() && this._design && this._design.batch && this.data.designBatch && this.data.designListOpen
+      && this.data.canContinue && !this._confirmingBatch && !this._submitting && !this._pending
+      && !this.data.pendingBlocked && !this.data.uploading && this.data.voiceStage === 'idle';
+  },
+  selectDesignFailures() {
+    if (!this.canArrangeBatch()) return;
+    const batch = this._design.batch;
+    this.setData(batch.selection(batch.failures.slice(0, 3).map(row => row.id)));
+  },
+  tryOneDesign() {
+    if (!this.canArrangeBatch()) return;
+    const batch = this._design.batch;
+    this.setData(batch.selection([(this.data.designBatch.picks[0] || batch.eligible[0]).id]));
+  },
+  moveDesignUp(event) {
+    if (!this.canArrangeBatch()) return;
+    const ids = this.data.designBatch.picks.map(pick => pick.id);
+    const index = ids.indexOf(event.currentTarget.dataset.id);
+    if (index < 1) return;
+    [ids[index - 1], ids[index]] = [ids[index], ids[index - 1]];
+    this.setData(this._design.batch.selection(ids));
+  },
+  confirmDesignBatch() {
+    if (!this.canArrangeBatch()) return;
+    const epoch = this._epoch, batch = this._design.batch, view = this.data.designBatch;
+    const ids = view.picks.map(pick => pick.id);
+    if (!ids.length) return;
+    if (this.data.draft.trim() || this.data.selectedSource || this.data.selectedAttachmentIDs.length) {
+      wx.showToast({ title: '请先处理输入框中的草稿或附件', icon: 'none' });
+      return;
+    }
+    const model = this.data.models[this.data.modelIndex];
+    if (!model || (Array.isArray(model.capabilities) && !model.capabilities.includes('function_call'))) {
+      this.setData({ designListOpen: false, submitError: model ? '请切换到支持出图的模型，再确认已选房间' : '请先加载可用模型' });
+      return;
+    }
+    const code = '按计划出图 ' + batch.token + ' ' + ids.join(' ');
+    const modal = this._confirmingBatch = {};
+    const finish = approved => {
+      if (this._confirmingBatch !== modal) return;
+      this._confirmingBatch = null;
+      if (!approved || !this.current(epoch)) return;
+      if (!this.canArrangeBatch() || this.data.draft.trim() || this.data.selectedSource || this.data.selectedAttachmentIDs.length
+        || this._design.batch.token !== batch.token || this._design.batch.unit !== batch.unit
+        || this.data.designBatch.picks.map(pick => pick.id).join(' ') !== ids.join(' ')) {
+        wx.showToast({ title: '计划已更新，请重新确认', icon: 'none' });
+        return;
+      }
+      this.setData({ designListOpen: false });
+      this.submitRun(code);
+    };
+    try {
+      wx.showModal({
+        title: '确认本批出图',
+        content: view.picks.map((pick, i) => (i + 1) + '. ' + pick.label).join('\n')
+          + '\n共 ' + ids.length + ' 张，预计 ' + view.cost + ' 灵石。仅执行本批，下一批等待确认。',
+        confirmText: '确认出图', confirmColor: '#724925', cancelText: '再调整',
+        success: result => finish(result.confirm === true), fail: () => finish(false),
+      });
+    } catch (_) { finish(false); wx.showToast({ title: '无法打开确认框，请稍后重试', icon: 'none' }); }
+  },
   chooseDesignItem(event) {
     const id = event.currentTarget.dataset.id;
     if (!this.current() || !this._design) return;
+    const batch = this._design.batch;
+    if (batch && batch.eligible.some(row => row.id === id)) {
+      if (!this.canArrangeBatch()) return;
+      const ids = this.data.designBatch.picks.map(pick => pick.id);
+      if (ids.includes(id)) ids.splice(ids.indexOf(id), 1);
+      else if (ids.length >= 3) { wx.showToast({ title: '每批最多选 3 张', icon: 'none' }); return; }
+      else ids.push(id);
+      this.setData(batch.selection(ids));
+      return;
+    }
     if (!this._design.feature(id)) { this.previewUnavailable(); return; }
     this._selectedDesignID = id;
     this.setData({ designView: this._design.view(id), designListOpen: false, locatorOpen: false, planWidth: 200 });
@@ -686,7 +822,8 @@ Page({
     const source = this.findArtifact(saved.body.source_artifact_id) || (this.data.sourceArtifact && this.data.sourceArtifact.artifact_id === saved.body.source_artifact_id ? this.data.sourceArtifact : null);
     this._addedFiles = (Array.isArray(saved.files) ? saved.files : []).filter(item => item && saved.body.attachment_ids.includes(item.attachment_id)
       && !this.data.attachments.some(other => other.attachment_id === item.attachment_id)).slice(0, 5);
-    this.setData({ pendingSubmission: true, pendingReceipt: !!saved.receipt, pendingBlocked: false, draft: saved.body.prompt, draftCount: Array.from(saved.body.prompt).length,
+    const draft = displayPrompt(saved.body.prompt, this._design);
+    this.setData({ pendingSubmission: true, pendingReceipt: !!saved.receipt, pendingBlocked: false, draft, draftCount: Array.from(draft).length,
       selectedAttachmentIDs: saved.body.attachment_ids.slice(), selectedSource: source || (saved.body.source_artifact_id ? { artifact_id: saved.body.source_artifact_id, title: '已选定的历史成果' } : null),
       submitError: saved.receipt ? '任务已提交，点击下方按钮查看' : '上次提交结果待确认，点击下方按钮使用原请求确认，不会重复创建任务' });
   },
@@ -699,17 +836,20 @@ Page({
     try { const stored = wx.getStorageSync(key); if (stored) { if (!stored.body || stored.body.client_request_id !== value.body.client_request_id) return false; wx.removeStorageSync(key); } } catch (_) { return false; }
     return true;
   },
-  async submit() {
+  submit() { return this.submitRun(''); },
+  async submitRun(batchPrompt) {
     if (!this.current() || this._submitting || this.data.pendingBlocked || this.data.uploading || this.data.voiceStage !== 'idle') return;
     if (this._pending && this._pending.receipt) { this.openPendingTask(); return; }
     if (!this._pending) {
-      const prompt = this.data.draft.trim(), model = this.data.models[this.data.modelIndex];
+      const prompt = batchPrompt || this.data.draft.trim(), model = this.data.models[this.data.modelIndex];
+      if (!batchPrompt && isBatchCommand(prompt)) { this.setData({ submitError: '请在出图清单中选择并确认本批计划' }); return; }
       if (!this.data.canContinue || !this._snapshot) return;
       if (!prompt || Array.from(prompt).length > 2000 || textBytes(prompt) > 8192 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(prompt)) { this.setData({ submitError: '请输入不超过2000字的修改需求' }); return; }
       if (!model) { this.setData({ submitError: '请先选择支持当前资料的模型' }); return; }
       const body = { client_request_id: api.newClientRequestID(), conversation_id: this._conversationID, prompt,
-        attachment_ids: this.data.selectedAttachmentIDs.slice(), model_code: model.model_code, source_artifact_id: this.data.selectedSource ? this.data.selectedSource.artifact_id : '' };
-      const pending = { version: 1, userID: this._identity.userID, body, files: this._addedFiles.slice() };
+        attachment_ids: batchPrompt ? [] : this.data.selectedAttachmentIDs.slice(), model_code: model.model_code,
+        source_artifact_id: !batchPrompt && this.data.selectedSource ? this.data.selectedSource.artifact_id : '' };
+      const pending = { version: 1, userID: this._identity.userID, body, files: batchPrompt ? [] : this._addedFiles.slice() };
       try { this.persistPending(pending); } catch (error) { if (error.pendingChanged) { this._restoredKey = ''; this.restorePending(); this.renderIntentAttachments(); this.chooseModel(); } else this.setData({ submitError: '无法保存提交信息，请稍后重试' }); return; }
       this._pending = pending;
     }
@@ -734,10 +874,38 @@ Page({
       if (!this.sameAccount(account)) return;
       if (!api.isUncertainCreateError(error) && this.current(epoch)) {
         const removed = this.clearPending(pending, key);
-        if (removed && this._pending === pending) this._pending = null;
+        if (removed && this._pending === pending) {
+          this._pending = null;
+          if (isBatchCommand(pending.body.prompt)) {
+            this.setData({ draft: '', draftCount: 0 });
+            if (error.statusCode === 409) {
+              await this.reloadChangedPlan(epoch, pending.body);
+              return;
+            }
+          }
+        }
         if (this.current(epoch)) this.setData({ pendingSubmission: !removed, pendingBlocked: !removed, submitError: removed ? (error.message || '任务未能提交，请检查后重试') : '未能更新提交记录，请稍后重新进入' });
       } else if (this.current(epoch)) this.setData({ submitError: '提交结果待确认，请使用下方按钮确认原请求', pendingSubmission: true });
     } finally { if (this.current(epoch)) { this._submitting = false; this.setData({ submitting: false }); } }
+  },
+  async reloadChangedPlan(epoch, body) {
+    // A conflict is definitive. Even if the latest task cannot be fetched,
+    // an older stream snapshot must not re-enable the rejected quotation.
+    this._rejectedBatchToken = body.prompt.split(' ')[1];
+    if (this._design) this._design.batch = null;
+    this.setData({ pendingSubmission: false, pendingReceipt: false, designBatch: null, designListOpen: false,
+      designRows: this._design ? this._design.rows : [], submitError: '出图计划已更新，正在读取最新任务。' });
+    wx.showToast({ title: '计划已更新，请重新选择', icon: 'none' });
+    try {
+      const page = await api.getConversation(body.conversation_id, { limit: 1 });
+      if (!this.current(epoch)) return;
+      const latest = page && page.conversation;
+      if (!latest || latest.conversation_id !== body.conversation_id || !RUN.test(latest.last_run_task_no)) throw new Error('任务不可用');
+      this.setData({ turns: [], turnWorkOpen: {} });
+      this.startRun(latest.last_run_task_no);
+    } catch (_) {
+      if (this.current(epoch)) this.setData({ submitError: '出图计划已更新，请从会话记录打开最新任务并重新选择。' });
+    }
   },
   openPendingTask() {
     const pending = this._pending;
@@ -950,8 +1118,8 @@ Page({
       const rows = (page.runs || []).filter(run => RUN.test(run.task_no) && run.conversation_id === this._conversationID).map(run => {
         const message = messages.find(item => item.task_no === run.task_no && item.role === 'user');
         const intent = intentView(run.intent, run.status);
-        return { task_no: run.task_no, title: run.title, status_label: intent.statusLabel || labels[run.status] || '状态待确认', created_at: formatNoteTime(run.created_at),
-          prompt: Array.from(message && message.content_text || '').slice(0, 120).join(''), selected: run.task_no === this._taskNo };
+        return { task_no: run.task_no, title: displayPrompt(run.title), status_label: intent.statusLabel || labels[run.status] || '状态待确认', created_at: formatNoteTime(run.created_at),
+          prompt: Array.from(displayPrompt(message && message.content_text)).slice(0, 120).join(''), selected: run.task_no === this._taskNo };
       });
       const previous = reset ? [] : this.data.historyRuns;
       let merged = previous.concat(rows.filter(row => !previous.some(item => item.task_no === row.task_no)));

@@ -37,6 +37,8 @@ function harness(kind, extension, overrides = {}, store) {
     getConversation(no, query) { calls.conversation.push({ no, query: plain(query) }); return overrides.getConversation ? overrides.getConversation(no, query) : Promise.resolve({ runs: [], messages: [], next_cursor: '', has_more: false }); },
     listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
+    getNotificationSettings: overrides.getNotificationSettings,
+    subscribeRun: overrides.subscribeRun,
     cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
     deleteAttachment(id) { calls.removed = id; return Promise.resolve({}); },
     getProjectContext(no) { calls.projectContext.push(no); return overrides.getProjectContext ? overrides.getProjectContext(no) : Promise.reject(Object.assign(new Error('not bound'), { statusCode: 404 })); },
@@ -52,6 +54,7 @@ function harness(kind, extension, overrides = {}, store) {
   vm.runInNewContext(source, { wx, console, setTimeout, clearTimeout, Page: value => { definition = value; },
     require(name) {
       if (name.endsWith('/agent-api')) return api;
+      if (name.endsWith('/agent-task-state')) return require(path.join(root, 'utils/agent-task-state.js'));
       if (name.endsWith('/agent-stream')) return stream;
       if (name.endsWith('/agent-download')) return { createAgentDownload: options => ({ close() {}, save(item) { calls.downloads.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/agent-document')) return { createAgentDocumentViewer: options => ({ close() {}, open(item) { calls.documents.push(plain(item)); }, authorizePhone() {} }) };
@@ -1145,4 +1148,246 @@ test('compiled detail shows text without a ledger and keeps recovery actions out
   h.deliver(snapshot(1, reply));
   assert.match(screen(), /已取消/);
   assert.doesNotMatch(screen(), /已完成/);
+});
+
+function editableDesign() {
+  const design = wholeDesign();
+  design.status = 'failed';
+  design.retryable = true;
+  const progress = design.design_progress;
+  progress.items[5].status = progress.items[7].status = 'failed';
+  progress.items[6].status = 'unknown';
+  progress.batch_token = 'a'.repeat(32);
+  progress.unit_stones = 8;
+  return design;
+}
+const tapRow = id => ({ currentTarget: { dataset: { id } } });
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: confirm only the selected ordered targets, at most three, with no duplicate requests`, async () => {
+    const h = harness('agentdetail', extension), confirmations = [], design = editableDesign();
+    h.wx.showModal = options => confirmations.push(options);
+    await ready(h, design);
+    const p = h.page;
+    assert.equal(p.data.canRetry, false, 'never replay the entire paid workflow');
+    assert.equal(p.data.designBatch.failedCount, 2);
+    p.openDesignList();
+    p.chooseDesignItem(tapRow('D1P1R3'));
+    assert.equal(p.data.designBatch.picks.length, 0, 'unsettled items cannot be selected');
+    for (const n of [5, 2, 4, 6]) p.chooseDesignItem(tapRow('D1P1R' + n));
+    assert.equal(p.data.designBatch.picks.length, 3);
+    p.moveDesignUp(tapRow('D1P1R2'));
+    assert.deepEqual(plain(p.data.designBatch.picks.map(r => r.id)), ['D1P1R2', 'D1P1R5', 'D1P1R4']);
+    assert.equal(p.data.designBatch.cost, 24);
+    h.deliver(design);
+    assert.equal(p.data.designBatch.cost, 24);
+    p.confirmDesignBatch(); p.confirmDesignBatch();
+    assert.equal(confirmations.length, 1);
+    assert.match(confirmations[0].content, /餐厅.*房间5.*房间4/s);
+    assert.match(confirmations[0].content, /24 灵石/);
+    confirmations[0].success({ confirm: false });
+    assert.equal(h.calls.create.length, 0);
+    p.selectDesignFailures();
+    assert.deepEqual(plain(p.data.designBatch.picks.map(r => r.id)), ['D1P1R2', 'D1P1R4']);
+    p.tryOneDesign();
+    assert.equal(p.data.designBatch.cost, 8);
+    p.confirmDesignBatch();
+    confirmations[1].success({ confirm: true }); confirmations[1].success({ confirm: true });
+    await tick();
+    assert.equal(h.calls.create.length, 1);
+    const request = h.calls.create[0];
+    assert.equal(request.prompt, '按计划出图 ' + design.design_progress.batch_token + ' D1P1R2');
+    assert.deepEqual(request.attachment_ids, []);
+    assert.equal(request.source_artifact_id, '');
+    assert.equal(p.data.taskNo, run(9));
+    h.deliver(snapshot(9, { user_message: { content_text: request.prompt }, status: 'failed', retryable: true }));
+    assert.doesNotMatch(p.data.userPrompt, /aaaaaa/);
+    assert.equal(p.data.canRetry, false);
+  });
+
+  test(`${extension}: a plan never reuses a changed quote, in-flight run, unverified target, stale page, or a user's unrelated draft`, async () => {
+    const h = harness('agentdetail', extension), p = h.page, design = editableDesign(), modals = [];
+    h.wx.showModal = opts => modals.push(opts);
+    await ready(h, design);
+    p.openDesignList(); p.tryOneDesign(); p.confirmDesignBatch();
+    design.design_progress.batch_token = 'd'.repeat(32);
+    h.deliver(design);
+    modals[0].success({ confirm: true });
+    assert.equal(h.calls.create.length, 0);
+    assert.equal(p.data.designBatch.picks.length, 0);
+    p.openDesignList(); p.tryOneDesign(); p.setData({ draft: '要留着的草稿' }); p.confirmDesignBatch();
+    assert.equal(modals.length, 1);
+    assert.equal(p.data.draft, '要留着的草稿');
+    p.setData({ draft: '' });
+    p.openDesignList(); p.tryOneDesign(); p.confirmDesignBatch(); p.onHide();
+    modals[1].success({ confirm: true });
+    assert.equal(h.calls.create.length, 0);
+    const other = harness('agentdetail', extension);
+    await ready(other, { ...design, status: 'executing_tool' });
+    assert.equal(other.page.data.designBatch, null);
+    for (const patch of [{ batch_token: undefined }, { unit_stones: -1 }, { unit_stones: Number.MAX_SAFE_INTEGER }, { batch_token: 'x'.repeat(32) }]) {
+      other.deliver({ ...design, design_progress: { ...design.design_progress, ...patch } });
+      assert.equal(other.page.data.designBatch, null);
+    }
+    other.deliver(design);
+    other.page.onDraftInput({ detail: { value: '按计划出图 ' + design.design_progress.batch_token + ' D1P1R5' } });
+    await other.page.submit();
+    assert.equal(other.calls.create.length, 0);
+    assert.match(other.page.data.submitError, /清单/);
+  });
+
+  test(`${extension}: after an ambiguous batch submission only the original request can be checked`, async () => {
+    const h = harness('agentdetail', extension, { createRun: () => Promise.reject(new Error('network')) });
+    h.wx.showModal = opts => opts.success({ confirm: true });
+    await ready(h, editableDesign());
+    h.page.openDesignList(); h.page.selectDesignFailures(); h.page.confirmDesignBatch(); await tick();
+    assert.equal(h.page.data.pendingSubmission, true);
+    assert.equal(h.calls.create.length, 1);
+    assert.ok(h.calls.create[0].prompt.endsWith(' D1P1R2 D1P1R4'));
+    const restored = harness('agentdetail', extension, {}, h.storage);
+    await ready(restored, editableDesign());
+    assert.doesNotMatch(restored.page.data.draft, /aaaaaa/);
+    restored.page.openDesignList(); restored.page.tryOneDesign(); restored.page.confirmDesignBatch();
+    assert.equal(restored.calls.create.length, 0);
+    await restored.page.submit();
+    assert.deepEqual(restored.calls.create[0], h.calls.create[0]);
+  });
+
+  test(`${extension}: opt-in task notifications need direct user acceptance and stay bound to one active run`, async () => {
+    const template = 'template_Foobar_123456789', posted = [], settings = [], prompts = [];
+    const h = harness('agentdetail', extension, {
+      getNotificationSettings: async task => { settings.push(task); return { enabled: true, template_id: template, subscribed: false }; },
+      subscribeRun: async (task, id) => { posted.push([task, id]); return { task_no: task, subscribed: true }; },
+    });
+    h.wx.requestSubscribeMessage = options => prompts.push(options);
+    await ready(h, wholeDesign());
+    h.deliver(wholeDesign());
+    assert.deepEqual(settings, [run(5)]);
+    assert.equal(h.page.data.showRunReminder, true);
+    assert.equal(prompts.length, 0);
+    h.page.subscribeReminder(); h.page.subscribeReminder();
+    assert.equal(prompts.length, 1);
+    assert.deepEqual(plain(prompts[0].tmplIds), [template]);
+    prompts[0].success({ [template]: 'reject' }); await tick();
+    assert.equal(posted.length, 0);
+    assert.equal(h.page.data.reminderSubscribed, false);
+    h.page.subscribeReminder(); prompts[1].success({ [template]: 'accept' }); await tick();
+    assert.deepEqual(posted, [[run(5), template]]);
+    assert.equal(h.page.data.reminderSubscribed, true);
+    h.page.subscribeReminder(); assert.equal(prompts.length, 2);
+    h.deliver(editableDesign());
+    assert.equal(h.page.data.showRunReminder, false);
+    h.page.startRun(run(6)); h.deliver(snapshot(6, { status: 'waiting_child_task' })); await tick();
+    h.page.subscribeReminder(); h.page.onHide(); prompts[2].success({ [template]: 'accept' }); await tick();
+    assert.equal(posted.length, 1);
+  });
+
+  test(`${extension}: absent reminder configuration, disabled capabilities and saved opt-ins never cause a permission popup`, async () => {
+    for (const value of [{ enabled: false }, { enabled: true, template_id: '' }, { enabled: true, template_id: 'template_Foobar_123456789', subscribed: true }]) {
+      const h = harness('agentdetail', extension, { getNotificationSettings: async () => value });
+      h.wx.requestSubscribeMessage = () => assert.fail('no new approval');
+      await ready(h, wholeDesign());
+      assert.equal(h.page.data.showRunReminder, !!value.subscribed);
+      h.page.subscribeReminder();
+    }
+  });
+}
+
+test('compiled drawing checklist shows chosen order and fee without the batch code', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file), h = harness('agentdetail', 'js');
+  const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
+  await ready(h, editableDesign());
+  assert.match(screen(), /安排出图/);
+  h.page.openDesignList(); h.page.selectDesignFailures();
+  for (const visible of ['只补失败', '试一张', '待核实', '上移', '16 灵石', '确认出图', '下一批']) assert.ok(screen().includes(visible), visible);
+  assert.doesNotMatch(screen(), /aaaaaa|重试此任务/);
+});
+
+test('lost subscription receipt is reconciled before asking for another permission', async () => {
+  let checks = 0, prompts = 0;
+  const template = 'approved_template_001';
+  const h = harness('agentdetail', 'js', {
+    getNotificationSettings: async () => ({ enabled: true, template_id: template, subscribed: ++checks > 1 }),
+    subscribeRun: async () => { throw new Error('network'); },
+  });
+  h.wx.requestSubscribeMessage = opts => { prompts++; opts.success({ [template]: 'accept' }); };
+  await ready(h, wholeDesign());
+  h.page.subscribeReminder(); await tick(); h.page.subscribeReminder();
+  assert.equal(h.page.data.reminderSubscribed, true);
+  assert.equal(prompts, 1);
+  assert.equal(h.page.data.reminderHint, '');
+});
+
+test('unknown billing and restored rejections never offer a blind full retry', async () => {
+  const h = harness('agentdetail', 'js', { createRun: () => Promise.reject(new Error('timeout')) });
+  await ready(h, snapshot(5, { status: 'failed', attachments: [], retryable: true, error_code: 'provider_outcome_unknown' }));
+  assert.equal(h.page.data.canRetry, false);
+  h.deliver(editableDesign());
+  h.wx.showModal = opts => opts.success({ confirm: true });
+  h.page.openDesignList(); h.page.selectDesignFailures(); h.page.confirmDesignBatch(); await tick();
+  assert.equal(h.calls.create.length, 1);
+  const restored = harness('agentdetail', 'js', {
+    createRun: () => Promise.reject(Object.assign(new Error('已过期'), { outcome: 'rejected' })),
+  }, h.storage);
+  await ready(restored, editableDesign());
+  await restored.page.submit();
+  assert.equal(restored.page.data.draft, '');
+  assert.equal(restored.page.data.pendingSubmission, false);
+  await restored.page.submit();
+  assert.equal(restored.calls.create.length, 1, 'no fallback to a generic prompt after a rejected replay');
+});
+
+test('409 drops the stale quote and opens the newest task without replaying the command', async () => {
+  const design = editableDesign();
+  const h = harness('agentdetail', 'js', {
+    createRun: async () => { throw Object.assign(new Error('已过期'), { statusCode: 409, outcome: 'rejected' }); },
+    getConversation: async () => ({ conversation: { conversation_id: conv, last_run_task_no: run(8) } }),
+  });
+  h.wx.showModal = opts => opts.success({ confirm: true });
+  await ready(h, design);
+  h.page.openDesignList(); h.page.selectDesignFailures(); h.page.confirmDesignBatch(); await tick();
+  assert.equal(h.calls.create.length, 1);
+  assert.deepEqual(h.calls.conversation, [{ no: conv, query: { limit: 1 } }]);
+  assert.equal(h.page.data.taskNo, run(8));
+  assert.equal(h.page.data.pendingSubmission, false);
+  assert.match(h.calls.toasts.at(-1).title, /计划已更新/);
+  h.deliver({ ...design, task_no: run(8) });
+  assert.equal(h.page.data.designBatch, null, 'an identical, rejected quote cannot be reconfirmed');
+  design.design_progress.batch_token = 'e'.repeat(32);
+  h.deliver({ ...design, task_no: run(8) });
+  assert.equal(h.page.data.designBatch.picks.length, 0);
+  assert.equal(h.calls.create.length, 1);
+});
+
+test('a failed refresh after a quote conflict leaves the original plan read-only with clear guidance', async () => {
+  const h = harness('agentdetail', 'js', {
+    createRun: async () => { throw Object.assign(new Error('冲突'), { statusCode: 409, outcome: 'rejected' }); },
+    getConversation: async () => { throw new Error('offline'); },
+  });
+  h.wx.showModal = opts => opts.success({ confirm: true });
+  await ready(h, editableDesign());
+  h.page.openDesignList(); h.page.tryOneDesign(); h.page.confirmDesignBatch(); await tick();
+  h.deliver(editableDesign());
+  assert.equal(h.page.data.designBatch, null);
+  assert.match(h.page.data.submitError, /会话记录/);
+  assert.equal(h.calls.create.length, 1);
+  h.deliver(snapshot(5, { status: 'failed', error_code: 'design_plan_changed', retryable: true }));
+  assert.equal(h.page.data.canRetry, false);
+  assert.match(h.page.data.taskError, /计划/);
+});
+
+test('a text-only model cannot confirm a paid plan or lose the chosen rooms', async () => {
+  const h = harness('agentdetail', 'js', { listModels: () => Promise.resolve({
+    models: [{ model_code: 'model_a', display_name: '文字助手', capabilities: ['text'] }], default_model_code: 'model_a',
+  }) });
+  let prompted = false;
+  h.wx.showModal = () => { prompted = true; };
+  await ready(h, editableDesign());
+  h.page.openDesignList(); h.page.tryOneDesign(); h.page.confirmDesignBatch();
+  assert.equal(prompted, false);
+  assert.equal(h.page.data.designBatch.picks.length, 1);
+  assert.equal(h.calls.create.length, 0);
+  assert.match(h.page.data.submitError, /支持出图/);
 });

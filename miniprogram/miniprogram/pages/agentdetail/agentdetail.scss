@@ -176,3 +176,32 @@ button[disabled] { color: #a59b90; opacity: .8; background: transparent; }
 .stream-cursor { display: inline-block; width: 4rpx; height: 30rpx; margin-left: 6rpx; background: linear-gradient(180deg, #d8b680, #a77c45); vertical-align: -4rpx; animation: cursorBlink 1s steps(2) infinite; }
 @keyframes cursorBlink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
 .work-step--running .work-step-name { color: #986333; font-weight: 600; }
+
+/* Keep confirmation and the ordered picks visible while the floor list scrolls. */
+.run-reminder, .batch-options, .batch-checkout, .batch-pick { display: flex; align-items: center; gap: 14rpx; }
+.run-reminder { justify-content: space-between; padding: 0 4rpx 12rpx; font-size: 23rpx; color: #62432b; }
+.reminder-hint { flex: 1; line-height: 1.45; }
+.reminder-button, .batch-shortcut { flex-shrink: 0; padding: 14rpx 20rpx; border-radius: 30rpx; border: 1rpx solid #d4b996; color: #69401c; background: #fffcf7; font-size: 24rpx; font-weight: 500; }
+.reminder-button[disabled] { color: #426336; border-color: transparent; opacity: 1; }
+.batch-sheet { display: flex; flex-direction: column; height: 81vh; overflow: hidden; }
+.batch-sheet .sheet-heading { margin-bottom: 4rpx; flex-shrink: 0; }
+.batch-sheet .section-title { font-size: 32rpx; }
+.batch-options { padding: 8rpx 0 20rpx; color: #644428; font-size: 24rpx; flex-wrap: wrap; }
+.batch-options > text { margin-right: auto; }
+.batch-scroll { flex: 1; height: 0; min-height: 0; border-top: 1rpx solid #dfceb8; }
+.batch-sheet .drawing-row { min-height: 90rpx; padding: 20rpx 14rpx; }
+.batch-sheet .drawing-label { flex: 1; }
+.drawing-row--chosen { background: #f2e5d2; color: #54330f; font-weight: 600; }
+.drawing-state--failed, .drawing-state--unknown { color: #913c20; font-weight: 600; }
+.batch-number { display: flex; flex-shrink: 0; align-items: center; justify-content: center; width: 38rpx; height: 38rpx; border-radius: 50%; color: #ffffff; border: 2rpx solid #987d5e; font-size: 23rpx; font-weight: 600; }
+.drawing-row--chosen .batch-number, .batch-pick .batch-number { background: #774826; border-color: #774826; }
+.batch-footer { border-top: 2rpx solid #d7c1a8; padding-top: 12rpx; flex-shrink: 0; }
+.batch-pick { color: #49331f; font-size: 26rpx; }
+.batch-pick .text-button { padding: 16rpx 10rpx; font-size: 25rpx; font-weight: 500; }
+.batch-warning { color: #893f25; font-size: 24rpx; line-height: 1.6; margin-bottom: 14rpx; }
+.batch-note { display: block; padding: 9rpx 0 18rpx; font-size: 23rpx; line-height: 1.5; color: #725236; }
+.batch-checkout { justify-content: space-between; }
+.batch-price { display: flex; flex-direction: column; gap: 4rpx; font-size: 23rpx; color: #725236; }
+.batch-cost { font-size: 31rpx; font-weight: 700; color: #513315; }
+.batch-confirm { background: #784827; padding: 22rpx 50rpx; color: #ffffff; font-size: 29rpx; font-weight: 600; border-radius: 48rpx; flex-shrink: 0; }
+.batch-confirm[disabled] { background: #e6d9c9; color: #6b543f; opacity: 1; }
