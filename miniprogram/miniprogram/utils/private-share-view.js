@@ -1,20 +1,48 @@
 'use strict';
 
-// Keep one event ID across a lost response. Reading and formal confirmation
-// are independent of the upload, which only retries for the same visible account.
+// Only the page's foreground render callback can start a view. Once displayed,
+// keep the original receipt independent of the page or its private document.
+// Each POST also rechecks current access to the exact version on the server.
+function sendAccountShareView(attempt, storage, token, actorID, send) {
+  if (!token || !Number.isSafeInteger(actorID) || actorID <= 0 || (attempt.userID && attempt.userID !== actorID)) return;
+  attempt.userID = actorID;
+  return sendRenderedShareView(attempt, () => {
+    const account = storage.getStorageSync('userInfo') || {};
+    return storage.getStorageSync('token') === token && Number(account.id || account.actor_id) === actorID;
+  }, send);
+}
+
 function sendRenderedShareView(attempt, isCurrent, send) {
-  if (!isCurrent() || attempt.sent) return;
-  if (attempt.pending) return attempt.pending;
+  if (attempt.sent || attempt.rejected || attempt.timedOut || !isCurrent()) return;
+  const now = typeof wx !== 'undefined' ? wx.getPerformance?.()?.now?.() ?? Date.now() : Date.now();
+  if (attempt.startedAt == null) {
+    attempt.startedAt = now;
+    attempt.displayedAt = new Date().toISOString();
+  }
+  if (now < attempt.startedAt || now - attempt.startedAt >= 90000) {
+    attempt.timedOut = true;
+    cancelRenderedShareView(attempt);
+    return;
+  }
+  // A foreground recheck can finish before the earlier request fails.
+  // After it settles, the old page epoch can no longer schedule a retry.
+  if (attempt.pending) return attempt.pending.then(() => {
+    if (!attempt.pending && !attempt.timer) return sendRenderedShareView(attempt, isCurrent, send);
+  });
   clearTimeout(attempt.timer);
   attempt.timer = null;
-  attempt.pending = Promise.resolve().then(async () => {
-    if (!isCurrent()) return;
+  // Dispatch during the render callback, before onHide can invalidate it.
+  attempt.pending = (async () => {
     try {
-      await send(attempt.eventID);
+      await send(attempt.eventID, attempt.displayedAt);
       attempt.sent = true;
     } catch (error) {
       const status = Number(error?.statusCode || 0);
-      if (!isCurrent() || (status > 0 && status < 500 && status !== 408 && status !== 429)) return;
+      if (status > 0 && status < 500 && status !== 408 && status !== 429) {
+        attempt.rejected = status;
+        return;
+      }
+      if (!isCurrent()) return;
       const delays = [1000, 4000, 30000];
       const retry = attempt.retries || 0;
       attempt.retries = retry + 1;
@@ -25,7 +53,7 @@ function sendRenderedShareView(attempt, isCurrent, send) {
       // Node's test process must not be kept alive by a background retry.
       attempt.timer?.unref?.();
     }
-  }).finally(() => { attempt.pending = null; });
+  })().finally(() => { attempt.pending = null; });
   return attempt.pending;
 }
 
@@ -35,4 +63,4 @@ function cancelRenderedShareView(attempt) {
   attempt.timer = null;
 }
 
-module.exports = { sendRenderedShareView, cancelRenderedShareView };
+module.exports = { sendAccountShareView, sendRenderedShareView, cancelRenderedShareView };

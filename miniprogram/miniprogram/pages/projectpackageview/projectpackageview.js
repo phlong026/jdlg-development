@@ -1,6 +1,6 @@
 'use strict';
 const api = require('../../utils/project-packages-api');
-const { sendRenderedShareView, cancelRenderedShareView } = require('../../utils/private-share-view');
+const { sendAccountShareView } = require('../../utils/private-share-view');
 const { renderArticleDocument } = require('../../utils/article-document');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata } = require('../../utils/project-note-media');
 
@@ -52,7 +52,6 @@ Page({
     wx.hideShareMenu();
     this._packageToken = String(options && options.pps || '').trim();
     this._directoryView = null;
-    this._packageViewAttempts = new Set();
     this._visible = true;
     this._confirmAttempts = new Map();
     this._feedbackDrafts = new Map(); this._feedbackAttempts = new Map(); this._feedbackDraftKey = '';
@@ -61,8 +60,6 @@ Page({
     const token = String(wx.getStorageSync('token') || '');
     const accountChanged = token !== this._accountToken;
     if (accountChanged) {
-      this.cancelPackageViewRetries();
-      this._packageViewAttempts = new Set();
       this._directoryView = null;
       this._accountToken = token; this._epoch = (this._epoch || 0) + 1;
       this._confirmAttempts = new Map();
@@ -72,11 +69,8 @@ Page({
     this.clearProtected(!accountChanged);
     return this.loadDirectory();
   },
-  onHide() { this.cancelPackageViewRetries(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(true); },
-  onUnload() { this.cancelPackageViewRetries(); this._packageViewAttempts?.clear(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
-  cancelPackageViewRetries() {
-    for (const attempt of this._packageViewAttempts || []) cancelRenderedShareView(attempt);
-  },
+  onHide() { this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(true); },
+  onUnload() { this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
   feedbackDraftKey(versionView) {
     const version = versionView && versionView.version;
     if (!version || !version.version_id || !this._accountToken) return '';
@@ -109,7 +103,6 @@ Page({
       const directory = await api.getSharedProjectPackage(this._packageToken);
       if (!this.current(epoch)) return;
       this._directoryView = this._directoryView || { eventID: eventID() };
-      this._packageViewAttempts.add(this._directoryView);
       this.setData({ directory, loading: false, pageView: 'directory' }, () => {
         this.reportPackageView(directory, '', this._directoryView, epoch);
       });
@@ -162,7 +155,6 @@ Page({
       this.setData({ versionView, media, imageDownloads: media.filter(item => item.kind === 'image').map(item => item.media_id), mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, articleBlocks, pageView: 'version', feedbackText: draft.text, satisfaction: draft.satisfaction, busy: false, mediaFailuresCount: mediaFailureCount(media), notice: mediaFailureCount(media) ? '部分素材加载失败，可重试；正文仍可阅读。' : '', confirmed: !!versionView.confirmation }, () => {
         if (request === this._versionRequest && versionKey === versionID) {
           const attempt = { eventID: eventID() };
-          this._packageViewAttempts.add(attempt);
           this.reportPackageView(versionView.package, versionID, attempt, epoch);
         }
       });
@@ -174,16 +166,16 @@ Page({
   reportPackageView(directory, versionID, attempt, epoch) {
     const delivery = directory && directory.delivery;
     if (!delivery || !delivery.delivery_id || !attempt) return;
-    const isCurrent = () => {
-      const userID = Number(wx.getStorageSync('userInfo')?.id || 0);
-      const identity = this.__privateNoteIdentity;
-      if (!this.current(epoch) || !identity || identity.shareToken !== this._packageToken ||
-          identity.token !== this._accountToken || identity.userID !== userID || userID <= 0 ||
-          userID === Number(delivery.sharer_id) || this.data.directory?.delivery?.delivery_id !== delivery.delivery_id) return false;
-      return versionID ? this.data.pageView === 'version' && this.data.versionView?.version?.version_id === versionID
-        : this.data.pageView === 'directory';
-    };
-    return sendRenderedShareView(attempt, isCurrent, id => api.viewSharedProjectPackage(this._packageToken, versionID, id));
+    const userID = Number(wx.getStorageSync('userInfo')?.id || 0);
+    const identity = this.__privateNoteIdentity, token = this._packageToken;
+    if (!this.current(epoch) || !identity || identity.shareToken !== token ||
+        identity.token !== this._accountToken || identity.userID !== userID || userID <= 0 ||
+        userID === Number(delivery.sharer_id) || this.data.directory?.delivery?.delivery_id !== delivery.delivery_id) return;
+    const displayed = versionID ? this.data.pageView === 'version' && this.data.versionView?.version?.version_id === versionID
+      : this.data.pageView === 'directory';
+    if (!displayed) return;
+    return sendAccountShareView(attempt, wx, this._accountToken, userID,
+      (id, displayedAt) => api.viewSharedProjectPackage(token, versionID, id, userID, displayedAt));
   },
   handleBack() {
     this._versionRequest = (this._versionRequest || 0) + 1;

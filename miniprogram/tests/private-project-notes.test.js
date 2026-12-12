@@ -113,6 +113,9 @@ test('named private-note view API uses its own endpoint and confirmed-profile pa
     assert.equal(request.method, 'POST');
     assert.deepEqual(JSON.parse(JSON.stringify(request.data)), { event_id: 'view-event-one', profile_confirmed: true });
     assert.match(request.header.signedPath, /\/shared\/share%2Fone\/views$/);
+    const at = '2026-12-11T16:00:00.000Z';
+    await api.viewSharedProjectNote('share/one', 'view-event-two', 'version-one', 101, at);
+    assert.equal(calls[1].options.data.displayed_at, at);
   }
 });
 
@@ -4362,7 +4365,7 @@ test('private reader reports a named view only after the confirmed body is rende
   const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', sharer_id: 202 }, version: { version_id: 'version-one', body_format: 'plain', body: '客户正文', media: [] } };
   const page = pageHarness('projectnoteview', {
     getSharedProjectNote: async () => view,
-    viewSharedProjectNote: async (token, id) => { reported.push([token, id]); },
+    viewSharedProjectNote: async (...args) => { reported.push(args); },
     openSharedProjectNote: async () => { acknowledged += 1; },
   });
   page.onLoad({ pns: 'private-share-one' });
@@ -4380,6 +4383,7 @@ test('private reader reports a named view only after the confirmed body is rende
   assert.equal(reported.length, 1);
   assert.equal(reported[0][0], 'private-share-one');
   assert.match(reported[0][1], /^project-note-view-/);
+  assert.ok(Number.isFinite(Date.parse(reported[0][4])));
   assert.equal(acknowledged, 0);
 });
 

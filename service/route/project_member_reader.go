@@ -4,6 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"service/tracking"
 	"strconv"
+	"time"
 )
 
 func registerProjectMemberReader(root *gin.RouterGroup, svc *tracking.Service, deps projectNoteHandlerDeps) {
@@ -18,8 +19,9 @@ func registerProjectMemberReader(root *gin.RouterGroup, svc *tracking.Service, d
 	})
 	root.POST("/member-projects/:id/versions/:version/views", func(c *gin.Context) {
 		var input struct {
-			EventID string `json:"event_id"`
-			ActorID int64  `json:"actor_id"`
+			EventID     string    `json:"event_id"`
+			ActorID     int64     `json:"actor_id"`
+			DisplayedAt time.Time `json:"displayed_at"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
@@ -28,7 +30,7 @@ func registerProjectMemberReader(root *gin.RouterGroup, svc *tracking.Service, d
 		if !projectViewActorMatches(c, input.ActorID, actor) {
 			return
 		}
-		out, err := svc.ProjectNoteViewMemberVersion(c.Request.Context(), actor, c.Param("id"), c.Param("version"), input.EventID)
+		out, err := svc.ProjectNoteViewMemberVersion(c.Request.Context(), actor, c.Param("id"), c.Param("version"), input.EventID, input.DisplayedAt)
 		trackingResponse(c, out, err)
 	})
 	root.GET("/member-projects/:id/versions/:version/media/:media", func(c *gin.Context) {

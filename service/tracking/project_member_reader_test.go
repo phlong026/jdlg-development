@@ -120,3 +120,103 @@ func TestMemberReaderRejectsExpiredShares(t *testing.T) {
 		t.Fatal("expired share remained readable through member route")
 	}
 }
+
+func TestProjectMemberAndCardThirdRevisionViewsWithRevocation(t *testing.T) {
+	ctx := t.Context()
+	s, designer, project, _, second := projectPackageFixture(t)
+	note, err := s.ProjectNoteSaveNote(ctx, designer, second.NoteID, ProjectNoteDraft{Title: "第三版", Body: "正文", BodyFormat: "plain"}, second.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := s.ProjectNoteFreezeVersion(ctx, designer, note.ID, note.Revision)
+	if err != nil || third.Revision != 3 {
+		t.Fatalf("third revision=%d err=%v", third.Revision, err)
+	}
+	link, err := s.ProjectNoteCreateShare(ctx, designer, third.ID, s.Now().Add(time.Hour), "third-revision-share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := s.ProjectNoteMemberDirectory(ctx, 101, project.ID, 20, "")
+	if err != nil || len(directory.Versions) != 1 || directory.Versions[0].ID != third.ID {
+		t.Fatalf("directory=%+v err=%v", directory, err)
+	}
+	if _, err = s.ProjectNoteViewMemberVersion(ctx, 101, project.ID, second.ID, "second-unshared"); trackingErrorStatus(err) != 404 {
+		t.Fatalf("ungranted version: %v", err)
+	}
+	if _, err = s.ProjectNoteViewMemberVersion(ctx, 101, project.ID, third.ID, "third-from-member"); err != nil {
+		t.Fatal(err)
+	}
+	viewCard := func() error {
+		_, err := s.ProjectNoteViewShare(ctx, link.Token, 101, third.ID, "third-from-card", true)
+		return err
+	}
+	for i := 0; i < 2; i++ {
+		if err = viewCard(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail, err := s.MyVisitorEntries(ctx, designer, designer.Actor, Filter{Visitor: "u:101", Limit: 20})
+	if err != nil || detail.ProjectViews != 2 || len(detail.ProjectActivities) != 2 {
+		t.Fatalf("views=%d activities=%+v err=%v", detail.ProjectViews, detail.ProjectActivities, err)
+	}
+	sources := map[string]int{}
+	for _, activity := range detail.ProjectActivities {
+		if activity.Kind != projectNoteViewKind || activity.VersionID != third.ID || activity.Revision != 3 {
+			t.Fatalf("unexpected activity: %+v", activity)
+		}
+		sources[activity.Source]++
+	}
+	if sources["project"] != 1 || sources["share"] != 1 {
+		t.Fatal(sources)
+	}
+	if err = s.ProjectNoteRevokeShare(ctx, designer, link.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = viewCard(); trackingErrorStatus(err) != 404 {
+		t.Fatalf("replayed revoked card: %v", err)
+	}
+	if _, err = s.ProjectNoteViewMemberVersion(ctx, 101, project.ID, third.ID, "third-from-member"); trackingErrorStatus(err) != 404 {
+		t.Fatalf("replayed revoked member delivery: %v", err)
+	}
+}
+
+func TestProjectMemberViewsCannotBackdateThroughRevocationAndRejoin(t *testing.T) {
+	ctx := t.Context()
+	s, designer, project, _, version := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{
+		ProjectID: project.ID, VersionIDs: []string{version.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "package-rejoin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, _ := publishCountTestPackage(t, s, designer, draft)
+	first := s.Now()
+	now := first.Add(10 * time.Second)
+	s.Now = func() time.Time { return now }
+	if err = s.ProjectNoteRevokeMember(ctx, designer, project.ID, 101); err != nil {
+		t.Fatal(err)
+	}
+	priorDisplay := now.Add(-time.Second)
+	memberView := func() (ProjectNoteViewFact, error) {
+		return s.ProjectNoteViewMemberVersion(ctx, 101, project.ID, version.ID, "member-rejoin", priorDisplay)
+	}
+	packageView := func() (ProjectNoteViewFact, error) {
+		return s.ProjectPackageViewVersion(ctx, delivery.Token, 101, version.ID, "package-rejoin", true, priorDisplay)
+	}
+	for _, read := range []func() (ProjectNoteViewFact, error){memberView, packageView} {
+		if _, err = read(); trackingErrorStatus(err) != 403 {
+			t.Fatalf("revoked read: %v", err)
+		}
+	}
+	now = now.Add(time.Second)
+	if _, err = s.ProjectNoteInviteMember(ctx, designer, project.ID, 101); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(10 * time.Second)
+	for _, read := range []func() (ProjectNoteViewFact, error){memberView, packageView} {
+		view, err := read()
+		if err != nil || !view.ViewedAt.Equal(now) || !view.ReceivedAt.Equal(now) {
+			t.Fatalf("backdated before renewed permission: %+v %v", view, err)
+		}
+	}
+}

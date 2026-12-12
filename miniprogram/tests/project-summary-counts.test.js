@@ -121,3 +121,24 @@ test('summary bindings label delivery occurrences and do not claim exact totals 
   assert.match(wxml, /activeMemberCount === null \? '项目成员'/);
   assert.doesNotMatch(wxml, /shareCountLabel|>\{\{activeMembers\.length\}\}/);
 });
+
+test('project feedback uses the server role at submission and keeps historical roles unknown', async () => {
+  const rows = [
+    { feedback_id: 'visitor', actor_role: 'link_visitor', needs_review: true, satisfaction: 'needs_adjustment' },
+    { feedback_id: 'member', actor_role: 'member', needs_review: true, resolved: true },
+    { feedback_id: 'owner', actor_role: 'confirmer' },
+    { feedback_id: 'old', actor_id: 101 },
+  ].map(row => ({ version_id: 'version-a', ...row }));
+  const page = projectPage({ getProjectNoteHistory: async () => ({ items: rows }) });
+  page.applyProjectDetail(detail({ feedbacks: rows }));
+  assert.deepEqual(Array.from(page.data.feedbacks, item => item.feedback_label), [
+    '持链接访客 · 待核实', '项目成员 · 已处理', '指定确认人 · 待处理', '身份待核实',
+  ]);
+  page.setData({ pageView: 'history', historyType: 'feedbacks' });
+  await page.loadHistory();
+  assert.match(page.data.historyItems[0].displayTitle, /持链接访客 · 待核实/);
+  assert.match(page.data.historyItems[3].displayTitle, /身份待核实/);
+  const wxml = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  assert.doesNotMatch(wxml, />业主反馈</);
+  assert.match(wxml, /{{item.feedback_label}}/);
+});
