@@ -11,7 +11,7 @@
         <text class="day-label">{{group.label}}</text>
         <view class="conversation-card" wx:for="{{group.items}}" wx:key="conversation_id" data-id="{{item.conversation_id}}" bindtap="openConversation" role="button" aria-label="{{item.title}}">
           <image wx:if="{{item.cover_url && !item.cover_failed}}" class="conversation-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load data-id="{{item.conversation_id}}" binderror="coverFailed" />
-          <view wx:else class="conversation-placeholder"><text>✧</text><text class="placeholder-caption">甲地AI</text></view>
+          <view wx:else class="conversation-placeholder"><text>✧</text><text class="placeholder-caption">甲第AI</text></view>
           <view class="conversation-copy"><view class="conversation-head"><text class="conversation-title">{{item.title}}</text><text class="status status--{{item.status}}">{{item.status_label}}</text></view><text class="conversation-time">{{item.time}}</text></view><text class="chevron">›</text>
         </view>
       </view>

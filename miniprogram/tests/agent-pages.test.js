@@ -38,6 +38,7 @@ function harness(kind, extension, overrides = {}, store) {
     listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
     cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
+    deleteAttachment(id) { calls.removed = id; return Promise.resolve({}); },
     getProjectContext(no) { calls.projectContext.push(no); return overrides.getProjectContext ? overrides.getProjectContext(no) : Promise.reject(Object.assign(new Error('not bound'), { statusCode: 404 })); },
     listProjectPreferences(projectId) { calls.preferences.push(projectId); return overrides.listProjectPreferences ? overrides.listProjectPreferences(projectId) : Promise.resolve({ items: [] }); },
     saveProjectPreference(projectId, key, value) { calls.savePreference.push({ projectId, key, value: plain(value) }); return overrides.saveProjectPreference ? overrides.saveProjectPreference(projectId, key, value) : Promise.resolve({ key, value }); },
@@ -48,7 +49,7 @@ function harness(kind, extension, overrides = {}, store) {
   const stream = { watchRun(options) { const watcher = { options, stops: 0, refreshes: 0, stop() { this.stops++; }, refresh() { this.refreshes++; } }; calls.watchers.push(watcher); return watcher; } };
   let source = fs.readFileSync(path.join(root, 'pages', kind, kind + '.' + extension), 'utf8');
   if (extension === 'ts') source = source.replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n');
-  vm.runInNewContext(source, { wx, console, Page: value => { definition = value; },
+  vm.runInNewContext(source, { wx, console, setTimeout, clearTimeout, Page: value => { definition = value; },
     require(name) {
       if (name.endsWith('/agent-api')) return api;
       if (name.endsWith('/agent-stream')) return stream;
@@ -56,6 +57,8 @@ function harness(kind, extension, overrides = {}, store) {
       if (name.endsWith('/agent-document')) return { createAgentDocumentViewer: options => ({ close() {}, open(item) { calls.documents.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/note-time')) return { formatNoteTime: value => String(value || '') };
       if (name.endsWith('/agent-markdown')) { const md = require(path.join(root, 'utils/agent-markdown.js')); return md; }
+      if (name.endsWith('/agent-detail-input')) return { createDetailInput(options) { calls.input = options; return { choose(kind) { calls.upload = kind; }, voice() { calls.voice = true; }, destroy() { calls.destroyed = true; } }; } };
+      if (name === './design-view' || name === './reply-reader') return require(path.join(root, 'pages/agentdetail', name));
       throw new Error('unexpected dependency ' + name);
     },
   }, { filename: kind + '.' + extension });
@@ -70,11 +73,16 @@ function row(n) { return { conversation_id: id('conv', n), last_run_task_no: run
 test('detail markup keeps intent as plain text and allows clarification in the existing composer', () => {
   const source = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
   assert.match(source, /<text wx:if="\{\{intentSummary\}\}" class="hint">\{\{intentSummary\}\}<\/text>/);
-  assert.match(source, /placeholder="补充需求或继续修改…"/);
+  assert.match(source, /placeholder="给甲第AI助手发消息"/);
+  assert.match(source, /title="甲第AI助手"/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.json'))).navigationBarTitleText, '甲第AI助手');
+  assert.doesNotMatch(source, /甲地AI|日常模式|建筑模式/);
   assert.doesNotMatch(source, /intent\.(message|plan|target|constraints)/);
   assert.doesNotMatch(source, /projectMemory \|\| projectMemoryLoading \|\| projectMemoryError/);
-  assert.equal((source.match(/bindload="previewLoaded"/g) || []).length, 4);
-  assert.equal((source.match(/binderror="previewFailed"/g) || []).length, 5);
+  for (const image of source.match(/<image [^>]*data-kind="(?:artifact|document)"[^>]*>/g)) {
+    assert.match(image, /bindload="previewLoaded"/);
+    assert.match(image, /binderror="previewFailed"/);
+  }
 });
 
 function intent(plan = {}, decision = 'execute') {
@@ -85,7 +93,203 @@ function intent(plan = {}, decision = 'execute') {
       expected_count: 1, missing_inputs: [], question: 'INTERNAL_METADATA_MUST_NOT_BE_A_LABEL' }, plan) };
 }
 
+function wholeDesign() {
+  const output = i => ({ ...snapshot(i).artifacts[0], preview_url: 'https://example.invalid/full-' + i });
+  const items = [1, 2, 3, 4].map(i => ({ id: 'D1P' + i, kind: 'color_plan', floor: i + '层', label: i + '层彩平', status: 'completed', artifact: output(i) }));
+  for (let i = 1; i <= 23; i++) {
+    const room = i === 1 ? '接待区' : i === 2 ? '餐厅' : '房间' + i;
+    items.push({ id: 'D1P1R' + i, kind: 'room_render', label: '1层·' + room, floor: '1层', room, plan_id: 'D1P1',
+      box: { x: .1, y: .25, width: .2, height: .3 }, status: i === 1 ? 'completed' : i === 2 ? 'running' : 'pending',
+      ...(i === 1 ? { artifact: output(5) } : {}) });
+  }
+  return snapshot(5, { status: 'waiting_child_task', intent: intent({ domain: 'architecture', workflow: 'design_document', expected_output: 'pdf' }),
+    user_message: { content_text: '四层都做新宋式设计，每个房间出效果图，最后做成方案册。' }, assistant_message: { content_text: '' },
+    attachments: [{ attachment_id: att(1), file_name: '私宅平面图.pdf', file_kind: 'pdf', file_size: 512 }],
+    artifacts: [output(5)], design_progress: { items, completed: 5, total: 27 } });
+}
+
 for (const extension of ['ts', 'js']) {
+  test(`${extension}: an image revision highlights the source while keeping the original available`, async () => {
+    const h = harness('agentdetail', extension), source = wholeDesign();
+    const item = source.design_progress.items[1];
+    source.intent = intent({ workflow: 'image', action: 'revise', domain: 'architecture', source_artifact_id: art(2) });
+    source.source_artifact = item.artifact;
+    source.artifacts = [];
+    source.design_progress.items = source.design_progress.items.slice(0, 4);
+    source.design_progress.total = source.design_progress.completed = 4;
+    await ready(h, source);
+    assert.equal(h.page.data.designView.feature.id, item.id);
+    assert.equal(h.page.data.designRows[1].state, '修改中');
+    assert.match(h.page.data.designView.summary, /正在修改2层彩平/);
+    assert.equal(h.page.data.designView.completed, 4);
+    h.deliver({ ...source, status: 'cancelled' });
+    assert.doesNotMatch(h.page.data.designView.summary, /正在修改/);
+    assert.equal(h.page.data.designRows[1].state, '已出图');
+  });
+
+  test(`${extension}: an archived thumbnail and full plan of another batch renew from their original task`, async () => {
+    let count = 0;
+    const h = harness('agentdetail', extension, { getRun: () => {
+      const first = snapshot(1);
+      first.artifacts[0].preview_url = 'https://example.invalid/full-new-' + (++count);
+      first.artifacts[0].thumbnail_url = 'https://example.invalid/thumb-new-' + count;
+      return Promise.resolve(first);
+    } });
+    await ready(h); h.page.archiveTurn(); h.page.startRun(run(5)); h.deliver(wholeDesign());
+    const data = { task: run(1), kind: 'artifact', id: art(1) };
+    await h.page.previewFailed({ currentTarget: { dataset: { ...data, archived: true, url: 'https://example.invalid/thumb' } } });
+    assert.equal(h.page.data.turns[0].artifacts[0].thumbnail_url, 'https://example.invalid/thumb-new-1');
+    assert.equal(h.page.data.designView.feature.planURL, 'https://example.invalid/full-new-1');
+    await h.page.planFailed({ currentTarget: { dataset: { ...data, design: true, url: 'https://example.invalid/full-new-1' } } });
+    assert.equal(h.page.data.designView.feature.planURL, 'https://example.invalid/full-new-2');
+    assert.deepEqual(h.calls.getRun, [run(1), run(1)]);
+    assert.equal(h.calls.create.length, 0);
+  });
+  test(`${extension}: removing a newly uploaded file releases it, deselecting a prior file only drops the reference`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { intent: intent({}, 'clarify') }));
+    h.page.toggleAttachment({ currentTarget: { dataset: { id: att(1) } } });
+    assert.equal(h.calls.removed, undefined);
+    h.page.chooseFile({ currentTarget: { dataset: { kind: 'file' } } });
+    h.calls.input.onAttachment({ attachment_id: att(3), file_name: '额外资料.txt', file_kind: 'text', file_size: 100 });
+    await h.page.toggleAttachment({ currentTarget: { dataset: { id: att(3) } } });
+    assert.equal(h.calls.removed, att(3));
+    assert.deepEqual(plain(h.page.data.selectedAttachmentIDs), [att(2)]);
+  });
+  test(`${extension}: a queued plan must not silently attach its PDF to a later everyday question`, async () => {
+    const h = harness('agentdetail', extension), building = wholeDesign();
+    await ready(h, { ...building, status: 'queued', intent: undefined, artifacts: [], design_progress: undefined });
+    assert.deepEqual(plain(h.page.data.selectedAttachmentIDs), []);
+    h.deliver({ ...building, status: 'completed' });
+    h.page.onDraftInput({ detail: { value: '帮我写个周末邀请' } });
+    await h.page.submit();
+    assert.deepEqual(h.calls.create[0].attachment_ids, []);
+    h.deliver(snapshot(9, { attachments: [], artifacts: [], intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer') }));
+    assert.equal(h.page.data.designView, null);
+    assert.equal(h.page.data.isArchitecture, false);
+    assert.equal(h.page.data.compactReply, true);
+  });
+
+  test(`${extension}: explicit files survive refresh, loading always ends and copied replies keep their links`, async () => {
+    const h = harness('agentdetail', extension), building = wholeDesign();
+    await ready(h, { ...building, status: 'queued', intent: undefined, artifacts: [], design_progress: undefined });
+    h.page.toggleAttachment({ currentTarget: { dataset: { id: att(1) } } });
+    h.page.refreshChat();
+    assert.equal(h.page.data.refreshing, true);
+    h.deliver({ ...building, status: 'completed', assistant_message: { content_text: '参考[材料表](https://example.org/file)' } });
+    assert.equal(h.page.data.refreshing, false);
+    assert.deepEqual(plain(h.page.data.selectedAttachmentIDs), [att(1)]);
+    h.page.copyAnswer();
+    assert.ok(h.calls.clipboard.at(-1).includes('https://example.org/file'));
+    h.page.refreshChat();
+    h.calls.watchers.at(-1).options.onError({ recoverable: true, message: '网络异常' });
+    assert.equal(h.page.data.refreshing, false);
+    h.page.onDraftInput({ detail: { value: '参考这个文件' } }); await h.page.submit();
+    h.deliver(snapshot(9));
+    h.page.copyAnswer({ currentTarget: { dataset: { task: run(5) } } });
+    assert.ok(h.calls.clipboard.at(-1).includes('https://example.org/file'));
+  });
+  test(`${extension}: cross-batch progress, selection and same-page plan are anchored to the current intent`, async () => {
+    const h = harness('agentdetail', extension);
+    const design = wholeDesign();
+    await ready(h, design);
+    const { designView: view } = h.page.data;
+    assert.equal(view.total, 27);
+    assert.equal(view.completed, 5);
+    assert.deepEqual(plain(view.stages.map(row => row.value)), ['4 层', '4/4', '1/23']);
+    assert.match(view.summary, /餐厅/);
+    assert.equal(view.feature.label, '1层 · 接待区');
+    assert.equal(view.feature.planURL, 'https://example.invalid/full-1');
+    assert.equal(view.feature.boxStyle, 'left:10%;top:25%;width:20%;height:30%');
+    h.page.openLocator();
+    assert.equal(h.page.data.locatorOpen, true);
+    h.page.openDesignList();
+    assert.equal(h.page.data.locatorOpen, false);
+    assert.equal(h.page.data.designRows.length, 27);
+    h.page.chooseDesignItem({ currentTarget: { dataset: { id: 'D1P2' } } });
+    assert.equal(h.page.data.designView.feature.label, '2层彩平');
+    h.deliver(design);
+    assert.equal(h.page.data.designView.feature.label, '2层彩平', 'refresh must preserve an explicit choice');
+    h.page.openArtifact({ currentTarget: { dataset: { id: art(2) } } });
+    h.calls.actionSheets.at(-1).success({ tapIndex: 0 });
+    assert.equal(h.calls.previews.at(-1).current, 'https://example.invalid/full-2');
+    h.deliver({ ...design, intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer'), artifacts: [], status: 'completed' });
+    assert.equal(h.page.data.designView, null);
+    assert.equal(h.page.data.designRows.length, 0);
+    assert.equal(h.page.data.compactReply, true);
+  });
+
+  test(`${extension}: malformed locations, missing previews, stale plan and conflicting totals never invent a drawing`, async () => {
+    const h = harness('agentdetail', extension);
+    const design = wholeDesign(), items = design.design_progress.items;
+    items[4].box.width = 2;
+    await ready(h, design);
+    assert.equal(h.page.data.designView.feature.boxStyle, '');
+    items[4].plan_id = 'D1P2';
+    h.deliver(design);
+    assert.equal(h.page.data.designView.feature.planURL, '');
+    items[4].plan_id = 'D1P1';
+    items[0].artifact.preview_url = '';
+    items[0].artifact.thumbnail_url = '';
+    design.design_progress.plans = { D1P1: 'https://example.invalid/plan' };
+    h.deliver(design);
+    assert.equal(h.page.data.designView.feature.planURL, design.design_progress.plans.D1P1);
+    design.design_progress.completed = 27;
+    h.deliver(design);
+    assert.equal(h.page.data.designView, null);
+    assert.equal(h.page.data.artifacts.length, 1);
+  });
+
+  test(`${extension}: the composer appends dictated text, uploads on this conversation and never sends while busy`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, { ...wholeDesign(), status: 'completed' });
+    assert.deepEqual(plain(h.page.data.selectedAttachmentIDs), [], 'do not re-upload the previous design by default');
+    h.page.onDraftInput({ detail: { value: '请写' } });
+    h.page.toggleVoice();
+    assert.ok(h.calls.voice);
+    const input = h.calls.input;
+    assert.equal(input.conversationId, conv);
+    input.onState({ voiceStage: 'recording' });
+    await h.page.submit();
+    assert.equal(h.calls.create.length, 0);
+    input.onVoice('一句邀请');
+    input.onState({ voiceStage: 'idle' });
+    assert.equal(h.page.data.draft, '请写一句邀请');
+    h.page.chooseFile({ currentTarget: { dataset: { kind: 'file' } } });
+    assert.equal(h.calls.upload, 'file');
+    input.onState({ uploading: true });
+    await h.page.submit();
+    assert.equal(h.calls.create.length, 0);
+    input.onAttachment({ attachment_id: att(3), file_name: '读书会.txt', file_kind: 'text', file_size: 12 });
+    input.onState({ uploading: false });
+    h.deliver({ ...wholeDesign(), status: 'completed' });
+    await h.page.submit();
+    assert.deepEqual(h.calls.create[0].attachment_ids, [att(3)]);
+    assert.equal(h.calls.create[0].source_artifact_id, '');
+    assert.equal(h.calls.create[0].prompt, '请写一句邀请');
+    assert.ok(h.calls.destroyed);
+    assert.equal(input.isCurrent(), false);
+    assert.equal(h.page.data.intentAttachments.length, 0);
+  });
+
+  test(`${extension}: reply tools operate on their own turn, account changes clear the old conversation`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { assistant_message: { content_text: '旧回复' } }));
+    h.page.onDraftInput({ detail: { value: '聊点别的' } }); await h.page.submit();
+    h.deliver(snapshot(9, { assistant_message: { content_text: '新回复' } }));
+    const older = { currentTarget: { dataset: { task: run(1), value: 'up' } } };
+    h.page.copyAnswer(older);
+    assert.equal(h.calls.clipboard.at(-1), '旧回复');
+    h.page.rateAnswer(older);
+    assert.equal(h.page.data.turns[0].rating, 'up');
+    assert.equal(h.page.data.rating, '');
+    h.storage.set('token', 'token-2'); h.storage.set('userInfo', { id: 2, token: 'token-2' }); h.page.onShow();
+    assert.equal(h.page.data.turns.length, 0);
+    assert.equal(h.page.data.answerHtml, '');
+    assert.equal(h.page.data.designView, null);
+    h.page.copyAnswer(older);
+    assert.equal(h.calls.clipboard.length, 1);
+  });
 
   test(`${extension}: daily replies remain conversational, while architectural advice keeps its domain`, async () => {
     const h = harness('agentdetail', extension);
@@ -816,6 +1020,27 @@ for (const extension of ['ts', 'js']) {
 }
 
 const wcc = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+test('compiled assistant keeps content behind the profile gate and switches from live design to everyday replies', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file);
+  const h = harness('agentdetail', 'js');
+  const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
+  await ready(h, wholeDesign());
+  const guarded = render({ ...h.page.data, __profileAccessMounted: false });
+  assert.equal(guarded.children.length, 1);
+  assert.equal(guarded.children[0].attr.id, 'profileAccessGuard');
+  for (const label of ['甲第AI助手', '整套出图', '5/27', '1/23', '平面定位', '取消任务', '生成空间效果图', '给甲第AI助手发消息']) assert.ok(screen().includes(label), label);
+  h.page.openLocator(); assert.match(screen(), /红框标出/);
+  h.page.openDesignList(); assert.match(screen(), /出图清单/);
+  h.page.startRun(run(9));
+  h.deliver(snapshot(9, { user_message: { content_text: '周六的活动改成三点' }, attachments: [], artifacts: [],
+    intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer') }));
+  assert.doesNotMatch(screen(), /整套出图|平面定位|出图清单|生成空间效果图|取消任务|工作流/);
+  for (const label of ['复制回复', '朗读回复', '有帮助', '没帮助', '语音输入']) assert.ok(screen().includes(label), label);
+});
+
 test('compiled detail shows text without a ledger and keeps recovery actions outside collapsed steps', { skip: !fs.existsSync(wcc) }, async () => {
   const file = './pages/agentdetail/agentdetail.wxml';
   const context = vm.createContext({ window: {}, console });
