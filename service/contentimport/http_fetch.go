@@ -41,6 +41,8 @@ func (m MediaFile) Remove() error {
 const (
 	maxXHSPageBytes        = 4 << 20
 	xhsPublicPageUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
+	projectCOSHost         = "jiadilingguangcos-1393500756.cos.ap-chongqing.myqcloud.com"
+	projectCDNHost         = "static.jiadilingguang.com"
 )
 
 func NewHTTPFetcher() *HTTPFetcher {
@@ -149,6 +151,7 @@ func allowedImportURL(platform Platform, raw string, article bool) (*url.URL, er
 	if err != nil || u.User != nil || len(raw) > 16384 || u.Fragment != "" || u.Port() != "" && u.Port() != "443" || u.Scheme != "https" && u.Scheme != "http" {
 		return nil, fail("media_host_not_allowed")
 	}
+	host := strings.ToLower(u.Hostname())
 	if article {
 		if platform == Xiaohongshu {
 			if !validXHSPageURL(u.String()) {
@@ -157,11 +160,11 @@ func allowedImportURL(platform Platform, raw string, article bool) (*url.URL, er
 		} else if platform != WechatArticle || u.Hostname() != "mp.weixin.qq.com" {
 			return nil, fail("media_host_not_allowed")
 		}
-	} else if platform == "square_template" {
-		switch strings.ToLower(u.Hostname()) {
-		case "static.jiadilingguang.com", "jiadilingguangcos-1393500756.cos.ap-chongqing.myqcloud.com":
-		default:
-			return nil, fail("media_host_not_allowed")
+	} else if (platform == "square_template" || platform == "ai_generation") && (host == projectCOSHost || host == projectCDNHost) {
+		// COS 在云主机上可能解析到链路本地地址。只在下载时切换到自有 CDN，
+		// 不改变草稿和素材的去重标识，也不改写可能签入 Host 的带参地址。
+		if host == projectCOSHost && u.RawQuery == "" && !u.ForceQuery {
+			u.Host = projectCDNHost
 		}
 	} else {
 		domains := map[Platform][]string{
@@ -176,7 +179,6 @@ func allowedImportURL(platform Platform, raw string, article bool) (*url.URL, er
 			// 拨号层公网实 IP 校验仍然全程生效。真实供应商域随任务样例补全。
 			"ai_generation": {"byteimg.com", "ibytedtos.com", "douyinpic.com", "bytecdn.cn", "myqcloud.com", "volces.com", "volcengine.com", "aigccloud.com"},
 		}
-		host := strings.ToLower(u.Hostname())
 		allowed := false
 		for _, domain := range domains[platform] {
 			if host == domain || strings.HasSuffix(host, "."+domain) {
@@ -221,8 +223,12 @@ func (f *HTTPFetcher) fetchInto(ctx context.Context, platform Platform, raw stri
 			req.URL.User == nil && strings.HasPrefix(req.URL.EscapedPath(), "/404/") {
 			return fail("source_unavailable")
 		}
-		_, err := allowedImportURL(platform, req.URL.String(), article)
-		return err
+		target, err := allowedImportURL(platform, req.URL.String(), article)
+		if err != nil {
+			return err
+		}
+		req.URL = target
+		return nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
