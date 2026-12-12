@@ -367,3 +367,44 @@ func TestJoiningLaterDoesNotRelabelCustomerCardsAsColleague(t *testing.T) {
 		}
 	}
 }
+
+func TestVisitSameNicknameStaysSeparateAfterDeletionAtOriginalSnapshot(t *testing.T) {
+	ctx := t.Context()
+	s, rows, scope, now := visitsFixture(t)
+	scope.Actor = 100
+	s.ResolveVisitorProfiles = func(context.Context, []int64) (map[int64]VisitorProfile, error) {
+		return map[int64]VisitorProfile{1: {Nickname: "王女士"}, 2: {Nickname: "王女士"}}, nil
+	}
+	visitPV(rows, "first-open", "one", "u:1", "first-session", "content1", "", now.Add(-time.Minute), 1000)
+	visitPV(rows, "second-open", "one", "u:2", "second-session", "content2", "", now.Add(-2*time.Minute), 1000)
+	filter := Filter{Search: "王女士", AsOf: now, Limit: 20}
+	for _, read := range []func(context.Context, Scope, int64, Filter) (List, error){s.MyVisitFeed, s.MyVisitors} {
+		got, err := read(ctx, scope, scope.Actor, filter)
+		if err != nil || got.Identified != 2 || got.ViewCount != 2 {
+			t.Fatalf("namesakes: people=%d views=%d err=%v", got.Identified, got.ViewCount, err)
+		}
+	}
+	for key, want := range map[string]string{"u:1": "first-open", "u:2": "second-open"} {
+		detail, err := s.MyVisitorEntries(ctx, scope, scope.Actor, Filter{Visitor: key, AsOf: now})
+		if err != nil || len(detail.Items) != 1 || detail.Items[0].View != want {
+			t.Fatalf("detail for %s includes another account: %+v, %v", key, detail.Items, err)
+		}
+	}
+	deletedAt := now.Add(time.Second)
+	s.Now = func() time.Time { return deletedAt }
+	if err := rows.Put(record("deletion", "u:1", "one", deletedAt, map[string]any{"deleted_at": deletedAt})); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []Filter{filter, {RecentOnly: true, AsOf: now}} {
+		list, err := s.MyVisitFeed(ctx, scope, scope.Actor, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if items := myVisitFeedItems(t, list); len(items) != 1 || items[0].Visitor.Key != "u:2" || items[0].View != "second-open" {
+			t.Fatalf("stale snapshot leaked deleted visitor: %+v", items)
+		}
+	}
+	if _, err := s.MyVisitorEntries(ctx, scope, scope.Actor, Filter{Visitor: "u:1", AsOf: now}); trackingErrorStatus(err) != 404 {
+		t.Fatalf("deleted visitor should be unavailable at old snapshot: %v", err)
+	}
+}
