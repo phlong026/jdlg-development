@@ -225,6 +225,8 @@ type Draft struct {
 	ContentOrigin string `json:"-"`
 }
 type Share struct {
+	issuedAt time.Time // Server creation time, attached only on workbench reads.
+
 	Channel   string `json:"channel,omitempty"`
 	Prepared  bool   `json:"prepared,omitempty"`
 	ID        string `json:"share_id"`
@@ -366,6 +368,9 @@ type Snapshot struct {
 	Metric string    `json:"metric_version"`
 }
 type List struct {
+	ForwardingToday     []DailyForwarding `json:"forwarding_today,omitempty"`
+	ForwardingCustomers int               `json:"forwarding_customers,omitempty"`
+
 	ProjectOnlyCount           int    `json:"project_only_count,omitempty"`
 	ViewCount                  int    `json:"view_count,omitempty"`
 	CollectionVersions         []int  `json:"collection_versions,omitempty"`

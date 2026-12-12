@@ -25,6 +25,19 @@
    <view wx:if="{{customerBreakdown}}" class="list-caption">{{customerBreakdown}}</view>
    <view wx:elif="{{customerChannel && !contentFilter}}" class="list-caption">已按公开内容来源筛选，不含专属项目</view>
    <view wx:if="{{eventsTruncated || projectActivitiesTruncated}}" class="partial-results"><text wx:if="{{eventsTruncated}}">仅统计了部分阅读记录，意向判断依据也可能不全。</text><text wx:if="{{projectActivitiesTruncated}}">项目查看仅显示最近 100 条。</text><button bindtap="narrowDates">缩短日期核对</button></view>
+   <view wx:if="{{forwardingToday.length}}" class="daily-forward">
+    <view class="daily-heading">
+     <text>今日传播动态 · {{forwardingCustomers}} 位分享人</text>
+     <view wx:if="{{forwardingToday.length > 1}}" class="daily-more" role="button" aria-expanded="{{forwardingExpanded}}" bindtap="toggleForwardingToday">{{forwardingExpanded ? '收起' : '展开'}} ›</view>
+    </view>
+    <block wx:for="{{forwardingToday}}" wx:key="visitor_key">
+     <view wx:if="{{index === 0 || forwardingExpanded}}" class="daily-row" role="button" data-index="{{index}}" bindtap="openForwarding" aria-label="{{item.nickname + item.result + '，查看传播明细'}}">
+      <view class="daily-copy"><view class="daily-issuer"><text>{{item.nickname}}</text><text class="daily-time">{{item.time}}</text></view><text>{{item.result}}</text></view>
+      <text class="chevron">›</text>
+     </view>
+    </block>
+    <view wx:if="{{forwardingExpanded && forwardingCustomers > forwardingToday.length}}" class="daily-time">仅显示最近 {{forwardingToday.length}} 位，其他客户可在详情查看。</view>
+   </view>
    <block wx:if="{{customerViewMode === 'visits'}}">
     <view class="state" wx:if="{{customerVisitLoading}}" role="status">正在加载查看记录…</view><view class="state" wx:elif="{{customerVisitError}}"><text>{{customerVisitError}}</text><button class="primary" bindtap="reloadCustomerVisits">重试</button></view><view class="state" wx:elif="{{!customerVisits.length}}">{{eventsTruncated || projectActivitiesTruncated ? '当前部分记录中未找到查看记录' : '近段时间还没有客户查看记录'}}</view>
     <block wx:else>

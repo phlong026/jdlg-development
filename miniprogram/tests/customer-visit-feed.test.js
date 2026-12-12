@@ -476,3 +476,45 @@ test('按人和按次保留渠道、按整份快照显示人数并区分两类�
  assert.equal(page.data.customerBreakdown,'');
  page.clearAuthorizedData();assert.equal(page.data.customerSummary,'');
 });
+
+test('今日传播按客户合并，两种列表都带上时间快照和来源，换账号、无权及截断时不显示', async () => {
+ const daily = [
+  {visitor_key:'u:77',nickname:'王先生',identified_count:2,anonymous_count:1,view_count:5,last_view:'2026-12-12T08:10:00Z'},
+  {visitor_key:'u:88',nickname:'郭女士',identified_count:1,view_count:2,last_view:'2026-12-12T06:00:00Z'},
+ ];
+ const response = {items:[],as_of:'2026-12-12T08:15:00Z',forwarding_today:daily,forwarding_customers:2};
+ for(const mode of ['visits','people']){
+  const {page,navigation,setToken}=runtime([],{listMyVisits:async()=>response,listMyVisitors:async()=>response});
+  page.onLoad({view_mode:mode,content_id:'c-1',content_version:'3',route_key:'pages/contentreader/contentreader'});
+  page._token='login-token';
+  page.setData({customerChannel:'app_message'});
+  if(mode==='people') await page.loadCustomers(true);
+  else await page.loadCustomerVisits(true);
+  assert.equal(page.data.forwardingCustomers,2);
+  assert.equal(page.data.forwardingToday[0].time,'16:10');
+  assert.equal(page.data.forwardingToday[0].result,'带来 2 个账号、1 个匿名访客，查看 5 次');
+  assert.equal(page.data.forwardingExpanded,false);
+  page.toggleForwardingToday();
+  assert.equal(page.data.forwardingExpanded,true);
+  const click={currentTarget:{dataset:{index:1}}};
+  page.openForwarding(click);
+  assert.equal(navigation.length,1);
+  const params=new URLSearchParams(navigation[0].split('?')[1]);
+  assert.equal(params.get('visitor'),'u:88');
+  assert.equal(params.get('focus'),'forwarding');
+  assert.equal(params.get('as_of'),response.as_of);
+  assert.equal(params.get('channel'),'app_message');
+  assert.equal(params.get('content_id'),'c-1');
+  assert.equal(params.get('content_version'),'3');
+  setToken('another');
+  page.openForwarding(click);
+  assert.equal(navigation.length,1);
+  page.acceptShareWindow({...response,events_truncated:true});
+  assert.equal(page.data.forwardingToday.length,0);
+  page.acceptShareWindow(response);
+  page.authorizationFailure({statusCode:403});
+  assert.equal(page.data.forwardingToday.length,0);
+  assert.equal(page.data.forwardingExpanded,false);
+ }
+ assert.match(fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8'),/今日传播动态/);
+});

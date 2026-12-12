@@ -218,11 +218,11 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 		}
 		// Count people across the filtered snapshot before pagination. A
 		// public and a project view by the same account still count once.
-		seen := map[string]bool{}
+		visible := map[string]string{}
 		for i := range items {
 			v := items[i].Visitor
-			if !seen[v.Key] {
-				seen[v.Key] = true
+			if _, exists := visible[v.Key]; !exists {
+				visible[v.Key] = v.Nickname
 				if v.State == "identified" {
 					out.Identified++
 					if display.visitors[v.Key] == nil {
@@ -232,6 +232,9 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 					out.Anonymous++
 				}
 			}
+		}
+		if businessDay(s.Now()).Equal(businessDay(f.AsOf)) {
+			out.dailyForwarding(scope, f, events, shareIndex, display, visible)
 		}
 		out.ViewCount = len(items)
 		page := items[start:end]

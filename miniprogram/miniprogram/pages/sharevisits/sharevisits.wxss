@@ -59,3 +59,13 @@ button{margin:0;color:inherit}button::after{border:0}
 .customer-order{display:flex;gap:6rpx;align-items:center;color:#875a30;padding:8rpx 0}
 .partial-results{padding:16rpx 20rpx;margin-bottom:20rpx;border-radius:12rpx;background:#fff0d8;color:#704519;font-size:26rpx;line-height:1.6}
 .partial-results button{display:inline-block;vertical-align:middle;margin:0 0 0 10rpx;padding:0 8rpx;width:auto;font-size:25rpx;color:#794412;text-decoration:underline;background:transparent;line-height:1.8}
+
+.daily-forward{margin:12rpx 0 20rpx;padding:8rpx 24rpx 12rpx;background:#fcf2e2;border:1rpx solid #ead9c2;border-radius:18rpx;color:#604020}
+.daily-heading,.daily-row,.daily-issuer{display:flex;align-items:center;justify-content:space-between;gap:16rpx}
+.daily-heading{font-size:28rpx;line-height:1.4;font-weight:600;min-height:60rpx}
+.daily-more{flex:none;padding:14rpx 0;font-size:26rpx;color:#905722;font-weight:500}
+.daily-row{border-top:1rpx solid #ebddc9;padding:14rpx 0 10rpx}
+.daily-copy{min-width:0;flex:1;line-height:1.5;font-size:26rpx}
+.daily-issuer{justify-content:flex-start;font-size:29rpx;font-weight:600;color:#382811}
+.daily-issuer>text:first-child{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.daily-time{flex:none;font-size:24rpx;color:#776047;font-weight:400}

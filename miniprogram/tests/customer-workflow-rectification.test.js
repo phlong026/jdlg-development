@@ -279,3 +279,32 @@ test('分享记录原生编译后显示实图和真实访客指标，左滑项�
  assert.match(tree,/share-card-swiped/);
  assert.match(tree,/confirmShareDelete/);
 });
+
+test('客户传播原生页面仅在授权下显示，原卡共用与新卡传播分栏展示', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+  const list = {
+    __profileAccessMounted: true, activeTab: 'customers', customerViewMode: 'visits',
+    forwardingCustomers: 2, customerVisits: [], forwardingToday: [
+      { visitor_key: 'u:77', nickname: '王先生', time: '16:20', result: '带来 1 个账号，查看 3 次' },
+      { visitor_key: 'u:88', nickname: '刘女士', time: '12:30', result: '带来 1 个匿名访客，查看 1 次' },
+    ],
+  };
+  const collapsed = compiledWXML('sharevisits', list);
+  assert.match(collapsed, /今日传播动态.*王先生.*带来 1 个账号，查看 3 次/);
+  assert.doesNotMatch(collapsed, /刘女士/);
+  assert.match(compiledWXML('sharevisits', { ...list, forwardingExpanded: true }), /刘女士/);
+  assert.doesNotMatch(compiledWXML('sharevisits', { ...list, authorization: { allowed: false } }), /王先生|今日传播/);
+  const detail = {
+    __profileAccessMounted: true, mode: 'customer', forwardingExpanded: true,
+    customerHasPublicViews: true, customerViews: 1, customerDuration: '8秒', customerContents: 1, entries: [],
+    relatedProjects: [], projectActivities: [], forwarding: {
+      initiated: 1, visitors: 1, views: 3, first: 1, sameCardOthers: 2, cardCount: 1, breakdown: '账号 1 · 匿名 0',
+      recent: [{ index: 0, title: '庭院方案 · V2', source: '朋友圈 · 今天发起', result: '1 个访客 · 查看 3 次' }],
+    },
+  };
+  const tree = compiledWXML('visitdetail', detail);
+  assert.match(tree, /客户传播情况.*发起分享.*带来访客.*带来查看/);
+  assert.match(tree, /另有 2 个访客打开过相同原卡/);
+  assert.match(tree, /庭院方案 · V2.*朋友圈.*1 个访客 · 查看 3 次/);
+  assert.doesNotMatch(compiledWXML('visitdetail', { ...detail, forwardingExpanded: false }), /庭院方案/);
+  assert.doesNotMatch(compiledWXML('visitdetail', { ...detail, denied: true }), /客户传播情况|庭院方案/);
+});

@@ -105,3 +105,48 @@ test('客户详情仅为仍发布的工作台素材开放预览，并显示模�
  assert.equal(page.data.entries[1].can_manage_preview,true);
  assert.equal(page.data.entries[2].cover,cover);
 });
+
+test('传播明细区分已发起、只核实打开、匿名访客和本期首次，保持本人浏览不变', async () => {
+ const summary = {
+  initiated:1,identified_count:2,anonymous_count:1,view_count:5,first_accounts:1,card_count:2,
+  recent:[
+   {title:'一层庭院',version:3,channel:'timeline',visitor_count:3,view_count:5,last_view:'2026-12-12T08:00:00Z'},
+   {title:'二层庭院',version:2,channel:'app_message',initiated_at:'2026-12-12T06:00:00Z',visitor_count:0,view_count:0},
+  ],
+ };
+ let response={visitor_key:'u:77',identity_state:'identified',page_views:2,visible_ms:7000,content_count:1,items:[],forwarding:summary};
+ const page=loadPage({visitor:'u:77',focus:'forwarding'},{listMyVisitorEntries:async()=>response});
+ const show=async()=>{page.onShow();await new Promise(resolve=>setImmediate(resolve))};
+ await show();
+ assert.equal(page.data.customerViews,2);
+ assert.equal(page.data.customerContents,1);
+ assert.equal(page.data.customerDuration,'7秒');
+ assert.equal(page.data.forwardingExpanded,true);
+ const report=page.data.forwarding;
+ assert.equal(report.initiated,1);
+ assert.equal(report.visitors,3);
+ assert.equal(report.first,1);
+ assert.equal(report.views,5);
+ assert.equal(report.breakdown,'账号 2 · 匿名 1');
+ assert.equal(report.recent[0].title,'一层庭院 · V3');
+ assert.match(report.recent[0].source,/朋友圈.*仅核实到打开记录/);
+ assert.match(report.recent[1].source,/微信好友或群聊.*发起/);
+ assert.match(report.recent[1].result,/暂未记录/);
+ page.toggleForwarding();
+ assert.equal(page.data.forwardingExpanded,false);
+ page.onHide();
+ assert.equal(page.data.forwarding,null);
+ response={...response,forwarding:{...summary,partial:true}};
+ await show();
+ assert.equal(page.data.forwarding.partial,true);
+ assert.equal(page.data.forwarding.first,0);
+ response={...response,forwarding:undefined};
+ await show();
+ assert.equal(page.data.forwarding,null);
+ response={...response,identity_state:'deleted',forwarding:summary};
+ await show();
+ assert.equal(page.data.forwarding,null);
+ const template=fs.readFileSync(path.join(root,'visitdetail.wxml'),'utf8');
+ assert.match(template,/客户传播情况/);
+ assert.match(template,/微信原卡转发无法识别中间人/);
+});

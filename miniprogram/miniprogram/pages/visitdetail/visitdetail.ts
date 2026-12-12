@@ -24,6 +24,29 @@ function compactTime(value) {
   return (days === 0 ? '今天 ' : days === 1 ? '昨天 ' : two(date.getMonth() + 1) + '-' + two(date.getDate()) + ' ') + clock;
 }
 
+function forwardingSummary(raw, incomplete) {
+  if (!raw) return null;
+  const count = n => Number.isSafeInteger(n) && n > 0 ? n : 0;
+  const identified = count(raw.identified_count), anonymous = count(raw.anonymous_count);
+  const partial = incomplete || raw.partial === true;
+  const recent = (Array.isArray(raw.recent) ? raw.recent : []).slice(0, 5).map((card, index) => {
+    const channel = card.channel === 'timeline' ? '朋友圈' : card.channel === 'app_message' ? '微信好友或群聊' : '分享卡';
+    const version = count(card.version) ? ' · V' + card.version : '';
+    return {
+      index, title: (card.title && !String(card.title).startsWith('pages/') ? card.title : '分享内容') + version,
+      source: channel + ' · ' + (card.initiated_at ? compactTime(card.initiated_at) + ' 发起' : '仅核实到打开记录'),
+      result: count(card.view_count) > 0 ? count(card.visitor_count) + ' 个访客 · 查看 ' + card.view_count + ' 次' : '暂未记录到其他访客打开',
+      last: card.last_view ? '最近查看 ' + compactTime(card.last_view) : '',
+    };
+  });
+  return {
+    initiated: count(raw.initiated), visitors: identified + anonymous, views: count(raw.view_count),
+    breakdown: '账号 ' + identified + ' · 匿名 ' + anonymous,
+    first: partial ? 0 : Math.min(count(raw.first_accounts), identified),
+    partial, recent, cardCount: count(raw.card_count), sameCardOthers: partial ? 0 : count(raw.same_card_others),
+  };
+}
+
 function projectActivityPresentation(item) {
   const namedVersion = !!item.version_id || Number(item.revision || 0) > 0;
   const kindText = item.kind === 'note_view' ? (item.view_source === 'project' ? '项目内查看' : item.view_source === 'share' ? '分享卡查看' : item.view_source === 'package' ? (namedVersion ? '资料包内方案' : '资料包目录') : namedVersion ? '打开方案' : '打开资料包') : ({ note_open: '发送阅读回执', note_feedback: '提交反馈', note_confirm: '确认方案', project_linked: '已关联项目' })[item.kind] || '项目动态';
@@ -34,11 +57,12 @@ function projectActivityPresentation(item) {
 }
 
 Page({
-  data: { mode: 'share', visitor: '', id: '', title: '分享访问详情', loading: true, loadingMore: false, error: '', denied: false, loginRequired: false, items: [], entries: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, intent_level: '', visitor_name: '', customerViews: 0, customerContents: 0, customerDuration: '0秒', customerHasPublicViews: false, customerMetricsText: '', canConvertLead: false, leadBusy: false, leadID: 0, leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], visibleProjectActivities: [], projectActivitiesExpanded: false, projectActivityCount: 0, contentTitle: '', customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [] },
+  data: { mode: 'share', visitor: '', id: '', title: '分享访问详情', loading: true, loadingMore: false, error: '', denied: false, loginRequired: false, items: [], entries: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, intent_level: '', visitor_name: '', customerViews: 0, customerContents: 0, forwarding: null, forwardingExpanded: false, customerDuration: '0秒', customerHasPublicViews: false, customerMetricsText: '', canConvertLead: false, leadBusy: false, leadID: 0, leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], visibleProjectActivities: [], projectActivitiesExpanded: false, projectActivityCount: 0, contentTitle: '', customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [] },
   onLoad(options) {
     const visitorKey = routeValue(options.visitor);
     const id = routeValue(options.id || options.share_id);
     this._visitor = visitorKey;
+    this._focusForwarding = options.focus === 'forwarding';
     this._entryFilters = {};
     this._rollingDays = [0, 3, 7, 30][Number(options.range_index)];
     if (['app_message', 'timeline', 'unknown', 'direct', 'code_link'].includes(options.channel)) this._entryFilters.channel = options.channel;
@@ -73,12 +97,12 @@ Page({
     const token = String(wx.getStorageSync('token') || '');
     if (this._token && this._token !== token) this._entryCoverContext = null;
     this._token = token; this._epoch = (this._epoch || 0) + 1; this._morePending = false;
-    this.setData({ visitor_name: '', canConvertLead: false, leadBusy: false, customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [], leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], projectActivityCount: 0, customerHasPublicViews: false, customerMetricsText: '', items: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, error: '', denied: false, loginRequired: !token, loading: !!token, loadingMore: false });
+    this.setData({ forwarding: null, forwardingExpanded: false, visitor_name: '', canConvertLead: false, leadBusy: false, customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [], leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], projectActivityCount: 0, customerHasPublicViews: false, customerMetricsText: '', items: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, error: '', denied: false, loginRequired: !token, loading: !!token, loadingMore: false });
     if (this._mode === 'customer' && !this._visitor) { this.setData({ loading: false, error: '缺少访客标识' }); return; }
     if (this._mode === 'share' && !this.data.id) { this.setData({ loading: false, error: '缺少分享记录标识' }); return; }
     if (token) this.load(true, this._epoch);
   },
-  onHide() { this._contextAlive = false; this._epoch = (this._epoch || 0) + 1; },
+  onHide() { this.setData({ forwarding: null, forwardingExpanded: false }); this._contextAlive = false; this._epoch = (this._epoch || 0) + 1; },
   onUnload() { this.onHide(); this._entryCoverContext = null; },
   withEntryCover(entry) {
     if (entry.cover || entry.status !== 'published') return entry;
@@ -130,7 +154,7 @@ Page({
     if (this._mode !== 'customer' || !this._visitor) return;
     if (!reset && (this._morePending || !this.data.next_cursor)) return;
     const epoch = suppliedEpoch || (this._epoch = (this._epoch || 0) + 1);
-    if (reset) this.setData({ loading: true, error: '', denied: false, contactLabel: '', canConvertLead: false, entries: [], next_cursor: '', as_of: '' });
+    if (reset) this.setData({ loading: true, error: '', denied: false, contactLabel: '', forwarding: null, canConvertLead: false, entries: [], next_cursor: '', as_of: '' });
     else this.setData({ loadingMore: true });
     try {
       const query = { limit: 50, ...(this._entryFilters || {}), as_of: this.data.as_of || (this._entryFilters || {}).as_of };
@@ -170,6 +194,9 @@ Page({
       const customerViews = Number(detail.page_views || info.page_views || 0);
       this.setData({
         entries, visibleEntries: this.data.entriesExpanded ? entries : entries.slice(0, 2),
+        forwarding: info.visitor_key === this._visitor && info.identity_state === 'identified' && identity.identity_state === 'identified'
+          ? forwardingSummary(detail.forwarding, detail.events_truncated === true) : null,
+        forwardingExpanded: reset ? this._focusForwarding : this.data.forwardingExpanded,
         customerAvatar: identity.avatar, customerIdentityLabel: identity.identity_label, contactLabel, canLinkProject: identity.identity_state === 'identified', relatedProjects: Array.from(projects.values()),
         next_cursor: detail.next_cursor || '',
         as_of: detail.as_of || this.data.as_of,
@@ -194,7 +221,7 @@ Page({
       });
       void this.loadEntryCovers(rows, epoch);
     } catch (error) {
-      if (this.current(epoch)) this.setData({ error: error.message || '客户浏览明细加载失败', contactLabel: '', canConvertLead: false, denied: error.statusCode === 403 || error.statusCode === 404, loginRequired: error.statusCode === 401, loading: false, loadingMore: false });
+      if (this.current(epoch)) this.setData({ error: error.message || '客户浏览明细加载失败', forwarding: null, contactLabel: '', canConvertLead: false, denied: error.statusCode === 403 || error.statusCode === 404, loginRequired: error.statusCode === 401, loading: false, loadingMore: false });
     } finally { if (this.current(epoch)) this.setData({ loading: false, loadingMore: false }); }
   },
   async loadEntryCovers(rows, epoch) {
@@ -235,6 +262,9 @@ Page({
   showCustomerIdentity() {
     const intent = ({ high: '高意向', medium: '中意向', low: '低意向', unknown: '待判断' })[this.data.intent_level] || '待判断';
     wx.showModal({ title: this.data.customerIdentityLabel, content: '系统意向：' + intent + '。意向仅作参考，需结合实际沟通判断。', showCancel: false });
+  },
+  toggleForwarding() {
+    if (this.data.forwarding && this.current(this._epoch)) this.setData({ forwardingExpanded: !this.data.forwardingExpanded });
   },
   toggleEntries() {
     const expanded = !this.data.entriesExpanded;

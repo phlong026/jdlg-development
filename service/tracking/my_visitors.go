@@ -91,6 +91,7 @@ type MyContentStat struct {
 // MyVisitorDetail is the drill-down payload of one visitor: 页头（身份+意向+累计）
 // 与逐次明细一次返回，小程序访问详情页一次拉取即可渲染。
 type MyVisitorDetail struct {
+	Forwarding                 *CustomerForwarding         `json:"forwarding,omitempty"`
 	ProjectViews               int                         `json:"project_views"`
 	ProjectActivities          []MyProjectCustomerActivity `json:"project_activities"`
 	ProjectActivitiesTruncated bool                        `json:"project_activities_truncated,omitempty"`
@@ -628,6 +629,7 @@ func (s *Service) mySharesByIDs(ctx context.Context, scope Scope, actor int64, f
 				if err != nil {
 					return err
 				}
+				share.issuedAt = row.At
 				out = append(out, share)
 			}
 			return nil
@@ -1178,6 +1180,7 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 			return err
 		}
 		items := make([]MyVisitor, 0, len(dispAgg.visitors))
+		visible := map[string]string{}
 		for key, a := range dispAgg.visitors {
 			if f.Visitor != "" && key != f.Visitor {
 				continue
@@ -1206,8 +1209,12 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 			if a.views == 0 && a.projectViews > 0 && visitor.State == "identified" {
 				out.ProjectOnlyCount++
 			}
+			visible[key] = visitor.Nickname
 			out.ViewCount += a.views + a.projectViews
 			items = append(items, MyVisitor{ProjectViews: a.projectViews, ProjectActivityCount: len(projectActivities[key]), Visitor: visitor, First: a.first, ContentCount: len(a.contents), VideoWatch: a.watch, Progress: a.progress})
+		}
+		if businessDay(s.Now()).Equal(businessDay(f.AsOf)) {
+			out.dailyForwarding(scope, f, events, sharesByID(shares), dispAgg, visible)
 		}
 		sort.Slice(items, func(i, j int) bool {
 			a, b := items[i].Visitor, items[j].Visitor
@@ -1323,13 +1330,32 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		}
 		page := entries[start:end]
 		shareIndex := sharesByID(shares)
+		out.Forwarding, err = customerForwarding(r, scope, f, a, events, shareIndex, truncated)
+		if err != nil {
+			return err
+		}
 		targets := make([]Share, 0, len(page))
+		if out.Forwarding != nil {
+			for _, c := range out.Forwarding.Recent {
+				targets = append(targets, c.card)
+			}
+		}
 		for i := range page {
 			targets = visitMaterialTargets(targets, &page[i], shareIndex)
 		}
 		materials, err := s.myShareMaterials(ctx, r, effective, myVisitMaterialRows(targets, nil, Filter{}))
 		if err != nil {
 			return err
+		}
+		if out.Forwarding != nil {
+			for i := range out.Forwarding.Recent {
+				c := &out.Forwarding.Recent[i]
+				sh := c.card
+				c.Title = materials[sh.Route+"\x00"+contentKey(sh.Content, sh.Version)].Title
+				if strings.TrimSpace(c.Title) == "" {
+					c.Title = s.myRouteTitle(sh.Route)
+				}
+			}
 		}
 		for i := range page {
 			entry := &page[i]
