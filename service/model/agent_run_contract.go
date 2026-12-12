@@ -41,13 +41,16 @@ type AgentRunRecord struct {
 }
 
 type AgentRunCreateSpec struct {
-	Run               AgentRun
-	NewConversationNo string
-	Title             string
-	Request           AgentRunRequestMeta
-	ProjectContext    *AgentProjectContextBinding
-	MaxActivePerUser  int
-	MaxRunsPerUserDay int
+	// PrepareDesignBatch validates and freezes the chosen work under the
+	// conversation and task locks. It must not make external calls.
+	PrepareDesignBatch func(previous, run int64, raw []byte) ([]byte, *AgentIntentRecord, error)
+	Run                AgentRun
+	NewConversationNo  string
+	Title              string
+	Request            AgentRunRequestMeta
+	ProjectContext     *AgentProjectContextBinding
+	MaxActivePerUser   int
+	MaxRunsPerUserDay  int
 }
 
 // Only metadata and bounded completed conversation messages, never file bodies.

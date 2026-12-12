@@ -42,13 +42,13 @@ func runInitialInput(state *RunExecutionContext) ([]json.RawMessage, string, err
 		if message.Role != "user" && message.Role != "assistant" {
 			return nil, "", ErrRunContextInvalid
 		}
-		raw, err := json.Marshal(map[string]string{"type": "message", "role": message.Role, "content": message.Text})
+		raw, err := json.Marshal(map[string]string{"type": "message", "role": message.Role, "content": modelBatchText(message.Text)})
 		if err != nil {
 			return nil, "", ErrRunContextInvalid
 		}
 		input = append(input, raw)
 	}
-	text := state.Prompt
+	text := modelBatchText(state.Prompt)
 	if len(state.Attachments) > 0 {
 		type reference struct {
 			ID   string `json:"attachment_id"`

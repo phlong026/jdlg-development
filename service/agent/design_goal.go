@@ -86,6 +86,7 @@ type designGoal struct {
 	Selection        []string                             `json:"selection,omitempty"`
 	Review           []designCandidate                    `json:"review,omitempty"`
 	Included         []string                             `json:"included,omitempty"`
+	OrderedBatch     bool                                 `json:"ordered_batch,omitempty"`
 	BatchTargets     []string                             `json:"batch_targets,omitempty"`
 	PageAssets       map[string]model.AgentInternalObject `json:"page_assets,omitempty"`
 	PlanPreviews     []string                             `json:"plan_previews,omitempty"`
@@ -382,15 +383,17 @@ func (g *designGoal) refreshQuote(unit int64, style string, run int64) {
 	if code != g.Quote.Code {
 		changed := g.Quote.Code != ""
 		g.Quote = designQuote{Code: code, Unit: unit, IssuedRun: run}
-		g.BatchRun, g.Attempts, g.BatchTargets = 0, 0, nil
-		if len(g.Items) <= 3 && !changed && len(g.Review) == 0 {
+		g.BatchRun, g.Attempts, g.BatchTargets, g.OrderedBatch = 0, 0, nil, false
+		if len(g.Items) == 1 && !changed && len(g.Review) == 0 {
 			g.Quote.ApprovedRun = run
 			g.startBatch(run)
 		}
 	}
 }
 func (g *designGoal) authorize(input string, run int64, history []RunHistoryMessage) bool {
-	if g.Quote.Code == "" || run <= g.Quote.IssuedRun || run < g.BatchRun {
+	// After selective approval, a generic continuation cannot spend on
+	// the first three rooms the user explicitly left out.
+	if g.OrderedBatch || g.Quote.Code == "" || run <= g.Quote.IssuedRun || run < g.BatchRun {
 		return false
 	}
 	text := strings.TrimSpace(input)
@@ -419,7 +422,7 @@ func (g *designGoal) startBatch(run int64) {
 	if g.BatchRun == run {
 		return
 	}
-	g.BatchRun, g.Attempts, g.BatchTargets = run, 0, nil
+	g.BatchRun, g.Attempts, g.BatchTargets, g.OrderedBatch = run, 0, nil, false
 	for _, t := range g.Items {
 		if t.ArtifactID == "" && t.ExecutionID == "" {
 			g.BatchTargets = append(g.BatchTargets, t.ID)
@@ -457,6 +460,9 @@ func (g *designGoal) incompleteBatch(run int64) bool {
 func (g *designGoal) allowsDrawing(run int64) bool {
 	if g.Note != "" || g.Quote.ApprovedRun == 0 || g.BatchRun != run {
 		return false
+	}
+	if g.OrderedBatch {
+		return g.Attempts < 3 && g.nextOrderedTarget() != ""
 	}
 	used := 0
 	remaining := false
@@ -522,6 +528,7 @@ func (g *designGoal) statusText() string {
 	}
 	complete, floors, floorDone, rooms, roomDone := 0, 0, 0, 0, 0
 	var missing []string
+	unresolved := 0
 	for _, t := range g.Items {
 		if t.Kind == "color_plan" {
 			floors++
@@ -537,9 +544,21 @@ func (g *designGoal) statusText() string {
 		}
 		if t.ArtifactID != "" {
 			complete++
+		} else if t.ExecutionID != "" {
+			unresolved++
 		} else {
 			missing = append(missing, t.Label+"（"+t.ID+"）")
 		}
+	}
+	if unresolved > 0 || g.OrderedBatch && len(missing) > 0 {
+		text := fmt.Sprintf("已完成 %d/%d 张。", complete, len(g.Items))
+		if unresolved > 0 {
+			text += fmt.Sprintf("%d 张结果待核实，暂不重复生成。", unresolved)
+		}
+		if len(missing) > 0 {
+			text += fmt.Sprintf("还有 %d 张可安排，请在出图清单中选择下一批并确认费用。", len(missing))
+		}
+		return text
 	}
 	if g.Quote.Code != "" && g.Quote.ApprovedRun == 0 {
 		var order []string

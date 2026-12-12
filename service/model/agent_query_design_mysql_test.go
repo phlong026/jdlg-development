@@ -105,3 +105,40 @@ func TestAgentQueryMySQLDesignSourceRevocation(t *testing.T) {
 	agentQueryExec(t, db, "UPDATE agent_attachments SET deleted_at=NULL,user_id=2 WHERE attachment_no=?", attachment.AttachmentNo)
 	check(false)
 }
+
+func TestAgentMySQLTaskCenterIsOwnedBoundedAndLatestOnly(t *testing.T) {
+	db := agentDrawTestDB(t, true)
+	ctx := context.Background()
+	for _, stmt := range agentMigrationFileStatements(t, "agent_tools_v1_up.sql") {
+		agentQueryExec(t, db, stmt)
+	}
+	run := agentRunFixtureCreate(t, NewAgentRunModel(db), agentRunFixtureSpec(1))
+	q := NewAgentQueryModel(db)
+	goal := fmt.Sprintf(`{"design_version":%d,"last_run":%d,"intent":{"workflow":"room_render"},"items":[{"id":"D1P1R1"}]}`, run.Run.ID, run.Run.ID)
+	agentQueryExec(t, db, "INSERT INTO agent_tasks(user_id,conversation_id,goal_json) VALUES(1,?,?)", run.Run.ConversationID, goal)
+	page, err := q.ListOwnedConversations(ctx, 1, "", 10)
+	if err != nil || len(page.Items) != 1 || page.Items[0].LastRunID != run.Run.ID || string(page.Items[0].DesignGoal) != goal || page.Items[0].HasDocument {
+		t.Fatalf("invalid list or missing owned progress: %+v %v", page, err)
+	}
+	detail, err := q.OwnedConversationDetail(ctx, 1, run.ConversationNo, "", 2)
+	if err != nil || detail.Conversation.LastRunID != page.Items[0].LastRunID || string(detail.Conversation.DesignGoal) != goal {
+		t.Fatal("task center disagrees with detail", err)
+	}
+	other, err := q.ListOwnedConversations(ctx, 2, "", 10)
+	if err != nil || len(other.Items) != 0 {
+		t.Fatal("foreign task leaked")
+	}
+	agentRunFixtureComplete(t, db, run.Run.ID)
+	get := func(want bool) {
+		t.Helper()
+		snapshot, err := q.OwnedRunSnapshot(ctx, 1, run.Run.TaskNo)
+		if err != nil || snapshot.Run.IsCurrent != want {
+			t.Fatalf("current=%v want=%t err=%v", snapshot, want, err)
+		}
+	}
+	get(true)
+	spec := agentRunFixtureSpec(1)
+	spec.Request.RequestedConversationNo = run.ConversationNo
+	agentRunFixtureCreate(t, NewAgentRunModel(db), spec)
+	get(false)
+}

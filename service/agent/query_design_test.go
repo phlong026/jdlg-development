@@ -118,7 +118,11 @@ func TestAgentQueryDesignProgressDoesNotLeakOrInventCompletions(t *testing.T) {
 				if p == nil || p.Items[1].Box != nil {
 					t.Fatal("bad bounding box")
 				}
-			case "quote", "terminal":
+			case "terminal":
+				if p == nil || p.Items[2].Status != "unknown" {
+					t.Fatal("an unresolved child must not be retried")
+				}
+			case "quote":
 				if p == nil || p.Items[2].Status != "pending" {
 					t.Fatal("idle run marked drawing")
 				}

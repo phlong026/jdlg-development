@@ -227,6 +227,72 @@ func TestDesignProcessorQuoteDrawThreeAndResume(t *testing.T) {
 		t.Fatalf("unapproved quote: status=%s code=%s progress=%q goals=%d children=%d", r.Run.Status, r.Run.ErrorCode, quote, len(g.Items), len(children))
 	}
 	targets := []string{"D1P1", "D1P1R1", "D1P1R2", "D1P1R3"}
+	t.Run("手机端只按确认顺序执行两项，价格变更停止出图", func(t *testing.T) {
+		prior := children
+		defer func() { children = prior }()
+		receipt := g
+		receipt.PageAssets = nil
+		cmd := "按计划出图 " + receipt.batchToken() + " D1P1R3 D1P1"
+		for _, reprice := range []bool{true, false} {
+			children = map[string]*imageToolDrawFake{}
+			st := *tasks.state
+			var batch designGoal
+			goal, record, err := batch.prepareMobileBatch(cmd, 102, 103, st.Goal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Goal = goal
+			f := designTestTurn(t, registry, &taskStateFake{state: &st}, assets, 103, cmd)
+			f.editState(t, func(_ *model.AgentRunRecord, state *RunExecutionContext) {
+				for _, def := range registry.Definitions() {
+					state.Tools = append(state.Tools, RunToolDefinition{def.Name, def.Description, def.Parameters})
+				}
+				state.DesignVersion, state.RequestPurpose, state.Intent = batch.Version, runPurposeExecution, record
+			})
+			if reprice {
+				f.p.DesignPrice = func(context.Context, string) (int64, error) { return 7, nil }
+			}
+			f.responder.fn = func(_ context.Context, req ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
+				if req.IntentFormat || reprice || n > 2 || !slices.Contains(registryToolNames(req.Tools), "generate_image") {
+					t.Fatalf("unexpected model request %d repriced=%t", n, reprice)
+				}
+				var args map[string]any
+				if err := json.Unmarshal([]byte(imageToolTestArgs), &args); err != nil {
+					t.Fatal(err)
+				}
+				args["step_name"], args["purpose"] = "D1P1R3", "room_render"
+				if n == 2 {
+					args["step_name"], args["purpose"] = "D1P1", "color_plan"
+				}
+				args["generation_mode"], args["internal_references"] = "image_to_image", []model.AgentInternalObject{page.Reference}
+				raw, _ := json.Marshal(args)
+				return processorTestCallResult(n, "generate_image", string(raw)), nil
+			}
+			designTestRun(t, f)
+			rec, body, _ := f.repo.snapshot()
+			if !reprice {
+				if rec.Run.Status != model.AgentRunStatusRetryWaiting || len(children) != 1 || children["D1P1R3"] == nil || children["D1P1R3"].newTasks != 1 {
+					t.Fatalf("first child response loss not recovered: %s %v", rec.Run.Status, children)
+				}
+				designTestRun(t, f)
+				rec, body, _ = f.repo.snapshot()
+				if children["D1P1R3"].newTasks != 1 {
+					t.Fatal("duplicated first charge")
+				}
+			}
+			updated, err := loadDesignGoal(&st)
+			if err != nil || rec.Run.Status != model.AgentRunStatusCompleted || len(updated.Items) != 4 {
+				t.Fatalf("status=%s code=%s %v %s", rec.Run.Status, rec.Run.ErrorCode, err, body)
+			}
+			if reprice {
+				if len(children) != 0 || updated.Quote.ApprovedRun != 0 || updated.Quote.Unit != 7 {
+					t.Fatal("old payment consent used")
+				}
+			} else if len(children) != 2 || updated.Items[3].ArtifactID == "" || updated.Items[0].ArtifactID == "" || updated.Items[1].ArtifactID != "" || updated.Items[2].ArtifactID != "" || !strings.Contains(body, "2/4") {
+				t.Fatalf("scope lost: %d %s", len(children), body)
+			}
+		}
+	})
 	t.Run("尝试耗尽仍缺图时不能宣告交付", func(t *testing.T) {
 		st := *tasks.state
 		exhausted := g

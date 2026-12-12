@@ -12,10 +12,12 @@ import (
 // QueryDesignProgress counts only image deliveries. A proposal PDF is a
 // separate deliverable and an unavailable preview is not a failed drawing.
 type QueryDesignProgress struct {
-	Items     []QueryDesignItem `json:"items"`
-	Completed int               `json:"completed"`
-	Total     int               `json:"total"`
-	Plans     map[string]string `json:"plans,omitempty"`
+	BatchToken string            `json:"batch_token,omitempty"`
+	UnitStones int64             `json:"unit_stones"`
+	Items      []QueryDesignItem `json:"items"`
+	Completed  int               `json:"completed"`
+	Total      int               `json:"total"`
+	Plans      map[string]string `json:"plans,omitempty"`
 }
 
 type QueryDesignItem struct {
@@ -83,6 +85,12 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 		seen[t.ID], used[t.ArtifactID] = true, true
 		p.Items[i] = item
 	}
+	if run.IsCurrent && model.AgentRunTerminal(run.Status) {
+		p.BatchToken = g.batchToken()
+		if p.BatchToken != "" {
+			p.UnitStones = g.Quote.Unit
+		}
+	}
 	current := map[string]*QueryArtifactView{}
 	for i := range view.Artifacts {
 		a := &view.Artifacts[i]
@@ -103,6 +111,10 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 			if (run.Status == model.AgentRunStatusWaitingChildTask || run.Status == model.AgentRunStatusExecutingTool) && !run.CancelRequested &&
 				g.Quote.ApprovedRun > 0 && g.BatchRun == run.ID && t.RunID == run.ID && t.ExecutionID != "" && containsDesignID(g.BatchTargets, t.ID) {
 				item.Status = "running"
+			} else if model.AgentRunTerminal(run.Status) && t.ExecutionID != "" {
+				item.Status = "unknown"
+			} else if t.RunID > 0 && t.ExecutionID == "" {
+				item.Status = "failed"
 			}
 			continue
 		}

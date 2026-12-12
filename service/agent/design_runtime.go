@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -362,7 +363,17 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 		rows = append(rows, "待保存章节："+strings.Join(miss[:min(6, len(miss))], "、"))
 	}
 	n := 0
+	next := ""
+	if g.OrderedBatch && g.BatchRun == x.lease.claim.Run.ID {
+		next = g.nextOrderedTarget()
+		if next != "" {
+			rows[0] = "用户已确认本批范围和费用。按勾选顺序执行，其他项目暂缓。此次只生成当前交付项 " + next + "。"
+		}
+	}
 	for _, t := range g.Items {
+		if next != "" && t.ID != next {
+			continue
+		}
 		if x.state.RevisionTarget != "" {
 			if t.ID != x.state.RevisionTarget || t.ArtifactID != x.state.SourceArtifactID {
 				continue
@@ -507,7 +518,7 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 					if t.Editing || t.ArtifactID != in.SourceArtifactID {
 						return errDesignNotAllowed
 					}
-				} else if t.ArtifactID != "" || t.ExecutionID != "" || !g.allowsDrawing(run) || !containsDesignID(g.BatchTargets, t.ID) {
+				} else if t.ArtifactID != "" || t.ExecutionID != "" || !g.allowsDrawing(run) || !containsDesignID(g.BatchTargets, t.ID) || (g.OrderedBatch && g.nextOrderedTarget() != t.ID) {
 					return errDesignNotAllowed
 				}
 			}
@@ -603,6 +614,12 @@ func (x *runProcessorExecution) settleDesign(ctx context.Context, in ToolInvocat
 				// Only a verified terminal child (or an explicit rejection
 				// before creation) frees this item for a later user turn.
 				t.ExecutionID, t.Editing = "", false
+				if out.Status == "cancelled" && t.ArtifactID == "" {
+					// An explicit cancellation is not a failed drawing. The cancelled
+					// turn cannot start new work; keep this item available for later.
+					t.RunID = 0
+					g.BatchTargets = slices.DeleteFunc(g.BatchTargets, func(id string) bool { return id == t.ID })
+				}
 			}
 			return nil
 		}

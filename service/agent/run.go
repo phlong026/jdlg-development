@@ -67,6 +67,11 @@ func normalizeCreateRun(input CreateRunInput) (CreateRunInput, model.AgentRunReq
 	if !runClientRequestID.MatchString(input.ClientRequestID) || !modelCodePattern.MatchString(input.ModelCode) || len(input.Prompt) == 0 || len(input.Prompt) > 8<<10 || !utf8.ValidString(input.Prompt) || strings.IndexFunc(input.Prompt, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.AttachmentIDs) > ResponsesMaxAttachments || (input.ConversationID != "" && !runConversationID.MatchString(input.ConversationID)) || (input.SourceArtifactID != "" && (!runArtifactID.MatchString(input.SourceArtifactID) || input.ConversationID == "")) || (input.ProjectID != "" && (!runProjectID.MatchString(input.ProjectID) || input.ConversationID != "")) {
 		return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
 	}
+	if batchCommand(input.Prompt) {
+		if token, _ := parseBatch(input.Prompt); token == "" || input.ConversationID == "" || len(input.AttachmentIDs) > 0 || input.SourceArtifactID != "" {
+			return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
+		}
+	}
 	seen := map[string]bool{}
 	for _, id := range input.AttachmentIDs {
 		if !runAttachmentID.MatchString(id) || seen[id] {
@@ -156,6 +161,15 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	run := model.AgentRun{TaskNo: "run_" + strings.ReplaceAll(uid.String(), "-", ""), UserID: userID, ModelCode: selection.Catalog.ModelCode, ProviderCode: selection.Catalog.ProviderCode, ModelID: selection.Catalog.ModelID, Status: model.AgentRunStatusQueued, CurrentStage: "queued", UserPrompt: in.Prompt, IdempotencyKey: in.ClientRequestID}
 	active, daily := runAdmissionLimits()
 	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, ProjectContext: projectContext, MaxActivePerUser: active, MaxRunsPerUserDay: daily}
+	var batch designGoal
+	var approved *model.AgentIntentRecord
+	if batchCommand(in.Prompt) {
+		spec.PrepareDesignBatch = func(previous, run int64, raw []byte) ([]byte, *model.AgentIntentRecord, error) {
+			goal, intent, err := batch.prepareMobileBatch(in.Prompt, previous, run, raw)
+			approved = intent
+			return goal, intent, err
+		}
+	}
 	record, err := s.repo.Create(ctx, spec, func(seed model.AgentRunSeed) (string, error) {
 		state := &RunExecutionContext{Version: 2, DesignPolicy: true, PreviousRunID: seed.PreviousRunID, RequestPurpose: runPurposePlanning, Phase: RunPhaseReady, Selection: selection, Prompt: in.Prompt, SourceArtifactID: in.SourceArtifactID, SummaryJSON: seed.SummaryJSON}
 		// A summary is optional context. Oversized or invalid legacy summaries
@@ -201,6 +215,12 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 			for _, definition := range s.tools.Definitions() {
 				state.Tools = append(state.Tools, RunToolDefinition{definition.Name, definition.Description, definition.Parameters})
 			}
+		}
+		if spec.PrepareDesignBatch != nil {
+			if approved == nil || !selection.Supports("function_call") || !designCapabilities(approved.Plan, state.Tools) {
+				return "", ErrModelCapability
+			}
+			state.Intent, state.DesignVersion, state.RequestPurpose = approved, batch.Version, runPurposeExecution
 		}
 		if err := validateRunInitialInputBudget(state); err != nil {
 			return "", err

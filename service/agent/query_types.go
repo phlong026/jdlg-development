@@ -126,6 +126,8 @@ type RunSnapshotView struct {
 }
 
 type ConversationListView struct {
+	TaskSummary
+	HasDeliverable bool               `json:"has_deliverable"`
 	ConversationID string             `json:"conversation_id"`
 	Title          string             `json:"title"`
 	Status         string             `json:"status"`

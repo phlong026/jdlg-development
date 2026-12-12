@@ -13,6 +13,7 @@ var ErrAgentQueryResetRequired = errors.New("agent event cursor requires a fresh
 // service constructs an explicit public projection and signs preview objects.
 // No query record contains execution ciphertext or provider configuration.
 type AgentQueryRun struct {
+	IsCurrent                                bool
 	ID, UserID, ConversationID               int64
 	TaskNo, ConversationNo, Title, ModelCode string
 	Status, CurrentStage, ErrorCode          string
@@ -61,6 +62,10 @@ type AgentRunSnapshotRecord struct {
 }
 
 type AgentConversationListItem struct {
+	LastRunID                     int64
+	LastError                     string
+	DesignGoal                    []byte `json:"-"`
+	HasDocument                   bool
 	ID, UserID                    int64
 	ConversationNo, Title, Status string
 	LastRunTaskNo, LastRunStatus  string

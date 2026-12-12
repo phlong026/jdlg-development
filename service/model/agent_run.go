@@ -267,6 +267,32 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	if err != nil {
 		return nil, err
 	}
+	if spec.PrepareDesignBatch != nil {
+		// Persist the plan with admission, so cancelling even a queued run leaves
+		// an editable receipt. A failed seal rolls back both changes.
+		var raw []byte
+		err := tx.QueryRowContext(ctx, "SELECT goal_json FROM agent_tasks WHERE user_id=? AND conversation_id=? AND OCTET_LENGTH(goal_json) BETWEEN 1 AND ? FOR UPDATE", owner, conv.ID, AgentTaskSectionMaxBytes).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrAgentRunConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+		goal, intent, err := spec.PrepareDesignBatch(previousRunID, runID, raw)
+		if err != nil {
+			return nil, err
+		}
+		brief, err := agentRunIntentJSON(intent)
+		if err != nil || intent == nil || !intent.MayHaveDesignProgress() || len(goal) == 0 || !validAgentTaskSection(goal) {
+			return nil, ErrAgentRunInvalid
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE agent_tasks SET goal_json=?,version=version+1 WHERE user_id=? AND conversation_id=?", string(goal), owner, conv.ID); err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE agent_runs SET design_brief_json=? WHERE id=? AND user_id=?", brief, runID, owner); err != nil {
+			return nil, err
+		}
+	}
 	attachments, err := bindAgentRunAttachments(ctx, tx, owner, conv.ID, runID, spec.Request.AttachmentIDs)
 	if err != nil {
 		return nil, err

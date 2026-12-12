@@ -433,12 +433,15 @@ func (s *QueryService) conversationView(ctx context.Context, userID int64, item 
 		return ConversationListView{}, ErrQueryUnavailable
 	}
 	result := ConversationListView{ConversationID: item.ConversationNo, Title: item.Title, Status: item.Status, LastRunTaskNo: item.LastRunTaskNo, LastRunStatus: item.LastRunStatus, LastMessageAt: item.LastMessageAt, CreatedAt: item.CreatedAt}
+	result.TaskSummary = SummarizeTask(item.LastRunID, item.LastRunStatus, item.LastError, item.DesignGoal)
+	result.HasDeliverable = item.HasDocument || result.DesignCompleted > 0
 	if item.CoverArtifact != nil {
 		value, err := s.artifact(ctx, userID, item.ID, 0, *item.CoverArtifact)
 		if err != nil {
 			return result, err
 		}
 		result.CoverArtifact = &value
+		result.HasDeliverable = result.HasDeliverable || value.TaskNo == item.LastRunTaskNo
 	}
 	return result, nil
 }
