@@ -1,14 +1,104 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"service/model"
 )
+
+func TestBuildDocumentAdvanceUsesRealPythonRendererWithEmbeddedImage(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	script, err := filepath.Abs("../designproposalpdf/render.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetRoot := t.TempDir()
+	renderer, err := NewProposalPDFRenderer(ProposalPDFConfig{PythonPath: python, ScriptPath: script, AssetRoot: assetRoot, Timeout: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	artID := "art_" + strings.Repeat("b", 32)
+	tasks := &taskStateFake{state: proposalTestState()}
+	goal, _ := json.Marshal(designGoal{Version: 1, Items: []DesignTarget{{ID: "P1", Kind: "color_plan", Label: "一层", ArtifactID: artID}}})
+	tasks.state.Goal = goal
+	tool := NewBuildDocumentTool(renderer)
+	tool.AssetRoot = assetRoot
+	tool.Images = &proposalImageReaderFake{data: map[string][]byte{artID: thumbnailTestImage(t, 64, 48, "png")}}
+	var pdf []byte
+	tool.Publish = func(_ context.Context, _ ToolInvocation, data []byte, _ string) (*model.AgentDocument, error) {
+		pdf = append([]byte(nil), data...)
+		return &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("a", 32), VersionNo: 1, Title: "方案"}, nil
+	}
+	out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), tasks))
+	if err != nil || out.Status != "completed" {
+		t.Fatalf("real renderer: %+v %v", out, err)
+	}
+	// The renderer output must contain an image object, not only a valid text PDF.
+	if !bytes.Contains(out.Output, []byte("document_no")) || !bytes.Contains(pdf, []byte("/Subtype /Image")) {
+		t.Fatalf("missing document/image result: %s pdf=%d", out.Output, len(pdf))
+	}
+}
+
+func TestBuildDocumentManagedProposalRequiresAssetReaderAndDirectory(t *testing.T) {
+	state := proposalTestState()
+	(&designGoal{Version: 1, Items: []DesignTarget{{ID: "D1P1", Kind: "color_plan", Label: "一层", ArtifactID: "art_" + strings.Repeat("b", 32)}}}).store(state)
+	for _, missing := range []string{"root", "reader"} {
+		t.Run(missing, func(t *testing.T) {
+			tool := NewBuildDocumentTool(&proposalRenderFake{pdf: []byte("%PDF")})
+			if missing == "reader" {
+				tool.AssetRoot = t.TempDir()
+			} else {
+				tool.Images = &proposalImageReaderFake{}
+			}
+			tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+				t.Fatal("text-only PDF published for image goal")
+				return nil, nil
+			}
+			out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), &taskStateFake{state: state}))
+			if err != nil || out.ErrorCode != "document_unavailable" {
+				t.Fatalf("out=%+v err=%v", out, err)
+			}
+		})
+	}
+}
+
+func TestBuildDocumentAdvanceFailsWhenSelectedImageIsMissing(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	script, _ := filepath.Abs("../designproposalpdf/render.py")
+	assetRoot := t.TempDir()
+	renderer, err := NewProposalPDFRenderer(ProposalPDFConfig{PythonPath: python, ScriptPath: script, AssetRoot: assetRoot, Timeout: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	artID := "art_" + strings.Repeat("c", 32)
+	tasks := &taskStateFake{state: proposalTestState()}
+	goal, _ := json.Marshal(designGoal{Version: 1, Items: []DesignTarget{{ID: "P1", Kind: "color_plan", Label: "一层", ArtifactID: artID}}})
+	tasks.state.Goal = goal
+	tool := NewBuildDocumentTool(renderer)
+	tool.AssetRoot, tool.Images = assetRoot, &proposalImageReaderFake{data: map[string][]byte{}}
+	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+		t.Fatal("missing image must not publish")
+		return nil, nil
+	}
+	out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), tasks))
+	if err != nil || out.Status != "failed" || out.ErrorCode != "document_unavailable" {
+		t.Fatalf("missing image: %+v %v", out, err)
+	}
+}
 
 type proposalImageReaderFake struct {
 	data map[string][]byte
@@ -42,7 +132,7 @@ func TestBuildDocumentWritesResultImagesToAssetRoot(t *testing.T) {
 	}
 	// The file exists under asset root with a safe generated name.
 	path := snap.Assets[snap.Pages[1].Image]["path"]
-	if !strings.HasPrefix(path, assetRoot) || !filepath.IsAbs(path) {
+	if !strings.HasPrefix(path, assetRoot) || !filepath.IsAbs(path) || strings.Contains(snap.Pages[1].Image, ".") {
 		t.Fatalf("asset path outside root: %s", path)
 	}
 	if info, err := os.Stat(path); err != nil || info.Size() == 0 {

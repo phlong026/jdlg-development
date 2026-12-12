@@ -26,7 +26,9 @@ type RunProcessor struct {
 	ResponderFactory RunResponderFactory
 	// Tasks, when set, gives extended runs the conversation's earlier progress
 	// and lets tools extend it. Configure before Run starts.
-	Tasks TaskStore
+	ProjectContext func(context.Context, int64, int64) (json.RawMessage, error)
+	Tasks          TaskStore
+	DesignPrice    func(context.Context, string) (int64, error)
 	// Assets, when set, lets tools store files and show them to the model.
 	Assets        InternalAssetStore
 	Workers       int
@@ -298,6 +300,7 @@ type runProcessorExecution struct {
 	// images caches the tool images this claim sent, so a run does not
 	// download the same file for every model request.
 	images map[string][]byte
+	design *designGoal
 }
 
 func (x *runProcessorExecution) save(cp model.AgentRunCheckpoint, seal bool) error {
@@ -401,6 +404,16 @@ func runProcessorMessage(code string) string {
 		return "未能可靠识别本次需求，请补充具体要求后重新提交"
 	case "intent_tool_forbidden":
 		return "本次需求未授权绘图，已阻止工具执行"
+	case "document_unavailable":
+		return "方案册缺少可用素材或文档服务暂不可用"
+	case "section_too_large":
+		return "方案章节超出可保存范围，请缩短说明或材料表后重试"
+	case "project_not_bound":
+		return "本会话没有可访问的项目"
+	case "design_incomplete":
+		return "本轮仍有未完成的交付项，已保存进度"
+	case "drawing_price_changed":
+		return "绘图单价已变动，请查看最新报价后再确认。"
 	case "workflow_unavailable":
 		return "当前能力尚不能完成这项需求，请查看说明"
 	case "user_cancelled":

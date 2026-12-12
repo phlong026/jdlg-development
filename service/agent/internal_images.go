@@ -85,8 +85,7 @@ func internalImageBytesLeft(rest int) int {
 // per-request image budget. It returns the input to send and the number of
 // images in it. Images beyond the budget, and ones that no longer exist, are
 // replaced by a note so the model knows they were there.
-func (x *runProcessorExecution) expandReplay() ([]json.RawMessage, int, error) {
-	replay := x.state.Replay
+func (x *runProcessorExecution) expandReplay(replay []json.RawMessage) ([]json.RawMessage, int, error) {
 	referenced := false
 	for _, raw := range replay {
 		if referenced = referenced || bytes.Contains(raw, []byte(`"image_ref"`)); referenced {

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -104,6 +105,22 @@ func TestBuildDocumentToolRendersAndRegisters(t *testing.T) {
 	}
 	if err := json.Unmarshal(out.Output, &result); err != nil || result.VersionNo != 1 || result.DocumentNo == "" {
 		t.Fatalf("output: %s %v", out.Output, err)
+	}
+}
+
+func TestBuildDocumentReusesPublishedRunBeforeRendering(t *testing.T) {
+	renderer := &proposalRenderFake{pdf: []byte("%PDF-1.4 should-not-render")}
+	tool := NewBuildDocumentTool(renderer)
+	tool.FindPublished = func(context.Context, int64, int64, int64) (*model.AgentDocument, error) {
+		return &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("a", 32), VersionNo: 3, Title: "已发布方案"}, nil
+	}
+	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+		t.Fatal("published run must not render or publish again")
+		return nil, nil
+	}
+	out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), &taskStateFake{}))
+	if err != nil || out.Status != "completed" || renderer.calls != 0 || !bytes.Contains(out.Output, []byte(`"version_no":3`)) {
+		t.Fatalf("published replay rendered or changed receipt: %+v %v calls=%d", out, err, renderer.calls)
 	}
 }
 

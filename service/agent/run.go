@@ -24,6 +24,7 @@ type CreateRunInput struct {
 	AttachmentIDs    []string `json:"attachment_ids"`
 	ModelCode        string   `json:"model_code"`
 	SourceArtifactID string   `json:"source_artifact_id"`
+	ProjectID        string   `json:"project_id,omitempty"`
 }
 
 type RunReceipt struct {
@@ -35,14 +36,23 @@ type RunReceipt struct {
 }
 
 type RunService struct {
-	repo    model.AgentRunRepository
-	catalog RunModelCatalog
-	cipher  *RunContextCipher
-	tools   ToolRuntime
+	repo            model.AgentRunRepository
+	catalog         RunModelCatalog
+	cipher          *RunContextCipher
+	tools           ToolRuntime
+	projectResolver ProjectAccessResolver
 }
 
 func NewRunService(repo model.AgentRunRepository, catalog RunModelCatalog, cipher *RunContextCipher, tools ToolRuntime) *RunService {
 	return &RunService{repo: repo, catalog: catalog, cipher: cipher, tools: tools}
+}
+
+// SetProjectResolver enables first-run project binding only when the project
+// note feature is explicitly wired. An empty project_id retains legacy runs.
+func (s *RunService) SetProjectResolver(resolve ProjectAccessResolver) {
+	if s != nil {
+		s.projectResolver = resolve
+	}
 }
 
 var runClientRequestID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
@@ -50,10 +60,11 @@ var runConversationID = regexp.MustCompile(`^conv_[0-9a-f]{32}$`)
 var runTaskID = regexp.MustCompile(`^run_[0-9a-f]{32}$`)
 var runAttachmentID = regexp.MustCompile(`^att_[0-9a-f]{32}$`)
 var runArtifactID = regexp.MustCompile(`^art_[0-9a-f]{32}$`)
+var runProjectID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
 
 func normalizeCreateRun(input CreateRunInput) (CreateRunInput, model.AgentRunRequestMeta, error) {
 	input.Prompt = strings.TrimSpace(input.Prompt)
-	if !runClientRequestID.MatchString(input.ClientRequestID) || !modelCodePattern.MatchString(input.ModelCode) || len(input.Prompt) == 0 || len(input.Prompt) > 8<<10 || !utf8.ValidString(input.Prompt) || strings.IndexFunc(input.Prompt, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.AttachmentIDs) > ResponsesMaxAttachments || (input.ConversationID != "" && !runConversationID.MatchString(input.ConversationID)) || (input.SourceArtifactID != "" && (!runArtifactID.MatchString(input.SourceArtifactID) || input.ConversationID == "")) {
+	if !runClientRequestID.MatchString(input.ClientRequestID) || !modelCodePattern.MatchString(input.ModelCode) || len(input.Prompt) == 0 || len(input.Prompt) > 8<<10 || !utf8.ValidString(input.Prompt) || strings.IndexFunc(input.Prompt, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.AttachmentIDs) > ResponsesMaxAttachments || (input.ConversationID != "" && !runConversationID.MatchString(input.ConversationID)) || (input.SourceArtifactID != "" && (!runArtifactID.MatchString(input.SourceArtifactID) || input.ConversationID == "")) || (input.ProjectID != "" && (!runProjectID.MatchString(input.ProjectID) || input.ConversationID != "")) {
 		return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
 	}
 	seen := map[string]bool{}
@@ -111,6 +122,29 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	if err != nil {
 		return RunReceipt{}, err
 	}
+	var projectContext *model.AgentProjectContextBinding
+	if in.ProjectID != "" {
+		if s.projectResolver == nil {
+			return RunReceipt{}, model.ErrAgentRunInvalid
+		}
+		bound, err := s.projectResolver(ctx, userID, in.ProjectID)
+		if err != nil {
+			return RunReceipt{}, err
+		}
+		bound, err = normalizeProjectBinding(bound)
+		if err != nil || bound.ProjectID != in.ProjectID {
+			return RunReceipt{}, model.ErrAgentRunInvalid
+		}
+		project, marshalErr := json.Marshal(bound.Project)
+		if marshalErr != nil {
+			return RunReceipt{}, model.ErrAgentRunInvalid
+		}
+		notes, marshalErr := json.Marshal(bound.Notes)
+		if marshalErr != nil {
+			return RunReceipt{}, model.ErrAgentRunInvalid
+		}
+		projectContext = &model.AgentProjectContextBinding{ProjectID: bound.ProjectID, Project: project, Notes: notes, Source: "project_notes"}
+	}
 	uid, err := uuid.NewRandom()
 	if err != nil {
 		return RunReceipt{}, ErrRunUnavailable
@@ -121,9 +155,9 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	}
 	run := model.AgentRun{TaskNo: "run_" + strings.ReplaceAll(uid.String(), "-", ""), UserID: userID, ModelCode: selection.Catalog.ModelCode, ProviderCode: selection.Catalog.ProviderCode, ModelID: selection.Catalog.ModelID, Status: model.AgentRunStatusQueued, CurrentStage: "queued", UserPrompt: in.Prompt, IdempotencyKey: in.ClientRequestID}
 	active, daily := runAdmissionLimits()
-	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, MaxActivePerUser: active, MaxRunsPerUserDay: daily}
+	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, ProjectContext: projectContext, MaxActivePerUser: active, MaxRunsPerUserDay: daily}
 	record, err := s.repo.Create(ctx, spec, func(seed model.AgentRunSeed) (string, error) {
-		state := &RunExecutionContext{Version: 2, RequestPurpose: runPurposePlanning, Phase: RunPhaseReady, Selection: selection, Prompt: in.Prompt, SourceArtifactID: in.SourceArtifactID, SummaryJSON: seed.SummaryJSON}
+		state := &RunExecutionContext{Version: 2, DesignPolicy: true, PreviousRunID: seed.PreviousRunID, RequestPurpose: runPurposePlanning, Phase: RunPhaseReady, Selection: selection, Prompt: in.Prompt, SourceArtifactID: in.SourceArtifactID, SummaryJSON: seed.SummaryJSON}
 		// A summary is optional context. Oversized or invalid legacy summaries
 		// must not prevent an otherwise valid conversation from continuing.
 		if len(state.SummaryJSON) > 8<<10 || (state.SummaryJSON != "" && !json.Valid([]byte(state.SummaryJSON))) {

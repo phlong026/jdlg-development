@@ -192,7 +192,29 @@ func (x *runProcessorExecution) toolsClosedReason() string {
 // only here, so image bytes never enter the encrypted context. The closing
 // note goes last so the cached prefix of every earlier request stays identical.
 func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
-	replay, images, err := x.expandReplay()
+	replay := x.state.Replay
+	for _, tool := range x.state.Tools {
+		if tool.Name == "search_project_notes" && len(replay) > 0 {
+			ctx, stop := x.lease.operation(true, runTaskStateTimeout)
+			var err error
+			replay, err = refreshProjectReplay(ctx, replay, func(ctx context.Context, call ToolCall) (json.RawMessage, error) {
+				if x.p.ProjectContext == nil || x.p.tools == nil {
+					return nil, nil
+				}
+				out, err := x.p.tools.Advance(ctx, ToolInvocation{Call: call, Claim: x.lease.claim})
+				if err != nil || out.Status != "completed" {
+					return nil, err
+				}
+				return out.Output, nil
+			})
+			stop()
+			if err != nil {
+				return ResponsesRequest{}, err
+			}
+			break
+		}
+	}
+	replay, images, err := x.expandReplay(replay)
 	if err != nil {
 		return ResponsesRequest{}, err
 	}
@@ -205,7 +227,23 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 	tools := make([]ToolDefinition, 0, len(x.state.Tools))
 	if x.state.permitsTools() {
 		for _, def := range x.state.Tools {
+			if !x.canOffer(def.Name) || closed && x.state.DesignPolicy {
+				continue
+			}
 			tools = append(tools, ToolDefinition{Name: def.Name, Description: def.Description, Parameters: def.Parameters})
+		}
+	}
+	if x.p != nil && x.p.ProjectContext != nil && x.state.DesignPolicy {
+		ctx, done := x.lease.operation(true, runTaskStateTimeout)
+		defer done()
+		run := x.lease.claim.Run
+		data, err := x.p.ProjectContext(ctx, run.UserID, run.ConversationID)
+		if err != nil {
+			return ResponsesRequest{}, &RunProcessorError{Code: "task_state_unavailable"}
+		}
+		if len(data) > 0 {
+			raw, _ := json.Marshal(map[string]string{"type": "message", "role": "user", "content": "项目参考资料和已确认偏好，服从本轮用户指令：" + string(data)})
+			input = append(input, raw)
 		}
 	}
 	if x.state.planning() {
@@ -213,7 +251,27 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 			Instructions: runIntentInstructions, IntentFormat: true}, nil
 	}
 	instructions := runExecutionInstructions(x.state)
-	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: x.budget.outputTokens,
+	var historical map[string]responsesToolSchema
+	if x.state.DesignPolicy && len(replay) > 0 {
+		historical, err = x.toolSchemas()
+		if err != nil {
+			return ResponsesRequest{}, err
+		}
+	}
+	if x.design != nil {
+		ctx, done := x.lease.operation(true, runTaskStateTimeout)
+		defer done()
+		task, _, err := x.currentDesign(ctx)
+		if err != nil {
+			return ResponsesRequest{}, &RunProcessorError{Code: "task_state_unavailable"}
+		}
+		raw, err := json.Marshal(map[string]string{"type": "message", "role": "user", "content": "本轮服务器交付清单\n" + x.designReadout(task)})
+		if err != nil {
+			return ResponsesRequest{}, err
+		}
+		input = append(input, raw)
+	}
+	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, HistorySchemas: historical, MaxOutputTokens: x.budget.outputTokens,
 		Instructions: instructions, InternalImages: images}, nil
 }
 
@@ -240,6 +298,9 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
 	}
 	if int(x.state.RequestSeq) >= x.budget.modelRequests {
+		if x.state.DesignVersion != 0 {
+			return true, x.endDesignTurn()
+		}
 		return true, x.finish(model.AgentRunStatusFailed, "model_call_limit", runStandardStep(x.modelStage(), "failed"))
 	}
 	if x.p.catalog == nil || x.p.usage == nil {
@@ -250,6 +311,25 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	}
 	if err := x.prepareInputs(); err != nil {
 		return x.inputFailure(err)
+	}
+	if x.state.DesignVersion != 0 {
+		ctx, done := x.lease.operation(true, runTaskStateTimeout)
+		err := x.refreshDesign(ctx)
+		done()
+		if err != nil {
+			return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
+		}
+		g := x.design
+		waiting := strings.Contains(g.Note, "请回复「采用 ") || strings.HasPrefix(g.Note, "请指定本次交付项") || strings.HasPrefix(g.Note, "请提供需要处理的户型图") || strings.HasPrefix(g.Note, "当前绘图价格")
+		if x.state.DesignDraft && (x.state.DraftDocumentNo != "" || x.state.ToolFailures > 0) {
+			return true, x.endDesignTurn()
+		}
+		if !x.state.DesignDraft && (waiting || g.Quote.Code != "" && g.Quote.ApprovedRun == 0 && g.Note == "" && x.state.RevisionTarget == "" && !g.imagesReady()) {
+			return true, x.endDesignTurn()
+		}
+		if !x.state.DesignDraft && x.state.RevisionTarget == "" && g.Note == "" && g.Quote.ApprovedRun != 0 && !g.imagesReady() && !g.allowsDrawing(x.lease.claim.Run.ID) {
+			return true, x.endDesignTurn()
+		}
 	}
 	// The last allowed request cannot use a tool result, so it closes tools too.
 	closed := x.toolsClosedReason() != "" || x.extended() && int(x.state.RequestSeq)+1 >= x.budget.modelRequests
@@ -282,7 +362,8 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	}
 	collector := newRunDeltaCollector(x)
 	onDelta := collector.add
-	if x.state.planning() {
+	hideModelText := x.state.planning() || x.state.DesignVersion != 0
+	if hideModelText {
 		onDelta = func(string) error { return nil }
 	}
 	ctx, stop := x.lease.operation(true, 5*time.Minute)
@@ -291,14 +372,14 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if x.lease.lost.Load() {
 		return true, model.ErrAgentRunLeaseLost
 	}
-	if !x.state.planning() && result != nil && responseErr == nil {
+	if !hideModelText && result != nil && responseErr == nil {
 		// Some providers supply visible text only in the completed response. Its
 		// authoritative text may extend, but cannot rewrite, a committed delta.
 		if err := collector.complete(result.Text); err != nil {
 			responseErr = err
 		}
 	}
-	if err := collector.flush(); !x.state.planning() && err != nil {
+	if err := collector.flush(); !hideModelText && err != nil {
 		if errors.Is(err, model.ErrAgentRunLeaseLost) {
 			return true, err
 		}
@@ -496,6 +577,14 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 			}
 			return false, nil
 		}
+		if x.state.DesignVersion != 0 && x.design == nil {
+			ctx, done := x.lease.operation(true, runTaskStateTimeout)
+			err := x.refreshDesign(ctx)
+			done()
+			if err != nil {
+				return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
+			}
+		}
 		if !x.validNewToolCalls() {
 			return true, x.finish(model.AgentRunStatusFailed, "protocol_error", nil)
 		}
@@ -544,6 +633,9 @@ func (x *runProcessorExecution) finalize() (bool, error) {
 	}
 	if x.lease.userCancel.Load() {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep("finalize_result", "skipped"))
+	}
+	if x.state.DesignVersion != 0 {
+		return true, x.endDesignTurn()
 	}
 	return true, x.finish(model.AgentRunStatusCompleted, "", runStandardStep("finalize_result", "completed"))
 }

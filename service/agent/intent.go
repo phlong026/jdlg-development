@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"log"
+	"strings"
 
 	"service/model"
 )
@@ -89,6 +90,16 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 		r.Decision, r.Message = "unsupported", message
 		return r, model.ValidateAgentIntentRecord(*r)
 	}
+	if state.DesignDraft {
+		if state.DesignVersion == 0 || plan.Workflow != "design_document" {
+			return nil, model.ErrAgentIntentInvalid
+		}
+		if !canBuildDraft(state) {
+			return unsupported("当前尚未启用汇编方案册草稿所需的文档工具。")
+		}
+		r.Decision = "execute"
+		return r, model.ValidateAgentIntentRecord(*r)
+	}
 	if plan.Action == "clarify" {
 		return clarify("请补充希望处理的内容和需要得到的成果，例如分析资料、生成效果图或修改已选图片。")
 	}
@@ -136,7 +147,7 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 	} else if state.SourceArtifactID != "" {
 		return clarify("当前已选择一张历史原图。请确认是修改这张原图，还是取消原图选择后新建效果图。")
 	}
-	if len(plan.MissingInputs) > 0 || plan.Scope == "selected" && plan.ExpectedCount == nil {
+	if len(plan.MissingInputs) > 0 || plan.Workflow == "image" && plan.Scope == "selected" && plan.ExpectedCount == nil {
 		return clarify("请补充本次要处理的对象、数量或必要参考资料，确认范围后再开始生成。")
 	}
 	hasImageTool := false
@@ -145,6 +156,9 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 			hasImageTool = true
 			break
 		}
+	}
+	if state.DesignPolicy && designWorkflow(plan.Workflow) && !designCapabilities(plan, state.Tools) {
+		return unsupported("当前没有启用完成这项设计所需的图纸、绘图或文档工具。")
 	}
 	if !state.Selection.Supports("function_call") || !hasImageTool {
 		return unsupported("已理解绘图需求，但当前模型或运行环境不具备可用的绘图工具调用能力。请切换支持工具调用的模型后提交。")
@@ -186,7 +200,20 @@ func logIntentRejection(stage string, pending *RunResponseCheckpoint, plan *mode
 }
 
 func (s *RunExecutionContext) permitsTools() bool {
-	return s.Version == 1 || s.RequestPurpose == runPurposeExecution && s.Intent != nil && s.Intent.Decision == "execute"
+	return s.Version == 1 || s.RequestPurpose == runPurposeExecution && s.Intent != nil && (s.Intent.Decision == "execute" || s.DesignPolicy && s.Intent.Decision == "answer" && s.Selection.Supports("function_call"))
+}
+
+// Only an explicit instruction about the whole drawing can override the planner.
+// A constraint like “不要画吊顶” still belongs to the requested image.
+func explicitlyReadOnly(prompt string) bool {
+	clauses := strings.FieldsFunc(prompt, func(r rune) bool { return strings.ContainsRune("，,。.;；！!？?\n", r) })
+	for _, clause := range clauses {
+		switch strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(clause), "请")) {
+		case "先别画", "先别出图", "不要出图", "先不要出图", "不生成图片", "只分析", "只看户型问题":
+			return true
+		}
+	}
+	return false
 }
 
 func (x *runProcessorExecution) acceptIntent() (bool, error) {
@@ -200,10 +227,25 @@ func (x *runProcessorExecution) acceptIntent() (bool, error) {
 		logIntentRejection("parse", pending, nil, x.state)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
+	ctx, stop := x.lease.operation(true, runTaskStateTimeout)
+	defer stop()
+	if x.state.DesignPolicy && explicitlyReadOnly(x.state.Prompt) && !requestsDesignDraft(x.state.Prompt) {
+		plan.Action, plan.Workflow, plan.Scope, plan.ExpectedOutput = "analyze", "general", "unspecified", "text"
+		plan.AnalysisOnly, plan.ExpectedCount, plan.SourceArtifactID = true, nil, ""
+		plan.MissingInputs, plan.Question = []string{}, ""
+	} else {
+		plan, err = x.designIntent(ctx, plan)
+	}
+	if err != nil {
+		return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
+	}
 	record, err := resolveRunIntent(plan, x.state)
 	if err != nil {
 		logIntentRejection("resolve", pending, &plan, x.state)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
+	}
+	if err := x.startDesign(ctx, record); err != nil {
+		return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
 	}
 	encoded, err := json.Marshal(record)
 	if err != nil || len(encoded) > model.AgentIntentMaxBytes {
@@ -229,7 +271,12 @@ func (x *runProcessorExecution) acceptIntent() (bool, error) {
 	x.state.RequestPurpose = runPurposeExecution
 	x.state.Phase, x.state.Pending, x.state.Replay = RunPhaseModelReady, nil, nil
 	x.prepared = nil
-	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusUnderstanding, Stage: "understand_requirements", Intent: record}, true)
+	cp := model.AgentRunCheckpoint{Status: model.AgentRunStatusUnderstanding, Stage: "understand_requirements", Intent: record}
+	if x.state.DesignVersion == x.lease.claim.Run.ID && x.state.VisibleText == "" {
+		x.state.VisibleText = "我先核对楼层和房间，再列出出图清单和费用。\n"
+		cp.VisibleText, cp.MessageDelta = &x.state.VisibleText, x.state.VisibleText
+	}
+	return false, x.save(cp, true)
 }
 
 func runIntentExecutionText(record *model.AgentIntentRecord) string {
@@ -281,6 +328,12 @@ func validateRunIntentContext(state *RunExecutionContext) error {
 		return ErrRunContextInvalid
 	}
 	if state.Intent.Decision == "execute" {
+		if state.DesignDraft {
+			if state.DesignVersion == 0 || plan.Workflow != "design_document" || !canBuildDraft(state) || !requestsDesignDraft(state.Prompt) {
+				return ErrRunContextInvalid
+			}
+			return nil
+		}
 		// Extended executions run the frozen multi-tool set; legacy executions
 		// stay pinned to exactly the single image tool and its source rules.
 		extended := runExtended(state.Tools)
@@ -298,7 +351,7 @@ func validateRunIntentContext(state *RunExecutionContext) error {
 			return ErrRunContextInvalid
 		}
 	}
-	if state.Intent.Decision == "answer" && (state.ToolCount != 0 || state.Phase == RunPhaseToolPending) {
+	if state.Intent.Decision == "answer" && !state.DesignPolicy && (state.ToolCount != 0 || state.Phase == RunPhaseToolPending) {
 		return ErrRunContextInvalid
 	}
 	return nil

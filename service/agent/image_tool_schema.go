@@ -93,6 +93,13 @@ func imageToolText(value any, maxBytes int, allowEmpty bool) (string, bool) {
 }
 
 func parseImageToolArguments(raw json.RawMessage, invocation ToolInvocation) (ImageToolArguments, error) {
+	return parseImageToolArgumentsContext(context.Background(), raw, invocation)
+}
+
+// parseImageToolArgumentsContext keeps the first real execution cancellable.
+// Checkpoint validation and an already-created child deliberately skip the
+// mutable object read; a replay must remain recoverable after source cleanup.
+func parseImageToolArgumentsContext(ctx context.Context, raw json.RawMessage, invocation ToolInvocation) (ImageToolArguments, error) {
 	var out ImageToolArguments
 	obj, err := responsesJSONObject(raw, 16<<10)
 	if err != nil || len(obj) < 7 || len(obj) > 10 {
@@ -241,11 +248,19 @@ func parseImageToolArguments(raw json.RawMessage, invocation ToolInvocation) (Im
 			}
 			ref := model.AgentInternalObject{ObjectKey: key, Size: bytes, MIMEType: mime, SHA256: hash}
 			// Only files this very run stored for its conversation may be used.
-			if invocation.Assets == nil || model.ValidateAgentInternalObject(ref, invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID) != nil {
+			if model.ValidateAgentInternalObject(ref, invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID) != nil {
 				return out, ErrImageToolInvalid
 			}
-			if _, err := invocation.Assets.GetOwned(context.Background(), invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID, ref); err != nil {
-				return out, ErrImageToolInvalid
+			if !invocation.SkipInternalReferenceLookup {
+				if invocation.Assets == nil {
+					return out, ErrImageToolInvalid
+				}
+				if err := ctx.Err(); err != nil {
+					return out, err
+				}
+				if _, err := invocation.Assets.GetOwned(ctx, invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID, ref); err != nil {
+					return out, ErrImageToolInvalid
+				}
 			}
 			out.InternalReferences = append(out.InternalReferences, ref)
 		}
@@ -345,4 +360,64 @@ func (a ImageToolArguments) prompt() string {
 	}
 	parts = append(parts, "用户要求："+a.UserInstructions, "画面比例："+a.AspectRatio)
 	return strings.Join(parts, "\n")
+}
+
+// promptWithStyle keeps the persisted style card in every drawing prompt;
+// later model turns need not reconstruct it from compressed conversation text.
+func (a ImageToolArguments) promptWithStyle(raw json.RawMessage) string {
+	prompt := a.prompt()
+	if len(raw) == 0 {
+		return prompt
+	}
+	var card struct {
+		Name    string `json:"name"`
+		Palette []struct {
+			Name string `json:"name"`
+			Hex  string `json:"hex"`
+		} `json:"palette"`
+		Materials         []string `json:"materials"`
+		Lighting          string   `json:"lighting"`
+		FurnitureLanguage string   `json:"furniture_language"`
+		Description       string   `json:"description"`
+	}
+	if json.Unmarshal(raw, &card) != nil {
+		return prompt
+	}
+	parts := make([]string, 0, 5)
+	if value, ok := imageToolText(card.Name, 256, true); ok && value != "" {
+		parts = append(parts, "风格卡名称："+value)
+	}
+	if len(card.Palette) > 0 && len(card.Palette) <= 16 {
+		palette := make([]string, 0, len(card.Palette))
+		for _, item := range card.Palette {
+			name, nameOK := imageToolText(item.Name, 128, false)
+			hex, hexOK := imageToolText(item.Hex, 64, false)
+			if nameOK && hexOK {
+				palette = append(palette, name+" "+hex)
+			}
+		}
+		if len(palette) > 0 {
+			parts = append(parts, "风格卡配色："+strings.Join(palette, "、"))
+		}
+	}
+	if len(card.Materials) > 0 && len(card.Materials) <= 32 {
+		materials := make([]string, 0, len(card.Materials))
+		for _, item := range card.Materials {
+			if value, ok := imageToolText(item, 256, false); ok {
+				materials = append(materials, value)
+			}
+		}
+		if len(materials) > 0 {
+			parts = append(parts, "风格卡材质："+strings.Join(materials, "、"))
+		}
+	}
+	for _, item := range [][2]string{{"风格卡光线", card.Lighting}, {"风格卡家具语言", card.FurnitureLanguage}, {"风格卡说明", card.Description}} {
+		if value, ok := imageToolText(item[1], 4096, true); ok && value != "" {
+			parts = append(parts, item[0]+"："+value)
+		}
+	}
+	if len(parts) == 0 {
+		return prompt
+	}
+	return prompt + "\n" + strings.Join(parts, "\n")
 }

@@ -65,6 +65,12 @@ type RunResponseCheckpoint struct {
 // Replay holds only model output and tool output items. File input data URLs are
 // rebuilt from immutable owned references and are never persisted in this blob.
 type RunExecutionContext struct {
+	PreviousRunID             int64                    `json:"previous_run_id,omitempty"`
+	DesignPolicy              bool                     `json:"design_policy,omitempty"`
+	DesignVersion             int64                    `json:"design_version,omitempty"`
+	DesignDraft               bool                     `json:"design_draft,omitempty"`
+	DraftDocumentNo           string                   `json:"draft_document_no,omitempty"`
+	RevisionTarget            string                   `json:"revision_target,omitempty"`
 	Version                   int                      `json:"version"`
 	RequestPurpose            string                   `json:"request_purpose,omitempty"`
 	Intent                    *model.AgentIntentRecord `json:"intent,omitempty"`
@@ -129,7 +135,13 @@ type ToolInvocation struct {
 	SourceArtifactID string
 	FrozenTarget     *model.AgentIntentRecord
 	FrozenExecution  bool
-	CancelRequested  bool
+	DesignTarget     *DesignTarget
+	DraftGoalVersion int64 // Nonzero only for an explicitly requested draft of this goal.
+	// SkipInternalReferenceLookup is used only for checkpoint syntax/replay
+	// validation. The first real tool execution always performs ownership and
+	// content validation through Assets before charging.
+	SkipInternalReferenceLookup bool
+	CancelRequested             bool
 	// Model meters the tool's own model requests against the run.
 	Model ModelCaller
 	// Tasks lets the tool extend the conversation's task progress, as its run.

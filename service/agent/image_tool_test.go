@@ -262,6 +262,92 @@ func TestAgentImageToolKnownRejectionVersusUnknownChild(t *testing.T) {
 	}
 }
 
+func TestAgentImageToolMapsPriceChangeAndHonorsCancellation(t *testing.T) {
+	in := imageToolTestInvocation()
+	out, err := NewImageToolRuntime(&imageToolDrawFake{createErr: model.ErrAIDrawPriceChanged}, &imageToolArtifactFake{}).Advance(context.Background(), in)
+	if err != nil || out.Status != "failed" || out.ErrorCode != "drawing_price_changed" {
+		t.Fatalf("price change must be a fixed business result: %+v %v", out, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	draw := &imageToolDrawFake{}
+	if _, err := NewImageToolRuntime(draw, &imageToolArtifactFake{}).Advance(ctx, in); !errors.Is(err, context.Canceled) || draw.createCalls != 0 {
+		t.Fatalf("cancelled first execution created a child: err=%v calls=%d", err, draw.createCalls)
+	}
+}
+
+func TestAgentImageToolDesignTargetPinsReferenceStyleAndLabel(t *testing.T) {
+	ref := imageToolInternalRef(7, 3, 41)
+	var args map[string]any
+	_ = json.Unmarshal([]byte(imageToolTestArgs), &args)
+	args["generation_mode"] = "image_to_image"
+	args["purpose"] = "room_render"
+	args["step_name"] = "D1P1R1"
+	args["internal_references"] = []any{ref}
+	in := imageToolTestInvocation()
+	in.Call.Arguments, _ = json.Marshal(args)
+	in.Assets = ownedAssetsFake{}
+	in.DesignTarget = &DesignTarget{ID: "D1P1R1", Kind: "room_render", Label: "一层·生活阳台", Reference: ref, UnitStones: 9,
+		Style: json.RawMessage(`{"name":"现代自然","materials":["原木","亚麻"],"lighting":"暖光","furniture_language":"低矮留白","description":"自然克制"}`)}
+	draw := &imageToolDrawFake{}
+	if _, err := NewImageToolRuntime(draw, &imageToolArtifactFake{}).Advance(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if draw.last.Scene != "ai_draw_single" || draw.last.Payload["agent_step_name"] != "一层·生活阳台" || draw.last.Payload["agent_target_reference_index"] != 0 {
+		t.Fatalf("target metadata not fixed by server: %+v", draw.last)
+	}
+	prompt, _ := draw.last.Payload["prompt"].(string)
+	for _, want := range []string{"现代自然", "原木", "暖光", "低矮留白", "自然克制"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("style card missing %q from prompt: %s", want, prompt)
+		}
+	}
+
+	// The model cannot attach another image and silently switch a target from
+	// the approved single-reference price scene to the multi-reference scene.
+	in.AttachmentIDs = []string{"att_" + strings.Repeat("a", 32)}
+	args["reference_attachment_ids"] = in.AttachmentIDs
+	in.Call.Arguments, _ = json.Marshal(args)
+	out, err := NewImageToolRuntime(&imageToolDrawFake{}, &imageToolArtifactFake{}).Advance(context.Background(), in)
+	if err != nil || out.ErrorCode != "image_arguments_invalid" {
+		t.Fatalf("extra target reference changed scope: %+v %v", out, err)
+	}
+}
+
+func TestAgentImageToolReplayDoesNotNeedDeletedInternalAsset(t *testing.T) {
+	ref := imageToolInternalRef(7, 3, 43)
+	var args map[string]any
+	_ = json.Unmarshal([]byte(imageToolTestArgs), &args)
+	args["generation_mode"] = "image_to_image"
+	args["purpose"] = "color_plan"
+	args["step_name"] = "D1P1"
+	args["internal_references"] = []any{ref}
+	in := imageToolTestInvocation()
+	in.Call.Arguments, _ = json.Marshal(args)
+	in.Assets = ownedAssetsFake{}
+	in.DesignTarget = &DesignTarget{ID: "D1P1", Kind: "color_plan", Label: "一层彩平", Reference: ref, UnitStones: 9}
+	draw := &imageToolDrawFake{}
+	runtime := NewImageToolRuntime(draw, &imageToolArtifactFake{})
+	if _, err := runtime.Advance(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	draw.child.Status = "success"
+	in.Assets = unavailableImageAssets{}
+	out, err := runtime.Advance(context.Background(), in)
+	if err != nil || out.Status != "completed" || draw.newTasks != 1 {
+		t.Fatalf("replay should reconcile child without deleted source: %+v %v", out, err)
+	}
+}
+
+type unavailableImageAssets struct{}
+
+func (unavailableImageAssets) Put(context.Context, int64, int64, string, []byte) (model.AgentInternalObject, error) {
+	return model.AgentInternalObject{}, ErrUnavailable
+}
+func (unavailableImageAssets) GetOwned(context.Context, int64, int64, model.AgentInternalObject) ([]byte, error) {
+	return nil, ErrUnavailable
+}
+
 func TestAgentImageToolCancellationAndImmutableMismatch(t *testing.T) {
 	for _, state := range []string{"queued", "request_sent", "uncertain"} {
 		t.Run(state, func(t *testing.T) {
@@ -383,6 +469,23 @@ func TestAgentImageToolExtendedArgumentsStrictAndOwned(t *testing.T) {
 		if _, err := parseImageToolArguments(raw, in); !errors.Is(err, ErrImageToolInvalid) {
 			t.Fatalf("%s accepted: %v", name, err)
 		}
+	}
+}
+
+func TestAgentImageToolReplaySyntaxSkipsDeletedAssetLookup(t *testing.T) {
+	ref := imageToolInternalRef(7, 3, 1)
+	var base map[string]any
+	_ = json.Unmarshal([]byte(imageToolTestArgs), &base)
+	base["purpose"] = "color_plan"
+	base["generation_mode"] = "image_to_image"
+	base["internal_references"] = []any{ref}
+	raw, _ := json.Marshal(base)
+	in := imageToolTestInvocation()
+	in.Assets = nil
+	in.SkipInternalReferenceLookup = true
+	parsed, err := parseImageToolArguments(raw, in)
+	if err != nil || len(parsed.InternalReferences) != 1 {
+		t.Fatalf("replay syntax rejected after asset deletion: %+v %v", parsed, err)
 	}
 }
 

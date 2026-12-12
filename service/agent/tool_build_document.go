@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -28,9 +29,10 @@ type ProposalRenderer interface {
 }
 
 type proposalSection struct {
-	Kind    string `json:"kind"`
-	Title   string `json:"title"`
-	Content string `json:"content"`
+	Kind     string `json:"kind"`
+	Title    string `json:"title"`
+	TargetID string `json:"target_id,omitempty"`
+	Content  string `json:"content"`
 }
 
 type proposalPage struct {
@@ -67,6 +69,10 @@ type BuildDocumentTool struct {
 	// Publish stores the PDF + cover and registers the document record as the
 	// run that holds the lease. Wired once in production; faked in tests.
 	Publish func(ctx context.Context, in ToolInvocation, pdf []byte, title string) (*model.AgentDocument, error)
+	// FindPublished returns this run's durable publication before mutable
+	// assets are read or ReportLab is invoked. It makes a lost tool response a
+	// read-only replay even though PDF bytes can contain varying metadata.
+	FindPublished func(context.Context, int64, int64, int64) (*model.AgentDocument, error)
 	// Images and AssetRoot let the renderer see produced result images. Both
 	// optional: without them the document still assembles its text sections.
 	Images DocumentImageReader
@@ -81,7 +87,7 @@ func NewBuildDocumentTool(renderer ProposalRenderer) *BuildDocumentTool {
 }
 
 func (*BuildDocumentTool) Definitions() []ToolDefinition {
-	return []ToolDefinition{{Name: "build_document", Description: "把本会话已经保存的章节和图片成果汇编成一份 PDF 方案册。title 是方案标题，subtitle 与 date 可选。只收录已有的内容，缺少的部分留空；重做后再汇编会保留旧版本。", Parameters: json.RawMessage(buildDocumentParameters)}}
+	return []ToolDefinition{{Name: "build_document", Description: "把本会话已保存的图片和章节汇编为 PDF。正式设计方案须满足本次交付清单。用户明确要求草稿时，系统会标注草稿和缺项。title 是方案标题，subtitle 与 date 可选。重做后保留旧版本。", Parameters: json.RawMessage(buildDocumentParameters)}}
 }
 
 // BuildDocumentToolSpec bounds the renderer subprocess.
@@ -124,9 +130,14 @@ func (t *BuildDocumentTool) parseArgs(raw json.RawMessage) (buildDocumentArgs, e
 // assets map the Python renderer expects. A missing image is skipped, never
 // fatal: the text sections still form a document.
 func (t *BuildDocumentTool) prepareAssets(ctx context.Context, state *model.AgentTaskState, root string, userID, conversationID int64) map[string]map[string]string {
+	out, _ := t.prepareAssetsChecked(ctx, state, root, userID, conversationID)
+	return out
+}
+
+func (t *BuildDocumentTool) prepareAssetsChecked(ctx context.Context, state *model.AgentTaskState, root string, userID, conversationID int64) (map[string]map[string]string, error) {
 	out := map[string]map[string]string{}
 	if t == nil || (t.Images == nil && t.ImageSource == nil) || root == "" || state == nil || len(state.Plan) == 0 {
-		return out
+		return out, nil
 	}
 	var plan struct {
 		Images []struct {
@@ -134,7 +145,7 @@ func (t *BuildDocumentTool) prepareAssets(ctx context.Context, state *model.Agen
 		} `json:"images"`
 	}
 	if json.Unmarshal(state.Plan, &plan) != nil {
-		return out
+		return out, ErrToolResultInvalid
 	}
 	for _, image := range plan.Images {
 		if image.ArtifactID == "" || len(image.ArtifactID) > 64 {
@@ -148,16 +159,19 @@ func (t *BuildDocumentTool) prepareAssets(ctx context.Context, state *model.Agen
 			data, err = t.Images.Read(ctx, userID, conversationID, image.ArtifactID)
 		}
 		if err != nil || len(data) == 0 {
-			continue
+			return nil, ErrUnavailable
 		}
-		name := "artifact-" + image.ArtifactID + ".png"
-		path := filepath.Join(root, name)
+		// The renderer's logical asset name is deliberately extension-free.
+		// ReportLab still reads the PNG path, while the JSON key remains within
+		// the renderer's strict identifier grammar.
+		assetName := "artifact-" + image.ArtifactID
+		path := filepath.Join(root, assetName+".png")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
-			continue
+			return nil, ErrUnavailable
 		}
-		out[name] = map[string]string{"path": path}
+		out[assetName] = map[string]string{"path": path}
 	}
-	return out
+	return out, nil
 }
 
 // buildSnapshot projects the task progress into the renderer's contract.
@@ -213,8 +227,8 @@ func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title str
 				}
 				page := proposalPage{Title: title, ArtifactID: image.ArtifactID}
 				if assets != nil {
-					if _, ok := assets["artifact-"+image.ArtifactID+".png"]; ok {
-						page.Image = "artifact-" + image.ArtifactID + ".png"
+					if _, ok := assets["artifact-"+image.ArtifactID]; ok {
+						page.Image = "artifact-" + image.ArtifactID
 					}
 				}
 				out.Pages = append(out.Pages, page)
@@ -239,11 +253,55 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err != nil {
 		return buildDocumentFailure("image_arguments_invalid"), nil
 	}
+	if t.FindPublished != nil {
+		doc, findErr := t.FindPublished(ctx, run.UserID, run.ConversationID, run.ID)
+		if findErr == nil && doc != nil {
+			return buildDocumentComplete(doc)
+		}
+		if findErr != nil && !errors.Is(findErr, model.ErrAgentDocumentNotFound) {
+			if in.DraftGoalVersion != 0 {
+				return ToolOutcome{}, findErr
+			}
+			return buildDocumentFailure("document_unavailable"), nil
+		}
+	}
 	state, err := in.Tasks.Load(ctx, run.UserID, run.ConversationID)
 	if err != nil {
 		return ToolOutcome{}, err
 	}
-	assets := t.prepareAssets(ctx, state, t.AssetRoot, run.UserID, run.ConversationID)
+	var managedImages int
+	if in.DraftGoalVersion != 0 {
+		state, managedImages, err = draftDocumentState(state, in.DraftGoalVersion)
+		args.title = draftDocumentTitle(args.title)
+	} else {
+		state, err = filterDesignDocumentState(state)
+		if err == nil {
+			managedImages, err = managedDocumentImageCount(state)
+		}
+	}
+	if err != nil {
+		return buildDocumentFailure("document_unavailable"), nil
+	}
+	if managedImages > 0 && (t.AssetRoot == "" || (t.Images == nil && t.ImageSource == nil)) {
+		return buildDocumentFailure("document_unavailable"), nil
+	}
+	assetRoot := t.AssetRoot
+	var cleanup string
+	if assetRoot != "" {
+		assetRoot, err = os.MkdirTemp(assetRoot, "proposal-assets-")
+		if err != nil {
+			return buildDocumentFailure("document_unavailable"), nil
+		}
+		cleanup = assetRoot
+		defer os.RemoveAll(cleanup)
+	}
+	assets, err := t.prepareAssetsChecked(ctx, state, assetRoot, run.UserID, run.ConversationID)
+	if err != nil {
+		return buildDocumentFailure("document_unavailable"), nil
+	}
+	if managedImages > 0 && len(assets) != managedImages {
+		return buildDocumentFailure("document_unavailable"), nil
+	}
 	snap, err := t.buildSnapshot(state, args.title, assets)
 	if err != nil {
 		return buildDocumentFailure("image_arguments_invalid"), nil
@@ -258,7 +316,36 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 		return buildDocumentFailure("document_unavailable"), nil
 	}
 	doc, err := t.Publish(ctx, in, pdf, args.title)
+	if in.DraftGoalVersion != 0 && (err != nil || doc == nil) && t.FindPublished != nil {
+		// Publishing the bytes and saving the step are separate boundaries.
+		// Read the durable run receipt if the caller lost the commit reply.
+		doc, err = t.FindPublished(ctx, run.UserID, run.ConversationID, run.ID)
+		if err != nil && !errors.Is(err, model.ErrAgentDocumentNotFound) {
+			return ToolOutcome{}, err
+		}
+	}
 	if err != nil || doc == nil {
+		return buildDocumentFailure("document_unavailable"), nil
+	}
+	return buildDocumentComplete(doc)
+}
+
+func managedDocumentImageCount(state *model.AgentTaskState) (int, error) {
+	goal, err := loadDesignGoal(state)
+	if err != nil {
+		return 0, err
+	}
+	if goal.Version == 0 {
+		return 0, nil // Legacy text-only documents remain compatible.
+	}
+	if len(goal.Items) == 0 {
+		return 0, ErrToolResultInvalid
+	}
+	return len(goal.Items), nil
+}
+
+func buildDocumentComplete(doc *model.AgentDocument) (ToolOutcome, error) {
+	if doc == nil || doc.DocumentNo == "" {
 		return buildDocumentFailure("document_unavailable"), nil
 	}
 	out, err := json.Marshal(map[string]any{"document_no": doc.DocumentNo, "version_no": doc.VersionNo, "title": doc.Title})

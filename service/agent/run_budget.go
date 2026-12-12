@@ -63,7 +63,7 @@ func EnabledToolsFromEnvironment() map[string]bool {
 // image tool stays enabled so the default flow is unchanged.
 func EnabledToolNames(extras map[string]bool) []string {
 	names := []string{"generate_image"}
-	for _, name := range []string{"read_document", "analyze_plan", "create_style", "save_section", "build_document"} {
+	for _, name := range []string{"read_document", "analyze_plan", "create_style", "save_section", "build_document", "search_templates", "search_project_notes"} {
 		if extras[name] {
 			names = append(names, name)
 		}
