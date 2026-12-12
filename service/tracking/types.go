@@ -361,7 +361,7 @@ type Filter struct {
 	ProjectID      string
 	Related        bool
 
-	excludeAIToolSnapshots bool
+	excludeToolAndTemplateSnapshots bool
 }
 type Snapshot struct {
 	AsOf   time.Time `json:"as_of"`
