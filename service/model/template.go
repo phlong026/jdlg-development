@@ -357,6 +357,42 @@ func (m *TemplateModel) ListPublicByCategory(category string, limit int, offset 
 	return templates, nil
 }
 
+// SearchPublished returns only templates that are already public in the
+// square. Internal prompts and creator-only drafts never enter this query.
+func (m *TemplateModel) SearchPublished(ctx context.Context, query string, limit int) ([]*Template, error) {
+	if m == nil || m.DB == nil || limit < 1 || limit > 8 || len(query) == 0 || len(query) > 200 {
+		return nil, errors.New("invalid published template search")
+	}
+	needle := strings.ToLower(strings.TrimSpace(query))
+	if needle == "" { return nil, errors.New("invalid published template search") }
+	like := "%" + escapeTemplateSearchLike(needle) + "%"
+	rows, err := m.DB.QueryContext(ctx, `SELECT id,name,category,main_tab,sub_tab,third_tab,description,thumbnail,preview_url,images,image_width,image_height,price,is_free,is_featured,
+		download_count,like_count,status,publish_scope,reject_reason,source_type,creator,creator_user_id,created_at,updated_at
+		FROM templates WHERE status='published' AND publish_scope='square'
+		AND (LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\' OR LOWER(category) LIKE ? ESCAPE '\\')
+		ORDER BY is_featured DESC, download_count DESC, created_at DESC, id DESC LIMIT ?`, like, like, like, limit)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	result := []*Template{}
+	for rows.Next() {
+		item := &Template{}
+		var free, featured int
+		var creatorID sql.NullInt64
+		if err := rows.Scan(&item.ID, &item.Name, &item.Category, &item.MainTab, &item.SubTab, &item.ThirdTab, &item.Description, &item.Thumbnail, &item.PreviewURL, &item.Images, &item.ImageWidth, &item.ImageHeight, &item.Price, &free, &featured, &item.DownloadCount, &item.LikeCount, &item.Status, &item.PublishScope, &item.RejectReason, &item.SourceType, &item.Creator, &creatorID, &item.CreatedAt, &item.UpdatedAt); err != nil { return nil, err }
+		item.IsFree, item.IsFeatured = free == 1, featured == 1
+		if creatorID.Valid { item.CreatorUserID = creatorID.Int64 }
+		normalizeTemplateRecord(item)
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func escapeTemplateSearchLike(value string) string {
+	value = strings.ReplaceAll(value, "\\", "\\\\")
+	value = strings.ReplaceAll(value, "%", "\\%")
+	return strings.ReplaceAll(value, "_", "\\_")
+}
+
 func (m *TemplateModel) CountPublicByCategory(category string) (int64, error) {
 	query := "SELECT COUNT(*) FROM templates WHERE status = 'published' AND publish_scope = 'square'"
 	args := []interface{}{}

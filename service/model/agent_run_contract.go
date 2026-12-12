@@ -24,6 +24,16 @@ type AgentRunRequestMeta struct {
 	SourceArtifactID        string   `json:"source_artifact_id,omitempty"`
 }
 
+// AgentProjectContextBinding is assembled from the server's live project
+// resolver. It is never decoded from an Agent HTTP request or model output.
+// Creation persists it with the new conversation before the run is committed.
+type AgentProjectContextBinding struct {
+	ProjectID string
+	Project   json.RawMessage
+	Notes     json.RawMessage
+	Source    string
+}
+
 type AgentRunRecord struct {
 	Run            AgentRun
 	ConversationNo string
@@ -35,6 +45,7 @@ type AgentRunCreateSpec struct {
 	NewConversationNo string
 	Title             string
 	Request           AgentRunRequestMeta
+	ProjectContext    *AgentProjectContextBinding
 	MaxActivePerUser  int
 	MaxRunsPerUserDay int
 }
@@ -42,6 +53,7 @@ type AgentRunCreateSpec struct {
 // Only metadata and bounded completed conversation messages, never file bodies.
 // Seal is a pure local operation inside the creation transaction.
 type AgentRunSeed struct {
+	PreviousRunID  int64
 	Record         AgentRunRecord
 	Attachments    []AgentAttachment
 	SourceArtifact *AgentArtifact
@@ -63,6 +75,7 @@ type AgentRunCheckpoint struct {
 	Stage             string
 	ContextCiphertext string
 	Intent            *AgentIntentRecord
+	DesignReceipt     json.RawMessage // private, terminal snapshot of the server-verified deliverables
 	ErrorCode         string
 	ErrorMessage      string
 	VisibleText       *string

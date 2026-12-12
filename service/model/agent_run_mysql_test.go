@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +30,27 @@ func agentRunFixtureSpec(userID int64) AgentRunCreateSpec {
 
 func agentRunFixtureSeal(seed AgentRunSeed) (string, error) {
 	return "test-sealed:" + seed.Record.Run.TaskNo, nil
+}
+
+func agentProjectContextFixtureMigration(t *testing.T, db *sql.DB) {
+	t.Helper()
+	raw, err := os.ReadFile("../sql/agent_project_context_v1_up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range strings.Split(string(raw), ";") {
+		lines := make([]string, 0)
+		for _, line := range strings.Split(statement, "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+				lines = append(lines, line)
+			}
+		}
+		if statement = strings.TrimSpace(strings.Join(lines, "\n")); statement != "" {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 func agentRunFixtureCreate(t *testing.T, m *AgentRunModel, spec AgentRunCreateSpec) *AgentRunRecord {
@@ -174,6 +197,64 @@ func TestAgentRunMySQLConcurrentIdempotencyAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	agentRunFixtureCreate(t, m, agentRunFixtureSpec(1))
+}
+
+func TestAgentRunMySQLBindsProjectWithNewConversationAtomically(t *testing.T) {
+	db := agentAttachmentTestDB(t)
+	agentProjectContextFixtureMigration(t, db)
+	m := NewAgentRunModel(db)
+	spec := agentRunFixtureSpec(1)
+	spec.ProjectContext = &AgentProjectContextBinding{ProjectID: "project_0123456789abcdef", Project: json.RawMessage(`{"name":"张宅"}`), Notes: json.RawMessage(`[{"note_id":"note_0123456789abcdef","title":"客厅","body":"保留挑空"}]`), Source: "project_notes"}
+	record := agentRunFixtureCreate(t, m, spec)
+	var projectID, projectJSON, notesJSON string
+	if err := db.QueryRow(`SELECT project_id,project_json,notes_json FROM agent_project_contexts WHERE conversation_id=? AND user_id=?`, record.Run.ConversationID, int64(1)).Scan(&projectID, &projectJSON, &notesJSON); err != nil || projectID != spec.ProjectContext.ProjectID || !strings.Contains(projectJSON, "张宅") || !strings.Contains(notesJSON, "保留挑空") {
+		t.Fatalf("project context was not committed with the conversation: id=%s project=%s notes=%s err=%v", projectID, projectJSON, notesJSON, err)
+	}
+	rollback := agentRunFixtureSpec(1)
+	rollback.ProjectContext = &AgentProjectContextBinding{ProjectID: "project_fedcba9876543210", Project: json.RawMessage(`{"name":"李宅"}`), Notes: json.RawMessage(`[]`), Source: "project_notes"}
+	if _, err := m.Create(context.Background(), rollback, func(AgentRunSeed) (string, error) { return "", errors.New("seal rejected") }); err == nil {
+		t.Fatal("seal failure unexpectedly committed project binding")
+	}
+	var contexts int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM agent_project_contexts`).Scan(&contexts); err != nil || contexts != 1 {
+		t.Fatalf("rollback left a project context: count=%d err=%v", contexts, err)
+	}
+}
+
+func TestAgentProjectContextMySQLCannotRebindConversationAcrossProjects(t *testing.T) {
+	db := agentAttachmentTestDB(t)
+	agentProjectContextFixtureMigration(t, db)
+	run := agentRunFixtureCreate(t, NewAgentRunModel(db), agentRunFixtureSpec(1))
+	contexts := NewAgentProjectContextModel(db)
+	conversation := run.ConversationNo
+	first, err := contexts.Bind(context.Background(), 1, conversation, "project_0123456789abcdef", json.RawMessage(`{"name":"张宅"}`), json.RawMessage(`[]`), "project_notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := contexts.Bind(context.Background(), 1, conversation, "project_0123456789abcdef", json.RawMessage(`{"name":"不应覆盖"}`), json.RawMessage(`[]`), "project_notes"); err != nil || string(replay.Project) != string(first.Project) {
+		t.Fatalf("same-project bind must be idempotent: %+v %v", replay, err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := contexts.Bind(context.Background(), 1, conversation, "project_fedcba9876543210", json.RawMessage(`{"name":"李宅"}`), json.RawMessage(`[]`), "project_notes")
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if !errors.Is(err, ErrAgentProjectContextConflict) {
+			t.Fatalf("cross-project rebind error=%v", err)
+		}
+	}
+	bound, err := contexts.Get(context.Background(), 1, conversation)
+	if err != nil || bound.ProjectID != "project_0123456789abcdef" || !strings.Contains(string(bound.Project), "张宅") {
+		t.Fatalf("cross-project race changed durable binding: %+v %v", bound, err)
+	}
 }
 
 func TestAgentRunMySQLAdmissionRollbackAttachmentOrderAndReuse(t *testing.T) {
