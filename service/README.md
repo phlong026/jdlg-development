@@ -93,19 +93,21 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 工具产出的图片（拆出来的页面、识别用的局部图、生成结果的预览）不进加密上下文，也不发给用户：工具通过 `ToolInvocation.Assets` 把文件存进对象存储的 `agent/internal/{用户}/{会话}/{内容哈希}.png` 目录（私有读写，单文件不超过 10 MiB），在 `ToolOutcome.Images` 里只交回引用。处理器把引用作为一条紧跟工具结果的消息记进上下文，发请求时才读回字节展开成图片；单次请求最多 20 张、合计不超过 24 MiB，且与其它内容共用 40 MiB 的原始输入预算，放不下的图片换成「已省略」的文字说明，对象不存在或与引用不符的换成「读取失败」。存储暂时读不到时任务等待重试（`internal_assets_unavailable`），不判失败；工具交回别的会话的引用时任务按 `tool_result_invalid` 暂停。同一次占用内每个文件只读一次。
 
-内部文件也可以作为绘图参考。`AIDrawAgentGuard.InternalReferences` 随子任务一起冻结在 `ai_tasks.request_payload` 的 `agent_reference_objects` 里，重放时清单必须完全一致，否则按另一个请求处理、不重复扣费。创建子任务时逐个核对引用属于本用户本会话，并且与上传图、选定来源合计不超过五张，不满足的在扣费前拒绝；派发时按「选定来源 → 内部文件 → 上传图」的顺序读回，归属计划 `OwnedPlan` 会再次核对清单与归属。目前 `generate_image` 的参数还没有让模型指定内部文件，这一步在 M2 接上。
+内部文件也可以作为绘图参考。`AIDrawAgentGuard.InternalReferences` 随子任务一起冻结在 `ai_tasks.request_payload` 的 `agent_reference_objects` 里，重放时清单必须完全一致，否则按另一个请求处理、不重复扣费。创建子任务时逐个核对引用属于本用户本会话，并且与上传图、选定来源合计不超过五张，不满足的在扣费前拒绝；派发时按「选定来源 → 内部文件 → 上传图」的顺序读回，归属计划 `OwnedPlan` 会再次核对清单与归属。`generate_image` 接收 `internal_references`。受管设计清单的每项绑定一份已核对的图纸或房间裁切范围。
 
-额外工具通过 `AGENT_TOOLS_ENABLED`（逗号分隔的工具名）打开；留空时只有 `generate_image`，行为与上线时完全一致。工具的注册与 `Enable` 分开：没注册的工具即使写在开关里也不会提供给模型。Ghostscript 页面渲染器由 `AGENT_PDF_GS`（绝对路径）提供，只有启用 `read_document` 且该变量有效时才注册拆分文档工具；本机无 Ghostscript 时工具不可用，不影响其余流程。
+额外工具通过 `AGENT_TOOLS_ENABLED`（逗号分隔的工具名）打开；留空时仅注册默认绘图能力。工具的注册与 `Enable` 分开：没注册的工具即使写在开关里也不会提供给模型。Ghostscript 页面渲染器由 `AGENT_PDF_GS`（绝对路径）提供，只有启用 `read_document` 且该变量有效时才注册拆分文档工具；本机无 Ghostscript 时工具不可用，不影响其余流程。
 
-拆分文档工具把 PDF 每页渲染成图片、提取带坐标的文字层，图片以内部引用交回（加密上下文只存引用），文字只用于识别房间名。每页最多 20 页、长边 1024 像素；Ghostscript 在独立临时目录、默认安全模式、绝对路径下运行，有超时和输出大小上限。真实样本（黄总私宅1121.pdf，5 页）在服务器 Ghostscript 10.02.1 上验证过页数、尺寸、彩图与文字层。
+拆分文档工具把 PDF 每页渲染成图片、提取带坐标的文字层，图片以内部引用交回（加密上下文只存引用），文字只用于识别房间名。每次最多处理 20 页，页面预览长边最多 1024 像素；Ghostscript 在独立临时目录、默认安全模式、绝对路径下运行，有超时和输出大小上限。真实样本（黄总私宅1121.pdf，5 页）在服务器 Ghostscript 10.02.1 上验证过页数、尺寸、彩图与文字层。
 
-识别平面图工具接收拆分文档产出的页面引用与该页的文字层（文字 + 中心百分比坐标），用 `ModelCaller.JSON` 做一次严格 JSON 识别（楼层名、主体区域、每个空间的名称/类别/位置）。M0 实证文字层是必需的：只看图会把「接待区\学习区」误读成器械健身区。模型输出经过代码后处理：排除楼梯/电梯/设备/室外，合并相邻同类的重复框，越界框丢弃；清洗后的结果写入会话任务进展的 plan 分区（按页码覆盖），供后续出彩平与方案文本使用。越权引用、识图失败或记账耗尽时不会写入任务进展。
+识别平面图工具接收拆分文档产出的页面引用与该页的文字层（文字 + 中心百分比坐标），用 `ModelCaller.JSON` 做一次严格 JSON 识别（楼层名、主体区域、每个空间的名称/类别/位置）。M0 实证文字层是必需的：只看图会把「接待区\学习区」误读成器械健身区。模型输出经过代码后处理：排除楼梯/电梯/设备/室外，合并相邻同类的重复框，越界框丢弃；清洗结果按来源附件与页码合并进会话的 plan 分区。有明确标注的独立房间分别保留，归属不清的空间进入待确认清单。越权引用、识图失败或记账耗尽时不会写入任务进展。
 
 确定风格工具用一次带记账的严格 JSON 模型调用，把用户指定的风格名、可选的本轮上传参考图和补充要求变成一份风格卡（配色含色值、材质、光线、家具语言、描述），写入会话任务进展的 style 分区。后续所有房间效果图共用同一份风格卡，保证风格统一。参考图只认本轮附件编号，读回时缩成预览；识图失败或预算耗尽不写状态。
 
 彩平合成 `ComposeColorPlan` 把图像模型产出的色块层放大到线稿分辨率、用 11×11 中值滤波洗掉模型自己画的细线，再与原线稿正片叠底：墙、门窗、尺寸、房间名全部来自原图，户型不变（M0 实测「直接改图」会重画线并丢失细节，不可用）。中值滤波用 256 桶直方图，每张图每像素 O(256)，大图上不会退化成排序的平方开销。
 
-`generate_image` 新增三个可选字段：`purpose`（color_plan/room_render/free）、`step_name`（本步中文名）和 `internal_references`（拆分文档等工具产出的内部图片引用）。旧参数不含这些字段，行为逐字不变；新字段全部进入请求摘要，引用变化时不会重用到别的付费子任务。内部引用必须属于本会话，且计入参考图总数与单/多图定价档位；合计上限仍为 5 张、每轮出图仍为 3 张。彩平的业务后处理（合成结果登记）留待 T2.6 真实样本验收时接上。
+`generate_image` 新增三个可选字段：`purpose`（color_plan/room_render/free）、`step_name`（受管设计任务填交付项编号）和 `internal_references`（拆分文档等工具产出的内部图片引用）。旧参数不含这些字段，行为逐字不变；新字段全部进入请求摘要，引用变化时不会重用到别的付费子任务。内部引用必须属于本会话，且计入参考图总数与单/多图定价档位；合计上限仍为 5 张、每轮出图仍为 3 张。彩平回写前会将颜色层与原线稿合成，房间效果图使用报价时冻结的房间位置裁切参考。跨轮继续从已登记的成果接着做。
+
+设计方案册需启用 `read_document,analyze_plan,create_style,save_section,build_document`。拆图需要 `AGENT_PDF_GS`。汇编使用 `AGENT_PROPOSAL_PYTHON` 和 `AGENT_PROPOSAL_SCRIPT` 的绝对路径，渲染脚本为 `designproposalpdf/render.py`，解释器须可加载 ReportLab。可用 `AGENT_PROPOSAL_FONT_DIR` 指定字体目录，`AGENT_PROPOSAL_ASSET_ROOT` 指定本机可写素材目录。每册使用独立临时目录。用户明确选择楼层和付费范围后，每轮最多生成三张图。项目笔记和偏好另需人工迁移及工具开关。[设计交付与验收](../docs/agent/意图拆解与设计交付-20261212.md) · [项目接口及迁移](../docs/agent/项目搜索与跨会话偏好-20261212.md)
 
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 

@@ -8,6 +8,7 @@ const AGENT_HOME_LIMITS = Object.freeze({ attachments: 5, fileBytes: 40 * 1024 *
 const FILE_LIMITS = Object.freeze({ pdf: 20 << 20, jpg: 10 << 20, jpeg: 10 << 20, png: 10 << 20, webp: 10 << 20, txt: 2 << 20, md: 2 << 20 });
 const ATTACHMENT = /^att_[0-9a-f]{32}$/, RUN = /^run_[0-9a-f]{32}$/, CONVERSATION = /^conv_[0-9a-f]{32}$/;
 const MODEL = /^[a-z][a-z0-9_-]{0,63}$/;
+const PROJECT = /^[A-Za-z0-9_-]{8,128}$/;
 const VOICE_CALLBACK_TIMEOUT_MS = 8000;
 let localSequence = 0;
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -37,12 +38,20 @@ function nativeCall(method, options, fallback = '操作未完成，请重试') {
   });
 }
 function pendingKey(account) { return 'jdlg_agent_pending_home_v1:' + account.userID; }
+const PROJECT_LAUNCH_KEY = 'jdlg_agent_project_launch_v1';
+function projectLaunch(account) {
+  try { const value = wx.getStorageSync(PROJECT_LAUNCH_KEY); return value && value.version === 1 && value.user_id === account.userID && /^[A-Za-z0-9_-]{8,128}$/.test(value.project_id || '') ? value.project_id : ''; } catch (_) { return ''; }
+}
+function clearProjectLaunch(account, projectID) {
+  try { const value = wx.getStorageSync(PROJECT_LAUNCH_KEY); if (value && value.user_id === account.userID && value.project_id === projectID) wx.removeStorageSync(PROJECT_LAUNCH_KEY); } catch (_) {}
+}
 function validPending(value, account) {
   const body = value && value.body;
   return value && value.version === 1 && value.userID === account.userID && body && body.conversation_id === '' && body.source_artifact_id === ''
     && /^[A-Za-z0-9_-]{8,64}$/.test(body.client_request_id || '') && MODEL.test(body.model_code || '') && typeof body.prompt === 'string' && validPrompt(body.prompt)
     && Array.isArray(body.attachment_ids) && body.attachment_ids.length <= AGENT_HOME_LIMITS.attachments
     && body.attachment_ids.every(id => typeof id === 'string' && ATTACHMENT.test(id)) && new Set(body.attachment_ids).size === body.attachment_ids.length
+    && (body.project_id === undefined || typeof body.project_id === 'string' && PROJECT.test(body.project_id))
     && (!value.receipt || RUN.test(value.receipt.task_no || '') && CONVERSATION.test(value.receipt.conversation_id || ''));
 }
 
@@ -57,7 +66,7 @@ function createAgentHomeController(page) {
   const state = initialAgentHomeData();
   let visible = false, destroyed = false, seenToken = token(), account = null, origin = seenToken ? 'unverified' : 'anonymous';
   let entries = new Map(), catalog = [], defaultModel = '', chosenModel = '', pending = null, blocked = false;
-  let voiceAttempt = null;
+  let voiceAttempt = null, requestedProjectID = '';
   let modelGeneration = 0, selectionGeneration = 0, navigationGeneration = 0, choosing = false, submitting = false, navigating = false, activating = null;
   const alive = () => !destroyed;
   const owns = owner => alive() && !!owner && !!account && owner.token === account.token && owner.userID === account.userID && sameSession(owner);
@@ -427,11 +436,25 @@ function createAgentHomeController(page) {
       renderEntries();
     }
   }
-  function navigateReceipt() {
+  async function navigateReceipt() {
     if (!current() || !pending || !pending.receipt || navigating) return;
     const frozen = copy(pending), owner = account, generation = ++navigationGeneration;
     const receipt = frozen.receipt;
     navigating = true; refreshLock();
+    const projectID = frozen.body.project_id || '';
+    if (projectID && PROJECT.test(projectID)) {
+      // The server bound this trusted project snapshot in the same transaction
+      // as the new conversation. Clear only the matching account's launch cue.
+      if (generation !== navigationGeneration || !sameSession(owner) || !current()) {
+        if (generation === navigationGeneration) { navigating = false; refreshLock(); }
+        return;
+      }
+      clearProjectLaunch(owner, projectID); requestedProjectID = '';
+    }
+    if (generation !== navigationGeneration || !sameSession(owner) || !current()) {
+      if (generation === navigationGeneration) { navigating = false; refreshLock(); }
+      return;
+    }
     const failed = () => { if (generation === navigationGeneration) { navigating = false; refreshLock(); if (current()) error('任务已提交，页面打开失败，请点击查看任务重试'); } };
     try { wx.navigateTo({ url: '/pages/agentdetail/agentdetail?task_no=' + receipt.task_no + '&conversation_id=' + receipt.conversation_id,
       success() {
@@ -456,8 +479,11 @@ function createAgentHomeController(page) {
       if (!validPrompt(prompt)) { error('请填写需求，最多2000字且不超过8KiB'); return; }
       if ([...entries.values()].some(item => item.status !== 'ready' || !ATTACHMENT.test(item.attachmentId || ''))) { error('请等待所有附件上传完成，或移除上传失败的附件'); return; }
       if (!state.assistantModels.some(model => model.model_code === chosenModel)) { error('请先选择支持所选资料的可用模型'); return; }
-      const value = { version: 1, userID: account.userID, body: { client_request_id: api.newClientRequestID(), conversation_id: '', prompt,
-        attachment_ids: [...entries.values()].map(item => item.attachmentId), model_code: chosenModel, source_artifact_id: '' },
+      const projectID = requestedProjectID && PROJECT.test(requestedProjectID) ? requestedProjectID : '';
+      const body = { client_request_id: api.newClientRequestID(), conversation_id: '', prompt,
+        attachment_ids: [...entries.values()].map(item => item.attachmentId), model_code: chosenModel, source_artifact_id: '' };
+      if (projectID) body.project_id = projectID;
+      const value = { version: 1, userID: account.userID, body,
         attachments: [...entries.values()].map(item => ({ attachment_id: item.attachmentId, file_name: item.name, file_size: item.size, file_kind: item.fileKind })) };
       try {
         if (wx.getStorageSync(pendingKey(account))) { restorePending(); return; }
@@ -486,7 +512,11 @@ function createAgentHomeController(page) {
       if (!api.isUncertainCreateError(failure) && failure.outcome === 'rejected') {
         const removed = clearStored(frozen, owner);
         if (removed) pending = null; else blocked = true;
-        error(removed ? message(failure, '任务未能提交，请检查后重试') : '未能更新提交记录，请稍后重新进入');
+        const projectID = frozen.body.project_id || '';
+        if (removed && projectID && PROJECT.test(projectID)) {
+          clearProjectLaunch(owner, projectID); requestedProjectID = '';
+          error('项目绑定未完成，本次不会改成普通聊天重发。可从项目重新进入，或手动发送普通提问。');
+        } else error(removed ? message(failure, '任务未能提交，请检查后重试') : '未能更新提交记录，请稍后重新进入');
       } else error('提交结果待确认，请点击确认原请求，避免重复提交');
     } finally { if (alive() && sameSession(owner)) { submitting = false; refreshLock(); } }
   }
@@ -497,7 +527,12 @@ function createAgentHomeController(page) {
       const verified = verifiedPageSession(page);
       if (verified) adopt(verified);
       refreshLock(); page.setData(copy(state));
-      if (owned()) { restorePending(); if (!catalog.length && !state.assistantModelsLoading) void loadModels(); }
+      if (owned()) {
+        // Never attach a newly selected project to an older retry receipt.
+        let hasPending = false; try { hasPending = !!wx.getStorageSync(pendingKey(account)); } catch (_) {}
+        requestedProjectID = hasPending ? '' : projectLaunch(account);
+        restorePending(); if (!catalog.length && !state.assistantModelsLoading) void loadModels();
+      }
     },
     hide() { visible = false; cancelVoice(); navigationGeneration++; },
     destroy() {

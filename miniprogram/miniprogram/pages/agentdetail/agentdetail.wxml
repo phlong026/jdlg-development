@@ -15,8 +15,8 @@
         <view class="msg-assistant">
           <view class="work-block" data-turn="{{index}}" bindtap="toggleTurnWork">
             <view class="work-head">
-              <text class="work-mark work-mark--done">✓</text>
-              <text class="work-title">已完成 · {{item.stepCount}} 步{{item.durationText ? ' · ' + item.durationText : ''}}</text>
+              <text class="work-mark work-mark--{{item.status === 'failed' ? 'failed' : 'done'}}">{{item.status === 'failed' ? '!' : '✓'}}</text>
+              <text class="work-title">{{item.status === 'failed' ? '未完成' : '已完成'}} · {{item.stepCount}} 步{{item.durationText ? ' · ' + item.durationText : ''}}</text>
               <text class="work-chevron {{turnWorkOpen[index] ? 'work-chevron--open' : ''}}">⌄</text>
             </view>
             <view wx:if="{{turnWorkOpen[index]}}" class="work-steps">
@@ -36,7 +36,8 @@
             </view>
           </view>
           <view wx:if="{{item.documents.length}}" class="doc-list">
-            <view class="doc-row" wx:for="{{item.documents}}" wx:for-item="doc" wx:key="document_no">
+            <view class="doc-row" wx:for="{{item.documents}}" wx:for-item="doc" wx:key="document_no" data-id="{{doc.document_no}}" data-task="{{item.taskNo}}" bindtap="openTurnDocument">
+              <image wx:if="{{doc.cover_url}}" class="doc-cover" src="{{doc.cover_url}}" mode="aspectFill" />
               <text class="doc-icon">PDF</text>
               <text class="doc-name">{{doc.title}}</text>
               <text class="doc-ver">v{{doc.version_no}}</text>
@@ -115,8 +116,8 @@
           <view wx:if="{{documents.length}}" class="doc-list">
             <view class="doc-row" wx:for="{{documents}}" wx:key="document_no" data-id="{{item.document_no}}" bindtap="openDocument">
               <text class="doc-icon">PDF</text>
+              <image wx:if="{{item.cover_url}}" class="doc-cover" src="{{item.cover_url}}" mode="aspectFill" />
               <text class="doc-name">{{item.title}}</text>
-              <text class="doc-ver">v{{item.version_no}} ›</text>
             </view>
           </view>
 
@@ -124,6 +125,14 @@
         </view>
 
         <view wx:if="{{connectionText}}" class="connection-note">{{connectionText}}</view>
+        <view wx:if="{{projectMemory || projectMemoryError}}" class="notice">
+          <view class="section-heading"><text class="section-title">项目偏好</text><text class="muted">{{projectMemory ? projectMemory.project_name : ''}}</text></view>
+          <text wx:if="{{projectMemory}}" class="hint">仅当前已绑定项目可见，会在后续会话中作为设计参考。</text>
+          <view wx:for="{{projectPreferences}}" wx:key="key" class="section-heading"><view><text class="hint">{{item.text}}</text><text class="muted">{{item.source}} · {{item.updated_at}}</text></view><view><button class="text-button" data-key="{{item.key}}" data-value="{{item.text}}" bindtap="editPreference" disabled="{{preferenceSaving}}">纠正</button><button class="text-button" data-key="{{item.key}}" bindtap="deleteProjectPreference" disabled="{{preferenceSaving}}">删除</button></view></view>
+          <textarea wx:if="{{projectMemory}}" class="composer-input" value="{{preferenceDraft}}" maxlength="2000" auto-height placeholder="如：延续新中式木色和留白，客厅保留挑空" bindinput="onPreferenceInput" disabled="{{preferenceSaving}}" />
+          <button wx:if="{{projectMemory}}" class="text-button" bindtap="saveProjectPreference" disabled="{{preferenceSaving || !preferenceDraft}}">{{preferenceSaving ? '保存中…' : '保存项目偏好'}}</button>
+          <text wx:if="{{projectMemoryError}}" class="task-error">{{projectMemoryError}}</text>
+        </view>
         <view wx:if="{{intentNotice}}" class="hint hint--block">{{intentNotice}}</view>
         <view wx:if="{{documentError && !documentAuthOpen}}" class="notice notice--error">{{documentError}}</view>
         <view wx:if="{{downloadError && !downloadAuthOpen}}" class="notice notice--error">{{downloadError}}</view>

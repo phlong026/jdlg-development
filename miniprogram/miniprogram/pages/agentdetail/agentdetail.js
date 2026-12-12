@@ -71,6 +71,7 @@ Page({
     historyOpen: false, historyLoading: false, historyError: '', historyRuns: [], historyHasMore: false, historyWindowed: false,
     downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false, downloadError: '',
     documentBusy: false, documentAuthOpen: false, documentError: '',
+    projectMemoryLoading: false, projectMemoryError: '', projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false,
   },
   onLoad(options) {
     this._destroyed = false; this._visible = true; this._epoch = (this._epoch || 0) + 1;
@@ -78,11 +79,12 @@ Page({
     if (!this._identity || !next || this._identity.token !== next.token || this._identity.userID !== next.userID) {
       this._intentTaskNo = '';
       this.setData({ hasSnapshot: false, title: '', userPrompt: '', answerChunks: [], artifacts: [], documents: [], attachments: [], sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
-        draft: '', draftCount: 0, historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false });
+        draft: '', draftCount: 0, historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', projectMemoryError: '' });
     }
     this._identity = next; this._taskNo = String(options && options.task_no || '');
     this._conversationID = String(options && options.conversation_id || '');
     this._restoredKey = ''; this._pending = null; this._snapshot = null;
+    this.resetProjectMemory();
     this.openInitial();
   },
   onShow() {
@@ -90,15 +92,26 @@ Page({
     if (!this._identity || !account || account.token !== this._identity.token || account.userID !== this._identity.userID) {
       this.stopWork(); this._identity = account; this._pending = null; this._restoredKey = ''; this._snapshot = null; this._intentTaskNo = '';
       this.setData({ hasSnapshot: false, title: '', artifacts: [], documents: [], attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
-        historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false });
-      this._visible = true; this.openInitial(); return;
+        historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', projectMemoryError: '' });
+      this._visible = true; this.resetProjectMemory(); this.openInitial(); return;
     }
-    if (!this._visible) { this._visible = true; this._restoredKey = ''; this.openInitial(); }
+    if (!this._visible) { this._visible = true; this._restoredKey = ''; this.resetProjectMemory(); this.openInitial(); }
   },
-  onHide() { this._visible = false; this.stopWork(); },
+  onHide() { this._visible = false; this.stopWork(); this.resetProjectMemory(); },
   onUnload() { this._destroyed = true; this.onHide(); },
   sameAccount(account) { const now = identity(); return !!account && !!now && account.token === now.token && account.userID === now.userID; },
   current(epoch) { return !this._destroyed && this._visible && this.sameAccount(this._identity) && (epoch === undefined || epoch === this._epoch); },
+  resetProjectMemory() {
+    this._projectMemoryCycle = (this._projectMemoryCycle || 0) + 1;
+    this._projectMemoryRequest = (this._projectMemoryRequest || 0) + 1;
+    this._projectMemoryLoadedKey = '';
+    this.setData({ projectMemoryLoading: false, projectMemoryError: '', projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false });
+  },
+  hideProjectMemory() { this.setData({ projectMemoryLoading: false, projectMemoryError: '', projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false }); },
+  projectMemoryKey(account, conversationID) { return account.userID + ':' + account.token + ':' + conversationID + ':' + (this._projectMemoryCycle || 0); },
+  projectMemoryCurrent(epoch, account, conversationID, key, request) {
+    return this.current(epoch) && this.sameAccount(account) && this._conversationID === conversationID && this._projectMemoryLoadedKey === key && this._projectMemoryRequest === request;
+  },
   stopWork() {
     this._epoch = (this._epoch || 0) + 1; this._historyEpoch = (this._historyEpoch || 0) + 1;
     if (this._watch) this._watch.stop(); this._watch = null;
@@ -203,6 +216,58 @@ Page({
       if (fresh) this.setData({ selectedSource: fresh });
     }
     this.restorePending(); this.renderIntentAttachments(); this.chooseModel();
+    this.loadProjectMemory(this._epoch);
+  },
+  async loadProjectMemory(epoch, force) {
+    const account = this._identity, conversationID = this._conversationID;
+    if (!account || !CONV.test(conversationID)) return;
+    const key = this.projectMemoryKey(account, conversationID);
+    if (!force && this._projectMemoryLoadedKey === key) return;
+    const request = this._projectMemoryRequest = (this._projectMemoryRequest || 0) + 1;
+    this._projectMemoryLoadedKey = key;
+    let projectID = '';
+    try {
+      const context = await api.getProjectContext(conversationID);
+      if (!this.projectMemoryCurrent(epoch, account, conversationID, key, request)) return;
+      projectID = String(context && context.project_id || '');
+      if (!/^[A-Za-z0-9_-]{8,128}$/.test(projectID)) { this.hideProjectMemory(); return; }
+      this.setData({ projectMemoryLoading: true, projectMemoryError: '' });
+      const page = await api.listProjectPreferences(projectID);
+      if (!this.projectMemoryCurrent(epoch, account, conversationID, key, request)) return;
+      const preferences = (page.items || []).filter(item => item && /^[a-z][a-z0-9_]{0,63}$/.test(item.key || '') && item.value && typeof item.value === 'object').map(item => ({ key: item.key, text: typeof item.value.text === 'string' ? item.value.text.slice(0, 2000) : JSON.stringify(item.value).slice(0, 2000), source: item.source === 'user' ? '用户保存' : '已保存', updated_at: formatNoteTime(item.updated_at) }));
+      this.setData({ projectMemoryLoading: false, projectMemory: { project_id: projectID, project_name: context.project && context.project.name || '当前项目' }, projectPreferences: preferences });
+    } catch (error) {
+      if (!this.projectMemoryCurrent(epoch, account, conversationID, key, request)) return;
+      // An unbound or revoked project is not an assistant task failure.
+      if (error && (error.statusCode === 403 || error.statusCode === 404)) this.hideProjectMemory();
+      else if (projectID) this.setData({ projectMemoryLoading: false, projectMemoryError: '项目偏好暂不可读取，可稍后重试。' });
+      else this.hideProjectMemory();
+    }
+  },
+  onPreferenceInput(event) { this.setData({ preferenceDraft: String(event && event.detail && event.detail.value || '').slice(0, 2000) }); },
+  editPreference(event) {
+    const data = event && event.currentTarget && event.currentTarget.dataset || {};
+    const key = String(data.key || ''), value = String(data.value || '');
+    if (this.current() && /^[a-z][a-z0-9_]{0,63}$/.test(key)) this.setData({ preferenceDraft: value, preferenceEditingKey: key });
+  },
+  async saveProjectPreference() {
+    const account = this._identity, project = this.data.projectMemory, value = String(this.data.preferenceDraft || '').trim(), epoch = this._epoch, conversationID = this._conversationID;
+    if (!account || !project || !value || this.data.preferenceSaving) return;
+    const projectID = project.project_id, currentProject = () => this.current(epoch) && this.sameAccount(account) && this._conversationID === conversationID && this.data.projectMemory && this.data.projectMemory.project_id === projectID;
+    this.setData({ preferenceSaving: true, projectMemoryError: '' });
+    const key = /^[a-z][a-z0-9_]{0,63}$/.test(this.data.preferenceEditingKey || '') ? this.data.preferenceEditingKey : 'design_preference';
+    try { await api.saveProjectPreference(projectID, key, { text: value }); if (currentProject()) { this.setData({ preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false }); await this.loadProjectMemory(epoch, true); } }
+    catch (error) { if (currentProject()) { if (error && (error.statusCode === 403 || error.statusCode === 404)) this.hideProjectMemory(); else this.setData({ projectMemoryError: error.message || '项目偏好保存失败，请重试。' }); } }
+    finally { if (currentProject()) this.setData({ preferenceSaving: false }); }
+  },
+  async deleteProjectPreference(event) {
+    const account = this._identity, project = this.data.projectMemory, key = String(event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.key || ''), epoch = this._epoch, conversationID = this._conversationID;
+    if (!account || !project || !/^[a-z][a-z0-9_]{0,63}$/.test(key) || this.data.preferenceSaving) return;
+    const projectID = project.project_id, currentProject = () => this.current(epoch) && this.sameAccount(account) && this._conversationID === conversationID && this.data.projectMemory && this.data.projectMemory.project_id === projectID;
+    this.setData({ preferenceSaving: true, projectMemoryError: '' });
+    try { await api.deleteProjectPreference(projectID, key); if (currentProject()) { if (this.data.preferenceEditingKey === key) this.setData({ preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false }); else this.setData({ preferenceSaving: false }); await this.loadProjectMemory(epoch, true); } }
+    catch (error) { if (currentProject()) { if (error && (error.statusCode === 403 || error.statusCode === 404)) this.hideProjectMemory(); else this.setData({ projectMemoryError: error.message || '项目偏好删除失败，请重试。' }); } }
+    finally { if (currentProject()) this.setData({ preferenceSaving: false }); }
   },
   // One step row for the ledger: duration and the tool's own outcome summary,
   // so a finished run explains what each step actually did.
@@ -279,13 +344,13 @@ Page({
     const steps = this.data.steps.map(item => ({ step_code: item.step_code, step_name: item.step_name, status: item.status, durationText: item.durationText }));
     const snap = this._snapshot || {};
     const turn = {
-      taskNo: this._taskNo, prompt: this.data.userPrompt, statusLabel: this.data.statusLabel, createdAt: this.data.createdAt,
+      taskNo: this._taskNo, status: snap.status, prompt: this.data.userPrompt, statusLabel: this.data.statusLabel, createdAt: this.data.createdAt,
       answerHtml: this.data.answerHtml, answerPlain: this.data.answerPlain,
       steps, stepCount: steps.length, durationText: this.totalDuration(snap.started_at, snap.completed_at),
       attachments: this.data.attachments.map(item => ({ attachment_id: item.attachment_id, file_name: item.file_name, file_kind: item.file_kind })),
       artifacts: this.data.artifacts.map(item => ({ artifact_id: item.artifact_id, title: item.title, version_no: item.version_no,
         thumbnail_url: item.thumbnail_url || item.preview_url, preview_url: item.preview_url })),
-      documents: this.data.documents.map(item => ({ document_no: item.document_no, title: item.title, version_no: item.version_no, cover_url: item.cover_url })),
+      documents: this.data.documents.map(item => ({ document_no: item.document_no, task_no: this._taskNo, title: item.title, version_no: item.version_no, cover_url: item.cover_url })),
     };
     this.setData({ turns: this.data.turns.concat([turn]).slice(-4) });
   },
@@ -313,7 +378,8 @@ Page({
     if (frame.event === 'run.status') {
       if (data.task_no !== this._taskNo || !labels[data.status] || terminal(data.status)) return false;
       this._snapshot.status = data.status;
-      this.setData({ status: data.status, statusLabel: labels[data.status], canContinue: false, canRetry: false,
+      const currentStepLabel = terminal(data.status) ? '' : this.data.currentStepLabel;
+      this.setData({ status: data.status, statusLabel: labels[data.status], currentStepLabel, canContinue: false, canRetry: false,
         canCancel: this.data.canCancel && data.status !== 'cancel_requested' }); return true;
     }
     if (frame.event === 'step.updated') {
@@ -321,7 +387,8 @@ Page({
       const label = ({ pending: '待处理', running: '处理中', completed: '已完成', failed: '未完成', skipped: '已跳过' })[data.status];
       if (index < 0 || !label) return false;
       const steps = this.data.steps.map((item, i) => i === index ? Object.assign({}, item, { status: data.status, status_label: label, progress: data.progress }) : item);
-      this.setData({ steps }); return true;
+      const view = this.stepViews(steps);
+      this.setData({ steps, stepsDone: view.done, progressPercent: view.percent, currentStepLabel: view.current }); return true;
     }
     // Tools, new artifacts and terminal events need the complete signed view.
     return false;
@@ -461,6 +528,12 @@ Page({
   authorizeDownload(event) { if (this._download) return this._download.authorizePhone(event.detail && event.detail.code || ''); },
   closeDownloadAuth() { if (this._download) this._download.close(); },
   openDocument(event) { const item = this.data.documents.find(value => value.document_no === event.currentTarget.dataset.id); if (item && this._document) return this._document.open(item); },
+  openTurnDocument(event) {
+    const taskNo = String(event.currentTarget.dataset.task || ''), documentNo = String(event.currentTarget.dataset.id || '');
+    const turn = this.data.turns.find(value => value.taskNo === taskNo);
+    const item = turn && turn.documents.find(value => value.document_no === documentNo);
+    if (item && this._document) return this._document.open(item);
+  },
   authorizeDocument(event) { if (this._document) return this._document.authorizePhone(event.detail && event.detail.code || ''); },
   closeDocumentAuth() { if (this._document) this._document.close(); },
   goHistory() { if (this.current()) wx.navigateTo({ url: '/pages/agenthistory/agenthistory' }); },

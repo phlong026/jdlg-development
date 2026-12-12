@@ -2059,6 +2059,15 @@ Page({
     this._selectedNoteID = ''; this._newNote = false; this._targetVersionID = ''; this._selectedVersionID = '';
     return this.openProject(id, this._epoch);
   },
+  openProjectAssistant() {
+    const projectID = String(this.data.selectedProject && this.data.selectedProject.project_id || '');
+    const profile = wx.getStorageSync('userInfo') || {};
+    const userID = Number(profile.id);
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(projectID) || !Number.isSafeInteger(userID) || userID <= 0) { this.setData({ error: '请先重新登录后再使用项目助手。' }); return; }
+    try { wx.setStorageSync('jdlg_agent_project_launch_v1', { version: 1, user_id: userID, project_id: projectID, created_at: Date.now() }); }
+    catch (_) { this.setData({ error: '无法暂存项目绑定信息，请稍后重试。' }); return; }
+    wx.switchTab({ url: '/pages/index/index', fail: () => this.setData({ error: '助手入口打开失败，请稍后重试。' }) });
+  },
   openProjectDeleteMenu(event) {
     const id = String(event.currentTarget.dataset.id || ''), project = this.data.projects.find(item => item.project_id === id);
     if (!project || this.data.busy) return Promise.resolve();

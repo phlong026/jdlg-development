@@ -21,7 +21,7 @@ function snapshot(n = 1, patch = {}) {
 }
 function harness(kind, extension, overrides = {}, store) {
   const storage = store || new Map([['token', 'token-1'], ['userInfo', { id: 1, token: 'token-1' }]]);
-  const calls = { create: [], cancel: [], list: [], conversation: [], redirects: [], navigation: [], toasts: [], clipboard: [], patches: [], watchers: [], downloads: [], documents: [] };
+  const calls = { create: [], cancel: [], list: [], conversation: [], projectContext: [], preferences: [], savePreference: [], deletePreference: [], redirects: [], navigation: [], toasts: [], clipboard: [], patches: [], watchers: [], downloads: [], documents: [] };
   let definition, failWrites = false;
   const wx = {
     getStorageSync(key) { const value = storage.get(key); return value && typeof value === 'object' ? plain(value) : value; },
@@ -37,6 +37,10 @@ function harness(kind, extension, overrides = {}, store) {
     listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
     cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
+    getProjectContext(no) { calls.projectContext.push(no); return overrides.getProjectContext ? overrides.getProjectContext(no) : Promise.reject(Object.assign(new Error('not bound'), { statusCode: 404 })); },
+    listProjectPreferences(projectId) { calls.preferences.push(projectId); return overrides.listProjectPreferences ? overrides.listProjectPreferences(projectId) : Promise.resolve({ items: [] }); },
+    saveProjectPreference(projectId, key, value) { calls.savePreference.push({ projectId, key, value: plain(value) }); return overrides.saveProjectPreference ? overrides.saveProjectPreference(projectId, key, value) : Promise.resolve({ key, value }); },
+    deleteProjectPreference(projectId, key) { calls.deletePreference.push({ projectId, key }); return overrides.deleteProjectPreference ? overrides.deleteProjectPreference(projectId, key) : Promise.resolve({ deleted: true }); },
     newClientRequestID: () => 'agent_test_request_' + (++requestSequence),
     isUncertainCreateError: error => !error || error.outcome !== 'rejected',
   };
@@ -67,6 +71,7 @@ test('detail markup keeps intent as plain text and allows clarification in the e
   assert.match(source, /<text wx:if="\{\{intentSummary\}\}" class="hint">\{\{intentSummary\}\}<\/text>/);
   assert.match(source, /placeholder="补充需求或继续修改…"/);
   assert.doesNotMatch(source, /intent\.(message|plan|target|constraints)/);
+  assert.doesNotMatch(source, /projectMemory \|\| projectMemoryLoading \|\| projectMemoryError/);
 });
 
 function intent(plan = {}, decision = 'execute') {
@@ -354,9 +359,121 @@ for (const extension of ['ts', 'js']) {
     replies[2].resolve({ items: [row(3)], next_cursor: '', has_more: false }); await late; assert.equal(h.page.data.items.length, 0);
     replies[3].resolve({ items: [row(4)], next_cursor: '', has_more: false }); await tick(); assert.equal(h.page.data.items[0].conversation_id, id('conv', 4));
   });
+
+  test(`${extension}: project preferences are explicitly viewable, editable and removable without accepting a late account response`, async () => {
+    const delayed = deferred();
+    const h = harness('agentdetail', extension, {
+      getProjectContext: () => delayed.promise,
+      listProjectPreferences: () => Promise.resolve({ items: [{ key: 'style', value: { text: '保留挑空' }, updated_at: '2026-12-12T10:00:00Z' }] }),
+    });
+    await ready(h);
+    h.storage.set('token', 'token-2'); h.storage.set('userInfo', { id: 2, token: 'token-2' }); h.page.onShow();
+    delayed.resolve({ conversation_id: conv, project_id: 'project_0123456789abcdef', project: { name: '张宅' } }); await tick();
+    assert.equal(h.page.data.projectMemory, null, 'late project context from a previous account must be ignored');
+
+    const active = harness('agentdetail', extension, {
+      getProjectContext: () => Promise.resolve({ conversation_id: conv, project_id: 'project_0123456789abcdef', project: { name: '张宅' } }),
+      listProjectPreferences: () => Promise.resolve({ items: [{ key: 'style', value: { text: '保留挑空' }, updated_at: '2026-12-12T10:00:00Z' }] }),
+    });
+    await ready(active); await tick(); await tick();
+    assert.equal(active.page.data.projectMemory.project_name, '张宅');
+    assert.equal(active.page.data.projectPreferences[0].text, '保留挑空');
+    active.page.editPreference({ currentTarget: { dataset: { key: 'style', value: '改为浅木色' } } });
+    await active.page.saveProjectPreference();
+    assert.deepEqual(plain(active.calls.savePreference[0]), { projectId: 'project_0123456789abcdef', key: 'style', value: { text: '改为浅木色' } });
+    await active.page.deleteProjectPreference({ currentTarget: { dataset: { key: 'style' } } });
+    assert.deepEqual(plain(active.calls.deletePreference[0]), { projectId: 'project_0123456789abcdef', key: 'style' });
+  });
+
+  test(`${extension}: project memory probes once per visible cycle and ignores an earlier cycle response`, async () => {
+    const first = deferred(), second = deferred(), preferences = deferred();
+    let projectReads = 0;
+    const h = harness('agentdetail', extension, {
+      getProjectContext: () => (++projectReads === 1 ? first.promise : second.promise),
+      listProjectPreferences: () => preferences.promise,
+    });
+    await ready(h);
+    h.deliver(snapshot()); h.deliver(snapshot());
+    assert.equal(h.calls.projectContext.length, 1, 'SSE/poll snapshots must share the probe');
+    assert.equal(h.page.data.projectMemory, null);
+    assert.equal(h.page.data.projectMemoryLoading, false, 'an unbound probe must not flash a project card');
+
+    h.page.onHide(); h.page.onShow(); h.deliver(snapshot());
+    assert.equal(h.calls.projectContext.length, 2, 'returning to foreground must recheck ACL');
+    first.resolve({ conversation_id: conv, project_id: 'project_0123456789abcdef', project: { name: '旧项目' } }); await tick();
+    assert.equal(h.calls.preferences.length, 0, 'a hidden cycle cannot start preference reads');
+    assert.equal(h.page.data.projectMemory, null);
+    second.resolve({ conversation_id: conv, project_id: 'project_abcdef0123456789', project: { name: '新项目' } }); await tick();
+    assert.deepEqual(plain(h.calls.preferences), ['project_abcdef0123456789']);
+    preferences.resolve({ items: [{ key: 'style', value: { text: '浅木色' }, updated_at: '2026-12-12T10:00:00Z' }] }); await tick();
+    assert.equal(h.page.data.projectMemory.project_name, '新项目');
+    assert.equal(h.page.data.projectPreferences[0].text, '浅木色');
+  });
+
+  test(`${extension}: late project preference writes cannot mutate a replacement conversation`, async () => {
+    const saved = deferred(), removed = deferred();
+    const context = { conversation_id: conv, project_id: 'project_0123456789abcdef', project: { name: '张宅' } };
+    const h = harness('agentdetail', extension, {
+      getProjectContext: () => Promise.resolve(context), listProjectPreferences: () => Promise.resolve({ items: [{ key: 'style', value: { text: '保留挑空' }, updated_at: '2026-12-12T10:00:00Z' }] }),
+      saveProjectPreference: () => saved.promise, deleteProjectPreference: () => removed.promise,
+    });
+    await ready(h); await tick(); await tick();
+    h.page.onPreferenceInput({ detail: { value: '旧会话保存' } });
+    const saving = h.page.saveProjectPreference();
+    h.page.onLoad({ task_no: run(2), conversation_id: id('conv', 2) });
+    h.page.setData({ projectMemory: { project_id: 'project_new_0123456789', project_name: '新项目' }, preferenceDraft: '新会话草稿', preferenceEditingKey: 'style', preferenceSaving: false });
+    saved.resolve({}); await saving;
+    assert.equal(h.page.data.preferenceDraft, '新会话草稿');
+    assert.equal(h.page.data.preferenceEditingKey, 'style');
+
+    const deleting = h.page.deleteProjectPreference({ currentTarget: { dataset: { key: 'style' } } });
+    h.page.onLoad({ task_no: run(3), conversation_id: id('conv', 3) });
+    h.page.setData({ projectMemory: { project_id: 'project_newer_012345678', project_name: '更新项目' }, preferenceDraft: '更新会话草稿', preferenceEditingKey: 'style', preferenceSaving: false });
+    removed.resolve({}); await deleting;
+    assert.equal(h.page.data.preferenceDraft, '更新会话草稿');
+    assert.equal(h.page.data.preferenceEditingKey, 'style');
+  });
 }
 
+test('project launch freezes its id into the creation request and never uses post-create binding', () => {
+  for (const extension of ['ts', 'js']) {
+    const source = fs.readFileSync(path.join(root, 'utils', 'agent-home.' + extension), 'utf8');
+    assert.match(source, /body\.project_id = projectID/);
+    assert.match(source, /const projectID = frozen\.body\.project_id \|\| ''/);
+    assert.match(source, /generation !== navigationGeneration \|\| !sameSession\(owner\) \|\| !current\(\)/);
+    assert.doesNotMatch(source, /api\.bindProject\(/);
+	assert.match(source, /clearProjectLaunch\(owner, projectID\); requestedProjectID = '';/);
+	assert.match(source, /本次不会改成普通聊天重发/);
+  }
+});
+
 for (const extension of ['ts', 'js']) {
+  test(`${extension}: live step updates keep title and completed count synchronized`, async () => {
+    const h = harness('agentdetail', extension); await ready(h, snapshot(1, {
+      status: 'executing_tool', steps: [
+        { step_code: 'one', step_name: '读取资料', status: 'completed', progress: 100 },
+        { step_code: 'two', step_name: '生成效果图', status: 'running', progress: 20 },
+      ],
+    }));
+    assert.equal(h.page.data.stepsDone, 1);
+    h.page.applyEvent({ event: 'step.updated', data: { task_no: run(1), step: 'two', status: 'completed', progress: 100 } });
+    assert.equal(h.page.data.stepsDone, 2);
+    assert.equal(h.page.data.progressPercent, 100);
+    assert.equal(h.page.data.currentStepLabel, '');
+  });
+
+  test(`${extension}: archived failed turns stay visibly unfinished and old PDFs open from their own turn`, async () => {
+    const h = harness('agentdetail', extension); await ready(h, snapshot(1, { status: 'failed', retryable: false, documents: [{ document_no: 'doc_' + 'a'.repeat(32), version_no: 1, title: '旧方案', cover_url: 'https://example.invalid/cover.png' }] }));
+    h.page.archiveTurn();
+    assert.equal(h.page.data.turns[0].status, 'failed');
+    assert.equal(h.page.data.turns[0].documents[0].task_no, run(1));
+    h.page.data.turns[0].documents[0].document_no = 'doc_' + 'b'.repeat(32);
+    h.page.data.documents = [];
+    h.page.openTurnDocument({ currentTarget: { dataset: { task: run(1), id: 'doc_' + 'b'.repeat(32) } } });
+    assert.equal(h.calls.documents.length, 1);
+    assert.equal(h.calls.documents[0].document_no, 'doc_' + 'b'.repeat(32));
+  });
+
   test(`${extension}: document artifacts render as cards and openDocument uses the viewer`, async () => {
     const h = harness('agentdetail', extension);
     const docNo = 'doc_' + 'a'.repeat(32);
