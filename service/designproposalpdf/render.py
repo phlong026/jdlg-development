@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Design proposal PDF renderer. AI supplies bounded text; code fixes the layout.
+"""Proposal and report PDF renderer. AI supplies bounded text; code fixes the layout.
 
 Input is a validated snapshot JSON produced by the Agent build_document tool:
   {
@@ -10,6 +10,8 @@ Input is a validated snapshot JSON produced by the Agent build_document tool:
               {"title": "主人房效果图", "image": "<asset name>", "note": "room note"}],
     "assets": {"<name>": {"path": "/abs/path.png"}}
   }
+General reports set report_type, supply summary/body/table sections in reading
+order, and have no assets or design pages.
 Fonts are static-weight Noto CJK TTFs. Every text draw names its font explicitly
 (the default Latin font renders Chinese as black boxes).
 """
@@ -32,7 +34,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen.canvas import Canvas
 
-from layout import Book, H, W, LEFT, WIDTH, END, HAIRLINE, MUTED, BRONZE
+from layout import Book, H, W, LEFT, WIDTH, END, HAIRLINE, MUTED, BRONZE, REPORT_STYLES
 from preflight import verify_sources, check_layout, verify_file, verify_pixels
 
 MAX_SECTION_CHARS = 32768
@@ -74,6 +76,16 @@ def validate(data):
         raise ValueError("invalid title")
     if not isinstance(data["sections"], list) or len(data["sections"]) > 40:
         raise ValueError("too many sections")
+    report = "report_type" in data
+    kinds = ("design_note", "concept", "room_note", "material_table", "other")
+    if report:
+        if not isinstance(data["report_type"], str) or data["report_type"] not in REPORT_STYLES:
+            raise ValueError("invalid report type")
+        if data["pages"] != [] or data["assets"] != {} or data.get("draft"):
+            raise ValueError("report cannot include design assets or drafts")
+        if not 2 <= len(data["sections"]) <= 12 or len(data["title"]) > 80:
+            raise ValueError("invalid report outline")
+        kinds = ("summary", "body", "table")
     for section in data["sections"]:
         if not isinstance(section, dict):
             raise ValueError("invalid section")
@@ -82,13 +94,17 @@ def validate(data):
             raise ValueError("unexpected section fields")
         if "target_id" in section and (not isinstance(section["target_id"], str) or len(section["target_id"]) > 128):
             raise ValueError("invalid section target")
-        if section.get("kind") not in ("design_note", "concept", "room_note", "material_table", "other"):
+        if section.get("kind") not in kinds or (report and "target_id" in section):
             raise ValueError("invalid section kind")
         title, content = section.get("title"), section.get("content")
         if not isinstance(title, str) or not title.strip() or len(title) > 128:
             raise ValueError("invalid section title")
         if not isinstance(content, str) or not content.strip() or len(content) > MAX_SECTION_CHARS:
             raise ValueError("invalid section content")
+    if report:
+        outline = [section["kind"] for section in data["sections"]]
+        if outline[0] != "summary" or outline.count("summary") != 1 or "body" not in outline:
+            raise ValueError("report requires one opening summary and a body")
     if not isinstance(data["pages"], list) or len(data["pages"]) > MAX_PAGES:
         raise ValueError("too many pages")
     for page in data["pages"]:
@@ -192,7 +208,7 @@ def decorate(book):
     for number, sheet in enumerate(book.sheets[1:], 2):
         starts.setdefault(sheet.kind, number)
     cover = book.sheets[0]
-    if starts:
+    if starts and not book.report:
         slot = WIDTH / len(starts)
         for i, (name, number) in enumerate(starts.items()):
             x = LEFT + i * slot
@@ -212,21 +228,22 @@ def decorate(book):
     row = 0
     for number, sheet in enumerate(book.sheets, 1):
         label = sheet.kind
-        if sheet.table_rows:
+        if sheet.table_rows and not book.report:
             label = f"{sheet.kind}    {row+1:02d} - {row+sheet.table_rows:02d}"
             row += sheet.table_rows
-        sheet.text("甲 第 灵 光", LEFT, 40, book.bold, 12)
+        sheet.text("甲第AI助手" if book.report else "甲 第 灵 光", LEFT, 40, book.bold, 12)
         sheet.text(label, W - LEFT - pdfmetrics.stringWidth(label, book.sans, 9), 40, book.sans, 9, MUTED)
         sheet.rects += [(LEFT, 54, WIDTH, .6, HAIRLINE), (LEFT, H - 53, WIDTH, .6, HAIRLINE)]
-        sheet.text("J I A D I    /    D E S I G N", LEFT, H - 31, book.sans, 8, MUTED)
+        footer = "J I A D I    /    R E P O R T" if book.report else "J I A D I    /    D E S I G N"
+        sheet.text(footer, LEFT, H - 31, book.sans, 8, MUTED)
         folio = f"{number:02d}   /   {len(book.sheets):02d}"
         sheet.text(folio, W - LEFT - pdfmetrics.stringWidth(folio, book.sans, 9),
-                   H - 31, book.sans, 9, BRONZE)
+                   H - 31, book.sans, 9, book.accent)
 
 
 def draw(book, path):
     canvas = Canvas(str(path), pagesize=(W, H), pageCompression=1)
-    canvas.setAuthor("甲第灵光")
+    canvas.setAuthor("甲第AI助手" if book.report else "甲第灵光")
     canvas.setTitle(book.data["title"])
     for number, sheet in enumerate(book.sheets, 1):
         destination = f"page-{number}"
@@ -313,18 +330,29 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input")
     parser.add_argument("--output")
-    parser.add_argument("--check-runtime", action="store_true")
+    probe = parser.add_mutually_exclusive_group()
+    probe.add_argument("--check-runtime", action="store_true")
+    probe.add_argument("--check-report-runtime", action="store_true")
     parser.add_argument("--pdftoppm")
     parser.add_argument("--font-dir", default="")
     parser.add_argument("--asset-root", default="")
     args = parser.parse_args()
-    if args.check_runtime:
+    if args.check_runtime or args.check_report_runtime:
         # Exercise font loading, text extraction and actual rasterization before
         # registering a tool which may follow billable design steps.
         sample = {"title": "设计方案", "pages": [], "assets": {},
                   "sections": [{"kind": "concept", "title": "设计说明", "content": "甲第灵光"}]}
+        if args.check_report_runtime:
+            sample = {"title": "回访周报", "report_type": "work_report", "pages": [], "assets": {},
+                      "sections": [
+                          {"kind": "summary", "title": "进展", "content": "已完成两次回访。"},
+                          {"kind": "table", "title": "回访明细", "content": "门店|次数\n---|---\n南店|2"},
+                          {"kind": "body", "title": "后续安排", "content": "周五核对回访记录。"},
+                      ]}
         with tempfile.TemporaryDirectory() as tmp:
-            render(sample, Path(tmp) / "probe.pdf", args.font_dir, tmp, args.pdftoppm)
+            receipt = render(sample, Path(tmp) / "probe.pdf", args.font_dir, tmp, args.pdftoppm)
+            if args.check_report_runtime and (receipt["sections"] != 3 or receipt["materials"] != 1):
+                raise ValueError("incomplete report probe")
         print("ready")
         return
     if not args.input or not args.output:

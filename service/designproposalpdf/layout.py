@@ -11,6 +11,12 @@ WIDTH = W - 2 * LEFT
 INK, MUTED, BRONZE = "#252D29", "#5A625D", "#936231"
 PAPER, HAIRLINE, DARK = "#F6F4EE", "#DCD8CE", "#30483F"
 MAX_SHEETS = 256
+REPORT_STYLES = {
+    "work_report": ("工作汇报", "#70492E"),
+    "market_analysis": ("市场分析", "#275951"),
+    "business_plan": ("商业计划书", "#344C6B"),
+    "general_report": ("综合报告", "#6D5131"),
+}
 
 
 @lru_cache(maxsize=16384)
@@ -29,9 +35,17 @@ def lines(text, font, size, width, narrow_rows=0, inset=0):
             limit = width - inset if len(result) < narrow_rows else width
             if used + cw > limit and i > start:
                 end = i
-                if char in "，。；：？！、）》」】,.;:!?" or para[i - 1] in "（《「【(":
+                if char in "，。；：？！、）》」】,.;:!?%％" or para[i - 1] in "（《「【(":
                     if i > start + 1 and advance(para[i - 1], font, size) + cw <= limit:
                         end -= 1
+                # Move the number with its decimal point, unit or closing punctuation.
+                # A value wider than a column still wraps to avoid overflowing it.
+                if para[end].isdigit() or para[end] in ".%％":
+                    number = end
+                    while number > start and (para[number - 1].isdigit() or para[number - 1] == "."):
+                        number -= 1
+                    if number > start:
+                        end = number
                 result.append(para[start:end].strip())
                 used = stringWidth(para[end:i], font, size)
                 start = end
@@ -71,6 +85,19 @@ def material_parts(text):
     return parts
 
 
+def report_rows(text):
+    """A report table is one complete Markdown table. Never publish malformed rows as prose."""
+    source = [line.strip() for line in text.splitlines() if line.strip()]
+    parts = material_parts(text)
+    if len(parts) != 1 or not isinstance(parts[0], list) or len(parts[0]) + 1 != len(source):
+        raise ValueError("report table requires header, separator and data")
+    rows = parts[0]
+    separator = source[1].removeprefix("|").removesuffix("|").split("|")
+    if len(separator) != len(rows[0]) or not all(rows[0]):
+        raise ValueError("invalid report table header")
+    return rows
+
+
 @dataclass
 class Sheet:
     kind: str
@@ -103,6 +130,13 @@ class Book:
         self.body_size = 11 if "overflow" not in repairs else 10
         self.leading = self.body_size + (8 if "text_tail" in repairs else 10)
         self.number = 0
+        self.report, self.accent = REPORT_STYLES.get(data.get("report_type"), ("", BRONZE))
+        self.compact_report = bool(self.report) and "text_tail" in repairs
+        self.heading_style = (17, 25, 9) if self.report else (21, 31, 18)
+        if self.compact_report:
+            self.heading_style = (17, 23, 6)
+        elif self.report and "expand_text" in repairs:
+            self.body_size, self.leading = 12, 23
 
     def new(self, kind, continued=False):
         if len(self.sheets) >= MAX_SHEETS:
@@ -156,26 +190,31 @@ class Book:
         else:
             page.rects.append((margin, END - 8, WIDTH, 1, BRONZE))
 
+    def measure_heading(self, title, indent):
+        size, step, gap = self.heading_style
+        title_lines = lines(title, self.bold, size, WIDTH - indent)
+        return title_lines, len(title_lines) * step + gap
+
     def heading(self, title, key, reserve=0):
-        numbered = self.sheet.kind == "设计说明"
+        numbered = self.sheet.kind == "设计说明" or bool(self.report)
         indent = 38 if numbered else self.sheet.inset
-        title_lines = lines(title, self.bold, 21, WIDTH - indent)
-        height = len(title_lines) * 31 + 18
+        size, step, gap = self.heading_style
+        title_lines, height = self.measure_heading(title, indent)
         if self.y + height + reserve > END:
             self.new(self.sheet.kind)
             indent = 38 if numbered else 0
-            title_lines = lines(title, self.bold, 21, WIDTH - indent)
-            height = len(title_lines) * 31 + 18
+            title_lines, height = self.measure_heading(title, indent)
         self.sheet.band("heading", self.y, height)
         if key is not None:
             self.sheet.bookmarks.append(title)
         if numbered:
-            self.number += 1
-            self.sheet.text(f"{self.number:02d}", LEFT, self.y + 21, self.serif, 13, BRONZE)
+            if key is not None:
+                self.number += 1
+            self.sheet.text(f"{self.number:02d}", LEFT, self.y + size, self.serif, 13, self.accent)
         for line in title_lines:
-            self.sheet.text(line, LEFT + indent, self.y + 22, self.bold, 21, source=key)
-            self.y += 31
-        self.y += 18
+            self.sheet.text(line, LEFT + indent, self.y + size + 1, self.bold, size, source=key)
+            self.y += step
+        self.y += gap
 
     def prose(self, content, key):
         for paragraph in content.replace("\r\n", "\n").split("\n\n"):
@@ -218,9 +257,19 @@ class Book:
         sizes = [max(4, min(20, max(len(v) for v in column))) for column in zip(*rows)]
         widths = [48 + (WIDTH - 48 * len(sizes)) * size / sum(sizes) for size in sizes]
         wrapped = [[lines(c, self.sans, 10, w - 16) for c, w in zip(row, widths)] for row in rows]
-        heights = [max(map(len, row)) * 15 + 13 for row in wrapped]
-        full = END - TOP - heights[0] - 18 - 31 * len(lines(title, self.bold, 21, WIDTH))
-        if any(height > full for height in heights[1:]):
+        padding = 10 if self.compact_report else 13
+        heights = [max(map(len, row)) * 15 + padding for row in wrapped]
+        _, heading = self.measure_heading(title, 38 if self.report else 0)
+        full = END - TOP - heights[0] - heading
+        stacked = any(height > full for height in heights[1:])
+        if self.report:
+            # Keep small comparisons together. A long table can start on the
+            # current page and repeat its column labels on subsequent pages.
+            reserve = 2 * self.leading if stacked else heights[0] + heights[1]
+            if not stacked and sum(heights) <= (END - TOP) / 3:
+                reserve = sum(heights)
+            self.heading(title, ("title", key[1]), reserve)
+        if stacked:
             # Even one cell may span several pages. Stack fields without cropping them.
             for row in rows:
                 self.prose("\n".join(row), key)
@@ -228,7 +277,7 @@ class Book:
         total, index = len(rows), 1
         while index < total:
             if self.y + heights[0] + heights[index] > END:
-                self.new("材料清单")
+                self.new(self.sheet.kind)
                 self.heading(title, None)
             available = END - self.y - heights[0]
             stop, used = index, 0
@@ -247,7 +296,7 @@ class Book:
                     used, rest, stop = used - h, rest + h, stop - 1
             for j in [0, *range(index, stop)]:
                 height = heights[j]
-                bg = DARK if j == 0 else (PAPER if j % 2 else "#FFFFFF")
+                bg = (self.accent if self.report else DARK) if j == 0 else (PAPER if j % 2 else "#FFFFFF")
                 self.sheet.rects.append((LEFT, self.y, WIDTH, height, bg))
                 self.sheet.band("row" if j else "header", self.y, height)
                 x = LEFT
@@ -258,10 +307,10 @@ class Book:
                     x += w
                 self.y += height
             self.sheet.table_rows += stop - index
-            self.y += 15
+            self.y += 8 if self.compact_report else 15
             index = stop
             if index < total:
-                self.new("材料清单")
+                self.new(self.sheet.kind)
                 self.heading(title, None)
 
     def locator(self, page, has_note):
@@ -318,7 +367,61 @@ class Book:
                 self.heading(section["title"], ("title", idx), 2 * self.leading)
             self.prose(section["content"], ("content", idx))
 
+    def compose_report(self):
+        """Start with the actual findings. A short report fits on a single sheet."""
+        page = self.new(self.report)
+        page.bookmarks.append(self.data["title"])
+        page.rects.append((LEFT, self.y, 34, 2.5, self.accent))
+        self.y += 14
+        for field, size, face, color in (("title", 28, self.bold, INK),
+                                         ("subtitle", 12, self.sans, MUTED),
+                                         ("date", 10, self.sans, MUTED)):
+            text = self.data.get(field, "")
+            if text:
+                for line in lines(text, face, size, WIDTH):
+                    page.text(line, LEFT, self.y + size, face, size, color, field)
+                    self.y += size * 1.4
+                self.y += 5
+        self.y += 12
+        summary = self.data["sections"][0]
+        title = lines(summary["title"], self.bold, 14, WIDTH - 36)
+        body = lines(summary["content"], self.sans, 11.5, WIDTH - 36)
+        height = len(title) * 21 + len(body) * 20 + 33
+        if self.y + height <= END:
+            page.band("summary", self.y, height)
+            page.bookmarks.append(summary["title"])
+            page.rects.extend([(LEFT, self.y, WIDTH, height, PAPER),
+                               (LEFT, self.y, 3, height, self.accent)])
+            self.y += 13
+            for line in title:
+                page.text(line, LEFT + 18, self.y + 14, self.bold, 14, self.accent, ("title", 0))
+                self.y += 21
+            self.y += 6
+            for line in body:
+                page.text(line, LEFT + 18, self.y + 12, self.sans, 11.5, INK, ("content", 0))
+                self.y += 20
+            self.y += 14
+        else:
+            # A long summary reflows like a chapter rather than being cut to fit a box.
+            self.heading(summary["title"], ("title", 0), 2 * self.leading)
+            self.prose(summary["content"], ("content", 0))
+        for idx, section in enumerate(self.data["sections"][1:], 1):
+            self.y += 8 if self.compact_report else 14
+            if section["kind"] == "table":
+                self.table(section["title"], report_rows(section["content"]), ("content", idx))
+            else:
+                # A short conclusion can fit on the previous sheet after reflow.
+                # If it still spills, move the whole paragraph with its heading.
+                reserve = 2
+                if self.compact_report:
+                    reserve = min(8, len(lines(section["content"], self.sans, self.body_size, WIDTH)))
+                self.heading(section["title"], ("title", idx), reserve * self.leading)
+                self.prose(section["content"], ("content", idx))
+
     def compose(self):
+        if self.report:
+            self.compose_report()
+            return {}
         self.cover()
         sections = list(enumerate(self.data["sections"]))
         pages = list(enumerate(self.data["pages"]))

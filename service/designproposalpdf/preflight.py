@@ -47,6 +47,11 @@ def verify_sources(book, matches):
         if idx not in merged:
             check(("title", idx), section["title"])
         value = section["content"]
+        if section["kind"] == "table":
+            # Drop only the alignment row, not a data row of missing-value dashes.
+            rows = [line for line in value.splitlines() if line.strip()]
+            check(("content", idx), "".join(rows[:1] + rows[2:]).replace("|", ""))
+            continue
         if section["kind"] == "material_table":
             # Only the separators and the alignment row are Markdown syntax.
             # Read the original lines independently of the layout parser. A cap
@@ -71,7 +76,7 @@ def verify_sources(book, matches):
 
 def check_layout(book):
     issues = set()
-    descriptions = [sheet for sheet in book.sheets if sheet.kind == "设计说明"]
+    descriptions = [sheet for sheet in book.sheets if sheet.kind == "设计说明" or book.report]
     if len(descriptions) == 1 and descriptions[0].bands[-1][2] < 540:
         issues.add("expand_text")
     for i, sheet in enumerate(book.sheets):
@@ -80,7 +85,7 @@ def check_layout(book):
             if top < last - .1 or bottom > END + .1:
                 issues.add("overflow")
             last = bottom
-        if i and (not sheet.bands or sheet.bands[-1][0] in ("heading", "header")):
+        if (i or book.report) and (not sheet.bands or sheet.bands[-1][0] in ("heading", "header")):
             raise ValueError("orphan heading or blank sheet")
         if sheet.inset:
             _, x, y, width, height = sheet.pictures[1]
@@ -88,7 +93,7 @@ def check_layout(book):
             if (x < LEFT - .1 or x + width > LEFT + sheet.inset or y + height > END
                     or y - 25 < top + main_height or min(width, height) <= 0):
                 raise ValueError("floor plan outside column")
-        if sheet.continued and last < 180:
+        if (sheet.continued or book.report and i) and last < 180:
             issues.add("text_tail")
         if i and sheet.table_rows and book.sheets[i-1].table_rows:
             prior = book.sheets[i-1]
