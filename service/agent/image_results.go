@@ -22,13 +22,24 @@ func recordImageResults(ctx context.Context, in ToolInvocation, images []model.A
 	}
 	_, err := in.Tasks.Update(ctx, in.TaskClaim, func(state *model.AgentTaskState) error {
 		plan := struct {
-			Pages  []json.RawMessage `json:"pages,omitempty"`
-			Images []planImage       `json:"images"`
+			Sources []readDocumentSource `json:"sources,omitempty"`
+			Pages   []json.RawMessage    `json:"pages,omitempty"`
+			Images  []planImage          `json:"images"`
 		}{}
 		if len(state.Plan) > 0 && json.Unmarshal(state.Plan, &plan) != nil {
 			return errors.New("invalid plan section")
 		}
 		for _, image := range images {
+			duplicate := false
+			for _, existing := range plan.Images {
+				if existing.ArtifactID == image.ArtifactID {
+					duplicate = true
+					break
+				}
+			}
+			if duplicate {
+				continue
+			}
 			plan.Images = append(plan.Images, planImage{ArtifactID: image.ArtifactID, Purpose: purpose, StepName: stepName})
 		}
 		encoded, err := json.Marshal(plan)

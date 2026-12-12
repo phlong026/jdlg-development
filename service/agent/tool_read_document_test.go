@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,6 +20,21 @@ type readDocumentFake struct {
 	text    map[int][]component.PDFTextSpan
 	textN   int
 	pdf     []byte
+}
+
+// readDocumentFailOnceTasks simulates a process loss after page images reached
+// private storage but before the task checkpoint was committed.
+type readDocumentFailOnceTasks struct {
+	*taskStateFake
+	failUpdates int
+}
+
+func (f *readDocumentFailOnceTasks) Update(ctx context.Context, claim model.AgentTaskUpdate, mutate func(*model.AgentTaskState) error) (*model.AgentTaskState, error) {
+	if f.failUpdates > 0 {
+		f.failUpdates--
+		return nil, errors.New("fixture checkpoint unavailable")
+	}
+	return f.taskStateFake.Update(ctx, claim, mutate)
 }
 
 func (f *readDocumentFake) PageSizes(_ context.Context, pdf []byte) ([]component.PDFPageSize, error) {
@@ -98,7 +114,7 @@ func TestReadDocumentToolStoresPagesAndTextOnly(t *testing.T) {
 	pageTwo := thumbnailTestImage(t, 48, 64, "png")
 	fake := &readDocumentFake{pages: []component.PDFPageSize{{Width: 5649, Height: 4572}, {Width: 5936, Height: 4572}, {Width: 5936, Height: 4572}},
 		render: map[int][]byte{1: pageOne, 2: pageTwo},
-		text:   map[int][]component.PDFTextSpan{1: {{Text: "一层平面图", X0: 400, Y0: 700, X1: 600, Y1: 700, Size: 24}}}}
+		text:   map[int][]component.PDFTextSpan{1: {{Text: "一层平面图", X0: 2801, Y0: 389, X1: 3003, Y1: 389, Size: 81.0588}}}}
 	assets := newInternalAssetsFake()
 	tool := NewReadDocumentTool(fake)
 	tool.PDF = func(context.Context, int64, string) (AttachmentInput, error) {
@@ -117,10 +133,11 @@ func TestReadDocumentToolStoresPagesAndTextOnly(t *testing.T) {
 	// The output carries small page thumbnails, never the raw rendered pages.
 	var result struct {
 		Pages []struct {
-			Page      int `json:"page"`
-			Width     int `json:"width"`
-			Height    int `json:"height"`
-			Spans     int `json:"text_spans"`
+			Page      int                    `json:"page"`
+			Width     int                    `json:"width"`
+			Height    int                    `json:"height"`
+			Spans     int                    `json:"text_spans"`
+			Layer     []readDocumentTextSpan `json:"text_layer"`
 			Reference struct {
 				ObjectKey string `json:"object_key"`
 				SHA256    string `json:"sha256"`
@@ -129,6 +146,9 @@ func TestReadDocumentToolStoresPagesAndTextOnly(t *testing.T) {
 	}
 	if err := json.Unmarshal(out.Output, &result); err != nil || len(result.Pages) != 2 || result.Pages[0].Page != 1 || result.Pages[0].Spans != 1 || result.Pages[1].Page != 2 {
 		t.Fatalf("output: %s %v", out.Output, err)
+	}
+	if result.Pages[0].Width != 1024 || len(result.Pages[0].Layer) != 1 || result.Pages[0].Layer[0].CX != 51.4 || result.Pages[0].Layer[0].CY != 7.9 {
+		t.Fatalf("page point labels misplaced on pixel preview: %+v", result.Pages[0])
 	}
 	if strings.Contains(string(out.Output), "data:image") {
 		t.Fatalf("page data leaked into the tool output: %s", out.Output)
@@ -143,6 +163,71 @@ func TestReadDocumentToolStoresPagesAndTextOnly(t *testing.T) {
 	}
 	if len(fake.pdf) != len(pages) || string(fake.pdf) != string(pages) {
 		t.Fatal("the renderer did not receive the original PDF")
+	}
+}
+
+func TestReadDocumentToolMergesBatchesForOnePDFAndKeepsOtherPDFPagesSeparate(t *testing.T) {
+	const first = "att_11111111111111111111111111111111"
+	const second = "att_22222222222222222222222222222222"
+	pdf := []byte("%PDF-1.4 fixture")
+	fake := &readDocumentFake{pages: []component.PDFPageSize{{Width: 100, Height: 100}, {Width: 100, Height: 100}},
+		render: map[int][]byte{1: thumbnailTestImage(t, 24, 24, "png"), 2: thumbnailTestImage(t, 32, 24, "png")}, text: map[int][]component.PDFTextSpan{}}
+	assets := newInternalAssetsFake()
+	state := &taskStateFake{}
+	tool := NewReadDocumentTool(fake)
+	tool.PDF = func(_ context.Context, _ int64, id string) (AttachmentInput, error) {
+		return AttachmentInput{AttachmentView: AttachmentView{AttachmentID: id, MIMEType: "application/pdf", FileKind: "pdf", Status: "ready", FileSize: int64(len(pdf))}, Data: pdf}, nil
+	}
+	tool.Assets = assets
+	run := model.AgentRun{ID: 9, UserID: 41, ConversationID: 50}
+	call := func(id string, page int) {
+		inv := readDocumentInvocation(readDocumentArgs(t, id, "["+strconv.Itoa(page)+"]"))
+		inv.AttachmentIDs = []string{first, second}
+		inv.Claim.Run, inv.Tasks = run, state
+		inv.TaskClaim = model.AgentTaskUpdate{RunID: run.ID, UserID: run.UserID, ConversationID: run.ConversationID}
+		out, err := tool.Advance(context.Background(), inv)
+		if err != nil || out.Status != "completed" {
+			t.Fatalf("read %s/%d: %+v %v", id, page, out, err)
+		}
+	}
+	call(first, 1)
+	call(first, 2)
+	call(second, 1)
+	var plan struct {
+		Sources []readDocumentSource `json:"sources"`
+	}
+	if err := json.Unmarshal(state.state.Plan, &plan); err != nil || len(plan.Sources) != 2 || len(plan.Sources[0].Pages) != 2 || len(plan.Sources[1].Pages) != 1 {
+		t.Fatalf("source pages were overwritten or cross-PDF merged: %s %v", state.state.Plan, err)
+	}
+}
+
+func TestReadDocumentToolRetryAfterCheckpointFailureKeepsPageEvidence(t *testing.T) {
+	const id = "att_11111111111111111111111111111111"
+	pdf := []byte("%PDF-1.4 fixture")
+	fake := &readDocumentFake{pages: []component.PDFPageSize{{Width: 100, Height: 100}, {Width: 100, Height: 100}},
+		render: map[int][]byte{1: thumbnailTestImage(t, 24, 24, "png"), 2: thumbnailTestImage(t, 32, 24, "png")}, text: map[int][]component.PDFTextSpan{}}
+	tool := NewReadDocumentTool(fake)
+	tool.Assets = newInternalAssetsFake()
+	tool.PDF = func(context.Context, int64, string) (AttachmentInput, error) {
+		return AttachmentInput{AttachmentView: AttachmentView{AttachmentID: id, MIMEType: "application/pdf", FileKind: "pdf", Status: "ready", FileSize: int64(len(pdf))}, Data: pdf}, nil
+	}
+	tasks := &readDocumentFailOnceTasks{taskStateFake: &taskStateFake{}, failUpdates: 1}
+	run := model.AgentRun{ID: 9, UserID: 41, ConversationID: 50}
+	inv := readDocumentInvocation(readDocumentArgs(t, id, "[1,2]"))
+	inv.Claim.Run, inv.Tasks = run, tasks
+	inv.TaskClaim = model.AgentTaskUpdate{RunID: run.ID, UserID: run.UserID, ConversationID: run.ConversationID}
+	if _, err := tool.Advance(context.Background(), inv); err == nil || tasks.state != nil {
+		t.Fatalf("uncommitted checkpoint appeared recoverable: err=%v state=%+v", err, tasks.state)
+	}
+	out, err := tool.Advance(context.Background(), inv)
+	if err != nil || out.Status != "completed" {
+		t.Fatalf("retry did not recreate page evidence: %+v %v", out, err)
+	}
+	var plan struct {
+		Sources []readDocumentSource `json:"sources"`
+	}
+	if err := json.Unmarshal(tasks.state.Plan, &plan); err != nil || len(plan.Sources) != 1 || len(plan.Sources[0].Pages) != 2 {
+		t.Fatalf("retry lost or mixed page evidence: %s %v", tasks.state.Plan, err)
 	}
 }
 

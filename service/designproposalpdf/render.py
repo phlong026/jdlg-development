@@ -83,8 +83,10 @@ def validate(data):
             raise ValueError("invalid section")
         # Only the three contracted fields; a model cannot smuggle a URL or
         # other instruction into the renderer.
-        if set(section) != {"kind", "title", "content"}:
+        if set(section) - {"kind", "title", "content", "target_id"} or not {"kind", "title", "content"}.issubset(section):
             raise ValueError("unexpected section fields")
+        if "target_id" in section and (not isinstance(section["target_id"], str) or len(section["target_id"]) > 128):
+            raise ValueError("invalid section target")
         if section.get("kind") not in ("design_note", "concept", "room_note", "material_table", "other"):
             raise ValueError("invalid section kind")
         title, content = section.get("title"), section.get("content")
@@ -97,8 +99,11 @@ def validate(data):
     for page in data["pages"]:
         if not isinstance(page, dict) or not isinstance(page.get("title"), str) or not page["title"]:
             raise ValueError("invalid page")
-        if set(page) - {"title", "image", "note"}:
+        if set(page) - {"title", "image", "note", "artifact_id"}:
             raise ValueError("unexpected page fields")
+        if "artifact_id" in page and (not isinstance(page["artifact_id"], str) or
+                                       not re.fullmatch(r"art_[a-f0-9]{32}", page["artifact_id"])):
+            raise ValueError("invalid page artifact")
         image = page.get("image")
         if image is not None and (not isinstance(image, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", image)):
             raise ValueError("invalid page image")
@@ -125,6 +130,11 @@ def material_rows(content):
         if cells and not all(set(c) <= set("-: ") for c in cells):
             rows.append(cells)
     return rows[:30]
+
+
+def paragraph_text(content):
+    """Escape user/model text for ReportLab Paragraph without dropping it."""
+    return content.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
 
 
 def render(data, out_path, font_dir, asset_root):
@@ -173,15 +183,15 @@ def render(data, out_path, font_dir, asset_root):
     story = []
     # Cover
     story += [Spacer(1, 32 * mm), Paragraph("室 内 设 计 方 案", styles["kicker"]), Spacer(1, 6 * mm),
-              Paragraph(data["title"], styles["title"]), Spacer(1, 4 * mm)]
+              Paragraph(paragraph_text(data["title"]), styles["title"]), Spacer(1, 4 * mm)]
     if data.get("subtitle"):
-        story += [Paragraph(data["subtitle"], styles["subtitle"]), Spacer(1, 12 * mm)]
+        story += [Paragraph(paragraph_text(data["subtitle"]), styles["subtitle"]), Spacer(1, 12 * mm)]
     if data["pages"]:
         cover = image_flow(data["pages"][0].get("image"), 100 * mm)
         if cover:
             story += [cover, Spacer(1, 8 * mm)]
     if data.get("date"):
-        story += [Paragraph(data["date"], styles["subtitle"])]
+        story += [Paragraph(paragraph_text(data["date"]), styles["subtitle"])]
     story += [PageBreak()]
 
     # Text sections in the order written. Missing sections are simply absent.
@@ -189,8 +199,8 @@ def render(data, out_path, font_dir, asset_root):
         if section["kind"] == "material_table":
             rows = material_rows(section["content"])
             if rows:
-                head = [Paragraph(c, styles["cell_head"]) for c in rows[0]]
-                table_rows = [head] + [[Paragraph(c, styles["cell"]) for c in row] for row in rows[1:]]
+                head = [Paragraph(paragraph_text(c), styles["cell_head"]) for c in rows[0]]
+                table_rows = [head] + [[Paragraph(paragraph_text(c), styles["cell"]) for c in row] for row in rows[1:]]
                 col = content_w / max(1, len(rows[0]))
                 table = Table(table_rows, colWidths=[col] * len(rows[0]), repeatRows=1)
                 table.setStyle(TableStyle([
@@ -199,21 +209,26 @@ def render(data, out_path, font_dir, asset_root):
                     ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D9CFC0")),
                     ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
                     ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
-                story += [Paragraph(section["title"], styles["h1"]), table, Spacer(1, 6 * mm)]
+                story += [Paragraph(paragraph_text(section["title"]), styles["h1"]), table, Spacer(1, 6 * mm)]
+            else:
+                # Never make a malformed Markdown table silently disappear from a
+                # customer PDF. Preserve the supplied material notes as readable text.
+                story += [Paragraph(paragraph_text(section["title"]), styles["h1"]),
+                          Paragraph("材料说明（未按表格格式提供）", styles["caption"]),
+                          Paragraph(paragraph_text(section["content"]), styles["body"]), Spacer(1, 6 * mm)]
             continue
         # Plain text: escape markup so model-written '<' cannot inject flowables.
-        safe = (section["content"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-        safe = safe.replace("\n", "<br/>")
-        story += [Paragraph(section["title"], styles["h1"]), Paragraph(safe, styles["body"]), Spacer(1, 4 * mm)]
+        safe = paragraph_text(section["content"])
+        story += [Paragraph(paragraph_text(section["title"]), styles["h1"]), Paragraph(safe, styles["body"]), Spacer(1, 4 * mm)]
 
     # Plans and room renders, with an optional per-page note.
     for page in data["pages"]:
         image = image_flow(page.get("image"), 118 * mm)
         if not image:
             continue
-        block = [image, Paragraph(page["title"], styles["caption"])]
+        block = [image, Paragraph(paragraph_text(page["title"]), styles["caption"])]
         if page.get("note"):
-            note = str(page["note"])[:2000].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
+            note = paragraph_text(str(page["note"])[:2000])
             block.append(Paragraph(note, styles["body"]))
         story += [PageBreak(), KeepTogether(block)]
 

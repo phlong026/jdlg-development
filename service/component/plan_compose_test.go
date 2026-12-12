@@ -91,6 +91,21 @@ func TestComposeColorPlanValidatesInputs(t *testing.T) {
 	}
 }
 
+func TestCropImagePercentUsesNormalizedRoomBox(t *testing.T) {
+	source := composeTestPNG(t, 100, 60, func(int, int) color.RGBA { return color.RGBA{R: 30, G: 90, B: 150, A: 255} })
+	cropped, err := CropImagePercent(source, 10, 20, 50, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im, _, err := image.Decode(bytes.NewReader(cropped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := im.Bounds().Size(); got.X != 50 || got.Y != 30 {
+		t.Fatalf("crop size = %v, want 50x30", got)
+	}
+}
+
 func TestComposeColorPlanWashLineRemovesThinDarkStrokes(t *testing.T) {
 	// A colour field with a one-pixel dark line: median filtering with radius 5
 	// removes it, leaving the field clean.
