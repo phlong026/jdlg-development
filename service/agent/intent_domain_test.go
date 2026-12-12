@@ -62,6 +62,9 @@ func TestDomainIntentDoesNotGrantDesignToolsForText(t *testing.T) {
 				t.Fatal("wrong PDF tool selection")
 			}
 			instructions := runExecutionInstructions(s)
+			if !strings.Contains(instructions, "甲第AI助手") {
+				t.Fatal("assistant identity differs from the chat header")
+			}
 			if strings.Contains(instructions, "同一个任务的房间效果图") || strings.Contains(instructions, "轮最多生成") || strings.Contains(instructions, "动线") != (tc.domain == "architecture") {
 				t.Fatalf("wrong instructions: %s", instructions)
 			}

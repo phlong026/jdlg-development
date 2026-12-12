@@ -121,6 +121,7 @@ type RunSnapshotView struct {
 	Artifacts        []QueryArtifactView   `json:"artifacts"`
 	Documents        []QueryDocumentView   `json:"documents,omitempty"`
 	SourceArtifact   *QueryArtifactView    `json:"source_artifact,omitempty"`
+	DesignProgress   *QueryDesignProgress  `json:"design_progress,omitempty"`
 	LastEventID      string                `json:"last_event_id"`
 }
 

@@ -29,6 +29,7 @@ type DesignTarget struct {
 	Editing     bool                      `json:"editing,omitempty"`
 	RoomBox     *analyzePlanBox           `json:"room_box,omitempty"`
 	Reference   model.AgentInternalObject `json:"-"`
+	previewPage bool                      `json:"-"`
 	Box         analyzePlanBox            `json:"-"`
 	UnitStones  int64                     `json:"-"`
 	Style       json.RawMessage           `json:"-"`
@@ -87,6 +88,7 @@ type designGoal struct {
 	Included         []string                             `json:"included,omitempty"`
 	BatchTargets     []string                             `json:"batch_targets,omitempty"`
 	PageAssets       map[string]model.AgentInternalObject `json:"page_assets,omitempty"`
+	PlanPreviews     []string                             `json:"plan_previews,omitempty"`
 	sectionsReady    bool
 	Items            []DesignTarget `json:"items,omitempty"`
 	Quote            designQuote    `json:"quote,omitempty"`
@@ -321,7 +323,14 @@ func (g *designGoal) refreshSelection(s *model.AgentTaskState, prompt string) (s
 			items[i] = old
 		}
 	}
-	g.PageAssets, g.Items = pageAssets, items
+	// A new selection may replace a page with another version of the floor.
+	kept := g.PlanPreviews[:0]
+	for _, id := range g.PlanPreviews {
+		if ref, ok := pageAssets[id]; ok && ref == g.PageAssets[id] {
+			kept = append(kept, id)
+		}
+	}
+	g.PlanPreviews, g.PageAssets, g.Items = kept, pageAssets, items
 	return "", nil
 }
 

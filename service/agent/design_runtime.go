@@ -528,6 +528,7 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 			bound.Reference, bound.Previous, bound.Style, bound.UnitStones = page, in.SourceArtifactID, s.Style, t.ClaimUnit
 			if t.RoomBox != nil {
 				bound.Box = *t.RoomBox
+				bound.previewPage = g.needsPlanPreview(*t)
 			}
 			result = &bound
 			if own {
@@ -556,6 +557,8 @@ func (x *runProcessorExecution) settleDesign(ctx context.Context, in ToolInvocat
 		}
 		return nil
 	}
+	// Optional locator work stays outside the task-state transaction.
+	previewReady := out.Status == "completed" && prepareDesignPlanPreview(ctx, in)
 	return x.updateDesign(ctx, func(s *model.AgentTaskState, g *designGoal) error {
 		if in.Call.Name == "build_document" {
 			if out.Status == "completed" {
@@ -590,6 +593,9 @@ func (x *runProcessorExecution) settleDesign(ctx context.Context, in ToolInvocat
 					}
 				}
 				t.ArtifactID, t.Editing = id, false
+				if previewReady && g.PageAssets[t.pageKey()] == in.DesignTarget.Reference && g.needsPlanPreview(*t) {
+					g.PlanPreviews = append(g.PlanPreviews, t.pageKey())
+				}
 			} else {
 				// Only a verified terminal child (or an explicit rejection
 				// before creation) frees this item for a later user turn.

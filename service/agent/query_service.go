@@ -395,6 +395,7 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 	} else if record.SourceArtifact != nil {
 		return RunSnapshotView{}, ErrQueryUnavailable
 	}
+	result.DesignProgress = s.designProgress(ctx, record, &result)
 	// Older tasks may have published a booklet without recording an intent.
 	// Only booklet execution can publish one in a domain-aware task.
 	if result.Intent == nil || result.Intent.Plan.Domain == "" ||

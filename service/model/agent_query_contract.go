@@ -52,7 +52,12 @@ type AgentRunSnapshotRecord struct {
 	Steps          []AgentQueryStep
 	Artifacts      []AgentQueryArtifact
 	SourceArtifact *AgentQueryArtifact
-	LastEventID    uint64
+	// Only a bounded, owned design receipt and its independently verified
+	// earlier images. The private JSON is never a public response.
+	DesignGoal      []byte               `json:"-"`
+	DesignArtifacts []AgentQueryArtifact `json:"-"`
+	DesignSources   map[string]bool      `json:"-"`
+	LastEventID     uint64
 }
 
 type AgentConversationListItem struct {

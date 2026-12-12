@@ -24,11 +24,15 @@ const responsesThumbnailText = "用户上传的图片（预览用缩略图，长
 // An image already within the bound is returned unchanged. Decoding follows
 // the upload boundary's, so an accepted upload can always be previewed.
 func thumbnailImage(data []byte, mime string) ([]byte, string, error) {
+	return thumbnailAtEdge(data, mime, thumbnailLongEdge)
+}
+
+func thumbnailAtEdge(data []byte, mime string, edge int) ([]byte, string, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, "", err
 	}
-	if cfg.Width <= thumbnailLongEdge && cfg.Height <= thumbnailLongEdge {
+	if cfg.Width <= edge && cfg.Height <= edge {
 		return data, mime, nil
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))
@@ -37,11 +41,11 @@ func thumbnailImage(data []byte, mime string) ([]byte, string, error) {
 	}
 	width, height := cfg.Width, cfg.Height
 	if width >= height {
-		height = max(1, height*thumbnailLongEdge/width)
-		width = thumbnailLongEdge
+		height = max(1, height*edge/width)
+		width = edge
 	} else {
-		width = max(1, width*thumbnailLongEdge/height)
-		height = thumbnailLongEdge
+		width = max(1, width*edge/height)
+		height = edge
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
 	// A resampling kernel keeps thin lines (plan drawings) legible; nearest or
