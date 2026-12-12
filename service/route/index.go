@@ -149,6 +149,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 	stopPolish := func() {}
 	stopAgentAttachments := func() {}
 	stopAgentRuns := func() {}
+	stopAgentNotifications := func() {}
 	reportModule, reportErr := NewReportModule(reportContext, component.GetDB(), cfg)
 	if reportErr != nil {
 		log.Printf("[report] error module=disabled reason=readiness_check_failed")
@@ -339,6 +340,9 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 			agentRunService.SetProjectResolver(projectResolver)
 		}
 		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)
+		agentNotices := newAgentNotifications(reportContext, userDBModel.DB, miniprogramCredentials())
+		registerAgentNotificationRoutes(miniprogramAI.Group("/agent"), agentNotices)
+		stopAgentNotifications = startAgentNotifications(reportContext, agentNotices)
 		agentQueries := agent.NewQueryService(model.NewAgentQueryModel(userDBModel.DB), agentAttachmentStorage, agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg), agentTools)
 		agentQueries.SetDocuments(agentDocuments)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
@@ -503,6 +507,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterUtilityToolRoutes(miniprogram, utilityToolModel)
 	}
 	return func() {
+		stopAgentNotifications()
 		stopAgentRuns()
 		stopAgentAttachments()
 		stopPolish()
