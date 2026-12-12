@@ -70,14 +70,35 @@ func TestAgentDocumentMySQLRegisterVersionAndOwnership(t *testing.T) {
 	if err != nil || again.DocumentNo != doc.DocumentNo || again.VersionNo != 1 {
 		t.Fatalf("replay changed document: %+v %v", again, err)
 	}
+	// ReportLab may emit different bytes after a caller loses the first
+	// response. The run identity, not a PDF timestamp/hash, is the retry key.
+	lostResponse := documentFixture(t, 'z', 99)
+	lostResponse.RunID, lostResponse.ConversationID, lostResponse.LeaseOwner = runID, g.ConversationID, g.LeaseOwner
+	recovered, err := m.Ensure(ctx, lostResponse)
+	if err != nil || recovered.DocumentNo != doc.DocumentNo || recovered.VersionNo != 1 {
+		t.Fatalf("lost response created a second document: %+v %v", recovered, err)
+	}
 	var count, ossCount int
 	db.QueryRow("SELECT COUNT(*) FROM agent_documents").Scan(&count)
 	db.QueryRow("SELECT COUNT(*) FROM oss_files WHERE source_type='agent_document'").Scan(&ossCount)
 	if count != 1 || ossCount != 2 {
 		t.Fatalf("replay created rows: docs=%d oss=%d", count, ossCount)
 	}
-	// A new run in the same conversation supersedes: version grows, old kept.
-	second := agentDrawFixtureStep(t, db, g, 2)
+	// A new Run in the same conversation supersedes; a second tool step on the
+	// original Run is instead a replay of its one controlled document.
+	var conversationNo string
+	if err := db.QueryRow("SELECT conversation_no FROM agent_conversations WHERE id=?", g.ConversationID).Scan(&conversationNo); err != nil {
+		t.Fatal(err)
+	}
+	agentRunFixtureComplete(t, db, runID)
+	spec := agentRunFixtureSpec(1)
+	spec.Request.RequestedConversationNo = conversationNo
+	record := agentRunFixtureCreate(t, NewAgentRunModel(db), spec)
+	const secondOwner = "document-second-run-lease"
+	if _, err := db.Exec("UPDATE agent_runs SET status='executing_tool',lease_owner=?,lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 90 SECOND WHERE id=?", secondOwner, record.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := agentDrawFixtureStep(t, db, AIDrawAgentGuard{RunID: record.Run.ID, ConversationID: g.ConversationID, LeaseOwner: secondOwner}, 1)
 	next := documentFixture(t, 'b', 2)
 	next.RunID, next.ConversationID, next.LeaseOwner = second.RunID, second.ConversationID, second.LeaseOwner
 	next.ParentDocumentNo = doc.DocumentNo

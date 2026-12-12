@@ -89,14 +89,6 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 		return nil, err
 	}
 	defer tx.Rollback()
-	if existing, err := m.scanTx(ctx, tx, " WHERE document_no=? AND user_id=? AND conversation_id=?", no, in.UserID, in.ConversationID); err == nil {
-		if existing.Title != in.Title || existing.ParentDocumentNo != in.ParentDocumentNo || existing.ObjectKey != in.PDF.ObjectKey || existing.CoverObjectKey != in.Cover.ObjectKey {
-			return nil, ErrAgentDocumentConflict
-		}
-		return existing, nil
-	} else if !errors.Is(err, ErrAgentDocumentNotFound) {
-		return nil, err
-	}
 	// The conversation and run must be owned by this user and still leased.
 	var status, leaseOwner string
 	if err := tx.QueryRowContext(ctx, "SELECT status FROM agent_conversations WHERE id=? AND user_id=? FOR UPDATE", in.ConversationID, in.UserID).Scan(&status); err != nil {
@@ -122,6 +114,22 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 			return nil, err
 		}
 		return nil, ErrAgentRunLeaseLost
+	}
+	// A renderer may embed creation metadata, so content hashes are not a safe
+	// retry identity. Do this only after authenticating the live lease: a stale
+	// worker must not use an old receipt to bypass run ownership checks.
+	if existing, err := m.scanTx(ctx, tx, " WHERE run_id=? AND user_id=? AND conversation_id=? ORDER BY version_no DESC LIMIT 1", in.RunID, in.UserID, in.ConversationID); err == nil {
+		return existing, nil
+	} else if !errors.Is(err, ErrAgentDocumentNotFound) {
+		return nil, err
+	}
+	if existing, err := m.scanTx(ctx, tx, " WHERE document_no=? AND user_id=? AND conversation_id=?", no, in.UserID, in.ConversationID); err == nil {
+		if existing.Title != in.Title || existing.ParentDocumentNo != in.ParentDocumentNo || existing.ObjectKey != in.PDF.ObjectKey || existing.CoverObjectKey != in.Cover.ObjectKey {
+			return nil, ErrAgentDocumentConflict
+		}
+		return existing, nil
+	} else if !errors.Is(err, ErrAgentDocumentNotFound) {
+		return nil, err
 	}
 	// Version grows per conversation; an older version stays in the table.
 	var version uint32
@@ -152,6 +160,15 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 		return nil, err
 	}
 	return m.GetOwned(ctx, in.UserID, in.ConversationID, no)
+}
+
+// FindByRun returns the immutable publication receipt for one build run.
+// It deliberately accepts old records created before run-unique publishing.
+func (m *AgentDocumentModel) FindByRun(ctx context.Context, userID, conversationID, runID int64) (*AgentDocument, error) {
+	if m == nil || m.DB == nil || userID <= 0 || conversationID <= 0 || runID <= 0 {
+		return nil, ErrAgentDocumentNotFound
+	}
+	return m.scan(m.DB.QueryRowContext(ctx, "SELECT "+agentDocumentColumns+" FROM agent_documents WHERE run_id=? AND user_id=? AND conversation_id=? ORDER BY version_no DESC LIMIT 1", runID, userID, conversationID))
 }
 
 func insertDocumentOSS(ctx context.Context, tx *sql.Tx, userID, runID int64, no, title, mime, key string, size int64) (int64, error) {

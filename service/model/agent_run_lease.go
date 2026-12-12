@@ -158,6 +158,9 @@ func agentRunTransition(from, to string, cancelRequested bool) bool {
 }
 
 func validateAgentRunCheckpoint(cp AgentRunCheckpoint) error {
+	if len(cp.DesignReceipt) > 0 && (!AgentRunTerminal(cp.Status) || !validAgentTaskSection(cp.DesignReceipt)) {
+		return ErrAgentRunInvalid
+	}
 	if !validAgentRunStatus(cp.Status) || !validAgentRunText(cp.Stage, 64) || !validAgentRunText(cp.ContextCiphertext, agentRunContextLimit) ||
 		!validAgentRunText(cp.ErrorCode, 64) || !validAgentRunText(cp.ErrorMessage, 4000) || utf8.RuneCountInString(cp.ErrorMessage) > 1000 ||
 		!validAgentRunText(cp.MessageDelta, agentRunVisibleLimit) || len(cp.Events) > 16 || cp.RetryAfter < 0 || cp.RetryAfter > 24*time.Hour ||
@@ -307,6 +310,11 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 		}
 		if unresolved != 0 {
 			return nil, ErrAgentRunConflict
+		}
+	}
+	if len(cp.DesignReceipt) > 0 {
+		if _, err := tx.ExecContext(ctx, "UPDATE agent_messages SET content_json=? WHERE id=?", string(cp.DesignReceipt), messageID); err != nil {
+			return nil, err
 		}
 	}
 	if text != oldText {

@@ -85,6 +85,26 @@ func TestAgentRunMySQLIntentAtomicCheckpointAndTerminalProjection(t *testing.T) 
 	}
 }
 
+func TestAgentRunMySQLArchivesOnlyTerminalDesignReceipt(t *testing.T) {
+	db := agentDrawTestDB(t, true)
+	ctx := context.Background()
+	runs := NewAgentRunModel(db)
+	run := agentRunFixtureCreate(t, runs, agentRunFixtureSpec(1))
+	claim := agentRunFixtureClaim(t, runs)
+	raw := json.RawMessage(`{"design_version":1,"quote":{"unit":5},"items":[{"id":"D1P1"}]}`)
+	if _, err := runs.Checkpoint(ctx, run.Run.ID, claim.Run.LeaseOwner, AgentRunCheckpoint{Status: AgentRunStatusValidating, DesignReceipt: raw}); !errors.Is(err, ErrAgentRunInvalid) {
+		t.Fatalf("nonterminal receipt: %v", err)
+	}
+	for _, status := range []string{AgentRunStatusValidating, AgentRunStatusPreparingFiles, AgentRunStatusUnderstanding, AgentRunStatusFinalizing} {
+		agentRunFixtureCheckpoint(t, runs, claim, AgentRunCheckpoint{Status: status})
+	}
+	agentRunFixtureCheckpoint(t, runs, claim, AgentRunCheckpoint{Status: AgentRunStatusCompleted, DesignReceipt: raw, MessageDelta: "已报价"})
+	var saved, text string
+	if err := db.QueryRow("SELECT content_json,content_text FROM agent_messages WHERE run_id=? AND role='assistant'", run.Run.ID).Scan(&saved, &text); err != nil || saved != string(raw) || text != "已报价" {
+		t.Fatalf("receipt=%q text=%q err=%v", saved, text, err)
+	}
+}
+
 func TestAgentRunMySQLIntentPreservesLegacyBriefUntilValidated(t *testing.T) {
 	db := agentDrawTestDB(t, true)
 	ctx := context.Background()
