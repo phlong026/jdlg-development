@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,6 +138,148 @@ func TestBuildDocumentWritesResultImagesToAssetRoot(t *testing.T) {
 	}
 	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
 		t.Fatalf("asset file not written: %s %v", path, err)
+	}
+}
+
+func TestBuildDocumentRoomPagesUseSameFloorColorPlanAcrossDuplicateNames(t *testing.T) {
+	ids := []string{
+		"art_" + strings.Repeat("1", 32), "art_" + strings.Repeat("2", 32),
+		"art_" + strings.Repeat("3", 32), "art_" + strings.Repeat("4", 32),
+	}
+	box := &analyzePlanBox{X: 3, Y: 7, Width: 21, Height: 18}
+	goal := designGoal{Version: 1, Items: []DesignTarget{
+		{ID: "D1P1", Kind: "color_plan", Label: "一层彩平", ArtifactID: ids[0]},
+		{ID: "D1P1R1", Kind: "room_render", Label: "卧室", ArtifactID: ids[1], RoomBox: box},
+		{ID: "D2P1", Kind: "color_plan", Label: "二层彩平", ArtifactID: ids[2]},
+		{ID: "D2P1R1", Kind: "room_render", Label: "卧室", ArtifactID: ids[3], RoomBox: box},
+	}}
+	state := proposalTestState()
+	state.Document, _ = json.Marshal(map[string]any{"sections": []any{
+		map[string]any{"kind": "design_note", "title": "设计说明", "content": "说明"},
+		map[string]any{"kind": "concept", "title": "设计理念", "content": "理念"},
+		map[string]any{"kind": "material_table", "title": "材料表", "content": "|材料|位置|"},
+		map[string]any{"kind": "room_note", "title": "卧室", "target_id": "D1P1R1", "content": "一层说明"},
+		map[string]any{"kind": "room_note", "title": "卧室", "target_id": "D2P1R1", "content": "二层说明"},
+	}})
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := filterDesignDocumentState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets := map[string]map[string]string{}
+	for _, id := range ids {
+		assets["artifact-"+id] = map[string]string{"path": "/tmp/" + id + ".png"}
+	}
+	snap, err := NewBuildDocumentTool(nil).buildSnapshot(filtered, "方案", assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rooms := map[string]proposalPage{}
+	for _, page := range snap.Pages {
+		if page.Purpose == "room_render" {
+			rooms[page.TargetID] = page
+		}
+	}
+	if rooms["D1P1R1"].PlanImage != "artifact-"+ids[0] || rooms["D2P1R1"].PlanImage != "artifact-"+ids[2] || rooms["D1P1R1"].RoomBox == nil || rooms["D1P1R1"].RoomBox.X != box.X {
+		t.Fatalf("rooms crossed floor plans: %+v", rooms)
+	}
+}
+
+func TestBuildDocumentSingleRoomUsesOwnedFrozenFloorPlan(t *testing.T) {
+	store := newInternalAssetsFake()
+	ref, err := store.Put(context.Background(), 41, 50, "image/png", thumbnailTestImage(t, 120, 90, "png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomID := "art_" + strings.Repeat("5", 32)
+	state := proposalTestState()
+	state.Document, _ = json.Marshal(map[string]any{"sections": []any{
+		map[string]any{"kind": "design_note", "title": "设计说明", "content": "说明"},
+		map[string]any{"kind": "concept", "title": "设计理念", "content": "理念"},
+		map[string]any{"kind": "material_table", "title": "材料表", "content": "|材料|位置|"},
+		map[string]any{"kind": "room_note", "title": "卧室", "target_id": "D1P1R2", "content": "房间说明"},
+	}})
+	goal := designGoal{Version: 1, Intent: model.AgentIntentPlan{Workflow: "design_document"},
+		Items:      []DesignTarget{{ID: "D1P1R2", Kind: "room_render", Label: "一层·卧室", ArtifactID: roomID, RoomBox: &analyzePlanBox{X: 8, Y: 9, Width: 30, Height: 22}}},
+		PageAssets: map[string]model.AgentInternalObject{"D1P1": ref}}
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := filterDesignDocumentState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := NewBuildDocumentTool(nil)
+	tool.InternalAssets = store
+	tool.Images = &proposalImageReaderFake{data: map[string][]byte{roomID: thumbnailTestImage(t, 64, 48, "png")}}
+	root := t.TempDir()
+	assets, missing, err := tool.prepareDocumentAssets(context.Background(), filtered, root, 41, 50, false)
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("assets: %v missing=%v", err, missing)
+	}
+	snap, err := tool.buildSnapshot(filtered, "单房间", assets)
+	if err != nil || len(snap.Pages) != 1 || snap.Pages[0].PlanImage != "floor-D1P1" || snap.Pages[0].RoomBox == nil {
+		t.Fatalf("frozen floor missing: %+v err=%v", snap.Pages, err)
+	}
+	if path := snap.Assets["floor-D1P1"]["path"]; !filepath.IsAbs(path) || !strings.HasPrefix(path, root) {
+		t.Fatalf("floor asset escaped root: %q", path)
+	}
+}
+
+func TestBuildDocumentFormalRoomFailsWhenFrozenFloorCannotBeRead(t *testing.T) {
+	roomID := "art_" + strings.Repeat("6", 32)
+	state := proposalTestState()
+	goal := designGoal{Version: 1, Intent: model.AgentIntentPlan{Workflow: "design_document"},
+		Items:      []DesignTarget{{ID: "D1P1R1", Kind: "room_render", Label: "卧室", ArtifactID: roomID}},
+		PageAssets: map[string]model.AgentInternalObject{"D1P1": {ObjectKey: "missing"}}}
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewBuildDocumentTool(&proposalRenderFake{pdf: []byte("%PDF")})
+	tool.AssetRoot, tool.InternalAssets = t.TempDir(), newInternalAssetsFake()
+	tool.Images = &proposalImageReaderFake{data: map[string][]byte{roomID: thumbnailTestImage(t, 64, 48, "png")}}
+	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+		t.Fatal("missing plan published")
+		return nil, nil
+	}
+	out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), &taskStateFake{state: state}))
+	if err != nil || out.ErrorCode != "document_unavailable" {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+}
+
+func TestBuildDocumentOmitsInvalidRoomBoxButKeepsPlan(t *testing.T) {
+	state := proposalTestState()
+	state.Plan, _ = json.Marshal(map[string]any{"images": []any{
+		map[string]any{"artifact_id": "art_" + strings.Repeat("7", 32), "purpose": "color_plan", "target_id": "D1P1", "page_key": "D1P1"},
+		map[string]any{"artifact_id": "art_" + strings.Repeat("8", 32), "purpose": "room_render", "target_id": "D1P1R1", "page_key": "D1P1", "room_box": map[string]any{"x": -1, "y": 0, "width": 20, "height": 20}},
+	}})
+	assets := map[string]map[string]string{
+		"artifact-art_" + strings.Repeat("7", 32): {"path": "/tmp/plan.png"},
+		"artifact-art_" + strings.Repeat("8", 32): {"path": "/tmp/room.png"},
+	}
+	snap, err := NewBuildDocumentTool(nil).buildSnapshot(state, "方案", assets)
+	if err != nil || snap.Pages[1].PlanImage == "" || snap.Pages[1].RoomBox != nil {
+		t.Fatalf("invalid box leaked: %+v err=%v", snap.Pages[1], err)
+	}
+}
+
+func TestBuildDocumentRejectsConflictingSourceForSamePageKey(t *testing.T) {
+	state := proposalTestState()
+	state.Plan, _ = json.Marshal(map[string]any{"images": []any{
+		map[string]any{"artifact_id": "art_" + strings.Repeat("a", 32), "purpose": "color_plan", "target_id": "D1P1", "page_key": "D1P1", "source": "att-a", "page": 1},
+		map[string]any{"artifact_id": "art_" + strings.Repeat("b", 32), "purpose": "room_render", "target_id": "D1P1R1", "page_key": "D1P1", "source": "att-b", "page": 1},
+	}})
+	tool := NewBuildDocumentTool(nil)
+	tool.Images = &proposalImageReaderFake{data: map[string][]byte{
+		"art_" + strings.Repeat("a", 32): thumbnailTestImage(t, 30, 20, "png"),
+		"art_" + strings.Repeat("b", 32): thumbnailTestImage(t, 30, 20, "png"),
+	}}
+	_, _, err := tool.prepareDocumentAssets(context.Background(), state, t.TempDir(), 41, 50, false)
+	if !errors.Is(err, ErrToolResultInvalid) {
+		t.Fatalf("conflicting source accepted: %v", err)
 	}
 }
 

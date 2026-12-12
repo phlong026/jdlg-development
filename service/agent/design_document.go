@@ -106,17 +106,13 @@ func filterDesignDocumentState(state *model.AgentTaskState) (*model.AgentTaskSta
 	if state == nil || len(g.Items) == 0 || g.Note != "" {
 		return nil, ErrToolResultInvalid
 	}
-	type image struct {
-		ArtifactID string `json:"artifact_id"`
-		Purpose    string `json:"purpose"`
-		StepName   string `json:"step_name"`
-	}
-	images := make([]image, 0, len(g.Items))
+	images := make([]documentPlanImage, 0, len(g.Items))
 	for _, item := range g.Items {
 		if !runArtifactID.MatchString(item.ArtifactID) {
 			return nil, fmt.Errorf("%w: %s", ErrToolResultInvalid, item.ID)
 		}
-		images = append(images, image{item.ArtifactID, item.Kind, item.Label})
+		images = append(images, documentPlanImage{ArtifactID: item.ArtifactID, Purpose: item.Kind, StepName: item.Label,
+			TargetID: item.ID, PageKey: item.pageKey(), Source: item.Source, Page: item.Page, RoomBox: validProposalRoomBox(item.RoomBox)})
 	}
 	sections, missing, err := designSections(state, &g)
 	if err != nil {

@@ -154,6 +154,9 @@ func TestDesignDraftFromPendingQuoteUsesExistingImagesAndSections(t *testing.T) 
 			t.Errorf("missing %q from PDF snapshot", fact)
 		}
 	}
+	if len(capture.snap.Pages) != 1 || capture.snap.Pages[0].TargetID != "D1P1" || capture.snap.Pages[0].Purpose != "color_plan" {
+		t.Fatalf("draft image lost target contract: %+v", capture.snap.Pages)
+	}
 	t.Run("恢复重放复用已发布的草稿", func(t *testing.T) {
 		in := buildDocInv(t, json.RawMessage(`{"title":"另一个标题","subtitle":null,"date":null}`), tasks)
 		in.Claim.Run = r.Run
@@ -230,6 +233,31 @@ func TestDraftFailsIfAnAlreadyProducedImageCannotBeRead(t *testing.T) {
 	still, err := loadDesignGoal(state)
 	if err != nil || still.Document != g.Document {
 		t.Fatal("old formal document was altered", err)
+	}
+}
+
+func TestDraftKeepsRoomRenderAndNotesMissingFloorPlan(t *testing.T) {
+	roomID := "art_" + strings.Repeat("9", 32)
+	state := proposalTestState()
+	goal := designGoal{Version: 7, Intent: model.AgentIntentPlan{Workflow: "design_document"}, Items: []DesignTarget{
+		{ID: "D1P1R1", Kind: "room_render", Label: "一层·卧室", ArtifactID: roomID, RoomBox: &analyzePlanBox{X: 5, Y: 5, Width: 20, Height: 20}},
+	}, PageAssets: map[string]model.AgentInternalObject{"D1P1": {ObjectKey: "missing"}}}
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	renderer := &draftCapture{next: &proposalRenderFake{pdf: []byte("%PDF fixture")}}
+	tool := NewBuildDocumentTool(renderer)
+	tool.AssetRoot, tool.InternalAssets = t.TempDir(), newInternalAssetsFake()
+	tool.Images = &proposalImageReaderFake{data: map[string][]byte{roomID: thumbnailTestImage(t, 64, 48, "png")}}
+	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+		return &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("9", 32), VersionNo: 1}, nil
+	}
+	in := buildDocInv(t, json.RawMessage(`{"title":"草稿","subtitle":null,"date":null}`), &taskStateFake{state: state})
+	in.DraftGoalVersion = goal.Version
+	out, err := tool.Advance(context.Background(), in)
+	raw, _ := json.Marshal(renderer.snap)
+	if err != nil || out.Status != "completed" || !renderer.snap.Draft || len(renderer.snap.Pages) != 1 || renderer.snap.Pages[0].Image == "" || renderer.snap.Pages[0].PlanImage != "" || renderer.snap.Pages[0].RoomBox != nil || !bytes.Contains(raw, []byte("待补对应平面")) {
+		t.Fatalf("draft missing plan handling: out=%+v err=%v snap=%s", out, err, raw)
 	}
 }
 

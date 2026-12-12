@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/gin-gonic/gin"
@@ -24,6 +25,22 @@ func readyProposalPDFConfig(config agent.ProposalPDFConfig) (agent.ProposalPDFCo
 	if err := proposalReadableFile(config.ScriptPath); err != nil {
 		return config, err
 	}
+	pdftoppm := config.PDFToPPM
+	if pdftoppm == "" {
+		var err error
+		pdftoppm, err = exec.LookPath("pdftoppm")
+		if err != nil {
+			return config, fmt.Errorf("proposal PDF preflight unavailable")
+		}
+		pdftoppm, err = filepath.Abs(pdftoppm)
+		if err != nil {
+			return config, fmt.Errorf("proposal PDF preflight path invalid")
+		}
+	}
+	if err := proposalExecutable(pdftoppm); err != nil {
+		return config, fmt.Errorf("proposal PDF preflight unavailable")
+	}
+	config.PDFToPPM = pdftoppm
 	assetRoot := config.AssetRoot
 	if assetRoot == "" {
 		assetRoot = os.TempDir()
@@ -47,6 +64,9 @@ func readyProposalPDFConfig(config agent.ProposalPDFConfig) (agent.ProposalPDFCo
 		return config, fmt.Errorf("proposal asset root cleanup failed: %w", err)
 	}
 	config.AssetRoot = assetRoot
+	if err := agent.CheckProposalPDFRuntime(context.Background(), config); err != nil {
+		return config, fmt.Errorf("proposal runtime check failed")
+	}
 	return config, nil
 }
 
@@ -214,6 +234,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 			log.Printf("[甲第助手] 图片工具注册失败，新任务将没有生图能力: %v", err)
 		}
 		agentDocuments := model.NewAgentDocumentModel(userDBModel.DB)
+		agentInternalAssets := agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg)
 		enabledTools := agent.EnabledToolsFromEnvironment()
 		if enabledTools["read_document"] {
 			if gs := os.Getenv("AGENT_PDF_GS"); gs != "" {
@@ -246,18 +267,20 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		if enabledTools["build_document"] {
 			proposalConfig := agent.ProposalPDFConfig{
 				PythonPath: os.Getenv("AGENT_PROPOSAL_PYTHON"), ScriptPath: os.Getenv("AGENT_PROPOSAL_SCRIPT"),
-				FontDir: os.Getenv("AGENT_PROPOSAL_FONT_DIR"), AssetRoot: os.Getenv("AGENT_PROPOSAL_ASSET_ROOT"),
+				PDFToPPM: os.Getenv("AGENT_PROPOSAL_PDFTOPPM"),
+				FontDir:  os.Getenv("AGENT_PROPOSAL_FONT_DIR"), AssetRoot: os.Getenv("AGENT_PROPOSAL_ASSET_ROOT"),
 			}
 			proposalConfig, err := readyProposalPDFConfig(proposalConfig)
 			if err != nil {
-				log.Printf("[甲第助手] 方案册本地依赖不可用，汇编文档工具不注册: %v", err)
+				log.Printf("[甲第助手] 方案册本地依赖不可用，汇编文档工具不注册")
 			} else {
 				renderer, err := agent.NewProposalPDFRenderer(proposalConfig)
 				if err != nil {
-					log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用: %v", err)
+					log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用")
 				} else {
 					buildTool := agent.NewBuildDocumentTool(renderer)
 					buildTool.AssetRoot = proposalConfig.AssetRoot
+					buildTool.InternalAssets = agentInternalAssets
 					artifactModel := model.NewAgentArtifactModel(userDBModel.DB)
 					artifactStore := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
 					// The image reader is per-request; the tool resolves ownership at
@@ -318,7 +341,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 			err := userDBModel.DB.QueryRowContext(ctx, "SELECT stones FROM ai_pricing WHERE scene=?", scene).Scan(&unit)
 			return unit, err
 		}
-		agentWorker.Assets = agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg)
+		agentWorker.Assets = agentInternalAssets
 		stopAgentRuns = startAgentRunProcessor(reportContext, userDBModel.DB, agentWorker, agentCipher)
 		stopAgentAttachments = startAgentAttachmentCleanup(reportContext, agentAttachments)
 		RegisterReportRoutes(miniprogram, miniprogramAI, v1, reportModule)

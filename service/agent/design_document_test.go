@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 
 	"service/model"
@@ -51,6 +52,38 @@ func TestDesignSectionsManagedBookletKeepsRequiredAndOneCurrentRoom(t *testing.T
 	}
 }
 
+func TestFilterDesignDocumentKeepsTargetIdentityAndPurpose(t *testing.T) {
+	state := &model.AgentTaskState{Document: json.RawMessage(`{"sections":[
+		{"kind":"design_note","title":"设计说明","content":"说明"},
+		{"kind":"concept","title":"设计理念","content":"理念"},
+		{"kind":"material_table","title":"材料表","content":"|材料|位置|"},
+		{"kind":"room_note","title":"卧室","target_id":"D1P1R1","content":"一层说明"},
+		{"kind":"room_note","title":"卧室","target_id":"D2P1R1","content":"二层说明"}
+	]}`)}
+	goal := designGoal{Version: 2, Items: []DesignTarget{
+		{ID: "D1P1R1", Kind: "room_render", Label: "卧室", ArtifactID: "art_" + strings.Repeat("1", 32)},
+		{ID: "D2P1R1", Kind: "room_render", Label: "卧室", ArtifactID: "art_" + strings.Repeat("2", 32)},
+	}}
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := filterDesignDocumentState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan struct {
+		Images []struct {
+			TargetID string          `json:"target_id"`
+			Purpose  string          `json:"purpose"`
+			PageKey  string          `json:"page_key"`
+			RoomBox  *analyzePlanBox `json:"room_box"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(filtered.Plan, &plan); err != nil || len(plan.Images) != 2 || plan.Images[0].TargetID != "D1P1R1" || plan.Images[1].TargetID != "D2P1R1" || plan.Images[0].Purpose != "room_render" || plan.Images[0].PageKey != "D1P1" {
+		t.Fatalf("filtered targets: %+v err=%v", plan.Images, err)
+	}
+}
+
 func TestDesignSectionsRejectsMoreThanRendererSectionLimit(t *testing.T) {
 	goal := designGoal{Version: 1}
 	sections := []savedSection{
@@ -72,5 +105,23 @@ func TestDesignSectionsRejectsMoreThanRendererSectionLimit(t *testing.T) {
 	}
 	if _, _, err := designSections(&model.AgentTaskState{Document: document}, &goal); !errors.Is(err, ErrToolResultInvalid) {
 		t.Fatalf("required 41st section must be rejected before rendering: %v", err)
+	}
+}
+
+func TestDesignBookletReadoutOrdersSectionsBeforePublication(t *testing.T) {
+	goal := &designGoal{Version: 1, Intent: model.AgentIntentPlan{Workflow: "design_document"}, Items: []DesignTarget{
+		{ID: "D1P1", Kind: "color_plan", Label: "一层彩平"},
+		{ID: "D1P1R1", Kind: "room_render", Label: "一层·茶室"},
+	}}
+	x := runProcessorExecution{design: goal, state: &RunExecutionContext{}}
+	text := x.designReadout(&model.AgentTaskState{})
+	for _, part := range []string{"方案册大纲", "设计说明", "设计理念", "D1P1R1", "同层平面", "无需另行出图", "材料表", "一行一项", "资料未提供"} {
+		if !strings.Contains(text, part) {
+			t.Fatalf("missing %q from outline: %s", part, text)
+		}
+	}
+	goal.Intent.Workflow = "floorplan_color"
+	if strings.Contains(x.designReadout(&model.AgentTaskState{}), "方案册大纲") {
+		t.Fatal("image-only request turned into a PDF task")
 	}
 }

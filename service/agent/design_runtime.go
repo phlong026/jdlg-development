@@ -302,6 +302,7 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 		rows = append(rows, "已选 PDF 附件编号："+strings.Join(g.Sources, "、"))
 	}
 	if err == nil && g.Intent.Workflow == "design_document" && len(miss) > 0 {
+		rows = append(rows, "方案册大纲按设计说明、设计理念、各层彩平、各房间效果图和说明、材料表编排。每张房间效果图由系统自动附上同层平面，定位图无需另行出图。只用 save_section 保存待补的文字章节，按房间编号配对。材料表用 Markdown 表格，一行一项，写明使用位置、材料和看样要点。资料未提供的尺寸、品牌和价格标为待确认。")
 		rows = append(rows, "待保存章节："+strings.Join(miss[:min(6, len(miss))], "、"))
 	}
 	n := 0

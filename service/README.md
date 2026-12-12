@@ -107,7 +107,28 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 `generate_image` 新增三个可选字段：`purpose`（color_plan/room_render/free）、`step_name`（受管设计任务填交付项编号）和 `internal_references`（拆分文档等工具产出的内部图片引用）。旧参数不含这些字段，行为逐字不变；新字段全部进入请求摘要，引用变化时不会重用到别的付费子任务。内部引用必须属于本会话，且计入参考图总数与单/多图定价档位；合计上限仍为 5 张、每轮出图仍为 3 张。彩平回写前会将颜色层与原线稿合成，房间效果图使用报价时冻结的房间位置裁切参考。跨轮继续从已登记的成果接着做。
 
-设计方案册需启用 `read_document,analyze_plan,create_style,save_section,build_document`。拆图需要 `AGENT_PDF_GS`。汇编使用 `AGENT_PROPOSAL_PYTHON` 和 `AGENT_PROPOSAL_SCRIPT` 的绝对路径，渲染脚本为 `designproposalpdf/render.py`，解释器须可加载 ReportLab。可用 `AGENT_PROPOSAL_FONT_DIR` 指定字体目录，`AGENT_PROPOSAL_ASSET_ROOT` 指定本机可写素材目录。每册使用独立临时目录。用户明确选择楼层和付费范围后，每轮最多生成三张图。项目笔记和偏好另需人工迁移及工具开关。[设计交付与验收](../docs/agent/意图拆解与设计交付-20261212.md) · [项目接口及迁移](../docs/agent/项目搜索与跨会话偏好-20261212.md)
+### 甲第设计方案册
+
+在 `AGENT_TOOLS_ENABLED` 中开启 `read_document,analyze_plan,create_style,save_section,build_document`，并保留绘图能力和单价配置。拆图使用 `AGENT_PDF_GS`。每批付费范围由用户确认，仍遵守每轮最多三张图的限制。
+
+| 配置 | 用途 |
+|---|---|
+| `AGENT_PROPOSAL_PYTHON` | 解释器绝对路径。需能导入 ReportLab、Pillow 和 pypdf。 |
+| `AGENT_PROPOSAL_SCRIPT` | `designproposalpdf/render.py` 的绝对路径。将同目录的 `layout.py` 和 `preflight.py` 一起发布。 |
+| `AGENT_PROPOSAL_PDFTOPPM` | Poppler 的 `pdftoppm` 可执行文件绝对路径。留空时从服务进程的 PATH 解析并固定，建议部署时明确配置。 |
+| `AGENT_PROPOSAL_FONT_DIR` | 字体目录绝对路径。正式交付建议提供 NotoSerifSC-Regular.ttf、NotoSerifSC-SemiBold.ttf、NotoSansSC-Regular.ttf 三个静态字体。留空使用阅读器相关的 STSong-Light 回退，需在目标设备复核。 |
+| `AGENT_PROPOSAL_ASSET_ROOT` | 允许服务写入的绝对目录。留空使用系统临时目录，每册独立存放。 |
+
+本次本地验证组合为 Python 3.9、ReportLab 5.0.0、Pillow 11.3.0、pypdf 6.13.2、Poppler 26.11.0。使用以下命令可以在部署环境重放启动检查，示例假定已配置字体目录和 Poppler 路径。
+
+```sh
+"$AGENT_PROPOSAL_PYTHON" "$AGENT_PROPOSAL_SCRIPT" --check-runtime \
+  --font-dir "$AGENT_PROPOSAL_FONT_DIR" --pdftoppm "$AGENT_PROPOSAL_PDFTOPPM"
+```
+
+服务注册工具前会实际生成中文小样、提取文字并栅格化页面。只接受成功退出并返回 `ready` 的探测。失败时不注册 `build_document`，完整方案工作流不能据此启动付费绘图。新后端要求渲染器返回逐页检查回执，升级与回滚须以相同版本的 Go 服务和三个 Python 文件为一组。已登记的旧版本文件不会改写。
+
+[成册大纲、质检及故障恢复](../docs/agent/方案册交付检查与恢复-20261212.md) · [设计交付与验收](../docs/agent/意图拆解与设计交付-20261212.md) · [项目接口及迁移](../docs/agent/项目搜索与跨会话偏好-20261212.md)
 
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 

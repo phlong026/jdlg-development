@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
 	"time"
 
 	"service/model"
@@ -36,17 +40,41 @@ type proposalSection struct {
 }
 
 type proposalPage struct {
-	Title      string `json:"title"`
-	Image      string `json:"image,omitempty"`
-	Note       string `json:"note,omitempty"`
-	ArtifactID string `json:"artifact_id,omitempty"`
+	Title      string          `json:"title"`
+	Image      string          `json:"image,omitempty"`
+	Note       string          `json:"note,omitempty"`
+	ArtifactID string          `json:"artifact_id,omitempty"`
+	TargetID   string          `json:"target_id,omitempty"`
+	Purpose    string          `json:"purpose,omitempty"`
+	PlanImage  string          `json:"plan_image,omitempty"`
+	RoomBox    *analyzePlanBox `json:"room_box,omitempty"`
 }
+
+type documentPlanImage struct {
+	ArtifactID string          `json:"artifact_id"`
+	Purpose    string          `json:"purpose"`
+	StepName   string          `json:"step_name"`
+	TargetID   string          `json:"target_id"`
+	PageKey    string          `json:"page_key,omitempty"`
+	Source     string          `json:"source,omitempty"`
+	Page       int             `json:"page,omitempty"`
+	RoomBox    *analyzePlanBox `json:"room_box,omitempty"`
+}
+
+type documentPageIdentity struct {
+	Key    string
+	Source string
+	Page   int
+}
+
+var proposalAssetKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // proposalSnapshot is the contract shared with designproposalpdf/render.py.
 type proposalSnapshot struct {
 	Title    string                       `json:"title"`
 	Subtitle string                       `json:"subtitle,omitempty"`
 	Date     string                       `json:"date,omitempty"`
+	Draft    bool                         `json:"draft,omitempty"`
 	Sections []proposalSection            `json:"sections"`
 	Pages    []proposalPage               `json:"pages"`
 	Assets   map[string]map[string]string `json:"assets"`
@@ -74,12 +102,15 @@ type BuildDocumentTool struct {
 	// read-only replay even though PDF bytes can contain varying metadata.
 	FindPublished func(context.Context, int64, int64, int64) (*model.AgentDocument, error)
 	// Images and AssetRoot let the renderer see produced result images. Both
-	// optional: without them the document still assembles its text sections.
+	// are optional only for documents whose snapshot has no selected image.
 	Images DocumentImageReader
 	// ImageSource is an alternative to Images that binds ownership at call
 	// time; production uses it with the run's user/conversation.
 	ImageSource func(context.Context, int64, int64, string) ([]byte, error)
-	AssetRoot   string
+	// InternalAssets reads the frozen source plan under the same user and
+	// conversation when a room page has no selected color plan.
+	InternalAssets InternalAssetStore
+	AssetRoot      string
 }
 
 func NewBuildDocumentTool(renderer ProposalRenderer) *BuildDocumentTool {
@@ -127,8 +158,8 @@ func (t *BuildDocumentTool) parseArgs(raw json.RawMessage) (buildDocumentArgs, e
 }
 
 // prepareAssets writes owned result images under AssetRoot and returns the
-// assets map the Python renderer expects. A missing image is skipped, never
-// fatal: the text sections still form a document.
+// assets map the Python renderer expects. Advance uses the checked variant so
+// a selected image can never silently disappear from a published document.
 func (t *BuildDocumentTool) prepareAssets(ctx context.Context, state *model.AgentTaskState, root string, userID, conversationID int64) map[string]map[string]string {
 	out, _ := t.prepareAssetsChecked(ctx, state, root, userID, conversationID)
 	return out
@@ -174,6 +205,79 @@ func (t *BuildDocumentTool) prepareAssetsChecked(ctx context.Context, state *mod
 	return out, nil
 }
 
+func (t *BuildDocumentTool) prepareDocumentAssets(ctx context.Context, state *model.AgentTaskState, root string, userID, conversationID int64, allowMissingFloor bool) (map[string]map[string]string, []string, error) {
+	out, err := t.prepareAssetsChecked(ctx, state, root, userID, conversationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if state == nil || len(state.Plan) == 0 {
+		return out, nil, nil
+	}
+	var plan struct {
+		Images []documentPlanImage `json:"images"`
+	}
+	if err := json.Unmarshal(state.Plan, &plan); err != nil {
+		return nil, nil, ErrToolResultInvalid
+	}
+	colorPlans := map[documentPageIdentity]bool{}
+	roomPlans := map[documentPageIdentity]bool{}
+	pageIdentities := map[string]documentPageIdentity{}
+	for _, image := range plan.Images {
+		if image.PageKey == "" {
+			continue
+		}
+		if !proposalAssetKey.MatchString(image.PageKey) {
+			return nil, nil, ErrToolResultInvalid
+		}
+		identity := documentPageIdentity{Key: image.PageKey, Source: image.Source, Page: image.Page}
+		if prior, ok := pageIdentities[image.PageKey]; ok && conflictingDocumentPage(prior, identity) {
+			return nil, nil, ErrToolResultInvalid
+		}
+		pageIdentities[image.PageKey] = mergeDocumentPageIdentity(pageIdentities[image.PageKey], identity)
+		if image.Purpose == "color_plan" {
+			colorPlans[identity] = true
+		} else if image.Purpose == "room_render" {
+			roomPlans[identity] = true
+		}
+	}
+	goal, err := loadDesignGoal(state)
+	if err != nil {
+		return nil, nil, err
+	}
+	var missing []string
+	for identity := range roomPlans {
+		if colorPlans[identity] {
+			continue
+		}
+		pageKey := identity.Key
+		ref, ok := goal.PageAssets[pageKey]
+		if !ok || t.InternalAssets == nil {
+			missing = append(missing, pageKey)
+			continue
+		}
+		data, readErr := t.InternalAssets.GetOwned(ctx, userID, conversationID, ref)
+		if readErr != nil || len(data) == 0 {
+			missing = append(missing, pageKey)
+			continue
+		}
+		ext := ".png"
+		if ref.MIMEType == "image/jpeg" {
+			ext = ".jpg"
+		}
+		name := "floor-" + pageKey
+		path := filepath.Join(root, name+ext)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return nil, nil, ErrUnavailable
+		}
+		out[name] = map[string]string{"path": path}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 && !allowMissingFloor {
+		return nil, missing, ErrUnavailable
+	}
+	return out, missing, nil
+}
+
 // buildSnapshot projects the task progress into the renderer's contract.
 // Images are filled in by Publish: no private object key is made by the model.
 func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title string, assets map[string]map[string]string) (proposalSnapshot, error) {
@@ -189,6 +293,13 @@ func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title str
 			return proposalSnapshot{}, ErrToolResultInvalid
 		}
 		out.Sections = doc.Sections
+		for i := range out.Sections {
+			s := &out.Sections[i]
+			// The stable room key is metadata. Keep the customer-facing heading.
+			if s.Kind == "room_note" && s.TargetID != "" && roomTargetID(s.Title) == s.TargetID {
+				s.Title = strings.TrimSpace(strings.TrimPrefix(s.Title, s.TargetID))
+			}
+		}
 	}
 	if len(state.Plan) > 0 {
 		var plan struct {
@@ -213,22 +324,36 @@ func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title str
 	}
 	if len(state.Plan) > 0 {
 		var plan struct {
-			Images []struct {
-				ArtifactID string `json:"artifact_id"`
-				Purpose    string `json:"purpose"`
-				StepName   string `json:"step_name"`
-			} `json:"images"`
+			Images []documentPlanImage `json:"images"`
 		}
 		if json.Unmarshal(state.Plan, &plan) == nil {
+			colorPlans := map[documentPageIdentity]string{}
+			for _, image := range plan.Images {
+				name := "artifact-" + image.ArtifactID
+				if image.Purpose == "color_plan" && image.PageKey != "" && assets[name] != nil {
+					colorPlans[documentPageIdentity{Key: image.PageKey, Source: image.Source, Page: image.Page}] = name
+				}
+			}
 			for _, image := range plan.Images {
 				title := image.StepName
 				if title == "" {
 					title = "设计效果图"
 				}
-				page := proposalPage{Title: title, ArtifactID: image.ArtifactID}
+				page := proposalPage{Title: title, ArtifactID: image.ArtifactID, TargetID: image.TargetID, Purpose: image.Purpose}
 				if assets != nil {
 					if _, ok := assets["artifact-"+image.ArtifactID]; ok {
 						page.Image = "artifact-" + image.ArtifactID
+					}
+				}
+				if image.Purpose == "room_render" && proposalAssetKey.MatchString(image.PageKey) {
+					page.PlanImage = colorPlans[documentPageIdentity{Key: image.PageKey, Source: image.Source, Page: image.Page}]
+					if page.PlanImage == "" {
+						if name := "floor-" + image.PageKey; assets[name] != nil {
+							page.PlanImage = name
+						}
+					}
+					if page.PlanImage != "" {
+						page.RoomBox = validProposalRoomBox(image.RoomBox)
 					}
 				}
 				out.Pages = append(out.Pages, page)
@@ -282,6 +407,13 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err != nil {
 		return buildDocumentFailure("document_unavailable"), nil
 	}
+	plannedImages, err := plannedDocumentImageCount(state)
+	if err != nil {
+		return buildDocumentFailure("document_unavailable"), nil
+	}
+	if plannedImages > managedImages {
+		managedImages = plannedImages
+	}
 	if managedImages > 0 && (t.AssetRoot == "" || (t.Images == nil && t.ImageSource == nil)) {
 		return buildDocumentFailure("document_unavailable"), nil
 	}
@@ -295,18 +427,24 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 		cleanup = assetRoot
 		defer os.RemoveAll(cleanup)
 	}
-	assets, err := t.prepareAssetsChecked(ctx, state, assetRoot, run.UserID, run.ConversationID)
+	assets, missingPlans, err := t.prepareDocumentAssets(ctx, state, assetRoot, run.UserID, run.ConversationID, in.DraftGoalVersion != 0)
 	if err != nil {
 		return buildDocumentFailure("document_unavailable"), nil
 	}
-	if managedImages > 0 && len(assets) != managedImages {
+	if managedImages > 0 && documentArtifactAssetCount(assets) != managedImages {
 		return buildDocumentFailure("document_unavailable"), nil
+	}
+	if len(missingPlans) > 0 && in.DraftGoalVersion != 0 {
+		if err := appendDraftMissingPlans(state, missingPlans); err != nil {
+			return buildDocumentFailure("document_unavailable"), nil
+		}
 	}
 	snap, err := t.buildSnapshot(state, args.title, assets)
 	if err != nil {
 		return buildDocumentFailure("image_arguments_invalid"), nil
 	}
 	snap.Subtitle, snap.Date = args.subtitle, args.date
+	snap.Draft = in.DraftGoalVersion != 0
 	encoded, err := json.Marshal(snap)
 	if err != nil {
 		return ToolOutcome{}, err
@@ -316,7 +454,7 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 		return buildDocumentFailure("document_unavailable"), nil
 	}
 	doc, err := t.Publish(ctx, in, pdf, args.title)
-	if in.DraftGoalVersion != 0 && (err != nil || doc == nil) && t.FindPublished != nil {
+	if (err != nil || doc == nil) && t.FindPublished != nil {
 		// Publishing the bytes and saving the step are separate boundaries.
 		// Read the durable run receipt if the caller lost the commit reply.
 		doc, err = t.FindPublished(ctx, run.UserID, run.ConversationID, run.ID)
@@ -328,6 +466,65 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 		return buildDocumentFailure("document_unavailable"), nil
 	}
 	return buildDocumentComplete(doc)
+}
+
+func documentArtifactAssetCount(assets map[string]map[string]string) int {
+	count := 0
+	for name := range assets {
+		if strings.HasPrefix(name, "artifact-") {
+			count++
+		}
+	}
+	return count
+}
+
+func validProposalRoomBox(box *analyzePlanBox) *analyzePlanBox {
+	if box == nil || math.IsNaN(box.X) || math.IsNaN(box.Y) || math.IsNaN(box.Width) || math.IsNaN(box.Height) ||
+		math.IsInf(box.X, 0) || math.IsInf(box.Y, 0) || math.IsInf(box.Width, 0) || math.IsInf(box.Height, 0) ||
+		box.X < 0 || box.Y < 0 || box.Width <= 0 || box.Height <= 0 || box.X+box.Width > 100 || box.Y+box.Height > 100 {
+		return nil
+	}
+	copy := *box
+	return &copy
+}
+
+func conflictingDocumentPage(a, b documentPageIdentity) bool {
+	return a.Source != "" && b.Source != "" && a.Source != b.Source || a.Page > 0 && b.Page > 0 && a.Page != b.Page
+}
+
+func mergeDocumentPageIdentity(a, b documentPageIdentity) documentPageIdentity {
+	if a.Key == "" {
+		return b
+	}
+	if a.Source == "" {
+		a.Source = b.Source
+	}
+	if a.Page == 0 {
+		a.Page = b.Page
+	}
+	return a
+}
+
+func plannedDocumentImageCount(state *model.AgentTaskState) (int, error) {
+	if state == nil || len(state.Plan) == 0 {
+		return 0, nil
+	}
+	var plan struct {
+		Images []struct {
+			ArtifactID string `json:"artifact_id"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(state.Plan, &plan); err != nil {
+		return 0, err
+	}
+	seen := make(map[string]bool, len(plan.Images))
+	for _, image := range plan.Images {
+		if !runArtifactID.MatchString(image.ArtifactID) || seen[image.ArtifactID] {
+			return 0, ErrToolResultInvalid
+		}
+		seen[image.ArtifactID] = true
+	}
+	return len(plan.Images), nil
 }
 
 func managedDocumentImageCount(state *model.AgentTaskState) (int, error) {

@@ -86,7 +86,7 @@ func draftDocumentState(state *model.AgentTaskState, version int64) (*model.Agen
 	if err != nil {
 		return nil, 0, err
 	}
-	var images []map[string]string
+	var images []documentPlanImage
 	var missingImages []string
 	for _, t := range g.Items {
 		if t.ArtifactID == "" {
@@ -96,7 +96,8 @@ func draftDocumentState(state *model.AgentTaskState, version int64) (*model.Agen
 		if !runArtifactID.MatchString(t.ArtifactID) {
 			return nil, 0, ErrToolResultInvalid
 		}
-		images = append(images, map[string]string{"artifact_id": t.ArtifactID, "purpose": t.Kind, "step_name": t.Label})
+		images = append(images, documentPlanImage{ArtifactID: t.ArtifactID, Purpose: t.Kind, StepName: t.Label,
+			TargetID: t.ID, PageKey: t.pageKey(), Source: t.Source, Page: t.Page, RoomBox: validProposalRoomBox(t.RoomBox)})
 	}
 	lines := []string{fmt.Sprintf("已收录 %d 张图、%d 个章节。", len(images), len(sections))}
 	if len(g.Items) == 0 {
@@ -138,6 +139,34 @@ func draftDocumentState(state *model.AgentTaskState, version int64) (*model.Agen
 	}
 	result.Document, err = json.Marshal(map[string]any{"sections": sections})
 	return &result, len(images), err
+}
+
+func appendDraftMissingPlans(state *model.AgentTaskState, pageKeys []string) error {
+	if state == nil || len(pageKeys) == 0 {
+		return nil
+	}
+	var doc struct {
+		Sections []savedSection `json:"sections"`
+	}
+	if err := json.Unmarshal(state.Document, &doc); err != nil {
+		return err
+	}
+	note := "待补对应平面：" + strings.Join(pageKeys, "、") + "。当前草稿保留已完成效果图。"
+	for i := range doc.Sections {
+		if doc.Sections[i].Kind == "other" && doc.Sections[i].Title == "草稿交付清单" {
+			doc.Sections[i].Content += "\n" + note
+			var err error
+			state.Document, err = json.Marshal(doc)
+			return err
+		}
+	}
+	if len(doc.Sections) >= 40 {
+		return ErrToolResultInvalid
+	}
+	doc.Sections = append([]savedSection{{Kind: "other", Title: "草稿交付清单", Content: note}}, doc.Sections...)
+	var err error
+	state.Document, err = json.Marshal(doc)
+	return err
 }
 
 func draftStatus(g *designGoal, document string) string {

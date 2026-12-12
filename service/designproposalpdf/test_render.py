@@ -2,12 +2,13 @@
 """Unit tests for the design proposal renderer. Run with: python3 -m unittest discover -s designproposalpdf"""
 import base64
 import json
-import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from pypdf import PdfReader
 
 import render
 
@@ -69,14 +70,23 @@ class ValidateTests(unittest.TestCase):
         self.assertGreater(out, 0)
 
     def test_paragraph_text_preserves_literal_user_characters(self):
-        self.assertEqual(render.paragraph_text("A & B < C > D\n下一行"),
-                         "A &amp; B &lt; C &gt; D<br/>下一行")
+        text = "A & B < C > D\n下一行"
+        snap = valid_snapshot()
+        snap["sections"][0]["content"] = text
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / "result.pdf"
+            render.render(snap, out, "", root)
+            actual = PdfReader(out).pages[1].extract_text()
+            self.assertIn(text, actual)
 
     def test_non_markdown_material_table_is_rendered_as_text(self):
         snap = valid_snapshot()
         snap["sections"][2]["title"] = "材料<说明>&"
         snap["sections"][2]["content"] = "客厅：<橡木> & 微水泥\n不使用 Markdown 表格"
-        self.assertEqual(render.material_rows(snap["sections"][2]["content"]), [])
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "result.pdf"
+            render.render(snap, out, "", d)
+            self.assertIn("客厅：<橡木> & 微水泥", PdfReader(out).pages[-1].extract_text())
         proc, out = run_render(snap)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertGreater(out, 0)
@@ -87,7 +97,7 @@ class RenderTests(unittest.TestCase):
         proc, out = run_render(valid_snapshot())
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertGreater(out, 0)
-        self.assertTrue("pdf=" in proc.stdout)
+        self.assertEqual(json.loads(proc.stdout)["status"], "passed")
 
     def test_asset_outside_root_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
