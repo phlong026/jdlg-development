@@ -12,6 +12,34 @@ import (
 	"service/model"
 )
 
+// Transient tool failures keep the same execution identity for safe
+// reconciliation. Persisted capped backoff prevents a dependency outage from
+// turning that recovery loop into a request storm.
+const runMaxToolRetryBackoff uint32 = 6
+
+func (x *runProcessorExecution) toolRetryDelay() time.Duration {
+	if x.state.ToolRetryCount < runMaxToolRetryBackoff {
+		x.state.ToolRetryCount++
+	}
+	delay := 2 * time.Second << (x.state.ToolRetryCount - 1)
+	if delay > time.Minute {
+		return time.Minute
+	}
+	return delay
+}
+
+func (x *runProcessorExecution) parkToolRetry() (bool, error) {
+	// A tool may have changed the in-memory context just before its checkpoint
+	// failed. Reopen the last fenced record so recovery never promotes those
+	// uncommitted facts merely to persist its backoff counter.
+	durable, err := x.p.cipher.Open(x.lease.claim.AgentRunRecord)
+	if err != nil {
+		return true, x.park("context_invalid", time.Minute, false)
+	}
+	x.state = durable
+	return true, x.park("tool_pending_retry", x.toolRetryDelay(), true)
+}
+
 // A run keeps the tools it froze at start, even after they were disabled for
 // new runs; only a missing or changed definition parks it.
 func (x *runProcessorExecution) toolRuntimeMatches() bool {
@@ -243,6 +271,15 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if errors.Is(err, ErrToolResultInvalid) {
 		return true, x.park("tool_result_invalid", time.Minute, false)
 	}
+	if errors.Is(err, model.ErrAIDrawConflict) || errors.Is(err, model.ErrAgentIntentInvalid) || errors.Is(err, ErrImageToolInvalid) {
+		status, code, stepStatus := model.AgentRunStatusFailed, "tool_result_invalid", "failed"
+		if x.lease.userCancel.Load() {
+			status, code, stepStatus = model.AgentRunStatusCancelled, "user_cancelled", "skipped"
+		}
+		step = x.toolStep(stepStatus)
+		step.ErrorCode, step.ErrorMessage = code, runProcessorMessage(code)
+		return true, x.toolTerminal(status, code, step, runToolEvent("tool.completed", step))
+	}
 	if err != nil {
 		var rejected *ResponsesError
 		if call.ChildTaskNo == "" && errors.As(err, &rejected) && (rejected.OutcomeUnknown ||
@@ -266,7 +303,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 			return true, x.toolTerminal(model.AgentRunStatusFailed, code, step, runToolEvent("tool.completed", step))
 		}
 		// A start/poll timeout does not prove the child failed or was cancelled.
-		return true, x.park("tool_pending_retry", 2*time.Second, false)
+		return x.parkToolRetry()
 	}
 	if outcome.ChildTaskNo != "" && (!validRunChildTaskNo(outcome.ChildTaskNo) || call.ChildTaskNo != "" && outcome.ChildTaskNo != call.ChildTaskNo) {
 		return true, x.park("tool_result_invalid", time.Minute, false)
@@ -274,6 +311,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if outcome.ChildTaskNo != "" {
 		call.ChildTaskNo = outcome.ChildTaskNo
 	}
+	x.state.ToolRetryCount = 0
 	if err := x.lease.fresh(); err != nil {
 		return true, err
 	}

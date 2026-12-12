@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -237,6 +238,63 @@ func TestDesignGenericContinueAfterAnotherTopicCannotSpend(t *testing.T) {
 	p, err = x.designIntent(ctx, p)
 	if err != nil || p.Workflow != "room_render" || x.state.DesignVersion != 5 {
 		t.Fatal("explicit resume lost goal", p, err)
+	}
+}
+
+func TestDesignResumeReadsCompletedTargetsAndOnlyClaimsMissingWork(t *testing.T) {
+	page := designFixturePage(1, "一层", 3)
+	goal := designGoal{Version: 5, LastRun: 11, Intent: model.AgentIntentPlan{Action: "generate", Workflow: "design_document", Scope: "all"}}
+	goal.Items, _ = goal.selectTargets([]designPage{page})
+	goal.Quote = designQuote{Code: "quoted", Unit: 5, IssuedRun: 5, ApprovedRun: 6}
+	for index := 0; index < 2; index++ {
+		goal.Items[index].ArtifactID = "art_" + strings.Repeat(fmt.Sprint(index+1), 32)
+		goal.Items[index].RunID = 10
+	}
+	state := &model.AgentTaskState{}
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadDesignGoal(state)
+	if err != nil || !loaded.authorize("继续", 12, nil) {
+		t.Fatal("saved goal could not resume", err)
+	}
+	want := []string{loaded.Items[2].ID, loaded.Items[3].ID}
+	if !reflect.DeepEqual(loaded.BatchTargets, want) || loaded.Attempts != 0 {
+		t.Fatalf("resume selected completed work again: got=%v want=%v", loaded.BatchTargets, want)
+	}
+	raw := string(taskProgressInput(state))
+	for _, value := range []string{`\"completed\":2`, `\"total\":4`, loaded.Items[2].ID, loaded.Items[3].ID} {
+		if !strings.Contains(raw, value) {
+			t.Fatalf("saved progress omitted %s: %s", value, raw)
+		}
+	}
+}
+
+func TestDesignCompletedArtifactSettlementRetriesFromRecordedOutput(t *testing.T) {
+	target := DesignTarget{ID: "D1P1", Kind: "color_plan", Label: "一层彩平", ExecutionID: "tool_fixture", RunID: 12}
+	goal := designGoal{Version: 5, Items: []DesignTarget{target}}
+	state := &model.AgentTaskState{}
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	tasks := &taskStateFake{state: state, failUpdates: 1}
+	x := &runProcessorExecution{p: &RunProcessor{Tasks: tasks}, lease: &runProcessorLease{}, state: &RunExecutionContext{DesignVersion: 5}}
+	x.lease.claim.Run.ID, x.lease.claim.Run.UserID, x.lease.claim.Run.ConversationID = 12, 1, 2
+	in := ToolInvocation{ExecutionID: target.ExecutionID, Call: ToolCall{Name: "generate_image"}, DesignTarget: &target}
+	out := ToolOutcome{Status: "completed", Output: json.RawMessage(`{"images":[{"artifact_id":"art_11111111111111111111111111111111"}]}`)}
+	if err := x.settleDesign(context.Background(), in, out); err == nil {
+		t.Fatal("fixture did not interrupt artifact settlement")
+	}
+	before, _ := loadDesignGoal(tasks.state)
+	if before.Items[0].ArtifactID != "" {
+		t.Fatal("failed settlement published partial progress")
+	}
+	if err := x.settleDesign(context.Background(), in, out); err != nil {
+		t.Fatal("recorded artifact could not be settled after recovery", err)
+	}
+	after, _ := loadDesignGoal(tasks.state)
+	if after.Items[0].ArtifactID != "art_11111111111111111111111111111111" || after.Items[0].ExecutionID != target.ExecutionID {
+		t.Fatalf("recovery lost artifact identity: %+v", after.Items[0])
 	}
 }
 

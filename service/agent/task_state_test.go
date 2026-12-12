@@ -13,11 +13,12 @@ import (
 
 // taskStateFake is an in-memory TaskStore.
 type taskStateFake struct {
-	mu       sync.Mutex
-	state    *model.AgentTaskState
-	failLoad bool
-	loads    int
-	claims   []model.AgentTaskUpdate
+	mu          sync.Mutex
+	state       *model.AgentTaskState
+	failLoad    bool
+	failUpdates int
+	loads       int
+	claims      []model.AgentTaskUpdate
 }
 
 func (f *taskStateFake) Load(context.Context, int64, int64) (*model.AgentTaskState, error) {
@@ -38,6 +39,10 @@ func (f *taskStateFake) Update(_ context.Context, claim model.AgentTaskUpdate, m
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.claims = append(f.claims, claim)
+	if f.failUpdates > 0 {
+		f.failUpdates--
+		return nil, errors.New("fixture update unavailable")
+	}
 	if f.state == nil {
 		f.state = &model.AgentTaskState{}
 	}

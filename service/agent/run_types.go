@@ -90,10 +90,13 @@ type RunExecutionContext struct {
 	ToolIndex                 int                      `json:"tool_index"`
 	// ToolFailures counts consecutive failed tool calls; ToolsClosed marks a run
 	// that may no longer execute tools and must answer in text.
-	ToolFailures uint32                 `json:"tool_failures,omitempty"`
-	ToolsClosed  bool                   `json:"tools_closed,omitempty"`
-	Pending      *RunResponseCheckpoint `json:"pending,omitempty"`
-	VisibleText  string                 `json:"visible_text"`
+	ToolFailures uint32 `json:"tool_failures,omitempty"`
+	ToolsClosed  bool   `json:"tools_closed,omitempty"`
+	// ToolRetryCount persists infrastructure recovery backoff for the current
+	// tool call. It never changes the call's idempotent execution identity.
+	ToolRetryCount uint32                 `json:"tool_retry_count,omitempty"`
+	Pending        *RunResponseCheckpoint `json:"pending,omitempty"`
+	VisibleText    string                 `json:"visible_text"`
 	// ToolModelCall journals a model request made from inside a tool.
 	ToolModelCall *RunToolModelCall `json:"tool_model_call,omitempty"`
 }
