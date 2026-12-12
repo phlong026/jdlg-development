@@ -360,6 +360,8 @@ type Filter struct {
 	TagID          string `json:",omitempty"`
 	ProjectID      string
 	Related        bool
+
+	excludeAIToolSnapshots bool
 }
 type Snapshot struct {
 	AsOf   time.Time `json:"as_of"`

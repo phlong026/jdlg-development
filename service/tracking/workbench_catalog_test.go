@@ -7,6 +7,71 @@ import (
 	"time"
 )
 
+func TestWorkbenchExcludesAIToolVisitsBeforePagingButKeepsSavedWorkAndTracking(t *testing.T) {
+	s, rows, scope, at := reviewFixture()
+	ctx := context.Background()
+	draft := Content{ID: "saved-gallery", Owner: "one", Title: "外立面方案", Type: "article", Status: "draft",
+		BodyFormat: "article_v2", Body: `{"schema":1,"blocks":[{"kind":"image","media_id":"image-a"}]}`, SourceNote: "来自AI生成任务 task-001"}
+	rows.Put(record("content", draft.ID, draft.Owner, at.Add(-3*time.Hour), draft))
+	snapshot := func(route, kind string, created time.Time) string {
+		t.Helper()
+		c := Content{ID: LegacyID(route, 1), Title: "外立面", Type: kind, Version: 1, Status: "published", ReadOnly: true, Route: route}
+		if err := saveLegacy(rows, c, "one", created); err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	template := snapshot(templateTrackingRoute, "template", at.Add(-2*time.Hour))
+	detail := snapshot("pages/aitooldetail/aitooldetail", "ai_tool", at.Add(-time.Hour))
+	tool := snapshot("pages/aitoolworkbench/aitoolworkbench", "ai_tool", at.Add(-time.Minute))
+	catalogVisit(rows, "tool-view", "one", "u:4", "session-tool", tool, 1, at.Add(-time.Minute), 0)
+
+	for _, order := range []string{"", "created_at", "page_views", "collection", "last_visit", "shares", "visible_ms"} {
+		t.Run("sort="+order, func(t *testing.T) {
+			f := Filter{Sort: order, AsOf: at, Limit: 1}
+			for _, id := range []string{template, draft.ID} {
+				page, err := s.WorkbenchContents(ctx, scope, f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantMore := id == template
+				if items := page.Items.([]Content); len(items) != 1 || items[0].ID != id || (page.Cursor != "") != wantMore {
+					t.Fatalf("wanted %q, got %+v with cursor %q", id, items, page.Cursor)
+				}
+				f.Cursor = page.Cursor
+			}
+		})
+	}
+	for _, tc := range []struct {
+		filter Filter
+		want   []string
+	}{
+		{Filter{ContentSearch: "外立面", TypeFilter: "article"}, []string{template}},
+		{Filter{Content: detail}, nil},
+		{Filter{UnassignedOnly: true}, []string{draft.ID}},
+		{Filter{TypeFilter: "gallery"}, []string{draft.ID}},
+	} {
+		page, err := s.WorkbenchContents(ctx, scope, tc.filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, item := range page.Items.([]Content) {
+			got = append(got, item.ID)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("filter %+v returned %v, want %v", tc.filter, got, tc.want)
+		}
+	}
+	tracked, err := s.Contents(ctx, scope, Filter{AsOf: at}, tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := tracked.Items.([]Content); len(items) != 1 || items[0].ID != tool || items[0].PageViews != 1 {
+		t.Fatalf("tool visits must still be available for tracking: %+v", items)
+	}
+}
+
 func TestWorkbenchContentsSortsBeforePaging(t *testing.T) {
 	s, rows, scope, at := reviewFixture()
 	scope.View = false

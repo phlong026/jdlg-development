@@ -85,6 +85,9 @@ func readCatalog(r Repository, scope Scope, f Filter, id string, sources map[wor
 		if json.Unmarshal(row.Payload, &c) != nil {
 			return nil, ErrUnavailable
 		}
+		if f.excludeAIToolSnapshots && c.Type == "ai_tool" {
+			continue
+		}
 		if catalogCreatedAt(c, row.At).After(f.AsOf) || id != "" && c.ID != id {
 			continue
 		}
