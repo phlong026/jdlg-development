@@ -264,7 +264,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				log.Printf("[甲第助手] 保存章节工具注册失败: %v", err)
 			}
 		}
-		if enabledTools["build_document"] {
+		if enabledTools["build_document"] || enabledTools["build_report"] {
 			proposalConfig := agent.ProposalPDFConfig{
 				PythonPath: os.Getenv("AGENT_PROPOSAL_PYTHON"), ScriptPath: os.Getenv("AGENT_PROPOSAL_SCRIPT"),
 				PDFToPPM: os.Getenv("AGENT_PROPOSAL_PDFTOPPM"),
@@ -278,22 +278,34 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				if err != nil {
 					log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用")
 				} else {
-					buildTool := agent.NewBuildDocumentTool(renderer)
-					buildTool.AssetRoot = proposalConfig.AssetRoot
-					buildTool.InternalAssets = agentInternalAssets
-					artifactModel := model.NewAgentArtifactModel(userDBModel.DB)
-					artifactStore := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
-					// The image reader is per-request; the tool resolves ownership at
-					// render time through TaskClaim, so bind it in Advance instead.
-					buildTool.ImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
-						return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).Read(ctx, userID, conversationID, artifactID)
-					}
-					buildTool.FindPublished = agentDocuments.FindByRun
-					buildTool.Publish = (&agent.ProposalPublisher{
+					publisher := &agent.ProposalPublisher{
 						Objects: agent.NewCOSProposalStorage(component.GetCOSClient(), cfg), Documents: agentDocuments,
-					}).Publish
-					if err := agentTools.Register(buildTool, agent.BuildDocumentToolSpec()); err != nil {
-						log.Printf("[甲第助手] 汇编文档工具注册失败: %v", err)
+					}
+					if enabledTools["build_report"] {
+						report := agent.NewBuildReportTool(renderer)
+						report.FindPublished, report.Publish = agentDocuments.FindByRun, publisher.Publish
+						if err := agent.CheckReportPDFRuntime(context.Background(), proposalConfig); err != nil {
+							log.Printf("[甲第助手] 通用 PDF 自检失败，报告工具不注册")
+						} else if err := agentTools.Register(report, agent.BuildReportToolSpec()); err != nil {
+							log.Printf("[甲第助手] 通用报告工具注册失败: %v", err)
+						}
+					}
+					if enabledTools["build_document"] {
+						buildTool := agent.NewBuildDocumentTool(renderer)
+						buildTool.AssetRoot = proposalConfig.AssetRoot
+						buildTool.InternalAssets = agentInternalAssets
+						artifactModel := model.NewAgentArtifactModel(userDBModel.DB)
+						artifactStore := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
+						// The image reader is per-request; the tool resolves ownership at
+						// render time through TaskClaim, so bind it in Advance instead.
+						buildTool.ImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
+							return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).Read(ctx, userID, conversationID, artifactID)
+						}
+						buildTool.FindPublished = agentDocuments.FindByRun
+						buildTool.Publish = publisher.Publish
+						if err := agentTools.Register(buildTool, agent.BuildDocumentToolSpec()); err != nil {
+							log.Printf("[甲第助手] 汇编文档工具注册失败: %v", err)
+						}
 					}
 				}
 			}

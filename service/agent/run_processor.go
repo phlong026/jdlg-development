@@ -405,7 +405,9 @@ func runProcessorMessage(code string) string {
 	case "intent_tool_forbidden":
 		return "本次需求未授权绘图，已阻止工具执行"
 	case "document_unavailable":
-		return "方案册缺少可用素材或文档服务暂不可用"
+		return "未能生成 PDF，请检查资料是否齐全，或稍后重试"
+	case "report_arguments_invalid":
+		return "报告结构有误。请检查标题、首节摘要、正文和表格列数，表头下需有分隔行"
 	case "section_too_large":
 		return "方案章节超出可保存范围，请缩短说明或材料表后重试"
 	case "project_not_bound":

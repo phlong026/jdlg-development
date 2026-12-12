@@ -24,6 +24,10 @@ func (f *queryDocumentsFixture) ListOwned(_ context.Context, userID, conversatio
 	return f.docs, f.err
 }
 
+func (f *queryDocumentsFixture) ListOwnedBooklets(ctx context.Context, userID, conversationID int64) ([]model.AgentDocument, error) {
+	return f.ListOwned(ctx, userID, conversationID)
+}
+
 func (f *queryDocumentsFixture) FindByRun(_ context.Context, userID, conversationID, runID int64) (*model.AgentDocument, error) {
 	f.findUser, f.findConv, f.findRun = userID, conversationID, runID
 	return f.runDoc, f.findErr

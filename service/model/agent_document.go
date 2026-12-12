@@ -55,6 +55,8 @@ type AgentDocumentModel struct{ DB *sql.DB }
 
 func NewAgentDocumentModel(db *sql.DB) *AgentDocumentModel { return &AgentDocumentModel{DB: db} }
 
+func IsAgentDocumentNo(value string) bool { return agentDocumentNoPattern.MatchString(value) }
+
 // IsAgentDocumentObjectKey reports whether key names a private proposal
 // object (PDF or cover) under a user's conversation and run.
 func IsAgentDocumentObjectKey(key string) bool {
@@ -203,10 +205,24 @@ func (m *AgentDocumentModel) GetOwnedByUser(ctx context.Context, userID int64, d
 
 // ListOwned returns a conversation's documents, newest version first.
 func (m *AgentDocumentModel) ListOwned(ctx context.Context, userID, conversationID int64) ([]AgentDocument, error) {
+	return m.listOwned(ctx, userID, conversationID, false)
+}
+
+func (m *AgentDocumentModel) ListOwnedBooklets(ctx context.Context, userID, conversationID int64) ([]AgentDocument, error) {
+	return m.listOwned(ctx, userID, conversationID, true)
+}
+
+func (m *AgentDocumentModel) listOwned(ctx context.Context, userID, conversationID int64, bookletsOnly bool) ([]AgentDocument, error) {
 	if m == nil || m.DB == nil || userID <= 0 || conversationID <= 0 {
 		return nil, ErrAgentDocumentNotFound
 	}
-	rows, err := m.DB.QueryContext(ctx, "SELECT "+agentDocumentColumns+" FROM agent_documents WHERE user_id=? AND conversation_id=? ORDER BY version_no DESC LIMIT ?", userID, conversationID, AgentDocumentListLimit)
+	query := "SELECT " + agentDocumentColumns + " FROM agent_documents WHERE user_id=? AND conversation_id=?"
+	if bookletsOnly {
+		// The server records the tool step before publication. Filter before
+		// LIMIT so mixed conversations still retain six actual booklets.
+		query += " AND NOT EXISTS (SELECT 1 FROM agent_run_steps s WHERE s.run_id=agent_documents.run_id AND s.tool_name='build_report')"
+	}
+	rows, err := m.DB.QueryContext(ctx, query+" ORDER BY version_no DESC LIMIT ?", userID, conversationID, AgentDocumentListLimit)
 	if err != nil {
 		return nil, err
 	}

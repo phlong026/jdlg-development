@@ -70,7 +70,9 @@ func (x *runProcessorExecution) prepareInputs() error {
 			hex.EncodeToString(hash[:]) != ref.SHA256 {
 			return &RunProcessorError{Code: "attachment_changed"}
 		}
-		if !x.extended() {
+		// A general report uses the model's existing native file input, so
+		// it cannot silently omit a PDF when design page tools are enabled.
+		if !x.extended() || x.state.reportTask() {
 			attachments = append(attachments, file)
 			continue
 		}
@@ -237,7 +239,7 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 			tools = append(tools, ToolDefinition{Name: def.Name, Description: description, Parameters: def.Parameters})
 		}
 	}
-	if x.p != nil && x.p.ProjectContext != nil && x.state.DesignPolicy {
+	if x.p != nil && x.p.ProjectContext != nil && x.state.DesignPolicy && !x.state.reportTask() {
 		ctx, done := x.lease.operation(true, runTaskStateTimeout)
 		defer done()
 		run := x.lease.claim.Run
@@ -284,6 +286,9 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 // goal so the model cannot drift away from the approved plan.
 func runExecutionInstructions(state *RunExecutionContext) string {
 	if state != nil && state.generalTask() {
+		if state.reportTask() {
+			return reportInstructions
+		}
 		if state.Intent.Decision == "execute" && state.Intent.Plan.ExpectedCount != nil {
 			return generalAssistantInstructions + "\n只生成用户要求的图片，最多 " + strconv.FormatInt(*state.Intent.Plan.ExpectedCount, 10) + " 张。修改时严格使用已选原图。"
 		}
@@ -375,7 +380,7 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	}
 	collector := newRunDeltaCollector(x)
 	onDelta := collector.add
-	hideModelText := x.state.planning() || x.state.DesignVersion != 0
+	hideModelText := x.state.planning() || x.state.DesignVersion != 0 || x.state.reportTask()
 	if hideModelText {
 		onDelta = func(string) error { return nil }
 	}
@@ -614,6 +619,10 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 			return true, x.finish(model.AgentRunStatusFailed, "context_limit", nil)
 		}
 		return false, err
+	}
+	if x.state.reportTask() {
+		// Only a durable build_report receipt can complete a PDF turn.
+		return true, x.finish(model.AgentRunStatusFailed, "document_unavailable", runStandardStep("finalize_result", "failed"))
 	}
 	x.state.Phase = RunPhaseFinalizing
 	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusFinalizing, Stage: "finalize_result", Step: runStandardStep("finalize_result", "running")}, true)

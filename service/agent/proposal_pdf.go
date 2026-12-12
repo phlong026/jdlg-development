@@ -77,6 +77,14 @@ func proposalCommandExecutable(path string) bool {
 // CheckProposalPDFRuntime proves all renderer dependencies once at startup.
 // Render then reuses the verified binaries instead of probing every document.
 func CheckProposalPDFRuntime(ctx context.Context, config ProposalPDFConfig) error {
+	return checkPDFRuntime(ctx, config, "--check-runtime")
+}
+
+func CheckReportPDFRuntime(ctx context.Context, config ProposalPDFConfig) error {
+	return checkPDFRuntime(ctx, config, "--check-report-runtime")
+}
+
+func checkPDFRuntime(ctx context.Context, config ProposalPDFConfig, probe string) error {
 	if ctx == nil || !proposalCommandExecutable(config.PythonPath) ||
 		!proposalCommandExecutable(config.PDFToPPM) || !filepath.IsAbs(config.ScriptPath) {
 		return ErrProposalPDFInvalid
@@ -87,7 +95,7 @@ func CheckProposalPDFRuntime(ctx context.Context, config ProposalPDFConfig) erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	args := []string{config.ScriptPath, "--check-runtime", "--pdftoppm", config.PDFToPPM}
+	args := []string{config.ScriptPath, probe, "--pdftoppm", config.PDFToPPM}
 	if config.FontDir != "" {
 		args = append(args, "--font-dir", config.FontDir)
 	}

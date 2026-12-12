@@ -129,6 +129,19 @@ func TestAgentDocumentMySQLRegisterVersionAndOwnership(t *testing.T) {
 	if err != nil || len(list) != 6 || list[0].VersionNo != 7 || list[5].VersionNo != 2 {
 		t.Fatalf("version history: %+v %v", list, err)
 	}
+	// A general report counts in the conversation history but must not
+	// appear as a newer version of the architectural booklet.
+	if _, err := db.Exec("UPDATE agent_run_steps SET tool_name='build_report' WHERE run_id=? AND tool_name='generate_image'", latestRunID); err != nil {
+		t.Fatal(err)
+	}
+	booklets, err := m.ListOwnedBooklets(ctx, 1, g.ConversationID)
+	if err != nil || len(booklets) != 6 || booklets[0].VersionNo != 6 || booklets[5].VersionNo != 1 {
+		t.Fatalf("report displaced an older design: %+v %v", booklets, err)
+	}
+	list, err = m.ListOwned(ctx, 1, g.ConversationID)
+	if err != nil || len(list) != 6 || list[0].VersionNo != 7 {
+		t.Fatalf("conversation missing ordinary report: %+v %v", list, err)
+	}
 	old, err := m.FindByRun(ctx, 1, g.ConversationID, runID)
 	if err != nil || old.DocumentNo != doc.DocumentNo || old.VersionNo != 1 {
 		t.Fatalf("old run receipt: %+v %v", old, err)

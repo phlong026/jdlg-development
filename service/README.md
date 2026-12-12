@@ -114,6 +114,7 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 | 用户举例 | 领域 | 工作流和处理方式 |
 | --- | --- | --- |
 | 给这栋别墅写一条朋友圈，再改短一点 | `general` | `general` 新写和改写均返回 `answer`，不启动绘图 |
+| 把上面的门店经营数据汇总成一份 PDF 周报 | `general` | `general_document` 只调用 `build_report`。普通文字报告、只列大纲或阅读 PDF 仍按文字请求处理 |
 | 分析户型动线，先别画 | `architecture` | 只返回咨询文字。可按需读取 PDF 和识别平面，不能生成图片、保存章节或成册 |
 | 做读书会海报 / 画别墅外观 | 分别为 `general` / `architecture` | 都可使用 `image`。普通海报不附加建筑条件，不读内部图纸、不写入方案清单 |
 | 每层彩平、逐房间效果图、完整建筑方案 | `architecture` | 分别进入 `floorplan_color`、`room_render`、`design_document`。按已有报价与批次规则处理 |
@@ -135,6 +136,23 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 当同页尚无彩平时，服务端会在房间效果图生成后尝试单独保存一份长边不超过 512 像素的私有定位缩略图。存储目录为已有 COS 前缀下的 `agent/plan-previews/`。部署时可按原图纸的保留期限管理该目录。查询只核对所属会话、原 PDF 的可用状态及各成果的生成记录，并签发五分钟预览链接。原附件失效、缩略图生成失败或旧任务缺少缩略图时省略对应链接，仍可查看已完成的效果图。内部文件及成果原图不用于生成预览链接。
 
+### 甲第AI助手通用 PDF 报告
+
+在现有 `AGENT_TOOLS_ENABLED` 列表中追加 `build_report`，保留已启用的工具。服务沿用下方方案册的渲染配置、私有文件存储及已有的 `agent_documents` 表。需要模型支持 `function_call`。读入用户上传的 PDF 还要有 `pdf_input` 和 `image_input`。仅生成文字和表格报告无需拆图、报价或绘图工具。
+
+| 报告类型 | 大纲侧重 |
+| --- | --- |
+| `work_report` 工作汇报 | 结果、差异、问题和下一步 |
+| `market_analysis` 市场分析 | 范围、来源、比较和建议 |
+| `business_plan` 商业计划书 | 需求、产品、经营方式、假设、风险和里程碑 |
+| `general_report` 综合报告 | 按读者和用途组织会议纪要、活动方案等内容 |
+
+每轮生成一份可多页的 PDF。工具接收标题、可空副标题与日期、类型及 2 至 12 节内容。第一节必须为摘要，之后至少一节正文，可穿插 2 至 8 列的表格。模型使用本轮资料和明确引用的上文拟稿。旧报告的卡片只保留标题回执，修改时若缺少正文需补传原件。报告文件不包含建筑图册页。表格和正文均受单次模型输出及工具参数大小限制。
+
+启动时先执行公共渲染自检，再用 `--check-report-runtime` 核对报告功能。第二项自检失败时只停用通用报告。变更开关后重启服务，已运行的任务按创建时固定的工具处理。回滚前应先让在途报告完成，再撤下 `build_report` 并按版本回退。无需新增数据库字段。
+
+后端用合法文件编号、所属账号、会话、任务和标题核对保存结果。只有成功登记后才返回完成回执。任务快照的 `documents` 只返回该轮报告，使用已有文档下载接口。报告结构有误可自动修正一次，仍然失败返回 `report_arguments_invalid`。渲染或保存失败返回 `document_unavailable`。保存应答不确定时按同一任务查回记录，避免重复发布。
+
 ### 甲第设计方案册
 
 在 `AGENT_TOOLS_ENABLED` 中开启 `read_document,analyze_plan,create_style,save_section,build_document`，并保留绘图能力和单价配置。拆图使用 `AGENT_PDF_GS`。每批付费范围由用户确认，仍遵守每轮最多三张图的限制。
@@ -151,6 +169,9 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 ```sh
 "$AGENT_PROPOSAL_PYTHON" "$AGENT_PROPOSAL_SCRIPT" --check-runtime \
+  --font-dir "$AGENT_PROPOSAL_FONT_DIR" --pdftoppm "$AGENT_PROPOSAL_PDFTOPPM"
+# 启用 build_report 时还要检查通用报告模板
+"$AGENT_PROPOSAL_PYTHON" "$AGENT_PROPOSAL_SCRIPT" --check-report-runtime \
   --font-dir "$AGENT_PROPOSAL_FONT_DIR" --pdftoppm "$AGENT_PROPOSAL_PDFTOPPM"
 ```
 

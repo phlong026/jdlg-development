@@ -385,6 +385,9 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 
 func (x *runProcessorExecution) canOffer(name string) bool {
 	s := x.state
+	if name == "build_report" || s.reportTask() {
+		return name == "build_report" && s.reportTask() && s.RequestPurpose == runPurposeExecution && s.canBuildReport()
+	}
 	if s.Version == 1 || !s.DesignPolicy {
 		return s.permitsTools()
 	}

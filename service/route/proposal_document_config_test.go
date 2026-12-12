@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,17 @@ import (
 
 	"service/agent"
 )
+
+func TestGeneralReportRuntimeRejectsOldBookletScript(t *testing.T) {
+	config := readyProposalFixture(t, "ready")
+	if err := agent.CheckReportPDFRuntime(context.Background(), config); err == nil {
+		t.Fatal("design-only renderer must not be offered for ordinary reports")
+	}
+	config.PythonPath = proposalConfigProgram(t, config.AssetRoot, "reports", `[ "$2" = "--check-report-runtime" ] && printf ready`)
+	if err := agent.CheckReportPDFRuntime(context.Background(), config); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func proposalConfigFile(t *testing.T, dir, name string, mode os.FileMode) string {
 	t.Helper()

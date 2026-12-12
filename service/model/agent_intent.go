@@ -64,7 +64,7 @@ func agentIntentText(value string, limit int) bool {
 func ValidateAgentIntentPlan(p AgentIntentPlan) error {
 	if !agentIntentOneOf(p.Domain, "", "architecture", "general") ||
 		!agentIntentOneOf(p.Action, "analyze", "generate", "revise", "clarify") ||
-		!agentIntentOneOf(p.Workflow, "general", "image", "floorplan_color", "room_render", "design_document", "unknown") ||
+		!agentIntentOneOf(p.Workflow, "general", "image", "floorplan_color", "room_render", "design_document", "general_document", "unknown") ||
 		!agentIntentOneOf(p.Scope, "single", "selected", "all", "unspecified") ||
 		!agentIntentOneOf(p.ExpectedOutput, "text", "image", "pdf", "unknown") ||
 		!agentIntentText(p.Target, 512) || !agentIntentText(p.Style, 256) || !agentIntentText(p.Question, 768) ||
@@ -118,7 +118,10 @@ func ValidateAgentIntentRecord(record AgentIntentRecord) error {
 		record.Decision == "answer" && (!record.Plan.TextReply() || len(record.Plan.MissingInputs) != 0 || record.Plan.SourceArtifactID != "") ||
 		record.Decision == "execute" && (record.Plan.AnalysisOnly ||
 			!agentIntentOneOf(record.Plan.Action, "generate", "revise") ||
-			record.Plan.Workflow != "image" && !agentIntentExtendedWorkflow(record.Plan.Workflow) ||
+			record.Plan.Workflow != "image" && record.Plan.Workflow != "general_document" && !agentIntentExtendedWorkflow(record.Plan.Workflow) ||
+			record.Plan.Workflow == "general_document" && (record.Plan.Domain != "general" || record.Plan.ExpectedOutput != "pdf" ||
+				len(record.Plan.MissingInputs) != 0 || record.Plan.SourceArtifactID != "" ||
+				record.Plan.ExpectedCount != nil && *record.Plan.ExpectedCount != 1) ||
 			record.Plan.Workflow == "image" && (record.Plan.ExpectedOutput != "image" ||
 				record.Plan.Scope == "all" || len(record.Plan.MissingInputs) != 0 ||
 				record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount > 3) ||

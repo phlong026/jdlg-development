@@ -61,6 +61,9 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 	if err != nil || x.state.Pending == nil {
 		return false
 	}
+	if x.state.reportTask() && len(x.state.Pending.ToolCalls) != 1 {
+		return false
+	}
 	seen := make(map[string]bool)
 	frozenRequested := int64(0)
 	allowed := x.stateAttachmentIDs()
@@ -339,7 +342,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		// Only our fixed business codes may become public. Upstream/runtime
 		// messages are never copied into a Run or persisted event.
 		switch outcome.ErrorCode {
-		case "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "drawing_price_changed", "document_unavailable", "section_too_large", "project_not_bound":
+		case "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "drawing_price_changed", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
 			failure = outcome.ErrorCode
 		}
 	case "cancelled":
@@ -351,6 +354,18 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	event := runToolEvent("tool.completed", step)
 	if x.lease.userCancel.Load() {
 		return true, x.toolTerminal(model.AgentRunStatusCancelled, "user_cancelled", step, event)
+	}
+	if x.state.reportTask() {
+		if failure == "" {
+			return x.completeReport(outcome.Output, step, event)
+		}
+		// Only malformed input benefits from asking the model to correct the
+		// report. A render/storage failure must never become a text-only win.
+		if failure != "report_arguments_invalid" || x.state.ToolFailures > 0 ||
+			int(x.state.ToolCount) >= x.budget.toolCalls || int(x.state.RequestSeq)+1 >= x.budget.modelRequests {
+			step.ErrorCode, step.ErrorMessage = failure, runProcessorMessage(failure)
+			return true, x.toolTerminal(model.AgentRunStatusFailed, failure, step, event)
+		}
 	}
 	var output json.RawMessage
 	if failure == "" {
@@ -406,10 +421,29 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 
 func validRunChildTaskNo(value string) bool { return len(value) <= 40 && responsesSafeID(value) }
 
+// The publication receipt is the answer. Commit it and the completed tool
+// together. Recovery can finalize without spending another model request.
+func (x *runProcessorExecution) completeReport(raw json.RawMessage, step *model.AgentRunStep, event model.AgentEventInput) (bool, error) {
+	var doc struct {
+		ID      string `json:"document_no"`
+		Title   string `json:"title"`
+		Version uint32 `json:"version_no"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || !model.IsAgentDocumentNo(doc.ID) || !validReportText(doc.Title, 80, false) || doc.Version == 0 {
+		step = x.toolStep("failed")
+		return true, x.toolTerminal(model.AgentRunStatusFailed, "tool_result_invalid", step, runToolEvent("tool.completed", step))
+	}
+	text := "已生成《" + doc.Title + reportReceiptSuffix
+	x.state.VisibleText, x.state.Phase = text, RunPhaseFinalizing
+	x.state.Pending.ToolCalls, x.state.Pending.Text, x.state.Replay = nil, "", nil
+	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusFinalizing, Stage: "finalize_result", Step: step,
+		VisibleText: &text, MessageDelta: text, Events: []model.AgentEventInput{event}}, true)
+}
+
 // buildToolFailureOutput hands a failed tool back to the model with fixed
 // business wording only; upstream messages never enter the context.
 func buildToolFailureOutput(callID, code string) (json.RawMessage, error) {
-	retryable := code == "image_arguments_invalid" || code == "drawing_unavailable" || code == "image_generation_failed" || code == "section_too_large"
+	retryable := code == "image_arguments_invalid" || code == "drawing_unavailable" || code == "image_generation_failed" || code == "section_too_large" || code == "report_arguments_invalid"
 	payload, err := json.Marshal(struct {
 		Status    string `json:"status"`
 		ErrorCode string `json:"error_code"`
