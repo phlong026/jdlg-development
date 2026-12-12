@@ -52,11 +52,12 @@
             </view>
           </view>
           <view wx:if="{{item.documents.length}}" class="doc-list">
-            <view class="doc-row" wx:for="{{item.documents}}" wx:for-item="doc" wx:key="document_no" data-id="{{doc.document_no}}" data-task="{{item.taskNo}}" bindtap="openTurnDocument">
+            <view class="doc-row" wx:for="{{item.documents}}" wx:for-item="doc" wx:key="document_no" data-id="{{doc.document_no}}" data-task="{{item.taskNo}}" bindtap="openTurnDocument" aria-role="button" aria-label="打开 PDF 文件 {{doc.title}}">
               <image wx:if="{{doc.cover_url}}" class="doc-cover" src="{{doc.cover_url}}" mode="aspectFill" data-task="{{item.taskNo}}" data-kind="document" data-id="{{doc.document_no}}" data-url="{{doc.cover_url}}" bindload="previewLoaded" binderror="previewFailed" />
               <text class="doc-icon">PDF</text>
               <text class="doc-name">{{doc.title}}</text>
-              <text class="doc-ver">v{{doc.version_no}}</text>
+              <text wx:if="{{doc.version_no}}" class="doc-ver">v{{doc.version_no}}</text>
+              <text class="doc-open">打开 ›</text>
             </view>
           </view>
         </view>
@@ -163,14 +164,15 @@
           <text wx:if="{{extraArtifacts.length && isArchitecture}}" class="hint">AI 效果图用于设计沟通，精确尺寸与结构需专业复核。</text>
 
           <view wx:if="{{documents.length}}" class="doc-list">
-            <view class="doc-row" wx:for="{{documents}}" wx:key="document_no" data-id="{{item.document_no}}" bindtap="openDocument">
+            <view class="doc-row" wx:for="{{documents}}" wx:key="document_no" data-id="{{item.document_no}}" bindtap="openDocument" aria-role="button" aria-label="打开 PDF 文件 {{item.title}}">
               <text class="doc-icon">PDF</text>
               <image wx:if="{{item.cover_url}}" class="doc-cover" src="{{item.cover_url}}" mode="aspectFill" data-task="{{item.task_no}}" data-kind="document" data-id="{{item.document_no}}" data-url="{{item.cover_url}}" bindload="previewLoaded" binderror="previewFailed" />
               <text class="doc-name">{{item.title}}</text>
+              <text class="doc-open">打开 ›</text>
             </view>
           </view>
 
-          <view wx:if="{{!hasAnswer && !designView && !extraArtifacts.length && !documents.length && status === 'completed'}}" class="msg-empty"><text>本次任务没有生成可展示成果</text><text class="hint">可以调整需求后继续提交。</text></view>
+          <view wx:if="{{!hasAnswer && !taskError && !designView && !extraArtifacts.length && !documents.length && status === 'completed'}}" class="msg-empty"><text>本次任务没有生成可展示成果</text><text class="hint">可以调整需求后继续提交。</text></view>
         </view>
 
         <view wx:if="{{connectionText}}" class="connection-note">{{connectionText}}</view>
@@ -250,7 +252,15 @@
     </view>
     <view wx:if="{{historyOpen}}" class="overlay" catchtap="closeRunHistory" catchtouchmove="noop"><view class="sheet" catchtap="noop"><view class="sheet-heading"><text class="section-title">会话记录</text><button class="text-button" bindtap="closeRunHistory">关闭</button></view><button class="all-conversations" bindtap="goHistory">全部历史对话  ›</button><scroll-view scroll-y class="history-scroll"><text wx:if="{{historyWindowed}}" class="hint">正在查看较早记录，刷新可返回最近任务。</text><view class="history-run {{item.selected ? 'history-run--selected' : ''}}" wx:for="{{historyRuns}}" wx:key="task_no" data-task="{{item.task_no}}" bindtap="selectHistoryRun"><view class="section-heading"><text class="history-run-title">{{item.title}}</text><text class="muted">{{item.status_label}}</text></view><text class="history-run-prompt">{{item.prompt}}</text><text class="muted">{{item.created_at}}</text></view><text wx:if="{{historyError}}" class="hint">{{historyError}}</text><button wx:if="{{historyHasMore}}" class="expand-button" bindtap="moreRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '加载中…' : '查看更早任务'}}</button><button class="text-button" bindtap="recentRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '重新读取…' : '刷新最近任务'}}</button></scroll-view></view></view>
     <view wx:if="{{downloadAuthOpen}}" class="overlay" catchtap="closeDownloadAuth" catchtouchmove="noop"><view class="auth-sheet" catchtap="noop"><text class="section-title">保存原图</text><text class="auth-description">授权微信手机号后即可保存原图。已生成的图片不会重复扣费。</text><text wx:if="{{downloadError}}" class="task-error">{{downloadError}}</text><button class="gold-button auth-button" open-type="getPhoneNumber" bindgetphonenumber="authorizeDownload" loading="{{downloadVerifying}}" disabled="{{downloadVerifying}}">授权手机号并保存</button><button class="text-button" bindtap="closeDownloadAuth">暂不保存</button></view></view>
-    <view wx:if="{{documentAuthOpen}}" class="overlay" catchtap="closeDocumentAuth" catchtouchmove="noop"><view class="auth-sheet" catchtap="noop"><text class="section-title">打开方案文档</text><text class="auth-description">授权微信手机号后即可打开方案 PDF。</text><text wx:if="{{documentError}}" class="task-error">{{documentError}}</text><button class="gold-button auth-button" open-type="getPhoneNumber" bindgetphonenumber="authorizeDocument" disabled="{{documentBusy}}">授权手机号并打开</button><button class="text-button" bindtap="closeDocumentAuth">暂不打开</button></view></view>
+    <view wx:if="{{documentAuthOpen}}" class="overlay" catchtap="closeDocumentAuth" catchtouchmove="noop">
+      <view class="auth-sheet doc-auth" catchtap="noop">
+        <text class="section-title">打开 PDF 文件</text>
+        <text class="auth-description">授权微信手机号后即可查看原文件。</text>
+        <text wx:if="{{documentError}}" class="task-error">{{documentError}}</text>
+        <button class="gold-button auth-button" open-type="getPhoneNumber" bindgetphonenumber="authorizeDocument" loading="{{documentBusy}}" disabled="{{documentBusy}}">授权手机号并打开</button>
+        <button class="text-button" bindtap="closeDocumentAuth">暂不打开</button>
+      </view>
+    </view>
   </view>
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

@@ -77,6 +77,8 @@ test('detail markup keeps intent as plain text and allows clarification in the e
   assert.match(source, /title="甲第AI助手"/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.json'))).navigationBarTitleText, '甲第AI助手');
   assert.doesNotMatch(source, /甲地AI|日常模式|建筑模式/);
+  assert.match(source, /打开 PDF 文件/);
+  assert.doesNotMatch(source, /打开方案文档|打开方案 PDF/);
   assert.doesNotMatch(source, /intent\.(message|plan|target|constraints)/);
   assert.doesNotMatch(source, /projectMemory \|\| projectMemoryLoading \|\| projectMemoryError/);
   for (const image of source.match(/<image [^>]*data-kind="(?:artifact|document)"[^>]*>/g)) {
@@ -750,6 +752,66 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.calls.documents[0].document_no, docNo);
   });
 
+  test(`${extension}: a general PDF shows real progress, opens the original and stays on its own turn`, async () => {
+    const h = harness('agentdetail', extension);
+    const report = intent({ domain: 'general', workflow: 'general_document', expected_output: 'pdf' });
+    const doc = { document_no: id('doc', 2), title: '十二月工作周报', version_no: 1, cover_url: 'https://example.invalid/flat-placeholder.png' };
+    const step = { step_code: 'build_report_1', step_name: '生成 PDF 报告', status: 'running', tool_name: 'build_report' };
+    const current = patch => snapshot(1, { intent: report, artifacts: [], attachments: [], design_progress: wholeDesign().design_progress,
+      user_message: { content_text: '请把这周的工作内容整理成 PDF 周报' }, assistant_message: { content_text: '' }, ...patch });
+    await ready(h, current({ status: 'executing_tool', steps: [step] }));
+    assert.equal(h.page.data.intentSummary, '生成 PDF 报告');
+    assert.equal(h.page.data.isArchitecture, false);
+    assert.equal(h.page.data.designView, null);
+    assert.equal(h.page.data.compactReply, false);
+    assert.equal(h.page.data.currentStepLabel, step.step_name);
+    assert.equal(h.page.data.steps[0].isTool, true);
+    assert.equal(h.page.data.documents.length, 0);
+    h.deliver(current({ steps: [{ ...step, status: 'completed', tool_result_summary: '已生成周报' }], documents: [doc] }));
+    assert.equal(h.page.data.statusLabel, '已完成');
+    assert.equal(h.page.data.steps[0].detail, '已生成周报');
+    assert.equal(h.page.data.documents[0].title, doc.title);
+    assert.equal(h.page.data.documents[0].cover_url, '');
+    h.page.openDocument({ currentTarget: { dataset: { id: doc.document_no } } });
+    h.page.archiveTurn();
+    h.page.startRun(run(2));
+    h.deliver(snapshot(2, { intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer'), documents: [doc], artifacts: [] }));
+    assert.equal(h.page.data.documents.length, 0);
+    h.page.openTurnDocument({ currentTarget: { dataset: { task: run(1), id: doc.document_no } } });
+    assert.deepEqual(h.calls.documents.map(item => item.document_no), [doc.document_no, doc.document_no]);
+    assert.equal(h.calls.documents[1].task_no, run(1));
+  });
+
+  test(`${extension}: general PDF failures and clarification do not display a stale booklet or claim success`, async () => {
+    const h = harness('agentdetail', extension);
+    const plan = { domain: 'general', workflow: 'general_document', expected_output: 'pdf' };
+    const doc = { document_no: id('doc', 3), title: '旧方案' };
+    const current = patch => snapshot(1, { artifacts: [], attachments: [], assistant_message: { content_text: '' }, intent: intent(plan), ...patch });
+    await ready(h, current({ status: 'failed', retryable: true }));
+    assert.match(h.page.data.taskError, /PDF/);
+    assert.equal(h.page.data.canRetry, true);
+    assert.equal(h.page.data.statusLabel, '任务未完成');
+    h.deliver(current({ status: 'failed', error_message: '报告超出篇幅，请缩小范围' }));
+    assert.equal(h.page.data.taskError, '报告超出篇幅，请缩小范围');
+    for (const documents of [[], [doc, { ...doc, document_no: id('doc', 4) }]]) {
+      h.deliver(current({ documents }));
+      assert.equal(h.page.data.documents.length, 0);
+      assert.match(h.page.data.taskError, /刷新/);
+      assert.notEqual(h.page.data.workMark, '✓');
+      assert.notEqual(h.page.data.statusLabel, '已完成');
+    }
+    h.deliver(current({ documents: [{ ...doc, title: '  ' }] }));
+    assert.equal(h.page.data.documents[0].title, 'PDF 报告');
+    assert.equal(h.page.data.taskError, '');
+    h.deliver(current({ status: 'completed', error_message: '报告文件正在恢复，请稍后刷新' }));
+    assert.equal(h.page.data.taskError, '报告文件正在恢复，请稍后刷新');
+    for (const next of [intent(plan, 'clarify'), intent(plan, 'unsupported'), intent({ ...plan, domain: 'architecture' }), intent({ ...plan, expected_output: 'text' })]) {
+      h.deliver(current({ intent: next, documents: [doc] }));
+      assert.equal(h.page.data.documents.length, 0);
+      assert.doesNotMatch(h.page.data.intentSummary + h.page.data.intentNotice, /平面图|方案册|INTERNAL_METADATA/);
+    }
+  });
+
   test(`${extension}: recent conversation PDFs do not become results of new text, image or analysis turns`, async () => {
     const h = harness('agentdetail', extension);
     const documents = Array.from({ length: 6 }, (_, i) => ({ document_no: id('doc', i + 1), run_id: 50 + i, title: '旧方案' + i }));
@@ -1039,6 +1101,14 @@ test('compiled assistant keeps content behind the profile gate and switches from
     intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer') }));
   assert.doesNotMatch(screen(), /整套出图|平面定位|出图清单|生成空间效果图|取消任务|工作流/);
   for (const label of ['复制回复', '朗读回复', '有帮助', '没帮助', '语音输入']) assert.ok(screen().includes(label), label);
+  h.deliver(snapshot(9, { attachments: [], artifacts: [], user_message: { content_text: '导出工作周报' },
+    assistant_message: { content_text: '已整理好本周进展。' }, intent: intent({ domain: 'general', workflow: 'general_document', expected_output: 'pdf' }),
+    documents: [{ document_no: id('doc', 9), title: '运营周报' }] }));
+  assert.match(screen(), /运营周报/);
+  assert.match(screen(), /openDocument/);
+  assert.doesNotMatch(screen(), /方案册|平面图|生成空间效果图|整套出图|项目偏好/);
+  h.page.setData({ documentAuthOpen: true });
+  assert.match(screen(), /授权微信手机号后即可查看原文件/);
 });
 
 test('compiled detail shows text without a ledger and keeps recovery actions outside collapsed steps', { skip: !fs.existsSync(wcc) }, async () => {

@@ -30,21 +30,26 @@ function intentView(value, status) {
   const multiTurn = ['floorplan_color', 'room_render', 'design_document'].includes(plan.workflow);
   const isArchitecture = plan.domain === 'architecture' || (!plan.domain && multiTurn);
   if (multiTurn && !isArchitecture) return { ...empty, hideDocuments: true };
+  const report = plan.workflow === 'general_document';
+  if (report && (plan.domain !== 'general' || plan.expected_output !== 'pdf')) return { ...empty, hideDocuments: true };
   const actions = { analyze: '分析需求', generate: '生成', revise: '修改', clarify: '补充信息' };
-  const workflows = { general: isArchitecture ? '建筑设计' : '', image: isArchitecture ? '建筑效果图' : '图片', floorplan_color: '彩色平面图', room_render: '室内效果图', design_document: '设计方案册', unknown: '待明确需求' };
+  const workflows = { general: isArchitecture ? '建筑设计' : '', image: isArchitecture ? '建筑效果图' : '图片', floorplan_color: '彩色平面图', room_render: '室内效果图', design_document: '设计方案册', general_document: 'PDF 报告', unknown: '待明确需求' };
   const scopes = { single: '单项', selected: '指定范围', all: plan.workflow === 'floorplan_color' ? '全部平面图' : plan.workflow === 'room_render' ? '全部房间' : '全部内容', unspecified: '' };
   const outcomes = { answer: '已回复', execute: multiTurn ? '本轮结束' : '', clarify: '待补充', unsupported: '暂不支持' };
   if ([actions[plan.action], workflows[plan.workflow], scopes[plan.scope], outcomes[value.decision]].some(item => typeof item !== 'string')) return empty;
   // Build display copy from known values only. Model text, IDs and internal
   // metadata never become UI labels or implicitly select a revision source.
   const parts = [plan.analysis_only === true ? '仅分析' : actions[plan.action], workflows[plan.workflow]];
-  if (scopes[plan.scope]) parts.push(scopes[plan.scope]);
-  if (plan.preserve_structure === true) parts.push('保留结构');
-  if (plan.reuse_style === true) parts.push('沿用风格');
-  if (plan.expected_output === 'pdf') parts.push('PDF文档');
-  return { summary: workflows[plan.workflow] ? parts.join(' · ') : '', isArchitecture,
+  if (!report) {
+    if (scopes[plan.scope]) parts.push(scopes[plan.scope]);
+    if (plan.preserve_structure === true) parts.push('保留结构');
+    if (plan.reuse_style === true) parts.push('沿用风格');
+    if (plan.expected_output === 'pdf') parts.push('PDF文档');
+  }
+  return { summary: workflows[plan.workflow] ? parts.join(report ? ' ' : ' · ') : '', isArchitecture,
     showDesign: isArchitecture && value.decision === 'execute' && (multiTurn || plan.workflow === 'image'),
-    hideDocuments: plan.workflow !== 'design_document' || value.decision !== 'execute',
+    report: report && value.decision === 'execute',
+    hideDocuments: (!report && plan.workflow !== 'design_document') || value.decision !== 'execute',
     generalImage: plan.workflow === 'image' && plan.domain === 'general',
     textReply: value.decision === 'answer' && plan.workflow === 'general' && plan.expected_output === 'text',
     notice: value.decision === 'clarify' ? '需要补充信息，请查看助手回复。' : value.decision === 'unsupported' ? '当前暂不支持自动完成这类任务，请查看助手回复。' : '',
@@ -255,23 +260,29 @@ Page({
     const sameFeature = !!(before && after && before.id === after.id);
     const extraArtifacts = this._design ? artifacts.filter(item => !this._design.artifacts.has(item.artifact_id)) : artifacts;
     const awaitingIntent = !snapshot.intent && ['queued', 'validating', 'preparing_files', 'understanding'].includes(snapshot.status);
-    // getRun also includes recent PDFs from other turns. Keep legacy publications
-    // readable, but do not present them as results of a new or unrelated task.
-    const documents = (awaitingIntent || intent.hideDocuments ? [] : snapshot.documents || []).filter(item => item && DOC.test(item.document_no)).map(item => ({
-      document_no: item.document_no, version_no: item.version_no, title: typeof item.title === 'string' && item.title.length <= 128 ? item.title : '设计方案',
-      cover_url: validURL(item.cover_url) ? item.cover_url : '', cover_unavailable: item.cover_unavailable === true,
+    // Legacy booklet snapshots can include recent versions. A report lookup
+    // returns only its own file, so never pick a report from an ambiguous list.
+    const files = awaitingIntent || intent.hideDocuments ? [] : snapshot.documents || [];
+    const documents = (intent.report && files.length !== 1 ? [] : files).filter(item => item && DOC.test(item.document_no)).map(item => ({
+      document_no: item.document_no, task_no: snapshot.task_no, version_no: item.version_no,
+      title: typeof item.title === 'string' && item.title.trim() && item.title.length <= 128 ? item.title : intent.report ? 'PDF 报告' : '设计方案',
+      cover_url: !intent.report && validURL(item.cover_url) ? item.cover_url : '', cover_unavailable: intent.report || item.cover_unavailable === true,
     }));
+    const missingReport = intent.report && snapshot.status === 'completed' && !documents.length;
+    let taskError = snapshot.error_message || '';
+    if (missingReport && !taskError) taskError = '暂时未取到 PDF 文件，请下拉刷新。';
+    else if (intent.report && snapshot.status === 'failed' && !taskError && !documents.length) taskError = 'PDF 报告未生成，请稍后重试。';
     const stepView = this.stepViews(snapshot.steps, intent.isArchitecture);
     const compactReply = (awaitingIntent || intent.textReply) && !stepView.steps.some(step => step.isTool) && !artifacts.length && !documents.length
       && !snapshot.error_message && snapshot.status !== 'failed' && snapshot.status !== 'cancelled';
-    this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, statusLabel: intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
+    this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, statusLabel: missingReport ? '文件暂不可用' : intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
       designView, extraArtifacts, designRows: this._design ? this._design.rows : [],
       designListOpen: !!designView && this.data.designListOpen, planWidth: sameFeature ? this.data.planWidth : 200,
       locatorOpen: sameFeature && !!after.planURL && this.data.locatorOpen,
-      intentSummary: intent.summary, intentNotice: intent.notice, compactReply, isArchitecture: intent.isArchitecture, workMark: workMark(snapshot.status, snapshot.intent),
+      intentSummary: intent.summary, intentNotice: intent.notice, compactReply, isArchitecture: intent.isArchitecture, workMark: missingReport ? '!' : workMark(snapshot.status, snapshot.intent),
       userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, documents, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact, intent.generalImage) : null,
       steps: stepView.steps, stepsDone: stepView.done, progressPercent: stepView.percent, currentStepLabel: terminal(snapshot.status) ? '' : stepView.current,
-      taskError: snapshot.error_message || '', canContinue: terminal(snapshot.status), canRetry: snapshot.status === 'failed' && snapshot.retryable === true,
+      taskError, canContinue: terminal(snapshot.status), canRetry: snapshot.status === 'failed' && snapshot.retryable === true,
       canCancel: !terminal(snapshot.status) && !snapshot.cancel_requested && snapshot.status !== 'cancel_requested',
       usageText: snapshot.usage && snapshot.usage.unknown ? '部分模型用量待确认' : '',
     });

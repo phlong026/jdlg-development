@@ -33,6 +33,9 @@ test('warm chat theme keeps both speakers distinct and actions readable', () => 
     ['progress', color('.stage-value'), darkestCanvas, 7],
     ['input', color('.composer-placeholder'), '#fffcf7', 5],
     ['voice or stop', '#ffffff', color('.send-button', 'background'), 4.5],
+    ['PDF label', '#ffffff', color('.doc-icon', 'background'), 4.5],
+    ['PDF action', color('.doc-open'), color('.doc-row', 'background'), 4.5],
+    ['PDF phone verification', '#ffffff', color('.doc-auth .auth-button', 'background'), 4.5],
   ];
   for (const [name, foreground, background, minimum] of checks) {
     const ratio = contrast(foreground, background);
