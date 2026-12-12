@@ -308,3 +308,22 @@ test('客户传播原生页面仅在授权下显示，原卡共用与新卡传�
   assert.doesNotMatch(compiledWXML('visitdetail', { ...detail, forwardingExpanded: false }), /庭院方案/);
   assert.doesNotMatch(compiledWXML('visitdetail', { ...detail, denied: true }), /客户传播情况|庭院方案/);
 });
+
+test('素材局部结果下钻不展示完整总数，三项截断和计算中分开提示', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+ const data={__profileAccessMounted:true,activeTab:'customers',customerViewMode:'visits',customerVisits:[],contentFilter:'work',materialSummary:{countsCurrent:true,partial:true,visitor_count:99,views:111}};
+ const partial=compiledWXML('sharevisits',{...data,eventsTruncated:true,projectActivitiesTruncated:true,intentTruncated:true,intentWindowDays:14});
+ assert.doesNotMatch(partial,/查看 99人|浏览 111次/);
+ assert.match(partial,/阅读明细不完整/);
+ assert.match(partial,/最近 100 条/);
+ assert.match(partial,/14 天意向依据不全/);
+ const pending=compiledWXML('sharevisits',{...data,summaryPending:true});
+ assert.match(pending,/汇总与意向计算中/);
+ assert.doesNotMatch(pending,/尚无可核实的打开记录/);
+});
+
+test('仅有本次核查编号的可见记录提供依据与反馈入口', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+ const data={__profileAccessMounted:true,activeTab:'customers',customerViewMode:'visits',customerVisits:[{visit_key:'visit-id',check_code:'V-0123456789abcdef'}]};
+ assert.match(compiledWXML('sharevisits',data),/explainVisit.*依据与反馈/);
+ assert.doesNotMatch(compiledWXML('sharevisits',{...data,authorization:{allowed:false}}),/explainVisit|依据与反馈/);
+ assert.doesNotMatch(compiledWXML('sharevisits',{...data,customerVisits:[{visit_key:'old'}]}),/explainVisit|依据与反馈/);
+});

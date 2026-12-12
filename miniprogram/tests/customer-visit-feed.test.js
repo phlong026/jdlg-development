@@ -13,7 +13,7 @@ function runtime(feed,stubs={}){
   listMyVisitors:async()=>({items:[]}),listMyContentStats:async()=>({items:[]}),listMyShares:async()=>({items:[]}),
   downloadWorkbenchMedia:async id=>'temp://'+id,
  },stubs);
- const wx={getStorageSync:()=>storageToken,hideShareMenu(){},stopPullDownRefresh(){},navigateTo:o=>navigation.push(o.url),setClipboardData:o=>{clipboard.push(o.data);o.success&&o.success()},showToast(){},showActionSheet(options){actionSheets.push(options.itemList);if(stubs.actionSheetTap!==undefined)options.success({tapIndex:stubs.actionSheetTap})}};
+ const wx={showModal:stubs.showModal,getStorageSync:()=>storageToken,hideShareMenu(){},stopPullDownRefresh(){},navigateTo:o=>navigation.push(o.url),setClipboardData:o=>{clipboard.push(o.data);o.success&&o.success()},showToast(){},showActionSheet(options){actionSheets.push(options.itemList);if(stubs.actionSheetTap!==undefined)options.success({tapIndex:stubs.actionSheetTap})}};
  const protectedMedia=stubs.protectedMedia||{resolveProtectedMediaURL:async url=>'resolved:'+url};
  vm.runInNewContext(source(),{Page:o=>definition=o,wx,require:id=>id.endsWith('/visitor-presentation')?require(path.join(root,'visitor-presentation')):id.includes('phase3-api')?apiStub:protectedMedia,Promise,Date:stubs.Date||Date,Number,String,Math,Set,encodeURIComponent,decodeURIComponent,setTimeout,clearTimeout,console:{log(){},warn(...args){warnings.push(args)},error(){}}});
  const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
@@ -82,7 +82,7 @@ test('查看记录只显示已核实的分享人，直接和未确认访问不�
   {kind:'share',channel:'timeline',sharer,forwarder}, {kind:'direct',channel:'app_message',sharer},
   {kind:'unknown',reason:'invalid_share',channel:'timeline',sharer,forwarder}, undefined, {kind:'share',channel:'app_message',forwarder}
  ];
- const {page,queries}=runtime(sources.map((source,i)=>({...feed[0],view_id:String(i),share_id:i===0?'owner-share':'',source})));
+ const {page,queries}=runtime(sources.map((source,i)=>({...feed[0],view_id:String(i),shared_by_me:i===0?true:undefined,share_id:i===0?'owner-share':'',source})));
  page._token='login-token'; await page.loadCustomerVisits(true);
  const labels=Array.from(page.data.customerVisits, row=>row.source_text);
  assert.match(labels[0], /朋友圈/); assert.match(labels[0], /来自我的分享/);
@@ -439,7 +439,7 @@ test('经同事分享进来的访问标为同事分享，不会写成来自我�
   {...base,view_id:'other',shared_by_me:false,share_id:'share-customer',source:{kind:'share',channel:'app_message'}},
   {...base,view_id:'colleague',share_relation:'colleague',share_id:'share-colleague',source:{kind:'share',channel:'app_message'},shared_by_me:false},
   {...base,view_id:'direct',share_id:'',source:{kind:'direct'},shared_by_me:false},
-  // 旧后端不带 shared_by_me：经分享进来的访问仍按我的分享显示。
+  // 旧接口没有分享人关系时，分享编号本身不能证明发起人。
   {...base,view_id:'legacy',share_id:'share-legacy',source:{kind:'share',channel:'app_message'}},
   // 入场分享的记录已读不到：分不清是我的链接还是同事的链接，不能猜。
   {...base,view_id:'orphan',share_id:'share-gone',source:{kind:'share',reason:'share_unresolved'}},
@@ -451,7 +451,7 @@ test('经同事分享进来的访问标为同事分享，不会写成来自我�
  assert.match(labels.mine,/来自我的分享/);
  assert.equal(labels.colleague,'同事分享 · 微信分享');
  assert.equal(labels.direct,'直接访问');
- assert.match(labels.legacy,/来自我的分享/);
+ assert.match(labels.legacy,/分享人未确认/);
  assert.equal(labels.orphan,'分享人未确认');
 });
 
@@ -517,4 +517,96 @@ test('今日传播按客户合并，两种列表都带上时间快照和来源�
   assert.equal(page.data.forwardingExpanded,false);
  }
  assert.match(fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8'),/今日传播动态/);
+});
+
+test('首屏先显示真实查看，补齐时沿用快照，意向和项目不完整分别说明', async()=>{
+ const calls=[];let finish;
+ const asOf='2026-12-12T09:00:00Z';
+ const {page}=runtime([], {listMyVisits:async query=>{
+  calls.push({...query});
+  if(query.preview===1)return {items:feed,as_of:asOf,summary_pending:true};
+  return new Promise(resolve=>{finish=resolve});
+ }});
+ page.onLoad({});page._token='login-token';
+ const request=page.loadCustomerVisits(true);
+ await settlePage();
+ assert.equal(calls[0].preview,1);
+ assert.equal(page.data.customerVisits.length,2);
+ assert.equal(page.data.customerVisitLoading,false);
+ assert.equal(page.data.summaryPending,true);
+ assert.equal(page.data.customerVisitsCursor,'');
+ assert.equal(calls[1].as_of,asOf);
+ assert.equal(calls[1].preview,undefined);
+ finish({items:feed,as_of:asOf,next_cursor:'next',intent_truncated:true,intent_window_days:14,view_count:2,identified_count:1,anonymous_count:1});
+ await request;
+ assert.equal(page.data.summaryPending,false);
+ assert.equal(page.data.intentTruncated,true);
+ assert.equal(page.data.eventsTruncated,false);
+ assert.equal(page.data.intentWindowDays,14);
+ assert.equal(page.data.customerVisits[0].intent_text,'');
+ assert.equal(page.data.customerVisitsCursor,'next');
+ assert.equal(page.data.customerVisits.length,2);
+ page.acceptShareWindow({events_truncated:true,intent_window_days:14});
+ assert.equal(page.data.eventsTruncated,true);
+ assert.equal(page.data.intentTruncated,false);
+ page.clearAuthorizedData();
+ assert.equal(page.data.intentWindowDays,0);
+});
+
+test('首屏汇总迟到时换账号不会回填，意向、项目和关键词筛选直接查全量',async()=>{
+ let finish;const calls=[];
+ const {page,setToken}=runtime([],{listMyVisits:async q=>{
+  calls.push({...q});
+  if(q.preview===1 && calls.length===1)return {items:feed,as_of:'2026-12-12T00:00:00Z',summary_pending:true};
+  if(calls.length===2)return new Promise(resolve=>{finish=resolve});
+  return {items:[]};
+ }});
+ page.onLoad({});page._token='login-token';page._tokenInitialized=true;
+ const job=page.loadCustomerVisits(true);await settlePage();
+ assert.equal(calls.length,2);
+ setToken('new');await page.onShow();await settlePage();
+ finish({items:feed,view_count:30,identified_count:1});await job;
+ assert.equal(page.data.customerVisits.length,0);
+ assert.doesNotMatch(page.data.customerSummary,/30/);
+ await page.selectSource({detail:{value:6}});
+ assert.equal(calls.at(-1).channel,'project');
+ assert.equal(calls.at(-1).preview,undefined);
+ assert.match(page.customerContextQuery(),/channel=project/);
+ page.setData({customerChannel:'',customerIntent:'high'});await page.loadCustomerVisits(true);
+ assert.equal(calls.at(-1).preview,undefined);
+ page.setData({customerIntent:'',customerQuery:'张'});await page.loadCustomerVisits(true);
+ assert.equal(calls.at(-1).preview,undefined);
+});
+
+test('切换设备时区后查看卡片仍按北京时间显示跨日时刻',async()=>{
+ const {page}=runtime([{...feed[0],occurred_at:'2026-11-12T16:01:00Z'}]);
+ page._token='login-token'; await page.loadCustomerVisits(true);
+ assert.equal(page.data.customerVisits[0].occurred_text,'11-13 00:01');
+ assert.match(page.data.customerVisits[0].occurred_short_text,/00:01$/);
+});
+
+test('阅读截断后每张卡只显示已统计次数，按人不使用累计文案', async () => {
+ const {page}=runtime([], {
+  listMyVisits:async()=>({items:feed,events_truncated:true}),
+  listMyVisitors:async()=>({items:[{...feed[0].visitor,page_views:3}],events_truncated:true}),
+ });
+ page._token='login-token';
+ await page.loadCustomerVisits(true);
+ assert.equal(page.data.customerVisits[0].views_short_text,'已统计3次');
+ await page.loadCustomers(true);
+ assert.match(page.data.customers[0].activity_summary_text,/^已统计3次/);
+});
+
+test('逐条查看依据只复制脱敏核查编号与北京日期，换号后旧弹窗失效',async()=>{
+ let modal;
+ const {page,clipboard,setToken}=runtime([{...feed[0],share_id:'secret-card',shared_by_me:true,check_code:'V-0123456789abcdef'}],{showModal:value=>{modal=value}});
+ page._token='login-token';await page.loadCustomerVisits(true);
+ page.explainVisit({currentTarget:{dataset:{index:0}}});
+ assert.match(modal.content,/来自我的分享/);
+ assert.match(modal.content,/无法确认最后转发人/);
+ assert.doesNotMatch(modal.content,/secret-card|张先生|u:7|content-0001|现代简约/);
+ modal.success({confirm:true});
+ assert.deepEqual(clipboard,['2026-11-13 V-0123456789abcdef']);
+ setToken('different'); modal.success({confirm:true});
+ assert.equal(clipboard.length,1);
 });

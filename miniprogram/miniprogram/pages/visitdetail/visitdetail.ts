@@ -1,28 +1,12 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/phase3-api');
-const { visitorPresentation } = require('../sharevisits/visitor-presentation');
+const { visitorPresentation, displayTime, compactTime } = require('../sharevisits/visitor-presentation');
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 function routeValue(value) { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }
 
-function displayTime(value) {
-  if (!value) return '--';
-  const date = new Date(value); if (Number.isNaN(date.getTime())) return String(value);
-  const two = number => String(number).padStart(2, '0');
-  return date.getFullYear() + '-' + two(date.getMonth() + 1) + '-' + two(date.getDate()) + ' ' + two(date.getHours()) + ':' + two(date.getMinutes());
-}
 function duration(ms) { const seconds = Math.max(0, Math.round(Number(ms || 0) / 1000)); return seconds < 60 ? seconds + '秒' : Math.floor(seconds / 60) + '分' + (seconds % 60) + '秒'; }
 
-function compactTime(value) {
-  const date = new Date(value), now = new Date();
-  if (Number.isNaN(date.getTime())) return '--';
-  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const visitDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const days = Math.round((day - visitDay) / 86400000);
-  const two = number => String(number).padStart(2, '0');
-  const clock = two(date.getHours()) + ':' + two(date.getMinutes());
-  return (days === 0 ? '今天 ' : days === 1 ? '昨天 ' : two(date.getMonth() + 1) + '-' + two(date.getDate()) + ' ') + clock;
-}
 
 function forwardingSummary(raw, incomplete) {
   if (!raw) return null;
@@ -65,7 +49,7 @@ Page({
     this._focusForwarding = options.focus === 'forwarding';
     this._entryFilters = {};
     this._rollingDays = [0, 3, 7, 30][Number(options.range_index)];
-    if (['app_message', 'timeline', 'unknown', 'direct', 'code_link'].includes(options.channel)) this._entryFilters.channel = options.channel;
+    if (['app_message', 'timeline', 'unknown', 'direct', 'code_link', 'project'].includes(options.channel)) this._entryFilters.channel = options.channel;
     if (options.share_cursor) this._entryFilters.share_cursor = routeValue(options.share_cursor);
     for (const key of ['as_of', 'start', 'end']) if (options[key] && !Number.isNaN(new Date(routeValue(options[key])).getTime())) this._entryFilters[key] = routeValue(options[key]);
     for (const key of ['content_id', 'route_key']) if (options[key]) this._entryFilters[key] = routeValue(options[key]);
@@ -97,7 +81,7 @@ Page({
     const token = String(wx.getStorageSync('token') || '');
     if (this._token && this._token !== token) this._entryCoverContext = null;
     this._token = token; this._epoch = (this._epoch || 0) + 1; this._morePending = false;
-    this.setData({ forwarding: null, forwardingExpanded: false, visitor_name: '', canConvertLead: false, leadBusy: false, customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [], leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], projectActivityCount: 0, customerHasPublicViews: false, customerMetricsText: '', items: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, error: '', denied: false, loginRequired: !token, loading: !!token, loadingMore: false });
+    this.setData({ entries: [], visibleProjectActivities: [], eventsTruncated: false, projectActivitiesTruncated: false, intentTruncated: false, intentWindowDays: 0, intent_level: '', canLinkProject: false, forwarding: null, forwardingExpanded: false, visitor_name: '', canConvertLead: false, leadBusy: false, customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [], leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], projectActivityCount: 0, customerHasPublicViews: false, customerMetricsText: '', items: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, error: '', denied: false, loginRequired: !token, loading: !!token, loadingMore: false });
     if (this._mode === 'customer' && !this._visitor) { this.setData({ loading: false, error: '缺少访客标识' }); return; }
     if (this._mode === 'share' && !this.data.id) { this.setData({ loading: false, error: '缺少分享记录标识' }); return; }
     if (token) this.load(true, this._epoch);
@@ -154,6 +138,7 @@ Page({
     if (this._mode !== 'customer' || !this._visitor) return;
     if (!reset && (this._morePending || !this.data.next_cursor)) return;
     const epoch = suppliedEpoch || (this._epoch = (this._epoch || 0) + 1);
+    this._morePending = !reset;
     if (reset) this.setData({ loading: true, error: '', denied: false, contactLabel: '', forwarding: null, canConvertLead: false, entries: [], next_cursor: '', as_of: '' });
     else this.setData({ loadingMore: true });
     try {
@@ -205,7 +190,7 @@ Page({
         customerContents: Number(detail.content_count || 0),
         customerDuration: duration(detail.visible_ms || info.visible_ms || 0),
         customerHasPublicViews: customerViews > 0,
-        customerMetricsText: detail.project_views > 0 ? '项目查看' + detail.project_views + '次' : customerViews === 0 && projectActivities.length > 0 ? `${projectActivities.length}条项目动态` : '',
+        customerMetricsText: detail.project_views > 0 ? (detail.project_activities_truncated ? '已统计项目查看' : '项目查看') + detail.project_views + '次' : customerViews === 0 && projectActivities.length > 0 ? `${projectActivities.length}条项目动态` : '',
         canConvertLead: detail.can_convert_lead === true && !(detail.customer_handoff && detail.customer_handoff.converted),
         leadConverted: !!(detail.customer_handoff && detail.customer_handoff.converted),
         handoffText: this.handoffLabel(detail.customer_handoff),
@@ -216,13 +201,14 @@ Page({
         projectActivityCount: projectActivities.length,
         projectActivitiesTruncated: detail.project_activities_truncated === true,
         eventsTruncated: detail.events_truncated === true, projectViews: Number(detail.project_views || 0),
-        intent_level: info.intent && info.intent.level ? info.intent.level : this.data.intent_level,
+        intentTruncated: detail.intent_truncated === true, intentWindowDays: Number(detail.intent_window_days || 0),
+        intent_level: !detail.intent_truncated && info.intent && info.intent.level ? info.intent.level : '',
         loading: false, loadingMore: false,
       });
       void this.loadEntryCovers(rows, epoch);
     } catch (error) {
-      if (this.current(epoch)) this.setData({ error: error.message || '客户浏览明细加载失败', forwarding: null, contactLabel: '', canConvertLead: false, denied: error.statusCode === 403 || error.statusCode === 404, loginRequired: error.statusCode === 401, loading: false, loadingMore: false });
-    } finally { if (this.current(epoch)) this.setData({ loading: false, loadingMore: false }); }
+      if (this.current(epoch)) this.setData({ error: error.statusCode === 404 ? '当前可见范围内尚无可核实的打开记录' : error.message || '客户浏览明细加载失败', forwarding: null, contactLabel: '', canConvertLead: false, denied: error.statusCode === 403, loginRequired: error.statusCode === 401, loading: false, loadingMore: false });
+    } finally { if (this.current(epoch)) { this._morePending = false; this.setData({ loading: false, loadingMore: false }); } }
   },
   async loadEntryCovers(rows, epoch) {
     const queue = rows.filter(entry => entry.coverAsset?.url && !entry.cover);
@@ -261,7 +247,7 @@ Page({
   },
   showCustomerIdentity() {
     const intent = ({ high: '高意向', medium: '中意向', low: '低意向', unknown: '待判断' })[this.data.intent_level] || '待判断';
-    wx.showModal({ title: this.data.customerIdentityLabel, content: '系统意向：' + intent + '。意向仅作参考，需结合实际沟通判断。', showCancel: false });
+    wx.showModal({ title: this.data.customerIdentityLabel, content: this.data.intentTruncated ? '意向依据不全，暂不判断。' : '系统意向为' + intent + (this.data.intentWindowDays ? '，依据近' + this.data.intentWindowDays + '天的公开内容互动' : '') + '。请结合实际沟通判断。', showCancel: false });
   },
   toggleForwarding() {
     if (this.data.forwarding && this.current(this._epoch)) this.setData({ forwardingExpanded: !this.data.forwardingExpanded });

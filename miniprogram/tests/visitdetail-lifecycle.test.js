@@ -150,3 +150,31 @@ test('传播明细区分已发起、只核实打开、匿名访客和本期首�
  assert.match(template,/客户传播情况/);
  assert.match(template,/微信原卡转发无法识别中间人/);
 });
+
+test('详情继承项目筛选并在意向依据不全时清掉旧判断，翻页只发一次',async()=>{
+ let finish;const requests=[];
+ const page=loadPage({visitor:'u:77',channel:'project',intent:'high'}, {listMyVisitorEntries:async(_,q)=>{
+  requests.push(q);
+  if(q.cursor)return new Promise(resolve=>{finish=resolve});
+  return {visitor_key:'u:77',identity_state:'identified',intent_truncated:true,intent_window_days:14,project_activities_truncated:true,next_cursor:'more',as_of:'2026-12-12T00:00:00Z',items:[]};
+ }});
+ page.onShow();await new Promise(r=>setImmediate(r));
+ assert.equal(requests[0].channel,'project');
+ assert.equal(page.data.intent_level,'');
+ assert.equal(page.data.intentTruncated,true);
+ assert.equal(page.data.intentWindowDays,14);
+ assert.equal(page.data.projectActivitiesTruncated,true);
+ const more=page.load(false,page._epoch);page.load(false,page._epoch);
+ assert.equal(requests.length,2);
+ finish({visitor_key:'u:77',items:[]});await more;
+});
+
+test('客户详情区分工作台无权限、范围内无可见记录与普通查询失败', async () => {
+ for(const status of [403,404,500]){
+  const page=loadPage({visitor:'u:77'},{listMyVisitorEntries:async()=>{throw Object.assign(new Error('请求失败'),{statusCode:status})}});
+  page.onShow(); await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(page.data.denied,status===403);
+  if(status===404) assert.match(page.data.error,/尚无可核实的打开记录/);
+  if(status===500) assert.equal(page.data.error,'请求失败');
+ }
+});
