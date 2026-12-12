@@ -16,7 +16,15 @@ function runtime(feed,stubs={}){
  const wx={showModal:stubs.showModal,getStorageSync:()=>storageToken,hideShareMenu(){},stopPullDownRefresh(){},navigateTo:o=>navigation.push(o.url),setClipboardData:o=>{clipboard.push(o.data);o.success&&o.success()},showToast(){},showActionSheet(options){actionSheets.push(options.itemList);if(stubs.actionSheetTap!==undefined)options.success({tapIndex:stubs.actionSheetTap})}};
  const protectedMedia=stubs.protectedMedia||{resolveProtectedMediaURL:async url=>'resolved:'+url};
  vm.runInNewContext(source(),{Page:o=>definition=o,wx,require:id=>id.endsWith('/visitor-presentation')?require(path.join(root,'visitor-presentation')):id.includes('phase3-api')?apiStub:protectedMedia,Promise,Date:stubs.Date||Date,Number,String,Math,Set,encodeURIComponent,decodeURIComponent,setTimeout,clearTimeout,console:{log(){},warn(...args){warnings.push(args)},error(){}}});
- const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
+ const page={...definition,data:structuredClone(definition.data),setData(value){
+  // WeChat applies indexed setData paths synchronously to this.data.
+  for (const [key,next] of Object.entries(value)) {
+   if (!key.startsWith('customerVisits[')) { this.data[key]=next; continue; }
+   const [index,field]=key.slice('customerVisits['.length).split(']');
+   if(field) this.data.customerVisits[index][field.slice(1)]=next;
+   else this.data.customerVisits[index]=next;
+  }
+ }};
  page.data.authorization={ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' };page.data.authorizationLoading=false;return{page,navigation,clipboard,queries,warnings,actionSheets,setToken(value){storageToken=value}};
 }
 
@@ -537,6 +545,7 @@ test('首屏先显示真实查看，补齐时沿用快照，意向和项目不�
  assert.equal(page.data.customerVisitsCursor,'');
  assert.equal(calls[1].as_of,asOf);
  assert.equal(calls[1].preview,undefined);
+ assert.equal(calls[1].read_summary,undefined);
  finish({items:feed,as_of:asOf,next_cursor:'next',intent_truncated:true,intent_window_days:14,view_count:2,identified_count:1,anonymous_count:1});
  await request;
  assert.equal(page.data.summaryPending,false);
@@ -609,4 +618,188 @@ test('逐条查看依据只复制脱敏核查编号与北京日期，换号后�
  assert.deepEqual(clipboard,['2026-11-13 V-0123456789abcdef']);
  setToken('different'); modal.success({confirm:true});
  assert.equal(clipboard.length,1);
+});
+
+const snapshot='2026-12-12T06:00:00Z';
+function readPage(items, cursor='') {
+ return {items, next_cursor:cursor, as_of:snapshot, read_page:true, summary_pending:true};
+}
+
+test('明细独立翻页，迟到的截断汇总只补齐同来源同编号的行，不替换明细游标、封面和顺序',async()=>{
+ const calls=[];let resolveSummary;
+ const note={...feed[0],kind:'note_view',project_id:'project',title:'项目目录',visitor:feed[0].visitor,cover:null};
+ const {page}=runtime([], {listMyVisits:async query=>{
+  calls.push({...query});
+  if(query.preview)return readPage([feed[0],note],'rows2');
+  if(query.cursor==='rows2')return readPage([note,feed[1]],'rows3');
+  return new Promise(resolve=>{resolveSummary=resolve});
+ }});
+ page.onLoad({});page._token='login-token';
+ const load=page.loadCustomerVisits(true);await settlePage();
+ assert.equal(calls[0].read_page,1);
+ assert.equal(calls[1].read_page,undefined);
+ assert.equal(calls[1].read_summary,1);
+ assert.equal(calls[1].preview,undefined);
+ assert.equal(calls[1].as_of,snapshot);
+ assert.equal(page.data.customerVisitsCursor,'rows2');
+ assert.equal(page.data.customerVisits.length,2);
+ assert.equal(page.data.customerVisits[0].intent_text,'');
+ assert.equal(page.data.customerVisits[0].views_short_text,'');
+ assert.equal(page.data.customerVisits[0].progress_text,'进度80%');
+ assert.equal(page.data.customerVisits[0].cover,'temp://cover-1');
+ await page.loadMoreCustomerVisits();
+ assert.equal(calls[2].read_page,1);
+ assert.equal(calls[2].preview,undefined);
+ assert.equal(calls[2].cursor,'rows2');
+ assert.equal(calls[2].as_of,snapshot);
+ assert.equal(page.data.summaryPending,true);
+ resolveSummary({read_summary:true,items:[{view_id:'v1',visitor:{intent:{level:'high'}},content_page_views:3}, {...feed[0],view_id:'unseen'}],view_count:123,identified_count:1,events_truncated:true,next_cursor:'aggregate-next',as_of:snapshot});
+ await load;
+ assert.equal(page.data.customerVisitsCursor,'rows3');
+ assert.deepEqual(Array.from(page.data.customerVisits,row=>row.title),[feed[0].title,note.title,feed[1].title]);
+ assert.equal(page.data.customerVisits[0].views_short_text,'已统计3次');
+ assert.equal(page.data.customerVisits[0].intent_text,'高意向');
+ assert.equal(page.data.customerVisits[1].intent_text,'');
+ assert.equal(page.data.customerVisits[2].views_short_text,'');
+ assert.equal(page.data.customerVisits[0].cover,'temp://cover-1');
+ assert.match(page.data.customerSummary,/已统计.*123/);
+});
+
+test('汇总和下一页网络失败可分别重试，空页继续使用原游标链、90天日期和截止时间',async()=>{
+ const calls=[];let summaries=0, attempts=0;
+ const {page}=runtime([], {listMyVisits:async q=>{
+  calls.push({...q});
+  if(q.preview)return readPage([],'rows2');
+  if(q.cursor==='rows2' && ++attempts===1)throw new Error('页面网络超时');
+  if(q.cursor==='rows2')return readPage([feed[0]],'rows3');
+  if(q.cursor==='rows3')return readPage([{...feed[1],visible_ms:0}]);
+  if(++summaries===1)throw new Error('汇总超时');
+  return {read_summary:true,items:[feed[0]],as_of:snapshot,view_count:50,identified_count:2,next_cursor:'aggregate'};
+ }});
+ page.onLoad({});page._token='login-token';
+ page.setData({customStartDate:'2026-09-14',customEndDate:'2026-12-12'});
+ await page.applyCustomRange();
+ assert.equal((Date.parse(calls[0].end)-Date.parse(calls[0].start))/86400000,90);
+ assert.equal(page.data.customerVisitsCursor,'rows2');
+ assert.equal(page.data.customerVisitError,'');
+ assert.match(page.data.summaryError,/汇总/);
+ await page.loadMoreCustomerVisits();
+ assert.equal(page.data.customerVisitsCursor,'rows2');
+ assert.match(page.data.customerVisitMoreError,/超时/);
+ assert.equal(page.data.customerVisitError,'');
+ await page.loadMoreCustomerVisits();
+ assert.equal(page.data.customerVisitMoreError,'');
+ assert.equal(page.data.customerVisits.length,1);
+ assert.match(page.data.summaryError,/汇总/);
+ await page.retryVisitSummary();
+ assert.equal(page.data.summaryError,'');
+ assert.match(page.data.customerSummary,/50/);
+ assert.equal(page.data.customerVisitsCursor,'rows3');
+ assert.equal(calls.at(-1).cursor,undefined);
+ assert.equal(calls.at(-1).read_page,undefined);
+ assert.equal(calls.at(-1).read_summary,1);
+ await page.loadMoreCustomerVisits();
+ assert.equal(page.data.customerVisits.length,2);
+ assert.equal(page.data.customerVisits[1].duration_short_text,'');
+ assert.equal(page.data.customerVisitsCursor,'');
+ assert.equal(page.data.summaryPending,false);
+ assert.match(page.data.customerSummary,/50/);
+ for(const q of calls.slice(1)){
+  assert.equal(q.start,calls[0].start); assert.equal(q.end,calls[0].end); assert.equal(q.as_of,snapshot);
+ }
+});
+
+test('明细游标失效或权限改变时清理旧列表，首屏汇总回执不能恢复旧数据',async()=>{
+ for(const statusCode of [400,409,401,403]){
+  let finish;
+  const {page}=runtime([], {listMyVisits:async q=>{
+   if(q.preview)return readPage([feed[0]],'rows2');
+   if(q.cursor)throw Object.assign(new Error('游标失效'),{statusCode});
+   return new Promise(resolve=>{finish=resolve});
+  }});
+  page.onLoad({});page._token='login-token';
+  const first=page.loadCustomerVisits(true);await settlePage();
+  await page.loadMoreCustomerVisits();
+  finish({items:feed,as_of:snapshot,identified_count:99,view_count:123});await first;
+  assert.equal(page.data.customerVisits.length,0);
+  assert.equal(page.data.customerVisitsCursor,'');
+  assert.equal(page.data.customerSummary,'');
+  if(statusCode===401||statusCode===403)assert.equal(page.data.authorization,null);
+  else assert.match(page.data.customerVisitError,/刷新/);
+ }
+});
+
+test('切换账号后抛弃旧汇总和旧下一页，翻页期间不会重复发出同一请求',async()=>{
+ let summary,more;const calls=[];
+ const {page,setToken}=runtime([], {listMyVisits:async q=>{
+  calls.push(q);
+  if(calls.length===1)return readPage([feed[0]],'rows2');
+  if(calls.length===2)return new Promise(r=>{summary=r});
+  if(calls.length===3)return new Promise(r=>{more=r});
+  return {items:[],as_of:'2026-12-13T06:00:00Z'};
+ }});
+ page.onLoad({});page._token='login-token';page._tokenInitialized=true;
+ const first=page.loadCustomerVisits(true);await settlePage();
+ const second=page.loadMoreCustomerVisits();await settlePage();
+ assert.equal(calls.length,3);
+ summary({read_summary:true,items:feed,as_of:snapshot,view_count:2});await first;
+ assert.equal(page.data.customerVisitLoadingMore,true);
+ await page.loadMoreCustomerVisits();assert.equal(calls.length,3);
+ setToken('replacement');await page.onShow();await settlePage();
+ more(readPage(feed,'old'));await second;
+ assert.equal(page.data.customerVisits.length,0);
+ assert.equal(page.data.customerSummary,'');
+ assert.equal(page.data.customerVisitsCursor,'');
+});
+
+test('跨越千条明细时每次只传新增页，封面和晚到汇总使用逐行更新',async()=>{
+ let finish;
+ const {page}=runtime([], {listMyVisits:async q=>{
+  if(!q.read_page)return q.preview ? {items:[]} : new Promise(r=>{finish=r});
+  const index=Number(q.cursor||0);
+  return readPage(Array.from({length:20},(_,n)=>({...feed[0],view_id:'row-'+(index*20+n),cover:n?null:feed[0].cover})), index<59 ? String(index+1) : '');
+ }});
+ page.onLoad({});page._token='login-token';
+ let largest=0; const apply=page.setData.bind(page);
+ page.setData=patch=>{largest=Math.max(largest,Buffer.byteLength(JSON.stringify(patch)));apply(patch)};
+ const initial=page.loadCustomerVisits(true);await settlePage();
+ for(let n=1;n<60;n++)await page.loadMoreCustomerVisits();
+ assert.equal(page.data.customerVisits.length,1200);
+ finish({read_summary:true,items:[{...feed[0],view_id:'row-0'}],as_of:snapshot,view_count:1200});await initial;await settlePage();
+ assert.equal(page.data.customerVisits[0].intent_text,'高意向');
+ assert.equal(page.data.customerVisits[1180].cover,'temp://cover-1');
+ assert.ok(largest<100*1024, 'setData 更新过大 '+largest);
+ assert.ok(Buffer.byteLength(JSON.stringify(page.data.customerVisits))>1024*1024);
+});
+
+test('从分享页隐藏再回到有指定时间范围的明细，重新绑定已验证的快照和游标',async()=>{
+ const calls=[];
+ const {page}=runtime([], {listMyVisits:async q=>{
+  calls.push({...q});
+  if(q.read_summary)return {as_of:snapshot,read_summary:true,items:[]};
+  return readPage([feed[0]],'next-read');
+ }});
+ const start='2026-11-30T16:00:00.000Z',end='2026-12-12T16:00:00.000Z';
+ page.onLoad({range_index:4,start,end,as_of:snapshot});
+ await page.onShow();await settlePage();
+ switchTab(page,'shares');page.onHide();await page.onShow();await settlePage();
+ switchTab(page,'customers');await settlePage();
+ assert.equal(calls.filter(q=>q.read_page).length,2);
+ assert.equal(calls.at(-2).start,start);
+ assert.equal(calls.at(-2).end,end);
+ assert.equal(calls.at(-2).as_of,snapshot);
+});
+
+test('汇总先完成时，后续明细只能继承同账号、同来源和同一编号的指标',async()=>{
+ const {page}=runtime([], {listMyVisits:async q=>{
+  if(q.read_summary)return {as_of:snapshot,read_summary:true,items:[feed[0],feed[1]]};
+  if(!q.cursor)return readPage([],'later');
+  return readPage([feed[0],{...feed[1],visitor:{visitor_key:'u:77',nickname:'其他账号'}}]);
+ }});
+ page.onLoad({});page._token='login-token';
+ await page.loadCustomerVisits(true);
+ await page.loadMoreCustomerVisits();
+ assert.equal(page.data.customerVisits[0].intent_text,'高意向');
+ assert.equal(page.data.customerVisits[1].intent_text,'');
+ assert.equal(page.data.customerVisits[1].views_short_text,'');
 });

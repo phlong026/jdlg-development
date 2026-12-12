@@ -48,6 +48,19 @@ function visitSourceText(source, shareID, sharedByMe, relation) {
   return channel ? channel + ' · 分享人未确认' : '分享人未确认';
 }
 function visitIntentText(level) { return { high: '高意向', medium: '中意向', low: '低意向', unknown: '待判断' }[level] || ''; }
+function readKey(item) {
+  return item.view_id ? (item.kind === 'note_view' ? 'project:' : 'public:') + item.view_id : '';
+}
+function visitSummaryFields(item, page) {
+  const pending = page.read_page || page.summary_pending;
+  const level = pending || page.intent_truncated ? '' : item.visitor?.intent?.level || '';
+  const views = pending || item.kind === 'note_view' ? 0 : Number(item.content_page_views || 0);
+  return {
+    intent_level: level, intent_text: visitIntentText(level),
+    views_short_text: views > 0 ? (page.events_truncated ? '已统计' : '累计') + views + '次' : '',
+    views_text: views > 0 ? (page.events_truncated ? '已统计浏览' : '累计浏览') + views + '次' : '',
+  };
+}
 function visitMedia(type, watch) {
   const normalized = String(type || '').trim().toLowerCase();
   if (watch > 0 || ['video', 'ai_video', 'shared_video', 'short_video'].includes(normalized) || normalized.startsWith('video/')) return { kind: 'video', icon: '▶' };
@@ -108,7 +121,7 @@ function todayForwarding(page) {
     });
 }
 
-const emptyStatus = { summaryPending: false, summaryError: '', intentTruncated: false, intentWindowDays: 0, eventsTruncated: false, projectActivitiesTruncated: false };
+const emptyStatus = { readPage: false, customerVisitMoreError: '', summaryPending: false, summaryError: '', intentTruncated: false, intentWindowDays: 0, eventsTruncated: false, projectActivitiesTruncated: false };
 const emptyForwarding = { forwardingToday: [], forwardingCustomers: 0, forwardingExpanded: false };
 
 Page({
@@ -305,6 +318,10 @@ Page({
     return source + '&range_index=' + this.data.rangeIndex + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '') + '&as_of=' + encodeURIComponent(this.data.materials_as_of || this._windowAsOf || '') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || ''); },
   // 每个 Tab 独立 epoch：慢响应不会覆盖其它 Tab 的新响应，Tab 间互不作废。
   bumpEpoch(which) {
+    if (which === 'customers') {
+      this._readQuery = null;
+      this._readSummary = null;
+    }
     const key = { customers: '_epochCustomers', materials: '_epochMaterials', shares: '_epochShares' }[which];
     this[key] = (this[key] || 0) + 1;
     return this[key];
@@ -404,7 +421,7 @@ Page({
     }
     this.setData({ activeTab: tab, navigationTitle: this.tabTitle(tab), shareSwipeID: '' });
     if (!this._token) return;
-    if (tab === 'customers' && (this.refreshCurrentCustomerWindow() || (!this.data.customerVisits.length && !this.data.customers.length && !this.data.customerVisitError && !this.data.customerError))) this.reloadCustomerView();
+    if (tab === 'customers' && (this.refreshCurrentCustomerWindow() || (this.data.readPage && !this._readQuery) || (!this.data.customerVisits.length && !this.data.customers.length && !this.data.customerVisitError && !this.data.customerError))) this.reloadCustomerView();
     if (tab === 'materials' && !this._loadedTabs.materials) { this._loadedTabs.materials = true; this.loadMaterials(true); }
     if (tab === 'shares' && !this._loadedTabs.shares) { this._loadedTabs.shares = true; this.loadShares(true); }
   },
@@ -532,14 +549,47 @@ Page({
   },
   reloadCustomerVisits() { return this.loadCustomerVisits(true); },
   loadMoreCustomerVisits() { return this.loadCustomerVisits(false); },
+  retryVisitSummary() {
+    if (!this.data.readPage) return this.reloadCustomerVisits();
+    if (!this.data.summaryPending) return this.loadReadSummary(this._epochCustomers);
+  },
+  matchedReadSummary(key, visitor) {
+    const entry = this._readSummary?.get(key);
+    if (entry && (!entry.visitor || entry.visitor === visitor)) return entry.fields;
+  },
+  async loadReadSummary(epoch) {
+    const query = this._readQuery;
+    if (!query || !this.current(epoch)) return;
+    this.setData({ summaryPending: true, summaryError: '' });
+    try {
+      const summary = await api.listMyVisits({ ...query, read_summary: 1 });
+      if (!this.current(epoch)) return;
+      if (!summary.read_summary || summary.as_of !== query.as_of) throw new Error('汇总快照不一致');
+      // The summary can finish after more pages. Keep the live row order, covers and cursor.
+      this._readSummary = new Map();
+      for (const item of summary.items || []) {
+        if (item.view_id) this._readSummary.set(readKey(item), { visitor: item.visitor?.visitor_key, fields: visitSummaryFields(item, summary) });
+      }
+      this.acceptShareWindow(summary);
+      this.patchVisitRows(row => this.matchedReadSummary(row.visit_key, row.visitor_key));
+    } catch (error) {
+      if (!this.current(epoch) || this.authorizationFailure(error)) return;
+      this.setData({ summaryPending: false, summaryError: '汇总暂时不可用，仍可查看明细。' });
+    }
+  },
   async loadCustomerVisits(reset, suppliedEpoch) {
     if (!this._token) return;
     if (!reset && (this._customerVisitMorePending || !this.data.customerVisitsCursor)) return;
     const epoch = typeof suppliedEpoch === 'number' ? suppliedEpoch : (reset ? this.bumpEpoch('customers') : this._epochCustomers);
-    if (!epoch) return;
-    if (reset && this._customerVisitMorePending && !this.tokenAlive(this._customerVisitMorePending, 'customers')) this._customerVisitMorePending = false;
-    if (reset) this.setData({ customerSummary: '', customerBreakdown: '', ...emptyForwarding, ...emptyStatus, customerVisitLoading: true, customerVisitError: '', customerVisitsCursor: '', customerVisitsAsOf: '' });
-    else { this._customerVisitMorePending = epoch; this.setData({ customerVisitLoadingMore: true }); }
+    if (!epoch || !this.current(epoch)) return;
+    const continuing = !reset && this.data.readPage;
+    if (reset) {
+      this._customerVisitMorePending = false;
+      this.setData({ customerSummary: '', customerBreakdown: '', ...emptyForwarding, ...emptyStatus, customerVisitLoading: true, customerVisitLoadingMore: false, customerVisitError: '', customerVisitsCursor: '', customerVisitsAsOf: '' });
+    } else {
+      this._customerVisitMorePending = epoch;
+      this.setData({ customerVisitLoadingMore: true, customerVisitMoreError: '' });
+    }
     try {
       const query = { limit: 20, ...this.filterQuery(), as_of: this.data.customerVisitsAsOf || this._windowAsOf || undefined };
       if (this.data.customerIntent) query.intent = this.data.customerIntent;
@@ -547,60 +597,100 @@ Page({
       if (this.data.customerQuery) query.q = this.data.customerQuery;
       if (!reset) query.cursor = this.data.customerVisitsCursor;
       const preview = reset && !query.q && !query.intent && !query.channel && !query.content_id && !query.route_key && !query.share_cursor;
-      const page = await api.listMyVisits(preview ? { ...query, preview: 1 } : query);
-      if (!this.tokenAlive(epoch, 'customers')) return;
+      const request = continuing ? { ...this._readQuery, cursor: query.cursor, read_page: 1 }
+        : preview ? { ...query, preview: 1, read_page: 1 } : query;
+      const page = await api.listMyVisits(request);
+      if (!this.current(epoch)) return;
+      if (continuing && (!page.read_page || page.as_of !== request.as_of || page.next_cursor === request.cursor)) {
+        throw Object.assign(new Error('明细游标无效'), { statusCode: 409 });
+      }
+      if (preview && page.read_page) {
+        if (!page.as_of) throw new Error('缺少明细截止时间，请刷新。');
+        this._readQuery = { ...query, as_of: page.as_of };
+      }
       this.presentCustomerVisits(page, reset, epoch);
       if (preview && page.summary_pending && page.as_of) {
+        if (page.read_page) return this.loadReadSummary(epoch);
         const complete = await api.listMyVisits({ ...query, as_of: page.as_of });
-        if (this.tokenAlive(epoch, 'customers')) this.presentCustomerVisits(complete, true, epoch);
+        if (this.current(epoch)) this.presentCustomerVisits(complete, true, epoch);
       }
     } catch (error) {
-      if (!this.tokenAlive(epoch, 'customers') || this.authorizationFailure(error)) return;
-      if (this.data.summaryPending && this.data.customerVisits.length) {
+      if (!this.current(epoch) || this.authorizationFailure(error)) return;
+      if (continuing && (error.statusCode === 400 || error.statusCode === 409)) {
+        this.clearAuthorizedData();
+        this.clearShareWindow();
+        this.setData({ customerVisitError: '查询条件或查看权限已变化，请刷新查看记录。' });
+      } else if (!reset) {
+        this.setData({ customerVisitMoreError: error.message || '下一页加载失败' });
+      } else if (this.data.summaryPending && this.data.customerVisits.length) {
         this.setData({ summaryPending: false, summaryError: '汇总加载失败，当前仅显示最近查看。' });
       } else {
         this.setData({ summaryPending: false, customerVisitError: error.message || '客户访问记录加载失败' });
       }
-    } finally { if (this._customerVisitMorePending === epoch) this._customerVisitMorePending = false; if (this.tokenAlive(epoch, 'customers')) this.setData({ customerVisitLoading: false, customerVisitLoadingMore: false }); }
+    } finally {
+      if (!reset && this._customerVisitMorePending === epoch) this._customerVisitMorePending = false;
+      if (this.current(epoch)) this.setData(reset ? { customerVisitLoading: false } : { customerVisitLoadingMore: false });
+    }
   },
   presentCustomerVisits(page, reset, epoch) {
-    this.acceptShareWindow(page);
+    const reading = page.read_page === true;
+    if (reset || !reading) this.acceptShareWindow(page);
     const rows = (page.items || []).map(item => {
-      const visitor = item.visitor || {}, intentLevel = page.intent_truncated || page.summary_pending ? '' : visitor.intent && visitor.intent.level || '';
+      const visitor = item.visitor || {};
+      const key = reading ? readKey(item) : item.view_id || [visitor.visitor_key, item.occurred_at, item.content_id].join(':');
       const watch = Number(item.video_watch_ms || 0), visible = Number(item.visible_ms || 0), progressAvailable = item.progress_available === true;
       const media = visitMedia(item.type, watch);
       const privateProjectView = item.kind === 'note_view' && !!item.project_id;
       return {
         check_code: item.check_code || '',
-        visit_key: item.view_id || [visitor.visitor_key, item.occurred_at, item.content_id].join(':'), visitor_key: visitor.visitor_key || '',
+        visit_key: key, visitor_key: visitor.visitor_key || '',
         ...visitorPresentation(visitor),
-        intent_level: intentLevel, intent_text: visitIntentText(intentLevel), title: displayTitle(item), occurred_at: item.occurred_at, occurred_text: displayVisitTime(item.occurred_at), occurred_short_text: compactTime(item.occurred_at),
+        ...(this.matchedReadSummary(key, visitor.visitor_key) || visitSummaryFields(item, page)),
+        title: displayTitle(item), occurred_at: item.occurred_at, occurred_text: displayVisitTime(item.occurred_at), occurred_short_text: compactTime(item.occurred_at),
         is_private_project_view: privateProjectView,
         project_context_text: privateProjectView ? [item.project_name, item.view_source === 'project' ? '项目内查看' : item.view_source === 'share' ? '分享卡查看' : item.view_source === 'package' ? (item.version_id ? '资料包内方案' : '资料包目录') : '专属项目'].filter(Boolean).join(' · ') : '',
         private_view_text: privateProjectView ? (item.version_id ? '查看方案' + (Number(item.revision || 0) > 0 ? ' · V' + Number(item.revision) : '') : '查看资料目录') : '',
-        source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id, item.shared_by_me, item.share_relation), duration_short_text: privateProjectView ? '' : (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: privateProjectView ? '' : (page.events_truncated ? '已统计' : '累计') + Number(item.content_page_views || 1) + '次', duration_text: privateProjectView ? '' : watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
-        progress_text: progressAvailable ? '进度' + Math.min(100, Math.max(0, Number(item.progress_pct || 0))) + '%' : '', views_text: (page.events_truncated ? '已统计浏览' : '累计浏览') + Number(item.content_page_views || 1) + '次',
+        source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id, item.shared_by_me, item.share_relation),
+        duration_short_text: privateProjectView || !(watch || visible) ? '' : (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible),
+        duration_text: privateProjectView || !(watch || visible) ? '' : watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
+        progress_text: progressAvailable ? '进度' + Math.min(100, Math.max(0, Number(item.progress_pct || 0))) + '%' : '',
         coverAsset: item.cover || null, cover: '', cover_error: false, content_type: item.type || '', media_kind: media.kind, media_icon: media.icon,
         content_id: item.content_id || '', content_version: Number(item.content_version || 0), route_key: item.route_key || '',
         can_manage_preview: !privateProjectView && item.status === 'published' && item.route_key === 'pages/contentreader/contentreader' && !!item.content_id && Number(item.content_version || 0) > 0,
       };
     });
-    const seen = new Set(), merged = (reset ? rows : this.data.customerVisits.concat(rows)).filter(item => item.visit_key && !seen.has(item.visit_key) && seen.add(item.visit_key));
-    this.setData({ customerVisits: merged, customerVisitsCursor: page.summary_pending ? '' : page.next_cursor || '', customerVisitsAsOf: page.as_of || this.data.customerVisitsAsOf, customerVisitLoading: false, customerVisitLoadingMore: false, customerVisitError: '' });
-    if (!page.summary_pending) this.loadCustomerVisitCovers(rows, epoch);
+    const seen = new Set(reset ? [] : this.data.customerVisits.map(row => row.visit_key));
+    const added = rows.filter(row => row.visit_key && !seen.has(row.visit_key) && seen.add(row.visit_key));
+    const patch = { readPage: reading, customerVisitsCursor: !reading && page.summary_pending ? '' : page.next_cursor || '',
+      customerVisitsAsOf: page.as_of || this.data.customerVisitsAsOf, customerVisitLoading: false, customerVisitLoadingMore: false, customerVisitError: '' };
+    // Re-sending the entire list on every append can exceed the setData size limit.
+    if (reset) patch.customerVisits = added;
+    else added.forEach((row, i) => { patch['customerVisits[' + (this.data.customerVisits.length + i) + ']'] = row; });
+    this.setData(patch);
+    if (reading || !page.summary_pending) this.loadCustomerVisitCovers(added, epoch);
+  },
+  patchVisitRows(changes) {
+    const patch = {};
+    this.data.customerVisits.forEach((row, i) => {
+      const fields = changes(row);
+      if (fields) for (const [name, value] of Object.entries(fields)) patch['customerVisits[' + i + '].' + name] = value;
+    });
+    if (Object.keys(patch).length) this.setData(patch);
   },
   async loadCustomerVisitCovers(rows, epoch) {
-    const queue = rows.filter(item => item.coverAsset && item.coverAsset.kind === 'image');
+    const offset = this.data.customerVisits.length - rows.length;
+    const queue = rows.map((item, i) => ({ item, index: offset + i })).filter(row => row.item.coverAsset?.kind === 'image');
     const worker = async () => {
       while (queue.length && this.tokenAlive(epoch, 'customers')) {
-        const item = queue.shift(), asset = item.coverAsset; let cover = '';
+        const { item, index } = queue.shift(), asset = item.coverAsset; let cover = '';
         try {
           cover = await resolveTrackingCover(asset);
         } catch (error) {
           console.warn('[sharevisits] visit cover resolve failed', { view_id: item.visit_key, status: error && (error.statusCode || error.status || error.code) || 'unknown' });
         }
         if (!this.tokenAlive(epoch, 'customers')) return;
-        this.setData({ customerVisits: this.data.customerVisits.map(row => row.visit_key === item.visit_key ? { ...row, cover, cover_error: !cover } : row) });
+        if (this.data.customerVisits[index]?.visit_key !== item.visit_key) continue;
+        this.setData({ ['customerVisits[' + index + '].cover']: cover, ['customerVisits[' + index + '].cover_error']: !cover });
       }
     };
     await Promise.all([worker(), worker()]);
@@ -609,6 +699,10 @@ Page({
     if (this._token !== String(wx.getStorageSync('token') || '')) return;
     const { visitor, avatar } = event.currentTarget.dataset;
     const fallback = row => row.visitor_key === visitor && row.avatar === avatar ? { ...row, avatar: '' } : row;
+    if (this.data.readPage) {
+      this.patchVisitRows(row => row.visitor_key === visitor && row.avatar === avatar && { avatar: '' });
+      return;
+    }
     this.setData({ customerVisits: this.data.customerVisits.map(fallback), customers: this.data.customers.map(fallback) });
   },
   materialSummaryCoverError(event) {
@@ -626,7 +720,7 @@ Page({
   onVisitCoverError(event) {
     if (this._token !== String(wx.getStorageSync('token') || '')) return;
     const { key, cover } = event.currentTarget.dataset;
-    this.setData({ customerVisits: this.data.customerVisits.map(row => row.visit_key === key && row.cover === cover ? { ...row, cover: '', cover_error: true } : row) });
+    this.patchVisitRows(row => row.visit_key === key && row.cover === cover && { cover: '', cover_error: true });
   },
   toggleForwardingToday() {
     this.setData({ forwardingExpanded: !this.data.forwardingExpanded });

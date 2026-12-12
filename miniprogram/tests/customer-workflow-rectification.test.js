@@ -327,3 +327,23 @@ test('仅有本次核查编号的可见记录提供依据与反馈入口', { ski
  assert.doesNotMatch(compiledWXML('sharevisits',{...data,authorization:{allowed:false}}),/explainVisit|依据与反馈/);
  assert.doesNotMatch(compiledWXML('sharevisits',{...data,customerVisits:[{visit_key:'old'}]}),/explainVisit|依据与反馈/);
 });
+
+test('明细分页期间可以继续查看，汇总异常、空白中间页和末页区分显示', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+ const data={__profileAccessMounted:true,activeTab:'customers',customerViewMode:'visits',customerVisits:[],readPage:true,customerVisitsCursor:'older'};
+ const empty=compiledWXML('sharevisits',{...data,summaryError:'汇总超时'});
+ assert.match(empty,/retryVisitSummary/);
+ assert.match(empty,/loadMoreCustomerVisits/);
+ assert.doesNotMatch(empty,/尚无可核实的打开记录/);
+ const partial=compiledWXML('sharevisits',{...data,eventsTruncated:true,projectActivitiesTruncated:true,customerVisitMoreError:'明细超时',customerVisits:[{visit_key:'test-row',title:'庭院方案'}]});
+ assert.match(partial,/庭院方案/);
+ assert.match(partial,/明细超时/);
+ assert.match(partial,/loadMoreCustomerVisits/);
+ assert.doesNotMatch(partial,/100 条/);
+ assert.match(partial,/项目汇总不完整/);
+ const waiting=compiledWXML('sharevisits',{...data,summaryPending:true,customerVisits:[{visit_key:'row',title:'庭院方案',duration_short_text:'观看8秒'}]});
+ assert.match(waiting,/观看8秒/);
+ assert.match(waiting,/loadMoreCustomerVisits/);
+ const end=compiledWXML('sharevisits',{...data,customerVisitsCursor:''});
+ assert.match(end,/尚无可核实的打开记录/);
+ assert.doesNotMatch(end,/loadMoreCustomerVisits/);
+});
