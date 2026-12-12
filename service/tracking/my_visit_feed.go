@@ -159,6 +159,37 @@ func myVisitMaterialRows(shares []Share, events []myShareScanEvent, f Filter) []
 	return rows
 }
 
+func publicVisitItem(entry MyVisitEntry, visitor Visitor, actor int64, share Share) MyVisitFeedItem {
+	item := MyVisitFeedItem{MyVisitEntry: entry, Visitor: visitor, Source: entry.source}
+	if item.Source.Kind == "share" {
+		sharer := share.Sharer
+		switch {
+		case sharer == "":
+			item.Source.Reason = "share_unresolved"
+		case sharer == actorVisitorKey(actor):
+			item.SharedByMe = true
+			item.ShareRelation = "self"
+		default:
+			item.ShareRelation = "other"
+		}
+	}
+
+	return item
+}
+
+func projectVisitItem(activity MyProjectCustomerActivity, visitor Visitor) MyVisitFeedItem {
+	return MyVisitFeedItem{
+		MyVisitEntry: MyVisitEntry{View: activity.ID, Occurred: activity.At, Title: activity.Title},
+		Visitor:      visitor,
+		Kind:         activity.Kind,
+		ViewSource:   activity.Source,
+		ProjectID:    activity.ProjectID,
+		ProjectName:  activity.ProjectName,
+		VersionID:    activity.VersionID,
+		Revision:     activity.Revision,
+	}
+}
+
 // MyVisitFeed returns the "客户查看" stream. It deliberately starts from the
 // same scan as MyVisitors so the content boundary, identity resolution and
 // deletion tombstones stay identical to the customer list.
@@ -174,6 +205,20 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 	}
 	// This endpoint's time window always applies to visits, never share creation.
 	f.CreatedWindow = false
+	if f.ReadPage || f.ReadSummary {
+		if f.ReadPage && f.ReadSummary || f.ReadSummary && f.Cursor != "" {
+			return out, fail(400, "请重新加载查看记录")
+		}
+		// A filtered search needs to finish matching the entire range first.
+		if f.Search != "" || f.VisitorSearch != "" || f.Identity != "" || f.Visitor != "" || f.Intent != "" || f.Content != "" || f.ContentVersion != 0 || f.Route != "" || f.Channel != "" {
+			return out, fail(400, "请使用完整查询进行筛选")
+		}
+		f.RecentOnly = false
+		f.Limit = min(20, f.Limit)
+		if f.ReadPage {
+			return s.myReadPage(ctx, scope, actor, f)
+		}
+	}
 	// Search and intent may match a reader outside the first page. Complete
 	// the whole authorized filter before pagination whenever one is present.
 	f.RecentOnly = f.RecentOnly && f.Cursor == "" && f.Search == "" && f.Intent == "" && f.Visitor == "" &&
@@ -186,6 +231,9 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 	reads, err := s.readMyVisits(ctx, scope, actor, f)
 	if err != nil {
 		return out, err
+	}
+	if f.ReadSummary {
+		return s.myReadSummary(ctx, scope, actor, f, reads)
 	}
 	out.EventsTruncated, out.IntentTruncated, out.IntentWindowDays = reads.truncated, reads.intentTruncated, reads.rule.WindowDays
 	events, shares, display, rules := reads.events, reads.shares, reads.display, reads.rules
@@ -248,19 +296,7 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 			}
 			for _, raw := range aggregate.entries {
 				entry := *raw
-				item := MyVisitFeedItem{MyVisitEntry: entry, Visitor: visitor, Source: entry.source}
-				if item.Source.Kind == "share" {
-					sharer := shareIndex[entry.ShareID].Sharer
-					switch {
-					case sharer == "":
-						item.Source.Reason = "share_unresolved"
-					case sharer == actorVisitorKey(actor):
-						item.SharedByMe = true
-						item.ShareRelation = "self"
-					default:
-						item.ShareRelation = "other"
-					}
-				}
+				item := publicVisitItem(entry, visitor, actor, shareIndex[entry.ShareID])
 				item.ContentPageViews = counts[key+"\x00"+myVisitFeedContentKey(raw, shareIndex)]
 				items = append(items, item)
 			}
@@ -271,16 +307,7 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 				continue
 			}
 			for _, activity := range activities {
-				items = append(items, MyVisitFeedItem{
-					MyVisitEntry: MyVisitEntry{View: activity.ID, Occurred: activity.At, Title: activity.Title},
-					Visitor:      visitor,
-					Kind:         activity.Kind,
-					ViewSource:   activity.Source,
-					ProjectID:    activity.ProjectID,
-					ProjectName:  activity.ProjectName,
-					VersionID:    activity.VersionID,
-					Revision:     activity.Revision,
-				})
+				items = append(items, projectVisitItem(activity, visitor))
 			}
 		}
 		sort.Slice(items, func(i, j int) bool {

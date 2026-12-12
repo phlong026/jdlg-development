@@ -35,6 +35,7 @@ const (
 // MyVisitEntry is one counted page view of one visitor: 时间、来源、时长与
 // 视频进度。它是逐次明细的最小单位（仿真稿④的时间线）。
 type MyVisitEntry struct {
+	openRecord        string
 	owner             string
 	source            VisitSource
 	ProgressAvailable bool      `json:"progress_available"`
@@ -279,23 +280,27 @@ func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor i
 	return events, shares, !omitted.IsZero(), err
 }
 
+func eligibleWorkbenchEvent(row Record, ev Event, asOf time.Time) bool {
+	return (ev.Share == "" || ev.Share == row.Share) && !ev.Received.After(asOf) && !ev.Occurred.After(asOf) && !excludedMyShareEvent(ev)
+}
+
 // Keep one extra eligible event to identify which window actually lost data.
 // A full last page by itself does not prove there are more events.
 func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor int64, f Filter) ([]myShareScanEvent, []Share, time.Time, error) {
 	actorKey := actorVisitorKey(actor)
-	cap, pageSize := s.visitFeedEventCap(), 5000
+	eventCap, pageSize := s.visitFeedEventCap(), 5000
 	if f.RecentOnly {
-		cap = min(cap, 200)
+		eventCap = min(eventCap, 200)
 	}
 	scan := func(query RecordQuery) ([]myShareScanEvent, error) {
 		query.AtFrom, query.AtThrough = f.Start, f.AsOf
 		// Keep a bounded page even when only one extra eligible event is
 		// needed. A run of excluded receipts must not cause a query per row.
-		query.Descending, query.Limit, query.Types = true, min(pageSize-1, cap)+1, visitFeedEventTypes(f)
+		query.Descending, query.Limit, query.Types = true, min(pageSize-1, eventCap)+1, visitFeedEventTypes(f)
 		query.ExcludeVisitorKeys = []string{actorKey}
 		out := []myShareScanEvent{}
 		cursorAt, cursorID := f.End.Add(15*time.Second), ""
-		for len(out) <= cap {
+		for len(out) <= eventCap {
 			query.BeforeAt, query.BeforeID = cursorAt, cursorID
 			var page []Record
 			if e := s.readTransaction(ctx, func(r Repository) error {
@@ -308,17 +313,27 @@ func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor in
 			if len(page) == 0 {
 				break
 			}
+			// Each scan event is large. Grow by whole batches, bounded by
+			// actual results and the remaining budget, instead of copying it on
+			// each small capacity increase.
+			if need := len(out) + len(page); need > cap(out) {
+				next := make([]myShareScanEvent, len(out), min(eventCap+1, max(need, 4*cap(out))))
+				copy(next, out)
+				out = next
+			}
 			for _, row := range page {
 				var ev Event
 				if json.Unmarshal(row.Payload, &ev) != nil {
 					return nil, ErrUnavailable
 				}
 				// Share 列是入场分享，payload 是访客转发时产生的新分享：转发不是一次对我的访问。
-				if ev.Share != "" && ev.Share != row.Share || ev.Received.After(f.AsOf) || ev.Occurred.After(f.AsOf) || excludedMyShareEvent(ev) {
+				if !eligibleWorkbenchEvent(row, ev, f.AsOf) {
 					continue
 				}
+				// The validated event already contains the fields used by reductions.
+				row.Payload = nil
 				out = append(out, myShareScanEvent{row: row, ev: ev})
-				if len(out) > cap {
+				if len(out) > eventCap {
 					return out, nil
 				}
 			}
@@ -330,6 +345,48 @@ func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor in
 		}
 		return out, nil
 	}
+	prongs, prepared, sent, err := s.workbenchEventQueries(ctx, scope, actor, f)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	accepted := []myShareScanEvent{}
+	seen := map[string]bool{}
+	var omitted time.Time
+	for _, query := range prongs {
+		rows, e := scan(query)
+		if e != nil {
+			return nil, nil, time.Time{}, e
+		}
+		if len(prongs) == 1 {
+			accepted = rows
+			break
+		}
+		// 同一条访问可以同时经内容和分享两路读到：按记录 ID 去重。
+		for _, item := range rows {
+			if !seen[item.row.ID] {
+				seen[item.row.ID] = true
+				accepted = append(accepted, item)
+			}
+		}
+	}
+	if len(accepted) > eventCap {
+		// 两路各保留各自最新的一段；合并后仍按时间取最新，截断只丢最旧的访问。
+		sort.SliceStable(accepted, func(i, j int) bool {
+			if !accepted[i].row.At.Equal(accepted[j].row.At) {
+				return accepted[i].row.At.After(accepted[j].row.At)
+			}
+			return accepted[i].row.ID > accepted[j].row.ID
+		})
+		omitted = accepted[eventCap].row.At
+		accepted = accepted[:eventCap]
+	}
+	events, shares, err := s.resolveWorkbenchEvents(ctx, scope, actor, f, prepared, sent, accepted)
+	return events, shares, omitted, err
+}
+
+// A workbench read always starts with the same owner and distribution grants.
+// Page reads can reuse the grants while advancing across hidden rows.
+func (s *Service) workbenchEventQueries(ctx context.Context, scope Scope, actor int64, f Filter) ([]RecordQuery, map[string]actorShareRow, []string, error) {
 	var shared, sent []string
 	prepared := map[string]actorShareRow{}
 	borrowed := borrowedOwners(scope, f.Owner)
@@ -374,7 +431,7 @@ func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor in
 			}
 			return nil
 		}); e != nil {
-			return nil, nil, time.Time{}, e
+			return nil, nil, nil, e
 		}
 	}
 	prongs := []RecordQuery{{Owners: contentOwners(scope, f.Owner)}}
@@ -383,38 +440,18 @@ func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor in
 	if len(shared) > 0 && len(borrowed) > 0 {
 		prongs = append(prongs, RecordQuery{Owners: borrowed, Shares: shared})
 	}
-	accepted := []myShareScanEvent{}
-	seen := map[string]bool{}
-	var omitted time.Time
-	for _, query := range prongs {
-		rows, e := scan(query)
-		if e != nil {
-			return nil, nil, time.Time{}, e
-		}
-		// 同一条访问可以同时经内容和分享两路读到：按记录 ID 去重。
-		for _, item := range rows {
-			if !seen[item.row.ID] {
-				seen[item.row.ID] = true
-				accepted = append(accepted, item)
-			}
-		}
-	}
-	if len(accepted) > cap {
-		// 两路各保留各自最新的一段；合并后仍按时间取最新，截断只丢最旧的访问。
-		sort.SliceStable(accepted, func(i, j int) bool {
-			if !accepted[i].row.At.Equal(accepted[j].row.At) {
-				return accepted[i].row.At.After(accepted[j].row.At)
-			}
-			return accepted[i].row.ID > accepted[j].row.ID
-		})
-		omitted = accepted[cap].row.At
-		accepted = accepted[:cap]
-	}
+	return prongs, prepared, sent, nil
+}
+
+// Check the signed share, identity at the requested snapshot and current
+// tombstones before either a full reduction or a single page can expose a row.
+func (s *Service) resolveWorkbenchEvents(ctx context.Context, scope Scope, actor int64, f Filter, prepared map[string]actorShareRow, sent []string, accepted []myShareScanEvent) ([]myShareScanEvent, []Share, error) {
+	actorKey := actorVisitorKey(actor)
 	if len(prepared) > 0 {
 		var err error
-		accepted, err = s.verifyPreparedViews(ctx, borrowed, f, prepared, accepted)
+		accepted, err = s.verifyPreparedViews(ctx, borrowedOwners(scope, f.Owner), f, prepared, accepted)
 		if err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, nil, err
 		}
 	}
 	sessions := make([]string, 0, len(accepted))
@@ -451,7 +488,7 @@ func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor in
 			}
 			return nil
 		}); e != nil {
-			return nil, nil, time.Time{}, e
+			return nil, nil, e
 		}
 	}
 	resolve := func(row Record) string { return resolvedMyShareVisitor(meta, row, f.AsOf) }
@@ -476,7 +513,7 @@ func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor in
 			tombstones, e = scopedRecords(r, "deletion", RecordQuery{IDs: keys[:n]})
 			return e
 		}); e != nil {
-			return nil, nil, time.Time{}, e
+			return nil, nil, e
 		}
 		for _, row := range tombstones {
 			deleted[row.ID] = true
@@ -519,7 +556,7 @@ func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor in
 	}
 	shares, err := s.mySharesByIDs(ctx, scope, actor, f, ids)
 	if err != nil {
-		return nil, nil, time.Time{}, err
+		return nil, nil, err
 	}
 	// Resolve the channel once for all views, including the customer list and drill-down.
 	resolved := make(map[string]entryShare, len(shares))
@@ -542,7 +579,7 @@ func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor in
 			}
 			return nil
 		}); err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, nil, err
 		}
 	}
 	for i := range kept {
@@ -551,7 +588,7 @@ func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor in
 			kept[i].source = sourceOf(ev.Share, resolved, ev.Attribution)
 		}
 	}
-	return kept, shares, omitted, nil
+	return kept, shares, nil
 }
 
 // A delayed share gesture may establish a send, but must never broaden the
@@ -662,6 +699,9 @@ func (s *Service) mySharesByIDs(ctx context.Context, scope Scope, actor int64, f
 // visitFeedEventTypes narrows material-view scans to the two event types that
 // count toward material statistics.
 func visitFeedEventTypes(f Filter) []string {
+	if f.ReadSummary || f.ReadPage {
+		return []string{"page_view"}
+	}
 	if f.MaterialKind != "" {
 		return []string{"page_view", "share_intent"}
 	}
@@ -804,6 +844,7 @@ func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, f Filter
 				a.contents[key] = true
 			}
 			entry := a.entry(ev.View)
+			entry.openRecord = item.row.ID
 			entry.Session = item.row.Session
 			entry.Route = ev.Route
 			entry.Content = ev.Content

@@ -41,6 +41,15 @@ func TestInstitutionCardDelayedGestureDoesNotExpandAccess(t *testing.T) {
 		if err != nil || out.ViewCount != want || len(myVisitFeedItems(t, out)) != want {
 			t.Fatalf("actor %d: want %d views, got %d, err=%v", scope.Actor, want, out.ViewCount, err)
 		}
+		for _, filter := range []Filter{{ReadPage: true}, {ReadSummary: true}} {
+			page, pageErr := s.MyVisitFeed(ctx, scope, scope.Actor, filter)
+			if pageErr != nil || len(myVisitFeedItems(t, page)) != want || filter.ReadSummary && page.ViewCount != want {
+				t.Fatalf("actor %d readPage=%t: want %d views, count=%d, err=%v", scope.Actor, filter.ReadPage, want, page.ViewCount, pageErr)
+			}
+			if scope.Actor == 22 && want == 1 && myVisitFeedItems(t, page)[0].View != "first-reader-view" {
+				t.Fatal("institution view crossed grants")
+			}
+		}
 		if scope.Actor == 22 && want == 1 {
 			it := myVisitFeedItems(t, out)[0]
 			if it.View != "first-reader-view" || it.Visitor.Key != "u:101" || it.ShareRelation != "self" {

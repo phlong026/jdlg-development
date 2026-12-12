@@ -32,6 +32,7 @@ type RecordQuery struct {
 	ProjectNoteActiveInvitationsAt             time.Time // Server time; excludes revoked/expired invitations before LIMIT.
 	Owners, IDs, Sessions, VisitorKeys, Shares []string
 	Content, View                              string
+	RecordIDDigest                             string   // Only for resolving an opaque, exact-time page boundary.
 	ContentIDs                                 []string // Sorted values for the indexed record content_id column.
 	// ProjectNoteVersionLatest orders project-note versions by their business
 	// revision before record creation time; opaque IDs are never semantic order.
@@ -129,7 +130,7 @@ func pageRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 		})
 	}
 	if q.hasCursor() {
-		kept := rows[:0:0]
+		kept := rows[:0]
 		for _, row := range rows {
 			if rowMatchesCursor(row, q) {
 				kept = append(kept, row)
@@ -356,7 +357,7 @@ func (q RecordQuery) projectMetadata(row Record) (Record, error) {
 	return row, nil
 }
 func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
-	if !includes(q.Owners, row.Owner) || !includes(q.IDs, row.ID) {
+	if !includes(q.Owners, row.Owner) || !includes(q.IDs, row.ID) || q.RecordIDDigest != "" && hash(row.ID) != q.RecordIDDigest {
 		return false, nil
 	}
 	// 预热排除只对分享记录有意义：其它类型与 SQL 的 1=0 一样一行都不返回。

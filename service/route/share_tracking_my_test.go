@@ -473,3 +473,59 @@ func TestMySharesScopeSeparatesOrganizationsBeforePaging(t *testing.T) {
 		t.Error("foreign institution visit detail was available by share ID")
 	}
 }
+
+func TestMyVisitHTTPIndependentPagesAndSummary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Date(2026, 12, 13, 2, 30, 0, 0, time.UTC)
+	store := &myRouteStore{rows: map[string]tracking.Record{}}
+	for i := 0; i < 24; i++ {
+		id := fmt.Sprintf("event-%04d", i)
+		at := now.Add(-time.Duration(i+1) * time.Minute)
+		e := tracking.Event{ID: id, View: id, Session: "session-" + id, Type: "page_view", Route: "page", Occurred: at, Received: at}
+		payload, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows["event:"+id] = tracking.Record{ID: id, Owner: "company", Visitor: "u:22", Session: e.Session, Kind: "event", At: at, Payload: payload}
+	}
+	svc := tracking.New(store, tracking.Config{Tenant: "tenant", Routes: map[string]tracking.Route{"page": {Title: "页面", Public: true}}, VisitFeedEventCap: 5})
+	svc.Now = func() time.Time { return now }
+	router := gin.New()
+	actor := int64(11)
+	router.GET("/my-visits", func(c *gin.Context) {
+		c.Set("tracking.my.scope", tracking.Scope{Tenant: "tenant", Actor: actor, Owners: []string{"company"}, View: true})
+	}, myVisitListHandler(svc))
+	get := func(q string, want int) tracking.List {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/my-visits?"+q, nil))
+		if w.Code != want {
+			t.Fatalf("status %d want %d: %.250s", w.Code, want, w.Body.String())
+		}
+		var body struct{ Data tracking.List }
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Data
+	}
+	first := get("preview=1&read_page=1&limit=20&user_id=22", 200)
+	if !first.ReadPage || !first.SummaryPending || first.Cursor == "" || len(first.Items.([]any)) != 20 {
+		t.Fatal("missing first page")
+	}
+	snap := "&as_of=" + first.AsOf.Format(time.RFC3339Nano)
+	sum := get("read_summary=1&limit=20"+snap, 200)
+	if !sum.ReadSummary || !sum.EventsTruncated || sum.ViewCount != 5 || sum.SummaryPending || sum.Cursor != "" {
+		t.Fatal("partial summary did not report the cap")
+	}
+	next := "read_page=1&limit=20&cursor=" + first.Cursor + snap
+	now = now.Add(time.Second)
+	last := get(next, 200)
+	if !last.ReadPage || last.Cursor != "" || len(last.Items.([]any)) != 4 || !last.AsOf.Equal(first.AsOf) {
+		t.Fatal("summary cap affected continuation")
+	}
+	get("read_page=1&read_summary=1", 400)
+	get("read_summary=1&intent=high", 400)
+	get("read_page=1&q=abc", 400)
+	actor = 22
+	get(next, 400)
+}

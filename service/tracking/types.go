@@ -346,6 +346,8 @@ type Result struct {
 	Reason string `json:"reason,omitempty"`
 }
 type Filter struct {
+	ReadPage                                         bool `json:",omitempty"`
+	ReadSummary                                      bool `json:",omitempty"`
 	RecentOnly                                       bool `json:",omitempty"` // First page of my-visits only, followed by a full request at the same snapshot.
 	ContentVersion                                   int
 	Start, End, AsOf                                 time.Time
@@ -380,6 +382,8 @@ type Snapshot struct {
 	Metric string    `json:"metric_version"`
 }
 type List struct {
+	ReadPage            bool              `json:"read_page,omitempty"`
+	ReadSummary         bool              `json:"read_summary,omitempty"`
 	SummaryPending      bool              `json:"summary_pending,omitempty"`
 	ForwardingToday     []DailyForwarding `json:"forwarding_today,omitempty"`
 	ForwardingCustomers int               `json:"forwarding_customers,omitempty"`

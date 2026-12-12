@@ -114,6 +114,22 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
 	return scope, nil
 }
 
+func myVisitListHandler(svc *tracking.Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		filter, err := trackingFilter(c)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		current := c.MustGet("tracking.my.scope").(tracking.Scope)
+		filter.RecentOnly = c.Query("preview") == "1"
+		filter.ReadPage = c.Query("read_page") == "1"
+		filter.ReadSummary = c.Query("read_summary") == "1"
+		out, err := svc.MyVisitFeed(c.Request.Context(), current, current.Actor, filter)
+		trackingResponse(c, out, err)
+	}
+}
+
 // registerTrackingMyRoutes is intentionally separate from the shared tracking
 // route registration. The leader can attach it after constructing svc:
 // registerTrackingMyRoutes(pub, svc, users, codes).
@@ -125,17 +141,7 @@ func registerTrackingMyRoutes(pub *gin.RouterGroup, svc *tracking.Service, users
 	// 发布时在服务器 .env 配置 TRACKING_MY_CUSTOMER_VIEW_ENABLED=true 开启。
 	if os.Getenv("TRACKING_MY_CUSTOMER_VIEW_ENABLED") == "true" {
 		visits := pub.Group("/my-visits", TokenAuthRequired(codes), MiniprogramBannedBlock(users), miniTrackingMyScopeMiddleware(users.DB, svc.Config.Tenant))
-		visits.GET("", func(c *gin.Context) {
-			filter, err := trackingFilter(c)
-			if err != nil {
-				trackingResponse(c, nil, err)
-				return
-			}
-			current := c.MustGet("tracking.my.scope").(tracking.Scope)
-			filter.RecentOnly = c.Query("preview") == "1"
-			out, err := svc.MyVisitFeed(c.Request.Context(), current, current.Actor, filter)
-			trackingResponse(c, out, err)
-		})
+		visits.GET("", myVisitListHandler(svc))
 		visitors := pub.Group("/my-visitors", TokenAuthRequired(codes), MiniprogramBannedBlock(users), miniTrackingMyScopeMiddleware(users.DB, svc.Config.Tenant))
 		visitors.GET("", func(c *gin.Context) {
 			filter, err := trackingFilter(c)
