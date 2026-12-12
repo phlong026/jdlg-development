@@ -20,8 +20,12 @@ var (
 var agentDocumentNoPattern = regexp.MustCompile(`^doc_[0-9a-f]{32}$`)
 var agentDocumentObjectPattern = regexp.MustCompile(`^(?:[A-Za-z0-9_-]+/)*agent/documents/([1-9][0-9]*)/([1-9][0-9]*)/([1-9][0-9]*)/([0-9a-f]{64})\.(pdf|png)$`)
 
-// AgentDocumentMaxPDFBytes bounds a download of one assembled proposal PDF.
-const AgentDocumentMaxPDFBytes = 64 << 20
+const (
+	// AgentDocumentMaxPDFBytes bounds a download of one assembled proposal PDF.
+	AgentDocumentMaxPDFBytes = 64 << 20
+	// AgentDocumentListLimit bounds one conversation snapshot on phone clients.
+	AgentDocumentListLimit = 6
+)
 
 // AgentDocumentInput is the trusted metadata a build_document tool supplies
 // after the PDF and its cover were stored in private object storage.
@@ -202,7 +206,7 @@ func (m *AgentDocumentModel) ListOwned(ctx context.Context, userID, conversation
 	if m == nil || m.DB == nil || userID <= 0 || conversationID <= 0 {
 		return nil, ErrAgentDocumentNotFound
 	}
-	rows, err := m.DB.QueryContext(ctx, "SELECT "+agentDocumentColumns+" FROM agent_documents WHERE user_id=? AND conversation_id=? ORDER BY version_no DESC", userID, conversationID)
+	rows, err := m.DB.QueryContext(ctx, "SELECT "+agentDocumentColumns+" FROM agent_documents WHERE user_id=? AND conversation_id=? ORDER BY version_no DESC LIMIT ?", userID, conversationID, AgentDocumentListLimit)
 	if err != nil {
 		return nil, err
 	}

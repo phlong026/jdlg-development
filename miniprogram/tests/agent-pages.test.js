@@ -21,18 +21,19 @@ function snapshot(n = 1, patch = {}) {
 }
 function harness(kind, extension, overrides = {}, store) {
   const storage = store || new Map([['token', 'token-1'], ['userInfo', { id: 1, token: 'token-1' }]]);
-  const calls = { create: [], cancel: [], list: [], conversation: [], projectContext: [], preferences: [], savePreference: [], deletePreference: [], redirects: [], navigation: [], toasts: [], clipboard: [], patches: [], watchers: [], downloads: [], documents: [] };
+  const calls = { create: [], cancel: [], getRun: [], list: [], conversation: [], projectContext: [], preferences: [], savePreference: [], deletePreference: [], redirects: [], navigation: [], toasts: [], clipboard: [], previews: [], actionSheets: [], patches: [], watchers: [], downloads: [], documents: [] };
   let definition, failWrites = false;
   const wx = {
     getStorageSync(key) { const value = storage.get(key); return value && typeof value === 'object' ? plain(value) : value; },
     setStorageSync(key, value) { if (failWrites) throw new Error('disk full'); storage.set(key, plain(value)); },
     removeStorageSync(key) { storage.delete(key); },
     redirectTo: value => calls.redirects.push(value), navigateTo: value => calls.navigation.push(value), switchTab: value => calls.navigation.push(value),
-    showToast: value => calls.toasts.push(value), setClipboardData: value => calls.clipboard.push(value.data), previewImage() {}, stopPullDownRefresh() {}, pageScrollTo() {},
+    showToast: value => calls.toasts.push(value), setClipboardData: value => calls.clipboard.push(value.data),
+    previewImage(value) { calls.previews.push(value); if (value.success) value.success({}); }, showActionSheet(value) { calls.actionSheets.push(value); }, stopPullDownRefresh() {}, pageScrollTo() {},
   };
   const api = {
     listModels: () => overrides.listModels ? overrides.listModels() : Promise.resolve({ models: [{ model_code: 'model_a', display_name: '模型A' }, { model_code: 'model_b', display_name: '模型B' }], default_model_code: 'model_a' }),
-    getRun: no => Promise.resolve(snapshot(Number(no.slice(-1)))),
+    getRun(no) { calls.getRun.push(no); return overrides.getRun ? overrides.getRun(no) : Promise.resolve(snapshot(Number(no.slice(-1)))); },
     getConversation(no, query) { calls.conversation.push({ no, query: plain(query) }); return overrides.getConversation ? overrides.getConversation(no, query) : Promise.resolve({ runs: [], messages: [], next_cursor: '', has_more: false }); },
     listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
@@ -72,6 +73,8 @@ test('detail markup keeps intent as plain text and allows clarification in the e
   assert.match(source, /placeholder="补充需求或继续修改…"/);
   assert.doesNotMatch(source, /intent\.(message|plan|target|constraints)/);
   assert.doesNotMatch(source, /projectMemory \|\| projectMemoryLoading \|\| projectMemoryError/);
+  assert.equal((source.match(/bindload="previewLoaded"/g) || []).length, 4);
+  assert.equal((source.match(/binderror="previewFailed"/g) || []).length, 5);
 });
 
 function intent(plan = {}, decision = 'execute') {
@@ -485,5 +488,230 @@ for (const extension of ['ts', 'js']) {
     h.page.openDocument({ currentTarget: { dataset: { id: docNo } } });
     assert.equal(h.calls.documents.length, 1);
     assert.equal(h.calls.documents[0].document_no, docNo);
+  });
+
+  test(`${extension}: expired current previews and PDF covers renew each stale URL once without creating work`, async () => {
+    const docNo = 'doc_' + 'a'.repeat(32);
+    let renewal = 1;
+    const h = harness('agentdetail', extension, { getRun: no => {
+      const value = snapshot(1);
+      value.artifacts[0].preview_url = `https://example.invalid/preview-${++renewal}`;
+      value.documents = [{ document_no: docNo, version_no: 1, title: '方案', cover_url: `https://example.invalid/cover-${renewal}` }];
+      return Promise.resolve(value);
+    } });
+    const value = snapshot(1);
+    value.artifacts[0].preview_url = 'https://example.invalid/preview-1';
+    value.documents = [{ document_no: docNo, version_no: 1, title: '方案', cover_url: 'https://example.invalid/cover-1' }];
+    await ready(h, value);
+    const imageFailure = { currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: 'https://example.invalid/preview-1' } } };
+    await h.page.previewFailed(imageFailure);
+    assert.equal(h.page.data.artifacts[0].preview_url, 'https://example.invalid/preview-2');
+    await h.page.previewFailed(imageFailure);
+    assert.equal(h.calls.getRun.length, 1, 'the same broken URL is renewed once');
+    await h.page.previewFailed({ currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: 'https://example.invalid/preview-2' } } });
+    assert.equal(h.page.data.artifacts[0].preview_url, 'https://example.invalid/preview-3');
+    await h.page.previewFailed({ currentTarget: { dataset: { task: run(1), kind: 'document', id: docNo, url: h.page.data.documents[0].cover_url } } });
+    assert.equal(h.page.data.documents[0].cover_url, 'https://example.invalid/cover-4');
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(`${extension}: archived image renewal updates its own turn and retries a failed large preview once`, async () => {
+    const h = harness('agentdetail', extension, { getRun: no => Promise.resolve(snapshot(1, {
+      artifacts: [{ ...snapshot(1).artifacts[0], preview_url: 'https://example.invalid/renewed', thumbnail_url: 'https://example.invalid/renewed-thumb' }],
+    })) });
+    await ready(h);
+    h.page.archiveTurn();
+    h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
+    h.wx.previewImage = value => { h.calls.previews.push(value); if (h.calls.previews.length === 1) value.fail({ errMsg: 'expired' }); else value.success({}); };
+    await h.page.previewTurnArtifact({ currentTarget: { dataset: { task: run(1), id: art(1), url: 'https://example.invalid/preview-old' } } });
+    assert.deepEqual(h.calls.getRun, [run(1)]);
+    assert.equal(h.page.data.turns[0].artifacts[0].preview_url, 'https://example.invalid/renewed');
+    assert.equal(h.calls.previews.length, 2);
+    assert.equal(h.calls.previews[1].current, 'https://example.invalid/renewed');
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(`${extension}: missing previews can recover while late renewal responses cannot cross runs or accounts`, async () => {
+    const pending = deferred();
+    const h = harness('agentdetail', extension, { getRun: () => pending.promise });
+    const value = snapshot(1); value.artifacts[0].preview_url = ''; value.artifacts[0].thumbnail_url = '';
+    await ready(h, value);
+    const renewal = h.page.previewFailed({ currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: '' } } });
+    h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
+    pending.resolve(snapshot(1, { artifacts: [{ ...snapshot(1).artifacts[0], preview_url: 'https://example.invalid/late' }] }));
+    await renewal;
+    assert.equal(h.page._taskNo, run(2));
+    assert.equal(h.page.data.artifacts[0].artifact_id, art(2));
+    assert.notEqual(h.page.data.artifacts[0].preview_url, 'https://example.invalid/late');
+    assert.equal(h.calls.create.length, 0);
+
+    const accountPending = deferred();
+    const switched = harness('agentdetail', extension, { getRun: () => accountPending.promise });
+    await ready(switched, value);
+    const accountRenewal = switched.page.previewFailed({ currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: '' } } });
+    switched.storage.set('token', 'token-2'); switched.storage.set('userInfo', { id: 2, token: 'token-2' }); switched.page.onShow();
+    accountPending.resolve(snapshot(1, { artifacts: [{ ...snapshot(1).artifacts[0], preview_url: 'https://example.invalid/other-account' }] }));
+    await accountRenewal;
+    assert.equal(switched.page.data.artifacts.length, 0);
+    assert.equal(switched.calls.create.length, 0);
+  });
+
+  test(`${extension}: a result with no preview URL renews before opening and keeps the original generation`, async () => {
+    const fresh = snapshot(1); fresh.artifacts[0].preview_url = 'https://example.invalid/recovered';
+    const h = harness('agentdetail', extension, { getRun: () => Promise.resolve(fresh) });
+    const value = snapshot(1); value.artifacts[0].preview_url = ''; value.artifacts[0].thumbnail_url = '';
+    await ready(h, value);
+    h.wx.showActionSheet = options => { h.calls.actionSheets.push(options); options.success({ tapIndex: 0 }); };
+    h.page.openArtifact({ currentTarget: { dataset: { id: art(1) } } });
+    await tick(); await tick();
+    assert.deepEqual(h.calls.getRun, [run(1)]);
+    assert.equal(h.calls.previews[0].current, 'https://example.invalid/recovered');
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(`${extension}: cancelled and stale preview actions do not renew or reopen another run`, async () => {
+    const h = harness('agentdetail', extension); await ready(h);
+    h.page.openArtifact({ currentTarget: { dataset: { id: art(1) } } });
+    const oldSheet = h.calls.actionSheets[0];
+    assert.equal(h.calls.getRun.length, 0, 'closing the action sheet has no side effect');
+    h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
+    oldSheet.success({ tapIndex: 0 }); await tick();
+    assert.equal(h.calls.previews.length, 0);
+    assert.equal(h.calls.getRun.length, 0);
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(`${extension}: a temporarily unavailable renewed URL can be requested again later`, async () => {
+    let available = false;
+    const h = harness('agentdetail', extension, { getRun: () => {
+      const value = snapshot(1); value.artifacts[0].preview_url = available ? 'https://example.invalid/back' : ''; value.artifacts[0].thumbnail_url = '';
+      available = true; return Promise.resolve(value);
+    } });
+    await ready(h);
+    const failure = { currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: 'https://example.invalid/preview-old' } } };
+    await h.page.previewFailed(failure);
+    assert.equal(h.page.data.artifacts[0].preview_url, '');
+    assert.equal(h.calls.toasts.length, 0);
+    await h.page.previewFailed(failure);
+    assert.equal(h.calls.getRun.length, 2);
+    assert.equal(h.page.data.artifacts[0].preview_url, 'https://example.invalid/back');
+  });
+
+  test(`${extension}: automatic preview recovery is bounded until an image actually loads`, async () => {
+    let renewal = 0;
+    const h = harness('agentdetail', extension, { getRun: () => {
+      const value = snapshot(1); value.artifacts[0].preview_url = `https://example.invalid/auto-${++renewal}`; return Promise.resolve(value);
+    } });
+    await ready(h);
+    const fail = url => h.page.previewFailed({ currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url } } });
+    await fail('https://example.invalid/preview-old');
+    await fail('https://example.invalid/auto-1');
+    await fail('https://example.invalid/auto-2');
+    assert.equal(h.calls.getRun.length, 2);
+    assert.equal(h.page.data.artifacts[0].preview_url, '', 'the broken image becomes a retryable placeholder');
+    assert.equal(h.calls.toasts.length, 0, 'background image errors never spam notices');
+
+    const loaded = snapshot(1); loaded.artifacts[0].preview_url = 'https://example.invalid/later-expired';
+    h.deliver(loaded); await tick();
+    h.page.previewLoaded({ currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: loaded.artifacts[0].preview_url } } });
+    await fail('https://example.invalid/later-expired');
+    assert.equal(h.calls.getRun.length, 3, 'a confirmed image load starts a new recovery cycle');
+  });
+
+  test(`${extension}: a manual preview joins automatic renewal and may retry after its automatic budget`, async () => {
+    const pending = deferred();
+    const h = harness('agentdetail', extension, { getRun: () => pending.promise }); await ready(h);
+    const stale = 'https://example.invalid/preview-old';
+    const automatic = h.page.previewFailed({ currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: stale } } });
+    const manual = h.page.renewPreview(run(1), 'artifact', art(1), stale, false);
+    const fresh = snapshot(1); fresh.artifacts[0].preview_url = 'https://example.invalid/joined'; pending.resolve(fresh);
+    assert.equal(await automatic, 'https://example.invalid/joined');
+    assert.equal(await manual, 'https://example.invalid/joined');
+    assert.equal(h.calls.getRun.length, 1);
+
+    h.page._previewFailures.set(`${run(1)}:artifact:${art(1)}`, 2);
+    h.page.markPreviewUnavailable(run(1), 'artifact', art(1));
+    h.overrides.getRun = () => Promise.resolve(snapshot(1, { artifacts: [{ ...snapshot(1).artifacts[0], preview_url: 'https://example.invalid/manual' }] }));
+    await h.page.previewArtifactURL(run(1), art(1), '');
+    assert.equal(h.calls.previews.at(-1).current, 'https://example.invalid/manual');
+    assert.equal(h.calls.getRun.length, 2, 'manual retry is still available after automatic recovery stops');
+  });
+
+  test(`${extension}: a late preview failure never clears a newer snapshot of the same task`, async () => {
+    const pending = deferred();
+    const h = harness('agentdetail', extension, { getRun: () => pending.promise });
+    await ready(h);
+    const old = h.page.data.artifacts[0].preview_url;
+    const renew = h.page.previewFailed({ currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: old } } });
+    const value = snapshot(1);
+    value.artifacts[0].preview_url = 'https://example.invalid/latest';
+    h.deliver(value); await tick();
+    pending.reject(new Error('offline'));
+    await renew;
+    assert.equal(h.page.data.artifacts[0].preview_url, 'https://example.invalid/latest');
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(`${extension}: an obsolete image event arriving after replacement cannot clear new data or retry state`, async () => {
+    const h = harness('agentdetail', extension, { getRun: () => Promise.reject(new Error('offline')) });
+    await ready(h);
+    const old = h.page.data.artifacts[0].preview_url;
+    const value = snapshot(1); value.artifacts[0].preview_url = 'https://example.invalid/new';
+    h.deliver(value); await tick();
+    const key = `${run(1)}:artifact:${art(1)}`;
+    const stale = { currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: old } } };
+    h.page._previewFailures.set(key, 1);
+    await h.page.previewFailed(stale);
+    assert.equal(h.calls.getRun.length, 0);
+    assert.equal(h.page.data.artifacts[0].preview_url, 'https://example.invalid/new');
+    h.page.previewLoaded(stale);
+    assert.equal(h.page._previewFailures.get(key), 1);
+  });
+
+  test(`${extension}: archived thumbnails renew even when the larger preview has a different URL`, async () => {
+    const fresh = snapshot(1); fresh.artifacts[0].thumbnail_url = 'https://example.invalid/new-thumb';
+    const h = harness('agentdetail', extension, { getRun: () => Promise.resolve(fresh) });
+    await ready(h); h.page.archiveTurn(); h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
+    const stale = { currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: 'https://example.invalid/thumb' } } };
+    await h.page.previewFailed(stale);
+    assert.equal(h.page.data.turns[0].artifacts[0].thumbnail_url, fresh.artifacts[0].thumbnail_url);
+    assert.deepEqual(h.calls.getRun, [run(1)]);
+  });
+
+  test(`${extension}: preview cancellation stays silent while real manual failures report once`, async () => {
+    const cancelled = harness('agentdetail', extension); await ready(cancelled);
+    cancelled.wx.previewImage = value => { cancelled.calls.previews.push(value); value.fail({ errMsg: 'previewImage:fail cancel' }); };
+    await cancelled.page.previewArtifactURL(run(1), art(1), 'https://example.invalid/preview-old');
+    assert.equal(cancelled.calls.getRun.length, 0);
+    assert.equal(cancelled.calls.toasts.length, 0);
+
+    const unavailable = harness('agentdetail', extension, { getRun: () => Promise.reject(new Error('offline')) }); await ready(unavailable);
+    await unavailable.page.previewArtifactURL(run(1), art(1), '');
+    assert.equal(unavailable.calls.toasts.length, 1);
+    assert.equal(unavailable.calls.toasts[0].title, '预览暂不可用，请稍后再试');
+
+    const renewed = harness('agentdetail', extension, { getRun: () => Promise.resolve(snapshot(1, {
+      artifacts: [{ ...snapshot(1).artifacts[0], preview_url: 'https://example.invalid/still-broken' }],
+    })) }); await ready(renewed);
+    renewed.wx.previewImage = value => { renewed.calls.previews.push(value); value.fail({ errMsg: 'previewImage:fail load' }); };
+    await renewed.page.previewArtifactURL(run(1), art(1), 'https://example.invalid/preview-old');
+    assert.equal(renewed.calls.getRun.length, 1);
+    assert.equal(renewed.calls.previews.length, 2, 'a renewed link is opened only once');
+    assert.equal(renewed.calls.toasts.length, 1);
+  });
+
+  test(`${extension}: an old renewal failure cannot clear the new run epoch recovery state`, async () => {
+    const oldRequest = deferred(), newRequest = deferred(); let request = 0;
+    const h = harness('agentdetail', extension, { getRun: () => (++request === 1 ? oldRequest.promise : newRequest.promise) }); await ready(h);
+    const failure = { currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(1), url: 'https://example.invalid/preview-old' } } };
+    const oldRenewal = h.page.previewFailed(failure);
+    h.page.startRun(run(1)); h.deliver(snapshot(1)); await tick();
+    const newRenewal = h.page.previewFailed(failure);
+    oldRequest.reject(new Error('old offline')); await oldRenewal;
+    const failedKey = `${run(1)}:artifact:${art(1)}:https://example.invalid/preview-old`;
+    assert.equal(h.page._previewRefreshes.has(failedKey), true);
+    newRequest.resolve(snapshot(1, { artifacts: [{ ...snapshot(1).artifacts[0], preview_url: 'https://example.invalid/current' }] }));
+    await newRenewal;
+    assert.equal(h.page.data.artifacts[0].preview_url, 'https://example.invalid/current');
   });
 }

@@ -8,15 +8,25 @@ import (
 )
 
 type queryDocumentsFixture struct {
-	docs   []model.AgentDocument
-	err    error
-	userID int64
-	convID int64
+	docs     []model.AgentDocument
+	runDoc   *model.AgentDocument
+	err      error
+	findErr  error
+	userID   int64
+	convID   int64
+	findUser int64
+	findConv int64
+	findRun  int64
 }
 
 func (f *queryDocumentsFixture) ListOwned(_ context.Context, userID, conversationID int64) ([]model.AgentDocument, error) {
 	f.userID, f.convID = userID, conversationID
 	return f.docs, f.err
+}
+
+func (f *queryDocumentsFixture) FindByRun(_ context.Context, userID, conversationID, runID int64) (*model.AgentDocument, error) {
+	f.findUser, f.findConv, f.findRun = userID, conversationID, runID
+	return f.runDoc, f.findErr
 }
 
 func TestQueryDocumentViewSignsCoverAndHidesObjectKeys(t *testing.T) {
@@ -49,6 +59,62 @@ func TestDocumentViewRejectsForeignAndUnsigned(t *testing.T) {
 	doc.UserID, doc.ConversationID = 41, 50
 	if _, err := documentView(context.Background(), nil, 41, 50, doc); err == nil {
 		t.Fatal("missing signer accepted")
+	}
+}
+
+func TestDocumentViewsKeepRequestedOldRunWithinSixOwnedDocuments(t *testing.T) {
+	docs := make([]model.AgentDocument, 0, 7)
+	for version := 7; version >= 1; version-- {
+		docs = append(docs, model.AgentDocument{DocumentNo: "doc_" + repeatHex(byte('a'+version)), ConversationID: 50,
+			RunID: int64(version), UserID: 41, VersionNo: uint32(version), Title: "方案册",
+			ObjectKey: "private.pdf", CoverObjectKey: "private.png"})
+	}
+	old := docs[len(docs)-1]
+	store := &queryDocumentsFixture{docs: docs, runDoc: &old}
+	signer := &querySignerFixture{url: "https://private.example.test/signed"}
+	svc := NewQueryService(nil, nil, signer, nil)
+	svc.SetDocuments(store)
+	views := svc.documentViews(context.Background(), 41, 50, old.RunID)
+	if len(views) != 6 || views[0].DocumentNo != old.DocumentNo {
+		t.Fatalf("old run not retained in bounded list: %+v", views)
+	}
+	seen := map[string]bool{}
+	for _, view := range views {
+		if seen[view.DocumentNo] || view.DownloadURL == "" {
+			t.Fatalf("duplicate or undownloadable document: %+v", view)
+		}
+		seen[view.DocumentNo] = true
+	}
+	if store.userID != 41 || store.convID != 50 || store.findUser != 41 || store.findConv != 50 || store.findRun != old.RunID {
+		t.Fatalf("ownership filters lost: %+v", store)
+	}
+}
+
+func TestDocumentViewsNeverExposeForeignRequestedRun(t *testing.T) {
+	recent := model.AgentDocument{DocumentNo: "doc_" + repeatHex('a'), ConversationID: 50, RunID: 7, UserID: 41,
+		VersionNo: 7, Title: "新版", ObjectKey: "private.pdf", CoverObjectKey: "private.png"}
+	foreign := recent
+	foreign.DocumentNo, foreign.UserID, foreign.RunID = "doc_"+repeatHex('b'), 99, 1
+	store := &queryDocumentsFixture{docs: []model.AgentDocument{recent, recent, recent, recent, recent, recent}, runDoc: &foreign}
+	svc := NewQueryService(nil, nil, &querySignerFixture{url: "https://private.example.test/signed"}, nil)
+	svc.SetDocuments(store)
+	views := svc.documentViews(context.Background(), 41, 50, 1)
+	if len(views) != 1 || views[0].DocumentNo != recent.DocumentNo || store.findRun != 1 {
+		t.Fatalf("foreign requested run affected owned list: %+v", views)
+	}
+}
+
+func TestDocumentViewsRetainOriginalWhenRecentListIsUnavailable(t *testing.T) {
+	doc := model.AgentDocument{DocumentNo: "doc_" + repeatHex('a'), ConversationID: 50, RunID: 1, UserID: 41,
+		VersionNo: 1, Title: "原稿", ObjectKey: "private.pdf", CoverObjectKey: "private.png"}
+	store := &queryDocumentsFixture{err: ErrQueryUnavailable, runDoc: &doc}
+	svc := NewQueryService(nil, nil, &querySignerFixture{url: "https://private.example.test/signed"}, nil)
+	svc.SetDocuments(store)
+	if views := svc.documentViews(context.Background(), 41, 50, 1); len(views) != 1 || views[0].DocumentNo != doc.DocumentNo {
+		t.Fatalf("lost original during recent list failure: %+v", views)
+	}
+	if views := svc.documentViews(context.Background(), 41, 50, 2); len(views) != 0 {
+		t.Fatalf("another run was mistaken for the original: %+v", views)
 	}
 }
 

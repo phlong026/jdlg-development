@@ -29,15 +29,15 @@
           </view>
           <rich-text wx:if="{{item.answerHtml}}" class="msg-body" nodes="{{item.answerHtml}}" selectable="{{true}}" />
           <view wx:if="{{item.artifacts.length}}" class="attach-grid">
-            <view class="attach-cell" wx:for="{{item.artifacts}}" wx:for-item="art" wx:key="artifact_id" data-url="{{art.preview_url || art.thumbnail_url}}" bindtap="previewTurnArtifact">
-              <image wx:if="{{art.thumbnail_url}}" src="{{art.thumbnail_url}}" mode="aspectFill" />
+            <view class="attach-cell" wx:for="{{item.artifacts}}" wx:for-item="art" wx:key="artifact_id" data-task="{{item.taskNo}}" data-id="{{art.artifact_id}}" data-url="{{art.preview_url || art.thumbnail_url}}" bindtap="previewTurnArtifact">
+              <image wx:if="{{art.thumbnail_url}}" src="{{art.thumbnail_url}}" mode="aspectFill" data-task="{{item.taskNo}}" data-kind="artifact" data-id="{{art.artifact_id}}" data-url="{{art.thumbnail_url}}" bindload="previewLoaded" binderror="previewFailed" />
               <view wx:else class="attach-empty">无预览</view>
               <text wx:if="{{art.version_no}}" class="attach-badge">v{{art.version_no}}</text>
             </view>
           </view>
           <view wx:if="{{item.documents.length}}" class="doc-list">
             <view class="doc-row" wx:for="{{item.documents}}" wx:for-item="doc" wx:key="document_no" data-id="{{doc.document_no}}" data-task="{{item.taskNo}}" bindtap="openTurnDocument">
-              <image wx:if="{{doc.cover_url}}" class="doc-cover" src="{{doc.cover_url}}" mode="aspectFill" />
+              <image wx:if="{{doc.cover_url}}" class="doc-cover" src="{{doc.cover_url}}" mode="aspectFill" data-task="{{item.taskNo}}" data-kind="document" data-id="{{doc.document_no}}" data-url="{{doc.cover_url}}" bindload="previewLoaded" binderror="previewFailed" />
               <text class="doc-icon">PDF</text>
               <text class="doc-name">{{doc.title}}</text>
               <text class="doc-ver">v{{doc.version_no}}</text>
@@ -106,7 +106,7 @@
           <!-- 附件：生成过程中就出现在对话里 -->
           <view wx:if="{{artifacts.length}}" class="attach-grid">
             <view class="attach-cell" wx:for="{{artifacts}}" wx:key="artifact_id" data-id="{{item.artifact_id}}" bindtap="openArtifact">
-              <image wx:if="{{item.preview_url}}" src="{{item.preview_url}}" mode="aspectFill" data-id="{{item.artifact_id}}" binderror="previewFailed" />
+              <image wx:if="{{item.preview_url}}" src="{{item.preview_url}}" mode="aspectFill" data-task="{{item.task_no}}" data-kind="artifact" data-id="{{item.artifact_id}}" data-url="{{item.preview_url}}" bindload="previewLoaded" binderror="previewFailed" />
               <view wx:else class="attach-empty"><text>预览暂不可用</text></view>
               <text class="attach-badge">v{{item.version_no}}</text>
             </view>
@@ -116,7 +116,7 @@
           <view wx:if="{{documents.length}}" class="doc-list">
             <view class="doc-row" wx:for="{{documents}}" wx:key="document_no" data-id="{{item.document_no}}" bindtap="openDocument">
               <text class="doc-icon">PDF</text>
-              <image wx:if="{{item.cover_url}}" class="doc-cover" src="{{item.cover_url}}" mode="aspectFill" />
+              <image wx:if="{{item.cover_url}}" class="doc-cover" src="{{item.cover_url}}" mode="aspectFill" data-task="{{item.task_no}}" data-kind="document" data-id="{{item.document_no}}" data-url="{{item.cover_url}}" bindload="previewLoaded" binderror="previewFailed" />
               <text class="doc-name">{{item.title}}</text>
             </view>
           </view>

@@ -106,9 +106,35 @@ func TestAgentDocumentMySQLRegisterVersionAndOwnership(t *testing.T) {
 	if err != nil || v2.VersionNo != 2 || v2.ParentDocumentNo != doc.DocumentNo || v2.DocumentNo == doc.DocumentNo {
 		t.Fatalf("second version: %+v %v", v2, err)
 	}
+	latest, latestRunID := v2, second.RunID
+	for version := 3; version <= 7; version++ {
+		agentRunFixtureComplete(t, db, latestRunID)
+		versionSpec := agentRunFixtureSpec(1)
+		versionSpec.Request.RequestedConversationNo = conversationNo
+		nextRun := agentRunFixtureCreate(t, NewAgentRunModel(db), versionSpec)
+		owner := "document-version-" + strconv.Itoa(version)
+		if _, err := db.Exec("UPDATE agent_runs SET status='executing_tool',lease_owner=?,lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 90 SECOND WHERE id=?", owner, nextRun.Run.ID); err != nil {
+			t.Fatal(err)
+		}
+		step := agentDrawFixtureStep(t, db, AIDrawAgentGuard{RunID: nextRun.Run.ID, ConversationID: g.ConversationID, LeaseOwner: owner}, 1)
+		input := documentFixture(t, byte('a'+version-1), version)
+		input.RunID, input.ConversationID, input.LeaseOwner, input.ParentDocumentNo = step.RunID, step.ConversationID, step.LeaseOwner, latest.DocumentNo
+		latest, err = m.Ensure(ctx, input)
+		if err != nil || latest.VersionNo != uint32(version) {
+			t.Fatalf("version %d: %+v %v", version, latest, err)
+		}
+		latestRunID = step.RunID
+	}
 	list, err := m.ListOwned(ctx, 1, g.ConversationID)
-	if err != nil || len(list) != 2 || list[0].VersionNo != 2 || list[1].DocumentNo != doc.DocumentNo {
+	if err != nil || len(list) != 6 || list[0].VersionNo != 7 || list[5].VersionNo != 2 {
 		t.Fatalf("version history: %+v %v", list, err)
+	}
+	old, err := m.FindByRun(ctx, 1, g.ConversationID, runID)
+	if err != nil || old.DocumentNo != doc.DocumentNo || old.VersionNo != 1 {
+		t.Fatalf("old run receipt: %+v %v", old, err)
+	}
+	if _, err := m.FindByRun(ctx, 2, g.ConversationID, runID); !errors.Is(err, ErrAgentDocumentNotFound) {
+		t.Fatalf("cross-user run receipt: %v", err)
 	}
 	// A different user/conversation cannot read or write these documents.
 	if _, err := m.GetOwned(ctx, 2, g.ConversationID, doc.DocumentNo); !errors.Is(err, ErrAgentDocumentNotFound) {

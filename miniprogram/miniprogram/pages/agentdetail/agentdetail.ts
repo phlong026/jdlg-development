@@ -6,7 +6,7 @@ const { createAgentDownload } = require('../../utils/agent-download');
 const { createAgentDocumentViewer } = require('../../utils/agent-document');
 const { formatNoteTime } = require('../../utils/note-time');
 const { renderMarkdown, markdownToPlain } = require('../../utils/agent-markdown');
-const RUN = /^run_[0-9a-f]{32}$/, CONV = /^conv_[0-9a-f]{32}$/, ART = /^art_[0-9a-f]{32}$/, ATT = /^att_[0-9a-f]{32}$/;
+const RUN = /^run_[0-9a-f]{32}$/, CONV = /^conv_[0-9a-f]{32}$/, ART = /^art_[0-9a-f]{32}$/, ATT = /^att_[0-9a-f]{32}$/, DOC = /^doc_[0-9a-f]{32}$/;
 const labels = { queued: '等待执行', validating: '正在校验资料', preparing_files: '正在读取资料', understanding: '正在理解需求', waiting_tool: '正在准备绘图', executing_tool: '正在处理绘图', waiting_child_task: '效果图生成中', finalizing: '正在整理结果', retry_waiting: '稍后继续处理', cancel_requested: '正在取消', completed: '已完成', failed: '任务未完成', cancelled: '已取消' };
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
 const validURL = value => typeof value === 'string' && /^https:\/\//.test(value) && value.length <= 8192;
@@ -141,9 +141,9 @@ Page({
     this._intentTaskNo = taskNo; this._preserveIntent = preserveIntent;
     this.stopWork(); this._visible = true; this._taskNo = taskNo;
     const epoch = this._epoch;
-    this._snapshot = null; this._previewRefreshes = new Set(); this._restoredKey = '';
+    this._snapshot = null; this._previewRefreshes = new Set(); this._previewRequests = new Map(); this._previewFailures = new Map(); this._restoredKey = '';
     if (!preserveIntent) { this._modelChosen = false; this._chosenModelCode = ''; }
-    this.setData({ loading: true, error: '', hasSnapshot: false, answerChunks: [], answerExpanded: false, artifacts: [], attachments: [], steps: [],
+    this.setData({ loading: true, error: '', hasSnapshot: false, answerChunks: [], answerExpanded: false, artifacts: [], documents: [], attachments: [], steps: [],
       sourceArtifact: null, intentSummary: '', intentNotice: '', historyOpen: false, taskError: '', submitError: '' });
     if (!preserveIntent) this.setData({ selectedSource: null, selectedAttachmentIDs: [], intentAttachments: [], draft: '', draftCount: 0 });
     this._download = createAgentDownload({ isCurrent: () => this.current(epoch), onState: patch => this.setData(patch), onSaved: () => wx.showToast({ title: '原图已保存', icon: 'success' }) });
@@ -194,7 +194,6 @@ Page({
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
     const artifacts = (snapshot.artifacts || []).map(item => this.artifactView(item));
     const intent = intentView(snapshot.intent, snapshot.status);
-    const DOC = /^doc_[0-9a-f]{32}$/;
     const documents = (snapshot.documents || []).filter(item => item && DOC.test(item.document_no)).map(item => ({
       document_no: item.document_no, version_no: item.version_no, title: typeof item.title === 'string' && item.title.length <= 128 ? item.title : '设计方案',
       cover_url: validURL(item.cover_url) ? item.cover_url : '', cover_unavailable: item.cover_unavailable === true,
@@ -317,15 +316,15 @@ Page({
     const id = event.currentTarget.dataset.id;
     const item = this.data.artifacts.find(value => value && value.artifact_id === id);
     if (!item || !this.current()) return;
+    const taskNo = this._taskNo, epoch = this._epoch;
     const actions = [];
-    if (item.preview_url) actions.push('查看大图');
+    actions.push('查看大图');
     actions.push('保存原图');
     if (this.data.canContinue && !this.data.pendingSubmission && !this.data.submitting) actions.push('基于此图修改');
-    if (actions.length === 1) { this.saveOriginal({ currentTarget: { dataset: { id } } }); return; }
     wx.showActionSheet({ itemList: actions, success: result => {
-      if (!this.current()) return;
+      if (!this.current(epoch) || this._taskNo !== taskNo) return;
       const label = actions[result.tapIndex];
-      if (label === '查看大图') wx.previewImage({ current: item.preview_url, urls: [item.preview_url] });
+      if (label === '查看大图') this.previewArtifactURL(taskNo, item.artifact_id, item.preview_url);
       else if (label === '保存原图') this.saveOriginal({ currentTarget: { dataset: { id } } });
       else if (label === '基于此图修改') this.selectSource({ currentTarget: { dataset: { id } } });
     } });
@@ -510,20 +509,129 @@ Page({
     catch (error) { if (this.current(epoch)) this.setData({ error: error.message || '取消请求未能确认，请刷新任务状态' }); }
     finally { if (this.current(epoch)) this.setData({ cancelling: false }); }
   },
+  previewURLFor(taskNo, kind, id, displayed = false) {
+    const archived = taskNo !== this._taskNo;
+    const turn = archived ? this.data.turns.find(value => value.taskNo === taskNo) : this.data;
+    const items = turn && (kind === 'document' ? turn.documents : turn.artifacts);
+    const item = items && items.find(value => value && value[kind === 'document' ? 'document_no' : 'artifact_id'] === id);
+    if (!item) return '';
+    if (kind === 'document') return item.cover_url;
+    if (displayed && archived) return item.thumbnail_url;
+    return item.preview_url || item.thumbnail_url;
+  },
+  updatePreview(taskNo, kind, id, url, thumb) {
+    if (!this.current()) return;
+    const field = kind === 'document' ? 'documents' : 'artifacts';
+    const idKey = kind === 'document' ? 'document_no' : 'artifact_id';
+    const urls = kind === 'document' ? { cover_url: url } : { preview_url: url, thumbnail_url: thumb || url };
+    const update = items => items.map(item => item && item[idKey] === id ? Object.assign({}, item, urls) : item);
+    const patch = {};
+    if (taskNo === this._taskNo) patch[field] = update(this.data[field]);
+    if (this.data.turns.some(turn => turn.taskNo === taskNo)) {
+      patch.turns = this.data.turns.map(turn => turn.taskNo === taskNo
+        ? Object.assign({}, turn, { [field]: update(turn[field]) }) : turn);
+    }
+    if (Object.keys(patch).length) this.setData(patch);
+  },
+  markPreviewUnavailable(taskNo, kind, id) { this.updatePreview(taskNo, kind, id, '', ''); },
+  previewLoaded(event) {
+    const data = event.currentTarget.dataset, taskNo = String(data.task || this._taskNo || ''), kind = String(data.kind || 'artifact'), id = String(data.id || '');
+    if (!this.current() || !data.url || data.url !== this.previewURLFor(taskNo, kind, id, !data.full)) return;
+    const targetKey = taskNo + ':' + kind + ':' + id;
+    this._previewFailures.delete(targetKey);
+    for (const key of this._previewRefreshes) if (key.startsWith(targetKey + ':')) this._previewRefreshes.delete(key);
+  },
+  async renewPreview(taskNo, kind, id, staleURL, automatic = false) {
+    taskNo = String(taskNo || ''); id = String(id || ''); staleURL = String(staleURL || '');
+    if (!this.current() || !RUN.test(taskNo) || !['artifact', 'document'].includes(kind)
+      || (kind === 'artifact' ? !ART.test(id) : !DOC.test(id))) return '';
+    const targetKey = taskNo + ':' + kind + ':' + id, failedKey = targetKey + ':' + staleURL;
+    const refreshes = this._previewRefreshes, requests = this._previewRequests, failures = this._previewFailures;
+    const active = requests.get(targetKey);
+    if (active) return active;
+    const epoch = this._epoch, account = this._identity, conversationID = this._conversationID;
+    const validContext = () => this.current(epoch) && this.sameAccount(account) && this._conversationID === conversationID;
+    const initialURL = this.previewURLFor(taskNo, kind, id);
+    const displayed = this.previewURLFor(taskNo, kind, id, true);
+    if (automatic) {
+      // A detached image may emit an error after a newer signed URL is visible.
+      if (displayed && staleURL !== displayed) return initialURL;
+      if (refreshes.has(failedKey)) return initialURL;
+      if ((failures.get(targetKey) || 0) >= 2) { this.markPreviewUnavailable(taskNo, kind, id); return ''; }
+      failures.set(targetKey, (failures.get(targetKey) || 0) + 1);
+    }
+    if (refreshes.size >= 64) refreshes.clear();
+    refreshes.add(failedKey);
+    // A stream snapshot may already have replaced this URL while getRun was pending.
+    const unchanged = () => validContext() && this.previewURLFor(taskNo, kind, id) === initialURL
+      && this.previewURLFor(taskNo, kind, id, true) === displayed;
+    const unavailable = () => {
+      refreshes.delete(failedKey);
+      if (automatic && unchanged()) this.markPreviewUnavailable(taskNo, kind, id);
+      return '';
+    };
+    const request = (async () => {
+      try {
+        const snapshot = await api.getRun(taskNo);
+        if (!unchanged()) return validContext() ? this.previewURLFor(taskNo, kind, id) : '';
+        if (!snapshot || snapshot.task_no !== taskNo || snapshot.conversation_id !== conversationID
+          || !Array.isArray(snapshot.artifacts) || snapshot.artifacts.length > 3
+          || (snapshot.documents !== undefined && (!Array.isArray(snapshot.documents) || snapshot.documents.length > 6))) return unavailable();
+        const item = kind === 'document'
+          ? (snapshot.documents || []).find(value => value && value.document_no === id)
+          : snapshot.artifacts.find(value => value && value.artifact_id === id);
+        if (!item) return unavailable();
+        const url = kind === 'document' ? item.cover_url : item.preview_url;
+        const thumb = kind === 'artifact' && validURL(item.thumbnail_url) ? item.thumbnail_url : '';
+        const fresh = validURL(url) ? url : thumb;
+        const thumbnail = thumb === staleURL ? fresh : (thumb || fresh);
+        const nextDisplay = kind === 'artifact' && taskNo !== this._taskNo ? thumbnail : fresh;
+        if (!fresh || (automatic && nextDisplay === staleURL)) return unavailable();
+        this.updatePreview(taskNo, kind, id, fresh, thumbnail);
+        return fresh;
+      } catch (_) {
+        return unavailable();
+      }
+    })();
+    requests.set(targetKey, request);
+    try { return await request; }
+    finally { if (requests.get(targetKey) === request) requests.delete(targetKey); }
+  },
+  previewUnavailable() { if (this.current()) wx.showToast({ title: '预览暂不可用，请稍后再试', icon: 'none' }); },
+  async previewArtifactURL(taskNo, id, url) {
+    if (!this.current()) return;
+    const epoch = this._epoch, account = this._identity, conversationID = this._conversationID;
+    const active = () => this.current(epoch) && this.sameAccount(account) && this._conversationID === conversationID;
+    const open = current => new Promise(resolve => wx.previewImage({ current, urls: [current], success: () => resolve('opened'),
+      fail: error => resolve(/cancel/i.test(String(error && error.errMsg || '')) ? 'cancelled' : 'failed') }));
+    let current = String(url || '');
+    if (!current) current = await this.renewPreview(taskNo, 'artifact', id, current, false);
+    if (!active()) return;
+    if (!current) { this.previewUnavailable(); return; }
+    const first = await open(current);
+    if (!active() || first === 'cancelled') return;
+    if (first === 'opened') { this.previewLoaded({ currentTarget: { dataset: { task: taskNo, kind: 'artifact', id, url: current, full: true } } }); return; }
+    const fresh = await this.renewPreview(taskNo, 'artifact', id, current, false);
+    if (!active()) return;
+    if (!fresh || fresh === current) { this.previewUnavailable(); return; }
+    const second = await open(fresh);
+    if (!active() || second === 'cancelled') return;
+    if (second === 'opened') this.previewLoaded({ currentTarget: { dataset: { task: taskNo, kind: 'artifact', id, url: fresh, full: true } } });
+    else this.previewUnavailable();
+  },
   previewArtifact(event) {
     const id = event.currentTarget.dataset.id;
     const item = [...this.data.artifacts, this.data.sourceArtifact].find(value => value && value.artifact_id === id);
-    if (item && item.preview_url && this.current()) wx.previewImage({ current: item.preview_url, urls: [item.preview_url] });
+    if (item && this.current()) return this.previewArtifactURL(item.task_no || this._taskNo, id, item.preview_url);
   },
   previewTurnArtifact(event) {
-    const url = event.currentTarget.dataset.url;
-    if (url && this.current()) wx.previewImage({ current: url, urls: [url] });
+    const data = event.currentTarget.dataset;
+    if (this.current()) return this.previewArtifactURL(String(data.task || ''), String(data.id || ''), String(data.url || ''));
   },
   previewAttachment(event) { const item = this.data.attachments.find(value => value.attachment_id === event.currentTarget.dataset.id); if (item && item.file_kind === 'image' && item.preview_url && this.current()) wx.previewImage({ current: item.preview_url, urls: [item.preview_url] }); },
   previewFailed(event) {
-    const id = String(event.currentTarget.dataset.id || '');
-    if (!this.current() || !id || this._previewRefreshes.has(id)) return;
-    this._previewRefreshes.add(id); this.refreshTask();
+    const data = event.currentTarget.dataset;
+    return this.renewPreview(String(data.task || this._taskNo || ''), String(data.kind || 'artifact'), String(data.id || ''), String(data.url || ''), true);
   },
   saveOriginal(event) { const item = this.data.artifacts.find(value => value.artifact_id === event.currentTarget.dataset.id); if (item && this._download) return this._download.save(item); },
   authorizeDownload(event) { if (this._download) return this._download.authorizePhone(event.detail && event.detail.code || ''); },

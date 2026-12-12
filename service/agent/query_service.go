@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"log"
 	"net/url"
 	"path"
 	"regexp"
@@ -15,10 +16,11 @@ import (
 	"service/model"
 )
 
-// DocumentStore lists a conversation's assembled documents. It is optional
-// so existing QueryService construction keeps working before M3 is wired.
+// DocumentStore reads a conversation's recent documents and the immutable
+// document published by one run. It is optional before M3 is wired.
 type DocumentStore interface {
 	ListOwned(context.Context, int64, int64) ([]model.AgentDocument, error)
+	FindByRun(context.Context, int64, int64, int64) (*model.AgentDocument, error)
 }
 
 type QueryService struct {
@@ -251,20 +253,51 @@ func (s *QueryService) artifact(ctx context.Context, userID, conversationID, run
 // documentViews lists the conversation's assembled documents. A missing
 // document store or a store error leaves the rest of the snapshot readable:
 // documents are additive and the schema may not be migrated yet.
-func (s *QueryService) documentViews(ctx context.Context, userID, conversationID int64) []QueryDocumentView {
+func (s *QueryService) documentViews(ctx context.Context, userID, conversationID, runID int64) []QueryDocumentView {
 	if s == nil || s.documents == nil || userID <= 0 || conversationID <= 0 {
 		return nil
 	}
 	docs, err := s.documents.ListOwned(ctx, userID, conversationID)
 	if err != nil {
-		return nil
+		log.Printf("[甲第助手] 查询近期方案册失败 type=%T", err)
+		docs = nil
 	}
-	out := make([]QueryDocumentView, 0, len(docs))
-	for _, doc := range docs {
+	if len(docs) > model.AgentDocumentListLimit {
+		docs = docs[:model.AgentDocumentListLimit]
+	}
+	out := make([]QueryDocumentView, 0, model.AgentDocumentListLimit)
+	seen := map[string]bool{}
+	appendDocument := func(doc model.AgentDocument) {
+		if len(out) >= model.AgentDocumentListLimit || seen[doc.DocumentNo] {
+			return
+		}
 		view, err := documentView(ctx, s.artifacts, userID, conversationID, doc)
 		if err == nil {
 			out = append(out, view)
+			seen[doc.DocumentNo] = true
 		}
+	}
+	// A snapshot opened by its original task keeps that task's immutable
+	// publication visible even after newer versions push it out of the recent
+	// six. FindByRun applies the same user and conversation ownership filters.
+	if runID > 0 {
+		for _, doc := range docs {
+			if doc.RunID == runID {
+				appendDocument(doc)
+				break
+			}
+		}
+		if len(out) == 0 && (err != nil || len(docs) == model.AgentDocumentListLimit) {
+			doc, findErr := s.documents.FindByRun(ctx, userID, conversationID, runID)
+			if findErr != nil && !errors.Is(findErr, model.ErrAgentDocumentNotFound) {
+				log.Printf("[甲第助手] 按原任务查询方案册失败 type=%T", findErr)
+			} else if findErr == nil && doc != nil && doc.RunID == runID {
+				appendDocument(*doc)
+			}
+		}
+	}
+	for _, doc := range docs {
+		appendDocument(doc)
 	}
 	return out
 }
@@ -362,7 +395,7 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 	} else if record.SourceArtifact != nil {
 		return RunSnapshotView{}, ErrQueryUnavailable
 	}
-	result.Documents = s.documentViews(ctx, userID, record.Run.ConversationID)
+	result.Documents = s.documentViews(ctx, userID, record.Run.ConversationID, record.Run.ID)
 	return result, nil
 }
 
@@ -499,7 +532,7 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 		}
 		result.Artifacts = append(result.Artifacts, value)
 	}
-	result.Documents = s.documentViews(ctx, userID, record.Conversation.ID)
+	result.Documents = s.documentViews(ctx, userID, record.Conversation.ID, 0)
 	return result, nil
 }
 
