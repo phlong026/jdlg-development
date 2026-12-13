@@ -89,19 +89,35 @@ func TestChapterPublicationKeepsSelectedHierarchySnapshot(t *testing.T) {
 	if err != nil || len(draft.Items) != 1 || draft.Items[0].ContentID != rootWork.ID {
 		t.Fatalf("book publication changed the current-level draft: %#v %v", draft.Items, err)
 	}
-	copy, err := svc.CopyPublishedProjectCollection(ctx, scope, root.ID, book.Version, ProjectCollectionCopyInput{Owner: root.Owner, IdempotencyKey: "book-copy-draft"})
-	if err != nil || len(copy.Items) != 2 {
-		t.Fatalf("copy duplicated identical positions: %#v %v", copy.Items, err)
-	}
-
 	edit := collectionInput(scope.Owners[0], "", excluded, living)
-	edit.Title, edit.ExpectedRevision = "新风格名称", grandchild.Revision
+	edit.Title, edit.ExpectedRevision, edit.ParentID = "新风格名称", grandchild.Revision, &root.ID
 	if _, err := svc.SaveProjectCollection(ctx, scope, grandchild.ID, edit); err != nil {
 		t.Fatal(err)
 	}
 	read, err := svc.ReadPublishedProjectCollection(ctx, root.ID, book.Version)
 	if err != nil || !reflect.DeepEqual(read.Chapters, wantChapters) || read.Items[0].ContentID != living.ID {
 		t.Fatalf("saved chapter edits changed the old book: %#v %v", read, err)
+	}
+	// The published order puts the child before its parent. Moving and renaming
+	// it afterwards must not change the directory that another designer copies.
+	reader := scope
+	reader.Actor++
+	reader.Owners = []string{"book-reader"}
+	input := ProjectCollectionCopyInput{Owner: reader.Owners[0], IdempotencyKey: "book-copy-draft"}
+	copied, err := svc.CopyPublishedProjectCollection(ctx, reader, root.ID, book.Version, input)
+	if err != nil || len(copied.Items) != 0 || copied.ChildCount != 1 || copied.TotalCount != 2 {
+		t.Fatalf("chapter copy: child=%d direct=%d total=%d err=%v", copied.ChildCount, len(copied.Items), copied.TotalCount, err)
+	}
+	replay, err := svc.CopyPublishedProjectCollection(ctx, reader, root.ID, book.Version, input)
+	if err != nil || replay.ID != copied.ID || replay.ChildCount != 1 || replay.TotalCount != 2 {
+		t.Fatalf("chapter replay: %+v err=%v", replay, err)
+	}
+	mine := copiedCollectionsByTitle(t, svc, reader, 3)
+	parent, nested := mine[first.Title], mine[grandchild.Title]
+	if parent.ParentID != copied.ID || nested.ParentID != parent.ID || len(parent.Items) != 1 ||
+		parent.Items[0].ContentID != exterior.ID || len(nested.Items) != 2 || nested.Items[0].ContentID != living.ID ||
+		nested.Items[1].ContentID != exterior.ID || !nested.Items[1].Copied || !nested.Items[1].Available {
+		t.Fatalf("copied unexpected chapters or works: %+v", mine)
 	}
 	old, err := svc.ReadPublishedProjectCollection(ctx, root.ID, legacy.Version)
 	if err != nil || old.Layout != "" || len(old.Items) != 1 || old.Items[0].ContentID != rootWork.ID {
@@ -226,10 +242,69 @@ func TestChapterPublicationHidesWithdrawnChapterAfterRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkHidden()
+	reader := scope
+	reader.Actor++
+	reader.Owners = []string{"book-survivor"}
+	copy, err := svc.CopyPublishedProjectCollection(ctx, reader, root.ID, book.Version, ProjectCollectionCopyInput{
+		Owner: reader.Owners[0], IdempotencyKey: "book-copy-survivor",
+	})
+	if err != nil || copy.ChildCount != 1 || len(copy.Items) != 0 {
+		t.Fatalf("copy after withdrawal: %+v err=%v", copy, err)
+	}
+	survivor := copiedCollectionsByTitle(t, svc, reader, 2)[second.Title]
+	if survivor.ParentID != copy.ID || len(survivor.Items) != 1 || survivor.Items[0].ContentID != secondWork.ID {
+		t.Fatalf("wrong surviving chapter: %+v", survivor)
+	}
 	restored, err := svc.RestoreProjectCollection(ctx, scope, first.ID, withdrawn.Revision, "book-chapter-restore")
 	if err != nil {
 		t.Fatal(err)
 	}
 	publishCollectionLevel(t, svc, scope, restored, "book-first-new-card")
 	checkHidden()
+}
+
+func TestCopyLegacyChaptersUsesOnlyPublishedCategories(t *testing.T) {
+	s, author, peer, _, _ := collectionTeamFixture(t)
+	ctx := t.Context()
+	work := publishNativeReferenceContent(t, s, author, "案例", "legacy-tree-work")
+	root := createCollectionChapter(t, s, author, "", "历史合集", "legacy-tree-root")
+	parent := createCollectionChapter(t, s, author, root.ID, "建筑", "legacy-tree-a", work)
+	child := createCollectionChapter(t, s, author, parent.ID, "外立面", "legacy-tree-b", work)
+	preview, err := s.PreviewProjectCollectionChapters(ctx, author, root.ID, root.Revision, []string{child.ID, parent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := s.PublishProjectCollectionChapters(ctx, author, root.ID, root.Revision, preview.PreviewToken, "legacy-tree-publish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Old snapshots recorded the selected chapter IDs and revisions only.
+	if err := s.transaction(ctx, func(r Repository) error {
+		row, err := r.Get(projectCollectionVersionKind, projectCollectionVersionKey(root.ID, book.Version))
+		if err != nil {
+			return err
+		}
+		var stored publishedProjectCollectionStored
+		if err := json.Unmarshal(row.Payload, &stored); err != nil {
+			return err
+		}
+		for i, src := range stored.ChapterSources {
+			stored.ChapterSources[i] = projectCollectionChapterSource{ID: src.ID, Revision: src.Revision}
+		}
+		row.Payload = marshal(stored)
+		return r.Put(row)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := s.CopyPublishedProjectCollection(ctx, peer, root.ID, book.Version, ProjectCollectionCopyInput{
+		Owner: peer.Owners[0], IdempotencyKey: "legacy-tree-copy",
+	})
+	if err != nil || copied.ChildCount != 2 || copied.TotalCount != 1 || len(copied.Items) != 0 {
+		t.Fatalf("legacy copy: %+v err=%v", copied, err)
+	}
+	mine := copiedCollectionsByTitle(t, s, peer, 3)
+	a, b := mine[parent.Title], mine[child.Title]
+	if a.ParentID != copied.ID || b.ParentID != copied.ID || b.SortOrder <= a.SortOrder || len(a.Items) != 1 || len(b.Items) != 1 {
+		t.Fatalf("legacy chapters must retain published order and membership: %+v", mine)
+	}
 }

@@ -1,10 +1,10 @@
 # 公开项目合集服务边界与接口
 
-更新日期：2026-12-04。本文记录组织内公开合集与成员筛选、原目录恢复、单篇归类及团队共享阅读的后端契约。[合集、批量整理与标签扩展](collection-tags-20261128/README.md)
+2026-12-13 更新。本文记录组织内公开合集与成员筛选、原目录恢复、单篇归类及团队共享阅读的后端契约。[合集、批量整理与标签扩展](collection-tags-20261128/README.md)
 
 ## 1. 数据和权限边界
 
-- 合集只保存同一 `owner_id` 范围下的有序 `(content_id, content_version)` 引用，不复制原作品正文和媒体。
+- 合集保存有序的 `(content_id, content_version)` 引用。手动新增作品须与合集同归属。复制时仅由服务端核验并记录跨归属的固定版本来源，不复制原作品正文和媒体。
 - 合集的管理者是创建它的当前账号。读取、修改、预览、发布、撤回和删除同时检查账号及 `owner_id` 范围。
 - 管理权和公开展示权分开。管理端使用 `Scope.Manage` 及归属授权；已发布读取不依赖创建者当前的编辑权，但每次都重新检查合集状态及每个原作品的当前公开可用性。
 - 管理端允许同归属的私有文档以 `content_version: 0` 加入合集，管理结果用 `type: "document"` 标识，零版本字段可能省略。文档来源是当前工作台条目，文档预览仍要求原有的工作台授权。
@@ -40,7 +40,8 @@
 | `TeamProjectCollectionItemCoverSource` | 为团队目录生成单篇封面 | 每次重新校验目录、笔记版本与媒体归属，仅供服务端生成图片 |
 | `TeamProjectCollectionItemMedia` | 读取团队正文的图片或视频 | 只接受正文实际引用且归属一致的图片/视频；不返回通用私有存储地址 |
 | `TeamNoteInteractions`、`AddTeamNoteComment`、`DeleteTeamNoteComment`、`SetTeamNoteLike`、`SetTeamNoteFavorite` | 读取及修改团队笔记互动 | 每次校验当前团队授权和实际目录版本。互动按绑定组织、母合集、笔记和版本保存 |
-| `CopyTeamProjectCollection` | 将团队合集复制为调用者的独立草稿 | 沿用 `CopyPublishedProjectCollection` 的固定版本语义；团队开关、原稿和媒体不随复制转移 |
+| `CopyTeamProjectCollection` | 将可见团队目录复制为独立草稿 | 保留三级目录、空分类、同级顺序和各分类的可转存作品 |
+| `CopyPublishedProjectCollection` | 复制选定的已发版本 | 只使用该版本中仍可见的作品与章节。按快照保存的父子关系建立分类 |
 
 ## 3. 版本与冲突规则
 
@@ -89,6 +90,7 @@
 | `DELETE` | `…/versions/{version}/interactions/comments/{comment_id}` | `DeleteTeamNoteComment` |
 | `POST` | `…/versions/{version}/interactions/like`、`…/versions/{version}/interactions/favorite` | `SetTeamNoteLike`、`SetTeamNoteFavorite` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/team/copy` | `CopyTeamProjectCollection` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/versions/{version}/copy` | `CopyPublishedProjectCollection` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}` | `ReadPublishedProjectCollection` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}` | `OpenPublishedProjectCollectionItem` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/content` | `ReadPublishedProjectCollectionItemContent` |
@@ -185,7 +187,10 @@
 
 - 关闭根共享、根被移成子目录或成员资格失效后，原根的目录、正文和媒体入口都会复核权限。只移走子目录时，它在旧根下的路径失效，其余目录照常可读。
 - 原笔记被删除时只移除该笔记的阅读入口。正文不可读时隐藏当前笔记，返回时重新读取团队目录。素材返回 404/410 时重新核对该篇的可读性，笔记仍可读时只标记素材，其余笔记继续按目录权限读取。服务暂时故障会显示重试提示。团队阅读不会写入客户访问或通知，作者关闭团队共享仍可分别管理历史公开卡片。
-- `POST …/project-collections/{id}/team/copy` 接受 `owner_id` 与 `idempotency_key`。同一请求重试返回同一份独立草稿，同一标识配不同参数返回 409。按目录顺序复制当前仍有效的固定公开版本，每篇取一次，展平至新草稿中。笔记草稿、私有文档和失效来源跳过。可复制数量为零时返回 409，超过 500 篇时返回 400，两种情况均不创建副本。原团队访问权和原稿所有权各归原主。
+- `POST …/project-collections/{id}/team/copy` 接受 `owner_id` 与 `idempotency_key`。可见的主合集、子合集、孙合集及空分类分别生成独立的草稿 ID，保留原有同级顺序和分类内的作品顺序。已撤回或已删除的目录及其下级不进入副本。团队共享开关、协作者、分享记录、原稿和媒体不随复制转移。
+- 每个分类只取同一作品首个仍可转存的固定公开版本。相同作品出现在多个分类时，各分类都保留它。笔记草稿、私有文档和失效来源跳过。有子目录但没有可复制作品时保留目录结构。单个空根目录且无可复制作品时返回 409。整棵团队目录按作品 ID 去重后超过 500 篇时返回 400，不截断或写入部分副本。
+- [已发版本复制](project-collection-copy.md)只使用所选版本，未发布或已撤回的章节不会随同复制。新整册在私有 `chapter_sources` 中记录共同入选的父子章节关系。旧快照缺少父级信息，或父级未入选、已不可见时，可见章节直接挂到新主合集下。公开阅读接口和作品位置保持不变。
+- 两个接口均在同一事务内写入整棵目录、重试记录和审计记录。相同请求重试返回同一份主合集，同一标识配不同参数返回 409。响应的 `items` 和 `direct_count` 仅含本级作品，`child_count` 为直属子合集数，`total_count` 为整棵目录的去重作品数。小程序拿到带子目录的副本后，重新读取完整分页列表和主合集详情，打开分类管理页。读取失败时只重试刷新。
 - 回退客户端和服务端无需数据库迁移。旧版本忽略团队字段，团队专用路径在旧服务上返回 404。代码回退会保留原存储中的共享选择。如需今后再启用新版本时仍保持关闭，可先用当前修订号显式关闭对应开关。已创建的独立草稿和原有好友卡片按各自生命周期管理。
 
 ## 6. C07 分享归因与统计
