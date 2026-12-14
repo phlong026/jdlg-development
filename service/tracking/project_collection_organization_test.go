@@ -515,7 +515,13 @@ func TestProjectCollectionPreservesExistingFixedVersionsAcrossEditingAndPublicat
 	if err != nil || newVersion.Version != 2 || len(newVersion.Items) != 3 {
 		t.Fatalf("republishing old versions: %#v err=%v", newVersion, err)
 	}
-	for _, version := range []int{1, 2} {
+	for version, expectedCount := range map[int]int{1: 2, 2: 3} {
+		copied, err := s.CopyPublishedProjectCollection(ctx, scope, legacy.ID, version, ProjectCollectionCopyInput{
+			Owner: v1.Owner, IdempotencyKey: fmt.Sprintf("copy-legacy-versions-%d", version),
+		})
+		if err != nil || len(copied.Items) != expectedCount || copied.Items[0].ContentVersion != 1 || copied.Items[1].ContentVersion != 2 {
+			t.Fatalf("copied legacy version %d: %+v err=%v", version, copied.Items, err)
+		}
 		for position, want := range []int{1, 2} {
 			item, err := s.OpenPublishedProjectCollectionItem(ctx, legacy.ID, version, position)
 			path, _ := item["path"].(string)
