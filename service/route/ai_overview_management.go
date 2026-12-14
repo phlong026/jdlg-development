@@ -2,6 +2,7 @@ package route
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -10,23 +11,19 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"service/config"
+	"service/component"
 	"service/model"
 )
 
 // ───────────────────────── AI 运营总览（管理端） ─────────────────────────
-// 数据源全部为现有表的只读聚合。成本口径：已落库 api_cost 优先 + 历史任务按 model.AIModelUnitCostYuan 估算，
-// 任务级精确成本（api_cost 落库）上线后仅需替换估算函数。
+// 数据源全部为现有表的只读聚合。任务表中的成本是内部估算，供应商实扣另按请求标识对账。
 
 // 供应商告警工单使用的来源标识（processor 健康检查创建、本页查询共用 model 里的常量）
 const aiProviderAlertSourceType = model.SupportTicketSourceTypeAIProviderAlert
 
-// 成本估算口径：模型单价表统一由 model.AIModelUnitCostYuan 提供（processor 落库与页面估算共用）；
-// 金额口径 = 已落库 api_cost 合计 + 未落库部分（历史任务）按单价估算，页面标注切换时间。
+// 成本估算口径：模型单价表统一由 model.AIModelUnitCostYuan 提供，不能作为供应商实扣。
 
-// aiSupplierChainNode 降级链节点。
-// 与 component.AITaskProcessor.getFallbackAIConfigs 的硬编码链路一一对应：
-// 调整执行链路时必须同步更新此处描述（本页只读展示，在线调序属后续能力）。
+// aiSupplierChainNode 是运营页的模型健康度节点，来自实际配置路线。
 type aiSupplierChainNode struct {
 	Role          string `json:"role"` // primary / fallback_1 / fallback_2 / fallback_3
 	Model         string `json:"model"`
@@ -52,34 +49,41 @@ func aiProtocolLabel(protocol string) string {
 	}
 }
 
-func aiDrawSupplierChain(primaryModel string) []aiSupplierChainNode {
-	primary := aiSupplierChainNode{
-		Role: "primary", Model: primaryModel, ProviderName: primaryModel,
-		ProviderCode: "gpt-image-2-vip", Protocol: "openai_image_sync",
-		ProtocolLabel: aiProtocolLabel("openai_image_sync"), Note: "主力：老张绘图路线使用的模型",
+func aiDrawSupplierChain(routes []component.ImageRouteInfo) []aiSupplierChainNode {
+	chain := make([]aiSupplierChainNode, 0, len(routes)*3)
+	seen := make(map[string]int)
+	add := func(model, role, note string) {
+		if model == "" {
+			return
+		}
+		if i, ok := seen[model]; ok {
+			// 同一模型可兼任其他档位的次模型。总览优先标出主模型，备注保留各档用途。
+			if role == "primary" {
+				chain[i].Role = role
+			}
+			chain[i].Note += "；" + note
+			return
+		}
+		protocol := "openai_image_sync"
+		if strings.HasPrefix(model, "gemini-") {
+			protocol = "gemini_sync"
+		}
+		seen[model] = len(chain)
+		chain = append(chain, aiSupplierChainNode{
+			Role: role, Model: model, ProviderName: model, ProviderCode: "laozhang",
+			Protocol: protocol, ProtocolLabel: aiProtocolLabel(protocol), Note: note,
+		})
 	}
-	switch primaryModel {
-	case "gpt-image-2-vip":
-		primary.ProviderName = "GPT-Image-2 VIP"
-	case config.LaoZhangWebImageModel:
-		primary.ProviderName = "GPT Image 2.6 Web"
-	case config.LaoZhangVIPFallbackImageModel:
-		primary.ProviderName = "GPT Image 2.5 Sunburst VIP"
-	}
-	chain := []aiSupplierChainNode{primary}
-	if primaryModel == config.LaoZhangWebImageModel {
-		backup := primary
-		backup.Model = config.LaoZhangVIPFallbackImageModel
-		backup.ProviderName = "GPT Image 2.5 Sunburst VIP"
-		backup.Note = "主力失败后自动切换"
-		chain = append(chain, backup)
-	}
-	chain = append(chain,
-		aiSupplierChainNode{Model: "gemini-3-pro-image-preview", ProviderName: "Gemini 3 Pro Image", ProviderCode: "laozhang", Protocol: "gemini_sync", ProtocolLabel: aiProtocolLabel("gemini_sync"), Note: "前序模型失败后自动切换"},
-		aiSupplierChainNode{Model: "seedream-4-5-251128", ProviderName: "Seedream 4.5", ProviderCode: "laozhang", Protocol: "openai_image_sync", ProtocolLabel: aiProtocolLabel("openai_image_sync"), Note: "最后承接"},
-	)
-	for i := 1; i < len(chain); i++ {
-		chain[i].Role = fmt.Sprintf("fallback_%d", i)
+	for _, route := range routes {
+		scope := "普通生图 " + route.Quality
+		if route.Agent {
+			scope = "智能体单发 " + route.Quality
+		}
+		add(route.Primary, "primary", scope+"主模型")
+		if !route.Agent {
+			add(route.Secondary, "fallback_1", scope+"次模型，仅确认未计费失败后使用")
+			add(route.Manual, "fallback_2", scope+"手工备选，不自动提交")
+		}
 	}
 	return chain
 }
@@ -153,17 +157,17 @@ func aiMarginRate(stones int64, costYuan float64) float64 {
 }
 
 type aiOverviewKPI struct {
-	Total        int64   `json:"total"`
-	Failed       int64   `json:"failed"`
-	SuccessRate  float64 `json:"success_rate"`
-	StonesRevenue int64  `json:"stones_revenue"`
-	CostYuan     float64 `json:"cost_yuan"`
+	Total         int64   `json:"total"`
+	Failed        int64   `json:"failed"`
+	SuccessRate   float64 `json:"success_rate"`
+	StonesRevenue int64   `json:"stones_revenue"`
+	CostYuan      float64 `json:"cost_yuan"`
 }
 
 func buildAIOverviewKPI(imageKPI model.DayKPI, videoKPI model.DayKPI, videoCostYuan float64) aiOverviewKPI {
 	k := aiOverviewKPI{
-		Total:  imageKPI.Total + videoKPI.Total,
-		Failed: imageKPI.Failed + videoKPI.Failed,
+		Total:         imageKPI.Total + videoKPI.Total,
+		Failed:        imageKPI.Failed + videoKPI.Failed,
 		StonesRevenue: imageKPI.Stones,
 	}
 	if k.Total > 0 {
@@ -178,12 +182,12 @@ func buildAIOverviewKPI(imageKPI model.DayKPI, videoKPI model.DayKPI, videoCostY
 // 且 平均耗时更短，且两者 7 日调用量都 ≥30（样本可信），建议对调。
 func aiChainSuggestion(suppliers []gin.H) *gin.H {
 	type node struct {
-		role        string
-		model       string
-		name        string
-		total       int64
-		failedRate  float64
-		avgSeconds  float64
+		role       string
+		model      string
+		name       string
+		total      int64
+		failedRate float64
+		avgSeconds float64
 	}
 	byRole := make(map[string]node)
 	for _, s := range suppliers {
@@ -306,7 +310,7 @@ func RegisterAIOverviewManagementRoutes(
 		for _, p := range pricingList {
 			unitStones[p.Scene] = p.Stones
 		}
-		// 场景级成本（混合口径）：已落库 api_cost 合计 + 未落库残量按单价估算
+		// 场景级内部估算：记录值与未记录残量估算的合计
 		sceneCost7d := make(map[string]float64)
 		for _, s := range sceneStats {
 			if s.Scene == "" {
@@ -352,7 +356,7 @@ func RegisterAIOverviewManagementRoutes(
 			}
 		}
 
-		// 今日图片成本（混合口径）：当日落库 api_cost 直接用；未落库残量按当日灵石占 7 日残量比例折算
+		// 今日图片内部估算：记录值加未记录残量的比例估算
 		imageCostToday := 0.0
 		if imgToday.Stones > 0 {
 			var total7dStones, total7dResidualStones int64
@@ -433,7 +437,12 @@ func RegisterAIOverviewManagementRoutes(
 		for _, s := range windowStats {
 			windowByModel[strings.ToLower(s.Model)] = s
 		}
-		chain := aiDrawSupplierChain(config.Get().AI.LaoZhangImageModel)
+		imageRoutes := component.ImageRoutes()
+		chain := aiDrawSupplierChain(imageRoutes)
+		imageSpend, imageSpendErr := taskModel.ImageSpendSince(c.Request.Context(), since7d)
+		if imageSpendErr != nil {
+			log.Printf("[AI运营总览] 查询七天生图费用失败: %v", imageSpendErr)
+		}
 		suppliers := make([]gin.H, 0, len(chain))
 		fallbackOut := int64(0)
 		for _, node := range chain {
@@ -447,10 +456,10 @@ func RegisterAIOverviewManagementRoutes(
 			suppliers = append(suppliers, gin.H{
 				"role": node.Role, "model": node.Model, "provider_name": node.ProviderName,
 				"provider_code": node.ProviderCode, "protocol": node.Protocol, "protocol_label": node.ProtocolLabel,
-				"note": node.Note,
+				"note":     node.Note,
 				"total_7d": stat.Total, "failed_rate_7d": stat.FailedRate, "avg_seconds_7d": stat.AvgSeconds,
 				"window_total_1h": window.Total, "window_failed_rate_1h": window.FailedRate,
-				"alerting": alerting,
+				"alerting":           alerting,
 				"cost_yuan_per_unit": model.AIModelUnitCostYuan(node.Model),
 			})
 		}
@@ -464,12 +473,12 @@ func RegisterAIOverviewManagementRoutes(
 				suppliers = append(suppliers, gin.H{
 					"role": "other", "model": stat.Model, "provider_name": stat.Model,
 					"provider_code": "", "protocol": "", "protocol_label": "历史/其他",
-					"note": "近7日有执行记录，但不在当前降级链描述中",
+					"note":     "近7日有执行记录，但不在当前降级链描述中",
 					"total_7d": stat.Total, "failed_rate_7d": stat.FailedRate, "avg_seconds_7d": stat.AvgSeconds,
-					"window_total_1h": windowByModel[strings.ToLower(stat.Model)].Total,
+					"window_total_1h":       windowByModel[strings.ToLower(stat.Model)].Total,
 					"window_failed_rate_1h": windowByModel[strings.ToLower(stat.Model)].FailedRate,
-					"alerting": false,
-					"cost_yuan_per_unit": model.AIModelUnitCostYuan(stat.Model),
+					"alerting":              false,
+					"cost_yuan_per_unit":    model.AIModelUnitCostYuan(stat.Model),
 				})
 			}
 		}
@@ -532,7 +541,7 @@ func RegisterAIOverviewManagementRoutes(
 			}
 		}
 
-		// 成本落库占比（今日）：衡量口径从估算切到精确的进度，前端展示用
+		// 有内部成本记录的今日收入占比，仅用于说明估算数据完整度。
 		costLandedRatio := 0.0
 		if imgToday.Stones > 0 {
 			costLandedRatio = float64(imgToday.StonesWithCost) / float64(imgToday.Stones)
@@ -540,21 +549,23 @@ func RegisterAIOverviewManagementRoutes(
 
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{
 			"kpi": gin.H{
-				"today":     gin.H{"total": kpiToday.Total, "failed": kpiToday.Failed, "success_rate": kpiToday.SuccessRate, "stones_revenue": stonesToday, "cost_yuan": kpiToday.CostYuan, "margin_rate": aiMarginRate(stonesToday, kpiToday.CostYuan)},
-				"yesterday": gin.H{"total": kpiYesterday.Total, "failed": kpiYesterday.Failed, "success_rate": kpiYesterday.SuccessRate},
-				"cost_note":         "成本口径：已落库任务用精确值（api_cost），历史任务按模型单价估算（图片 ¥0.05~0.20/张、对话 ¥0.01/次、视频 ¥0.60/段）",
+				"today":             gin.H{"total": kpiToday.Total, "failed": kpiToday.Failed, "success_rate": kpiToday.SuccessRate, "stones_revenue": stonesToday, "cost_yuan": kpiToday.CostYuan, "margin_rate": aiMarginRate(stonesToday, kpiToday.CostYuan)},
+				"yesterday":         gin.H{"total": kpiYesterday.Total, "failed": kpiYesterday.Failed, "success_rate": kpiYesterday.SuccessRate},
+				"cost_note":         "成本口径：任务表记录的是内部估算，不等同供应商实扣。供应商实扣仅在请求标识逐笔对账后单列展示。",
 				"cost_landed_ratio": costLandedRatio,
 			},
-			"trend":        trend,
-			"scenes":       scenes,
-			"video_7d":     videoStats7d,
-			"suppliers":    suppliers,
-			"chain":        chain,
-			"fallback_out_7d": fallbackOut,
-			"fail_reasons": failReasons,
-			"tools_top":    toolsTop,
-			"queues":       queues,
-			"alerts":       alerts,
+			"trend":            trend,
+			"scenes":           scenes,
+			"video_7d":         videoStats7d,
+			"suppliers":        suppliers,
+			"chain":            chain,
+			"image_routes":     imageRoutes,
+			"image_spend_7d":   imageSpend,
+			"fallback_out_7d":  fallbackOut,
+			"fail_reasons":     failReasons,
+			"tools_top":        toolsTop,
+			"queues":           queues,
+			"alerts":           alerts,
 			"chain_suggestion": aiChainSuggestion(suppliers),
 		}})
 	})
@@ -615,12 +626,12 @@ func RegisterAIOverviewManagementRoutes(
 			cost := float64(stat.CostFen)/100 + aiEstimateSceneCostYuan(p.Scene, residualStones, p.Stones, dominantModel[p.Scene])
 			item := gin.H{
 				"scene": p.Scene, "label": aiSceneLabel(p.Scene),
-				"stones": p.Stones,
+				"stones":   p.Stones,
 				"usage_7d": stat.Total, "success_7d": stat.Success, "failed_rate_7d": stat.FailedRate,
 				"stones_revenue_7d": stat.Stones,
-				"cost_yuan_est": cost,
-				"margin_rate": aiMarginRate(stat.Stones, cost),
-				"updated_at": p.UpdatedAt,
+				"cost_yuan_est":     cost,
+				"margin_rate":       aiMarginRate(stat.Stones, cost),
+				"updated_at":        p.UpdatedAt,
 			}
 			if v, ok := latestVersions[p.Scene]; ok {
 				item["latest_version"] = gin.H{

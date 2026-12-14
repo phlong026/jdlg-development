@@ -107,6 +107,10 @@ func TestLiveImageSmoke(t *testing.T) {
 		t.Fatal("production image config resolved to nil")
 	}
 
+	runtimeConfig, backups := processor.resolveImagePlan(runtimeConfig, hasReference, false, payload, "draw-web-live-smoke")
+	if runtimeConfig == nil {
+		t.Fatal("image gateway rejected by runtime safety check")
+	}
 	model := resolveConfiguredModel(runtimeConfig)
 	endpointHost := hostname(runtimeConfig.APIEndpoint)
 	if endpointHost != "api2.laozhang.ai" || model != config.LaoZhangWebImageModel {
@@ -114,11 +118,10 @@ func TestLiveImageSmoke(t *testing.T) {
 	}
 
 	fallbackModels := make([]string, 0, 3)
-	for _, fallback := range processor.getFallbackAIConfigs("ai_draw", hasReference, runtimeConfig) {
+	for _, fallback := range backups {
 		fallbackModels = append(fallbackModels, resolveConfiguredModel(fallback))
 	}
-	if len(fallbackModels) != 3 || fallbackModels[0] != config.LaoZhangVIPFallbackImageModel ||
-		fallbackModels[1] != "gemini-3-pro-image-preview" || fallbackModels[2] != "seedream-4-5-251128" {
+	if len(fallbackModels) != 1 || fallbackModels[0] != nanoBanana3 {
 		t.Fatalf("unexpected configured fallback chain %v", fallbackModels)
 	}
 

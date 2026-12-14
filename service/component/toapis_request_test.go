@@ -23,7 +23,7 @@ func TestToAPIsFallbackConfigsStayInToAPIs(t *testing.T) {
 		BodyTemplate:   `{"model":"gemini-3-pro-image-preview","prompt":"{{prompt}}","size":"{{aspect_ratio}}","n":1,"metadata":{"resolution":"{{image_size}}"}}`,
 	}
 
-	fallbacks := (&AITaskProcessor{}).getFallbackAIConfigs("ai_draw", true, primary)
+	fallbacks := (&AITaskProcessor{}).getToAPIsFallbackAIConfigs(primary)
 	if len(fallbacks) != 2 {
 		t.Fatalf("fallback count = %d, want 2", len(fallbacks))
 	}
@@ -194,13 +194,12 @@ func TestDefaultDrawRouteUsesPreviousGPTImage2VipModel(t *testing.T) {
 
 func TestLaoZhangFallbacksUseConfiguredImageGateway(t *testing.T) {
 	processor := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{
-		LaoZhangImageBaseURL: "https://images.example.com",
+		LaoZhangImageBaseURL: "https://api.laozhang.ai",
 	}}}
 
-	fallbacks := processor.getFallbackAIConfigs("ai_draw", true, &AIAPIConfigData{ProviderCode: "gpt-image-2-vip"})
+	_, fallbacks := processor.resolveImagePlan(&AIAPIConfigData{ProviderCode: "gpt-image-2-vip"}, true, false, nil, "test")
 	want := []string{
-		"https://images.example.com/v1beta/models/gemini-3-pro-image-preview:generateContent",
-		"https://images.example.com/v1/images/generations",
+		"https://api.laozhang.ai/v1beta/models/gemini-nano-banana-3:generateContent",
 	}
 	if len(fallbacks) != len(want) {
 		t.Fatalf("fallback count = %d, want %d", len(fallbacks), len(want))

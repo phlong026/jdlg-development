@@ -2,6 +2,7 @@ package model
 
 import (
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"log"
 	"strings"
@@ -506,6 +507,9 @@ func (m *AITaskModel) DeleteByTaskNo(taskNo string) error {
 	return err
 }
 
+//go:embed image_attempt_schema.sql
+var imageAttemptSchema string
+
 // InitTable 初始化ai_tasks表
 func (m *AITaskModel) InitTable() error {
 	schema := `
@@ -547,7 +551,8 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
 	m.DB.Exec(`ALTER TABLE ai_tasks ADD COLUMN provider_code VARCHAR(64) DEFAULT NULL`)
 	m.DB.Exec(`ALTER TABLE ai_tasks ADD COLUMN api_cost BIGINT UNSIGNED DEFAULT NULL`)
 
-	return nil
+	_, err = m.DB.Exec(imageAttemptSchema)
+	return err
 }
 
 // UpdateExecutionCostByTaskNo 任务成功结算时写入执行供应商与成本（单位：分）

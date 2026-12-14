@@ -246,7 +246,7 @@ func (p *AITaskProcessor) checkSupplierHealth(settings *model.AIOpsSettings) {
 			SourceID:   sourceID,
 			Title:      fmt.Sprintf("AI供应商失败率告警：%s（近1小时 %.1f%%）", stat.Model, failedRatePercent),
 			Content: fmt.Sprintf("模型 %s 近1小时调用 %d 次、失败 %d 次（失败率 %.1f%%，阈值 %.0f%%）。"+
-				"系统已按降级链自动切换；请到 AI 运营 → 定价与供应商 查看该渠道健康度并处置。",
+				"请到 AI 运营 → 定价与供应商 检查渠道健康度和待核账请求。",
 				stat.Model, stat.Total, stat.Failed, failedRatePercent, settings.AlertFailedRate*100),
 			Priority:  "high",
 			CreatedBy: "系统",
@@ -418,13 +418,8 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 		prompt = BuildAIDrawPrompt(payload)
 	}
 
-	if !trustedAgent {
-		log.Printf("[AITaskProcessor] 提示词: %s", prompt)
-	}
 	if !trustedAgent && len(imageURLs) > 0 {
 		log.Printf("[AITaskProcessor] 多图URL数量: %d", len(imageURLs))
-	} else if !trustedAgent {
-		log.Printf("[AITaskProcessor] 单图URL: %s", imageURL)
 	}
 
 	// 直接使用内置配置（有图片就传 true，无论是单图还是多图）
@@ -439,15 +434,15 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 	} else if task.Scene == "new_minnan_tool_image_to_image" {
 		apiConfigData = p.getRunningHubImageToImageConfig()
 	}
+	var fallbackConfigs []*AIAPIConfigData
+	if taskType == "ai_draw" {
+		apiConfigData, fallbackConfigs = p.resolveImagePlan(apiConfigData, hasImage, trustedAgent, payload, task.TaskNo)
+	}
 	if apiConfigData == nil {
-		errMsg := "不支持的任务类型: " + taskType
+		errMsg := "任务类型或供应商地址无效: " + taskType
 		log.Printf("[AITaskProcessor] %s", errMsg)
 		p.handleTaskResult(task, &AITaskResult{TaskNo: task.TaskNo, AgentOutcome: "failed", AgentErrorCode: "provider_config_invalid", Error: "绘图配置暂不可用", PreDispatchFailure: true})
 		return nil
-	}
-	var fallbackConfigs []*AIAPIConfigData
-	if !trustedAgent {
-		fallbackConfigs = p.getFallbackAIConfigs(taskType, hasImage, apiConfigData)
 	}
 	requestedGenerateCount := getRequestedGenerateCountFromTask(task)
 	primaryModel := resolveConfiguredModel(apiConfigData)
@@ -464,6 +459,7 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 		imageURL,
 		imageURLs,
 	)
+	taskCtx.imageStore = p.taskModel
 	taskCtx.agentDispatch = func(ctx context.Context) error {
 		_, err := p.drawService.store.BeginDispatch(ctx, task.TaskNo)
 		return err
@@ -477,7 +473,10 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 
 	// 提交到请求池
 	return p.requestPool.SubmitAITask(taskCtx, func(result *AITaskResult) {
+		result.ImageQuality = imageTaskQuality(payload)
+		result.ImageReferenceCount = countReferenceImages(taskCtx)
 		p.handleTaskResult(task, result)
+		taskCtx.Cancel()
 	})
 }
 
@@ -837,7 +836,7 @@ func getLaoZhangGPTImage2VipDrawBodyTemplate(model, quality string, hasImage boo
 	}
 	// quality 为空串时不注入该字段（模型按 auto 自选），非空则显式指定渲染档位
 	qualityField := ""
-	if q := strings.TrimSpace(quality); q != "" {
+	if q := strings.TrimSpace(quality); q != "" && model != config.LaoZhangWebImageModel {
 		qualityField = fmt.Sprintf(`,"quality":%q`, q)
 	}
 	if hasImage {
@@ -922,54 +921,6 @@ func (p *AITaskProcessor) getHardcodedAIConfig(taskType string, hasImage bool) *
 	}
 
 	return nil
-}
-
-func (p *AITaskProcessor) getFallbackAIConfigs(taskType string, hasImage bool, primaryConfig *AIAPIConfigData) []*AIAPIConfigData {
-	if taskType != "ai_draw" {
-		return nil
-	}
-
-	if isToAPIsAsyncConfig(primaryConfig) {
-		return p.getToAPIsFallbackAIConfigs(primaryConfig)
-	}
-
-	apiKey := p.getLaoZhangAPIKey()
-	fallbacks := make([]*AIAPIConfigData, 0, 3)
-	if isGPTImage2VipConfig(primaryConfig) && resolveConfiguredModel(primaryConfig) == config.LaoZhangWebImageModel {
-		previous := cloneAIAPIConfigData(primaryConfig)
-		previous.ProviderName = "GPT Image 2.5 Sunburst VIP"
-		previous.APIKey = apiKey
-		previous.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(config.LaoZhangVIPFallbackImageModel, p.laoZhangImageQuality(), hasImage)
-		fallbacks = append(fallbacks, previous)
-	}
-	fallbacks = append(fallbacks, &AIAPIConfigData{
-		TaskType:       "ai_draw",
-		ProviderCode:   "laozhang",
-		ProviderName:   "Gemini 3 Pro Image fallback",
-		ProtocolType:   "gemini_sync",
-		APIEndpoint:    p.laoZhangGeminiDrawEndpoint(),
-		Method:         "POST",
-		APIKey:         apiKey,
-		APIKeyLocation: "header_bearer",
-		APIKeyName:     "Authorization",
-		Headers:        `{"Content-Type": "application/json"}`,
-		BodyTemplate:   getGeminiDrawBodyTemplate(hasImage),
-	})
-	fallbacks = append(fallbacks, &AIAPIConfigData{
-		TaskType:       "ai_draw",
-		ProviderCode:   "laozhang",
-		ProviderName:   "Seedream 4.5 second fallback",
-		ProtocolType:   "openai_image_sync",
-		APIEndpoint:    p.laoZhangImageGenerationEndpoint(),
-		Method:         "POST",
-		APIKey:         apiKey,
-		APIKeyLocation: "header_bearer",
-		APIKeyName:     "Authorization",
-		Headers:        `{"Content-Type": "application/json"}`,
-		BodyTemplate:   getLaoZhangSeedreamDrawBodyTemplate(hasImage),
-	})
-
-	return fallbacks
 }
 
 func (p *AITaskProcessor) getToAPIsFallbackAIConfigs(primaryConfig *AIAPIConfigData) []*AIAPIConfigData {
@@ -1131,6 +1082,13 @@ func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskRes
 	status, code := "failed", "generation_failed"
 	payload := map[string]interface{}{"duration": result.Duration.Milliseconds(), "requested_count": requested}
 	safeMessage := safeerror.SanitizeAIGenerationError(result.Error)
+	if result.ImagePending && !result.Success {
+		code = "provider_outcome_unknown"
+		safeMessage = "这次生图未交付，已停止自动补发。请在任务记录中查看退款情况。"
+	}
+	if result.ImagePending {
+		payload["image_review_pending"] = true
+	}
 	if bound.AgentRunID != nil {
 		status = result.AgentOutcome
 		if status != "success" && status != "failed" && status != "uncertain" {
@@ -1169,6 +1127,9 @@ func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskRes
 		payload["url"], payload["url_raw"] = result.ResultURL, result.ResultURLRaw
 		if len(result.ResultURLs) > 0 {
 			payload["images"] = result.ResultURLs
+			if len(result.ImageModels) == len(result.ResultURLs) {
+				payload["image_models"] = result.ImageModels
+			}
 		}
 		if len(result.ResultURLsRaw) > 0 {
 			payload["raw_images"] = result.ResultURLsRaw
@@ -1196,7 +1157,7 @@ func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskRes
 	}
 	input := model.AIDrawSettlement{TaskNo: task.TaskNo, Status: status, GeneratedCount: generated, ResultPayload: encoded,
 		ErrorCode: code, ErrorMessage: safeMessage, UsedModel: result.UsedModel, APIEndpoint: safeDrawEndpoint(result.APIEndpoint),
-		ProviderCode: result.ProviderCode, APICost: model.AIModelUnitCostFen(result.UsedModel, generated), PreDispatchFailure: result.PreDispatchFailure}
+		ProviderCode: result.ProviderCode, APICost: imageTaskEstimateFen(result, generated, result.ImageQuality, result.ImageReferenceCount), PreDispatchFailure: result.PreDispatchFailure}
 	// Retrying this immutable settlement is safe; a provider request is never
 	// retried here. The store atomically updates the task, wallet and ledger.
 	for attempt := 0; attempt < 3; attempt++ {

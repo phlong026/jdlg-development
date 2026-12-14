@@ -32,7 +32,23 @@ export interface AITaskItem {
     updated_at: string;
 }
 
+export interface AIImageAttempt {
+    slot: number;
+    attempt: number;
+    model: string;
+    requested_size: string;
+    quality: string;
+    request_id?: string;
+    http_status?: number;
+    dispatched_at: string;
+    state: 'pending' | 'undelivered' | 'unbilled' | 'delivered';
+    estimated_usd: number;
+    actual_usd: number | null;
+}
+
 export interface AITaskDetail {
+    image_attempts?: AIImageAttempt[] | null;
+    image_retry_blocked?: boolean;
     id: number;
     type: 'image' | 'video';
     task_no: string;
