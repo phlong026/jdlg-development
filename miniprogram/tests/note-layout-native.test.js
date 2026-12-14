@@ -16,6 +16,12 @@ test('current reader WXML compiles note actions without bypassing the access gat
  assert.ok(output.indexOf('完整正文') < output.indexOf('openNoteMore'));
  assert.match(output,/2026-11-09 13:25/);
  assert.doesNotMatch(output,/分享笔记|还没有评论，来说说你的想法/);
+ const shared=JSON.stringify(render({...base,content:{...base.content,requires_login:true}}));
+ assert.match(shared,/笔记详情/);
+ assert.equal((shared.match(/设计师小林/g)||[]).length,1);
+ assert.ok(shared.indexOf('presentation-title') < shared.indexOf('设计师小林'));
+ assert.ok(shared.indexOf('设计师小林') < shared.indexOf('完整正文'));
+ assert.ok(shared.indexOf('完整正文') < shared.indexOf('openNoteMore'));
  const menu=JSON.stringify(render({...base,noteMenuOpen:true,noteMenu:[{key:'edit',label:'编辑笔记'},{key:'delete',label:'删除笔记'}]}));
  assert.match(menu,/编辑笔记/);assert.match(menu,/删除笔记/);
  assert.match(menu,/分享给好友/);
@@ -52,4 +58,14 @@ test('note action CSS defines layers and every static native icon',()=>{
  const wxml=fs.readFileSync(path.join(root,'pages/contentreader/contentreader.wxml'),'utf8');
  const names=new Set([...actions.matchAll(/icon:\s*'([^']+)'/g),...wxml.matchAll(/<mini-icon[^>]+name="([^"{]+)"/g)].map(match=>match[1]));
  for(const name of names)assert.ok(iconCSS.includes('.mi-'+name+' {'),name+' icon missing');
+});
+
+test('shared notes use a plain back arrow and keep the fixed actions above the scrolling toolbar', () => {
+ const nav = path.join(root, 'components/navigation-bar/navigation-bar');
+ for (const ext of ['scss', 'wxss']) {
+  const css = fs.readFileSync(nav + '.' + ext, 'utf8');
+  assert.match(css, /\.uni-nav--note \.uni-nav-back\s*\{[^}]*background:\s*transparent/);
+ }
+ const css = fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.wxss'), 'utf8');
+ assert.match(css, /\.reader-shared \.note-toolbar\s*\{[^}]*z-index:\s*auto/);
 });

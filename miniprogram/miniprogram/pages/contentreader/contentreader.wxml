@@ -1,6 +1,7 @@
 <block wx:if="{{__profileAccessMounted}}">
-<view class="reader {{presentationView.kind === 'gallery' ? 'reader-gallery' : (presentationView.kind === 'video' ? 'reader-video' : '')}}">
- <navigation-bar class="reader-navigation" title="{{isDocument ? '文档' : '笔记'}}" back="{{true}}" background="#f7f5f1" />
+<view class="reader{{content.requires_login && !teamReader && !managementPreview && !workbenchPreview ? ' reader-shared' : ''}} {{presentationView.kind === 'gallery' ? 'reader-gallery' : (presentationView.kind === 'video' ? 'reader-video' : '')}}">
+ <navigation-bar wx:if="{{content.requires_login && !managementPreview && !workbenchPreview && !teamReader && !isDocument}}" class="reader-navigation" variant="note" title="笔记详情" background="#fff" color="#191a19" />
+ <navigation-bar wx:else class="reader-navigation" title="{{isDocument ? '文档' : '笔记'}}" back="{{true}}" background="#f7f5f1" />
  <view wx:if="{{loading}}" class="state" role="status">正在加载内容…</view>
  <view wx:elif="{{error && !contentReady}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
  <block wx:elif="{{contentReady}}">
@@ -18,9 +19,9 @@
    <button wx:if="{{documentHasMore && !documentLoadingPage && !documentPageError}}" class="document-reader-more" bindtap="loadNextDocumentPage">继续加载</button>
    <view wx:if="{{!documentHasMore && documentPages.length}}" class="document-reader-status">已显示全部内容</view>
   </view>
-  <view wx:else class="article-paper article-paper-{{presentationView.kind}}"><template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoLoading: videoLoading, hideAuthor: !managementPreview || presentationView.kind !== 'video', readerGallery: presentationView.kind === 'gallery'}}"/></view>
+  <view wx:else class="article-paper article-paper-{{presentationView.kind}}"><template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoLoading: videoLoading, hideAuthor: !managementPreview || presentationView.kind !== 'video', readerGallery: presentationView.kind === 'gallery', noteByline: content.requires_login && !teamReader && !managementPreview && !workbenchPreview}}"/></view>
   <view wx:if="{{!isDocument && presentationView.kind !== 'video' && (presentationView.author || !managementPreview)}}" class="note-toolbar">
-   <view wx:if="{{presentationView.author}}" class="note-author"><view class="note-avatar note-avatar-placeholder"><text>{{presentationView.author.displayName[0]}}</text><image wx:if="{{presentationView.author.avatar}}" src="{{presentationView.author.avatar}}" mode="aspectFill" data-avatar="{{presentationView.author.avatar}}" binderror="presentationAuthorAvatarError" /></view><text class="note-author-name">{{presentationView.author.displayName}}</text></view>
+   <view wx:if="{{presentationView.author && (presentationView.kind !== 'gallery' || !content.requires_login || teamReader || managementPreview || workbenchPreview)}}" class="note-author"><view class="note-avatar note-avatar-placeholder"><text>{{presentationView.author.displayName[0]}}</text><image wx:if="{{presentationView.author.avatar}}" src="{{presentationView.author.avatar}}" mode="aspectFill" data-avatar="{{presentationView.author.avatar}}" binderror="presentationAuthorAvatarError" /></view><text class="note-author-name">{{presentationView.author.displayName}}</text></view>
    <button wx:if="{{!managementPreview}}" class="note-toolbar-action {{noteMenuOpen ? 'is-active' : ''}}" bindtap="openNoteMore" loading="{{noteActionBusy}}" disabled="{{noteActionBusy}}" aria-label="更多操作">更多</button>
    <template wx:if="{{noteMenuOpen && !managementPreview}}" is="reader-note-menu" data="{{noteMenu: noteMenu, trackedFriendReady: trackedFriendReady, trackedFriendPending: trackedFriendPending, videoSharePreparing: videoSharePreparing, videoShareUnavailable: videoShareUnavailable}}"/>
   </view>
@@ -141,6 +142,13 @@
 
   <view wx:if="{{view.kind === 'gallery'}}" class="presentation-note-copy">
    <view wx:if="{{view.title}}" class="presentation-title" selectable="{{true}}">{{view.title}}</view>
+   <view wx:if="{{noteByline && view.author}}" class="note-author">
+    <view class="note-avatar note-avatar-placeholder">
+     <text>{{view.author.displayName[0]}}</text>
+     <image wx:if="{{view.author.avatar}}" src="{{view.author.avatar}}" mode="aspectFill" data-avatar="{{view.author.avatar}}" binderror="presentationAuthorAvatarError" />
+    </view>
+    <text class="note-author-name">{{view.author.displayName}}</text>
+   </view>
    <text wx:if="{{view.bodyText}}" class="presentation-body" selectable="{{true}}">{{view.bodyText}}</text>
    <view wx:if="{{view.sourceNote || view.publishedAt}}" class="presentation-meta"><text>{{view.sourceNote}}</text><text>{{view.publishedAt}}</text></view>
   </view>

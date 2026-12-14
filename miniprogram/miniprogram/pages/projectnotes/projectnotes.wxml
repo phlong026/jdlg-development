@@ -314,6 +314,13 @@
 
   <view wx:if="{{view.kind === 'gallery'}}" class="presentation-note-copy">
    <view wx:if="{{view.title}}" class="presentation-title" selectable="{{true}}">{{view.title}}</view>
+   <view wx:if="{{noteByline && view.author}}" class="note-author">
+    <view class="note-avatar note-avatar-placeholder">
+     <text>{{view.author.displayName[0]}}</text>
+     <image wx:if="{{view.author.avatar}}" src="{{view.author.avatar}}" mode="aspectFill" data-avatar="{{view.author.avatar}}" binderror="presentationAuthorAvatarError" />
+    </view>
+    <text class="note-author-name">{{view.author.displayName}}</text>
+   </view>
    <text wx:if="{{view.bodyText}}" class="presentation-body" selectable="{{true}}">{{view.bodyText}}</text>
    <view wx:if="{{view.sourceNote || view.publishedAt}}" class="presentation-meta"><text>{{view.sourceNote}}</text><text>{{view.publishedAt}}</text></view>
   </view>

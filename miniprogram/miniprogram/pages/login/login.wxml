@@ -1,7 +1,37 @@
 <import src="/templates/auth-welcome.wxml" />
 <view class="page">
-  <!-- 主登录页 -->
-  <view class="login-landing">
+  <view wx:if="{{noteMode}}" class="note-entry">
+    <navigation-bar variant="note" title="甲第灵光" background="#fff" color="#191a19" />
+    <view class="note-photo {{completingProfile ? 'is-dim' : ''}}">
+      <image wx:if="{{noteCover}}" src="{{noteCover}}" mode="aspectFill" binderror="onNoteCoverError" />
+      <image wx:else src="/assets/welcome/courtyard.jpg" mode="aspectFill" />
+      <text wx:if="{{noteCover && !completingProfile}}" class="note-tag">封面预览</text>
+    </view>
+    <view wx:if="{{!completingProfile}}" class="note-entry-card">
+      <view wx:if="{{noteAuthor}}" class="note-credit">
+        <image wx:if="{{noteAvatar}}" src="{{noteAvatar}}" mode="aspectFill" binderror="onNoteAvatarError" />
+        <text class="note-credit-name">{{noteAuthor}}</text><text>{{noteSharedByAuthor ? '分享给您' : '的作品'}}</text>
+      </view>
+      <text class="note-heading">{{noteTitle || '设计师分享了一篇笔记'}}</text>
+      <text class="note-caption">{{noteSummary || '登录后，继续查看图片和设计说明。'}}</text>
+      <button class="note-login" bindtap="onNoteContinue" disabled="{{loading}}">
+        <view wx:if="{{!resumeNote}}" class="note-wechat" aria-hidden="true" />
+        {{resumeNote ? '继续查看笔记' : '微信登录，查看完整笔记'}}
+      </button>
+      <view wx:if="{{!resumeNote}}" class="note-agreement">
+        <view class="note-choice" bindtap="toggleAgreement" aria-role="checkbox" aria-checked="{{agreedPrivacy}}">
+          <view class="agreement-check {{agreedPrivacy ? 'checked' : ''}}">{{agreedPrivacy ? '✓' : ''}}</view>已阅读并同意
+        </view>
+        <text bindtap="openUserAgreement">《用户协议》</text>和<text bindtap="openPrivacyPolicy">《隐私政策》</text>
+      </view>
+    </view>
+    <view class="note-form" hidden="{{!completingProfile}}">
+      <nickname-guard id="nicknameGuard" embedded="{{true}}" note-mode="{{true}}" confirm-text="确认并查看笔记"
+        bind:close="onCloseNoteProfile" bind:completed="onNicknameCompleted" bind:authrequired="onProfileAuthRequired" />
+    </view>
+  </view>
+  <!-- 普通登录和受邀项目沿用原有流程 -->
+  <view wx:else class="login-landing">
     <template is="auth-backdrop" />
     <view
       class="page-nav"

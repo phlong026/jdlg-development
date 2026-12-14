@@ -498,3 +498,102 @@
 .profile-check-error button {
   margin-top: 16rpx;
 }
+
+/* 分享卡只预览独立的公开封面，资料卡始终留在同一张封面上。 */
+.note-entry {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: #fff;
+  color: #191a19;
+}
+.note-photo {
+  position: relative;
+  flex: 1;
+  min-height: 260rpx;
+  background: #eeede9;
+  image, &.is-dim::after {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  &.is-dim::after { content: ''; background: rgba(25, 27, 24, .17); }
+}
+.note-tag {
+  position: absolute;
+  top: 30rpx;
+  right: 30rpx;
+  padding: 8rpx 20rpx;
+  border-radius: 40rpx;
+  background: rgba(20, 27, 31, .52);
+  color: white;
+  font-size: 24rpx;
+}
+.note-entry-card, .note-form {
+  position: relative;
+  margin-top: -42rpx;
+  flex-shrink: 0;
+}
+.note-entry-card {
+  padding: 42rpx 46rpx 30rpx;
+  padding-bottom: max(30rpx, env(safe-area-inset-bottom));
+  border-radius: 46rpx 46rpx 0 0;
+  background: white;
+}
+.note-credit {
+  display: flex;
+  align-items: center;
+  margin-bottom: 24rpx;
+  color: #51514f;
+  font-size: 27rpx;
+  image { width: 66rpx; height: 66rpx; border-radius: 50%; margin-right: 18rpx; }
+  .note-credit-name { max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+.note-heading, .note-caption {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.note-heading { font-size: 42rpx; line-height: 1.38; font-weight: 600; }
+.note-caption { margin-top: 12rpx; color: #686b68; font-size: 27rpx; line-height: 1.58; }
+.note-entry .note-login {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 40rpx 0 0;
+  width: 100%;
+  height: 98rpx;
+  padding: 0;
+  border-radius: 50rpx;
+  background: #191a19;
+  color: #fff;
+  font-size: 33rpx;
+  font-weight: 600;
+  &::after { border: none; }
+}
+.note-wechat {
+  width: 42rpx;
+  height: 38rpx;
+  margin-right: 14rpx;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 28'%3E%3Cpath fill='white' d='M12 2C6 2 1 6 1 11c0 3 2 5 4 7l-1 4 4-2h4c-2-7 4-12 10-11C21 5 17 2 12 2ZM22 10c-5 0-9 3-9 7.5S17 25 22 25l3-.4 3 1.8-.9-3.1C30 22 31 20 31 17.5 31 13 27 10 22 10Z'/%3E%3Ccircle cx='8' cy='9' r='1.35'/%3E%3Ccircle cx='15.5' cy='9' r='1.35'/%3E%3Ccircle cx='19' cy='16' r='1.15'/%3E%3Ccircle cx='25' cy='16' r='1.15'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.note-agreement, .note-choice {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  font-size: 24rpx;
+  color: #646665;
+  .agreement-check {
+    margin: 0 12rpx 0 0;
+    border-color: #aaa;
+    &.checked { background: #191a19; border-color: #191a19; }
+  }
+}
+.note-agreement {
+  margin-top: 18rpx;
+  > text, .note-choice { line-height: 68rpx; }
+  > text { color: #36648b; }
+}

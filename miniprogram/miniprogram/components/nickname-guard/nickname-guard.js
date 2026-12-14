@@ -17,12 +17,15 @@ Component({
     properties: {
         // 登录入口复用当前场景，仅将资料表单放入原来的底部卡片。
         embedded: { type: Boolean, value: false },
+        noteMode: { type: Boolean, value: false },
         usageText: { type: String, value: '' },
         confirmText: { type: String, value: '' },
     },
     data: {
         visible: false,
         required: false,
+        missingAvatar: false,
+        missingNickname: false,
         nickname: '',
         avatarUrl: '',
         avatarTemp: '',
@@ -36,7 +39,9 @@ Component({
         show(options = {}) {
             this.setData({
                 visible: true,
-                required: !!options.required,
+                required: !!options.required || !!this.data.noteMode,
+                missingAvatar: !(0, profile_validation_1.hasSavedAvatar)(options.avatar),
+                missingNickname: !(0, profile_validation_1.hasProfileNickname)(options.nickname),
                 promptUserID: Number(options.userID || wx.getStorageSync('userInfo')?.id || 0),
                 promptToken: wx.getStorageSync('token') || '',
                 nickname: String(options.nickname || ''),
@@ -100,6 +105,12 @@ Component({
             this.triggerEvent('skipped');
         },
         stopPropagation() { },
+        onNoteClose() {
+            if (!this.data.noteMode || !this.data.visible || this.data.saving)
+                return;
+            this.setData({ visible: false, nickname: '', avatarTemp: '', pendingAvatarUrl: '' });
+            this.triggerEvent('close');
+        },
         // 微信官方头像填写能力：e.detail.avatarUrl 为微信头像临时文件
         onChooseAvatar(e) {
             if (this.data.uploading || this.data.saving) {
@@ -244,11 +255,12 @@ Component({
             this.setData({ nickname: e.detail.value });
         },
         async onConfirm(e) {
-            if (this.data.saving) {
+            if (this.data.saving || (this.data.noteMode && !this.data.visible)) {
                 return;
             }
-            // 微信昵称点选和安全检测后的最终值以表单为准，不能依赖 input 事件缓存。
-            const nickname = String(e.detail.value.nickname || '').trim();
+            // 只补头像时不重复写入已保存的昵称。昵称输入框存在时始终以微信校验后的表单值为准。
+            const saveNickname = !this.data.noteMode || this.data.missingNickname;
+            const nickname = String((saveNickname ? e.detail.value.nickname : this.data.nickname) || '').trim();
             if (!nickname) {
                 wx.showToast({ title: '请填写昵称', icon: 'none' });
                 return;
@@ -268,7 +280,7 @@ Component({
                 wx.showToast({ title: '请选择并保存头像后继续', icon: 'none' });
                 return;
             }
-            if ((0, promptReview_1.blockUnsafeText)(nickname)) {
+            if (saveNickname && (0, promptReview_1.blockUnsafeText)(nickname)) {
                 return;
             }
             const tokenAtStart = wx.getStorageSync('token');
@@ -287,28 +299,30 @@ Component({
                         await this.saveAvatar(confirmedAvatar, !!previouslySubmitted);
                     this.assertCurrentAccount(tokenAtStart, userID);
                 }
-                const apiPath = '/api/v1/miniprogram/profile/nickname';
-                const body = { nickname };
-                const headers = this.buildAuthHeaders(apiPath, body);
-                if (!headers) {
-                    throw new Error('生成请求头失败');
-                }
-                const res = await new Promise((resolve, reject) => {
-                    wx.request({
-                        url: `${API_BASE_URL}${apiPath}`,
-                        method: 'PUT',
-                        header: headers,
-                        data: body,
-                        timeout: 15000,
-                        success: resolve,
-                        fail: reject,
+                if (saveNickname) {
+                    const apiPath = '/api/v1/miniprogram/profile/nickname';
+                    const body = { nickname };
+                    const headers = this.buildAuthHeaders(apiPath, body);
+                    if (!headers) {
+                        throw new Error('生成请求头失败');
+                    }
+                    const res = await new Promise((resolve, reject) => {
+                        wx.request({
+                            url: `${API_BASE_URL}${apiPath}`,
+                            method: 'PUT',
+                            header: headers,
+                            data: body,
+                            timeout: 15000,
+                            success: resolve,
+                            fail: reject,
+                        });
                     });
-                });
-                this.assertCurrentAccount(tokenAtStart, userID);
-                if (res.statusCode !== 200 || res.data?.code !== 0) {
-                    if (res.statusCode === 401 || res.data?.code === 401)
-                        this.triggerEvent('authrequired');
-                    throw new Error(res.data?.msg || '保存失败');
+                    this.assertCurrentAccount(tokenAtStart, userID);
+                    if (res.statusCode !== 200 || res.data?.code !== 0) {
+                        if (res.statusCode === 401 || res.data?.code === 401)
+                            this.triggerEvent('authrequired');
+                        throw new Error(res.data?.msg || '保存失败');
+                    }
                 }
                 if (pendingAvatar && !hadSavedAvatar)
                     await this.saveAvatar(confirmedAvatar, !!previouslySubmitted);

@@ -88,3 +88,7 @@
   border-radius: 16rpx;
   box-shadow: 0 4rpx 12rpx rgba(113, 80, 63, 0.12);
 }
+
+.uni-nav--note .uni-nav-back { margin-left: 12rpx; background: transparent; box-shadow: none; }
+.uni-nav--note .uni-nav-chevron { width: 20rpx; height: 20rpx; border-color: #191a19; border-width: 3rpx; }
+.uni-nav--note .uni-nav-title-main { font-size: 32rpx; }

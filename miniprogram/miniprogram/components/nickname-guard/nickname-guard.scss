@@ -197,3 +197,103 @@
     background: linear-gradient(135deg, #a67d48, #90653b);
   }
 }
+
+// 分享笔记的资料卡直接覆在作品封面下沿，其他登录入口仍使用原欢迎页。
+.ng-note-card {
+  display: block;
+  position: relative;
+  padding: 46rpx 46rpx 40rpx;
+  padding-bottom: max(40rpx, env(safe-area-inset-bottom));
+  background: #fff;
+  color: #191a19;
+  border-radius: 44rpx 44rpx 0 0;
+
+  button {
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    font-weight: 400;
+    line-height: 1;
+    &::after { border: 0; }
+  }
+
+  .ng-note-close {
+    position: absolute;
+    top: 26rpx;
+    right: 17rpx;
+    width: 90rpx;
+    height: 90rpx;
+    line-height: 90rpx;
+    font-size: 46rpx;
+    color: #777;
+  }
+  .ng-note-title {
+    display: block;
+    font-size: 46rpx;
+    font-weight: 600;
+    line-height: 62rpx;
+  }
+  .ng-note-desc {
+    display: block;
+    margin-top: 8rpx;
+    padding-bottom: 34rpx;
+    font-size: 27rpx;
+    color: #686b68;
+    line-height: 42rpx;
+    border-bottom: 1rpx solid #e9e7e3;
+  }
+  .ng-note-row {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 114rpx;
+    box-sizing: border-box;
+    border-bottom: 1rpx solid #e9e7e3;
+    color: #686a68;
+    font-size: 28rpx;
+  }
+  .ng-note-label {
+    margin-right: auto;
+    color: #191a19;
+    font-weight: 600;
+    font-size: 31rpx;
+  }
+  .ng-note-avatar {
+    width: 72rpx;
+    height: 72rpx;
+    border-radius: 50%;
+    margin-right: 18rpx;
+  }
+  .ng-note-camera {
+    background: #f1f1ef url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23686a68' stroke-width='1.6'%3E%3Cpath d='M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z'/%3E%3Ccircle cx='12' cy='13' r='4'/%3E%3C/svg%3E") center / 38rpx 38rpx no-repeat;
+  }
+  .ng-note-arrow {
+    width: 14rpx;
+    height: 14rpx;
+    border-top: 3rpx solid #a1a19f;
+    border-right: 3rpx solid #a1a19f;
+    transform: rotate(45deg);
+    margin: 0 4rpx 0 16rpx;
+  }
+  .ng-note-input {
+    flex: 1;
+    height: 100%;
+    margin-left: 20rpx;
+    text-align: right;
+    color: #191a19;
+    font-size: 28rpx;
+  }
+  .ng-note-placeholder { color: #686a68; }
+  .ng-note-confirm {
+    width: 100%;
+    height: 98rpx;
+    line-height: 98rpx;
+    margin-top: 32rpx;
+    border-radius: 50rpx;
+    background: #191a19;
+    color: #fff;
+    font-size: 33rpx;
+    font-weight: 600;
+  }
+}
