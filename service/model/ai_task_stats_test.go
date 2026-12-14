@@ -3,7 +3,10 @@ package model
 import "testing"
 
 func TestLaoZhangDrawModelUnitCost(t *testing.T) {
-	for _, name := range []string{"gpt-image-2.6-web", "gpt-image-2.5-sunburst-vip"} {
+	for _, name := range []string{"gpt-image-2.5-web", "gpt-image-2.6-web", "gpt-image-2.5-sunburst-vip"} {
+		if got := ImageEstimateUSD(name, "2K", 2); got != .03 {
+			t.Errorf("bad estimate for %s: %v", name, got)
+		}
 		if got := AIModelUnitCostYuan(name); got != 0.20 {
 			t.Errorf("AIModelUnitCostYuan(%q) = %.2f, want 0.20", name, got)
 		}

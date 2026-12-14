@@ -42,19 +42,31 @@ const TASK_STATUS_LABELS: Record<string, string> = {
 export const formatTaskStatus = (status?: string | null): string =>
     status ? TASK_STATUS_LABELS[status] || status : '-';
 
-// 主力绘图模型与备用模型前缀；运营只需要知道这次走的是主力还是备用服务
-const PRIMARY_DRAW_MODEL = 'gpt-image-2-vip';
+// 存量配置保留旧协议编号，具体使用的模型以服务端按分辨率返回的路线为准。
+export const DRAW_PROVIDER_NAME = '老张 API（按分辨率选模）';
+export const isWebDrawProvider = (code?: string): boolean =>
+    code === 'gpt-image-2-web' || code === 'gpt-image-2-vip';
+
+export const formatImageProviderName = ({ provider_code: code, provider_name: name }: { provider_code?: string; provider_name?: string }): string => {
+    if (isWebDrawProvider(code) && (!name || name === 'GPT-Image-2 VIP' || name === code)) return DRAW_PROVIDER_NAME;
+    if (name) return name;
+    if (code === 'laozhang') return '老张 API';
+    if (code === 'toapis') return 'ToAPIs';
+    return code || '-';
+};
+
+// 历史任务仍按当时使用的服务类型展示，详情保留原始模型名。
 const FALLBACK_DRAW_MODELS = ['gemini-3-pro', 'seedream'];
 const MODEL_PENDING = '模型待回填';
 
 export const isFallbackModel = (model?: string | null): boolean => {
     const value = String(model || '').trim().toLowerCase();
     if (!value || value === MODEL_PENDING) return false;
-    if (value.startsWith(PRIMARY_DRAW_MODEL)) return false;
     return FALLBACK_DRAW_MODELS.some(prefix => value.startsWith(prefix));
 };
 
-const isPrimaryModel = (model: string): boolean => model.toLowerCase().startsWith('gpt-image');
+const isPrimaryModel = (model: string): boolean =>
+    model.toLowerCase().startsWith('gpt-image') || model.toLowerCase() === 'gemini-nano-banana-3';
 
 /** 已知的主力/备用绘图模型显示成「主力服务 / 备用服务」；认不出的模型原样显示，不冒充主力 */
 export const formatAiModel = (model?: string | null): string => {

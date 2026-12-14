@@ -16,8 +16,8 @@ import (
 )
 
 func drawTestConfig(host, name string) *AIAPIConfigData {
-	return &AIAPIConfigData{TaskType: "ai_draw", ProviderCode: "gpt-image-2-vip", ProtocolType: "openai_image_sync", Method: "POST", APIEndpoint: host + "/" + name,
-		BodyTemplate: getLaoZhangGPTImage2VipDrawBodyTemplate("gpt-image-2.6-web", "", false)}
+	return &AIAPIConfigData{TaskType: "ai_draw", ProviderCode: "gpt-image-2-web", ProtocolType: "openai_image_sync", Method: "POST", APIEndpoint: host + "/" + name,
+		BodyTemplate: getLaoZhangGPTImageDrawBodyTemplate("gpt-image-2.5-web", "", false)}
 }
 
 func TestImageUncertainOrPermanentFailureNeverResends(t *testing.T) {
@@ -46,7 +46,7 @@ func TestImageUncertainOrPermanentFailureNeverResends(t *testing.T) {
 			}))
 			defer s.Close()
 			secondary := drawTestConfig(s.URL, "second")
-			secondary.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(sunburst26, "", false)
+			secondary.BodyTemplate = getLaoZhangGPTImageDrawBodyTemplate(sunburst26, "", false)
 			task := CreateAITaskContext("no-replay", 1, "ai_draw", drawTestConfig(s.URL, "first"), []*AIAPIConfigData{secondary}, map[string]interface{}{"generate_count": 2}, "draw", "", nil)
 			defer task.Cancel()
 			result := (&RequestPool{}).executeAITask(task)
@@ -57,7 +57,7 @@ func TestImageUncertainOrPermanentFailureNeverResends(t *testing.T) {
 	}
 }
 
-func TestImageFallbackOnlyForRejectedSlot(t *testing.T) {
+func TestImageRejectedSlotNeverUsesStaleFallback(t *testing.T) {
 	img := encodeDrawSourceFixture(t, image.NewRGBA(image.Rect(0, 0, 64, 64)), false)
 	var primary, fallback, third atomic.Int32
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -91,11 +91,11 @@ func TestImageFallbackOnlyForRejectedSlot(t *testing.T) {
 	client.Conf.EnableCRC = false
 	pool := &RequestPool{cosClient: client, cfg: &config.Config{COS: config.COSConfig{Domain: s.URL}}}
 	second := drawTestConfig(s.URL, "second")
-	second.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate("gpt-image-2.6-sunburst", "", false)
+	second.BodyTemplate = getLaoZhangGPTImageDrawBodyTemplate("gpt-image-2.6-sunburst", "", false)
 	task := CreateAITaskContext("partial", 1, "ai_draw", drawTestConfig(s.URL, "first"), []*AIAPIConfigData{second, drawTestConfig(s.URL, "third")}, map[string]interface{}{"generate_count": 3}, "draw", "", nil)
 	defer task.Cancel()
 	result := pool.executeAITask(task)
-	if primary.Load() != 3 || fallback.Load() != 1 || third.Load() != 0 || len(result.ResultURLs) != 2 || !result.Success {
+	if primary.Load() != 3 || fallback.Load() != 0 || third.Load() != 0 || len(result.ResultURLs) != 1 || !result.Success {
 		t.Fatalf("primary=%d secondary=%d third=%d delivered=%d", primary.Load(), fallback.Load(), third.Load(), len(result.ResultURLs))
 	}
 }
@@ -133,13 +133,13 @@ func TestImageCapacityRequiresPositiveEvidence(t *testing.T) {
 		{503, `{"error":{"code":"no_available_channel"}}`, true},
 		{504, `{"error":{"code":"no_available_channel"}}`, false},
 	} {
-		if canSwitchImageProvider(imageProviderFailure(tc.status, []byte(tc.text), fmt.Errorf("failure"))) != tc.allow {
+		if isImageCapacityRejection(imageProviderFailure(tc.status, []byte(tc.text), fmt.Errorf("failure"))) != tc.allow {
 			t.Errorf("unsafe classification %d %s", tc.status, tc.text)
 		}
 	}
 }
 
-func TestImageAttemptsStopAfterSecondaryAndDuringUncertainRead(t *testing.T) {
+func TestImageAttemptsNeverReplayLegacySecondary(t *testing.T) {
 	for _, truncated := range []bool{false, true} {
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,15 +151,12 @@ func TestImageAttemptsStopAfterSecondaryAndDuringUncertainRead(t *testing.T) {
 			fmt.Fprint(w, `{"error":{"code":"model_not_available"}}`)
 		}))
 		second := drawTestConfig(srv.URL, "second")
-		second.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(sunburst26, "", false)
+		second.BodyTemplate = getLaoZhangGPTImageDrawBodyTemplate(sunburst26, "", false)
 		task := CreateAITaskContext("max-two", 1, "ai_draw", drawTestConfig(srv.URL, "first"), []*AIAPIConfigData{second, drawTestConfig(srv.URL, "third")}, nil, "test", "", nil)
 		out := (&RequestPool{}).executeAITask(task)
 		task.Cancel()
 		srv.Close()
-		want := int32(2)
-		if truncated {
-			want = 1
-		}
+		want := int32(1)
 		if out.Success || calls.Load() != want {
 			t.Fatalf("truncated=%v got=%d, want=%d", truncated, calls.Load(), want)
 		}
@@ -167,7 +164,7 @@ func TestImageAttemptsStopAfterSecondaryAndDuringUncertainRead(t *testing.T) {
 }
 
 func TestImageMixedCostEstimate(t *testing.T) {
-	result := &AITaskResult{UsedModel: "gpt-image-2.6-web", ImageModels: []string{"gpt-image-2.6-web", "gemini-nano-banana-3"}}
+	result := &AITaskResult{UsedModel: "gpt-image-2.5-web", ImageModels: []string{"gpt-image-2.5-web", "gemini-nano-banana-3"}}
 	if got := imageTaskEstimateFen(result, 2, "2K", 0); got != 43 {
 		t.Errorf("mixed cost=%d", got)
 	}

@@ -114,32 +114,30 @@ func TestImagePipelineMySQLPartialDelivery(t *testing.T) {
 	}
 	job := <-pool.taskQueue
 	plan := job.taskCtx
-	if len(plan.FallbackConfigs) != 1 {
-		t.Fatal("wrong fallback chain")
+	if len(plan.FallbackConfigs) != 0 || resolveConfiguredModel(plan.APIConfig) != "gpt-image-2.5-web" {
+		t.Fatal("2K must use only Web 2.5")
 	}
-	for _, provider := range []*AIAPIConfigData{plan.APIConfig, plan.FallbackConfigs[0]} {
-		path, err := url.Parse(provider.APIEndpoint)
-		if err != nil {
-			t.Fatal(err)
-		}
-		provider.APIEndpoint = s.URL + path.Path
+	path, err := url.Parse(plan.APIConfig.APIEndpoint)
+	if err != nil {
+		t.Fatal(err)
 	}
+	plan.APIConfig.APIEndpoint = s.URL + path.Path
 	result := pool.executeAITask(plan)
 	job.callback(result)
 	job.callback(result)
-	if first.Load() != 3 || second.Load() != 1 || !result.Success || !result.ImagePending || len(result.ResultURLs) != 2 {
+	if first.Load() != 3 || second.Load() != 0 || !result.Success || !result.ImagePending || len(result.ResultURLs) != 1 {
 		t.Fatalf("primary=%d secondary=%d delivered=%d pending=%v", first.Load(), second.Load(), len(result.ResultURLs), result.ImagePending)
 	}
 	stored, err := tasks.GetByTaskNo(task.TaskNo)
-	if err != nil || stored.Status != "success" || stored.StonesUsed != 40 || stored.APICost.Int64 != 43 || !strings.Contains(stored.GetResultPayload(), `"image_models"`) {
-		t.Fatalf("settlement did not preserve both models and partial refund: %v %+v", err, stored)
+	if err != nil || stored.Status != "success" || stored.StonesUsed != 20 || stored.APICost.Int64 != 20 || !strings.Contains(stored.GetResultPayload(), `"image_models"`) {
+		t.Fatalf("settlement did not preserve the delivered slot and partial refund: %v %+v", err, stored)
 	}
 	rows, err := tasks.ImageAttempts(context.Background(), task.TaskNo)
-	if err != nil || len(rows) != 4 || !model.ImageRetryBlocked(rows) {
+	if err != nil || len(rows) != 3 || !model.ImageRetryBlocked(rows) {
 		t.Fatalf("attempt ledger=%+v err=%v", rows, err)
 	}
 	var refunds, total int
-	if err := db.QueryRow("SELECT COUNT(*),SUM(amount) FROM stone_records WHERE type='task'").Scan(&refunds, &total); err != nil || refunds != 1 || total != 20 {
+	if err := db.QueryRow("SELECT COUNT(*),SUM(amount) FROM stone_records WHERE type='task'").Scan(&refunds, &total); err != nil || refunds != 1 || total != 40 {
 		t.Fatalf("refund count=%d total=%d err=%v", refunds, total, err)
 	}
 	if err := proc.submitTask(task); err != nil || len(pool.taskQueue) != 0 {

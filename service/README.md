@@ -353,19 +353,8 @@ SESSION_SECRET=REPLACE_WITH_LOCAL_SESSION_SECRET
 # AI 生图配置
 LAOZHANG_API_KEY=your_laozhang_api_key
 LAOZHANG_IMAGE_BASE_URL=https://api2.laozhang.ai
-# 灰度之外的任务只使用原模型，保留逐张扣费保护
-LAOZHANG_IMAGE_MODEL=gpt-image-2.6-sunburst
-LAOZHANG_IMAGE_2K_MODEL=gpt-image-2.6-web
-LAOZHANG_IMAGE_2K_SECONDARY=gemini-nano-banana-3
-LAOZHANG_IMAGE_4K_MODEL=gemini-nano-banana-3
-LAOZHANG_IMAGE_4K_SECONDARY=gemini-nano-banana-2.1
-LAOZHANG_AGENT_IMAGE_2K_MODEL=gpt-image-2.6-web
-LAOZHANG_AGENT_IMAGE_4K_MODEL=gemini-nano-banana-2.1
-# 初次灰度示例。省略时为 100。设为 0 可独立退回原模型
-LAOZHANG_IMAGE_2K_PERCENT=10
-LAOZHANG_IMAGE_4K_PERCENT=10
-LAOZHANG_AGENT_IMAGE_2K_PERCENT=10
-LAOZHANG_AGENT_IMAGE_4K_PERCENT=10
+# 生图按分辨率固定选模，以下值供生产配置核对与真实测试检查使用
+LAOZHANG_IMAGE_MODEL=gpt-image-2.5-web
 
 # AI 视频配置（与生图网关独立）
 AI_VIDEO_API_BASE_URL=https://api.laozhang.ai
@@ -376,23 +365,25 @@ AI_VIDEO_MODEL=veo-3.1-landscape-fast-fl
 
 在生产服务的 `service/bin/.env` 维护一份 `LAOZHANG_API_KEY`，启动时通过 `export AGENT_PROVIDER_KEY_LAOZHANG="$LAOZHANG_API_KEY"` 供智能体使用。智能体保存 `env:AGENT_PROVIDER_KEY_LAOZHANG` 引用，生图和聊天配置的 `api_key` 留空。修改后重新加载环境并重启 API。仅向老张官方 HTTPS 网关派发。
 
-| 入口 | 主模型 | 明确拒绝时的次模型 | 仅人工改配后用于新任务 |
-| --- | --- | --- | --- |
-| 普通 1K、2K | GPT Image 2.6 Web | Nano Banana 3 | Seedream 5.5（`seedream-5-5-261028`） |
-| 普通 4K | Nano Banana 3 | Nano Banana 2.1 | GPT Image 2.6 Sunburst（`gpt-image-2.6-sunburst`） |
-| 智能体默认 2K | GPT Image 2.6 Web | 无 | 无 |
-| 智能体服务端指定 4K | Nano Banana 2.1 | 无 | 无 |
+普通生图和甲第 AI 助手共用下表。后台按入口分别返回两档模型，覆盖比例均为 100%，次模型、手工备选和旧模型字段为空。
 
-普通生图可将对应的 `_SECONDARY` 设为 `off`。手工备选需要修改对应 `_MODEL`，建议同时关闭次模型。Web 不用于 4K。Nano Banana 的 4K 原始回图须满足长边至少 3840 像素且总像素至少 8294400，调整画布前检查。像素达标不能代替画质验收。智能体工具参数不能指定供应商，私有参考图按文件或内嵌字节上传。新闽南 RunningHub 与 ToAPIs 继续使用各自接口，不跨供应商补发。
+| 分辨率 | 生图模型 | 参考图传输 |
+| --- | --- | --- |
+| 1K、2K、未指定 | `gpt-image-2.5-web` | 编辑接口按顺序上传图片文件 |
+| 4K | `gemini-nano-banana-3` | Gemini 原生接口内嵌图片，指定 4K |
 
-- 每张图派发前写入 `ai_image_attempts`，按任务号、图序号和尝试次数去重。普通生图只在明确的 429 限流或 503 容量错误下切换一次。超时、断线、空图、存储失败和结果不明均停止自动补发。临时存储错误可重存同一文件。已交付的图保留，灵石按未交付张数结算。
+`LAOZHANG_IMAGE_MODEL` 供部署核对。旧版按档位设置的 `_PERCENT`、`_MODEL`、`_SECONDARY` 和 `LAOZHANG_IMAGE_QUALITY` 均不再控制派发。已有 `gpt-image-2-vip` 配置行按兼容编号读取，避免新增重复启用的配置。任务详情按本次实际使用的模型和协议记录，历史账单保持原值。
+
+Nano Banana 的 4K 原始回图须满足长边至少 3840 像素且总像素至少 8294400，调整画布前检查。像素达标不能代替画质验收。智能体工具参数不能指定供应商，私有参考图按文件或内嵌字节上传。新闽南 RunningHub 与 ToAPIs 继续使用各自接口，不跨供应商补发。
+
+- 每张图派发前写入 `ai_image_attempts`，按任务号、图序号和尝试次数去重。每个图位只发起一次请求。遇到 429、503、超时、断线、空图或存储失败均停止自动补发。临时存储错误可重存同一文件。已交付的图保留，灵石按未交付张数结算。
 - 常规请求上限 300 秒，4K 或多参考图上限 540 秒，总任务上限 600 秒。剩余时间不足 330 秒时不再派发，留出保存时间。上游可能已对断线或无图响应收费，参见[老张计费与失败说明](https://docs.laozhang.ai/api-capabilities/image-billing-and-failures)。
 - `GET /api/v1/management/ai/overview` 返回 `image_routes` 和 `image_spend_7d`。仅当该窗口已全部对账且存在交付时，才显示每张交付实扣。内部估值、上游实扣与灵石退款分别统计。
 - `GET /api/v1/management/ai/tasks/:id` 增加 `image_attempts` 和 `image_retry_blocked`。有交付、实扣或费用未明的记录时，`POST /api/v1/management/ai/tasks/:id/retry` 拒绝整单补偿。明确未扣费的失败单可补偿一次。智能体子任务须回所属会话处理。没有记录的历史任务先人工核账。
 
 **离线对账**　用独立只读权限导出并核实老张账单，转换为表头为 `request_id,model,usd_micros` 的 CSV，0.03 美元填写 `30000`。在 `service` 目录使用已配置的 `MYSQL_DSN` 运行 `go run ./cmd/image_reconcile -apply < verified.csv`。工具逐行写入，只接受上游请求 ID 和模型完全匹配的已结束请求。重复导入相同金额无副作用。遇到错误停止，之前成功的记录保留。未取得请求 ID 的记录留待人工核查，禁止按时间猜配。此工具不拉取账单，不操作用户钱包。
 
-**灰度与回退**　示例将四条路线分别设为 10%，未设置比例时默认 100%。按任务号固定分组，同一任务各张图共用分组。建议用授权素材盲测后按 10% → 30% → 100% 放量，每档至少 24 小时且满 50 个任务。分别核对 2K 和 4K 成本、交付率、延迟和私有附件。发现重复派发或严重失真时，将相应比例设为 0 并重启，保留防重逻辑。应用启动会创建独立的派发表。回退前后端版本时保留此表并跟踪在途请求，禁止批量重放。
+**上线与回退**　先核查两档模型和参考图传输。经授权可用 `live_smoke` 构建的 `TestLiveImageSmoke` 做付费验证。设置 `JDLG_LIVE_IMAGE_SMOKE=1` 和 `JDLG_DRAW_SMOKE_TIER=2K` 或 `4K`，每次执行仅生成一张合成参考图的结果并回读原图和预览。回退前需注意旧版本可能恢复 VIP 和 2.6，先核对当时的模型及分流配置，保留逐张记录，禁止重放已提交的任务。
 
 ### 参考图和输出画布
 

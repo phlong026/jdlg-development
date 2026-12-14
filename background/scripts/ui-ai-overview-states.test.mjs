@@ -122,3 +122,21 @@ test('AI overview separates 2K, 4K and agent routes and marks unsettled spend as
   assert.match(copy, /不自动重复提交/);
   assert.doesNotMatch(copy, /主力服务失败时，系统按此顺序尝试备用服务/);
 });
+
+test('全量分辨率分流只展示普通与智能体实际使用的模型，不提示切换或补图', async () => {
+  const page = mount();
+  const image_routes = [false, true].flatMap(agent => [
+    { agent, quality: '2K', primary: 'gpt-image-2.5-web', rollout_percent: 100 },
+    { agent, quality: '4K', primary: 'gemini-nano-banana-3', rollout_percent: 100 },
+  ]);
+  page.requests[0].resolve({ ...fixture, image_routes });
+  await flush(); page.render();
+  const cards = nodes(page.tree, n => n.type?.name === 'ImageRouteCard').map(n => textOf(n.type(n.props)));
+  assert.equal(cards.length, 4);
+  for (const [index, card] of cards.entries()) {
+    assert.ok(card.includes(image_routes[index].primary));
+    assert.doesNotMatch(card, /手工备选|人工对账后补图|灰度比例|次模型/);
+  }
+  assert.doesNotMatch(textOf(page.tree), /切换次模型|备用服务/);
+  assert.match(textOf(page.tree), /不自动重复提交/);
+});

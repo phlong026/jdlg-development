@@ -109,15 +109,15 @@ func normalizeAIAPIConfig(config *AIAPIConfig) {
 	config.ProtocolType = strings.TrimSpace(config.ProtocolType)
 	if config.ProviderCode == "" {
 		if config.TaskType == "ai_draw" {
-			config.ProviderCode = "gpt-image-2-vip"
+			config.ProviderCode = "gpt-image-2-web"
 		} else {
 			config.ProviderCode = "default"
 		}
 	}
 	if config.ProviderName == "" {
 		switch config.ProviderCode {
-		case "gpt-image-2-vip":
-			config.ProviderName = "GPT-Image-2 VIP"
+		case "gpt-image-2-web", "gpt-image-2-vip":
+			config.ProviderName = "GPT Image 2.5 Web / Nano Banana 3"
 		case "laozhang":
 			config.ProviderName = "老张 API"
 		case "toapis":
@@ -128,7 +128,7 @@ func normalizeAIAPIConfig(config *AIAPIConfig) {
 	}
 	if config.ProtocolType == "" {
 		switch config.ProviderCode {
-		case "gpt-image-2-vip":
+		case "gpt-image-2-web", "gpt-image-2-vip":
 			config.ProtocolType = "openai_image_sync"
 		case "toapis":
 			config.ProtocolType = "toapis_async"
@@ -373,7 +373,6 @@ CREATE TABLE IF NOT EXISTS ai_api_config (
 	addColumnIfNotExists("protocol_type", "protocol_type VARCHAR(32) NOT NULL DEFAULT 'sync' COMMENT '协议类型'")
 	addColumnIfNotExists("is_active", "is_active TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否当前启用'")
 
-	m.DB.Exec(`UPDATE ai_api_config SET provider_code = 'gpt-image-2-vip', provider_name = 'GPT-Image-2 VIP', protocol_type = 'openai_image_sync', is_active = 1 WHERE task_type = 'ai_draw' AND provider_code IN ('default', 'laozhang')`)
 	m.DB.Exec(`UPDATE ai_api_config SET provider_code = 'default', provider_name = '默认聊天接口', protocol_type = 'chat_sync', is_active = 1 WHERE task_type = 'ai_chat' AND provider_code = 'default'`)
 	dropTaskTypeUniqueIndexes(m.DB)
 	addUniqueIndexIfNotExists(m.DB, "uniq_ai_api_task_provider", "ALTER TABLE ai_api_config ADD UNIQUE KEY uniq_ai_api_task_provider (task_type, provider_code)")
@@ -434,8 +433,8 @@ func (m *AIAPIConfigModel) InitDefaultConfigs(toAPIsKey string) error {
 	defaultConfigs := []AIAPIConfig{
 		{
 			TaskType:                 "ai_draw",
-			ProviderCode:             "gpt-image-2-vip",
-			ProviderName:             "GPT-Image-2 VIP",
+			ProviderCode:             "gpt-image-2-web",
+			ProviderName:             "GPT Image 2.5 Web / Nano Banana 3",
 			ProtocolType:             "openai_image_sync",
 			IsActive:                 true,
 			APIEndpoint:              "https://api2.laozhang.ai/v1/images/generations",
@@ -443,7 +442,7 @@ func (m *AIAPIConfigModel) InitDefaultConfigs(toAPIsKey string) error {
 			APIKeyLocation:           "header_bearer",
 			APIKeyName:               "Authorization",
 			Headers:                  `{"Content-Type": "application/json"}`,
-			BodyTemplate:             `{"model":"gpt-image-2-vip","prompt":"{{prompt}}","size":"{{image_size}}","quality":"high","n":1}`,
+			BodyTemplate:             `{"model":"gpt-image-2.5-web","prompt":"{{prompt}}","size":"{{image_size}}","n":1}`,
 			EnablePromptOptimization: false,
 		},
 		{
@@ -481,7 +480,14 @@ func (m *AIAPIConfigModel) InitDefaultConfigs(toAPIsKey string) error {
 		normalizeAIAPIConfig(&config)
 		// 检查是否已存在
 		var exists bool
-		m.DB.QueryRow(`SELECT COUNT(*) > 0 FROM ai_api_config WHERE task_type = ? AND provider_code = ?`, config.TaskType, config.ProviderCode).Scan(&exists)
+		// 旧部署沿用原配置主键，不重复创建启用的生图入口。
+		queryExists := `SELECT EXISTS(SELECT 1 FROM ai_api_config WHERE task_type = ? AND provider_code = ?)`
+		if config.ProviderCode == "gpt-image-2-web" {
+			queryExists = `SELECT EXISTS(SELECT 1 FROM ai_api_config WHERE task_type = ? AND provider_code IN (?, 'default', 'laozhang', 'gpt-image-2-vip'))`
+		}
+		if err := m.DB.QueryRow(queryExists, config.TaskType, config.ProviderCode).Scan(&exists); err != nil {
+			return err
+		}
 		if exists {
 			log.Printf("[AIAPIConfig] %s 配置已存在，跳过初始化", config.TaskType)
 			continue

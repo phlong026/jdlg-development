@@ -36,7 +36,7 @@ func TestDrawRequestFollowsUploadedCanvas(t *testing.T) {
 			if tc.name == "manual square" {
 				canvas = "1:1"
 			}
-			for _, model := range []string{"gpt-image-2.6-web", "gpt-image-2.5-sunburst-vip"} {
+			for _, model := range []string{"gpt-image-2.5-web", "gpt-image-2.5-sunburst-vip"} {
 				payload := map[string]interface{}{
 					"canvas": canvas, "quality": "hd",
 					"source_width": tc.width, "source_height": tc.height,
@@ -45,7 +45,7 @@ func TestDrawRequestFollowsUploadedCanvas(t *testing.T) {
 					TaskType: "ai_draw", Prompt: "preserve the main image",
 					APIConfig: &AIAPIConfigData{
 						ProviderCode: "gpt-image-2-vip", APIEndpoint: laoZhangImageGenerationEndpoint,
-						BodyTemplate: getLaoZhangGPTImage2VipDrawBodyTemplate(model, "high", true),
+						BodyTemplate: getLaoZhangGPTImageDrawBodyTemplate(model, "high", true),
 					},
 					Payload:   payload,
 					ImageURLs: []string{"https://example.com/main.png", "https://example.com/style.png"},
@@ -171,12 +171,12 @@ func TestDrawSourceProviderSizeKeepsSourceRatioAtUltraHD(t *testing.T) {
 
 func TestDrawRequestFollowsLargeIndivisibleSource(t *testing.T) {
 	const width, height = 7777, 6008
-	for _, model := range []string{"gpt-image-2.6-web", "gpt-image-2.5-sunburst-vip"} {
+	for _, model := range []string{"gpt-image-2.5-web", "gpt-image-2.5-sunburst-vip"} {
 		ctx := &AITaskContext{
 			TaskType: "ai_draw", Prompt: "preserve the main image",
 			APIConfig: &AIAPIConfigData{
 				ProviderCode: "gpt-image-2-vip", APIEndpoint: laoZhangImageGenerationEndpoint,
-				BodyTemplate: getLaoZhangGPTImage2VipDrawBodyTemplate(model, "high", true),
+				BodyTemplate: getLaoZhangGPTImageDrawBodyTemplate(model, "high", true),
 			},
 			Payload: map[string]interface{}{
 				"canvas": DrawCanvasFollowSource, "quality": "uhd",

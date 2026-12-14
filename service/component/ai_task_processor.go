@@ -18,18 +18,6 @@ import (
 )
 
 const defaultLaoZhangImageBaseURL = "https://api2.laozhang.ai"
-const defaultLaoZhangImageModel = "gpt-image-2-vip"
-const defaultLaoZhangImageQuality = "high"
-
-// laoZhangImageQualityLevels 老张生图质量档位；GPT-Image-2 VIP 使用 low/medium/high。
-var laoZhangImageQualityLevels = map[string]bool{
-	"low":    true,
-	"medium": true,
-	"high":   true,
-	"xhigh":  true,
-	"max":    true,
-}
-
 const geminiDrawGenerateContentEndpoint = defaultLaoZhangImageBaseURL + "/v1beta/models/gemini-3-pro-image-preview:generateContent"
 const toapisImageGenerationEndpoint = "https://toapis.com/v1/images/generations"
 const laoZhangImageGenerationEndpoint = defaultLaoZhangImageBaseURL + "/v1/images/generations"
@@ -436,7 +424,7 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 	}
 	var fallbackConfigs []*AIAPIConfigData
 	if taskType == "ai_draw" {
-		apiConfigData, fallbackConfigs = p.resolveImagePlan(apiConfigData, hasImage, trustedAgent, payload, task.TaskNo)
+		apiConfigData, fallbackConfigs = p.resolveImagePlan(apiConfigData, hasImage, trustedAgent, payload)
 	}
 	if apiConfigData == nil {
 		errMsg := "任务类型或供应商地址无效: " + taskType
@@ -690,7 +678,7 @@ func (p *AITaskProcessor) normalizeRuntimeAIConfigData(apiConfigData *AIAPIConfi
 		return apiConfigData
 	}
 	providerCode := strings.ToLower(strings.TrimSpace(apiConfigData.ProviderCode))
-	if providerCode != "" && providerCode != "default" && providerCode != "laozhang" && providerCode != "gpt-image-2-vip" {
+	if providerCode != "" && providerCode != "default" && providerCode != "laozhang" && providerCode != "gpt-image-2-vip" && providerCode != "gpt-image-2-web" {
 		return apiConfigData
 	}
 	endpoint := strings.ToLower(strings.TrimSpace(apiConfigData.APIEndpoint))
@@ -738,23 +726,17 @@ func (p *AITaskProcessor) applyRuntimeAIDrawProviderDefaults(apiConfigData *AIAP
 		if protocolType == "toapis_async" || strings.Contains(endpoint, "toapis.com") {
 			providerCode = "toapis"
 		} else {
-			providerCode = "gpt-image-2-vip"
+			providerCode = "gpt-image-2-web"
 		}
 	}
 
 	cloned := *apiConfigData
 	switch providerCode {
-	case "gpt-image-2-vip":
-		cloned.ProviderCode = "gpt-image-2-vip"
-		cloned.ProviderName = "GPT-Image-2 VIP"
-		cloned.ProtocolType = "openai_image_sync"
-		cloned.APIEndpoint = p.laoZhangImageGenerationEndpoint()
-		cloned.Method = "POST"
-		cloned.APIKey = p.getLaoZhangAPIKey()
-		cloned.APIKeyLocation = "header_bearer"
-		cloned.APIKeyName = "Authorization"
-		cloned.Headers = `{"Content-Type": "application/json"}`
-		cloned.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(p.laoZhangImageModel(), p.laoZhangImageQuality(), hasImage)
+	case "gpt-image-2-vip", "gpt-image-2-web":
+		// 旧数据库记录只标识接口协议，不能覆盖实际生图模型。
+		web := p.imageConfigFor(config.LaoZhangWebImageModel, hasImage)
+		web.EnablePromptOptimization = apiConfigData.EnablePromptOptimization
+		return web
 	case "toapis":
 		cloned.ProviderCode = "toapis"
 		cloned.ProviderName = "ToAPIs"
@@ -829,10 +811,10 @@ func getToAPIsGeminiFlashDrawBodyTemplate() string {
 	return `{"model":"gemini-3.1-flash-image-preview","prompt":"{{prompt}}","size":"{{aspect_ratio}}","n":1,"metadata":{"resolution":"{{image_size}}"}}`
 }
 
-func getLaoZhangGPTImage2VipDrawBodyTemplate(model, quality string, hasImage bool) string {
+func getLaoZhangGPTImageDrawBodyTemplate(model, quality string, hasImage bool) string {
 	model = strings.TrimSpace(model)
 	if model == "" {
-		model = defaultLaoZhangImageModel
+		model = config.LaoZhangWebImageModel
 	}
 	// quality 为空串时不注入该字段（模型按 auto 自选），非空则显式指定渲染档位
 	qualityField := ""
@@ -853,13 +835,6 @@ func getToAPIsSeedreamDrawBodyTemplate() string {
 	return `{"model":"seedream-4-5-251128","prompt":"{{prompt}}","sequential_image_generation":"disabled","response_format":"url","size":"{{image_size}}","stream":false,"watermark":false}`
 }
 
-func getLaoZhangSeedreamDrawBodyTemplate(hasImage bool) string {
-	if hasImage {
-		return `{"model":"seedream-4-5-251128","prompt":"{{prompt}}","image":"{{image_url}}","sequential_image_generation":"disabled","response_format":"b64_json","size":"{{image_size}}","stream":false,"watermark":false}`
-	}
-	return `{"model":"seedream-4-5-251128","prompt":"{{prompt}}","sequential_image_generation":"disabled","response_format":"b64_json","size":"{{image_size}}","stream":false,"watermark":false}`
-}
-
 // getHardcodedAIConfig 获取硬编码的AI配置（当数据库中没有配置时使用）
 func (p *AITaskProcessor) getHardcodedAIConfig(taskType string, hasImage bool) *AIAPIConfigData {
 	// 从配置中获取老张平台 API Key
@@ -871,37 +846,7 @@ func (p *AITaskProcessor) getHardcodedAIConfig(taskType string, hasImage bool) *
 	}
 
 	if taskType == "ai_draw" {
-		if hasImage {
-			log.Printf("[AITaskProcessor] 使用内置生图配置: model=%s, has_reference_images=true", p.laoZhangImageModel())
-			return &AIAPIConfigData{
-				TaskType:       "ai_draw",
-				ProviderCode:   "gpt-image-2-vip",
-				ProviderName:   "GPT-Image-2 VIP",
-				ProtocolType:   "openai_image_sync",
-				APIEndpoint:    p.laoZhangImageGenerationEndpoint(),
-				Method:         "POST",
-				APIKey:         apiKey,
-				APIKeyLocation: "header_bearer",
-				APIKeyName:     "Authorization",
-				Headers:        `{"Content-Type": "application/json"}`,
-				BodyTemplate:   getLaoZhangGPTImage2VipDrawBodyTemplate(p.laoZhangImageModel(), p.laoZhangImageQuality(), true),
-			}
-		}
-
-		log.Printf("[AITaskProcessor] 使用内置生图配置: model=%s, has_reference_images=false", p.laoZhangImageModel())
-		return &AIAPIConfigData{
-			TaskType:       "ai_draw",
-			ProviderCode:   "gpt-image-2-vip",
-			ProviderName:   "GPT-Image-2 VIP",
-			ProtocolType:   "openai_image_sync",
-			APIEndpoint:    p.laoZhangImageGenerationEndpoint(),
-			Method:         "POST",
-			APIKey:         apiKey,
-			APIKeyLocation: "header_bearer",
-			APIKeyName:     "Authorization",
-			Headers:        `{"Content-Type": "application/json"}`,
-			BodyTemplate:   getLaoZhangGPTImage2VipDrawBodyTemplate(p.laoZhangImageModel(), p.laoZhangImageQuality(), false),
-		}
+		return p.imageConfigFor(config.LaoZhangWebImageModel, hasImage)
 	} else if taskType == "ai_chat" {
 		// AI聊天配置（仍使用 chat/completions）
 		log.Printf("[AITaskProcessor] 使用硬编码配置: AI聊天")
@@ -984,29 +929,6 @@ func (p *AITaskProcessor) laoZhangImageBaseURL() string {
 		return defaultLaoZhangImageBaseURL
 	}
 	return baseURL
-}
-
-func (p *AITaskProcessor) laoZhangImageModel() string {
-	if p.cfg == nil || strings.TrimSpace(p.cfg.AI.LaoZhangImageModel) == "" {
-		return defaultLaoZhangImageModel
-	}
-	return strings.TrimSpace(p.cfg.AI.LaoZhangImageModel)
-}
-
-// laoZhangImageQuality 返回生图渲染质量档位；未配置或非法值回退 high。
-// 不传 quality 时模型按 auto 自选，质量不可控，故显式注入。
-func (p *AITaskProcessor) laoZhangImageQuality() string {
-	quality := ""
-	if p.cfg != nil {
-		quality = strings.TrimSpace(p.cfg.AI.LaoZhangImageQuality)
-	}
-	if p.laoZhangImageModel() == "gpt-image-2-vip" && (quality == "xhigh" || quality == "max") {
-		return defaultLaoZhangImageQuality
-	}
-	if laoZhangImageQualityLevels[quality] {
-		return quality
-	}
-	return defaultLaoZhangImageQuality
 }
 
 func (p *AITaskProcessor) laoZhangImageGenerationEndpoint() string {

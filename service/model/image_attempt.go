@@ -149,7 +149,7 @@ func ImageEstimateUSD(name, quality string, references int) float64 {
 			base = .079
 		}
 		return base + .008*float64(references)
-	case "gpt-image-2.6-web", "gpt-image-2.6-sunburst", "gpt-image-2.6-sunburst-vip", "gpt-image-2.5-sunburst-vip":
+	case "gpt-image-2.5-web", "gpt-image-2.6-web", "gpt-image-2.6-sunburst", "gpt-image-2.6-sunburst-vip", "gpt-image-2.5-sunburst-vip":
 		return .030
 	}
 	return 0

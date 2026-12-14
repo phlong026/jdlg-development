@@ -7,35 +7,37 @@ import (
 )
 
 func TestImageRouteByTier(t *testing.T) {
-	p := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "fixture", LaoZhangImageModel: "gpt-image-2.6-sunburst"}}}
-	for _, tc := range []struct {
-		quality, model, secondary string
-		agent                     bool
-	}{
-		{"standard", "gpt-image-2.6-web", "gemini-nano-banana-3", false},
-		{"hd", "gpt-image-2.6-web", "gemini-nano-banana-3", false},
-		{"uhd", "gemini-nano-banana-3", "gemini-nano-banana-2.1", false},
-		{"4K", "gemini-nano-banana-3", "gemini-nano-banana-2.1", false},
-		{"", "gpt-image-2.6-web", "", true},
-		{"uhd", "gemini-nano-banana-2.1", "", true},
-	} {
+	// Production had both a legacy VIP model and 10% rollout overrides.
+	t.Setenv("LAOZHANG_IMAGE_MODEL", "gpt-image-2.5-sunburst-vip")
+	for _, prefix := range []string{"LAOZHANG_IMAGE_", "LAOZHANG_AGENT_IMAGE_"} {
+		for _, tier := range []string{"2K_", "4K_"} {
+			t.Setenv(prefix+tier+"PERCENT", "10")
+			t.Setenv(prefix+tier+"MODEL", "gpt-image-2.6-web")
+			t.Setenv(prefix+tier+"SECONDARY", "gemini-nano-banana-2.1")
+		}
+	}
+	p := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "fixture", LaoZhangImageModel: "gpt-image-2.5-sunburst-vip"}}}
+	for _, agent := range []bool{false, true} {
 		for _, refs := range []bool{true, false} {
-			primary := p.getConfiguredAIConfig("ai_draw", refs)
-			route, alternates := p.resolveImagePlan(primary, refs, tc.agent, map[string]interface{}{"quality": tc.quality}, "fixture")
-			if got := resolveConfiguredModel(route); got != tc.model || route.APIKey != "fixture" || route.APIKeyLocation != "header_bearer" {
-				t.Fatalf("quality=%s agent=%t got=%s", tc.quality, tc.agent, got)
-			}
-			if tc.agent {
-				if len(alternates) != 0 {
-					t.Fatal("agent may not replay")
+			for _, tc := range []struct{ quality, model, provider string }{
+				{"standard", "gpt-image-2.5-web", "gpt-image-2-web"},
+				{"", "gpt-image-2.5-web", "gpt-image-2-web"},
+				{"hd", "gpt-image-2.5-web", "gpt-image-2-web"},
+				{"2K", "gpt-image-2.5-web", "gpt-image-2-web"},
+				{"uhd", "gemini-nano-banana-3", "laozhang"},
+				{"4K", "gemini-nano-banana-3", "laozhang"},
+			} {
+				for _, provider := range []string{"gpt-image-2-vip", "gpt-image-2-web", "laozhang"} {
+					primary := &AIAPIConfigData{TaskType: "ai_draw", ProviderCode: provider, EnablePromptOptimization: true}
+					payload := map[string]interface{}{"quality": tc.quality, "model": "gpt-image-2.6-sunburst-vip"}
+					route, alts := p.resolveImagePlan(primary, refs, agent, payload)
+					if got := resolveConfiguredModel(route); got != tc.model || route.ProviderCode != tc.provider || len(alts) != 0 || !route.EnablePromptOptimization || route.APIKey != "fixture" || route.APIKeyLocation != "header_bearer" {
+						t.Fatalf("quality=%s agent=%t got=%s provider=%s alternatives=%d", tc.quality, agent, got, route.ProviderCode, len(alts))
+					}
+					if tc.provider == "laozhang" && (!strings.HasSuffix(route.APIEndpoint, "/gemini-nano-banana-3:generateContent") || strings.Contains(route.BodyTemplate, "inline_data") != refs) {
+						t.Fatal("Nano Banana 3 must preserve the reference template and native endpoint")
+					}
 				}
-				continue
-			}
-			if len(alternates) != 1 || resolveConfiguredModel(alternates[0]) != tc.secondary || !strings.Contains(alternates[0].APIEndpoint, ":generateContent") || alternates[0].APIKey != "fixture" {
-				t.Fatalf("quality=%s expected only %s as fallback", tc.quality, tc.secondary)
-			}
-			if refs && !strings.Contains(alternates[0].BodyTemplate, "inline_data") {
-				t.Fatal("fallback lost references")
 			}
 		}
 	}
@@ -47,27 +49,15 @@ func TestImageRouteSizeAndRollout(t *testing.T) {
 			t.Errorf("%s => %s", input, got)
 		}
 	}
-	t.Setenv("LAOZHANG_IMAGE_4K_MODEL", "gpt-image-2.6-web")
-	if got := imageRouteFor("4K", false).Primary; got != "gemini-nano-banana-3" {
-		t.Fatal("must not route 4K to Web")
-	}
+	p := &AITaskProcessor{}
 	t.Setenv("LAOZHANG_IMAGE_2K_PERCENT", "0")
 	t.Setenv("LAOZHANG_IMAGE_MODEL", "gpt-image-2.6-sunburst")
-	p := &AITaskProcessor{}
-	primary, backups := p.resolveImagePlan(p.getHardcodedAIConfig("ai_draw", false), false, false, nil, "t")
-	if resolveConfiguredModel(primary) != "gpt-image-2.6-sunburst" || len(backups) != 0 {
-		t.Fatal("rollback must not restore blind retries")
-	}
-	t.Setenv("LAOZHANG_AGENT_IMAGE_2K_MODEL", "gemini-nano-banana-3")
-	if imageRouteFor("2K", true).Primary != "gemini-nano-banana-3" {
-		t.Fatal("agent override not applied")
-	}
-	t.Setenv("LAOZHANG_IMAGE_2K_SECONDARY", "off")
-	if imageRouteFor("2K", false).Secondary != "" {
-		t.Fatal("fallback still enabled")
+	primary, backups := p.resolveImagePlan(p.getHardcodedAIConfig("ai_draw", false), false, false, nil)
+	if resolveConfiguredModel(primary) != "gpt-image-2.5-web" || len(backups) != 0 {
+		t.Fatal("stale env must never restore legacy routes")
 	}
 	for _, cfg := range []*AIAPIConfigData{{ProviderCode: "runninghub"}, {ProviderCode: "toapis"}, {ProviderCode: "other"}} {
-		if got, _ := p.resolveImagePlan(cfg, false, false, nil, "t"); got != cfg {
+		if got, _ := p.resolveImagePlan(cfg, false, false, nil); got != cfg {
 			t.Fatal("other provider was overwritten")
 		}
 	}
@@ -76,7 +66,7 @@ func TestImageRouteSizeAndRollout(t *testing.T) {
 func TestImageRouteRejectsNonProviderReferenceDestination(t *testing.T) {
 	p := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "fixture", LaoZhangImageBaseURL: "https://images.example.org"}}}
 	for _, agent := range []bool{false, true} {
-		primary, backups := p.resolveImagePlan(p.getHardcodedAIConfig("ai_draw", true), true, agent, nil, "fixture")
+		primary, backups := p.resolveImagePlan(p.getHardcodedAIConfig("ai_draw", true), true, agent, nil)
 		if primary != nil || len(backups) != 0 {
 			t.Fatal("an untrusted gateway must not receive reference images, even without credentials")
 		}

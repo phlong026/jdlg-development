@@ -5,22 +5,15 @@ import { getAIPricingList, saveAIPricing, getAIAPIConfigList, saveAIAPIConfig, t
 import { testAIAPIConfig, type AIAPIConfigTestResult } from '../api/ai';
 import ManagementSearchPanel from '../component/managementSearchPanel';
 import JSONTreeEditor from '../component/json-tree-editor';
+import { DRAW_PROVIDER_NAME, formatImageProviderName, isWebDrawProvider } from '../utils/displayLabels';
 import './ai-config.scss';
 
 const providerOptions = [
-    { code: 'gpt-image-2-vip', name: 'GPT-Image-2 VIP', protocol: 'openai_image_sync' },
+    { code: 'gpt-image-2-web', name: DRAW_PROVIDER_NAME, protocol: 'openai_image_sync' },
     { code: 'laozhang', name: '老张 API', protocol: 'gemini_sync' },
     { code: 'toapis', name: 'ToAPIs', protocol: 'toapis_async' },
     { code: 'default', name: '默认接口', protocol: 'sync' },
 ];
-
-const formatProviderName = (config: AIAPIConfig) => {
-    if (config.provider_name) return config.provider_name;
-    if (config.provider_code === 'gpt-image-2-vip') return 'GPT-Image-2 VIP';
-    if (config.provider_code === 'laozhang') return '老张 API';
-    if (config.provider_code === 'toapis') return 'ToAPIs';
-    return config.provider_code || '-';
-};
 
 const formatProtocolName = (protocol?: string) => {
     if (protocol === 'openai_image_sync') return 'OpenAI Image 同步返回';
@@ -51,19 +44,18 @@ const pricingSceneLabels: Record<string, string> = {
 const getPricingSceneLabel = (scene: string) => pricingSceneLabels[scene] || '';
 
 const getDefaultAPIEndpoint = (providerCode: string) => {
-    if (providerCode === 'gpt-image-2-vip') return 'https://api2.laozhang.ai/v1/images/generations';
+    if (isWebDrawProvider(providerCode)) return 'https://api2.laozhang.ai/v1/images/generations';
     if (providerCode === 'toapis') return 'https://toapis.com/v1/images/generations';
-    if (providerCode === 'laozhang') return 'https://api.laozhang.ai/v1beta/models/gemini-3-pro-image-preview:generateContent';
+    if (providerCode === 'laozhang') return 'https://api2.laozhang.ai/v1beta/models/gemini-nano-banana-3:generateContent';
     return '';
 };
 
 const getDefaultBodyTemplate = (providerCode: string) => {
-    if (providerCode === 'gpt-image-2-vip') {
+    if (isWebDrawProvider(providerCode)) {
         return {
-            model: 'gpt-image-2-vip',
+            model: 'gpt-image-2.5-web',
             prompt: '{{prompt}}',
             size: '{{image_size}}',
-            quality: 'high',
             n: 1,
         };
     }
@@ -186,7 +178,7 @@ const AIConfig: React.FC = () => {
             return apiConfigs;
         }
         return apiConfigs.filter((item) => {
-            return [item.task_type, item.provider_code, item.provider_name, item.protocol_type, item.api_endpoint, item.method, item.prompt_path, item.image_path]
+            return [item.task_type, item.provider_code, formatImageProviderName(item), item.protocol_type, item.api_endpoint, item.method, item.prompt_path, item.image_path]
                 .some((field) => String(field || '').toLowerCase().includes(keyword));
         });
     }, [apiConfigs, searchKeyword]);
@@ -376,7 +368,7 @@ const AIConfig: React.FC = () => {
                                                     {config.task_type === 'ai_draw' ? 'AI绘画' :
                                                         config.task_type === 'ai_chat' ? 'AI聊天' : config.task_type}
                                                 </td>
-                                                <td>{formatProviderName(config)}</td>
+                                                <td>{formatImageProviderName(config)}</td>
                                                 <td>{formatProtocolName(config.protocol_type)}</td>
                                                 <td>
                                                     <span className={`status-badge ${config.is_active ? 'status-success' : 'status-muted'}`}>
@@ -545,11 +537,11 @@ interface APIConfigModalProps {
 
 const APIConfigModal: React.FC<APIConfigModalProps> = ({ config, onSave, onClose, loading }) => {
     const [taskType, setTaskType] = useState<'ai_draw' | 'ai_chat' | ''>(config?.task_type as any || '');
-    const [providerCode, setProviderCode] = useState(config?.provider_code || (config?.task_type === 'ai_chat' ? 'default' : 'gpt-image-2-vip'));
-    const [providerName, setProviderName] = useState(config?.provider_name || (config?.task_type === 'ai_chat' ? '默认聊天接口' : 'GPT-Image-2 VIP'));
+    const [providerCode, setProviderCode] = useState(config?.provider_code || (config?.task_type === 'ai_chat' ? 'default' : 'gpt-image-2-web'));
+    const [providerName, setProviderName] = useState(config?.task_type === 'ai_chat' ? config.provider_name || '默认聊天接口' : config?.provider_code ? formatImageProviderName(config) : DRAW_PROVIDER_NAME);
     const [protocolType, setProtocolType] = useState(config?.protocol_type || (config?.task_type === 'ai_chat' ? 'chat_sync' : 'openai_image_sync'));
     const [isActive, setIsActive] = useState(config?.is_active ?? true);
-    const [apiEndpoint, setApiEndpoint] = useState(config?.api_endpoint || (config?.task_type === 'ai_chat' ? '' : getDefaultAPIEndpoint(config?.provider_code || 'gpt-image-2-vip')));
+    const [apiEndpoint, setApiEndpoint] = useState(config?.api_endpoint || (config?.task_type === 'ai_chat' ? '' : getDefaultAPIEndpoint(providerCode)));
     const [method, setMethod] = useState<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'>(config?.method as any || 'POST');
     const [promptPath, setPromptPath] = useState(config?.prompt_path || '');
     const [imagePath, setImagePath] = useState(config?.image_path || '');
@@ -576,7 +568,7 @@ const APIConfigModal: React.FC<APIConfigModalProps> = ({ config, onSave, onClose
             ? (typeof config.body_template === 'string'
                 ? JSON.parse(config.body_template)
                 : config.body_template)
-            : getDefaultBodyTemplate(config?.provider_code || 'gpt-image-2-vip')
+            : getDefaultBodyTemplate(providerCode)
     );
     const [bodyTemplateText, setBodyTemplateText] = useState('');
     const [useTreeEditor, setUseTreeEditor] = useState(true);
@@ -691,11 +683,11 @@ const APIConfigModal: React.FC<APIConfigModalProps> = ({ config, onSave, onClose
                                         setProviderName('默认聊天接口');
                                         setProtocolType('chat_sync');
                                     } else if (nextTaskType === 'ai_draw') {
-                                        setProviderCode('gpt-image-2-vip');
-                                        setProviderName('GPT-Image-2 VIP');
+                                        setProviderCode('gpt-image-2-web');
+                                        setProviderName(DRAW_PROVIDER_NAME);
                                         setProtocolType('openai_image_sync');
-                                        setApiEndpoint(getDefaultAPIEndpoint('gpt-image-2-vip'));
-                                        setBodyTemplate(getDefaultBodyTemplate('gpt-image-2-vip'));
+                                        setApiEndpoint(getDefaultAPIEndpoint('gpt-image-2-web'));
+                                        setBodyTemplate(getDefaultBodyTemplate('gpt-image-2-web'));
                                         setBodyTemplateText('');
                                     }
                                 }}
@@ -712,33 +704,22 @@ const APIConfigModal: React.FC<APIConfigModalProps> = ({ config, onSave, onClose
                             <div className="form-group">
                                 <label>供应商类型</label>
                                 <select
-                                    value={providerCode}
+                                    value={isWebDrawProvider(providerCode) ? 'gpt-image-2-web' : providerCode}
                                     onChange={(e) => {
                                         const nextProvider = e.target.value;
                                         const matched = providerOptions.find((item) => item.code === nextProvider);
                                         setProviderCode(nextProvider);
                                         setProviderName(matched?.name || nextProvider);
                                         setProtocolType(nextProvider === 'toapis' ? 'toapis_async' : matched?.protocol || 'sync');
-                                        if (nextProvider === 'gpt-image-2-vip') {
-                                            setApiEndpoint(getDefaultAPIEndpoint('gpt-image-2-vip'));
-                                            setBodyTemplate(getDefaultBodyTemplate('gpt-image-2-vip'));
-                                            setBodyTemplateText('');
-                                        } else if (nextProvider === 'toapis') {
-                                            setApiEndpoint(getDefaultAPIEndpoint('toapis'));
-                                            setBodyTemplate(getDefaultBodyTemplate('toapis'));
-                                            setBodyTemplateText('');
-                                        } else if (nextProvider === 'laozhang') {
-                                            setApiEndpoint(getDefaultAPIEndpoint('laozhang'));
-                                            setBodyTemplate(getDefaultBodyTemplate('laozhang'));
+                                        if (isWebDrawProvider(nextProvider) || nextProvider === 'toapis' || nextProvider === 'laozhang') {
+                                            setApiEndpoint(getDefaultAPIEndpoint(nextProvider));
+                                            setBodyTemplate(getDefaultBodyTemplate(nextProvider));
                                             setBodyTemplateText('');
                                         }
                                     }}
                                     disabled={loading || taskType === 'ai_chat'}
                                 >
-                                    <option value="gpt-image-2-vip">GPT-Image-2 VIP</option>
-                                    <option value="laozhang">老张 API</option>
-                                    <option value="toapis">ToAPIs</option>
-                                    <option value="default">默认接口</option>
+                                    {providerOptions.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}
                                 </select>
                             </div>
                             <div className="form-group">

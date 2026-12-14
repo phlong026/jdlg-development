@@ -1,18 +1,14 @@
 package component
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"sync"
-	"time"
 )
 
-// One worker owns each output slot. It may submit one different model only
-// after a confirmed capacity rejection, never after a timeout or failed save.
-func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result *AITaskResult, count int) error {
+// Each requested image gets one submission, even if the task contains an old fallback list.
+func (p *RequestPool) executeImageTask(task *AITaskContext, result *AITaskResult, count int) error {
 	if task.APIConfig == nil || count < 1 || count > 3 {
 		return fmt.Errorf("生图任务配置无效")
 	}
@@ -79,46 +75,30 @@ func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result 
 
 func (p *RequestPool) executeImageSlot(task *AITaskContext, out *AITaskResult, slot int) error {
 	cfg := task.APIConfig
-	for attempt := 1; ; attempt++ {
-		current := *task
-		current.APIConfig = cloneAIAPIConfigData(cfg)
-		current.AttemptIndex = attempt - 1
-		ctx, finish, err := beginImageAttempt(&current, slot, attempt)
-		if err != nil {
-			return err
-		}
-		current.ctx = ctx
-		data, previews, raw, name, endpoint, err := p.executeImageTaskAttempt(&current, 1)
-		if err == nil && (len(previews) != 1 || previews[0] == "") {
-			err = errors.New("生图结果为空")
-		}
-		finish(err == nil, err)
-		if r := currentImageReceipt(ctx); r != nil && r.sent && (r.row.State == "pending" || r.row.State == "undelivered") {
-			out.ImagePending = true
-		}
-		setImageResultProvider(out, cfg, name, endpoint)
-		out.AttemptedModels = appendUniqueNonEmpty(out.AttemptedModels, name)
-		out.AttemptedEndpoints = appendUniqueNonEmpty(out.AttemptedEndpoints, endpoint)
-		if err == nil {
-			out.ResultData, out.ResultURLs, out.ResultURLsRaw = data, previews, raw
-			return nil
-		}
-		if attempt != 1 || !canSwitchImageProvider(err) || len(task.FallbackConfigs) == 0 || !hasImageAttemptBudget(task.ctx) {
-			return err
-		}
-		next := task.FallbackConfigs[0]
-		if !isLaoZhangImageRoute(next) || strings.EqualFold(resolveConfiguredModel(cfg), resolveConfiguredModel(next)) {
-			return err
-		}
-		// Give a saturated gateway a short pause. Waiting is cancellable, and the
-		// remaining budget is checked again before the second POST.
-		select {
-		case <-task.ctx.Done():
-			return context.Cause(task.ctx)
-		case <-time.After(time.Second):
-		}
-		cfg = next
+	current := *task
+	current.APIConfig = cloneAIAPIConfigData(cfg)
+	current.AttemptIndex = 0
+	ctx, finish, err := beginImageAttempt(&current, slot, 1)
+	if err != nil {
+		return err
 	}
+	current.ctx = ctx
+	data, previews, raw, name, endpoint, err := p.executeImageTaskAttempt(&current, 1)
+	if err == nil && (len(previews) != 1 || previews[0] == "") {
+		err = errors.New("生图结果为空")
+	}
+	finish(err == nil, err)
+	if r := currentImageReceipt(ctx); r != nil && r.sent && (r.row.State == "pending" || r.row.State == "undelivered") {
+		out.ImagePending = true
+	}
+	setImageResultProvider(out, cfg, name, endpoint)
+	out.AttemptedModels = appendUniqueNonEmpty(out.AttemptedModels, name)
+	out.AttemptedEndpoints = appendUniqueNonEmpty(out.AttemptedEndpoints, endpoint)
+	if err == nil {
+		out.ResultData, out.ResultURLs, out.ResultURLsRaw = data, previews, raw
+		return nil
+	}
+	return err
 }
 
 func setImageResultProvider(out *AITaskResult, cfg *AIAPIConfigData, name, endpoint string) {

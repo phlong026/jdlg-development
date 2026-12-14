@@ -117,3 +117,13 @@ test('真实 profile 昵称不按生成登录名的前缀隐藏', () => {
     assert.equal(formatUserName({ nickname: '', username: 'wx_generated' }, 42), '微信用户 #42');
     assert.equal(visibleUsername('wx_generated'), '');
 });
+
+test('2.5 Web 和 Nano Banana 3 是主力生图服务，老张旧协议名称不暗示仍走 VIP', () => {
+    assert.equal(formatAiModel('gpt-image-2.5-web'), '主力服务');
+    assert.equal(formatAiModel('gemini-nano-banana-3'), '主力服务');
+    assert.equal(isFallbackModel('gemini-nano-banana-3'), false);
+    const { formatImageProviderName } = displayLabels();
+    assert.equal(formatImageProviderName({ provider_code: 'gpt-image-2-vip', provider_name: 'GPT-Image-2 VIP' }), '老张 API（按分辨率选模）');
+    assert.equal(formatImageProviderName({ provider_code: 'gpt-image-2-web' }), '老张 API（按分辨率选模）');
+    assert.equal(formatImageProviderName({ provider_code: 'toapis', provider_name: '其他服务' }), '其他服务');
+});

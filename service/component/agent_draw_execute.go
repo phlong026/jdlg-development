@@ -439,7 +439,7 @@ func (p *RequestPool) buildAgentDrawRequest(task *AITaskContext) (*agentDrawRequ
 }
 
 func laoZhangAgentEditEndpoint(cfg *AIAPIConfigData) string {
-	if !isGPTImage2VipConfig(cfg) {
+	if !isLaoZhangGPTImageConfig(cfg) {
 		return ""
 	}
 	u, err := agentDrawURL(cfg.APIEndpoint)

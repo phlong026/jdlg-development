@@ -14,8 +14,7 @@ import (
 	"service/model"
 )
 
-// Only a complete, explicit capacity rejection authorizes switching. Timeouts,
-// refusals, transport failures and storage errors deliberately have no such type.
+// Classify explicit capacity rejections for billing only. Never resend a slot.
 type imageCapacityError struct{ error }
 
 func (e imageCapacityError) Unwrap() error { return e.error }
@@ -152,7 +151,7 @@ func (r *imageReceipt) finish(delivered bool, err error) {
 	switch {
 	case delivered:
 		a.State = "delivered"
-	case a.HTTPStatus == 400 || a.HTTPStatus == 401 || a.HTTPStatus == 403 || a.HTTPStatus == 404 || a.HTTPStatus == 422 || a.HTTPStatus == 451 || canSwitchImageProvider(err) || (a.Agent && a.HTTPStatus == 429):
+	case a.HTTPStatus == 400 || a.HTTPStatus == 401 || a.HTTPStatus == 403 || a.HTTPStatus == 404 || a.HTTPStatus == 422 || a.HTTPStatus == 451 || isImageCapacityRejection(err) || (a.Agent && a.HTTPStatus == 429):
 		a.State = "unbilled"
 		a.EstimatedUSD = 0
 	case a.HTTPStatus == 200 && err != nil:
@@ -167,7 +166,7 @@ func (r *imageReceipt) finish(delivered bool, err error) {
 	}
 }
 
-func canSwitchImageProvider(err error) bool {
+func isImageCapacityRejection(err error) bool {
 	var capacity imageCapacityError
 	return errors.As(err, &capacity) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
 }

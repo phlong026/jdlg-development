@@ -20,8 +20,9 @@ var aiModelUnitCostYuan = []struct {
 	yuan   float64
 }{
 	{"gpt-image-2-vip", 0.20},
-	// 2026-11 老张两款按次模型均为 $0.03/张，沿用既有 VIP 的折算口径。
+	// 保留历史模型估价，避免切换后旧账按未知模型统计。
 	{config.LaoZhangWebImageModel, 0.20},
+	{"gpt-image-2.6-web", 0.20},
 	{config.LaoZhangVIPFallbackImageModel, 0.20},
 	{"gpt-image-2.6-sunburst", 0.20},
 	{"gemini-nano-banana-2.1", 0.30},

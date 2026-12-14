@@ -126,13 +126,12 @@ const SupplierCard: React.FC<{ supplier: AIOverviewSupplier; onManage: () => voi
 );
 
 const ImageRouteCard: React.FC<{ route: AIImageRoute }> = ({ route }) => {
-    const manual = route.manual || '人工对账后补图';
     return <div className="aio-route-card">
         <h4>{imageRouteTitle(route)}</h4>
         <dl>
             <div><dt>主模型</dt><dd>{route.primary}</dd></div>
-            <div><dt>次模型</dt><dd>{route.secondary || '不自动切换'}</dd></div>
-            <div><dt>手工备选</dt><dd>{manual}</dd></div>
+            {route.secondary ? <div><dt>次模型</dt><dd>{route.secondary}</dd></div> : null}
+            {route.manual ? <div><dt>手工备选</dt><dd>{route.manual}</dd></div> : null}
             {route.rollout_percent != null && route.rollout_percent < 100 && route.legacy_model ? <div><dt>灰度比例</dt><dd>{route.rollout_percent}% 新路线，{100 - route.rollout_percent}% 使用 {route.legacy_model}</dd></div> : null}
         </dl>
     </div>;
@@ -327,7 +326,7 @@ const AIOverview: React.FC = () => {
             <section className="section-card aio-card">
                 <div className="aio-card-head">
                     <h3>供应商健康度（近 7 日任务数）</h3>
-                    <button type="button" className="aio-link-btn" onClick={() => navigate('/ai-pricing?tab=provider')}>管理供应商与备用服务</button>
+                    <button type="button" className="aio-link-btn" onClick={() => navigate('/ai-pricing?tab=provider')}>管理供应商</button>
                 </div>
                 <div className="aio-prov-grid">
                     {data?.suppliers?.length ? (
@@ -343,7 +342,7 @@ const AIOverview: React.FC = () => {
                         <div className="aio-route-grid">
                             {data.image_routes.map((route) => <ImageRouteCard key={`${route.agent}-${route.quality}`} route={route} />)}
                         </div>
-                        <div className="aio-foot-note">仅在服务端明确确认未计费的失败后才会切换次模型。超时、断开及待落盘结果先对账，不自动重复提交。</div>
+                        <div className="aio-foot-note">按分辨率选择生图模型。遇到超时、断开或图片未保存时，先核对账单，不自动重复提交。</div>
                     </>
                 ) : null}
                 {data?.image_spend_7d ? <ImageSpendSummary spend={data.image_spend_7d} /> : null}

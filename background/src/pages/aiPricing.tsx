@@ -5,6 +5,7 @@ import { getAIOverview, getAIOpsSettings, getAIPricingOpsList, getAIPricingVersi
 import { getAIAPIConfigList, saveAIAPIConfig, saveAIPricing, testAIAPIConfig, type AIAPIConfig, type AIAPIConfigTestResult } from '../api/ai';
 import './aiPricing.scss';
 import PageTitle from '../component/PageTitle';
+import { formatImageProviderName } from '../utils/displayLabels';
 
 const formatPercent = (value: number, digits = 1) => `${(value * 100).toFixed(digits)}%`;
 const formatYuan = (value: number) => `¥${value.toFixed(2)}`;
@@ -321,13 +322,13 @@ const AIPricing: React.FC = () => {
     const [togglingConfigId, setTogglingConfigId] = useState<number | null>(null);
     const handleToggleConfigActive = async (config: AIAPIConfig) => {
         const action = config.is_active ? '停用' : '启用';
-        if (!window.confirm(`确认${action}「${config.provider_name || config.provider_code}」配置？\n\n切换只影响新任务，在途任务不受影响；停用后该场景将按内置默认配置执行。`)) {
+        if (!window.confirm(`确认${action}「${formatImageProviderName(config)}」配置？\n\n切换只影响新任务，在途任务不受影响；停用后该场景将按内置默认配置执行。`)) {
             return;
         }
         setTogglingConfigId(config.id ?? null);
         try {
             await saveAIAPIConfig({ ...config, is_active: !config.is_active, api_key: '' });
-            setFeedback(`已${action}「${config.provider_name || config.provider_code}」，只影响新任务。`);
+            setFeedback(`已${action}「${formatImageProviderName(config)}」，只影响新任务。`);
             await loadData();
         } catch (error: any) {
             alert(`${action}失败: ${error?.message || '未知错误'}`);
@@ -495,13 +496,12 @@ const AIPricing: React.FC = () => {
                                 <div key={`${route.agent}-${route.quality}`} className="aip-route-card">
                                     <h4>{imageRouteTitle(route)}</h4>
                                     <div><span>主模型</span><b>{route.primary}</b></div>
-                                    <div><span>次模型</span><b>{route.secondary || '不自动切换'}</b></div>
-                                    <div><span>手工备选</span><b>{route.manual || '人工对账后补图'}</b></div>
+                                    {route.secondary ? <div><span>次模型</span><b>{route.secondary}</b></div> : null}
+                                    {route.manual ? <div><span>手工备选</span><b>{route.manual}</b></div> : null}
                                     {route.rollout_percent != null && route.rollout_percent < 100 && route.legacy_model ? <div><span>灰度比例</span><b>{route.rollout_percent}% 新路线，{100 - route.rollout_percent}% 使用 {route.legacy_model}</b></div> : null}
                                 </div>
                             ))}
                         </div> : <div className="aip-empty">当前未返回生图路线</div>}
-                        <div className="aip-foot-note">只有服务端已确认未计费的失败才会改走次模型。手工备选不会自动提交。</div>
                         {imageSpend ? (
                             <div className="aip-spend-note">
                                 近 7 日上游尝试 {imageSpend.attempts} 次，已交付 {imageSpend.delivered} 张，待确认结果 {imageSpend.pending} 次，未对账 {Math.max(0, imageSpend.attempts - imageSpend.reconciled)} 次，已退 {imageSpend.refunded_stones} 灵石。
@@ -548,7 +548,7 @@ const AIPricing: React.FC = () => {
                                     <tr><td colSpan={7} className="aip-empty">暂无接口配置</td></tr>
                                 ) : apiConfigs.map((config) => (
                                     <tr key={config.id}>
-                                        <td><b>{config.provider_name || config.provider_code}</b></td>
+                                        <td><b>{formatImageProviderName(config)}</b></td>
                                         <td>{taskTypeLabels[config.task_type] || config.task_type}</td>
                                         <td>{protocolLabels[config.protocol_type || ''] || config.protocol_type}</td>
                                         <td>

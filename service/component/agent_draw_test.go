@@ -314,7 +314,7 @@ func TestAgentDrawLaoZhangUsesPrivateMultipartForReferenceImages(t *testing.T) {
 		t.Run(modelID, func(t *testing.T) {
 			pool, task, _ := agentDrawFixture(t)
 			task.APIConfig.APIEndpoint = "https://api2.laozhang.ai/v1/images/generations"
-			task.APIConfig.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(modelID, "", true)
+			task.APIConfig.BodyTemplate = getLaoZhangGPTImageDrawBodyTemplate(modelID, "", true)
 			task.APIConfig.Headers = `{"content-type":"application/json"}`
 			task.Payload["agent_source_artifact_id"] = "art_private"
 			task.Payload["agent_reference_attachment_ids"] = []string{"att_private"}

@@ -20,9 +20,9 @@ func TestAgentDrawLaoZhangRouteFromBoundTask(t *testing.T) {
 		name, payload, model, path, requestedSize string
 		timeout                                   time.Duration
 	}{
-		{"default", `{"prompt":"design","aspect_ratio":"16:9"}`, "gpt-image-2.6-web", "/v1/images/generations", "2048x1152", 300 * time.Second},
-		{"private_edit", `{"prompt":"design","aspect_ratio":"4:3","agent_reference_attachment_ids":["att_private","att_second"]}`, "gpt-image-2.6-web", "/v1/images/edits", "2048x1536", 540 * time.Second},
-		{"bound_4K", `{"prompt":"design","aspect_ratio":"3:4","quality":"uhd","agent_reference_attachment_ids":["att_private"]}`, "gemini-nano-banana-2.1", "/v1beta/models/gemini-nano-banana-2.1:generateContent", "4K 3:4", 540 * time.Second},
+		{"default", `{"prompt":"design","aspect_ratio":"16:9"}`, "gpt-image-2.5-web", "/v1/images/generations", "2048x1152", 300 * time.Second},
+		{"private_edit", `{"prompt":"design","aspect_ratio":"4:3","agent_reference_attachment_ids":["att_private","att_second"]}`, "gpt-image-2.5-web", "/v1/images/edits", "2048x1536", 540 * time.Second},
+		{"bound_4K", `{"prompt":"design","aspect_ratio":"3:4","quality":"uhd","agent_reference_attachment_ids":["att_private"]}`, "gemini-nano-banana-3", "/v1beta/models/gemini-nano-banana-3:generateContent", "4K 3:4", 540 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, initial, _ := agentDrawFixture(t)
@@ -138,7 +138,7 @@ func TestAgentDrawLaoZhangStopsBeforeShortDispatchWindow(t *testing.T) {
 	for _, afterFirst := range []bool{false, true} {
 		pool, task, _ := agentDrawFixture(t)
 		task.APIConfig.APIEndpoint = laoZhangImageGenerationEndpoint
-		task.APIConfig.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(config.LaoZhangWebImageModel, "", false)
+		task.APIConfig.BodyTemplate = getLaoZhangGPTImageDrawBodyTemplate(config.LaoZhangWebImageModel, "", false)
 		task.agentTask.RequestedCount = 2
 		shortenBudget := func() {
 			ctx, cancel := context.WithTimeout(task.ctx, 2*time.Minute)
@@ -221,7 +221,7 @@ func TestAgentDrawNanoBanana4KRejectsSmallResultWithoutReplay(t *testing.T) {
 
 func TestAgentColorPlanInvalidLayerStopsBatchWithUndeliveredReceipt(t *testing.T) {
 	pool, task, storage := agentDrawFixture(t)
-	task.APIConfig = (&AITaskProcessor{}).imageConfigFor("gpt-image-2.6-web", true)
+	task.APIConfig = (&AITaskProcessor{}).imageConfigFor("gpt-image-2.5-web", true)
 	task.agentTask.RequestedCount = 2
 	task.Payload["agent_purpose"] = "color_plan"
 	task.Payload["agent_reference_attachment_ids"] = []string{"plan"}

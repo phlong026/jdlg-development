@@ -8,12 +8,12 @@ import (
 )
 
 // The Web model used to insert 2.5 VIP ahead of two more paid retries.
-func TestLaoZhangWebOnlyAllowsOneNanoBananaFallback(t *testing.T) {
+func TestLaoZhangWebHasNoFallback(t *testing.T) {
 	p := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "chain-key", LaoZhangImageModel: config.LaoZhangWebImageModel}}}
 	for _, refs := range []bool{false, true} {
-		primary, backups := p.resolveImagePlan(p.getHardcodedAIConfig("ai_draw", refs), refs, false, nil, "task")
-		if len(backups) != 1 || resolveConfiguredModel(backups[0]) != nanoBanana3 || backups[0].ProtocolType != "gemini_sync" || backups[0].APIKey != "chain-key" || backups[0].APIKeyLocation != "header_bearer" || strings.Contains(backups[0].BodyTemplate, "inline_data") != refs {
-			t.Fatal("unexpected fallback or reference template")
+		primary, backups := p.resolveImagePlan(p.getHardcodedAIConfig("ai_draw", refs), refs, false, nil)
+		if len(backups) != 0 {
+			t.Fatal("Web should not switch models")
 		}
 		if resolveConfiguredModel(primary) != config.LaoZhangWebImageModel || strings.Contains(primary.BodyTemplate, `"quality"`) {
 			t.Fatal("Web should omit unsupported quality field")
@@ -27,7 +27,7 @@ func TestLaoZhangWebOnlyAllowsOneNanoBananaFallback(t *testing.T) {
 // 非绘画任务不降级：聊天任务返回空链
 func TestChatTaskHasNoFallbackRegression(t *testing.T) {
 	primary := &AIAPIConfigData{TaskType: "ai_chat", ProviderCode: "default", ProtocolType: "chat_sync", APIEndpoint: "https://api.laozhang.ai/v1/chat/completions"}
-	if got, fallbacks := (&AITaskProcessor{}).resolveImagePlan(primary, false, false, nil, "chat"); got != primary || fallbacks != nil {
+	if got, fallbacks := (&AITaskProcessor{}).resolveImagePlan(primary, false, false, nil); got != primary || fallbacks != nil {
 		t.Fatalf("聊天任务不应有降级链，got %d 条", len(fallbacks))
 	}
 }
@@ -40,11 +40,11 @@ func TestHardcodedDrawConfigRegression(t *testing.T) {
 		if cfg == nil {
 			t.Fatalf("hasImage=%v 内置配置不应为空", hasImage)
 		}
-		if cfg.ProviderCode != "gpt-image-2-vip" {
-			t.Errorf("hasImage=%v ProviderCode = %q, want gpt-image-2-vip", hasImage, cfg.ProviderCode)
+		if cfg.ProviderCode != "gpt-image-2-web" {
+			t.Errorf("hasImage=%v ProviderCode = %q, want gpt-image-2-web", hasImage, cfg.ProviderCode)
 		}
-		if got := resolveConfiguredModel(cfg); got != "gpt-image-2-vip" {
-			t.Errorf("hasImage=%v model = %q, want gpt-image-2-vip", hasImage, got)
+		if got := resolveConfiguredModel(cfg); got != "gpt-image-2.5-web" {
+			t.Errorf("hasImage=%v model = %q, want gpt-image-2.5-web", hasImage, got)
 		}
 		if cfg.APIKey != "regression-key" {
 			t.Errorf("内置配置未读取 LAOZHANG_API_KEY")

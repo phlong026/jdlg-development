@@ -23,6 +23,7 @@ let api = {};
 let calls = [];
 let alerts = [];
 let navigations = [];
+let search = '';
 const fakeReact = {
   ...React,
   useState(initial) {
@@ -57,7 +58,7 @@ const context = vm.createContext({
   module: moduleRef, exports: moduleRef.exports,
   require(name) {
     if (name === 'react') return fakeReact;
-    if (name === 'react-router-dom') return { useNavigate: () => target => navigations.push(target), useSearchParams: () => [new URLSearchParams(), () => {}] };
+    if (name === 'react-router-dom') return { useNavigate: () => target => navigations.push(target), useSearchParams: () => [new URLSearchParams(search), () => {}] };
     if (name.includes('useIsMobile')) return {useIsMobile:()=>false};
   if (name.endsWith('.scss')) return {};
     if (name === '../utils/pageLoadError') return { reportPageLoadError: () => {} };
@@ -306,4 +307,23 @@ test('pricing business details remain visible without scene identifiers and adva
   await click(page, '打开高级设置');
   assert.deepEqual(navigations, ['/ai-config']);
   assert.equal(calls.length, 0, 'opening advanced settings must not change a price');
+});
+
+test('供应商管理按固定分辨率显示模型，旧配置入口不冒充 VIP 线路', async () => {
+  resetApi({
+    getAIOverview: async () => ({ suppliers: [], image_routes: [
+      { quality: '2K', primary: 'gpt-image-2.5-web', agent: false, rollout_percent: 100 },
+      { quality: '4K', primary: 'gemini-nano-banana-3', agent: true, rollout_percent: 100 },
+    ] }),
+    getAIAPIConfigList: async () => [{ id: 1, task_type: 'ai_draw', provider_code: 'gpt-image-2-vip', provider_name: 'GPT-Image-2 VIP', is_active: true }],
+    getAIOpsSettings: async () => null,
+  });
+  search = 'tab=provider';
+  try {
+    const page = mount(Pricing, {}); page.effects(); await flush(); page.render();
+    const copy = textOf(page.tree);
+    assert.match(copy, /gpt-image-2\.5-web/);
+    assert.match(copy, /gemini-nano-banana-3/);
+    assert.doesNotMatch(copy, /手工备选|灰度比例|次模型|VIP/);
+  } finally { search = ''; }
 });

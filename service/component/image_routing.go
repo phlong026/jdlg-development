@@ -2,8 +2,6 @@ package component
 
 import (
 	"context"
-	"hash/crc32"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +13,6 @@ const (
 	nanoBanana21 = "gemini-nano-banana-2.1"
 	nanoBanana3  = "gemini-nano-banana-3"
 	sunburst26   = "gpt-image-2.6-sunburst"
-	seedream55   = "seedream-5-5-261028"
 )
 
 type ImageRouteInfo struct {
@@ -67,7 +64,7 @@ func isLaoZhangImageRoute(cfg *AIAPIConfigData) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.ProviderCode)) {
-	case "gpt-image-2-vip", "laozhang":
+	case "gpt-image-2-web", "gpt-image-2-vip", "laozhang":
 		return true
 	case "", "default":
 		return config.LaoZhangEnvKey(cfg.APIEndpoint, "configured") != ""
@@ -76,56 +73,10 @@ func isLaoZhangImageRoute(cfg *AIAPIConfigData) bool {
 }
 
 func imageRouteFor(quality string, agent bool) ImageRouteInfo {
-	route := ImageRouteInfo{Quality: "2K", Agent: agent, Primary: config.LaoZhangWebImageModel, Secondary: nanoBanana3, Manual: seedream55, LegacyModel: sunburst26, RolloutPercent: 100}
+	// 老部署的灰度比例和备用模型可能指向 VIP。两种入口只按分辨率选模。
+	route := ImageRouteInfo{Quality: "2K", Agent: agent, Primary: config.LaoZhangWebImageModel, RolloutPercent: 100}
 	if quality == "4K" {
-		route.Quality = "4K"
-		route.Primary = nanoBanana3
-		route.Secondary = nanoBanana21
-		route.Manual = sunburst26
-	}
-	prefix := "LAOZHANG_IMAGE_"
-	if agent {
-		prefix = "LAOZHANG_AGENT_IMAGE_"
-		if quality == "4K" {
-			route.Primary = nanoBanana21
-		}
-		route.Secondary = ""
-		route.Manual = ""
-	}
-	prefix += route.Quality + "_"
-	// A request payload cannot nominate a provider. Web is never a 4K target.
-	selected := strings.TrimSpace(os.Getenv(prefix + "MODEL"))
-	switch selected {
-	case nanoBanana21, nanoBanana3, sunburst26:
-		route.Primary = selected
-	case config.LaoZhangWebImageModel:
-		if route.Quality != "4K" {
-			route.Primary = selected
-		}
-	case seedream55:
-		if !agent && route.Quality == "2K" {
-			route.Primary = selected
-		}
-	}
-	if !agent {
-		switch secondary := strings.TrimSpace(os.Getenv(prefix + "SECONDARY")); secondary {
-		case "off":
-			route.Secondary = ""
-		case nanoBanana21, nanoBanana3:
-			route.Secondary = secondary
-		}
-		if route.Primary == route.Secondary {
-			route.Secondary = ""
-		}
-		if route.Primary == route.Manual {
-			route.Manual = ""
-		}
-	}
-	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(prefix + "PERCENT"))); err == nil && n >= 0 && n <= 100 {
-		route.RolloutPercent = n
-	}
-	if old := strings.TrimSpace(os.Getenv("LAOZHANG_IMAGE_MODEL")); old == config.LaoZhangVIPFallbackImageModel || old == "gpt-image-2.6-sunburst-vip" {
-		route.LegacyModel = old
+		route.Quality, route.Primary = "4K", nanoBanana3
 	}
 	return route
 }
@@ -143,16 +94,16 @@ func (p *AITaskProcessor) imageConfigFor(name string, refs bool) *AIAPIConfigDat
 		cfg.ProtocolType = "gemini_sync"
 		cfg.APIEndpoint = p.laoZhangImageBaseURL() + "/v1beta/models/" + name + ":generateContent"
 		cfg.BodyTemplate = getGeminiDrawBodyTemplate(refs)
-	case seedream55:
-		cfg.BodyTemplate = strings.ReplaceAll(getLaoZhangSeedreamDrawBodyTemplate(refs), "seedream-4-5-251128", seedream55)
+	case config.LaoZhangWebImageModel:
+		cfg.ProviderCode = "gpt-image-2-web"
+		cfg.BodyTemplate = getLaoZhangGPTImageDrawBodyTemplate(name, "", refs)
 	default:
-		cfg.ProviderCode = "gpt-image-2-vip"
-		cfg.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(name, p.laoZhangImageQuality(), refs)
+		return nil
 	}
 	return cfg
 }
 
-func (p *AITaskProcessor) resolveImagePlan(primary *AIAPIConfigData, refs, agent bool, payload map[string]interface{}, no string) (*AIAPIConfigData, []*AIAPIConfigData) {
+func (p *AITaskProcessor) resolveImagePlan(primary *AIAPIConfigData, refs, agent bool, payload map[string]interface{}) (*AIAPIConfigData, []*AIAPIConfigData) {
 	if !isLaoZhangImageRoute(primary) {
 		return primary, nil
 	}
@@ -162,14 +113,9 @@ func (p *AITaskProcessor) resolveImagePlan(primary *AIAPIConfigData, refs, agent
 		return nil, nil
 	}
 	route := imageRouteFor(imageTaskQuality(payload), agent)
-	// Keep every slot of a task on the same rollout cohort.
-	if int(crc32.ChecksumIEEE([]byte(no))%100) >= route.RolloutPercent {
-		return p.imageConfigFor(route.LegacyModel, refs), nil
-	}
 	first := p.imageConfigFor(route.Primary, refs)
-	first.EnablePromptOptimization = primary.EnablePromptOptimization
-	if route.Secondary == "" {
-		return first, nil
+	if first != nil {
+		first.EnablePromptOptimization = primary.EnablePromptOptimization
 	}
-	return first, []*AIAPIConfigData{p.imageConfigFor(route.Secondary, refs)}
+	return first, nil
 }

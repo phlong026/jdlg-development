@@ -390,7 +390,7 @@ func (p *RequestPool) executeAITask(taskCtx *AITaskContext) *AITaskResult {
 	}()
 
 	if taskCtx.TaskType == "ai_draw" {
-		if err := p.executeImageTaskWithFallbacks(taskCtx, result, getGenerateCountFromPayload(taskCtx.Payload)); err != nil {
+		if err := p.executeImageTask(taskCtx, result, getGenerateCountFromPayload(taskCtx.Payload)); err != nil {
 			result.Error = err.Error()
 			return result
 		}
@@ -535,7 +535,7 @@ func getGenerateCountFromPayload(payload map[string]interface{}) int {
 func (p *RequestPool) executeSingleImageRequest(taskCtx *AITaskContext, httpReq *HTTPRequest) (map[string]interface{}, string, string, error) {
 	if body, ok := httpReq.Body.(map[string]interface{}); ok {
 		recordImageSize(taskCtx.ctx, body)
-		if taskCtx.TaskType == "ai_draw" && body["model"] == config.LaoZhangWebImageModel && isGPTImage2VipConfig(taskCtx.APIConfig) && (len(taskCtx.ImageURLs) > 0 || taskCtx.ImageURL != "") {
+		if taskCtx.TaskType == "ai_draw" && body["model"] == config.LaoZhangWebImageModel && isLaoZhangGPTImageConfig(taskCtx.APIConfig) && (len(taskCtx.ImageURLs) > 0 || taskCtx.ImageURL != "") {
 			if err := p.prepareWebEdit(taskCtx, httpReq, body); err != nil {
 				return nil, "", "", err
 			}
@@ -741,7 +741,7 @@ func isToAPIsGPTImage2Config(apiConfig *AIAPIConfigData) bool {
 	return strings.Contains(strings.ToLower(resolveConfiguredModel(apiConfig)), "gpt-image-2")
 }
 
-func isGPTImage2VipConfig(apiConfig *AIAPIConfigData) bool {
+func isLaoZhangGPTImageConfig(apiConfig *AIAPIConfigData) bool {
 	if apiConfig == nil {
 		return false
 	}
@@ -751,7 +751,7 @@ func isGPTImage2VipConfig(apiConfig *AIAPIConfigData) bool {
 	providerCode := strings.ToLower(strings.TrimSpace(apiConfig.ProviderCode))
 	endpoint := strings.ToLower(strings.TrimSpace(apiConfig.APIEndpoint))
 	model := strings.ToLower(resolveConfiguredModel(apiConfig))
-	return providerCode == "gpt-image-2-vip" ||
+	return providerCode == "gpt-image-2-web" || providerCode == "gpt-image-2-vip" ||
 		(strings.Contains(endpoint, "api.laozhang.ai") && strings.Contains(model, "gpt-image-2-vip"))
 }
 
@@ -883,7 +883,7 @@ func shouldMergePayloadFieldToRequestBody(taskCtx *AITaskContext, key string) bo
 	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && isToAPIsAsyncConfig(taskCtx.APIConfig) {
 		return false
 	}
-	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && isGPTImage2VipConfig(taskCtx.APIConfig) {
+	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && isLaoZhangGPTImageConfig(taskCtx.APIConfig) {
 		return false
 	}
 	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && isRunningHubAsyncConfig(taskCtx.APIConfig) {
@@ -1845,7 +1845,7 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 	} else if len(taskCtx.ImageURLs) > 0 {
 		if isToAPIsAsyncConfig(taskCtx.APIConfig) {
 			setToAPIsReferenceImagePayload(body, taskCtx.APIConfig, taskCtx.ImageURLs)
-		} else if isGPTImage2VipConfig(taskCtx.APIConfig) {
+		} else if isLaoZhangGPTImageConfig(taskCtx.APIConfig) {
 			imageValues := make([]interface{}, 0, len(taskCtx.ImageURLs))
 			for _, imageURL := range taskCtx.ImageURLs {
 				imageURL = strings.TrimSpace(imageURL)
@@ -1877,7 +1877,7 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 	} else if taskCtx.ImageURL != "" {
 		if isToAPIsAsyncConfig(taskCtx.APIConfig) {
 			setToAPIsReferenceImagePayload(body, taskCtx.APIConfig, []string{taskCtx.ImageURL})
-		} else if isGPTImage2VipConfig(taskCtx.APIConfig) {
+		} else if isLaoZhangGPTImageConfig(taskCtx.APIConfig) {
 			body["image"] = taskCtx.ImageURL
 		} else if isSeedreamAPIConfig(taskCtx.APIConfig) {
 			body["image"] = taskCtx.ImageURL
@@ -1929,7 +1929,7 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 			}
 			requestImageSize = normalizedImageSize
 			switch {
-			case isGPTImage2VipConfig(taskCtx.APIConfig):
+			case isLaoZhangGPTImageConfig(taskCtx.APIConfig):
 				if acceptsDrawPixelSize(taskCtx.APIConfig) {
 					size := drawSourceProviderSize(aspect, preferredLongEdge)
 					requestImageSize = fmt.Sprintf("%dx%d", size.width, size.height)
@@ -1940,7 +1940,7 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 			case isSeedreamAPIConfig(taskCtx.APIConfig):
 				requestImageSize = seedreamPixelSizeMap[normalizedImageSize][aspectRatio]
 			}
-		} else if isGPTImage2VipConfig(taskCtx.APIConfig) {
+		} else if isLaoZhangGPTImageConfig(taskCtx.APIConfig) {
 			requestImageSize = GetGPTImage2VipSizeFromPayload(qualityPayload)
 			if acceptsDrawPixelSize(taskCtx.APIConfig) {
 				var aspect drawCanvasSize
@@ -2214,7 +2214,7 @@ func enforceAIDrawResolutionFields(body map[string]interface{}, apiConfig *AIAPI
 	if body == nil {
 		return
 	}
-	if isGPTImage2VipConfig(apiConfig) {
+	if isLaoZhangGPTImageConfig(apiConfig) {
 		stripGPTImage2VipDrawTopLevelFields(body)
 		if body["model"] == config.LaoZhangWebImageModel {
 			delete(body, "quality")

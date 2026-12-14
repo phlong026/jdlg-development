@@ -32,7 +32,7 @@ func TestImageProviderDoesNotReplayRedirectOrLoseCancellation(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	defer server.Close()
-	req := &HTTPRequest{Method: http.MethodPost, URL: server.URL + "/generate", Body: map[string]string{"model": "gpt-image-2.6-web"}}
+	req := &HTTPRequest{Method: http.MethodPost, URL: server.URL + "/generate", Body: map[string]string{"model": "gpt-image-2.5-web"}}
 	task := CreateAITaskContext("redirect", 1, "ai_draw", drawTestConfig(server.URL, "generate"), nil, nil, "villa", "", nil)
 	defer task.Cancel()
 	tracked, finish, err := beginImageAttempt(task, 1, 1)
@@ -54,13 +54,13 @@ func TestImageProviderDoesNotReplayRedirectOrLoseCancellation(t *testing.T) {
 
 func TestImageProviderUsesPixelsForWebAndSunburst(t *testing.T) {
 	for _, tc := range []struct{ model, canvas, want string }{
-		{"gpt-image-2.6-web", "4:3", "2048x1536"},
-		{"gpt-image-2.6-web", "3:4", "1536x2048"},
-		{"gpt-image-2.6-web", "5:4", "2000x1600"},
+		{"gpt-image-2.5-web", "4:3", "2048x1536"},
+		{"gpt-image-2.5-web", "3:4", "1536x2048"},
+		{"gpt-image-2.5-web", "5:4", "2000x1600"},
 		{"gpt-image-2.6-sunburst", "source", "2048x1536"},
 	} {
 		task := &AITaskContext{TaskType: "ai_draw", Prompt: "villa", ImageURL: "https://images.example.test/source.png",
-			APIConfig: &AIAPIConfigData{ProviderCode: "gpt-image-2-vip", APIEndpoint: laoZhangImageGenerationEndpoint, BodyTemplate: getLaoZhangGPTImage2VipDrawBodyTemplate(tc.model, "high", true)},
+			APIConfig: &AIAPIConfigData{ProviderCode: "gpt-image-2-vip", APIEndpoint: laoZhangImageGenerationEndpoint, BodyTemplate: getLaoZhangGPTImageDrawBodyTemplate(tc.model, "high", true)},
 			Payload:   map[string]interface{}{"quality": "hd", "canvas": tc.canvas, "source_width": 1200, "source_height": 900, "model": "wrong", "tools": []string{"googleSearch"}, "n": 3}}
 		body, err := (&RequestPool{}).buildRequestBody(task)
 		if err != nil || body["size"] != tc.want || body["model"] != tc.model || body["tools"] != nil || body["n"] != float64(1) {
@@ -144,7 +144,7 @@ func TestImageProviderWebEditsSubmitOnlyMultipartOnce(t *testing.T) {
 		}
 		defer r.MultipartForm.RemoveAll()
 		files := r.MultipartForm.File["image[]"]
-		if len(files) != 1 || r.FormValue("size") != "2048x1536" || r.FormValue("quality") != "" || r.FormValue("model") != "gpt-image-2.6-web" || r.FormValue("n") != "1" {
+		if len(files) != 1 || r.FormValue("size") != "2048x1536" || r.FormValue("quality") != "" || r.FormValue("model") != "gpt-image-2.5-web" || r.FormValue("n") != "1" {
 			t.Errorf("invalid edit form: %v", r.MultipartForm.Value)
 		}
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -156,7 +156,7 @@ func TestImageProviderWebEditsSubmitOnlyMultipartOnce(t *testing.T) {
 		}
 		return agentDrawHTTPResponse(200, source), nil
 	})}}
-	task := CreateAITaskContext("edit", 1, "ai_draw", &AIAPIConfigData{ProviderCode: "gpt-image-2-vip", Method: "POST", Headers: `{"Content-Type":"application/json"}`, APIEndpoint: s.URL + "/v1/images/generations", BodyTemplate: getLaoZhangGPTImage2VipDrawBodyTemplate("gpt-image-2.6-web", "high", true)}, nil, map[string]interface{}{"quality": "hd", "canvas": "4:3"}, "villa", "https://images.example.test/source.png", nil)
+	task := CreateAITaskContext("edit", 1, "ai_draw", &AIAPIConfigData{ProviderCode: "gpt-image-2-web", Method: "POST", Headers: `{"Content-Type":"application/json"}`, APIEndpoint: s.URL + "/v1/images/generations", BodyTemplate: getLaoZhangGPTImageDrawBodyTemplate("gpt-image-2.5-web", "high", true)}, nil, map[string]interface{}{"quality": "hd", "canvas": "4:3"}, "villa", "https://images.example.test/source.png", nil)
 	defer task.Cancel()
 	_, _, _, _, endpoint, err := pool.executeImageTaskAttempt(task, 1)
 	if calls.Load() != 1 || err == nil || !strings.HasSuffix(endpoint, "/v1/images/edits") {
@@ -244,11 +244,11 @@ func TestImageProviderReceiptFencesDuplicateAndCapturesRefusal(t *testing.T) {
 	_, _, _, _, _, err = pool.executeImageTaskAttempt(task, 1)
 	finish(false, err)
 	receipt := currentImageReceipt(ctx)
-	if !canSwitchImageProvider(err) || !receipt.sent || receipt.row.HTTPStatus != 429 || receipt.row.RequestID != "request-123" || receipt.row.RequestedSize != "2048x1536" || receipt.row.State != "unbilled" {
+	if !isImageCapacityRejection(err) || !receipt.sent || receipt.row.HTTPStatus != 429 || receipt.row.RequestID != "request-123" || receipt.row.RequestedSize != "2048x1536" || receipt.row.State != "unbilled" {
 		t.Fatalf("receipt=%+v err=%v", receipt.row, err)
 	}
 	_, _, _, _, _, err = pool.executeImageTaskAttempt(task, 1)
-	if err == nil || canSwitchImageProvider(err) || sent.Load() != 1 {
+	if err == nil || isImageCapacityRejection(err) || sent.Load() != 1 {
 		t.Fatalf("unexpected duplicate dispatch or fallback, calls=%d err=%v", sent.Load(), err)
 	}
 }
@@ -264,7 +264,7 @@ func TestImageProviderRejectsInvalidImageBeforeCOS(t *testing.T) {
 	task := CreateAITaskContext("invalid", 1, "ai_draw", drawTestConfig(s.URL, "generate"), nil, nil, "villa", "", nil)
 	defer task.Cancel()
 	_, _, _, err := pool.processImageHTTPResponse(task, &HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"b64_json":"YQ=="}]}`)})
-	if err == nil || canSwitchImageProvider(err) || writes.Load() != 0 {
+	if err == nil || isImageCapacityRejection(err) || writes.Load() != 0 {
 		t.Fatalf("invalid image stored or retried: writes=%d err=%v", writes.Load(), err)
 	}
 }
@@ -283,7 +283,7 @@ func TestImageProviderRejectsUpscaled4KBeforePadding(t *testing.T) {
 		task := CreateAITaskContext("small-4k", 1, "ai_draw", cfg, nil, map[string]interface{}{"canvas": "source", "source_width": 3840, "source_height": 2160, "quality": "uhd"}, "villa", "https://images.example.test/main.png", nil)
 		_, _, err := pool.saveResultToOSS(task, small, map[string]interface{}{})
 		task.Cancel()
-		if err == nil || canSwitchImageProvider(err) || writes.Load() != 0 {
+		if err == nil || isImageCapacityRejection(err) || writes.Load() != 0 {
 			t.Errorf("%s upscaled or stored undersized image, writes=%d err=%v", model, writes.Load(), err)
 		}
 	}
