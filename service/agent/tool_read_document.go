@@ -64,7 +64,19 @@ type readDocumentPage struct {
 
 type readDocumentOutput struct {
 	AttachmentID string             `json:"attachment_id"`
+	TotalPages   int                `json:"total_pages"`
 	Pages        []readDocumentPage `json:"pages"`
+}
+
+type readDocumentSource struct {
+	AttachmentID string                   `json:"attachment_id"`
+	TotalPages   int                      `json:"total_pages"`
+	Pages        []readDocumentSourcePage `json:"pages"`
+}
+
+type readDocumentSourcePage struct {
+	Page      int                       `json:"page"`
+	Reference model.AgentInternalObject `json:"reference"`
 }
 
 // ReadDocumentTool splits an uploaded PDF with a server-owned renderer. The
@@ -214,7 +226,7 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 		return readDocumentFailure("image_reference_unavailable"), nil
 	}
 	sizes, err := t.Renderer.PageSizes(ctx, attachment.Data)
-	if err != nil {
+	if err != nil || len(sizes) == 0 {
 		return readDocumentFailure("pdf_unavailable"), nil
 	}
 	// Page numbers must fit this particular PDF, not just the format.
@@ -228,7 +240,7 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 	if store == nil {
 		return ToolOutcome{}, ErrUnavailable
 	}
-	out := readDocumentOutput{AttachmentID: input.attachmentID, Pages: make([]readDocumentPage, 0, len(input.pages))}
+	out := readDocumentOutput{AttachmentID: input.attachmentID, TotalPages: len(sizes), Pages: make([]readDocumentPage, 0, len(input.pages))}
 	images := make([]model.AgentInternalObject, 0, len(input.pages))
 	for _, page := range input.pages {
 		data, width, height, err := t.Renderer.RenderPage(ctx, attachment.Data, page, sizes[page-1], readDocumentPageEdge)
@@ -249,15 +261,17 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 			return readDocumentFailure("pdf_unavailable"), nil
 		}
 		record := readDocumentPage{Page: page, Width: width, Height: height, Reference: ref}
+		// txtwrite reports PDF points even when the preview was downscaled.
+		pageSize := sizes[page-1]
 		var labels []string
 		for _, span := range spans {
 			text := strings.TrimSpace(span.Text)
-			if text == "" || width <= 0 || height <= 0 {
+			if text == "" || pageSize.Width <= 0 || pageSize.Height <= 0 {
 				continue
 			}
 			cx, cy := span.Center()
 			layer := readDocumentTextSpan{Text: text,
-				CX: round1(cx / float64(width) * 100), CY: round1(cy / float64(height) * 100)}
+				CX: round1(cx / pageSize.Width * 100), CY: round1(cy / pageSize.Height * 100)}
 			if layer.CX < 0 || layer.CX > 100 || layer.CY < 0 || layer.CY > 100 || len(layer.Text) > 128 {
 				continue
 			}
@@ -271,9 +285,69 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 		}
 		out.Pages = append(out.Pages, record)
 	}
+	if in.Tasks != nil {
+		source := readDocumentSource{AttachmentID: out.AttachmentID, TotalPages: out.TotalPages, Pages: make([]readDocumentSourcePage, 0, len(out.Pages))}
+		for _, page := range out.Pages {
+			source.Pages = append(source.Pages, readDocumentSourcePage{Page: page.Page, Reference: page.Reference})
+		}
+		if _, err := in.Tasks.Update(ctx, in.TaskClaim, func(state *model.AgentTaskState) error {
+			plan := struct {
+				Sources []readDocumentSource `json:"sources,omitempty"`
+				Pages   []json.RawMessage    `json:"pages,omitempty"`
+				Images  []json.RawMessage    `json:"images,omitempty"`
+			}{}
+			if len(state.Plan) > 0 && json.Unmarshal(state.Plan, &plan) != nil {
+				return ErrToolResultInvalid
+			}
+			for i := range plan.Sources {
+				if plan.Sources[i].AttachmentID == source.AttachmentID {
+					plan.Sources[i] = mergeReadDocumentSource(plan.Sources[i], source)
+					encoded, err := json.Marshal(plan)
+					if err != nil {
+						return err
+					}
+					state.Plan = encoded
+					return nil
+				}
+			}
+			plan.Sources = append(plan.Sources, source)
+			encoded, err := json.Marshal(plan)
+			if err != nil {
+				return err
+			}
+			state.Plan = encoded
+			return nil
+		}); err != nil {
+			return ToolOutcome{}, err
+		}
+	}
 	payload, err := json.Marshal(out)
 	if err != nil {
 		return ToolOutcome{}, err
 	}
 	return ToolOutcome{Status: "completed", Output: payload, Images: images}, nil
+}
+
+// mergeReadDocumentSource makes page-range reads additive. Re-reading an
+// existing page replaces only that page's opaque reference; it never removes
+// pages produced by an earlier call for the same PDF.
+func mergeReadDocumentSource(existing, added readDocumentSource) readDocumentSource {
+	if existing.AttachmentID != added.AttachmentID {
+		return added
+	}
+	merged := existing
+	merged.TotalPages = added.TotalPages
+	byPage := make(map[int]int, len(merged.Pages))
+	for i, page := range merged.Pages {
+		byPage[page.Page] = i
+	}
+	for _, page := range added.Pages {
+		if index, ok := byPage[page.Page]; ok {
+			merged.Pages[index] = page
+			continue
+		}
+		byPage[page.Page] = len(merged.Pages)
+		merged.Pages = append(merged.Pages, page)
+	}
+	return merged
 }

@@ -180,6 +180,24 @@ func TestAgentRunRoutesRejectUnknownTrailingMalformedAndOversizedJSON(t *testing
 	}
 }
 
+func TestAgentRunRoutesPassOptionalProjectIDWithoutChangingLegacyPayload(t *testing.T) {
+	service := &agentRunAPIFixture{}
+	body := strings.TrimSuffix(agentRunValidJSON(), "}") + `,"project_id":"project_0123456789abcdef"}`
+	response := httptest.NewRecorder()
+	agentRunTestRouter(service, int64(41)).ServeHTTP(response, httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(body)))
+	assertAgentHTTPResponse(t, response, http.StatusOK)
+	if len(service.calls) != 1 || service.calls[0].input.ProjectID != "project_0123456789abcdef" {
+		t.Fatalf("project id was not passed to the run service: %+v", service.calls)
+	}
+	legacy := &agentRunAPIFixture{}
+	response = httptest.NewRecorder()
+	agentRunTestRouter(legacy, int64(41)).ServeHTTP(response, httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(agentRunValidJSON())))
+	assertAgentHTTPResponse(t, response, http.StatusOK)
+	if len(legacy.calls) != 1 || legacy.calls[0].input.ProjectID != "" {
+		t.Fatalf("legacy request unexpectedly gained project state: %+v", legacy.calls)
+	}
+}
+
 func TestAgentRunRoutesMapWrappedErrorsWithoutLeakingDependencies(t *testing.T) {
 	for _, test := range []struct {
 		name   string

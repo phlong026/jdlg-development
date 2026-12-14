@@ -218,3 +218,25 @@ func TestAgentDrawNanoBanana4KRejectsSmallResultWithoutReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentColorPlanInvalidLayerStopsBatchWithUndeliveredReceipt(t *testing.T) {
+	pool, task, storage := agentDrawFixture(t)
+	task.APIConfig = (&AITaskProcessor{}).imageConfigFor("gpt-image-2.6-web", true)
+	task.agentTask.RequestedCount = 2
+	task.Payload["agent_purpose"] = "color_plan"
+	task.Payload["agent_reference_attachment_ids"] = []string{"plan"}
+	task.privateResolver = agentDrawResolverFunc(func(context.Context, string, int64) ([]PrivateReferenceImage, error) {
+		return []PrivateReferenceImage{{MIMEType: "image/png", Data: agentDrawPNG(t, 40)}}, nil
+	})
+	var receipt *imageReceipt
+	calls := 0
+	pool.AgentHTTPClient = &http.Client{Transport: agentDrawRoundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		receipt = currentImageReceipt(r.Context())
+		return agentDrawHTTPResponse(http.StatusOK, agentDrawImageResponse([]byte("invalid layer"))), nil
+	})}
+	result := pool.executeAITask(task)
+	if calls != 1 || result.Success || result.AgentOutcome != "uncertain" || result.AgentErrorCode != "provider_result_invalid" || len(storage.objects) != 0 || receipt == nil || !receipt.sent || receipt.row.State != "undelivered" || receipt.row.Delivered {
+		t.Fatalf("invalid colour layer: calls=%d state=%s code=%s stored=%d", calls, result.AgentOutcome, result.AgentErrorCode, len(storage.objects))
+	}
+}

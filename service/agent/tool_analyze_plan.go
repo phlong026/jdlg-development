@@ -141,11 +141,12 @@ func (t *AnalyzePlanTool) parse(raw json.RawMessage) (analyzePlanInput, error) {
 
 // analyzePlanResult is the model's raw recognition output.
 type analyzePlanResult struct {
-	IsFloorPlan bool              `json:"is_floor_plan"`
-	FloorName   string            `json:"floor_name"`
-	TitleText   string            `json:"title_text"`
-	PlanArea    analyzePlanBox    `json:"plan_area"`
-	Spaces      []analyzePlanRoom `json:"spaces"`
+	IsFloorPlan  bool              `json:"is_floor_plan"`
+	FloorName    string            `json:"floor_name"`
+	TitleText    string            `json:"title_text"`
+	PlanArea     analyzePlanBox    `json:"plan_area"`
+	Spaces       []analyzePlanRoom `json:"spaces"`
+	ReviewSpaces []analyzePlanRoom `json:"-"` // Set locally; only a user can add these to the order.
 }
 
 type analyzePlanBox struct {
@@ -166,42 +167,93 @@ type analyzePlanRoom struct {
 // then dropped here: they must never become rooms in the plan or the document.
 var excludedCategories = map[string]bool{
 	"stairs": true, "elevator": true, "appliance": true, "outdoor": true,
-	"balcony": true, "laundry": true, "storage": true, "other": true,
+	"other": true,
 }
 
 func analyzePlanClean(result analyzePlanResult) analyzePlanResult {
-	cleaned := make([]analyzePlanRoom, 0, len(result.Spaces))
+	rooms := make([]analyzePlanRoom, 0, len(result.Spaces))
+	result.ReviewSpaces = nil
 	for _, room := range result.Spaces {
-		if excludedCategories[room.Category] {
-			continue
-		}
 		if room.BBox.Width <= 0 || room.BBox.Height <= 0 || room.BBox.X < 0 || room.BBox.Y < 0 || room.BBox.X+room.BBox.Width > 100.5 || room.BBox.Y+room.BBox.Height > 100.5 {
 			continue
 		}
 		room.Name = strings.TrimSpace(room.Name)
-		cleaned = append(cleaned, room)
-	}
-	// Merge adjacent same-category rooms: the model tends to split a small
-	// bathroom into two or three boxes (M0's known flaw).
-	for i := 0; i < len(cleaned); i++ {
-		for j := i + 1; j < len(cleaned); j++ {
-			a, b := cleaned[i], cleaned[j]
-			if a.Category != b.Category {
-				continue
+		if excludedCategories[room.Category] {
+			if room.Category == "other" && room.named() {
+				result.ReviewSpaces = append(result.ReviewSpaces, room)
 			}
-			if boxesOverlap(a.BBox, b.BBox) {
-				cleaned[i].BBox = unionBox(a.BBox, b.BBox)
-				cleaned = append(cleaned[:j], cleaned[j+1:]...)
-				j--
+			continue
+		}
+		if !room.named() && room.Category != "bathroom" {
+			result.ReviewSpaces = append(result.ReviewSpaces, room)
+			continue
+		}
+		rooms = append(rooms, room)
+	}
+	// The model may split a single bathroom along its fixture partitions.
+	// Two separately labelled rooms remain distinct even when their boxes overlap.
+	absorbed := make([]bool, len(rooms))
+	for i, room := range rooms {
+		if absorbed[i] || room.Category != "bathroom" || room.named() {
+			continue
+		}
+		for j := i + 1; j < len(rooms); j++ {
+			other := rooms[j]
+			if !absorbed[j] && other.Category == "bathroom" && !other.named() && bathroomFragmentFits(other.BBox, rooms[i].BBox, false) {
+				rooms[i].BBox = unionBox(rooms[i].BBox, other.BBox)
+				absorbed[j] = true
 			}
 		}
 	}
-	result.Spaces = cleaned
+	for i, room := range rooms {
+		if absorbed[i] || room.Category != "bathroom" || room.named() {
+			continue
+		}
+		anchor, ambiguous := -1, false
+		for j, candidate := range rooms {
+			if candidate.Category != "bathroom" || !candidate.named() || !bathroomFragmentFits(room.BBox, candidate.BBox, true) {
+				continue
+			}
+			if anchor >= 0 {
+				ambiguous = true
+				break
+			}
+			anchor = j
+		}
+		if ambiguous {
+			result.ReviewSpaces = append(result.ReviewSpaces, room)
+			absorbed[i] = true
+		} else if anchor >= 0 {
+			rooms[anchor].BBox = unionBox(rooms[anchor].BBox, room.BBox)
+			absorbed[i] = true
+		}
+	}
+	result.Spaces = rooms[:0]
+	for i, room := range rooms {
+		if !absorbed[i] {
+			result.Spaces = append(result.Spaces, room)
+		}
+	}
 	return result
 }
 
-func boxesOverlap(a, b analyzePlanBox) bool {
-	return a.X < b.X+b.Width && b.X < a.X+a.Width && a.Y < b.Y+b.Height && b.Y < a.Y+a.Height
+func (r analyzePlanRoom) named() bool { return r.HasLabel && r.Name != "" && r.Name != "未命名" }
+
+// Unlabelled parts must overlap along a common edge. Against a labelled room
+// allow one percentage point for the wall, but only for a small fragment or
+// an almost coincident detection. Comparable neighbouring rooms stay separate.
+func bathroomFragmentFits(part, other analyzePlanBox, labelled bool) bool {
+	x := min(part.X+part.Width, other.X+other.Width) - max(part.X, other.X)
+	y := min(part.Y+part.Height, other.Y+other.Height) - max(part.Y, other.Y)
+	gap := 0.0
+	if labelled {
+		area := part.Width * part.Height
+		if area > other.Width*other.Height/2 && max(x, 0)*max(y, 0) < area*.8 {
+			return false
+		}
+		gap = 1
+	}
+	return x >= .75*min(part.Width, other.Width) && y > -gap || y >= .75*min(part.Height, other.Height) && x > -gap
 }
 
 func unionBox(a, b analyzePlanBox) analyzePlanBox {
@@ -227,6 +279,31 @@ func (t *AnalyzePlanTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 	if err != nil {
 		return analyzePlanFailure("image_arguments_invalid"), nil
 	}
+	// When read_document has persisted source pages, bind recognition to the
+	// exact page reference. This prevents same-numbered pages from two PDFs
+	// being mixed across a conversation. Older checkpoints without sources
+	// remain readable for compatibility.
+	if state, loadErr := in.Tasks.Load(ctx, run.UserID, run.ConversationID); loadErr != nil {
+		return ToolOutcome{}, loadErr
+	} else if state != nil && len(state.Plan) > 0 {
+		var saved struct {
+			Sources []readDocumentSource `json:"sources"`
+		}
+		if json.Unmarshal(state.Plan, &saved) == nil && len(saved.Sources) > 0 {
+			matched := false
+			for _, source := range saved.Sources {
+				for _, page := range source.Pages {
+					if page.Page == input.page && page.Reference == input.reference {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				return analyzePlanFailure("image_reference_unavailable"), nil
+			}
+		}
+	}
 	// Build one model input: the page image plus the page's text-layer
 	// coordinates, which M0 proved necessary to get room names right.
 	image := json.RawMessage(`{"type":"input_image","detail":"auto","image_url":"data:` + input.reference.MIMEType + `;base64,` + base64.StdEncoding.EncodeToString(data) + `"}`)
@@ -246,19 +323,23 @@ func (t *AnalyzePlanTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 		return ToolOutcome{}, err
 	}
 	var result analyzePlanResult
-	if json.Unmarshal(answer, &result) != nil || !result.IsFloorPlan {
+	if json.Unmarshal(answer, &result) != nil {
 		return analyzePlanFailure("image_arguments_invalid"), nil
 	}
 	result = analyzePlanClean(result)
 	// Persist the cleaned plan under the plan section, keeping earlier pages.
 	state, err := in.Tasks.Update(ctx, in.TaskClaim, func(s *model.AgentTaskState) error {
-		return mergePlanSection(s, input.page, result)
+		return mergePlanSection(s, input.page, input.reference, result)
 	})
 	if err != nil {
 		return ToolOutcome{}, err
 	}
-	out, err := json.Marshal(map[string]any{"page": input.page, "floor_name": result.FloorName, "title": result.TitleText,
-		"room_count": len(result.Spaces), "version": state.Version})
+	receipt := map[string]any{"page": input.page, "floor_name": result.FloorName, "title": result.TitleText,
+		"room_count": len(result.Spaces), "version": state.Version}
+	if len(result.ReviewSpaces) > 0 {
+		receipt["review_spaces"] = result.ReviewSpaces
+	}
+	out, err := json.Marshal(receipt)
 	if err != nil {
 		return ToolOutcome{}, err
 	}
@@ -266,24 +347,37 @@ func (t *AnalyzePlanTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 }
 
 // mergePlanSection stores this page's result alongside any earlier pages.
-func mergePlanSection(state *model.AgentTaskState, page int, result analyzePlanResult) error {
+func mergePlanSection(state *model.AgentTaskState, page int, reference model.AgentInternalObject, result analyzePlanResult) error {
 	plan := struct {
-		Pages []json.RawMessage `json:"pages"`
+		Sources []readDocumentSource `json:"sources,omitempty"`
+		Pages   []json.RawMessage    `json:"pages"`
+		Images  []json.RawMessage    `json:"images,omitempty"`
 	}{}
 	if len(state.Plan) > 0 && json.Unmarshal(state.Plan, &plan) != nil {
 		return ErrToolResultInvalid
 	}
-	encoded, err := json.Marshal(map[string]any{"page": page, "floor_name": result.FloorName,
-		"title_text": result.TitleText, "plan_area": result.PlanArea, "spaces": result.Spaces})
+	attachmentID := ""
+	for _, source := range plan.Sources {
+		for _, sourcePage := range source.Pages {
+			if sourcePage.Page == page && sourcePage.Reference == reference {
+				attachmentID = source.AttachmentID
+			}
+		}
+	}
+	encoded, err := json.Marshal(map[string]any{"page": page, "attachment_id": attachmentID, "reference": reference,
+		"floor_name": result.FloorName, "title_text": result.TitleText, "plan_area": result.PlanArea,
+		"spaces": result.Spaces, "review_spaces": result.ReviewSpaces, "not_floor_plan": !result.IsFloorPlan})
 	if err != nil {
 		return err
 	}
 	replaced := false
 	for i, raw := range plan.Pages {
 		var existing struct {
-			Page int `json:"page"`
+			Page         int                       `json:"page"`
+			AttachmentID string                    `json:"attachment_id"`
+			Reference    model.AgentInternalObject `json:"reference"`
 		}
-		if json.Unmarshal(raw, &existing) == nil && existing.Page == page {
+		if json.Unmarshal(raw, &existing) == nil && existing.Page == page && existing.Reference == reference {
 			plan.Pages[i] = encoded
 			replaced = true
 			break

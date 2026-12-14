@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Design proposal PDF renderer. AI supplies bounded text; code fixes the layout.
+"""Proposal and report PDF renderer. AI supplies bounded text; code fixes the layout.
 
 Input is a validated snapshot JSON produced by the Agent build_document tool:
   {
@@ -10,39 +10,37 @@ Input is a validated snapshot JSON produced by the Agent build_document tool:
               {"title": "主人房效果图", "image": "<asset name>", "note": "room note"}],
     "assets": {"<name>": {"path": "/abs/path.png"}}
   }
+General reports set report_type, supply summary/body/table sections in reading
+order, and have no assets or design pages.
 Fonts are static-weight Noto CJK TTFs. Every text draw names its font explicitly
 (the default Latin font renders Chinese as black boxes).
 """
 import argparse
+import hashlib
 import json
+import math
 import os
 import re
 import sys
-import time
+import tempfile
 from pathlib import Path
 
-from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.units import mm
+from PIL import Image
+from pypdf.errors import PdfReadError
+from reportlab.lib.colors import HexColor
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-from reportlab.platypus import (Image, PageBreak, Paragraph, SimpleDocTemplate,
-                                Spacer, Table, TableStyle, KeepTogether)
+from reportlab.pdfgen.canvas import Canvas
 
-W, H = A4
-CW = W - 76  # content width in points (20mm margins)
+from layout import Book, H, W, LEFT, WIDTH, END, HAIRLINE, MUTED, BRONZE, REPORT_STYLES
+from preflight import verify_sources, check_layout, verify_file, verify_pixels
 
-GOLD = colors.HexColor("#A87943")
-INK = colors.HexColor("#2B2B2B")
-GREY = colors.HexColor("#6B6B6B")
-LIGHT = colors.HexColor("#F3EDE4")
 MAX_SECTION_CHARS = 32768
 MAX_PAGES = 120
 MAX_ASSETS = 120
+MAX_PDF_BYTES = 64 << 20
 
 
 def register_fonts(font_dir):
@@ -74,36 +72,82 @@ def validate(data):
     for key in ("title", "sections", "pages", "assets"):
         if key not in data:
             raise ValueError("missing " + key)
-    if not isinstance(data["title"], str) or not data["title"] or len(data["title"]) > 128:
+    if not isinstance(data["title"], str) or not data["title"].strip() or len(data["title"]) > 128:
         raise ValueError("invalid title")
     if not isinstance(data["sections"], list) or len(data["sections"]) > 40:
         raise ValueError("too many sections")
+    report = "report_type" in data
+    kinds = ("design_note", "concept", "room_note", "material_table", "other")
+    if report:
+        if not isinstance(data["report_type"], str) or data["report_type"] not in REPORT_STYLES:
+            raise ValueError("invalid report type")
+        if data["pages"] != [] or data["assets"] != {} or data.get("draft"):
+            raise ValueError("report cannot include design assets or drafts")
+        if not 2 <= len(data["sections"]) <= 12 or len(data["title"]) > 80:
+            raise ValueError("invalid report outline")
+        kinds = ("summary", "body", "table")
     for section in data["sections"]:
         if not isinstance(section, dict):
             raise ValueError("invalid section")
-        # Only the three contracted fields; a model cannot smuggle a URL or
-        # other instruction into the renderer.
-        if set(section) != {"kind", "title", "content"}:
+        # All metadata comes from the owned delivery snapshot.
+        if set(section) - {"kind", "title", "content", "target_id"} or not {"kind", "title", "content"}.issubset(section):
             raise ValueError("unexpected section fields")
-        if section.get("kind") not in ("design_note", "concept", "room_note", "material_table", "other"):
+        if "target_id" in section and (not isinstance(section["target_id"], str) or len(section["target_id"]) > 128):
+            raise ValueError("invalid section target")
+        if section.get("kind") not in kinds or (report and "target_id" in section):
             raise ValueError("invalid section kind")
         title, content = section.get("title"), section.get("content")
-        if not isinstance(title, str) or not title or len(title) > 128:
+        if not isinstance(title, str) or not title.strip() or len(title) > 128:
             raise ValueError("invalid section title")
-        if not isinstance(content, str) or not content or len(content) > MAX_SECTION_CHARS:
+        if not isinstance(content, str) or not content.strip() or len(content) > MAX_SECTION_CHARS:
             raise ValueError("invalid section content")
+    if report:
+        outline = [section["kind"] for section in data["sections"]]
+        if outline[0] != "summary" or outline.count("summary") != 1 or "body" not in outline:
+            raise ValueError("report requires one opening summary and a body")
     if not isinstance(data["pages"], list) or len(data["pages"]) > MAX_PAGES:
         raise ValueError("too many pages")
     for page in data["pages"]:
-        if not isinstance(page, dict) or not isinstance(page.get("title"), str) or not page["title"]:
+        if not isinstance(page, dict) or not isinstance(page.get("title"), str) or not page["title"].strip() or len(page["title"]) > 256:
             raise ValueError("invalid page")
-        if set(page) - {"title", "image", "note"}:
+        if set(page) - {"title", "image", "note", "artifact_id", "target_id", "purpose",
+                        "plan_image", "room_box"}:
             raise ValueError("unexpected page fields")
+        if "artifact_id" in page and (not isinstance(page["artifact_id"], str) or
+                                       not re.fullmatch(r"art_[a-f0-9]{32}", page["artifact_id"])):
+            raise ValueError("invalid page artifact")
         image = page.get("image")
         if image is not None and (not isinstance(image, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", image)):
             raise ValueError("invalid page image")
-        if "note" in page and not isinstance(page["note"], str):
-            raise ValueError("invalid page note")
+        for key, limit in (("target_id", 128), ("purpose", 64), ("note", MAX_SECTION_CHARS)):
+            if key in page and (not isinstance(page[key], str) or len(page[key]) > limit):
+                raise ValueError("invalid page " + key)
+        if "artifact_id" in page and image != "artifact-" + page["artifact_id"]:
+            raise ValueError("missing or mismatched artifact")
+    plans = {p["target_id"]: p.get("image") for p in data["pages"]
+             if p.get("purpose") == "color_plan" and p.get("target_id")}
+    for page in data["pages"]:
+        key, _, room = page.get("target_id", "").partition("R")
+        if "plan_image" not in page and "room_box" not in page:
+            if page.get("purpose") == "room_render" and (key in plans or data.get("draft") is not True):
+                raise ValueError("room missing its floor plan")
+            continue
+        plan = page.get("plan_image")
+        if (page.get("purpose") != "room_render" or not key or not room or not page.get("image")
+                or not plan or plan == page["image"] or plan != plans.get(key, "floor-" + key)):
+            raise ValueError("room and floor plan mismatch")
+        if "room_box" in page:
+            box = page["room_box"]
+            if (not isinstance(box, dict) or set(box) != {"x", "y", "width", "height"}
+                    or not all(type(v) in (float, int) and math.isfinite(v) for v in box.values())
+                    or min(box["x"], box["y"]) < 0 or min(box["width"], box["height"]) <= 0
+                    or box["x"] + box["width"] > 100 or box["y"] + box["height"] > 100):
+                raise ValueError("room outside floor plan")
+    for key in ("subtitle", "date"):
+        if key in data and (not isinstance(data[key], str) or len(data[key]) > 128):
+            raise ValueError("invalid " + key)
+    if not data["sections"] and not data["pages"]:
+        raise ValueError("proposal is empty")
     if not isinstance(data["assets"], dict) or len(data["assets"]) > MAX_ASSETS:
         raise ValueError("too many assets")
     for name, asset in data["assets"].items():
@@ -114,126 +158,208 @@ def validate(data):
             raise ValueError("asset path must be an existing absolute file")
 
 
-def material_rows(content):
-    """Parse a simple Markdown table into rows, with a hard cell bound."""
-    rows = []
-    for line in content.splitlines():
-        line = line.strip()
-        if not line.startswith("|"):
+def load_assets(data, asset_root):
+    assets = {}
+    locators = {p["plan_image"] for p in data["pages"] if p.get("plan_image")}
+    root = Path(asset_root).resolve() if asset_root else None
+    for name in (p.get(k) for p in data["pages"] for k in ("image", "plan_image")):
+        if not name or name in assets:
             continue
-        cells = [c.strip()[:200] for c in line.strip("|").split("|")]
-        if cells and not all(set(c) <= set("-: ") for c in cells):
-            rows.append(cells)
-    return rows[:30]
+        if name not in data["assets"]:
+            raise ValueError("missing page image")
+        path = Path(data["assets"][name]["path"]).resolve()
+        if root and root not in path.parents:
+            raise ValueError("asset outside asset root")
+        width, height = ImageReader(str(path)).getSize()
+        if width < 1 or height < 1:
+            raise ValueError("invalid image geometry")
+        if name in locators:
+            # Check the actual plan before the vector marker adds ink to the page.
+            with Image.open(path) as source:
+                if "A" in source.getbands() or "transparency" in source.info:
+                    rgba = source.convert("RGBA")
+                    source = Image.alpha_composite(Image.new("RGBA", source.size, "white"), rgba)
+                if source.convert("L").getextrema()[0] >= 250:
+                    raise ValueError("blank picture in floor plan")
+        assets[name] = (str(path), width, height)
+    return assets
 
 
-def render(data, out_path, font_dir, asset_root):
-    started = time.time()
+def encode_for_pdf(assets, directory):
+    """Only optimize embedded copies. Keep pixel dimensions and the original files."""
+    encoded = {}
+    for i, (name, (path, w, h)) in enumerate(assets.items()):
+        dest = Path(directory) / f"image-{i}.jpg"
+        with Image.open(path) as im:
+            if "A" in im.getbands() or "transparency" in im.info:
+                rgba = im.convert("RGBA")
+                image = Image.new("RGB", im.size, "white")
+                image.paste(rgba, mask=rgba.getchannel("A"))
+            else:
+                image = im.convert("RGB")
+            image.save(dest, quality=90, subsampling=0, optimize=True)
+        encoded[name] = (str(dest), w, h)
+    return encoded
+
+
+def decorate(book):
+    # Use final pagination, never an estimated table-of-contents offset.
+    starts = {}
+    for number, sheet in enumerate(book.sheets[1:], 2):
+        starts.setdefault(sheet.kind, number)
+    cover = book.sheets[0]
+    if starts and not book.report:
+        slot = WIDTH / len(starts)
+        for i, (name, number) in enumerate(starts.items()):
+            x = LEFT + i * slot
+            cover.text(f"{number:02d}", x, END - 5, book.serif, 12, BRONZE)
+            cover.text(name, x + 24, END - 5, book.sans, 10)
+            cover.links.append((number, x, END - 22, slot, 22))
+    overviews = {s.pictures[0][0]: n for n, s in enumerate(book.sheets, 1)
+                 if s.kind == "平面布局" and s.pictures}
+    for sheet in book.sheets:
+        if not sheet.inset:
+            continue
+        plan, x, y, w, h = sheet.pictures[1]
+        if plan in overviews:
+            number = overviews[plan]
+            sheet.text(f"见第 {number:02d} 页", LEFT + 74, y - 12, book.sans, 9, BRONZE)
+            sheet.links.append((number, x, y - 26, w, h + 26))
+    row = 0
+    for number, sheet in enumerate(book.sheets, 1):
+        label = sheet.kind
+        if sheet.table_rows and not book.report:
+            label = f"{sheet.kind}    {row+1:02d} - {row+sheet.table_rows:02d}"
+            row += sheet.table_rows
+        sheet.text("甲第AI助手" if book.report else "甲 第 灵 光", LEFT, 40, book.bold, 12)
+        sheet.text(label, W - LEFT - pdfmetrics.stringWidth(label, book.sans, 9), 40, book.sans, 9, MUTED)
+        sheet.rects += [(LEFT, 54, WIDTH, .6, HAIRLINE), (LEFT, H - 53, WIDTH, .6, HAIRLINE)]
+        footer = "J I A D I    /    R E P O R T" if book.report else "J I A D I    /    D E S I G N"
+        sheet.text(footer, LEFT, H - 31, book.sans, 8, MUTED)
+        folio = f"{number:02d}   /   {len(book.sheets):02d}"
+        sheet.text(folio, W - LEFT - pdfmetrics.stringWidth(folio, book.sans, 9),
+                   H - 31, book.sans, 9, book.accent)
+
+
+def draw(book, path):
+    canvas = Canvas(str(path), pagesize=(W, H), pageCompression=1)
+    canvas.setAuthor("甲第AI助手" if book.report else "甲第灵光")
+    canvas.setTitle(book.data["title"])
+    for number, sheet in enumerate(book.sheets, 1):
+        destination = f"page-{number}"
+        canvas.bookmarkPage(destination)
+        for index, title in enumerate(sheet.bookmarks):
+            bookmark = f"{destination}-{index}"
+            canvas.bookmarkPage(bookmark)
+            canvas.addOutlineEntry(title, bookmark)
+        for link, x, y, width, height in sheet.links:
+            canvas.linkRect("", f"page-{link}", (x, H - y - height, x + width, H - y))
+        for x, y, w, h, color in sheet.rects:
+            canvas.setFillColor(HexColor(color))
+            canvas.rect(x, H - y - h, w, h, stroke=0, fill=1)
+        for name, x, y, w, h in sheet.pictures:
+            canvas.drawImage(book.assets[name][0], x, H - y - h, w, h, mask="auto")
+        if sheet.marker:
+            x, y, w, h = sheet.marker
+            # A vector outline stays crisp when zoomed in. It never obscures the plan.
+            for color, line in (("#FFFFFF", 4), ("#B94C26", 2)):
+                canvas.setStrokeColor(HexColor(color))
+                canvas.setLineWidth(line)
+                canvas.rect(x, H - y - h, w, h, stroke=1, fill=0)
+        for text, x, y, font, size, color, _ in sheet.words:
+            canvas.setFillColor(HexColor(color))
+            canvas.setFont(font, size)
+            canvas.drawString(x, H - y, text)
+        canvas.showPage()
+    canvas.save()
+
+
+def render(data, out_path, font_dir, asset_root, pdftoppm=None):
     validate(data)
-    serif, serif_bold, sans = register_fonts(font_dir)
-    styles = {
-        "kicker": ParagraphStyle("kicker", fontName=sans, fontSize=11, leading=16, textColor=GOLD, alignment=TA_CENTER),
-        "title": ParagraphStyle("title", fontName=serif_bold, fontSize=30, leading=42, textColor=INK, alignment=TA_CENTER),
-        "subtitle": ParagraphStyle("subtitle", fontName=serif, fontSize=14, leading=22, textColor=GREY, alignment=TA_CENTER),
-        "h1": ParagraphStyle("h1", fontName=serif_bold, fontSize=17, leading=25, textColor=INK, spaceBefore=6, spaceAfter=8),
-        "body": ParagraphStyle("body", fontName=sans, fontSize=10.5, leading=18, textColor=INK, alignment=TA_JUSTIFY, wordWrap="CJK", firstLineIndent=21, spaceAfter=6),
-        "caption": ParagraphStyle("caption", fontName=sans, fontSize=9, leading=13, textColor=GREY, alignment=TA_CENTER, spaceBefore=4),
-        "cell": ParagraphStyle("cell", fontName=sans, fontSize=9, leading=14, textColor=INK, wordWrap="CJK"),
-        "cell_head": ParagraphStyle("cell_head", fontName=sans, fontSize=9.5, leading=14, textColor=colors.white, wordWrap="CJK"),
-        "footer": ParagraphStyle("footer", fontName=sans, fontSize=8, leading=10, textColor=GREY, alignment=TA_CENTER),
-    }
-
-    def footer(canvas, doc):
-        canvas.saveState()
-        canvas.setStrokeColor(LIGHT)
-        canvas.setLineWidth(0.6)
-        canvas.line(20 * mm, 16 * mm, A4[0] - 20 * mm, 16 * mm)
-        canvas.setFont(sans, 8)
-        canvas.setFillColor(GREY)
-        canvas.drawString(20 * mm, 11 * mm, "甲第灵光 · 设计方案")
-        canvas.drawRightString(A4[0] - 20 * mm, 11 * mm, "第 %d 页" % doc.page)
-        canvas.restoreState()
-
-    def image_flow(name, max_h):
-        asset = data["assets"].get(name)
-        if not asset:
-            return None
-        path = asset["path"]
-        if asset_root:
-            root = Path(asset_root).resolve()
-            target = Path(path).resolve()
-            if root not in target.parents:
-                raise ValueError("asset outside asset root")
-        image = ImageReader(path)
-        width, height = image.getSize()
-        scale = min(CW / width, max_h / height)
-        return Image(path, width=width * scale, height=height * scale)
-
-    content_w = A4[0] - 40 * mm
-    story = []
-    # Cover
-    story += [Spacer(1, 32 * mm), Paragraph("室 内 设 计 方 案", styles["kicker"]), Spacer(1, 6 * mm),
-              Paragraph(data["title"], styles["title"]), Spacer(1, 4 * mm)]
-    if data.get("subtitle"):
-        story += [Paragraph(data["subtitle"], styles["subtitle"]), Spacer(1, 12 * mm)]
-    if data["pages"]:
-        cover = image_flow(data["pages"][0].get("image"), 100 * mm)
-        if cover:
-            story += [cover, Spacer(1, 8 * mm)]
-    if data.get("date"):
-        story += [Paragraph(data["date"], styles["subtitle"])]
-    story += [PageBreak()]
-
-    # Text sections in the order written. Missing sections are simply absent.
-    for section in data["sections"]:
-        if section["kind"] == "material_table":
-            rows = material_rows(section["content"])
-            if rows:
-                head = [Paragraph(c, styles["cell_head"]) for c in rows[0]]
-                table_rows = [head] + [[Paragraph(c, styles["cell"]) for c in row] for row in rows[1:]]
-                col = content_w / max(1, len(rows[0]))
-                table = Table(table_rows, colWidths=[col] * len(rows[0]), repeatRows=1)
-                table.setStyle(TableStyle([
-                    ("BACKGROUND", (0, 0), (-1, 0), GOLD), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, LIGHT]),
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D9CFC0")),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                    ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
-                story += [Paragraph(section["title"], styles["h1"]), table, Spacer(1, 6 * mm)]
-            continue
-        # Plain text: escape markup so model-written '<' cannot inject flowables.
-        safe = (section["content"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-        safe = safe.replace("\n", "<br/>")
-        story += [Paragraph(section["title"], styles["h1"]), Paragraph(safe, styles["body"]), Spacer(1, 4 * mm)]
-
-    # Plans and room renders, with an optional per-page note.
-    for page in data["pages"]:
-        image = image_flow(page.get("image"), 118 * mm)
-        if not image:
-            continue
-        block = [image, Paragraph(page["title"], styles["caption"])]
-        if page.get("note"):
-            note = str(page["note"])[:2000].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
-            block.append(Paragraph(note, styles["body"]))
-        story += [PageBreak(), KeepTogether(block)]
-
-    doc = SimpleDocTemplate(out_path, pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm,
-                            topMargin=20 * mm, bottomMargin=20 * mm, title=data["title"], author="甲第灵光")
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
-    print("pdf=%s bytes=%d pages_est=%d elapsed=%.1fs" % (
-        out_path, os.path.getsize(out_path), len(data["pages"]) + len(data["sections"]) // 2 + 1, time.time() - started))
+    fonts = register_fonts(font_dir)
+    assets = load_assets(data, asset_root)
+    repairs = set()
+    # Never replace a known-good document with an unchecked candidate.
+    with tempfile.TemporaryDirectory(dir=Path(out_path).parent) as tmp:
+        candidate = Path(tmp) / "candidate.pdf"
+        # Bound peak memory before ReportLab constructs one large uncompressed book.
+        if sum(w * h * 3 for _, w, h in assets.values()) > 2 * MAX_PDF_BYTES:
+            assets = encode_for_pdf(assets, tmp)
+            repairs.add("image_encoding")
+        for attempt in range(1, 4):
+            book = Book(data, fonts, assets, repairs)
+            matches = book.compose()
+            verify_sources(book, matches)
+            issues = check_layout(book)
+            if issues - repairs:
+                repairs.update(issues)
+                continue
+            if "overflow" in issues:
+                raise ValueError("layout overflow after reflow")
+            decorate(book)
+            draw(book, candidate)
+            if candidate.stat().st_size > MAX_PDF_BYTES:
+                if "image_encoding" in repairs or not assets:
+                    raise ValueError("PDF exceeds publication limit")
+                repairs.add("image_encoding")
+                assets = encode_for_pdf(assets, tmp)
+                continue
+            try:
+                verify_file(candidate, book)
+            except (ValueError, PdfReadError):
+                # Rebuild once from the immutable input. Never infer missing text,
+                # publish a partial file or loop on a corrupt input.
+                if "rebuild" in repairs or attempt == 3:
+                    raise
+                repairs.add("rebuild")
+                continue
+            verify_pixels(candidate, book.sheets, pdftoppm)
+            digest = hashlib.sha256()
+            with candidate.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            os.replace(candidate, out_path)
+            return {"status": "passed", "sha256": digest.hexdigest(), "pages": len(book.sheets),
+                    "checked_pages": len(book.sheets), "images": sum(bool(p.get("image")) for p in data["pages"]),
+                    "sections": len(data["sections"]), "materials": book.materials,
+                    "attempts": attempt, "adjustments": sorted(repairs)}
+    raise ValueError("layout did not converge")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input", required=True)
-    parser.add_argument("--output", required=True)
+    parser.add_argument("--input")
+    parser.add_argument("--output")
+    probe = parser.add_mutually_exclusive_group()
+    probe.add_argument("--check-runtime", action="store_true")
+    probe.add_argument("--check-report-runtime", action="store_true")
+    parser.add_argument("--pdftoppm")
     parser.add_argument("--font-dir", default="")
     parser.add_argument("--asset-root", default="")
     args = parser.parse_args()
+    if args.check_runtime or args.check_report_runtime:
+        # Exercise font loading, text extraction and actual rasterization before
+        # registering a tool which may follow billable design steps.
+        sample = {"title": "设计方案", "pages": [], "assets": {},
+                  "sections": [{"kind": "concept", "title": "设计说明", "content": "甲第灵光"}]}
+        if args.check_report_runtime:
+            sample = {"title": "回访周报", "report_type": "work_report", "pages": [], "assets": {},
+                      "sections": [
+                          {"kind": "summary", "title": "进展", "content": "已完成两次回访。"},
+                          {"kind": "table", "title": "回访明细", "content": "门店|次数\n---|---\n南店|2"},
+                          {"kind": "body", "title": "后续安排", "content": "周五核对回访记录。"},
+                      ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = render(sample, Path(tmp) / "probe.pdf", args.font_dir, tmp, args.pdftoppm)
+            if args.check_report_runtime and (receipt["sections"] != 3 or receipt["materials"] != 1):
+                raise ValueError("incomplete report probe")
+        print("ready")
+        return
+    if not args.input or not args.output:
+        parser.error("--input and --output are required")
     with open(args.input, encoding="utf-8") as handle:
         data = json.load(handle)
-    render(data, args.output, args.font_dir, args.asset_root)
+    print(json.dumps(render(data, args.output, args.font_dir, args.asset_root, args.pdftoppm)))
 
 
 if __name__ == "__main__":

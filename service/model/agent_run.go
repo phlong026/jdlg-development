@@ -119,6 +119,12 @@ func validateAgentRunCreate(spec AgentRunCreateSpec) error {
 	} else if !agentConversationNo.MatchString(spec.Request.RequestedConversationNo) {
 		return ErrAgentRunInvalid
 	}
+	if spec.ProjectContext != nil {
+		p := spec.ProjectContext
+		if spec.Request.RequestedConversationNo != "" || strings.TrimSpace(p.ProjectID) == "" || len(p.ProjectID) > 128 || p.Source != "project_notes" || !validAgentProjectContextJSON(p.Project, 16<<10) || !validAgentProjectContextJSON(p.Notes, 48<<10) {
+			return ErrAgentRunInvalid
+		}
+	}
 	seen := make(map[string]bool, len(spec.Request.AttachmentIDs))
 	for _, no := range spec.Request.AttachmentIDs {
 		if len(no) > 40 || !strings.HasPrefix(no, "att_") || !agentRunIdentifier.MatchString(no) || seen[no] {
@@ -189,6 +195,7 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 		return nil, ErrAgentRunQuota
 	}
 	var conv AgentConversation
+	var previousRunID int64
 	conv.UserID = owner
 	if spec.Request.RequestedConversationNo == "" {
 		result, err := tx.ExecContext(ctx, "INSERT INTO agent_conversations(conversation_no,user_id,title) VALUES(?,?,?)", spec.NewConversationNo, owner, spec.Title)
@@ -201,8 +208,8 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 		}
 		conv.ConversationNo = spec.NewConversationNo
 	} else {
-		err := tx.QueryRowContext(ctx, `SELECT id,conversation_no,COALESCE(summary_json,''),status FROM agent_conversations
-			WHERE conversation_no=? AND user_id=? FOR UPDATE`, spec.Request.RequestedConversationNo, owner).Scan(&conv.ID, &conv.ConversationNo, &conv.SummaryJSON, &conv.Status)
+		err := tx.QueryRowContext(ctx, `SELECT id,conversation_no,COALESCE(summary_json,''),status,COALESCE(last_run_id,0) FROM agent_conversations
+			WHERE conversation_no=? AND user_id=? FOR UPDATE`, spec.Request.RequestedConversationNo, owner).Scan(&conv.ID, &conv.ConversationNo, &conv.SummaryJSON, &conv.Status, &previousRunID)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && (conv.ConversationNo != spec.Request.RequestedConversationNo || conv.Status != "active")) {
 			return nil, ErrAgentRunNotFound
 		}
@@ -222,6 +229,13 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	}
 	if spec.Run.ConversationID != 0 && spec.Run.ConversationID != conv.ID {
 		return nil, ErrAgentRunConflict
+	}
+	if spec.ProjectContext != nil {
+		p := spec.ProjectContext
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_project_contexts(conversation_id,user_id,project_id,project_json,notes_json,source,bound_at)
+			VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP(3))`, conv.ID, owner, p.ProjectID, string(p.Project), string(p.Notes), p.Source); err != nil {
+			return nil, agentRunWriteError(err)
+		}
 	}
 	source, err := agentRunSourceArtifact(ctx, tx, owner, conv.ID, spec.Request.SourceArtifactID)
 	if err != nil {
@@ -252,6 +266,32 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	runID, err := result.LastInsertId()
 	if err != nil {
 		return nil, err
+	}
+	if spec.PrepareDesignBatch != nil {
+		// Persist the plan with admission, so cancelling even a queued run leaves
+		// an editable receipt. A failed seal rolls back both changes.
+		var raw []byte
+		err := tx.QueryRowContext(ctx, "SELECT goal_json FROM agent_tasks WHERE user_id=? AND conversation_id=? AND OCTET_LENGTH(goal_json) BETWEEN 1 AND ? FOR UPDATE", owner, conv.ID, AgentTaskSectionMaxBytes).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrAgentRunConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+		goal, intent, err := spec.PrepareDesignBatch(previousRunID, runID, raw)
+		if err != nil {
+			return nil, err
+		}
+		brief, err := agentRunIntentJSON(intent)
+		if err != nil || intent == nil || !intent.MayHaveDesignProgress() || len(goal) == 0 || !validAgentTaskSection(goal) {
+			return nil, ErrAgentRunInvalid
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE agent_tasks SET goal_json=?,version=version+1 WHERE user_id=? AND conversation_id=?", string(goal), owner, conv.ID); err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE agent_runs SET design_brief_json=? WHERE id=? AND user_id=?", brief, runID, owner); err != nil {
+			return nil, err
+		}
 	}
 	attachments, err := bindAgentRunAttachments(ctx, tx, owner, conv.ID, runID, spec.Request.AttachmentIDs)
 	if err != nil {
@@ -293,7 +333,7 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	if err != nil {
 		return nil, err
 	}
-	ciphertext, err := seal(AgentRunSeed{Record: *record, Attachments: attachments, SourceArtifact: source, History: history, SummaryJSON: conv.SummaryJSON})
+	ciphertext, err := seal(AgentRunSeed{PreviousRunID: previousRunID, Record: *record, Attachments: attachments, SourceArtifact: source, History: history, SummaryJSON: conv.SummaryJSON})
 	if err != nil {
 		return nil, err
 	}

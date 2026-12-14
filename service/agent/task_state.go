@@ -23,17 +23,34 @@ type TaskStore interface {
 // go first; a section that does not fit the budget is left out and named, so
 // the model still knows it exists.
 func taskProgressInput(state *model.AgentTaskState) json.RawMessage {
+	goal := state.Goal
+	if g, err := loadDesignGoal(state); err == nil && g.Version != 0 {
+		// Always reserve space for the current scope, quote and next three
+		// IDs even when the full room list or previous sections are large.
+		var next []string
+		done := 0
+		for _, t := range g.Items {
+			if t.ArtifactID != "" {
+				done++
+				continue
+			}
+			if len(next) < 3 {
+				next = append(next, t.ID+" "+t.Label)
+			}
+		}
+		goal, _ = json.Marshal(map[string]any{"version": g.Version, "workflow": g.Intent.Workflow, "scope": g.Intent.Scope, "sources": g.Sources, "style": g.Intent.Style, "completed": done, "total": len(g.Items), "quote": g.Quote, "next": next, "document_no": g.Document})
+	}
 	sections := []struct {
 		name  string
 		value json.RawMessage
-	}{{"goal", state.Goal}, {"style", state.Style}, {"counters", state.Counters}, {"plan", state.Plan}, {"document", state.Document}}
+	}{{"goal", goal}, {"style", state.Style}, {"counters", state.Counters}, {"plan", state.Plan}, {"document", state.Document}}
 	rendered, omitted := map[string]json.RawMessage{}, []string{}
 	for _, section := range sections {
 		if len(section.value) == 0 {
 			continue
 		}
 		rendered[section.name] = section.value
-		if len(renderProgress(rendered)) > agentTaskProgressMaxBytes-len(taskProgressPrefix) {
+		if len(renderProgress(rendered)) > agentTaskProgressMaxBytes-len(taskProgressPrefix)-80 {
 			delete(rendered, section.name)
 			omitted = append(omitted, section.name)
 		}

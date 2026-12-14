@@ -76,6 +76,17 @@ func (p *RequestPool) executeAgentDrawTask(task *AITaskContext) (result *AITaskR
 	if err := p.materializeAgentReferences(task); err != nil {
 		return fail(err)
 	}
+	targetReferenceIndex, err := agentTargetReferenceIndex(task)
+	if err != nil {
+		return fail(err)
+	}
+	var colorPlanLineArt []byte
+	if purpose, _ := task.Payload["agent_purpose"].(string); purpose == "color_plan" {
+		if targetReferenceIndex < 0 || targetReferenceIndex >= len(task.agentImages) {
+			return fail(&agentDrawError{code: "reference_invalid"})
+		}
+		colorPlanLineArt = append([]byte(nil), task.agentImages[targetReferenceIndex].Data...)
+	}
 	request, err := p.buildAgentDrawRequest(task)
 	if err != nil {
 		return fail(err)
@@ -117,7 +128,7 @@ func (p *RequestPool) executeAgentDrawTask(task *AITaskContext) (result *AITaskR
 			}
 			break
 		}
-		if err := p.executeAgentDrawSlot(task, request, result, slot); err != nil {
+		if err := p.executeAgentDrawSlot(task, request, result, slot, colorPlanLineArt); err != nil {
 			var safe *agentDrawError
 			if errors.As(err, &safe) && !safe.uncertain {
 				knownFailures++
@@ -138,7 +149,7 @@ func (p *RequestPool) executeAgentDrawTask(task *AITaskContext) (result *AITaskR
 
 // The dispatch fence covers the whole child. Each image still has its own
 // receipt, finalized only after the private output and preview are stored.
-func (p *RequestPool) executeAgentDrawSlot(task *AITaskContext, request *agentDrawRequest, result *AITaskResult, slot int) (err error) {
+func (p *RequestPool) executeAgentDrawSlot(task *AITaskContext, request *agentDrawRequest, result *AITaskResult, slot int, colorPlanLineArt []byte) (err error) {
 	ctx := task.ctx
 	delivered := false
 	if isLaoZhangImageRoute(task.APIConfig) {
@@ -173,6 +184,18 @@ func (p *RequestPool) executeAgentDrawSlot(task *AITaskContext, request *agentDr
 	for _, data := range images {
 		if err := validateNanoBanana4K(task, data); err != nil {
 			return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+		}
+		if len(colorPlanLineArt) != 0 {
+			// Bound the provider layer before decoding it for composition.
+			// A paid request may have succeeded even if local composition fails.
+			if _, _, err := validateAgentDrawImage(data); err != nil {
+				return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+			}
+			composed, err := ComposeColorPlan(data, colorPlanLineArt, 11)
+			if err != nil {
+				return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+			}
+			data = composed
 		}
 		index := slot
 		if request.native {
@@ -238,7 +261,59 @@ func (p *RequestPool) materializeAgentReferences(task *AITaskContext) error {
 		total += len(img.Data)
 		task.agentImages = append(task.agentImages, PrivateReferenceImage{MIMEType: contentType, Data: append([]byte(nil), img.Data...)})
 	}
+	if box, ok := task.Payload["agent_crop_box"].(map[string]interface{}); ok && len(task.agentImages) > 0 {
+		x, xok := numberPayload(box["x"])
+		y, yok := numberPayload(box["y"])
+		w, wok := numberPayload(box["width"])
+		h, hok := numberPayload(box["height"])
+		if !xok || !yok || !wok || !hok {
+			return &agentDrawError{code: "reference_invalid"}
+		}
+		targetReferenceIndex, err := agentTargetReferenceIndex(task)
+		if err != nil || targetReferenceIndex < 0 || targetReferenceIndex >= len(task.agentImages) {
+			return &agentDrawError{code: "reference_invalid"}
+		}
+		cropped, err := CropImagePercent(task.agentImages[targetReferenceIndex].Data, x, y, w, h)
+		if err != nil {
+			return &agentDrawError{code: "reference_invalid"}
+		}
+		task.agentImages[targetReferenceIndex].Data = cropped
+		// CropImagePercent always encodes PNG. Keep the MIME paired with the
+		// transformed bytes so every provider path (data URL and multipart)
+		// receives an honest content type.
+		task.agentImages[targetReferenceIndex].MIMEType = "image/png"
+	}
 	return nil
+}
+
+// agentTargetReferenceIndex selects the document page bound to a design
+// target. Legacy requests have no target field and keep index zero.
+func agentTargetReferenceIndex(task *AITaskContext) (int, error) {
+	if task == nil || task.Payload == nil {
+		return 0, &agentDrawError{code: "reference_invalid"}
+	}
+	value, exists := task.Payload["agent_target_reference_index"]
+	if !exists {
+		return 0, nil
+	}
+	index, ok := numberPayload(value)
+	if !ok || index < 0 || index != float64(int(index)) {
+		return 0, &agentDrawError{code: "reference_invalid"}
+	}
+	return int(index), nil
+}
+
+func numberPayload(value interface{}) (float64, bool) {
+	switch n := value.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	default:
+		return 0, false
+	}
 }
 
 type agentDrawRequest struct {

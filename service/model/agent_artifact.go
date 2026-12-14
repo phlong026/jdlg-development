@@ -152,11 +152,12 @@ const agentArtifactColumns = `a.id,a.artifact_no,a.conversation_id,a.run_id,a.us
 	a.oss_file_id,a.object_key,a.child_ai_task_no,a.title,COALESCE(a.description,''),COALESCE(a.metadata_json,''),a.status,a.created_at,
 	COALESCE((SELECT p.artifact_no FROM agent_artifacts p WHERE p.id=a.parent_artifact_id AND p.user_id=a.user_id AND p.conversation_id=a.conversation_id),'')`
 
-func scanAgentArtifact(row aiAPIConfigScanner) (*AgentArtifactRecord, error) {
+func scanAgentArtifact(row aiAPIConfigScanner, extra ...any) (*AgentArtifactRecord, error) {
 	r := &AgentArtifactRecord{}
 	a := &r.Artifact
-	err := row.Scan(&a.ID, &a.ArtifactNo, &a.ConversationID, &a.RunID, &a.UserID, &a.ParentArtifactID, &a.ArtifactType, &a.VersionNo,
-		&a.OSSFileID, &a.ObjectKey, &a.ChildAITaskNo, &a.Title, &a.Description, &a.MetadataJSON, &a.Status, &a.CreatedAt, &r.ParentArtifactNo)
+	columns := []any{&a.ID, &a.ArtifactNo, &a.ConversationID, &a.RunID, &a.UserID, &a.ParentArtifactID, &a.ArtifactType, &a.VersionNo,
+		&a.OSSFileID, &a.ObjectKey, &a.ChildAITaskNo, &a.Title, &a.Description, &a.MetadataJSON, &a.Status, &a.CreatedAt, &r.ParentArtifactNo}
+	err := row.Scan(append(columns, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAgentArtifactNotFound
 	}

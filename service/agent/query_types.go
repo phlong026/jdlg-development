@@ -121,10 +121,13 @@ type RunSnapshotView struct {
 	Artifacts        []QueryArtifactView   `json:"artifacts"`
 	Documents        []QueryDocumentView   `json:"documents,omitempty"`
 	SourceArtifact   *QueryArtifactView    `json:"source_artifact,omitempty"`
+	DesignProgress   *QueryDesignProgress  `json:"design_progress,omitempty"`
 	LastEventID      string                `json:"last_event_id"`
 }
 
 type ConversationListView struct {
+	TaskSummary
+	HasDeliverable bool               `json:"has_deliverable"`
 	ConversationID string             `json:"conversation_id"`
 	Title          string             `json:"title"`
 	Status         string             `json:"status"`

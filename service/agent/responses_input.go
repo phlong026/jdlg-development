@@ -188,12 +188,16 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 	// Uploads stay limited to five; declared tool-produced images add their own.
 	budget := responsesInputBudget{raw: len(req.Instructions), attachmentLimit: ResponsesMaxAttachments + req.InternalImages}
 	calls := make(map[string]bool)
+	historySchemas := req.HistorySchemas
+	if historySchemas == nil {
+		historySchemas = schemas
+	}
 	for _, raw := range req.InputItems {
 		if len(raw) > ResponsesMaxRequestBytes-budget.encoded {
 			return bad("input_too_large")
 		}
 		budget.encoded += len(raw)
-		if err := validateResponsesInput(raw, &budget, calls, schemas); err != nil {
+		if err := validateResponsesInput(raw, &budget, calls, historySchemas); err != nil {
 			return bad(err.Code)
 		}
 		input = append(input, param.Override[responses.ResponseInputItemUnionParam](json.RawMessage(raw)))

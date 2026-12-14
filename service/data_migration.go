@@ -146,7 +146,8 @@ func runEmbeddedDataMigration(ctx context.Context, db *sql.DB, name string) (boo
 	// tracking and a shared lock, rather than the DML transaction path below.
 	if migrationName == agentSchemaUpFile || migrationName == agentSchemaDownFile || migrationName == agentDrawUpFile || migrationName == agentDrawDownFile ||
 		migrationName == legacyDownloadEntitlementsSchemaUpFile || migrationName == legacyDownloadEntitlementsWatermarkUpFile ||
-		migrationName == agentToolsUpFile || migrationName == agentToolsDownFile {
+		migrationName == agentToolsUpFile || migrationName == agentToolsDownFile || migrationName == agentProjectContextUpFile || migrationName == agentProjectContextDownFile ||
+		migrationName == agentRunSubscriptionsUpFile || migrationName == agentRunSubscriptionsDownFile {
 		return runAgentSchemaMigration(ctx, db, migrationName, statements)
 	}
 

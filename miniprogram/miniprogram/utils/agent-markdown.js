@@ -7,11 +7,11 @@
 'use strict';
 
 const COLORS = {
-  text: '#513b27',
-  muted: '#8c7661',
+  text: '#382619',
+  muted: '#71543c',
   border: '#e5dace',
   codeBg: '#f4ece1',
-  accent: '#a77c45',
+  accent: '#764723',
 };
 
 function escapeHTML(value) {
@@ -50,17 +50,17 @@ function inline(text) {
 
 function paragraph(lines) {
   const body = lines.map(inline).join('<br/>');
-  return '<p style="margin:0 0 16rpx;line-height:1.85;font-size:27rpx;color:' + COLORS.text + '">' + body + '</p>';
+  return '<p style="margin:0 0 21rpx;line-height:1.62;font-size:32rpx;color:' + COLORS.text + '">' + body + '</p>';
 }
 
 function heading(level, text) {
-  const size = level === 1 ? 34 : level === 2 ? 31 : 29;
-  return '<p style="margin:22rpx 0 12rpx;font-size:' + size + 'rpx;font-weight:600;line-height:1.5;color:#654421">' + inline(text) + '</p>';
+  const size = level === 1 ? 38 : level === 2 ? 35 : 33;
+  return '<p style="margin:10rpx 0 22rpx;font-size:' + size + 'rpx;font-weight:600;line-height:1.5;color:#2f1d0f">' + inline(text) + '</p>';
 }
 
 function listItem(text, ordered, index) {
   const marker = ordered ? index + '.' : '•';
-  return '<p style="margin:0 0 10rpx;padding-left:26rpx;text-indent:-26rpx;line-height:1.8;font-size:27rpx;color:' + COLORS.text +
+  return '<p style="margin:0 0 10rpx;padding-left:32rpx;text-indent:-32rpx;line-height:1.6;font-size:30rpx;color:' + COLORS.text +
     '"><span style="color:' + COLORS.accent + '">' + marker + '</span> ' + inline(text) + '</p>';
 }
 
@@ -81,7 +81,7 @@ function table(rows) {
 function codeBlock(lines) {
   const body = lines.map(escapeHTML).join('<br/>');
   return '<pre style="margin:12rpx 0 18rpx;padding:18rpx;border-radius:12rpx;background:' + COLORS.codeBg +
-    ';font-family:monospace;font-size:24rpx;line-height:1.6;color:#5b4630;white-space:pre-wrap;word-break:break-all">' + body + '</pre>';
+    ';font-family:monospace;font-size:24rpx;line-height:1.6;color:#472f1b;white-space:pre-wrap;word-break:break-all">' + body + '</pre>';
 }
 
 function quote(lines) {

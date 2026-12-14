@@ -200,7 +200,7 @@ func validateRunExecutionContext(state *RunExecutionContext) error {
 	if runExtended(state.Tools) {
 		maxTools, maxRequests = runMaxToolSteps, runMaxModelRequests
 	}
-	if (state.Version != 1 && state.Version != 2) || len(state.Prompt) == 0 || len(state.Prompt) > 8<<10 || len(state.Attachments) > ResponsesMaxAttachments || len(state.VisibleText) > ResponsesMaxTextBytes || len(state.History) > 12 || len(state.Tools) > responsesMaxTools || len(state.Replay) > 256 || int(state.RequestSeq) > maxRequests || int(state.ToolCount) > maxTools || state.SafeRetryCount > 3 || state.ToolIndex < 0 || state.ToolIndex > maxTools {
+	if (state.Version != 1 && state.Version != 2) || len(state.Prompt) == 0 || len(state.Prompt) > 8<<10 || len(state.Attachments) > ResponsesMaxAttachments || len(state.VisibleText) > ResponsesMaxTextBytes || len(state.History) > 12 || len(state.Tools) > responsesMaxTools || len(state.Replay) > 256 || int(state.RequestSeq) > maxRequests || int(state.ToolCount) > maxTools || state.SafeRetryCount > 3 || state.ToolRetryCount > runMaxToolRetryBackoff || state.ToolIndex < 0 || state.ToolIndex > maxTools {
 		return ErrRunContextInvalid
 	}
 	if err := validateRunIntentContext(state); err != nil {

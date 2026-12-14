@@ -12,6 +12,38 @@ import (
 
 var ErrComposeInvalid = errors.New("plan compose: invalid image")
 
+// CropImagePercent crops an image using a normalized top-left bounding box.
+// Coordinates are percentages of the full image, matching analyze_plan's
+// contract. The result remains PNG so it can be used as a private reference.
+func CropImagePercent(source []byte, x, y, width, height float64) ([]byte, error) {
+	if len(source) == 0 || x < 0 || y < 0 || width <= 0 || height <= 0 || x+width > 100 || y+height > 100 {
+		return nil, ErrComposeInvalid
+	}
+	src, _, err := image.Decode(bytes.NewReader(source))
+	if err != nil || src.Bounds().Dx() < 1 || src.Bounds().Dy() < 1 {
+		return nil, ErrComposeInvalid
+	}
+	b := src.Bounds()
+	x0 := b.Min.X + int(float64(b.Dx())*x/100)
+	y0 := b.Min.Y + int(float64(b.Dy())*y/100)
+	x1 := b.Min.X + int(float64(b.Dx())*(x+width)/100)
+	y1 := b.Min.Y + int(float64(b.Dy())*(y+height)/100)
+	if x1 <= x0 || y1 <= y0 {
+		return nil, ErrComposeInvalid
+	}
+	out := image.NewRGBA(image.Rect(0, 0, x1-x0, y1-y0))
+	for yy := y0; yy < y1; yy++ {
+		for xx := x0; xx < x1; xx++ {
+			out.Set(xx-x0, yy-y0, src.At(xx, yy))
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, out); err != nil || buf.Len() > 64<<20 {
+		return nil, ErrComposeInvalid
+	}
+	return buf.Bytes(), nil
+}
+
 // ComposeColorPlan overlays a model-produced colour layer onto the original
 // line art of a floor plan, so walls, doors, dimensions and room names come
 // from the original drawing and the floor plan is never redrawn (M0's finding:

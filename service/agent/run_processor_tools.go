@@ -12,6 +12,34 @@ import (
 	"service/model"
 )
 
+// Transient tool failures keep the same execution identity for safe
+// reconciliation. Persisted capped backoff prevents a dependency outage from
+// turning that recovery loop into a request storm.
+const runMaxToolRetryBackoff uint32 = 6
+
+func (x *runProcessorExecution) toolRetryDelay() time.Duration {
+	if x.state.ToolRetryCount < runMaxToolRetryBackoff {
+		x.state.ToolRetryCount++
+	}
+	delay := 2 * time.Second << (x.state.ToolRetryCount - 1)
+	if delay > time.Minute {
+		return time.Minute
+	}
+	return delay
+}
+
+func (x *runProcessorExecution) parkToolRetry() (bool, error) {
+	// A tool may have changed the in-memory context just before its checkpoint
+	// failed. Reopen the last fenced record so recovery never promotes those
+	// uncommitted facts merely to persist its backoff counter.
+	durable, err := x.p.cipher.Open(x.lease.claim.AgentRunRecord)
+	if err != nil {
+		return true, x.park("context_invalid", time.Minute, false)
+	}
+	x.state = durable
+	return true, x.park("tool_pending_retry", x.toolRetryDelay(), true)
+}
+
 // A run keeps the tools it froze at start, even after they were disabled for
 // new runs; only a missing or changed definition parks it.
 func (x *runProcessorExecution) toolRuntimeMatches() bool {
@@ -33,6 +61,9 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 	if err != nil || x.state.Pending == nil {
 		return false
 	}
+	if x.state.reportTask() && len(x.state.Pending.ToolCalls) != 1 {
+		return false
+	}
 	seen := make(map[string]bool)
 	frozenRequested := int64(0)
 	allowed := x.stateAttachmentIDs()
@@ -51,7 +82,7 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 			seen[item.CallID] = true
 			if x.state.Version == 2 && item.Name == "generate_image" {
 				arguments := replayToolArguments(item.Arguments)
-				args, err := parseImageToolArguments(arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
+				args, err := parseImageToolArguments(arguments, ToolInvocation{Claim: x.lease.claim, AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID, SkipInternalReferenceLookup: true})
 				if err != nil || !args.matchesFrozenTarget(x.state.Intent, referenceSubset) {
 					return false
 				}
@@ -62,13 +93,16 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 	extended := runExtended(x.state.Tools)
 	for _, call := range x.state.Pending.ToolCalls {
 		schema, exists := schemas[call.Name]
+		if x.state.DesignPolicy && !x.canOffer(call.Name) {
+			return false
+		}
 		if !exists || !responsesSafeID(call.CallID) || !responsesSafeID(call.OutputItemID) ||
 			seen[call.CallID] || call.Started || call.ChildTaskNo != "" || !responsesValidArguments(string(call.Arguments), schema) {
 			return false
 		}
 		if x.state.Version == 2 {
 			if call.Name == "generate_image" {
-				args, err := parseImageToolArguments(call.Arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
+				args, err := parseImageToolArguments(call.Arguments, ToolInvocation{Claim: x.lease.claim, AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID, SkipInternalReferenceLookup: true})
 				if err != nil {
 					return false
 				}
@@ -84,7 +118,7 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 		seen[call.CallID] = true
 	}
 	if x.state.Version == 2 {
-		if x.state.Intent == nil || !extended && (x.state.Intent.Plan.ExpectedCount == nil || frozenRequested > *x.state.Intent.Plan.ExpectedCount) {
+		if x.state.Intent == nil || (!extended || x.state.DesignPolicy && x.state.Intent.Decision == "execute" && x.state.Intent.Plan.Workflow == "image") && (x.state.Intent.Plan.ExpectedCount == nil || frozenRequested > *x.state.Intent.Plan.ExpectedCount) {
 			return false
 		}
 	}
@@ -196,6 +230,13 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		FrozenTarget: x.state.Intent, FrozenExecution: x.state.Version == 2, CancelRequested: x.lease.userCancel.Load(),
 		Model: &runModelCaller{x: x}, Tasks: x.p.Tasks, Assets: x.p.Assets,
 		TaskClaim: model.AgentTaskUpdate{RunID: x.lease.claim.Run.ID, UserID: x.lease.claim.Run.UserID, ConversationID: x.lease.claim.Run.ConversationID, LeaseOwner: x.lease.claim.Run.LeaseOwner}}
+	if x.state.generalTask() {
+		// A regular PDF may be read without adding pages to the design brief.
+		invocation.Tasks = nil
+	}
+	if x.state.DesignDraft {
+		invocation.DraftGoalVersion = x.state.DesignVersion
+	}
 	// Once cancellation is already known, allow the runtime to reconcile/cancel
 	// its actual child. Cancelling this operation immediately would strand it.
 	timeout := x.p.tools.Timeout(call.Name)
@@ -203,13 +244,48 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		timeout = toolDefaultTimeout
 	}
 	ctx, stop := x.lease.operation(!invocation.CancelRequested, timeout)
-	outcome, err := x.p.tools.Advance(ctx, invocation)
+	var outcome ToolOutcome
+	if x.state.DesignVersion != 0 {
+		if call.Name == "generate_image" {
+			invocation.DesignTarget, err = x.claimDesignTarget(ctx, &invocation)
+		} else {
+			err = x.refreshDesign(ctx)
+			if err == nil && call.Name == "read_document" {
+				invocation.AttachmentIDs = x.design.Sources
+			}
+		}
+	}
+	replayDocument := err == nil && !first && call.Name == "build_document" && x.design != nil && x.design.Document != "" && x.design.DocumentCall == invocation.ExecutionID
+	if err == nil && x.state.DesignPolicy && !replayDocument && !x.canOffer(call.Name) && !(call.Name == "generate_image" && invocation.DesignTarget != nil) {
+		err = errDesignNotAllowed
+	}
+	if err == nil {
+		outcome, err = x.p.tools.Advance(ctx, invocation)
+	}
+	if errors.Is(err, errDesignPrice) {
+		outcome, err = ToolOutcome{Status: "failed", ErrorCode: "drawing_unavailable"}, nil
+	}
+	if errors.Is(err, errDesignNotAllowed) {
+		outcome, err = ToolOutcome{Status: "failed", ErrorCode: "image_arguments_invalid"}, nil
+	}
+	if err == nil && x.state.DesignVersion != 0 {
+		err = x.settleDesign(ctx, invocation, outcome)
+	}
 	stop()
 	if x.lease.lost.Load() {
 		return true, model.ErrAgentRunLeaseLost
 	}
 	if errors.Is(err, ErrToolResultInvalid) {
 		return true, x.park("tool_result_invalid", time.Minute, false)
+	}
+	if errors.Is(err, model.ErrAIDrawConflict) || errors.Is(err, model.ErrAgentIntentInvalid) || errors.Is(err, ErrImageToolInvalid) {
+		status, code, stepStatus := model.AgentRunStatusFailed, "tool_result_invalid", "failed"
+		if x.lease.userCancel.Load() {
+			status, code, stepStatus = model.AgentRunStatusCancelled, "user_cancelled", "skipped"
+		}
+		step = x.toolStep(stepStatus)
+		step.ErrorCode, step.ErrorMessage = code, runProcessorMessage(code)
+		return true, x.toolTerminal(status, code, step, runToolEvent("tool.completed", step))
 	}
 	if err != nil {
 		var rejected *ResponsesError
@@ -234,7 +310,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 			return true, x.toolTerminal(model.AgentRunStatusFailed, code, step, runToolEvent("tool.completed", step))
 		}
 		// A start/poll timeout does not prove the child failed or was cancelled.
-		return true, x.park("tool_pending_retry", 2*time.Second, false)
+		return x.parkToolRetry()
 	}
 	if outcome.ChildTaskNo != "" && (!validRunChildTaskNo(outcome.ChildTaskNo) || call.ChildTaskNo != "" && outcome.ChildTaskNo != call.ChildTaskNo) {
 		return true, x.park("tool_result_invalid", time.Minute, false)
@@ -242,6 +318,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if outcome.ChildTaskNo != "" {
 		call.ChildTaskNo = outcome.ChildTaskNo
 	}
+	x.state.ToolRetryCount = 0
 	if err := x.lease.fresh(); err != nil {
 		return true, err
 	}
@@ -265,7 +342,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		// Only our fixed business codes may become public. Upstream/runtime
 		// messages are never copied into a Run or persisted event.
 		switch outcome.ErrorCode {
-		case "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed":
+		case "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "drawing_price_changed", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
 			failure = outcome.ErrorCode
 		}
 	case "cancelled":
@@ -278,10 +355,27 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if x.lease.userCancel.Load() {
 		return true, x.toolTerminal(model.AgentRunStatusCancelled, "user_cancelled", step, event)
 	}
+	if x.state.reportTask() {
+		if failure == "" {
+			return x.completeReport(outcome.Output, step, event)
+		}
+		// Only malformed input benefits from asking the model to correct the
+		// report. A render/storage failure must never become a text-only win.
+		if failure != "report_arguments_invalid" || x.state.ToolFailures > 0 ||
+			int(x.state.ToolCount) >= x.budget.toolCalls || int(x.state.RequestSeq)+1 >= x.budget.modelRequests {
+			step.ErrorCode, step.ErrorMessage = failure, runProcessorMessage(failure)
+			return true, x.toolTerminal(model.AgentRunStatusFailed, failure, step, event)
+		}
+	}
 	var output json.RawMessage
 	if failure == "" {
 		x.state.ToolFailures = 0
-		output, err = BuildResponsesToolOutput(call.CallID, outcome.Output)
+		if call.Name == "search_project_notes" {
+			outcome.Output, err = projectSearchReceipt(outcome.Output)
+		}
+		if err == nil {
+			output, err = BuildResponsesToolOutput(call.CallID, outcome.Output)
+		}
 	} else if !x.extended() {
 		return true, x.toolTerminal(model.AgentRunStatusFailed, failure, step, event)
 	} else {
@@ -327,10 +421,29 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 
 func validRunChildTaskNo(value string) bool { return len(value) <= 40 && responsesSafeID(value) }
 
+// The publication receipt is the answer. Commit it and the completed tool
+// together. Recovery can finalize without spending another model request.
+func (x *runProcessorExecution) completeReport(raw json.RawMessage, step *model.AgentRunStep, event model.AgentEventInput) (bool, error) {
+	var doc struct {
+		ID      string `json:"document_no"`
+		Title   string `json:"title"`
+		Version uint32 `json:"version_no"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || !model.IsAgentDocumentNo(doc.ID) || !validReportText(doc.Title, 80, false) || doc.Version == 0 {
+		step = x.toolStep("failed")
+		return true, x.toolTerminal(model.AgentRunStatusFailed, "tool_result_invalid", step, runToolEvent("tool.completed", step))
+	}
+	text := "已生成《" + doc.Title + reportReceiptSuffix
+	x.state.VisibleText, x.state.Phase = text, RunPhaseFinalizing
+	x.state.Pending.ToolCalls, x.state.Pending.Text, x.state.Replay = nil, "", nil
+	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusFinalizing, Stage: "finalize_result", Step: step,
+		VisibleText: &text, MessageDelta: text, Events: []model.AgentEventInput{event}}, true)
+}
+
 // buildToolFailureOutput hands a failed tool back to the model with fixed
 // business wording only; upstream messages never enter the context.
 func buildToolFailureOutput(callID, code string) (json.RawMessage, error) {
-	retryable := code == "image_arguments_invalid" || code == "drawing_unavailable" || code == "image_generation_failed"
+	retryable := code == "image_arguments_invalid" || code == "drawing_unavailable" || code == "image_generation_failed" || code == "section_too_large" || code == "report_arguments_invalid"
 	payload, err := json.Marshal(struct {
 		Status    string `json:"status"`
 		ErrorCode string `json:"error_code"`

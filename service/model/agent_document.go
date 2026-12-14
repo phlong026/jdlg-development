@@ -20,8 +20,12 @@ var (
 var agentDocumentNoPattern = regexp.MustCompile(`^doc_[0-9a-f]{32}$`)
 var agentDocumentObjectPattern = regexp.MustCompile(`^(?:[A-Za-z0-9_-]+/)*agent/documents/([1-9][0-9]*)/([1-9][0-9]*)/([1-9][0-9]*)/([0-9a-f]{64})\.(pdf|png)$`)
 
-// AgentDocumentMaxPDFBytes bounds a download of one assembled proposal PDF.
-const AgentDocumentMaxPDFBytes = 64 << 20
+const (
+	// AgentDocumentMaxPDFBytes bounds a download of one assembled proposal PDF.
+	AgentDocumentMaxPDFBytes = 64 << 20
+	// AgentDocumentListLimit bounds one conversation snapshot on phone clients.
+	AgentDocumentListLimit = 6
+)
 
 // AgentDocumentInput is the trusted metadata a build_document tool supplies
 // after the PDF and its cover were stored in private object storage.
@@ -50,6 +54,8 @@ type AgentDocument struct {
 type AgentDocumentModel struct{ DB *sql.DB }
 
 func NewAgentDocumentModel(db *sql.DB) *AgentDocumentModel { return &AgentDocumentModel{DB: db} }
+
+func IsAgentDocumentNo(value string) bool { return agentDocumentNoPattern.MatchString(value) }
 
 // IsAgentDocumentObjectKey reports whether key names a private proposal
 // object (PDF or cover) under a user's conversation and run.
@@ -89,14 +95,6 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 		return nil, err
 	}
 	defer tx.Rollback()
-	if existing, err := m.scanTx(ctx, tx, " WHERE document_no=? AND user_id=? AND conversation_id=?", no, in.UserID, in.ConversationID); err == nil {
-		if existing.Title != in.Title || existing.ParentDocumentNo != in.ParentDocumentNo || existing.ObjectKey != in.PDF.ObjectKey || existing.CoverObjectKey != in.Cover.ObjectKey {
-			return nil, ErrAgentDocumentConflict
-		}
-		return existing, nil
-	} else if !errors.Is(err, ErrAgentDocumentNotFound) {
-		return nil, err
-	}
 	// The conversation and run must be owned by this user and still leased.
 	var status, leaseOwner string
 	if err := tx.QueryRowContext(ctx, "SELECT status FROM agent_conversations WHERE id=? AND user_id=? FOR UPDATE", in.ConversationID, in.UserID).Scan(&status); err != nil {
@@ -122,6 +120,22 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 			return nil, err
 		}
 		return nil, ErrAgentRunLeaseLost
+	}
+	// A renderer may embed creation metadata, so content hashes are not a safe
+	// retry identity. Do this only after authenticating the live lease: a stale
+	// worker must not use an old receipt to bypass run ownership checks.
+	if existing, err := m.scanTx(ctx, tx, " WHERE run_id=? AND user_id=? AND conversation_id=? ORDER BY version_no DESC LIMIT 1", in.RunID, in.UserID, in.ConversationID); err == nil {
+		return existing, nil
+	} else if !errors.Is(err, ErrAgentDocumentNotFound) {
+		return nil, err
+	}
+	if existing, err := m.scanTx(ctx, tx, " WHERE document_no=? AND user_id=? AND conversation_id=?", no, in.UserID, in.ConversationID); err == nil {
+		if existing.Title != in.Title || existing.ParentDocumentNo != in.ParentDocumentNo || existing.ObjectKey != in.PDF.ObjectKey || existing.CoverObjectKey != in.Cover.ObjectKey {
+			return nil, ErrAgentDocumentConflict
+		}
+		return existing, nil
+	} else if !errors.Is(err, ErrAgentDocumentNotFound) {
+		return nil, err
 	}
 	// Version grows per conversation; an older version stays in the table.
 	var version uint32
@@ -154,6 +168,15 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 	return m.GetOwned(ctx, in.UserID, in.ConversationID, no)
 }
 
+// FindByRun returns the immutable publication receipt for one build run.
+// It deliberately accepts old records created before run-unique publishing.
+func (m *AgentDocumentModel) FindByRun(ctx context.Context, userID, conversationID, runID int64) (*AgentDocument, error) {
+	if m == nil || m.DB == nil || userID <= 0 || conversationID <= 0 || runID <= 0 {
+		return nil, ErrAgentDocumentNotFound
+	}
+	return m.scan(m.DB.QueryRowContext(ctx, "SELECT "+agentDocumentColumns+" FROM agent_documents WHERE run_id=? AND user_id=? AND conversation_id=? ORDER BY version_no DESC LIMIT 1", runID, userID, conversationID))
+}
+
 func insertDocumentOSS(ctx context.Context, tx *sql.Tx, userID, runID int64, no, title, mime, key string, size int64) (int64, error) {
 	result, err := tx.ExecContext(ctx, `INSERT INTO oss_files(object_key,file_name,file_size,content_type,file_url,source_type,source_id,source_name,task_no,created_at,updated_at)
 		VALUES(?,?,?,?,'','agent_document',?,'',?,NOW(),NOW())`, key, title, size, mime, userID, strconv.FormatInt(runID, 10))
@@ -182,10 +205,24 @@ func (m *AgentDocumentModel) GetOwnedByUser(ctx context.Context, userID int64, d
 
 // ListOwned returns a conversation's documents, newest version first.
 func (m *AgentDocumentModel) ListOwned(ctx context.Context, userID, conversationID int64) ([]AgentDocument, error) {
+	return m.listOwned(ctx, userID, conversationID, false)
+}
+
+func (m *AgentDocumentModel) ListOwnedBooklets(ctx context.Context, userID, conversationID int64) ([]AgentDocument, error) {
+	return m.listOwned(ctx, userID, conversationID, true)
+}
+
+func (m *AgentDocumentModel) listOwned(ctx context.Context, userID, conversationID int64, bookletsOnly bool) ([]AgentDocument, error) {
 	if m == nil || m.DB == nil || userID <= 0 || conversationID <= 0 {
 		return nil, ErrAgentDocumentNotFound
 	}
-	rows, err := m.DB.QueryContext(ctx, "SELECT "+agentDocumentColumns+" FROM agent_documents WHERE user_id=? AND conversation_id=? ORDER BY version_no DESC", userID, conversationID)
+	query := "SELECT " + agentDocumentColumns + " FROM agent_documents WHERE user_id=? AND conversation_id=?"
+	if bookletsOnly {
+		// The server records the tool step before publication. Filter before
+		// LIMIT so mixed conversations still retain six actual booklets.
+		query += " AND NOT EXISTS (SELECT 1 FROM agent_run_steps s WHERE s.run_id=agent_documents.run_id AND s.tool_name='build_report')"
+	}
+	rows, err := m.DB.QueryContext(ctx, query+" ORDER BY version_no DESC LIMIT ?", userID, conversationID, AgentDocumentListLimit)
 	if err != nil {
 		return nil, err
 	}

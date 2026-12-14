@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"log"
 	"net/url"
 	"path"
 	"regexp"
@@ -15,10 +16,12 @@ import (
 	"service/model"
 )
 
-// DocumentStore lists a conversation's assembled documents. It is optional
-// so existing QueryService construction keeps working before M3 is wired.
+// DocumentStore reads a conversation's recent documents and the immutable
+// document published by one run. It is optional before M3 is wired.
 type DocumentStore interface {
 	ListOwned(context.Context, int64, int64) ([]model.AgentDocument, error)
+	ListOwnedBooklets(context.Context, int64, int64) ([]model.AgentDocument, error)
+	FindByRun(context.Context, int64, int64, int64) (*model.AgentDocument, error)
 }
 
 type QueryService struct {
@@ -126,7 +129,7 @@ func queryError(code string) (string, string) {
 	switch code {
 	case "user_cancelled", "context_key_unavailable", "context_invalid", "attachment_changed", "files_unavailable", "tool_limit", "model_call_limit", "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid", "tool_failed", "tool_cancelled", "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "usage_unavailable", "usage_missing", "model_capability", "tool_definition_invalid", "visible_text_invalid", "task_state_unavailable", "internal_assets_unavailable":
 		return code, runProcessorMessage(code)
-	case "intent_invalid", "intent_tool_forbidden", "workflow_unavailable":
+	case "intent_invalid", "intent_tool_forbidden", "workflow_unavailable", "drawing_price_changed", "design_incomplete", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
 		return code, runProcessorMessage(code)
 	}
 	return "task_unavailable", runProcessorMessage("task_unavailable")
@@ -143,7 +146,7 @@ func (s *QueryService) queryRun(record model.AgentQueryRun, userID int64) (Query
 	retryable := false
 	if record.Status == model.AgentRunStatusFailed && !record.UsageUnknown {
 		switch code {
-		case "rate_limited", "files_unavailable", "attachment_changed", "invalid_input", "model_capability", "insufficient_stones", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable":
+		case "rate_limited", "files_unavailable", "attachment_changed", "invalid_input", "model_capability", "insufficient_stones", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "section_too_large", "report_arguments_invalid":
 			retryable = true
 		}
 	}
@@ -151,6 +154,10 @@ func (s *QueryService) queryRun(record model.AgentQueryRun, userID int64) (Query
 	// validated projection is public; invalid historical JSON stays private and
 	// must not make an otherwise readable task unavailable.
 	intent, _ := model.ParseAgentIntentRecord(record.DesignBriefJSON)
+	if code == "document_unavailable" && record.Status == model.AgentRunStatusFailed && !record.UsageUnknown &&
+		intent != nil && intent.Plan.Workflow == "general_document" {
+		retryable = true
+	}
 	return QueryRunView{ConversationID: record.ConversationNo, TaskNo: record.TaskNo, Title: record.Title, ModelCode: record.ModelCode, Status: record.Status, CurrentStage: record.CurrentStage, CancelRequested: record.CancelRequested, ErrorCode: code, ErrorMessage: message, Retryable: retryable, Intent: intent, Usage: QueryUsageView{InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, Unknown: record.UsageUnknown}, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
 }
 
@@ -251,20 +258,55 @@ func (s *QueryService) artifact(ctx context.Context, userID, conversationID, run
 // documentViews lists the conversation's assembled documents. A missing
 // document store or a store error leaves the rest of the snapshot readable:
 // documents are additive and the schema may not be migrated yet.
-func (s *QueryService) documentViews(ctx context.Context, userID, conversationID int64) []QueryDocumentView {
+func (s *QueryService) documentViews(ctx context.Context, userID, conversationID, runID int64) []QueryDocumentView {
 	if s == nil || s.documents == nil || userID <= 0 || conversationID <= 0 {
 		return nil
 	}
-	docs, err := s.documents.ListOwned(ctx, userID, conversationID)
-	if err != nil {
-		return nil
+	list := s.documents.ListOwned
+	if runID > 0 {
+		list = s.documents.ListOwnedBooklets
 	}
-	out := make([]QueryDocumentView, 0, len(docs))
-	for _, doc := range docs {
+	docs, err := list(ctx, userID, conversationID)
+	if err != nil {
+		log.Printf("[甲第助手] 查询近期方案册失败 type=%T", err)
+		docs = nil
+	}
+	if len(docs) > model.AgentDocumentListLimit {
+		docs = docs[:model.AgentDocumentListLimit]
+	}
+	out := make([]QueryDocumentView, 0, model.AgentDocumentListLimit)
+	seen := map[string]bool{}
+	appendDocument := func(doc model.AgentDocument) {
+		if len(out) >= model.AgentDocumentListLimit || seen[doc.DocumentNo] {
+			return
+		}
 		view, err := documentView(ctx, s.artifacts, userID, conversationID, doc)
 		if err == nil {
 			out = append(out, view)
+			seen[doc.DocumentNo] = true
 		}
+	}
+	// A snapshot opened by its original task keeps that task's immutable
+	// publication visible even after newer versions push it out of the recent
+	// six. FindByRun applies the same user and conversation ownership filters.
+	if runID > 0 {
+		for _, doc := range docs {
+			if doc.RunID == runID {
+				appendDocument(doc)
+				break
+			}
+		}
+		if len(out) == 0 && (err != nil || len(docs) == model.AgentDocumentListLimit) {
+			doc, findErr := s.documents.FindByRun(ctx, userID, conversationID, runID)
+			if findErr != nil && !errors.Is(findErr, model.ErrAgentDocumentNotFound) {
+				log.Printf("[甲第助手] 按原任务查询方案册失败 type=%T", findErr)
+			} else if findErr == nil && doc != nil && doc.RunID == runID {
+				appendDocument(*doc)
+			}
+		}
+	}
+	for _, doc := range docs {
+		appendDocument(doc)
 	}
 	return out
 }
@@ -362,7 +404,24 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 	} else if record.SourceArtifact != nil {
 		return RunSnapshotView{}, ErrQueryUnavailable
 	}
-	result.Documents = s.documentViews(ctx, userID, record.Run.ConversationID)
+	result.DesignProgress = s.designProgress(ctx, record, &result)
+	// Ordinary reports belong to a single turn. Never substitute another
+	// publication in the conversation, even if the report hasn't arrived yet.
+	if result.Intent != nil && result.Intent.Plan.Workflow == "general_document" && result.Intent.Decision == "execute" {
+		if s.documents != nil {
+			doc, err := s.documents.FindByRun(ctx, userID, record.Run.ConversationID, record.Run.ID)
+			if err != nil && !errors.Is(err, model.ErrAgentDocumentNotFound) {
+				log.Printf("[甲第助手] 查询本轮报告失败 type=%T", err)
+			} else if err == nil && doc != nil && doc.RunID == record.Run.ID {
+				if view, err := documentView(ctx, s.artifacts, userID, record.Run.ConversationID, *doc); err == nil {
+					result.Documents = []QueryDocumentView{view}
+				}
+			}
+		}
+	} else if result.Intent == nil || result.Intent.Plan.Domain == "" ||
+		result.Intent.Plan.Workflow == "design_document" && result.Intent.Decision == "execute" {
+		result.Documents = s.documentViews(ctx, userID, record.Run.ConversationID, record.Run.ID)
+	}
 	return result, nil
 }
 
@@ -374,12 +433,15 @@ func (s *QueryService) conversationView(ctx context.Context, userID int64, item 
 		return ConversationListView{}, ErrQueryUnavailable
 	}
 	result := ConversationListView{ConversationID: item.ConversationNo, Title: item.Title, Status: item.Status, LastRunTaskNo: item.LastRunTaskNo, LastRunStatus: item.LastRunStatus, LastMessageAt: item.LastMessageAt, CreatedAt: item.CreatedAt}
+	result.TaskSummary = SummarizeTask(item.LastRunID, item.LastRunStatus, item.LastError, item.DesignGoal)
+	result.HasDeliverable = item.HasDocument || result.DesignCompleted > 0
 	if item.CoverArtifact != nil {
 		value, err := s.artifact(ctx, userID, item.ID, 0, *item.CoverArtifact)
 		if err != nil {
 			return result, err
 		}
 		result.CoverArtifact = &value
+		result.HasDeliverable = result.HasDeliverable || value.TaskNo == item.LastRunTaskNo
 	}
 	return result, nil
 }
@@ -499,7 +561,7 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 		}
 		result.Artifacts = append(result.Artifacts, value)
 	}
-	result.Documents = s.documentViews(ctx, userID, record.Conversation.ID)
+	result.Documents = s.documentViews(ctx, userID, record.Conversation.ID, 0)
 	return result, nil
 }
 

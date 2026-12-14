@@ -591,6 +591,74 @@ func TestAgentRunProcessorToolPollingReplaysEncryptedOutputWithoutNewRequests(t 
 	}
 }
 
+func TestAgentRunProcessorToolRecoveryBacksOffAndResets(t *testing.T) {
+	var calls []ToolInvocation
+	runtime := &processorTestTool{advance: func(_ context.Context, call ToolInvocation) (ToolOutcome, error) {
+		calls = append(calls, call)
+		switch {
+		case len(calls) <= 8:
+			return ToolOutcome{}, errors.New("fixture runtime temporarily unavailable")
+		case len(calls) == 9:
+			return ToolOutcome{Status: "pending", ChildTaskNo: "child_fixture"}, nil
+		default:
+			return ToolOutcome{Status: "completed", ChildTaskNo: "child_fixture", Output: json.RawMessage(`{"artifact_id":"art_fixture"}`)}, nil
+		}
+	}}
+	f := newProcessorTestFixture(t, runtime)
+	f.responder.fn = func(_ context.Context, _ ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
+		if n == 1 {
+			return processorTestToolResult(n), nil
+		}
+		return processorTestResult(n, "效果图已生成"), nil
+	}
+	for attempt, wantDelay := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute, time.Minute} {
+		f.run(t)
+		state := f.state(t)
+		last := f.repo.checkpoints[len(f.repo.checkpoints)-1]
+		wantCount := uint32(attempt + 1)
+		if wantCount > runMaxToolRetryBackoff {
+			wantCount = runMaxToolRetryBackoff
+		}
+		if state.ToolRetryCount != wantCount || last.RetryAfter != wantDelay {
+			t.Fatalf("tool recovery attempt %d: retries=%d delay=%s", attempt+1, state.ToolRetryCount, last.RetryAfter)
+		}
+	}
+	f.run(t)
+	if state := f.state(t); state.ToolRetryCount != 0 {
+		t.Fatalf("successful child reconciliation did not reset retry state: %d", state.ToolRetryCount)
+	}
+	if last := f.repo.checkpoints[len(f.repo.checkpoints)-1]; last.RetryAfter != 2*time.Second {
+		t.Fatalf("normal child polling changed: %s", last.RetryAfter)
+	}
+	f.run(t)
+	record, _, _ := f.repo.snapshot()
+	if record.Run.Status != model.AgentRunStatusCompleted || f.responder.calls.Load() != 2 {
+		t.Fatalf("recovered task did not complete once: status=%s model_calls=%d", record.Run.Status, f.responder.calls.Load())
+	}
+	for _, call := range calls {
+		if call.ExecutionID != calls[0].ExecutionID {
+			t.Fatal("tool recovery changed the idempotent execution identity")
+		}
+	}
+}
+
+func TestAgentRunProcessorDoesNotRetryPermanentToolConflicts(t *testing.T) {
+	for _, failure := range []error{model.ErrAIDrawConflict, model.ErrAgentIntentInvalid, ErrImageToolInvalid} {
+		runtime := &processorTestTool{advance: func(context.Context, ToolInvocation) (ToolOutcome, error) {
+			return ToolOutcome{}, failure
+		}}
+		f := newProcessorTestFixture(t, runtime)
+		f.responder.fn = func(_ context.Context, _ ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
+			return processorTestToolResult(n), nil
+		}
+		f.run(t)
+		record, _, _ := f.repo.snapshot()
+		if record.Run.Status != model.AgentRunStatusFailed || record.Run.ErrorCode != "tool_result_invalid" || f.responder.calls.Load() != 1 {
+			t.Fatalf("permanent conflict was retried: err=%v status=%s code=%s model=%d", failure, record.Run.Status, record.Run.ErrorCode, f.responder.calls.Load())
+		}
+	}
+}
+
 func TestAgentRunProcessorRetryOnlyKnownRateLimitAndBoundAttempts(t *testing.T) {
 	for _, name := range []string{"known_429", "unknown_429", "server_500", "network_timeout"} {
 		t.Run(name, func(t *testing.T) {

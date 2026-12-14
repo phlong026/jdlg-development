@@ -700,6 +700,17 @@ func TestAgentRunProcessorMySQLTaskProgressCrossesRuns(t *testing.T) {
 	applyAgentMigrationFile(t, ctx, db, "agent_tools_v1_up.sql")
 	tasks := model.NewAgentTaskModel(db)
 	worker.Tasks = tasks
+	// Round two explicitly requests analysis of its own PDF. Its frozen
+	// intent must authorize the analysis tool which writes this fixture's progress.
+	if err := model.NewOSSFileModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	files := NewAttachmentService(model.NewAgentAttachmentModel(db), &acceptanceObjects{objects: make(map[string][]byte)})
+	pdf, err := files.Upload(ctx, 1, first.ConversationID, "二层.pdf", acceptancePDF())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.files = files
 	var inputs []string
 	execSeen := 0
 	worker.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
@@ -709,7 +720,7 @@ func TestAgentRunProcessorMySQLTaskProgressCrossesRuns(t *testing.T) {
 			// The second run is created through Create, so it starts with the
 			// planning phase; the planner must return a resolvable goal JSON.
 			if req.IntentFormat {
-				return runMySQLResult(`{"action":"generate","workflow":"image","scope":"single","target":"继续当前方案","attachment_ids":[],"source_artifact_id":"","analysis_only":false,"preserve_structure":false,"reuse_style":false,"style":"","constraints":[],"expected_output":"image","expected_count":1,"missing_inputs":[],"question":""}`), nil
+				return runMySQLIntentResult(t, acceptanceIntentReply(t, "analyze", []string{pdf.AttachmentID}, "", 0).text), nil
 			}
 			// The frozen-goal marker only exists in the approved execution of
 			// the second run: call the tool once there, then wrap up.
@@ -738,7 +749,7 @@ func TestAgentRunProcessorMySQLTaskProgressCrossesRuns(t *testing.T) {
 		t.Fatalf("task state after the first run: %+v err=%v", saved, err)
 	}
 	catalog, _ := agentCatalogTestService()
-	second, err := NewRunService(repo, catalog, cipher, registry).Create(ctx, 1, CreateRunInput{ClientRequestID: "mysql_progress_second", ModelCode: "design_pro", Prompt: "继续", ConversationID: first.ConversationID})
+	second, err := NewRunService(repo, catalog, cipher, registry).Create(ctx, 1, CreateRunInput{ClientRequestID: "mysql_progress_second", ModelCode: "design_pro", Prompt: "继续分析附上的二层图纸", AttachmentIDs: []string{pdf.AttachmentID}, ConversationID: first.ConversationID})
 	if err != nil || second.Status != model.AgentRunStatusQueued {
 		t.Fatalf("second run in the conversation: status=%s err=%v", second.Status, err)
 	}

@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,10 +29,12 @@ const saveSectionParameters = `{
 // cannot be opened.
 type SaveSectionTool struct{}
 
+var errSaveSectionDocumentTooLarge = errors.New("saved document exceeds task section limit")
+
 func NewSaveSectionTool() *SaveSectionTool { return &SaveSectionTool{} }
 
 func (*SaveSectionTool) Definitions() []ToolDefinition {
-	return []ToolDefinition{{Name: "save_section", Description: "把模型写好的一段内容存进方案文档：设计说明、设计理念、房间说明、材料表或其他。同一 kind 再次保存会覆盖旧内容，其他章节保留。内容由你撰写，工具只负责保存；保存成功的结果也会出现在回复里，用户不必打开文档即可阅读。", Parameters: json.RawMessage(saveSectionParameters)}}
+	return []ToolDefinition{{Name: "save_section", Description: "把模型写好的一段内容存进方案文档：设计说明、设计理念、房间说明、材料表或其他。同一房间的说明按稳定交付项编号更新，标题写为「编号 楼层·房间」；其他类别按 kind 更新。内容由你撰写，工具只负责保存；保存成功的结果也会出现在回复里，用户不必打开文档即可阅读。", Parameters: json.RawMessage(saveSectionParameters)}}
 }
 
 // SaveSectionToolSpec bounds the trivial persistence work.
@@ -45,9 +49,10 @@ var knownSectionKinds = map[string]bool{
 }
 
 type saveSectionInput struct {
-	kind    string
-	title   string
-	content string
+	kind     string
+	title    string
+	targetID string
+	content  string
 }
 
 func (t *SaveSectionTool) parse(raw json.RawMessage) (saveSectionInput, error) {
@@ -76,13 +81,27 @@ func (t *SaveSectionTool) parse(raw json.RawMessage) (saveSectionInput, error) {
 		return out, ErrToolResultInvalid
 	}
 	out.kind, out.title, out.content = kind, title, content
+	if out.kind == "room_note" {
+		out.targetID = roomTargetID(title)
+	}
 	return out, nil
 }
 
 type savedSection struct {
-	Kind    string `json:"kind"`
-	Title   string `json:"title"`
-	Content string `json:"content"`
+	Kind     string `json:"kind"`
+	Title    string `json:"title"`
+	Content  string `json:"content"`
+	TargetID string `json:"target_id,omitempty"`
+}
+
+var roomTargetTitle = regexp.MustCompile(`^(D[0-9]+P[0-9]+R[0-9]+)\s+`)
+
+func roomTargetID(title string) string {
+	match := roomTargetTitle.FindStringSubmatch(title)
+	if len(match) == 2 {
+		return match[1]
+	}
+	return ""
 }
 
 func (t *SaveSectionTool) Advance(ctx context.Context, in ToolInvocation) (ToolOutcome, error) {
@@ -100,10 +119,14 @@ func (t *SaveSectionTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 		if len(s.Document) > 0 && json.Unmarshal(s.Document, &doc) != nil {
 			return ErrToolResultInvalid
 		}
-		section := savedSection{Kind: input.kind, Title: input.title, Content: input.content}
+		section := savedSection{Kind: input.kind, Title: input.title, TargetID: input.targetID, Content: input.content}
 		replaced := false
 		for i := range doc.Sections {
-			if doc.Sections[i].Kind == input.kind {
+			// Room notes are keyed by their room title. A conversation may save
+			// one note per room across many runs, so replacing by kind alone would
+			// silently discard every earlier room.
+			if doc.Sections[i].Kind == input.kind &&
+				(input.kind != "room_note" || (input.targetID != "" && doc.Sections[i].TargetID == input.targetID) || (input.targetID == "" && doc.Sections[i].TargetID == "" && doc.Sections[i].Title == input.title)) {
 				doc.Sections[i] = section
 				replaced = true
 				break
@@ -116,9 +139,18 @@ func (t *SaveSectionTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 		if err != nil {
 			return err
 		}
+		// AgentTaskModel rejects overlong sections after this callback. Reject
+		// here instead, so the model gets a correctable tool result rather than a
+		// transport-style task-state retry.
+		if len(encoded) > model.AgentTaskSectionMaxBytes {
+			return errSaveSectionDocumentTooLarge
+		}
 		s.Document = encoded
 		return nil
 	})
+	if errors.Is(err, errSaveSectionDocumentTooLarge) {
+		return ToolOutcome{Status: "failed", ErrorCode: "section_too_large", ErrorMessage: "方案章节超出可保存范围，请缩短说明或材料表后重试"}, nil
+	}
 	if err != nil {
 		return ToolOutcome{}, err
 	}

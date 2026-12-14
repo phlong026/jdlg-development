@@ -74,6 +74,14 @@ const imageToolParameters = `{
   "additionalProperties":false
 }`
 
+// Keep the frozen tool schema compatible with existing runs. Only the
+// instructions and prompt for an explicitly general image change.
+const generalImageDescription = "仅在用户明确要求生成或修改图片时使用。把画面内容、文案和排版写入 user_instructions。design_brief 中 building_type 填 other，floors 填 null，exterior_material 和 roof 填空字符串，style 填画面风格或空字符串，preserve_structure 与任务目标一致。purpose 填 free，step_name 填 5 个汉字以内的图片标题或 null，internal_references 填 null。reference_attachment_ids 仅用本次指定的图片附件编号，无则填 []；source_artifact_id 仅用用户明确选定的原图编号，无则填 null。有参考图或原图时 generation_mode 用 image_to_image，否则用 text_to_image。按要求填写 aspect_ratio 和 generate_count，默认 1 张，每轮最多 3 张。不得提交网络地址、存储路径、用户编号、价格或供应商参数。只有工具返回成果后才能声称已生成。"
+
+func isGeneralImagePlan(record *model.AgentIntentRecord) bool {
+	return record != nil && record.Plan.Domain == "general" && record.Plan.Workflow == "image"
+}
+
 func ImageToolDefinition() ToolDefinition {
 	return ToolDefinition{Name: "generate_image", Description: "根据已理解的设计资料生成建筑或空间效果图。只在用户要求生成或修改图片时使用；未指定数量时生成1张，每个任务累计最多3张。参考图只能从本次输入提供的图片附件ID目录中选择；继续修改必须保留用户选定的来源成果ID。多步任务可选传 purpose（color_plan/room_render/free）、step_name（这一步的中文名，显示在进度里）和 internal_references（拆分文档等工具产出的内部图片引用）；内部引用只能来自本会话。PDF内容应整理进设计需求，不作为参考图片。不得提交网络URL、存储路径、用户ID、价格或供应商参数。只有工具返回完成成果后才能声称图片已经生成。", Parameters: json.RawMessage(imageToolParameters)}
 }
@@ -93,6 +101,13 @@ func imageToolText(value any, maxBytes int, allowEmpty bool) (string, bool) {
 }
 
 func parseImageToolArguments(raw json.RawMessage, invocation ToolInvocation) (ImageToolArguments, error) {
+	return parseImageToolArgumentsContext(context.Background(), raw, invocation)
+}
+
+// parseImageToolArgumentsContext keeps the first real execution cancellable.
+// Checkpoint validation and an already-created child deliberately skip the
+// mutable object read; a replay must remain recoverable after source cleanup.
+func parseImageToolArgumentsContext(ctx context.Context, raw json.RawMessage, invocation ToolInvocation) (ImageToolArguments, error) {
 	var out ImageToolArguments
 	obj, err := responsesJSONObject(raw, 16<<10)
 	if err != nil || len(obj) < 7 || len(obj) > 10 {
@@ -220,7 +235,7 @@ func parseImageToolArguments(raw json.RawMessage, invocation ToolInvocation) (Im
 	}
 	if value, exists := obj["internal_references"]; exists && value != nil {
 		refs, ok := value.([]any)
-		if !ok || len(refs) > 5 {
+		if !ok || len(refs) > 5 || len(refs) > 0 && isGeneralImagePlan(invocation.FrozenTarget) {
 			return out, ErrImageToolInvalid
 		}
 		for _, item := range refs {
@@ -241,11 +256,19 @@ func parseImageToolArguments(raw json.RawMessage, invocation ToolInvocation) (Im
 			}
 			ref := model.AgentInternalObject{ObjectKey: key, Size: bytes, MIMEType: mime, SHA256: hash}
 			// Only files this very run stored for its conversation may be used.
-			if invocation.Assets == nil || model.ValidateAgentInternalObject(ref, invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID) != nil {
+			if model.ValidateAgentInternalObject(ref, invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID) != nil {
 				return out, ErrImageToolInvalid
 			}
-			if _, err := invocation.Assets.GetOwned(context.Background(), invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID, ref); err != nil {
-				return out, ErrImageToolInvalid
+			if !invocation.SkipInternalReferenceLookup {
+				if invocation.Assets == nil {
+					return out, ErrImageToolInvalid
+				}
+				if err := ctx.Err(); err != nil {
+					return out, err
+				}
+				if _, err := invocation.Assets.GetOwned(ctx, invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID, ref); err != nil {
+					return out, ErrImageToolInvalid
+				}
 			}
 			out.InternalReferences = append(out.InternalReferences, ref)
 		}
@@ -283,6 +306,9 @@ func (a ImageToolArguments) matchesFrozenTarget(record *model.AgentIntentRecord,
 		return false
 	}
 	plan := record.Plan
+	if isGeneralImagePlan(record) && (len(a.InternalReferences) != 0 || a.Purpose != "" && a.Purpose != "free") {
+		return false
+	}
 	// Legacy image executions pin the count to the approved ExpectedCount.
 	// Extended multi-tool executions may leave it unset; their image calls
 	// keep the per-turn three-image ceiling instead.
@@ -329,6 +355,18 @@ func orderedSubset(values, allowed []string) bool {
 	return true
 }
 
+func (a ImageToolArguments) generalPrompt() string {
+	parts := []string{a.UserInstructions}
+	if a.DesignBrief.Style != "" {
+		parts = append(parts, "画面风格："+a.DesignBrief.Style)
+	}
+	if a.GenerationMode == "image_to_image" && a.DesignBrief.PreserveStructure {
+		parts = append(parts, "保留原图的主体与构图，只调整用户指定的内容。")
+	}
+	parts = append(parts, "画面比例："+a.AspectRatio)
+	return strings.Join(parts, "\n")
+}
+
 func (a ImageToolArguments) prompt() string {
 	labels := map[string]string{"villa": "别墅", "residential": "住宅", "commercial": "商业建筑", "interior": "室内空间", "urban": "城市更新", "other": "建筑或空间设计"}
 	parts := []string{"请根据以下已整理的设计需求生成效果图。", "设计类型：" + labels[a.DesignBrief.BuildingType]}
@@ -345,4 +383,64 @@ func (a ImageToolArguments) prompt() string {
 	}
 	parts = append(parts, "用户要求："+a.UserInstructions, "画面比例："+a.AspectRatio)
 	return strings.Join(parts, "\n")
+}
+
+// promptWithStyle keeps the persisted style card in every drawing prompt;
+// later model turns need not reconstruct it from compressed conversation text.
+func (a ImageToolArguments) promptWithStyle(raw json.RawMessage) string {
+	prompt := a.prompt()
+	if len(raw) == 0 {
+		return prompt
+	}
+	var card struct {
+		Name    string `json:"name"`
+		Palette []struct {
+			Name string `json:"name"`
+			Hex  string `json:"hex"`
+		} `json:"palette"`
+		Materials         []string `json:"materials"`
+		Lighting          string   `json:"lighting"`
+		FurnitureLanguage string   `json:"furniture_language"`
+		Description       string   `json:"description"`
+	}
+	if json.Unmarshal(raw, &card) != nil {
+		return prompt
+	}
+	parts := make([]string, 0, 5)
+	if value, ok := imageToolText(card.Name, 256, true); ok && value != "" {
+		parts = append(parts, "风格卡名称："+value)
+	}
+	if len(card.Palette) > 0 && len(card.Palette) <= 16 {
+		palette := make([]string, 0, len(card.Palette))
+		for _, item := range card.Palette {
+			name, nameOK := imageToolText(item.Name, 128, false)
+			hex, hexOK := imageToolText(item.Hex, 64, false)
+			if nameOK && hexOK {
+				palette = append(palette, name+" "+hex)
+			}
+		}
+		if len(palette) > 0 {
+			parts = append(parts, "风格卡配色："+strings.Join(palette, "、"))
+		}
+	}
+	if len(card.Materials) > 0 && len(card.Materials) <= 32 {
+		materials := make([]string, 0, len(card.Materials))
+		for _, item := range card.Materials {
+			if value, ok := imageToolText(item, 256, false); ok {
+				materials = append(materials, value)
+			}
+		}
+		if len(materials) > 0 {
+			parts = append(parts, "风格卡材质："+strings.Join(materials, "、"))
+		}
+	}
+	for _, item := range [][2]string{{"风格卡光线", card.Lighting}, {"风格卡家具语言", card.FurnitureLanguage}, {"风格卡说明", card.Description}} {
+		if value, ok := imageToolText(item[1], 4096, true); ok && value != "" {
+			parts = append(parts, item[0]+"："+value)
+		}
+	}
+	if len(parts) == 0 {
+		return prompt
+	}
+	return prompt + "\n" + strings.Join(parts, "\n")
 }

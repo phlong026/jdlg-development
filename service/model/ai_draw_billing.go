@@ -468,6 +468,9 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	if err != nil {
 		return nil, err
 	}
+	if in.Agent != nil && in.Agent.ExpectedUnitStones != nil && price.Stones != *in.Agent.ExpectedUnitStones {
+		return nil, ErrAIDrawPriceChanged
+	}
 	frozen, err := freeze(price)
 	if err != nil {
 		return nil, err

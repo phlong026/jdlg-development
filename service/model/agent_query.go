@@ -22,7 +22,7 @@ const agentQueryRunColumns = `r.id,r.user_id,r.conversation_id,r.task_no,c.conve
 	r.status,r.current_stage,r.error_code,r.cancel_requested,r.input_tokens,r.output_tokens,
 	EXISTS(SELECT 1 FROM agent_model_usage u WHERE u.run_id=r.id AND u.user_id=r.user_id AND u.request_status='usage_unknown'),
 	CASE WHEN OCTET_LENGTH(COALESCE(r.design_brief_json,''))<=8192 THEN COALESCE(r.design_brief_json,'') ELSE '' END,
-	r.created_at,r.updated_at,r.started_at,r.completed_at`
+	r.created_at,r.updated_at,r.started_at,r.completed_at,COALESCE(c.last_run_id=r.id AND c.status='active',0)`
 
 const agentQueryRunJoin = ` FROM agent_runs r JOIN agent_conversations c ON c.id=r.conversation_id AND c.user_id=r.user_id `
 
@@ -52,7 +52,7 @@ func scanAgentQueryRun(row aiAPIConfigScanner) (AgentQueryRun, error) {
 	err := row.Scan(&run.ID, &run.UserID, &run.ConversationID, &run.TaskNo, &run.ConversationNo, &run.Title, &run.ModelCode,
 		&run.Status, &run.CurrentStage, &run.ErrorCode, &run.CancelRequested, &run.InputTokens, &run.OutputTokens, &run.UsageUnknown,
 		&run.DesignBriefJSON,
-		&run.CreatedAt, &run.UpdatedAt, &run.StartedAt, &run.CompletedAt)
+		&run.CreatedAt, &run.UpdatedAt, &run.StartedAt, &run.CompletedAt, &run.IsCurrent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return run, ErrAgentRunNotFound
 	}
@@ -218,6 +218,9 @@ func (m *AgentQueryModel) OwnedRunSnapshot(ctx context.Context, userID int64, ta
 			return nil, err
 		}
 	}
+	if err := agentQueryDesign(ctx, tx, snapshot); err != nil {
+		return nil, err
+	}
 	snapshot.LastEventID, err = agentQueryEventHead(ctx, tx, run)
 	if err != nil {
 		return nil, err
@@ -315,12 +318,20 @@ func agentQueryArtifactChild(ctx context.Context, tx *sql.Tx, record AgentArtifa
 	if err != nil {
 		return AgentQueryArtifact{}, err
 	}
-	if owner != a.UserID || conversationID != a.ConversationID || runID != a.RunID || status != "success" || !agentRunNoPattern.MatchString(taskNo) ||
+	if owner != a.UserID || conversationID != a.ConversationID || runID != a.RunID {
+		return AgentQueryArtifact{}, errAgentQueryData
+	}
+	return agentQueryVerifiedChild(record, taskNo, execution, status, payload)
+}
+
+func agentQueryVerifiedChild(record AgentArtifactRecord, taskNo, execution, status, payload string) (AgentQueryArtifact, error) {
+	a := record.Artifact
+	if status != "success" || !agentRunNoPattern.MatchString(taskNo) ||
 		!aiDrawExecutionPattern.MatchString(execution) || AgentDrawTaskNo(execution) != a.ChildAITaskNo ||
 		(a.ParentArtifactID != nil && !agentArtifactNoPattern.MatchString(record.ParentArtifactNo)) {
 		return AgentQueryArtifact{}, errAgentQueryData
 	}
-	images, err := AgentCompleteImages(payload, owner, a.ChildAITaskNo)
+	images, err := AgentCompleteImages(payload, a.UserID, a.ChildAITaskNo)
 	if err != nil {
 		return AgentQueryArtifact{}, err
 	}

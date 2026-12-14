@@ -9,7 +9,8 @@ const { renderMarkdown, markdownToPlain } = require('../miniprogram/utils/agent-
 
 test('renders headings, emphasis and inline code', () => {
   const html = renderMarkdown('# 方案\n\n**加粗** 和 *斜体* 与 `code`');
-  assert.match(html, /font-size:34rpx/);
+  assert.match(html, /font-size:38rpx/);
+  assert.match(html, /font-size:32rpx/);
   assert.match(html, /font-weight:600">加粗/);
   assert.match(html, /font-style:italic">斜体/);
   assert.match(html, /font-family:monospace[^>]*>code</);

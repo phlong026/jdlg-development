@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -78,8 +79,20 @@ func TestBuildDocumentAssemblesSnapshotFromProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Title != "黄总私宅" || len(snap.Sections) != 3 || snap.Sections[0].Kind != "design_note" || len(snap.Pages) != 2 || snap.Pages[1].ArtifactID == "" || snap.Pages[1].Title != "彩平·一层" {
+	if snap.Title != "黄总私宅" || len(snap.Sections) != 3 || snap.Sections[0].Kind != "design_note" || len(snap.Pages) != 2 || snap.Pages[1].ArtifactID == "" || snap.Pages[1].Title != "彩平·一层" || snap.Pages[1].Purpose != "color_plan" {
 		t.Fatalf("snapshot: %+v", snap)
+	}
+}
+
+func TestBuildDocumentSnapshotKeepsTargetIdentityForDuplicateRoomNames(t *testing.T) {
+	state := proposalTestState()
+	state.Plan, _ = json.Marshal(map[string]any{"images": []any{
+		map[string]any{"artifact_id": "art_" + strings.Repeat("a", 32), "purpose": "room_render", "step_name": "卧室", "target_id": "D1P1R1"},
+		map[string]any{"artifact_id": "art_" + strings.Repeat("b", 32), "purpose": "room_render", "step_name": "卧室", "target_id": "D2P1R1"},
+	}})
+	snap, err := NewBuildDocumentTool(nil).buildSnapshot(state, "方案", nil)
+	if err != nil || len(snap.Pages) != 2 || snap.Pages[0].TargetID != "D1P1R1" || snap.Pages[1].TargetID != "D2P1R1" || snap.Pages[0].Purpose != "room_render" {
+		t.Fatalf("targets lost: %+v err=%v", snap.Pages, err)
 	}
 }
 
@@ -93,6 +106,8 @@ func TestBuildDocumentToolRendersAndRegisters(t *testing.T) {
 		return &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("a", 32), VersionNo: 1, Title: title}, nil
 	}
 	tasks := &taskStateFake{state: proposalTestState()}
+	// This unit covers registration. Image handoff has a real-renderer test.
+	tasks.state.Plan = nil
 	args := json.RawMessage(`{"title":"黄总私宅","subtitle":null,"date":null}`)
 	out, err := tool.Advance(context.Background(), buildDocInv(t, args, tasks))
 	if err != nil || out.Status != "completed" || !json.Valid(out.Output) || renderer.calls != 1 {
@@ -107,6 +122,81 @@ func TestBuildDocumentToolRendersAndRegisters(t *testing.T) {
 	}
 }
 
+func TestBuildDocumentReusesPublishedRunBeforeRendering(t *testing.T) {
+	renderer := &proposalRenderFake{pdf: []byte("%PDF-1.4 should-not-render")}
+	tool := NewBuildDocumentTool(renderer)
+	tool.FindPublished = func(context.Context, int64, int64, int64) (*model.AgentDocument, error) {
+		return &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("a", 32), VersionNo: 3, Title: "已发布方案"}, nil
+	}
+	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+		t.Fatal("published run must not render or publish again")
+		return nil, nil
+	}
+	out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), &taskStateFake{}))
+	if err != nil || out.Status != "completed" || renderer.calls != 0 || !bytes.Contains(out.Output, []byte(`"version_no":3`)) {
+		t.Fatalf("published replay rendered or changed receipt: %+v %v calls=%d", out, err, renderer.calls)
+	}
+}
+
+func TestBuildDocumentFormalPublicationLostReplyReadsDurableReceipt(t *testing.T) {
+	renderer := &proposalRenderFake{pdf: []byte("%PDF-1.4 proposal")}
+	tool := NewBuildDocumentTool(renderer)
+	state := proposalTestState()
+	state.Plan = nil
+	issued := &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("c", 32), VersionNo: 4, Title: "方案"}
+	finds, publishes := 0, 0
+	tool.FindPublished = func(_ context.Context, userID, conversationID, runID int64) (*model.AgentDocument, error) {
+		finds++
+		if userID != 41 || conversationID != 50 || runID != 9 {
+			t.Fatalf("wrong publication identity: %d/%d/%d", userID, conversationID, runID)
+		}
+		if finds == 1 {
+			return nil, model.ErrAgentDocumentNotFound
+		}
+		return issued, nil
+	}
+	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+		publishes++
+		return nil, errors.New("lost commit reply")
+	}
+	out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), &taskStateFake{state: state}))
+	if err != nil || out.Status != "completed" || publishes != 1 || finds != 2 || !bytes.Contains(out.Output, []byte(issued.DocumentNo)) {
+		t.Fatalf("lost reply was not recovered: out=%+v err=%v publishes=%d finds=%d", out, err, publishes, finds)
+	}
+}
+
+func TestBuildDocumentFormalLostReplyWithoutReceiptNeverReportsSuccess(t *testing.T) {
+	tool := NewBuildDocumentTool(&proposalRenderFake{pdf: []byte("%PDF-1.4 proposal")})
+	state := proposalTestState()
+	state.Plan = nil
+	finds := 0
+	tool.FindPublished = func(context.Context, int64, int64, int64) (*model.AgentDocument, error) {
+		finds++
+		return nil, model.ErrAgentDocumentNotFound
+	}
+	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+		return nil, errors.New("lost commit reply")
+	}
+	out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), &taskStateFake{state: state}))
+	if err != nil || out.Status != "failed" || out.ErrorCode != "document_unavailable" || finds != 2 {
+		t.Fatalf("missing receipt accepted: out=%+v err=%v finds=%d", out, err, finds)
+	}
+}
+
+func TestBuildDocumentLegacySelectedImageNeedsReadableAsset(t *testing.T) {
+	state := proposalTestState()
+	state.Goal = nil
+	tool := NewBuildDocumentTool(&proposalRenderFake{pdf: []byte("%PDF-1.4 proposal")})
+	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+		t.Fatal("selected image was silently omitted")
+		return nil, nil
+	}
+	out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), &taskStateFake{state: state}))
+	if err != nil || out.Status != "failed" || out.ErrorCode != "document_unavailable" {
+		t.Fatalf("missing legacy image accepted: out=%+v err=%v", out, err)
+	}
+}
+
 func TestBuildDocumentToolFailureDoesNotPublish(t *testing.T) {
 	renderer := &proposalRenderFake{pdf: []byte("%PDF-1.4 proposal"), err: errors.New("renderer down")}
 	tool := NewBuildDocumentTool(renderer)
@@ -116,9 +206,10 @@ func TestBuildDocumentToolFailureDoesNotPublish(t *testing.T) {
 		return nil, nil
 	}
 	tasks := &taskStateFake{state: proposalTestState()}
+	tasks.state.Plan = nil
 	args := json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`)
 	out, err := tool.Advance(context.Background(), buildDocInv(t, args, tasks))
-	if err != nil || out.Status != "failed" || out.ErrorCode != "document_unavailable" || published {
+	if err != nil || out.Status != "failed" || out.ErrorCode != "document_unavailable" || published || renderer.calls != 1 {
 		t.Fatalf("renderer failure published: %+v %v published=%v", out, err, published)
 	}
 }
@@ -130,7 +221,7 @@ func TestProposalSnapshotRoundTrip(t *testing.T) {
 		Pages: []proposalPage{{Title: "一层"}}, Assets: map[string]map[string]string{"plan1": {"path": filepath.Join(os.TempDir(), "plan.png")}}}
 	raw, _ := json.Marshal(snap)
 	var parsed proposalSnapshot
-	if json.Unmarshal(raw, &parsed) != nil || len(parsed.Sections) != 1 || parsed.Assets["plan1"]["path"] == "" {
+	if json.Unmarshal(raw, &parsed) != nil || len(parsed.Sections) != 1 || parsed.Assets["plan1"]["path"] == "" || bytes.Contains(raw, []byte(`"draft"`)) {
 		t.Fatalf("snapshot round trip: %s", raw)
 	}
 }
@@ -197,5 +288,14 @@ func TestProposalPublisherRefusesBadInputBeforeWriting(t *testing.T) {
 	in.Claim.Run.UserID = 0
 	if _, err := pub.Publish(context.Background(), in, []byte("%PDF-1.4"), "方案"); err == nil {
 		t.Fatal("unowned run accepted")
+	}
+}
+
+func TestBuildDocumentKeepsRoomIdentityOutOfPrintedTitle(t *testing.T) {
+	state := proposalTestState()
+	state.Document = json.RawMessage(`{"sections":[{"kind":"room_note","title":"D1P1R1 一层·接待区","target_id":"D1P1R1","content":"A"},{"kind":"room_note","title":"D1P1R2 主题","target_id":"D1P1R1","content":"B"}]}`)
+	snap, err := NewBuildDocumentTool(nil).buildSnapshot(state, "方案", nil)
+	if err != nil || len(snap.Sections) != 2 || snap.Sections[0].Title != "一层·接待区" || snap.Sections[0].TargetID != "D1P1R1" || snap.Sections[1].Title != "D1P1R2 主题" {
+		t.Fatalf("room identity or user heading lost: %+v, %v", snap.Sections, err)
 	}
 }

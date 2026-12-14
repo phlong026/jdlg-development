@@ -357,6 +357,46 @@ func (m *TemplateModel) ListPublicByCategory(category string, limit int, offset 
 	return templates, nil
 }
 
+// SearchPublished returns only templates that are already public in the
+// square. Internal prompts and creator-only drafts never enter this query.
+func (m *TemplateModel) SearchPublished(ctx context.Context, query string, limit int) ([]*Template, error) {
+	if m == nil || m.DB == nil || limit < 1 || limit > 8 || len(query) == 0 || len(query) > 200 {
+		return nil, errors.New("invalid published template search")
+	}
+	needle := strings.ToLower(strings.TrimSpace(query))
+	if needle == "" {
+		return nil, errors.New("invalid published template search")
+	}
+	like := "%" + escapeTemplateSearchLike(needle) + "%"
+	rows, err := m.DB.QueryContext(ctx, `SELECT id, name, category, SUBSTRING_INDEX(COALESCE(description,''), ?, 1),
+		       COALESCE(thumbnail,''), COALESCE(preview_url,''), is_free, status, publish_scope
+		FROM templates WHERE status='published' AND publish_scope='square'
+		AND (LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(SUBSTRING_INDEX(COALESCE(description,''), ?, 1)) LIKE ? ESCAPE '\\' OR LOWER(category) LIKE ? ESCAPE '\\')
+		ORDER BY is_featured DESC, download_count DESC, created_at DESC, id DESC LIMIT ?`, LegacyTemplatePromptPrefix, like, LegacyTemplatePromptPrefix, like, like, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []*Template{}
+	for rows.Next() {
+		item := &Template{}
+		var free int
+		if err := rows.Scan(&item.ID, &item.Name, &item.Category, &item.Description, &item.Thumbnail, &item.PreviewURL, &free, &item.Status, &item.PublishScope); err != nil {
+			return nil, err
+		}
+		item.IsFree = free == 1
+		normalizeTemplateRecord(item)
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func escapeTemplateSearchLike(value string) string {
+	value = strings.ReplaceAll(value, "\\", "\\\\")
+	value = strings.ReplaceAll(value, "%", "\\%")
+	return strings.ReplaceAll(value, "_", "\\_")
+}
+
 func (m *TemplateModel) CountPublicByCategory(category string) (int64, error) {
 	query := "SELECT COUNT(*) FROM templates WHERE status = 'published' AND publish_scope = 'square'"
 	args := []interface{}{}

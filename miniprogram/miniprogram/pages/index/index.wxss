@@ -1434,6 +1434,72 @@ page {
   transform: rotate(-45deg);
 }
 
+.assistant-recent {
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+  padding: 22rpx 18rpx 6rpx;
+  color: #6c431f;
+}
+
+.assistant-recent-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.assistant-recent-title {
+  display: block;
+  color: #48301f;
+  font-size: 26rpx;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.assistant-recent-state {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8rpx;
+  margin-top: 7rpx;
+  font-size: 23rpx;
+  line-height: 1.4;
+}
+
+.assistant-recent-dot {
+  width: 11rpx;
+  height: 11rpx;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.assistant-recent-count {
+  margin-left: 6rpx;
+  color: #695441;
+}
+
+.assistant-recent--completed, .assistant-recent--working {
+  color: #2c6354;
+}
+
+.assistant-recent--failed, .assistant-recent--partial, .assistant-recent--unknown {
+  color: #973e23;
+}
+
+.assistant-recent-action {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  flex-shrink: 0;
+  padding: 15rpx 21rpx;
+  border-radius: 32rpx;
+  color: #fffaf4;
+  background: #795435;
+  font-size: 24rpx;
+  font-weight: 500;
+}
+
 .assistant-composer {
   display: flex;
   flex-direction: column;

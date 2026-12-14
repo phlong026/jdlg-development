@@ -183,6 +183,28 @@ func TestAnalyzePlanToolFailureDoesNotSave(t *testing.T) {
 	}
 }
 
+func TestAnalyzePlanCleanKeepsInteriorServiceRoomsAndUnnamedBathroom(t *testing.T) {
+	result := analyzePlanClean(analyzePlanResult{Spaces: []analyzePlanRoom{
+		{Name: "储物间", Category: "storage", HasLabel: true, BBox: analyzePlanBox{X: 1, Y: 1, Width: 10, Height: 10}},
+		{Name: "生活阳台", Category: "balcony", HasLabel: true, BBox: analyzePlanBox{X: 12, Y: 1, Width: 10, Height: 10}},
+		{Name: "洗衣房", Category: "laundry", HasLabel: true, BBox: analyzePlanBox{X: 23, Y: 1, Width: 10, Height: 10}},
+		{Name: "未命名", Category: "bathroom", BBox: analyzePlanBox{X: 34, Y: 1, Width: 10, Height: 10}},
+		{Name: "楼梯", Category: "stairs", BBox: analyzePlanBox{X: 45, Y: 1, Width: 10, Height: 10}},
+	}})
+	got := map[string]bool{}
+	for _, room := range result.Spaces {
+		got[room.Name] = true
+	}
+	for _, name := range []string{"储物间", "生活阳台", "洗衣房", "未命名"} {
+		if !got[name] {
+			t.Fatalf("interior usable space was discarded: %v", got)
+		}
+	}
+	if got["楼梯"] {
+		t.Fatalf("structural non-room leaked into delivery list: %v", got)
+	}
+}
+
 // TestAnalyzePlanAcceptsReferenceFromReadDocument verifies the hand-off the
 // model performs: it copies the opaque page reference from read_document's
 // output into analyze_plan's arguments.
