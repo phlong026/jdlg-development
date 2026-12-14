@@ -50,6 +50,11 @@ function getSDK() {
   if (mono() == null) return null; // Never substitute user-adjustable wall time for duration.
   sdk = createTracker({ wall: Date.now, mono, id, random: Math.random,
     account: sessionToken,
+    onBoundary(reason) {
+      if (reason !== 'identity_change') return;
+      for (const state of detachedRequiredViews) state.complete = true;
+      detachedRequiredViews.clear();
+    },
     queueAccount: session => safely(() => {
       const profile = wx.getStorageSync('userInfo') || {};
       return profile.token === session ? String(profile.id || '') : '';
@@ -439,7 +444,7 @@ function updateReady(page) {
   const s=getSDK(); if (!s || !s.get(page)) return;
   const markedReader=page.route==='pages/contentreader/contentreader'&&page.data?.content?.requires_login===true;
   const ready=(!markedReader||namedViewRendered(page))&&routes.ready(page.route,page.data||{},page.__trackingRendered);
-  s.ready(page,ready,routes.binding(page.route,page.__trackingOptions||{}));
+  s.ready(page,ready,routes.binding(page.route,page.__trackingOptions||{}),markedReader ? page.namedViewOpen?.account : undefined);
 }
 const DEFAULT_SHARE_TITLE='甲第灵光 · AI建房助手';
 function publicShareQuery(page) {
@@ -718,6 +723,14 @@ function wrapPage(definition) {
     return output;
   };
   const hide=(page,unload)=>{
+    // Only finish an already initiated, profile-confirmed single open. A
+    // pending config or unrendered page is not evidence of a reading.
+    const state=page.__requiredBasicView;
+    if(state && !state.complete && requiredViewCurrent(page,state)) {
+      state.left=true;
+      if(detachedRequiredViews.size>=MAX_PENDING_REQUIRED_VIEWS)detachedRequiredViews.delete(detachedRequiredViews.values().next().value);
+      detachedRequiredViews.add(state);
+    }
     page.__trackingPageVisible=false;
     if(page.__requiredBasicView?.timer){clearTimeout(page.__requiredBasicView.timer);page.__requiredBasicView.timer=null;}
     if(page.__requiredViewConfig?.timer){clearTimeout(page.__requiredViewConfig.timer);page.__requiredViewConfig.timer=null;}
@@ -813,10 +826,11 @@ function install() {
         const s=getSDK();
         if(name==='onLaunch') {
           refreshConfig().then(() => safely(() => acquireWechatIdentity()));
-          if (!timer) timer=setInterval(()=>safely(()=>sdk?.tick()),HEARTBEAT);
+          if (!timer) timer=setInterval(()=>safely(()=>{sdk?.tick();retryDetachedRequiredViews();}),HEARTBEAT);
           wx.onNetworkStatusChange?.(status=>{
             if (!status.isConnected) return;
-            sdk?.flush();
+            sdk?.networkRestored();
+            retryDetachedRequiredViews();
             if (typeof getCurrentPages==='function') {
               const pages=getCurrentPages();
               pages[pages.length-1]?.__retryFailedShares?.();
@@ -825,6 +839,7 @@ function install() {
           });
         }
         if(name==='onShow'){
+          inBackground=false;
           observeIdentitySession();
           // 切后台期间服务端可能关停采集或轮换条款；回前台时重新对齐配置。
           if (this.__trackingResuming) {
@@ -842,8 +857,10 @@ function install() {
             }
           }
           if(s)s.appShow(options);
+          retryDetachedRequiredViews();
         }
         if(name==='onHide') {
+          inBackground=true;
           this.__trackingResuming = true;
           if (s) s.appHide();
         }
@@ -896,6 +913,17 @@ function captureEntryValidity(){const revision=entryInvalidation,account=safely(
 const REQUIRED_VIEW_CONSENT='workbench_view_v1';
 const REQUIRED_VIEW_PENDING='workbench_required_view_pending_v1';
 const MAX_PENDING_REQUIRED_VIEWS=64;
+// A closed reader has no page callback left to retry. Hold its verified
+// single-open request in memory only, with the original account and deadline.
+const detachedRequiredViews=new Set();
+let inBackground=false;
+function retryDetachedRequiredViews(){
+ if(inBackground)return;
+ for(const state of detachedRequiredViews){
+  if(!canFinishRequiredView(null,state)){detachedRequiredViews.delete(state);continue;}
+  void sendRequiredView(null,state);
+ }
+}
 function requiredViewID(){
  return new Promise((resolve,reject)=>{
   if(typeof wx.getRandomValues!=='function'){reject(new Error('随机标识能力不可用'));return;}
@@ -912,6 +940,15 @@ function requiredViewCurrent(page,state){
  return page?.__requiredBasicView===state&&page.__trackingPageVisible===true&&page.data?.contentReady===true&&namedViewRendered(page)&&page.namedViewOpen.generation===state.generation&&
   state.account===sessionToken()&&!enabledConsent()&&choice.resolved===true&&choice.accepted===false;
 }
+function canFinishRequiredView(page,state){
+ const now=mono();
+ if(state.complete||state.consentRevision!==consentRevision||state.invalidation!==entryInvalidation||
+    (state.started!=null&&(now==null||now<state.started||now-state.started>=90000)))return false;
+ if(requiredViewCurrent(page,state))return true;
+ if(!state.left||state.started==null||state.account!==sessionToken()||enabledConsent()||config.enabled!==true)return false;
+ const choice=consentChoiceState(),profile=safely(()=>wx.getStorageSync('userInfo')||{},{});
+ return choice.resolved===true&&choice.accepted===false&&profile.token===state.account&&Number(profile.id)===state.ownerID;
+}
 function scheduleRequiredViewRetry(page,state){
  if(!requiredViewCurrent(page,state)||state.complete||state.timer)return;
  state.attempts=(state.attempts||0)+1;
@@ -927,8 +964,7 @@ function readPendingRequiredViews(){
   typeof record.content_key==='string'&&/^[A-Za-z0-9_-]{8,128}$/.test(String(record.identifier||''))&&Number.isFinite(Date.parse(record.occurred_at)));
 }
 function savePendingRequiredView(record){
- const others=readPendingRequiredViews().filter(item=>item.identifier!==record.identifier&&
-  (item.owner_id!==record.owner_id||item.content_key!==record.content_key));
+ const others=readPendingRequiredViews().filter(item=>item.identifier!==record.identifier&&Date.now()-Date.parse(item.occurred_at)<90000);
  safely(()=>wx.setStorageSync(REQUIRED_VIEW_PENDING,[...others,record].slice(-MAX_PENDING_REQUIRED_VIEWS)));
 }
 function clearRequiredViewPending(identifier){
@@ -971,32 +1007,35 @@ async function recoverRequiredViewConfig(page,state){
  }finally{state.busy=false;}
 }
 async function sendRequiredView(page,state){
- if(!requiredViewCurrent(page,state)||state.complete||state.busy)return false;
+ if(state.complete||state.busy||!canFinishRequiredView(page,state))return false;
  state.busy=true;
  let identifier='';
  try{
   identifier=await state.identifier;
-  if(!requiredViewCurrent(page,state))return false;
+  if(!canFinishRequiredView(page,state))return false;
   if(!state.entry)state.entry=await api.request('/entry','POST',{...state.binding,consent_version:REQUIRED_VIEW_CONSENT,client_instance:identifier},undefined,true);
-  if(!requiredViewCurrent(page,state))return false;
+  if(!canFinishRequiredView(page,state))return false;
   const entry=state.entry;
-  if(!entry?.entry_token||!entry.session_id||entry.content_accessible===false||Number(entry.account)!==state.ownerID){state.complete=true;return false;}
+  if(!entry?.entry_token||!entry.session_id||entry.content_accessible===false||entry.is_preview||entry.is_self_visit||Number(entry.account)!==state.ownerID){
+   state.complete=true;clearRequiredViewPending(identifier);return false;
+  }
   const event={schema_version:1,sdk_version:'1.0.0',event_id:identifier,event_type:'page_view',occurred_at:state.occurredAt,
    session_id:entry.session_id,page_view_id:identifier,route_key:state.binding.route_key,share_id:entry.share_id||undefined,
    content_id:state.binding.content_id,content_version:state.binding.content_version,app_state:'foreground',page_state:'visible'};
   const result=nonReleaseEnv() ? {results:[{event_id:identifier,status:'accepted'}]}
    : await api.request('/events/batch','POST',{batch_id:identifier,events:[event]},entry.entry_token,true);
-  if(!requiredViewCurrent(page,state))return false;
+  if(!canFinishRequiredView(page,state))return false;
   const status=result?.results?.find(row=>row.event_id===identifier)?.status;
   if(status==='accepted'||status==='duplicate'){state.complete=true;state.attempts=0;clearRequiredViewPending(identifier);return true;}
   if(status==='rejected'){state.complete=true;clearRequiredViewPending(identifier);return false;}
-  throw new Error('基础查看记录未确认');
+  scheduleRequiredViewRetry(page,state);
+  return false;
  }catch(error){
   if(retryableRequiredViewError(error))scheduleRequiredViewRetry(page,state);
   else{state.complete=true;if(identifier)clearRequiredViewPending(identifier);}
   return false;
  }
- finally{state.busy=false;}
+ finally{state.busy=false;if(state.complete)detachedRequiredViews.delete(state);}
 }
 function recordRequiredView(page,options={},generation=0){
  const account=sessionToken(),choice=consentChoiceState();
@@ -1026,10 +1065,11 @@ function recordRequiredView(page,options={},generation=0){
   const binding={route_key:route,content_id:content.id,content_version:content.version,
    share_token:options.st||undefined,handoff_token:options.st&&options.ht||undefined,
    collection_id:content.collection_id||undefined,collection_version:content.collection_version||undefined};
-  const pending=readPendingRequiredViews().find(item=>item.owner_id===ownerID&&item.content_key===contentKey);
-  const occurredAt=pending?pending.occurred_at:new Date().toISOString();
-  const identifier=pending?Promise.resolve(pending.identifier):requiredViewID();
-  state=page.__requiredBasicView={key,account,ownerID,generation,binding,identifier,occurredAt,entry:null,busy:false,complete:false,attempts:0,timer:null};
+  // The mounted page owns retries. A second render of the same card by
+  // the same account can overlap the first request and is a distinct open.
+  const occurredAt=new Date().toISOString();
+  const identifier=requiredViewID();
+  state=page.__requiredBasicView={key,account,ownerID,generation,binding,identifier,occurredAt,started:mono(),consentRevision,invalidation:entryInvalidation,entry:null,busy:false,complete:false,attempts:0,timer:null};
   identifier.then(value=>{if(requiredViewCurrent(page,state))savePendingRequiredView({identifier:value,occurred_at:occurredAt,owner_id:ownerID,content_key:contentKey});},()=>{});
  }
  void sendRequiredView(page,state);

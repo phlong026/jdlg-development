@@ -7,6 +7,7 @@ const mediaPath = (projectID, versionID, mediaID) => versionPath(projectID, vers
 module.exports = {
   directory: (projectID, query) => api.request(base(projectID), 'GET', {}, query || {}),
   version: (projectID, versionID) => api.request(versionPath(projectID, versionID)),
+  view: (projectID, versionID, eventID, actorID, displayedAt) => api.request(versionPath(projectID, versionID) + '/views', 'POST', { event_id: eventID, actor_id: actorID, displayed_at: displayedAt }),
   async playback(projectID, versionID, mediaID) {
     const value = await api.request(mediaPath(projectID, versionID, mediaID) + '/playback', 'POST', {});
     return Object.assign({}, value, { url: String(value.url || '').startsWith('/') ? api.ORIGIN + value.url : value.url });

@@ -30,6 +30,10 @@ type ProjectNoteProjectDeletion struct {
 	DeletedAt time.Time `json:"deleted_at"`
 }
 
+func (d ProjectNoteProjectDeletion) validFor(projectID string) bool {
+	return d.ProjectID == projectID && d.Revision > 0 && d.DeletedBy > 0 && !d.DeletedAt.IsZero()
+}
+
 func projectNoteLoadProjectDeletion(r Repository, projectID string) (ProjectNoteProjectDeletion, bool, error) {
 	deletion, err := decode[ProjectNoteProjectDeletion](r, projectNoteProjectDeletionKind, projectID)
 	if errors.Is(err, ErrNotFound) {
@@ -38,7 +42,7 @@ func projectNoteLoadProjectDeletion(r Repository, projectID string) (ProjectNote
 	if err != nil {
 		return ProjectNoteProjectDeletion{}, false, err
 	}
-	if deletion.ProjectID != projectID || deletion.Revision <= 0 || deletion.DeletedBy <= 0 || deletion.DeletedAt.IsZero() {
+	if !deletion.validFor(projectID) {
 		return ProjectNoteProjectDeletion{}, false, ErrUnavailable
 	}
 	return deletion, true, nil

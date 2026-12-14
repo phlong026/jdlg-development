@@ -7,7 +7,7 @@
   <view wx:elif="{{loginRequired}}" class="state"><button class="primary" bindtap="goLogin">重新登录</button></view>
   <view wx:elif="{{error}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="retry">重试</button><button class="text-button" bindtap="openCustomerService">联系客服</button></view>
   <view wx:elif="{{memberMode && memberDirectory && !view}}" class="card">
-    <text class="title">{{memberDirectory.project.name}}</text><text class="muted">当前已向你共享的方案</text>
+    <text class="title">{{memberDirectory.project.name}}</text><text class="muted">打开方案后，项目设计师可看到你的账号、查看时间和版本。查看不会自动签收或确认。</text>
     <button wx:for="{{memberDirectory.versions}}" wx:key="version_id" class="secondary" data-id="{{item.version_id}}" bindtap="openMemberVersion">{{item.title}} · V{{item.revision}}</button>
     <text wx:if="{{!memberDirectory.versions.length}}" class="muted">当前页暂无已共享方案。</text>
     <button wx:if="{{memberNextCursor}}" class="secondary" bindtap="loadMemberDirectory">加载更多</button>

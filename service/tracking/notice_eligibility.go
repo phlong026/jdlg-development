@@ -9,6 +9,20 @@ import (
 // NoticeEligible rechecks current facts immediately before materialization and
 // delivery. A durable event is evidence of a visit, never permanent permission.
 func (s *Service) NoticeEligible(ctx context.Context, eventID string, recipient int64, owners ...string) (bool, error) {
+	return s.noticeEligible(ctx, eventID, Scope{Actor: recipient, Owners: owners})
+}
+
+// MyNoticeEligible keeps the current institution and content grants when the
+// delivery worker rechecks a previously queued browse notice.
+func (s *Service) MyNoticeEligible(ctx context.Context, eventID string, scope Scope) (bool, error) {
+	if !scope.View || s.authorized(scope) != nil {
+		return false, nil
+	}
+	return s.noticeEligible(ctx, eventID, scope)
+}
+
+func (s *Service) noticeEligible(ctx context.Context, eventID string, scope Scope) (bool, error) {
+	recipient, owners := scope.Actor, scope.Owners
 	if !validID(eventID) || recipient <= 0 {
 		return false, nil
 	}
@@ -61,6 +75,9 @@ func (s *Service) NoticeEligible(ctx context.Context, eventID string, recipient 
 		var share Share
 		if json.Unmarshal(shares[0].Payload, &share) != nil {
 			return ErrUnavailable
+		}
+		if share.Sharer != actorVisitorKey(recipient) || !scope.allowsShareOrganization(share, shares[0].At) {
+			return nil
 		}
 		if _, ok, err := BuildBrowseNotice(entry, event, share, NoticeRules{BrowseEnabled: true}); err != nil || !ok {
 			return err

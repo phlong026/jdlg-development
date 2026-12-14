@@ -22,7 +22,7 @@ function loadReader(api, wxOverrides = {}) {
   vm.runInNewContext(fs.readFileSync(reader + '.js', 'utf8'), {
     wx, setTimeout, clearTimeout,
     Page(options) { definition = options; },
-    require(id) { return id === '../../utils/phase3-api' ? api : requirePage(id); },
+    require(id) { return id === '../../utils/phase3-api' ? api : id === '../../utils/project-member-api' && api.member ? api.member : requirePage(id); },
   });
   return Object.assign(definition, { setData(values, done) { Object.assign(this.data, values); if (done) done(); } });
 }
@@ -139,3 +139,73 @@ test('the owner viewer keeps native image swiping, hides captions, and puts reso
   assert.ok(template.indexOf('class="reader-document"') < template.indexOf('class="reader-resources"'));
   assert.match(template, /readerPanel === 'activity'[\s\S]*bindtap="loadActivityHistory"/);
 });
+
+test('项目目录不记阅读，成员正文展示只登记一次，换号与撤权不补报', async () => {
+  const calls = [];
+  const member = {
+    directory: async () => ({ versions: [version] }),
+    version: async () => ({ project: { project_id: 'project-one', designer_id: 11 }, version: { ...version, body_format: 'plain', body: '正文', media: [] } }),
+    view: async (...args) => calls.push(args),
+  };
+  let token = 'session-101';
+  const page = loadReader({ member }, { getStorageSync: k => k === 'token' ? token : { id: 101, token } });
+  page.onLoad({ project_id: 'project-one' });
+  await page.onShow();
+  assert.equal(calls.length,0);
+  const open = () => page.openMemberVersion({currentTarget:{dataset:{id:version.version_id}}});
+  await open(); await new Promise(setImmediate);
+  assert.deepEqual(calls[0].slice(0,2),['project-one',version.version_id]);
+  assert.equal(calls[0][3],101);
+  assert.ok(Number.isFinite(Date.parse(calls[0][4])));
+  await page.reportNamedView(page._epoch,page.data.view);
+  assert.equal(calls.length,1);
+  await page.backToMemberDirectory(); await open(); await new Promise(setImmediate);
+  assert.equal(calls.length,2);assert.notEqual(calls[0][2],calls[1][2]);
+  token='different';
+  assert.equal(page.namedViewAttempt(page.data.view,page._epoch),null);
+  token='session-101';page._accessVerified=false;
+  assert.equal(page.namedViewAttempt(page.data.view,page._epoch),null);
+});
+
+for (const source of ['member', 'share']) {
+  test(source + ' 已显示后卸载页面，仅在原账号时限内补报，拒绝后停止', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    for (const change of ['none', 'account', 'session', 'expired']) {
+      const views = [];
+      let token = 's1', actor = 101, rejectView;
+      const send = (...args) => {
+        views.push(args);
+        if (views.length === 1) return new Promise((_, reject) => { rejectView = reject; });
+        return Promise.reject(Object.assign(new Error('revoked'), { statusCode: 403 }));
+      };
+      const body = async () => ({
+        project: { project_id: 'project-one', designer_id: 11 }, share: { share_id: 'share-one', sharer_id: 11 },
+        version: { ...version, body_format: 'plain', body: '正文', media: [] },
+      });
+      const page = loadReader({
+        member: { directory: async () => ({ versions: [version] }), version: body, view: send },
+        getSharedProjectNote: body, viewSharedProjectNote: send,
+      }, { getStorageSync: k => k === 'token' ? token : { id: actor } });
+      page.onLoad(source === 'member' ? { project_id: 'project-one' } : { pns: 'private-link-one' });
+      page.__privateNoteIdentity = { shareToken: 'private-link-one', token, userID: actor };
+      await page.onShow();
+      if (source === 'member') await page.openMemberVersion({ currentTarget: { dataset: { id: version.version_id } } });
+      await new Promise(setImmediate);
+      assert.equal(views.length, 1);
+      page.onHide();
+      page.onUnload();
+      assert.equal(page.data.view, null);
+      rejectView(new Error('offline'));
+      await new Promise(setImmediate);
+      if (change === 'account') actor = 102;
+      if (change === 'session') token = 's2';
+      if (change === 'expired') t.mock.timers.setTime(Date.now() + 90000);
+      t.mock.timers.tick(1000);
+      await new Promise(setImmediate);
+      t.mock.timers.tick(5000);
+      await new Promise(setImmediate);
+      assert.equal(views.length, change === 'none' ? 2 : 1, change);
+      if (change === 'none') assert.deepEqual(views[1], views[0]);
+    }
+  });
+}

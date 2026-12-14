@@ -388,6 +388,10 @@ func TestMyVisitFeedUsesUniquePlayedCoverageInsteadOfSeekPosition(t *testing.T) 
 	items := myVisitFeedItems(t, out)
 	for _, item := range items {
 		if item.View == "view-1" {
+			detail, err := s.MyVisitorEntries(context.Background(), scope, 11, Filter{AsOf: now, Visitor: "u:77", Limit: 20})
+			if err != nil || detail.Progress != 20 || len(detail.Items) != 2 || !detail.Items[1].ProgressAvailable || detail.Items[1].Progress != 20 {
+				t.Fatalf("detail must also use played coverage: %+v %v", detail, err)
+			}
 			if !item.ProgressAvailable || item.Progress != 20 || item.VideoWatch != 4000 {
 				t.Fatalf("video progress = available:%v pct:%d watch:%d, want true/20/4000", item.ProgressAvailable, item.Progress, item.VideoWatch)
 			}

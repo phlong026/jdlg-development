@@ -2,12 +2,14 @@ package route
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -591,6 +593,99 @@ func TestLeadSubmitEventFailureIsNotSilent(t *testing.T) {
 					t.Fatalf("retry should be minimal but keep lead/user, got %+v", retry)
 				}
 			}
+		})
+	}
+}
+
+// The first transaction commits but the route loses its answer. Rechecking
+// the same receipt must not create another lead or another intent fact.
+func TestConsultationLostConfirmationUsesOriginalCommittedLead(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	synctest.Test(t, func(t *testing.T) {
+		rows := costSnapshotTrackingStore{}
+		svc := tracking.New(rows, tracking.Config{Enabled: true, Tenant: "consultation-test", DefaultOwner: "company", ConsentVersion: "v1",
+			Routes: map[string]tracking.Route{"pages/home/home": {Title: "首页", Public: true}}})
+		entry, err := svc.Enter(t.Context(), tracking.EntryInput{Route: "pages/home/home", Client: "consultation-test-client", Consent: "v1"}, 41)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		confirm := func(ctx context.Context, token string, account, leadID int64, target ...tracking.ConsultationContent) error {
+			calls++
+			if token != entry.Token || account != 41 || leadID != 73 || len(target) != 0 || ctx.Err() != nil {
+				t.Error("confirmation lost its original binding or reused an expired context")
+			}
+			if err := svc.ConfirmConsultation(ctx, token, account, leadID, target...); err != nil {
+				t.Error(err)
+				return err
+			}
+			if calls == 1 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		}
+		store := &consultationStoreFixture{contactConsent: true}
+		router := gin.New()
+		router.Use(func(c *gin.Context) { c.Set("code_session", &model.CodeSession{UserID: 41}); c.Next() })
+		registerCustomerLeadRoutes(router.Group("/api"), store, confirm, nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/customer-service/consultation-requests/with-contact-method", strings.NewReader(`{"demand_summary":"咨询","contact_method":"online"}`))
+		req.Header.Set("X-Tracking-Token", entry.Token)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"contact_method":"online"`) {
+			t.Fatalf("unexpected business receipt: %s", w.Body.String())
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		facts, err := rows.List("business")
+		if err != nil || len(facts) != 1 || facts[0].Visitor != "u:41" || facts[0].Session != entry.Session {
+			t.Fatalf("confirmation created %d facts, err=%v", len(facts), err)
+		}
+		if calls != 2 || store.leadCalls != 1 || store.lastLead.Phone != "" || strings.Join(store.events, ",") != "lead_submit,consultation_request_submitted" {
+			t.Fatalf("confirmation attempts=%d lead writes=%d business events=%v", calls, store.leadCalls, store.events)
+		}
+	})
+}
+
+func TestConsultationConfirmationBoundedRetryPreservesContent(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second error
+		want          int
+	}{
+		{"recovered", tracking.ErrUnavailable, nil, 2},
+		{"stale connection", driver.ErrBadConn, nil, 2},
+		{"still unavailable", tracking.ErrUnavailable, tracking.ErrUnavailable, 2},
+		{"wrong account", &tracking.Error{Status: 403}, nil, 1},
+		{"version mismatch", &tracking.Error{Status: 409}, nil, 1},
+		{"removed", &tracking.Error{Status: 410}, nil, 1},
+		{"cancelled", context.Canceled, nil, 1},
+		{"unknown failure", errors.New("unclassified"), nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				want := tracking.ConsultationContent{ID: "published-work", Version: 7}
+				ref := want
+				calls := 0
+				confirm := func(ctx context.Context, token string, account, leadID int64, target ...tracking.ConsultationContent) error {
+					calls++
+					if _, ok := ctx.Deadline(); !ok || token != "fixture-token" || account != 41 || leadID != 73 || len(target) != 1 || target[0] != want {
+						t.Error("unexpected confirmation context or content version")
+					}
+					if calls == 1 {
+						return tc.first
+					}
+					return tc.second
+				}
+				confirmConsultationAfterCommit(confirm, "fixture-token", 41, 73, &ref)
+				ref.Version = 8
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				if calls != tc.want {
+					t.Fatalf("attempts=%d, want %d", calls, tc.want)
+				}
+			})
 		})
 	}
 }

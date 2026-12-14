@@ -30,7 +30,7 @@ func (myScopeConn) Begin() (driver.Tx, error)           { return nil, driver.Err
 // Actor 22 has an institution license but explicit view denials for both its
 // personal owner and company owner. A manage flag cannot override those denials.
 func (myScopeConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if strings.Contains(query, "workbench_organization_members") {
+	if strings.Contains(query, "workbench_organization_members") && !strings.Contains(query, "tracking_access") {
 		return workbenchAuthorizationFixtureRows("miniprogram", "active", true), nil
 	}
 
@@ -393,10 +393,9 @@ func TestMyCustomerReadsWithNullableLegacyMaterial(t *testing.T) {
 			}
 		})
 	}
-	// 每次读取只发一次批量解析，不能退化成逐个解析：客户查看与素材热度把本人
-	// 真正发出去的分享全部带回（含还没被看过的版本，供版本选择），57 个素材一次批量解析。
-	if connector.queries != 6 || connector.largestBatch != 57 {
-		t.Fatalf("legacy material queries = %d largest batch = %d, want 6 batched queries with the actor's 57 really-sent shares as the largest", connector.queries, connector.largestBatch)
+	// 只批量解析实际需要的素材，逐次列表不为当页以外的分享补取封面。
+	if connector.queries != 6 || connector.largestBatch != 20 {
+		t.Fatalf("legacy material queries = %d largest batch = %d, want 6 batched queries and at most 20 materials per page", connector.queries, connector.largestBatch)
 	}
 }
 
@@ -437,4 +436,96 @@ func TestMyCustomerViewRoutesGateBehindEnvSwitch(t *testing.T) {
 			}
 		}
 	}
+}
+
+// An actor may distribute the same material for two organizations. The first
+// page and direct share lookup must both check the card, not just the owner.
+func TestMySharesScopeSeparatesOrganizationsBeforePaging(t *testing.T) {
+	db, state := designerScopeDB(t, map[int64]designerScopeAccount{41: {userType: "miniprogram", status: "active", licensed: true}})
+	state.shares = map[int64][]string{41: {"company"}}
+	scope, err := loadMiniTrackingMyScope(t.Context(), db, "tenant-a", 41)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &myRouteStore{rows: map[string]tracking.Record{}}
+	svc := tracking.New(store, tracking.Config{Tenant: scope.Tenant, Enabled: true, Routes: map[string]tracking.Route{"page": {Public: true, Title: "作品"}}})
+	for i, organization := range []int{1, 2, 2, 0} {
+		share := myRouteShare(fmt.Sprintf("issued-card-%d", i), "u:41", time.Now().Add(time.Duration(i-10)*time.Minute))
+		var fields map[string]any
+		if err := json.Unmarshal(share.Payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["issuer_organization_id"] = organization
+		share.Payload, err = json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows["share:"+share.ID] = share
+	}
+	list, err := svc.MyShares(t.Context(), scope, 41, tracking.Filter{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := list.Items.([]tracking.MyShare); len(got) != 1 || got[0].ID != "issued-card-0" || list.Cursor != "" {
+		t.Errorf("expected only the current institution card on page one, got %+v, has cursor=%v", got, list.Cursor != "")
+	}
+	if _, err := svc.MyShareVisits(t.Context(), scope, 41, "issued-card-1", tracking.Filter{}); err == nil {
+		t.Error("foreign institution visit detail was available by share ID")
+	}
+}
+
+func TestMyVisitHTTPIndependentPagesAndSummary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Date(2026, 12, 13, 2, 30, 0, 0, time.UTC)
+	store := &myRouteStore{rows: map[string]tracking.Record{}}
+	for i := 0; i < 24; i++ {
+		id := fmt.Sprintf("event-%04d", i)
+		at := now.Add(-time.Duration(i+1) * time.Minute)
+		e := tracking.Event{ID: id, View: id, Session: "session-" + id, Type: "page_view", Route: "page", Occurred: at, Received: at}
+		payload, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows["event:"+id] = tracking.Record{ID: id, Owner: "company", Visitor: "u:22", Session: e.Session, Kind: "event", At: at, Payload: payload}
+	}
+	svc := tracking.New(store, tracking.Config{Tenant: "tenant", Routes: map[string]tracking.Route{"page": {Title: "页面", Public: true}}, VisitFeedEventCap: 5})
+	svc.Now = func() time.Time { return now }
+	router := gin.New()
+	actor := int64(11)
+	router.GET("/my-visits", func(c *gin.Context) {
+		c.Set("tracking.my.scope", tracking.Scope{Tenant: "tenant", Actor: actor, Owners: []string{"company"}, View: true})
+	}, myVisitListHandler(svc))
+	get := func(q string, want int) tracking.List {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/my-visits?"+q, nil))
+		if w.Code != want {
+			t.Fatalf("status %d want %d: %.250s", w.Code, want, w.Body.String())
+		}
+		var body struct{ Data tracking.List }
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Data
+	}
+	first := get("preview=1&read_page=1&limit=20&user_id=22", 200)
+	if !first.ReadPage || !first.SummaryPending || first.Cursor == "" || len(first.Items.([]any)) != 20 {
+		t.Fatal("missing first page")
+	}
+	snap := "&as_of=" + first.AsOf.Format(time.RFC3339Nano)
+	sum := get("read_summary=1&limit=20"+snap, 200)
+	if !sum.ReadSummary || !sum.EventsTruncated || sum.ViewCount != 5 || sum.SummaryPending || sum.Cursor != "" {
+		t.Fatal("partial summary did not report the cap")
+	}
+	next := "read_page=1&limit=20&cursor=" + first.Cursor + snap
+	now = now.Add(time.Second)
+	last := get(next, 200)
+	if !last.ReadPage || last.Cursor != "" || len(last.Items.([]any)) != 4 || !last.AsOf.Equal(first.AsOf) {
+		t.Fatal("summary cap affected continuation")
+	}
+	get("read_page=1&read_summary=1", 400)
+	get("read_summary=1&intent=high", 400)
+	get("read_page=1&q=abc", 400)
+	actor = 22
+	get(next, 400)
 }

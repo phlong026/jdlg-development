@@ -32,6 +32,7 @@ type RecordQuery struct {
 	ProjectNoteActiveInvitationsAt             time.Time // Server time; excludes revoked/expired invitations before LIMIT.
 	Owners, IDs, Sessions, VisitorKeys, Shares []string
 	Content, View                              string
+	RecordIDDigest                             string   // Only for resolving an opaque, exact-time page boundary.
 	ContentIDs                                 []string // Sorted values for the indexed record content_id column.
 	// ProjectNoteVersionLatest orders project-note versions by their business
 	// revision before record creation time; opaque IDs are never semantic order.
@@ -67,6 +68,8 @@ type RecordQuery struct {
 	// workbench uses it to skip the designer's own visits inside SQL: those rows
 	// are the larger half of one designer's events and never become cards.
 	ExcludeVisitorKeys []string
+	// ShareScope filters the issuer organization before the sharer's page limit.
+	ShareScope *Scope
 	// ExcludeHiddenShares affects only the sharer's management list.
 	ExcludeHiddenShares bool
 	// ExcludePreparedShares keeps only share rows that are not preheated tokens.
@@ -74,6 +77,9 @@ type RecordQuery struct {
 	// tokens by their share_intent IDs, so preheat volume never enters the read budget.
 	// It must be pushed into the SQL WHERE clause for the same reason as Types.
 	ExcludePreparedShares bool
+	// Candidate IDs only. The caller still checks the actual accepted view,
+	// version, time, actor and authorization before exposing any traffic.
+	PreparedWithViewSince time.Time
 	// WithoutExactSummary keeps only rows whose session lacks a complete
 	// projection without a legacy deferred marker. Current projections include
 	// future accepted events and create all their buckets; BuiltAt gates their use.
@@ -124,7 +130,7 @@ func pageRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 		})
 	}
 	if q.hasCursor() {
-		kept := rows[:0:0]
+		kept := rows[:0]
 		for _, row := range rows {
 			if rowMatchesCursor(row, q) {
 				kept = append(kept, row)
@@ -351,11 +357,11 @@ func (q RecordQuery) projectMetadata(row Record) (Record, error) {
 	return row, nil
 }
 func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
-	if !includes(q.Owners, row.Owner) || !includes(q.IDs, row.ID) {
+	if !includes(q.Owners, row.Owner) || !includes(q.IDs, row.ID) || q.RecordIDDigest != "" && hash(row.ID) != q.RecordIDDigest {
 		return false, nil
 	}
 	// 预热排除只对分享记录有意义：其它类型与 SQL 的 1=0 一样一行都不返回。
-	if q.ExcludePreparedShares && row.Kind != "share" {
+	if (q.ExcludePreparedShares || !q.PreparedWithViewSince.IsZero()) && row.Kind != "share" {
 		return false, nil
 	}
 	if q.ProjectDesigner > 0 {
@@ -528,13 +534,25 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			original = link["visitor_key"]
 		}
 	case "share":
-		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares || q.ExcludeVisitorKeys != nil {
+		if q.ShareScope != nil || q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares || !q.PreparedWithViewSince.IsZero() || q.ExcludeVisitorKeys != nil {
 			var sh Share
 			if json.Unmarshal(row.Payload, &sh) != nil {
 				return false, ErrUnavailable
 			}
+			if q.ShareScope != nil && !q.ShareScope.allowsShareOrganization(sh, row.At) {
+				return false, nil
+			}
 			if q.ExcludeHiddenShares && sh.HiddenFromMyShares {
 				return false, nil
+			}
+			if !q.PreparedWithViewSince.IsZero() {
+				if q.AtThrough.IsZero() || !sh.Prepared || row.Share == "" || q.VisitorKeys != nil && !includes(q.VisitorKeys, sh.Sharer) {
+					return false, nil
+				}
+				events, err := scopedRecords(r, "event", RecordQuery{Owners: []string{row.Owner}, Shares: []string{row.Share}, Types: []string{"page_view"}, AtFrom: q.PreparedWithViewSince, AtThrough: q.AtThrough, Limit: 1})
+				if err != nil || len(events) == 0 {
+					return false, err
+				}
 			}
 			if q.ExcludePreparedShares && sh.Prepared {
 				return false, nil

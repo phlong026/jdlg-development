@@ -38,6 +38,7 @@ type phase3MySQLLiveConfig struct {
 func TestPhase3MySQLLiveLifecycle(t *testing.T) {
 	db := openPhase3MySQLLiveDB(t)
 	defer db.Close()
+	preparePhase3WorkbenchMySQL(t, db)
 	applyPhase3MySQLMigrations(t, db)
 	cleanPhase3MySQLTenant(t, db)
 
@@ -404,7 +405,7 @@ func exerciseNativeReferenceHandoffMySQL(t *testing.T, ctx context.Context, db *
 	svc.IsContentOperator = func(_ context.Context, actor int64, owner string) (bool, error) {
 		return actor == scope.Actor && scope.Allows(owner), nil
 	}
-	draft, err := svc.SaveContent(ctx, scope, "", tracking.Draft{Title: "数据库交接验证", Body: "独立两端访问事实", BodyFormat: "plain", Owner: scope.Owners[0], Rights: "own"})
+	draft, err := svc.SaveContent(ctx, scope, "", tracking.Draft{ContentOrigin: tracking.ContentOriginPlatform, Title: "数据库交接验证", Body: "独立两端访问事实", BodyFormat: "plain", Owner: scope.Owners[0], Rights: "own"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -843,10 +844,11 @@ func exercisePhase3ShareNoticeLifecycle(t *testing.T, ctx context.Context, db *s
 		t.Fatalf("published media not readable through tracking authorization: %v", err)
 	}
 
-	sharer, err := svc.Enter(ctx, tracking.EntryInput{
+	profile := tracking.MiniprogramProfileAccess{Complete: true}
+	sharer, err := svc.EnterMiniprogram(ctx, tracking.EntryInput{
 		Route: "pages/contentreader/contentreader", Content: content.ID, Version: content.Version,
-		Client: "actor-b-client-0001", Anonymous: "actor-b-anon-0001", Consent: "v1",
-	}, scope.Actor)
+		Client: "actor-b-client-0001", Consent: "v1",
+	}, scope.Actor, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -857,19 +859,24 @@ func exercisePhase3ShareNoticeLifecycle(t *testing.T, ctx context.Context, db *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	visitor, err := svc.Enter(ctx, tracking.EntryInput{
-		Route: "pages/contentreader/contentreader", Content: content.ID, Version: content.Version,
-		ShareToken: share["share_token"].(string), Client: "anonymous-client-0001", Anonymous: "anonymous-user-0001", Consent: "v1",
-	}, 0)
-	if err != nil || visitor.Attribution != "share" || visitor.Visitor != "a:anonymous-user-0001" {
-		t.Fatalf("anonymous attributed entry mismatch: %+v err=%v", visitor, err)
+	// Imported workbench material now requires an identified, complete profile.
+	visit := tracking.EntryInput{
+		Route: sharer.Route, Content: content.ID, Version: content.Version,
+		ShareToken: share["share_token"].(string), Client: "reader-client-0001", Consent: "v1",
+	}
+	if _, err := svc.EnterMiniprogram(ctx, visit, 0); err == nil {
+		t.Fatal("anonymous entry to workbench material should be rejected")
+	}
+	visitor, err := svc.EnterMiniprogram(ctx, visit, 301, profile)
+	if err != nil || visitor.Attribution != "share" || visitor.Visitor != "u:301" {
+		t.Fatalf("named visit attribution mismatch: visitor=%s err=%v", visitor.Visitor, err)
 	}
 	event := tracking.Event{
 		Schema: 1, ID: "mysql-live-page-view-0001", Type: "page_view", Session: visitor.Session,
 		View: "mysql-live-view-0001", Route: visitor.Route, Content: visitor.Content, Version: visitor.Version,
 		Share: visitor.Share, Occurred: svc.Now(), AppState: "foreground", PageState: "visible", Monotonic: 1000,
 	}
-	results, err := svc.Accept(ctx, visitor.Token, []tracking.Event{event, event})
+	results, err := svc.AcceptMiniprogram(ctx, visitor.Token, []tracking.Event{event, event}, 301, profile)
 	if err != nil || len(results) != 2 || results[0].Status != "accepted" || results[1].Status != "duplicate" {
 		t.Fatalf("page view acceptance mismatch: %+v err=%v", results, err)
 	}
@@ -927,10 +934,7 @@ func exercisePhase3ShareNoticeLifecycle(t *testing.T, ctx context.Context, db *s
 	if _, err = svc.ReadContent(ctx, content.ID, content.Version); err == nil {
 		t.Fatal("revoked content remained readable")
 	}
-	if _, err = svc.Enter(ctx, tracking.EntryInput{
-		Route: "pages/contentreader/contentreader", Content: content.ID, Version: content.Version,
-		ShareToken: share["share_token"].(string), Client: "late-client-0001", Anonymous: "late-anonymous-0001", Consent: "v1",
-	}, 0); err == nil {
+	if _, err = svc.EnterMiniprogram(ctx, visit, 301, profile); err == nil {
 		t.Fatal("revoked share still opened revoked content")
 	}
 }

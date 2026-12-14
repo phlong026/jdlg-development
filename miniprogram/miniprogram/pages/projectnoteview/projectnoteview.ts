@@ -1,7 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/phase3-api');
-const { sendRenderedShareView, cancelRenderedShareView } = require('../../utils/private-share-view');
+const { sendAccountShareView, cancelRenderedShareView } = require('../../utils/private-share-view');
 const { renderArticleDocument } = require('../../utils/article-document');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata } = require('../../utils/project-note-media');
 const { noteLayoutOf } = require('../../utils/project-note-layout');
@@ -184,7 +184,6 @@ Page({
     return this.data.view ? this.revalidateShared() : this.loadShared();
   },
   onHide() {
-    cancelRenderedShareView(this._namedViewAttempt);
     this.pauseRenderedVideos();
     this.stopReaderMedia();
     this._visible = false; this._epoch = (this._epoch || 0) + 1; this._openingImage = null; this.releaseLifecycleBusy();
@@ -193,7 +192,7 @@ Page({
     this.setData({ activityLoading: false, busy: false, likeBusy: false, composerKeyboardHeight: 0 });
     wx.hideShareMenu();
   },
-  onUnload() { this.unwatchNetwork(); cancelRenderedShareView(this._namedViewAttempt); this._namedViewAttempt = null; this.pauseRenderedVideos(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.releaseLifecycleBusy(); this.clearProtected(); },
+  onUnload() { this.unwatchNetwork(); this._namedViewAttempt = null; this.pauseRenderedVideos(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.releaseLifecycleBusy(); this.clearProtected(); },
   pauseRenderedVideos() {
     if (typeof wx.createVideoContext !== 'function') return;
     const version = this.data.view && this.data.view.version;
@@ -204,6 +203,17 @@ Page({
   },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._accountToken === String(wx.getStorageSync('token') || ''); },
   namedViewAttempt(view, epoch) {
+    if (this._memberProjectID) {
+      const userID = currentAccountID(), versionID = this._memberVersionID;
+      if (!this.current(epoch) || !this._accessVerified || !this._accountToken || !Number.isSafeInteger(userID) || userID <= 0 ||
+          !versionID || view?.project?.project_id !== this._memberProjectID || view?.version?.version_id !== versionID ||
+          Number(view.project.designer_id) === userID) return null;
+      const signature = ['member', this._accountToken, userID, this._memberProjectID, versionID].join('\n');
+      if (this._namedViewAttempt?.signature !== signature) {
+        this._namedViewAttempt = { signature, projectID: this._memberProjectID, eventID: viewEventID(), versionID, userID };
+      }
+      return this._namedViewAttempt;
+    }
     if (!this.current(epoch) || this._memberProjectID || !this._shareToken || !view || !view.share || !view.version || designerPreview(view)) return null;
     const identity = this.__privateNoteIdentity;
     const user = wx.getStorageSync('userInfo') || {};
@@ -219,10 +229,12 @@ Page({
   },
   reportNamedView(epoch, view) {
     const attempt = this.namedViewAttempt(view, epoch);
-    if (!attempt) return;
-    return sendRenderedShareView(attempt,
-      () => this.namedViewAttempt(this.data.view, epoch) === attempt,
-      id => api.viewSharedProjectNote(this._shareToken, id, attempt.versionID, attempt.userID));
+    if (!attempt || this.namedViewAttempt(this.data.view, epoch) !== attempt) return;
+    const shareToken = this._shareToken;
+    return sendAccountShareView(attempt, wx, this._accountToken, attempt.userID,
+      (id, displayedAt) => attempt.projectID
+        ? require('../../utils/project-member-api').view(attempt.projectID, attempt.versionID, id, attempt.userID, displayedAt)
+        : api.viewSharedProjectNote(shareToken, id, attempt.versionID, attempt.userID, displayedAt));
   },
   // 操作权限与阅读权限不同；素材缺失或无权确认时，先重验方案再决定是否清空。
   async readerFailure(error, fallback) {
@@ -270,6 +282,7 @@ Page({
     }
   },
   openMemberVersion(event) {
+    this._namedViewAttempt = null;
     this._memberVersionID = String(event.currentTarget.dataset.id || '');
     return this.loadShared();
   },

@@ -32,9 +32,9 @@ function getSharedProjectPackage(token) {
 function getSharedProjectPackageVersion(token, versionID) {
   return api.request(sharedPath(token, '/versions/' + pathID(versionID)));
 }
-function viewSharedProjectPackage(token, versionID, eventID) {
+function viewSharedProjectPackage(token, versionID, eventID, actorID, displayedAt) {
   const suffix = versionID ? '/versions/' + pathID(versionID) : '';
-  return api.request(sharedPath(token, suffix + '/views'), 'POST', { event_id: eventID, profile_confirmed: true });
+  return api.request(sharedPath(token, suffix + '/views'), 'POST', { event_id: eventID, actor_id: actorID, displayed_at: displayedAt, profile_confirmed: true });
 }
 async function getSharedProjectPackageMediaPlayback(token, versionID, mediaID) {
   const playback = await api.request(sharedPath(token, '/versions/' + pathID(versionID) + '/media/' + pathID(mediaID) + '/playback'), 'POST', {});

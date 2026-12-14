@@ -420,6 +420,13 @@ const invitationLabel = item => {
 };
 const statusLabels = { initial: '初步方案', revising: '修改中', confirmed: '已确认', archived: '已归档' };
 const managedShareStatusLabels = { active: '有效', revoked: '已撤销', expired: '已过期' };
+const feedbackRoles = { confirmer: '指定确认人', member: '项目成员', link_visitor: '持链接访客', designer: '项目设计师' };
+function feedbackLabel(item) {
+  const role = feedbackRoles[item.actor_role];
+  if (!role) return item.resolved ? '身份待核实 · 已处理' : '身份待核实';
+  const status = item.resolved ? '已处理' : item.needs_review ? '待核实' : '待处理';
+  return role + ' · ' + status;
+}
 const satisfactionLabels = { very_satisfied: '非常满意', needs_adjustment: '基本满意，需要调整', unsatisfied: '不太满意' };
 const localTime = raw => {
   const date = new Date(raw || '');
@@ -431,7 +438,7 @@ const projectForm = project => ({ name: project.name || '', location: project.lo
 const truncationText = flags => Object.keys(flags || {}).some(key => flags[key]) ? '部分历史记录超过50条，当前仅显示最近50条。' : '';
 
 Page({
-  data: Object.assign({ historyTypes: [{ key: 'versions', label: '方案版本' }, { key: 'notes', label: '笔记草稿' }, { key: 'feedbacks', label: '业主意见' }, { key: 'resolutions', label: '处理记录' }, { key: 'confirmations', label: '业主确认' }], loading: true, busy: false, error: '', notice: '', loginRequired: false, accessRecheckRequired: false, mediaUploadFailures: [], mediaFailureSummary: '', mediaRetryLabel: '' }, blankProtected(), galleryStrip.data),
+  data: Object.assign({ historyTypes: [{ key: 'versions', label: '方案版本' }, { key: 'notes', label: '笔记草稿' }, { key: 'feedbacks', label: '项目反馈' }, { key: 'resolutions', label: '处理记录' }, { key: 'confirmations', label: '业主确认' }], loading: true, busy: false, error: '', notice: '', loginRequired: false, accessRecheckRequired: false, mediaUploadFailures: [], mediaFailureSummary: '', mediaRetryLabel: '' }, blankProtected(), galleryStrip.data),
   ...galleryStrip.methods,
   onLoad(options) {
     wx.hideShareMenu(); this._visible = true; this._unloaded = false;
@@ -2319,7 +2326,7 @@ Page({
     const targetID = version && version.version_id || requested;
     const sections = { ...result, ...activity.sections };
     const replies = new Map((sections.resolutions || []).map(item => [item.feedback_id, item.reply || '']));
-    const feedbacks = targetID ? (sections.feedbacks || []).filter(item => item.version_id === targetID).map(item => Object.assign({}, item, { satisfaction_label: satisfactionLabels[item.satisfaction] || '', resolution_reply: item.reply || replies.get(item.feedback_id) || '', created_at: localTime(item.created_at) })) : [];
+    const feedbacks = targetID ? (sections.feedbacks || []).filter(item => item.version_id === targetID).map(item => Object.assign({}, item, { feedback_label: feedbackLabel(item), satisfaction_label: satisfactionLabels[item.satisfaction] || '', resolution_reply: item.reply || replies.get(item.feedback_id) || '', created_at: localTime(item.created_at) })) : [];
     const selectedFeedback = feedbacks.find(item => item.feedback_id === this._targetFeedbackID) || null;
     let share = targetID && result.active_share && result.active_share.version_id === targetID ? result.active_share : targetID ? shares.find(item => !item.revoked && item.version_id === targetID) || null : null;
     if (share && this._issuedShare && this._issuedShare.share_token && share.share_id === this._issuedShare.share_id) share = Object.assign({}, share, { share_token: this._issuedShare.share_token });
@@ -2423,7 +2430,7 @@ Page({
       if (!current()) return;
       const items = (result.items || []).map((item, index) => Object.assign({}, item, {
         key: item.resolution_id || item.confirmation_id || item.feedback_id || item.version_id || item.note_id || String(index),
-        displayTitle: item.title || (type === 'feedbacks' ? satisfactionLabels[item.satisfaction] || '业主意见' : type === 'resolutions' ? '设计师处理' : '业主确认'),
+        displayTitle: item.title || (type === 'feedbacks' ? [feedbackLabel(item), satisfactionLabels[item.satisfaction]].filter(Boolean).join(' · ') : type === 'resolutions' ? '设计师处理' : '业主确认'),
         displayText: item.text || item.reply || (item.revision ? 'V' + item.revision : '已确认此方案版本'),
         displayTime: localTime(item.frozen_at || item.resolved_at || item.confirmed_at || item.updated_at || item.created_at),
       }));
@@ -3163,13 +3170,13 @@ Page({
       if (!this.current(epoch)) return;
       this._selectedNoteID = copy.note_id; this._newNote = false; this._selectedVersionID = '';
       this.setData({ busy: false });
-      await this.refreshProject('已复制保存过的笔记内容；副本不含历史分享、业主反馈或确认记录。');
+      await this.refreshProject('已复制保存过的笔记内容。副本不含历史分享、项目反馈或确认记录。');
     } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '笔记复制失败' }); }
   },
   async deleteProjectNote(target, fromList, launched) {
     const note = target && target.note_id ? target : this.data.note; if (!note || this.data.busy || this.data.historyMode) return;
     const epoch = launched ? launched.epoch : this._epoch, token = launched ? launched.token : this._token;
-    const confirmed = await new Promise(resolve => wx.showModal({ title: '删除这条草稿？', content: '删除后将从草稿列表移除。已冻结版本、业主反馈和现有分享仍保留；需要停止分享时请另行撤回。', confirmText: '删除草稿', confirmColor: '#a33b31', success: result => resolve(result.confirm === true), fail: () => resolve(false) }));
+    const confirmed = await new Promise(resolve => wx.showModal({ title: '删除这条草稿？', content: '删除后将从草稿列表移除。已冻结版本、项目反馈和现有分享仍保留。需要停止分享时请另行撤回。', confirmText: '删除草稿', confirmColor: '#a33b31', success: result => resolve(result.confirm === true), fail: () => resolve(false) }));
     const current = fromList ? this.data.notes.find(item => item.note_id === note.note_id) : this.data.note;
     if (!confirmed || !this.current(epoch) || this._token !== token || !current || current.note_id !== note.note_id || Number(current.revision) !== Number(note.revision)) return;
     this.setData({ busy: true, error: '', notice: '' });

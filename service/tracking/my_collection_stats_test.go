@@ -15,6 +15,8 @@ func TestMyCollectionStatsCountDirectoryAndFixedChildrenOncePerVisitor(t *testin
 func checkMyCollectionStatsByPublication(t *testing.T, chapters bool) {
 	t.Helper()
 	s, scope, first, second, _, v1 := publishedCollectionFixture(t)
+	s.ResolveCollectionDiscoveryOrganization = func(context.Context, int64) (int64, error) { return 1, nil }
+	scope.OrganizationID = 1
 	ctx := context.Background()
 	var v2 PublishedProjectCollection
 	if chapters {

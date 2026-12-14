@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"service/model"
@@ -27,28 +28,48 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
 	if db == nil || tenant == "" {
 		return scope, tracking.ErrUnavailable
 	}
-	if err := requireMiniWorkbenchAuthorization(ctx, db, actor); err != nil {
-		return scope, err
+	authorization, err := model.ResolveWorkbenchAuthorization(ctx, tracking.SourceReadDB(ctx, db), actor, time.Now())
+	if err != nil {
+		return scope, tracking.ErrUnavailable
 	}
+	if !authorization.Allowed || authorization.OrganizationID <= 0 {
+		return scope, &tracking.Error{Status: 403, Message: authorization.Message}
+	}
+	scope.OrganizationID = authorization.OrganizationID
 	// The owner belongs to the material, not necessarily its sharer. Owners also
 	// lists materials this actor only distributed, which stay limited to visits
 	// through the actor's own shares. ContentOwners is narrower: the actor's own
 	// owner plus explicit view grants, whose customer visits may be read however
 	// they arrived. borrowed marks an owner found through the share records.
+	// Member timestamps are DATETIME(3) written with CURRENT_TIMESTAMP.
+	// Convert them in the database session to epoch ms. Tracking rows instead
+	// store UTC wall time, independent of the driver's location.
 	sharer := "u:" + strconv.FormatInt(actor, 10)
-	rows, err := tracking.SourceReadDB(ctx, db).QueryContext(ctx, `SELECT t.owner_id, 0 AS borrowed FROM tracking_access t JOIN users u ON u.id=t.user_id
+	rows, err := tracking.SourceReadDB(ctx, db).QueryContext(ctx, `SELECT t.owner_id, 0 AS borrowed, FALSE AS moved, NULL AS since_ms FROM tracking_access t JOIN users u ON u.id=t.user_id
         WHERE t.user_id=? AND t.tenant_id=? AND t.enabled=TRUE AND t.can_view=TRUE AND u.user_type='miniprogram' AND COALESCE(u.status,'active')='active' AND COALESCE(u.merge_status,'normal')<>'merged_source'
         UNION
-        SELECT candidate.owner_id, 1 AS borrowed FROM users u CROSS JOIN (
-            SELECT CONCAT('designer-', ?) AS owner_id
-            UNION
-            SELECT r.owner_id FROM tracking_records r WHERE r.tenant_id=? AND r.kind='share'
+        SELECT candidate.owner_id, 1 AS borrowed, history.moved, history.since_ms FROM users u CROSS JOIN (
+            SELECT CONCAT('designer-', ?) AS owner_id, NULL AS issuer, NULL AS latest
+            UNION ALL
+            SELECT r.owner_id, JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.issuer_organization_id')) AS issuer,
+                MAX(r.occurred_at) AS latest FROM tracking_records r WHERE r.tenant_id=? AND r.kind='share'
                 AND (r.visitor_key=? OR (r.visitor_key='' AND JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.sharer_id'))=?))
+            GROUP BY r.owner_id, issuer
         ) candidate
+        CROSS JOIN (
+            SELECT EXISTS(SELECT 1 FROM workbench_organization_members previous
+                WHERE previous.user_id=wm.user_id AND previous.organization_id<>wm.organization_id) AS moved,
+                GREATEST(o.starts_at_ms, CAST(NULLIF(UNIX_TIMESTAMP(GREATEST(wm.created_at,wm.updated_at)),0)*1000 AS SIGNED)) AS since_ms
+            FROM workbench_organization_members wm JOIN workbench_organizations o ON o.id=wm.organization_id
+            WHERE wm.user_id=? AND wm.organization_id=? AND wm.enabled=TRUE AND o.enabled=TRUE
+        ) history
         WHERE u.id=? AND u.user_type='miniprogram' AND COALESCE(u.status,'active')='active' AND COALESCE(u.merge_status,'normal')<>'merged_source'
+            AND (candidate.owner_id=CONCAT('designer-',u.id) OR candidate.issuer=? OR
+                (candidate.issuer IS NULL AND NOT history.moved AND history.since_ms>0
+                 AND candidate.latest>=TIMESTAMPADD(MICROSECOND,history.since_ms*1000,'1970-01-01 00:00:00')))
             AND NOT EXISTS (SELECT 1 FROM tracking_access denied WHERE denied.user_id=u.id
                 AND denied.tenant_id=? AND denied.owner_id=candidate.owner_id
-                AND (denied.enabled=FALSE OR denied.can_view=FALSE))`, actor, tenant, actor, tenant, sharer, sharer, actor, tenant)
+                AND (denied.enabled=FALSE OR denied.can_view=FALSE))`, actor, tenant, actor, tenant, sharer, sharer, actor, scope.OrganizationID, actor, strconv.FormatInt(scope.OrganizationID, 10), tenant)
 	if err != nil {
 		return scope, tracking.ErrUnavailable
 	}
@@ -57,9 +78,14 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
 	seen, content := make(map[string]bool), make(map[string]bool)
 	for rows.Next() {
 		var owner string
-		var borrowed bool
-		if rows.Scan(&owner, &borrowed) != nil {
+		var borrowed, moved bool
+		var since sql.NullInt64
+		if rows.Scan(&owner, &borrowed, &moved, &since) != nil {
 			return scope, tracking.ErrUnavailable
+		}
+		scope.MultipleOrganizations = scope.MultipleOrganizations || moved
+		if since.Valid && since.Int64 > 0 {
+			scope.LegacyShareSince = time.UnixMilli(since.Int64).UTC()
 		}
 		if owner == "" {
 			continue
@@ -88,6 +114,22 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
 	return scope, nil
 }
 
+func myVisitListHandler(svc *tracking.Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		filter, err := trackingFilter(c)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		current := c.MustGet("tracking.my.scope").(tracking.Scope)
+		filter.RecentOnly = c.Query("preview") == "1"
+		filter.ReadPage = c.Query("read_page") == "1"
+		filter.ReadSummary = c.Query("read_summary") == "1"
+		out, err := svc.MyVisitFeed(c.Request.Context(), current, current.Actor, filter)
+		trackingResponse(c, out, err)
+	}
+}
+
 // registerTrackingMyRoutes is intentionally separate from the shared tracking
 // route registration. The leader can attach it after constructing svc:
 // registerTrackingMyRoutes(pub, svc, users, codes).
@@ -99,16 +141,7 @@ func registerTrackingMyRoutes(pub *gin.RouterGroup, svc *tracking.Service, users
 	// 发布时在服务器 .env 配置 TRACKING_MY_CUSTOMER_VIEW_ENABLED=true 开启。
 	if os.Getenv("TRACKING_MY_CUSTOMER_VIEW_ENABLED") == "true" {
 		visits := pub.Group("/my-visits", TokenAuthRequired(codes), MiniprogramBannedBlock(users), miniTrackingMyScopeMiddleware(users.DB, svc.Config.Tenant))
-		visits.GET("", func(c *gin.Context) {
-			filter, err := trackingFilter(c)
-			if err != nil {
-				trackingResponse(c, nil, err)
-				return
-			}
-			current := c.MustGet("tracking.my.scope").(tracking.Scope)
-			out, err := svc.MyVisitFeed(c.Request.Context(), current, current.Actor, filter)
-			trackingResponse(c, out, err)
-		})
+		visits.GET("", myVisitListHandler(svc))
 		visitors := pub.Group("/my-visitors", TokenAuthRequired(codes), MiniprogramBannedBlock(users), miniTrackingMyScopeMiddleware(users.DB, svc.Config.Tenant))
 		visitors.GET("", func(c *gin.Context) {
 			filter, err := trackingFilter(c)

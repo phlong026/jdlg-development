@@ -54,7 +54,7 @@ func (c designerScopeConn) QueryContext(_ context.Context, query string, args []
 	query = strings.Join(strings.Fields(query), " ")
 	actor := args[0].Value.(int64)
 	account := c.state.accounts[actor]
-	if strings.Contains(query, "workbench_organization_members") {
+	if strings.Contains(query, "workbench_organization_members") && !strings.Contains(query, "tracking_access") {
 		if len(args) != 1 || strings.Contains(query, "certification_applications") {
 			return nil, errors.New("license must bind current user and have no certification fallback")
 		}
@@ -76,7 +76,7 @@ func (c designerScopeConn) QueryContext(_ context.Context, query string, args []
 				return nil, fmt.Errorf("missing self-share boundary: %s", predicate)
 			}
 		}
-		if len(args) != 8 || args[2].Value != args[0].Value || args[6].Value != args[0].Value || args[3].Value != args[1].Value || args[7].Value != args[1].Value || args[4].Value != fmt.Sprintf("u:%d", actor) || args[5].Value != args[4].Value {
+		if len(args) != 11 || args[2].Value != args[0].Value || args[6].Value != args[0].Value || args[7].Value != int64(1) || args[8].Value != actor || args[9].Value != "1" || args[3].Value != args[1].Value || args[10].Value != args[1].Value || args[4].Value != fmt.Sprintf("u:%d", actor) || args[5].Value != args[4].Value {
 			return nil, errors.New("incorrect actor/tenant binding")
 		}
 	} else if len(args) != 4 || args[2].Value != args[0].Value || args[3].Value != args[1].Value {
@@ -133,13 +133,15 @@ type myScopeOwnerRows struct {
 	index  int
 }
 
-func (r *myScopeOwnerRows) Columns() []string { return []string{"owner_id", "borrowed"} }
-func (r *myScopeOwnerRows) Close() error      { return nil }
+func (r *myScopeOwnerRows) Columns() []string {
+	return []string{"owner_id", "borrowed", "moved", "since_ms"}
+}
+func (r *myScopeOwnerRows) Close() error { return nil }
 func (r *myScopeOwnerRows) Next(dest []driver.Value) error {
 	if r.index >= len(r.values) {
 		return io.EOF
 	}
-	dest[0], dest[1] = r.values[r.index].owner, r.values[r.index].borrowed
+	dest[0], dest[1], dest[2], dest[3] = r.values[r.index].owner, r.values[r.index].borrowed, false, time.Now().Add(-24*time.Hour).UnixMilli()
 	r.index++
 	return nil
 }

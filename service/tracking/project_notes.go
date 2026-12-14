@@ -260,6 +260,9 @@ type ProjectNoteLikeState struct {
 }
 
 type ProjectNoteFeedback struct {
+	// Captured at submission. Never infer a historic role from today's membership.
+	ActorRole    string    `json:"actor_role,omitempty"`
+	NeedsReview  bool      `json:"needs_review,omitempty"`
 	ID           string    `json:"feedback_id"`
 	ProjectID    string    `json:"project_id"`
 	VersionID    string    `json:"version_id"`
@@ -459,17 +462,27 @@ func projectNoteVersionDrivesStatus(r Repository, project ProjectNoteProject, ve
 }
 
 func projectNoteLoadMember(r Repository, projectID string, actor int64) (ProjectNoteMember, error) {
-	member, err := decode[ProjectNoteMember](r, projectNoteMemberKind, projectNoteMemberID(projectID, actor))
+	member, _, err := projectNoteMemberGrant(r, projectID, actor)
+	return member, err
+}
+
+// The row timestamp follows re-invitations. JoinedAt preserves the first join.
+func projectNoteMemberGrant(r Repository, projectID string, actor int64) (ProjectNoteMember, time.Time, error) {
+	row, err := r.Get(projectNoteMemberKind, projectNoteMemberID(projectID, actor))
 	if errors.Is(err, ErrNotFound) {
-		return ProjectNoteMember{}, fail(403, "仅受邀账号可访问")
+		return ProjectNoteMember{}, time.Time{}, fail(403, "仅受邀账号可访问")
 	}
 	if err != nil {
-		return ProjectNoteMember{}, err
+		return ProjectNoteMember{}, time.Time{}, err
+	}
+	var member ProjectNoteMember
+	if err = json.Unmarshal(row.Payload, &member); err != nil {
+		return ProjectNoteMember{}, time.Time{}, err
 	}
 	if member.ProjectID != projectID || member.ActorID != actor || !member.Active {
-		return ProjectNoteMember{}, fail(403, "仅受邀账号可访问")
+		return ProjectNoteMember{}, time.Time{}, fail(403, "仅受邀账号可访问")
 	}
-	return member, nil
+	return member, row.At, nil
 }
 
 func (s *Service) projectNoteManaged(r Repository, scope Scope, projectID string) (ProjectNoteProject, error) {
@@ -488,18 +501,18 @@ func projectNoteRequired[T any](r Repository, kind, id, message string) (T, erro
 	return value, err
 }
 
-func (s *Service) projectNoteReadAccess(ctx context.Context, r Repository, project ProjectNoteProject, actor int64) error {
+func (s *Service) projectNoteReadAccess(ctx context.Context, r Repository, project ProjectNoteProject, actor int64) (time.Time, error) {
 	if actor <= 0 {
-		return fail(401, "请先登录")
+		return time.Time{}, fail(401, "请先登录")
 	}
 	if err := s.projectNoteGrant(ctx, r, project); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if actor == project.DesignerID {
-		return nil
+		return project.CreatedAt, nil
 	}
-	_, err := projectNoteLoadMember(r, project.ID, actor)
-	return err
+	_, since, err := projectNoteMemberGrant(r, project.ID, actor)
+	return since, err
 }
 
 func projectNoteValidArea(area float64) bool {
@@ -1596,7 +1609,7 @@ func (s *Service) ProjectNoteReadShare(ctx context.Context, token string, actor 
 			if json.Unmarshal(row.Payload, &feedback) != nil || feedback.VersionID != view.Version.ID {
 				return ErrUnavailable
 			}
-			view.Feedbacks = append(view.Feedbacks, feedback)
+			view.Feedbacks = append(view.Feedbacks, feedback.forReader())
 		}
 		rows, err = pageRecords(r, projectNoteFeedbackResolutionKind, RecordQuery{Content: view.Version.ID, Descending: true, Limit: 51})
 		if err != nil {
@@ -2075,7 +2088,7 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(ctx c
 			if old.Text != text || old.Satisfaction != satisfaction || old.VersionID != view.Version.ID || (storedShare.Live && old.OperationID != operation.OperationID) {
 				return fail(409, "反馈幂等标识已用于其他内容")
 			}
-			out = old
+			out = old.forReader()
 			return nil
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
@@ -2085,37 +2098,7 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(ctx c
 		}
 		now := s.Now().UTC()
 		out = ProjectNoteFeedback{ID: id, ProjectID: view.Project.ID, VersionID: view.Version.ID, ShareID: view.Share.ID, ActorID: actor, OperationID: operation.OperationID, Text: text, Satisfaction: satisfaction, CreatedAt: now}
-		if err = r.Insert(projectNoteRecord(projectNoteFeedbackKind, id, view.Project.Owner, now, out, projectNoteActorKey(actor), view.Project.ID, view.Version.ID, view.Share.ID)); err != nil {
-			return err
-		}
-		if satisfaction == ProjectNoteSatisfactionNeedsAdjustment || satisfaction == ProjectNoteSatisfactionUnsatisfied {
-			current, drivesStatus, statusErr := projectNoteVersionDrivesStatus(r, view.Project, view.Version.ID)
-			if statusErr != nil {
-				return statusErr
-			}
-			if drivesStatus {
-				view.Project.CurrentVersionID = current.ID
-				view.Project.Status = ProjectNoteProjectStatusRevising
-				view.Project.Revision++
-				view.Project.UpdatedAt = now
-				if err = r.Put(projectNoteRecord(projectNoteProjectKind, view.Project.ID, view.Project.Owner, now, view.Project, projectNoteActorKey(view.Project.DesignerID), "", view.Project.ID, "")); err != nil {
-					return err
-				}
-			}
-		}
-		if actor == view.Project.DesignerID || !s.Config.Enabled {
-			return nil
-		}
-		notice := NoticeEvent{ID: projectNoteFeedbackNoticeID(out.ID), Kind: ProjectNoteFeedbackNoticeKind, Owner: view.Project.Owner, RecipientID: view.Project.DesignerID, VisitorKey: projectNoteActorKey(actor), ShareID: view.Share.ID, ProjectID: view.Project.ID, ContentID: view.Version.ID, Route: ProjectNoteNoticeRoute, OccurredAt: now}
-		noticeRow := record("notice_event", notice.ID, notice.Owner, now, notice)
-		noticeRow.Visitor, noticeRow.Content, noticeRow.Share = notice.VisitorKey, notice.ContentID, notice.ShareID
-		if err = r.Insert(noticeRow); err != nil {
-			return err
-		}
-		if s.OnNoticeEvent != nil {
-			return s.OnNoticeEvent(sourceReadContext(ctx, r), notice)
-		}
-		return nil
+		return s.saveProjectFeedback(ctx, r, view.Project, out)
 	}
 	if s.ModerateComment != nil {
 		if err := s.readTransaction(ctx, func(r Repository) error { return apply(r, false) }); err != nil || out.ID != "" {
@@ -2328,7 +2311,7 @@ func (s *Service) ProjectNoteConfirmShareWithVersionAndIdentity(ctx context.Cont
 				return storedErr
 			}
 			out = stored.ProjectNoteConfirmation
-			return s.projectNoteMarkCurrentVersionConfirmed(r, view.Project, view.Version.ID, s.Now().UTC())
+			return nil // Replaying a receipt must not undo a later change request.
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
 		}

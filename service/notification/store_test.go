@@ -364,7 +364,7 @@ func TestProjectNoteFeedbackNoticeTargetsExactFeedbackWithoutExternalDelivery(t 
 	}
 	notice := noticeFromEvent(event)
 	wantRoute := "pages/projectnotes/projectnotes?project_id=" + event.ProjectID
-	if notice.Route != wantRoute || notice.Kind != event.Kind || notice.Title != "项目收到业主反馈" {
+	if notice.Route != wantRoute || notice.Kind != event.Kind || notice.Title != "项目收到新反馈" {
 		t.Fatalf("notice = %#v", notice)
 	}
 	if notice.ID != event.ID || notice.ContentID != event.ContentID || len(notice.Route) > 128 {

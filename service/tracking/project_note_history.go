@@ -254,6 +254,9 @@ func (s *Service) ProjectNoteSharedHistory(ctx context.Context, token string, ac
 			return fail(409, "固定链接历史只能读取签发快照")
 		}
 		out, err = projectNoteHistoryPage(r, view.Project.ID, historyType, displayedVersionID, limit, cursor)
+		for i := range out.Feedbacks {
+			out.Feedbacks[i] = out.Feedbacks[i].forReader()
+		}
 		return err
 	})
 	return out, err
