@@ -35,7 +35,7 @@
           </view>
           <view class="account-divider"></view>
           <view class="account-stat" bindtap="goToWallet">
-            <text class="account-value">{{stonesDisplay || 0}}</text>
+            <text class="account-value">{{stonesDisplay}}</text>
             <text class="account-label">灵石余额</text>
           </view>
           <view class="account-divider"></view>

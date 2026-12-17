@@ -164,3 +164,82 @@ test('账号变更且新资料尚未保存时，我的页面不展示旧 token �
   assert.equal(page.data.userInfo, null);
   assert.equal(page.data.userProfile.nickname, '');
 });
+
+function walletPage() {
+  const harness = loadPage('my');
+  const { page, storage } = harness;
+  storage.userInfo.token = storage.token;
+  for (const name of ['initDeviceId', 'resetShareMaterials', 'hideShareMaterials', 'loadWorkbenchAccess',
+    'loadShareVisitAccess', 'loadTaskHistory', 'loadUserProfile', 'loadCertificationStatus']) {
+    page[name] = () => {};
+  }
+  return harness;
+}
+
+function balanceResponse(request, stones) {
+  assert.ok(request.url.endsWith('/user/stones'));
+  request.success({ statusCode: 200, data: { code: 0, data: { stones } } });
+}
+
+test('我的：首次显示只读一次；一分钟内从充值返回仍刷新余额，真实 0 可见', async () => {
+  const { page, requests } = walletPage();
+  page.onLoad();
+  page.onShow();
+  assert.equal(requests.length, 1);
+  balanceResponse(requests[0], 0);
+  await Promise.resolve();
+  assert.equal(page.data.stonesDisplay, '0');
+  page.onHide();
+  page.onShow();
+  assert.equal(requests.length, 2);
+  balanceResponse(requests[1], 90);
+  await Promise.resolve();
+  assert.equal(page.data.stonesDisplay, '90');
+});
+
+test('我的：网络异常或余额字段不可用不能渲染为 0 或上次金额', async () => {
+  const { page, requests } = walletPage();
+  page.onShow();
+  balanceResponse(requests.at(-1), 100);
+  await Promise.resolve();
+  assert.equal(page.data.stonesDisplay, '100');
+  page.onShow();
+  requests.at(-1).fail({ errMsg: 'timeout' });
+  await Promise.resolve();
+  assert.equal(page.data.stonesDisplay, '未载入');
+  for (const invalid of [undefined, null, '', true, 1.1, Number.MAX_SAFE_INTEGER + 1]) {
+    page.onShow();
+    balanceResponse(requests.at(-1), invalid);
+    await Promise.resolve();
+    assert.equal(page.data.stonesDisplay, '未载入');
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../miniprogram/pages/my/my.wxml'), 'utf8'), /stonesDisplay\s*\|\|\s*0/);
+});
+
+test('我的：同账号乱序、切换账号以及卸载后的迟到应答不改可见余额', async () => {
+  const { page, requests, storage } = walletPage();
+  page.onShow();
+  page.onShow();
+  balanceResponse(requests[1], 123);
+  await Promise.resolve();
+  requests[0].fail({ errMsg: 'timeout' });
+  await Promise.resolve();
+  assert.equal(page.data.stonesDisplay, '123');
+  page.onShow();
+  storage.token = 'wx-b';
+  storage.userInfo = { token: 'wx-b', id: 22 };
+  page.onShow();
+  assert.notEqual(page.data.stonesDisplay, '123');
+  assert.equal(page.data.stones, null);
+  assert.equal(requests.at(-1).header.token, 'wx-b');
+  balanceResponse(requests.at(-1), 21);
+  balanceResponse(requests.at(-2), 45);
+  await Promise.resolve();
+  assert.equal(page.data.stonesDisplay, '21');
+  page.onShow();
+  page.onUnload();
+  const before = page.data.stonesDisplay;
+  balanceResponse(requests.at(-1), 66);
+  await Promise.resolve();
+  assert.equal(page.data.stonesDisplay, before);
+});
