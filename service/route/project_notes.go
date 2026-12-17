@@ -689,7 +689,7 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 		if identity != nil {
 			grant.OperationID = identity.OperationID
 		}
-		sharedVideoPlaybackResponse(c, grant)
+		sharedVideoPlaybackResponseWithFastStart(c, svc, grant)
 	})
 }
 
@@ -857,6 +857,9 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 	media, err := svc.ProjectNoteFinalizeMedia(c.Request.Context(), scope, projectID, mediaID, operation)
 	if err != nil {
 		// D26：完成失败同样保留 pending；用同一摘要重试上传会复用 operation 并完成收尾。
+	}
+	if err == nil && kind == "video" {
+		prepareFastStartVideo(svc.Config.Tenant, media.Asset, videoPath, videoSize, digestHex)
 	}
 	trackingResponse(c, media, err)
 }

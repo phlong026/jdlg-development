@@ -15,11 +15,12 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const untilReady = async (page, tries = 20) => { for (let i = 0; i < tries && !page.data.contentReady; i++) await settle(); };
 const direct = { content_id: 'content_one', content_version: '1', st: 'original_share' };
 
-function runtime({ failShares = false, failRequiredEventOnce = false, failRequiredEntryStatus = 0, failConfigUntilRecovery = false, initialToken = '', accepted = false, declined = false, deferScene = false, deferConfig = false, deferAccountEntry = false, deferReaderRender = false, profileGate = false, requiresLogin = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, team = false, contentStatus = () => 200 } = {}) {
+function runtime({ failShares = false, failRequiredEventOnce = false, failRequiredEntryStatus = 0, failConfigUntilRecovery = false, initialToken = '', accepted = false, declined = false, deferScene = false, deferConfig = false, deferAccountEntry = false, deferReaderRender = false, profileGate = false, requiresLogin = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, team = false, contentStatus = () => 200, readerConfirmation = null, deferReaderRead = false } = {}) {
   let pageDefinition, appDefinition, currentPage, networkListener, configRecovered = !failConfigUntilRecovery, mono = 1000, randomByte = 7;
   const storage = accepted ? { share_tracking_consent_v1: { version: 'v1' } } : {};
   if(initialToken){storage.token=initialToken;storage.userInfo={id:42,token:initialToken,nickname:'客户',avatar:'https://cdn.example/avatar.png'};}
-  const reads = [];
+  const reads = [], directReads = [], pendingReaderReads = [];
+  let profileReads = 0;
   const navigations = [], navigationRequests = [], favorites = [];
   const entries = [], events = [], eventRequests = [], shares = [], pendingScenes = [], pendingConfigs = [], pendingAccountEntries = [], pendingReaderRenders = [], modals = [], shownMenus = [];
   const configuration = { enabled: true, consent_version: 'v1', privacy_notice: notice };
@@ -47,7 +48,10 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
       request.success({ statusCode: 200, tempFilePath: 'wxfile://' + format + '.jpg' });
     } } : {}),
     request(request) {
-      if (request.url.endsWith('/api/v1/miniprogram/profile')) return request.success({ statusCode: 200, data: { code: 0, data: { id: 42, nickname: '客户', avatar: 'https://cdn.example/avatar.png' } } });
+      if (request.url.endsWith('/api/v1/miniprogram/profile')) {
+        profileReads++;
+        return request.success({ statusCode: 200, data: { code: 0, data: { id: 42, nickname: '客户', avatar: 'https://cdn.example/avatar.png' } } });
+      }
       const suffix = request.url.split('/api/v1/miniprogram/tracking')[1];
       if (suffix === '/config') {
         if (!configRecovered) return request.success({ statusCode: 503, data: { code: 503 } });
@@ -95,12 +99,16 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
       }
       if (suffix.includes('/interactions?')) return ok(request, {favorited: !!request.header.token && alreadyFavorite, favorite_count: alreadyFavorite ? 1 : 0, comments: []});
       if (suffix.startsWith('/contents/')) {
+        const [, contentID, version] = /^\/contents\/([^/]+)\/versions\/(\d+)$/.exec(suffix) || [];
+        if (contentID) directReads.push({ contentID, version: Number(version), token: request.header.token || '' });
         if (requiresLogin && !request.header.token) return request.success({ statusCode: 401, data: { code: 401, data: { requires_login: true } }, header: { 'X-Content-Requires-Login': '1' } });
         const status=contentStatus();
-        if(status!==200)return request.success({statusCode:status,data:{code:status}});
         const kind = presentation === 'gallery' ? 'image' : 'video';
         const media = presentation === 'article' ? [] : [{ kind, media_id: 'source_asset', url: 'https://media.example.test/work.' + (kind === 'image' ? 'jpg' : 'mp4') }];
-        return ok(request, { owner_id: 'owner-fixture', title: request.data.title || '可读内容', body: '可读正文', presentation, media, requires_login: requiresLogin });
+        const reply = () => status!==200 ? request.success({statusCode:status,data:{code:status}}) : ok(request, { owner_id: 'owner-fixture', title: request.data.title || '可读内容', body: '可读正文', presentation, media, requires_login: requiresLogin,
+          ...(readerConfirmation && contentID ? { content_id: contentID, version: Number(version), ...readerConfirmation } : {}) });
+        if (deferReaderRead && contentID) { pendingReaderReads.push(reply); return; }
+        return reply();
       }
       throw new Error('Unexpected request ' + suffix);
     }
@@ -175,7 +183,9 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
   };
   currentPage = page;
   return {
-    adapter, page, entries, events, eventRequests, shares, reads, storage, modals, pendingScenes, pendingConfigs, shownMenus, navigations, navigationRequests, favorites,
+    adapter, page, entries, events, eventRequests, shares, reads, storage, modals, pendingScenes, pendingConfigs, shownMenus, navigations, navigationRequests, favorites, directReads,
+    profileReads: () => profileReads,
+    releaseReaderRead() { assert.ok(pendingReaderReads.length, 'a reader GET is in flight'); pendingReaderReads.shift()(); },
     advance(ms) { mono += ms; },
     releaseAccountEntry(overrides) { assert.ok(pendingAccountEntries.length, 'the original signed /entry is in flight'); pendingAccountEntries.shift()(overrides); },
     finishReaderRender() { assert.ok(pendingReaderRenders.length, 'the reader render callback is pending'); pendingReaderRenders.shift()(); },
@@ -258,6 +268,117 @@ for (const incoming of [
   assert.equal(t.entries[0].share_token, 'original_share');
   assert.equal(t.entries[0].handoff_token, 'existing-handoff');
   assert.equal(t.entries[0].collection_id, incoming.name === 'direct' ? undefined : 'collection_one');
+  assert.equal(t.views().length, 1);
+});
+
+const confirmedRead = { protected_reader_access_confirmed: true, protected_reader_account_id: 42 };
+
+for (const declined of [false, true]) test('one confirmed reader GET preserves original attribution with optional analytics ' + (declined ? 'off' : 'on'), async () => {
+  const t = runtime({ accepted: !declined, declined, initialToken: 'reader-account', profileGate: true, requiresLogin: true, readerConfirmation: confirmedRead });
+  const incoming = { ...direct, ht: 'original-handoff' };
+  // Fast asynchronous response may arrive before native onReady.
+  t.page.onLoad(incoming); t.page.onShow();
+  await untilReady(t.page); await settle();
+  t.page.onReady(); await settle();
+  assert.equal(t.page.data.contentReady, true);
+  assert.equal(t.profileReads(), 0, 'do not recheck an identity the current content response already confirmed');
+  assert.deepEqual(t.directReads, [{ contentID: 'content_one', version: 1, token: 'reader-account' }]);
+  assert.equal(t.page.data.content.protected_reader_account_id, undefined, 'viewer proof is not presentation data');
+  assert.equal(t.navigationRequests.length, 0);
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.entries[0].share_token, 'original_share');
+  assert.equal(t.entries[0].handoff_token, 'original-handoff');
+  assert.equal(t.entries[0].request_account, 'reader-account');
+  assert.equal(t.views().length, 1);
+});
+
+test('confirmed reader preserves resume checks and clears revoked content', async () => {
+  let status = 200;
+  const t = runtime({ accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true, readerConfirmation: confirmedRead, contentStatus: () => status });
+  await t.mount(direct); await untilReady(t.page); await settle();
+  assert.equal(t.profileReads(), 0);
+  t.hide(); status = 404;
+  await t.show(); await settle();
+  assert.equal(t.profileReads(), 1, 'resume still uses the protected profile gate');
+  assert.equal(t.directReads.length, 2, 'resume revalidates the fixed version');
+  assert.equal(t.page.data.contentReady, false);
+  assert.equal(t.page.data.content, null);
+  assert.equal(t.views().length, 1);
+});
+
+test('a confirmed reader response falls back to the server profile when its local identity has no account ID', async () => {
+  const t = runtime({ accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true, readerConfirmation: confirmedRead });
+  delete t.storage.userInfo.id;
+  await t.mount(direct); await untilReady(t.page); await settle();
+  assert.equal(t.profileReads(), 1);
+  assert.equal(t.directReads.length, 2);
+  assert.equal(t.page.data.contentReady, true);
+  assert.equal(t.entries[0].share_token, 'original_share');
+  assert.equal(t.views().length, 1);
+});
+
+test('a reader never displays or attributes a proof for another version or account', async t => {
+  for (const proof of [{ ...confirmedRead, version: 2 }, { ...confirmedRead, protected_reader_account_id: 9 }]) await t.test(JSON.stringify(proof), async () => {
+    const state = runtime({ accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true, readerConfirmation: proof });
+    await state.mount(direct); await settle(); await settle();
+    assert.equal(state.page.data.contentReady, false);
+    assert.equal(state.page.data.content, null);
+    assert.equal(state.entries.length, 0);
+    assert.equal(state.views().length, 0);
+  });
+});
+
+test('a late confirmed read cannot reopen content after switch or hide', async t => {
+  for (const stop of ['switch', 'hide']) await t.test(stop, async () => {
+    const state = runtime({ accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true, readerConfirmation: confirmedRead, deferReaderRead: true });
+    await state.mount(direct);
+    if (stop === 'switch') state.storage.token = 'new-account'; else state.hide();
+    state.releaseReaderRead(); await settle();
+    assert.equal(state.page.data.contentReady, false);
+    assert.equal(state.entries.length, 0);
+    assert.equal(state.profileReads(), 0);
+  });
+});
+
+test('a protected note is cleared if the account changes before its render callback', async () => {
+  const t = runtime({ accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true, readerConfirmation: confirmedRead, deferReaderRender: true, presentation: 'gallery' });
+  await t.mount(direct);
+  assert.equal(t.page.data.contentReady, true);
+  assert.equal(t.page.data.media.length, 1);
+  t.storage.token = 'new-account';
+  t.storage.userInfo = { id: 9, token: 'new-account', nickname: '另一位客户', avatar: 'https://cdn.example/avatar.png' };
+  t.finishReaderRender(); await settle();
+  assert.equal(t.page.data.contentReady, false);
+  assert.equal(t.page.data.content, null);
+  assert.equal(t.page.data.presentationView, null);
+  assert.equal(t.page.data.articleBlocks.length, 0);
+  assert.equal(t.page.data.media.length, 0);
+  assert.match(t.page.data.error, /账号已切换/);
+  assert.equal(t.profileReads(), 0);
+  assert.equal(t.entries.length, 0);
+  assert.equal(t.views().length, 0);
+});
+
+for (const staleStatus of [200, 401, 503]) test(`an old account's delayed refresh (${staleStatus}) clears its note without resetting the new account's gate`, async () => {
+  let status = 200;
+  const t = runtime({ accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true, readerConfirmation: confirmedRead, deferReaderRead: true, contentStatus: () => status });
+  await t.mount(direct);
+  t.releaseReaderRead(); await untilReady(t.page); await settle();
+  assert.equal(t.page.data.contentReady, true);
+  assert.equal(t.views().length, 1);
+  const ordinaryProfileReads = t.profileReads();
+  status = staleStatus;
+  const refresh = t.page.loadContent(); await settle();
+  assert.equal(t.page.data.contentReady, true, 'same-account refresh should retain the readable note');
+  t.storage.token = 'new-account';
+  t.storage.userInfo = { id: 9, token: 'new-account', nickname: '另一位客户', avatar: 'https://cdn.example/avatar.png' };
+  t.releaseReaderRead(); await refresh; await settle();
+  assert.equal(t.page.data.contentReady, false);
+  assert.equal(t.page.data.content, null);
+  assert.equal(t.page.data.presentationView, null);
+  assert.match(t.page.data.error, /账号已切换/);
+  assert.equal(t.profileReads(), ordinaryProfileReads);
+  assert.equal(t.navigationRequests.length, 0);
   assert.equal(t.views().length, 1);
 });
 

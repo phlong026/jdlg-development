@@ -490,6 +490,7 @@ func finalizeVideoUpload(ctx context.Context, svc *tracking.Service, scope track
 	if err = saveVideoUpload(root, session); err != nil {
 		return tracking.Asset{}, err
 	}
+	prepareFastStartVideo(svc.Config.Tenant, saved, combinedPath, session.Size, digest)
 	for part := range session.Parts {
 		index, _ := strconv.Atoi(part)
 		_ = os.Remove(videoUploadPartPath(dir, index))

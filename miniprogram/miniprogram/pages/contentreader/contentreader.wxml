@@ -105,7 +105,7 @@
      </swiper-item>
     </swiper>
     <text wx:if="{{view.media.length > 1}}" class="presentation-gallery-count">{{view.galleryIndex + 1}}/{{view.media.length}}</text>
-    <view wx:if="{{mediaErrors[view.media[view.galleryIndex].errorKey]}}" class="presentation-media-error presentation-gallery-error"><text>{{mediaErrors[view.media[view.galleryIndex].errorKey]}}</text><button data-media-id="{{view.media[view.galleryIndex].media_id}}" data-error-key="{{view.media[view.galleryIndex].errorKey}}" bindtap="retryMedia">重新加载</button></view>
+    <view wx:if="{{mediaErrors[view.media[view.galleryIndex].errorKey]}}" class="presentation-media-error presentation-gallery-error"><text>{{mediaErrors[view.media[view.galleryIndex].errorKey]}}</text><button data-media-id="{{view.media[view.galleryIndex].media_id}}" data-error-key="{{view.media[view.galleryIndex].errorKey}}" bindtap="retryMedia">重新加载</button><button wx:if="{{view.media[view.galleryIndex].reader_light_preview}}" data-media-id="{{view.media[view.galleryIndex].media_id}}" data-tracking="{{tracking}}" bindtap="openImage">打开后查看原图</button></view>
    </view>
    <view wx:if="{{view.galleryDots.length}}" class="presentation-gallery-dots" aria-hidden="{{true}}">
     <view wx:for="{{view.galleryDots}}" wx:for-item="dot" wx:key="*this" class="presentation-gallery-dot {{view.galleryIndex === dot ? 'is-current' : ''}}" />
@@ -167,7 +167,7 @@
       <article-video-player wx:elif="{{item.inlineArticle}}" id="{{item.domId}}" asset="{{item}}" autoplay="{{!!item.playback_source && videoStarted[item.playerKey]}}" data-media-id="{{item.media_id}}" data-player-key="{{item.playerKey}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
       <video wx:else id="{{item.domId}}" class="presentation-article-video" style="width:{{item.width}}px;height:{{item.height}}px" src="{{item.url}}" autoplay="{{!!item.playback_source && videoStarted[item.playerKey]}}" controls object-fit="contain" data-media-id="{{item.media_id}}" data-player-key="{{item.playerKey}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
       <text wx:if="{{item.caption}}" class="presentation-media-caption" selectable="{{true}}">{{item.caption}}</text>
-      <view wx:if="{{mediaErrors[item.errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[item.errorKey]}}</text><button data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" bindtap="retryMedia">重新加载</button></view>
+      <view wx:if="{{mediaErrors[item.errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[item.errorKey]}}</text><button data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" bindtap="retryMedia">重新加载</button><button wx:if="{{item.reader_light_preview}}" data-media-id="{{item.media_id}}" data-tracking="{{tracking}}" bindtap="openImage">打开后查看原图</button></view>
      </view>
     </block>
    </view>

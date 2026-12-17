@@ -147,37 +147,44 @@ func verifyPublicContentAccount(ctx context.Context, db *sql.DB, account int64) 
 }
 
 func requirePublicContentIdentity(c *gin.Context, content tracking.Content, access ...publicContentIdentityPolicy) bool {
+	_, allowed := checkPublicContentIdentity(c, content, access...)
+	return allowed
+}
+
+// checkPublicContentIdentity returns an actor only if the existing transport,
+// active-account and profile policies all verified this protected request.
+func checkPublicContentIdentity(c *gin.Context, content tracking.Content, access ...publicContentIdentityPolicy) (int64, bool) {
 	if !tracking.ContentRequiresLogin(content) {
-		return true
+		return 0, true
 	}
 	c.Header("X-Content-Requires-Login", "1")
 	c.Header("Cache-Control", "private,no-store")
 	if len(access) != 1 || access[0].auth == nil || access[0].load == nil {
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "用户身份暂时无法核验"})
-		return false
+		return 0, false
 	}
 	access[0].auth(c)
 	if c.IsAborted() {
-		return false
+		return 0, false
 	}
 	account := GetTokenUserID(c)
 	if account <= 0 {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未登录"})
-		return false
+		return 0, false
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
 	if access[0].verify != nil {
 		if err := access[0].verify(ctx, account); err != nil {
 			trackingResponse(c, nil, err)
-			return false
+			return 0, false
 		}
 	}
 	profile, err := access[0].load(ctx, account)
 	if err != nil {
 		log.Printf("[content-access] error reason=profile_read_failed error_type=%T", err)
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "用户资料暂时无法核验，请重试"})
-		return false
+		return 0, false
 	}
 	missing := miniprogramProfileMissingFields(profile)
 	if len(missing) > 0 {
@@ -186,9 +193,13 @@ func requirePublicContentIdentity(c *gin.Context, content tracking.Content, acce
 			"msg":  "请先补充头像和昵称",
 			"data": gin.H{"requires_login": true, "profile_required": true, "missing_fields": missing},
 		})
-		return false
+		return 0, false
 	}
-	return true
+	if access[0].verify == nil {
+		// Legacy callers may check the profile without proving the account is still active.
+		return 0, true
+	}
+	return account, true
 }
 
 func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver, access ...publicContentIdentityPolicy) {
@@ -201,9 +212,11 @@ func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Serv
 			trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "素材版本无效"})
 			return
 		}
-		content, err := svc.ReadContent(c.Request.Context(), c.Param("id"), version)
+		id := c.Param("id")
+		content, err := svc.ReadContent(c.Request.Context(), id, version)
 		if err == nil {
-			if !requirePublicContentIdentity(c, content, access...) {
+			readerID, allowed := checkPublicContentIdentity(c, content, access...)
+			if !allowed {
 				return
 			}
 			content, err = presentContentAuthor(c.Request.Context(), content, profiles)
@@ -215,9 +228,27 @@ func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Serv
 				}, nil)
 				return
 			}
+			if err == nil && readerID > 0 && content.RequiresLogin && content.ID == id && content.Version == version {
+				// This is an assertion about the current response only, not a
+				// credential for a future content, media or tracking request.
+				imageID, videoID := readerPreviewSelection(content)
+				miniprogramArticleLayoutResponse(c, publicProtectedReaderContent{
+					Content: content, ProtectedReaderAccessConfirmed: true, ProtectedReaderAccountID: readerID,
+					ReaderPreviewMediaID: imageID, ReaderPosterVideoID: videoID,
+				}, nil)
+				return
+			}
 		}
 		miniprogramArticleLayoutResponse(c, content, err)
 	})
+}
+
+type publicProtectedReaderContent struct {
+	tracking.Content
+	ProtectedReaderAccessConfirmed bool   `json:"protected_reader_access_confirmed"`
+	ProtectedReaderAccountID       int64  `json:"protected_reader_account_id"`
+	ReaderPreviewMediaID           string `json:"reader_preview_media_id,omitempty"`
+	ReaderPosterVideoID            string `json:"reader_poster_video_id,omitempty"`
 }
 
 type publicDocumentContent struct {
