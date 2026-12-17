@@ -1,7 +1,14 @@
 package route
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"image"
+	"image/png"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -198,6 +205,7 @@ func TestProjectNoteRouteRegistrationIncludesIndependentPackageRecipientRoot(t *
 		"GET /api/v1/miniprogram/project-packages/shared/:token",
 		"POST /api/v1/miniprogram/project-packages/shared/:token/views",
 		"GET /api/v1/miniprogram/project-packages/shared/:token/versions/:version",
+		"GET /api/v1/miniprogram/project-packages/shared/:token/versions/:version/media/:media/reader-preview",
 		"POST /api/v1/miniprogram/project-packages/shared/:token/versions/:version/views",
 		"POST /api/v1/miniprogram/project-packages/shared/:token/versions/:version/media/:id/playback",
 		"GET /api/v1/shared-video/:ticket",
@@ -205,5 +213,129 @@ func TestProjectNoteRouteRegistrationIncludesIndependentPackageRecipientRoot(t *
 		if !routes[want] {
 			t.Fatalf("missing registered package route %s", want)
 		}
+	}
+}
+
+func TestProjectPackageReaderPreviewOnlyReadsPreparedPrivateImage(t *testing.T) {
+	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
+	registerProjectPackageTestHandlers(router, svc, scope, actor)
+	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
+	originals := &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	previews := &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	svc.MediaObjects, svc.CoverObjects = originals, previews
+	const projects = "/api/v1/miniprogram/project-notes/projects"
+	projectRec := projectNoteRequest(t, router, http.MethodPost, projects, map[string]any{"name": "合成交付项目", "owner_id": "owner-a"})
+	if projectRec.Code != http.StatusOK {
+		t.Fatalf("create project status=%d: %s", projectRec.Code, projectRec.Body)
+	}
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectRec)
+	if added := projectNoteRequest(t, router, http.MethodPost, projects+"/"+project.ID+"/members/101", nil); added.Code != http.StatusOK {
+		t.Fatalf("add invited actor status=%d: %s", added.Code, added.Body)
+	}
+	asset := tracking.Asset{
+		ID: strings.Repeat("1d", 16), Kind: "image", MIME: "image/png", Width: 1200, Height: 900,
+		URL: projects + "/" + project.ID + "/media/" + strings.Repeat("1d", 16),
+	}
+	var original bytes.Buffer
+	if err := png.Encode(&original, image.NewRGBA(image.Rect(0, 0, 1200, 900))); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(original.Bytes())
+	op, _, err := svc.ProjectNotePrepareMedia(t.Context(), *scope, project.ID, asset, hex.EncodeToString(digest[:]), "upload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := originals.Put(t.Context(), svc.Config.Tenant, asset.ID, original.Bytes(), asset.MIME); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ProjectNoteFinalizeMedia(t.Context(), *scope, project.ID, asset.ID, op); err != nil {
+		t.Fatal(err)
+	}
+	noteRec := projectNoteRequest(t, router, http.MethodPost, projects+"/"+project.ID+"/notes", map[string]any{
+		"title": "交付首版", "body": "固定正文", "body_format": "plain", "media_ids": []string{asset.ID},
+	})
+	if noteRec.Code != http.StatusOK {
+		t.Fatalf("create package fixture note status=%d: %s", noteRec.Code, noteRec.Body)
+	}
+	note := projectNoteData[tracking.ProjectNote](t, noteRec)
+	versionRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/notes/"+note.ID+"/versions", map[string]any{"expected_revision": note.Revision})
+	if versionRec.Code != http.StatusOK {
+		t.Fatalf("freeze package fixture status=%d: %s", versionRec.Code, versionRec.Body)
+	}
+	version := projectNoteData[tracking.ProjectNoteVersion](t, versionRec)
+	delivery := createProjectPackage(t, router, project, version)
+	root := "/api/v1/miniprogram/project-packages/shared/" + delivery.Token + "/versions/"
+	uri := root + version.ID + "/media/" + asset.ID
+	read := func(path string) *httptest.ResponseRecorder {
+		response := newMediaDeadlineRecorder()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.RemoteAddr = "192.0.2.201:57000"
+		router.ServeHTTP(response, request)
+		return response.ResponseRecorder
+	}
+	*actor = 101
+	missing := read(uri + "/reader-preview")
+	if missing.Code != http.StatusNoContent || missing.Body.Len() != 0 || missing.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("authorized preview cache miss: status=%d bytes=%d", missing.Code, missing.Body.Len())
+	}
+	if reads, writes := previewStoreCount(previews); reads != 1 || writes != 0 {
+		t.Fatalf("cache-miss visit must not warm the cache: reads=%d writes=%d", reads, writes)
+	}
+
+	key := readerPreviewKey(svc, uploadedProjectThumbSpec, asset.ID)
+	small, err := buildReaderPreview(original.Bytes(), uploadedProjectThumbSpec)
+	if err != nil || len(small.data) > 96<<10 {
+		t.Fatalf("fixture thumbnail not prepared, mime=%s size=%d err=%v", small.mime, len(small.data), err)
+	}
+	if err = previews.Put(t.Context(), svc.Config.Tenant, key, small.data, small.mime); err != nil {
+		t.Fatal(err)
+	}
+	ready := read(uri + "/reader-preview")
+	if ready.Code != http.StatusOK || !bytes.Equal(ready.Body.Bytes(), small.data) || ready.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("prepared first screen status=%d bytes=%d", ready.Code, ready.Body.Len())
+	}
+	gets, puts := previewStoreCount(previews)
+	for _, tc := range []struct {
+		actor int64
+		path  string
+		want  int
+	}{
+		{0, uri + "/reader-preview", http.StatusUnauthorized},
+		{102, uri + "/reader-preview", http.StatusForbidden},
+		{101, root + "unshared-version/media/" + asset.ID + "/reader-preview", http.StatusNotFound},
+		{101, root + version.ID + "/media/unshared-material/reader-preview", http.StatusNotFound},
+	} {
+		*actor = tc.actor
+		got := read(tc.path)
+		if got.Code != tc.want || bytes.Equal(got.Body.Bytes(), small.data) {
+			t.Fatalf("out-of-scope preview status=%d want=%d", got.Code, tc.want)
+		}
+	}
+	if after, afterPuts := previewStoreCount(previews); after != gets || afterPuts != puts {
+		t.Fatalf("denied or wrong fixed version probed private cache: %d/%d -> %d/%d", gets, puts, after, afterPuts)
+	}
+	if sourceReads, sourceWrites := previewStoreCount(originals); sourceReads != 0 || sourceWrites != 1 {
+		t.Fatalf("read-only previews touched originals read=%d write=%d", sourceReads, sourceWrites)
+	}
+	full := read(uri)
+	if full.Code != http.StatusOK || !bytes.Equal(full.Body.Bytes(), original.Bytes()) {
+		t.Fatalf("explicit raw image changed: status=%d bytes=%d", full.Code, full.Body.Len())
+	}
+	rangeRequest := httptest.NewRequest(http.MethodGet, uri, nil)
+	rangeRequest.Header.Set("Range", "bytes=0-31")
+	rangeRequest.RemoteAddr = "192.0.2.201:57000"
+	ranged := newMediaDeadlineRecorder()
+	router.ServeHTTP(ranged, rangeRequest)
+	if ranged.Code != http.StatusPartialContent || !bytes.Equal(ranged.Body.Bytes(), original.Bytes()[:32]) {
+		t.Fatalf("explicit protected raw range changed: status=%d bytes=%d", ranged.Code, ranged.Body.Len())
+	}
+	if result := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/package-deliveries/"+delivery.ID+"/revoke", nil); result.Code != http.StatusOK {
+		t.Fatalf("fixture revocation status=%d: %s", result.Code, result.Body)
+	}
+	if result := read(uri + "/reader-preview"); result.Code != http.StatusNotFound || bytes.Equal(result.Body.Bytes(), small.data) {
+		t.Fatalf("revocation served thumbnail status=%d", result.Code)
+	}
+	if after, _ := previewStoreCount(previews); after != gets {
+		t.Fatalf("revoked lookup touched cover store: %d -> %d", gets, after)
 	}
 }

@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const root = path.join(__dirname, '../miniprogram');
 
-function loadAPI() {
+function loadAPI(fileReply = { statusCode: 200, tempFilePath: '/tmp/package-media' }) {
   const calls = [];
   const base = {
     ORIGIN: 'https://api.example.test',
@@ -17,7 +17,7 @@ function loadAPI() {
   };
   const source = fs.readFileSync(path.join(root, 'utils/project-packages-api.ts'), 'utf8');
   const module = { exports: {} };
-  const wx = { downloadFile(options) { calls.push({ kind: 'download', options }); options.success({ statusCode: 200, tempFilePath: '/tmp/package-media' }); } };
+  const wx = { downloadFile(options) { calls.push({ kind: 'download', options }); options.success(fileReply); } };
   vm.runInNewContext(source, { module, exports: module.exports, wx, require(id) { if (id === './phase3-api') return base; throw new Error(id); }, Promise, Error, Object, String, Number, Date, encodeURIComponent });
   return { api: module.exports, calls };
 }
@@ -67,4 +67,18 @@ test('directory and version visits send independent events without acknowledging
     ['POST', '/api/v1/miniprogram/project-packages/shared/a%2Fb/views', { event_id: 'directory-event', profile_confirmed: true }],
     ['POST', '/api/v1/miniprogram/project-packages/shared/a%2Fb/versions/v%2F2/views', { event_id: 'version-event', profile_confirmed: true }],
   ]);
+});
+
+test('first-screen package download uses only the separately signed small path', async () => {
+  const path = '/api/v1/miniprogram/project-packages/shared/a%2Fb/versions/v%2F2/media/m%2F1/reader-preview';
+  for (const statusCode of [200, 204, 403, 404]) {
+    const { api, calls } = loadAPI({ statusCode, tempFilePath: '/tmp/delivered-thumb' });
+    const preview = api.downloadSharedProjectPackageMediaPreview('a/b', 'v/2', 'm/1');
+    if (statusCode >= 400) await assert.rejects(preview, { statusCode });
+    else assert.equal(await preview, statusCode === 200 ? '/tmp/delivered-thumb' : '');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.header.signedPath, path);
+    assert.equal(calls[0].options.url, 'https://api.example.test' + path);
+    assert.equal(calls[0].options.timeout, 2200);
+  }
 });

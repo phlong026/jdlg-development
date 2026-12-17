@@ -65,10 +65,26 @@ function downloadSharedProjectPackageMedia(token, versionID, mediaID) {
   }));
 }
 
+
+function downloadSharedProjectPackageMediaPreview(token, versionID, mediaID) {
+  // Deliberately distinct from the raw path: older backends must not respond with
+  // the original file when they don't recognise the private small variant.
+  const route = sharedPath(token, '/versions/' + pathID(versionID) + '/media/' + pathID(mediaID) + '/reader-preview');
+  return new Promise((resolve, reject) => wx.downloadFile({
+    url: api.ORIGIN + route, header: api.authHeaders(route, {}), timeout: 2200,
+    success(response) {
+      if (response.statusCode === 204) resolve('');
+      else if (response.statusCode === 200 && response.tempFilePath) resolve(response.tempFilePath);
+      else reject(Object.assign(new Error('私密小图暂不可用'), { statusCode: response.statusCode }));
+    },
+    fail() { reject(new Error('私密小图暂不可用')); },
+  }));
+}
+
 module.exports = {
   MANAGE, SHARED, mutationKey: api.mutationKey,
   getProjectPackageProject, saveProjectPackageDraft, previewProjectPackage, publishProjectPackage,
   revokeProjectPackageDelivery, getProjectPackageHistory,
-  getSharedProjectPackage, getSharedProjectPackageVersion, viewSharedProjectPackage, downloadSharedProjectPackageMedia, getSharedProjectPackageMediaPlayback,
+  getSharedProjectPackage, getSharedProjectPackageVersion, viewSharedProjectPackage, downloadSharedProjectPackageMedia, downloadSharedProjectPackageMediaPreview, getSharedProjectPackageMediaPlayback,
   addSharedProjectPackageFeedback, confirmSharedProjectPackageVersion, acknowledgeSharedProjectPackage,
 };

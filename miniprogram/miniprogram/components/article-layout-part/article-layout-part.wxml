@@ -29,7 +29,7 @@
             <image
               wx:elif="{{segment.url}}"
               class="article-background__overlay article-background__foreground-image"
-              style="{{segment.style}}" src="{{segment.url}}" mode="widthFix"
+              style="{{segment.style}}{{packagePreview ? ';height:' + segment.height + 'px' : ''}}" src="{{segment.url}}" mode="{{packagePreview ? 'aspectFit' : 'widthFix'}}"
               data-media-id="{{segment.media_id}}" data-layout-generation="{{layoutGeneration}}"
               aria-label="{{segment.alt}}" bindtap="onForegroundTap" bindlongpress="onForegroundLongPress"
             />
@@ -39,7 +39,7 @@
               style="{{segment.style}};min-height:{{segment.height}}px"
               data-media-id="{{segment.media_id}}" data-layout-generation="{{layoutGeneration}}"
               bindtap="onForegroundTap" bindlongpress="onForegroundLongPress"
-            ><text>图片准备中…</text></view>
+            ><text>{{packagePreview ? '查看原图' : '图片准备中…'}}</text></view>
           </block>
         </block>
         <rich-text

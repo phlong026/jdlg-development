@@ -1,11 +1,14 @@
 package route
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"service/contentstorage"
 	"service/tracking"
 )
 
@@ -110,6 +113,37 @@ func registerProjectPackageHandlers(manage, shared *gin.RouterGroup, svc *tracki
 			return
 		}
 		serveContentMediaBytes(c, svc, asset)
+	})
+	shared.GET("/shared/:token/versions/:version/media/:media/reader-preview", func(c *gin.Context) {
+		asset, err := svc.ProjectPackageReadVersionMedia(c.Request.Context(), c.Param("token"), actor(c), c.Param("version"), c.Param("media"))
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		c.Header("Cache-Control", "private, no-store")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Content-Security-Policy", "default-src 'none'")
+		// Only reuse the exact private upload-time derivative. No visit reads
+		// or decodes the original, or starts a warm-up on the receipt path.
+		if !eligibleUploadedImage(asset) || svc.CoverObjects == nil {
+			c.Status(http.StatusNoContent)
+			return
+		}
+		if claimContentMediaRead(c, asset.ID) == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), uploadedImageLookupBudget)
+		defer cancel()
+		spec := uploadedProjectThumbSpec
+		preview, err := readReaderPreviewCache(ctx, svc, readerPreviewKey(svc, spec, asset.ID), spec)
+		switch {
+		case errors.Is(err, contentstorage.ErrNotFound):
+			c.Status(http.StatusNoContent)
+		case err != nil:
+			c.Status(http.StatusServiceUnavailable)
+		default:
+			c.Data(http.StatusOK, preview.mime, preview.data)
+		}
 	})
 	shared.POST("/shared/:token/versions/:version/media/:id/playback", func(c *gin.Context) {
 		asset, err := svc.ProjectPackageReadVersionMedia(c.Request.Context(), c.Param("token"), actor(c), c.Param("version"), c.Param("id"))
