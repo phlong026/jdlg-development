@@ -1,7 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/phase3-api');
-const { visitorPresentation } = require('./visitor-presentation');
+const { visitorPresentation, visitDuration, visitEnvironmentNote } = require('./visitor-presentation');
 function routeValue(value) { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 const COLLECTION_READER = 'pages/collectionreader/collectionreader';
@@ -32,13 +32,6 @@ function displayVisitTime(value) {
   const beijing = new Date(date.getTime() + 8 * 3600000);
   const two = number => String(number).padStart(2, '0');
   return two(beijing.getUTCMonth() + 1) + '-' + two(beijing.getUTCDate()) + ' ' + two(beijing.getUTCHours()) + ':' + two(beijing.getUTCMinutes());
-}
-function formatDuration(ms) {
-  const total = Math.round(Number(ms || 0) / 1000);
-  if (total <= 0) return '0秒';
-  const minutes = Math.floor(total / 60), seconds = total % 60;
-  if (minutes <= 0) return seconds + '秒';
-  return minutes + '分' + (seconds ? seconds + '秒' : '');
 }
 function displayChannel(value) {
   if (value === 'app_message') return '微信好友';
@@ -115,6 +108,7 @@ function compactTime(value) {
 
 Page({
   data: {
+    visitEnvironmentNote: visitEnvironmentNote(wx), eventsTruncated: false,
     authorization: null, authorizationLoading: true, authorizationError: '',
     activeTab: 'customers', navigationTitle: '客户意向', contentFilter: '', contentVersion: 0, contentRoute: '', contentTitle: '', materialSummary: null,
     shareWindowCursor: '', shareWindowNext: '', shareWindowIndex: 0,
@@ -398,7 +392,7 @@ Page({
   },
   clearShareWindow() {
     this._shareWindows = ['']; this._windowAsOf = '';
-    this.setData({ shareWindowCursor: '', shareWindowIndex: 0, shareWindowNext: '' });
+    this.setData({ shareWindowCursor: '', shareWindowIndex: 0, shareWindowNext: '', eventsTruncated: false });
   },
   acceptShareWindow(page) {
     this._windowAsOf = page.as_of || this._windowAsOf;
@@ -407,7 +401,7 @@ Page({
       this._shareWindows = this._shareWindows || [''];
       this._shareWindows[this.data.shareWindowIndex] = rebound;
     }
-    this.setData({ projectActivitiesTruncated: page.project_activities_truncated === true, shareWindowCursor: rebound || this.data.shareWindowCursor, shareWindowNext: page.share_window && page.share_window.next_cursor || '' });
+    this.setData({ eventsTruncated: page.events_truncated === true, projectActivitiesTruncated: page.project_activities_truncated === true, shareWindowCursor: rebound || this.data.shareWindowCursor, shareWindowNext: page.share_window && page.share_window.next_cursor || '' });
   },
   nextShareWindow() {
     if (!this.data.shareWindowNext) return;
@@ -471,7 +465,7 @@ Page({
       const rows = (page.items || []).map(item => {
         const projectActivityCount = Number(item.project_activity_count || 0);
         const views = Number(item.page_views || 0);
-        const durationText = formatDuration(item.visible_ms);
+        const durationText = visitDuration(item.visible_ms, item.visible_ms_available);
         return {
           visitor_key: item.visitor_key,
           ...visitorPresentation(item),
@@ -520,7 +514,7 @@ Page({
       this.acceptShareWindow(page);
       const rows = (page.items || []).map(item => {
         const visitor = item.visitor || {}, intentLevel = visitor.intent && visitor.intent.level || '';
-        const watch = Number(item.video_watch_ms || 0), visible = Number(item.visible_ms || 0), progressAvailable = item.progress_available === true;
+        const watch = Number(item.video_watch_ms || 0), visible = visitDuration(item.visible_ms, item.visible_ms_available), progressAvailable = item.progress_available === true;
         const media = visitMedia(item.type, watch);
         const privateProjectView = item.kind === 'note_view' && !!item.project_id;
         return {
@@ -530,7 +524,7 @@ Page({
           is_private_project_view: privateProjectView,
           project_context_text: privateProjectView ? (item.project_name ? item.project_name + ' · 专属项目' : '专属项目') : '',
           private_view_text: privateProjectView ? (item.version_id ? '查看方案' + (Number(item.revision || 0) > 0 ? ' · V' + Number(item.revision) : '') : '查看资料目录') : '',
-          source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id), duration_short_text: privateProjectView ? '' : (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: privateProjectView ? '' : '累计' + Number(item.content_page_views || 1) + '次', duration_text: privateProjectView ? '' : watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
+          source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id), duration_short_text: privateProjectView ? '' : (watch > 0 ? '观看' : '停留') + (watch > 0 ? visitDuration(watch) : visible), views_short_text: privateProjectView ? '' : '累计' + Number(item.content_page_views || 1) + '次', duration_text: privateProjectView ? '' : watch > 0 ? '本次观看' + visitDuration(watch) : '本次停留' + visible,
           progress_text: progressAvailable ? '进度' + Math.min(100, Math.max(0, Number(item.progress_pct || 0))) + '%' : '', views_text: '累计浏览' + Number(item.content_page_views || 1) + '次',
           coverAsset: item.cover || null, cover: '', cover_error: false, content_type: item.type || '', media_kind: media.kind, media_icon: media.icon,
           content_id: item.content_id || '', content_version: Number(item.content_version || 0), route_key: item.route_key || '',

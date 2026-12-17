@@ -4,6 +4,8 @@
  <view class="page-body">
   <view wx:if="{{loading}}" class="state" role="status">正在加载访问统计…</view><view wx:elif="{{loginRequired}}" class="state"><text>请先登录后查看访问详情</text><button bindtap="goLogin">去登录</button></view><view wx:elif="{{denied}}" class="state"><text>该分享已无查看权限</text><button bindtap="retry">重新检查</button></view><view wx:elif="{{error}}" class="state"><text>{{error}}</text><button bindtap="retry">重试</button></view>
   <block wx:else>
+   <view wx:if="{{visitEnvironmentNote}}" class="material-context">{{visitEnvironmentNote}}</view>
+   <view wx:if="{{mode === 'customer' && eventsTruncated}}" class="material-context" role="status">已达统计上限，仅显示部分近期数据，请缩小时间范围核对。</view>
    <block wx:if="{{mode === 'customer'}}">
     <view class="customer-summary"><view class="customer-identity"><image wx:if="{{customerAvatar}}" class="customer-avatar" src="{{customerAvatar}}" mode="aspectFill" data-avatar="{{customerAvatar}}" binderror="customerAvatarLoadError" /><view wx:else class="customer-avatar avatar-fallback"><mini-icon name="user" size="64rpx" color="#8f7458" /></view><text class="page-title">{{visitor_name || title}}</text><text class="identity-label" bindtap="showCustomerIdentity" role="button">{{customerIdentityLabel}}</text></view><view wx:if="{{customerHasPublicViews}}" class="summary-metrics"><view><text>查看</text><text class="summary-value">{{customerViews}}次</text></view><view><text>内容</text><text class="summary-value">{{customerContents}}份</text></view><view><text>停留</text><text class="summary-value">{{customerDuration}}</text></view></view><text wx:elif="{{customerMetricsText}}" class="muted">{{customerMetricsText}}</text></view>
     <view wx:if="{{contactLabel}}" class="contact-status">{{contactLabel}}</view>
