@@ -41,7 +41,7 @@
               <text class="designer-home-link">查看主页 ›</text>
             </view>
           </view>
-          <view class="consult-button" bindtap="onConsultDesigner" data-user-id="{{item.designerUserId}}">咨询设计师</view>
+          <view class="consult-button" bindtap="onConsultDesigner" data-user-id="{{item.designerUserId}}">请平台对接</view>
         </view>
         <view class="work-toolbar"><text class="work-section-title">代表作品</text>
           <view class="work-sort"><text class="{{item.workSort === 'popular' ? 'selected' : ''}}" bindtap="onWorkSortTap" data-user-id="{{item.designerUserId}}" data-sort="popular">点赞最多</text><text class="{{item.workSort === 'latest' ? 'selected' : ''}}" bindtap="onWorkSortTap" data-user-id="{{item.designerUserId}}" data-sort="latest">最新发布</text></view>

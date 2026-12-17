@@ -120,6 +120,9 @@ func RegisterCustomerServiceRoutes(r *gin.RouterGroup, customerServiceModel *mod
 	var store customerLeadStore
 	if customerServiceModel != nil && customerServiceModel.DB != nil {
 		store = customerServiceModel
+		registerDesignerConsultation(r, func(ctx context.Context, id int64) (string, error) {
+			return lookupConsultationDesigner(ctx, customerServiceModel.DB, id)
+		}, customerServiceModel.CreateDesignerConsultation)
 	}
 	var confirmed consultationConfirmed
 	var validateContent publishedContentValidator
@@ -219,6 +222,10 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 		}
 		// 这些事件只由对应的服务端接口写入。客户端自报不仅会污染线索排序，
 		// 还可以绕过用户必须亲自选择的业务联系授权。
+		if model.ReservedDesignerConsultation(req.Source, req.SessionNo) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请通过设计师主页提交对接请求"})
+			return
+		}
 		eventType := strings.ToLower(strings.TrimSpace(req.EventType))
 		// Store canonical event identifiers; database collation must not turn a
 		// distinct client identifier into a server-recorded action.
@@ -294,6 +301,10 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 			}
 			if err := c.ShouldBindJSON(&req); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": FormatValidationError("参数错误: " + err.Error())})
+				return
+			}
+			if model.ReservedDesignerConsultation(req.Source, req.SessionNo) {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请通过设计师主页提交对接请求"})
 				return
 			}
 			source := strings.TrimSpace(req.Source)

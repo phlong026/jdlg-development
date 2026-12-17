@@ -36,7 +36,7 @@
               <text class="profile-action-button-text-secondary">{{favoriteLoading ? '处理中' : (isFavorited ? '已收藏' : '收藏')}}</text>
             </view>
             <view wx:if="{{!isSelfHomepage}}" class="profile-action-button profile-action-button-primary" bindtap="onConsultDesigner">
-              <text class="profile-action-button-text-primary">咨询设计师</text>
+              <text class="profile-action-button-text-primary">请平台对接</text>
             </view>
             <view wx:if="{{isSelfHomepage}}" class="profile-action-button profile-action-button-secondary" bindtap="onEditDesignerProfile">
               <text class="profile-action-button-text-secondary">编辑主页</text>
@@ -240,8 +240,8 @@
       <view class="contact-popup" catchtap="noop">
         <view class="popup-header">
           <view class="popup-header-main">
-            <text class="popup-title">咨询设计师</text>
-            <text class="popup-subtitle">选择更适合你的沟通方式，快速获得帮助</text>
+            <text class="popup-title">联系平台客服</text>
+            <text class="popup-subtitle">与客服沟通时，请说明想对接的设计师</text>
           </view>
           <view class="popup-close" bindtap="closeContactPopup">×</view>
         </view>

@@ -25,7 +25,7 @@ func TestMySQLContactReadinessUsesActiveAccountCurrentGrantAndLatestBinding(t *t
 		"CREATE TEMPORARY TABLE users (id BIGINT PRIMARY KEY, user_type VARCHAR(24), status VARCHAR(16))",
 		"CREATE TEMPORARY TABLE business_contact_consents (user_id BIGINT PRIMARY KEY, accepted TINYINT, revision BIGINT, purpose VARCHAR(96), consent_version VARCHAR(40))",
 		"CREATE TEMPORARY TABLE user_identities (id BIGINT PRIMARY KEY AUTO_INCREMENT, user_id BIGINT, identity_type VARCHAR(24), identity_key VARCHAR(40))",
-		"CREATE TEMPORARY TABLE customer_leads (id BIGINT PRIMARY KEY, user_id BIGINT, status VARCHAR(32), updated_at DATETIME, phone_source VARCHAR(32))",
+		"CREATE TEMPORARY TABLE customer_leads (id BIGINT PRIMARY KEY, user_id BIGINT, status VARCHAR(32), updated_at DATETIME, phone_source VARCHAR(32), source VARCHAR(64))",
 		"INSERT INTO users VALUES (41,'miniprogram','active'),(42,'miniprogram','banned')",
 		"INSERT INTO user_identities (user_id,identity_type,identity_key) VALUES (41,'phone','13800000000')",
 	} {
@@ -48,7 +48,7 @@ func TestMySQLContactReadinessUsesActiveAccountCurrentGrantAndLatestBinding(t *t
 	assertReady(true)
 	// The current consultation's online-only choice survives an older account grant.
 	// A closed lead does not prevent a future, independently authorized contact.
-	if _, err := db.Exec("INSERT INTO customer_leads VALUES (1,41,'new',NOW(),'online_only')"); err != nil {
+	if _, err := db.Exec("INSERT INTO customer_leads VALUES (1,41,'new',NOW(),'online_only','customer_service')"); err != nil {
 		t.Fatal(err)
 	}
 	assertReady(false)

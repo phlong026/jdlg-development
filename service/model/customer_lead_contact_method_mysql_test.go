@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"strings"
@@ -38,7 +39,7 @@ func newContactMethodFixture(t *testing.T) *CustomerServiceModel {
 		`CREATE TEMPORARY TABLE business_contact_consents (
 			user_id BIGINT PRIMARY KEY, accepted TINYINT, revision BIGINT, purpose VARCHAR(96), consent_version VARCHAR(40), updated_at DATETIME
 		) ENGINE=InnoDB`,
-		`CREATE TEMPORARY TABLE user_profiles (user_id BIGINT PRIMARY KEY, identity_type VARCHAR(64))`,
+		`CREATE TEMPORARY TABLE user_profiles (user_id BIGINT PRIMARY KEY, identity_type VARCHAR(64), designer_visible TINYINT NOT NULL DEFAULT 1)`,
 		`CREATE TEMPORARY TABLE user_identities (id BIGINT PRIMARY KEY AUTO_INCREMENT, user_id BIGINT, identity_type VARCHAR(24), identity_key VARCHAR(40))`,
 		`INSERT INTO user_identities (user_id,identity_type,identity_key) VALUES (41,'phone','13800000001')`,
 	} {
@@ -210,7 +211,7 @@ func TestMySQLConcurrentOnlineConsultationAndAutosaveShareOneOpenLead(t *testing
 		t.Fatal(err)
 	}
 	for _, query := range []string{
-		"CREATE TABLE user_profiles(user_id BIGINT PRIMARY KEY, identity_type VARCHAR(64)) ENGINE=InnoDB",
+		"CREATE TABLE user_profiles(user_id BIGINT PRIMARY KEY, identity_type VARCHAR(64), designer_visible TINYINT NOT NULL DEFAULT 1) ENGINE=InnoDB",
 		"CREATE TABLE user_identities(id BIGINT PRIMARY KEY AUTO_INCREMENT,user_id BIGINT,identity_type VARCHAR(24),identity_key VARCHAR(40)) ENGINE=InnoDB",
 		"INSERT INTO user_identities(user_id,identity_type,identity_key) VALUES(41,'phone','13800000001')",
 	} {
@@ -288,6 +289,36 @@ func TestMySQLConcurrentOnlineConsultationAndAutosaveShareOneOpenLead(t *testing
 	if err != nil || len(events) != n {
 		t.Fatalf("new consultation timeline events=%d, want %d, err=%v", len(events), n, err)
 	}
+	t.Run("concurrent platform retries submit one online request", func(t *testing.T) {
+		if _, err := db.Exec("CREATE TABLE users(id BIGINT PRIMARY KEY,user_type VARCHAR(24),status VARCHAR(16)) ENGINE=InnoDB"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO users VALUES(71,'miniprogram','active')"); err != nil {
+			t.Fatal(err)
+		}
+		retry := make(chan struct{})
+		for i := 0; i < n; i++ {
+			go func() {
+				<-retry
+				id, _, err := m.CreateDesignerConsultation(context.Background(), 41, 71, "设计师甲")
+				results <- result{id, err}
+			}()
+		}
+		close(retry)
+		var expected int64
+		for i := 0; i < n; i++ {
+			r := <-results
+			if r.err != nil || r.id == 0 || r.id == first || (expected != 0 && expected != r.id) {
+				t.Errorf("unexpected concurrent result: %+v", r)
+			}
+			expected = r.id
+		}
+		if err := db.QueryRow("SELECT COUNT(*) FROM customer_service_events WHERE lead_id=? AND event_type='lead_submit'", expected).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("submission count=%d err=%v", count, err)
+		}
+		assertLeadContact(t, db, expected, "online_only", "", "", 0)
+	})
+
 }
 
 func TestMySQLCustomerEventOwnership(t *testing.T) {
