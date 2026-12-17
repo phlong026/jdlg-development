@@ -1,6 +1,6 @@
 'use strict';
 const api = require('../../utils/phase3-api');
-const { visitorPresentation } = require('../sharevisits/visitor-presentation');
+const { visitorPresentation, visitDuration, visitEnvironmentNote } = require('../sharevisits/visitor-presentation');
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 function routeValue(value) { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }
 
@@ -10,7 +10,6 @@ function displayTime(value) {
   const two = number => String(number).padStart(2, '0');
   return date.getFullYear() + '-' + two(date.getMonth() + 1) + '-' + two(date.getDate()) + ' ' + two(date.getHours()) + ':' + two(date.getMinutes());
 }
-function duration(ms) { const seconds = Math.max(0, Math.round(Number(ms || 0) / 1000)); return seconds < 60 ? seconds + '秒' : Math.floor(seconds / 60) + '分' + (seconds % 60) + '秒'; }
 
 function compactTime(value) {
   const date = new Date(value), now = new Date();
@@ -33,7 +32,8 @@ function projectActivityPresentation(item) {
 }
 
 Page({
-  data: { mode: 'share', visitor: '', id: '', title: '分享访问详情', loading: true, loadingMore: false, error: '', denied: false, loginRequired: false, items: [], entries: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, intent_level: '', visitor_name: '', customerViews: 0, customerContents: 0, customerDuration: '0秒', customerHasPublicViews: false, customerMetricsText: '', canConvertLead: false, leadBusy: false, leadID: 0, leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], visibleProjectActivities: [], projectActivitiesExpanded: false, projectActivityCount: 0, contentTitle: '', customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [] },
+  data: {
+    visitEnvironmentNote: visitEnvironmentNote(wx), eventsTruncated: false, mode: 'share', visitor: '', id: '', title: '分享访问详情', loading: true, loadingMore: false, error: '', denied: false, loginRequired: false, items: [], entries: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, intent_level: '', visitor_name: '', customerViews: 0, customerContents: 0, customerDuration: '0秒', customerHasPublicViews: false, customerMetricsText: '', canConvertLead: false, leadBusy: false, leadID: 0, leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], visibleProjectActivities: [], projectActivitiesExpanded: false, projectActivityCount: 0, contentTitle: '', customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [] },
   onLoad(options) {
     const visitorKey = routeValue(options.visitor);
     const id = routeValue(options.id || options.share_id);
@@ -99,7 +99,7 @@ Page({
       if (!this.current(epoch)) return;
       const rows = (page.items || []).map(item => {
         const identity = visitorPresentation(item.visitor);
-        const decorated = { ...item, visitor_key: item.visitor && item.visitor.visitor_key || '', visitor_name: identity.nickname, avatar: identity.avatar, identity_label: identity.identity_label, first_visit_text: displayTime(item.first_visit), last_visit_text: displayTime(item.last_visit), visible_text: duration(item.visible_ms), expanded: false };
+        const decorated = { ...item, visitor_key: item.visitor && item.visitor.visitor_key || '', visitor_name: identity.nickname, avatar: identity.avatar, identity_label: identity.identity_label, first_visit_text: displayTime(item.first_visit), last_visit_text: displayTime(item.last_visit), visible_text: visitDuration(item.visible_ms, item.visible_ms_available), expanded: false };
         // B21: 从聚合数据推导简易时间线节点（首次→最近）；逐次明细需后端扩展。
         const sessions = Number(item.session_count || 0);
         if (sessions > 1 && item.first_visit && item.last_visit) {
@@ -139,8 +139,8 @@ Page({
         coverAsset: entry.status === 'published' && entry.cover?.kind === 'image' ? entry.cover : null, cover: '',
         is_video: entry.type === 'video' || Number(entry.video_watch_ms || 0) > 0,
         title: entry.title && !String(entry.title).startsWith('pages/') ? entry.title : '分享内容',
-        visible_text: duration(entry.visible_ms),
-        watch_text: duration(entry.video_watch_ms),
+        visible_text: visitDuration(entry.visible_ms, entry.visible_ms_available),
+        watch_text: visitDuration(entry.video_watch_ms, entry.video_watch_ms_available),
         progress: Number(entry.progress_pct || 0),
       })).map(entry => this.withEntryCover(entry));
       const info = detail.visitor || detail;
@@ -166,7 +166,7 @@ Page({
         visitor_name: identity.nickname,
         customerViews,
         customerContents: Number(detail.content_count || 0),
-        customerDuration: duration(detail.visible_ms || info.visible_ms || 0),
+        customerDuration: visitDuration(detail.visible_ms ?? info.visible_ms, detail.visible_ms_available ?? info.visible_ms_available),
         customerHasPublicViews: customerViews > 0,
         customerMetricsText: customerViews === 0 && projectActivities.length > 0 ? `${projectActivities.length}条项目动态` : '',
         canConvertLead: detail.can_convert_lead === true && !(detail.customer_handoff && detail.customer_handoff.converted),
@@ -177,6 +177,7 @@ Page({
         visibleProjectActivities: projectActivities.slice(0, 3),
         projectActivitiesExpanded: false,
         projectActivityCount: projectActivities.length,
+        eventsTruncated: detail.events_truncated === true,
         projectActivitiesTruncated: detail.project_activities_truncated === true,
         intent_level: info.intent && info.intent.level ? info.intent.level : this.data.intent_level,
         loading: false, loadingMore: false,
@@ -234,7 +235,9 @@ Page({
     const epoch = this._epoch;
     this.setData({ leadBusy: true });
     try {
-      const result = await api.convertMyVisitorToLead(this._visitor);
+      const result = await api.convertMyVisitorToLead(this._visitor, {
+        ...(this._entryFilters || {}), as_of: this.data.as_of || (this._entryFilters || {}).as_of,
+      });
       if (!this.current(epoch)) return;
       this.setData({ leadID: Number(result.lead_id || 0), leadConverted: result.converted === true || result.existed === true || Number(result.lead_id || 0) > 0, handoffText: '已提交，等待承接', conversionReason: '', canConvertLead: false });
       wx.showToast({ title: result.existed ? '已在线索中' : '已转为线索', icon: 'success' });

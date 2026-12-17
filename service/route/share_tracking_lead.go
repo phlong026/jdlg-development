@@ -186,6 +186,19 @@ func registerTrackingLeadRoutes(group *gin.RouterGroup, svc *tracking.Service, l
 	})
 }
 
+// Reuse only the detail window. Ownership is always resolved by the current
+// session; the UI cannot supply an owner, visitor override or page cursor.
+func myTrackingLeadFilter(c *gin.Context, visitor string) (tracking.Filter, error) {
+	q, err := trackingFilter(c)
+	if err != nil {
+		return tracking.Filter{}, err
+	}
+	return tracking.Filter{
+		Visitor: strings.TrimSpace(visitor), Limit: 100, ShareCursor: q.ShareCursor,
+		Start: q.Start, End: q.End, AsOf: q.AsOf, Content: q.Content, Route: q.Route, ContentVersion: q.ContentVersion,
+	}, nil
+}
+
 // registerTrackingMyLeadRoute exposes conversion only after MyVisitorEntries
 // proves the visitor belongs to the authenticated actor's own share graph.
 // It intentionally does not reuse the management visitor query.
@@ -207,7 +220,12 @@ func registerTrackingMyLeadRoute(pub *gin.RouterGroup, svc *tracking.Service, le
 			return
 		}
 		current := c.MustGet("tracking.my.scope").(tracking.Scope)
-		detail, err := svc.MyVisitorEntries(c.Request.Context(), current, current.Actor, tracking.Filter{Visitor: strings.TrimSpace(in.Visitor), Limit: 100})
+		filter, err := myTrackingLeadFilter(c, in.Visitor)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		detail, err := svc.MyVisitorEntries(c.Request.Context(), current, current.Actor, filter)
 		if err != nil {
 			trackingResponse(c, nil, err)
 			return
