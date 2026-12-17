@@ -210,6 +210,10 @@ func main() {
 	if err := userProfileModel.InitTable(); err != nil {
 		log.Fatalf("初始化 user_profiles 表失败: %v", err)
 	}
+	avatarReviewModel := &model.ProfileAvatarReviewModel{DB: db}
+	if err := avatarReviewModel.InitTable(); err != nil {
+		log.Fatalf("初始化 profile_avatar_reviews 表失败: %v", err)
+	}
 	// 10.6.1. 初始化用户身份凭证表（手机号、微信等）
 	userIdentityModel := model.NewUserIdentityModel(db)
 	if err := userIdentityModel.InitTable(); err != nil {
