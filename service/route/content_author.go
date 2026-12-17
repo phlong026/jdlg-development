@@ -234,7 +234,7 @@ func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Serv
 				imageID, videoID := readerPreviewSelection(content)
 				miniprogramArticleLayoutResponse(c, publicProtectedReaderContent{
 					Content: content, ProtectedReaderAccessConfirmed: true, ProtectedReaderAccountID: readerID,
-					ReaderPreviewMediaID: imageID, ReaderPosterVideoID: videoID,
+					ReaderPreviewMediaID: imageID, ReaderPosterVideoID: videoID, ReaderPosterPrebuilt: videoID != "",
 				}, nil)
 				return
 			}
@@ -249,6 +249,7 @@ type publicProtectedReaderContent struct {
 	ProtectedReaderAccountID       int64  `json:"protected_reader_account_id"`
 	ReaderPreviewMediaID           string `json:"reader_preview_media_id,omitempty"`
 	ReaderPosterVideoID            string `json:"reader_poster_video_id,omitempty"`
+	ReaderPosterPrebuilt           bool   `json:"reader_poster_prebuilt,omitempty"`
 }
 
 type publicDocumentContent struct {

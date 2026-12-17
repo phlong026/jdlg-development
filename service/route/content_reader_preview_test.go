@@ -776,3 +776,102 @@ func TestReaderPreviewForegroundJustBeforePublisherReusesOriginalForSeparateCrop
 		t.Fatal("expected independent crop lookups")
 	}
 }
+
+func TestUploadedVideoPosterReusesPrivateFrameWithoutOpeningOriginal(t *testing.T) {
+	w := newReaderPreviewTestWorld(t)
+	video := w.asset(t, "e", "video", "video/mp4", []byte("0123456789 placeholder mp4: no raw read during cover preparation"))
+	frame := image.NewRGBA(image.Rect(0, 0, 960, 540))
+	for y := 0; y < frame.Bounds().Dy(); y++ {
+		for x := 0; x < frame.Bounds().Dx(); x++ {
+			frame.SetRGBA(x, y, color.RGBA{R: uint8(x / 4), G: uint8(y / 3), B: 110, A: 255})
+		}
+	}
+	var raw bytes.Buffer
+	if err := jpeg.Encode(&raw, frame, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	content := w.publication(t, []tracking.Asset{video}, nil, "video")["content"].(tracking.Content)
+	view := w.get(fmt.Sprintf("/api/v1/miniprogram/tracking/contents/%s/versions/%d", content.ID, content.Version), "test-authorized-account", "41")
+	// Do not decode into the server's embedding type: Content.UnmarshalJSON
+	// would hide the sibling wire fields from this fixture.
+	var result struct {
+		Data struct {
+			Prebuilt bool   `json:"reader_poster_prebuilt"`
+			VideoID  string `json:"reader_poster_video_id"`
+			Account  int64  `json:"protected_reader_account_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(view.Body.Bytes(), &result); err != nil || view.Code != http.StatusOK ||
+		!result.Data.Prebuilt || result.Data.VideoID != video.ID || result.Data.Account != 41 {
+		t.Fatalf("first response did not advertise the authorized cache contract: status=%d err=%v", view.Code, err)
+	}
+	path := mediaTestSubPath(w.mediaURL(t, video), readerVideoPosterSuffix)
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+	path += separator + "prebuilt=1"
+	frameKey := persistedVideoCoverFrameKey(w.svc, video)
+	if err := w.cache.Put(ctx, w.scope.Tenant, frameKey, raw.Bytes(), "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
+	if miss := w.get(path); miss.Code != http.StatusNoContent || miss.Body.Len() != 0 {
+		t.Fatalf("cached source frame must not trigger a cold private render: status=%d", miss.Code)
+	}
+	if _, err := w.cache.Head(ctx, w.scope.Tenant, readerPreviewKey(w.svc, readerPosterSpec, video.ID)); err != contentstorage.ErrNotFound {
+		t.Fatalf("preview before producer warming: %v", err)
+	}
+	captures := 0
+	capture := func() ([]byte, error) {
+		captures++
+		return raw.Bytes(), nil
+	}
+	if err := prepareUploadedVideoReaderPoster(ctx, w.svc, video, capture); err != nil {
+		t.Fatal(err)
+	}
+	key := readerPreviewKey(w.svc, readerPosterSpec, video.ID)
+	testReaderPreviewUntil(t, func() bool {
+		_, err := w.cache.Head(ctx, w.scope.Tenant, key)
+		return err == nil
+	})
+	if err := prepareUploadedVideoReaderPoster(ctx, w.svc, video, capture); err != nil || captures != 0 {
+		t.Fatalf("retry should only reuse already private frame and derivative: captures=%d err=%v", captures, err)
+	}
+	resp := w.get(path)
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(resp.Body.Bytes()))
+	if err != nil || resp.Code != http.StatusOK || cfg.Width != 720 || resp.Body.Len() > readerVideoPosterBytes {
+		t.Fatalf("private reader poster status=%d cfg=%+v err=%v", resp.Code, cfg, err)
+	}
+	if reads, _ := previewStoreCount(w.source); reads != 0 {
+		t.Fatalf("upload and first-visible poster opened the original MP4: %d", reads)
+	}
+	w.active.Store(false)
+	if denied := w.get(path); denied.Code != http.StatusForbidden {
+		t.Fatalf("warm poster bypassed reader authorization: %d", denied.Code)
+	}
+	w.active.Store(true)
+	if _, err := w.svc.Revoke(ctx, w.scope, content.ID, content.Revision, "合成撤回", "uploaded-poster-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	if revoked := w.get(path); revoked.Code != http.StatusNotFound {
+		t.Fatalf("withdrawn asset was mistaken for an authorized missing poster: %d", revoked.Code)
+	}
+}
+
+func TestUploadedVideoPosterFailureNeverPublishesPreviewBytes(t *testing.T) {
+	w := newReaderPreviewTestWorld(t)
+	video := w.asset(t, "f", "video", "video/mp4", []byte("placeholder mp4 still accessible by authorized range"))
+	err := prepareUploadedVideoReaderPoster(context.Background(), w.svc, video, func() ([]byte, error) {
+		return nil, contentstorage.ErrUnavailable
+	})
+	if err != contentstorage.ErrUnavailable {
+		t.Fatalf("capture failure err=%v", err)
+	}
+	if _, err := w.cache.Head(context.Background(), w.scope.Tenant, readerPreviewKey(w.svc, readerPosterSpec, video.ID)); err != contentstorage.ErrNotFound {
+		t.Fatalf("failed poster claimed a prepared variant: %v", err)
+	}
+	if reads, _ := previewStoreCount(w.source); reads != 0 {
+		t.Fatalf("failed auto-poster fell back to original MP4: %d", reads)
+	}
+}
