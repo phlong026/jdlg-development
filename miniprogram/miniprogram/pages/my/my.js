@@ -19,7 +19,7 @@ function hasCertifiedDesignerAccess(options) {
 }
 // 格式化灵石显示：只保留前 6 位，后面加 ...
 function formatStonesDisplay(stones) {
-    const s = String(stones || 0);
+    const s = String(stones);
     if (s.length <= 6)
         return s;
     return s.slice(0, 6) + '...';
@@ -134,8 +134,8 @@ Page({
         isApprovedDesigner: false,
         showShareMaterialsPanel: false,
         brandOrganization: '华匠邦',
-        stones: 0,
-        stonesDisplay: '0',
+        stones: null,
+        stonesDisplay: '未载入',
         taskCount: 0,
         deviceId: '',
         hasLoginToken: false,
@@ -183,8 +183,12 @@ Page({
             backgroundColorBottom: PAGE_BACKGROUND_BOTTOM,
         });
     },
-    onHide() { this.hideShareMaterials(); },
+    onHide() {
+        this.__stonesRequestId = Number(this.__stonesRequestId || 0) + 1;
+        this.hideShareMaterials();
+    },
     onUnload() {
+        this.__stonesRequestId = Number(this.__stonesRequestId || 0) + 1;
         this.__userProfileRequestId = Number(this.__userProfileRequestId || 0) + 1;
         this.hideShareMaterials();
     },
@@ -193,6 +197,7 @@ Page({
         this.syncTabBar();
         this.loadUserData();
         if (this.isLoggedIn()) {
+            void this.loadStones();
             this.loadCertificationStatus();
         }
     },
@@ -379,7 +384,7 @@ Page({
                     certIdentityType,
                     hasContentWorkbenchAccess: accountChanged ? false : this.data.hasContentWorkbenchAccess,
                 }),
-                stonesDisplay: formatStonesDisplay(this.data.stones || 0),
+                ...(accountChanged ? { stones: null, stonesDisplay: '未载入' } : {}),
                 vipLevelShortDisplay: vipDisplays.vipLevelShortDisplay,
                 vipLevelText: vipDisplays.vipLevelText,
                 vipLevelIsFallback: vipDisplays.vipLevelIsFallback,
@@ -394,21 +399,21 @@ Page({
                     lastProfileRefreshTime: Date.now(),
                     lastProfileRefreshToken: token,
                 });
-                this.loadStones();
                 this.loadTaskHistory();
                 this.loadUserProfile();
                 this.loadCertificationStatus(true);
             }
         }
         else {
+            this.__stonesRequestId = Number(this.__stonesRequestId || 0) + 1;
             this.setData({
                 token: '',
                 userInfo: null,
                 userProfile: { nickname: '', avatar: '', identityType: '' },
                 hasLoginToken: false,
-                stones: 0,
+                stones: null,
                 taskCount: 0,
-                stonesDisplay: '0',
+                stonesDisplay: '未载入',
                 certStatus: '',
                 certStage: '',
                 certType: '',
@@ -718,10 +723,15 @@ Page({
      * 加载灵石余额
      */
     async loadStones() {
+        // Balance is mutable independently of the profile's one-minute cache.
         const token = this.data.token;
-        if (!token) {
+        const requestId = Number(this.__stonesRequestId || 0) + 1;
+        this.__stonesRequestId = requestId;
+        const current = () => requestId === this.__stonesRequestId
+            && token === this.data.token && token === wx.getStorageSync('token');
+        if (!token || !current())
             return;
-        }
+        this.setData({ stones: null, stonesDisplay: '加载中' });
         try {
             // 使用简化的token认证（只需要token header）
             const res = await new Promise((resolve, reject) => {
@@ -751,14 +761,18 @@ Page({
                     },
                 });
             });
+            if (!current())
+                return;
+            if (!Number.isSafeInteger(res?.stones))
+                throw new Error('余额不可用');
             this.setData({
-                stones: res.stones || 0,
-                stonesDisplay: formatStonesDisplay(res.stones || 0),
+                stones: res.stones,
+                stonesDisplay: formatStonesDisplay(res.stones),
             });
         }
-        catch (error) {
-            console.error('获取灵石余额失败:', error);
-            // 静默失败，不显示错误提示
+        catch {
+            if (current())
+                this.setData({ stones: null, stonesDisplay: '未载入' });
         }
     },
     /**
@@ -814,6 +828,7 @@ Page({
         if (this.data.hasContentWorkbenchAccess)
             this.refreshShareMaterials();
         this.loadUserData();
+        void this.loadStones();
         wx.stopPullDownRefresh();
     },
     /**
