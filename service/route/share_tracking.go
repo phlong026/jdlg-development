@@ -443,18 +443,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 		return wechatUGCError(moderateUGC(ctx, actor, tracking.WechatTextSceneComment, text))
 	}
 	svc.ModeratePublication = func(ctx context.Context, scope tracking.Scope, content tracking.Content) error {
-		if content.ContentOrigin == tracking.ContentOriginPlatform {
-			return nil
-		}
-		parts, err := publicationUGCText(content)
-		if err != nil {
-			return wechatUGCError(err)
-		}
-		actor := content.CreatorID
-		if actor <= 0 {
-			actor = scope.Actor
-		}
-		return wechatUGCError(moderateUGC(ctx, actor, tracking.WechatTextSceneSocial, parts...))
+		return moderateWechatPublication(ctx, moderateUGC, scope, content)
 	}
 	// The silent identity stays off until its switch and server-only key exist.
 	if svc.WechatIdentityKey = tracking.WechatIdentityKey(); svc.WechatIdentityKey != nil {
