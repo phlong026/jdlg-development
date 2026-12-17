@@ -108,6 +108,8 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		switch {
 		case errors.Is(err, model.ErrAIDrawCancelled):
 			return ToolOutcome{Status: "cancelled"}, nil
+		case errors.Is(err, model.ErrAgentImageConfirmation):
+			return imageToolFailure("image_confirmation_expired"), nil
 		case errors.Is(err, model.ErrInsufficientStones):
 			return imageToolFailure("insufficient_stones"), nil
 		case errors.Is(err, model.ErrAIDrawQuota):

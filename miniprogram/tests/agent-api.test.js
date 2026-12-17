@@ -249,3 +249,17 @@ test('Agent upload failures clean private files and native exceptions stay priva
     if (kind === 'server') assert.equal(h.gates.length, 1);
   }
 });
+
+test('image confirmation signs the exact quote once on the same task', async () => {
+  const h = harness();
+  const quote = { quote_id: 'b'.repeat(64), count: 2, unit_stones: 7 };
+  await assert.rejects(h.api.confirmImages(RUN, { ...quote, count: 4 }));
+  await assert.rejects(h.api.confirmImages(RUN, { ...quote, unit_stones: -1 }));
+  assert.equal(h.calls.length, 0);
+  const pending = h.api.confirmImages(RUN, { ...quote, total: 14, user_id: 99 });
+  const call = h.calls[0];
+  assert.equal(call.header.signature_path, '/api/v1/miniprogram/agent/runs/' + RUN + '/confirm-images');
+  assert.deepEqual(JSON.parse(call.header.signature_body), quote);
+  success(call, receipt('understanding'));
+  assert.equal((await pending).task_no, RUN);
+});

@@ -32,6 +32,16 @@ function intentView(value, status) {
     notice: value.decision === 'clarify' ? '需要补充信息，请查看助手回复。' : value.decision === 'unsupported' ? '当前暂不支持自动完成这类任务，请查看助手回复。' : '',
     statusLabel: status === 'completed' || (status === 'failed' && value.decision === 'unsupported') ? outcomes[value.decision] : '' };
 }
+function pendingQuote(snapshot) {
+  if (!snapshot || snapshot.status !== 'retry_waiting' || snapshot.cancel_requested || snapshot.error_code !== 'image_confirmation_required') return null;
+  const intent = snapshot.intent;
+  const q = intent && intent.image_quote;
+  if (!q || intent.version !== 1 || intent.decision !== 'execute' || !intent.plan || intent.plan.workflow !== 'image'
+    || intent.plan.expected_count !== q.count || typeof q.quote_id !== 'string' || !/^[a-f0-9]{64}$/.test(q.quote_id)
+    || !Number.isSafeInteger(q.count) || q.count < 1 || q.count > 3
+    || !Number.isSafeInteger(q.unit_stones) || q.unit_stones < 0 || !Number.isSafeInteger(q.count * q.unit_stones)) return null;
+  return { quote_id: q.quote_id, count: q.count, unit_stones: q.unit_stones, total: q.count * q.unit_stones };
+}
 function chunks(text) {
   const result = [];
   for (let start = 0; start < text.length;) {
@@ -62,7 +72,7 @@ Page({
     loading: true, error: '', hasSnapshot: false, title: '', status: '', statusLabel: '', connection: 'loading', connectionText: '',
     createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], sourceArtifact: null, intentSummary: '', intentNotice: '',
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, usageText: '', taskError: '',
-    canContinue: false, canRetry: false, canCancel: false, cancelling: false,
+    canContinue: false, canRetry: false, canCancel: false, cancelling: false, imageQuote: null, approving: false,
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
     draft: '', draftCount: 0, draftFocus: false, selectedAttachmentIDs: [], intentAttachments: [], selectedSource: null,
     submitting: false, pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, submitError: '',
@@ -101,7 +111,7 @@ Page({
     if (this._watch) this._watch.stop(); this._watch = null;
     if (this._download) this._download.close(); this._download = null;
     this._submitting = false;
-    this.setData({ submitting: false, cancelling: false, historyLoading: false, downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false });
+    this.setData({ submitting: false, cancelling: false, imageQuote: null, approving: false, historyLoading: false, downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false });
   },
   async openInitial() {
     if (!this.current()) { this.setData({ loading: false, error: '请先登录后查看任务' }); return; }
@@ -176,12 +186,13 @@ Page({
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
     const artifacts = (snapshot.artifacts || []).map(item => this.artifactView(item));
     const intent = intentView(snapshot.intent, snapshot.status);
-    this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, statusLabel: intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
+    const imageQuote = pendingQuote(snapshot);
+    this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, imageQuote, statusLabel: imageQuote ? '待确认绘图' : intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
       intentSummary: intent.summary, intentNotice: intent.notice,
       userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact) : null,
       steps: (snapshot.steps || []).map(item => ({ step_code: item.step_code, step_name: item.step_name, status: item.status, progress: item.progress,
         status_label: ({ pending: '待处理', running: '处理中', completed: '已完成', failed: '未完成', skipped: '已跳过' })[item.status] || '待确认' })),
-      taskError: snapshot.error_message || '', canContinue: terminal(snapshot.status), canRetry: snapshot.status === 'failed' && snapshot.retryable === true,
+      taskError: imageQuote ? '' : snapshot.error_message || '', canContinue: terminal(snapshot.status), canRetry: snapshot.status === 'failed' && snapshot.retryable === true,
       canCancel: !terminal(snapshot.status) && !snapshot.cancel_requested && snapshot.status !== 'cancel_requested',
       usageText: snapshot.usage && snapshot.usage.unknown ? '部分模型用量待确认' : '',
     });
@@ -215,7 +226,7 @@ Page({
       this._snapshot.assistant_message.content_text = text; this.renderAnswer(); return true;
     }
     if (frame.event === 'run.status') {
-      if (data.task_no !== this._taskNo || !labels[data.status] || terminal(data.status)) return false;
+      if (data.task_no !== this._taskNo || !labels[data.status] || terminal(data.status) || data.status === 'retry_waiting' || this.data.imageQuote) return false;
       this._snapshot.status = data.status;
       this.setData({ status: data.status, statusLabel: labels[data.status], canContinue: false, canRetry: false,
         canCancel: this.data.canCancel && data.status !== 'cancel_requested' }); return true;
@@ -334,8 +345,23 @@ Page({
       selectedAttachmentIDs: this.data.attachments.map(item => item.attachment_id), selectedSource: this.data.sourceArtifact });
     this.renderIntentAttachments(); this.submit();
   },
+  async confirmImages(event) {
+    const quote = pendingQuote(this._snapshot);
+    if (!this.current() || !this.data.hasSnapshot || this.data.approving || this.data.cancelling || !quote || !this.data.imageQuote
+      || this._snapshot.task_no !== this._taskNo || !event || event.currentTarget.dataset.quote !== quote.quote_id || quote.quote_id !== this.data.imageQuote.quote_id) return;
+    const epoch = this._epoch;
+    this.setData({ approving: true });
+    try {
+      await api.confirmImages(this._taskNo, quote);
+      if (this.current(epoch)) this.setData({ imageQuote: null, statusLabel: '已确认，正在准备绘图' });
+    } catch (error) {
+      if (this.current(epoch)) wx.showToast({ title: error.message || '请刷新任务确认结果', icon: 'none' });
+    } finally {
+      if (this.current(epoch)) { this.setData({ approving: false }); this.refreshTask(); }
+    }
+  },
   async cancelRun() {
-    if (!this.current() || !this.data.canCancel || this.data.cancelling) return;
+    if (!this.current() || !this.data.canCancel || this.data.cancelling || this.data.approving) return;
     const epoch = this._epoch; this.setData({ cancelling: true });
     try { await api.cancelRun(this._taskNo); if (this.current(epoch)) this.refreshTask(); }
     catch (error) { if (this.current(epoch)) this.setData({ error: error.message || '取消请求未能确认，请刷新任务状态' }); }
@@ -370,7 +396,7 @@ Page({
       const rows = (page.runs || []).filter(run => RUN.test(run.task_no) && run.conversation_id === this._conversationID).map(run => {
         const message = messages.find(item => item.task_no === run.task_no && item.role === 'user');
         const intent = intentView(run.intent, run.status);
-        return { task_no: run.task_no, title: run.title, status_label: intent.statusLabel || labels[run.status] || '状态待确认', created_at: formatNoteTime(run.created_at),
+        return { task_no: run.task_no, title: run.title, status_label: pendingQuote(run) ? '待确认绘图' : intent.statusLabel || labels[run.status] || '状态待确认', created_at: formatNoteTime(run.created_at),
           prompt: Array.from(message && message.content_text || '').slice(0, 120).join(''), selected: run.task_no === this._taskNo };
       });
       const previous = reset ? [] : this.data.historyRuns;

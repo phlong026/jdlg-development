@@ -17,16 +17,18 @@ function setByPath(target, key, value) {
   current[parts[0]] = value;
 }
 
-function createProfilePage(requestHandler = () => {}) {
+function createProfilePage(requestHandler = () => {}, storage = { token: 'token' }, wxOverrides = {}) {
   let page;
   const wx = {
-    getStorageSync: key => key === 'token' ? 'token' : {},
+    getStorageSync: key => storage[key],
     setStorageSync() {},
     showToast() {},
     navigateTo() {},
     request: requestHandler,
+    ...wxOverrides,
   };
   const requireStub = id => {
+    if (id.endsWith('/avatar-review')) return require('../miniprogram/utils/avatar-review');
     if (id.includes('deviceFingerprint')) return { generateDeviceFingerprint: async () => '', getCachedDeviceFingerprint: () => '', cacheDeviceFingerprint() {} };
     if (id.includes('parameter')) return { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) };
     if (id.includes('asset')) return {
@@ -115,4 +117,80 @@ test('主页头像加载失败只清除对应头像', () => {
   assert.equal(page.data.filteredReviews[1].avatar, 'good.jpg');
   assert.equal(page.data.allReviews[0].avatar, '');
   assert.equal(page.data.allReviews[1].avatar, 'good.jpg');
+});
+
+test('编辑资料根据服务器状态显示审核进度、拒绝和重试提示', async () => {
+  let profile;
+  const page = createProfilePage(({ success }) => success({ statusCode: 200, data: { code: 0, data: profile } }));
+  for (const [status, tip] of [
+    ['pending', '头像审核中，请稍后查看'],
+    ['rejected', '头像图片含违规信息，请更换后重试'],
+    ['failed', '头像审核未完成，请重新提交'],
+    ['expired', '头像审核未完成，请重新提交'],
+    ['approved', '点击更换头像，支持拍照或从相册选择'],
+    ['', '点击更换头像，支持拍照或从相册选择'],
+  ]) {
+    profile = { id: 1, avatar: 'https://cdn.example/active.png', avatar_review_status: status };
+    await page.loadUserInfo();
+    assert.equal(page.data.avatarTip, tip);
+    assert.equal(page.data.userInfo.avatar, profile.avatar);
+  }
+});
+
+test('切换账号后清除上一账号的头像状态且忽略迟到回包', async () => {
+  const storage = { token: 'first', userInfo: { id: 1 } };
+  const requests = [];
+  const page = createProfilePage(request => requests.push(request), storage);
+  const previous = page.loadUserInfo();
+  requests[0].success({ statusCode: 200, data: { code: 0, data: { id: 1, avatar_review_status: 'pending' } } });
+  await previous;
+  assert.equal(page.data.avatarTip, '头像审核中，请稍后查看');
+
+  const stale = page.loadUserInfo();
+  storage.token = 'second';
+  storage.userInfo = { id: 2 };
+  const current = page.loadUserInfo();
+  assert.equal(page.data.avatarTip, '点击更换头像，支持拍照或从相册选择');
+  requests[2].success({ statusCode: 200, data: { code: 0, data: { id: 2, avatar_review_status: 'rejected' } } });
+  await current;
+  requests[1].success({ statusCode: 200, data: { code: 0, data: { id: 1, avatar_review_status: 'pending' } } });
+  await stale;
+  assert.equal(page.data.avatarTip, '头像图片含违规信息，请更换后重试');
+  assert.equal(page.data.userInfo.id, 2);
+});
+
+test('旧账号还在提交头像时切换账号会立即清除头像，新账号查询可正常展示', async () => {
+  const storage = { token: 'first', userInfo: { id: 1 } };
+  const requests = [];
+  let upload;
+  const page = createProfilePage(request => requests.push(request), storage, {
+    chooseMedia(options) { options.success({ tempFiles: [{ tempFilePath: 'wxfile://old-account' }] }); },
+    uploadFile(options) { upload = options; },
+    showLoading() {},
+    hideLoading() {},
+  });
+  const initial = page.loadUserInfo();
+  requests[0].success({ statusCode: 200, data: { code: 0, data: { id: 1, avatar: 'https://cdn.example/first.png' } } });
+  await initial;
+  const oldWrite = page.chooseAvatar();
+  await new Promise(setImmediate);
+  assert.equal(page.data.saving, true);
+
+  storage.token = 'second';
+  storage.userInfo = { id: 2 };
+  const next = page.loadUserInfo();
+  assert.equal(page.data.userInfo.avatar, '');
+  const latest = page.loadUserInfo();
+  requests[2].success({ statusCode: 200, data: { code: 0, data: { id: 2, avatar: 'https://cdn.example/second.png', avatar_review_status: 'pending' } } });
+  await latest;
+  requests[1].success({ statusCode: 200, data: { code: 0, data: { id: 2 } } });
+  await next;
+  assert.equal(page.data.userInfo.avatar, 'https://cdn.example/second.png');
+  assert.equal(page.data.avatarTip, '头像审核中，请稍后查看');
+
+  upload.success({ statusCode: 200, data: JSON.stringify({ code: 0, data: { url: 'https://cdn.example/late.png' } }) });
+  await oldWrite;
+  assert.equal(requests.length, 3, '旧账号上传的迟到结果无法提交头像');
+  assert.equal(page.data.userInfo.avatar, 'https://cdn.example/second.png');
+  assert.equal(page.data.avatarTip, '头像审核中，请稍后查看');
 });

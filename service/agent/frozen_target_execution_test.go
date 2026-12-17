@@ -227,6 +227,8 @@ func TestAgentFrozenTargetProcessorRejectsCumulativeToolCalls(t *testing.T) {
 				frozen := frozenTargetTestRecord(model.AgentIntentPlan{Action: "generate", Workflow: "image", Scope: "single",
 					ExpectedOutput: "image", ExpectedCount: int64Ptr(expectedCount), AttachmentIDs: []string{}, Constraints: []string{}, MissingInputs: []string{}})
 				state.Intent = frozen
+				frozen.ImageQuote = model.NewAgentImageQuote(record.Run.UserID, record.Run.TaskNo, frozen.Plan, 7)
+				record.Request.ImageApproval = frozen.ImageQuote
 				brief, err := json.Marshal(frozen)
 				if err != nil {
 					t.Fatal(err)
@@ -460,6 +462,8 @@ func TestAgentRunProcessorRejectsFrozenTargetViolationBeforeBilling(t *testing.T
 			ExpectedOutput: "image", ExpectedCount: int64Ptr(1), AttachmentIDs: []string{}, Constraints: []string{}, MissingInputs: []string{}})
 		record.Request.AttachmentIDs = nil
 		record.Request.SourceArtifactID = ""
+		state.Intent.ImageQuote = model.NewAgentImageQuote(record.Run.UserID, record.Run.TaskNo, state.Intent.Plan, 7)
+		record.Request.ImageApproval = state.Intent.ImageQuote
 		record.Run.DesignBriefJSON = ""
 	})
 	args := frozenTargetTestArgs(t, nil, nil, 2, true)

@@ -292,16 +292,6 @@ func aiDrawValidateGuard(guard AIDrawAgentGuard) error {
 	return nil
 }
 
-// The frozen target is read from the row locked by aiDrawLockParent. It is a
-// per-Run total budget; legacy briefs keep the generic three-image limit.
-func aiDrawFrozenLimit(parent aiDrawParent) int64 {
-	record, err := ParseAgentIntentRecord(parent.DesignBriefJSON)
-	if err != nil || record.Plan.ExpectedCount == nil {
-		return 3
-	}
-	return *record.Plan.ExpectedCount
-}
-
 func aiDrawCheckReferences(ctx context.Context, tx *sql.Tx, userID int64, guard AIDrawAgentGuard) error {
 	nos := append([]string(nil), guard.AttachmentIDs...)
 	sort.Strings(nos)
@@ -459,7 +449,20 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	fields["generate_count"], _ = json.Marshal(frozen.GenerateCount)
 	charge := price.Stones * frozen.GenerateCount
 	if in.Agent != nil {
-		limit := aiDrawFrozenLimit(parent)
+		// Re-read the original user action inside the same fenced transaction.
+		// Replay of a committed child returned above and is never rebilled.
+		record, readErr := queryAgentRun(ctx, tx, "WHERE r.id=?", in.Agent.RunID)
+		if readErr != nil {
+			return nil, readErr
+		}
+		intent, _ := ParseAgentIntentRecord(parent.DesignBriefJSON)
+		approval := record.Request.ImageApproval
+		// Old runs may reconcile an existing child above, never initiate a
+		// fresh debit based on a legacy plan or a missing approval.
+		if approval == nil || !approval.Matches(in.UserID, record.Run.TaskNo, intent) || price.Stones > approval.UnitStones {
+			return nil, ErrAgentImageConfirmation
+		}
+		limit := approval.Count
 		rows, err := tx.QueryContext(ctx, "SELECT request_payload FROM ai_tasks WHERE agent_run_id=? ORDER BY id", in.Agent.RunID)
 		if err != nil {
 			return nil, err

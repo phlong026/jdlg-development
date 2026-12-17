@@ -90,6 +90,11 @@ func agentQueryOwnedConversation(ctx context.Context, tx *sql.Tx, userID int64, 
 	return item, nil
 }
 
+// One boolean for the overview, not the quote, price, message or ledger.
+// CURRENT_TIMESTAMP uses the same clock as ConfirmImages.
+const agentQueryImagePending = `IF(r.status='retry_waiting' AND r.error_code='` + AgentImageConfirmationRequired + `'
+	AND r.lease_owner='' AND r.cancel_requested=0 AND r.next_retry_at>CURRENT_TIMESTAMP(3),1,0)`
+
 // LastMessageAt deliberately follows the selected Run's user request. The
 // mutable conversation timestamp may already include a Run above this anchor.
 const agentQueryRequestTime = `COALESCE((SELECT m.created_at FROM agent_messages m
@@ -226,9 +231,9 @@ func agentQueryConversationCovers(ctx context.Context, tx *sql.Tx, userID, ancho
 }
 
 func agentQueryConversationHead(ctx context.Context, tx *sql.Tx, item *AgentConversationListItem, anchor int64) error {
-	err := tx.QueryRowContext(ctx, "SELECT r.task_no,r.status,"+agentQueryRequestTime+
+	err := tx.QueryRowContext(ctx, "SELECT r.task_no,r.status,"+agentQueryImagePending+","+agentQueryRequestTime+
 		" FROM agent_runs r WHERE r.user_id=? AND r.conversation_id=? AND r.id<=? ORDER BY r.id DESC LIMIT 1", item.UserID, item.ID, anchor).
-		Scan(&item.LastRunTaskNo, &item.LastRunStatus, &item.LastMessageAt)
+		Scan(&item.LastRunTaskNo, &item.LastRunStatus, &item.ImageConfirmationPending, &item.LastMessageAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -270,7 +275,7 @@ func (m *AgentQueryModel) ListOwnedConversations(ctx context.Context, userID int
 	// Keyset filtering MUST follow MAX-per-conversation aggregation. Filtering
 	// the aggregate input by lastRun would repeat seen conversations via older
 	// Runs. New Runs above the fixed anchor never move this pagination window.
-	query := `SELECT c.id,c.user_id,c.conversation_no,c.title,c.status,r.task_no,r.status,` + agentQueryRequestTime + `,c.created_at,r.id
+	query := `SELECT c.id,c.user_id,c.conversation_no,c.title,c.status,r.task_no,r.status,` + agentQueryImagePending + `,` + agentQueryRequestTime + `,c.created_at,r.id
 		FROM agent_conversations c JOIN (
 			SELECT conversation_id,MAX(id) AS last_run_id FROM agent_runs WHERE user_id=? AND id<=? GROUP BY conversation_id
 		) recent ON recent.conversation_id=c.id
@@ -293,7 +298,7 @@ func (m *AgentQueryModel) ListOwnedConversations(ctx context.Context, userID int
 		var item AgentConversationListItem
 		var runID int64
 		if err := rows.Scan(&item.ID, &item.UserID, &item.ConversationNo, &item.Title, &item.Status, &item.LastRunTaskNo, &item.LastRunStatus,
-			&item.LastMessageAt, &item.CreatedAt, &runID); err != nil {
+			&item.ImageConfirmationPending, &item.LastMessageAt, &item.CreatedAt, &runID); err != nil {
 			rows.Close()
 			return nil, err
 		}

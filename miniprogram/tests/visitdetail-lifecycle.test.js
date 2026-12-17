@@ -61,7 +61,7 @@ test('客户项目动态区分资料包、方案、主动阅读回执和正式�
 function loadPage(options,apiStub){
  let definition;
  const api=Object.assign({listMyShareVisits:async()=>({items:[]}),listMyVisitorEntries:async()=>({items:[]})},apiStub);
- vm.runInNewContext(source(),{Page:o=>definition=o,wx:{getStorageSync:()=>'login-token',hideShareMenu(){},navigateTo(){},stopPullDownRefresh(){}},require:name=>name.endsWith('/visitor-presentation')?require(path.join(root,'../sharevisits/visitor-presentation')):name.endsWith('/protected-media')?{resolveProtectedMediaURL:async url=>url}:api,Promise,Date,Number,String,encodeURIComponent,console,setTimeout,clearTimeout});
+ vm.runInNewContext(source(),{Page:o=>definition=o,wx:{getStorageSync:()=>'login-token',hideShareMenu(){},navigateTo(){},showToast(){},stopPullDownRefresh(){}},require:name=>name.endsWith('/visitor-presentation')?require(path.join(root,'../sharevisits/visitor-presentation')):name.endsWith('/protected-media')?{resolveProtectedMediaURL:async url=>url}:api,Promise,Date,Number,String,encodeURIComponent,console,setTimeout,clearTimeout});
  const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
  page.onLoad(options);
  return page;
@@ -104,4 +104,27 @@ test('客户详情仅为仍发布的工作台素材开放预览，并显示模�
  assert.equal(page.data.entries[0].cover,'');
  assert.equal(page.data.entries[1].can_manage_preview,true);
  assert.equal(page.data.entries[2].cover,cover);
+});
+
+test('客户访问详情区分没有时长记录、短停留和真实零值，说明统计被截断',async()=>{
+ const page=loadPage({visitor:'u:77'},{listMyVisitorEntries:async()=>({visitor_key:'u:77',identity_state:'identified',page_views:3,events_truncated:true,items:[{view_id:'a'},{view_id:'b',visible_ms:1},{view_id:'c',visible_ms:0,visible_ms_available:true}]})});
+ page.onShow(); await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(page.data.customerDuration,'未采集');
+ assert.equal(page.data.entries[0].visible_text,'未采集');
+ assert.equal(page.data.entries[1].visible_text,'不足1秒');
+ assert.equal(page.data.entries[2].visible_text,'0秒');
+ assert.equal(page.data.eventsTruncated,true);
+ assert.match(fs.readFileSync(path.join(root,'visitdetail.wxml'),'utf8'),/eventsTruncated[\s\S]*仅显示部分/);
+});
+
+test('较早分享转线索复用客户详情已显示的窗口与发布版本，不带翻页游标',async()=>{
+ const received=[];
+ const options={visitor:'u:77',share_cursor:'older-signed-window',content_id:'content001',content_version:'2',route_key:'pages/contentreader/contentreader',start:'2026-11-01T00:00:00Z',end:'2026-11-30T00:00:00Z',as_of:'2026-12-01T00:00:00Z'};
+ const page=loadPage(options,{
+  listMyVisitorEntries:async()=>({visitor_key:options.visitor,identity_state:'identified',as_of:options.as_of,can_convert_lead:true,next_cursor:'detail-only',items:[]}),
+  convertMyVisitorToLead:async(visitor,filters)=>{received.push({visitor,...filters});return{converted:true}},
+ });
+ page.onShow(); await new Promise(resolve=>setImmediate(resolve));
+ await page.convertLead();
+ assert.deepEqual(received,[{...options,content_version:2}]);
 });

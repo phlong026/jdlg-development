@@ -40,7 +40,7 @@ func testNicknameHTTPRoundTrip(t *testing.T, db *sql.DB, userID int64, assertRea
 	}
 	router := gin.New()
 	profiles := model.NewUserProfileModel(db)
-	RegisterUserProfileRoutes(router.Group("/api/v1/miniprogram"), model.NewCodeSessionRedisModel(db, rc), model.NewUserModel(db), profiles)
+	RegisterUserProfileRoutes(router.Group("/api/v1/miniprogram"), model.NewCodeSessionRedisModel(db, rc), model.NewUserModel(db), profiles, nil)
 	request := func(method, suffix string, body any, want int) map[string]any {
 		t.Helper()
 		path := "/api/v1/miniprogram/profile" + suffix

@@ -349,3 +349,28 @@ test('分享记录删除确认离页后失效，服务端拒绝时清理当前�
  page.confirmShareDelete(tap);
  assert.equal(dialogs.length,0);
 });
+
+test('访客和浏览记录：未采集不算 0 秒，超限明确标记且完整窗口清空提示',async()=>{
+ const rows=[{visitor_key:'u:1',page_views:1},{visitor_key:'u:2',page_views:1,visible_ms:0},{visitor_key:'u:3',page_views:1,visible_ms:120}];
+ const {page}=runtime([],{listMyVisitors:async()=>({items:rows,events_truncated:true}),listMyVisits:async()=>({items:rows.map((row,i)=>({...row,view_id:String(i),visitor:row}))})});
+ page._token='login-token';page._epochCustomers=1;
+ await page.loadCustomers(true,1);
+ assert.equal(page.data.eventsTruncated,true);
+ assert.equal(page.data.customers[0].duration_text,'未采集');
+ assert.equal(page.data.customers[1].duration_text,'未采集');
+ assert.equal(page.data.customers[2].duration_text,'不足1秒');
+ await page.loadCustomerVisits(true,1);
+ assert.equal(page.data.eventsTruncated,false);
+ assert.match(page.data.customerVisits[0].duration_short_text,/未采集/);
+ assert.match(page.data.customerVisits[2].duration_short_text,/不足1秒/);
+ assert.match(fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8'),/eventsTruncated[\s\S]*仅显示部分/);
+});
+
+test('体验版本明确说明不计入正式统计，不在正式版本虚报',()=>{
+ const {visitEnvironmentNote}=require(path.join(root,'visitor-presentation.js'));
+ const env=envVersion=>({getAccountInfoSync:()=>({miniProgram:{envVersion}})});
+ assert.match(visitEnvironmentNote(env('trial')),/体验版.*不计入/);
+ assert.match(visitEnvironmentNote(env('develop')),/开发版.*不计入/);
+ assert.equal(visitEnvironmentNote(env('release')),'');
+ assert.equal(visitEnvironmentNote({}),'');
+});

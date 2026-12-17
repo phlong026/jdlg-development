@@ -441,3 +441,29 @@ func TestEmptyRouteKeepsLegacyFilterSerialization(t *testing.T) {
 		t.Fatalf("empty route changed legacy cursor payload: %s", raw)
 	}
 }
+
+func TestMyVisitLimitsAreDisclosedAcrossAllReadModels(t *testing.T) {
+	s, _, scope, now := myVisitorsFixture(t)
+	ctx := context.Background()
+	for _, cap := range []int{3, 5000} {
+		s.Config.VisitFeedEventCap = cap
+		f := Filter{AsOf: now, Limit: 20}
+		want := cap == 3
+		people, err := s.MyVisitors(ctx, scope, 11, f)
+		if err != nil || people.EventsTruncated != want {
+			t.Fatalf("people cap=%d truncated=%v err=%v", cap, people.EventsTruncated, err)
+		}
+		materials, err := s.MyContentStats(ctx, scope, 11, f)
+		if err != nil || materials.EventsTruncated != want {
+			t.Fatalf("materials cap=%d truncated=%v err=%v", cap, materials.EventsTruncated, err)
+		}
+		f.Visitor = "u:88"
+		detail, err := s.MyVisitorEntries(ctx, scope, 11, f)
+		var flags struct {
+			EventsTruncated bool `json:"events_truncated"`
+		}
+		if err != nil || json.Unmarshal(marshal(detail), &flags) != nil || flags.EventsTruncated != want {
+			t.Fatalf("customer detail cap=%d truncated=%v err=%v", cap, flags.EventsTruncated, err)
+		}
+	}
+}

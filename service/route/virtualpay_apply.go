@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -36,6 +37,8 @@ type VirtualPayDeps struct {
 	PricingConfigModel *model.PricingConfigModel
 	// WechatOrderEvidenceModel 微信实付证据（两方账逐单对平 R1）
 	WechatOrderEvidenceModel *model.WechatOrderEvidenceModel
+	// WeChat media review uses the same signed envelope, not the payment state machine.
+	ReceiveAvatarReview func(context.Context, []byte) error
 }
 
 // ErrOrderNotFound 订单不存在。

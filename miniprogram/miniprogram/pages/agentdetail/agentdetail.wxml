@@ -21,9 +21,13 @@
           <text wx:if="{{intentNotice}}" class="hint">{{intentNotice}}</text>
         </view>
         <view class="card steps-card">
-          <view class="section-heading"><text class="section-title">执行进度</text><button wx:if="{{canCancel}}" class="text-button" bindtap="cancelRun" disabled="{{cancelling}}">{{cancelling ? '正在提交取消…' : '取消任务'}}</button></view>
+          <view class="section-heading"><text class="section-title">执行进度</text><button wx:if="{{canCancel}}" class="text-button" bindtap="cancelRun" disabled="{{cancelling || approving}}">{{cancelling ? '正在提交取消…' : '取消任务'}}</button></view>
           <view class="step step--{{item.status}}" wx:for="{{steps}}" wx:key="step_code"><view class="step-marker">{{item.status === 'completed' ? '✓' : item.status === 'failed' ? '!' : ''}}</view><text class="step-name">{{item.step_name}}</text><text class="step-label">{{item.status_label}}</text></view>
           <text wx:if="{{status === 'cancel_requested'}}" class="hint">已收到取消请求，正在确认处理结果。</text>
+          <view wx:if="{{imageQuote}}">
+            <text class="hint">本次最多生成 {{imageQuote.count}} 张，最多扣 {{imageQuote.total}} 灵石。按实际出图结算，未成功的部分将退回。请在报价后 15 分钟内确认。</text>
+            <button class="gold-button" bindtap="confirmImages" data-quote="{{imageQuote.quote_id}}" disabled="{{approving || cancelling}}">{{approving ? '正在确认…' : '确认费用并绘图'}}</button>
+          </view>
           <view wx:if="{{taskError}}" class="task-error"><text>{{taskError}}</text><button wx:if="{{canRetry}}" class="text-button" bindtap="retryRun" disabled="{{submitting || pendingSubmission}}">重试此任务</button></view>
         </view>
         <view wx:if="{{hasAnswer}}" class="card answer-card"><view class="section-heading"><text class="section-title">助手回复</text><button class="text-button" bindtap="copyAnswer">复制全文</button></view><text class="answer-part" wx:for="{{answerChunks}}" wx:key="key" selectable>{{item.text}}</text><button wx:if="{{answerHasMore}}" class="expand-button" bindtap="expandAnswer">展开完整回复</button><text wx:if="{{usageText}}" class="hint">{{usageText}}</text></view>
