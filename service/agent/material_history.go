@@ -76,6 +76,7 @@ type MaterialVersionView struct {
 	Slots []MaterialVersionSlot `json:"slots"`
 }
 type MaterialVersionPage struct {
+	CanSave    bool                            `json:"can_save,omitempty"`
 	Versions   []model.MaterialVersionListItem `json:"versions"`
 	NextCursor string                          `json:"next_cursor,omitempty"`
 }
@@ -368,6 +369,9 @@ func (h *MaterialHistory) Save(ctx context.Context, uid int64, conv string, data
 	r, err := h.repo.Reserve(ctx, uid, conv, model.MaterialVersionRecord{Version: cmd.Base + 1, RequestID: cmd.RequestID, CommandSHA: commandSHA, Manifest: manifest,
 		SourceSHA: sourceSHA, PDFSHA: digestMaterialVersion(pdf), Size: int64(len(pdf)), ObjectID: fmt.Sprintf("%x", object)}, h.maxCount, h.maxBytes)
 	if err != nil {
+		if errors.Is(err, model.ErrMaterialVersionStale) && !h.permit(ctx, uid, conv) {
+			return MaterialVersionView{}, model.ErrAgentRunNotFound
+		}
 		return MaterialVersionView{}, err
 	}
 	if r.SourceSHA != sourceSHA || !checkedHistoryPDF(pdf, r) {
