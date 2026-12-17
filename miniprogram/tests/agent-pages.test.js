@@ -39,6 +39,8 @@ function harness(kind, extension, overrides = {}, store) {
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
     getNotificationSettings: overrides.getNotificationSettings,
     subscribeRun: overrides.subscribeRun,
+    previewMaterials: (...args) => overrides.previewMaterials(...args),
+    checkMaterials(cid, slots) { return overrides.checkMaterials(cid, slots); },
     confirmImages(no, quote) { return overrides.confirmImages(no, quote); },
     cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
     deleteAttachment(id) { calls.removed = id; return Promise.resolve({}); },
@@ -56,6 +58,13 @@ function harness(kind, extension, overrides = {}, store) {
     require(name) {
       if (name.endsWith('/agent-api')) return api;
       if (name.endsWith('/agent-task-state')) return require(path.join(root, 'utils/agent-task-state.js'));
+      if (name.endsWith('/agent-preview-files')) {
+        const mod = {exports:{}};
+        const code = fs.readFileSync(path.join(root, 'utils/agent-preview-files.' + extension), 'utf8')
+          .replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n');
+        vm.runInNewContext(code, { wx, module:mod, setTimeout, clearTimeout });
+        return mod.exports;
+      }
       if (name.endsWith('/agent-stream')) return stream;
       if (name.endsWith('/agent-download')) return { createAgentDownload: options => ({ close() {}, save(item) { calls.downloads.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/agent-document')) return { createAgentDocumentViewer: options => ({ close() {}, open(item) { calls.documents.push(plain(item)); }, authorizePhone() {} }) };
@@ -1507,3 +1516,244 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.page.data.approving, false);
   });
 }
+for (const ext of ['ts','js']) {
+  test(ext+': manual material check is scoped, URL free and does not create a run', async () => {
+    const requests = [], gate = deferred();
+    const h = harness('agentdetail', ext, {
+      checkMaterials: (cid, slots) => { requests.push([cid, plain(slots)]); return gate.promise; },
+      getConversation: async () => ({ conversation: { conversation_id: conv }, runs: [{ task_no: run(3), conversation_id: conv }],
+        artifacts: [{ task_no: run(3), artifact_id: art(2), title: '卧室', version_no: 2, preview_url:'https://example.invalid/SECRET' }], has_more: false }),
+    });
+    await ready(h);
+    const p = h.page;
+    assert.equal(typeof p.openMaterials, 'function', 'checklist must open on the detail itself');
+    p.openMaterials(); await p.moreMaterials();
+    const event = (id, value) => ({ currentTarget: { dataset: { id } }, detail: { value } });
+    const first = p.data.materialSlots[0].id;
+    p.materialLabel(event(first, '一楼')); p.materialSelect(event(first, '1'));
+    p.addRoomMaterial();
+    const second = p.data.materialSlots[1].id;
+    p.materialLabel(event(second, '二楼主卧')); p.materialSelect(event(second, String(p.data.materialNames.length-1)));
+    assert.doesNotMatch(JSON.stringify([p.data.materialNames,p.data.materialSlots,p._materialSources]), /https:|SECRET/);
+    const now = p.checkMaterials(); p.checkMaterials();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0], [conv,[{ slot_id:first, type:'floor_plan', attachment_id:att(1) },{slot_id:second, type:'room',artifact_id:art(2)}]]);
+    assert.equal(h.calls.create.length,0);
+    assert.equal(h.storage.size,2);
+    gate.resolve({ complete:false, slots:[{ slot_id:first,status:'ready' },{slot_id:second,status:'unverified'}] });
+    await now; assert.match(p.data.materialSummary,/1.*2/);
+    p.materialSelect(event(first,'0'));
+    assert.equal(p.data.materialSummary,'');
+    assert.ok(p.data.materialSlots.every(s=>!s.result));
+    p.closeMaterials(); assert.equal(p.data.materialSlots.length,0);
+  });
+  test(ext+': stale material results on close, navigation and account change are discarded', async () => {
+    for (const where of ['close','hide','account']) {
+      const gate = deferred(), history = deferred();
+      const h = harness('agentdetail', ext, {checkMaterials:()=>gate.promise,getConversation:()=>history.promise});
+      await ready(h,snapshot(1,{attachments:[{file_kind:'pdf',attachment_id:att(1),file_name:'平面.pdf'}]}));
+      const p = h.page; p.openMaterials(); assert.equal(p.data.materialNames.length,2);
+      const slot = p.data.materialSlots[0], ev = value=>({currentTarget:{dataset:{id:slot.id}},detail:{value}});
+      p.materialLabel(ev('二层')); p.materialSelect(ev('1'));
+      const load = p.moreMaterials(), result = p.checkMaterials();
+      if(where==='hide')p.onHide(); else if(where==='close')p.closeMaterials(); else h.storage.set('token','another');
+      const n=h.calls.patches.length;
+      gate.resolve({complete:true,slots:[{slot_id:slot.id,status:'ready'}]});
+      history.resolve({ conversation: { conversation_id:conv }, artifacts:[{artifact_id:art(3),title:'过期'}],runs:[] });
+      await Promise.all([load,result]);
+      assert.equal(h.calls.patches.length,n);
+      assert.equal(h.calls.create.length,0);
+    }
+  });
+}
+
+for (const ext of ['ts', 'js']) {
+  test(ext + ': preview requires an explicit selection, discards stale results and cleans local files', async () => {
+    for (const action of ['open', 'hide', 'edit', 'account', 'stale-file', 'error', 'native-hide', 'native-account', 'native-unload']) {
+      const gate = deferred(), previews = [], files = [], removed = [], opened = [];
+      const h = harness('agentdetail', ext, {
+        checkMaterials: async (_, slots) => ({
+          complete: true, preview_ticket: 'private-ticket',
+          slots: slots.map(row => ({slot_id:row.slot_id, status:'ready'})),
+        }),
+        previewMaterials: (...args) => { previews.push(plain(args)); return gate.promise; },
+      });
+      await ready(h);
+      const p = h.page;
+      h.wx.env = {USER_DATA_PATH:'/app'};
+      const local = new Map();
+      h.wx.getFileSystemManager = () => ({
+        mkdir(o) { o.success(); },
+        stat(o) { o.success({stats:{isFile:()=>true,size:local.get(o.path).byteLength}}); },
+        readFile(o) { o.success({data:local.get(o.filePath).slice(0,o.length)}); },
+        writeFile(options) {
+          local.set(options.filePath, options.data);
+          files.push(options.filePath);
+          if (action === 'stale-file') p.closeMaterials();
+          options.success();
+        },
+        unlink({filePath,success,fail}) {
+          if(!local.delete(filePath))return fail({errMsg:'unlink:fail no such file or directory'});
+          removed.push(filePath);success();
+        },
+      });
+      h.wx.openDocument = options => {
+        assert.equal(options.showMenu, false);
+        assert.equal(options.fileType, 'pdf');
+        opened.push(options.filePath);
+        if(action === 'native-hide')p.onHide();
+        if(action === 'native-account')h.storage.set('token','new-account');
+        if(action === 'native-unload')p.onUnload();
+        if (action === 'error') options.fail({}); else options.success();
+      };
+      p.openMaterials();
+      const slot = p.data.materialSlots[0], ev = value => ({currentTarget:{dataset:{id:slot.id}}, detail:{value}});
+      p.materialLabel(ev('一层平面')); p.materialSelect(ev('1'));
+      await p.checkMaterials();
+      assert.equal(previews.length, 0);
+      assert.equal(p.data.materialCanPreview, true);
+      assert.doesNotMatch(JSON.stringify(h.calls.patches), /private-ticket/);
+      if (action === 'edit') {
+        p.materialLabel(ev('二层平面'));
+        await p.previewMaterials();
+        assert.equal(previews.length, 0);
+        assert.equal(p.data.materialCanPreview, false);
+        continue;
+      }
+      const pending = p.previewMaterials(); p.previewMaterials();
+      assert.deepEqual(previews, [[conv, [{slot_id:slot.id,type:'floor_plan',attachment_id:att(1)}], ['一层平面'], 'private-ticket', {}]]);
+      if (action === 'hide') p.onHide();
+      if (action === 'account') h.storage.set('token', 'changed');
+      gate.resolve(Uint8Array.from(Buffer.from('%PDF-1.4')).buffer);
+      await pending;
+      if (action === 'open' || action === 'native-hide') {
+        assert.equal(local.size,1,'native success is not close');
+        if(action === 'open')p.closeMaterials();
+        else p.onShow();
+      }
+      await tick();
+      assert.deepEqual(removed, files);
+      assert.equal(files.length, ['hide','account'].includes(action) ? 0 : 1);
+      assert.equal(opened.length, ['open','error','native-hide','native-account','native-unload'].includes(action) ? 1 : 0);
+      assert.equal(h.calls.create.length + h.calls.downloads.length, 0);
+      assert.equal(h.storage.size, 2);
+    }
+  });
+}
+
+for (const ext of ['ts', 'js']) {
+  test(ext + ': only a checked original user input is forwarded, never hidden artifact instructions', async () => {
+    const previews = [];
+    const h = harness('agentdetail', ext, {
+      checkMaterials: async (_, slots) => ({
+        complete: true, preview_ticket: 'ticket',
+        slots: slots.map(row => ({slot_id: row.slot_id, status: 'ready'})),
+      }),
+      previewMaterials: async (...args) => { previews.push(plain(args)); throw new Error('network unavailable'); },
+    });
+    const snap = snapshot();
+    snap.artifacts[0].description = 'INTERNAL_TOOL_PROMPT';
+    await ready(h, snap);
+    const p = h.page;
+    p.openMaterials();
+    const slot = p.data.materialSlots[0], ev = value => ({currentTarget:{dataset:{id:slot.id}}, detail:{value}});
+    p.materialSelect(ev('3'));
+    await p.checkMaterials();
+    assert.equal(p.data.materialSlots[0].note, snap.user_message.content_text);
+    await p.previewMaterials();
+    assert.deepEqual(previews[0][4], {});
+    p.changeMaterialNotes(ev(true));
+    await p.previewMaterials();
+    assert.deepEqual(previews[1][4], {[slot.id]: snap.user_message.content_text});
+    assert.doesNotMatch(JSON.stringify(previews), /INTERNAL_TOOL_PROMPT/);
+    p.materialSelect(ev('1'));
+    assert.equal(p.data.materialSlots[0].includeNote, false);
+    assert.equal(p.data.materialSlots[0].note, '');
+  });
+}
+
+
+for (const ext of ['ts', 'js']) {
+  test(ext + ': material picker distinguishes same-title tasks and reports the nine-image window independently of task pagination', async () => {
+    const picture = (task, i) => ({ ...snapshot(task).artifacts[0], artifact_id: art(task * 100 + i), title: '客厅效果图', image_index: i, version_no: 1 });
+    const runRow = (n, cut) => ({ task_no:run(n), conversation_id:conv, created_at:'2026-11-26T10:00:00Z', artifacts_truncated:cut });
+    const h = harness('agentdetail', ext, { getConversation: async () => ({
+      conversation:{conversation_id:conv}, runs:[runRow(2,true),runRow(3,false)], has_more:false, next_cursor:'',
+      artifacts:[...Array.from({length:9},(_,i)=>picture(2,i)),picture(3,0)], messages:[],
+    }) });
+    await ready(h, snapshot(1, { attachments:[], artifacts:[] }));
+    const p = h.page;
+    p.openMaterials(); await p.moreMaterials();
+    assert.equal(p.data.materialWindowed, true);
+    assert.equal(p.data.materialHasMore, false);
+    const choices = p.data.materialNames.slice(1).map(label => label.replace(/^\d+\.\s*/, ''));
+    assert.equal(new Set(choices).size, 10);
+    assert.ok(choices.every(label=>label.includes('客厅效果图') && label.includes('V1')));
+    assert.match(choices[0], /任务\d+.*图1/);
+    assert.doesNotMatch(JSON.stringify(choices), /art_|run_|https:/);
+    p.closeMaterials();
+    assert.equal(p.data.materialWindowed, false);
+    h.deliver(snapshot(1, { attachments:[], artifacts:Array.from({length:9},(_,i)=>picture(1,i)), artifacts_truncated:true }));
+    p.openMaterials();
+    assert.equal(p.data.materialWindowed, true);
+    assert.equal(p.data.materialNames.length, 10);
+    const template = fs.readFileSync(path.join(root,'pages/agentdetail/agentdetail.wxml'), 'utf8');
+    assert.match(template, /materialWindowed[^>]*>[^<]*9 张[^<]*任务/);
+  });
+}
+
+for (const ext of ['ts', 'js']) {
+  test(ext + ': material notes never expose or forward whole-design batch authorization', async () => {
+    const token = 'c'.repeat(32);
+    const prompt = '按计划出图 ' + token + ' D1P1';
+    const h = harness('agentdetail', ext, {
+      getConversation: async () => ({
+        conversation: { conversation_id: conv }, runs: [snapshot(2)],
+        messages: [{ task_no: run(2), role: 'user', content_text: prompt }],
+        artifacts: snapshot(2).artifacts, has_more: false,
+      }),
+      checkMaterials: async (_, slots) => ({ complete: true, preview_ticket: 'test-ticket',
+        slots: slots.map(row => ({ slot_id: row.slot_id, status: 'ready' })) }),
+    });
+    await ready(h, snapshot(1, { attachments: [], user_message: { role: 'user', content_text: prompt } }));
+    const p = h.page;
+    p.openMaterials();
+    await p.moreMaterials();
+    assert.equal(p.data.materialNames.length, 3);
+    for (const value of ['1', '2']) {
+      const slot = p.data.materialSlots[0];
+      p.materialSelect({ currentTarget: { dataset: { id: slot.id } }, detail: { value } });
+      await p.checkMaterials();
+      assert.equal(p.data.materialSlots[0].note, '');
+    }
+    assert.equal(JSON.stringify([p._materialSources, h.calls.patches]).includes(token), false);
+  });
+}
+
+test('compiled material review preserves the profile gate, chat composer and existing design sheet', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file);
+  const h = harness('agentdetail', 'js', { checkMaterials: async (_, slots) => ({ complete: true, preview_ticket: 'private-ticket',
+    slots: slots.map(row => ({ slot_id: row.slot_id, status: 'ready' })) }) });
+  const screen = mounted => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: mounted }));
+  await ready(h, wholeDesign());
+  assert.doesNotMatch(screen(true), /openMaterials/);
+  h.deliver({ ...wholeDesign(), status: 'completed' });
+  assert.match(screen(true), /openMaterials/);
+  h.page.openMaterials();
+  assert.doesNotMatch(screen(false), /核对已选成果|materialSelect|previewMaterials/);
+  assert.match(screen(true), /materialSelect/);
+  assert.doesNotMatch(screen(true), /previewMaterials/);
+  const slot = h.page.data.materialSlots[0];
+  h.page.materialSelect({ currentTarget: { dataset: { id: slot.id } }, detail: { value: '1' } });
+  await h.page.checkMaterials();
+  assert.match(screen(true), /previewMaterials/);
+  assert.doesNotMatch(screen(true), /private-ticket/);
+  h.page.closeMaterials();
+  h.page.openDesignList();
+  assert.match(screen(true), /出图清单/);
+  assert.match(screen(true), /给甲第AI助手发消息/);
+  assert.doesNotMatch(screen(true), /materialSelect|previewMaterials/);
+});

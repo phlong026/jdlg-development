@@ -205,3 +205,11 @@ button[disabled] { color: #a59b90; opacity: .8; background: transparent; }
 .batch-cost { font-size: 31rpx; font-weight: 700; color: #513315; }
 .batch-confirm { background: #784827; padding: 22rpx 50rpx; color: #ffffff; font-size: 29rpx; font-weight: 600; border-radius: 48rpx; flex-shrink: 0; }
 .batch-confirm[disabled] { background: #e6d9c9; color: #6b543f; opacity: 1; }
+.material-label { flex: 1; min-width: 0; padding: 8rpx 18rpx; font-size: 26rpx; }
+.material-choice { display: block; margin-top: 12rpx; padding: 16rpx; background: #faf0dd; border-radius: 12rpx; color: #745326; font-size: 26rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.material-summary { display: block; color: #745326; font-size: 26rpx; line-height: 1.5; margin-top: 16rpx; }
+.material-sheet { display: flex; flex-direction: column; max-height: 92vh; }
+.material-sheet .history-scroll { min-height: 0; flex-shrink: 1; }
+.material-sheet > button { flex-shrink: 0; }
+.material-sheet .result-actions { display: flex; gap: 18rpx; margin-top: 22rpx; }
+.material-sheet .outline-button { flex: 1; padding: 20rpx 16rpx; border-radius: 40rpx; font-size: 25rpx; text-align: center; background: #fffaf2; border: 1rpx solid #d8bd96; color: #8e642e; }
