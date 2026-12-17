@@ -75,9 +75,13 @@ func serveAuthorizedListCover(c *gin.Context, svc *tracking.Service, asset track
 }
 
 func loadWorkbenchCover(ctx context.Context, svc *tracking.Service, asset tracking.Asset) ([]byte, error) {
+	return loadWorkbenchCoverFrom(ctx, svc, asset, readContentCoverSource)
+}
+
+func loadWorkbenchCoverFrom(ctx context.Context, svc *tracking.Service, asset tracking.Asset, read coverSourceRead) ([]byte, error) {
 	// Keep the list rendition key stable across deployments and callers.
 	return loadCachedContentCover(ctx, svc, workbenchCoverCacheSeed(svc, asset.ID), func() ([]byte, error) {
-		source, err := readContentCoverSource(ctx, svc, asset)
+		source, err := read(ctx, svc, asset)
 		if err != nil {
 			return nil, err
 		}

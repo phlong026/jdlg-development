@@ -1,0 +1,11 @@
+// Decide in the rendering layer which gestures can reach the swiper.
+function routeTouchMove(event) {
+  var target = event.currentTarget || {};
+  var dataset = target.dataset || {};
+  var touches = event.touches || [];
+  if (touches.length >= 2 || dataset.zoomed === true || dataset.zoomed === 'true') {
+    return false;
+  }
+}
+
+module.exports = { routeTouchMove: routeTouchMove };

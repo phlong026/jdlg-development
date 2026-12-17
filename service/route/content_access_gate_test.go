@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -199,4 +200,118 @@ func TestBareWorkbenchMediaRequiresIdentityWhilePlatformMediaStaysPublic(t *test
 			t.Fatalf("shared media after public revoke = %d headers=%v body=%s", out.Code, out.Header(), out.Body.String())
 		}
 	}
+}
+
+func TestPublishedNoteReturnsOnlyCurrentVerifiedReaderProof(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	const first, second, inactive, incomplete int64 = 41, 42, 43, 44
+	const proofKey, accountKey = "protected_reader_access_confirmed", "protected_reader_account_id"
+
+	policy := publicContentIdentityPolicy{
+		auth: func(c *gin.Context) {
+			ids := map[string]int64{"first": first, "second": second, "inactive": inactive, "incomplete": incomplete}
+			id := ids[c.GetHeader("token")]
+			if id == 0 {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 401})
+				return
+			}
+			c.Set("user_id", id)
+			c.Next()
+		},
+		verify: func(_ context.Context, id int64) error {
+			if id == inactive {
+				return &tracking.Error{Status: http.StatusUnauthorized, Message: "账号登录状态无效"}
+			}
+			return nil
+		},
+		load: func(_ context.Context, id int64) (miniprogramProfile, error) {
+			if id == incomplete {
+				return miniprogramProfile{Nickname: "客户"}, nil
+			}
+			return miniprogramProfile{Nickname: "客户", Avatar: "https://cdn.example.com/customer.png"}, nil
+		},
+	}
+	noAccountVerification := policy
+	noAccountVerification.verify = nil
+	registerPublicContentReadHandler(router.Group("/public"), svc, nil, policy)
+	registerPublicContentReadHandler(router.Group("/policy-without-account-check"), svc, nil, noAccountVerification)
+	protected := publishAccessGateFixture(t, svc, scope, "受保护", tracking.ContentOriginWorkbench)
+	platform := publishAccessGateFixture(t, svc, scope, "公开", tracking.ContentOriginPlatform)
+
+	request := func(t *testing.T, group string, content tracking.Content, version int, token string, layout string, status int) (map[string]json.RawMessage, http.Header) {
+		t.Helper()
+		path := group + "/contents/" + content.ID + "/versions/" + strconv.Itoa(version)
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("token", token)
+		if layout != "" {
+			req.Header.Set(articleLayoutHeader, layout)
+		}
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != status {
+			t.Fatalf("status %d, want %d: %s", out.Code, status, out.Body.String())
+		}
+		var response struct {
+			Data map[string]json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Data, out.Header()
+	}
+
+	for _, tc := range []struct {
+		token, layout string
+		want          int64
+	}{
+		{"first", "", first},
+		{"second", "backgrounds-v1", second},
+	} {
+		t.Run(tc.token, func(t *testing.T) {
+			data, header := request(t, "/public", protected, protected.Version, tc.token, tc.layout, http.StatusOK)
+			if string(data[proofKey]) != "true" || string(data[accountKey]) != strconv.FormatInt(tc.want, 10) {
+				t.Fatalf("verified reader response missing exact account-bound proof: marker=%s account=%s", data[proofKey], data[accountKey])
+			}
+			if string(data["requires_login"]) != "true" || string(data["content_id"]) != strconv.Quote(protected.ID) || string(data["version"]) != strconv.Itoa(protected.Version) || string(data["body"]) != strconv.Quote(protected.Body) {
+				t.Fatalf("original private version payload changed: %+v", data)
+			}
+			if cache := header.Get("Cache-Control"); !strings.Contains(cache, "private") || !strings.Contains(cache, "no-store") || !strings.Contains(header.Get("Vary"), articleLayoutHeader) {
+				t.Fatalf("must not cache per-reader proof: %v", header)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		desc, group, token string
+		content            tracking.Content
+		version, status    int
+	}{
+		{"anonymous", "/public", "", protected, protected.Version, http.StatusUnauthorized},
+		{"inactive", "/public", "inactive", protected, protected.Version, http.StatusUnauthorized},
+		{"incomplete profile", "/public", "incomplete", protected, protected.Version, http.StatusPreconditionRequired},
+		{"wrong version", "/public", "first", protected, protected.Version + 1, http.StatusNotFound},
+		{"platform", "/public", "first", platform, platform.Version, http.StatusOK},
+		{"no verified active account", "/policy-without-account-check", "first", protected, protected.Version, http.StatusOK},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			data, _ := request(t, tc.group, tc.content, tc.version, tc.token, "", tc.status)
+			if len(data[proofKey]) != 0 || len(data[accountKey]) != 0 {
+				t.Fatalf("unexpected verified reader proof: marker=%s account=%s", data[proofKey], data[accountKey])
+			}
+			if tc.status != http.StatusOK && len(data["body"]) != 0 {
+				t.Fatal("denied response contains protected body")
+			}
+		})
+	}
+
+	t.Run("just revoked", func(t *testing.T) {
+		if _, err := svc.Revoke(t.Context(), scope, protected.ID, protected.Revision, "设计师撤回", "reader-proof-revoke"); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := request(t, "/public", protected, protected.Version, "first", "", http.StatusNotFound)
+		if len(data[proofKey]) != 0 || len(data[accountKey]) != 0 || len(data["body"]) != 0 {
+			t.Fatal("revoked share must not return reader proof or body")
+		}
+	})
 }

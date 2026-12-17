@@ -51,10 +51,13 @@ func loadPersistedVideoCoverFrame(ctx context.Context, svc *tracking.Service, vi
 	}
 	// Media objects are immutable. Keying the frame by media ID lets draft,
 	// published list, and share renditions reuse one extraction.
-	frameKey := "content-video-frame-v2\x00" + svc.Config.Tenant + "\x00" + video.ID
-	return loadCachedVideoShareFrame(ctx, svc, contentCoverCacheKey(frameKey), func() ([]byte, error) {
+	return loadCachedVideoShareFrame(ctx, svc, persistedVideoCoverFrameKey(svc, video), func() ([]byte, error) {
 		return loadLegacyVideoShareFrame(ctx, store, svc.Config.Tenant, video.ID)
 	})
+}
+
+func persistedVideoCoverFrameKey(svc *tracking.Service, video tracking.Asset) string {
+	return contentCoverCacheKey("content-video-frame-v2\x00" + svc.Config.Tenant + "\x00" + video.ID)
 }
 
 func loadCachedVideoShareFrame(ctx context.Context, svc *tracking.Service, key string, capture func() ([]byte, error)) ([]byte, error) {

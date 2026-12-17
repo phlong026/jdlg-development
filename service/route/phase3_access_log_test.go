@@ -37,3 +37,33 @@ func TestPhase3AccessLogsExcludeShareAndOAuthCredentials(t *testing.T) {
 		t.Fatalf("missing sanitized/legacy observability: %s", joined)
 	}
 }
+
+func TestSharedImageReaderLogsMaskBothTicketAndQueryEvenOnAnUnmatchedPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var raw, safe bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&safe)
+	defer log.SetOutput(previous)
+	router := gin.New()
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{Output: &raw, Skip: SkipPhase3RawAccessLog}), Phase3AccessLog())
+	methods := []string{"GET", "HEAD"}
+	router.Match(methods, "/api/v1/shared-image/:ticket", func(c *gin.Context) { c.Status(206) })
+	router.Match(methods, "/api/v1/shared-image/:ticket/reader-preview", func(c *gin.Context) { c.Status(200) })
+	for _, tc := range []struct{ method, suffix, pattern string }{
+		{"GET", "", "method=GET route=/api/v1/shared-image/:ticket status=206"},
+		{"HEAD", "/reader-preview", "method=HEAD route=/api/v1/shared-image/:ticket/reader-preview status=200"},
+		{"GET", "/unsupported", "method=GET route=unmatched status=404"},
+	} {
+		req := httptest.NewRequest(tc.method, "/api/v1/shared-image/synthetic-image-ticket"+tc.suffix+"?exp=1234&sig=synthetic-image-signature", nil)
+		router.ServeHTTP(httptest.NewRecorder(), req)
+		if !strings.Contains(safe.String(), tc.pattern) {
+			t.Errorf("sanitized route/status missing for %s %q", tc.method, tc.suffix)
+		}
+	}
+	logs := raw.String() + safe.String()
+	for _, marker := range []string{"synthetic-image-ticket", "synthetic-image-signature", "exp=1234", "sig="} {
+		if strings.Contains(logs, marker) {
+			t.Errorf("found synthetic credential %q in logs", marker)
+		}
+	}
+}

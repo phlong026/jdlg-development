@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +18,9 @@ func TestMiniprogramArticleLayoutNegotiation(t *testing.T) {
 	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
 	router, svc := newWorkbenchHandlerFixture(t, &scope)
 	public := router.Group("/public")
-	registerPublicContentReadHandler(public, svc, nil, completeTestContentIdentityPolicy())
+	policy := completeTestContentIdentityPolicy()
+	policy.verify = func(context.Context, int64) error { return nil }
+	registerPublicContentReadHandler(public, svc, nil, policy)
 	registerPublicProjectCollectionHandlers(public, svc, nil, completeTestContentIdentityPolicy())
 
 	bgID, videoID := strings.Repeat("b", 32), strings.Repeat("v", 32)

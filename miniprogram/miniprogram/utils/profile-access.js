@@ -208,6 +208,24 @@ function wrapProfileAccess(definition) {
     }
     return true;
   };
+  result.confirmContentReaderAccessFromRead = function(contentKey, token, userID) {
+    // Only the current authenticated reader may consume a confirmation issued
+    // by the reader endpoint. Cached profile data binds it to this local
+    // account; it does not grant access on its own.
+    if (String(this.route || '').replace(/^\//, '') !== 'pages/contentreader/contentreader' || !String(contentKey || '') ||
+        !this.__accessVisible || !this.__accessActive || this.__accessDestroyed || this.__shareProfileLogin ||
+        !token || token !== this.__accessActiveToken || token !== String(wx.getStorageSync('token') || '') ||
+        !Number.isSafeInteger(userID) || userID <= 0 || (this.__accessUserID && this.__accessUserID !== userID)) return false;
+    const existingKey = contentReaderShare(this);
+    if (existingKey && existingKey !== contentKey) return false;
+    const profile = wx.getStorageSync('userInfo');
+    if (profile?.token !== token || Number(profile.id) !== userID || !hasCompleteProfile(profile)) return false;
+    this.__contentReaderGateKey = contentKey;
+    this.__contentReaderIdentity = { contentKey, token, userID };
+    this.__accessUserID = userID;
+    this.__accessOptimistic = false;
+    return true;
+  };
   result.hasConfirmedContentReaderAccess = function(contentKey) {
     const identity = this.__contentReaderIdentity;
     return contentReaderShare(this) === String(contentKey || '') && identity?.contentKey === String(contentKey || '') &&
@@ -270,7 +288,11 @@ function wrapProfileAccess(definition) {
     this.__accessMounted = true;
     // 公开浏览页不核验：核验会对未登录用户弹登录面板/对资料不全用户弹
     // 强制补全，把"先浏览"又变成"先授权"。身份页行为不变。
-    if (!publicBrowse(this) || contentReaderShare(this)) verify(this);
+    const readerKey = contentReaderShare(this);
+    // The authorized GET can finish before the native onReady event. This is
+    // initial mount only; protected foreground/resume still revalidates.
+    if (readerKey && this.hasConfirmedContentReaderAccess(readerKey)) return;
+    if (!publicBrowse(this) || readerKey) verify(this);
   };
   result.onProfileAccessBlocked = function(event) {
     if (!protectedPage(this)) return;

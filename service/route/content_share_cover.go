@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -137,7 +138,13 @@ func shareCoverSources(content tracking.Content) []tracking.Asset {
 	return sources
 }
 
+type coverSourceRead func(context.Context, *tracking.Service, tracking.Asset) ([]byte, error)
+
 func loadContentShareCover(ctx context.Context, svc *tracking.Service, content tracking.Content, format string) ([]byte, error) {
+	return loadContentShareCoverFrom(ctx, svc, content, format, readContentCoverSource)
+}
+
+func loadContentShareCoverFrom(ctx context.Context, svc *tracking.Service, content tracking.Content, format string, read coverSourceRead) ([]byte, error) {
 	sources := shareCoverSources(content)
 	key := contentShareCoverSeed(svc, content, format)
 	render := func(source []byte) ([]byte, error) {
@@ -152,7 +159,7 @@ func loadContentShareCover(ctx context.Context, svc *tracking.Service, content t
 	if len(sources) == 0 {
 		return loadLegacyVideoShareCover(ctx, svc, content, key, render)
 	}
-	return loadContentImageCover(ctx, svc, sources, key, render)
+	return loadContentImageCoverFrom(ctx, svc, sources, key, render, read)
 }
 
 func contentShareCoverSeed(svc *tracking.Service, content tracking.Content, format string) string {
@@ -172,10 +179,14 @@ func contentShareCoverAvailable(svc *tracking.Service, content tracking.Content)
 }
 
 func loadContentImageCover(ctx context.Context, svc *tracking.Service, sources []tracking.Asset, key string, render func([]byte) ([]byte, error)) ([]byte, error) {
+	return loadContentImageCoverFrom(ctx, svc, sources, key, render, readContentCoverSource)
+}
+
+func loadContentImageCoverFrom(ctx context.Context, svc *tracking.Service, sources []tracking.Asset, key string, render func([]byte) ([]byte, error), read coverSourceRead) ([]byte, error) {
 	return loadCachedContentCover(ctx, svc, key, func() ([]byte, error) {
 		var lastErr error
 		for _, asset := range sources {
-			source, err := readContentCoverSource(ctx, svc, asset)
+			source, err := read(ctx, svc, asset)
 			if errors.Is(err, contentstorage.ErrNotFound) {
 				lastErr = err
 				continue
@@ -214,9 +225,43 @@ func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any
 		defer func() { <-contentShareCoverPrewarmSlot }()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		imageID, videoID := readerPreviewSelection(content)
+		read := readContentCoverSource
+		var reuseSource func([]byte)
+		if imageID != "" {
+			// Reuse the first photo's immutable bytes across the current
+			// ranking/list/share covers and the receiver's full-ratio preview.
+			// At most one full source is retained by this existing warmer.
+			var once sync.Once
+			var data []byte
+			var err error
+			// If an authorized reader got to the job first, the existing
+			// crop work can reuse that same in-flight original as well.
+			reuseSource = func(raw []byte) { once.Do(func() { data = raw }) }
+			read = func(ctx context.Context, s *tracking.Service, asset tracking.Asset) ([]byte, error) {
+				if asset.ID != imageID {
+					return readContentCoverSource(ctx, s, asset)
+				}
+				once.Do(func() { data, err = readContentCoverSource(ctx, s, asset) })
+				return data, err
+			}
+		}
+		if imageID != "" {
+			assets := content.Media
+			if content.Cover != nil && content.Cover.ID == imageID {
+				assets = []tracking.Asset{*content.Cover}
+			}
+			for _, asset := range assets {
+				if asset.ID != imageID {
+					continue
+				}
+				_, _ = getReaderPreview(ctx, svc, asset, readerImageSpec, func(ctx context.Context) ([]byte, error) { return read(ctx, svc, asset) }, reuseSource)
+				break
+			}
+		}
 		if sources := shareCoverSources(content); len(sources) > 0 {
 			for _, asset := range sources {
-				if _, err := loadWorkbenchCover(ctx, svc, asset); err == nil {
+				if _, err := loadWorkbenchCoverFrom(ctx, svc, asset, read); err == nil {
 					break
 				} else if !errors.Is(err, contentstorage.ErrNotFound) {
 					log.Printf("[content-media] error operation=warm_list_cover content=%s version=%d asset=%s error_type=%T", content.ID, content.Version, asset.ID, err)
@@ -229,8 +274,13 @@ func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any
 				log.Printf("[content-media] error operation=warm_video_list_cover content=%s version=%d error_type=%T", content.ID, content.Version, err)
 			}
 		}
+		if imageID == "" && videoID != "" {
+			if asset, ok := legacyShareCoverVideo(content); ok {
+				_, _ = getReaderPreview(ctx, svc, asset, readerPosterSpec, func(ctx context.Context) ([]byte, error) { return readerPosterSource(ctx, svc, asset) }, nil)
+			}
+		}
 		for _, format := range []string{chatCoverFormat, timelineCoverFormat} {
-			if _, err := loadContentShareCover(ctx, svc, content, format); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
+			if _, err := loadContentShareCoverFrom(ctx, svc, content, format, read); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
 				log.Printf("[content-media] error operation=warm_share_cover content=%s version=%d format=%s error_type=%T", content.ID, content.Version, format, err)
 			}
 		}

@@ -108,7 +108,7 @@ func registerTrackingSignedMediaRoute(pub *gin.RouterGroup, svc *tracking.Servic
 				trackingResponse(c, nil, err)
 				return
 			}
-			sharedVideoPlaybackResponse(c, sharedVideoPlaybackGrant{Kind: sharedVideoPublished, Actor: GetTokenUserID(c), AssetID: asset.ID})
+			sharedVideoPlaybackResponseWithFastStart(c, svc, sharedVideoPlaybackGrant{Kind: sharedVideoPublished, Actor: GetTokenUserID(c), AssetID: asset.ID})
 		default:
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "媒体不可访问"})
 		}

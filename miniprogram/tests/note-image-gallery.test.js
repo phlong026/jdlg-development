@@ -712,7 +712,57 @@ test('repeated close and open keeps at most two unfinished loaders', async t => 
   assert.ok(loads.maxActive <= 2);
 });
 
-test('two fingers enter zoom while a single finger stays outside the movable container', async t => {
+test('the first pinch has a mounted native zoom surface; only it or a zoomed drag stops the native swiper', () => {
+  const wxml = fs.readFileSync(componentRoot + '.wxml', 'utf8');
+  const zoom = wxml.match(/<movable-area\b[^>]*>/)[0];
+  assert.doesNotMatch(zoom, /wx:if="/, 'do not mount the pinch target during touchstart');
+  assert.match(zoom, /scale-area="\{\{true\}\}"/);
+  assert.match(zoom, /data-zoomed="\{\{zoomed\}\}"/);
+  assert.match(zoom, /bindtouchmove="\{\{gesture\.routeTouchMove\}\}"/);
+  assert.match(wxml, /<movable-view[^>]*direction="\{\{zoomed [^"]*'all'[^"]*'none'\}\}"[^>]*scale="\{\{true\}\}"/);
+  const vm = require('node:vm');
+  const module = {exports:{}};
+  vm.runInNewContext(fs.readFileSync(componentRoot + '.wxs', 'utf8'), {module});
+  const touch = (fingerCount, zoomed = false) => ({touches: Array.from({length:fingerCount}, () => ({})), currentTarget: {dataset:{zoomed}}});
+  const route = module.exports.routeTouchMove;
+  assert.notEqual(route(touch(1)), false, 'at 1× let the swiper see a single finger');
+  assert.equal(route(touch(2)), false, 'two fingers interact with the existing zoom surface');
+  assert.equal(route(touch(1, true)), false, 'a single finger at >1× pans instead of changing slides');
+  assert.notEqual(route(touch(1, false)), false, 'when fit is restored the swiper can move');
+});
+
+test('first fit opens the cached light preview and zoom requests only the current original once', async t => {
+  const { instance, setDataCalls } = createGallery(t);
+  const loads = loadRecorder();
+  assert.equal(await instance.open({
+    images: [{ id: 'a', preview: 'wxfile://authorized/a-small' }, { id: 'b', preview: 'wxfile://authorized/b-small' }],
+    currentID: 'a', load: loads.load, isCurrent: () => true, originalOnZoom: true,
+  }), true);
+  assert.deepEqual(loads.calls, []);
+  const before = setDataCalls.length;
+  instance.onGalleryTouchStart({ touches: [{}, {}] });
+  assert.equal(setDataCalls.length, before, 'the first touch does not mount or replace the original image node');
+  instance.onScale({ detail: { scale: 1.1 } });
+  assert.equal(instance.data.zoomed, true);
+  assert.deepEqual(loads.calls, []);
+  instance.onScale({ detail: { scale: 1.5 } });
+  instance.onScale({ detail: { scale: 2 } });
+  assert.deepEqual(loads.calls, [{ id: 'a', variant: 'original' }]);
+  assert.equal(instance.data.images[0].src, 'wxfile://authorized/a-small');
+  loads.pending[0].resolve('wxfile://authorized/a-original');
+  await flush();
+  assert.equal(instance.data.images[0].src, 'wxfile://authorized/a-original');
+  instance.onScale({ detail: { scale: 1 } });
+  assert.equal(instance.data.zoomed, false);
+  await instance.onChange({ detail: { current: 1 } });
+  assert.equal(instance.data.images[1].src, 'wxfile://authorized/b-small');
+  assert.deepEqual(loads.calls, [{ id: 'a', variant: 'original' }]);
+  instance.onScale({ detail: { scale: 2 }, currentTarget: { dataset: { index: 0 } } });
+  assert.equal(instance.data.zoomed, false, 'delayed scale from previous slide is ignored');
+  assert.equal(loads.calls.length, 1);
+});
+
+test('pinch scale, retained native fit and double tap preserve the active slot and restore the swiper', async t => {
   const { instance } = createGallery(t);
   const loads = loadRecorder();
   const opening = instance.open({
@@ -730,11 +780,17 @@ test('two fingers enter zoom while a single finger stays outside the movable con
   assert.equal(instance.data.zoomed, false);
 
   instance.onGalleryTouchStart({ touches: [{}, {}] });
-  assert.equal(instance.data.zoomed, true);
-  assert.equal(instance.data.zoomScale, 1);
-
-  instance.onZoomTouchEnd({ touches: [] });
   assert.equal(instance.data.zoomed, false);
+  instance.onScale({ detail: { scale: 2.4 } });
+  assert.equal(instance.data.zoomed, true);
+  assert.equal(instance.data.zoomScale, 1, 'the native gesture owns intermediate scales');
+  instance.onZoomTouchEnd({ touches: [] });
+  assert.equal(instance.data.zoomScale, 2.4, 'sync the native value once for the next command');
+
+  instance.onImageTap();
+  instance.onImageTap();
+  assert.equal(instance.data.zoomed, false);
+  assert.equal(instance.data.zoomScale, 1);
 
   instance.onImageTap();
   instance.onImageTap();
@@ -805,7 +861,7 @@ test('component exposes the stable fullscreen contract and the current image is 
   assert.equal(typeof instance.retry, 'function');
   assert.equal(typeof instance.close, 'function');
   assert.equal(typeof instance.onGalleryTouchStart, 'function');
-  assert.equal(typeof instance.onZoomTouchStart, 'function');
+  assert.equal(typeof instance.onScale, 'function');
   assert.equal(typeof instance.onZoomTouchEnd, 'function');
 
   const wxml = fs.readFileSync(componentRoot + '.wxml', 'utf8');

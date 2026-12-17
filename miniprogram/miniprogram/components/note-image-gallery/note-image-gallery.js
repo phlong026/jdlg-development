@@ -3,6 +3,7 @@
 const MAX_ACTIVE_LOADS = 2;
 const PREVIEW = 'preview';
 const ORIGINAL = 'original';
+const DETAIL_SCALE = 1.25;
 
 function stringValue(value) {
   return typeof value === 'string' ? value : '';
@@ -93,6 +94,7 @@ Component({
         isCurrent: typeof config.isCurrent === 'function' ? config.isCurrent : null,
         onClose: typeof config.onClose === 'function' ? config.onClose : null,
         invalidate: typeof config.invalidate === 'function' ? config.invalidate : null,
+        originalOnZoom: config.originalOnZoom === true,
         waiting: null,
         inflight: new Map()
       };
@@ -182,15 +184,15 @@ Component({
     },
 
     onImageTap(event) {
-      if (event && !this._eventCurrent(event)) return;
-      if (!this._requireSession(this._session)) return;
+      if (!this._zoomEventCurrent(event) || !this._requireSession(this._session)) return;
       const now = Date.now();
       if (this._tapAt && now - this._tapAt < 300 && this._tapIndex === this.data.index) {
-        this._resetTap();
         const zoomed = !this.data.zoomed;
-        this._zoomScaled = zoomed;
-        this._ignoreMountScale = zoomed;
-        this.setData({ zoomed, zoomScale: zoomed ? 2 : 1 });
+        this._resetTap();
+        this._nativeScale = zoomed ? 2 : 1;
+        this._ignoreBaseScale = zoomed;
+        this.setData({ zoomed, zoomScale: this._nativeScale });
+        if (zoomed) this._upgradeZoomImage();
         return;
       }
       this._tapAt = now;
@@ -198,63 +200,53 @@ Component({
     },
 
     onGalleryTouchStart(event) {
-      if (event && !this._eventCurrent(event)) return;
+      if (!this._zoomEventCurrent(event) || !this._requireSession(this._session)) return;
       const touches = event && event.touches ? event.touches : [];
-      if (touches.length !== 2) return;
-      if (!this._requireSession(this._session)) return;
-      if (this.data.zoomed) return;
-      // 单指横滑始终先交给 swiper；只有两指落下才进入 movable 容器。
-      this._zoomScaled = false;
-      this._ignoreMountScale = false;
-      this.setData({ zoomed: true, zoomScale: 1 });
-    },
-
-    onZoomTouchStart(event) {
-      if (event && !this._eventCurrent(event)) return;
-      if (!this._requireSession(this._session)) return;
-      const touches = event && event.touches ? event.touches : [];
-      if (touches.length >= 2) {
-        // 用户真正开始双指缩放，后续 scale 事件不再当作挂载抖动。
-        this._ignoreMountScale = false;
-        return;
-      }
-      if (touches.length !== 1) return;
-      if (this._zoomScaled || !this.data.zoomed) return;
-      // 1 倍时 movable 不能抢走单指横滑。
-      this.setData({ zoomed: false, zoomScale: 1 });
+      if (touches.length < 2) return;
+      // The native target already exists. Only reset double-tap detection;
+      // changing the tree here would lose the first two fingers.
+      this._tapAt = 0;
+      this._tapIndex = -1;
+      this._ignoreBaseScale = false;
     },
 
     onZoomTouchEnd(event) {
-      if (event && !this._eventCurrent(event)) return;
+      if (!this._zoomEventCurrent(event) || !this._requireSession(this._session)) return;
       const touches = event && event.touches ? event.touches : [];
-      if (touches.length >= 2) return;
-      if (this._zoomScaled || !this.data.zoomed) return;
-      // 两指落下但没有实际放大就离开：卸载 movable，恢复横滑。
-      this.setData({ zoomed: false, zoomScale: 1 });
+      if (touches.length || !this.data.zoomed || this.data.zoomScale === this._nativeScale) return;
+      // Sync once when fingers leave, not on every native frame. This lets a
+      // following double tap request 1× even if the pinch started there.
+      this.setData({ zoomScale: this._nativeScale });
     },
 
     onScale(event) {
-      if (event && !this._eventCurrent(event)) return;
-      if (!this.data.zoomed) return;
-      if (!this._requireSession(this._session)) return;
-      const detail = event && event.detail ? event.detail : {};
-      const scale = Number(detail.scale);
-      if (!Number.isFinite(scale)) return;
+      if (!this._zoomEventCurrent(event) || !this._requireSession(this._session)) return;
+      const scale = Number(event && event.detail && event.detail.scale);
+      if (!Number.isFinite(scale) || scale < 1 || scale > 4) return;
+      // The native 2× command can still be followed by one queued 1× event.
+      if (this._ignoreBaseScale && scale <= 1.05) {
+        this._ignoreBaseScale = false;
+        return;
+      }
+      this._ignoreBaseScale = false;
+      this._nativeScale = scale;
       if (scale > 1.05) {
-        this._zoomScaled = true;
-        this._ignoreMountScale = false;
-        return;
-      }
-      // 双击进入时 movable-view 可能先报一次 1 倍挂载事件，不能据此退出。
-      if (this._ignoreMountScale) {
-        this._ignoreMountScale = false;
-        return;
-      }
-      // 忽略 movable-view 首次挂载时可能上报的 1 倍事件，只在用户确实缩回后恢复横滑。
-      if (this._zoomScaled && scale <= 1.01) {
-        this._zoomScaled = false;
+        if (!this.data.zoomed) this.setData({ zoomed: true });
+        if (scale >= DETAIL_SCALE) this._upgradeZoomImage();
+      } else if (this.data.zoomed && scale <= 1.01) {
         this.setData({ zoomed: false, zoomScale: 1 });
       }
+    },
+
+    _upgradeZoomImage() {
+      const image = this.data.images[this.data.index];
+      if (this._session?.originalOnZoom && image?.src && variantOf(image) === PREVIEW) void this.viewOriginal();
+    },
+
+    _zoomEventCurrent(event) {
+      if (event && !this._eventCurrent(event)) return false;
+      const index = event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.index;
+      return index === undefined || Number(index) === this.data.index;
     },
 
     onImageError(event) {
@@ -559,8 +551,8 @@ Component({
     _resetTap() {
       this._tapAt = 0;
       this._tapIndex = -1;
-      this._zoomScaled = false;
-      this._ignoreMountScale = false;
+      this._nativeScale = 1;
+      this._ignoreBaseScale = false;
     }
   }
 });
