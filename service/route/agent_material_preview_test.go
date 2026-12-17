@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/gin-gonic/gin"
 	"net/http/httptest"
+	"service/component"
 	"service/model"
 	"strings"
 	"testing"
@@ -46,6 +47,9 @@ func TestAgentMaterialPreviewRoute(t *testing.T) {
 		if w.Code != want || w.Header().Get("Cache-Control") != "private, no-store" || strings.Contains(w.Body.String(), "%PDF-secret") != (want == 200) {
 			t.Fatal(w.Code, w.Body.String())
 		}
+		if want == 422 && w.Header().Get("X-Agent-Preview-Text") != "2:note" || want != 422 && w.Header().Get("X-Agent-Preview-Text") != "" {
+			t.Fatal("wrong preview feedback header", w.Header())
+		}
 		if want == 200 && (w.Header().Get("Content-Type") != "application/pdf" || w.Header().Get("X-Content-Type-Options") != "nosniff") {
 			t.Fatal(w.Header())
 		}
@@ -63,9 +67,14 @@ func TestAgentMaterialPreviewRoute(t *testing.T) {
 	call("7", 1, 403) // permission revoked during rendering
 	f.err = model.ErrAgentRunInvalid
 	call("7", 2, 409)
+	f.err = &component.MaterialPreviewTextError{Slot: 2, Field: "note"}
+	call("7", 2, 422)
+	call("7", 1, 403) // no field hint after permission loss
+	f.err = &component.MaterialPreviewTextError{Slot: 13, Field: "other"}
+	call("7", 2, 503)
 	f.err = nil
 	call("7", 2, 200)
-	if f.calls != 3 {
+	if f.calls != 6 {
 		t.Fatal(f.calls)
 	}
 }

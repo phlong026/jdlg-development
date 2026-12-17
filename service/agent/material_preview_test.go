@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"service/component"
 )
 
 func TestAgentMaterialPreviewBoundToCheck(t *testing.T) {
@@ -173,4 +176,55 @@ with tempfile.TemporaryDirectory() as root:
 		t.Log(string(output))
 	}
 
+}
+
+// CI uses the same WenQuanYi Zen Hei package as the production preflight fixture.
+func TestAgentMaterialPreviewFontFeedback(t *testing.T) {
+	python, font := os.Getenv("AGENT_PREVIEW_TEST_PYTHON"), os.Getenv("AGENT_PREVIEW_TEST_FONT")
+	if python == "" || font == "" {
+		t.Skip("isolated real renderer required")
+	}
+	script, _ := filepath.Abs("../reportpdf/agent_materials.py")
+	fixture, slots, _ := materialSample(t)
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	service := NewMaterialChecker(fixture, fixture, fixture)
+	if !service.EnablePreview(python, script, font, fmt.Sprintf("%064x", 12345)) {
+		t.Fatal("renderer not configured")
+	}
+	raw, _ := json.Marshal(map[string]any{"slots": slots[:2]})
+	check, err := service.Check(context.Background(), 7, materialConv, raw)
+	if err != nil || !check.Complete || check.PreviewTicket == "" {
+		t.Fatalf("check: %v", err)
+	}
+	request := func(title string, notes map[string]string) ([]byte, error) {
+		b, _ := json.Marshal(map[string]any{"slots": slots[:2], "names": []string{"一层平面① 128㎡", title}, "notes": notes, "ticket": check.PreviewTicket})
+		return service.Preview(context.Background(), 7, materialConv, b)
+	}
+	for _, v := range []struct{ title, note, field string }{
+		{"主卧📐", "", "title"}, {"主卧②", "说明：原文字📐", "note"},
+	} {
+		notes := map[string]string{}
+		if v.note != "" {
+			notes["s1"] = v.note
+		}
+		data, err := request(v.title, notes)
+		var issue *component.MaterialPreviewTextError
+		if len(data) != 0 || !errors.As(err, &issue) || issue.Field != v.field || issue.Slot != 2 || bytes.Contains([]byte(err.Error()), []byte("📐")) {
+			t.Fatalf("wrong rejection for %s: %v; PDF bytes %d", v.field, err, len(data))
+		}
+	}
+	pdf, err := request("主卧②", map[string]string{"s1": "说明：主卧面积16㎡"})
+	if err != nil || len(pdf) == 0 {
+		t.Fatalf("same selection and ticket could not recover: %v", err)
+	}
+	read := exec.Command("pdftotext", "-layout", "-", "-")
+	read.Stdin = bytes.NewReader(pdf)
+	printed, err := read.Output()
+	if err != nil || !bytes.Contains(printed, []byte("一层平面① 128㎡")) || !bytes.Contains(printed, []byte("主卧②")) || !bytes.Contains(printed, []byte("说明：主卧面积16㎡")) {
+		t.Fatal("supported glyphs or selected original words missing from printed output")
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatal("preview retained server file")
+	}
 }

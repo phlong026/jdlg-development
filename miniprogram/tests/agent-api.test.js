@@ -298,3 +298,13 @@ test('private PDF preview is a signed explicit-only request and rejects stale ac
   await assert.rejects(pending,/登录账号/);
   assert.equal(h.calls.length,1);
 });
+
+test('private PDF glyph feedback only accepts bounded case-insensitive slot and field headers', async () => {
+  const slot={slot_id:'s1',type:'room',artifact_id:ART};
+  for (const [value,valid] of [['1:note',true],['1:title',true],['2:title',false],['0:title',false],['1:private',false],['1:title extra',false]]) {
+    const h=harness(), p=h.api.previewMaterials(CONV,[slot],['主卧'], '1900000000.'+'1'.repeat(64));
+    h.calls[0].success({statusCode:422,header:{'x-AGENT-preview-Text':value},data:new ArrayBuffer(12)});
+    await assert.rejects(p,err=>err.statusCode===422 && (valid
+      ? err.previewText.slot===1 && err.previewText.field===value.split(':')[1] : !err.previewText));
+  }
+});

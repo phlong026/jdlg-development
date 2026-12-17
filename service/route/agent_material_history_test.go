@@ -75,6 +75,7 @@ func TestMaterialHistoryDefaultsAndConfiguration(t *testing.T) {
 type materialHistoryRouteFixture struct {
 	authCalls     int
 	observedOwner int64
+	withdrawn     bool
 }
 
 func (f *materialHistoryRouteFixture) authorize(c context.Context, owner int64, conv string) error {
@@ -92,10 +93,21 @@ func (f *materialHistoryRouteFixture) List(c context.Context, uid int64, cv, cur
 	return agent.MaterialVersionPage{Versions: []model.MaterialVersionListItem{{Version: 7}}}, f.authorize(c, uid, cv)
 }
 func (f *materialHistoryRouteFixture) Detail(c context.Context, uid int64, cv string, v uint32) (agent.MaterialVersionView, error) {
-	return agent.MaterialVersionView{MaterialVersionListItem: model.MaterialVersionListItem{Version: v}}, f.authorize(c, uid, cv)
+	e := f.authorize(c, uid, cv)
+	if f.withdrawn {
+		return agent.MaterialVersionView{MaterialVersionListItem: model.MaterialVersionListItem{Version: v, SourceStatus: "needs_review"}, Slots: []agent.MaterialVersionSlot{}}, e
+	}
+	return agent.MaterialVersionView{MaterialVersionListItem: model.MaterialVersionListItem{Version: v}}, e
 }
 func (f *materialHistoryRouteFixture) PDF(c context.Context, uid int64, cv string, v uint32) ([]byte, error) {
-	return []byte("%PDF-fixture"), f.authorize(c, uid, cv)
+	e := f.authorize(c, uid, cv)
+	if e != nil {
+		return nil, e
+	}
+	if f.withdrawn {
+		return nil, agent.ErrMaterialArchiveSource
+	}
+	return []byte("%PDF-fixture"), nil
 }
 func (f *materialHistoryRouteFixture) Save(c context.Context, uid int64, cv string, b []byte) (agent.MaterialVersionView, error) {
 	return agent.MaterialVersionView{}, f.authorize(c, uid, cv)
@@ -155,4 +167,15 @@ func TestMaterialHistoryHTTPBoundary(t *testing.T) {
 	}
 	w = call(router(false), "POST", path, "7", "{}", 404)
 	call(router(false), "GET", path+"/7", "7", "", 200)
+	f.withdrawn = true
+	info := call(r, "GET", path+"/7", "7", "", 200)
+	if !strings.Contains(info.Body.String(), `"source_status":"needs_review"`) || !strings.Contains(info.Body.String(), `"slots":[]`) ||
+		strings.Contains(info.Body.String(), "image_id") {
+		t.Fatal("revealed withdrawn metadata", info.Body)
+	}
+	denied := call(r, "GET", path+"/7/pdf", "7", "", 409)
+	if !strings.Contains(denied.Body.String(), "来源待核") || strings.Contains(denied.Body.String(), "%PDF") {
+		t.Fatal("withdrawal leaked PDF", denied.Body)
+	}
+
 }
