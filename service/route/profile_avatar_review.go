@@ -173,20 +173,39 @@ func (r *profileAvatarReviewer) updateState(ctx context.Context, userID int64, a
 }
 
 func (r *profileAvatarReviewer) submit(ctx context.Context, userID int64, avatar, wechatCode string) (string, error) {
+	var fresh string
+	if wechatCode != "" {
+		id, err := r.api.Code2Session(ctx, r.cfg.Wechat.AppID, r.cfg.Wechat.AppSecret, wechatCode)
+		if err != nil {
+			return "", err
+		}
+		fresh = strings.TrimSpace(id)
+		if fresh == "" {
+			return "", errProfileAvatarWechatRequired
+		}
+	}
+	// Read the binding after refreshing the session. A fresh code proves a
+	// WeChat session; it never changes the business account's binding.
 	var openID string
 	if err := r.store.DB.QueryRowContext(ctx, "SELECT COALESCE(openid, '') FROM users WHERE id=?", userID).Scan(&openID); err != nil {
 		return "", tracking.ErrUnavailable
 	}
-	if wechatCode != "" {
-		// Phone and password sessions may lack an active mini program OpenID.
-		// This exchange supplies only the identity for content moderation.
-		recentOpenID, err := r.api.Code2Session(ctx, r.cfg.Wechat.AppID, r.cfg.Wechat.AppSecret, wechatCode)
-		if err != nil {
-			return "", err
+	openID = strings.TrimSpace(openID)
+	if openID == "" {
+		if fresh == "" {
+			return "", errProfileAvatarWechatRequired
 		}
-		openID = recentOpenID
-	}
-	if strings.TrimSpace(openID) == "" {
+		// Phone/password accounts may use their current WeChat session, but
+		// cannot borrow a session already bound to another account.
+		var belongsElsewhere bool
+		if err := r.store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE openid=? AND id<>?)", fresh, userID).Scan(&belongsElsewhere); err != nil {
+			return "", tracking.ErrUnavailable
+		}
+		if belongsElsewhere {
+			return "", errProfileAvatarWechatRequired
+		}
+		openID = fresh
+	} else if fresh != "" && fresh != openID {
 		return "", errProfileAvatarWechatRequired
 	}
 	token, err := r.api.Token(ctx, r.cfg.Wechat.AppID, r.cfg.Wechat.AppSecret)

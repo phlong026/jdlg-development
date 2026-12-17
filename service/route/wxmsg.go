@@ -244,7 +244,11 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 		defer cancel()
 		event, outTradeNo, _, processErr := handleXPayPush(ctx, body, c.Request.URL.Query(), cfg, deps)
 		if processErr != nil {
-			log.Printf("[WXMsg] handle err: event=%s orderNo=%s err=%v", event, outTradeNo, processErr)
+			if event == wechatAvatarReviewEvent {
+				log.Printf("[WXMsg] avatar review unavailable error_type=%T", processErr)
+			} else {
+				log.Printf("[WXMsg] handle err: event=%s orderNo=%s err=%v", event, outTradeNo, processErr)
+			}
 			status := http.StatusServiceUnavailable
 			if event == "" {
 				status = http.StatusBadRequest

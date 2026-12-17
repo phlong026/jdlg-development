@@ -3,11 +3,13 @@ package route
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -101,7 +103,7 @@ func TestProfileAvatarReviewSignedCallbackWithPaymentsDisabled(t *testing.T) {
 func TestProfileAvatarReviewProviderRoundTripWithEarlyCallback(t *testing.T) {
 	t.Run("bound account", func(t *testing.T) { testProfileAvatarReviewRoundTrip(t, "openid-fixture", false) })
 	t.Run("phone account without WeChat binding", func(t *testing.T) { testProfileAvatarReviewRoundTrip(t, nil, true) })
-	t.Run("bound WeChat account with expired visit", func(t *testing.T) { testProfileAvatarReviewRoundTrip(t, "openid-stale", true) })
+	t.Run("bound WeChat account with expired visit", func(t *testing.T) { testProfileAvatarReviewRoundTrip(t, "openid-fixture", true) })
 }
 
 func testProfileAvatarReviewRoundTrip(t *testing.T, storedOpenID any, needsFreshCode bool) {
@@ -132,14 +134,30 @@ func testProfileAvatarReviewRoundTrip(t *testing.T, storedOpenID any, needsFresh
 		t.Fatal(err)
 	}
 	const approved = "https://static.example/assets/reference/42/defc287e-41b2-4349-9f77-f7385904fed4.png"
+	// A refreshed session may prove the same identity, but cannot stand in
+	// for another account. The phone account has no persistent binding.
+	if _, err := db.Exec("INSERT INTO users (id, openid) VALUES (71, 'foreign-openid')"); err != nil {
+		t.Fatal(err)
+	}
+	var refreshed atomic.Bool
+	var checks atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/sns/jscode2session" {
+			if req.URL.Query().Get("js_code") == "different-code" {
+				value := "foreign-openid"
+				if storedOpenID != nil {
+					value = "new-unassigned-openid"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"openid": value})
+				return
+			}
 			if !needsFreshCode || req.Method != http.MethodGet || req.URL.Query().Get("appid") != cfg.Wechat.AppID ||
 				req.URL.Query().Get("js_code") != "fixture-code" {
 				t.Error("unexpected temporary WeChat code exchange")
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			refreshed.Store(true)
 			_, _ = io.WriteString(w, `{"openid":"openid-fixture"}`)
 			return
 		}
@@ -160,7 +178,8 @@ func testProfileAvatarReviewRoundTrip(t *testing.T, storedOpenID any, needsFresh
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if request.OpenID == "openid-stale" {
+		checks.Add(1)
+		if needsFreshCode && !refreshed.Load() {
 			_, _ = io.WriteString(w, `{"errcode":61010}`)
 			return
 		}
@@ -192,6 +211,14 @@ func testProfileAvatarReviewRoundTrip(t *testing.T, storedOpenID any, needsFresh
 		if _, err := reviewer.updateState(ctx, 42, approved, false, ""); !errors.Is(err, errProfileAvatarWechatRequired) {
 			t.Fatalf("expected fresh mini program identity, got %v", err)
 		}
+		before := checks.Load()
+		if _, err := reviewer.updateState(ctx, 42, approved, false, "different-code"); !errors.Is(err, errProfileAvatarWechatRequired) || checks.Load() != before {
+			t.Fatalf("a different WeChat identity must not reach media review: %v, new checks=%d", err, checks.Load()-before)
+		}
+		var prior string
+		if err := db.QueryRow("SELECT avatar FROM user_profiles WHERE user_id=42").Scan(&prior); err != nil || prior != "prior-avatar" {
+			t.Fatalf("refused session changed the old avatar: %q, %v", prior, err)
+		}
 		code = "fixture-code"
 	}
 	review, err := reviewer.updateState(ctx, 42, approved, false, code)
@@ -201,5 +228,73 @@ func testProfileAvatarReviewRoundTrip(t *testing.T, storedOpenID any, needsFresh
 	var current string
 	if err := db.QueryRow(`SELECT avatar FROM user_profiles WHERE user_id=42`).Scan(&current); err != nil || current != approved {
 		t.Fatalf("approved image was not saved: %q, error=%v", current, err)
+	}
+	var binding sql.NullString
+	if err := db.QueryRow("SELECT openid FROM users WHERE id=42").Scan(&binding); err != nil {
+		t.Fatal(err)
+	}
+	if storedOpenID == nil && binding.Valid || storedOpenID != nil && (!binding.Valid || binding.String != storedOpenID.(string)) {
+		t.Fatal("business account binding changed")
+	}
+}
+
+// Avatar events and payment events share a single signed endpoint. Media
+// failures need a retry; existing xpay acknowledgements must not change.
+func TestProfileAvatarReviewCallbackDoesNotChangePaymentAcknowledgements(t *testing.T) {
+	keys := enabledOfficialConfig(t)
+	for _, enabled := range []bool{false, true} {
+		cfg := &config.Config{
+			Wechat:     config.WechatConfig{AppID: keys.AppID},
+			VirtualPay: config.VirtualPayConfig{Enabled: enabled, MessageToken: keys.CallbackToken, MessageEncodingAESKey: keys.EncodingAESKey},
+		}
+		router := gin.New()
+		calls := 0
+		deps := VirtualPayDeps{ReceiveAvatarReview: func(ctx context.Context, payload []byte) error {
+			calls++
+			if _, ok := ctx.Deadline(); !ok {
+				t.Fatal("missing bounded callback context")
+			}
+			if calls == 1 {
+				return errors.New("temporary fixture failure")
+			}
+			return nil
+		}}
+		RegisterWXMsgRoutes(router.Group("/api/v1"), cfg, deps)
+		send := func(body string) *httptest.ResponseRecorder {
+			encrypted := encryptOfficialRouteEvent(t, keys, []byte(body))
+			envelope, err := json.Marshal(map[string]string{"Encrypt": encrypted})
+			if err != nil {
+				t.Fatal(err)
+			}
+			signature := officialaccount.SignCallback(keys.CallbackToken, "1700000000", "avatar", encrypted)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/wxmsg/push?timestamp=1700000000&nonce=avatar&msg_signature="+signature, bytes.NewReader(envelope)))
+			return w
+		}
+		const media = `{"Event":"wxa_media_check","trace_id":"avatar-fixture"}`
+		if w := send(media); w.Code != http.StatusServiceUnavailable || calls != 1 {
+			t.Fatalf("expected media retry with payment=%t, got %d (%d calls)", enabled, w.Code, calls)
+		}
+		if w := send(media); w.Code != http.StatusOK || w.Body.String() != "success" || calls != 2 {
+			t.Fatalf("expected media ack with payment=%t, got %d (%d calls)", enabled, w.Code, calls)
+		}
+		for _, event := range []string{"xpay_coin_pay_notify", "xpay_goods_deliver_notify", "xpay_refund_notify", "xpay_complaint_notify"} {
+			w := send(`{"Event":"` + event + `","OutTradeNo":"isolated-no-order"}`)
+			// Production only acknowledges a verified payment after settlement.
+			// This fixture has no order store. Complaints do not require one.
+			want := http.StatusServiceUnavailable
+			if !enabled {
+				want = http.StatusBadRequest
+			} else if event == "xpay_complaint_notify" {
+				want = http.StatusOK
+			}
+			var ack struct {
+				Code *int `json:"ErrCode"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &ack); err != nil || ack.Code == nil ||
+				w.Code != want || (*ack.Code == 0) != (want == http.StatusOK) || calls != 2 {
+				t.Fatalf("payment ACK or dispatch changed: enabled=%t event=%s status=%d calls=%d", enabled, event, w.Code, calls)
+			}
+		}
 	}
 }
