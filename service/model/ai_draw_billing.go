@@ -499,17 +499,17 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 				limit = *intent.Plan.ExpectedCount
 			}
 		} else {
-			// Replay of a committed child returned before pricing. A fresh
-			// debit requires the original user's acceptance under this lock.
+			// Replay of a committed child returned before pricing. Re-read
+			// the original request and its frozen quote under the debit lock.
 			record, readErr := queryAgentRun(ctx, tx, "WHERE r.id=?", in.Agent.RunID)
 			if readErr != nil {
 				return nil, readErr
 			}
-			approval := record.Request.ImageApproval
-			if approval == nil || !approval.Matches(in.UserID, record.Run.TaskNo, intent) || price.Stones > approval.UnitStones {
+			quote := record.Request.ExecutableImageQuote(in.UserID, record.Run.TaskNo, intent)
+			if quote == nil || price.Stones > quote.UnitStones {
 				return nil, ErrAgentImageConfirmation
 			}
-			limit = approval.Count
+			limit = quote.Count
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT request_payload FROM ai_tasks WHERE agent_run_id=? ORDER BY id", in.Agent.RunID)
 		if err != nil {

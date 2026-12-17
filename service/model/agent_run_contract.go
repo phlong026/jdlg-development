@@ -18,6 +18,7 @@ var (
 // Stored in the original user message, independently of disposable ciphertext.
 // Attachment order is semantic; row locking may sort a separate copy.
 type AgentRunRequestMeta struct {
+	DirectImageRelease      string           `json:"direct_image_release,omitempty"`
 	ImageApproval           *AgentImageQuote `json:"image_approval,omitempty"`
 	RequestDigest           string           `json:"request_digest"`
 	RequestedConversationNo string           `json:"requested_conversation_no"`

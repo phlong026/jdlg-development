@@ -318,3 +318,78 @@ func TestLegacyImageBalanceFailureClearsPendingSubmission(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, agentRunTestBase+"/"+agentRunTestTask+"/confirm-images", strings.NewReader(`{"quote_id":"`+strings.Repeat("a", 64)+`","count":1,"unit_stones":7}`)))
 	assertAgentHTTPResponse(t, rec, http.StatusPaymentRequired)
 }
+
+// Same signed request body on 8.0.125 and 8.0.129. Only the former's
+// published WeChat runtime may use the original direct-draw contract.
+func TestAgentRunRelease125Selection(t *testing.T) {
+	fixture := newAgentAuthFixture(t, "on")
+	svc := &agentRunAPIFixture{}
+	registerAgentRunRoutesForApp(fixture.agent, svc, "wx94fdc48861913ede")
+	const ref = "https://servicewechat.com/wx94fdc48861913ede/21/page-frame.html"
+	const wx = "Mozilla/5.0 MicroMessenger/8.0.64"
+	for _, tc := range []struct {
+		name, ref, ua, query string
+		direct               bool
+	}{
+		{"release125", ref, wx, "", true},
+		{"trial", strings.Replace(ref, "/21/", "/0/", 1), wx, "", false},
+		{"older", strings.Replace(ref, "/21/", "/20/", 1), wx, "", false},
+		{"future", strings.Replace(ref, "/21/", "/22/", 1), wx, "", false},
+		{"devtools", strings.Replace(ref, "/21/", "/devtools/", 1), wx, "", false},
+		{"displayVersion", strings.Replace(ref, "/21/", "/8.0.125/", 1), wx, "", false},
+		{"otherApp", strings.Replace(ref, "wx94", "wx95", 1), wx, "", false},
+		{"otherOrigin", strings.Replace(ref, ".com/", ".com.example/", 1), wx, "", false},
+		{"partialMatch", ref + "?x=1", wx, "", false},
+		{"noRef", "", wx, "", false},
+		{"browser", ref, "Mozilla/5.0", "", false},
+		{"signedNewVersion", ref, wx, "?view_version=2", false},
+		{"duplicate", ref, wx, "", false},
+		{"project", ref, wx, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := agentRunValidJSON()
+			if tc.name == "project" {
+				body = strings.Replace(body, `"prompt":`, `"project_id":"project_one","prompt":`, 1)
+			}
+			req := httptest.NewRequest(http.MethodPost, agentRunTestBase+tc.query, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", tc.ua)
+			req.Header.Set("Referer", tc.ref)
+			if tc.name == "duplicate" {
+				req.Header.Add("Referer", ref)
+			}
+			if tc.name == "noRef" {
+				req.Header.Set("X-App-Version", "8.0.125")
+			}
+			fixture.sign(t, req, []byte(body))
+			rec := httptest.NewRecorder()
+			before := len(svc.calls)
+			fixture.router.ServeHTTP(rec, req)
+			assertAgentHTTPResponse(t, rec, 200)
+			if len(svc.calls) != before+1 || (svc.calls[before].input.DirectImageRelease == "wx94fdc48861913ede/21") != tc.direct {
+				t.Error("wrong image confirmation policy")
+			}
+		})
+	}
+	for _, signed := range []bool{true, false} {
+		body := agentRunValidJSON()
+		if signed {
+			body = strings.Replace(body, `"prompt":`, `"direct_image_release":"wx94fdc48861913ede/21","prompt":`, 1)
+		}
+		req := httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(body))
+		req.Header.Set("Referer", ref)
+		req.Header.Set("User-Agent", wx)
+		expected := http.StatusUnauthorized
+		if signed {
+			fixture.sign(t, req, []byte(body))
+			expected = http.StatusBadRequest
+		}
+		rec := httptest.NewRecorder()
+		before := len(svc.calls)
+		fixture.router.ServeHTTP(rec, req)
+		assertAgentHTTPResponse(t, rec, expected)
+		if len(svc.calls) != before {
+			t.Fatal("untrusted release reached create")
+		}
+	}
+}

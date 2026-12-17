@@ -418,7 +418,7 @@ func (x *runProcessorExecution) acceptIntent() (bool, error) {
 	x.state.RequestPurpose = runPurposeExecution
 	x.state.Phase, x.state.Pending, x.state.Replay = RunPhaseModelReady, nil, nil
 	x.prepared = nil
-	if record.ImageQuote != nil {
+	if record.ImageQuote != nil && !x.lease.claim.Request.DirectImageFlow() {
 		return true, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusRetryWaiting, Stage: "understand_requirements", Intent: record,
 			ErrorCode: model.AgentImageConfirmationRequired, ErrorMessage: runProcessorMessage(model.AgentImageConfirmationRequired), Release: true, RetryAfter: 15 * time.Minute}, true)
 	}

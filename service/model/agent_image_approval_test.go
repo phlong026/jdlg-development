@@ -209,3 +209,59 @@ func TestAgentImageApprovalMySQLPreUpgradeChildReplaysWithoutNewDebit(t *testing
 		t.Fatal("unexpected new charge")
 	}
 }
+
+func TestAgentImageApprovalMySQLRelease125DebitFences(t *testing.T) {
+	db := agentDrawTestDB(t, true)
+	store := NewAIDrawStore(db)
+	g := agentDrawFixtureGuard(t, db, 1)
+	run := func(n int64) error {
+		_, err := store.Create(context.Background(), agentDrawFixtureInput(g), agentDrawFreeze(n))
+		return err
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := func(release string) {
+		exec("UPDATE agent_messages SET content_json=JSON_SET(JSON_REMOVE(content_json,'$.image_approval'),'$.direct_image_release',?) WHERE role='user' AND run_id=?", release, g.RunID)
+	}
+	exec("UPDATE ai_pricing SET stones=7 WHERE scene='ai_draw_single'")
+	for _, release := range []string{"", "wx94fdc48861913ede/0", "wx94fdc48861913ede/22", "8.0.125"} {
+		mark(release)
+		if err := run(1); !errors.Is(err, ErrAgentImageConfirmation) {
+			t.Fatal("unrecognized client gained direct debit", err)
+		}
+	}
+	mark("wx94fdc48861913ede/21")
+	exec("UPDATE ai_pricing SET stones=101 WHERE scene='ai_draw_single'")
+	if err := run(1); !errors.Is(err, ErrAgentImageConfirmation) {
+		t.Fatal("accepted a price increase above the quote", err)
+	}
+	exec("UPDATE ai_pricing SET stones=7 WHERE scene='ai_draw_single'")
+	exec("UPDATE users SET stones=6 WHERE id=1")
+	if err := run(1); !errors.Is(err, ErrInsufficientStones) {
+		t.Fatal("accepted insufficient balance", err)
+	}
+	if agentDrawCount(t, db, "ai_tasks") != 0 || agentDrawBalance(t, db, 1) != 6 {
+		t.Fatal("failed validation charged money")
+	}
+	exec("UPDATE users SET stones=100 WHERE id=1")
+	done := make(chan error, 8)
+	for i := 0; i < cap(done); i++ {
+		go func() { done <- run(3) }()
+	}
+	for i := 0; i < cap(done); i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	g = agentDrawFixtureStep(t, db, g, 2)
+	if err := run(1); !errors.Is(err, ErrAIDrawQuota) {
+		t.Fatal("exceeded frozen image count", err)
+	}
+	if agentDrawCount(t, db, "ai_tasks") != 1 || agentDrawBalance(t, db, 1) != 79 {
+		t.Fatal("duplicate debit or child")
+	}
+}

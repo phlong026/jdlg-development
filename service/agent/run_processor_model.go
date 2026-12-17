@@ -318,8 +318,8 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	// A worker reclaiming an expired, unconfirmed quote must not issue an
 	// execution request. Never infer consent from the model's image count.
 	if intent := x.state.Intent; intent != nil && intent.Decision == "execute" && intent.Plan.Workflow == "image" {
-		approval := x.lease.claim.Request.ImageApproval
-		if approval == nil || !approval.Matches(x.lease.claim.Run.UserID, x.lease.claim.Run.TaskNo, intent) {
+		claim := x.lease.claim
+		if claim.Request.ExecutableImageQuote(claim.Run.UserID, claim.Run.TaskNo, intent) == nil {
 			return true, x.finish(model.AgentRunStatusFailed, "image_confirmation_expired", runStandardStep(x.modelStage(), "failed"))
 		}
 	}

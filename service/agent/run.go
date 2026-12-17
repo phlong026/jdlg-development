@@ -18,13 +18,14 @@ import (
 var ErrRunUnavailable = errors.New("agent run service unavailable")
 
 type CreateRunInput struct {
-	ClientRequestID  string   `json:"client_request_id"`
-	ConversationID   string   `json:"conversation_id"`
-	Prompt           string   `json:"prompt"`
-	AttachmentIDs    []string `json:"attachment_ids"`
-	ModelCode        string   `json:"model_code"`
-	SourceArtifactID string   `json:"source_artifact_id"`
-	ProjectID        string   `json:"project_id,omitempty"`
+	DirectImageRelease string   `json:"-"` // Set only by the authenticated WeChat route.
+	ClientRequestID    string   `json:"client_request_id"`
+	ConversationID     string   `json:"conversation_id"`
+	Prompt             string   `json:"prompt"`
+	AttachmentIDs      []string `json:"attachment_ids"`
+	ModelCode          string   `json:"model_code"`
+	SourceArtifactID   string   `json:"source_artifact_id"`
+	ProjectID          string   `json:"project_id,omitempty"`
 }
 
 type RunReceipt struct {
@@ -163,6 +164,9 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	}
 	run := model.AgentRun{TaskNo: "run_" + strings.ReplaceAll(uid.String(), "-", ""), UserID: userID, ModelCode: selection.Catalog.ModelCode, ProviderCode: selection.Catalog.ProviderCode, ModelID: selection.Catalog.ModelID, Status: model.AgentRunStatusQueued, CurrentStage: "queued", UserPrompt: in.Prompt, IdempotencyKey: in.ClientRequestID}
 	active, daily := runAdmissionLimits()
+	// Persist only for a fresh run. A retry from another client must return
+	// the original task without changing either its digest or billing policy.
+	meta.DirectImageRelease = in.DirectImageRelease
 	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, ProjectContext: projectContext, MaxActivePerUser: active, MaxRunsPerUserDay: daily}
 	var batch designGoal
 	var approved *model.AgentIntentRecord
