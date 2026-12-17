@@ -57,6 +57,13 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
     for (const row of data.versions) if (!rows.some(item => item.version === row.version)) {
       rows.push({version:row.version,date:row.created_at.slice(0,16).replace('T',' '),sourceHeld:!!(page._versionHeld && page._versionHeld.has(row.version))});
     }
+    // A restricted success receipt is safe metadata, not a capability.
+    // Retain it even if a lagging list response has not included it yet.
+    const receipt=page._versionReceipt;
+    if (receipt && !rows.some(row=>row.version===receipt.version)) {
+      rows.push(receipt);
+      rows.sort((a,b)=>b.version-a.version);
+    }
     const prior = page._versionCursor || '';
     page._versionCursor = data.next_cursor || '';
     page.setData({versionEnabled:true,versionCanSave:data.can_save===true,versionRows:rows,
@@ -76,9 +83,18 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
     try {
       const saved = await api.saveMaterialVersion(cv,command);
       if (!active(page,epoch,cv)) return;
-      page._versionPending=null; page._versionCursor='';
+      if (!saved || saved.version!==command.base_version+1) throw new Error('invalid saved version');
       const held=saved.source_status==='needs_review';
-      if (held) holdVersion(page,saved.version);
+      if (held && (typeof saved.created_at!=='string' || saved.created_at.length>48 || !Array.isArray(saved.slots) || saved.slots.length!==0)) {
+        throw new Error('invalid restricted version');
+      }
+      page._versionPending=null; page._versionCursor='';
+      if (held) {
+        holdVersion(page,saved.version);
+        const receipt={version:saved.version,date:saved.created_at.slice(0,16).replace('T',' '),sourceHeld:true};
+        page._versionReceipt=receipt;
+        page.setData({versionRows:[receipt,...page.data.versionRows.filter(row=>row.version!==receipt.version)].sort((a,b)=>b.version-a.version)});
+      }
       page.closeMaterials();
       page.setData({versionBusy:false,versionOpen:true,versionEditing:null,versionPending:false});
       await page.loadEarlierVersions(true);
@@ -128,7 +144,7 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
     },
     resetMaterialVersions() {
       if (!enabled) return;
-      this._versionEpoch=(this._versionEpoch||0)+1;this._versionProbed=false;this._versionCursor='';this._versionHeld=null;
+      this._versionEpoch=(this._versionEpoch||0)+1;this._versionProbed=false;this._versionCursor='';this._versionHeld=null;this._versionReceipt=null;
       // A short background/resume on this same page may keep the exact
       // idempotency command, but never saves it to disk or sends on resume.
       const held=this._versionPending;

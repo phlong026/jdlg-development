@@ -274,16 +274,23 @@ function materialVersionPath(conversation, version) {
   return path + '/' + version;
 }
 function materialVersionHeader(data) {
-  return plainObject(data) && materialVersionNo(data.version) && typeof data.created_at === 'string' && data.created_at.length <= 48;
+  return plainObject(data) && materialVersionNo(data.version) && typeof data.created_at === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.test(data.created_at)
+    && Number.isFinite(Date.parse(data.created_at));
 }
 function materialVersionDetail(data) {
   if (!materialVersionHeader(data) || !Array.isArray(data.slots)) return false;
-  if (data.source_status === 'needs_review') return data.slots.length === 0;
+  if (data.source_status === 'needs_review') return data.slots.length === 0
+    && Object.keys(data).sort().join(',') === 'created_at,slots,source_status,version';
   return (data.source_status === undefined || data.source_status === 'verified') && data.slots.length >= 1 && data.slots.length <= 12
     && data.slots.every(slot => plainObject(slot) && materialVersionID.test(slot.slot_id || '') && ['floor_plan','room'].includes(slot.type)
       && typeof slot.name === 'string' && Array.from(slot.name).length <= 24
       && (ATTACHMENT.test(slot.image_id || '') || ARTIFACT.test(slot.image_id || ''))
       && (slot.type === 'floor_plan' ? !slot.floor_slot_id : materialVersionID.test(slot.floor_slot_id || '')));
+}
+function normalizeMaterialVersion(data) {
+  if (data.source_status !== 'needs_review') return data;
+  return {version:data.version,created_at:data.created_at,source_status:'needs_review',slots:[]};
 }
 async function listMaterialVersions(conversation, cursor = '') {
   if (cursor && !materialVersionCursor.test(cursor)) throw invalidResponse();
@@ -293,11 +300,11 @@ async function listMaterialVersions(conversation, cursor = '') {
     && (data.can_save === undefined || typeof data.can_save === 'boolean'));
 }
 async function getMaterialVersion(conversation, version) {
-  return request(materialVersionPath(conversation, version), 'GET', {}, {}, data => materialVersionDetail(data) && data.version === version);
+  return normalizeMaterialVersion(await request(materialVersionPath(conversation, version), 'GET', {}, {}, data => materialVersionDetail(data) && data.version === version));
 }
 async function saveMaterialVersion(conversation, command) {
   if (!plainObject(command) || command.save !== true || !/^[a-f0-9]{32}$/.test(command.request_id || '')) throw invalidResponse();
-  return request(materialVersionPath(conversation), 'POST', command, {}, data => materialVersionDetail(data) && data.version === command.base_version+1, 82000);
+  return normalizeMaterialVersion(await request(materialVersionPath(conversation), 'POST', command, {}, data => materialVersionDetail(data) && data.version === command.base_version+1, 82000));
 }
 function getMaterialVersionPDF(conversation, version) {
   const path = materialVersionPath(conversation, version) + '/pdf', token = currentToken();

@@ -341,3 +341,14 @@ test('committed same-key archive restriction is valid metadata only, not a trans
   success(h.calls[1],{version:7,created_at:stamp,source_status:'needs_review',slots:[{slot_id:'f1',type:'floor_plan',name:'一层',image_id:ART}]});
   await assert.rejects(unsafe,e=>e.code==='AGENT_INVALID_RESPONSE');
 });
+
+test('restricted archive state rejects extra top-level storage references and the wrong saved version',async()=>{
+ const h=harness(),stamp='2026-12-17T17:00:00Z';
+ const command={save:true,request_id:'b'.repeat(32),base_version:6,changes:[{slot_id:'r1',name:'一层客厅'}]};
+ const unexpected=h.api.saveMaterialVersion(CONV,command);
+ success(h.calls[0],{version:7,created_at:stamp,source_status:'needs_review',slots:[],image_id:ART});
+ await assert.rejects(unexpected,e=>e.code==='AGENT_INVALID_RESPONSE');
+ const wrong=h.api.saveMaterialVersion(CONV,command);
+ success(h.calls[1],{version:6,created_at:stamp,source_status:'needs_review',slots:[]});
+ await assert.rejects(wrong,e=>e.code==='AGENT_INVALID_RESPONSE');
+});

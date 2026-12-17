@@ -101,7 +101,7 @@ test('committed same ID now restricted resolves pending without PDF, editing or 
   saveMaterialVersion:async(_,cmd)=>{
     commands.push(cmd);
     if(commands.length===1)throw Error('already committed; network response cut before client');
-    return {version:1,source_status:'needs_review',slots:[]};
+    return {version:1,created_at:'2026-12-17T17:00:00Z',source_status:'needs_review',slots:[]};
   },
   getMaterialVersionPDF:async()=>{viewRequests++;},
   getMaterialVersion:async()=>{detailRequests++;},
@@ -115,4 +115,29 @@ test('committed same ID now restricted resolves pending without PDF, editing or 
  await p.readMaterialVersion({currentTarget:{dataset:{version:1}}});
  await p.editLatestMaterialVersion();await p.retryMaterialVersionSave();
  assert.equal(viewRequests,0);assert.equal(detailRequests,0);assert.equal(commands.length,2);
+});
+
+test('restricted successful confirmation survives a lagging or failed list, without opening, resaving or leaking across accounts',async()=>{
+ for (const outcome of ['stale','failed']) {
+  let gets=0,saves=0,opens=0;
+  const p=page({listMaterialVersions:async()=>{
+    gets++;if (gets>1 && outcome==='failed')throw Error('read timed out');
+    return {can_save:true,versions:[]};
+   },saveMaterialVersion:async()=>{
+    saves++;return {version:1,created_at:'2026-12-17T17:00:00Z',source_status:'needs_review',slots:[]};
+   },getMaterialVersionPDF:async()=>{opens++;}},{enabled:true});
+  await p.probeMaterialVersions();await p.saveReviewedMaterialVersion();
+  assert.deepEqual(p.data.versionRows,[{version:1,date:'2026-12-17 17:00',sourceHeld:true}]);
+  assert.match(p.data.versionNotice,/来源待核/);assert.equal(p.data.versionPending,false);
+  await p.readMaterialVersion({currentTarget:{dataset:{version:1}}});await p.retryMaterialVersionSave();
+  assert.equal(saves,1);assert.equal(opens,0);
+  p._allowed=false;p.resetMaterialVersions();assert.equal(p._versionReceipt,null);assert.deepEqual(p.data.versionRows,[]);
+ }
+});
+test('a mismatched returned version number is not accepted as a successful save',async()=>{
+ const p=page({listMaterialVersions:async()=>({can_save:true,versions:[]}),
+  saveMaterialVersion:async()=>({version:7,created_at:'2026-12-17T17:00:00Z',source_status:'needs_review',slots:[]})},{enabled:true});
+ await p.probeMaterialVersions();await p.saveReviewedMaterialVersion();
+ assert.equal(p.data.versionPending,true);assert.deepEqual(p.data.versionRows,[]);
+ assert.equal(p._versionReceipt ?? null,null);
 });
