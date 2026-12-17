@@ -52,6 +52,14 @@ func BuildResponsesUserMessage(text string, attachments []AttachmentInput) (json
 			if a.MIMEType != "application/pdf" || ext != ".pdf" || len(a.Data) > attachmentPDFLimit {
 				return bad("invalid_input")
 			}
+			// Bind each native PDF to its frozen catalog entry, even when the
+			// original names collide. Do not rename the uploaded attachment.
+			if len(attachments) > 1 && a.AttachmentID != "" {
+				if !runAttachmentID.MatchString(a.AttachmentID) {
+					return bad("invalid_input")
+				}
+				name = a.AttachmentID + ".pdf"
+			}
 			content = append(content, responses.ResponseInputContentUnionParam{OfInputFile: &responses.ResponseInputFileParam{
 				Filename: openai.String(name), FileData: openai.String("data:application/pdf;base64," + base64.StdEncoding.EncodeToString(a.Data)),
 			}})
