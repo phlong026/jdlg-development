@@ -3,6 +3,7 @@
 // Independent stage switch. The normal build never probes or shows these
 // controls; a reviewed stage build still requires the verified server flag.
 const STAGE_HISTORY = false;
+const STALE_UNRESERVED = 40917;
 const validSource = /^(art|att)_[0-9a-f]{32}$/;
 let sequence = 0;
 function requestID() {
@@ -44,7 +45,7 @@ function describeSlots(list) {
 }
 const initial = {
   versionEnabled: false, versionCanSave: false, versionOpen: false, versionBusy: false, versionRows: [], versionHasOlder: false,
-  versionEditing: null, versionSources: [], versionNotice: '', versionPending: false,
+  versionEditing: null, versionSources: [], versionNotice: '', versionPending: false, versionNeedLatest: false,
 };
 function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY) {
   const active = (page, epoch, cv) => enabled && page.current() && page._versionEpoch === epoch && page._conversationID === cv;
@@ -64,10 +65,13 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
       rows.push(receipt);
       rows.sort((a,b)=>b.version-a.version);
     }
+    rows.sort((a,b)=>b.version-a.version);
+    const staleBase=page._versionStaleBase;
+    if (typeof staleBase==='number' && data.versions.some(row=>row.version>staleBase)) page._versionStaleBase=null;
     const prior = page._versionCursor || '';
     page._versionCursor = data.next_cursor || '';
     page.setData({versionEnabled:true,versionCanSave:data.can_save===true,versionRows:rows,
-      versionHasOlder:!!page._versionCursor && page._versionCursor!==prior,versionNotice:''});
+      versionHasOlder:!!page._versionCursor && page._versionCursor!==prior,versionNotice:'',versionNeedLatest:typeof page._versionStaleBase==='number'});
   };
   const holdVersion = (page, version) => {
     if (!page._versionHeld) page._versionHeld=new Set();
@@ -101,12 +105,19 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
       if (active(page,epoch,cv)) page.setData({versionNotice:held?'版本已存在，来源待核，暂不能查看。':'已保存版本 '+saved.version});
     } catch (error) {
       if (active(page,epoch,cv)) {
-        const invalid = error && (error.statusCode === 400 || error.statusCode === 413);
-        if (invalid) {
+        const notReserved = error && error.statusCode===409 && error.code===STALE_UNRESERVED;
+        if (notReserved) {
           page._versionPending=null;
-          const message='请核对楼层、房间名称和所选图片，本次未创建版本。';
-          page.setData({versionPending:false,versionNotice:message,...(page.data.materialOpen ? {materialNotice:message}: {})});
+          page._versionStaleBase=command.base_version;
+          page.closeMaterials();
+          page.setData({versionOpen:true,versionEditing:null,versionPending:false,versionNeedLatest:true,versionBusy:false});
+          await page.loadEarlierVersions(true);
+          if (active(page,epoch,cv)) page.setData({versionNotice:page.data.versionNeedLatest
+            ? '本次修改未保存。请先读取最新版本。'
+            : '本次修改未保存。请点“从最新版修改”，重新确认要修改的内容。'});
         } else {
+          // A generic rejection may follow a prior reservation or an unknown
+          // reply. It is not enough evidence to discard the original ID.
           page.setData({versionPending:true,versionOpen:true,versionNotice:fmt(error,true)});
           page.closeMaterials();
         }
@@ -114,7 +125,7 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
     } finally { if (active(page,epoch,cv)) page.setData({versionBusy:false}); }
   };
   const confirm = async (page,slots,changes,base) => {
-    if (!enabled || !page.current() || !page.data.versionCanSave || page.data.versionBusy || page._versionPending) return;
+    if (!enabled || !page.current() || !page.data.versionCanSave || page.data.versionBusy || page.data.versionNeedLatest || page._versionPending) return;
     const groupText = describeSlots(slots);
     if (!groupText) { page.setData({versionNotice:'请先核对楼层及对应房间。'}); return; }
     const epoch=page._versionEpoch, cv=page._conversationID;
@@ -144,7 +155,7 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
     },
     resetMaterialVersions() {
       if (!enabled) return;
-      this._versionEpoch=(this._versionEpoch||0)+1;this._versionProbed=false;this._versionCursor='';this._versionHeld=null;this._versionReceipt=null;
+      this._versionEpoch=(this._versionEpoch||0)+1;this._versionProbed=false;this._versionCursor='';this._versionHeld=null;this._versionReceipt=null;this._versionStaleBase=null;
       // A short background/resume on this same page may keep the exact
       // idempotency command, but never saves it to disk or sends on resume.
       const held=this._versionPending;
@@ -168,6 +179,7 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
       finally { if (active(this,epoch,cv)) this.setData({versionBusy:false}); }
     },
     moreMaterialVersions() { return this.loadEarlierVersions(); },
+    refreshMaterialVersions() { return this.loadEarlierVersions(true); },
     async readMaterialVersion(e) {
       if (!enabled || !this.current() || !this.data.versionOpen || this.data.versionBusy) return;
       const epoch=this._versionEpoch,cv=this._conversationID,actor=this._identity;
@@ -198,7 +210,7 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
     },
     retryMaterialVersionSave() { return submit(this); },
     async editLatestMaterialVersion() {
-      if (!enabled || !this.current() || !this.data.versionOpen || !this.data.versionCanSave || this.data.versionBusy || this._versionPending) return;
+      if (!enabled || !this.current() || !this.data.versionOpen || !this.data.versionCanSave || this.data.versionBusy || this.data.versionNeedLatest || this._versionPending) return;
       const latest=this.data.versionRows[0];
       if (!latest || latest.sourceHeld) return;
       const epoch=this._versionEpoch,cv=this._conversationID;

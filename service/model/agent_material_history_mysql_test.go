@@ -76,6 +76,19 @@ func TestMaterialHistoryPersistentMySQL(t *testing.T) {
 	if e != nil || older.ObjectID != req(1, 0).ObjectID {
 		t.Fatal("prior version changed", e)
 	}
+	// An older unpublished request loses only when a newer version is READY.
+	// A second device retrying its original stored ID still gets that old row.
+	stale := req(19, 6)
+	if _, err := m.Reserve(ctx, 1, own, stale, 20, 1024*20); !errors.Is(err, ErrMaterialVersionStale) {
+		t.Fatal("missing exact stale outcome for a never-reserved request", err)
+	}
+	if row, err := m.ByRequest(ctx, 1, own, stale.RequestID); err != nil || row != nil {
+		t.Fatal("stale classification must not reserve or publish", row, err)
+	}
+	replayed, err := m.Reserve(ctx, 1, own, req(6, 5), 20, 1024*20)
+	if err != nil || !replayed.Ready || replayed.Version != 6 {
+		t.Fatal("newer version incorrectly made a committed request stale", replayed, err)
+	}
 	var wg sync.WaitGroup
 	result := make(chan error, 8)
 	for i := 0; i < 8; i++ {

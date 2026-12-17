@@ -141,3 +141,51 @@ test('a mismatched returned version number is not accepted as a successful save'
  assert.equal(p.data.versionPending,true);assert.deepEqual(p.data.versionRows,[]);
  assert.equal(p._versionReceipt ?? null,null);
 });
+
+test('definitively stale unreserved edit clears pending, reloads the new version, and never retries or edits automatically',async()=>{
+ let reads=0,edits=0;
+ const writes=[];
+ const p=page({listMaterialVersions:async()=>{
+    reads++;return {can_save:true,versions:reads===2?list(7):list(reads===1?7:8)};
+   },getMaterialVersion:async(_,version)=>{
+    edits++;return {version,slots:rows};
+   },saveMaterialVersion:async(_,cmd)=>{
+    writes.push(cmd);throw Object.assign(Error('This request never started, stale baseline'),{statusCode:409,code:40917});
+   }},{enabled:true});
+ await p.probeMaterialVersions();p.openMaterialVersions();await p.editLatestMaterialVersion();
+ p.editMaterialVersionSlot({currentTarget:{dataset:{field:'name',id:'r2'}},detail:{value:'新房间名'}});
+ await p.saveEditedMaterialVersion();
+ assert.equal(writes.length,1);assert.equal(writes[0].base_version,7);
+ assert.equal(p.data.versionPending,false);assert.equal(p.data.versionEditing,null);
+ assert.equal(p.data.versionNeedLatest,true);assert.match(p.data.versionNotice,/读取最新版本/);
+ await p.retryMaterialVersionSave();await p.editLatestMaterialVersion();
+ assert.equal(writes.length,1);assert.equal(edits,1);
+ await p.refreshMaterialVersions();assert.equal(p.data.versionNeedLatest,false);
+ assert.equal(p.data.versionRows[0].version,8);assert.equal(writes.length,1);assert.equal(edits,1);
+ await p.editLatestMaterialVersion();assert.equal(p.data.versionEditing.version,8);
+ assert.equal(p.data.versionEditing.slots[3].name,'二层卧室');assert.equal(writes.length,1);
+});
+test('generic conflict still retries the identical command after a newer version is listed',async()=>{
+ let lr=0;
+ const writes=[];
+ const p=page({listMaterialVersions:async()=>({can_save:true,versions:list(++lr===1?7:9)}),
+   getMaterialVersion:async(_,version)=>({version,slots:rows}),
+   saveMaterialVersion:async(_,cmd)=>{
+    writes.push(cmd);
+    if(writes.length===1)throw Object.assign(Error('lost or pending'),{statusCode:409,code:409});
+    return {version:8,created_at:'2026-12-17T18:08:00Z',source_status:'verified',slots:rows};
+   }},{enabled:true});
+ await p.probeMaterialVersions();p.openMaterialVersions();await p.editLatestMaterialVersion();
+ p.editMaterialVersionSlot({currentTarget:{dataset:{field:'name',id:'r2'}},detail:{value:'新房间名'}});
+ await p.saveEditedMaterialVersion();assert.equal(p.data.versionPending,true);
+ await p.loadEarlierVersions(true);assert.equal(p.data.versionRows[0].version,9);assert.equal(p.data.versionPending,true);
+ await p.retryMaterialVersionSave();assert.deepEqual(writes[0],writes[1]);assert.equal(p.data.versionPending,false);
+ assert.equal(writes.length,2);assert.equal(writes[0].base_version,7);
+});
+test('generic bad input after an ambiguous attempted save is not proof that nothing was committed',async()=>{
+ let saves=0;
+ const p=page({listMaterialVersions:async()=>({can_save:true,versions:[]}),
+   saveMaterialVersion:async()=>{saves++;throw Object.assign(Error('source no longer valid'),{statusCode:400,code:400});}},{enabled:true});
+ await p.probeMaterialVersions();await p.saveReviewedMaterialVersion();
+ assert.equal(saves,1);assert.equal(p.data.versionPending,true);
+});
