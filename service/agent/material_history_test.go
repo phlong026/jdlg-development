@@ -117,8 +117,8 @@ func TestMaterialHistoryArchivePDFMySQL(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO agent_conversations(conversation_no,user_id,status) VALUES(?,7,'active'),(?,2,'active')", materialConv, stranger); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO agent_runs(task_no,conversation_id,user_id,status,idempotency_key)
-   SELECT 'run_failed_history_fixture',id,7,'failed','fixture' FROM agent_conversations WHERE conversation_no=?`, materialConv); err != nil {
+	if _, err := db.Exec(`INSERT INTO agent_runs(task_no,conversation_id,user_id,status,idempotency_key,user_prompt)
+   SELECT 'run_failed_history_fixture',id,7,'failed','fixture','合成失败任务' FROM agent_conversations WHERE conversation_no=?`, materialConv); err != nil {
 		t.Fatal(err)
 	}
 	state := func() string {
