@@ -404,6 +404,7 @@ Page({
             const resp = await new Promise((resolve, reject) => {
                 wx.request({
                     url: `${API_BASE_URL}${apiPath}`,
+                    timeout: 30000,
                     method: 'POST',
                     header: headers,
                     data: body,
@@ -421,7 +422,7 @@ Page({
                             reject(new Error((0, content_moderation_message_1.contentModerationMessage)(res.statusCode) || `请求失败: ${res.statusCode}`));
                         }
                     },
-                    fail: reject,
+                    fail: () => reject(new Error('评价结果未确认，请先刷新核对')),
                 });
             });
             this.setData({

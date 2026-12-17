@@ -4,11 +4,11 @@ const source=fs.readFileSync(path.join(__dirname,'../miniprogram/utils/note-inte
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};}
 function runtime(token='account-a'){
  const storage={token},requests=[],navigations=[],toasts=[];
- const api={request:(suffix,method,body,credential,authenticated)=>{const pending=deferred();requests.push({suffix,method,body,credential,authenticated,pending});return pending.promise;}};
+ const api={request:(suffix,method,body,credential,authenticated,timeout)=>{const pending=deferred();requests.push({suffix,method,body,credential,authenticated,timeout,pending});return pending.promise;}};
  const wx={getStorageSync:key=>storage[key],navigateTo:value=>navigations.push(value),showToast:value=>toasts.push(value)};
  const teamApi={
   teamItemPath:(root,folder,id,version)=>'/api/v1/miniprogram/workbench/project-collections/'+root+'/team/folders/'+folder+'/items/'+id+'/versions/'+version,
-  request:(path,method,body)=>api.request(path,method,body,'team',true),
+  request:(path,method,body,authenticated,headers,timeout)=>api.request(path,method,body,'team',true,timeout),
  };
  const sandbox={module:{exports:{}},require:name=>{if(name==='./project-collections-api')return teamApi;if(name==='./content-moderation-message')return require('../miniprogram/utils/content-moderation-message');assert.equal(name,'./tracking/api');return api;},wx,Promise,Error,Object,String,Number,Array,Boolean,Math,Date,encodeURIComponent};
  vm.runInNewContext(source,sandbox,{filename:'note-interactions.js'});
@@ -270,4 +270,54 @@ test('public and team comment rejection keep the composer open with a safe expla
   assert.equal(t.page.data.interactionError,message);
   assert.equal(t.toasts[0].title,message);
  }
+});
+
+test('public and team comments keep the draft and never resubmit or report success on timeout', async () => {
+ for(const team of [false,true]){
+  const t=runtime();
+  if(team)setTeamReader(t);
+  Object.assign(t.page.data,{interactionAvailable:true,commentCount:0,commentText:'保留我的评论',commentComposerOpen:true});
+  const pending=t.page.submitNoteComment();
+  await t.page.submitNoteComment();
+  assert.equal(t.requests.length,1);
+  assert.equal(t.requests[0].timeout,30000);
+  t.requests[0].pending.reject(Object.assign(new Error('request:fail timeout'),{networkError:true}));
+  await pending;
+  assert.equal(t.page.data.commentText,'保留我的评论');
+  assert.equal(t.page.data.commentCount,0);
+  assert.equal(t.page.data.commentSubmitting,false);
+  assert.equal(t.page.data.commentComposerOpen,true);
+  assert.match(t.page.data.interactionError,/结果未确认/);
+  assert.equal(t.requests.length,1);
+ }
+});
+
+test('only moderated writes outlast the shared 20s server scan; reads and unrelated writes keep their budgets', async () => {
+ const calls=[];
+ const wx={getStorageSync:()=> 'test-user',request(opts){calls.push(opts);opts.success({statusCode:200,data:{code:0,data:{}}});}};
+ const signer={generateRequestParams:()=>({}),paramsToHeaders:()=>({})};
+ function load(name,deps={}){
+  const module={exports:{}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../miniprogram/utils/'+name+'.js'),'utf8'),{
+   module,wx,require:id=>deps[id]||signer
+  });
+  return module.exports;
+ }
+ const api=load('phase3-api'), collections=load('project-collections-api');
+ const delivery=load('project-packages-api',{'./phase3-api':api}), tracking=load('tracking/api');
+ await api.publishContent('note-one',1,'preview','key');
+ await api.resolveProjectNoteFeedback('feedback-1','回复','key');
+ await api.addSharedProjectNoteFeedback('share-token','正文','key');
+ await delivery.addSharedProjectPackageFeedback('token','v1','交付反馈','','key');
+ await collections.publishCollection('album-one',1,'preview','key');
+ await collections.publishCollectionChapters('album-one',1,'preview','key');
+ assert.deepEqual(calls.map(o=>o.timeout),Array(6).fill(30000));
+ assert.ok(calls.every(o=>o.method==='POST'&&o.data.idempotency_key==='key'));
+ calls.length=0;
+ await api.previewContent('note-one',1);
+ await api.request('/api/v1/miniprogram/project-notes/shared/token/views','POST',{});
+ await delivery.confirmSharedProjectPackageVersion('token','v1','key');
+ await collections.previewCollection('album-one',1);
+ await tracking.request('/contents/note-one/versions/1/interactions','GET');
+ assert.deepEqual(calls.map(o=>o.timeout),[10000,10000,10000,10000,8000]);
 });

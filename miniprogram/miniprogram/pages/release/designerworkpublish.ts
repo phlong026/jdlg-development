@@ -650,6 +650,7 @@ Page({
       const data = await new Promise<any>((resolve, reject) => {
         wx.request({
           url: `${API_BASE_URL}${apiPath}`,
+          timeout: 30000,
           method: this.data.editMode ? 'PUT' : 'POST',
           header: headers,
           data: body,
@@ -661,7 +662,7 @@ Page({
             }
             reject(new Error(response.msg || '提交失败'));
           },
-          fail: reject,
+          fail: () => reject(new Error('提交结果未确认，请先刷新核对')),
         });
       });
       console.log('作品提交成功:', data);

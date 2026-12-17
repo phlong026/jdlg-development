@@ -23,7 +23,9 @@ function contentRef(page){
 }
 function request(proof,suffix,method,body={}){
  const path=proof.path+suffix;
- return proof.team?require('./project-collections-api').request(path,method,body):api.request(path,method,body,undefined,true);
+ // Only new comments wait for the server's 20s moderation scan.
+ const timeout=method==='POST'&&suffix==='/comments'?30000:undefined;
+ return proof.team?require('./project-collections-api').request(path,method,body,true,{},timeout):api.request(path,method,body,undefined,true,timeout);
 }
 function capture(page){
  const ref=contentRef(page);if(!ref)return null;
@@ -143,7 +145,8 @@ const methods={
   }catch(error){
    if(requestID!==this._noteInteractionCommentID||!isCurrent(this,proof))return;
    if(proof.team&&(await teamAccessLost(this,proof,error)||!isCurrent(this,proof)))return;
-   const message=contentModerationMessage(errorStatus(error))||'评论发布失败，请重试';
+   const uncertain=error&&(error.networkError||[408,502,504].includes(errorStatus(error)));
+   const message=uncertain?'评论结果未确认，请刷新核对':contentModerationMessage(errorStatus(error))||'评论发布失败，请重试';
    this.setData({interactionError:message});notifyFailure(message);
   }finally{
    if(requestID===this._noteInteractionCommentID)this.setData({commentSubmitting:false});
