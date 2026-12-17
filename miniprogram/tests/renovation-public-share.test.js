@@ -23,7 +23,7 @@ const building = {
 };
 const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-function load(extension, result) {
+function load(extension, result, failCover) {
   let definition;
   const calls = { building: [], renovation: [], navigation: [] };
   let source = fs.readFileSync(`${pageBase}.${extension}`, 'utf8');
@@ -40,6 +40,13 @@ function load(extension, result) {
       prepareRenovationTimelineImage: async () => 'wxfile://renovation-timeline.jpg',
     },
   };
+  if (failCover) {
+    for (const key of ['../../utils/costEstimateShareImage', '../../utils/renovationCostShareImage']) {
+      for (const method of Object.keys(dependencies[key])) {
+        if (method.includes('Timeline') === (failCover === 'timeline')) dependencies[key][method] = async () => { throw new Error('offline'); };
+      }
+    }
+  }
   vm.runInNewContext(source, { exports: {}, Page: value => { definition = value; }, require: request => dependencies[request],
     wx: { navigateTo: ({ url }) => calls.navigation.push(url) }, console, Promise, Math, Date, setTimeout, clearTimeout });
   const page = { ...definition, data: JSON.parse(JSON.stringify(definition.data)), setData(value) { Object.assign(this.data, value); } };
@@ -105,3 +112,16 @@ test('公开装修分享使用最终报价，封面不展示原价或营销标�
   assert.equal(h.calls.renovation[0].laborCost, '24,985元');
   assert.doesNotMatch(JSON.stringify(h.calls.renovation), /原价|优惠|折扣/);
 });
+
+for (const result of [renovation, building]) {
+  test(`v${result.version} 公开报价两种封面独立可用`, async () => {
+    for (const fail of ['chat', 'timeline']) {
+      const { page } = load('js', result, fail);
+      page.onLoad({ report_id: reportId }); page.onReady();
+      await settle();
+      assert.equal(page.data.contentReady, true);
+      assert.equal(!!page.onShareAppMessage().imageUrl, fail !== 'chat');
+      assert.equal(!!page.onShareTimeline().imageUrl, fail !== 'timeline');
+    }
+  });
+}
