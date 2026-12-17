@@ -269,14 +269,26 @@ func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any
 				}
 			}
 		} else {
+			if videoID != "" {
+				// Publishing is a second bounded opportunity after upload. If
+				// cloud snapshots are unavailable, do not use the legacy
+				// raw-file/FFmpeg fallback for this automatic protected path.
+				if asset, ok := legacyShareCoverVideo(content); ok {
+					store := workbenchVideoFrameStore(svc)
+					if store == nil {
+						return
+					}
+					if err := prepareUploadedVideoReaderPoster(ctx, svc, asset, func() ([]byte, error) {
+						return captureCloudVideoShareFrame(ctx, store, svc.Config.Tenant, asset.ID)
+					}); err != nil {
+						log.Printf("[content-media] warn operation=publish_reader_poster content=%s version=%d error_type=%T", content.ID, content.Version, err)
+						return
+					}
+				}
+			}
 			key := workbenchPreviewCoverSeed(tracking.Scope{Tenant: svc.Config.Tenant}, content, content.Version)
 			if _, err := loadWorkbenchContentPreviewCover(ctx, svc, content, key); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
 				log.Printf("[content-media] error operation=warm_video_list_cover content=%s version=%d error_type=%T", content.ID, content.Version, err)
-			}
-		}
-		if imageID == "" && videoID != "" {
-			if asset, ok := legacyShareCoverVideo(content); ok {
-				_, _ = getReaderPreview(ctx, svc, asset, readerPosterSpec, func(ctx context.Context) ([]byte, error) { return readerPosterSource(ctx, svc, asset) }, nil)
 			}
 		}
 		for _, format := range []string{chatCoverFormat, timelineCoverFormat} {

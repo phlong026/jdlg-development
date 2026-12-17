@@ -93,7 +93,7 @@ func prewarmUploadedVideoReaderPoster(svc *tracking.Service, video tracking.Asse
 		return
 	}
 	key := readerPreviewKey(svc, readerPosterSpec, video.ID)
-	startDeferredContentCover(key, func(ctx context.Context) {
+	if !startDeferredContentCover(key, func(ctx context.Context) {
 		err := prepareUploadedVideoReaderPoster(ctx, svc, video, func() ([]byte, error) {
 			// This proactive path never downloads an original on a failed COS
 			// snapshot; the existing, explicit manual editor path is unchanged.
@@ -102,7 +102,9 @@ func prewarmUploadedVideoReaderPoster(svc *tracking.Service, video tracking.Asse
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("[content-media] warn asset=%s operation=upload_reader_poster error_type=%T", video.ID, err)
 		}
-	})
+	}) {
+		log.Print("[content-media] warn operation=upload_reader_poster_queue_full")
+	}
 }
 
 func prepareUploadedVideoReaderPoster(ctx context.Context, svc *tracking.Service, video tracking.Asset, capture func() ([]byte, error)) error {

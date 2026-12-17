@@ -309,7 +309,15 @@ func serveSharedReaderPreview(c *gin.Context, svc *tracking.Service, asset track
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), readerPreviewBudget)
 	defer cancel()
-	out, err := getReaderPreview(ctx, svc, asset, spec, source, nil)
+	var out projectNoteImageBytes
+	var err error
+	if spec.id == readerPosterSpec.id && c.Query("prebuilt") == "1" {
+		// This first-paint client reads a prepared private JPEG only. A miss
+		// keeps its play placeholder, not a cold visitor render or MP4 read.
+		out, err = readReaderPreviewCache(ctx, svc, readerPreviewKey(svc, spec, asset.ID), spec)
+	} else {
+		out, err = getReaderPreview(ctx, svc, asset, spec, source, nil)
+	}
 	switch {
 	case err == nil:
 		c.Header("Content-Length", strconv.Itoa(len(out.data)))
