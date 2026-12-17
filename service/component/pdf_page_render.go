@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"image"
 	"io"
 	"net/http"
 	"os"
@@ -79,10 +78,25 @@ type pdfRunner interface {
 	Run(ctx context.Context, dir, path string, args ...string) ([]byte, error)
 }
 
-type commandPDFRunner struct{}
+type commandPDFRunner struct{ limited bool }
 
-func (commandPDFRunner) Run(ctx context.Context, dir, path string, args ...string) ([]byte, error) {
+// Interactive page selection runs only with the server-installed Linux tools.
+// Do not inherit credentials, shell options or search paths into the renderer.
+// If either binary is missing, fail just this optional action; never fall back
+// to launching an unconstrained child.
+func NewConstrainedPDFRenderer() *GhostscriptPageRenderer {
+	return &GhostscriptPageRenderer{path: "/usr/bin/gs", timeout: 8 * time.Second, runner: commandPDFRunner{limited: true}}
+}
+
+func (r commandPDFRunner) Run(ctx context.Context, dir, path string, args ...string) ([]byte, error) {
+	if r.limited {
+		args = append([]string{"--as=536870912", "--fsize=33554432", "--cpu=6", "--nofile=64", "--core=0", "--", path, "-dSAFER"}, args...)
+		path = "/usr/bin/prlimit"
+	}
 	cmd := exec.CommandContext(ctx, path, args...)
+	if r.limited {
+		cmd.Env = []string{"HOME=" + dir, "TMPDIR=" + dir, "LANG=C"}
+	}
 	cmd.Dir = dir
 	var out boundedWriter
 	cmd.Stdout = &out
@@ -229,29 +243,24 @@ func parsePDFPageSizes(out string) ([]PDFPageSize, error) {
 // lines: rendered small they stay dark and crisp, while rendering large and
 // scaling down fades them.
 func (r *GhostscriptPageRenderer) RenderPage(ctx context.Context, pdf []byte, page int, size PDFPageSize, longEdge int) ([]byte, int, int, error) {
-	if page < 1 || page > maxPDFRenderPages || size.Width <= 0 || size.Height <= 0 || size.Width > 1<<20 || size.Height > 1<<20 || longEdge < pdfRenderMinLongEdge || longEdge > pdfRenderMaxLongEdge {
+	if page < 1 || page > maxPDFRenderPages {
 		return nil, 0, 0, ErrPDFRenderInvalid
 	}
-	dpi := float64(longEdge) * 72 / max(size.Width, size.Height)
+	dpi, err := pdfResolution(size, longEdge)
+	if err != nil {
+		return nil, 0, 0, err
+	}
 	var data []byte
 	width, height := 0, 0
-	err := r.withInput(ctx, pdf, func(ctx context.Context, dir string) error {
+	err = r.withInput(ctx, pdf, func(ctx context.Context, dir string) error {
 		output := filepath.Join(dir, "page.png")
-		_, err := r.invoke(ctx, dir, "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=png16m", "-r"+strconv.FormatFloat(dpi, 'f', 4, 64),
+		_, err := r.invoke(ctx, dir, "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=png16m", "-dUseCropBox", "-r"+dpi,
 			"-dFirstPage="+strconv.Itoa(page), "-dLastPage="+strconv.Itoa(page), "-sOutputFile="+output, filepath.Join(dir, "input.pdf"))
 		if err != nil {
 			return err
 		}
-		data, err = readPDFRenderFile(output, maxPDFRenderPNGBytes)
-		if err != nil {
-			return err
-		}
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || format != "png" || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 1<<15 || cfg.Height > 1<<15 {
-			return ErrPDFRenderOutput
-		}
-		width, height = cfg.Width, cfg.Height
-		return nil
+		data, width, height, err = readPDFPagePNG(output)
+		return err
 	})
 	if err != nil {
 		return nil, 0, 0, err
@@ -266,7 +275,7 @@ func (r *GhostscriptPageRenderer) TextLayer(ctx context.Context, pdf []byte, pag
 	var spans []PDFTextSpan
 	err := r.withInput(ctx, pdf, func(ctx context.Context, dir string) error {
 		output := filepath.Join(dir, "page.txt")
-		_, err := r.invoke(ctx, dir, "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=txtwrite", "-dTextFormat=1",
+		_, err := r.invoke(ctx, dir, "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=txtwrite", "-dUseCropBox", "-dTextFormat=1",
 			"-dFirstPage="+strconv.Itoa(page), "-dLastPage="+strconv.Itoa(page), "-sOutputFile="+output, filepath.Join(dir, "input.pdf"))
 		if err != nil {
 			return err

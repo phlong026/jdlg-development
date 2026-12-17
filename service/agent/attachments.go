@@ -101,6 +101,10 @@ func (s *AttachmentService) ready() bool {
 }
 
 func (s *AttachmentService) Upload(ctx context.Context, userID int64, conversationNo, fileName string, data []byte) (AttachmentView, error) {
+	return s.upload(ctx, userID, conversationNo, fileName, data, 0, "")
+}
+
+func (s *AttachmentService) upload(ctx context.Context, userID int64, conversationNo, fileName string, data []byte, pdfSourceID int64, no string) (AttachmentView, error) {
 	if !s.ready() {
 		return AttachmentView{}, ErrUnavailable
 	}
@@ -116,7 +120,9 @@ func (s *AttachmentService) Upload(ctx context.Context, userID int64, conversati
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	no := "att_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if no == "" {
+		no = "att_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	}
 	key, err := s.storage.ObjectKey("agent/attachments/" + strconv.FormatInt(userID, 10) + "/" + no + meta.extension)
 	if err != nil || !ownedAttachmentKey(key, userID, no) {
 		return AttachmentView{}, ErrUnavailable
@@ -125,6 +131,7 @@ func (s *AttachmentService) Upload(ctx context.Context, userID int64, conversati
 	a := &model.AgentAttachmentRecord{
 		AgentAttachment: model.AgentAttachment{AttachmentNo: no, UserID: userID, FileName: meta.name, MIMEType: meta.mime, FileSize: uint64(len(data)), SHA256: fmt.Sprintf("%x", digest), FileKind: meta.kind},
 		ObjectKey:       key,
+		PendingPDFID:    pdfSourceID,
 	}
 	if err := s.repo.Reserve(ctx, userID, conversationNo, a, AttachmentPendingQuotaBytes); err != nil {
 		return AttachmentView{}, attachmentError(err)
@@ -202,6 +209,10 @@ func (s *AttachmentService) Read(ctx context.Context, userID int64, no string) (
 	if err != nil {
 		return AttachmentInput{}, err
 	}
+	return s.readOwnedData(ctx, a)
+}
+
+func (s *AttachmentService) readOwnedData(ctx context.Context, a *model.AgentAttachmentRecord) (AttachmentInput, error) {
 	if a.FileSize == 0 || a.FileSize > 20<<20 {
 		return AttachmentInput{}, ErrUnavailable
 	}

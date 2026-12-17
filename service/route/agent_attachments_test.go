@@ -3,6 +3,7 @@ package route
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -527,5 +528,48 @@ func TestAgentAttachmentProfileGateAllowsOnlyExactAccountOperations(t *testing.T
 		if response := profileGateRequest(router, target[0], target[1], "valid"); response.Code != http.StatusPreconditionRequired {
 			t.Fatalf("agent exemption leaked to unknown operation: %s %s status=%d body=%s", target[0], target[1], response.Code, response.Body.String())
 		}
+	}
+}
+
+func (f *fakeAgentAttachmentAPI) PDFReference(ctx context.Context, userID int64, id string, page int, requestID string) (agent.AttachmentView, error) {
+	f.record(ctx, agentAttachmentCall{operation: "pdf-page", userID: userID, id: id, fileName: fmt.Sprint(page), conversation: requestID})
+	if f.uploadFn != nil {
+		if err := f.uploadFn(ctx); err != nil {
+			return agent.AttachmentView{}, err
+		}
+	}
+	return f.result, f.err
+}
+
+func TestAgentPDFReferenceSignsExactSourceAndPage(t *testing.T) {
+	f := newAgentAuthFixture(t, "on")
+	s := &fakeAgentAttachmentAPI{}
+	registerAgentAttachmentRoutes(f.agent, s)
+	const id = "att_00000000000000000000000000000001"
+	const body = `{"attachment_id":"` + id + `","page":2,"client_request_id":"page_test_01"}`
+	endpoint := agentAttachmentTestBase + "/pdf-page"
+	path := fmt.Sprintf("%s?selection=%x", endpoint, sha256.Sum256([]byte(id+":2:page_test_01")))
+	for _, tc := range []struct {
+		path, body, signed string
+		status             int
+	}{
+		{path, body, "{}", 401},
+		{endpoint, body, body, 400},
+		{path, strings.Replace(body, ":2", ":3", 1), body, 400},
+		{path, strings.Replace(body, "page_test_01", "page_test_02", 1), body, 400},
+		{path, body, body, 200},
+	} {
+		req := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		f.sign(t, req, []byte(tc.signed))
+		w := &agentUploadDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		f.router.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("status=%d, want=%d", w.Code, tc.status)
+		}
+	}
+	calls := s.recorded()
+	if len(calls) != 1 || calls[0].userID != 41 || calls[0].id != id || calls[0].fileName != "2" || calls[0].conversation != "page_test_01" || !calls[0].deadline {
+		t.Fatalf("calls: %+v", calls)
 	}
 }

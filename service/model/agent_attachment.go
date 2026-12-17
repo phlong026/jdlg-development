@@ -18,6 +18,8 @@ var (
 type AgentAttachmentRecord struct {
 	AgentAttachment
 	ObjectKey string
+	// Transient reservation guard, not serialized or persisted.
+	PendingPDFID int64 `json:"-"`
 }
 
 type AgentAttachmentModel struct{ DB *sql.DB }
@@ -75,6 +77,18 @@ func (m *AgentAttachmentModel) Reserve(ctx context.Context, userID int64, conver
 			return err
 		}
 		conversationID = &id
+	}
+	// The PDF may have been submitted or deleted while it was rendering.
+	// Recheck under the same transaction that admits the new private image.
+	if a.PendingPDFID != 0 {
+		var sourceID int64
+		err := tx.QueryRowContext(ctx, `SELECT id FROM agent_attachments WHERE id=? AND user_id=? AND conversation_id IS NULL AND run_id IS NULL AND parse_status='ready' AND deleted_at IS NULL AND file_kind='pdf' AND mime_type='application/pdf' FOR UPDATE`, a.PendingPDFID, userID).Scan(&sourceID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAgentAttachmentConflict
+		}
+		if err != nil {
+			return err
+		}
 	}
 	var used uint64
 	// Failed deletions still consume quota until COS deletion succeeds.

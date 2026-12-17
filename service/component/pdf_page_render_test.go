@@ -116,7 +116,7 @@ func TestPDFPageRendererRenderComputesResolutionFromLongEdge(t *testing.T) {
 	// 1024 pixels over 5649 points is 13.0515 dpi; one page per run, so the
 	// output name is fixed and cannot collide between pages.
 	args := strings.Join(fake.calls[0], " ")
-	if want := "-q -dBATCH -dNOPAUSE -sDEVICE=png16m -r13.0515 -dFirstPage=2 -dLastPage=2 -sOutputFile=<dir>/page.png <dir>/input.pdf"; args != want {
+	if want := "-q -dBATCH -dNOPAUSE -sDEVICE=png16m -dUseCropBox -r13.0515 -dFirstPage=2 -dLastPage=2 -sOutputFile=<dir>/page.png <dir>/input.pdf"; args != want {
 		t.Fatalf("unexpected render invocation:\n got %s\nwant %s", args, want)
 	}
 	if strings.Contains(args, "NOSAFER") || strings.Contains(args, "AlphaBits") {
@@ -167,7 +167,7 @@ func TestPDFPageRendererTextLayerSpans(t *testing.T) {
 	if x, y := spans[1].Center(); x != 3250 || y < 1048.3 || y > 1048.5 {
 		t.Fatalf("glyph centre of the baseline box: %f %f", x, y)
 	}
-	if args := strings.Join(fake.calls[0], " "); args != "-q -dBATCH -dNOPAUSE -sDEVICE=txtwrite -dTextFormat=1 -dFirstPage=3 -dLastPage=3 -sOutputFile=<dir>/page.txt <dir>/input.pdf" {
+	if args := strings.Join(fake.calls[0], " "); args != "-q -dBATCH -dNOPAUSE -sDEVICE=txtwrite -dUseCropBox -dTextFormat=1 -dFirstPage=3 -dLastPage=3 -sOutputFile=<dir>/page.txt <dir>/input.pdf" {
 		t.Fatalf("unexpected text-layer invocation: %s", args)
 	}
 	assertTemporaryFilesGone(t, fake)
@@ -224,8 +224,19 @@ func TestPDFPageRendererMapsFailuresAndCleansUp(t *testing.T) {
 //	AGENT_GS_TEST_PATH=/usr/bin/gs AGENT_GS_TEST_PDF=/path/plan.pdf go test ./component -run RealGhostscript
 func TestPDFPageRendererRealGhostscript(t *testing.T) {
 	path, pdfPath := os.Getenv("AGENT_GS_TEST_PATH"), os.Getenv("AGENT_GS_TEST_PDF")
+	if path == "" && pdfPath == "" {
+		renderer, err := NewGhostscriptPageRenderer(pdfTestGhostscript(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sizes, err := renderer.PageSizes(context.Background(), pdfBatchFixture(1, false))
+		if err != nil || len(sizes) != 1 || sizes[0] != (PDFPageSize{720, 900}) {
+			t.Fatalf("synthetic page sizes: %+v %v", sizes, err)
+		}
+		return
+	}
 	if path == "" || pdfPath == "" {
-		t.Skip("set AGENT_GS_TEST_PATH and AGENT_GS_TEST_PDF to run against a real Ghostscript")
+		t.Fatal("set both AGENT_GS_TEST_PATH and AGENT_GS_TEST_PDF for an optional reference file")
 	}
 	pdf, err := os.ReadFile(pdfPath)
 	if err != nil {

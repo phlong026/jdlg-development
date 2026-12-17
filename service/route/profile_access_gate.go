@@ -93,6 +93,7 @@ var miniprogramProfileAuthOnly = map[string]map[string]bool{
 		miniprogramAPIPrefix + "/user/ai/video/download-original-file": true,
 	},
 	http.MethodPost: {
+		miniprogramAPIPrefix + "/agent/attachments/pdf-page":      true,
 		miniprogramAPIPrefix + "/agent/attachments":               true,
 		miniprogramAPIPrefix + "/agent/runs":                      true,
 		miniprogramAPIPrefix + "/ai/draw":                         true,

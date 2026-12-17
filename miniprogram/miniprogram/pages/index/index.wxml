@@ -47,14 +47,15 @@
       <view class="assistant-composer">
         <scroll-view wx:if="{{assistantAttachments.length > 0}}" class="assistant-attachments" scroll-x="true">
           <view class="assistant-attachment-list">
-            <view class="assistant-attachment" wx:for="{{assistantAttachments}}" wx:key="id">
-              <image wx:if="{{item.kind === 'image' && item.path}}" class="assistant-attachment-thumb" src="{{item.path}}" mode="aspectFill" />
+            <view class="assistant-attachment {{item.pdfAction ? 'assistant-attachment-with-page' : ''}}" wx:for="{{assistantAttachments}}" wx:key="id">
+              <image wx:if="{{item.kind === 'image' && item.path}}" class="assistant-attachment-thumb" catchtap="onAssistantPreviewPDFPage" data-id="{{item.id}}" src="{{item.path}}" mode="aspectFill" />
               <view wx:else class="assistant-attachment-file-icon"><text>{{item.typeLabel}}</text></view>
               <view class="assistant-attachment-copy">
                 <text class="assistant-attachment-name">{{item.name}}</text>
                 <text class="assistant-attachment-status {{item.retryable ? 'assistant-attachment-error' : ''}}">{{item.statusLabel}}</text>
                 <text wx:if="{{item.error}}" class="assistant-attachment-detail">{{item.error}}</text>
               </view>
+              <view wx:if="{{item.pdfAction && !assistantLocked}}" class="assistant-attachment-retry" catchtap="onAssistantPDFPage" data-id="{{item.id}}" role="button" aria-label="{{item.pdfAction}}">{{item.pdfAction}}</view>
               <view wx:if="{{item.retryable && !assistantLocked}}" class="assistant-attachment-retry" catchtap="onAssistantRetryAttachment" data-id="{{item.id}}" role="button" aria-label="重试附件操作">重试</view>
               <view wx:if="{{!assistantLocked}}" class="assistant-attachment-remove" catchtap="onAssistantRemoveAttachment" data-id="{{item.id}}" role="button" aria-label="移除附件">×</view>
             </view>

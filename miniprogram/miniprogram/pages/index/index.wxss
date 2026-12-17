@@ -1696,6 +1696,10 @@ page {
   box-sizing: border-box;
 }
 
+.assistant-attachment-with-page {
+  max-width: 460rpx;
+}
+
 .assistant-attachment-thumb,
 .assistant-attachment-file-icon {
   display: flex;
