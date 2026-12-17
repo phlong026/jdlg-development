@@ -401,6 +401,36 @@ for (const extension of ['ts', 'js']) {
   });
 }
 
+for (const extension of ['ts', 'js']) {
+  test(extension + ': a fourth historical image keeps its own preview and child download slot without creating work', async () => {
+    const h = harness('agentdetail', extension);
+    const artifacts = Array.from({ length: 10 }, (_, i) => ({
+      ...snapshot().artifacts[0], artifact_id: art(i + 1), child_task_no: 'agt_' + String(Math.floor(i / 3) + 1).repeat(28),
+      image_index: i % 3, download_image_index: i % 3, preview_url: 'https://example.invalid/result' + (i + 1),
+    }));
+    let preview;
+    h.wx.previewImage = item => { preview = item.current; };
+    await ready(h, snapshot(1, { artifacts: artifacts.slice(0, 4) }));
+    assert.equal(h.page.data.artifacts.length, 4);
+    const button = { currentTarget: { dataset: { id: art(4) } } };
+    h.page.previewArtifact(button); h.page.saveOriginal(button);
+    assert.equal(preview, artifacts[3].preview_url);
+    assert.equal(h.calls.downloads[0].child_task_no, artifacts[3].child_task_no);
+    assert.equal(h.calls.downloads[0].download_image_index, 0);
+    h.deliver(snapshot(1, { artifacts: artifacts.slice(0, 9) }));
+    assert.equal(h.page.data.artifacts.length, 9);
+    assert.equal(h.page.data.artifactsTruncated, false);
+    h.deliver(snapshot(1, { artifacts: artifacts.slice(0, 9), artifacts_truncated: true }));
+    assert.equal(h.page.data.artifactsTruncated, true);
+    h.deliver(snapshot(1, { artifacts }));
+    assert.equal(h.page.data.artifacts.length, 9);
+    assert.equal(h.page.data.artifactsTruncated, true);
+    assert.equal(h.calls.create.length, 0);
+    h.deliver(snapshot());
+    assert.equal(h.page.data.artifactsTruncated, false);
+  });
+}
+
 for (const ext of ['ts', 'js']) {
   test('history distinguishes a pending quote from a retry without exposing the quote ' + ext, async () => {
     const list = harness('agenthistory', ext, { listConversations: async () => ({ items: [
@@ -442,5 +472,34 @@ for (const ext of ['ts', 'js']) {
       h.deliver({ ...pending, ...patch });
       assert.equal(h.page.data.imageQuote, null);
     }
+  });
+}
+
+for (const ext of ['ts', 'js']) {
+  test(ext + ': material picker distinguishes same-title tasks and reports the nine-image window independently of task pagination', async () => {
+    const picture = (task, i) => ({ ...snapshot(task).artifacts[0], artifact_id: art(task * 100 + i), title: '客厅效果图', image_index: i, version_no: 1 });
+    const runRow = (n, cut) => ({ task_no:run(n), conversation_id:conv, created_at:'2026-11-26T10:00:00Z', artifacts_truncated:cut });
+    const h = harness('agentdetail', ext, { getConversation: async () => ({
+      conversation:{conversation_id:conv}, runs:[runRow(2,true),runRow(3,false)], has_more:false, next_cursor:'',
+      artifacts:[...Array.from({length:9},(_,i)=>picture(2,i)),picture(3,0)], messages:[],
+    }) });
+    await ready(h, snapshot(1, { attachments:[], artifacts:[] }));
+    const p = h.page;
+    p.openMaterials(); await p.moreMaterials();
+    assert.equal(p.data.materialWindowed, true);
+    assert.equal(p.data.materialHasMore, false);
+    const choices = p.data.materialNames.slice(1).map(label => label.replace(/^\d+\.\s*/, ''));
+    assert.equal(new Set(choices).size, 10);
+    assert.ok(choices.every(label=>label.includes('客厅效果图') && label.includes('V1')));
+    assert.match(choices[0], /任务\d+.*图1/);
+    assert.doesNotMatch(JSON.stringify(choices), /art_|run_|https:/);
+    p.closeMaterials();
+    assert.equal(p.data.materialWindowed, false);
+    h.deliver(snapshot(1, { attachments:[], artifacts:Array.from({length:9},(_,i)=>picture(1,i)), artifacts_truncated:true }));
+    p.openMaterials();
+    assert.equal(p.data.materialWindowed, true);
+    assert.equal(p.data.materialNames.length, 10);
+    const template = fs.readFileSync(path.join(root,'pages/agentdetail/agentdetail.wxml'), 'utf8');
+    assert.match(template, /materialWindowed[^>]*>[^<]*9 张[^<]*任务/);
   });
 }

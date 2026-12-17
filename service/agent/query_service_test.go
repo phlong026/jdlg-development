@@ -118,6 +118,26 @@ func TestAgentQuerySnapshotProjectionAndPartialDownloadIndex(t *testing.T) {
 	}
 }
 
+func TestAgentQueryHistoricalWindowIsExplicitPerRun(t *testing.T) {
+	service, repo, _, _ := queryFixture()
+	repo.snapshot.Run.ArtifactsTruncated = true
+	repo.detail.Runs[0].ArtifactsTruncated = true
+	snap, err := service.RunSnapshot(context.Background(), 41, repo.snapshot.Run.TaskNo)
+	if err != nil || !snap.ArtifactsTruncated {
+		t.Fatalf("snapshot window: %v", err)
+	}
+	detail, err := service.Conversation(context.Background(), 41, repo.detail.Conversation.ConversationNo, "run_cursor", 0)
+	if err != nil || len(detail.Runs) == 0 || !detail.Runs[0].ArtifactsTruncated {
+		t.Fatalf("history window: %v", err)
+	}
+	for _, view := range []any{snap, detail} {
+		wire, err := json.Marshal(view)
+		if err != nil || strings.Count(string(wire), `"artifacts_truncated":true`) != 1 {
+			t.Fatal("window missing or attached to wrong run")
+		}
+	}
+}
+
 func TestAgentQueryHistoricalReadDoesNotRequireCatalogCipherOrStorage(t *testing.T) {
 	_, repo, _, _ := queryFixture()
 	service := NewQueryService(repo, nil, nil)

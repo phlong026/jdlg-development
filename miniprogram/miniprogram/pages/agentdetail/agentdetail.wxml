@@ -34,6 +34,7 @@
         <button wx:if="{{canContinue}}" class="text-button" bindtap="openMaterials">核对已选成果 ›</button>
         <view wx:if="{{artifacts.length}}" class="results-heading"><text class="section-title">生成成果</text><text class="muted">{{artifacts.length}} 张</text></view>
         <view wx:if="{{artifacts.length}}" class="hint">AI 效果图用于设计沟通，精确尺寸、结构及 CAD 施工图需专业复核。</view>
+        <text wx:if="{{artifactsTruncated}}" class="hint">本次任务还有更多成果，当前仅展示前 {{artifacts.length}} 张。其余成果仍保留在原任务中。</text>
         <view class="card result-card" wx:for="{{artifacts}}" wx:key="artifact_id">
           <view class="result-preview" data-id="{{item.artifact_id}}" bindtap="previewArtifact"><image wx:if="{{item.preview_url}}" src="{{item.preview_url}}" mode="widthFix" data-id="{{item.artifact_id}}" binderror="previewFailed" /><view wx:else class="preview-empty"><text>预览暂不可用</text><button class="text-button" bindtap="refreshTask">刷新预览</button></view><text class="version-badge">版本 {{item.version_no}}</text></view>
           <view class="result-copy"><text class="result-title">{{item.title}}</text><text wx:if="{{item.description}}" class="result-description">{{item.description}}</text><view class="result-actions"><button class="outline-button" data-id="{{item.artifact_id}}" bindtap="saveOriginal" disabled="{{downloadBusy || downloadVerifying}}">{{downloadBusy ? '正在保存…' : '保存原图'}}</button><button class="gold-button" data-id="{{item.artifact_id}}" bindtap="selectSource" disabled="{{!canContinue || pendingSubmission || submitting}}">基于此图修改</button></view></view>
@@ -55,7 +56,8 @@
         <scroll-view scroll-y class="history-scroll">
           <text class="hint">请列出本次要核对的平面和房间。只检查所选图片是否可用，不识别图中内容，不判断方案是否完整。</text>
           <text class="hint">可选本次图片附件和本会话的生成成果。PDF 请用已上传的单页图片，不会自动拆页。</text>
-          <button wx:if="{{materialHasMore}}" class="text-button" bindtap="moreMaterials" disabled="{{materialLoading || materialBusy}}">{{materialLoading ? '读取中…' : '加载本会话更多成果'}}</button>
+          <text wx:if="{{materialWindowed}}" class="hint">有任务仅显示前 9 张图。加载更多只会列出其他任务，不会补齐该任务的图片。</text>
+          <button wx:if="{{materialHasMore}}" class="text-button" bindtap="moreMaterials" disabled="{{materialLoading || materialBusy}}">{{materialLoading ? '读取中…' : '加载本会话更多任务'}}</button>
           <text wx:if="{{materialNotice}}" class="hint">{{materialNotice}}</text>
           <view class="history-run" wx:for="{{materialSlots}}" wx:key="id">
             <view class="section-heading">
