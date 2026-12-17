@@ -165,7 +165,7 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
   const videoLayout = document && document.video_layout === 'douyin' ? 'douyin' : 'channels';
   const videoChromeHeight = Math.max(120, Number(options.videoChromeHeight) || 150);
   const videoMaxHeight = Math.max(240, windowHeight - videoChromeHeight - (immersiveVideo ? 0 : 160));
-  const poster = String(safeContent.cover && safeContent.cover.url || '');
+  const poster = String(safeContent.cover && safeContent.cover.url || (kind === 'video' && availableMedia.find(item => item.kind === 'video')?.reader_poster) || '');
   let bodyText = textBody(safeContent, document);
   let blocks = [];
   let viewMedia = [];

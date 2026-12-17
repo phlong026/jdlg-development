@@ -42,6 +42,7 @@ type sharedVideoPlaybackGrant struct {
 	OperationID string
 	AssetID     string
 	ExpiresAt   time.Time
+	fastStart   *fastStartVideoRepresentation
 }
 
 var sharedVideoPlaybackGrants = struct {
@@ -111,7 +112,7 @@ func sharedVideoPlaybackGrantFor(ticket, expiresRaw, signature string) (sharedVi
 }
 
 func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Service, verifyActor func(context.Context, int64, sharedVideoKind) error, workbenchScope func(context.Context, int64) (tracking.Scope, error)) {
-	v1.Match([]string{http.MethodGet, http.MethodHead}, "/shared-image/:ticket", func(c *gin.Context) {
+	readImage := func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
 		if verifyActor == nil {
 			trackingResponse(c, nil, tracking.ErrUnavailable)
@@ -137,13 +138,23 @@ func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Servic
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "图片不可访问"})
 			return
 		}
+		if strings.HasSuffix(c.FullPath(), readerImagePreviewSuffix) {
+			if !readerImageEligible(asset) {
+				c.Status(http.StatusUnprocessableEntity)
+				return
+			}
+			serveSharedReaderPreview(c, svc, asset, readerImageSpec, func(ctx context.Context) ([]byte, error) {
+				return readContentCoverSource(ctx, svc, asset)
+			})
+			return
+		}
 		if c.Query("variant") == "preview" {
 			serveProjectNoteMedia(c, svc, asset)
 			return
 		}
 		serveContentMediaBytes(c, svc, asset)
-	})
-	v1.Match([]string{http.MethodGet, http.MethodHead}, "/shared-video/:ticket", func(c *gin.Context) {
+	}
+	readVideo := func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
 		if verifyActor == nil {
 			trackingResponse(c, nil, tracking.ErrUnavailable)
@@ -222,8 +233,35 @@ func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Servic
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "视频不可访问"})
 			return
 		}
+		if strings.HasSuffix(c.FullPath(), readerVideoPosterSuffix) {
+			if grant.Kind != sharedVideoPublished {
+				c.Status(http.StatusNotFound)
+				return
+			}
+			serveSharedReaderPreview(c, svc, asset, readerPosterSpec, func(ctx context.Context) ([]byte, error) {
+				return readerPosterSource(ctx, svc, asset)
+			})
+			return
+		}
+		if grant.fastStart != nil {
+			serveFastStartVideo(c, svc, grant.fastStart, asset.ID)
+			return
+		}
 		serveContentMediaBytes(c, svc, asset)
-	})
+	}
+	methods := []string{http.MethodGet, http.MethodHead}
+	v1.Match(methods, "/shared-image/:ticket", readImage)
+	v1.Match(methods, "/shared-video/:ticket", readVideo)
+	// A distinct sub-path makes an older media replica fail closed. An
+	// unknown query on its ordinary route would stream a large photo/MP4.
+	// Both sub-paths deliberately reuse exactly the ordinary ticket checks.
+	v1.Match(methods, "/shared-image/:ticket"+readerImagePreviewSuffix, readImage)
+	v1.Match(methods, "/shared-video/:ticket"+readerVideoPosterSuffix, readVideo)
+}
+
+func sharedVideoPlaybackResponseWithFastStart(c *gin.Context, svc *tracking.Service, grant sharedVideoPlaybackGrant) {
+	grant.fastStart = selectFastStartVideo(svc.Config.Tenant, grant.AssetID)
+	sharedVideoPlaybackResponse(c, grant)
 }
 
 func sharedVideoPlaybackResponse(c *gin.Context, grant sharedVideoPlaybackGrant) {

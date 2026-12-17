@@ -1,3 +1,4 @@
+<wxs module="gesture" src="./note-image-gallery.wxs" />
 <page-container show="{{open}}" position="bottom" overlay="{{false}}"
   duration="{{0}}" close-on-slide-down="{{false}}" custom-style="width: 100%; height: 100%;"
   data-generation="{{generation}}" bindbeforeleave="onBeforeLeave">
@@ -19,23 +20,19 @@
         class="note-gallery__swiper-item">
         <block wx:if="{{index === itemIndex}}">
           <block wx:if="{{image.src}}">
-            <movable-area wx:if="{{zoomed}}" class="note-gallery__zoom" scale-area="{{true}}"
-              data-generation="{{generation}}">
-              <movable-view class="note-gallery__zoom-view" direction="all" scale="{{true}}"
+            <movable-area class="note-gallery__zoom" scale-area="{{true}}"
+              data-generation="{{generation}}" data-index="{{itemIndex}}" data-zoomed="{{zoomed}}"
+              bindtouchmove="{{gesture.routeTouchMove}}" bindtouchstart="onGalleryTouchStart"
+              bindtouchend="onZoomTouchEnd" bindtouchcancel="onZoomTouchEnd">
+              <movable-view class="note-gallery__zoom-view" direction="{{zoomed ? 'all' : 'none'}}" scale="{{true}}"
                 scale-min="1" scale-max="4" scale-value="{{zoomScale}}"
-                data-generation="{{generation}}" bindscale="onScale"
-                bindtouchstart="onZoomTouchStart" bindtouchend="onZoomTouchEnd"
-                bindtouchcancel="onZoomTouchEnd">
+                data-generation="{{generation}}" data-index="{{itemIndex}}" bindscale="onScale">
                 <image id="note-gallery-current-image" data-id="{{image.id}}" data-src="{{image.src}}"
-                  data-generation="{{generation}}" class="note-gallery__image" src="{{image.src}}" mode="aspectFit"
+                  data-generation="{{generation}}" data-index="{{itemIndex}}"
+                  class="note-gallery__image" src="{{image.src}}" mode="aspectFit"
                   bindtap="onImageTap" binderror="onImageError" aria-label="第{{itemIndex + 1}}张图片" />
               </movable-view>
             </movable-area>
-            <image wx:else id="note-gallery-current-image" data-id="{{image.id}}" data-src="{{image.src}}"
-              data-generation="{{generation}}" class="note-gallery__image" src="{{image.src}}" mode="aspectFit"
-              bindtap="onImageTap" bindtouchstart="onGalleryTouchStart"
-              bindtouchend="onZoomTouchEnd" bindtouchcancel="onZoomTouchEnd" binderror="onImageError"
-              aria-label="第{{itemIndex + 1}}张图片" />
           </block>
           <view wx:else class="note-gallery__status" role="status">
             <text wx:if="{{image.status === 'error'}}">{{image.error || '图片加载失败，可重试'}}</text>
