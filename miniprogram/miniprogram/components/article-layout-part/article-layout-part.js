@@ -77,6 +77,7 @@ function backgroundTiles(region, box, intrinsic) {
 Component({
   options: { styleIsolation: 'apply-shared' },
   properties: {
+    packagePreview: { type: Boolean, value: false },
     part: {
       type: Object,
       observer() { this.resetLayout(); }

@@ -22,7 +22,7 @@ function pageHarness(name, api = {}, wxOverrides = {}) {
     if (id === '../../utils/private-share-view') return require(path.join(root, 'utils/private-share-view.js'));
     if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
     throw new Error(`unexpected require ${id}`);
-  }, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent, decodeURIComponent, console };
+  }, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent, decodeURIComponent, console, setTimeout, clearTimeout };
   vm.runInNewContext(source, context);
   return Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, done) { Object.assign(this.data, values); if (done) done(); }, setToken(value) { token = value; } }, definition);
 }
@@ -177,59 +177,53 @@ test('opening a visible directory records only the directory, opening a version 
   assert.equal(views.length, 2, 'a callback delivered while hidden cannot report an unseen version');
 });
 
-test('invited package streams videos and only downloads non-video media', async () => {
-  const downloads = [], playbacks = [];
-  const page = pageHarness('projectpackageview', {
-    getSharedProjectPackageVersion: async (_token, version) => ({
-      version: { version_id: version, body_format: 'plain', body: '', cover: { media_id: 'cover-one', kind: 'image' }, media: [{ media_id: 'video-one', kind: 'video' }] },
-      feedbacks: [], can_confirm: false,
-    }),
-    downloadSharedProjectPackageMedia: async (_token, _version, id) => { downloads.push(id); return '/tmp/' + id; },
-    getSharedProjectPackageMediaPlayback: async (token, version, id) => { playbacks.push([token, version, id]); return { url: 'https://stream.example/' + id, expires_at: '2026-11-11T09:00:00Z' }; },
-  });
-  page.onLoad({ pps: 'package-token' });
-  page._accountToken = 'session-token'; page._epoch = 1;
-  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
-  assert.deepEqual(downloads, ['cover-one']);
-  assert.deepEqual(playbacks, [['package-token', 'version-one', 'video-one']]);
-  assert.equal(page.data.media.find(item => item.kind === 'video').local_path, 'https://stream.example/video-one');
-});
-
-test('invited package shows the chosen cover of a video note', async () => {
+test('the invited reader gets only the small chosen cover on open and one native ticket on play', async () => {
+  const downloads = [], playbacks = [], previews = [];
+  const click = id => ({ currentTarget: { dataset: { id } } });
   const page = pageHarness('projectpackageview', {
     getSharedProjectPackageVersion: async (_token, version) => ({
       version: { version_id: version, body_format: 'article_v2', body: '{"schema":1,"presentation":"video","blocks":[{"kind":"video","media_id":"video-one"},{"kind":"paragraph","text":"跟随镜头看二层"}]}', cover: { media_id: 'cover-one', kind: 'image' }, media: [{ media_id: 'video-one', kind: 'video' }] },
       feedbacks: [], can_confirm: false,
     }),
-    downloadSharedProjectPackageMedia: async (_token, _version, id) => '/tmp/' + id,
-    getSharedProjectPackageMediaPlayback: async (_token, _version, id) => ({ url: 'https://stream.example/' + id, expires_at: '2026-11-11T09:00:00Z' }),
+    downloadSharedProjectPackageMedia: async (_token, _version, id) => { downloads.push(id); return '/tmp/raw-' + id; },
+    downloadSharedProjectPackageMediaPreview: async (_t, _v, id) => { previews.push(id); return '/tmp/small-' + id; },
+    getSharedProjectPackageMediaPlayback: async (token, version, id) => { playbacks.push([token, version, id]); return { url: 'https://stream.example/' + id }; },
   });
   page.onLoad({ pps: 'package-token' });
   page._accountToken = 'session-token'; page._epoch = 1;
-  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
-  assert.equal(page.data.articleBlocks[0].kind, 'video');
-  assert.equal(page.data.articleBlocks[0].poster, '/tmp/cover-one');
+  await page.openVersion(click('version-one'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(previews, ['cover-one']);
+  assert.deepEqual(downloads, []);
+  assert.deepEqual(playbacks, []);
+  assert.equal(page.data.articleBlocks[0].poster, '/tmp/small-cover-one');
+  const height = page.data.articleBlocks[0].frameHeight;
+  await page.loadReaderMediaItem(click('video-one'));
+  assert.deepEqual(playbacks, [['package-token', 'version-one', 'video-one']]);
+  assert.equal(page.data.media.find(item => item.kind === 'video').local_path, 'https://stream.example/video-one');
+  assert.equal(page.data.articleBlocks[0].frameHeight, height);
 });
 
 test('package video response from an old account generation is discarded', async () => {
   let finishPlayback;
   const pendingPlayback = new Promise(resolve => { finishPlayback = resolve; });
   const page = pageHarness('projectpackageview', {
+    getSharedProjectPackage: async () => ({ items: [] }),
     getSharedProjectPackageVersion: async (_token, version) => ({ version: { version_id: version, body_format: 'plain', body: '', media: [{ media_id: 'video-one', kind: 'video' }] }, feedbacks: [], can_confirm: false }),
     getSharedProjectPackageMediaPlayback: async () => pendingPlayback,
   });
   page.onLoad({ pps: 'package-token' });
   page._accountToken = 'session-token'; page._epoch = 1;
-  const opening = page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
-  await Promise.resolve();
-  page.setToken('another-account');
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+  const playing = page.loadReaderMediaItem({ currentTarget: { dataset: { id: 'video-one' } } });
+  page.setToken('another-account'); await page.onShow();
   finishPlayback({ url: 'https://stream.example/stale-video' });
-  await opening;
+  await playing;
   assert.equal(page.data.media.length, 0);
   assert.equal(page.data.versionView, null);
 });
 
-test('package playback error is retryable with a newly issued video ticket', async () => {
+test('package playback error is retryable only by tapping that video and issues a new ticket', async () => {
   let ticket = 0;
   const page = pageHarness('projectpackageview', {
     getSharedProjectPackageVersion: async (_token, version) => ({ version: { version_id: version, body_format: 'plain', body: '', media: [{ media_id: 'video-one', kind: 'video' }] }, feedbacks: [], can_confirm: false }),
@@ -237,16 +231,19 @@ test('package playback error is retryable with a newly issued video ticket', asy
   });
   page.onLoad({ pps: 'package-token' });
   page._accountToken = 'session-token'; page._epoch = 1;
+  const video = { currentTarget: { dataset: { id: 'video-one' } } };
   await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
-  page.onSharedNoteVideoError({ currentTarget: { dataset: { id: 'video-one' } } });
+  await page.loadReaderMediaItem(video);
+  page.onSharedNoteVideoError(video);
   assert.equal(page.data.media[0].local_path, '');
-  assert.equal(page.data.mediaFailuresCount, 1);
-  await page.retryMediaDownloads();
+  assert.equal(page.data.media[0].preview_error, '视频播放失败');
+  assert.equal(ticket, 1);
+  await page.loadReaderMediaItem(video);
   assert.equal(page.data.media[0].local_path, 'https://stream.example/ticket-2');
-  assert.equal(page.data.mediaFailuresCount, 0);
+  assert.equal(page.data.media[0].preview_error, '');
   const invited = fs.readFileSync(path.join(root, 'pages/projectpackageview/projectpackageview.wxml'), 'utf8');
-  assert.match(invited, /handleVideoErrors: true/);
-  assert.match(invited, /retryMediaDownloads/);
+  assert.match(invited, /packageMedia: true/);
+  assert.doesNotMatch(invited, /retryMediaDownloads/);
 });
 
 test('project package playback helper uses the version-bound POST route', async () => {
@@ -416,22 +413,28 @@ test('history outage does not block an otherwise authorized package manager', as
   assert.match(manager.data.notice, /分享记录/);
 });
 
-test('package media failure keeps valid text, feedback replies and permits per-asset retry', async () => {
-  let failing = true;
-  const version = { version_id: 'version-one', body_format: 'plain', body: '可阅读正文', media: [{ media_id: 'image-one', kind: 'image' }] };
-  const page = pageHarness('projectpackageview', {
-    getSharedProjectPackageVersion: async () => ({ version, feedbacks: [{ feedback_id: 'feedback-one', text: '请修改', resolved: true }], resolutions: [{ feedback_id: 'feedback-one', reply: '已调整门厅' }] }),
-    downloadSharedProjectPackageMedia: async () => { if (failing) throw Object.assign(new Error('临时图片失败'), { statusCode: 404 }); return '/tmp/recovered.jpg'; },
-  });
-  page.onLoad({ pps: 'package-token' });
-  page._visible = true; page._epoch = 1; page._accountToken = 'session-token'; page._packageToken = 'package-token';
-  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
-  assert.equal(page.data.pageView, 'version');
-  assert.equal(page.data.versionView.version.body, '可阅读正文');
-  assert.equal(page.data.versionView.feedbacks[0].resolution_reply, '已调整门厅');
-  assert.equal(page.data.mediaFailuresCount, 1);
-  failing = false; await page.retryMediaDownloads();
-  assert.equal(page.data.mediaFailuresCount, 0); assert.equal(page.data.media[0].local_path, '/tmp/recovered.jpg');
+test('missing, obsolete or temporarily unavailable small preview never automatically requests the original', async () => {
+  for (const status of [204, 404, 503]) {
+    let snapshots = 0, originals = 0, previewed;
+    const version = { version_id: 'version-one', body_format: 'plain', body: '可阅读正文', media: [{ media_id: 'image-one', kind: 'image' }] };
+    const page = pageHarness('projectpackageview', {
+      getSharedProjectPackageVersion: async () => { snapshots++; return { version, feedbacks: [{ feedback_id: 'feedback-one', text: '请修改', resolved: true }], resolutions: [{ feedback_id: 'feedback-one', reply: '已调整门厅' }] }; },
+      downloadSharedProjectPackageMediaPreview: async () => { if (status !== 204) throw Object.assign(new Error('临时小图不可用'), { statusCode: status }); return ''; },
+      downloadSharedProjectPackageMedia: async () => { originals++; return '/tmp/recovered.jpg'; },
+    }, { previewImage(opts) { previewed = opts.current; } });
+    page.onLoad({ pps: 'package-token' });
+    page._epoch = 1; page._accountToken = 'session-token';
+    await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.data.pageView, 'version');
+    assert.equal(page.data.versionView.version.body, '可阅读正文');
+    assert.equal(page.data.versionView.feedbacks[0].resolution_reply, '已调整门厅');
+    assert.equal(originals, 0);
+    assert.equal(snapshots, status === 404 ? 2 : 1);
+    assert.equal(page.data.media[0].local_path, '');
+    await page.loadReaderMediaItem({ currentTarget: { dataset: { id: 'image-one' } } });
+    assert.equal(originals, 1); assert.equal(previewed, '/tmp/recovered.jpg');
+  }
 });
 
 test('leaving package version before its request returns does not reopen the private version', async () => {
@@ -632,10 +635,10 @@ test('media authorization loss invalidates an already-pending package confirmati
   page.setFeedbackText({ detail: { value: '受保护的意见' } });
   page.setData({ media: [{ media_id: 'failed-image', kind: 'image', local_path: '', preview_error: 'failed' }] });
   const pending = page.confirmVersion();
-  await page.retryMediaDownloads();
+  await page.loadReaderMediaItem({ currentTarget: { dataset: { id: 'failed-image' } } });
   finish({ confirmation_id: 'stale-confirmation' }); await pending;
   assert.equal(page.data.versionView, null); assert.equal(page.data.confirmed, false);
-  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.error, 'access revoked');
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.error, '方案暂不可访问。');
 });
 
 
@@ -734,4 +737,272 @@ test('project retry rechecks a changed account before loading its selections', a
   assert.equal(page.data.error, ''); assert.equal(page.data.loading, false);
   assert.equal(page.data.selectedNoteIDs.length, 0); assert.equal(page.data.selectedVersionIDs.length, 0);
   assert.deepEqual(Array.from(page.data.selectedRecipientIDs), [102]);
+});
+
+test('package paints the frozen body before any raw bytes or video ticket, then loads only selected media', async () => {
+  const calls = [];
+  let releaseFirstPreview;
+  const coverPreview = new Promise(resolve => { releaseFirstPreview = resolve; });
+  const asset = (media_id, kind = 'image') => ({ media_id, kind, width: 800, height: 600, url: 'https://raw.example/' + media_id });
+  const media = ['image-01', 'image-02', 'image-03', 'video-01', 'image-04', 'video-02', 'image-05', 'image-06']
+    .map(id => asset(id, id.startsWith('video') ? 'video' : 'image'));
+  const page = pageHarness('projectpackageview', {
+    getSharedProjectPackageVersion: async (token, version) => {
+      calls.push(['snapshot', token, version]);
+      return { version: { version_id: version, body: '固定版正文', body_format: 'plain', media } };
+    },
+    downloadSharedProjectPackageMediaPreview: async (token, version, id) => {
+      calls.push(['preview', token, version, id]);
+      return id === 'image-01' ? coverPreview : '/tmp/thumb-' + id;
+    },
+    downloadSharedProjectPackageMedia: async (token, version, id) => {
+      calls.push(['raw', token, version, id]); return '/tmp/original-' + id;
+    },
+    getSharedProjectPackageMediaPlayback: async (token, version, id) => {
+      calls.push(['play', token, version, id]); return { url: 'https://video.example/private/' + id };
+    },
+  }, {
+    previewImage(options) { calls.push(['view-original', options.current]); },
+    saveImageToPhotosAlbum(options) { calls.push(['save-original', options.filePath]); options.success(); },
+  });
+  const click = id => ({ currentTarget: { dataset: { id } } });
+  page.onLoad({ pps: 'package-token' });
+  page._accountToken = 'session-token'; page._epoch = 1;
+  await page.openVersion(click('version-one'));
+  assert.equal(page.data.pageView, 'version');
+  assert.equal(page.data.versionView.version.body, '固定版正文');
+  assert.equal(calls.filter(row => row[0] === 'preview').length, 1);
+  assert.equal(calls.filter(row => row[0] === 'raw' || row[0] === 'play').length, 0);
+  assert.doesNotMatch(JSON.stringify(page.data.media), /raw\.example/);
+  assert.equal(page.data.media.find(item => item.kind === 'video').local_path, '');
+  const reserved = [page.data.media[0].frameWidth, page.data.media[0].frameHeight];
+  assert.ok(reserved.every(dimension => dimension > 0));
+  releaseFirstPreview('/tmp/thumb-image-01');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.media[0].local_path, '/tmp/thumb-image-01');
+  assert.deepEqual([page.data.media[0].frameWidth, page.data.media[0].frameHeight], reserved);
+  await page.openImage(click('image-01'));
+  await page.saveImage(click('image-02'));
+  await page.loadReaderMediaItem(click('video-02'));
+  assert.deepEqual(calls.map(row => row[0]), ['snapshot', 'preview', 'raw', 'view-original', 'raw', 'save-original', 'play']);
+  assert.deepEqual(calls[2], ['raw', 'package-token', 'version-one', 'image-01']);
+  assert.deepEqual(calls[3], ['view-original', '/tmp/original-image-01']);
+  assert.deepEqual(calls[5], ['save-original', '/tmp/original-image-02']);
+  assert.deepEqual(calls[6], ['play', 'package-token', 'version-one', 'video-02']);
+  assert.equal(page.data.media.find(item => item.media_id === 'video-01').local_path, '');
+});
+
+test('package thumbnail access denial clears mounted content, with 404 checked for older backends', async () => {
+  for (const statusCode of [401, 403, 404, 428]) {
+    let snapshots = 0, mediaRequests = 0;
+    const deny = () => Object.assign(new Error('delivery no longer accessible'), { statusCode });
+    const page = pageHarness('projectpackageview', {
+      getSharedProjectPackageVersion: async (_token, version) => {
+        if (++snapshots > 1) throw deny();
+        return { version: { version_id: version, body: '仅收件人正文', media: [{ media_id: 'image-one', kind: 'image' }] } };
+      },
+      downloadSharedProjectPackageMediaPreview: async () => { mediaRequests++; throw deny(); },
+      downloadSharedProjectPackageMedia() { assert.fail('authorization loss must not trigger original'); },
+      getSharedProjectPackageMediaPlayback() { assert.fail('authorization loss must not issue a playback ticket'); },
+    });
+    page.onLoad({ pps: 'package-token' });
+    page._accountToken = 'session-token'; page._epoch = 1;
+    await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.data.versionView, null);
+    assert.equal(page.data.media.length, 0);
+    assert.equal(mediaRequests, 1);
+    assert.equal(snapshots, statusCode === 404 ? 2 : 1);
+    assert.equal(page.data.loginRequired, statusCode === 401);
+  }
+});
+
+test('package with a denied snapshot never requests a thumbnail, raw image, or playback ticket', async () => {
+  for (const statusCode of [401, 403, 404]) {
+    const page = pageHarness('projectpackageview', {
+      getSharedProjectPackageVersion: async () => { throw Object.assign(new Error('not permitted'), { statusCode }); },
+      downloadSharedProjectPackageMediaPreview() { assert.fail('preview before fixed version authorization'); },
+      downloadSharedProjectPackageMedia() { assert.fail('raw download before fixed version authorization'); },
+      getSharedProjectPackageMediaPlayback() { assert.fail('playback before fixed version authorization'); },
+    });
+    page.onLoad({ pps: 'package-token' });
+    page._accountToken = 'session-token'; page._epoch = 1;
+    await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+    assert.equal(page.data.versionView, null);
+    assert.equal(page.data.media.length, 0);
+  }
+});
+
+test('fixed package layout keeps stable native inline-image dimensions and does not expose original references', async () => {
+  const read = [], ids = ['image-one', 'image-two', 'image-three'];
+  const page = pageHarness('projectpackageview', {
+    getSharedProjectPackageVersion: async (_token, version) => ({
+      version: { version_id: version, body_format: 'article_v2', body: JSON.stringify({
+        schema: 1,
+        layout_html: '<section><p>固定图文说明</p><img data-media-id="image-one" style="width:50%"><p>下文</p><img data-media-id="image-two"><img data-media-id="image-three"></section>',
+        blocks: [{ kind: 'paragraph', text: '固定图文说明' }],
+      }), media: ids.map(media_id => ({ media_id, kind: 'image', width: 800, height: 400, url: 'https://raw.example/' + media_id })) },
+    }),
+    downloadSharedProjectPackageMediaPreview: async (_t, _v, id) => {
+      read.push(id);
+      return new Promise(() => {});
+    },
+    downloadSharedProjectPackageMedia() { assert.fail('raw prefetch prevented'); },
+  }, {
+    createSelectorQuery() {
+      return { selectAll(selector) {
+        assert.equal(selector, '.package-media-probe');
+        return { fields(_options, reply) {
+          return { exec() { reply([{ top: 100, bottom: 220, dataset: { id: 'image-one' } }, { top: 900, bottom: 1220, dataset: { id: 'image-two' } }]); } };
+        } };
+      } };
+    },
+  });
+  page.onLoad({ pps: 'package-token' });
+  page._epoch = 1; page._accountToken = 'session-token';
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+  assert.deepEqual(read, ['image-one']);
+  assert.doesNotMatch(JSON.stringify(page.data.articleBlocks), /raw\.example/);
+  const inline = page.data.articleBlocks.find(item => item.media_id === 'image-one');
+  assert.equal(inline.frameWidth, 159);
+  assert.equal(inline.frameHeight, 80);
+});
+
+test('private package rich background and foreground each keep a native reserved slot and explicit originals', async () => {
+  const reads = [], originals = [], shown = [];
+  const body = JSON.stringify({
+    schema: 1,
+    layout_html: '<section data-background-media-id="backdrop-one" style="background-size:cover;background-position:center"><p>装修说明</p><img data-media-id="frontphoto-one" style="width:50%"><p>格局说明</p></section>',
+    blocks: [{ kind: 'paragraph', text: '固定说明' }],
+  });
+  const assets = ['backdrop-one', 'frontphoto-one'].map(media_id => ({
+    media_id, kind: 'image', width: 800, height: 400, url: 'https://original.example/' + media_id,
+  }));
+  let releaseForeground;
+  const foreground = new Promise(resolve => { releaseForeground = resolve; });
+  const page = pageHarness('projectpackageview', {
+    getSharedProjectPackageVersion: async (_token, version_id) => ({ version: { version_id, body_format: 'article_v2', body, media: assets } }),
+    downloadSharedProjectPackageMediaPreview: async (_t, _v, id) => {
+      reads.push(id);
+      return id === 'backdrop-one' ? '/tmp/backdrop-small' : foreground;
+    },
+    downloadSharedProjectPackageMedia: async (t, v, id) => { originals.push([t, v, id]); return '/tmp/original-' + id; },
+    getSharedProjectPackageMediaPlayback() { assert.fail('an article layout must not issue a video ticket'); },
+  }, { previewImage(event) { shown.push(event.current); } });
+  page.onLoad({ pps: 'package-token' });
+  page._accountToken = 'session-token'; page._epoch = 1;
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+  assert.deepEqual(reads, ['backdrop-one', 'frontphoto-one']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(originals, []);
+  assert.doesNotMatch(JSON.stringify(page.data.articleBlocks), /original\.example/);
+  const regions = () => page.data.articleBlocks[0].packageRegions;
+  const picture = () => regions()[0].part.regions[0].foreground.find(item => item.kind === 'image');
+  assert.equal(regions()[0].backgroundID, 'backdrop-one');
+  assert.equal(regions()[0].part.regions[0].url, '/tmp/backdrop-small');
+  assert.equal(picture().height, 80);
+  assert.equal(picture().url, '');
+  const imageEvent = { currentTarget: { dataset: { versionId: 'version-one' } }, detail: { mediaId: 'frontphoto-one' } };
+  const badVersionEvent = { currentTarget: { dataset: { versionId: 'version-old' } }, detail: { mediaId: 'frontphoto-one' } };
+  await page.openPackageLayoutImage(badVersionEvent);
+  assert.deepEqual(originals, [], 'a late UI event from a different fixed version cannot request an original');
+  await page.openPackageLayoutImage(imageEvent);
+  assert.deepEqual(originals, [['package-token', 'version-one', 'frontphoto-one']]);
+  assert.equal(shown[0], '/tmp/original-frontphoto-one');
+  releaseForeground('/tmp/frontphoto-small');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(picture().url, '/tmp/frontphoto-small');
+  assert.equal(picture().height, 80);
+  await page.openPackageLayoutImage({ currentTarget: { dataset: { versionId: 'version-one', id: 'backdrop-one' } } });
+  assert.deepEqual(originals[1], ['package-token', 'version-one', 'backdrop-one']);
+  const config = JSON.parse(fs.readFileSync(path.join(root, 'pages/projectpackageview/projectpackageview.json'), 'utf8'));
+  assert.equal(config.usingComponents['article-layout-part'], '/components/article-layout-part/article-layout-part');
+  const template = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  assert.match(template, /packageMedia && item\.packageRegions/);
+  assert.match(template, /bindopenimage="openPackageLayoutImage"/);
+  assert.match(template, /data-id="{{region\.backgroundID}}"[^>]+bindtap="openPackageLayoutImage"/);
+});
+
+test('fast gallery swipe queues only the latest selected slide when both small reads are occupied', async () => {
+  const reads = [], pending = new Map();
+  const images = ['image-01', 'image-02', 'image-03', 'image-04'].map(media_id => ({ media_id, kind: 'image', width: 600, height: 400 }));
+  const body = JSON.stringify({
+    schema: 1, blocks: [
+      { kind: 'image', media_id: 'image-01' }, { kind: 'image', media_id: 'image-02' }, { kind: 'image', media_id: 'image-03' },
+      { kind: 'paragraph', text: '分隔正文' }, { kind: 'image', media_id: 'image-04' },
+    ],
+  });
+  const page = pageHarness('projectpackageview', {
+    getSharedProjectPackage: async () => ({ items: [] }),
+    getSharedProjectPackageVersion: async (_t, version_id) => ({ version: { version_id, body, body_format: 'article_v2', media: images } }),
+    downloadSharedProjectPackageMediaPreview(_t, _version, id) { reads.push(id); return new Promise(resolve => pending.set(id, resolve)); },
+    downloadSharedProjectPackageMedia() { assert.fail('gallery swipe never loads an original'); },
+    getSharedProjectPackageMediaPlayback() { assert.fail('gallery swipe never asks for playback'); },
+  });
+  page.onLoad({ pps: 'package-token' });
+  page._accountToken = 'session-token'; page._epoch = 1;
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+  assert.deepEqual(reads, ['image-01', 'image-04']);
+  const gallery = page.data.articleBlocks.find(item => item.kind === 'gallery');
+  const swipe = (current, source = 'touch') => page.onNoteGalleryChange({ currentTarget: { dataset: { key: gallery.key, versionId: 'version-one' } }, detail: { current, source } });
+  swipe(1); swipe(2);
+  assert.deepEqual(reads, ['image-01', 'image-04'], 'never start a third concurrent request');
+  pending.get('image-01')('/tmp/finished-first');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, ['image-01', 'image-04', 'image-03'], 'drop the passed slide, retry the current one when a slot frees');
+  swipe(1, '');
+  pending.get('image-04')('/tmp/finished-last');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, ['image-01', 'image-04', 'image-03'], 'programmatic change must not trigger a request');
+  swipe(1);
+  assert.deepEqual(reads, ['image-01', 'image-04', 'image-03', 'image-02']);
+  page.setToken('account-two');
+  await page.onShow();
+  pending.get('image-03')('/tmp/old-third');
+  pending.get('image-02')('/tmp/old-second');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.versionView, null);
+  assert.equal(page.data.media.length, 0);
+  assert.equal(reads.length, 4);
+});
+
+test('a queued gallery slide is still in the viewport before a freed download slot starts it', async () => {
+  const pending = new Map(), calls = [];
+  let galleryVisible = true;
+  const galleryKey = 'note-gallery-0';
+  const body = JSON.stringify({ schema: 1, blocks: [
+    { kind: 'image', media_id: 'image-01' }, { kind: 'image', media_id: 'image-02' }, { kind: 'image', media_id: 'image-03' },
+    { kind: 'paragraph', text: '分隔' }, { kind: 'image', media_id: 'image-04' },
+  ] });
+  const page = pageHarness('projectpackageview', {
+    getSharedProjectPackageVersion: async (_t, version_id) => ({
+      version: { version_id, body, body_format: 'article_v2', media: ['image-01', 'image-02', 'image-03', 'image-04'].map(media_id => ({ media_id, kind: 'image' })) },
+    }),
+    downloadSharedProjectPackageMediaPreview(_t, _v, id) { calls.push(id); return new Promise(resolve => pending.set(id, resolve)); },
+    downloadSharedProjectPackageMedia() { assert.fail('viewport movement cannot read an original'); },
+    getSharedProjectPackageMediaPlayback() { assert.fail('viewport movement cannot ask for playback'); },
+  }, {
+    createSelectorQuery() {
+      return { selectAll() { return { fields(_options, reply) {
+        return { exec() { reply([
+          { top: galleryVisible ? 50 : -500, bottom: galleryVisible ? 300 : -100, dataset: { gallery: galleryKey } },
+          { top: 400, bottom: 610, dataset: { id: 'image-04' } },
+        ]); } };
+      } }; } };
+    },
+  });
+  page.onLoad({ pps: 'package-token' });
+  page._epoch = 1; page._accountToken = 'session-token';
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+  assert.deepEqual(calls, ['image-01', 'image-04']);
+  const swipe = current => page.onNoteGalleryChange({ currentTarget: { dataset: { key: galleryKey, versionId: 'version-one' } }, detail: { current, source: 'touch' } });
+  swipe(1);
+  galleryVisible = false;
+  pending.get('image-01')('/tmp/first-available');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['image-01', 'image-04']);
+  galleryVisible = true;
+  swipe(2);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['image-01', 'image-04', 'image-03']);
 });

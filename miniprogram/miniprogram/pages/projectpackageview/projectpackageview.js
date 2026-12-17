@@ -2,51 +2,73 @@
 const api = require('../../utils/project-packages-api');
 const { sendRenderedShareView, cancelRenderedShareView } = require('../../utils/private-share-view');
 const { renderArticleDocument } = require('../../utils/article-document');
-const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata } = require('../../utils/project-note-media');
+const { fitNoteMedia, fitNoteBlocks, groupNoteImages } = require('../../utils/project-note-media');
 
 const labels = { very_satisfied: '非常满意', needs_adjustment: '基本满意，需要调整', unsatisfied: '不太满意' };
 const eventID = () => 'package-read-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
-const mediaFailureCount = media => (media || []).filter(item => item && (item.preview_error || !item.local_path)).length;
-const loadSharedPackageMedia = async (token, versionID, asset) => {
-  if (asset && asset.kind === 'video') {
-    const playback = await api.getSharedProjectPackageMediaPlayback(token, versionID, asset.media_id);
-    const url = String(playback && playback.url || '');
-    if (!url) throw new Error('视频播放地址获取失败');
-    return Object.assign({}, asset, { local_path: url, playback_expires_at: playback.expires_at || '' });
-  }
-  return Object.assign({}, asset, { local_path: await api.downloadSharedProjectPackageMedia(token, versionID, asset.media_id) });
-};
+const statusOf = error => Number(error && error.statusCode);
+const privateFailure = status => [401, 403, 404, 428].includes(status);
+const windowInfo = () => wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: 375, windowHeight: 667 };
+const mediaClickID = event => String(event.currentTarget?.dataset?.id || '');
+const fitPackageMedia = (media, window) => fitNoteMedia(media, window).map(item => {
+  if (item.kind !== 'image') return item;
+  const width = Math.max(1, Math.floor((Number(window.windowWidth) || 375) * 636 / 750));
+  const maxHeight = Math.round((Number(window.windowHeight) || 667) * 0.62);
+  const ratio = Number(item.width) > 0 && Number(item.height) > 0 ? Number(item.width) / Number(item.height) : 3 / 4;
+  return { ...item, frameWidth: width, frameHeight: Math.max(1, Math.min(maxHeight, Math.round(width / ratio))) };
+});
+const frozenMedia = item => ({
+  media_id: item.media_id, kind: item.kind, width: item.width, height: item.height,
+  title: item.title, local_path: '',
+});
+const renderedMediaIDs = (blocks, positions) => (blocks || []).flatMap(block => {
+  if (block.kind === 'gallery') return [block.items[positions[block.key] || 0]?.media_id].filter(Boolean);
+  if (block.kind === 'layout') return block.packageRegions?.flatMap(region => region.previewIDs || []) || block.readerMediaIDs || [];
+  return block.kind === 'image' || block.kind === 'video' ? [block.media_id] : [];
+});
 
 Page({
   onNoteGalleryChange(event) {
-    this.setData({ galleryPositions: Object.assign({}, this.data.galleryPositions, { [event.currentTarget.dataset.key]: Number(event.detail.current) || 0 }) });
+    const context = this._mediaScope;
+    const dataset = event.currentTarget?.dataset || {}, key = dataset.key;
+    const current = Number(event.detail?.current);
+    const gallery = this.packageBlocks().find(item => item.kind === 'gallery' && item.key === key);
+    if (!this.currentPackageMedia(context) || dataset.versionId !== context.versionID ||
+        !gallery || !Number.isInteger(current) || current < 0 || current >= gallery.items.length) return;
+    const previous = this.data.galleryPositions[key] || 0;
+    this.setData({ galleryPositions: { ...this.data.galleryPositions, [key]: current } });
+    if (event.detail?.source !== 'touch') {
+      // A programmatic swiper update is not proof that its media is visible.
+      if (previous !== current && context.selectedGallery === key) context.previewWanted = null;
+      return;
+    }
+    context.selectedGallery = key;
+    this.queuePackagePreviews(renderedMediaIDs([gallery], this.data.galleryPositions), key);
   },
   onResize(event) {
-    const windowInfo = event.size || {}, media = fitNoteMedia(this.data.media, windowInfo);
-    this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks: fitNoteBlocks(this.data.articleBlocks, media, windowInfo) });
+    const version = this.data.versionView?.version;
+    if (version) this.setData(this.packagePresentation(version, this.data.media, event.size || {}));
   },
-  onNoteVideoMetadata(event) {
-    const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: 375, windowHeight: 667 };
-    const media = noteVideoMetadata(this.data.media, event, windowInfo);
-    this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks: fitNoteBlocks(this.data.articleBlocks, media, windowInfo) });
+  onNoteVideoMetadata() {
+    // Keep the frozen frame dimensions when the playable stream becomes available.
+    // A device-probed stream ratio must not move the surrounding text.
+  },
+  onPackagePreviewError(event) {
+    const id = mediaClickID(event), failed = String(event.currentTarget?.dataset?.src || '');
+    const context = this._mediaScope, item = this.data.media.find(asset => asset.media_id === id && asset.kind === 'image');
+    if (this.currentPackageMedia(context) && failed && item?.local_path === failed) this.patchPackageMedia(context, id, { local_path: '' });
   },
   onSharedNoteVideoError(event) {
-    const mediaID = String(event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.id || '');
-    const failedURL = String(event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.src || '');
-    const version = this.data.versionView && this.data.versionView.version;
-    const currentAsset = (this.data.media || []).find(item => item.media_id === mediaID && item.kind === 'video');
-    if (!mediaID || !version || !this.current(this._epoch) || !currentAsset || (failedURL && failedURL !== currentAsset.local_path)) return;
-    const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: 375, windowHeight: 667 };
-    const media = fitNoteMedia((this.data.media || []).map(item => item.media_id === mediaID && item.kind === 'video'
-      ? Object.assign({}, item, { local_path: '', playback_expires_at: '', preview_error: '视频播放失败' }) : item), windowInfo);
-    const articleBlocks = version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(version.body, media, windowInfo.windowWidth * 636 / 750, 'package-version'), media, windowInfo) : [];
-    this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks, mediaFailuresCount: mediaFailureCount(media), notice: '视频播放失败，请重新加载。' });
+    const id = mediaClickID(event), failed = String(event.currentTarget?.dataset?.src || '');
+    const context = this._mediaScope, currentAsset = this.data.media.find(item => item.media_id === id && item.kind === 'video');
+    if (!this.currentPackageMedia(context) || !currentAsset || (failed && failed !== currentAsset.local_path)) return;
+    this.patchPackageMedia(context, id, { local_path: '', play_requested: false, preview_error: '视频播放失败' });
   },
   data: {
     loading: true, busy: false, loginRequired: false, error: '', notice: '', pageView: 'directory',
     directory: null, versionView: null, media: [], articleBlocks: [], feedbackText: '', satisfaction: '',
     mediaGroups: [], imageDownloads: [], galleryPositions: {},
-    confirmed: false, mediaFailuresCount: 0,
+    confirmed: false,
   },
   onLoad(options) {
     wx.hideShareMenu();
@@ -90,6 +112,7 @@ Page({
     else this._feedbackDrafts.set(key, { text: this.data.feedbackText, satisfaction: this.data.satisfaction });
   },
   clearProtected(preserveInput) {
+    this._mediaScope = null;
     if (preserveInput) this.rememberFeedbackDraft();
     else { this._feedbackDrafts.clear(); this._feedbackAttempts.clear(); }
     this._versionRequest = (this._versionRequest || 0) + 1;
@@ -97,7 +120,7 @@ Page({
     this.setData({
       directory: null, versionView: null, media: [], mediaGroups: [], imageDownloads: [], galleryPositions: {}, articleBlocks: [], pageView: 'directory',
       feedbackText: '', satisfaction: '',
-      confirmed: false, mediaFailuresCount: 0, notice: '', error: '', loginRequired: false, loading: true, busy: false,
+      confirmed: false, notice: '', error: '', loginRequired: false, loading: true, busy: false,
     });
   },
   current(epoch) { return this._visible && epoch === this._epoch && this._accountToken === String(wx.getStorageSync('token') || ''); },
@@ -127,43 +150,31 @@ Page({
     try {
       const versionView = await api.getSharedProjectPackageVersion(this._packageToken, versionID);
       if (!this.current(epoch) || request !== this._versionRequest) return;
-      const assets = [];
-      // 封面图打上标记：正文里只有 1 个视频时，渲染拿它作视频的画面（见 utils/project-note-media.js）。
-      if (versionView.version && versionView.version.cover) assets.push({ ...versionView.version.cover, note_role: 'cover' });
-      for (const asset of versionView.version && versionView.version.media || []) if (!assets.some(item => item.media_id === asset.media_id)) assets.push(asset);
-      let media = new Array(assets.length);
-      let cursor = 0, validity;
-      const worker = async () => {
-        while (cursor < assets.length) {
-          const index = cursor++, asset = assets[index];
-          try { media[index] = await loadSharedPackageMedia(this._packageToken, versionID, asset); }
-          catch (error) {
-            const status = Number(error && error.statusCode);
-            if (status === 401 || status === 403) throw error;
-            if (status === 404) {
-              validity = validity || api.getSharedProjectPackageVersion(this._packageToken, versionID);
-              await validity;
-            }
-            media[index] = Object.assign({}, asset, { local_path: '', preview_error: '素材加载失败' });
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(4, assets.length) }, worker));
-      if (!this.current(epoch) || request !== this._versionRequest) return;
-      const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: 375 };
-      media = fitNoteMedia(media, windowInfo);
-      const articleBlocks = versionView.version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(versionView.version.body, media, windowInfo.windowWidth * 636 / 750, 'package-version'), media, windowInfo) : [];
+      if (versionView?.version?.version_id !== versionID) throw new Error('方案版本与访问路径不一致');
+      const cover = versionView.version.cover ? frozenMedia(versionView.version.cover) : null;
+      const attachments = (versionView.version.media || []).map(frozenMedia);
+      versionView.version = { ...versionView.version, cover, media: attachments };
+      const assets = cover ? [{ ...cover, note_role: 'cover' }] : [];
+      for (const asset of attachments) {
+        if (!assets.some(item => item.media_id === asset.media_id)) assets.push(asset);
+      }
+      const presentation = this.packagePresentation(versionView.version, assets);
       const replies = new Map((versionView.resolutions || []).map(item => [item.feedback_id, item.reply || '']));
       versionView.feedbacks = (versionView.feedbacks || []).map(item => Object.assign({}, item, { resolution_reply: item.reply || replies.get(item.feedback_id) || '' }));
       const versionKey = String(versionView.version && versionView.version.version_id || versionID);
       this.rememberFeedbackDraft();
       this._feedbackDraftKey = this.feedbackDraftKey(versionView);
       const draft = this._feedbackDrafts.get(this._feedbackDraftKey) || { text: '', satisfaction: '' };
-      this.setData({ versionView, media, imageDownloads: media.filter(item => item.kind === 'image').map(item => item.media_id), mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, articleBlocks, pageView: 'version', feedbackText: draft.text, satisfaction: draft.satisfaction, busy: false, mediaFailuresCount: mediaFailureCount(media), notice: mediaFailureCount(media) ? '部分素材加载失败，可重试；正文仍可阅读。' : '', confirmed: !!versionView.confirmation }, () => {
-        if (request === this._versionRequest && versionKey === versionID) {
-          const attempt = { eventID: eventID() };
-          this._packageViewAttempts.add(attempt);
-          this.reportPackageView(versionView.package, versionID, attempt, epoch);
+      const mediaContext = { epoch, request, versionID, token: this._packageToken, previews: new Map(), pending: new Set() };
+      this._mediaScope = mediaContext;
+      this.setData({ versionView, ...presentation, imageDownloads: presentation.media.filter(item => item.kind === 'image').map(item => item.media_id), galleryPositions: {}, pageView: 'version', feedbackText: draft.text, satisfaction: draft.satisfaction, busy: false, confirmed: !!versionView.confirmation }, () => {
+        if (this.currentPackageMedia(mediaContext)) {
+          if (versionKey === versionID) {
+            const attempt = { eventID: eventID() };
+            this._packageViewAttempts.add(attempt);
+            this.reportPackageView(versionView.package, versionID, attempt, epoch);
+          }
+          this.loadFirstPackagePreviews(mediaContext);
         }
       });
     } catch (error) { if (this.current(epoch) && request === this._versionRequest) {
@@ -186,10 +197,11 @@ Page({
     return sendRenderedShareView(attempt, isCurrent, id => api.viewSharedProjectPackage(this._packageToken, versionID, id));
   },
   handleBack() {
+    this._mediaScope = null;
     this._versionRequest = (this._versionRequest || 0) + 1;
     if (this.data.pageView === 'version') {
       this.rememberFeedbackDraft(); this._feedbackDraftKey = '';
-      this.setData({ pageView: 'directory', versionView: null, media: [], mediaGroups: [], imageDownloads: [], galleryPositions: {}, articleBlocks: [], mediaFailuresCount: 0, feedbackText: '', satisfaction: '', notice: '', busy: false });
+      this.setData({ pageView: 'directory', versionView: null, media: [], mediaGroups: [], imageDownloads: [], galleryPositions: {}, articleBlocks: [], feedbackText: '', satisfaction: '', notice: '', busy: false });
       return;
     }
     wx.navigateBack();
@@ -245,45 +257,193 @@ Page({
       this.setData({ versionView: Object.assign({}, this.data.versionView, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。' });
     } catch (error) { if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: error.message || '版本确认失败' }); }
   },
-  openImage(event) {
-    const asset = this.data.media.find(item => item.media_id === String(event.currentTarget.dataset.id || '') && item.kind === 'image');
-    if (asset) wx.previewImage({ current: asset.local_path, urls: [asset.local_path], showmenu: false });
+  currentPackageMedia(context) {
+    return !!context && this._mediaScope === context && this.current(context.epoch) && this._versionRequest === context.request &&
+      this._packageToken === context.token && this.data.pageView === 'version' && this.data.versionView?.version?.version_id === context.versionID;
   },
-  async saveImage(event) {
-    const asset = this.data.media.find(item => item.media_id === String(event.currentTarget.dataset.id || '') && item.kind === 'image');
-    if (!asset || this.data.busy) return;
-    const epoch = this._epoch, request = this._versionRequest;
-    this.setData({ busy: true, notice: '' });
-    try { await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({ filePath: asset.local_path, success: resolve, fail: reject })); if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: '原图已保存。' }); }
-    catch (_) { if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: '保存失败，请检查相册权限。' }); }
+  packagePresentation(version, list, window = windowInfo()) {
+    const media = fitPackageMedia(list, window);
+    const article = version.body_format === 'article_v2'
+      ? renderArticleDocument(version.body, media, (window.windowWidth || 375) * 636 / 750, 'private-note', window.windowHeight, { nativeImages: true }) : [];
+    const dimensions = new Map(media.map(item => [item.media_id, item]));
+    const blocks = article.map(block => {
+      const item = dimensions.get(block.media_id);
+      if (item) return { ...block, frameWidth: block.inlineLayout ? block.width : item.frameWidth, frameHeight: block.inlineLayout ? block.height : item.frameHeight, play_requested: item.play_requested, preview_loading: item.preview_loading, preview_error: item.preview_error };
+      if (block.kind !== 'layout' || !block.regions?.length) return block;
+      // Keep the authored native region/overlay order. The compatibility HTML
+      // cannot display a deferred foreground or dispatch its own original action.
+      const packageRegions = block.regions.map(region => {
+        if (region.kind !== 'background') return { key: region.key, html: region.html };
+        const backgroundID = region.media_id;
+        const previewIDs = [backgroundID, ...(region.foreground || [])
+          .filter(segment => segment.kind === 'image').map(segment => segment.media_id)]
+          .filter(id => dimensions.get(id)?.kind === 'image');
+        return { key: region.key, backgroundID, previewIDs, part: { regions: [region] } };
+      });
+      return { kind: block.kind, key: block.key, packageRegions };
+    });
+    const groups = groupNoteImages(media, media, window);
+    const applyPoster = items => {
+      const cover = media.find(item => item.note_role === 'cover' && item.kind === 'image');
+      return cover && items.filter(item => item.kind === 'video').length === 1
+        ? items.map(item => item.kind === 'video' ? { ...item, poster: cover.local_path } : item) : items;
+    };
+    return { media, mediaGroups: applyPoster(groups), articleBlocks: fitNoteBlocks(blocks, media, window) };
   },
-  async retryMediaDownloads() {
-    const version = this.data.versionView && this.data.versionView.version;
-    const failures = (this.data.media || []).filter(item => item && (item.preview_error || !item.local_path));
-    if (!version || !failures.length || this._mediaRetrying) return;
-    const epoch = this._epoch;
-    this._mediaRetrying = true;
-    this.setData({ notice: '正在重新加载视频…' });
-    const updated = new Map();
-    let accessError, validity;
-    await Promise.all(failures.map(async item => {
-      try { updated.set(item.media_id, Object.assign(await loadSharedPackageMedia(this._packageToken, version.version_id, item), { preview_error: '' })); }
-      catch (error) {
-        if ([401, 403].includes(Number(error.statusCode))) accessError = error;
-        if (Number(error.statusCode) === 404) {
-          validity = validity || api.getSharedProjectPackageVersion(this._packageToken, version.version_id);
-          try { await validity; } catch (failure) { accessError = failure; }
+  packageBlocks() {
+    return this.data.versionView?.version?.body_format === 'article_v2' ? this.data.articleBlocks : this.data.mediaGroups;
+  },
+  patchPackageMedia(context, id, patch) {
+    if (!this.currentPackageMedia(context)) return;
+    const media = this.data.media.map(item => item.media_id === id ? { ...item, ...patch } : item);
+    this.setData(this.packagePresentation(this.data.versionView.version, media));
+  },
+  loadFirstPackagePreviews(context) {
+    const queue = ids => { if (this.currentPackageMedia(context) && !context.selectedGallery) this.queuePackagePreviews(ids); };
+    const fallback = () => queue(renderedMediaIDs(this.packageBlocks(), this.data.galleryPositions).slice(0, 2));
+    if (!wx.createSelectorQuery) { fallback(); return; }
+    let measured = false;
+    const timer = setTimeout(() => { measured = true; fallback(); }, 200);
+    wx.createSelectorQuery().selectAll('.package-media-probe').fields({ rect: true, dataset: true }, rows => {
+      clearTimeout(timer);
+      if (measured || !this.currentPackageMedia(context)) return;
+      if (!rows || !rows.length) { fallback(); return; }
+      const info = windowInfo(), positions = this.data.galleryPositions;
+      const refs = rows.filter(box => box.bottom >= 0 && box.top <= (info.windowHeight || 667))
+        .flatMap(box => {
+          const dataset = box.dataset || {};
+          if (dataset.id) return [dataset.id];
+          if (dataset.region) {
+            const region = this.packageBlocks().flatMap(block => block.packageRegions || []).find(item => item.key === dataset.region);
+            return region?.previewIDs || [];
+          }
+          return renderedMediaIDs(this.packageBlocks().filter(item => item.key === (dataset.gallery || dataset.layout)), positions);
+        });
+      queue(refs.slice(0, 2));
+    }).exec();
+  },
+  queuePackagePreviews(ids, galleryKey = '') {
+    const context = this._mediaScope;
+    if (!this.currentPackageMedia(context) || context.previewsUnavailable) return;
+    // Store only the most recent measured/explicitly selected candidates, not
+    // a backlog of slides the recipient has already passed.
+    context.previewWanted = { ids, galleryKey, visible: !galleryKey || !wx.createSelectorQuery ? true : null };
+    this.drainPackagePreviews(context);
+  },
+  drainPackagePreviews(context) {
+    const wanted = context.previewWanted;
+    if (!wanted || !this.currentPackageMedia(context) || context.previewsUnavailable || context.pending.size >= 2) return;
+    const cover = this.data.media.find(item => item.kind === 'image' && item.note_role === 'cover');
+    const videos = this.data.media.filter(item => item.kind === 'video');
+    const candidates = wanted.ids.map(id => videos.length === 1 && videos[0].media_id === id && cover ? cover.media_id : id);
+    const ready = new Set(candidates.filter(id => !context.previews.has(id) &&
+      this.data.media.some(item => item.media_id === id && item.kind === 'image' && !item.local_path)));
+    if (!ready.size || wanted.visible === false || wanted.measuring) return;
+    if (wanted.visible === null) {
+      // A queued swipe can scroll out of view while both slots are occupied.
+      // Revalidate the actual gallery when starting, not when the swipe arrived.
+      wanted.measuring = true;
+      wx.createSelectorQuery().selectAll('.package-media-probe').fields({ rect: true, dataset: true }, rows => {
+        if (!this.currentPackageMedia(context) || context.previewWanted !== wanted) return;
+        wanted.measuring = false;
+        wanted.visible = !!rows?.some(box => box.dataset?.gallery === wanted.galleryKey &&
+          box.bottom > 0 && box.top < (windowInfo().windowHeight || 667));
+        this.drainPackagePreviews(context);
+      }).exec();
+      return;
+    }
+    for (const id of ready) {
+      if (context.pending.size >= 2) break;
+      context.previews.set(id, true); context.pending.add(id);
+      this.fetchPackagePreview(context, id);
+    }
+  },
+  async fetchPackagePreview(context, id) {
+    try {
+      const path = await api.downloadSharedProjectPackageMediaPreview(context.token, context.versionID, id);
+      if (path && this.currentPackageMedia(context)) this.patchPackageMedia(context, id, { local_path: path });
+    } catch (error) {
+      if (!this.currentPackageMedia(context)) return;
+      const status = statusOf(error);
+      if (status === 404) {
+        // Old services do not register the dedicated small path. A new service can
+        // also return 404 after revocation. Never replace it with a raw request.
+        context.previewsUnavailable = true;
+        context.versionVerification ||= api.getSharedProjectPackageVersion(context.token, context.versionID);
+        try {
+          const checked = await context.versionVerification;
+          if (checked?.version?.version_id !== context.versionID) this.failPackageMediaAccess(context, 404);
+        } catch (failure) {
+          if (privateFailure(statusOf(failure))) this.failPackageMediaAccess(context, statusOf(failure));
         }
-      }
-    }));
-    this._mediaRetrying = false;
-    if (!this.current(epoch) || !this.data.versionView || this.data.versionView.version.version_id !== version.version_id) return;
-    if (accessError) { this.clearProtected(); this.setData({ loading: false, loginRequired: Number(accessError.statusCode) === 401, error: accessError.message || '方案暂不可访问' }); return; }
-    const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: 375, windowHeight: 667 };
-    const media = fitNoteMedia((this.data.media || []).map(item => updated.get(item.media_id) || item), windowInfo);
-    const articleBlocks = version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(version.body, media, windowInfo.windowWidth * 636 / 750, 'package-version'), media, windowInfo) : [];
-    const failuresLeft = mediaFailureCount(media);
-    this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks, mediaFailuresCount: failuresLeft, notice: failuresLeft ? '视频仍无法播放，请稍后重试。' : '视频已重新加载。' });
+      } else if (privateFailure(status)) this.failPackageMediaAccess(context, status);
+    } finally {
+      context.pending.delete(id);
+      this.drainPackagePreviews(context);
+    }
+  },
+  failPackageMediaAccess(context, status) {
+    if (!this.currentPackageMedia(context)) return;
+    this.cancelPackageViewRetries();
+    this.clearProtected();
+    this.setData({ loading: false, loginRequired: status === 401, error: status === 401 ? '' : '方案暂不可访问。' });
+  },
+  async openImage(event, action = 'view') {
+    const context = this._mediaScope;
+    const asset = this.data.media.find(item => item.media_id === mediaClickID(event) && item.kind === 'image');
+    if (!asset || !this.currentPackageMedia(context) || context.originalBusy) return;
+    context.originalBusy = true;
+    try {
+      const original = await api.downloadSharedProjectPackageMedia(context.token, context.versionID, asset.media_id);
+      if (!this.currentPackageMedia(context)) return;
+      if (action === 'save') {
+        try {
+          await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({ filePath: original, success: resolve, fail: reject }));
+          if (this.currentPackageMedia(context)) this.setData({ notice: '原图已保存。' });
+        } catch (_) {
+          if (this.currentPackageMedia(context)) this.setData({ notice: '保存失败，请检查相册权限。' });
+        }
+      } else wx.previewImage({ current: original, urls: [original], showmenu: false });
+    } catch (error) {
+      if (!this.currentPackageMedia(context)) return;
+      if (privateFailure(statusOf(error))) this.failPackageMediaAccess(context, statusOf(error));
+      else this.setData({ notice: '原图加载失败，请重试。' });
+    } finally {
+      context.originalBusy = false;
+    }
+  },
+  saveImage(event) { return this.openImage(event, 'save'); },
+  openPackageLayoutImage(event) {
+    const context = this._mediaScope, dataset = event.currentTarget?.dataset || {};
+    if (!this.currentPackageMedia(context) || dataset.versionId !== context.versionID) return;
+    const id = String(dataset.id || event.detail?.mediaId || '');
+    if (id) return this.openImage({ currentTarget: { dataset: { id } } });
+  },
+  async loadReaderMediaItem(event) {
+    const context = this._mediaScope;
+    if (!this.currentPackageMedia(context)) return;
+    const layout = String(event.currentTarget?.dataset?.layout || '');
+    if (layout) {
+      const section = this.packageBlocks().find(item => item.key === layout);
+      const id = (section?.readerMediaIDs || [])[0];
+      if (id) return this.openImage({ currentTarget: { dataset: { id } } });
+      return;
+    }
+    const id = mediaClickID(event), asset = this.data.media.find(item => item.media_id === id);
+    if (!asset) return;
+    if (asset.kind === 'image') return this.openImage(event);
+    if (asset.kind !== 'video' || asset.preview_loading || asset.local_path) return;
+    this.patchPackageMedia(context, id, { preview_loading: true, preview_error: '' });
+    try {
+      const playback = await api.getSharedProjectPackageMediaPlayback(context.token, context.versionID, id);
+      const url = String(playback && playback.url || '');
+      if (!url) throw new Error('视频播放地址获取失败');
+      if (this.currentPackageMedia(context)) this.patchPackageMedia(context, id, { local_path: url, play_requested: true, preview_loading: false });
+    } catch (error) {
+      if (!this.currentPackageMedia(context)) return;
+      if (privateFailure(statusOf(error))) this.failPackageMediaAccess(context, statusOf(error));
+      else this.patchPackageMedia(context, id, { preview_loading: false, preview_error: '视频加载失败' });
+    }
   },
   goLogin() { if (this.requestPrivateNoteLogin?.()) return; wx.navigateTo({ url: '/pages/login/login' }); },
   retry() { return this.data.pageView === 'version' && this.data.versionView ? null : this.loadDirectory(); },
