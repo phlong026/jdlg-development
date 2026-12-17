@@ -302,32 +302,50 @@ func (m *AgentQueryModel) OwnedRunEvents(ctx context.Context, userID int64, task
 	return page, nil
 }
 
+type agentQueryChild struct {
+	taskNo, execution, status, payload string
+	owner, conversationID, runID       int64
+}
+
+// Columns are in the same order as the existing owned-artifact lookup. The
+// batch read may not find a child; runID=0 stands for that missing edge.
+func (c *agentQueryChild) columns() []any {
+	return []any{&c.taskNo, &c.owner, &c.conversationID, &c.runID, &c.execution, &c.status, &c.payload}
+}
+
 func agentQueryArtifactChild(ctx context.Context, tx *sql.Tx, record AgentArtifactRecord) (AgentQueryArtifact, error) {
 	a := record.Artifact
-	var taskNo, status, execution, payload string
-	var owner, conversationID, runID int64
+	var child agentQueryChild
 	err := tx.QueryRowContext(ctx, `SELECT r.task_no,r.user_id,r.conversation_id,t.agent_run_id,t.agent_tool_call_id,t.status,SUBSTRING(COALESCE(t.result_payload,''),1,262145)
 		FROM ai_tasks t JOIN agent_runs r ON r.id=t.agent_run_id AND r.user_id=t.user_id
-		WHERE t.task_no=? AND t.user_id=? AND r.conversation_id=? AND r.id=?`, a.ChildAITaskNo, a.UserID, a.ConversationID, a.RunID).Scan(&taskNo, &owner, &conversationID, &runID, &execution, &status, &payload)
+		WHERE t.task_no=? AND t.user_id=? AND r.conversation_id=? AND r.id=?`, a.ChildAITaskNo, a.UserID, a.ConversationID, a.RunID).Scan(child.columns()...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentQueryArtifact{}, ErrAgentRunNotFound
 	}
 	if err != nil {
 		return AgentQueryArtifact{}, err
 	}
-	if owner != a.UserID || conversationID != a.ConversationID || runID != a.RunID || status != "success" || !agentRunNoPattern.MatchString(taskNo) ||
-		!aiDrawExecutionPattern.MatchString(execution) || AgentDrawTaskNo(execution) != a.ChildAITaskNo ||
+	return child.artifact(record)
+}
+
+func (c agentQueryChild) artifact(record AgentArtifactRecord) (AgentQueryArtifact, error) {
+	a := record.Artifact
+	if c.runID == 0 {
+		return AgentQueryArtifact{}, ErrAgentRunNotFound
+	}
+	if c.owner != a.UserID || c.conversationID != a.ConversationID || c.runID != a.RunID || c.status != "success" || !agentRunNoPattern.MatchString(c.taskNo) ||
+		!aiDrawExecutionPattern.MatchString(c.execution) || AgentDrawTaskNo(c.execution) != a.ChildAITaskNo ||
 		(a.ParentArtifactID != nil && !agentArtifactNoPattern.MatchString(record.ParentArtifactNo)) {
 		return AgentQueryArtifact{}, errAgentQueryData
 	}
-	images, err := AgentCompleteImages(payload, owner, a.ChildAITaskNo)
+	images, err := AgentCompleteImages(c.payload, c.owner, a.ChildAITaskNo)
 	if err != nil {
 		return AgentQueryArtifact{}, err
 	}
 	for index, image := range images {
 		if image.Index == record.Metadata.ImageIndex && image.Raw == record.Metadata.Raw && *image.Preview == record.Metadata.Preview &&
 			agentQuerySameObject(image.Thumbnail, record.Metadata.Thumbnail) {
-			return AgentQueryArtifact{Record: record, TaskNo: taskNo, DownloadImageIndex: index}, nil
+			return AgentQueryArtifact{Record: record, TaskNo: c.taskNo, DownloadImageIndex: index}, nil
 		}
 	}
 	return AgentQueryArtifact{}, errAgentQueryData

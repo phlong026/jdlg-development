@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"sort"
+	"strings"
 )
 
 // Cursors describe an owned keyset window, not an authorization credential.
@@ -112,6 +113,118 @@ func agentQueryConversationCover(ctx context.Context, tx *sql.Tx, userID, conver
 	return &artifact, nil
 }
 
+// Batch only the visible window (never the lookahead row). The per-conversation
+// top-1 lookup keeps the legacy tie-break and excludes loose artifacts by
+// checking the Run before choosing a cover. A missing/invalid child does not
+// cause a fallback to an older cover: the original read fails closed.
+func agentQueryConversationCovers(ctx context.Context, tx *sql.Tx, userID, anchor int64, items []AgentConversationListItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]any, 0, len(items))
+	positions := make(map[int64]int, len(items))
+	for i, item := range items {
+		ids = append(ids, item.ID)
+		positions[item.ID] = i
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	query := "SELECT " + agentQueryArtifactColumns + `
+		FROM agent_conversations c
+		JOIN agent_artifacts a ON a.id=(
+			SELECT cover.id FROM agent_artifacts cover JOIN agent_runs owner_run
+				ON owner_run.id=cover.run_id AND owner_run.user_id=cover.user_id AND owner_run.conversation_id=cover.conversation_id
+			WHERE cover.user_id=c.user_id AND cover.conversation_id=c.id AND cover.run_id<=? AND cover.status='ready'
+			ORDER BY cover.run_id DESC,cover.created_at DESC,cover.id DESC LIMIT 1
+		)
+		WHERE c.user_id=? AND c.id IN (` + placeholders + ") ORDER BY FIELD(c.id," + placeholders + ")"
+	args := append([]any{anchor, userID}, ids...)
+	rows, err := tx.QueryContext(ctx, query, append(args, ids...)...)
+	if err != nil {
+		return err
+	}
+	type selectedCover struct {
+		record *AgentArtifactRecord
+		err    error
+	}
+	var covers []selectedCover
+	records := make(map[int64]*AgentArtifactRecord, len(items))
+	childArgs := []any{userID}
+	for rows.Next() {
+		record, err := scanAgentArtifact(rows)
+		// Keep validation in page order, even if multiple historical rows
+		// independently fail. A row that did not parse can't become a child key.
+		covers = append(covers, selectedCover{record, err})
+		if err == nil {
+			if _, ok := positions[record.Artifact.ConversationID]; !ok || record.Artifact.UserID != userID {
+				rows.Close()
+				return errAgentQueryData
+			}
+			records[record.Artifact.RunID] = record
+			childArgs = append(childArgs, record.Artifact.ChildAITaskNo, record.Artifact.RunID)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if len(covers) == 0 {
+		return nil
+	}
+	if len(childArgs) == 1 {
+		return covers[0].err
+	}
+
+	// Match task_no using query parameters just like the single-cover path.
+	// Comparing the two tables' text columns directly can fail on mixed
+	// legacy MySQL collations. The Run is paired with its specific child no.
+	matchChild := strings.TrimSuffix(strings.Repeat("(t.task_no=? AND t.agent_run_id=?) OR ", (len(childArgs)-1)/2), " OR ")
+	children, err := tx.QueryContext(ctx, `SELECT r.task_no,r.user_id,r.conversation_id,t.agent_run_id,COALESCE(t.agent_tool_call_id,''),t.status,SUBSTRING(COALESCE(t.result_payload,''),1,262145)
+		FROM ai_tasks t JOIN agent_runs r ON r.id=t.agent_run_id AND r.user_id=t.user_id
+		WHERE t.user_id=? AND (`+matchChild+")", childArgs...)
+	if err != nil {
+		return err
+	}
+	defer children.Close()
+	type validatedChild struct {
+		artifact AgentQueryArtifact
+		err      error
+	}
+	byRun := make(map[int64]validatedChild, len(records))
+	for children.Next() {
+		var child agentQueryChild
+		if err := children.Scan(child.columns()...); err != nil {
+			return err
+		}
+		if _, duplicate := byRun[child.runID]; duplicate {
+			return errAgentQueryData
+		}
+		record, inPage := records[child.runID]
+		if !inPage {
+			return errAgentQueryData
+		}
+		artifact, err := child.artifact(*record)
+		byRun[child.runID] = validatedChild{artifact, err}
+	}
+	if err := children.Err(); err != nil {
+		return err
+	}
+	for _, cover := range covers {
+		if cover.err != nil {
+			return cover.err
+		}
+		result, ok := byRun[cover.record.Artifact.RunID]
+		if !ok {
+			return ErrAgentRunNotFound
+		}
+		if result.err != nil {
+			return result.err
+		}
+		items[positions[cover.record.Artifact.ConversationID]].CoverArtifact = &result.artifact
+	}
+	return nil
+}
+
 func agentQueryConversationHead(ctx context.Context, tx *sql.Tx, item *AgentConversationListItem, anchor int64) error {
 	err := tx.QueryRowContext(ctx, "SELECT r.task_no,r.status,"+agentQueryRequestTime+
 		" FROM agent_runs r WHERE r.user_id=? AND r.conversation_id=? AND r.id<=? ORDER BY r.id DESC LIMIT 1", item.UserID, item.ID, anchor).
@@ -203,11 +316,8 @@ func (m *AgentQueryModel) ListOwnedConversations(ctx context.Context, userID int
 		page.NextCursor = agentQueryEncodeCursor(agentQueryCursor{Version: 1, Kind: "conversations", UserID: userID, AnchorRunID: anchor,
 			LastRunID: lastRunIDs[limit-1], ConversationID: last.ID})
 	}
-	for i := range page.Items {
-		page.Items[i].CoverArtifact, err = agentQueryConversationCover(ctx, tx, userID, page.Items[i].ID, anchor)
-		if err != nil {
-			return nil, err
-		}
+	if err := agentQueryConversationCovers(ctx, tx, userID, anchor, page.Items); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
