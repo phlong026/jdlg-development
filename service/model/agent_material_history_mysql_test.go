@@ -106,4 +106,27 @@ func TestMaterialHistoryPersistentMySQL(t *testing.T) {
 	if _, err := m.Reserve(ctx, 2, other, req(200, 0), 20, 1023); !errors.Is(err, ErrMaterialVersionQuota) {
 		t.Fatal("quota", err)
 	}
+
+	// A table name/column match without the owner serialization or exact unique
+	// keys is not eligible for routes. Do not attempt to repair it at startup.
+	for _, change := range []struct{ drop, restore string }{
+		{"ALTER TABLE agent_material_version_owner ENGINE=MyISAM", "ALTER TABLE agent_material_version_owner ENGINE=InnoDB"},
+		{"ALTER TABLE agent_material_version_owner DROP PRIMARY KEY", "ALTER TABLE agent_material_version_owner ADD PRIMARY KEY(user_id)"},
+		{"ALTER TABLE agent_material_versions DROP PRIMARY KEY", "ALTER TABLE agent_material_versions ADD PRIMARY KEY(user_id,conversation_id,version_no)"},
+		{"ALTER TABLE agent_material_versions DROP INDEX uk_material_version_request", "ALTER TABLE agent_material_versions ADD UNIQUE INDEX uk_material_version_request(user_id,conversation_id,request_id)"},
+		{"ALTER TABLE agent_material_versions DROP INDEX uk_material_version_object", "ALTER TABLE agent_material_versions ADD UNIQUE INDEX uk_material_version_object(object_id)"},
+	} {
+		if _, err := db.ExecContext(ctx, change.drop); err != nil {
+			t.Fatal(err)
+		}
+		if m.Ready(ctx) {
+			t.Fatal("schema let missing invariant through", change.drop)
+		}
+		if _, err := db.ExecContext(ctx, change.restore); err != nil {
+			t.Fatal(err)
+		}
+		if !m.Ready(ctx) {
+			t.Fatal("restored invariant not detected", change.restore)
+		}
+	}
 }

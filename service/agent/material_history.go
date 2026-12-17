@@ -23,7 +23,7 @@ const materialHistoryMIME = "application/pdf"
 var materialRequestID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 type materialVersionObjects interface {
-	Put(context.Context, string, string, []byte, string) error
+	PutPrivateArchive(context.Context, string, string, []byte, string) error
 	GetPrivate(context.Context, string, string, int64) ([]byte, string, error)
 }
 type MaterialHistory struct {
@@ -341,7 +341,13 @@ func (h *MaterialHistory) Save(ctx context.Context, uid int64, conv string, data
 	if !h.permit(ctx, uid, conv) {
 		return MaterialVersionView{}, model.ErrAgentRunNotFound
 	}
-	if err = h.objects.Put(ctx, scope, r.ObjectID, pdf, materialHistoryMIME); err != nil {
+	if err = h.objects.PutPrivateArchive(ctx, scope, r.ObjectID, pdf, materialHistoryMIME); err != nil {
+		return MaterialVersionView{}, ErrQueryUnavailable
+	}
+	// A completed transfer is not publication. Independently prove the exact
+	// reserved bytes, media type and current anonymous denial before READY.
+	stored, mime, err := h.objects.GetPrivate(ctx, scope, r.ObjectID, r.Size)
+	if err != nil || mime != materialHistoryMIME || !checkedHistoryPDF(stored, r) {
 		return MaterialVersionView{}, ErrQueryUnavailable
 	}
 	return h.commit(ctx, uid, conv, r, isOwned)

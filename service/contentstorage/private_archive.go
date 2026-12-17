@@ -22,3 +22,9 @@ func (s *COSStore) GetPrivate(ctx context.Context, scope, assetID string, max in
 	}
 	return data, mime, nil
 }
+
+// PutPrivateArchive never deletes an ambiguously written object. Its pending
+// reservation is intentionally recoverable by another authorized instance.
+func (s *COSStore) PutPrivateArchive(ctx context.Context, scope, assetID string, data []byte, mime string) error {
+	return s.putVerified(ctx, scope, assetID, data, mime, false)
+}

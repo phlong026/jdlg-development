@@ -3,15 +3,19 @@ package agent
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"service/contentstorage"
 	"service/model"
@@ -54,7 +58,7 @@ type testPrivateMaterialObjects struct {
 	afterRead   func()
 }
 
-func (f *testPrivateMaterialObjects) Put(_ context.Context, scope, id string, data []byte, mime string) error {
+func (f *testPrivateMaterialObjects) PutPrivateArchive(_ context.Context, scope, id string, data []byte, mime string) error {
 	f.putAttempts++
 	if !materialRequestID.MatchString(id) || scope != materialArchiveScope(7) || mime != materialHistoryMIME {
 		return contentstorage.ErrInvalidInput
@@ -229,6 +233,7 @@ texts=subprocess.check_output(["pdftotext","-layout","-","-"],input=p).decode().
 assert len(texts)==9 and "方案图册" in texts[0] and "目录" in texts[1], texts
 with tempfile.TemporaryDirectory() as d:
  for i,title in enumerate(["一层平面","一层大厅","一层餐厅","二层平面","二层主卧","二层次卧"]):
+  if i==5 and len(sys.argv)>2: title=sys.argv[2]
   assert title in texts[i+2], texts[i+2]
   pos=str(i+3)
   subprocess.run(["pdfimages","-f",pos,"-l",pos,"-png","-",str(Path(d)/pos)],input=p,check=True)
@@ -237,13 +242,13 @@ with tempfile.TemporaryDirectory() as d:
    want=int(sys.argv[1]) if i==5 else i+1
    assert im.convert("RGB").getpixel((2,2))[0]==want, (i,want)
 `
-	verifyPDF := func(v uint32, last string) {
+	verifyPDF := func(v uint32, last string, title ...string) {
 		t.Helper()
 		pdf, e := h.PDF(ctx, uid, materialConv, v)
 		if e != nil {
 			t.Fatal(e)
 		}
-		cmd := exec.Command(python, "-I", "-B", "-c", verify, last)
+		cmd := exec.Command(python, append([]string{"-I", "-B", "-c", verify, last}, title...)...)
 		cmd.Stdin = bytes.NewReader(pdf)
 		if out, e := cmd.CombinedOutput(); e != nil {
 			t.Fatalf("v%d PDF read back: %v / %s", v, e, out)
@@ -294,6 +299,7 @@ with tempfile.TemporaryDirectory() as d:
 	if err != nil || !bytes.Equal(first, pdf) {
 		t.Fatal("history bytes changed", err)
 	}
+	verifyPDF(7, "201", "二层次卧第7稿")
 	objects.afterRead = func() { eligible = false }
 	if b, e := readOnly.PDF(ctx, uid, materialConv, 7); !errors.Is(e, model.ErrAgentRunNotFound) || len(b) > 0 {
 		t.Fatal("revoked async read released bytes", e)
@@ -311,4 +317,140 @@ with tempfile.TemporaryDirectory() as d:
 		t.Fatal("unexpected model, run, artifact or billing side effects")
 	}
 	t.Log("MySQL and bounded PDF: two floors, four rooms, 8 pages and image readback, unchanged V1 download, V7 with second page, lost write replies, account isolation, disabled writes")
+}
+
+type historyArchiveCompetingWriters struct {
+	opened  chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	bytes   []byte
+	key     string
+}
+
+func (f *historyArchiveCompetingWriters) Put(ctx context.Context, scope, id string, data []byte, mime string) error {
+	return f.write(ctx, scope, id, data, mime, true)
+}
+func (f *historyArchiveCompetingWriters) PutPrivateArchive(ctx context.Context, scope, id string, data []byte, mime string) error {
+	return f.write(ctx, scope, id, data, mime, false)
+}
+func (f *historyArchiveCompetingWriters) write(ctx context.Context, scope, id string, data []byte, mime string, deletes bool) error {
+	f.mu.Lock()
+	f.bytes = bytes.Clone(data)
+	f.key = scope + "/" + id
+	f.mu.Unlock()
+	close(f.opened)
+	select {
+	case <-f.release:
+	case <-ctx.Done():
+	}
+	// The former generic writer would delete accepted bytes on a later probe
+	// failure. The reserved archive contract cannot do so after visible PUT.
+	if deletes {
+		f.mu.Lock()
+		f.bytes = nil
+		f.mu.Unlock()
+	}
+	return contentstorage.ErrUnavailable
+}
+func (f *historyArchiveCompetingWriters) GetPrivate(_ context.Context, scope, id string, max int64) ([]byte, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.key != scope+"/"+id || f.bytes == nil {
+		return nil, "", contentstorage.ErrNotFound
+	}
+	if int64(len(f.bytes)) > max {
+		return nil, "", contentstorage.ErrIntegrity
+	}
+	return bytes.Clone(f.bytes), materialHistoryMIME, nil
+}
+
+func TestMaterialHistoryConcurrentPublishMySQL(t *testing.T) {
+	first := runProcessorMySQLDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ddl, err := os.ReadFile("../schema-review/agent_material_history_v1.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range strings.Split(string(ddl), ";") {
+		if strings.TrimSpace(s) != "" {
+			if _, err = first.ExecContext(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err = first.ExecContext(ctx, "INSERT INTO agent_conversations(conversation_no,user_id,status) VALUES(?,7,'active')", materialConv); err != nil {
+		t.Fatal(err)
+	}
+	template, err := mysql.ParseDSN(os.Getenv("AGENT_MYSQL_TEST_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = first.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&template.DBName); err != nil {
+		t.Fatal(err)
+	}
+	template.ParseTime = true
+	second, err := sql.Open("mysql", template.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	var connA, connB int64
+	if err = first.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&connA); err != nil {
+		t.Fatal(err)
+	}
+	if err = second.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&connB); err != nil || connA == connB {
+		t.Fatal("not independent MySQL sessions", err)
+	}
+	f, rows, ids := materialSample(t)
+	makeChecker := func() *MaterialChecker {
+		s := NewMaterialChecker(f, f, f)
+		s.preview = &materialPreview{key: bytes.Repeat([]byte{7}, 32), render: func(context.Context, string, []byte) ([]byte, error) {
+			return []byte("%PDF-1.7\nsynthetic race\n%%EOF"), nil
+		}}
+		return s
+	}
+	objects := &historyArchiveCompetingWriters{opened: make(chan struct{}), release: make(chan struct{})}
+	released := false
+	defer func() {
+		if !released {
+			close(objects.release)
+		}
+	}()
+	auth := func(context.Context, int64) bool { return true }
+	a := NewMaterialHistory(model.NewMaterialHistoryModel(first), makeChecker(), objects, auth, bytes.Repeat([]byte{4}, 32), 30, 64<<20, true)
+	b := NewMaterialHistory(model.NewMaterialHistoryModel(second), makeChecker(), objects, auth, bytes.Repeat([]byte{4}, 32), 30, 64<<20, true)
+	raw, err := json.Marshal(materialVersionCommand{Save: true, RequestID: strings.Repeat("f", 32), Slots: []MaterialVersionSlot{{ID: rows[0]["slot_id"], Kind: "floor_plan", Name: "一层", Image: ids[0]}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := make(chan error, 1)
+	go func() { _, err := a.Save(ctx, 7, materialConv, raw); writer <- err }()
+	select {
+	case <-objects.opened:
+	case err := <-writer:
+		t.Fatal("writer never accepted private object", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	page, err := b.List(ctx, 7, materialConv, "")
+	if err != nil || len(page.Versions) != 0 {
+		t.Fatal("visible PUT prematurely published", page, err)
+	}
+	uploaded, err := b.Save(ctx, 7, materialConv, raw)
+	if err != nil || uploaded.Version != 1 {
+		t.Fatal("other instance could not validate same exact bytes", uploaded, err)
+	}
+	close(objects.release)
+	released = true
+	if err := <-writer; !errors.Is(err, ErrQueryUnavailable) {
+		t.Fatal("fixture did not have uncertain writer", err)
+	}
+	doc, err := b.PDF(ctx, 7, materialConv, uploaded.Version)
+	if err != nil || !bytes.Contains(doc, []byte("synthetic race")) {
+		t.Fatal("READY survived but the old writer's failure deleted its PDF", err)
+	}
+	if page, err := a.List(ctx, 7, materialConv, ""); err != nil || len(page.Versions) != 1 || page.Versions[0].Version != 1 {
+		t.Fatal("should be one durable version", page, err)
+	}
 }

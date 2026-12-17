@@ -48,6 +48,43 @@ func (m *MaterialHistoryModel) Ready(ctx context.Context) bool {
 		}
 		rows.Close()
 	}
+	const tables = "TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('agent_material_version_owner','agent_material_versions')"
+	var transactional int
+	if err := m.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.TABLES WHERE "+tables+" AND ENGINE='InnoDB'").Scan(&transactional); err != nil || transactional != 2 {
+		return false
+	}
+	rows, err := m.DB.QueryContext(ctx, `SELECT TABLE_NAME,INDEX_NAME,GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ',')
+	 FROM information_schema.STATISTICS WHERE `+tables+` AND NON_UNIQUE=0
+	 GROUP BY TABLE_NAME,INDEX_NAME HAVING COUNT(COLUMN_NAME)=COUNT(*) AND COUNT(SUB_PART)=0`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	required := map[string]bool{
+		"agent_material_version_owner:PRIMARY:user_id":                                           false,
+		"agent_material_versions:PRIMARY:user_id,conversation_id,version_no":                     false,
+		"agent_material_versions:uk_material_version_request:user_id,conversation_id,request_id": false,
+		"agent_material_versions:uk_material_version_object:object_id":                           false,
+	}
+	for rows.Next() {
+		var table, index, cols string
+		if err := rows.Scan(&table, &index, &cols); err != nil {
+			return false
+		}
+		key := table + ":" + index + ":" + cols
+		if _, needed := required[key]; needed {
+			required[key] = true
+		}
+	}
+	if rows.Err() != nil {
+		return false
+	}
+	for _, present := range required {
+		if !present {
+			return false
+		}
+	}
+
 	return true
 }
 
