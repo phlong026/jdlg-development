@@ -3,6 +3,7 @@ package route
 import (
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
 	"service/config"
 	"service/function"
@@ -65,7 +66,7 @@ func maskRecoveryPhone(raw string) string {
 }
 
 // RegisterUserProfileRoutes 注册用户信息修改路由
-func RegisterUserProfileRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessionRedisModel, userDBModel *model.UserModel, userProfileModel *model.UserProfileModel) {
+func RegisterUserProfileRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessionRedisModel, userDBModel *model.UserModel, userProfileModel *model.UserProfileModel, avatarReviewer *profileAvatarReviewer) {
 	r.POST("/profile/password/recover", func(c *gin.Context) {
 		if userDBModel == nil || userProfileModel == nil {
 			c.JSON(http.StatusInternalServerError, gin.H{
@@ -218,6 +219,15 @@ func RegisterUserProfileRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeS
 				"created_at": user.CreatedAt,
 			}
 
+			if avatarReviewer != nil {
+				review, err := avatarReviewer.store.Latest(c.Request.Context(), codeSession.UserID)
+				if err == nil {
+					response["avatar_review_status"] = review.Status
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					log.Printf("[avatar-review] profile status unavailable error_type=%T", err)
+				}
+			}
+
 			if profileData != nil {
 				response["nickname"] = profileData.Nickname
 				response["avatar"] = sanitizePublicImageURL(profileData.Avatar)
@@ -338,51 +348,8 @@ func RegisterUserProfileRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeS
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "修改成功"})
 		})
 
-		// 修改头像
-		profile.PUT("/avatar", func(c *gin.Context) {
-			codeSession := GetTokenCodeSession(c)
-			if codeSession == nil {
-				c.JSON(http.StatusUnauthorized, gin.H{
-					"code": 401,
-					"msg":  "未登录",
-				})
-				return
-			}
-
-			var req struct {
-				Avatar string `json:"avatar" binding:"required,url"`
-			}
-			if err := c.ShouldBindJSON(&req); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"code": 400,
-					"msg":  FormatValidationError("参数错误: " + err.Error()),
-				})
-				return
-			}
-
-			// 确保profile存在
-			_, err := userProfileModel.GetOrCreate(codeSession.UserID, "")
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"code": 500,
-					"msg":  "获取用户信息失败",
-				})
-				return
-			}
-
-			if err := userProfileModel.UpdateAvatar(codeSession.UserID, req.Avatar); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"code": 500,
-					"msg":  "修改头像失败: " + err.Error(),
-				})
-				return
-			}
-
-			c.JSON(http.StatusOK, gin.H{
-				"code": 0,
-				"msg":  "修改成功",
-			})
-		})
+		// All user-facing avatar editors share this review gate.
+		profile.PUT("/avatar", avatarReviewer.update)
 
 		profile.GET("/designer", func(c *gin.Context) {
 			codeSession := GetTokenCodeSession(c)

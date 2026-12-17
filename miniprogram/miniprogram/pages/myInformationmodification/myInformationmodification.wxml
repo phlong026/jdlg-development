@@ -23,7 +23,7 @@
           <t-icon name="camera" size="32rpx" color="#fff" />
         </view>
       </view>
-      <text class="avatar-tip">点击更换头像，支持拍照或从相册选择</text>
+      <text class="avatar-tip">{{avatarTip}}</text>
     </view>
 
     <view class="info-list">

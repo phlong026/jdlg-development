@@ -6,8 +6,20 @@ import {
 } from '../../utils/deviceFingerprint';
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { normalizeCosUrl, resolveAssetPath } from '../../utils/asset';
+import { captureAvatarAccount, waitForAvatarReview } from '../../utils/avatar-review';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
+const DEFAULT_AVATAR_TIP = '点击更换头像，支持拍照或从相册选择';
+
+function avatarReviewTip(status?: string): string {
+  switch (status) {
+    case 'pending': return '头像审核中，请稍后查看';
+    case 'rejected': return '头像图片含违规信息，请更换后重试';
+    case 'failed':
+    case 'expired': return '头像审核未完成，请重新提交';
+    default: return DEFAULT_AVATAR_TIP;
+  }
+}
 
 function buildDesignerRegionParts(value: string): string[] {
   const parts = String(value || '').trim().split(/\s+/).filter(Boolean).slice(0, 3);
@@ -69,8 +81,16 @@ function getFirstPasswordValidationMessage(validation: ReturnType<typeof buildPa
 }
 
 Page({
+  __profileRequestID: 0,
+  __avatarRevision: 0,
+  __avatarProfileToken: undefined as string | undefined,
+  __avatarProfileUserID: 0,
+  __avatarWriteToken: undefined as string | undefined,
+  __avatarWriteUserID: 0,
+
   data: {
     defaultAvatarImage: resolveAssetPath('/assets/images/home.jpg'),
+    avatarTip: DEFAULT_AVATAR_TIP,
     // 用户信息
     userInfo: {
       id: 0,
@@ -183,8 +203,17 @@ Page({
 
   // 加载用户信息
   async loadUserInfo() {
-    const token = wx.getStorageSync('token');
-    if (!token) {
+    const account = captureAvatarAccount(key => wx.getStorageSync(key));
+    const requestID = Number(this.__profileRequestID || 0) + 1;
+    this.__profileRequestID = requestID;
+    const avatarRevision = Number(this.__avatarRevision || 0);
+    const current = () => this.__profileRequestID === requestID && account.isCurrent();
+    if (this.__avatarProfileToken !== account.token || this.__avatarProfileUserID !== account.userID) {
+      this.__avatarProfileToken = account.token;
+      this.__avatarProfileUserID = account.userID;
+      this.setData({ avatarTip: DEFAULT_AVATAR_TIP, 'userInfo.avatar': '' });
+    }
+    if (!account.token) {
       wx.showToast({ title: '请先登录', icon: 'none' });
       setTimeout(() => {
         wx.navigateTo({ url: '/pages/login/login' });
@@ -211,14 +240,18 @@ Page({
         });
       });
 
+      if (!current()) return;
       if (res.statusCode === 200 && res.data.code === 0) {
         const data = res.data.data;
+        const sameAccountAvatarWrite = this.__avatarWriteToken === account.token && this.__avatarWriteUserID === account.userID;
+        const avatarUnchanged = avatarRevision === Number(this.__avatarRevision || 0) && !sameAccountAvatarWrite;
         this.setData({
+          ...(avatarUnchanged ? { avatarTip: avatarReviewTip(data.avatar_review_status) } : {}),
           userInfo: {
             id: data.id,
             username: data.username || '',
             nickname: data.nickname || '',
-            avatar: normalizeCosUrl(String(data.avatar || '')),
+            avatar: avatarUnchanged ? normalizeCosUrl(String(data.avatar || '')) : this.data.userInfo.avatar,
             designerBio: data.designer_bio || '',
             specialtyStyles: data.specialty_styles || '',
             designerRegion: data.designer_region || '',
@@ -248,6 +281,7 @@ Page({
         throw new Error(res.data?.msg || '获取用户信息失败');
       }
     } catch (error: any) {
+      if (!current()) return;
       console.error('加载用户信息失败:', error);
       wx.showToast({ title: error.message || '加载失败', icon: 'none' });
       this.setData({ loading: false });
@@ -278,6 +312,19 @@ Page({
 
   // 选择头像
   async chooseAvatar() {
+    if (this.data.saving) return;
+    const account = captureAvatarAccount(key => wx.getStorageSync(key));
+    if (!account.token) {
+      wx.showToast({ title: '请先登录', icon: 'none' });
+      return;
+    }
+    this.__avatarWriteToken = account.token;
+    this.__avatarWriteUserID = account.userID;
+    this.setData({ saving: true });
+    let loading = false;
+    let message = '';
+    let saved = false;
+    let reviewStarted = false;
     try {
       const res = await new Promise<WechatMiniprogram.ChooseMediaSuccessCallbackResult>((resolve, reject) => {
         wx.chooseMedia({
@@ -289,18 +336,37 @@ Page({
         });
       });
 
-      if (res.tempFiles && res.tempFiles.length > 0) {
-        const tempFilePath = res.tempFiles[0].tempFilePath;
-        wx.showLoading({ title: '上传头像中...', mask: true });
-        try {
-          const avatarUrl = await this.uploadAvatarImage(tempFilePath);
-          await this.updateAvatar(avatarUrl);
-        } finally {
-          wx.hideLoading();
-        }
+      const tempFilePath = res.tempFiles?.[0]?.tempFilePath;
+      if (!tempFilePath) return;
+      account.assertCurrent();
+      wx.showLoading({ title: '正在审核头像', mask: true });
+      loading = true;
+      const avatarUrl = await this.uploadAvatarImage(tempFilePath);
+      account.assertCurrent();
+      reviewStarted = true;
+      this.setData({ avatarTip: avatarReviewTip('pending') });
+      await this.updateAvatar(avatarUrl, account.assertCurrent);
+      saved = true;
+      this.setData({ avatarTip: DEFAULT_AVATAR_TIP });
+    } catch (error: any) {
+      if (!String(error?.errMsg || '').includes('cancel')) {
+        message = error?.message || '头像上传失败，请稍后重试';
       }
-    } catch (error) {
-      console.error('选择头像失败:', error);
+      if (reviewStarted && account.isCurrent()) {
+        const status = error?.name === 'AvatarReviewPending' ? 'pending' : error?.name === 'AvatarReviewRejected' ? 'rejected' : 'failed';
+        this.setData({ avatarTip: avatarReviewTip(status) });
+      }
+    } finally {
+      if (loading) wx.hideLoading();
+      if (reviewStarted && account.isCurrent()) this.__avatarRevision = Number(this.__avatarRevision || 0) + 1;
+      this.__avatarWriteToken = undefined;
+      this.__avatarWriteUserID = 0;
+      const switchedBeforeReload = !account.isCurrent()
+        && this.__avatarProfileToken === account.token && this.__avatarProfileUserID === account.userID;
+      this.setData(switchedBeforeReload ? { saving: false, avatarTip: DEFAULT_AVATAR_TIP } : { saving: false });
+    }
+    if (account.isCurrent() && (saved || message)) {
+      wx.showToast({ title: saved ? '头像更新成功' : message, icon: saved ? 'success' : 'none' });
     }
   },
 
@@ -319,6 +385,7 @@ Page({
         filePath: tempFilePath,
         name: 'file',
         header: headers,
+        timeout: 15000,
         success: (res) => {
           if (res.statusCode !== 200) {
             reject(new Error(`上传失败: ${res.statusCode}`));
@@ -341,47 +408,29 @@ Page({
   },
 
   // 更新头像
-  async updateAvatar(avatarUrl: string) {
-    this.setData({ saving: true });
-
-    try {
-      const apiPath = '/api/v1/miniprogram/profile/avatar';
-      const body = { avatar: avatarUrl };
+  async updateAvatar(avatarUrl: string, assertCurrent: () => void) {
+    const apiPath = '/api/v1/miniprogram/profile/avatar';
+    await waitForAvatarReview(avatarUrl, (body, timeout) => {
       const headers = this.getAuthHeaders(apiPath, body);
-      if (!headers) {
-        throw new Error('生成请求头失败');
-      }
-
-      const res: any = await new Promise((resolve, reject) => {
+      if (!headers) throw new Error('请重新登录');
+      return new Promise((resolve, reject) => {
         wx.request({
           url: `${API_BASE_URL}${apiPath}`,
           method: 'PUT',
           header: headers,
           data: body,
-          success: resolve,
+          timeout,
+          __profileAccessResponseMode: 'soft-full-profile',
+          success: (res: any) => resolve(res),
           fail: reject,
-        });
+        } as any);
       });
+    }, assertCurrent);
+    assertCurrent();
 
-      if (res.statusCode === 200 && res.data.code === 0) {
-        const cachedUserInfo = wx.getStorageSync('userInfo') || {};
-        wx.setStorageSync('userInfo', {
-          ...cachedUserInfo,
-          avatar: avatarUrl,
-          avatarUrl,
-        });
-        wx.showToast({ title: '头像更新成功', icon: 'success' });
-        this.setData({
-          'userInfo.avatar': avatarUrl,
-        });
-      } else {
-        throw new Error(res.data?.msg || '更新失败');
-      }
-    } catch (error: any) {
-      wx.showToast({ title: error.message || '更新失败', icon: 'none' });
-    } finally {
-      this.setData({ saving: false });
-    }
+    const cachedUserInfo = wx.getStorageSync('userInfo') || {};
+    wx.setStorageSync('userInfo', { ...cachedUserInfo, avatar: avatarUrl, avatarUrl });
+    this.setData({ 'userInfo.avatar': avatarUrl });
   },
 
   // 开始编辑昵称
