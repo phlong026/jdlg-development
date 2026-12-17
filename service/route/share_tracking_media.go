@@ -390,8 +390,10 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 				coverStored = true
 			}
 		}
-		if err == nil && !coverStored {
-			prewarmUploadedWorkbenchCover(s, saved)
+		if err == nil {
+			if !enqueueUploadedReaderImage(s, saved, false, !coverStored) && !coverStored {
+				prewarmUploadedWorkbenchCover(s, saved)
+			}
 		}
 		trackingResponse(c, workbenchMediaUploadResponse{Asset: saved, ConvertedFromHEIF: convertHEIF}, err)
 		return

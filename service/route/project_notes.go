@@ -860,6 +860,8 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 	}
 	if err == nil && kind == "video" {
 		prepareFastStartVideo(svc.Config.Tenant, media.Asset, videoPath, videoSize, digestHex)
+	} else if err == nil && kind == "image" {
+		enqueueUploadedReaderImage(svc, media.Asset, true, false)
 	}
 	trackingResponse(c, media, err)
 }

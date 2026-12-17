@@ -63,6 +63,10 @@ func serveProjectNoteMedia(c *gin.Context, svc *tracking.Service, asset tracking
 		c.Data(http.StatusOK, cached.mime, cached.data)
 		return
 	}
+	if prepared, ok := readUploadedProjectImage(c.Request.Context(), svc, asset, variant); ok {
+		c.Data(http.StatusOK, prepared.mime, prepared.data)
+		return
+	}
 	timer := time.NewTimer(time.Second)
 	select {
 	case projectNoteImageSlots <- struct{}{}:
