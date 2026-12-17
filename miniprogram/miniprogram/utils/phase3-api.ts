@@ -113,7 +113,7 @@ function listMyShareVisits(id, query) { return request(MY_SHARES + '/' + encodeU
 function listMyVisitors(query) { return request(MY_VISITORS, 'GET', {}, query); }
 function listMyVisits(query) { return request(MY_VISITS, 'GET', {}, query); }
 function listMyVisitorEntries(visitor, query) { return request(MY_VISITORS + '/entries', 'GET', {}, Object.assign({ visitor: visitor }, query || {})); }
-function convertMyVisitorToLead(visitor) { return request(MY_VISITORS + '/lead', 'POST', { visitor }); }
+function convertMyVisitorToLead(visitor, window = {}) { return request(MY_VISITORS + '/lead', 'POST', { visitor }, window); }
 function listMyContentStats(query) { return request(MY_CONTENT_STATS, 'GET', {}, query); }
 function importCapabilities() { return request(IMPORTS + '/capabilities'); }
 function listImports() { return request(IMPORTS); }
