@@ -263,3 +263,22 @@ test('image confirmation signs the exact quote once on the same task', async () 
   success(call, receipt('understanding'));
   assert.equal((await pending).task_no, RUN);
 });
+
+test('material check uses only signed references, rejects inconsistent replies and does not resend', async () => {
+  const h=harness(), slots=[{slot_id:'s1', type:'room',artifact_id:ART}];
+  const route='/api/v1/miniprogram/agent/conversations/'+CONV+'/check-materials';
+  assert.equal(typeof h.api.checkMaterials,'function','signed check API required');
+  const check=h.api.checkMaterials(CONV,slots);
+  assert.equal(h.calls[0].method,'POST'); assert.equal(h.calls[0].header.signature_path,route);
+  assert.deepEqual(JSON.parse(h.calls[0].header.signature_body),{slots});
+  const ok={complete:true, slots:[{slot_id:'s1', status:'ready'}]};
+  success(h.calls[0],ok); assert.deepEqual(clone(await check),ok);
+  for(const data of [{...ok,complete:false},{...ok,slots:[]},{...ok,slots:[{slot_id:'s2',status:'ready'}]},{...ok,slots:[{slot_id:'s1',status:'unknown'}]}]){
+    const wrong=h.api.checkMaterials(CONV,slots);
+    success(h.calls.at(-1),data); await assert.rejects(wrong);
+  }
+  const n=h.calls.length;
+  await assert.rejects(h.api.checkMaterials(CONV,[{...slots[0],preview_url:'https://example.invalid/private'}]));
+  await assert.rejects(h.api.checkMaterials(CONV,[...slots,...slots]));
+  assert.equal(h.calls.length,n); assert.equal(h.uploads.length,0);
+});
