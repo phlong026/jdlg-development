@@ -19,10 +19,11 @@ type MyCustomerHandoff struct {
 }
 
 // Match accountPhoneOn and the open lead selected by ConvertTrackingLead,
-// without returning a phone or the customer's consultation details.
+// without returning a phone or the customer's consultation details. A separate
+// designer request is online only and never the target of this sales handoff.
 const contactReadinessColumns = `COALESCE(b.accepted,0),COALESCE(b.revision,0),COALESCE(b.purpose,''),COALESCE(b.consent_version,''),
  (COALESCE((SELECT TRIM(p.identity_key)<>'' FROM user_identities p WHERE p.user_id=u.id AND p.identity_type='phone' ORDER BY p.id DESC LIMIT 1),0)
- AND COALESCE((SELECT cur.phone_source FROM customer_leads cur WHERE cur.user_id=u.id AND cur.status IN ('new','contacted')
+ AND COALESCE((SELECT cur.phone_source FROM customer_leads cur WHERE cur.user_id=u.id AND COALESCE(cur.source,'')<>'` + DesignerConsultationSource + `' AND cur.status IN ('new','contacted')
  ORDER BY cur.updated_at DESC,cur.id DESC LIMIT 1),'')<>'` + CustomerLeadPhoneSourceOnlineOnly + `')`
 
 func (m *CustomerServiceModel) AccountPhoneContactReady(ctx context.Context, customer int64) (bool, error) {
