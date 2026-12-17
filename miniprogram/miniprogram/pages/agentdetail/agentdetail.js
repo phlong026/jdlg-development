@@ -1,6 +1,10 @@
 'use strict';
 const api = require('../../utils/agent-api');
 const previewFiles = require('../../utils/agent-preview-files');
+const reviewedVersions = require('../../utils/agent-material-version-panel');
+const versionPanel = reviewedVersions.materialVersionPanel(api, previewFiles, options => new Promise(resolve => {
+  wx.showModal({...options, success: result => resolve(result.confirm === true), fail: () => resolve(false)});
+}));
 const { watchRun } = require('../../utils/agent-stream');
 const { createAgentDownload } = require('../../utils/agent-download');
 const { formatNoteTime } = require('../../utils/note-time');
@@ -70,7 +74,9 @@ function validPending(value, userID, conversationID) {
 }
 
 Page({
+  ...versionPanel,
   data: {
+    ...reviewedVersions.initial,
     loading: true, error: '', hasSnapshot: false, title: '', status: '', statusLabel: '', connection: 'loading', connectionText: '',
     createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], artifactsTruncated: false, sourceArtifact: null, intentSummary: '', intentNotice: '',
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, usageText: '', taskError: '',
@@ -123,6 +129,7 @@ Page({
   current(epoch) { return !this._destroyed && this._visible && this.sameAccount(this._identity) && (epoch === undefined || epoch === this._epoch); },
   stopWork() {
     this.closeMaterials();
+    this.resetMaterialVersions();
     this._epoch = (this._epoch || 0) + 1; this._historyEpoch = (this._historyEpoch || 0) + 1;
     if (this._watch) this._watch.stop(); this._watch = null;
     if (this._download) this._download.close(); this._download = null;
@@ -198,6 +205,7 @@ Page({
     }
     const first = !this._snapshot;
     this._snapshot = snapshot; this._conversationID = snapshot.conversation_id;
+    void this.probeMaterialVersions();
     const attachments = (snapshot.attachments || []).map(item => ({ attachment_id: item.attachment_id, file_name: item.file_name, file_kind: item.file_kind, file_size: item.file_size,
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
     const artifactsTruncated = snapshot.artifacts_truncated === true || snapshot.artifacts.length > ARTIFACT_WINDOW;

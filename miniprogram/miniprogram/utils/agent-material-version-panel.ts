@@ -1,0 +1,213 @@
+// @ts-nocheck
+'use strict';
+
+// Independent stage switch. The normal build never probes or shows these
+// controls; a reviewed stage build still requires the verified server flag.
+const STAGE_HISTORY = false;
+const validSource = /^(art|att)_[0-9a-f]{32}$/;
+let sequence = 0;
+function requestID() {
+  sequence = (sequence + 1) % 0x1000000;
+  const rnd = () => Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, '0');
+  return Date.now().toString(16).padStart(12, '0') + sequence.toString(16).padStart(4, '0').slice(-4) + rnd() + rnd();
+}
+function safeName(value) {
+  return typeof value === 'string' && value.trim() === value && value.length > 0 && Array.from(value).length <= 24
+    && !/[\\/\u0000-\u001f\u007f]|(?:art|att|run|conv|agt)_[a-f0-9]{20,}|www\./i.test(value);
+}
+function firstSlots(review) {
+  if (!review || review.slots.length < 1 || review.slots.length > 12) return null;
+  let floor = '';
+  const list = [];
+  review.slots.forEach((slot, i) => {
+    const name = (review.names[i] || '').trim() || (slot.type === 'floor_plan' ? '楼层 ' : '房间 ') + (i + 1);
+    const image_id = slot.artifact_id || slot.attachment_id;
+    if (!safeName(name) || !validSource.test(image_id || '')) return;
+    const row = { slot_id: slot.slot_id, type: slot.type, name, image_id };
+    if (slot.type === 'floor_plan') floor = slot.slot_id;
+    else if (slot.type === 'room' && floor) row.floor_slot_id = floor;
+    else return;
+    list.push(row);
+  });
+  return list.length === review.slots.length ? list : null;
+}
+function describeSlots(list) {
+  const floors = new Map();
+  for (const slot of list) {
+    if (slot.type === 'floor_plan') floors.set(slot.slot_id, {name:slot.name,rooms:[]});
+    else {
+      const floor = floors.get(slot.floor_slot_id);
+      if (!floor) return '';
+      floor.rooms.push(slot.name);
+    }
+  }
+  return [...floors.values()].map(group => group.name + (group.rooms.length ? '：' + group.rooms.join('、') : '')).join('\n');
+}
+const initial = {
+  versionEnabled: false, versionCanSave: false, versionOpen: false, versionBusy: false, versionRows: [], versionHasOlder: false,
+  versionEditing: null, versionSources: [], versionNotice: '', versionPending: false,
+};
+function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY) {
+  const active = (page, epoch, cv) => enabled && page.current() && page._versionEpoch === epoch && page._conversationID === cv;
+  const fmt = (error, edit) => error && error.statusCode === 409
+    ? '已有更新或保存尚待确认，请先查看最新版本。'
+    : edit ? '尚未确认保存。可在本会话继续用同一请求重试。'
+    : '暂时无法读取方案版本，请稍后再试。';
+  const receive = (page, data, append) => {
+    const rows = append ? page.data.versionRows.slice() : [];
+    for (const row of data.versions) if (!rows.some(item => item.version === row.version)) rows.push({version:row.version,date:row.created_at.slice(0,16).replace('T',' ')});
+    const prior = page._versionCursor || '';
+    page._versionCursor = data.next_cursor || '';
+    page.setData({versionEnabled:true,versionCanSave:data.can_save===true,versionRows:rows,
+      versionHasOlder:!!page._versionCursor && page._versionCursor!==prior,versionNotice:''});
+  };
+  const submit = async page => {
+    const command = page._versionPending;
+    if (!command || !enabled || !page.current() || !page.data.versionCanSave || page.data.versionBusy) return;
+    const epoch = page._versionEpoch, cv = page._conversationID;
+    page.setData({versionBusy:true,versionNotice:'正在确认是否保存成功…'});
+    try {
+      const saved = await api.saveMaterialVersion(cv,command);
+      if (!active(page,epoch,cv)) return;
+      page._versionPending=null; page._versionCursor='';
+      page.closeMaterials();
+      page.setData({versionBusy:false,versionOpen:true,versionEditing:null,versionPending:false,versionNotice:'已保存版本 '+saved.version});
+      await page.loadEarlierVersions(true);
+    } catch (error) {
+      if (active(page,epoch,cv)) {
+        const invalid = error && (error.statusCode === 400 || error.statusCode === 413);
+        if (invalid) {
+          page._versionPending=null;
+          const message='请核对楼层、房间名称和所选图片，本次未创建版本。';
+          page.setData({versionPending:false,versionNotice:message,...(page.data.materialOpen ? {materialNotice:message}: {})});
+        } else {
+          page.setData({versionPending:true,versionOpen:true,versionNotice:fmt(error,true)});
+          page.closeMaterials();
+        }
+      }
+    } finally { if (active(page,epoch,cv)) page.setData({versionBusy:false}); }
+  };
+  const confirm = async (page,slots,changes,base) => {
+    if (!enabled || !page.current() || !page.data.versionCanSave || page.data.versionBusy || page._versionPending) return;
+    const groupText = describeSlots(slots);
+    if (!groupText) { page.setData({versionNotice:'请先核对楼层及对应房间。'}); return; }
+    const epoch=page._versionEpoch, cv=page._conversationID;
+    page.setData({versionBusy:true});
+    let ok=false;
+    try { ok=await modal({
+      title:base ? '保存为新版本' : '保存方案版本',
+      content:groupText+'\n仅本人可见。保存已选图片与名称，不带原始文案、不扣费、不分享。',
+      confirmText:'确认保存',
+    }); } finally { if (active(page,epoch,cv)) page.setData({versionBusy:false}); }
+    if (!ok || !active(page,epoch,cv) || !page.data.versionCanSave) return;
+    const body={save:true,request_id:requestID(),base_version:base};
+    if (base) body.changes=changes; else body.slots=slots;
+    page._versionPending=body;
+    await submit(page);
+  };
+  return {
+    async probeMaterialVersions() {
+      if (!enabled || !this.current() || !this._conversationID || this._versionProbed) return;
+      this._versionProbed=true; this._versionEpoch=(this._versionEpoch||0)+1;
+      const epoch=this._versionEpoch,cv=this._conversationID;
+      try { const data=await api.listMaterialVersions(cv); if (active(this,epoch,cv)) receive(this,data,false); }
+      catch (_) { if (active(this,epoch,cv)) this.setData({versionEnabled:false,versionCanSave:false}); }
+    },
+    resetMaterialVersions() {
+      if (!enabled) return;
+      this._versionEpoch=(this._versionEpoch||0)+1;this._versionProbed=false;this._versionPending=null;this._versionCursor='';
+      this.setData({...initial});
+    },
+    openMaterialVersions() {
+      if (!enabled || !this.current() || !this.data.versionEnabled) return;
+      this.setData({versionOpen:true});
+    },
+    closeMaterialVersions() {
+      if (!enabled || this.data.versionBusy) return;
+      this.setData({versionOpen:false,versionEditing:null});
+    },
+    async loadEarlierVersions(reset=false) {
+      if (!enabled || !this.current() || !this.data.versionOpen || this.data.versionBusy || (!reset && !this.data.versionHasOlder)) return;
+      const epoch=this._versionEpoch,cv=this._conversationID;
+      this.setData({versionBusy:true});
+      try { const data=await api.listMaterialVersions(cv,reset ? '' : this._versionCursor); if (active(this,epoch,cv)) receive(this,data,!reset); }
+      catch (e) { if (active(this,epoch,cv)) this.setData({versionNotice:fmt(e,false)}); }
+      finally { if (active(this,epoch,cv)) this.setData({versionBusy:false}); }
+    },
+    moreMaterialVersions() { return this.loadEarlierVersions(); },
+    async readMaterialVersion(e) {
+      if (!enabled || !this.current() || !this.data.versionOpen || this.data.versionBusy) return;
+      const epoch=this._versionEpoch,cv=this._conversationID,actor=this._identity;
+      const version=Number(e.currentTarget.dataset.version);
+      if (!this.data.versionRows.some(item=>item.version===version)) return;
+      this.setData({versionBusy:true,versionNotice:''});
+      let lease;
+      try {
+        const bytes=await api.getMaterialVersionPDF(cv,version);
+        if (!active(this,epoch,cv)) return;
+        this.releasePreview();
+        lease=this._materialFile=previewFiles.reserve();
+        await lease.open(bytes,()=>active(this,epoch,cv));
+        if (!this.sameAccount(actor) && this._materialFile===lease) this.releasePreview();
+      } catch (e) {
+        if (lease && this._materialFile===lease) this.releasePreview();
+        if (active(this,epoch,cv)) this.setData({versionNotice:fmt(e,false)});
+      } finally { if (active(this,epoch,cv)) this.setData({versionBusy:false}); }
+    },
+    saveReviewedMaterialVersion() {
+      if (!enabled || !this.data.materialOpen || this.data.materialBusy || this.data.versionRows.length || this._versionPending) return;
+      const rows=firstSlots(this._materialReview);
+      if (!rows) { this.setData({materialNotice:'先核对图片，并把每个房间列在所属楼层下面。'}); return; }
+      return confirm(this,rows,[],0);
+    },
+    retryMaterialVersionSave() { return submit(this); },
+    async editLatestMaterialVersion() {
+      if (!enabled || !this.current() || !this.data.versionOpen || !this.data.versionCanSave || this.data.versionBusy || this._versionPending) return;
+      const latest=this.data.versionRows[0];
+      if (!latest) return;
+      const epoch=this._versionEpoch,cv=this._conversationID;
+      this.setData({versionBusy:true,versionNotice:''});
+      try {
+        const current=await api.getMaterialVersion(cv,latest.version);
+        if (!active(this,epoch,cv)) return;
+        const sources=[{id:'',label:'保留原图'}], loaded=new Set();
+        const add=(id,label)=>{
+          if (validSource.test(id||'') && !loaded.has(id)) {
+            loaded.add(id);sources.push({id,label:String(label||'任务图片').replace(/https?:\/\/\S+/gi,'').slice(0,36)});
+          }
+        };
+        (this.data.attachments||[]).filter(a=>a.file_kind==='image').forEach(a=>add(a.attachment_id,a.file_name));
+        (this.data.artifacts||[]).forEach(a=>add(a.artifact_id,a.title));
+        this.setData({versionSources:sources,versionEditing:{version:current.version,slots:current.slots.map(s=>({...s,originalName:s.name,replacement:0}))}});
+      } catch (e) { if (active(this,epoch,cv)) this.setData({versionNotice:fmt(e,false)}); }
+      finally { if (active(this,epoch,cv)) this.setData({versionBusy:false}); }
+    },
+    editMaterialVersionSlot(e) {
+      if (!enabled || !this.current() || this.data.versionBusy || this._versionPending || !this.data.versionEditing) return;
+      const {id,field}=e.currentTarget.dataset;
+      const value=field==='replacement' ? Number(e.detail.value) : String(e.detail.value||'');
+      if (field!=='name' && (field!=='replacement' || !Number.isSafeInteger(value) || !this.data.versionSources[value])) return;
+      const edit=this.data.versionEditing;
+      this.setData({versionEditing:{version:edit.version,slots:edit.slots.map(s=>s.slot_id===id ? {...s,[field]:value} : s)}});
+    },
+    async saveEditedMaterialVersion() {
+      const edit=this.data.versionEditing;
+      if (!enabled || !edit || !this.data.versionCanSave) return;
+      const changes=[],slots=[];
+      for (const s of edit.slots) {
+        const name=s.name.trim(), source=this.data.versionSources[s.replacement];
+        if (!safeName(name) || !source) { this.setData({versionNotice:'请检查房间及楼层的名称和图片。'}); return; }
+        const patch={slot_id:s.slot_id};
+        if (name!==s.originalName) patch.name=name;
+        if (source.id && source.id!==s.image_id) patch.image_id=source.id;
+        if (Object.keys(patch).length>1) changes.push(patch);
+        slots.push({...s,name});
+      }
+      if (changes.length) return confirm(this,slots,changes,edit.version);
+      this.setData({versionNotice:'尚未修改名称或选用其他图片。'});
+    },
+  };
+}
+module.exports={materialVersionPanel,initial};
+
+export {};

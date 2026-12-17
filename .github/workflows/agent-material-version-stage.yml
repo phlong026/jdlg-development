@@ -1,0 +1,30 @@
+name: Disabled material version interface
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/agent-material-version-stage.yml'
+      - 'miniprogram/miniprogram/pages/agentdetail/**'
+      - 'miniprogram/miniprogram/utils/agent-material-version-panel.*'
+      - 'miniprogram/miniprogram/utils/agent-api.*'
+      - 'miniprogram/tests/agent-material-versions-stage.test.js'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  staged-client:
+    name: Test hidden capability and synthetic save/read/edit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run device and network stand-ins
+        working-directory: miniprogram
+        run: node --test tests/agent-material-versions-stage.test.js tests/agent-api.test.js tests/agent-pages.test.js tests/agent-preview-files.test.js

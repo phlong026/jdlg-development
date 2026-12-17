@@ -153,6 +153,12 @@ func TestMaterialHistoryHTTPBoundary(t *testing.T) {
 	if got := call(r, "GET", path+"/7", "7", "", 200).Body.String(); !strings.Contains(got, `"version":7`) {
 		t.Fatal("V7 detail missing", got)
 	}
-	w = call(router(false), "POST", path, "7", "{}", 404)
+	call(router(false), "POST", path, "7", "{}", 404)
 	call(router(false), "GET", path+"/7", "7", "", 200)
+	if got := call(r, "GET", path, "7", "", 200).Body.String(); !strings.Contains(got, `"can_save":true`) {
+		t.Fatal("write capability omitted", got)
+	}
+	if got := call(router(false), "GET", path, "7", "", 200).Body.String(); strings.Contains(got, "can_save") {
+		t.Fatal("read-only response advertised writes", got)
+	}
 }

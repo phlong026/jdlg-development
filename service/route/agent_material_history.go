@@ -113,6 +113,7 @@ func registerAgentMaterialHistory(group *gin.RouterGroup, h materialHistoryAPI, 
 			materialHistoryFailure(c, err)
 			return
 		}
+		data.CanSave = writes
 		agentHTTPOK(c, data)
 	}))
 	group.GET(path+"/:version", with(8*time.Second, func(c *gin.Context, ctx context.Context, uid int64, conv string) {

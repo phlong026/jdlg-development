@@ -2,7 +2,7 @@
   <view class="agent-page {{hasSnapshot && (canContinue || pendingSubmission) ? 'agent-page--composer' : ''}}">
     <navigation-bar title="甲地AI助手" background="#eee4d8" color="#51381b" />
     <view class="agent-body">
-      <view class="page-actions"><button class="text-button" bindtap="openRunHistory" disabled="{{!hasSnapshot}}">会话记录</button><button class="text-button" bindtap="goHistory">历史记录 ›</button></view>
+      <view class="page-actions"><button class="text-button" bindtap="openRunHistory" disabled="{{!hasSnapshot}}">会话记录</button><button class="text-button" bindtap="goHistory">历史记录 ›</button><button wx:if="{{versionEnabled}}" class="text-button" bindtap="openMaterialVersions">方案版本 ›</button></view>
       <view wx:if="{{loading && !hasSnapshot}}" class="state-card"><view class="loading-dot"></view><text>正在读取任务…</text></view>
       <view wx:if="{{error}}" class="notice notice--error"><text>{{error}}</text><button class="text-button" bindtap="refreshTask">重新读取</button></view>
       <block wx:if="{{hasSnapshot}}">
@@ -88,10 +88,42 @@
           <text class="hint">确认后将提交上方名称、图片编号和勾选的原文，仅供预览，不扣费、不存为历史版本。文件暂存本机，返回后尝试清理。</text>
           <button class="gold-button auth-button" bindtap="previewMaterials" disabled="{{materialBusy}}">{{materialPreviewing ? '制作预览中…' : '确认所选 · 预览 PDF'}}</button>
           <button class="text-button" bindtap="checkMaterials" disabled="{{materialBusy}}">重新核对图片</button>
+          <button wx:if="{{versionCanSave && !versionRows.length}}" class="text-button" bindtap="saveReviewedMaterialVersion" disabled="{{materialBusy || versionBusy}}">保存为方案版本</button>
         </block>
         <button wx:else class="gold-button auth-button" bindtap="checkMaterials" disabled="{{materialBusy}}">{{materialBusy ? '正在核对…' : '核对图片 · 不生成不扣费'}}</button>
       </view>
     </view>
+
+    <view wx:if="{{versionOpen}}" class="overlay" catchtap="closeMaterialVersions" catchtouchmove="noop">
+      <view class="sheet material-sheet" catchtap="noop">
+        <view class="sheet-heading"><text class="section-title">方案版本 · 仅本人可见</text><button class="text-button" bindtap="closeMaterialVersions" disabled="{{versionBusy}}">关闭</button></view>
+        <scroll-view scroll-y class="history-scroll">
+          <text wx:if="{{!versionRows.length}}" class="hint">本会话还没有已保存的方案。先核对选定的楼层和房间图片。</text>
+          <view wx:for="{{versionRows}}" wx:key="version" class="history-run">
+            <view class="section-heading"><text class="history-run-title">版本 {{item.version}}</text><text class="muted">{{item.date}}</text></view>
+            <button class="text-button" data-version="{{item.version}}" bindtap="readMaterialVersion" disabled="{{versionBusy}}">查看此版本 PDF</button>
+          </view>
+          <button wx:if="{{versionHasOlder}}" class="text-button" bindtap="moreMaterialVersions" disabled="{{versionBusy}}">加载更早版本</button>
+          <button wx:if="{{versionCanSave && versionRows.length && !versionEditing}}" class="text-button" bindtap="editLatestMaterialVersion" disabled="{{versionBusy || versionPending}}">从最新版修改</button>
+          <block wx:if="{{versionEditing}}">
+            <text class="hint">正在编辑版本 {{versionEditing.version}} 的副本。楼层及同一房间的顺序不动，未修改的图片保留。</text>
+            <view class="history-run" wx:for="{{versionEditing.slots}}" wx:key="slot_id">
+              <view class="section-heading">
+                <text class="muted">{{item.type === 'floor_plan' ? '楼层平面' : '房间'}}</text>
+                <input class="material-label" value="{{item.name}}" maxlength="24" data-id="{{item.slot_id}}" data-field="name" bindinput="editMaterialVersionSlot" disabled="{{versionBusy || versionPending}}"/>
+              </view>
+              <picker mode="selector" range="{{versionSources}}" range-key="label" value="{{item.replacement}}" data-id="{{item.slot_id}}" data-field="replacement" bindchange="editMaterialVersionSlot" disabled="{{versionBusy || versionPending}}">
+                <view class="material-choice">{{versionSources[item.replacement].label}} ›</view>
+              </picker>
+            </view>
+            <button class="gold-button" bindtap="saveEditedMaterialVersion" disabled="{{versionBusy || versionPending}}">确认修改范围</button>
+          </block>
+        </scroll-view>
+        <text wx:if="{{versionNotice}}" class="hint">{{versionNotice}}</text>
+        <button wx:if="{{versionPending}}" class="text-button" bindtap="retryMaterialVersionSave" disabled="{{versionBusy}}">用同一请求重试</button>
+      </view>
+    </view>
+
     <view wx:if="{{historyOpen}}" class="overlay" catchtap="closeRunHistory" catchtouchmove="noop"><view class="sheet" catchtap="noop"><view class="sheet-heading"><text class="section-title">会话记录</text><button class="text-button" bindtap="closeRunHistory">关闭</button></view><scroll-view scroll-y class="history-scroll"><text wx:if="{{historyWindowed}}" class="hint">正在查看较早记录，刷新可返回最近任务。</text><view class="history-run {{item.selected ? 'history-run--selected' : ''}}" wx:for="{{historyRuns}}" wx:key="task_no" data-task="{{item.task_no}}" bindtap="selectHistoryRun"><view class="section-heading"><text class="history-run-title">{{item.title}}</text><text class="muted">{{item.status_label}}</text></view><text class="history-run-prompt">{{item.prompt}}</text><text class="muted">{{item.created_at}}</text></view><text wx:if="{{historyError}}" class="hint">{{historyError}}</text><button wx:if="{{historyHasMore}}" class="expand-button" bindtap="moreRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '加载中…' : '查看更早任务'}}</button><button class="text-button" bindtap="recentRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '正在读取…' : '刷新最近任务'}}</button></scroll-view></view></view>
     <view wx:if="{{downloadAuthOpen}}" class="overlay" catchtap="closeDownloadAuth" catchtouchmove="noop"><view class="auth-sheet" catchtap="noop"><text class="section-title">保存原图</text><text class="auth-description">授权微信手机号后即可保存原图。已生成的图片不会重复扣费。</text><text wx:if="{{downloadError}}" class="task-error">{{downloadError}}</text><button class="gold-button auth-button" open-type="getPhoneNumber" bindgetphonenumber="authorizeDownload" loading="{{downloadVerifying}}" disabled="{{downloadVerifying}}">授权手机号并保存</button><button class="text-button" bindtap="closeDownloadAuth">暂不保存</button></view></view>
   </view>

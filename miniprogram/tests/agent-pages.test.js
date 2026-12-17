@@ -49,6 +49,12 @@ function harness(kind, extension, overrides = {}, store) {
   vm.runInNewContext(source, { wx, console, Page: value => { definition = value; },
     require(name) {
       if (name.endsWith('/agent-api')) return api;
+      if (name.endsWith('/agent-material-version-panel')) {
+        const panel = { exports: {} };
+        const code = fs.readFileSync(path.join(root, 'utils/agent-material-version-panel.' + extension), 'utf8').replace(/export \{\};/g, '');
+        vm.runInNewContext(code, { module: panel });
+        return panel.exports;
+      }
       if (name.endsWith('/agent-preview-files')) {
         const mod = {exports:{}};
         const code = fs.readFileSync(path.join(root, 'utils/agent-preview-files.' + extension), 'utf8')

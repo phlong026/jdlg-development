@@ -298,3 +298,24 @@ test('private PDF preview is a signed explicit-only request and rejects stale ac
   await assert.rejects(pending,/登录账号/);
   assert.equal(h.calls.length,1);
 });
+
+test('private version API signs GET and explicit POST, validates selected version and discards switched account bytes', async () => {
+  const h=harness(),cursor='2.'+'a'.repeat(64),stamp='2026-12-17T17:00:00Z';
+  const list=h.api.listMaterialVersions(CONV,cursor);
+  const p='/api/v1/miniprogram/agent/conversations/'+CONV+'/material-versions';
+  assert.equal(h.calls[0].header.signature_path,p+'?cursor='+cursor);
+  success(h.calls[0],{can_save:true,versions:[{version:1,created_at:stamp}]});
+  assert.equal((await list).versions[0].version,1);
+  const saveBody={save:true,request_id:'a'.repeat(32),base_version:6,changes:[{slot_id:'r1',name:'客厅'}]};
+  const saved=h.api.saveMaterialVersion(CONV,saveBody);
+  assert.equal(h.calls[1].method,'POST');assert.equal(h.calls[1].header.signature_path,p);assert.equal(h.calls[1].header.signature_body,JSON.stringify(saveBody));assert.equal(h.calls[1].timeout,82000);
+  const slot={slot_id:'f1',type:'floor_plan',name:'一层',image_id:ART};
+  success(h.calls[1],{version:7,created_at:stamp,slots:[slot]});
+  assert.equal((await saved).version,7);
+  const wrong=h.api.getMaterialVersion(CONV,7);
+  success(h.calls[2],{version:1,created_at:stamp,slots:[slot]});
+  await assert.rejects(wrong,e=>e.code==='AGENT_INVALID_RESPONSE');
+  const pdf=h.api.getMaterialVersionPDF(CONV,7);assert.equal(h.calls[3].header.signature_path,p+'/7/pdf');
+  h.changeToken('account-b');h.calls[3].success({statusCode:200,data:Uint8Array.from([37,80,68,70,45,1,2,3]).buffer});
+  await assert.rejects(pdf,e=>e.sessionChanged===true);
+});

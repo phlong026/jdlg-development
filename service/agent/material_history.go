@@ -74,6 +74,7 @@ type MaterialVersionView struct {
 	Slots []MaterialVersionSlot `json:"slots"`
 }
 type MaterialVersionPage struct {
+	CanSave    bool                            `json:"can_save,omitempty"`
 	Versions   []model.MaterialVersionListItem `json:"versions"`
 	NextCursor string                          `json:"next_cursor,omitempty"`
 }
