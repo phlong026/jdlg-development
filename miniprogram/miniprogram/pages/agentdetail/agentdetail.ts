@@ -76,6 +76,7 @@ Page({
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
     draft: '', draftCount: 0, draftFocus: false, selectedAttachmentIDs: [], intentAttachments: [], selectedSource: null,
     submitting: false, pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, submitError: '',
+    materialOpen: false, materialBusy: false, materialLoading: false, materialHasMore: false, materialNames: [], materialSlots: [], materialSummary: '', materialNotice: '',
     historyOpen: false, historyLoading: false, historyError: '', historyRuns: [], historyHasMore: false, historyWindowed: false,
     downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false, downloadError: '',
   },
@@ -107,6 +108,7 @@ Page({
   sameAccount(account) { const now = identity(); return !!account && !!now && account.token === now.token && account.userID === now.userID; },
   current(epoch) { return !this._destroyed && this._visible && this.sameAccount(this._identity) && (epoch === undefined || epoch === this._epoch); },
   stopWork() {
+    this.closeMaterials();
     this._epoch = (this._epoch || 0) + 1; this._historyEpoch = (this._historyEpoch || 0) + 1;
     if (this._watch) this._watch.stop(); this._watch = null;
     if (this._download) this._download.close(); this._download = null;
@@ -383,6 +385,93 @@ Page({
   closeDownloadAuth() { if (this._download) this._download.close(); },
   goHistory() { if (this.current()) wx.navigateTo({ url: '/pages/agenthistory/agenthistory' }); },
   viewSource() { if (this.data.sourceArtifact && RUN.test(this.data.sourceArtifact.task_no)) this.startRun(this.data.sourceArtifact.task_no); },
+  // This is an ephemeral checklist, not a Run. Do not cache source URLs,
+  // labels or a previous check, and never feed these rows into the composer.
+  openMaterials() {
+    if (!this.current() || !this._snapshot || !this.data.canContinue || this.data.materialOpen) return;
+    this._materialSources = [null]; this._materialCursor = ''; this._materialSeq = 0;
+    this._materialEpoch = (this._materialEpoch || 0) + 1;
+    this.setData({ materialOpen: true, materialHasMore: true, materialNames: ['暂不选择图片'], materialSlots: [] });
+    this.appendMaterials(this.data.attachments, this.data.artifacts);
+    this.addFloorMaterial();
+  },
+  closeMaterials() {
+    this._materialEpoch = (this._materialEpoch || 0) + 1;
+    this._materialSources = []; this._materialCursor = '';
+    if (this.data.materialOpen) this.setData({ materialOpen: false, materialBusy: false, materialLoading: false,
+      materialHasMore: false, materialNames: [], materialSlots: [], materialSummary: '', materialNotice: '' });
+  },
+  appendMaterials(attachments, artifacts) {
+    const names = this.data.materialNames.slice(), sources = this._materialSources;
+    const add = (ref, label) => {
+      if (sources.length >= 61 || sources.some(item => item && item.ref === ref)) return;
+      const title = String(label || '').replace(/https?:\/\/\S+/gi, '').slice(0, 40);
+      names.push(sources.length + '. ' + title); sources.push({ ref });
+    };
+    for (const item of attachments) if (item.file_kind === 'image' && ATT.test(item.attachment_id)) add(item.attachment_id, '附件 · ' + item.file_name);
+    for (const item of artifacts) if (ART.test(item.artifact_id)) add(item.artifact_id, '成果 · V' + item.version_no + ' · ' + (item.title || '未命名'));
+    this.setData({ materialNames: names });
+  },
+  async moreMaterials() {
+    if (!this.current() || !this.data.materialOpen || this.data.materialLoading || !this.data.materialHasMore || this.data.materialBusy) return;
+    const epoch = this._materialEpoch, conversation = this._conversationID;
+    this.setData({ materialLoading: true, materialNotice: '' });
+    try {
+      const page = await api.getConversation(conversation, { limit: 5, cursor: this._materialCursor });
+      if (!this.current() || epoch !== this._materialEpoch) return;
+      if (!page.conversation || page.conversation.conversation_id !== conversation) throw new Error();
+      const tasks = new Set(page.runs.filter(row => row.conversation_id === conversation && RUN.test(row.task_no)).map(row => row.task_no));
+      this.appendMaterials([], page.artifacts.filter(item => tasks.has(item.task_no)));
+      this._materialCursor = page.next_cursor || '';
+      const full = this._materialSources.length >= 61;
+      this.setData({ materialHasMore: !!page.has_more && !!this._materialCursor && !full,
+        materialNotice: full ? '已列出 60 张图，更多请从会话记录进入对应任务。' : '已更新可选图片。' });
+    } catch (_) {
+      if (this.current() && epoch === this._materialEpoch) this.setData({ materialNotice: '历史成果暂不可用，请稍后重试。' });
+    } finally { if (this.current() && epoch === this._materialEpoch) this.setData({ materialLoading: false }); }
+  },
+  setMaterials(rows) {
+    if (!this.current() || !this.data.materialOpen || this.data.materialBusy || !rows.length || rows.length > 12) return;
+    this.setData({ materialSlots: rows.map(row => ({ ...row, result: '' })), materialSummary: '' });
+  },
+  addMaterial(kind) {
+    if (!this.data.materialOpen || this.data.materialSlots.length >= 12) return;
+    this.setMaterials([...this.data.materialSlots, { id: 's' + (++this._materialSeq), type: kind, name: '', selected: 0 }]);
+  },
+  addFloorMaterial() { this.addMaterial('floor_plan'); },
+  addRoomMaterial() { this.addMaterial('room'); },
+  removeMaterial(e) { this.setMaterials(this.data.materialSlots.filter(item => item.id !== e.currentTarget.dataset.id)); },
+  materialLabel(e) {
+    const name = String(e.detail.value || '').slice(0, 24);
+    this.setMaterials(this.data.materialSlots.map(row => row.id === e.currentTarget.dataset.id ? { ...row, name } : row));
+  },
+  materialSelect(e) {
+    const selected = Number(e.detail.value);
+    if (!Number.isInteger(selected) || selected < 0 || selected >= this.data.materialNames.length) return;
+    this.setMaterials(this.data.materialSlots.map(row => row.id === e.currentTarget.dataset.id ? { ...row, selected } : row));
+  },
+  async checkMaterials() {
+    if (!this.current() || !this.data.materialOpen || this.data.materialBusy || !this.data.materialSlots.length) return;
+    const epoch = this._materialEpoch;
+    const rows = this.data.materialSlots.map(row => ({ ...row, result: '' }));
+    const slots = rows.map(row => {
+      const item = this._materialSources[row.selected], value = { slot_id: row.id, type: row.type };
+      if (item) value[ATT.test(item.ref) ? 'attachment_id' : 'artifact_id'] = item.ref;
+      return value;
+    });
+    this.setData({ materialBusy: true, materialSummary: '', materialSlots: rows });
+    try {
+      const result = await api.checkMaterials(this._conversationID, slots);
+      if (!this.current() || epoch !== this._materialEpoch) return;
+      const statusText = { ready: '图片可用', missing: '尚未选择图片', unverified: '无法核实，请重选或稍后再试',
+        duplicate: '图片重复，请为每项选择不同的图片', over_limit: '超过核对大小，请换图或分批核对' };
+      const ready = result.slots.filter(slot => slot.status === 'ready').length;
+      this.setData({ materialSlots: rows.map((row, i) => ({ ...row, result: statusText[result.slots[i].status] })),
+        materialSummary: '图片可用 ' + ready + ' / ' + rows.length + (result.complete ? '，请自行确认内容对应' : '，请检查标出的项目') });
+    } catch (err) {
+      if (this.current() && epoch === this._materialEpoch) this.setData({ materialSummary: err && err.statusCode === 429 ? '正在核对资料，请稍后再试' : '核对未完成，请稍后重试' });
+    } finally { if (this.current() && epoch === this._materialEpoch) this.setData({ materialBusy: false }); }
+  },
   openRunHistory() { if (!this.current() || !this._snapshot) return; this.setData({ historyOpen: true }); this.loadRunHistory(true); },
   closeRunHistory() { this._historyEpoch = (this._historyEpoch || 0) + 1; this.setData({ historyOpen: false, historyLoading: false }); },
   async loadRunHistory(reset) {

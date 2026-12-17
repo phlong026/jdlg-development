@@ -36,6 +36,7 @@ function harness(kind, extension, overrides = {}, store) {
     getConversation(no, query) { calls.conversation.push({ no, query: plain(query) }); return overrides.getConversation ? overrides.getConversation(no, query) : Promise.resolve({ runs: [], messages: [], next_cursor: '', has_more: false }); },
     listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
+    checkMaterials(cid, slots) { return overrides.checkMaterials(cid, slots); },
     confirmImages(no, quote) { return overrides.confirmImages(no, quote); },
     cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
     newClientRequestID: () => 'agent_test_request_' + (++requestSequence),
@@ -60,6 +61,57 @@ function harness(kind, extension, overrides = {}, store) {
 }
 async function ready(h, value = snapshot()) { h.page.onLoad({ task_no: value.task_no, conversation_id: value.conversation_id }); h.deliver(value); await tick(); }
 function row(n) { return { conversation_id: id('conv', n), last_run_task_no: run(n), title: '会话' + n, last_run_status: 'completed', last_message_at: '2026-11-26T10:00:00Z', cover_artifact: null }; }
+
+for (const ext of ['ts','js']) {
+  test(ext+': manual material check is scoped, URL free and does not create a run', async () => {
+    const requests = [], gate = deferred();
+    const h = harness('agentdetail', ext, {
+      checkMaterials: (cid, slots) => { requests.push([cid, plain(slots)]); return gate.promise; },
+      getConversation: async () => ({ conversation: { conversation_id: conv }, runs: [{ task_no: run(3), conversation_id: conv }],
+        artifacts: [{ task_no: run(3), artifact_id: art(2), title: '卧室', version_no: 2, preview_url:'https://example.invalid/SECRET' }], has_more: false }),
+    });
+    await ready(h);
+    const p = h.page;
+    assert.equal(typeof p.openMaterials, 'function', 'checklist must open on the detail itself');
+    p.openMaterials(); await p.moreMaterials();
+    const event = (id, value) => ({ currentTarget: { dataset: { id } }, detail: { value } });
+    const first = p.data.materialSlots[0].id;
+    p.materialLabel(event(first, '一楼')); p.materialSelect(event(first, '1'));
+    p.addRoomMaterial();
+    const second = p.data.materialSlots[1].id;
+    p.materialLabel(event(second, '二楼主卧')); p.materialSelect(event(second, String(p.data.materialNames.length-1)));
+    assert.doesNotMatch(JSON.stringify([p.data.materialNames,p.data.materialSlots,p._materialSources]), /https:|SECRET/);
+    const now = p.checkMaterials(); p.checkMaterials();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0], [conv,[{ slot_id:first, type:'floor_plan', attachment_id:att(1) },{slot_id:second, type:'room',artifact_id:art(2)}]]);
+    assert.equal(h.calls.create.length,0);
+    assert.equal(h.storage.size,2);
+    gate.resolve({ complete:false, slots:[{ slot_id:first,status:'ready' },{slot_id:second,status:'unverified'}] });
+    await now; assert.match(p.data.materialSummary,/1.*2/);
+    p.materialSelect(event(first,'0'));
+    assert.equal(p.data.materialSummary,'');
+    assert.ok(p.data.materialSlots.every(s=>!s.result));
+    p.closeMaterials(); assert.equal(p.data.materialSlots.length,0);
+  });
+  test(ext+': stale material results on close, navigation and account change are discarded', async () => {
+    for (const where of ['close','hide','account']) {
+      const gate = deferred(), history = deferred();
+      const h = harness('agentdetail', ext, {checkMaterials:()=>gate.promise,getConversation:()=>history.promise});
+      await ready(h,snapshot(1,{attachments:[{file_kind:'pdf',attachment_id:att(1),file_name:'平面.pdf'}]}));
+      const p = h.page; p.openMaterials(); assert.equal(p.data.materialNames.length,2);
+      const slot = p.data.materialSlots[0], ev = value=>({currentTarget:{dataset:{id:slot.id}},detail:{value}});
+      p.materialLabel(ev('二层')); p.materialSelect(ev('1'));
+      const load = p.moreMaterials(), result = p.checkMaterials();
+      if(where==='hide')p.onHide(); else if(where==='close')p.closeMaterials(); else h.storage.set('token','another');
+      const n=h.calls.patches.length;
+      gate.resolve({complete:true,slots:[{slot_id:slot.id,status:'ready'}]});
+      history.resolve({ conversation: { conversation_id:conv }, artifacts:[{artifact_id:art(3),title:'过期'}],runs:[] });
+      await Promise.all([load,result]);
+      assert.equal(h.calls.patches.length,n);
+      assert.equal(h.calls.create.length,0);
+    }
+  });
+}
 
 test('detail markup keeps intent as plain text and allows clarification in the existing composer', () => {
   const source = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');

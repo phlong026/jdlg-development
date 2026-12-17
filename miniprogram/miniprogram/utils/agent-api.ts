@@ -188,6 +188,29 @@ async function getConversation(conversationId, query) {
     && data.conversation.conversation_id === conversationId && validPage(data, 'runs') && Array.isArray(data.messages) && Array.isArray(data.artifacts));
 }
 
+async function checkMaterials(conversationId, slots) {
+  validID(conversationId, CONVERSATION);
+  const invalid = () => { throw failure('请检查所选资料', { statusCode: 400 }); };
+  if (!Array.isArray(slots) || slots.length < 1 || slots.length > 12) invalid();
+  const seen = new Set();
+  const rows = slots.map(row => {
+    if (!plainObject(row) || typeof row.slot_id !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(row.slot_id)
+      || seen.has(row.slot_id) || !['floor_plan', 'room'].includes(row.type)
+      || Object.keys(row).some(key => !['slot_id', 'type', 'attachment_id', 'artifact_id'].includes(key))
+      || ('attachment_id' in row && 'artifact_id' in row)) invalid();
+    seen.add(row.slot_id);
+    const out = { slot_id: row.slot_id, type: row.type };
+    if ('attachment_id' in row) { validID(row.attachment_id, ATTACHMENT); out.attachment_id = row.attachment_id; }
+    if ('artifact_id' in row) { validID(row.artifact_id, ARTIFACT); out.artifact_id = row.artifact_id; }
+    return out;
+  });
+  return request(PREFIX + '/conversations/' + conversationId + '/check-materials', 'POST', { slots: rows }, {}, data =>
+    Array.isArray(data.slots) && data.slots.length === rows.length && data.slots.every((item, i) =>
+      plainObject(item) && item.slot_id === rows[i].slot_id && ['ready', 'missing', 'unverified', 'duplicate', 'over_limit'].includes(item.status)
+      && ((!rows[i].artifact_id && !rows[i].attachment_id) === (item.status === 'missing')))
+    && data.complete === data.slots.every(item => item.status === 'ready'));
+}
+
 function normalizedCreate(input) {
   const reject = () => { throw failure('请检查任务描述、模型和所选资料', { statusCode: 400, code: 'AGENT_INVALID_INPUT', outcome: 'rejected' }); };
   if (!plainObject(input)) reject();
@@ -379,5 +402,5 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
 export {};

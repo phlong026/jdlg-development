@@ -31,6 +31,7 @@
           <view wx:if="{{taskError}}" class="task-error"><text>{{taskError}}</text><button wx:if="{{canRetry}}" class="text-button" bindtap="retryRun" disabled="{{submitting || pendingSubmission}}">重试此任务</button></view>
         </view>
         <view wx:if="{{hasAnswer}}" class="card answer-card"><view class="section-heading"><text class="section-title">助手回复</text><button class="text-button" bindtap="copyAnswer">复制全文</button></view><text class="answer-part" wx:for="{{answerChunks}}" wx:key="key" selectable>{{item.text}}</text><button wx:if="{{answerHasMore}}" class="expand-button" bindtap="expandAnswer">展开完整回复</button><text wx:if="{{usageText}}" class="hint">{{usageText}}</text></view>
+        <button wx:if="{{canContinue}}" class="text-button" bindtap="openMaterials">核对已选成果 ›</button>
         <view wx:if="{{artifacts.length}}" class="results-heading"><text class="section-title">生成成果</text><text class="muted">{{artifacts.length}} 张</text></view>
         <view wx:if="{{artifacts.length}}" class="hint">AI 效果图用于设计沟通，精确尺寸、结构及 CAD 施工图需专业复核。</view>
         <view class="card result-card" wx:for="{{artifacts}}" wx:key="artifact_id">
@@ -47,6 +48,35 @@
       <view wx:if="{{submitError}}" class="submit-notice">{{submitError}}</view>
       <view wx:if="{{modelError && !pendingSubmission}}" class="model-notice"><text>{{modelError}}</text><button class="text-button" bindtap="retryModels">重新加载</button></view>
       <view class="composer"><textarea class="composer-input" value="{{draft}}" placeholder="补充需求或继续修改…" auto-height maxlength="2000" disabled="{{submitting || pendingSubmission || pendingBlocked}}" focus="{{draftFocus}}" bindinput="onDraftInput" confirm-type="send" bindconfirm="submit" /><view class="composer-toolbar"><picker range="{{modelLabels}}" value="{{modelIndex}}" bindchange="onModelChange" disabled="{{pendingSubmission || submitting || !models.length}}"><view class="model-picker">{{modelLabel}}⌄</view></picker><text class="draft-count">{{draftCount}}/2000</text><button class="send-button" bindtap="submit" disabled="{{submitting || pendingBlocked || (!pendingSubmission && (!draft || !models.length))}}" aria-label="提交修改需求">{{submitting ? '提交中' : pendingReceipt ? '查看任务' : pendingSubmission ? '确认上次提交' : '发送 ↑'}}</button></view></view>
+    </view>
+    <view wx:if="{{materialOpen}}" class="overlay" catchtap="closeMaterials" catchtouchmove="noop">
+      <view class="sheet" catchtap="noop">
+        <view class="sheet-heading"><text class="section-title">核对已选成果</text><button class="text-button" bindtap="closeMaterials">关闭</button></view>
+        <scroll-view scroll-y class="history-scroll">
+          <text class="hint">请列出本次要核对的平面和房间。只检查所选图片是否可用，不识别图中内容，不判断方案是否完整。</text>
+          <text class="hint">可选本次图片附件和本会话的生成成果。PDF 请用已上传的单页图片，不会自动拆页。</text>
+          <button wx:if="{{materialHasMore}}" class="text-button" bindtap="moreMaterials" disabled="{{materialLoading || materialBusy}}">{{materialLoading ? '读取中…' : '加载本会话更多成果'}}</button>
+          <text wx:if="{{materialNotice}}" class="hint">{{materialNotice}}</text>
+          <view class="history-run" wx:for="{{materialSlots}}" wx:key="id">
+            <view class="section-heading">
+              <text class="muted">{{item.type === 'floor_plan' ? '平面' : '房间'}}</text>
+              <input class="material-label" placeholder="{{item.type === 'floor_plan' ? '如：一层平面' : '如：二层主卧'}}" value="{{item.name}}" maxlength="24" data-id="{{item.id}}" bindinput="materialLabel" disabled="{{materialBusy}}" />
+              <button wx:if="{{materialSlots.length > 1}}" class="text-button" bindtap="removeMaterial" data-id="{{item.id}}" disabled="{{materialBusy}}">移除</button>
+            </view>
+            <picker mode="selector" range="{{materialNames}}" value="{{item.selected}}" bindchange="materialSelect" data-id="{{item.id}}" disabled="{{materialBusy}}">
+              <view class="material-choice">{{item.selected ? materialNames[item.selected] : '选择对应图片'}} ›</view>
+            </picker>
+            <text wx:if="{{item.result}}" class="hint">{{item.result}}</text>
+          </view>
+          <view wx:if="{{materialSlots.length < 12}}" class="result-actions">
+            <button class="outline-button" bindtap="addFloorMaterial" disabled="{{materialBusy}}">＋ 楼层平面</button>
+            <button class="outline-button" bindtap="addRoomMaterial" disabled="{{materialBusy}}">＋ 房间</button>
+          </view>
+          <text class="hint">最多 12 项，单图不超过 10 MB，合计不超过 32 MB。关闭后不保存清单。</text>
+        </scroll-view>
+        <text wx:if="{{materialSummary}}" class="material-summary">{{materialSummary}}</text>
+        <button class="gold-button auth-button" bindtap="checkMaterials" disabled="{{materialBusy}}">{{materialBusy ? '正在核对…' : '核对图片 · 不生成不扣费'}}</button>
+      </view>
     </view>
     <view wx:if="{{historyOpen}}" class="overlay" catchtap="closeRunHistory" catchtouchmove="noop"><view class="sheet" catchtap="noop"><view class="sheet-heading"><text class="section-title">会话记录</text><button class="text-button" bindtap="closeRunHistory">关闭</button></view><scroll-view scroll-y class="history-scroll"><text wx:if="{{historyWindowed}}" class="hint">正在查看较早记录，刷新可返回最近任务。</text><view class="history-run {{item.selected ? 'history-run--selected' : ''}}" wx:for="{{historyRuns}}" wx:key="task_no" data-task="{{item.task_no}}" bindtap="selectHistoryRun"><view class="section-heading"><text class="history-run-title">{{item.title}}</text><text class="muted">{{item.status_label}}</text></view><text class="history-run-prompt">{{item.prompt}}</text><text class="muted">{{item.created_at}}</text></view><text wx:if="{{historyError}}" class="hint">{{historyError}}</text><button wx:if="{{historyHasMore}}" class="expand-button" bindtap="moreRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '加载中…' : '查看更早任务'}}</button><button class="text-button" bindtap="recentRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '正在读取…' : '刷新最近任务'}}</button></scroll-view></view></view>
     <view wx:if="{{downloadAuthOpen}}" class="overlay" catchtap="closeDownloadAuth" catchtouchmove="noop"><view class="auth-sheet" catchtap="noop"><text class="section-title">保存原图</text><text class="auth-description">授权微信手机号后即可保存原图。已生成的图片不会重复扣费。</text><text wx:if="{{downloadError}}" class="task-error">{{downloadError}}</text><button class="gold-button auth-button" open-type="getPhoneNumber" bindgetphonenumber="authorizeDownload" loading="{{downloadVerifying}}" disabled="{{downloadVerifying}}">授权手机号并保存</button><button class="text-button" bindtap="closeDownloadAuth">暂不保存</button></view></view>
