@@ -87,6 +87,20 @@ func registerAgentQueryRoutesWithOptions(group *gin.RouterGroup, service agentQu
 			agentQueryFailure(c, err)
 			return
 		}
+		// Legacy pages reject the entire snapshot above three previews and have
+		// no confirmation button. Only the presentation varies, never consent.
+		if c.Query("view_version") != "2" {
+			if len(view.Artifacts) > 3 {
+				view.Artifacts = view.Artifacts[:3]
+				view.ArtifactsTruncated = true
+				if view.ErrorMessage == "" {
+					view.ErrorMessage = "当前仅显示前 3 张，请更新小程序后查看其余成果。"
+				}
+			}
+			if view.Status == model.AgentRunStatusRetryWaiting && view.ErrorCode == model.AgentImageConfirmationRequired {
+				view.ErrorMessage = "请更新小程序，在报价有效期内回到原任务确认绘图费用。未确认不会扣费。"
+			}
+		}
 		agentHTTPOK(c, view)
 	})
 	group.GET("/conversations", func(c *gin.Context) {

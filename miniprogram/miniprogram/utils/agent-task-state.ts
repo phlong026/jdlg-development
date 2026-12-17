@@ -18,7 +18,8 @@ function taskSummary(item) {
   if (!item || typeof item.conversation_id !== 'string' || !CONV.test(item.conversation_id)
     || typeof item.last_run_task_no !== 'string' || !RUN.test(item.last_run_task_no) || !has(stages, item.last_run_status)) return null;
   const status = item.last_run_status, explicit = has(states, item.task_state);
-  const state = explicit ? item.task_state : has(states, status) ? status : 'working';
+  const pending = status === 'retry_waiting' && item.image_confirmation_pending === true;
+  const state = pending ? 'waiting' : explicit ? item.task_state : has(states, status) ? status : 'working';
   const config = states[state];
   const result = item.has_deliverable === true || (item.has_deliverable == null && item.cover_artifact?.task_no === item.last_run_task_no);
   const title = typeof item.title === 'string' ? item.title.trim() : '';
@@ -35,7 +36,7 @@ function taskSummary(item) {
     // Server titles can be truncated in the middle of a batch authorization.
     title: title.startsWith('按计划出图 ') ? '按已确认的计划出图' : title.slice(0, 120) || '助手会话',
     icon: total > 0 ? 'image' : result ? 'file' : 'comment',
-    status, task_state: state, status_label: explicit && (state !== 'completed' || result) ? config.label : stages[status],
+    status, task_state: state, status_label: pending ? '待确认绘图' : explicit && (state !== 'completed' || result) ? config.label : stages[status],
     filter: config.filter, progress: counts.join(' · '),
     action: state === 'completed' && !result ? '打开对话' : config.action,
     remind: state !== 'cancelled' && (state !== 'completed' || result),

@@ -129,6 +129,9 @@ func (r *ToolRegistry) Serves(frozen []RunToolDefinition) bool {
 		if tool == nil || !sameToolSchema(tool.definition.Parameters, old.Parameters) {
 			return false
 		}
+		if image, ok := tool.runtime.(*ImageToolRuntime); ok && (image == nil || image.draw == nil || image.artifacts == nil) {
+			return false
+		}
 	}
 	return true
 }

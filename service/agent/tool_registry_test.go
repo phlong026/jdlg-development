@@ -366,3 +366,14 @@ func TestAgentQueryValidatesToolStepsAgainstTheRegistry(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentToolRegistryRequiresLiveImageDependencies(t *testing.T) {
+	r := NewToolRegistry()
+	if err := r.Register(NewImageToolRuntime(nil, nil), ToolSpec{Label: "绘图"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Enable("generate_image")
+	if r.Serves(freezeToolDefinitions(r.Definitions())) {
+		t.Fatal("missing image dependencies reported as ready")
+	}
+}

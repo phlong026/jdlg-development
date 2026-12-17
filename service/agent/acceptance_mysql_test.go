@@ -43,7 +43,7 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 			t.Fatalf("new run: status=%s error=%v", first.Status, err)
 		}
 		f.draw.loseReply.Store(true)
-		firstRun = f.advance(t, first.TaskNo)
+		firstRun = f.confirmAndAdvance(t, first.TaskNo, 1, 7)
 		child := f.child(t, firstRun.Run.ID)
 		if child.Status != "pending" || child.ChargedStones != 7 || firstRun.Run.Status != model.AgentRunStatusRetryWaiting {
 			t.Fatalf("lost child reply: child=%s run=%s charged=%d", child.Status, firstRun.Run.Status, child.ChargedStones)
@@ -110,7 +110,7 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		if err != nil || second.ConversationID != first.ConversationID || second.TaskNo == first.TaskNo {
 			t.Fatal("revision did not create a new Run in the original conversation", err)
 		}
-		secondRun = f.advance(t, second.TaskNo)
+		secondRun = f.confirmAndAdvance(t, second.TaskNo, 1, 11)
 		child := f.child(t, secondRun.Run.ID)
 		if child.ChargedStones != 11 || child.RequestedCount != 1 {
 			t.Fatal("source plus attachment did not use the shared multi-reference price")
@@ -176,7 +176,7 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := f.advance(t, rejected.TaskNo)
+		run := f.confirmAndAdvance(t, rejected.TaskNo, 1, 7)
 		if run.Run.Status != model.AgentRunStatusFailed || run.Run.ErrorCode != "image_reference_unavailable" {
 			t.Fatalf("non-image tool reference: status=%s code=%s", run.Run.Status, run.Run.ErrorCode)
 		}
@@ -196,7 +196,7 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := f.advance(t, receipt.TaskNo)
+		run := f.confirmAndAdvance(t, receipt.TaskNo, 2, 7)
 		child := f.child(t, run.Run.ID)
 		if child.RequestedCount != 2 || child.ChargedStones != 14 {
 			t.Fatal("batch did not freeze requested count and total charge")
@@ -229,7 +229,7 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := f.advance(t, receipt.TaskNo)
+		run := f.confirmAndAdvance(t, receipt.TaskNo, 1, 7)
 		child := f.child(t, run.Run.ID)
 		settled := f.dispatch(t, child, "uncertain")
 		if settled.RefundedStones != 0 || settled.StonesUsed != 7 || settled.Status == "failed" {
@@ -457,4 +457,35 @@ func (f *acceptanceFixture) checkDrawImages(t *testing.T, index int, images [][]
 	if json.Unmarshal(body["prompt"], &prompt) != nil || !strings.Contains(prompt, "石材") || !strings.Contains(prompt, "结构") {
 		t.Fatal("structured brief was dropped when preparing the drawing request")
 	}
+}
+
+// Explicitly cross the same user-confirmation boundary for every paid scenario,
+// including lost replies, partial results and uncertain provider outcomes.
+func (f *acceptanceFixture) confirmAndAdvance(t *testing.T, no string, count, unit int64) *model.AgentRunRecord {
+	t.Helper()
+	waiting := f.advance(t, no)
+	view, err := f.query.RunSnapshot(f.ctx, 1, no)
+	if err != nil || waiting.Run.Status != model.AgentRunStatusRetryWaiting || view.ErrorCode != model.AgentImageConfirmationRequired || view.Intent == nil || view.Intent.ImageQuote == nil || waiting.Request.ImageApproval != nil || waiting.Run.NextRetryAt == nil {
+		t.Fatal("missing original task confirmation", err, waiting.Run.Status, waiting.Run.ErrorCode)
+	}
+	q := *view.Intent.ImageQuote
+	if q.Count != count || q.UnitStones != unit || !q.Matches(1, no, view.Intent) {
+		t.Fatal("invalid quote", q)
+	}
+	f.expectScalar(t, 0, "SELECT COUNT(*) FROM ai_tasks WHERE agent_run_id=?", waiting.Run.ID)
+	if _, err = f.service.ConfirmImages(f.ctx, 2, no, q); !errors.Is(err, model.ErrAgentRunNotFound) {
+		t.Fatal("other account approved", err)
+	}
+	for _, invalid := range []model.AgentImageQuote{{ID: q.ID, Count: q.Count, UnitStones: q.UnitStones + 1}, {ID: q.ID, Count: q.Count + 1, UnitStones: q.UnitStones}, {ID: strings.Repeat("d", 64), Count: q.Count, UnitStones: q.UnitStones}} {
+		if _, err = f.service.ConfirmImages(f.ctx, 1, no, invalid); !errors.Is(err, model.ErrAgentImageConfirmation) {
+			t.Fatal("edited approval", err)
+		}
+	}
+	if receipt, err := f.service.ConfirmImages(f.ctx, 1, no, q); err != nil || receipt.TaskNo != no || receipt.Status != model.AgentRunStatusUnderstanding {
+		t.Fatal("explicit confirmation did not resume original", err)
+	}
+	if _, err = f.service.ConfirmImages(f.ctx, 1, no, q); !errors.Is(err, model.ErrAgentImageConfirmation) {
+		t.Fatal("duplicate approval", err)
+	}
+	return f.advance(t, no)
 }

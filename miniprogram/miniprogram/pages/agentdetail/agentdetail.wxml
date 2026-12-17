@@ -51,6 +51,7 @@
               <text wx:if="{{art.version_no}}" class="attach-badge">v{{art.version_no}}</text>
             </view>
           </view>
+          <text wx:if="{{item.artifactsTruncated}}" class="hint">本轮仅展示前 {{item.artifacts.length}} 张，其余成果仍保留在原任务中。</text>
           <view wx:if="{{item.documents.length}}" class="doc-list">
             <view class="doc-row" wx:for="{{item.documents}}" wx:for-item="doc" wx:key="document_no" data-id="{{doc.document_no}}" data-task="{{item.taskNo}}" bindtap="openTurnDocument" aria-role="button" aria-label="打开 PDF 文件 {{doc.title}}">
               <image wx:if="{{doc.cover_url}}" class="doc-cover" src="{{doc.cover_url}}" mode="aspectFill" data-task="{{item.taskNo}}" data-kind="document" data-id="{{doc.document_no}}" data-url="{{doc.cover_url}}" bindload="previewLoaded" binderror="previewFailed" />
@@ -102,6 +103,10 @@
             </view>
           </view>
           <text wx:elif="{{!designView && !canContinue && !hasAnswer}}" class="hint">{{statusLabel}}</text>
+          <view wx:if="{{imageQuote}}">
+            <text class="hint">本次最多生成 {{imageQuote.count}} 张，最多扣 {{imageQuote.total}} 灵石。按实际出图结算，未成功的部分将退回。请在报价后 15 分钟内确认。</text>
+            <button class="gold-button" bindtap="confirmImages" data-quote="{{imageQuote.quote_id}}" disabled="{{approving || cancelling}}">{{approving ? '正在确认…' : '确认费用并绘图'}}</button>
+          </view>
           <view wx:if="{{taskError || canRetry}}" class="work-error">
             <text wx:if="{{taskError}}">{{taskError}}</text>
             <button wx:if="{{canRetry}}" class="text-button" catchtap="retryRun" disabled="{{submitting || pendingSubmission}}">重试此任务</button>
@@ -162,6 +167,7 @@
               <text class="attach-badge">v{{item.version_no}}</text>
             </view>
           </view>
+          <text wx:if="{{artifactsTruncated}}" class="hint">本次任务还有更多成果，当前仅展示前 {{artifacts.length}} 张。其余成果仍保留在原任务中。</text>
           <text wx:if="{{extraArtifacts.length && isArchitecture}}" class="hint">AI 效果图用于设计沟通，精确尺寸与结构需专业复核。</text>
 
           <view wx:if="{{documents.length}}" class="doc-list">
@@ -214,7 +220,7 @@
           <textarea class="composer-input" value="{{draft}}" placeholder="给甲第AI助手发消息" placeholder-class="composer-placeholder" auto-height maxlength="2000" disabled="{{submitting || pendingSubmission || pendingBlocked}}" focus="{{draftFocus}}" bindinput="onDraftInput" confirm-type="send" bindconfirm="submit" cursor-spacing="18" />
           <button class="mic {{voiceStage === 'recording' ? 'mic--recording' : ''}}" bindtap="toggleVoice" aria-label="{{voiceStage === 'recording' ? '结束录音' : '语音输入'}}" disabled="{{pendingSubmission || submitting || pendingBlocked || uploading || (voiceStage !== 'idle' && voiceStage !== 'recording')}}"><view class="mic-head"></view></button>
         </view>
-        <button wx:if="{{!canContinue && !pendingSubmission}}" class="send-button" bindtap="cancelRun" disabled="{{!canCancel || cancelling}}" aria-label="取消任务"><view class="stop-square"></view></button>
+        <button wx:if="{{!canContinue && !pendingSubmission}}" class="send-button" bindtap="cancelRun" disabled="{{!canCancel || cancelling || approving}}" aria-label="取消任务"><view class="stop-square"></view></button>
         <button wx:elif="{{pendingSubmission || (draft && voiceStage === 'idle')}}" class="send-button" disabled="{{submitting || pendingBlocked || uploading || (!pendingSubmission && !models.length)}}" bindtap="submit" aria-label="{{pendingSubmission ? '确认原请求' : '发送消息'}}">{{submitting ? '···' : pendingSubmission ? '↻' : '↑'}}</button>
         <button wx:else class="send-button" bindtap="toggleVoice" aria-label="{{voiceStage === 'recording' ? '结束录音' : '语音输入'}}" disabled="{{pendingBlocked || uploading || (voiceStage !== 'idle' && voiceStage !== 'recording')}}"><view wx:if="{{voiceStage === 'recording'}}" class="stop-square"></view><view wx:else class="wave"><view></view><view></view><view></view><view></view><view></view></view></button>
       </view>

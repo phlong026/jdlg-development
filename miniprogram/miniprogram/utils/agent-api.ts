@@ -56,7 +56,7 @@ function plainObject(value) {
 
 function statusMessage(status) {
   const messages = {
-    400: '请检查任务描述、模型和所选资料', 401: '请先登录', 403: '当前账号无权进行此操作',
+    400: '请检查任务描述、模型和所选资料', 401: '请先登录', 402: '灵石余额不足，尚未开始绘图', 403: '当前账号无权进行此操作',
     404: '任务或相关资料不存在', 408: '请求超时，请稍后重试', 409: '任务状态已变化，请刷新后重试',
     413: '文件超过大小限制', 415: '文件格式不受支持', 422: '请检查提交内容',
     428: '请完成此操作所需的账号验证', 429: '操作较多，请稍后重试',
@@ -172,7 +172,7 @@ async function listModels() {
 
 async function getRun(taskNo) {
   validID(taskNo, RUN);
-  return request(PREFIX + '/runs/' + taskNo, 'GET', {}, {}, data => data.task_no === taskNo
+  return request(PREFIX + '/runs/' + taskNo, 'GET', {}, { view_version: 2 }, data => data.task_no === taskNo
     && CONVERSATION.test(data.conversation_id) && RUN_STATUSES.has(data.status) && validSequence(data.last_event_id)
     && plainObject(data.user_message) && plainObject(data.assistant_message)
     && Array.isArray(data.attachments) && Array.isArray(data.steps) && Array.isArray(data.artifacts));
@@ -234,6 +234,17 @@ async function subscribeRun(taskNo, templateId) {
   if (!validNotificationTemplate(templateId)) throw failure('当前提醒模板不可用', { statusCode: 400 });
   return request(PREFIX + '/runs/' + taskNo + '/subscribe', 'POST', { template_id: templateId }, {},
     data => data.task_no === taskNo && data.subscribed === true);
+}
+
+async function confirmImages(taskNo, quote) {
+  validID(taskNo, RUN);
+  if (!quote || typeof quote.quote_id !== 'string' || !/^[a-f0-9]{64}$/.test(quote.quote_id)
+    || !Number.isSafeInteger(quote.count) || quote.count < 1 || quote.count > 3
+    || !Number.isSafeInteger(quote.unit_stones) || quote.unit_stones < 0 || !Number.isSafeInteger(quote.count * quote.unit_stones)) {
+    throw failure('绘图确认信息已变化，请刷新任务', { statusCode: 400 });
+  }
+  const body = { quote_id: quote.quote_id, count: quote.count, unit_stones: quote.unit_stones };
+  return request(PREFIX + '/runs/' + taskNo + '/confirm-images', 'POST', body, {}, data => validReceipt(data) && data.task_no === taskNo);
 }
 
 async function cancelRun(taskNo) {
@@ -422,5 +433,5 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { listModels, getRun, listConversations, getConversation, createRun, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
 export {};

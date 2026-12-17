@@ -39,6 +39,7 @@ func agentDrawReferenceFixture(t *testing.T, db *sql.DB) (AIDrawAgentGuard, *AID
 	if _, err := db.Exec("UPDATE agent_runs SET status='executing_tool',lease_owner=?,lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 90 SECOND WHERE id=?", owner, r.Run.ID); err != nil {
 		t.Fatal(err)
 	}
+	agentDrawFixtureConsent(t, db, r.Run.ID, nil)
 	g := AIDrawAgentGuard{RunID: r.Run.ID, ConversationID: r.Run.ConversationID, LeaseOwner: owner, AttachmentIDs: []string{attachments[1].AttachmentNo, attachments[0].AttachmentNo}}
 	g = agentDrawFixtureStep(t, db, g, 1)
 	task := agentDrawFixtureCreate(t, NewAIDrawStore(db), g, 1)

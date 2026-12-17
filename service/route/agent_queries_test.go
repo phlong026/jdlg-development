@@ -33,10 +33,11 @@ type queryAPICall struct {
 	limit      int
 }
 type queryAPIFake struct {
-	mu     sync.Mutex
-	calls  []queryAPICall
-	err    error
-	events func(context.Context, uint64) (agent.RunEventPageView, error)
+	snapshot agent.RunSnapshotView
+	mu       sync.Mutex
+	calls    []queryAPICall
+	err      error
+	events   func(context.Context, uint64) (agent.RunEventPageView, error)
 }
 
 func (f *queryAPIFake) mark(call queryAPICall) {
@@ -47,7 +48,7 @@ func (f *queryAPIFake) mark(call queryAPICall) {
 func (f *queryAPIFake) count() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.calls) }
 func (f *queryAPIFake) RunSnapshot(_ context.Context, uid int64, id string) (agent.RunSnapshotView, error) {
 	f.mark(queryAPICall{op: "run", owner: uid, id: id})
-	return agent.RunSnapshotView{}, f.err
+	return f.snapshot, f.err
 }
 func (f *queryAPIFake) Conversations(_ context.Context, uid int64, cursor string, limit int) (agent.ConversationPageView, error) {
 	f.mark(queryAPICall{op: "list", owner: uid, cursor: cursor, limit: limit})
@@ -455,5 +456,38 @@ func TestAgentQueryRealTokenAndSignedQuery(t *testing.T) {
 	f.router.ServeHTTP(rec, request)
 	if rec.Code != 401 || fake.count() != 1 {
 		t.Fatal("missing token reached query service")
+	}
+}
+
+func TestAgentQuerySnapshotKeepsLegacyClientsReadable(t *testing.T) {
+	fake := &queryAPIFake{}
+	router := queryTestRouter(fake, int64(7), queryTestOptions())
+	read := func(query string) agent.RunSnapshotView {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, queryTestBase+"/runs/"+queryTestRun+query, nil))
+		var reply struct {
+			Data agent.RunSnapshotView `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("read snapshot: %d %v", rec.Code, err)
+		}
+		return reply.Data
+	}
+	fake.snapshot.Artifacts = make([]agent.QueryArtifactView, 4)
+	if got := read(""); len(got.Artifacts) != 3 || !got.ArtifactsTruncated {
+		t.Errorf("old detail page refuses %d artifacts, truncated=%v", len(got.Artifacts), got.ArtifactsTruncated)
+	}
+	if got := read("?view_version=2"); len(got.Artifacts) != 4 || got.ArtifactsTruncated {
+		t.Errorf("current detail page lost results: %d, truncated=%v", len(got.Artifacts), got.ArtifactsTruncated)
+	}
+	fake.snapshot = agent.RunSnapshotView{QueryRunView: agent.QueryRunView{
+		Status: model.AgentRunStatusRetryWaiting, ErrorCode: model.AgentImageConfirmationRequired, ErrorMessage: "请确认绘图", TaskNo: queryTestRun,
+	}}
+	if got := read(""); !strings.Contains(got.ErrorMessage, "更新小程序") || got.TaskNo != queryTestRun || got.Retryable || got.Status != model.AgentRunStatusRetryWaiting {
+		t.Errorf("legacy task must keep the pending quote and explain how to confirm: %+v", got.QueryRunView)
+	}
+	if got := read("?view_version=2"); got.ErrorMessage != "请确认绘图" {
+		t.Errorf("current page should display the original quote: %q", got.ErrorMessage)
 	}
 }

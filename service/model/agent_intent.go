@@ -37,10 +37,11 @@ type AgentIntentPlan struct {
 // Decision and Message are assigned by application policy after validating the
 // plan. They are deliberately not part of the model's response schema.
 type AgentIntentRecord struct {
-	Version  int             `json:"version"`
-	Plan     AgentIntentPlan `json:"plan"`
-	Decision string          `json:"decision"`
-	Message  string          `json:"message"`
+	ImageQuote *AgentImageQuote `json:"image_quote,omitempty"`
+	Version    int              `json:"version"`
+	Plan       AgentIntentPlan  `json:"plan"`
+	Decision   string           `json:"decision"`
+	Message    string           `json:"message"`
 }
 
 var ErrAgentIntentInvalid = errors.New("invalid agent intent")
@@ -112,6 +113,9 @@ func (p AgentIntentPlan) TextReply() bool {
 }
 
 func ValidateAgentIntentRecord(record AgentIntentRecord) error {
+	if record.ImageQuote != nil && (!record.ImageQuote.Valid() || record.Plan.Workflow != "image" || record.Decision != "execute" || record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount != record.ImageQuote.Count) {
+		return ErrAgentIntentInvalid
+	}
 	if record.Version != 1 || ValidateAgentIntentPlan(record.Plan) != nil ||
 		!agentIntentOneOf(record.Decision, "answer", "execute", "clarify", "unsupported") ||
 		!agentIntentText(record.Message, 2048) ||

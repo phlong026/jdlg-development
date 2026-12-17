@@ -31,22 +31,23 @@ type QueryUsageView struct {
 }
 
 type QueryRunView struct {
-	ConversationID  string                   `json:"conversation_id"`
-	TaskNo          string                   `json:"task_no"`
-	Title           string                   `json:"title"`
-	ModelCode       string                   `json:"model_code"`
-	Status          string                   `json:"status"`
-	CurrentStage    string                   `json:"current_stage"`
-	CancelRequested bool                     `json:"cancel_requested"`
-	ErrorCode       string                   `json:"error_code,omitempty"`
-	ErrorMessage    string                   `json:"error_message,omitempty"`
-	Retryable       bool                     `json:"retryable"`
-	Intent          *model.AgentIntentRecord `json:"intent,omitempty"`
-	Usage           QueryUsageView           `json:"usage"`
-	CreatedAt       time.Time                `json:"created_at"`
-	UpdatedAt       time.Time                `json:"updated_at"`
-	StartedAt       *time.Time               `json:"started_at,omitempty"`
-	CompletedAt     *time.Time               `json:"completed_at,omitempty"`
+	ConversationID     string                   `json:"conversation_id"`
+	TaskNo             string                   `json:"task_no"`
+	Title              string                   `json:"title"`
+	ModelCode          string                   `json:"model_code"`
+	Status             string                   `json:"status"`
+	CurrentStage       string                   `json:"current_stage"`
+	CancelRequested    bool                     `json:"cancel_requested"`
+	ArtifactsTruncated bool                     `json:"artifacts_truncated,omitempty"`
+	ErrorCode          string                   `json:"error_code,omitempty"`
+	ErrorMessage       string                   `json:"error_message,omitempty"`
+	Retryable          bool                     `json:"retryable"`
+	Intent             *model.AgentIntentRecord `json:"intent,omitempty"`
+	Usage              QueryUsageView           `json:"usage"`
+	CreatedAt          time.Time                `json:"created_at"`
+	UpdatedAt          time.Time                `json:"updated_at"`
+	StartedAt          *time.Time               `json:"started_at,omitempty"`
+	CompletedAt        *time.Time               `json:"completed_at,omitempty"`
 }
 
 type QueryMessageView struct {
@@ -127,15 +128,16 @@ type RunSnapshotView struct {
 
 type ConversationListView struct {
 	TaskSummary
-	HasDeliverable bool               `json:"has_deliverable"`
-	ConversationID string             `json:"conversation_id"`
-	Title          string             `json:"title"`
-	Status         string             `json:"status"`
-	LastRunTaskNo  string             `json:"last_run_task_no"`
-	LastRunStatus  string             `json:"last_run_status"`
-	LastMessageAt  *time.Time         `json:"last_message_at,omitempty"`
-	CreatedAt      time.Time          `json:"created_at"`
-	CoverArtifact  *QueryArtifactView `json:"cover_artifact,omitempty"`
+	HasDeliverable           bool               `json:"has_deliverable"`
+	ConversationID           string             `json:"conversation_id"`
+	Title                    string             `json:"title"`
+	Status                   string             `json:"status"`
+	LastRunTaskNo            string             `json:"last_run_task_no"`
+	LastRunStatus            string             `json:"last_run_status"`
+	LastMessageAt            *time.Time         `json:"last_message_at,omitempty"`
+	CreatedAt                time.Time          `json:"created_at"`
+	CoverArtifact            *QueryArtifactView `json:"cover_artifact,omitempty"`
+	ImageConfirmationPending bool               `json:"image_confirmation_pending,omitempty"`
 }
 
 type ConversationPageView struct {

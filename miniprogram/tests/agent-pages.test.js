@@ -39,6 +39,7 @@ function harness(kind, extension, overrides = {}, store) {
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
     getNotificationSettings: overrides.getNotificationSettings,
     subscribeRun: overrides.subscribeRun,
+    confirmImages(no, quote) { return overrides.confirmImages(no, quote); },
     cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
     deleteAttachment(id) { calls.removed = id; return Promise.resolve({}); },
     getProjectContext(no) { calls.projectContext.push(no); return overrides.getProjectContext ? overrides.getProjectContext(no) : Promise.reject(Object.assign(new Error('not bound'), { statusCode: 404 })); },
@@ -1391,3 +1392,118 @@ test('a text-only model cannot confirm a paid plan or lose the chosen rooms', as
   assert.equal(h.calls.create.length, 0);
   assert.match(h.page.data.submitError, /支持出图/);
 });
+
+for (const ext of ['ts', 'js']) {
+  test('history distinguishes a pending quote from a retry without exposing the quote ' + ext, async () => {
+    const list = harness('agenthistory', ext, { listConversations: async () => ({ items: [
+      { ...row(1), last_run_status: 'retry_waiting', image_confirmation_pending: true },
+      { ...row(2), last_run_status: 'retry_waiting' }, { ...row(3), image_confirmation_pending: true },
+    ], next_cursor: '' }) });
+    list.page.onLoad(); await tick();
+    assert.deepEqual(plain(list.page.data.items.map(x => x.status_label)), ['待确认绘图', '稍后继续', '本轮结束']);
+    assert.equal(list.page.data.items[0].filter, 'waiting');
+    const pending = snapshot(1, { status: 'retry_waiting', error_code: 'image_confirmation_required',
+      intent: { ...intent(), image_quote: { quote_id: 'a'.repeat(64), count: 1, unit_stones: 2 } } });
+    const h = harness('agentdetail', ext, { getConversation: async () => ({ runs: [pending] }) });
+    await ready(h, pending); h.page.openRunHistory(); await tick();
+    assert.equal(h.page.data.historyRuns[0].status_label, '待确认绘图');
+    assert.equal(JSON.stringify(h.page.data.historyRuns).includes('quote_id'), false);
+  });
+
+  test('image confirmation is explicit and bound to the pending task ' + ext, async () => {
+    const quote = { quote_id: 'a'.repeat(64), count: 2, unit_stones: 7 };
+    const pending = snapshot(1, { status: 'retry_waiting', error_code: 'image_confirmation_required',
+      artifacts: [], intent: { ...intent({ expected_count: 2 }), image_quote: quote } });
+    const reply = deferred(), approved = [];
+    const h = harness('agentdetail', ext, { confirmImages(no, q) { approved.push([no, plain(q)]); return reply.promise; } });
+    await ready(h, snapshot(1, { status: 'understanding' }));
+    assert.equal(h.page.applyEvent({ event: 'run.status', data: { status: 'retry_waiting', task_no: run(1) } }), false);
+    h.deliver(pending);
+    assert.equal(h.page.data.imageQuote.total, 14);
+    const tap = id => h.page.confirmImages({ currentTarget: { dataset: { quote: id } } });
+    await tap('b'.repeat(64));
+    assert.equal(approved.length, 0);
+    const first = tap(quote.quote_id);
+    await tap(quote.quote_id);
+    assert.deepEqual(approved, [[run(1), { ...quote, total: 14 }]]);
+    reply.resolve({}); await first;
+    await tap(quote.quote_id);
+    assert.equal(approved.length, 1);
+    assert.equal(h.calls.create.length, 0);
+    for (const patch of [{ status: 'completed' }, { status: 'cancelled' }, { cancel_requested: true }, { error_code: 'rate_limited' },
+      { intent: { ...intent({ expected_count: 3 }), image_quote: quote } }]) {
+      h.deliver({ ...pending, ...patch });
+      assert.equal(h.page.data.imageQuote, null);
+    }
+  });
+}
+
+for (const extension of ['ts', 'js']) {
+  test(extension + ': a fourth historical image keeps its own preview and child download slot without creating work', async () => {
+    const h = harness('agentdetail', extension);
+    const artifacts = Array.from({ length: 10 }, (_, i) => ({
+      ...snapshot().artifacts[0], artifact_id: art(i + 1), child_task_no: 'agt_' + String(Math.floor(i / 3) + 1).repeat(28),
+      image_index: i % 3, download_image_index: i % 3, preview_url: 'https://example.invalid/result' + (i + 1),
+    }));
+    let preview;
+    h.wx.previewImage = item => { preview = item.current; item.success(); };
+    await ready(h, snapshot(1, { artifacts: artifacts.slice(0, 4) }));
+    assert.equal(h.page.data.artifacts.length, 4);
+    const button = { currentTarget: { dataset: { id: art(4) } } };
+    await h.page.previewArtifact(button); h.page.saveOriginal(button);
+    assert.equal(preview, artifacts[3].preview_url);
+    assert.equal(h.calls.downloads[0].child_task_no, artifacts[3].child_task_no);
+    assert.equal(h.calls.downloads[0].download_image_index, 0);
+    h.overrides.getRun = async () => snapshot(1, { artifacts: artifacts.slice(0,4).map((item, i) => i === 3 ? { ...item, preview_url: 'https://example.invalid/renewed4' } : item) });
+    await h.page.previewFailed({ currentTarget: { dataset: { task: run(1), kind: 'artifact', id: art(4), url: artifacts[3].preview_url } } });
+    assert.equal(h.page.data.artifacts[3].preview_url, 'https://example.invalid/renewed4');
+    h.deliver(snapshot(1, { artifacts: artifacts.slice(0, 9) }));
+    assert.equal(h.page.data.artifacts.length, 9);
+    assert.equal(h.page.data.artifactsTruncated, false);
+    h.deliver(snapshot(1, { artifacts: artifacts.slice(0, 9), artifacts_truncated: true }));
+    assert.equal(h.page.data.artifactsTruncated, true);
+    h.deliver(snapshot(1, { artifacts }));
+    assert.equal(h.page.data.artifacts.length, 9);
+    assert.equal(h.page.data.artifactsTruncated, true);
+    assert.equal(h.calls.create.length, 0);
+    h.deliver(snapshot());
+    assert.equal(h.page.data.artifactsTruncated, false);
+  });
+}
+
+test('the compiled quote stays behind the profile gate and outside the whole-design batch controls', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file);
+  const h = harness('agentdetail', 'js');
+  const quote = { quote_id: 'a'.repeat(64), count: 2, unit_stones: 7 };
+  await ready(h, snapshot(1, { status: 'retry_waiting', error_code: 'image_confirmation_required',
+    artifacts: [], intent: { ...intent({ expected_count: 2 }), image_quote: quote } }));
+  const screen = mounted => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: mounted }));
+  assert.doesNotMatch(screen(false), /确认费用并绘图|confirmImages/);
+  assert.match(screen(true), /最多生成 2 张，最多扣 14 灵石/);
+  assert.match(screen(true), /confirmImages/);
+  h.page.startRun(run(5));
+  h.deliver(wholeDesign());
+  assert.match(screen(true), /整套出图/);
+  assert.doesNotMatch(screen(true), /确认费用并绘图|confirmImages/);
+});
+
+for (const extension of ['ts', 'js']) {
+  test(extension + ': a late image confirmation does not replace a newer completed snapshot', async () => {
+    const reply = deferred(), quote = { quote_id: 'a'.repeat(64), count: 1, unit_stones: 7 };
+    const h = harness('agentdetail', extension, { confirmImages: () => reply.promise });
+    await ready(h, snapshot(1, { status: 'retry_waiting', error_code: 'image_confirmation_required',
+      artifacts: [], intent: { ...intent(), image_quote: quote } }));
+    const confirming = h.page.confirmImages({ currentTarget: { dataset: { quote: quote.quote_id } } });
+    await h.page.cancelRun();
+    assert.equal(h.calls.cancel.length, 0);
+    h.deliver(snapshot(1, { status: 'completed', intent: intent() }));
+    reply.resolve({});
+    await confirming;
+    assert.equal(h.page.data.statusLabel, '已完成');
+    assert.equal(h.page.data.imageQuote, null);
+    assert.equal(h.page.data.approving, false);
+  });
+}

@@ -315,16 +315,6 @@ func aiDrawCheckInternalReferences(userID int64, guard AIDrawAgentGuard) error {
 	return nil
 }
 
-// The frozen target is read from the row locked by aiDrawLockParent. It is a
-// per-Run total budget; legacy briefs keep the generic three-image limit.
-func aiDrawFrozenLimit(parent aiDrawParent) int64 {
-	record, err := ParseAgentIntentRecord(parent.DesignBriefJSON)
-	if err != nil || record.Plan.ExpectedCount == nil {
-		return 3
-	}
-	return *record.Plan.ExpectedCount
-}
-
 func aiDrawCheckReferences(ctx context.Context, tx *sql.Tx, userID int64, guard AIDrawAgentGuard) error {
 	nos := append([]string(nil), guard.AttachmentIDs...)
 	sort.Strings(nos)
@@ -498,7 +488,29 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	fields["generate_count"], _ = json.Marshal(frozen.GenerateCount)
 	charge := price.Stones * frozen.GenerateCount
 	if in.Agent != nil {
-		limit := aiDrawFrozenLimit(parent)
+		intent, _ := ParseAgentIntentRecord(parent.DesignBriefJSON)
+		var limit int64
+		if intent != nil && intent.Decision == "execute" && agentIntentExtendedWorkflow(intent.Plan.Workflow) && in.Agent.ExpectedUnitStones != nil {
+			// A managed batch has its own user-approved quote. Only a target
+			// claimed by the design workflow supplies its frozen unit price.
+			// Image revisions still go through the per-run approval below.
+			limit = 3
+			if intent.Plan.ExpectedCount != nil {
+				limit = *intent.Plan.ExpectedCount
+			}
+		} else {
+			// Replay of a committed child returned before pricing. A fresh
+			// debit requires the original user's acceptance under this lock.
+			record, readErr := queryAgentRun(ctx, tx, "WHERE r.id=?", in.Agent.RunID)
+			if readErr != nil {
+				return nil, readErr
+			}
+			approval := record.Request.ImageApproval
+			if approval == nil || !approval.Matches(in.UserID, record.Run.TaskNo, intent) || price.Stones > approval.UnitStones {
+				return nil, ErrAgentImageConfirmation
+			}
+			limit = approval.Count
+		}
 		rows, err := tx.QueryContext(ctx, "SELECT request_payload FROM ai_tasks WHERE agent_run_id=? ORDER BY id", in.Agent.RunID)
 		if err != nil {
 			return nil, err

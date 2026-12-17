@@ -131,6 +131,21 @@ func TestDesignProcessorAnalysisOnlyDoesNotReachDrawingTool(t *testing.T) {
 
 type designTestArtifacts struct{}
 
+// Simulate only the user's explicit acceptance in this in-memory fixture.
+// The transactional endpoint, idempotence and balance checks run in MySQL.
+func acceptDesignTestImage(t *testing.T, f *processorTestFixture, unit int64) {
+	t.Helper()
+	f.editState(t, func(r *model.AgentRunRecord, s *RunExecutionContext) {
+		if r.Run.Status != model.AgentRunStatusRetryWaiting || r.Run.ErrorCode != model.AgentImageConfirmationRequired ||
+			s.Intent == nil || s.Intent.ImageQuote == nil || s.Intent.ImageQuote.Count != 1 || s.Intent.ImageQuote.UnitStones != unit ||
+			!s.Intent.ImageQuote.Matches(r.Run.UserID, r.Run.TaskNo, s.Intent) || r.Request.ImageApproval != nil {
+			t.Fatalf("missing original task confirmation: %s/%s", r.Run.Status, r.Run.ErrorCode)
+		}
+		r.Request.ImageApproval = s.Intent.ImageQuote
+		r.Run.Status, r.Run.ErrorCode, r.Run.ErrorMessage = model.AgentRunStatusUnderstanding, "", ""
+	})
+}
+
 func TestDesignProcessorSingleImageBudgetWithSearchEnabled(t *testing.T) {
 	registry := NewToolRegistry()
 	draw := &imageToolDrawFake{status: "success"}
@@ -149,6 +164,11 @@ func TestDesignProcessorSingleImageBudgetWithSearchEnabled(t *testing.T) {
 		}
 		return processorTestCallResult(n, "generate_image", imageToolTestArgs), nil
 	}
+	designTestRun(t, f)
+	if draw.createCalls != 0 {
+		t.Fatal("search-enabled draw started before confirmation")
+	}
+	acceptDesignTestImage(t, f, 7)
 	designTestRun(t, f)
 	r, _, _ := f.repo.snapshot()
 	if r.Run.Status != model.AgentRunStatusFailed || r.Run.ErrorCode != "protocol_error" || draw.createCalls != 1 || draw.newTasks != 1 {
@@ -472,6 +492,11 @@ func TestDesignProcessorQuoteDrawThreeAndResume(t *testing.T) {
 		}
 		master := g.Items[2]
 		edit := drawTurn(106, "把选定的主人房木色改浅", master.ArtifactID, []string{master.ID})
+		designTestRun(t, edit)
+		if len(children) != 4 {
+			t.Fatal("revision started without fresh confirmation")
+		}
+		acceptDesignTestImage(t, edit, 11)
 		designTestRun(t, edit)
 		r, text, _ := edit.repo.snapshot()
 		updated, err := loadDesignGoal(tasks.state)

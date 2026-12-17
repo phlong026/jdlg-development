@@ -118,6 +118,26 @@ func TestAgentQuerySnapshotProjectionAndPartialDownloadIndex(t *testing.T) {
 	}
 }
 
+func TestAgentQueryHistoricalWindowIsExplicitPerRun(t *testing.T) {
+	service, repo, _, _ := queryFixture()
+	repo.snapshot.Run.ArtifactsTruncated = true
+	repo.detail.Runs[0].ArtifactsTruncated = true
+	snap, err := service.RunSnapshot(context.Background(), 41, repo.snapshot.Run.TaskNo)
+	if err != nil || !snap.ArtifactsTruncated {
+		t.Fatalf("snapshot window: %v", err)
+	}
+	detail, err := service.Conversation(context.Background(), 41, repo.detail.Conversation.ConversationNo, "run_cursor", 0)
+	if err != nil || len(detail.Runs) == 0 || !detail.Runs[0].ArtifactsTruncated {
+		t.Fatalf("history window: %v", err)
+	}
+	for _, view := range []any{snap, detail} {
+		wire, err := json.Marshal(view)
+		if err != nil || strings.Count(string(wire), `"artifacts_truncated":true`) != 1 {
+			t.Fatal("window missing or attached to wrong run")
+		}
+	}
+}
+
 func TestAgentQueryHistoricalReadDoesNotRequireCatalogCipherOrStorage(t *testing.T) {
 	_, repo, _, _ := queryFixture()
 	service := NewQueryService(repo, nil, nil, nil)
@@ -223,6 +243,11 @@ func TestAgentQuerySafeBusinessErrorsAndUsage(t *testing.T) {
 			service, repo, _, _ := queryFixture()
 			repo.snapshot.Run.Status = "failed"
 			repo.snapshot.Run.ErrorCode = code
+			if code == "rate_limited" {
+				// Only a known preflight rejection, not a paid historical run.
+				repo.snapshot.Run.CurrentStage = "understand_requirements"
+				repo.snapshot.Steps, repo.snapshot.Artifacts = nil, nil
+			}
 			repo.snapshot.Run.UsageUnknown = code == "provider_outcome_unknown"
 			view, err := service.RunSnapshot(context.Background(), 41, repo.snapshot.Run.TaskNo)
 			if err != nil {
@@ -241,12 +266,41 @@ func TestAgentQuerySafeBusinessErrorsAndUsage(t *testing.T) {
 	}
 }
 
+func TestAgentQueryLegacyDrawingDoesNotOfferFreshRun(t *testing.T) {
+	for _, code := range []string{"rate_limited", "files_unavailable"} {
+		for _, evidence := range []string{"artifact", "drawing_step", "finalizing", "malformed", "approval"} {
+			service, repo, _, _ := queryFixture()
+			r := repo.snapshot
+			r.Run.Status, r.Run.ErrorCode, r.Run.CurrentStage = "failed", code, "understand_requirements"
+			r.Steps = nil
+			if evidence != "artifact" {
+				r.Artifacts = nil
+			}
+			switch evidence {
+			case "drawing_step":
+				r.Steps = []model.AgentQueryStep{{StepCode: "generate_image_1", Status: "failed", ToolName: "generate_image"}}
+			case "finalizing":
+				r.Run.CurrentStage = "finalize_result"
+			case "malformed":
+				r.Run.DesignBriefJSON = "{"
+			case "approval":
+				r.Request.ImageApproval = &model.AgentImageQuote{}
+			}
+			view, err := service.RunSnapshot(context.Background(), 41, r.Run.TaskNo)
+			if err != nil || view.Retryable {
+				t.Fatalf("%s %s: offered a new run or hid the historical task: %v", code, evidence, err)
+			}
+		}
+	}
+}
+
 func TestAgentQueryConversationsAndCompleteRunPages(t *testing.T) {
 	service, repo, _, _ := queryFixture()
+	repo.list.Items[0].LastRunStatus, repo.list.Items[0].ImageConfirmationPending = "retry_waiting", true
 	repo.list.NextCursor = "opaque_anchor_cursor"
 	repo.list.HasMore = true
 	list, err := service.Conversations(context.Background(), 41, "previous_cursor", 0)
-	if err != nil || repo.limit != 20 || repo.cursor != "previous_cursor" || !list.HasMore || list.NextCursor != "opaque_anchor_cursor" || list.Items[0].CoverArtifact.DownloadImageIndex != 1 {
+	if err != nil || repo.limit != 20 || repo.cursor != "previous_cursor" || !list.HasMore || !list.Items[0].ImageConfirmationPending || list.NextCursor != "opaque_anchor_cursor" || list.Items[0].CoverArtifact.DownloadImageIndex != 1 {
 		t.Fatalf("conversation page changed: %+v err=%v", list, err)
 	}
 	detail, err := service.Conversation(context.Background(), 41, repo.detail.Conversation.ConversationNo, "run_cursor", 0)
@@ -420,5 +474,27 @@ func TestAgentQueryEventPaginationAndActiveHead(t *testing.T) {
 	last, err := service.RunEvents(context.Background(), 41, repo.snapshot.Run.TaskNo, 12, 1)
 	if err != nil || last.HasMore || len(last.Events) != 0 || last.Status != "understanding" || last.NextAfterSeq != 12 {
 		t.Fatalf("active caught-up page must remain pollable: %+v %v", last, err)
+	}
+}
+
+func TestAgentQueryReportRetryDoesNotReopenDraws(t *testing.T) {
+	service, repo, _, _ := queryFixture()
+	registry := queryTestTools()
+	var reached []string
+	designTestRegister(t, registry, registryTestNamedLeaf("build_report", &reached), ToolSpec{Label: "生成报告"})
+	service.steps = registry
+	s := repo.snapshot
+	s.Artifacts = nil
+	s.Run.Status, s.Run.ErrorCode, s.Run.CurrentStage = "failed", "document_unavailable", "build_report_1"
+	s.Run.DesignBriefJSON = `{"version":1,"decision":"execute","plan":{"domain":"general","action":"generate","workflow":"general_document","scope":"single","expected_output":"pdf"}}`
+	s.Steps = []model.AgentQueryStep{{StepCode: "build_report_1", Status: "failed", ToolName: "build_report"}}
+	view, err := service.RunSnapshot(context.Background(), 41, s.Run.TaskNo)
+	if err != nil || !view.Retryable {
+		t.Fatalf("non-billable report retry lost: %v", err)
+	}
+	s.Steps = append(s.Steps, model.AgentQueryStep{StepCode: "generate_image_2", Status: "completed", ToolName: "generate_image"})
+	view, err = service.RunSnapshot(context.Background(), 41, s.Run.TaskNo)
+	if err != nil || view.Retryable {
+		t.Fatalf("report retry ignored a drawing step: %v", err)
 	}
 }

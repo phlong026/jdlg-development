@@ -143,6 +143,8 @@ test('Agent create distinguishes known rejections from unresolved responses with
 test('Agent snapshot and conversation detail keep complete DTOs and decimal event ids', async () => {
   const h = harness();
   const run = h.api.getRun(RUN);
+  assert.ok(h.calls[0].url.endsWith('/runs/' + RUN + '?view_version=2'));
+  assert.equal(h.calls[0].header.signature_path, '/api/v1/miniprogram/agent/runs/' + RUN + '?view_version=2');
   success(h.calls[0], snapshot());
   assert.equal((await run).last_event_id, '9007199254740993');
   const detail = h.api.getConversation(CONV, { cursor: 'opaque' });
@@ -277,4 +279,18 @@ test('notification settings fail closed and consent cannot cross a login change'
   changeToken('other-login');
   success(calls[1], { task_no: RUN, subscribed: true });
   await assert.rejects(post, { sessionChanged: true });
+});
+
+test('image confirmation signs the exact quote once on the same task', async () => {
+  const h = harness();
+  const quote = { quote_id: 'b'.repeat(64), count: 2, unit_stones: 7 };
+  await assert.rejects(h.api.confirmImages(RUN, { ...quote, count: 4 }));
+  await assert.rejects(h.api.confirmImages(RUN, { ...quote, unit_stones: -1 }));
+  assert.equal(h.calls.length, 0);
+  const pending = h.api.confirmImages(RUN, { ...quote, total: 14, user_id: 99 });
+  const call = h.calls[0];
+  assert.equal(call.header.signature_path, '/api/v1/miniprogram/agent/runs/' + RUN + '/confirm-images');
+  assert.deepEqual(JSON.parse(call.header.signature_body), quote);
+  success(call, receipt('understanding'));
+  assert.equal((await pending).task_no, RUN);
 });
