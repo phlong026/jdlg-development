@@ -1,7 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/phase3-api');
-const { visitorPresentation, displayTime, compactTime } = require('./visitor-presentation');
+const { visitorPresentation, displayTime, compactTime, visitDuration, visitEnvironmentNote } = require('./visitor-presentation');
 function routeValue(value) { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 const visitChannels = ['', 'app_message', 'timeline', 'unknown', 'code_link', 'direct', 'project'];
@@ -19,13 +19,6 @@ function resolveTrackingCover(asset) {
 }
 
 function displayVisitTime(value) { return displayTime(value).slice(5); }
-function formatDuration(ms) {
-  const total = Math.round(Number(ms || 0) / 1000);
-  if (total <= 0) return '0秒';
-  const minutes = Math.floor(total / 60), seconds = total % 60;
-  if (minutes <= 0) return seconds + '秒';
-  return minutes + '分' + (seconds ? seconds + '秒' : '');
-}
 function displayChannel(value) {
   if (value === 'app_message') return '微信好友';
   if (value === 'timeline') return '朋友圈';
@@ -126,6 +119,7 @@ const emptyForwarding = { forwardingToday: [], forwardingCustomers: 0, forwardin
 
 Page({
   data: {
+    visitEnvironmentNote: visitEnvironmentNote(wx),
     authorization: null, authorizationLoading: true, authorizationError: '',
     customerSummary: '', customerBreakdown: '', ...emptyForwarding, ...emptyStatus, materialEventsTruncated: false,
     activeTab: 'customers', navigationTitle: '客户意向', contentFilter: '', contentVersion: 0, contentRoute: '', contentTitle: '', materialSummary: null,
@@ -519,7 +513,7 @@ Page({
         const publicViews = Number(item.page_views || 0), projectViews = Number(item.project_views || 0);
         const views = publicViews + projectViews;
         const partial = page.events_truncated || page.project_activities_truncated;
-        const durationText = formatDuration(item.visible_ms);
+        const durationText = visitDuration(item.visible_ms, item.visible_ms_available);
         return {
           visitor_key: item.visitor_key,
           ...visitorPresentation(item),
@@ -638,7 +632,8 @@ Page({
     const rows = (page.items || []).map(item => {
       const visitor = item.visitor || {};
       const key = reading ? readKey(item) : item.view_id || [visitor.visitor_key, item.occurred_at, item.content_id].join(':');
-      const watch = Number(item.video_watch_ms || 0), visible = Number(item.visible_ms || 0), progressAvailable = item.progress_available === true;
+      const watch = Number(item.video_watch_ms || 0), progressAvailable = item.progress_available === true;
+      const durationText = watch > 0 ? '观看' + visitDuration(watch, item.video_watch_ms_available) : '停留' + visitDuration(item.visible_ms, item.visible_ms_available);
       const media = visitMedia(item.type, watch);
       const privateProjectView = item.kind === 'note_view' && !!item.project_id;
       return {
@@ -651,8 +646,8 @@ Page({
         project_context_text: privateProjectView ? [item.project_name, item.view_source === 'project' ? '项目内查看' : item.view_source === 'share' ? '分享卡查看' : item.view_source === 'package' ? (item.version_id ? '资料包内方案' : '资料包目录') : '专属项目'].filter(Boolean).join(' · ') : '',
         private_view_text: privateProjectView ? (item.version_id ? '查看方案' + (Number(item.revision || 0) > 0 ? ' · V' + Number(item.revision) : '') : '查看资料目录') : '',
         source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id, item.shared_by_me, item.share_relation),
-        duration_short_text: privateProjectView || !(watch || visible) ? '' : (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible),
-        duration_text: privateProjectView || !(watch || visible) ? '' : watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
+        duration_short_text: privateProjectView ? '' : durationText,
+        duration_text: privateProjectView ? '' : '本次' + durationText,
         progress_text: progressAvailable ? '进度' + Math.min(100, Math.max(0, Number(item.progress_pct || 0))) + '%' : '',
         coverAsset: item.cover || null, cover: '', cover_error: false, content_type: item.type || '', media_kind: media.kind, media_icon: media.icon,
         content_id: item.content_id || '', content_version: Number(item.content_version || 0), route_key: item.route_key || '',

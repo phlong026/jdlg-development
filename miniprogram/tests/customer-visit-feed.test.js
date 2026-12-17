@@ -700,7 +700,7 @@ test('汇总和下一页网络失败可分别重试，空页继续使用原游�
  assert.equal(calls.at(-1).read_summary,1);
  await page.loadMoreCustomerVisits();
  assert.equal(page.data.customerVisits.length,2);
- assert.equal(page.data.customerVisits[1].duration_short_text,'');
+ assert.equal(page.data.customerVisits[1].duration_short_text,'停留未采集');
  assert.equal(page.data.customerVisitsCursor,'');
  assert.equal(page.data.summaryPending,false);
  assert.match(page.data.customerSummary,/50/);

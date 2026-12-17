@@ -35,4 +35,25 @@ function compactTime(value, now = Date.now()) {
   return (days === 0 ? '今天' : days === 1 ? '昨天' : label.slice(5,10)) + ' ' + label.slice(-5);
 }
 
-module.exports = { visitorPresentation, displayTime, compactTime };
+// The legacy API uses zero for page views without a valid visible segment.
+// Only display a measured zero when the source explicitly confirms it.
+function visitDuration(ms, available) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || available === false) return '未采集';
+  if (ms === 0) return available === true ? '0秒' : '未采集';
+  if (ms < 1000) return '不足1秒';
+  const total = Math.round(ms / 1000);
+  const minutes = Math.floor(total / 60), seconds = total % 60;
+  return minutes ? minutes + '分' + (seconds ? seconds + '秒' : '') : seconds + '秒';
+}
+
+function visitEnvironmentNote(runtime) {
+  try {
+    const version = runtime.getAccountInfoSync().miniProgram.envVersion;
+    if (version === 'trial' || version === 'develop') {
+      return (version === 'trial' ? '体验版' : '开发版') + '的公共页面浏览事件不计入正式统计。';
+    }
+  } catch (_) { /* Do not infer the runtime from the device. */ }
+  return '';
+}
+
+module.exports = { visitorPresentation, displayTime, compactTime, visitDuration, visitEnvironmentNote };

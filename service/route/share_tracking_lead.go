@@ -186,6 +186,19 @@ func registerTrackingLeadRoutes(group *gin.RouterGroup, svc *tracking.Service, l
 	})
 }
 
+// Reuse only the detail window. Ownership is always resolved by the current
+// session; the UI cannot supply an owner, visitor override or page cursor.
+func myTrackingLeadFilter(c *gin.Context, visitor string) (tracking.Filter, error) {
+	q, err := trackingFilter(c)
+	if err != nil {
+		return tracking.Filter{}, err
+	}
+	return tracking.Filter{
+		Visitor: strings.TrimSpace(visitor), Limit: 100, Channel: q.Channel,
+		Start: q.Start, End: q.End, AsOf: q.AsOf, Content: q.Content, Route: q.Route, ContentVersion: q.ContentVersion,
+	}, nil
+}
+
 // registerTrackingMyLeadRoute exposes conversion for customers reachable in the
 // actor's workbench scope (since 2026-12-08 that is the content scope, matching
 // the relationship verifier). It intentionally does not reuse the management
@@ -210,7 +223,12 @@ func registerTrackingMyLeadRoute(pub *gin.RouterGroup, svc *tracking.Service, le
 		current := c.MustGet("tracking.my.scope").(tracking.Scope)
 		// 2026-12-08 用户拍板：转线索与展示同口径——我的内容的客户（含同事
 		// 分享、直接打开）都可转；业务联系授权门禁照旧由服务端状态决定。
-		detail, err := svc.MyVisitorEntries(c.Request.Context(), current, current.Actor, tracking.Filter{Visitor: strings.TrimSpace(in.Visitor), Limit: 100})
+		filter, err := myTrackingLeadFilter(c, in.Visitor)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		detail, err := svc.MyVisitorEntries(c.Request.Context(), current, current.Actor, filter)
 		if err != nil {
 			trackingResponse(c, nil, err)
 			return
