@@ -32,6 +32,12 @@ func registerAgentRunRoutes(group *gin.RouterGroup, service agentRunAPI) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 		defer cancel()
 		result, err := service.Create(ctx, userID, input)
+		// Legacy home treats HTTP 402 as an unknown submission and locks
+		// the composer. The dedicated confirmation endpoint still uses 402.
+		if errors.Is(err, model.ErrInsufficientStones) && agent.IsLegacyImageConfirmation(input.Prompt) {
+			agentHTTPError(c, http.StatusConflict, "灵石余额不足，尚未开始绘图")
+			return
+		}
 		if err != nil {
 			agentRunFailure(c, err)
 			return

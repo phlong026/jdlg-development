@@ -304,3 +304,17 @@ func TestAgentRunRoutesRealSignatureAndProfileGate(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyImageBalanceFailureClearsPendingSubmission(t *testing.T) {
+	service := &agentRunAPIFixture{err: model.ErrInsufficientStones}
+	router := agentRunTestRouter(service, int64(41))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(agentRunValidJSON())))
+	assertAgentHTTPResponse(t, rec, http.StatusPaymentRequired)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(`{"prompt":"【绘图确认单】最多 1 张\n绘图确认编号：run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbb"}`)))
+	assertAgentHTTPResponse(t, rec, http.StatusConflict)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, agentRunTestBase+"/"+agentRunTestTask+"/confirm-images", strings.NewReader(`{"quote_id":"`+strings.Repeat("a", 64)+`","count":1,"unit_stones":7}`)))
+	assertAgentHTTPResponse(t, rec, http.StatusPaymentRequired)
+}

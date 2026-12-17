@@ -213,7 +213,14 @@ func (s *QueryService) RunEvents(ctx context.Context, userID int64, no string, a
 	if len(page.Events) > limit || page.LastEventID < after || page.NextAfterSeq < after || page.NextAfterSeq > page.LastEventID || page.HasMore != (page.NextAfterSeq < page.LastEventID) {
 		return RunEventPageView{}, model.ErrAgentQueryResetRequired
 	}
-	result := RunEventPageView{Status: page.Run.Status, Events: []RunEventView{}, LastEventID: page.LastEventID, NextAfterSeq: page.NextAfterSeq, HasMore: page.HasMore}
+	result := RunEventPageView{
+		ImageConfirmationPending: page.Run.Status == model.AgentRunStatusRetryWaiting && page.Run.ErrorCode == model.AgentImageConfirmationRequired && !page.Run.CancelRequested,
+		Status:                   page.Run.Status,
+		Events:                   []RunEventView{},
+		LastEventID:              page.LastEventID,
+		NextAfterSeq:             page.NextAfterSeq,
+		HasMore:                  page.HasMore,
+	}
 	last := after
 	for _, event := range page.Events {
 		if last == math.MaxUint64 || event.Seq != last+1 || event.Seq > page.LastEventID {

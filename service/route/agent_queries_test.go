@@ -484,10 +484,50 @@ func TestAgentQuerySnapshotKeepsLegacyClientsReadable(t *testing.T) {
 	fake.snapshot = agent.RunSnapshotView{QueryRunView: agent.QueryRunView{
 		Status: model.AgentRunStatusRetryWaiting, ErrorCode: model.AgentImageConfirmationRequired, ErrorMessage: "请确认绘图", TaskNo: queryTestRun,
 	}}
-	if got := read(""); !strings.Contains(got.ErrorMessage, "更新小程序") || got.TaskNo != queryTestRun || got.Retryable || got.Status != model.AgentRunStatusRetryWaiting {
-		t.Errorf("legacy task must keep the pending quote and explain how to confirm: %+v", got.QueryRunView)
+	if got := read(""); strings.Contains(got.ErrorMessage, "更新小程序") || got.AssistantMessage.ContentText != "" {
+		t.Fatal("missing quote must fail closed without requiring an unavailable update")
 	}
-	if got := read("?view_version=2"); got.ErrorMessage != "请确认绘图" {
-		t.Errorf("current page should display the original quote: %q", got.ErrorMessage)
+	count := int64(2)
+	intent := &model.AgentIntentRecord{Version: 1, Decision: "execute", Plan: model.AgentIntentPlan{Workflow: "image", ExpectedCount: &count}}
+	intent.ImageQuote = model.NewAgentImageQuote(7, queryTestRun, intent.Plan, 7)
+	fake.snapshot.Intent = intent
+	got := read("")
+	for _, part := range []string{"绘图确认单", "2 张", "7 灵石", "14 灵石", "15 分钟", "复制", "首页", queryTestRun, intent.ImageQuote.ID} {
+		if !strings.Contains(got.AssistantMessage.ContentText, part) {
+			t.Errorf("legacy detail cannot display/copy %q", part)
+		}
+	}
+	if got.TaskNo != queryTestRun || got.Retryable || got.Status != model.AgentRunStatusRetryWaiting {
+		t.Error("legacy task must keep the pending quote")
+	}
+	if got := read("?view_version=2"); got.ErrorMessage != "请确认绘图" || got.AssistantMessage.ContentText != "" {
+		t.Error("current page should use its original confirmation button")
+	}
+	fake.snapshot.CancelRequested = true
+	if got := read(""); got.AssistantMessage.ContentText != "" {
+		t.Error("cancelled quote remains visible")
+	}
+	fake.snapshot.CancelRequested = false
+	intent.ImageQuote.UnitStones++
+	if got := read(""); got.AssistantMessage.ContentText != "" {
+		t.Error("unbound quote remains visible")
+	}
+}
+
+func TestAgentQuerySSERefreshesPendingQuoteOnlyAfterNewEvents(t *testing.T) {
+	for _, start := range []string{"0", "1"} {
+		fake := &queryAPIFake{events: func(_ context.Context, after uint64) (agent.RunEventPageView, error) {
+			page := agent.RunEventPageView{Status: model.AgentRunStatusRetryWaiting, ImageConfirmationPending: true, LastEventID: 1, NextAfterSeq: 1}
+			if after == 0 {
+				page.Events = []agent.RunEventView{queryEvent(1, "run.status", `{"status":"retry_waiting"}`)}
+			}
+			return page, nil
+		}}
+		req := httptest.NewRequest(http.MethodGet, queryTestBase+"/runs/"+queryTestRun+"/events?after_seq="+start, nil)
+		rec := queryRecorder()
+		queryTestRouter(fake, int64(7), queryTestOptions()).ServeHTTP(rec, req)
+		if rec.Code != 200 || (start == "0" && (fake.count() != 1 || !strings.Contains(rec.Body.String(), "retry_waiting"))) || (start == "1" && fake.count() < 2) {
+			t.Fatalf("cursor %s: %d reads, %s", start, fake.count(), rec.Body.String())
+		}
 	}
 }

@@ -120,6 +120,9 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	if !errors.Is(err, model.ErrAgentRunNotFound) {
 		return RunReceipt{}, err
 	}
+	if IsLegacyImageConfirmation(in.Prompt) {
+		return s.confirmLegacyImages(ctx, userID, in)
+	}
 	if !s.cipher.Ready() || s.catalog == nil {
 		return RunReceipt{}, ErrRunUnavailable
 	}

@@ -97,8 +97,13 @@ func registerAgentQueryRoutesWithOptions(group *gin.RouterGroup, service agentQu
 					view.ErrorMessage = "当前仅显示前 3 张，请更新小程序后查看其余成果。"
 				}
 			}
-			if view.Status == model.AgentRunStatusRetryWaiting && view.ErrorCode == model.AgentImageConfirmationRequired {
-				view.ErrorMessage = "请更新小程序，在报价有效期内回到原任务确认绘图费用。未确认不会扣费。"
+			if view.Status == model.AgentRunStatusRetryWaiting && view.ErrorCode == model.AgentImageConfirmationRequired && !view.CancelRequested {
+				text := agent.LegacyImageConfirmationText(owner, view.TaskNo, view.Intent)
+				view.AssistantMessage.ContentText = text
+				view.ErrorMessage = "同意费用请复制确认单，返回首页粘贴到甲第AI助手并发送。"
+				if text == "" {
+					view.ErrorMessage = "报价暂不可用，请刷新原任务或取消。未确认不收绘图费。"
+				}
 			}
 		}
 		agentHTTPOK(c, view)
@@ -321,7 +326,10 @@ func serveAgentRunEvents(c *gin.Context, service agentQueryAPI, options agentQue
 			}
 			after = event.Seq
 		}
-		if model.AgentRunTerminal(page.Status) && after == page.LastEventID {
+		// A status event carries no price. End once after delivering it so
+		// older clients refresh the snapshot. An idle reconnect stays open.
+		refreshQuote := page.ImageConfirmationPending && len(page.Events) > 0 && !page.HasMore
+		if (model.AgentRunTerminal(page.Status) || refreshQuote) && after == page.LastEventID {
 			return
 		}
 		if !page.HasMore {

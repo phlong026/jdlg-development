@@ -165,9 +165,10 @@ type RunEventView struct {
 }
 
 type RunEventPageView struct {
-	Status       string
-	Events       []RunEventView
-	LastEventID  uint64
-	NextAfterSeq uint64
-	HasMore      bool
+	ImageConfirmationPending bool
+	Status                   string
+	Events                   []RunEventView
+	LastEventID              uint64
+	NextAfterSeq             uint64
+	HasMore                  bool
 }
