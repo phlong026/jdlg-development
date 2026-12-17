@@ -9,6 +9,10 @@ import (
 // owned Run snapshot. Malformed input still uses ErrAgentRunInvalid.
 var ErrAgentQueryResetRequired = errors.New("agent event cursor requires a fresh snapshot")
 
+// AgentResultReadWindow bounds signed previews per historical run, not the
+// number of images a draw can request or the size of a child manifest.
+const AgentResultReadWindow = 9
+
 // Query records are internal service inputs. They have no JSON contract: the
 // service constructs an explicit public projection and signs preview objects.
 // No query record contains execution ciphertext or provider configuration.
@@ -17,7 +21,7 @@ type AgentQueryRun struct {
 	TaskNo, ConversationNo, Title, ModelCode string
 	Status, CurrentStage, ErrorCode          string
 	DesignBriefJSON                          string `json:"-"`
-	CancelRequested                          bool
+	CancelRequested, ArtifactsTruncated      bool
 	InputTokens, OutputTokens                uint64
 	UsageUnknown                             bool
 	CreatedAt, UpdatedAt                     time.Time

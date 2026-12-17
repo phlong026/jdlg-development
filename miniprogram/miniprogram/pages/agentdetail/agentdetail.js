@@ -3,6 +3,8 @@ const api = require('../../utils/agent-api');
 const { watchRun } = require('../../utils/agent-stream');
 const { createAgentDownload } = require('../../utils/agent-download');
 const { formatNoteTime } = require('../../utils/note-time');
+// Read-only display window; does not change the per-request image limit.
+const ARTIFACT_WINDOW = 9;
 const RUN = /^run_[0-9a-f]{32}$/, CONV = /^conv_[0-9a-f]{32}$/, ART = /^art_[0-9a-f]{32}$/, ATT = /^att_[0-9a-f]{32}$/;
 const labels = { queued: '等待执行', validating: '正在校验资料', preparing_files: '正在读取资料', understanding: '正在理解需求', waiting_tool: '正在准备绘图', executing_tool: '正在处理绘图', waiting_child_task: '效果图生成中', finalizing: '正在整理结果', retry_waiting: '稍后继续处理', cancel_requested: '正在取消', completed: '已完成', failed: '任务未完成', cancelled: '已取消' };
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
@@ -69,7 +71,7 @@ function validPending(value, userID, conversationID) {
 Page({
   data: {
     loading: true, error: '', hasSnapshot: false, title: '', status: '', statusLabel: '', connection: 'loading', connectionText: '',
-    createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], sourceArtifact: null, intentSummary: '', intentNotice: '',
+    createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], artifactsTruncated: false, sourceArtifact: null, intentSummary: '', intentNotice: '',
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, usageText: '', taskError: '',
     canContinue: false, canRetry: false, canCancel: false, cancelling: false, imageQuote: null, approving: false,
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
@@ -83,7 +85,7 @@ Page({
     const next = identity();
     if (!this._identity || !next || this._identity.token !== next.token || this._identity.userID !== next.userID) {
       this._intentTaskNo = '';
-      this.setData({ hasSnapshot: false, title: '', userPrompt: '', answerChunks: [], artifacts: [], attachments: [], sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
+      this.setData({ hasSnapshot: false, title: '', userPrompt: '', answerChunks: [], artifacts: [], artifactsTruncated: false, attachments: [], sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
         draft: '', draftCount: 0, historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false });
     }
     this._identity = next; this._taskNo = String(options && options.task_no || '');
@@ -95,7 +97,7 @@ Page({
     const account = identity();
     if (!this._identity || !account || account.token !== this._identity.token || account.userID !== this._identity.userID) {
       this.stopWork(); this._identity = account; this._pending = null; this._restoredKey = ''; this._snapshot = null; this._intentTaskNo = '';
-      this.setData({ hasSnapshot: false, title: '', artifacts: [], attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
+      this.setData({ hasSnapshot: false, title: '', artifacts: [], artifactsTruncated: false, attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
         historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false });
       this._visible = true; this.openInitial(); return;
     }
@@ -135,7 +137,7 @@ Page({
     const epoch = this._epoch;
     this._snapshot = null; this._previewRefreshes = new Set(); this._restoredKey = '';
     if (!preserveIntent) { this._modelChosen = false; this._chosenModelCode = ''; }
-    this.setData({ loading: true, error: '', hasSnapshot: false, answerChunks: [], answerExpanded: false, artifacts: [], attachments: [], steps: [],
+    this.setData({ loading: true, error: '', hasSnapshot: false, answerChunks: [], answerExpanded: false, artifacts: [], artifactsTruncated: false, attachments: [], steps: [],
       sourceArtifact: null, intentSummary: '', intentNotice: '', historyOpen: false, taskError: '', submitError: '' });
     if (!preserveIntent) this.setData({ selectedSource: null, selectedAttachmentIDs: [], intentAttachments: [], draft: '', draftCount: 0 });
     this._download = createAgentDownload({ isCurrent: () => this.current(epoch), onState: patch => this.setData(patch), onSaved: () => wx.showToast({ title: '原图已保存', icon: 'success' }) });
@@ -146,7 +148,7 @@ Page({
       onError: error => {
         if (!this.current(epoch)) return;
         if (error.recoverable) this.setData({ loading: false, error: error.message || '网络暂时不可用，正在恢复任务状态' });
-        else this.setData({ loading: false, error: error.message || '暂时无法读取任务', hasSnapshot: false, artifacts: [], answerChunks: [], attachments: [], userPrompt: '', intentSummary: '', intentNotice: '' });
+        else this.setData({ loading: false, error: error.message || '暂时无法读取任务', hasSnapshot: false, artifacts: [], artifactsTruncated: false, answerChunks: [], attachments: [], userPrompt: '', intentSummary: '', intentNotice: '' });
       },
     });
     this.loadModels(epoch);
@@ -175,7 +177,7 @@ Page({
   applySnapshot(snapshot) {
     if (!snapshot || snapshot.task_no !== this._taskNo || !CONV.test(snapshot.conversation_id) || !labels[snapshot.status]
       || (this._conversationID && snapshot.conversation_id !== this._conversationID) || !snapshot.user_message || !snapshot.assistant_message
-      || !Array.isArray(snapshot.attachments) || snapshot.attachments.length > 5 || !Array.isArray(snapshot.artifacts) || snapshot.artifacts.length > 3 || !Array.isArray(snapshot.steps) || snapshot.steps.length > 16
+      || !Array.isArray(snapshot.attachments) || snapshot.attachments.length > 5 || !Array.isArray(snapshot.artifacts) || !Array.isArray(snapshot.steps) || snapshot.steps.length > 16
       || typeof snapshot.assistant_message.content_text !== 'string' || textBytes(snapshot.assistant_message.content_text) > 256 * 1024) {
       this.setData({ loading: false, error: '任务数据暂不可读取，请重试' }); if (this._watch) this._watch.stop(); this._watch = null; return;
     }
@@ -183,12 +185,13 @@ Page({
     this._snapshot = snapshot; this._conversationID = snapshot.conversation_id;
     const attachments = (snapshot.attachments || []).map(item => ({ attachment_id: item.attachment_id, file_name: item.file_name, file_kind: item.file_kind, file_size: item.file_size,
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
-    const artifacts = (snapshot.artifacts || []).map(item => this.artifactView(item));
+    const artifactsTruncated = snapshot.artifacts_truncated === true || snapshot.artifacts.length > ARTIFACT_WINDOW;
+    const artifacts = snapshot.artifacts.slice(0, ARTIFACT_WINDOW).map(item => this.artifactView(item));
     const intent = intentView(snapshot.intent, snapshot.status);
     const imageQuote = pendingQuote(snapshot);
     this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, imageQuote, statusLabel: imageQuote ? '待确认绘图' : intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
       intentSummary: intent.summary, intentNotice: intent.notice,
-      userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact) : null,
+      userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, artifactsTruncated, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact) : null,
       steps: (snapshot.steps || []).map(item => ({ step_code: item.step_code, step_name: item.step_name, status: item.status, progress: item.progress,
         status_label: ({ pending: '待处理', running: '处理中', completed: '已完成', failed: '未完成', skipped: '已跳过' })[item.status] || '待确认' })),
       taskError: imageQuote ? '' : snapshot.error_message || '', canContinue: terminal(snapshot.status), canRetry: snapshot.status === 'failed' && snapshot.retryable === true,

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"strings"
 )
@@ -208,7 +207,7 @@ func (m *AgentQueryModel) OwnedRunSnapshot(ctx context.Context, userID int64, ta
 	if err != nil {
 		return nil, err
 	}
-	snapshot.Artifacts, err = agentQueryRunArtifacts(ctx, tx, run)
+	snapshot.Artifacts, err = agentQueryRunArtifacts(ctx, tx, &snapshot.Run)
 	if err != nil {
 		return nil, err
 	}
@@ -374,14 +373,19 @@ func agentQueryArtifactByNo(ctx context.Context, tx *sql.Tx, userID, conversatio
 	return &result, err
 }
 
-func agentQueryRunArtifacts(ctx context.Context, tx *sql.Tx, run AgentQueryRun) ([]AgentQueryArtifact, error) {
+func agentQueryRunArtifacts(ctx context.Context, tx *sql.Tx, run *AgentQueryRun) ([]AgentQueryArtifact, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT "+agentQueryArtifactColumns+
-		" FROM agent_artifacts a JOIN agent_runs r ON r.id=a.run_id AND r.user_id=a.user_id AND r.conversation_id=a.conversation_id WHERE a.user_id=? AND a.conversation_id=? AND a.run_id=? AND a.status='ready' ORDER BY a.version_no,a.created_at,a.id LIMIT 4", run.UserID, run.ConversationID, run.ID)
+		" FROM agent_artifacts a JOIN agent_runs r ON r.id=a.run_id AND r.user_id=a.user_id AND r.conversation_id=a.conversation_id WHERE a.user_id=? AND a.conversation_id=? AND a.run_id=? AND a.status='ready' ORDER BY a.version_no,a.created_at,a.id LIMIT ?", run.UserID, run.ConversationID, run.ID, AgentResultReadWindow+1)
 	if err != nil {
 		return nil, err
 	}
 	var records []AgentArtifactRecord
 	for rows.Next() {
+		// The extra row is only a presence signal. Do not parse or sign it.
+		if len(records) == AgentResultReadWindow {
+			run.ArtifactsTruncated = true
+			break
+		}
 		record, err := scanAgentArtifact(rows)
 		if err != nil {
 			rows.Close()
@@ -394,12 +398,43 @@ func agentQueryRunArtifacts(ctx context.Context, tx *sql.Tx, run AgentQueryRun) 
 	if err != nil {
 		return nil, err
 	}
-	if len(records) > 3 {
-		return nil, fmt.Errorf("%w: too many Run artifacts", errAgentQueryData)
-	}
 	artifacts := make([]AgentQueryArtifact, 0, len(records))
+	if len(records) == 0 {
+		return artifacts, nil
+	}
+
+	// One bound read for all child manifests in this run. Parameter matching
+	// avoids joining text columns across different legacy MySQL collations.
+	args := []any{run.UserID, run.ConversationID, run.ID}
 	for _, record := range records {
-		artifact, err := agentQueryArtifactChild(ctx, tx, record)
+		args = append(args, record.Artifact.ChildAITaskNo)
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(records)), ",")
+	children, err := tx.QueryContext(ctx, `SELECT t.task_no,r.task_no,r.user_id,r.conversation_id,t.agent_run_id,COALESCE(t.agent_tool_call_id,''),t.status,SUBSTRING(COALESCE(t.result_payload,''),1,262145)
+        FROM ai_tasks t JOIN agent_runs r ON r.id=t.agent_run_id AND r.user_id=t.user_id
+        WHERE t.user_id=? AND r.conversation_id=? AND t.agent_run_id=? AND t.task_no IN (`+marks+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer children.Close()
+	byTask := make(map[string]agentQueryChild, len(records))
+	for children.Next() {
+		var no string
+		var child agentQueryChild
+		if err := children.Scan(append([]any{&no}, child.columns()...)...); err != nil {
+			return nil, err
+		}
+		if _, duplicate := byTask[no]; duplicate {
+			return nil, errAgentQueryData
+		}
+		byTask[no] = child
+	}
+	if err := children.Err(); err != nil {
+		return nil, err
+	}
+	// Preserve version order and each child's own completed-image index.
+	for _, record := range records {
+		artifact, err := byTask[record.Artifact.ChildAITaskNo].artifact(record)
 		if err != nil {
 			return nil, err
 		}
