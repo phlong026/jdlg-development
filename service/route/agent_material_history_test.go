@@ -1,6 +1,12 @@
 package route
 
 import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"service/agent"
+	"service/model"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -64,4 +70,89 @@ func TestMaterialHistoryDefaultsAndConfiguration(t *testing.T) {
 			}
 		}
 	}
+}
+
+type materialHistoryRouteFixture struct {
+	authCalls     int
+	observedOwner int64
+}
+
+func (f *materialHistoryRouteFixture) authorize(c context.Context, owner int64, conv string) error {
+	f.authCalls++
+	f.observedOwner = owner
+	if _, ok := c.Deadline(); !ok {
+		return errors.New("handler did not bound request")
+	}
+	if owner != 7 || conv != queryTestConversation {
+		return model.ErrAgentRunNotFound
+	}
+	return nil
+}
+func (f *materialHistoryRouteFixture) List(c context.Context, uid int64, cv, cursor string) (agent.MaterialVersionPage, error) {
+	return agent.MaterialVersionPage{Versions: []model.MaterialVersionListItem{{Version: 7}}}, f.authorize(c, uid, cv)
+}
+func (f *materialHistoryRouteFixture) Detail(c context.Context, uid int64, cv string, v uint32) (agent.MaterialVersionView, error) {
+	return agent.MaterialVersionView{MaterialVersionListItem: model.MaterialVersionListItem{Version: v}}, f.authorize(c, uid, cv)
+}
+func (f *materialHistoryRouteFixture) PDF(c context.Context, uid int64, cv string, v uint32) ([]byte, error) {
+	return []byte("%PDF-fixture"), f.authorize(c, uid, cv)
+}
+func (f *materialHistoryRouteFixture) Save(c context.Context, uid int64, cv string, b []byte) (agent.MaterialVersionView, error) {
+	return agent.MaterialVersionView{}, f.authorize(c, uid, cv)
+}
+func TestMaterialHistoryHTTPBoundary(t *testing.T) {
+	f := &materialHistoryRouteFixture{}
+	router := func(write bool) *gin.Engine {
+		r := gin.New()
+		registerAgentMaterialHistory(r.Group(queryTestBase, func(c *gin.Context) {
+			// Transport stand-in: mirror the already verified token's actor.
+			// The handler never takes owner identity from lookup path, query or body.
+			if h := c.GetHeader("Fixture-Verified-Actor"); h != "" {
+				u, _ := strconv.ParseInt(h, 10, 64)
+				c.Set("user_id", u)
+			}
+		}), f, write)
+		return r
+	}
+	path := queryTestBase + "/conversations/" + queryTestConversation + "/material-versions"
+	call := func(r *gin.Engine, method, p, actor, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		q := httptest.NewRequest(method, p, strings.NewReader(body))
+		q.Header.Set("Fixture-Verified-Actor", actor)
+		q.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, q)
+		if w.Code != status {
+			t.Fatalf("%s %s: %d want %d; %s", method, p, w.Code, status, w.Body)
+		}
+		return w
+	}
+	r := router(true)
+	call(r, "GET", path+"/7/pdf", "", "", 401)
+	call(r, "GET", path+"?owner=7", "2", "", 400)
+	call(r, "GET", path+"?cursor=x&cursor=y", "2", "", 400)
+	call(r, "GET", path+"?cursor=%ZZ", "7", "", 400)
+	call(r, "GET", path+"/07", "7", "", 400)
+	call(r, "POST", path, "7", strings.Repeat("x", (16<<10)+1), 413)
+	if f.authCalls != 0 {
+		t.Fatal("invalid/anonymous request reached history service")
+	}
+	w := call(r, "GET", path+"/7/pdf", "2", "", 404)
+	if strings.Contains(w.Body.String(), "%PDF") || w.Header().Get("Cache-Control") != "private, no-store" || f.observedOwner != 2 {
+		t.Fatal("foreign request emitted archived content", w.Header())
+	}
+	w = call(r, "GET", path+"/7/pdf", "7", "", 200)
+	if w.Body.String() != "%PDF-fixture" || w.Header().Get("Content-Type") != "application/pdf" ||
+		w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		w.Header().Get("Location") != "" {
+		t.Fatal("wrong private response semantics", w.Header())
+	}
+	if got := call(r, "GET", path, "7", "", 200).Body.String(); !strings.Contains(got, `"version":7`) {
+		t.Fatal("V7 omitted", got)
+	}
+	if got := call(r, "GET", path+"/7", "7", "", 200).Body.String(); !strings.Contains(got, `"version":7`) {
+		t.Fatal("V7 detail missing", got)
+	}
+	w = call(router(false), "POST", path, "7", "{}", 404)
+	call(router(false), "GET", path+"/7", "7", "", 200)
 }
