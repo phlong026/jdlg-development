@@ -28,7 +28,7 @@ function harness(kind, extension, overrides = {}, store) {
     setStorageSync(key, value) { if (failWrites) throw new Error('disk full'); storage.set(key, plain(value)); },
     removeStorageSync(key) { storage.delete(key); },
     redirectTo: value => calls.redirects.push(value), navigateTo: value => calls.navigation.push(value), switchTab: value => calls.navigation.push(value),
-    showToast: value => calls.toasts.push(value), setClipboardData: value => calls.clipboard.push(value.data), previewImage() {}, stopPullDownRefresh() {}, pageScrollTo() {},
+    showToast: value => calls.toasts.push(value), setClipboardData: value => calls.clipboard.push(value.data), previewImage() {}, showModal({success}) { success({confirm:true}); }, stopPullDownRefresh() {}, pageScrollTo() {},
   };
   const api = {
     listModels: () => overrides.listModels ? overrides.listModels() : Promise.resolve({ models: [{ model_code: 'model_a', display_name: '模型A' }, { model_code: 'model_b', display_name: '模型B' }], default_model_code: 'model_a' }),
@@ -37,6 +37,8 @@ function harness(kind, extension, overrides = {}, store) {
     listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
     previewMaterials: (...args) => overrides.previewMaterials(...args),
+    listMaterialVersions: (...args) => overrides.listMaterialVersions(...args),
+    saveMaterialVersion: (...args) => overrides.saveMaterialVersion(...args),
     checkMaterials(cid, slots) { return overrides.checkMaterials(cid, slots); },
     confirmImages(no, quote) { return overrides.confirmImages(no, quote); },
     cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
@@ -53,7 +55,8 @@ function harness(kind, extension, overrides = {}, store) {
         const panel = { exports: {} };
         const code = fs.readFileSync(path.join(root, 'utils/agent-material-version-panel.' + extension), 'utf8').replace(/export \{\};/g, '');
         vm.runInNewContext(code, { module: panel });
-        return panel.exports;
+        if (!overrides.stageVersions) return panel.exports;
+        return {...panel.exports, materialVersionPanel: (...args) => panel.exports.materialVersionPanel(...args, true)};
       }
       if (name.endsWith('/agent-preview-files')) {
         const mod = {exports:{}};
@@ -620,5 +623,57 @@ for (const ext of ['ts', 'js']) {
     assert.equal(p.data.materialNames.length, 10);
     const template = fs.readFileSync(path.join(root,'pages/agentdetail/agentdetail.wxml'), 'utf8');
     assert.match(template, /materialWindowed[^>]*>[^<]*9 张[^<]*任务/);
+  });
+}
+
+for (const ext of ['ts','js']) {
+  test(ext+': staged version pending survives only same-page background; a committed prior request is not duplicated', async () => {
+    const seen = [], committed = new Map(), first = deferred();
+    const stamp='2026-12-17T17:00:00Z';
+    const h=harness('agentdetail',ext,{
+      stageVersions:true,
+      listMaterialVersions: async cid=>{
+        assert.equal(cid,conv);
+        return {can_save:true,versions:[...committed.values()].map(v=>({version:v.version,created_at:stamp}))};
+      },
+      saveMaterialVersion: async (cid,cmd)=>{
+        assert.equal(cid,conv);seen.push(plain(cmd));
+        if (committed.has(cmd.request_id)) return committed.get(cmd.request_id);
+        committed.set(cmd.request_id,{version:1,created_at:stamp,slots:cmd.slots});
+        return first.promise;
+      },
+    });
+    await ready(h);
+    const p=h.page;
+    p.openMaterials();
+    p._materialReview={slots:[{slot_id:'f1',type:'floor_plan',attachment_id:att(1)}],names:['一层']};
+    const saving=p.saveReviewedMaterialVersion();await tick();
+    assert.equal(seen.length,1);assert.equal(committed.size,1);
+    p.onHide();
+    first.reject(Error('response interrupted'));
+    await saving;
+    p.onShow();h.deliver(snapshot());await tick();
+    assert.equal(seen.length,1);assert.equal(p.data.versionRows[0].version,1);
+    p.openMaterialVersions();
+    assert.equal(p.data.versionPending,true);assert.match(p.data.versionNotice,/手动确认/);
+    await p.retryMaterialVersionSave();
+    assert.equal(committed.size,1);assert.deepEqual(seen[0],seen[1]);assert.equal(p.data.versionPending,false);
+    assert.equal([...h.storage.keys()].some(k=>/archive|material.version/i.test(k)),false);
+  });
+  test(ext+': staged version never reuses the pending request after changing accounts or leaving the page', async () => {
+    let sent=0;
+    const h=harness('agentdetail',ext,{
+      stageVersions:true,listMaterialVersions:async()=>({can_save:true,versions:[]}),
+      saveMaterialVersion:async()=>{sent++;throw Error('unknown');},
+    });
+    await ready(h);const p=h.page;
+    const prepare=()=>{p.openMaterials();p._materialReview={slots:[{slot_id:'f1',type:'floor_plan',attachment_id:att(1)}],names:['一层']};};
+    prepare();await p.saveReviewedMaterialVersion();assert.equal(sent,1);
+    p.onHide();h.storage.set('token','token-other');h.storage.set('userInfo',{id:9,token:'token-other'});
+    p.onShow();h.deliver(snapshot());await tick();p.openMaterialVersions();
+    assert.equal(p.data.versionPending,false);await p.retryMaterialVersionSave();assert.equal(sent,1);
+    p.closeMaterialVersions();prepare();await p.saveReviewedMaterialVersion();assert.equal(sent,2);
+    p.onUnload();assert.equal(p._versionPending,null);
+    await p.retryMaterialVersionSave();assert.equal(sent,2);
   });
 }

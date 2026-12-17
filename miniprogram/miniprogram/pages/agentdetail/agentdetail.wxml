@@ -120,7 +120,7 @@
           </block>
         </scroll-view>
         <text wx:if="{{versionNotice}}" class="hint">{{versionNotice}}</text>
-        <button wx:if="{{versionPending}}" class="text-button" bindtap="retryMaterialVersionSave" disabled="{{versionBusy}}">用同一请求重试</button>
+        <button wx:if="{{versionPending}}" class="text-button" bindtap="retryMaterialVersionSave" disabled="{{versionBusy || !versionCanSave}}">用同一请求重试</button>
       </view>
     </view>
 

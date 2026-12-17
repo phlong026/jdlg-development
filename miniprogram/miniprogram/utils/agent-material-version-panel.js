@@ -61,9 +61,10 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
       versionHasOlder:!!page._versionCursor && page._versionCursor!==prior,versionNotice:''});
   };
   const submit = async page => {
-    const command = page._versionPending;
-    if (!command || !enabled || !page.current() || !page.data.versionCanSave || page.data.versionBusy) return;
-    const epoch = page._versionEpoch, cv = page._conversationID;
+    const pending = page._versionPending;
+    if (!pending || !enabled || !page.current() || !page.data.versionCanSave || page.data.versionBusy
+      || pending.conversation !== page._conversationID || !page.sameAccount(pending.actor)) return;
+    const command=pending.command, epoch=page._versionEpoch, cv=page._conversationID;
     page.setData({versionBusy:true,versionNotice:'正在确认是否保存成功…'});
     try {
       const saved = await api.saveMaterialVersion(cv,command);
@@ -101,7 +102,7 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
     if (!ok || !active(page,epoch,cv) || !page.data.versionCanSave) return;
     const body={save:true,request_id:requestID(),base_version:base};
     if (base) body.changes=changes; else body.slots=slots;
-    page._versionPending=body;
+    page._versionPending={command:body,actor:page._identity,conversation:cv};
     await submit(page);
   };
   return {
@@ -109,17 +110,24 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
       if (!enabled || !this.current() || !this._conversationID || this._versionProbed) return;
       this._versionProbed=true; this._versionEpoch=(this._versionEpoch||0)+1;
       const epoch=this._versionEpoch,cv=this._conversationID;
+      if (this._versionPending && (this._versionPending.conversation!==cv || !this.sameAccount(this._versionPending.actor))) {
+        this._versionPending=null; this.setData({versionPending:false});
+      }
       try { const data=await api.listMaterialVersions(cv); if (active(this,epoch,cv)) receive(this,data,false); }
       catch (_) { if (active(this,epoch,cv)) this.setData({versionEnabled:false,versionCanSave:false}); }
     },
     resetMaterialVersions() {
       if (!enabled) return;
-      this._versionEpoch=(this._versionEpoch||0)+1;this._versionProbed=false;this._versionPending=null;this._versionCursor='';
-      this.setData({...initial});
+      this._versionEpoch=(this._versionEpoch||0)+1;this._versionProbed=false;this._versionCursor='';
+      // A short background/resume on this same page may keep the exact
+      // idempotency command, but never saves it to disk or sends on resume.
+      const held=this._versionPending;
+      if (!held || this._destroyed || this._conversationID!==held.conversation || !this.sameAccount(held.actor)) this._versionPending=null;
+      this.setData({...initial,versionPending:!!this._versionPending});
     },
     openMaterialVersions() {
       if (!enabled || !this.current() || !this.data.versionEnabled) return;
-      this.setData({versionOpen:true});
+      this.setData({versionOpen:true,...(this._versionPending ? {versionNotice:"上次保存尚待确认。可用同一请求手动确认，不会再次创建版本。"}:{})});
     },
     closeMaterialVersions() {
       if (!enabled || this.data.versionBusy) return;

@@ -70,3 +70,14 @@ test('replaced account and dismissed lifecycle drop late data and do not auto-sa
  p._allowed=false;p.resetMaterialVersions();finish({version:7});await read;
  assert.equal(opened,0);assert.equal(p.data.versionOpen,false);assert.equal(p.data.versionRows.length,0);
 });
+test('same page and same actor can manually retry after background; no automatic request or cross-conversation reuse',async()=>{
+ const commands=[];
+ const p=page({listMaterialVersions:async()=>({can_save:true,versions:[]}),
+   saveMaterialVersion:async(_,cmd)=>{commands.push(cmd);throw Error('unknown');}},{enabled:true});
+ await p.probeMaterialVersions();await p.saveReviewedMaterialVersion();assert.equal(commands.length,1);
+ p.resetMaterialVersions();await p.probeMaterialVersions();p.openMaterialVersions();
+ assert.equal(commands.length,1);assert.equal(p.data.versionPending,true);assert.match(p.data.versionNotice,/手动确认/);
+ await p.retryMaterialVersionSave();assert.deepEqual(commands,[commands[0],commands[0]]);
+ p.resetMaterialVersions();p._conversationID='conv_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';await p.probeMaterialVersions();p.openMaterialVersions();
+ await p.retryMaterialVersionSave();assert.equal(commands.length,2);assert.equal(p.data.versionPending,false);
+});
