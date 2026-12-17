@@ -83,6 +83,7 @@ type MyContentStat struct {
 // MyVisitorDetail is the drill-down payload of one visitor: 页头（身份+意向+累计）
 // 与逐次明细一次返回，小程序访问详情页一次拉取即可渲染。
 type MyVisitorDetail struct {
+	EventsTruncated            bool                        `json:"events_truncated,omitempty"`
 	ProjectActivities          []MyProjectCustomerActivity `json:"project_activities"`
 	ProjectActivitiesTruncated bool                        `json:"project_activities_truncated,omitempty"`
 	ShareWindow                *MyShareWindow              `json:"share_window,omitempty"`
@@ -481,11 +482,13 @@ func sharesByID(shares []Share) map[string]Share {
 // 不建条目、不计 session/素材/分享，heartbeats 只属于窗口内已建立的访问。
 func (s *Service) myVisitorAggregates(ctx context.Context, scope Scope, actor int64, f Filter) (myVisitorAggregates, []Share, error) {
 	out := myVisitorAggregates{visitors: map[string]*myVisitorAccumulator{}}
-	events, shares, window, _, err := s.myShareEventScan(ctx, scope, actor, f)
+	events, shares, window, truncated, err := s.myShareEventScan(ctx, scope, actor, f)
 	if err != nil {
 		return out, nil, err
 	}
-	return foldMyVisitorAggregates(events, shares, window, f), shares, nil
+	out = foldMyVisitorAggregates(events, shares, window, f)
+	out.eventsTruncated = truncated
+	return out, shares, nil
 }
 
 // foldMyVisitorAggregates lets callers reuse one authorized event scan for
@@ -620,9 +623,10 @@ func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, window *
 
 // myVisitorAggregates 是一次窗口聚合的结果：按访客的累计器 + 本次涉及的分享。
 type myVisitorAggregates struct {
-	window   *MyShareWindow
-	visitors map[string]*myVisitorAccumulator
-	shares   []Share
+	eventsTruncated bool
+	window          *MyShareWindow
+	visitors        map[string]*myVisitorAccumulator
+	shares          []Share
 }
 
 // myIntentFacts 是链路内意向计算的输入。规则按 f.Owner 收敛后的归属解析；
@@ -878,7 +882,7 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 		ruleShareFilter.CreatedWindow = true
 		ruleShareFilter.Start, ruleShareFilter.End = f.Start, f.End
 	}
-	ruleEvents, ruleShares, ruleWindow, _, err := s.myShareEventScanForWindow(ctx, scope, actor, ruleFilter, ruleShareFilter)
+	ruleEvents, ruleShares, ruleWindow, ruleTruncated, err := s.myShareEventScanForWindow(ctx, scope, actor, ruleFilter, ruleShareFilter)
 	if err != nil {
 		return out, err
 	}
@@ -892,6 +896,7 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 			includeProjectCustomers(dispAgg.visitors, projectActivities)
 		}
 		out.ShareWindow = dispAgg.window
+		out.EventsTruncated = dispAgg.eventsTruncated || ruleTruncated
 		out.ProjectActivitiesTruncated = projectTruncated
 		keys := make([]string, 0, len(dispAgg.visitors))
 		facts := make([]factView, 0, len(dispAgg.visitors))
@@ -1006,7 +1011,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		return out, e
 	}
 	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner, ShareCursor: f.ShareCursor}
-	events, shares, window, _, err := s.myShareEventScan(ctx, scope, actor, f)
+	events, shares, window, truncated, err := s.myShareEventScan(ctx, scope, actor, f)
 	if err != nil {
 		return out, err
 	}
@@ -1017,7 +1022,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		ruleShareFilter.CreatedWindow = true
 		ruleShareFilter.Start, ruleShareFilter.End = f.Start, f.End
 	}
-	ruleEvents, ruleShares, ruleWindow, _, err := s.myShareEventScanForWindow(ctx, scope, actor, ruleFilter, ruleShareFilter)
+	ruleEvents, ruleShares, ruleWindow, ruleTruncated, err := s.myShareEventScanForWindow(ctx, scope, actor, ruleFilter, ruleShareFilter)
 	if err != nil {
 		return out, err
 	}
@@ -1031,6 +1036,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 			includeProjectCustomers(dispAgg.visitors, projectActivities)
 		}
 		out.ShareWindow = dispAgg.window
+		out.EventsTruncated = truncated || ruleTruncated
 		out.ProjectActivities = projectActivities[f.Visitor]
 		out.ProjectActivitiesTruncated = projectTruncated
 		a, ok := dispAgg.visitors[f.Visitor]
@@ -1143,12 +1149,13 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 	if f.MaterialKind != "" {
 		shareFilter.Route, shareFilter.Content, shareFilter.ContentVersion = "", "", 0
 	}
-	events, shares, window, _, err := s.myShareEventScanForWindow(ctx, scope, actor, f, shareFilter)
+	events, shares, window, truncated, err := s.myShareEventScanForWindow(ctx, scope, actor, f, shareFilter)
 	if err != nil {
 		return out, err
 	}
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
 		out.ShareWindow = window
+		out.EventsTruncated = truncated
 		byID := sharesByID(shares)
 		type contentAcc struct {
 			visitors       map[string]bool

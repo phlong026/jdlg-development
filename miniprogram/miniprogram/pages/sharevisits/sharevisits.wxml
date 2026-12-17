@@ -6,6 +6,8 @@
   <view wx:elif="{{authorizationLoading}}" class="state" role="status">正在确认工作台授权…</view>
   <view wx:elif="{{!authorization.allowed}}" class="state"><text>{{authorization.title || '设计师工作台暂不可用'}}</text><text class="workbench-authorization-message">{{authorizationError || authorization.message || '请联系平台管理员开通工作台授权。'}}</text><button class="primary" bindtap="retryAuthorization">重新检查授权</button></view>
   <block wx:else>
+   <view wx:if="{{visitEnvironmentNote}}" class="feed-window-note">{{visitEnvironmentNote}}</view>
+   <view wx:if="{{activeTab !== 'shares' && eventsTruncated}}" class="feed-window-note" role="status">已达统计上限，仅显示部分近期数据，请缩小时间范围核对。</view>
   <view class="workbench-authorization-line">{{authorization.organization_name}} · 有效期至 {{authorization.expires_text}}</view>
   <view wx:if="{{!collectionID && !(activeTab === 'customers' && contentFilter)}}" class="top-tabs" role="tablist">
    <view class="top-tab {{activeTab === 'customers' ? 'active' : ''}}" data-tab="customers" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'customers'}}">客户查看<view class="customer-view-menu" catchtap="chooseCustomerView" role="button" aria-label="切换客户查看方式"><view class="down-icon"><mini-icon name="chevron-left" size="26rpx" color="#a87943" /></view></view></view>
