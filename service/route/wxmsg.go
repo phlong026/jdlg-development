@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -118,8 +119,8 @@ func extractOuterFieldsWithQuery(b []byte, query url.Values) (*xpayOuterFields, 
 //
 // 不需要 token 验证（来源是微信，验签靠 signature + AES 解密）。
 //
-// 响应：始终返回 {"errcode":0,"errmsg":"ok"}（HTTP 200），微信侧据此判断是否需要重试。
-// 任何业务处理错误都只写日志，不外泄给微信，避免触发 15 次重试。
+// 仅支付通知沿用原响应：始终返回 {"errcode":0,"errmsg":"ok"}（HTTP 200），微信侧据此判断是否需要重试。
+// 支付处理错误仍只写日志；已验签的头像回调在落库失败时应请求重试。
 func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPayDeps) {
 	// GET /wxmsg/push —— 微信消息推送 URL 验证（仅在 mp 后台「提交」配置时触发一次）。
 	//
@@ -156,7 +157,22 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 			c.JSON(http.StatusOK, gin.H{"errcode": 0, "errmsg": "ok"})
 			return
 		}
-		event, outTradeNo, openID, processErr := handleXPayPush(body, c.Request.URL.Query(), cfg, deps)
+		event, outTradeNo, openID, processErr := handleXPayPush(c.Request.Context(), body, c.Request.URL.Query(), cfg, deps)
+		if event == wechatAvatarReviewEvent && deps.ReceiveAvatarReview != nil {
+			if processErr != nil {
+				log.Printf("[WXMsg] avatar review unavailable error_type=%T", processErr)
+				c.JSON(http.StatusServiceUnavailable, gin.H{"ErrCode": 1, "ErrMsg": "notification not processed"})
+				return
+			}
+			c.String(http.StatusOK, "success")
+			return
+		}
+		// Until the envelope is verified, no event can be trusted. An
+		// avatar-only endpoint never acknowledges an unauthenticated body.
+		if !cfg.VirtualPay.Enabled && deps.ReceiveAvatarReview != nil && event == "" && processErr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"ErrCode": 1, "ErrMsg": "invalid request"})
+			return
+		}
 		if processErr != nil {
 			log.Printf("[WXMsg] handle err: event=%s outTradeNo=%s openid=%s err=%v",
 				event, outTradeNo, openID, processErr)
@@ -172,8 +188,8 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 // 返回 (event, outTradeNo, openID, err)：
 //   - 任意校验失败时 err 非空，但 event/outTradeNo/openID 仍尽力填，便于日志定位
 //   - 幂等命中（重复推送）返回 nil 错误，调用方按"已 ack"对待
-func handleXPayPush(rawBody []byte, query url.Values, cfg *config.Config, deps VirtualPayDeps) (event, outTradeNo, openID string, err error) {
-	if !cfg.VirtualPay.Enabled {
+func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *config.Config, deps VirtualPayDeps) (event, outTradeNo, openID string, err error) {
+	if !cfg.VirtualPay.Enabled && deps.ReceiveAvatarReview == nil {
 		return "", "", "", errors.New("virtualpay not enabled")
 	}
 
@@ -207,6 +223,17 @@ func handleXPayPush(rawBody []byte, query url.Values, cfg *config.Config, deps V
 	openID = inner.OpenID
 	if event == "" {
 		return "", outTradeNo, openID, errors.New("push missing Event")
+	}
+
+	// Signed avatar verdicts are not payments. Keep them out of both
+	// payment dispatch and its permanent message log.
+	if event == wechatAvatarReviewEvent && deps.ReceiveAvatarReview != nil {
+		mediaCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		return event, "", "", deps.ReceiveAvatarReview(mediaCtx, plain)
+	}
+	if !cfg.VirtualPay.Enabled {
+		return event, "", "", errors.New("virtualpay not enabled")
 	}
 
 	// 4. 业务分发（先 dispatch 再写日志，保证 dispatch 失败时下次推送能再次触发）

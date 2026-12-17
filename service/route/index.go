@@ -181,8 +181,10 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		wechatCoinCalibrationModel := model.NewWechatCoinCalibrationModel(component.GetDB())
 		pricingConfigModel := model.NewPricingConfigModel(component.GetDB())
 		wechatOrderEvidenceModel := model.NewWechatOrderEvidenceModel(component.GetDB())
+		avatarReviewer := newProfileAvatarReviewer(cfg, userDBModel.DB, component.GetRedis())
 		virtualPayDeps := VirtualPayDeps{
 			UserDBModel:                userDBModel,
+			ReceiveAvatarReview:        avatarReviewer.receive,
 			UserOrderModel:             userOrderModel,
 			UserModel:                  userModel,
 			StoneRecordModel:           stoneRecordModel,
@@ -215,7 +217,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterInspirationRoutes(miniprogram, inspirationModel)
 		RegisterFavoriteRoutes(miniprogram, codeSessionModel, userFavoriteModel, templateLikeModel, templateModel, inspirationModel, aiToolModel, userProfileModel, userDBModel, trackingService)
 		// 用户信息修改接口
-		RegisterUserProfileRoutes(miniprogram, codeSessionModel, userDBModel, userProfileModel)
+		RegisterUserProfileRoutes(miniprogram, codeSessionModel, userDBModel, userProfileModel, avatarReviewer)
 		// 充值配置接口（公开接口）
 		RegisterRechargeConfigRoutes(miniprogram, rechargeConfigModel, membershipPlanModel, pricingConfigModel, cfg)
 		RegisterMembershipRoutes(miniprogram, codeSessionModel, membershipPlanModel, userMembershipModel, userOrderModel)

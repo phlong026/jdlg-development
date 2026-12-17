@@ -57,6 +57,18 @@ jobs:
           WORKBENCH_AUTH_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_workbench_test?parseTime=true'
         run: go test -race -count=1 -v ./model -run 'TestWorkbenchAuthorization'
 
+      - name: Require avatar review MySQL and signed callback regressions
+        env:
+          JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_avatar_test?parseTime=true'
+        run: |
+          set -eo pipefail
+          log="$RUNNER_TEMP/avatar-review.log"
+          go test -race -count=1 -v ./model ./route -run '^TestProfileAvatarReview' | tee "$log"
+          if grep -q -- '--- SKIP: TestProfileAvatarReview' "$log"; then exit 1; fi
+          for test in OnlyLatestApprovalChangesAvatar RejectTimeoutAndRetry ConcurrentIdenticalSubmissionHasOneOwner ApprovalRollsBackWhenProfileWriteFails ProviderRoundTripWithEarlyCallback SignedCallbackWithPaymentsDisabled CallbackDoesNotChangePaymentAcknowledgements; do
+            grep -Fq -- "--- PASS: TestProfileAvatarReview${test} (" "$log" || exit 1
+          done
+
   tracking-backend:
     name: Tracking backend tests and race checks
     runs-on: ubuntu-24.04
