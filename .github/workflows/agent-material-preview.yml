@@ -70,7 +70,7 @@ jobs:
           export AGENT_PREVIEW_TEST_FONT="$(find /usr/share/fonts -iname 'wqy-zenhei.ttc' -print -quit)"
           test -f "$AGENT_PREVIEW_TEST_FONT"
           go test -count=1 -v ./agent ./route -run '^TestAgentMaterial' | tee "$RUNNER_TEMP/preview.log"
-          for test in PreviewBoundToCheck PreviewRealPDF PreviewRoute; do
+          for test in PreviewBoundToCheck PreviewRealPDF PreviewFontFeedback PreviewRoute; do
             grep -F -- "--- PASS: TestAgentMaterial${test} " "$RUNNER_TEMP/preview.log"
           done
       - name: Validate explicit confirmation and stale callbacks in both checked-in clients

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -210,11 +211,15 @@ func (s *MaterialChecker) Preview(ctx context.Context, uid int64, conversation s
 		return nil, model.ErrAgentRunInvalid
 	}
 	pdf, err := s.preview.render(ctx, dir, manifest)
-	if err != nil || ctx.Err() != nil {
+	var issue *component.MaterialPreviewTextError
+	if ctx.Err() != nil || (err != nil && !errors.As(err, &issue)) {
 		return nil, ErrQueryUnavailable
 	}
 	if _, err := current(); err != nil {
 		return nil, err
+	}
+	if issue != nil {
+		return nil, issue
 	}
 	return pdf, nil
 }
