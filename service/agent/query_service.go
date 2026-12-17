@@ -110,7 +110,8 @@ func queryRun(record model.AgentQueryRun, userID int64) (QueryRunView, error) {
 	}
 	code, message := queryError(record.ErrorCode)
 	retryable := false
-	if record.Status == model.AgentRunStatusFailed && !record.UsageUnknown {
+	preflight := record.CurrentStage == "read_files" || record.CurrentStage == "understand_requirements"
+	if preflight && record.Status == model.AgentRunStatusFailed && !record.CancelRequested && !record.UsageUnknown {
 		switch code {
 		case "rate_limited", "files_unavailable":
 			retryable = true
@@ -122,7 +123,7 @@ func queryRun(record model.AgentQueryRun, userID int64) (QueryRunView, error) {
 	intent, _ := model.ParseAgentIntentRecord(record.DesignBriefJSON)
 	// A failed execution may already own paid results. Never encourage a
 	// fresh run as a substitute for reconciling that original order.
-	if intent != nil && intent.Decision == "execute" {
+	if record.DesignBriefJSON != "" && (intent == nil || intent.Decision == "execute") {
 		retryable = false
 	}
 	return QueryRunView{ConversationID: record.ConversationNo, TaskNo: record.TaskNo, Title: record.Title, ModelCode: record.ModelCode, Status: record.Status, CurrentStage: record.CurrentStage, CancelRequested: record.CancelRequested, ErrorCode: code, ErrorMessage: message, Retryable: retryable, Intent: intent, Usage: QueryUsageView{InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, Unknown: record.UsageUnknown}, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
@@ -241,6 +242,11 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 	if len(record.Messages) != 2 || len(record.Attachments) != len(record.Request.AttachmentIDs) || len(record.Attachments) > ResponsesMaxAttachments || len(record.Steps) > 16 || len(record.Artifacts) > 9 {
 		return RunSnapshotView{}, ErrQueryUnavailable
 	}
+	// Some legacy runs have no intent record. A paid child, approved
+	// request or generated result still rules out a resubmit shortcut.
+	if record.Request.ImageApproval != nil || len(record.Artifacts) > 0 {
+		result.Retryable = false
+	}
 	roles := map[string]bool{}
 	for _, message := range record.Messages {
 		if message.TaskNo != no || roles[message.Role] {
@@ -282,6 +288,9 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 		if err != nil {
 			return RunSnapshotView{}, err
 		}
+		if step.ToolName != "" || step.ChildTaskNo != "" || strings.HasPrefix(step.StepCode, "generate_image_") {
+			result.Retryable = false
+		}
 		result.Steps = append(result.Steps, value)
 	}
 	sort.SliceStable(result.Steps, func(i, j int) bool { return result.Steps[i].StepOrder < result.Steps[j].StepOrder })
@@ -319,7 +328,9 @@ func (s *QueryService) conversationView(ctx context.Context, userID int64, item 
 	if item.ID <= 0 || !runConversationID.MatchString(item.ConversationNo) || !queryText(item.Title, 1024) || (item.Status != "active" && item.Status != "archived") || !runTaskID.MatchString(item.LastRunTaskNo) || !queryRunStatus(item.LastRunStatus) {
 		return ConversationListView{}, ErrQueryUnavailable
 	}
-	result := ConversationListView{ConversationID: item.ConversationNo, Title: item.Title, Status: item.Status, LastRunTaskNo: item.LastRunTaskNo, LastRunStatus: item.LastRunStatus, LastMessageAt: item.LastMessageAt, CreatedAt: item.CreatedAt}
+	result := ConversationListView{ConversationID: item.ConversationNo, Title: item.Title, Status: item.Status, LastRunTaskNo: item.LastRunTaskNo, LastRunStatus: item.LastRunStatus,
+		ImageConfirmationPending: item.Status == "active" && item.LastRunStatus == model.AgentRunStatusRetryWaiting && item.ImageConfirmationPending,
+		LastMessageAt:            item.LastMessageAt, CreatedAt: item.CreatedAt}
 	if item.CoverArtifact != nil {
 		value, err := s.artifact(ctx, userID, item.ID, 0, *item.CoverArtifact)
 		if err != nil {

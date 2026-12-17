@@ -38,9 +38,22 @@ func TestAgentImageApprovalMySQLConsentExpiryCancellationAndPriceFence(t *testin
 		}
 		return wait, intent
 	}
+	checkHistory := func(no string, pending bool) {
+		t.Helper()
+		history := NewAgentQueryModel(db)
+		list, err := history.ListOwnedConversations(ctx, 1, "", 1)
+		if err != nil || len(list.Items) != 1 || list.Items[0].LastRunTaskNo != no || list.Items[0].ImageConfirmationPending != pending {
+			t.Fatalf("list confirmation pending=%v err=%v", pending, err)
+		}
+		detail, err := history.OwnedConversationDetail(ctx, 1, list.Items[0].ConversationNo, "", 1)
+		if err != nil || detail.Conversation.ImageConfirmationPending != pending {
+			t.Fatalf("detail confirmation pending=%v err=%v", pending, err)
+		}
+	}
 	t.Run("cancel_or_expire", func(t *testing.T) {
 		for _, cancel := range []bool{true, false} {
 			row, intent := quoteRun()
+			checkHistory(row.Run.TaskNo, true)
 			if cancel {
 				if _, err := runs.Cancel(ctx, 1, row.Run.TaskNo); err != nil {
 					t.Fatal(err)
@@ -51,6 +64,7 @@ func TestAgentImageApprovalMySQLConsentExpiryCancellationAndPriceFence(t *testin
 			if _, err := runs.ConfirmImages(ctx, 1, row.Run.TaskNo, *intent.ImageQuote); !errors.Is(err, ErrAgentImageConfirmation) {
 				t.Fatal("accepted stale quote", err)
 			}
+			checkHistory(row.Run.TaskNo, false)
 			claim := agentRunFixtureClaim(t, runs)
 			final := AgentRunStatusFailed
 			if cancel {
@@ -91,6 +105,7 @@ func TestAgentImageApprovalMySQLConsentExpiryCancellationAndPriceFence(t *testin
 		t.Fatal("approval is one-shot and must not debit", success)
 	}
 	claim := agentRunFixtureClaim(t, runs)
+	checkHistory(row.Run.TaskNo, false)
 	guard := agentDrawFixtureStep(t, db, AIDrawAgentGuard{RunID: row.Run.ID, ConversationID: row.Run.ConversationID, LeaseOwner: claim.Run.LeaseOwner}, 1)
 	mustExec("UPDATE agent_runs SET status='executing_tool' WHERE id=?", row.Run.ID)
 	create := func() error {

@@ -376,7 +376,7 @@ func runProcessorMessage(code string) string {
 	case model.AgentImageConfirmationRequired:
 		return "请确认绘图张数与费用，15 分钟内未确认将结束本次任务。"
 	case "image_confirmation_expired":
-		return "绘图确认已过期或费用发生变化，未继续出图。请核对原任务后再提交。"
+		return "绘图确认失效，已停止新增绘图。请先核对原任务、已有成果和扣费记录。"
 	case "":
 		return ""
 	case "intent_invalid":

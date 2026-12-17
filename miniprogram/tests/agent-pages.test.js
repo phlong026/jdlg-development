@@ -350,6 +350,21 @@ for (const extension of ['ts', 'js']) {
 }
 
 for (const ext of ['ts', 'js']) {
+  test('history distinguishes a pending quote from a retry without exposing the quote ' + ext, async () => {
+    const list = harness('agenthistory', ext, { listConversations: async () => ({ items: [
+      { ...row(1), last_run_status: 'retry_waiting', image_confirmation_pending: true },
+      { ...row(2), last_run_status: 'retry_waiting' }, { ...row(3), image_confirmation_pending: true },
+    ], next_cursor: '' }) });
+    list.page.onLoad(); await tick();
+    assert.deepEqual(plain(list.page.data.items.map(x => x.status_label)), ['待确认绘图', '稍后继续', '已完成']);
+    const pending = snapshot(1, { status: 'retry_waiting', error_code: 'image_confirmation_required',
+      intent: { ...intent(), image_quote: { quote_id: 'a'.repeat(64), count: 1, unit_stones: 2 } } });
+    const h = harness('agentdetail', ext, { getConversation: async () => ({ runs: [pending] }) });
+    await ready(h, pending); h.page.openRunHistory(); await tick();
+    assert.equal(h.page.data.historyRuns[0].status_label, '待确认绘图');
+    assert.equal(JSON.stringify(h.page.data.historyRuns).includes('quote_id'), false);
+  });
+
   test('image confirmation is explicit and bound to the pending task ' + ext, async () => {
     const quote = { quote_id: 'a'.repeat(64), count: 2, unit_stones: 7 };
     const pending = snapshot(1, { status: 'retry_waiting', error_code: 'image_confirmation_required',
