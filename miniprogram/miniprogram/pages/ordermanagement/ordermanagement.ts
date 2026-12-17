@@ -1,5 +1,6 @@
 // pages/ordermanagement/ordermanagement.ts
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
+import { contentModerationMessage } from '../../utils/content-moderation-message';
 import { requestVirtualPay } from '../../utils/virtualpay';
 import {
   generateDeviceFingerprint,
@@ -475,7 +476,7 @@ Page({
                 reject(new Error(d.msg || '评价失败'));
               }
             } else {
-              reject(new Error(`请求失败: ${res.statusCode}`));
+              reject(new Error(contentModerationMessage(res.statusCode) || `请求失败: ${res.statusCode}`));
             }
           },
           fail: reject,

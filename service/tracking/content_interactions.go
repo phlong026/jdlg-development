@@ -206,6 +206,19 @@ func (s *Service) addContentComment(ctx context.Context, resolve contentInteract
 	if count := utf8.RuneCountInString(text); count < 1 || count > 500 {
 		return out, fail(400, "评论需为1至500个字")
 	}
+	if s.ModerateComment != nil {
+		// Run the network check outside the storage transaction. Resolve the
+		// target again before saving in case its access changed during review.
+		if err := s.readTransaction(ctx, func(r Repository) error {
+			_, _, err := resolve(r)
+			return err
+		}); err != nil {
+			return out, err
+		}
+		if err := s.ModerateComment(ctx, actor, text); err != nil {
+			return out, err
+		}
+	}
 	err := s.transaction(ctx, func(r Repository) error {
 		content, target, err := resolve(r)
 		if err != nil {

@@ -2,23 +2,37 @@ package function
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"sync"
+	"net/url"
 	"time"
 )
 
-// accessTokenCache 内存缓存 access_token，避免频繁请求微信
-var accessTokenCache struct {
-	mu       sync.Mutex
+const wechatTokenTimeout = 10 * time.Second
+
+type wechatTokenCache struct {
+	gate     chan struct{}
+	endpoint string
+	client   *http.Client
 	token    string
 	expireAt time.Time
 	appID    string
+	secret   [sha256.Size]byte
 }
 
-// WechatTokenResponse 微信 token 接口响应
+func newWechatTokenCache(endpoint string, client *http.Client) *wechatTokenCache {
+	return &wechatTokenCache{gate: make(chan struct{}, 1), endpoint: endpoint, client: client}
+}
+
+// All mini-program callers share a token so a concurrent refresh cannot retire it.
+var accessTokenCache = newWechatTokenCache("https://api.weixin.qq.com/cgi-bin/token", &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+})
+
 type WechatTokenResponse struct {
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int    `json:"expires_in"`
@@ -26,55 +40,89 @@ type WechatTokenResponse struct {
 	ErrMsg      string `json:"errmsg"`
 }
 
-// GetAccessToken 获取小程序 access_token（带缓存，提前 5 分钟刷新）
+// GetAccessToken 获取小程序 access_token（带缓存，提前 5 分钟刷新）。
 func GetAccessToken(appID, appSecret string) (string, error) {
+	return GetAccessTokenContext(context.Background(), appID, appSecret)
+}
+
+func GetAccessTokenContext(ctx context.Context, appID, appSecret string) (string, error) {
+	return accessTokenCache.get(ctx, appID, appSecret)
+}
+
+func (cache *wechatTokenCache) get(ctx context.Context, appID, appSecret string) (string, error) {
 	if appID == "" || appSecret == "" {
 		return "", fmt.Errorf("微信 AppID 或 AppSecret 未配置")
 	}
-	accessTokenCache.mu.Lock()
-	defer accessTokenCache.mu.Unlock()
-	now := time.Now()
-	if accessTokenCache.appID == appID && accessTokenCache.token != "" && accessTokenCache.expireAt.After(now.Add(5*time.Minute)) {
-		return accessTokenCache.token, nil
+	ctx, cancel := context.WithTimeout(ctx, wechatTokenTimeout)
+	defer cancel()
+	select {
+	case cache.gate <- struct{}{}:
+		defer func() { <-cache.gate }()
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
-	url := fmt.Sprintf("https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid=%s&secret=%s", appID, appSecret)
-	resp, err := http.Get(url)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+
+	fingerprint := sha256.Sum256([]byte(appSecret))
+	if cache.appID == appID && cache.secret == fingerprint && cache.token != "" && cache.expireAt.After(time.Now().Add(5*time.Minute)) {
+		return cache.token, nil
+	}
+	params := url.Values{"grant_type": {"client_credential"}, "appid": {appID}, "secret": {appSecret}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cache.endpoint+"?"+params.Encode(), nil)
+	if err != nil {
+		return "", fmt.Errorf("微信 token 请求无法构造")
+	}
+	resp, err := cache.client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("微信 token 请求失败")
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("微信 token HTTP 状态 %d", resp.StatusCode)
 	}
+	const maxTokenResponse = 64 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponse+1))
+	if err != nil || len(body) > maxTokenResponse {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("微信 token 响应无法读取")
+	}
+
 	var result WechatTokenResponse
 	if err := json.Unmarshal(body, &result); err != nil {
-		return "", err
+		return "", fmt.Errorf("微信 token 响应无效")
 	}
 	if result.ErrCode != 0 {
-		return "", fmt.Errorf("wechat token api error: %d, %s", result.ErrCode, result.ErrMsg)
+		return "", fmt.Errorf("微信 token 接口错误 %d", result.ErrCode)
 	}
 	if result.AccessToken == "" {
-		return "", fmt.Errorf("wechat token 为空")
+		return "", fmt.Errorf("微信 token 为空")
 	}
 	expiresIn := result.ExpiresIn
 	if expiresIn <= 0 {
 		expiresIn = 7200
 	}
-	accessTokenCache.token = result.AccessToken
-	accessTokenCache.expireAt = now.Add(time.Duration(expiresIn) * time.Second)
-	accessTokenCache.appID = appID
+	cache.token = result.AccessToken
+	cache.expireAt = time.Now().Add(time.Duration(expiresIn) * time.Second)
+	cache.appID = appID
+	cache.secret = fingerprint
 	return result.AccessToken, nil
 }
 
 // GetWxacodeUnlimitRequest 生成小程序码请求体（与官方 getUnlimitedQRCode 文档一致）
 // 文档：https://developers.weixin.qq.com/miniprogram/dev/OpenApiDoc/qrcode-link/qr-code/getUnlimitedQRCode.html
 type GetWxacodeUnlimitRequest struct {
-	Scene     string `json:"scene"`                // 必填，最大 32 个可见字符，只支持数字、大小写英文及 !#$&'()*+,/:;=?@-._~
-	Page      string `json:"page,omitempty"`      // 可选，默认主页，根路径前不要加 /
-	CheckPath *bool  `json:"check_path,omitempty"` // 可选，默认 true，为 true 时 page 必须是已发布小程序存在的页面
+	Scene      string `json:"scene"`                 // 必填，最大 32 个可见字符，只支持数字、大小写英文及 !#$&'()*+,/:;=?@-._~
+	Page       string `json:"page,omitempty"`        // 可选，默认主页，根路径前不要加 /
+	CheckPath  *bool  `json:"check_path,omitempty"`  // 可选，默认 true，为 true 时 page 必须是已发布小程序存在的页面
 	EnvVersion string `json:"env_version,omitempty"` // 可选，release / trial / develop，默认 release
-	Width    int    `json:"width,omitempty"`      // 可选，默认 430，最小 280，最大 1280
+	Width      int    `json:"width,omitempty"`       // 可选，默认 430，最小 280，最大 1280
 }
 
 // GetWxacodeUnlimit 生成小程序码（无数量限制）。成功返回图片二进制，失败返回错误。

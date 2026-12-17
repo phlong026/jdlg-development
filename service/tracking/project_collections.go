@@ -1162,9 +1162,15 @@ func (s *Service) publishProjectCollection(ctx context.Context, scope Scope, id 
 	if !validID(idempotencyKey) {
 		return out, fail(400, "缺少幂等标识")
 	}
-	err := s.transaction(ctx, func(r Repository) error {
-		requestID := hash(fmt.Sprintf("project-collection:publish:%d:%s:%s", scope.Actor, id, idempotencyKey))
-		tokenHash := hash(previewToken)
+	requestID := hash(fmt.Sprintf("project-collection:publish:%d:%s:%s", scope.Actor, id, idempotencyKey))
+	tokenHash := hash(previewToken)
+	type publicationPlan struct {
+		collection ProjectCollection
+		public     ProjectCollection
+		book       projectCollectionBook
+		replayed   bool
+	}
+	prepare := func(r Repository, plan *publicationPlan) error {
 		if requestRow, err := r.Get("project_collection_publication", requestID); err == nil {
 			var request projectCollectionPublication
 			if json.Unmarshal(requestRow.Payload, &request) != nil {
@@ -1189,6 +1195,7 @@ func (s *Service) publishProjectCollection(ctx context.Context, scope Scope, id 
 			}
 			out = stored.PublishedProjectCollection
 			out.Owner = stored.Owner
+			plan.replayed = true
 			if chapters {
 				out.Status = "published"
 			}
@@ -1242,6 +1249,36 @@ func (s *Service) publishProjectCollection(ctx context.Context, scope Scope, id 
 			}
 			collection.Cover = public.Cover
 		}
+		*plan = publicationPlan{collection: collection, public: public, book: book}
+		return nil
+	}
+	if s.ModeratePublication != nil {
+		var plan publicationPlan
+		err := s.readTransaction(ctx, func(r Repository) error { return prepare(r, &plan) })
+		if err != nil || plan.replayed {
+			return out, err
+		}
+		// Only collection-owned text is new. Work titles and bodies belong to
+		// their already published versions and are only referenced here.
+		lines := []string{plan.collection.Description}
+		for _, chapter := range plan.book.Chapters {
+			lines = append(lines, chapter.Title)
+		}
+		metadata := Content{
+			ID: id, Title: plan.collection.Title, Body: strings.Join(lines, "\n"), CreatorID: scope.Actor,
+			ContentOrigin: ContentOriginWorkbench,
+		}
+		if err = s.ModeratePublication(ctx, scope, metadata); err != nil {
+			return out, err
+		}
+	}
+	err := s.transaction(ctx, func(r Repository) error {
+		var plan publicationPlan
+		// Rebuild against the pinned chapter fingerprint and draft revision.
+		if err := prepare(r, &plan); err != nil || plan.replayed {
+			return err
+		}
+		collection, public, book := plan.collection, plan.public, plan.book
 		now := s.Now().UTC()
 		collection.Status = "published"
 		collection.Version++
@@ -1262,16 +1299,16 @@ func (s *Service) publishProjectCollection(ctx context.Context, scope Scope, id 
 		}
 		versionRow := record(projectCollectionVersionKind, projectCollectionVersionKey(collection.ID, collection.Version), collection.Owner, now, snapshot)
 		versionRow.Content = collection.ID
-		if err = r.Insert(versionRow); err != nil {
+		if err := r.Insert(versionRow); err != nil {
 			return err
 		}
-		if err = r.Put(projectCollectionRecord(projectCollectionKind, collection, now)); err != nil {
+		if err := r.Put(projectCollectionRecord(projectCollectionKind, collection, now)); err != nil {
 			return err
 		}
 		requestRow := record("project_collection_publication", requestID, collection.Owner, now, request)
 		requestRow.Content = collection.ID
 		requestRow.Visitor = projectCollectionActorKey(scope.Actor)
-		if err = r.Insert(requestRow); err != nil {
+		if err := r.Insert(requestRow); err != nil {
 			return err
 		}
 		return audit(r, collection.Owner, "publish_project_collection", scope.Actor, collection.ID, now, map[string]any{"version": collection.Version})

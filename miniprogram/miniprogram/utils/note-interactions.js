@@ -1,5 +1,6 @@
 'use strict';
 const api=require('./tracking/api');
+const {contentModerationMessage}=require('./content-moderation-message');
 
 const data={
  interactionAvailable:false,interactionLoading:false,interactionError:'',comments:[],commentCount:null,
@@ -142,7 +143,8 @@ const methods={
   }catch(error){
    if(requestID!==this._noteInteractionCommentID||!isCurrent(this,proof))return;
    if(proof.team&&(await teamAccessLost(this,proof,error)||!isCurrent(this,proof)))return;
-   this.setData({interactionError:'评论发布失败，请重试'});notifyFailure('评论发布失败，请重试');
+   const message=contentModerationMessage(errorStatus(error))||'评论发布失败，请重试';
+   this.setData({interactionError:message});notifyFailure(message);
   }finally{
    if(requestID===this._noteInteractionCommentID)this.setData({commentSubmitting:false});
   }

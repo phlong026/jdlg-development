@@ -93,6 +93,16 @@ func TestTeamNoteInteractionsFollowGrantAndStayPrivate(t *testing.T) {
 		return projectCollectionRouteData[contentCommentPresentation](t, request(http.MethodPost, route+"/comments", map[string]string{"text": body}, http.StatusOK))
 	}
 	scope = peer
+	svc.ModerateComment = func(_ context.Context, actor int64, text string) error {
+		if actor == outsider.Actor {
+			t.Fatal("unauthorized viewer reached comment moderation")
+		}
+		if text == "被挡评论" {
+			return &tracking.Error{Status: http.StatusUnprocessableEntity, Message: "内容含违规信息，请修改后重试"}
+		}
+		return nil
+	}
+	request(http.MethodPost, fixedPath+"/comments", map[string]string{"text": " 被挡评论 "}, http.StatusUnprocessableEntity)
 	if got := read(fixedPath); got.CommentCount != 0 || got.Comments == nil {
 		t.Fatalf("team initialized from public comments: %+v", got)
 	}
