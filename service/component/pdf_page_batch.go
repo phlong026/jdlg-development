@@ -95,7 +95,7 @@ func (r *GhostscriptPageRenderer) RenderPages(ctx context.Context, pdf []byte, p
 	return r.withInput(ctx, pdf, func(ctx context.Context, dir string) error {
 		input := filepath.Join(dir, "input.pdf")
 		const textPattern = "text-%03d.txt"
-		_, err := r.invoke(ctx, dir, "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=txtwrite", "-dTextFormat=1",
+		_, err := r.invoke(ctx, dir, "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=txtwrite", "-dUseCropBox", "-dTextFormat=1",
 			"-sPageList="+pdfPageList(sorted), "-sOutputFile="+textPattern, input)
 		if err != nil {
 			return err
@@ -103,7 +103,7 @@ func (r *GhostscriptPageRenderer) RenderPages(ctx context.Context, pdf []byte, p
 		pngFiles := make(map[int]string, len(sorted))
 		for index, group := range groups {
 			pattern := fmt.Sprintf("raster-%02d-%%03d.png", index)
-			_, err := r.invoke(ctx, dir, "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=png16m", "-r"+group.dpi,
+			_, err := r.invoke(ctx, dir, "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=png16m", "-dUseCropBox", "-r"+group.dpi,
 				"-sPageList="+pdfPageList(group.pages), "-sOutputFile="+pattern, input)
 			if err != nil {
 				return err

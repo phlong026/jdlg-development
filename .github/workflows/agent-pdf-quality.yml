@@ -6,11 +6,19 @@ name: Agent PDF rendering
     paths:
       - '.github/workflows/agent-pdf-quality.yml'
       - 'service/component/pdf_page*.go'
+      - 'service/agent/attachment_pdf_page*.go'
+      - 'service/agent/attachments.go'
+      - 'service/model/agent_attachment.go'
+      - 'service/route/agent_attachments.go'
   push:
     branches: [main]
     paths:
       - '.github/workflows/agent-pdf-quality.yml'
       - 'service/component/pdf_page*.go'
+      - 'service/agent/attachment_pdf_page*.go'
+      - 'service/agent/attachments.go'
+      - 'service/model/agent_attachment.go'
+      - 'service/route/agent_attachments.go'
   workflow_dispatch:
 
 permissions:
@@ -38,7 +46,7 @@ jobs:
       - name: Install and report Ghostscript and fallback fonts
         run: |
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y ghostscript fonts-urw-base35
+          sudo apt-get install --no-install-recommends -y ghostscript fonts-urw-base35 util-linux
           gs --version
       - name: Verify generated PDFs without user files
         working-directory: service
@@ -50,3 +58,5 @@ jobs:
           go test -count=1 -v ./component -run '^Test(AgentPDFBatch|PDFPage|PDFPostScript)' | tee "$RUNNER_TEMP/pdf-tests.log"
           grep -F -- '--- PASS: TestPDFPageBatchRealGhostscriptPreservesOriginalOrderAndText ' "$RUNNER_TEMP/pdf-tests.log"
           grep -F -- '--- PASS: TestPDFPageBatchRealGhostscriptTwentyPages ' "$RUNNER_TEMP/pdf-tests.log"
+          go test -count=1 -v ./agent -run '^TestPDFReferenceRealGhostscriptToImageResolver$' | tee "$RUNNER_TEMP/pdf-reference.log"
+          grep -F -- '--- PASS: TestPDFReferenceRealGhostscriptToImageResolver ' "$RUNNER_TEMP/pdf-reference.log"

@@ -579,3 +579,69 @@ for (const extension of ['ts', 'js']) {
     await h.dispose();
   });
 }
+
+for (const extension of ['ts', 'js']) {
+  test(extension + ': select PDF page 2 explicitly, then submit exactly one image and no PDF', async () => {
+    const h = harness({ extension, token: 'account-a' }); await h.mount();
+    await h.pick([h.addFile('原始图纸.pdf')]); const original = h.uploadSuccess(); await drain();
+    const event = { currentTarget: { dataset: { id: h.page.data.assistantAttachments[0].id } } };
+    const action = () => h.page.onAssistantPDFPage(event);
+    const requests = () => h.calls.requests.filter(r => r.options.method === 'POST' && r.path.startsWith(PREFIX + '/attachments/pdf-page'));
+    assert.equal(requests().length, 0);
+    h.wx.showModal = opts => opts.success({ confirm: false }); await action();
+    h.wx.showModal = opts => opts.success({ confirm: true, content: '0' }); await action();
+    assert.equal(requests().length, 0);
+    h.wx.showModal = opts => opts.success({ confirm: true, content: '2' }); const work = action(); await drain();
+    assert.equal(requests().length, 1);
+    const req = requests()[0];
+    const signed = JSON.parse(req.options.header.signature_body);
+    const selection = require('node:crypto').createHash('sha256').update(original.attachment_id + ':2:' + signed.client_request_id).digest('hex');
+    assert.equal(req.options.header.signature_path, PREFIX + '/attachments/pdf-page?selection=' + selection);
+    assert.equal(req.path, req.options.header.signature_path);
+    assert.match(signed.client_request_id, /^agent_/);
+    assert.deepEqual(signed, { attachment_id: original.attachment_id, page: 2, client_request_id: signed.client_request_id });
+    const image = { attachment_id: identifier('att', 88), file_name: '图纸第2页.png', mime_type: 'image/png', file_kind: 'image', file_size: 100, status: 'ready', preview_url: 'https://media.example/test-preview' };
+    h.reply(req, image); await work;
+    assert.equal(h.page.data.assistantAttachments.length, 1);
+    assert.equal(h.page.data.assistantAttachments[0].kind, 'image');
+    let preview;
+    h.wx.previewImage = options => { preview = options.current; };
+    h.page.onAssistantPreviewPDFPage(event); assert.equal(preview, image.preview_url);
+    assert.equal(h.createRequests().length, 0);
+    input(h, '请用这张参考图生图'); await submit(h);
+    assert.deepEqual(clone(h.createRequests()[0].options.data.attachment_ids), [image.attachment_id]);
+    assert.doesNotMatch(JSON.stringify(pendingEntries(h)), /test-preview/);
+    h.acceptCreate(h.createRequests()[0]); await drain(); await h.dispose();
+  });
+
+  test(extension + ': PDF selection remains reversible after errors, cancellation and late replies', async () => {
+    const h = harness({ extension, token: 'account-a' }); await h.mount();
+    await h.pick([h.addFile('备用图纸.pdf')]); const original = h.uploadSuccess(); await drain();
+    const event = { currentTarget: { dataset: { id: h.page.data.assistantAttachments[0].id } } };
+    const action = () => h.page.onAssistantPDFPage(event);
+    const requests = () => h.calls.requests.filter(r => r.options.method === 'POST' && r.path.startsWith(PREFIX + '/attachments/pdf-page'));
+    h.wx.showModal = opts => opts.success({ confirm: true, content: '2' });
+    const failed = action(); await drain(); h.reply(requests()[0], {}, 503); await failed;
+    assert.equal(h.page.data.assistantAttachments[0].attachmentId, original.attachment_id);
+    const cancelled = action(); await drain();
+    assert.equal(requests()[0].options.data.client_request_id, requests()[1].options.data.client_request_id);
+    await action();
+    const output = { attachment_id: identifier('att', 70), file_name: '图纸第2页.png', mime_type: 'image/png', file_kind: 'image', file_size: 100, status: 'ready' };
+    h.reply(requests()[1], output); await cancelled;
+    assert.equal(h.page.data.assistantAttachments[0].attachmentId, original.attachment_id);
+    assert.equal(h.deleteRequests()[0].path, PREFIX + '/attachments/' + output.attachment_id);
+    const selected = action(); await drain(); h.reply(requests()[2], { ...output, attachment_id: identifier('att', 71) }); await selected;
+    await action();
+    input(h, '只发送原 PDF'); await submit(h);
+    assert.deepEqual(clone(h.createRequests()[0].options.data.attachment_ids), [original.attachment_id]);
+    h.acceptCreate(h.createRequests()[0]); await drain(); await h.dispose();
+  });
+}
+
+test('PDF picker and preview use the attachment slot and reserve the action label in both stylesheets', () => {
+  const source = ext => fs.readFileSync(path.join(root, 'pages/index/index.' + ext), 'utf8');
+  assert.match(source('wxml'), /item.pdfAction \? 'assistant-attachment-with-page'/);
+  assert.match(source('wxml'), /catchtap="onAssistantPDFPage" data-id="{{item.id}}"/);
+  assert.match(source('wxml'), /catchtap="onAssistantPreviewPDFPage" data-id="{{item.id}}"/);
+  for (const ext of ['scss', 'wxss']) assert.match(source(ext), /\.assistant-attachment-with-page\s*\{\s*max-width: 460rpx;/);
+});

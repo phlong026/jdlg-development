@@ -256,6 +256,8 @@ Page({
   appendAssistantAttachments(files: any[], fallbackKind: 'image' | 'file' = 'file') {
     return this._agentHome?.appendFiles(files, fallbackKind);
   },
+  onAssistantPreviewPDFPage(e: any) { return this._agentHome?.previewPDFPage(String(e?.currentTarget?.dataset?.id || '')); },
+  onAssistantPDFPage(e: any) { return this._agentHome?.selectPDFPage(String(e?.currentTarget?.dataset?.id || '')); },
   onAssistantRemoveAttachment(e: any) { return this._agentHome?.removeAttachment(String(e?.currentTarget?.dataset?.id || '')); },
   onAssistantRetryAttachment(e: any) { return this._agentHome?.retryAttachment(String(e?.currentTarget?.dataset?.id || '')); },
   onAssistantSubmit() { return this._agentHome?.submit(); },

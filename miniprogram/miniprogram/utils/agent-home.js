@@ -242,9 +242,10 @@ function createAgentHomeController(page) {
     else if (catalog.length) update({ assistantModelError: '' });
   }
   function renderEntries() {
-    const labels = { checking: '检查文件中', uploading: '上传中', ready: '已上传', upload_error: '上传失败', deleting: '移除中', delete_error: '移除失败' };
+    const labels = { extracting: '正在提取所选页', checking: '检查文件中', uploading: '上传中', ready: '已上传', upload_error: '上传失败', deleting: '移除中', delete_error: '移除失败' };
     update({ assistantAttachments: [...entries.values()].filter(item => !item.removed).map(item => ({ id: item.id, attachmentId: item.attachmentId || '', name: item.name, path: item.path || '',
       kind: item.fileKind === 'image' ? 'image' : 'file', typeLabel: item.typeLabel || '文件', size: item.size || 0, status: item.status, progress: item.progress || 0,
+      pdfAction: item.status === 'extracting' ? '取消' : item.status !== 'ready' ? '' : item.originalPDF ? '还原 PDF' : item.fileKind === 'pdf' ? '选页作参考图' : '',
       error: item.error || '', statusLabel: item.status === 'uploading' ? '上传中 ' + (item.progress || 0) + '%' : labels[item.status] || '', retryable: item.status === 'upload_error' || item.status === 'delete_error' })),
       assistantHasUploadWork: [...entries.values()].some(item => item.status !== 'ready') });
     renderModels();
@@ -260,6 +261,7 @@ function createAgentHomeController(page) {
       item.removed = true;
       if (item.upload) item.upload.abort();
       if (cleanup && !pending && item.attachmentId) cleanupKnown(item.attachmentId, account);
+      if (cleanup && !pending && item.originalPDF) cleanupKnown(item.originalPDF.attachmentId, account);
     }
     entries = new Map();
   }
@@ -408,6 +410,56 @@ function createAgentHomeController(page) {
     renderEntries();
     await Promise.all(work.map(prepareAndUpload));
   }
+  // Replace one slot only after explicit selection and a successful response.
+  // Keep the original off the submitted list, available for a one-tap undo.
+  async function selectPDFPage(id) {
+    if (reconcile() || !current() || locked()) return;
+    const item = entries.get(id), owner = account;
+    if (!item) return;
+    if (item.status === 'extracting') {
+      item.pdfAttempt = null; item.pdfRetry = null; item.status = 'ready'; renderEntries(); return;
+    }
+    if (item.status !== 'ready' || item.pdfAttempt) return;
+    const fits = size => [...entries.values()].filter(other => other !== item && !other.removed)
+      .reduce((sum, other) => sum + (other.size || 0), size) <= AGENT_HOME_LIMITS.fileBytes;
+    if (item.originalPDF) {
+      if (!fits(item.originalPDF.size)) { error('原 PDF 超过剩余容量，请先移除其他附件'); return; }
+      cleanupKnown(item.attachmentId, owner);
+      entries.set(id, item.originalPDF); error(''); renderEntries(); return;
+    }
+    if (item.fileKind !== 'pdf') return;
+    const attempt = item.pdfAttempt = {};
+    const valid = () => activeOwner(owner) && !locked() && entries.get(id) === item && item.pdfAttempt === attempt && !item.removed && ['ready', 'extracting'].includes(item.status);
+    try {
+      const answer = await nativeCall(wx.showModal.bind(wx), { title: '选一页代替原 PDF', editable: true,
+        placeholderText: '输入页码，只发送所选页作参考图', confirmText: '选此页' });
+      if (!answer.confirm || !valid()) return;
+      const page = String(answer.content || '').trim();
+      if (!/^[1-9][0-9]{0,2}$/.test(page) || Number(page) > 500) { error('请输入 1 至 500 的有效页码'); return; }
+      error(''); item.status = 'extracting'; renderEntries();
+      if (!item.pdfRetry || item.pdfRetry.page !== page) item.pdfRetry = { page, key: api.newClientRequestID() };
+      const image = await api.pdfReference(item.attachmentId, Number(page), item.pdfRetry.key);
+      if (item.pdfAttempt === attempt) item.pdfRetry = null;
+      // A cancelled, removed or stale selection must not change the draft.
+      if (!valid() || !fits(image.file_size)) {
+        cleanupKnown(image.attachment_id, owner);
+        if (valid()) error('参考图超过剩余容量，已保留原 PDF');
+        return;
+      }
+      entries.set(id, { id, originalPDF: item, fileKind: 'image', typeLabel: 'PNG', status: 'ready', progress: 100,
+        attachmentId: image.attachment_id, name: image.file_name, size: image.file_size,
+        path: typeof image.preview_url === 'string' && image.preview_url.startsWith('https://') ? image.preview_url : '' });
+    } catch (failure) {
+      if (valid() && failure.statusCode && failure.statusCode < 500 && failure.statusCode !== 429) item.pdfRetry = null;
+      if (valid() && !failure.cancelled) error(failure.statusCode === 400 ? '请检查文件和页码，已保留原 PDF' : '此页暂时无法提取，仍可直接发送原 PDF');
+    } finally {
+      if (item.pdfAttempt === attempt) {
+        item.pdfAttempt = null;
+        if (item.status === 'extracting') item.status = 'ready';
+        if (owns(owner)) renderEntries();
+      }
+    }
+  }
   async function removeAttachment(id) {
     if (reconcile() || !current() || locked()) return;
     const item = entries.get(id); if (!item || item.status === 'deleting') return;
@@ -419,10 +471,11 @@ function createAgentHomeController(page) {
     try {
       await api.deleteAttachment(item.attachmentId);
       if (!alive() || !sameSession(owner) || entries.get(id) !== item) return;
+      if (item.originalPDF) cleanupKnown(item.originalPDF.attachmentId, owner);
       item.removed = true; entries.delete(id); renderEntries();
     } catch (failure) {
       if (!alive() || !sameSession(owner) || entries.get(id) !== item) return;
-      if (failure.statusCode === 404) { item.removed = true; entries.delete(id); }
+      if (failure.statusCode === 404) { if (item.originalPDF) cleanupKnown(item.originalPDF.attachmentId, owner); item.removed = true; entries.delete(id); }
       else { item.status = 'delete_error'; item.error = message(failure, '移除未完成，请重试'); }
       renderEntries();
     }
@@ -438,6 +491,7 @@ function createAgentHomeController(page) {
         if (generation === navigationGeneration) { navigating = false; refreshLock(); }
         if (!sameSession(owner) || !clearStored(frozen, owner)) return;
         if (pending && pending.body.client_request_id === frozen.body.client_request_id) {
+          for (const entry of entries.values()) if (entry.originalPDF) cleanupKnown(entry.originalPDF.attachmentId, owner);
           pending = null; blocked = false; submitting = false; discardLocal(false);
           update({ assistantPrompt: '', assistantError: '' }); renderEntries(); refreshLock();
         }
@@ -454,6 +508,7 @@ function createAgentHomeController(page) {
     if (!pending) {
       const prompt = state.assistantPrompt.trim();
       if (!validPrompt(prompt)) { error('请填写需求，最多2000字且不超过8KiB'); return; }
+      if ([...entries.values()].some(item => item.status === 'extracting')) { error('请等待选页完成，或取消选页发送原 PDF'); return; }
       if ([...entries.values()].some(item => item.status !== 'ready' || !ATTACHMENT.test(item.attachmentId || ''))) { error('请等待所有附件上传完成，或移除上传失败的附件'); return; }
       if (!state.assistantModels.some(model => model.model_code === chosenModel)) { error('请先选择支持所选资料的可用模型'); return; }
       const value = { version: 1, userID: account.userID, body: { client_request_id: api.newClientRequestID(), conversation_id: '', prompt,
@@ -530,7 +585,14 @@ function createAgentHomeController(page) {
       } catch (failure) { if (selectionCurrent(owner, generation) && !failure.cancelled) error(message(failure, '文件选择未完成，请重试')); }
       finally { if (generation === selectionGeneration) choosing = false; }
     },
-    appendFiles, removeAttachment,
+    appendFiles, removeAttachment, selectPDFPage,
+    previewPDFPage(id) {
+      if (reconcile() || !current()) return;
+      const item = entries.get(id);
+      if (item && item.originalPDF && item.path && item.status === 'ready') {
+        wx.previewImage({ current: item.path, urls: [item.path], fail: () => { if (current()) error('暂时无法预览，仍可还原 PDF'); } });
+      }
+    },
     async retryAttachment(id) {
       if (reconcile() || !current() || locked()) return;
       const item = entries.get(id); if (!item) return;

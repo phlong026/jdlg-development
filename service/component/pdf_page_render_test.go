@@ -116,7 +116,7 @@ func TestPDFPageRendererRenderComputesResolutionFromLongEdge(t *testing.T) {
 	// 1024 pixels over 5649 points is 13.0515 dpi; one page per run, so the
 	// output name is fixed and cannot collide between pages.
 	args := strings.Join(fake.calls[0], " ")
-	if want := "-q -dBATCH -dNOPAUSE -sDEVICE=png16m -r13.0515 -dFirstPage=2 -dLastPage=2 -sOutputFile=<dir>/page.png <dir>/input.pdf"; args != want {
+	if want := "-q -dBATCH -dNOPAUSE -sDEVICE=png16m -dUseCropBox -r13.0515 -dFirstPage=2 -dLastPage=2 -sOutputFile=<dir>/page.png <dir>/input.pdf"; args != want {
 		t.Fatalf("unexpected render invocation:\n got %s\nwant %s", args, want)
 	}
 	if strings.Contains(args, "NOSAFER") || strings.Contains(args, "AlphaBits") {
@@ -167,7 +167,7 @@ func TestPDFPageRendererTextLayerSpans(t *testing.T) {
 	if x, y := spans[1].Center(); x != 3250 || y < 1048.3 || y > 1048.5 {
 		t.Fatalf("glyph centre of the baseline box: %f %f", x, y)
 	}
-	if args := strings.Join(fake.calls[0], " "); args != "-q -dBATCH -dNOPAUSE -sDEVICE=txtwrite -dTextFormat=1 -dFirstPage=3 -dLastPage=3 -sOutputFile=<dir>/page.txt <dir>/input.pdf" {
+	if args := strings.Join(fake.calls[0], " "); args != "-q -dBATCH -dNOPAUSE -sDEVICE=txtwrite -dUseCropBox -dTextFormat=1 -dFirstPage=3 -dLastPage=3 -sOutputFile=<dir>/page.txt <dir>/input.pdf" {
 		t.Fatalf("unexpected text-layer invocation: %s", args)
 	}
 	assertTemporaryFilesGone(t, fake)

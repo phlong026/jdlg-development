@@ -2,7 +2,9 @@ package route
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -17,6 +19,7 @@ import (
 const agentUploadBodyLimit = int64(21 << 20)
 
 type agentAttachmentAPI interface {
+	PDFReference(context.Context, int64, string, int, string) (agent.AttachmentView, error)
 	Upload(context.Context, int64, string, string, []byte) (agent.AttachmentView, error)
 	Get(context.Context, int64, string) (agent.AttachmentView, error)
 	Delete(context.Context, int64, string) error
@@ -71,6 +74,47 @@ func registerAgentAttachmentRoutes(g *gin.RouterGroup, service agentAttachmentAP
 			return
 		}
 		agentHTTPOK(c, item)
+	})
+	// Bind the exact source, page and retry key to the signed request path. Deliberately
+	// separate from multipart uploads and from creating a billable Run.
+	renderSlot := make(chan struct{}, 1)
+	g.POST("/attachments/pdf-page", func(c *gin.Context) {
+		userID := agentAuthenticatedUser(c)
+		if userID == 0 {
+			return
+		}
+		var req struct {
+			AttachmentID    string `json:"attachment_id"`
+			ClientRequestID string `json:"client_request_id"`
+			Page            int    `json:"page"`
+		}
+		if !workbenchBind(c, &req) {
+			return
+		}
+		selection := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s", req.AttachmentID, req.Page, req.ClientRequestID)))
+		if req.Page < 1 || req.Page > 500 || req.AttachmentID == "" || req.ClientRequestID == "" || c.Request.URL.RawQuery != fmt.Sprintf("selection=%x", selection) {
+			agentHTTPError(c, http.StatusBadRequest, "请输入有效的 PDF 页码")
+			return
+		}
+		select {
+		case renderSlot <- struct{}{}:
+			defer func() { <-renderSlot }()
+		default:
+			agentHTTPError(c, http.StatusTooManyRequests, "正在处理其他图纸，请稍后再试")
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 16*time.Second)
+		defer cancel()
+		view, err := service.PDFReference(ctx, userID, req.AttachmentID, req.Page, req.ClientRequestID)
+		if errors.Is(err, agent.ErrInvalidFile) {
+			agentHTTPError(c, http.StatusBadRequest, "请检查 PDF 文件和页码")
+			return
+		}
+		if err != nil {
+			agentAttachmentFailure(c, err)
+			return
+		}
+		agentHTTPOK(c, view)
 	})
 	g.GET("/attachments/:id", func(c *gin.Context) {
 		userID := agentAuthenticatedUser(c)
