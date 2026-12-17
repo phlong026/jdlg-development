@@ -215,3 +215,70 @@ func assertProfileAvatar(t *testing.T, db *sql.DB, userID int64, want string) {
 		t.Fatalf("stored avatar = %q, %v, want %q", got, err, want)
 	}
 }
+
+func TestProfileAvatarReviewAdminReplacementKeepsNewAvatar(t *testing.T) {
+	ctx := context.Background()
+	reviews := newProfileAvatarReviewFixture(t)
+	profiles := NewUserProfileModel(reviews.DB)
+	for _, user := range []int64{21, 22, 23, 24} {
+		if _, err := reviews.DB.Exec("INSERT INTO user_profiles (user_id,avatar) VALUES (?, 'before')", user); err != nil {
+			t.Fatal(err)
+		}
+		req := fmt.Sprintf("request-%d", user)
+		if _, submit, err := reviews.Start(ctx, user, "from-review", req); err != nil || !submit {
+			t.Fatalf("reserve: %v %v", submit, err)
+		}
+		if user == 24 {
+			continue
+		}
+		if bound, err := reviews.Bind(ctx, user, req, fmt.Sprintf("trace-%d", user)); err != nil || !bound {
+			t.Fatalf("bind: %v %v", bound, err)
+		}
+	}
+	if err := profiles.UpdateAvatar(21, "admin-choice"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if matched, err := reviews.Complete(ctx, "trace-21", "approved"); err != nil || !matched {
+			t.Fatalf("late callback: %v %v", matched, err)
+		}
+		assertProfileAvatar(t, reviews.DB, 21, "admin-choice")
+	}
+	old, err := reviews.Latest(ctx, 21)
+	if err != nil || old.RequestID != "request-21" || old.TraceID != "trace-21" || old.Status != "expired" {
+		t.Fatalf("lost old receipt: %+v %v", old, err)
+	}
+	// Another user and an unchanged avatar must leave their pending work alone.
+	if err := profiles.UpdateAvatar(22, "before"); err != nil {
+		t.Fatal(err)
+	}
+	if matched, err := reviews.Complete(ctx, "trace-22", "approved"); err != nil || !matched {
+		t.Fatalf("unaffected: %v %v", matched, err)
+	}
+	assertProfileAvatar(t, reviews.DB, 22, "from-review")
+	// A failed admin write cannot invalidate an in-flight review.
+	if _, err := reviews.DB.Exec("CREATE TRIGGER reject_avatar BEFORE UPDATE ON user_profiles FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture rejection'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := profiles.UpdateAvatar(23, "failed-choice"); err == nil {
+		t.Fatal("expected update failure")
+	}
+	if _, err := reviews.DB.Exec("DROP TRIGGER reject_avatar"); err != nil {
+		t.Fatal(err)
+	}
+	if matched, err := reviews.Complete(ctx, "trace-23", "approved"); err != nil || !matched {
+		t.Fatalf("after failed update: %v %v", matched, err)
+	}
+	assertProfileAvatar(t, reviews.DB, 23, "from-review")
+	// A decision arriving before Bind must not resurrect a superseded request.
+	if err := profiles.UpdateAvatar(24, "new-choice"); err != nil {
+		t.Fatal(err)
+	}
+	if bound, err := reviews.Bind(ctx, 24, "request-24", "trace-24"); err != nil || bound {
+		t.Fatalf("late bind: %v %v", bound, err)
+	}
+	assertProfileAvatar(t, reviews.DB, 24, "new-choice")
+	if _, submit, err := reviews.Start(ctx, 21, "from-review", "fresh"); err != nil || !submit {
+		t.Fatalf("explicit new submission: %v %v", submit, err)
+	}
+}

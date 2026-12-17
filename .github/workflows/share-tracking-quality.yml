@@ -65,7 +65,7 @@ jobs:
           log="$RUNNER_TEMP/avatar-review.log"
           go test -race -count=1 -v ./model ./route -run '^TestProfileAvatarReview' | tee "$log"
           if grep -q -- '--- SKIP: TestProfileAvatarReview' "$log"; then exit 1; fi
-          for test in OnlyLatestApprovalChangesAvatar RejectTimeoutAndRetry ConcurrentIdenticalSubmissionHasOneOwner ApprovalRollsBackWhenProfileWriteFails ProviderRoundTripWithEarlyCallback SignedCallbackWithPaymentsDisabled CallbackDoesNotChangePaymentAcknowledgements; do
+          for test in OnlyLatestApprovalChangesAvatar AdminReplacementKeepsNewAvatar RejectTimeoutAndRetry ConcurrentIdenticalSubmissionHasOneOwner ApprovalRollsBackWhenProfileWriteFails ProviderRoundTripWithEarlyCallback SignedCallbackWithPaymentsDisabled CallbackDoesNotChangePaymentAcknowledgements; do
             grep -Fq -- "--- PASS: TestProfileAvatarReview${test} (" "$log" || exit 1
           done
 
