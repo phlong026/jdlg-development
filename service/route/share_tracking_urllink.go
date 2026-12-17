@@ -30,9 +30,7 @@ func newTrackingWechatAPI(mini wechatCredentials) *tracking.WechatAPI {
 	api := tracking.NewWechatAPI()
 	if mini.AppID != "" {
 		api.SharedTokens = map[string]tracking.TokenFunc{
-			mini.AppID: func(_ context.Context, appID, secret string) (string, error) {
-				return function.GetAccessToken(appID, secret)
-			},
+			mini.AppID: function.GetAccessTokenContext,
 		}
 	}
 	return api

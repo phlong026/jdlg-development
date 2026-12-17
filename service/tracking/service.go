@@ -35,6 +35,10 @@ type Service struct {
 	ResolvePublicSnapshot     func(context.Context, string) (LegacyMetadata, error)
 	VerifyCRM                 func(context.Context, Scope, string, string, string) error
 	ResolveVisitorProfiles    VisitorProfileResolver
+	// ModerateComment is checked before inserting a public or team comment.
+	ModerateComment func(context.Context, int64, string) error
+	// ModeratePublication checks the current draft before publishing an immutable version.
+	ModeratePublication func(context.Context, Scope, Content) error
 	// WechatIdentityKey signs silent-identity handles. Nil keeps the feature off
 	// and makes every presented handle fall back to the device key.
 	WechatIdentityKey []byte

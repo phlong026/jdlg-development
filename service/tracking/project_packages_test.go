@@ -299,9 +299,30 @@ func TestProjectPackageChildContextKeepsFeedbackAndConfirmationOnExactVersions(t
 	} else {
 		packageStatus(t, err, 404)
 	}
+	var moderated int
+	s.ModerateComment = func(_ context.Context, actor int64, text string) error {
+		moderated++
+		if actor != 101 {
+			t.Fatalf("wrong package feedback actor: %d", actor)
+		}
+		if text != "调整门厅" {
+			return ErrWechatTextRejected
+		}
+		return nil
+	}
+	if _, err = s.ProjectPackageAddFeedback(ctx, delivery.Token, 101, v2.ID, "清单外", "", "package-feedback-foreign"); err == nil || moderated != 0 {
+		t.Fatalf("out-of-manifest feedback was moderated: %d %v", moderated, err)
+	}
+	if _, err = s.ProjectPackageAddFeedback(ctx, delivery.Token, 101, v1.ID, "拒绝发布", "", "package-feedback-blocked"); !errors.Is(err, ErrWechatTextRejected) {
+		t.Fatalf("unsafe package feedback outcome: %v", err)
+	}
 	feedback, err := s.ProjectPackageAddFeedback(ctx, delivery.Token, 101, v1.ID, "调整门厅", ProjectNoteSatisfactionNeedsAdjustment, "package-feedback-1")
 	if err != nil || feedback.VersionID != v1.ID {
 		t.Fatalf("feedback = %#v, %v", feedback, err)
+	}
+	replay, err := s.ProjectPackageAddFeedback(ctx, delivery.Token, 101, v1.ID, " 调整门厅 ", ProjectNoteSatisfactionNeedsAdjustment, "package-feedback-1")
+	if err != nil || replay.ID != feedback.ID || moderated != 2 {
+		t.Fatalf("package feedback replay = %#v, moderation calls=%d, %v", replay, moderated, err)
 	}
 	confirmation, err := s.ProjectPackageConfirmVersion(ctx, delivery.Token, 101, v1.ID, "package-confirm-1")
 	if err != nil || confirmation.VersionID != v1.ID {

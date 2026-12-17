@@ -40,7 +40,7 @@ Page({
         if (!REPORT_ID.test(this.data.reportId))
             return;
         const revision = ++this.requestRevision;
-        this.setData({ loading: true, error: '', contentReady: false, shareReady: false });
+        this.setData({ loading: true, error: '', contentReady: false, shareReady: false, chatImage: '', timelineImage: '' });
         try {
             // This API can only read an intentionally published immutable snapshot.
             // Never load local estimates, questionnaire answers or private AI tasks.
@@ -74,31 +74,32 @@ Page({
         if (!this.pageReady || !this.data.result || !this.data.contentReady || this.data.shareReady)
             return;
         const revision = this.requestRevision, result = this.data.result;
+        const prepare = async (timeline, render) => {
+            try {
+                const image = await render();
+                if (!image || this.pageDestroyed || revision !== this.requestRevision)
+                    return;
+                this.setData(timeline ? { timelineImage: image, shareReady: true } : { chatImage: image });
+            }
+            catch (_) { /* An optional cover cannot block the other channel. */ }
+        };
         const value = (label) => result.basicInfo.find(item => item.label === label)?.value || '';
         if (this.data.isRenovation) {
             const amount = (name) => renovationAmountText(result.costBreakdown.find(item => item.name === name)?.amount || 0, result.renovation?.pricingVersion);
             const card = { city: value('所在地区').split('/').pop()?.trim() || '装修', area: value('装修面积'), totalCost: renovationTotalText(result),
                 materialCost: amount('主材费'), auxiliaryCost: amount('辅材费'), laborCost: amount('人工费') };
-            try {
-                const [chatImage, timelineImage] = await Promise.all([(0, renovationCostShareImage_1.prepareRenovationShareImage)(card), (0, renovationCostShareImage_1.prepareRenovationTimelineImage)(card)]);
-                if (this.pageDestroyed || revision !== this.requestRevision)
-                    return;
-                this.setData({ chatImage, timelineImage, shareReady: !!chatImage && !!timelineImage });
-            }
-            catch (error) {
-                console.warn('装修报价分享封面暂不可用:', error);
-            }
+            await Promise.all([
+                prepare(false, () => (0, renovationCostShareImage_1.prepareRenovationShareImage)(card)),
+                prepare(true, () => (0, renovationCostShareImage_1.prepareRenovationTimelineImage)(card)),
+            ]);
             return;
         }
         const card = { city: value('所在地区').split('/').pop()?.trim() || '建房', buildingArea: value('总建筑面积'),
             structureType: value('结构形式'), windowStandard: value('门窗标准'), totalCost: result.estimatedTotalCost, totalLabel: result.totalLabel };
-        try {
-            const [chatImage, timelineImage] = await Promise.all([(0, costEstimateShareImage_1.prepareCostEstimateShareImage)(card), (0, costEstimateShareImage_1.prepareCostEstimateTimelineImage)(card)]);
-            if (this.pageDestroyed || revision !== this.requestRevision)
-                return;
-            this.setData({ chatImage, timelineImage, shareReady: !!chatImage && !!timelineImage });
-        }
-        catch (_) { /* Reading remains available when an optional share cover fails. */ }
+        await Promise.all([
+            prepare(false, () => (0, costEstimateShareImage_1.prepareCostEstimateShareImage)(card)),
+            prepare(true, () => (0, costEstimateShareImage_1.prepareCostEstimateTimelineImage)(card)),
+        ]);
     },
     getTimelineSharePayload() {
         if (!this.data.contentReady || !this.data.shareReady)

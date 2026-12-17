@@ -87,6 +87,7 @@ func TestPDFReferenceRealGhostscriptToImageResolver(t *testing.T) {
 	if _, err := os.Stat("/usr/bin/gs"); err != nil && os.Getenv("AGENT_PDF_REQUIRE_GS") != "1" {
 		t.Skip("requires Ghostscript")
 	}
+	t.Run("same_filename_distinct_pages_after_preview_retry", checkDistinctPDFPageReferences)
 	ctx := context.Background()
 	s, repo, store := attachmentTestService()
 	source, err := s.Upload(ctx, 7, "", "图纸.pdf", twoPageDrawing())
@@ -153,5 +154,50 @@ func TestPDFReferenceRealGhostscriptToImageResolver(t *testing.T) {
 	msg, err := BuildResponsesUserMessage("原 PDF", []AttachmentInput{original})
 	if err != nil || !bytes.Contains(msg, []byte("input_file")) {
 		t.Fatalf("lost native PDF: %v", err)
+	}
+}
+
+func checkDistinctPDFPageReferences(t *testing.T) {
+	ctx := context.Background()
+	s, repo, storage := attachmentTestService()
+	one, err := s.Upload(ctx, 7, "", "建筑图纸.pdf", twoPageDrawing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := bytes.Replace(twoPageDrawing(), []byte("1 0 0 rg"), []byte("0 0 1 rg"), 1)
+	two, err := s.Upload(ctx, 7, "", "建筑图纸.pdf", other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.AttachmentID == two.AttachmentID {
+		t.Fatal("source collision")
+	}
+	var refs []string
+	for i, src := range []string{one.AttachmentID, two.AttachmentID} {
+		storage.previewErr = errors.New("preview unavailable")
+		if _, e := s.PDFReference(ctx, 7, src, 2, "same_req_01"); !errors.Is(e, ErrUnavailable) {
+			t.Fatalf("lost preview: %v", e)
+		}
+		storage.previewErr = nil
+		ref, e := s.PDFReference(ctx, 7, src, 2, "same_req_01")
+		if e != nil {
+			t.Fatal(e)
+		}
+		refs = append(refs, ref.AttachmentID)
+		data, e := s.Read(ctx, 7, ref.AttachmentID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		img, _, e := image.Decode(bytes.NewReader(data.Data))
+		if e != nil {
+			t.Fatal(e)
+		}
+		r, _, b, _ := img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2).RGBA()
+		if (i == 0 && (r < 0xeeee || b > 0x1111)) || (i == 1 && (r > 0x1111 || b < 0xeeee)) {
+			t.Fatal("page crossed sources")
+		}
+	}
+	if len(repo.rows) != 4 || storage.putCalls != 4 || refs[0] == refs[1] {
+		t.Fatalf("dedup failed: %d / %d", len(repo.rows), storage.putCalls)
 	}
 }

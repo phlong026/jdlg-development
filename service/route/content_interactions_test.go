@@ -196,3 +196,43 @@ func TestContentInteractionRegistrationDoesNotCachePersonalStateAndRequiresLogin
 		t.Fatalf("anonymous deletion = %d", got.Code)
 	}
 }
+
+func TestContentCommentModerationPrecedesPersistence(t *testing.T) {
+	router, svc, content := contentInteractionRouteFixture(t)
+	path := "/api/v1/miniprogram/tracking/contents/" + content.ID + "/versions/1/interactions/comments"
+	var moderationErr error
+	var inspected []string
+	svc.ModerateComment = func(_ context.Context, actor int64, text string) error {
+		if actor != 11 {
+			t.Fatalf("evaluated the wrong actor: %d", actor)
+		}
+		inspected = append(inspected, text)
+		return moderationErr
+	}
+	post := func(path, body string, want int) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("test-user", "11")
+		router.ServeHTTP(response, req)
+		if response.Code != want {
+			t.Fatalf("comment: HTTP %d, want %d, %s", response.Code, want, response.Body.String())
+		}
+	}
+	post(strings.Replace(path, "/versions/1/", "/versions/2/", 1), `{"text":"未发布版本"}`, http.StatusNotFound)
+	post(path, `{"text":"    "}`, http.StatusBadRequest)
+	moderationErr = &tracking.Error{Status: http.StatusUnprocessableEntity, Message: "内容含违规信息，请修改后重试"}
+	post(path, `{"text":"  审核未通过  "}`, http.StatusUnprocessableEntity)
+	moderationErr = &tracking.Error{Status: http.StatusServiceUnavailable, Message: "内容审核暂不可用，请稍后重试"}
+	post(path, `{"text":"  服务异常  "}`, http.StatusServiceUnavailable)
+	moderationErr = nil
+	post(path, `{"text":"  允许发布  "}`, http.StatusOK)
+	if got := strings.Join(inspected, "/"); got != "审核未通过/服务异常/允许发布" {
+		t.Fatalf("unexpected moderation inputs: %q", got)
+	}
+	saved, err := svc.ContentInteractions(t.Context(), content.ID, 1, 11, "", 20)
+	if err != nil || saved.CommentCount != 1 || len(saved.Comments) != 1 || saved.Comments[0].Text != "允许发布" {
+		t.Fatalf("unchecked comments reached storage: %+v %v", saved, err)
+	}
+}

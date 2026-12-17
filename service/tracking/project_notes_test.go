@@ -258,9 +258,35 @@ func TestProjectNoteInvitedMemberCanReadAndFeedbackWithoutManage(t *testing.T) {
 	if err != nil || view.Version.Body == "" {
 		t.Fatalf("read share: %#v %v", view, err)
 	}
+	var checks int
+	s.ModerateComment = func(_ context.Context, actor int64, text string) error {
+		checks++
+		if actor != 101 {
+			t.Fatalf("wrong feedback actor: %d", actor)
+		}
+		if text == "门厅请再优化" {
+			return nil
+		}
+		return ErrWechatTextRejected
+	}
+	if _, err := s.ProjectNoteAddFeedback(t.Context(), share.Token, 101, "拒绝发布", "feedback-blocked"); !errors.Is(err, ErrWechatTextRejected) {
+		t.Fatalf("unsafe feedback outcome: %v", err)
+	}
 	feedback, err := s.ProjectNoteAddFeedback(context.Background(), share.Token, 101, "门厅请再优化", "feedback-key-1")
 	if err != nil || feedback.ActorID != 101 {
 		t.Fatalf("add feedback: %#v %v", feedback, err)
+	}
+	s.ModerateComment = func(context.Context, int64, string) error {
+		t.Fatal("an existing idempotent feedback was moderated again")
+		return ErrUnavailable
+	}
+	replayed, err := s.ProjectNoteAddFeedback(t.Context(), share.Token, 101, "  门厅请再优化  ", "feedback-key-1")
+	if err != nil || replayed.ID != feedback.ID || checks != 2 {
+		t.Fatalf("replay = %#v, moderation calls=%d, %v", replayed, checks, err)
+	}
+	view, err = s.ProjectNoteReadShare(t.Context(), share.Token, 101)
+	if err != nil || len(view.Feedbacks) != 1 || view.Feedbacks[0].ID != feedback.ID {
+		t.Fatalf("unreviewed feedback became visible: %+v %v", view.Feedbacks, err)
 	}
 }
 
@@ -571,11 +597,30 @@ func TestProjectNoteFeedbackResolutionRequiresOwningDesigner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var moderated int
+	s.ModerateComment = func(_ context.Context, actor int64, text string) error {
+		moderated++
+		if actor != designer.Actor {
+			t.Fatalf("unauthorized designer reached moderation: %d", actor)
+		}
+		if text != "已调整" {
+			return ErrUnavailable
+		}
+		return nil
+	}
 	if _, err = s.ProjectNoteResolveFeedback(ctx, other, feedback.ID, "已调整", "resolve-key-1"); err == nil {
 		t.Fatal("other designer resolved private feedback")
 	}
-	if _, err = s.ProjectNoteResolveFeedback(ctx, designer, feedback.ID, "已调整", "resolve-key-1"); err != nil {
+	if _, err = s.ProjectNoteResolveFeedback(ctx, designer, feedback.ID, "服务异常时拒绝", "resolve-key-blocked"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("reply skipped moderation: %v", err)
+	}
+	reply, err := s.ProjectNoteResolveFeedback(ctx, designer, feedback.ID, "已调整", "resolve-key-1")
+	if err != nil {
 		t.Fatal(err)
+	}
+	replay, err := s.ProjectNoteResolveFeedback(ctx, designer, feedback.ID, "已调整", "resolve-key-2")
+	if err != nil || replay.ID != reply.ID || moderated != 2 {
+		t.Fatalf("reply replay = %#v, moderation calls=%d, %v", replay, moderated, err)
 	}
 }
 

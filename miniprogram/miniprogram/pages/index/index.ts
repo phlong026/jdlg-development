@@ -55,7 +55,7 @@ function buildPublicTemplateDetailCacheKey(templateId: number) {
 }
 
 function getTimelineSharePayload(this: any) {
-  if (!this.data.contentReady) return {};
+  if (!this.data.contentReady || !this.data.homeTimelineCover) return {};
   return {
     title: HOME_SHARE_TITLE,
     query: 'from=share',
@@ -64,7 +64,9 @@ function getTimelineSharePayload(this: any) {
 }
 
 Page({
-  shareCoversPromise: null as Promise<void> | null,
+  chatCoverPromise: null as Promise<void> | null,
+  timelineCoverPromise: null as Promise<void> | null,
+  shareCoversDestroyed: false,
   data: {
     featuredGroups: [] as any[],
     homeChatCover: '',
@@ -117,7 +119,8 @@ Page({
     this._agentHome = createAgentHomeController(this);
     // Discard only the old intent; a later login may create a new report return.
     if (options.from === 'share') discardReportLoginReturn();
-    this.shareCoversPromise = this.prepareHomeShareCovers();
+    this.shareCoversDestroyed = false;
+    void this.prepareHomeShareCovers();
     // 首屏先展示功能；资料登记由用户进入需要身份的页面时触发。
     this.initializeUnreadBannerLayout();
   },
@@ -125,6 +128,7 @@ Page({
     this.stopUnreadRefresh();
     if (resumeReportAfterLogin()) return;
     this._agentHome?.show();
+    void this.prepareHomeShareCovers();
     this.syncTabBar();
     this.loadFeaturedGroups();
     this._unreadBannerPageVisible = true;
@@ -212,6 +216,7 @@ Page({
     this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
   },
   onUnload() {
+    this.shareCoversDestroyed = true;
     this._agentHome?.destroy();
     this._unreadBannerPageVisible = false;
     this.stopUnreadRefresh();
@@ -225,18 +230,37 @@ Page({
     await guard.checkAndShow({ required: true });
   },
   async prepareHomeShareCovers() {
-    const [homeChatCover, homeTimelineCover] = await Promise.all([
-      prepareCloudImage(HOME_CHAT_COVER, 'home-chat.jpg'),
-      prepareCloudImage(HOME_TIMELINE_COVER, 'home-timeline-v2.jpg'),
-    ]);
-    this.setData({ homeChatCover, homeTimelineCover, contentReady: !!homeTimelineCover });
+    // Chat (also groups) and Moments have separate cover formats and deadlines.
+    // Cache successful lanes and only retry missing images on the next visit.
+    const prepare = async (timeline: boolean) => {
+      try {
+        const image = timeline
+          ? await prepareCloudImage(HOME_TIMELINE_COVER, 'home-timeline-v2.jpg')
+          : await prepareCloudImage(HOME_CHAT_COVER, 'home-chat.jpg');
+        if (!this.shareCoversDestroyed && image) {
+          this.setData(timeline ? { homeTimelineCover: image, contentReady: true }
+            : { homeChatCover: image, contentReady: true });
+        }
+      } catch (_) { /* A missing cover disables only that share menu. */ }
+    };
+    if (!this.data.homeChatCover && !this.chatCoverPromise) {
+      this.chatCoverPromise = prepare(false).finally(() => { this.chatCoverPromise = null; });
+    }
+    if (!this.data.homeTimelineCover && !this.timelineCoverPromise) {
+      this.timelineCoverPromise = prepare(true).finally(() => { this.timelineCoverPromise = null; });
+    }
+    await Promise.all([this.chatCoverPromise, this.timelineCoverPromise]);
+  },
+  getFriendSharePayload() {
+    if (!this.data.homeChatCover) return {};
+    return { title: HOME_SHARE_TITLE, path: '/pages/index/index?from=share', imageUrl: this.data.homeChatCover };
   },
   onShareAppMessage() {
     const share = { title: HOME_SHARE_TITLE, path: '/pages/index/index?from=share' };
     return {
       ...share,
       imageUrl: this.data.homeChatCover || undefined,
-      promise: Promise.resolve(this.shareCoversPromise).then(() => ({
+      promise: Promise.resolve(this.chatCoverPromise).then(() => ({
         ...share, imageUrl: this.data.homeChatCover || undefined,
       })),
     };

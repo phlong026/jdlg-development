@@ -9654,3 +9654,38 @@ test('a tap right after a gallery long press does not open the image viewer', as
   assert.equal(previews.length, 1);
   assert.equal(previews[0].current, '/tmp/img.jpg');
 });
+
+test('live share switch off keeps editing and retry checkpoint, actual access failures still lock', async () => {
+  for (const [statusCode, message] of [[403, '实时分享未开放'], [403, '机构授权过期'], [401, '请登录']]) {
+    let shares = 0, freezes = 0;
+    const page = pageHarness('projectnotes', {
+      createProjectNote: async (_id, draft) => ({ project_id: 'p', note_id: 'n', revision: 1, ...draft }),
+      freezeProjectNoteVersion: async () => {
+        freezes++;
+        return { project_id: 'p', note_id: 'n', version_id: 'v1', revision: 1, title: '首版', body: '方案正文', body_format: 'plain', media: [], project_snapshot: { name: '', location: '', building_area: 0, floors: 0, style: '' } };
+      },
+      createProjectNoteShare: async (_id, _expires, _key, mode) => {
+        assert.equal(mode, 'live');
+        if (!shares++) throw Object.assign(new Error(message), { statusCode, code: statusCode });
+        return { share_id: 's1', version_id: 'v1', share_token: 'private-token', is_live: true };
+      },
+      mutationKey: () => 'send-key',
+    });
+    page._visible = true; page._token = 'session-token'; page._epoch = 1; page._newNote = true; page.ensureDraftInstance(true);
+    page.setData({ pageView: 'editor', selectedProject: { project_id: 'p' }, noteTitle: '首版', noteBody: '方案正文', noteMedia: [] });
+    await page.prepareProjectNoteSend();
+    assert.equal(page.data.busy, false);
+    assert.equal(shares, 1);
+    if (message === '实时分享未开放') {
+      assert.equal(!!page.data.authorizationDenied, false);
+      assert.equal(page.data.noteBody, '方案正文');
+      assert.match(page.data.error, /实时分享未开放.*固定版本/);
+      assert.ok(!page.data.noteSendReady);
+      await page.prepareProjectNoteSend();
+      assert.equal(page.data.activeShare.share_id, 's1');
+      assert.equal(freezes, 1);
+    } else {
+      assert.ok(statusCode === 401 ? page.data.loginRequired : page.data.authorizationDenied);
+    }
+  }
+});
