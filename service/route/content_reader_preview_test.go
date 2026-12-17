@@ -655,19 +655,47 @@ func TestReaderPreviewThinPlotCharactersHaveForegroundAndWhiteSpace(t *testing.T
 
 type readerPreviewStalledWrite struct {
 	*testPrivateObjects
-	key   string
-	write chan struct{}
+	key          string
+	write        chan struct{}
+	writeStarted chan struct{}
+	writeResult  chan error
+	senderLookup chan struct{}
+}
+
+func (s *readerPreviewStalledWrite) Get(ctx context.Context, tenant, id string, max int64) ([]byte, string, error) {
+	// In this fixture all other cache keys are the publisher's existing
+	// separate covers. Its first lookup comes after it borrowed the original
+	// from the reader job and before it renders any of the crops.
+	if id != s.key {
+		select {
+		case s.senderLookup <- struct{}{}:
+		default:
+		}
+	}
+	return s.testPrivateObjects.Get(ctx, tenant, id, max)
 }
 
 func (s *readerPreviewStalledWrite) Put(ctx context.Context, tenant, id string, data []byte, mime string) error {
-	if id == s.key {
-		select {
-		case <-s.write:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if id != s.key {
+		return s.testPrivateObjects.Put(ctx, tenant, id, data, mime)
 	}
-	return s.testPrivateObjects.Put(ctx, tenant, id, data, mime)
+	select {
+	case s.writeStarted <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.write:
+	case <-ctx.Done():
+	}
+	err := ctx.Err()
+	if err == nil {
+		err = s.testPrivateObjects.Put(ctx, tenant, id, data, mime)
+	}
+	select {
+	case s.writeResult <- err:
+	default:
+	}
+	return err
 }
 
 func TestReaderPreviewForegroundJustBeforePublisherReusesOriginalForSeparateCrops(t *testing.T) {
@@ -677,7 +705,11 @@ func TestReaderPreviewForegroundJustBeforePublisherReusesOriginalForSeparateCrop
 	pub := w.publication(t, []tracking.Asset{a}, nil, "gallery")
 	src := &readerPreviewBlockingSource{testPrivateObjects: w.source, fired: make(chan struct{}), release: make(chan struct{})}
 	key := readerPreviewKey(w.svc, readerImageSpec, a.ID)
-	stalled := &readerPreviewStalledWrite{testPrivateObjects: w.cache, key: key, write: make(chan struct{})}
+	stalled := &readerPreviewStalledWrite{
+		testPrivateObjects: w.cache, key: key, write: make(chan struct{}),
+		writeStarted: make(chan struct{}, 1), writeResult: make(chan error, 1),
+		senderLookup: make(chan struct{}, 1),
+	}
 	t.Cleanup(func() {
 		select {
 		case <-stalled.write:
@@ -697,12 +729,43 @@ func TestReaderPreviewForegroundJustBeforePublisherReusesOriginalForSeparateCrop
 	prewarmContentShareCovers(w.svc, pub)
 	close(src.release)
 	select {
+	case <-stalled.writeStarted:
+	case <-time.After(readerPreviewBudget + 2*time.Second):
+		t.Fatal("reader rendition never attempted private persistence")
+	}
+	select {
 	case wire := <-foreground:
 		if wire.Code != http.StatusOK {
 			t.Fatalf("foreground failed before slow PUT released: http %d", wire.Code)
 		}
 	case <-time.After(readerPreviewBudget + 2*time.Second):
 		t.Fatal("foreground did not complete with the PUT still withheld")
+	}
+	if _, err := w.cache.Head(context.Background(), w.scope.Tenant, key); err != contentstorage.ErrNotFound {
+		t.Fatalf("reader rendition must not be durable before releasing its PUT: %v", err)
+	}
+	// Keep the reader job alive until the publisher has acquired the
+	// original, but not during its separately budgeted image encodes.
+	// Holding the mock PUT through all sender crops can exhaust the
+	// reader's real deadline under -race, independent of this ordering.
+	select {
+	case <-stalled.senderLookup:
+	case err := <-stalled.writeResult:
+		t.Fatalf("reader PUT exited before publisher acquired the original: %v", err)
+	case <-time.After(readerPreviewBudget + 2*time.Second):
+		t.Fatal("publisher did not proceed to its separate cover lookup")
+	}
+	close(stalled.write)
+	select {
+	case err := <-stalled.writeResult:
+		if err != nil {
+			t.Fatalf("reader PUT failed after release: %v", err)
+		}
+	case <-time.After(readerPreviewBudget + 2*time.Second):
+		t.Fatal("reader PUT did not finish after release")
+	}
+	if _, err := w.cache.Head(context.Background(), w.scope.Tenant, key); err != nil {
+		t.Fatalf("reader rendition not durable after PUT: %v", err)
 	}
 	testReaderShareCropsReady(t, w, pub["content"].(tracking.Content))
 	testReaderPriorPublishIdle(t)
@@ -712,6 +775,4 @@ func TestReaderPreviewForegroundJustBeforePublisherReusesOriginalForSeparateCrop
 	if rec, _ := previewStoreCount(w.cache); rec < 4 {
 		t.Fatal("expected independent crop lookups")
 	}
-	close(stalled.write)
-	testReaderPreviewUntil(t, func() bool { _, err := w.cache.Head(context.Background(), w.scope.Tenant, key); return err == nil })
 }
