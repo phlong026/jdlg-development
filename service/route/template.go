@@ -1236,81 +1236,15 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "task submitted", "data": gin.H{"task_id": task.ID, "task_no": task.TaskNo, "task_type": "ai_draw", "stones_used": totalStones}})
 		})
 
-		// 发表评论（需要 token）
-		templatesAuth.POST("/:id/comments", func(c *gin.Context) {
-			codeSession := GetTokenCodeSession(c)
-			if codeSession == nil {
-				c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
-				return
-			}
-			id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-			if err != nil || id <= 0 {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的模板ID"})
-				return
-			}
-			if templateCommentModel == nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "评论功能未就绪"})
-				return
-			}
-			var req struct {
-				Content string `json:"content" binding:"required"`
-			}
-			if err := c.ShouldBindJSON(&req); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": FormatValidationError("参数错误: " + err.Error())})
-				return
-			}
-			content := strings.TrimSpace(req.Content)
-			if content == "" {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "评论内容不能为空"})
-				return
-			}
-			if len([]rune(content)) > 300 {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "评论内容不能超过300字"})
-				return
-			}
-			template, err := templateModel.GetByID(id)
-			if err != nil || !isPublicSquareTemplate(template) {
-				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
-				return
-			}
-			authorName := "用户"
-			authorAvatar := ""
-			if userProfileModel != nil {
-				if profile, err := userProfileModel.GetOrCreate(codeSession.UserID, ""); err == nil && profile != nil {
-					if strings.TrimSpace(profile.Nickname) != "" {
-						authorName = strings.TrimSpace(profile.Nickname)
-					}
-					authorAvatar = sanitizePublicImageURL(profile.Avatar)
-				}
-			}
-			if authorName == "用户" && userDBModel != nil {
-				if user, err := userDBModel.GetByID(codeSession.UserID); err == nil && user != nil && strings.TrimSpace(user.Username) != "" {
-					authorName = strings.TrimSpace(user.Username)
-				}
-			}
-			comment := &model.TemplateComment{
-				TemplateID:   id,
-				UserID:       codeSession.UserID,
-				AuthorName:   authorName,
-				AuthorAvatar: authorAvatar,
-				Content:      content,
-			}
-			if err := templateCommentModel.Create(comment); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "发布评论失败: " + err.Error()})
-				return
-			}
-			total, _ := templateCommentModel.CountByTemplateID(id)
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "评论成功", "data": gin.H{
-				"id":            comment.ID,
-				"template_id":   comment.TemplateID,
-				"user_id":       comment.UserID,
-				"author_name":   comment.AuthorName,
-				"author_avatar": sanitizePublicImageURL(comment.AuthorAvatar),
-				"content":       comment.Content,
-				"created_at":    comment.CreatedAt,
-				"comment_count": total,
-			}})
-		})
+		var commentWriter templateCommentWriter
+		if templateCommentModel != nil {
+			commentWriter = templateCommentModel
+		}
+		commentHandler := templateCommentHandler{
+			getTemplate: templateModel.GetByID, comments: commentWriter,
+			profiles: userProfileModel, users: userDBModel, moderate: newWechatUGCModerator(userDBModel),
+		}
+		templatesAuth.POST("/:id/comments", commentHandler.add)
 
 		// 解锁模板（付费且未解锁时扣费一次，之后查看提示词/用提示词生成/下载均不再扣费）
 		templatesAuth.POST("/:id/unlock", func(c *gin.Context) {
