@@ -793,11 +793,17 @@ func TestUploadedVideoPosterReusesPrivateFrameWithoutOpeningOriginal(t *testing.
 	ctx := context.Background()
 	content := w.publication(t, []tracking.Asset{video}, nil, "video")["content"].(tracking.Content)
 	view := w.get(fmt.Sprintf("/api/v1/miniprogram/tracking/contents/%s/versions/%d", content.ID, content.Version), "test-authorized-account", "41")
+	// Do not decode into the server's embedding type: Content.UnmarshalJSON
+	// would hide the sibling wire fields from this fixture.
 	var result struct {
-		Data publicProtectedReaderContent `json:"data"`
+		Data struct {
+			Prebuilt bool   `json:"reader_poster_prebuilt"`
+			VideoID  string `json:"reader_poster_video_id"`
+			Account  int64  `json:"protected_reader_account_id"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(view.Body.Bytes(), &result); err != nil || view.Code != http.StatusOK ||
-		!result.Data.ReaderPosterPrebuilt || result.Data.ReaderPosterVideoID != video.ID || result.Data.ProtectedReaderAccountID != 41 {
+		!result.Data.Prebuilt || result.Data.VideoID != video.ID || result.Data.Account != 41 {
 		t.Fatalf("first response did not advertise the authorized cache contract: status=%d err=%v", view.Code, err)
 	}
 	path := mediaTestSubPath(w.mediaURL(t, video), readerVideoPosterSuffix)
