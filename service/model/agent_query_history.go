@@ -389,12 +389,12 @@ func (m *AgentQueryModel) OwnedConversationDetail(ctx context.Context, userID in
 		page.NextCursor = agentQueryEncodeCursor(agentQueryCursor{Version: 1, Kind: "runs", UserID: userID, ConversationNo: conversationNo,
 			AnchorRunID: anchor, LastRunID: page.Runs[limit-1].ID})
 	}
-	for _, run := range page.Runs {
+	for i, run := range page.Runs {
 		messages, _, err := agentQueryMessages(ctx, tx, run)
 		if err != nil {
 			return nil, err
 		}
-		artifacts, err := agentQueryRunArtifacts(ctx, tx, run)
+		artifacts, err := agentQueryRunArtifacts(ctx, tx, &page.Runs[i])
 		if err != nil {
 			return nil, err
 		}

@@ -120,7 +120,7 @@ func queryRun(record model.AgentQueryRun, userID int64) (QueryRunView, error) {
 	// validated projection is public; invalid historical JSON stays private and
 	// must not make an otherwise readable task unavailable.
 	intent, _ := model.ParseAgentIntentRecord(record.DesignBriefJSON)
-	return QueryRunView{ConversationID: record.ConversationNo, TaskNo: record.TaskNo, Title: record.Title, ModelCode: record.ModelCode, Status: record.Status, CurrentStage: record.CurrentStage, CancelRequested: record.CancelRequested, ErrorCode: code, ErrorMessage: message, Retryable: retryable, Intent: intent, Usage: QueryUsageView{InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, Unknown: record.UsageUnknown}, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
+	return QueryRunView{ConversationID: record.ConversationNo, TaskNo: record.TaskNo, Title: record.Title, ModelCode: record.ModelCode, Status: record.Status, CurrentStage: record.CurrentStage, CancelRequested: record.CancelRequested, ArtifactsTruncated: record.ArtifactsTruncated, ErrorCode: code, ErrorMessage: message, Retryable: retryable, Intent: intent, Usage: QueryUsageView{InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, Unknown: record.UsageUnknown}, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
 }
 
 func queryMessage(record model.AgentQueryMessage) (QueryMessageView, error) {
@@ -233,7 +233,7 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 		return RunSnapshotView{}, err
 	}
 	result := RunSnapshotView{QueryRunView: run, LastEventID: strconv.FormatUint(record.LastEventID, 10), Attachments: []QueryAttachmentView{}, Steps: []QueryStepView{}, Artifacts: []QueryArtifactView{}}
-	if len(record.Messages) != 2 || len(record.Attachments) != len(record.Request.AttachmentIDs) || len(record.Attachments) > ResponsesMaxAttachments || len(record.Steps) > 16 || len(record.Artifacts) > 9 {
+	if len(record.Messages) != 2 || len(record.Attachments) != len(record.Request.AttachmentIDs) || len(record.Attachments) > ResponsesMaxAttachments || len(record.Steps) > 16 || len(record.Artifacts) > model.AgentResultReadWindow {
 		return RunSnapshotView{}, ErrQueryUnavailable
 	}
 	roles := map[string]bool{}
@@ -381,7 +381,7 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 	if err != nil {
 		return ConversationDetailView{}, queryFailure(err)
 	}
-	if record == nil || len(record.Runs) > limit || len(record.Messages) > 2*limit || len(record.Artifacts) > 9*limit || !queryText(record.NextCursor, 2048) || record.HasMore && record.NextCursor == "" {
+	if record == nil || len(record.Runs) > limit || len(record.Messages) > 2*limit || len(record.Artifacts) > model.AgentResultReadWindow*limit || !queryText(record.NextCursor, 2048) || record.HasMore && record.NextCursor == "" {
 		return ConversationDetailView{}, ErrQueryUnavailable
 	}
 	if record.Conversation.ConversationNo != no {
@@ -428,9 +428,11 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 		}
 	}
 	seenArtifacts := map[string]bool{}
+	counts := map[string]int{}
 	for _, artifact := range record.Artifacts {
+		counts[artifact.TaskNo]++
 		id := artifact.Record.Artifact.ArtifactNo
-		if runs[artifact.TaskNo] == 0 || seenArtifacts[id] {
+		if runs[artifact.TaskNo] == 0 || seenArtifacts[id] || counts[artifact.TaskNo] > model.AgentResultReadWindow {
 			return ConversationDetailView{}, ErrQueryUnavailable
 		}
 		seenArtifacts[id] = true

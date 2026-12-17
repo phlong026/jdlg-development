@@ -347,3 +347,33 @@ for (const extension of ['ts', 'js']) {
     replies[3].resolve({ items: [row(4)], next_cursor: '', has_more: false }); await tick(); assert.equal(h.page.data.items[0].conversation_id, id('conv', 4));
   });
 }
+
+for (const extension of ['ts', 'js']) {
+  test(extension + ': a fourth historical image keeps its own preview and child download slot without creating work', async () => {
+    const h = harness('agentdetail', extension);
+    const artifacts = Array.from({ length: 10 }, (_, i) => ({
+      ...snapshot().artifacts[0], artifact_id: art(i + 1), child_task_no: 'agt_' + String(Math.floor(i / 3) + 1).repeat(28),
+      image_index: i % 3, download_image_index: i % 3, preview_url: 'https://example.invalid/result' + (i + 1),
+    }));
+    let preview;
+    h.wx.previewImage = item => { preview = item.current; };
+    await ready(h, snapshot(1, { artifacts: artifacts.slice(0, 4) }));
+    assert.equal(h.page.data.artifacts.length, 4);
+    const button = { currentTarget: { dataset: { id: art(4) } } };
+    h.page.previewArtifact(button); h.page.saveOriginal(button);
+    assert.equal(preview, artifacts[3].preview_url);
+    assert.equal(h.calls.downloads[0].child_task_no, artifacts[3].child_task_no);
+    assert.equal(h.calls.downloads[0].download_image_index, 0);
+    h.deliver(snapshot(1, { artifacts: artifacts.slice(0, 9) }));
+    assert.equal(h.page.data.artifacts.length, 9);
+    assert.equal(h.page.data.artifactsTruncated, false);
+    h.deliver(snapshot(1, { artifacts: artifacts.slice(0, 9), artifacts_truncated: true }));
+    assert.equal(h.page.data.artifactsTruncated, true);
+    h.deliver(snapshot(1, { artifacts }));
+    assert.equal(h.page.data.artifacts.length, 9);
+    assert.equal(h.page.data.artifactsTruncated, true);
+    assert.equal(h.calls.create.length, 0);
+    h.deliver(snapshot());
+    assert.equal(h.page.data.artifactsTruncated, false);
+  });
+}
