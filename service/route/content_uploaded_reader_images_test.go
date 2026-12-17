@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"image"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -201,5 +202,66 @@ func TestLegacyImageSkipsPrivateProbeAndRecentImageTimesOutWithBackoff(t *testin
 	})
 	if mayProbeUploadedImageHint(absentKey, time.Now()) {
 		t.Fatal("failed image preparation must not install a producer hint")
+	}
+}
+
+func TestPreparedProjectPreviewLimitsLargeBytesEvenWhenOriginalDimensionsFit(t *testing.T) {
+	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
+	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
+	source := &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	cache := &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	svc.MediaObjects, svc.CoverObjects = source, cache
+	const projects = "/api/v1/miniprogram/project-notes/projects"
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectNoteRequest(t, router, http.MethodPost, projects,
+		map[string]any{"name": "合成中尺寸高体积图", "owner_id": "owner-a"}))
+	drawing := image.NewRGBA(image.Rect(0, 0, 1200, 900))
+	for y := 0; y < 900; y++ {
+		for x := 0; x < 1200; x++ {
+			drawing.SetRGBA(x, y, color.RGBA{R: uint8(40 + x/10), G: uint8(45 + y/10), B: 130, A: 255})
+		}
+	}
+	var original bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&original, drawing); err != nil || original.Len() <= readerImagePreviewBytes {
+		t.Fatalf("fixture must contain more than an authorized preview: bytes=%d err=%v", original.Len(), err)
+	}
+	upload := projectNoteUploadBytes(t, router, project.ID, "plan.png", original.Bytes(), "", "", "")
+	media := projectNoteData[tracking.ProjectNoteMedia](t, upload).Asset
+	if upload.Code != http.StatusOK || media.ID == "" || media.Width != 1200 || media.Height != 900 {
+		t.Fatalf("fixture upload=%d asset=%+v", upload.Code, media)
+	}
+	cacheKey := readerPreviewKey(svc, readerImageSpec, media.ID)
+	testReaderPreviewUntil(t, func() bool {
+		_, err := cache.Head(t.Context(), svc.Config.Tenant, cacheKey)
+		return err == nil && mayProbeUploadedImageHint(cacheKey, time.Now())
+	})
+	path := projects + "/" + project.ID + "/media/" + media.ID
+	before, _ := previewStoreCount(source)
+	preview := newMediaDeadlineRecorder()
+	router.ServeHTTP(preview, httptest.NewRequest(http.MethodGet, path+"?variant=preview", nil))
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(preview.Body.Bytes()))
+	if preview.Code != http.StatusOK || err != nil || cfg.Width != 1200 || cfg.Height != 900 ||
+		preview.Body.Len() > readerImagePreviewBytes || bytes.Equal(preview.Body.Bytes(), original.Bytes()) {
+		t.Fatalf("in-bounds dimensions must not bypass a prepared lightweight preview: status=%d size=%d dimensions=%+v err=%v", preview.Code, preview.Body.Len(), cfg, err)
+	}
+	if count, _ := previewStoreCount(source); before != 1 || count != before {
+		t.Fatalf("prepared first view reopened original: %d -> %d", before, count)
+	}
+	full := newMediaDeadlineRecorder()
+	router.ServeHTTP(full, httptest.NewRequest(http.MethodGet, path+"?variant=original", nil))
+	if full.Code != http.StatusOK || !bytes.Equal(full.Body.Bytes(), original.Bytes()) {
+		t.Fatalf("explicit original did not remain byte-identical; status=%d bytes=%d", full.Code, full.Body.Len())
+	}
+	rangeRequest := httptest.NewRequest(http.MethodGet, path+"?variant=preview", nil)
+	rangeRequest.Header.Set("Range", "bytes=0-31")
+	ranged := newMediaDeadlineRecorder()
+	router.ServeHTTP(ranged, rangeRequest)
+	if ranged.Code != http.StatusPartialContent || !bytes.Equal(ranged.Body.Bytes(), original.Bytes()[:32]) {
+		t.Fatalf("explicit range must still address original bytes: status=%d len=%d", ranged.Code, ranged.Body.Len())
+	}
+	scope.Actor = 8
+	denied := projectNoteRequest(t, router, http.MethodGet, path+"?variant=preview", nil)
+	if denied.Code != http.StatusNotFound {
+		t.Fatalf("recent producer hint must not bypass project authorization: %d", denied.Code)
 	}
 }

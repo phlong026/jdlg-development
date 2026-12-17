@@ -112,20 +112,25 @@ func enqueueUploadedReaderImage(svc *tracking.Service, asset tracking.Asset, pro
 	return true
 }
 
-// Only the already-authorized project/content media handler may call this.
-// Legacy images and stores without a derivative retain their old rendering path.
-func readUploadedProjectImage(caller context.Context, svc *tracking.Service, asset tracking.Asset, variant string) (projectNoteImageBytes, bool) {
+func hintedUploadedProjectImageSpec(svc *tracking.Service, asset tracking.Asset, variant string) (readerPreviewSpec, bool) {
 	if svc == nil || svc.CoverObjects == nil || !eligibleUploadedImage(asset) {
-		return projectNoteImageBytes{}, false
+		return readerPreviewSpec{}, false
 	}
 	spec := readerImageSpec
 	if variant == "thumb" {
 		spec = uploadedProjectThumbSpec
 	}
-	key := readerPreviewKey(svc, spec, asset.ID)
-	if !mayProbeUploadedImageHint(key, time.Now()) {
+	return spec, mayProbeUploadedImageHint(readerPreviewKey(svc, spec, asset.ID), time.Now())
+}
+
+// Only the already-authorized project/content media handler may call this.
+// Legacy images and stores without a derivative retain their old rendering path.
+func readUploadedProjectImage(caller context.Context, svc *tracking.Service, asset tracking.Asset, variant string) (projectNoteImageBytes, bool) {
+	spec, ok := hintedUploadedProjectImageSpec(svc, asset, variant)
+	if !ok {
 		return projectNoteImageBytes{}, false
 	}
+	key := readerPreviewKey(svc, spec, asset.ID)
 	ctx, cancel := context.WithTimeout(caller, uploadedImageLookupBudget)
 	defer cancel()
 	result, err := readReaderPreviewCache(ctx, svc, key, spec)

@@ -42,9 +42,18 @@ func serveProjectNoteMedia(c *gin.Context, svc *tracking.Service, asset tracking
 		return
 	}
 	if size == 0 || asset.Kind != "image" || variant != "thumb" && !canResize || c.Request.Method != http.MethodGet ||
-		variant != "thumb" && (c.GetHeader("Range") != "" || asset.Width > 0 && asset.Height > 0 && asset.Width <= size && asset.Height <= size) {
+		variant != "thumb" && c.GetHeader("Range") != "" {
 		serveContentMediaBytes(c, svc, asset)
 		return
+	}
+	withinPreviewDimensions := variant == "preview" && asset.Width > 0 && asset.Height > 0 && asset.Width <= size && asset.Height <= size
+	if withinPreviewDimensions {
+		// Pixel count alone is not byte size. Prefer a recent prepared
+		// derivative, but keep the historical fast path for unmarked assets.
+		if _, known := hintedUploadedProjectImageSpec(svc, asset, variant); !known {
+			serveContentMediaBytes(c, svc, asset)
+			return
+		}
 	}
 	trusted := trackingTrustedProxyPrefixes(os.Getenv("TRACKING_TRUSTED_PROXY_CIDRS"))
 	if !contentMediaReadLimiter.allow(trackingRateKey(c.Request.RemoteAddr, c.GetHeader("X-Forwarded-For"), trusted)) {
@@ -65,6 +74,10 @@ func serveProjectNoteMedia(c *gin.Context, svc *tracking.Service, asset tracking
 	}
 	if prepared, ok := readUploadedProjectImage(c.Request.Context(), svc, asset, variant); ok {
 		c.Data(http.StatusOK, prepared.mime, prepared.data)
+		return
+	}
+	if withinPreviewDimensions {
+		serveContentMediaBytes(c, svc, asset)
 		return
 	}
 	timer := time.NewTimer(time.Second)
