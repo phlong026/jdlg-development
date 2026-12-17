@@ -439,40 +439,67 @@ func (s *Service) Publish(ctx context.Context, scope Scope, id string, revision 
 	if !validID(key) {
 		return out, fail(400, "缺少幂等标识")
 	}
-	e := s.transaction(ctx, func(r Repository) error {
-		c, e := loadCatalogContent(r, "content", id)
-		if e != nil || !scope.Allows(c.Owner) {
-			return fail(404, "素材不可访问")
+	requestKey := hash(fmt.Sprintf("publish:%d:%s:%s", scope.Actor, id, key))
+	validate := func(r Repository) (Content, map[string]any, error) {
+		c, err := loadCatalogContent(r, "content", id)
+		if err != nil || !scope.Allows(c.Owner) {
+			return c, nil, fail(404, "素材不可访问")
 		}
-		requestKey := hash(fmt.Sprintf("publish:%d:%s:%s", scope.Actor, id, key))
-		if old, e := decode[map[string]any](r, "publication", requestKey); e == nil {
+		old, err := decode[map[string]any](r, "publication", requestKey)
+		if err == nil {
 			if old["revision"] != float64(revision) {
-				return fail(409, "幂等参数冲突")
+				return c, nil, fail(409, "幂等参数冲突")
 			}
-			out = old
-			delete(out, "revision")
-			return nil
+			delete(old, "revision")
+			return c, old, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return c, nil, err
 		}
 		if c.Revision != revision || c.Status != "draft" {
-			return fail(409, "草稿版本或状态已改变")
+			return c, nil, fail(409, "草稿版本或状态已改变")
 		}
 		if incompleteVideoDraft(c.Body, c.BodyFormat) {
-			return fail(400, "请补齐视频标题和主视频后再预览发布")
+			return c, nil, fail(400, "请补齐视频标题和主视频后再预览发布")
 		}
 		if strings.TrimSpace(c.Title) == "" {
-			return fail(400, "请补齐标题后再预览发布")
+			return c, nil, fail(400, "请补齐标题后再预览发布")
 		}
 		if c.Type == "document" && c.DocumentOriginalID() == "" {
-			return fail(400, "文档资料格式无效")
+			return c, nil, fail(400, "文档资料格式无效")
 		}
-		pv, e := decode[struct {
+		pv, err := decode[struct {
 			Content  string    `json:"content"`
 			Revision int       `json:"revision"`
 			Actor    int64     `json:"actor"`
 			Expires  time.Time `json:"expires"`
 		}](r, "preview", hash(preview))
-		if e != nil || pv.Content != id || pv.Revision != revision || pv.Actor != scope.Actor || s.Now().After(pv.Expires) {
-			return fail(409, "请先预览当前草稿")
+		if err != nil || pv.Content != id || pv.Revision != revision || pv.Actor != scope.Actor || s.Now().After(pv.Expires) {
+			return c, nil, fail(409, "请先预览当前草稿")
+		}
+		return c, nil, nil
+	}
+	if s.ModeratePublication != nil {
+		var draft Content
+		err := s.readTransaction(ctx, func(r Repository) error {
+			var err error
+			draft, out, err = validate(r)
+			return err
+		})
+		if err != nil || out != nil {
+			return out, err
+		}
+		// The provider call cannot hold a tenant lock. The write revalidates
+		// the draft revision and preview after moderation before persisting it.
+		if err = s.ModeratePublication(ctx, scope, draft); err != nil {
+			return nil, err
+		}
+	}
+	e := s.transaction(ctx, func(r Repository) error {
+		c, completed, e := validate(r)
+		if e != nil || completed != nil {
+			out = completed
+			return e
 		}
 		now := s.Now()
 		c.Status = "published"

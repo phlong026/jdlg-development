@@ -39,7 +39,10 @@ function mountTemplate(importTemplate, requestViews) {
     },
   };
   const modules = {
+    '../../utils/content-moderation-message': require('../miniprogram/utils/content-moderation-message'),
     '../../utils/asset': { resolveAssetPath: value => value },
+    '../../utils/deviceFingerprint': { getCachedDeviceFingerprint: () => 'test-device' },
+    '../../utils/parameter': { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) },
     '../../utils/favoriteApi': favoriteApi,
     '../../utils/phase3-api': { request: importTemplate },
   };
@@ -179,4 +182,27 @@ test('template browse count loads separately and distinguishes real zero, failur
   requests[2].success({ statusCode: 200, data: { code: 0, data: { view_count_30d: 199 } } });
   requests[3].success({ statusCode: 200, data: { code: 0, data: { view_count_30d: 2 } } });
   assert.equal(page.data.recentViewCount, 2);
+});
+
+test('template comment rejection shows a safe prompt and keeps the draft', async () => {
+  for (const [statusCode, message] of [
+    [422, '内容含违规信息，请修改后重试'],
+    [503, '内容审核暂不可用，请稍后重试'],
+    [0, '评论结果未确认，请先刷新核对'],
+  ]) {
+    const draft = '评论草稿';
+    const { page, toasts } = mountTemplate(undefined, request => {
+      assert.equal(request.timeout, 30000);
+      assert.equal(request.method, 'POST');
+      assert.match(request.url, /templates\/15\/comments$/);
+      assert.equal(request.data.content, draft);
+      if (!statusCode) return request.fail({ errMsg: 'request:fail timeout' });
+      request.success({ statusCode, data: { code: statusCode, msg: 'provider details' } });
+    });
+    Object.assign(page.data, { commentDraft: draft, commentHasText: true });
+    await page.submitComment();
+    assert.deepEqual(toasts, [message]);
+    assert.equal(page.data.commentDraft, draft);
+    assert.equal(page.data.commentSubmitting, false);
+  }
 });

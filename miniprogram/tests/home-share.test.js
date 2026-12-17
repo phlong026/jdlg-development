@@ -119,6 +119,40 @@ for (const extension of ['ts', 'js']) {
     assert.equal(warnings.length, 0, '下载工具统一记录失败，页面只负责关闭分享');
   });
 
+  test(`${extension}: 好友和群聊不等朋友圈封面，朋友圈失败仍能分享`, async () => {
+    let finishTimeline;
+    const { definition } = loadPage(extension, { prepareCloudImage: (_, file) => file.includes('timeline')
+      ? new Promise(resolve => { finishTimeline = resolve; }) : Promise.resolve('wxfile://chat.jpg') });
+    const page = { ...definition, data: { ...definition.data }, setData(value) { Object.assign(this.data, value); } };
+    page.shareCoversPromise = page.prepareHomeShareCovers();
+    const chat = page.onShareAppMessage();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.data.contentReady, true);
+    assert.equal(page.getFriendSharePayload().imageUrl, 'wxfile://chat.jpg');
+    assert.equal(page.onShareTimeline().query, undefined);
+    const result = await Promise.race([chat.promise, new Promise(resolve => setImmediate(() => resolve({})))]);
+    assert.equal(result.imageUrl, 'wxfile://chat.jpg');
+    finishTimeline('');
+    await page.shareCoversPromise;
+    assert.equal(page.getFriendSharePayload().path, '/pages/index/index?from=share');
+    assert.equal(page.onShareTimeline().query, undefined);
+  });
+
+  test(`${extension}: 好友封面失败不挡朋友圈，重试只补缺失封面`, async () => {
+    let chat = 0, timeline = 0;
+    const { definition } = loadPage(extension, { prepareCloudImage: async (_, file) => {
+      if (file.includes('timeline')) { timeline++; return 'wxfile://timeline.jpg'; }
+      chat++; return chat === 1 ? '' : 'wxfile://chat.jpg';
+    } });
+    const page = { ...definition, data: { ...definition.data }, setData(value) { Object.assign(this.data, value); } };
+    await page.prepareHomeShareCovers();
+    assert.equal(page.getFriendSharePayload().path, undefined);
+    assert.equal(page.onShareTimeline().imageUrl, 'wxfile://timeline.jpg');
+    await page.prepareHomeShareCovers();
+    assert.equal(page.getFriendSharePayload().imageUrl, 'wxfile://chat.jpg');
+    assert.equal(timeline, 1);
+  });
+
   test(`${extension}: 首次立即分享会等待封面且不会返回错误封面`, async () => {
     const pending = [];
     const { definition } = loadPage(extension, { prepareCloudImage: (url, fileName) => new Promise(resolve => pending.push({ url, fileName, resolve })) });
