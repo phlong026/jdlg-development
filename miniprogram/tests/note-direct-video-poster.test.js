@@ -15,12 +15,12 @@ const VIDEO = 'playable-video';
 const MANUAL = 'authored-cover';
 const WAIT = async () => { for (let i = 0; i < 24; i++) await Promise.resolve(); };
 
-function reader({ poster = true, manual = false, protect = true, allowed = true, posterStatus = 200, holdPoster = false } = {}) {
+function reader({ poster = true, prebuilt = true, manual = false, protect = true, allowed = true, posterStatus = 200, holdPoster = false } = {}) {
   let def, token = 'same-user', proof = allowed, rawCount = 0, serial = 0, pending;
   const signed = [], downloads = [], shareInputs = [], removed = [], playerProgress = [], raw = [];
   const content = {
     content_id: ID, title: '发给客户的视频笔记', version: 3, body_format: 'plain', presentation: 'video', requires_login: protect,
-    ...(poster && { reader_poster_video_id: VIDEO }),
+    ...(poster && { reader_poster_video_id: VIDEO, ...(prebuilt && {reader_poster_prebuilt:true}) }),
     media: [{ media_id: VIDEO, kind: 'video', url: ORIGIN + '/api/v1/media/' + VIDEO, width: 1600, height: 900 }],
     ...(manual && { cover: { media_id: MANUAL, kind: 'image', url: ORIGIN + '/api/v1/media/' + MANUAL } }),
   };
@@ -125,7 +125,7 @@ test('manual poster wins without signing a video on page entry', async () => {
 });
 
 test('missing or failed poster neither reports ready nor decodes MP4, preserves explicit retry/play', async () => {
-  for (const options of [{poster:false}, {posterStatus:404}]) {
+  for (const options of [{poster:false}, {posterStatus:204}, {prebuilt:false}]) {
     const w = reader(options);
     await w.page.loadContent(); await WAIT();
     assert.equal(w.info().poster, '');
@@ -173,12 +173,24 @@ test('direct video forwarding requires the exact current account, published targ
   }
 });
 
-test('known loss of private poster permission clears the displayed note and prevents forwarding', async () => {
-  const w = reader({posterStatus:403});
+for (const status of [401,403,404]) test('private poster denial '+status+' clears the displayed note and prevents forwarding', async () => {
+  const w = reader({posterStatus:status});
   await w.page.loadContent(); await WAIT();
   assert.equal(w.page.data.contentReady, false);
   assert.equal(w.page.data.content, null);
   assert.equal(Object.keys(w.page.getFriendSharePayload()).length, 0);
   assert.equal(Object.keys(w.page.getTimelineSharePayload()).length, 0);
   assert.deepEqual(w.raw, []);
+});
+
+test('a network/unavailable poster never implies forwarding approval; retry waits for an answer', async () => {
+  const w = reader({posterStatus:503});
+  await w.page.loadContent(); await WAIT();
+  assert.equal(w.page.data.contentReady,true);
+  assert.equal(w.page.data.videoShareUnavailable,true);
+  assert.equal(Object.keys(w.page.getFriendSharePayload()).length,0);
+  await w.page.retryVideoShareCover(); await WAIT();
+  assert.equal(w.downloads.length,2);
+  assert.ok(w.downloads.every(url=>url.endsWith('/reader-poster?prebuilt=1')));
+  assert.deepEqual(w.raw,[]);
 });

@@ -1270,7 +1270,7 @@ test('an incoming protected video requests its prepared image before optional sh
     readVideoPoster: request => downloads.push(request),
     shareCover: () => assert.fail('reader must not invoke the old cold video cover'),
     signedMedia: {'video-one':origin+'/api/v1/shared-video/video-ticket?exp=9&sig=ticket'},
-    firstContent:{content_id:'content-0001',version:1,title:'收件视频',presentation:'video',body:'先看这句',requires_login:true,reader_poster_video_id:'video-one',
+    firstContent:{content_id:'content-0001',version:1,title:'收件视频',presentation:'video',body:'先看这句',requires_login:true,reader_poster_video_id:'video-one',reader_poster_prebuilt:true,
       media:[{kind:'video',media_id:'video-one',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
     workbenchContext: async () => { optional.push('poster'); return {}; },
     loadNoteInteractions: async () => { optional.push('comments'); },
@@ -1283,7 +1283,7 @@ test('an incoming protected video requests its prepared image before optional sh
   assert.deepEqual(optional,[]);
   assert.equal(downloads.length,1);
   assert.match(downloads[0].url,/\/reader-poster\?exp=9&sig=ticket&prebuilt=1$/);
-  downloads[0].success({statusCode:404}); await tick();
+  downloads[0].success({statusCode:204}); await tick();
   assert.deepEqual(optional,['poster','comments']);
   assert.equal(page.data.contentReady,true);
   assert.equal(page.data.videoShareUnavailable,false,'a missing frame must not block a permitted generic card');
@@ -1627,7 +1627,7 @@ test('the prepared poster uses a private derivative, and explicit playback uses 
   const {page,signedMediaCalls,plays}=harness({
     confirmedAccess:true,storage:{token:'reader-account'},apiOrigin:origin,
     issueMediaTicket:()=>ticket(++signed),
-    firstContent:{content_id:'content-0001',version:1,title:'视频海报',presentation:'video',body:'正文',requires_login:true,reader_poster_video_id:'video-one',media:[{kind:'video',media_id:'video-one',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
+    firstContent:{content_id:'content-0001',version:1,title:'视频海报',presentation:'video',body:'正文',requires_login:true,reader_poster_video_id:'video-one',reader_poster_prebuilt:true,media:[{kind:'video',media_id:'video-one',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
     readVideoPoster:request=>{downloads.push(request.url);request.success({statusCode:200,tempFilePath:'wxfile://reader-variant.jpg'});},
     shareCover:()=>assert.fail('does not regenerate from the unplayed source'),
   });

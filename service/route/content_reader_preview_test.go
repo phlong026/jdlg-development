@@ -791,7 +791,15 @@ func TestUploadedVideoPosterReusesPrivateFrameWithoutOpeningOriginal(t *testing.
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	w.publication(t, []tracking.Asset{video}, nil, "video")
+	content := w.publication(t, []tracking.Asset{video}, nil, "video")["content"].(tracking.Content)
+	view := w.get(fmt.Sprintf("/api/v1/miniprogram/tracking/contents/%s/versions/%d", content.ID, content.Version), "test-authorized-account", "41")
+	var result struct {
+		Data publicProtectedReaderContent `json:"data"`
+	}
+	if err := json.Unmarshal(view.Body.Bytes(), &result); err != nil || view.Code != http.StatusOK ||
+		!result.Data.ReaderPosterPrebuilt || result.Data.ReaderPosterVideoID != video.ID || result.Data.ProtectedReaderAccountID != 41 {
+		t.Fatalf("first response did not advertise the authorized cache contract: status=%d err=%v", view.Code, err)
+	}
 	path := mediaTestSubPath(w.mediaURL(t, video), readerVideoPosterSuffix)
 	separator := "?"
 	if strings.Contains(path, "?") {
@@ -802,7 +810,7 @@ func TestUploadedVideoPosterReusesPrivateFrameWithoutOpeningOriginal(t *testing.
 	if err := w.cache.Put(ctx, w.scope.Tenant, frameKey, raw.Bytes(), "image/jpeg"); err != nil {
 		t.Fatal(err)
 	}
-	if miss := w.get(path); miss.Code != http.StatusNotFound {
+	if miss := w.get(path); miss.Code != http.StatusNoContent || miss.Body.Len() != 0 {
 		t.Fatalf("cached source frame must not trigger a cold private render: status=%d", miss.Code)
 	}
 	if _, err := w.cache.Head(ctx, w.scope.Tenant, readerPreviewKey(w.svc, readerPosterSpec, video.ID)); err != contentstorage.ErrNotFound {
@@ -835,6 +843,13 @@ func TestUploadedVideoPosterReusesPrivateFrameWithoutOpeningOriginal(t *testing.
 	w.active.Store(false)
 	if denied := w.get(path); denied.Code != http.StatusForbidden {
 		t.Fatalf("warm poster bypassed reader authorization: %d", denied.Code)
+	}
+	w.active.Store(true)
+	if _, err := w.svc.Revoke(ctx, w.scope, content.ID, content.Revision, "合成撤回", "uploaded-poster-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	if revoked := w.get(path); revoked.Code != http.StatusNotFound {
+		t.Fatalf("withdrawn asset was mistaken for an authorized missing poster: %d", revoked.Code)
 	}
 }
 

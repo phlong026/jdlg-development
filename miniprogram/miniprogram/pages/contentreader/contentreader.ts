@@ -88,7 +88,7 @@ type ReaderStartupWork = { sequence: number; account: string; kind: 'image' | 'v
 type ReaderGalleryImage = { id: string; preview?: string; original?: string };
 type ReaderGallerySession = { images: ReaderGalleryImage[]; currentID: string; startOriginal: boolean; originalOnZoom?: boolean; load: (id: string, variant: ReaderGalleryVariant) => Promise<string>; isCurrent: () => boolean; onClose?: () => void };
 type ReaderImageGallery = { open: (options: ReaderGallerySession) => void; close: () => void };
-type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: ReaderMediaAsset[]; reader_preview_media_id?: string; reader_poster_video_id?: string; owner?: string; owner_id?: string; requires_login?: boolean; source_url?: string; title?: string; type?: string; version?: number; content_id?: string };
+type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: ReaderMediaAsset[]; reader_preview_media_id?: string; reader_poster_video_id?: string; reader_poster_prebuilt?: boolean; owner?: string; owner_id?: string; requires_login?: boolean; source_url?: string; title?: string; type?: string; version?: number; content_id?: string };
 type ReaderPresentation = { author?: { designerID?: string }; blocks?: unknown[]; bodyText?: string; descriptionExpanded?: boolean; galleryIndex?: number; kind: string; media: ReaderRenderedMedia[]; momentsCopy?: string; shareCopy?: string; title?: string };
 type ReaderWindow = { safeArea?: { bottom: number }; screenHeight?: number; statusBarHeight?: number; windowHeight?: number };
 type ReaderObserver = { disconnect(): void };
@@ -191,15 +191,17 @@ function downloadNoteShareCover(id: string,version: number,timeline: boolean,vid
   fail:()=>resolve(''),
  })).catch(()=> '');
 }
-function downloadDirectReaderPoster(url: string): Promise<string>{
- if(!url||typeof wx.downloadFile!=='function')return Promise.resolve('');
+function downloadDirectReaderPoster(url: string): Promise<{path?:string; confirmedEmpty?:boolean}>{
+ if(!url||typeof wx.downloadFile!=='function')return Promise.resolve({});
  return new Promise((resolve,reject)=>wx.downloadFile({url:url+(url.includes('?')?'&':'?')+'prebuilt=1',timeout:SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
   success:result=>{
-   if(result.statusCode===200){resolve(result.tempFilePath||'');return;}
+   if(result.statusCode===200){resolve({path:result.tempFilePath});return;}
    forgetDirectReaderPoster(result.tempFilePath);
-   if([401,403,410,428].includes(result.statusCode)){reject(Object.assign(new Error('封面访问已失效'),{statusCode:result.statusCode}));return;}
-   resolve('');
-  },fail:()=>{resolve('');}}));
+   // Only the new route produces 204 after successful media authorization.
+   if(result.statusCode===204){resolve({confirmedEmpty:true});return;}
+   if([401,403,404,410,428].includes(result.statusCode)){reject(Object.assign(new Error('封面访问已失效'),{statusCode:result.statusCode}));return;}
+   resolve({});
+  },fail:()=>{resolve({});}}));
 }
 function forgetDirectReaderPoster(filePath?: string){if(filePath)wx.getFileSystemManager?.()?.unlink({filePath,fail:()=>{}});}
 function prepareNoteShareCover(server: Promise<string>, render: ()=>Promise<string>, deferLocal: boolean): Promise<string>{
@@ -413,7 +415,8 @@ Page({
    // Direct protected video shares show a lightweight poster or a play
    // placeholder. An untouched card must not assign a playable MP4 URL.
    const posterFirst=!preview&&!team&&!inCollection&&content.requires_login===true&&!!primaryVideo;
-   const videoSharePreparing=!posterFirst&&Boolean(frameKey&&this.videoShareFrame?.key!==frameKey);
+   const preparedVideoPoster=!!(posterFirst&&primaryVideo&&!coverSource&&content.reader_poster_prebuilt===true&&content.reader_poster_video_id===primaryVideo.media_id);
+   const videoSharePreparing=Boolean(frameKey&&(preparedVideoPoster||!posterFirst&&this.videoShareFrame?.key!==frameKey));
    const autoStart=!posterFirst&&!preview&&!quiet&&primaryVideo?.playback_source&&!contextualImage;
    const prioritizeIncoming=!preview&&!quiet&&!inCollection&&content.requires_login===true&&isIncomingNativeNote(resolvedOptions,id,version);
    if(!this.isCurrentReaderLoad(sequence,accountAtRead)||namedView&&namedView!==this.namedViewOpen)return;
@@ -427,11 +430,11 @@ Page({
    this.setData({content,media,articleBlocks,presentationView,isDocument,teamReader:!!team,documentTitle,documentTotalPages,documentPages,documentHasMore:isDocument&&documentPages.length<documentTotalPages,documentLoadingPage:false,documentPageError:'',mediaErrors,videoSharePreparing,videoShareUnavailable:false,workbenchPreview,loading:false,contentReady:true},()=>{
     if(!this.isCurrentReaderLoad(sequence,accountAtRead))return;
     if(prioritizeIncoming&&firstGalleryImage)this.beginReaderStartup(sequence,accountAtRead,'image',firstGalleryImage.media_id);
-    else if(prioritizeIncoming&&posterFirst&&primaryVideo&&!coverSource&&content.reader_poster_video_id===primaryVideo.media_id)
+    else if(prioritizeIncoming&&preparedVideoPoster&&primaryVideo)
      this.beginReaderStartup(sequence,accountAtRead,'image',primaryVideo.media_id);
     else if(prioritizeIncoming&&autoStart&&primaryVideo)this.beginReaderStartup(sequence,accountAtRead,'video',primaryVideo.media_id);
     if(firstGalleryImage&&protectedGalleryImage(firstGalleryImage))void this.loadProtectedGalleryImage(firstGalleryImage,sequence);
-    if(posterFirst&&primaryVideo&&!coverSource&&content.reader_poster_video_id===primaryVideo.media_id)void this.loadDirectReaderPoster(primaryVideo,sequence,accountAtRead,frameKey);
+    if(preparedVideoPoster&&primaryVideo)void this.loadDirectReaderPoster(primaryVideo,sequence,accountAtRead,frameKey);
     if(autoStart&&primaryVideo)void this.loadReaderVideo(primaryVideo);
     if(deferMedia)void this.hydrateReaderImages(sourceMedia,resolveCover,resolveAsset,sequence,accountAtRead,inCollection,!!frameKey,teamArticle);
     if(gallery||deferMedia){
@@ -830,14 +833,15 @@ Page({
   return value&&value.sequence===sequence&&value.account===account&&value.mediaID===video.media_id?value.path:'';
  },
  async loadDirectReaderPoster(video: ReaderRenderedMedia,sequence: number,account: string,frameKey=''){
-  const current=()=>this.isCurrentReaderLoad(sequence,account)&&this.data.contentReady&&this.data.content?.reader_poster_video_id===video.media_id;
+  const current=()=>this.isCurrentReaderLoad(sequence,account)&&this.data.contentReady&&this.data.content?.reader_poster_prebuilt===true&&this.data.content?.reader_poster_video_id===video.media_id;
   if(!current())return;
   try{
    const ticket=await trackingApi.signedMediaURL(video.media_id);
    if(!current())return;
    // Download only the authorized derivative; card crops reuse its ephemeral path.
-   const poster=await downloadDirectReaderPoster(signedReaderVariant(ticket||'','video'));
+   const {path:poster,confirmedEmpty}=await downloadDirectReaderPoster(signedReaderVariant(ticket||'','video'));
    if(!current()){forgetDirectReaderPoster(poster);return;}
+   this.setData({videoSharePreparing:false,videoShareUnavailable:!poster&&!confirmedEmpty});
    if(poster){
     this.releaseDirectReaderPoster();this.directVideoPoster={path:poster,sequence,account,mediaID:video.media_id};
     const media=this.data.media.map((item: ReaderMediaAsset)=>item.media_id===video.media_id?{...item,reader_poster:poster}:item);
@@ -854,6 +858,7 @@ Page({
    if(!current())return;
    if(readerMediaRequiresLogin(error)){this.cancelReaderStartup();gateReaderContent(this,readerGateKey(this.options));return;}
    if(clearsVerifiedContent(error)){this.cancelReaderStartup();clearReaderMediaAccess(this);return;}
+   this.setData({videoSharePreparing:false,videoShareUnavailable:true});
   }
   if(current())this.finishReaderStartup('image',video.media_id);
  },
@@ -1299,7 +1304,10 @@ Page({
   if(!video)return;
   this.setData({videoSharePreparing:true,videoShareUnavailable:false});
   this.pausePlayers();
-  return this.prepareVideoShareFrame(this.videoShareFrameKey(video),video,this.loadSequence,this.options.collection_id!==undefined,true);
+  const frameKey=this.videoShareFrameKey(video);
+  if(video.playback_source==='tap-to-play'&&this.data.content?.reader_poster_prebuilt===true)
+   return this.loadDirectReaderPoster(video,this.loadSequence,String(wx.getStorageSync('token')||''),frameKey);
+  return this.prepareVideoShareFrame(frameKey,video,this.loadSequence,this.options.collection_id!==undefined,true);
  },
  async prepareVideoShareFrame(frameKey: string, video: ReaderRenderedMedia, sequence: number, inCollection: boolean, allowLocal=false){
   const account=wx.getStorageSync('token');

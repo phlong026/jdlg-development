@@ -311,7 +311,8 @@ func serveSharedReaderPreview(c *gin.Context, svc *tracking.Service, asset track
 	defer cancel()
 	var out projectNoteImageBytes
 	var err error
-	if spec.id == readerPosterSpec.id && c.Query("prebuilt") == "1" {
+	prebuilt := spec.id == readerPosterSpec.id && c.Query("prebuilt") == "1"
+	if prebuilt {
 		// This first-paint client reads a prepared private JPEG only. A miss
 		// keeps its play placeholder, not a cold visitor render or MP4 read.
 		out, err = readReaderPreviewCache(ctx, svc, readerPreviewKey(svc, spec, asset.ID), spec)
@@ -328,7 +329,14 @@ func serveSharedReaderPreview(c *gin.Context, svc *tracking.Service, asset track
 		}
 		c.Data(http.StatusOK, out.mime, out.data)
 	case errors.Is(err, contentstorage.ErrNotFound):
-		c.Status(http.StatusNotFound)
+		if prebuilt {
+			// The media route has already revalidated the signed actor and
+			// this published asset. Do not conflate a cache miss with its
+			// earlier 404 denial from an unavailable/withdrawn asset.
+			c.Status(http.StatusNoContent)
+		} else {
+			c.Status(http.StatusNotFound)
+		}
 	case errors.Is(err, errReaderPreviewUnsupported):
 		c.Status(http.StatusUnprocessableEntity)
 	default:
