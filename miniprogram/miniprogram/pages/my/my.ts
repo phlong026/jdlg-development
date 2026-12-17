@@ -6,6 +6,7 @@ import {
   cacheDeviceFingerprint
 } from '../../utils/deviceFingerprint';
 import { resolveAssetPath } from '../../utils/asset';
+import { captureAvatarAccount, waitForAvatarReview } from '../../utils/avatar-review';
 const shareMaterials = require('../../utils/tracking/materials');
 const phase3API = require('../../utils/phase3-api');
 
@@ -689,24 +690,32 @@ Page({
   // 官方头像填写能力：点头像即弹微信头像面板（默认预选微信头像），选完自动上传并保存。
   async onChooseAvatar(e: WechatMiniprogram.CustomEvent<{ avatarUrl: string }>) {
     const tempFilePath = e?.detail?.avatarUrl;
-    if (!tempFilePath) return;
-    const token = wx.getStorageSync('token');
-    if (!token) {
+    if (!tempFilePath || this.__avatarUpdating) return;
+    const account = captureAvatarAccount(key => wx.getStorageSync(key));
+    if (!account.token) {
       wx.navigateTo({ url: '/pages/login/login' });
       return;
     }
-    wx.showLoading({ title: '上传头像中...', mask: true });
+    this.__avatarUpdating = true;
+    wx.showLoading({ title: '正在审核头像', mask: true });
+    let message = '';
     try {
       const avatarUrl = await this.uploadAvatarImage(tempFilePath);
-      await this.saveAvatarProfile(avatarUrl);
+      account.assertCurrent();
+      await this.saveAvatarProfile(avatarUrl, account.assertCurrent);
+      account.assertCurrent();
+      this.__userProfileRequestId = Number(this.__userProfileRequestId || 0) + 1;
       this.setData({ 'userProfile.avatar': avatarUrl });
       const cached = wx.getStorageSync('userInfo') || {};
-      wx.setStorageSync('userInfo', { ...cached, avatar: avatarUrl });
+      wx.setStorageSync('userInfo', { ...cached, avatar: avatarUrl, avatarUrl });
     } catch (error: any) {
-      console.error('头像上传失败:', error);
-      wx.showToast({ title: error.message || '头像上传失败，请稍后重试', icon: 'none' });
+      message = error.message || '头像上传失败，请稍后重试';
     } finally {
+      this.__avatarUpdating = false;
       wx.hideLoading();
+    }
+    if (message && account.token === wx.getStorageSync('token')) {
+      wx.showToast({ title: message, icon: 'none' });
     }
   },
 
@@ -724,6 +733,7 @@ Page({
         filePath: tempFilePath,
         name: 'file',
         header: headers,
+        timeout: 15000,
         success: (res) => {
           if (res.statusCode !== 200) {
             reject(new Error(`上传失败: ${res.statusCode}`));
@@ -745,28 +755,25 @@ Page({
     });
   },
 
-  saveAvatarProfile(avatarUrl: string): Promise<void> {
+  saveAvatarProfile(avatarUrl: string, assertCurrent: () => void): Promise<void> {
     const apiPath = '/api/v1/miniprogram/profile/avatar';
-    const body = { avatar: avatarUrl };
-    const token = wx.getStorageSync('token');
-    const params = generateRequestParams(token, body, apiPath, getCachedDeviceFingerprint() || '');
-    const headers = { ...paramsToHeaders(params), 'Content-Type': 'application/json' };
-    return new Promise((resolve, reject) => {
-      wx.request({
-        url: `${API_BASE_URL}${apiPath}`,
-        method: 'PUT',
-        header: headers,
-        data: body,
-        success: (res: any) => {
-          if (res.statusCode === 200 && res.data.code === 0) {
-            resolve();
-            return;
-          }
-          reject(new Error(res.data?.msg || '头像保存失败'));
-        },
-        fail: (err: any) => reject(err),
+    return waitForAvatarReview(avatarUrl, (body, timeout) => {
+      const token = wx.getStorageSync('token');
+      const params = generateRequestParams(token, body, apiPath, getCachedDeviceFingerprint() || '');
+      const header = { ...paramsToHeaders(params), 'Content-Type': 'application/json' };
+      return new Promise((resolve, reject) => {
+        wx.request({
+          url: `${API_BASE_URL}${apiPath}`,
+          method: 'PUT',
+          header,
+          data: body,
+          timeout,
+          __profileAccessResponseMode: 'soft-full-profile',
+          success: (res: any) => resolve(res),
+          fail: reject,
+        } as any);
       });
-    });
+    }, assertCurrent);
   },
 
   /**

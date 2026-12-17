@@ -35,6 +35,10 @@ type processorTestRepo struct {
 	before      func(model.AgentRunCheckpoint, *RunExecutionContext) error
 }
 
+func (r *processorTestRepo) ImagePriceCeiling(context.Context, bool) (int64, error) { return 7, nil }
+func (r *processorTestRepo) ConfirmImages(context.Context, int64, string, model.AgentImageQuote) (*model.AgentRunRecord, error) {
+	panic("unexpected confirmation")
+}
 func (r *processorTestRepo) ByIdempotency(context.Context, int64, string) (*model.AgentRunRecord, error) {
 	return nil, model.ErrAgentRunNotFound
 }
@@ -849,5 +853,38 @@ func TestAgentRunProcessorWorkerShutdownCancelsBlockingRequest(t *testing.T) {
 	r, _, _ = f.repo.snapshot()
 	if r.Run.ErrorCode != "provider_outcome_unknown" || f.responder.calls.Load() != 1 {
 		t.Fatal("restart resent shutdown request")
+	}
+}
+
+type unavailableTestCatalog struct {
+	RunModelCatalog
+	err error
+}
+
+func (c unavailableTestCatalog) Connection(context.Context, ModelSelection) (ResponsesConnection, error) {
+	return ResponsesConnection{}, c.err
+}
+
+func TestAgentRunProcessorPermanentAndTransientPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		cause    error
+		attempts int
+	}{{ErrModelInvalid, 1}, {ErrModelUnavailable, 3}} {
+		f := newProcessorTestFixture(t, nil)
+		f.p.catalog = unavailableTestCatalog{f.p.catalog, tc.cause}
+		for i := 1; i <= tc.attempts; i++ {
+			f.run(t)
+			row, _, _ := f.repo.snapshot()
+			want := model.AgentRunStatusRetryWaiting
+			if i == tc.attempts {
+				want = model.AgentRunStatusFailed
+			}
+			if row.Run.Status != want || f.responder.calls.Load() != 0 {
+				t.Fatalf("preflight %v attempt %d: status=%s", tc.cause, i, row.Run.Status)
+			}
+		}
+		if claimed, err := f.p.RunOnce(context.Background()); claimed || err != nil {
+			t.Fatal("terminal run restarted", err)
+		}
 	}
 }

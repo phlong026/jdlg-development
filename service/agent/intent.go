@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"time"
 
 	"service/model"
 )
@@ -157,6 +158,28 @@ func (x *runProcessorExecution) acceptIntent() (bool, error) {
 	if err != nil {
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
+	if record.Decision == "execute" {
+		refCount := 0
+		if x.state.SourceArtifactID != "" {
+			refCount++
+		}
+		for _, ref := range x.state.Attachments {
+			if ref.Kind == "image" {
+				refCount++
+			}
+		}
+		ctx, stop := x.lease.operation(true, 5*time.Second)
+		unit, priceErr := x.p.repo.ImagePriceCeiling(ctx, refCount > 1)
+		stop()
+		if x.lease.userCancel.Load() {
+			return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep("understand_requirements", "skipped"))
+		}
+		r := x.lease.claim.Run
+		record.ImageQuote = model.NewAgentImageQuote(r.UserID, r.TaskNo, record.Plan, unit)
+		if priceErr != nil || record.ImageQuote == nil || !record.ImageQuote.Valid() {
+			return true, x.finish(model.AgentRunStatusFailed, "drawing_unavailable", runStandardStep("understand_requirements", "failed"))
+		}
+	}
 	encoded, err := json.Marshal(record)
 	if err != nil || len(encoded) > model.AgentIntentMaxBytes {
 		// The public wrapper and application message also count toward the
@@ -181,6 +204,10 @@ func (x *runProcessorExecution) acceptIntent() (bool, error) {
 	x.state.RequestPurpose = runPurposeExecution
 	x.state.Phase, x.state.Pending, x.state.Replay = RunPhaseModelReady, nil, nil
 	x.prepared = nil
+	if record.ImageQuote != nil {
+		return true, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusRetryWaiting, Stage: "understand_requirements", Intent: record,
+			ErrorCode: model.AgentImageConfirmationRequired, ErrorMessage: runProcessorMessage(model.AgentImageConfirmationRequired), Release: true, RetryAfter: 15 * time.Minute}, true)
+	}
 	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusUnderstanding, Stage: "understand_requirements", Intent: record}, true)
 }
 

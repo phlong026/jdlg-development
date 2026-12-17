@@ -350,3 +350,38 @@ func TestAgentIntentContextCannotRestoreUnauthorizedExecution(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentIntentUnconfirmedRecoveryDoesNotExecute(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		f := newProcessorTestFixture(t, &frozenProcessorTool{advance: func(context.Context, ToolInvocation) (ToolOutcome, error) {
+			t.Fatal("drawing started without consent")
+			return ToolOutcome{}, nil
+		}})
+		intentTestV2(t, f)
+		planned := intentTestJSON(t, intentTestPlan())
+		f.responder.fn = func(_ context.Context, req ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
+			if n != 1 || !req.IntentFormat || len(req.Tools) > 0 {
+				t.Fatal("unapproved execution model invoked")
+			}
+			return processorTestResult(n, planned), nil
+		}
+		f.run(t)
+		row, _, _ := f.repo.snapshot()
+		if row.Run.ErrorCode != model.AgentImageConfirmationRequired || row.Run.Status != model.AgentRunStatusRetryWaiting || row.Request.ImageApproval != nil {
+			t.Fatal("plan bypassed consent", row.Run.ErrorCode)
+		}
+		want := model.AgentRunStatusFailed
+		if cancel {
+			if _, err := f.repo.Cancel(context.Background(), row.Run.UserID, row.Run.TaskNo); err != nil {
+				t.Fatal(err)
+			}
+			want = model.AgentRunStatusCancelled
+		}
+		// The in-memory lease fixture advances directly to the next due claim.
+		f.run(t)
+		row, _, _ = f.repo.snapshot()
+		if row.Run.Status != want || f.responder.calls.Load() != 1 || !cancel && row.Run.ErrorCode != "image_confirmation_expired" {
+			t.Fatal("unsafe recovery", row.Run.Status, row.Run.ErrorCode)
+		}
+	}
+}

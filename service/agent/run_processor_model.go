@@ -140,14 +140,22 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if x.lease.userCancel.Load() {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
 	}
+	// A worker reclaiming an expired, unconfirmed quote must not issue an
+	// execution request. Never infer consent from the model's image count.
+	if intent := x.state.Intent; intent != nil && intent.Decision == "execute" {
+		approval := x.lease.claim.Request.ImageApproval
+		if approval == nil || !approval.Matches(x.lease.claim.Run.UserID, x.lease.claim.Run.TaskNo, intent) {
+			return true, x.finish(model.AgentRunStatusFailed, "image_confirmation_expired", runStandardStep(x.modelStage(), "failed"))
+		}
+	}
 	if x.state.RequestSeq >= runProcessorMaxRequests {
 		return true, x.finish(model.AgentRunStatusFailed, "model_call_limit", runStandardStep(x.modelStage(), "failed"))
 	}
 	if x.p.catalog == nil || x.p.usage == nil {
-		return true, x.park("model_unavailable", time.Minute, false)
+		return true, x.finish(model.AgentRunStatusFailed, "model_unavailable", runStandardStep(x.modelStage(), "failed"))
 	}
 	if x.state.permitsTools() && len(x.state.Tools) > 0 && !x.toolRuntimeMatches() {
-		return true, x.park("tool_runtime_unavailable", time.Minute, false)
+		return true, x.finish(model.AgentRunStatusFailed, "tool_runtime_unavailable", runStandardStep(x.modelStage(), "failed"))
 	}
 	if err := x.prepareInputs(); err != nil {
 		return x.inputFailure(err)
@@ -165,7 +173,13 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 		if x.lease.userCancel.Load() {
 			return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
 		}
-		return true, x.park("model_unavailable", time.Minute, false)
+		// A transient catalog read may recover. A malformed connection, or a
+		// permanently removed provider, must not lease this run forever.
+		if errors.Is(err, ErrModelInvalid) || errors.Is(err, ErrModelCapability) || x.state.SafeRetryCount >= runProcessorMaxRetries {
+			return true, x.finish(model.AgentRunStatusFailed, "model_unavailable", runStandardStep(x.modelStage(), "failed"))
+		}
+		x.state.SafeRetryCount++
+		return true, x.park("model_unavailable", time.Second<<x.state.SafeRetryCount, true)
 	}
 	factory := x.p.ResponderFactory
 	if factory == nil {
@@ -173,7 +187,7 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	}
 	responder, err := factory(connection)
 	if err != nil || responder == nil {
-		return true, x.park("model_unavailable", time.Minute, false)
+		return true, x.finish(model.AgentRunStatusFailed, "model_unavailable", runStandardStep(x.modelStage(), "failed"))
 	}
 	x.state.RequestSeq++
 	x.state.Phase, x.state.Pending = RunPhaseModelInflight, nil
@@ -371,7 +385,7 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 			return true, x.finish(model.AgentRunStatusFailed, "protocol_error", nil)
 		}
 		if !x.toolRuntimeMatches() {
-			return true, x.park("tool_runtime_unavailable", time.Minute, false)
+			return true, x.finish(model.AgentRunStatusFailed, "tool_runtime_unavailable", runStandardStep(x.modelStage(), "failed"))
 		}
 		x.state.Replay = append(x.state.Replay, pending.OutputItems...)
 		pending.OutputItems = nil // Raw model output occurs exactly once in the blob.

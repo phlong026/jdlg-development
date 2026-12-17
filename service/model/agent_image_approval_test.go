@@ -1,0 +1,147 @@
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestAgentImageApprovalMySQLConsentExpiryCancellationAndPriceFence(t *testing.T) {
+	ctx := context.Background()
+	db := agentDrawTestDB(t, true)
+	runs := NewAgentRunModel(db)
+	store := NewAIDrawStore(db)
+	mustExec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustExec("UPDATE ai_pricing SET stones=7 WHERE scene='ai_draw_single'")
+	quoteRun := func() (*AgentRunRecord, *AgentIntentRecord) {
+		t.Helper()
+		spec := agentRunFixtureSpec(1)
+		row := agentRunFixtureCreate(t, runs, spec)
+		count := int64(2)
+		intent := &AgentIntentRecord{Version: 1, Decision: "execute", Plan: AgentIntentPlan{Action: "generate", Workflow: "image", Scope: "selected", Target: "保留院落", ExpectedOutput: "image", ExpectedCount: &count}}
+		intent.ImageQuote = NewAgentImageQuote(1, row.Run.TaskNo, intent.Plan, 7)
+		claim := agentRunFixtureClaim(t, runs)
+		agentRunFixtureCheckpoint(t, runs, claim, AgentRunCheckpoint{Status: AgentRunStatusValidating})
+		agentRunFixtureCheckpoint(t, runs, claim, AgentRunCheckpoint{Status: AgentRunStatusPreparingFiles})
+		agentRunFixtureCheckpoint(t, runs, claim, AgentRunCheckpoint{Status: AgentRunStatusUnderstanding})
+		wait := agentRunFixtureCheckpoint(t, runs, claim, AgentRunCheckpoint{Status: AgentRunStatusRetryWaiting, Stage: "understand_requirements",
+			ErrorCode: AgentImageConfirmationRequired, Release: true, RetryAfter: time.Minute, Intent: intent})
+		if next, err := runs.Claim(ctx, time.Minute); err != nil || next != nil {
+			t.Fatal("waiting for consent is not a worker retry", err)
+		}
+		return wait, intent
+	}
+	checkHistory := func(no string, pending bool) {
+		t.Helper()
+		history := NewAgentQueryModel(db)
+		list, err := history.ListOwnedConversations(ctx, 1, "", 1)
+		if err != nil || len(list.Items) != 1 || list.Items[0].LastRunTaskNo != no || list.Items[0].ImageConfirmationPending != pending {
+			t.Fatalf("list confirmation pending=%v err=%v", pending, err)
+		}
+		detail, err := history.OwnedConversationDetail(ctx, 1, list.Items[0].ConversationNo, "", 1)
+		if err != nil || detail.Conversation.ImageConfirmationPending != pending {
+			t.Fatalf("detail confirmation pending=%v err=%v", pending, err)
+		}
+	}
+	t.Run("cancel_or_expire", func(t *testing.T) {
+		for _, cancel := range []bool{true, false} {
+			row, intent := quoteRun()
+			checkHistory(row.Run.TaskNo, true)
+			if cancel {
+				if _, err := runs.Cancel(ctx, 1, row.Run.TaskNo); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mustExec("UPDATE agent_runs SET next_retry_at=CURRENT_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE id=?", row.Run.ID)
+			}
+			if _, err := runs.ConfirmImages(ctx, 1, row.Run.TaskNo, *intent.ImageQuote); !errors.Is(err, ErrAgentImageConfirmation) {
+				t.Fatal("accepted stale quote", err)
+			}
+			checkHistory(row.Run.TaskNo, false)
+			claim := agentRunFixtureClaim(t, runs)
+			final := AgentRunStatusFailed
+			if cancel {
+				final = AgentRunStatusCancelled
+			}
+			agentRunFixtureCheckpoint(t, runs, claim, AgentRunCheckpoint{Status: final})
+			if next, err := runs.Claim(ctx, time.Minute); err != nil || next != nil {
+				t.Fatal("restarted terminal run", err)
+			}
+		}
+	})
+	row, intent := quoteRun()
+	q := *intent.ImageQuote
+	if q.Matches(2, row.Run.TaskNo, intent) || q.Matches(1, "run_other", intent) {
+		t.Fatal("quote escaped original user/task")
+	}
+	mustExec("UPDATE users SET stones=13 WHERE id=1")
+	if _, err := runs.ConfirmImages(ctx, 1, row.Run.TaskNo, q); !errors.Is(err, ErrInsufficientStones) {
+		t.Fatal("accepted insufficient balance", err)
+	}
+	if next, err := runs.Claim(ctx, time.Minute); err != nil || next != nil {
+		t.Fatal("resumed without balance", err)
+	}
+	mustExec("UPDATE users SET stones=100 WHERE id=1")
+	errs := make(chan error, 8)
+	for i := 0; i < cap(errs); i++ {
+		go func() { _, err := runs.ConfirmImages(ctx, 1, row.Run.TaskNo, q); errs <- err }()
+	}
+	success := 0
+	for i := 0; i < cap(errs); i++ {
+		if err := <-errs; err == nil {
+			success++
+		} else if !errors.Is(err, ErrAgentImageConfirmation) {
+			t.Fatal(err)
+		}
+	}
+	if success != 1 || agentDrawBalance(t, db, 1) != 100 {
+		t.Fatal("approval is one-shot and must not debit", success)
+	}
+	claim := agentRunFixtureClaim(t, runs)
+	checkHistory(row.Run.TaskNo, false)
+	guard := agentDrawFixtureStep(t, db, AIDrawAgentGuard{RunID: row.Run.ID, ConversationID: row.Run.ConversationID, LeaseOwner: claim.Run.LeaseOwner}, 1)
+	mustExec("UPDATE agent_runs SET status='executing_tool' WHERE id=?", row.Run.ID)
+	create := func() error {
+		_, err := store.Create(ctx, agentDrawFixtureInput(guard), agentDrawFreeze(1))
+		return err
+	}
+	mustExec("UPDATE agent_messages SET content_json=JSON_REMOVE(content_json,'$.image_approval') WHERE role='user' AND run_id=?", row.Run.ID)
+	if err := create(); !errors.Is(err, ErrAgentImageConfirmation) {
+		t.Fatal("missing approval bypassed debit fence", err)
+	}
+	accepted, _ := json.Marshal(q)
+	mustExec("UPDATE agent_messages SET content_json=JSON_SET(content_json,'$.image_approval',CAST(? AS JSON)) WHERE role='user' AND run_id=?", string(accepted), row.Run.ID)
+	mustExec("UPDATE ai_pricing SET stones=8 WHERE scene='ai_draw_single'")
+	if err := create(); !errors.Is(err, ErrAgentImageConfirmation) {
+		t.Fatal("price increase escaped cap", err)
+	}
+	mustExec("UPDATE ai_pricing SET stones=7 WHERE scene='ai_draw_single'")
+	changed := *intent
+	changed.Plan.Target = "重新设计"
+	raw, _ := json.Marshal(changed)
+	mustExec("UPDATE agent_runs SET design_brief_json=? WHERE id=?", string(raw), row.Run.ID)
+	if err := create(); !errors.Is(err, ErrAgentImageConfirmation) {
+		t.Fatal("honoured stale approval after plan change", err)
+	}
+	mustExec("UPDATE agent_runs SET design_brief_json=? WHERE id=?", row.Run.DesignBriefJSON, row.Run.ID)
+	if agentDrawCount(t, db, "ai_tasks") != 0 || agentDrawBalance(t, db, 1) != 100 {
+		t.Fatal("invalid quote moved funds")
+	}
+	if err := create(); err != nil {
+		t.Fatal(err)
+	}
+	mustExec("UPDATE ai_pricing SET stones=99 WHERE scene='ai_draw_single'")
+	if err := create(); err != nil {
+		t.Fatal("old child must reconcile despite current price", err)
+	}
+	if agentDrawCount(t, db, "ai_tasks") != 1 || agentDrawBalance(t, db, 1) != 93 {
+		t.Fatal("duplicate charge")
+	}
+}

@@ -93,6 +93,7 @@ var miniprogramProfileAuthOnly = map[string]map[string]bool{
 		miniprogramAPIPrefix + "/user/ai/video/download-original-file": true,
 	},
 	http.MethodPost: {
+		miniprogramAPIPrefix + "/agent/attachments/pdf-page":      true,
 		miniprogramAPIPrefix + "/agent/attachments":               true,
 		miniprogramAPIPrefix + "/agent/runs":                      true,
 		miniprogramAPIPrefix + "/ai/draw":                         true,
@@ -270,6 +271,9 @@ func isMiniprogramProfileAuthOnly(method, path string) bool {
 	switch method {
 	case http.MethodPost:
 		prefix, suffix := miniprogramAPIPrefix+"/agent/runs/", "/cancel"
+		if strings.HasSuffix(path, "/confirm-images") {
+			suffix = "/confirm-images"
+		}
 		segment := pathSingleSegmentBetween(path, prefix, suffix)
 		return segment != "" && path == prefix+segment+suffix
 	case http.MethodGet:

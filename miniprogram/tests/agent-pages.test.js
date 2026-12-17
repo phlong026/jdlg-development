@@ -36,6 +36,7 @@ function harness(kind, extension, overrides = {}, store) {
     getConversation(no, query) { calls.conversation.push({ no, query: plain(query) }); return overrides.getConversation ? overrides.getConversation(no, query) : Promise.resolve({ runs: [], messages: [], next_cursor: '', has_more: false }); },
     listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
+    confirmImages(no, quote) { return overrides.confirmImages(no, quote); },
     cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
     newClientRequestID: () => 'agent_test_request_' + (++requestSequence),
     isUncertainCreateError: error => !error || error.outcome !== 'rejected',
@@ -375,5 +376,49 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.calls.create.length, 0);
     h.deliver(snapshot());
     assert.equal(h.page.data.artifactsTruncated, false);
+  });
+}
+
+for (const ext of ['ts', 'js']) {
+  test('history distinguishes a pending quote from a retry without exposing the quote ' + ext, async () => {
+    const list = harness('agenthistory', ext, { listConversations: async () => ({ items: [
+      { ...row(1), last_run_status: 'retry_waiting', image_confirmation_pending: true },
+      { ...row(2), last_run_status: 'retry_waiting' }, { ...row(3), image_confirmation_pending: true },
+    ], next_cursor: '' }) });
+    list.page.onLoad(); await tick();
+    assert.deepEqual(plain(list.page.data.items.map(x => x.status_label)), ['待确认绘图', '稍后继续', '已完成']);
+    const pending = snapshot(1, { status: 'retry_waiting', error_code: 'image_confirmation_required',
+      intent: { ...intent(), image_quote: { quote_id: 'a'.repeat(64), count: 1, unit_stones: 2 } } });
+    const h = harness('agentdetail', ext, { getConversation: async () => ({ runs: [pending] }) });
+    await ready(h, pending); h.page.openRunHistory(); await tick();
+    assert.equal(h.page.data.historyRuns[0].status_label, '待确认绘图');
+    assert.equal(JSON.stringify(h.page.data.historyRuns).includes('quote_id'), false);
+  });
+
+  test('image confirmation is explicit and bound to the pending task ' + ext, async () => {
+    const quote = { quote_id: 'a'.repeat(64), count: 2, unit_stones: 7 };
+    const pending = snapshot(1, { status: 'retry_waiting', error_code: 'image_confirmation_required',
+      artifacts: [], intent: { ...intent({ expected_count: 2 }), image_quote: quote } });
+    const reply = deferred(), approved = [];
+    const h = harness('agentdetail', ext, { confirmImages(no, q) { approved.push([no, plain(q)]); return reply.promise; } });
+    await ready(h, snapshot(1, { status: 'understanding' }));
+    assert.equal(h.page.applyEvent({ event: 'run.status', data: { status: 'retry_waiting', task_no: run(1) } }), false);
+    h.deliver(pending);
+    assert.equal(h.page.data.imageQuote.total, 14);
+    const tap = id => h.page.confirmImages({ currentTarget: { dataset: { quote: id } } });
+    await tap('b'.repeat(64));
+    assert.equal(approved.length, 0);
+    const first = tap(quote.quote_id);
+    await tap(quote.quote_id);
+    assert.deepEqual(approved, [[run(1), { ...quote, total: 14 }]]);
+    reply.resolve({}); await first;
+    await tap(quote.quote_id);
+    assert.equal(approved.length, 1);
+    assert.equal(h.calls.create.length, 0);
+    for (const patch of [{ status: 'completed' }, { status: 'cancelled' }, { cancel_requested: true }, { error_code: 'rate_limited' },
+      { intent: { ...intent({ expected_count: 3 }), image_quote: quote } }]) {
+      h.deliver({ ...pending, ...patch });
+      assert.equal(h.page.data.imageQuote, null);
+    }
   });
 }

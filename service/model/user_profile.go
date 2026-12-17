@@ -226,11 +226,36 @@ func (m *UserProfileModel) UpdateNickname(userID int64, raw string) error {
 	return err
 }
 
-// UpdateAvatar 更新头像
+// UpdateAvatar is the manager's explicit avatar edit. Take the review lock
+// before the profile lock, just as Complete does. Saving an unchanged form
+// must not cancel the user's pending upload.
 func (m *UserProfileModel) UpdateAvatar(userID int64, avatar string) error {
-	query := `UPDATE user_profiles SET avatar = ?, updated_at = NOW() WHERE user_id = ?`
-	_, err := m.DB.Exec(query, avatar, userID)
-	return err
+	tx, err := m.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status string
+	err = tx.QueryRow("SELECT status FROM profile_avatar_reviews WHERE user_id=? FOR UPDATE", userID).Scan(&status)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var previous string
+	if err := tx.QueryRow("SELECT COALESCE(avatar, '') FROM user_profiles WHERE user_id=? FOR UPDATE", userID).Scan(&previous); err != nil {
+		return err
+	}
+	if avatar == previous {
+		return tx.Commit()
+	}
+	if status == "pending" {
+		if _, err := tx.Exec("UPDATE profile_avatar_reviews SET status='expired' WHERE user_id=? AND status='pending'", userID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("UPDATE user_profiles SET avatar=?, updated_at=NOW() WHERE user_id=?", avatar, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func NormalizeDesignerRegion(raw string) (string, error) {

@@ -13,6 +13,9 @@ import (
 )
 
 func (x *runProcessorExecution) toolRuntimeMatches() bool {
+	if runtime, ok := x.p.tools.(*ImageToolRuntime); ok && (runtime == nil || runtime.draw == nil || runtime.artifacts == nil) {
+		return false
+	}
 	if x.p.tools == nil || len(x.state.Tools) != 1 {
 		return false
 	}
@@ -161,6 +164,10 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", x.toolStep("skipped"))
 	}
 	if !x.toolRuntimeMatches() {
+		if !call.Started && call.ChildTaskNo == "" {
+			return true, x.finish(model.AgentRunStatusFailed, "tool_runtime_unavailable", x.toolStep("failed"))
+		}
+		// A child may have committed. Keep its execution ID for reconciliation.
 		return true, x.park("tool_runtime_unavailable", time.Minute, false)
 	}
 	schemas, err := x.toolSchemas()
@@ -239,7 +246,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		// Only our fixed business codes may become public. Upstream/runtime
 		// messages are never copied into a Run or persisted event.
 		switch outcome.ErrorCode {
-		case "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed":
+		case "image_confirmation_expired", "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed":
 			failure = outcome.ErrorCode
 		}
 	case "cancelled":

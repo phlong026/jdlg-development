@@ -6,6 +6,7 @@
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
 import { blockUnsafeText } from '../../utils/promptReview';
+import { waitForAvatarReview } from '../../utils/avatar-review';
 import { hasCompleteProfile, hasProfileNickname, hasSavedAvatar } from './profile-validation';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
@@ -25,6 +26,7 @@ Component({
     nickname: '',
     avatarUrl: '',
     avatarTemp: '',
+    pendingAvatarUrl: '',
     uploading: false,
     saving: false,
     promptUserID: 0,
@@ -41,6 +43,7 @@ Component({
         nickname: String(options.nickname || ''),
         avatarUrl: String(options.avatar || ''),
         avatarTemp: '',
+        pendingAvatarUrl: '',
         uploading: false,
         saving: false,
       });
@@ -107,7 +110,7 @@ Component({
       if (!tempFilePath) {
         return;
       }
-      this.setData({ avatarTemp: tempFilePath });
+      this.setData({ avatarTemp: tempFilePath, pendingAvatarUrl: '' });
       // 首次完善资料时，只预览选择；离开表单不会改变账号，下一张卡仍会要求补齐。
       if (!this.data.required) void this.uploadAvatar(tempFilePath);
     },
@@ -197,35 +200,31 @@ Component({
       });
     },
 
-    saveAvatar(avatarUrl: string): Promise<void> {
+    saveAvatar(avatarUrl: string, checkOnly = false): Promise<void> {
       const token = wx.getStorageSync('token');
       const userID = Number(this.data.promptUserID || wx.getStorageSync('userInfo')?.id || 0);
-      this.assertCurrentAccount(token, userID);
       const apiPath = '/api/v1/miniprogram/profile/avatar';
-      const body = { avatar: avatarUrl };
-      const headers = this.buildAuthHeaders(apiPath, body);
-      if (!headers) {
-        return Promise.reject(new Error('生成请求头失败'));
-      }
-      return new Promise((resolve, reject) => {
-        wx.request({
-          url: `${API_BASE_URL}${apiPath}`,
-          method: 'PUT',
-          header: headers,
-          data: body,
-          timeout: 15000,
-          success: (res: any) => {
-            try { this.assertCurrentAccount(token, userID); } catch (error) { reject(error); return; }
-            if (res?.statusCode === 200 && res.data?.code === 0) {
-              resolve();
-              return;
-            }
-            if (res?.statusCode === 401 || res?.data?.code === 401) this.triggerEvent('authrequired');
-            reject(new Error(res.data?.msg || '头像保存失败'));
-          },
-          fail: (err: any) => reject(err),
+      const assertCurrent = () => this.assertCurrentAccount(token, userID);
+      return waitForAvatarReview(avatarUrl, (body, timeout) => {
+        const headers = this.buildAuthHeaders(apiPath, body);
+        if (!headers) throw new Error('请重新登录');
+        return new Promise((resolve, reject) => {
+          wx.request({
+            url: `${API_BASE_URL}${apiPath}`,
+            method: 'PUT',
+            header: headers,
+            data: body,
+            timeout,
+            __profileAccessResponseMode: 'soft-full-profile',
+            success: (res: any) => {
+              try { assertCurrent(); } catch (error) { reject(error); return; }
+              if (res?.statusCode === 401 || res?.data?.code === 401) this.triggerEvent('authrequired');
+              resolve(res);
+            },
+            fail: reject,
+          } as any);
         });
-      });
+      }, assertCurrent, checkOnly);
     },
 
     onNicknameInput(e: WechatMiniprogram.CustomEvent<{ value: string }>) {
@@ -252,6 +251,7 @@ Component({
       }
       const pendingAvatar = this.data.required ? this.data.avatarTemp : '';
       const hadSavedAvatar = hasSavedAvatar(this.data.avatarUrl);
+      const previouslySubmitted = this.data.pendingAvatarUrl;
       if (this.data.required && !pendingAvatar && !hadSavedAvatar) {
         wx.showToast({ title: '请选择并保存头像后继续', icon: 'none' });
         return;
@@ -267,11 +267,11 @@ Component({
       try {
         this.assertCurrentAccount(tokenAtStart, userID);
         if (pendingAvatar) {
-          confirmedAvatar = await this.uploadAvatarImage(pendingAvatar);
+          confirmedAvatar = previouslySubmitted || await this.uploadAvatarImage(pendingAvatar);
           this.assertCurrentAccount(tokenAtStart, userID);
           if (!hasSavedAvatar(confirmedAvatar)) throw new Error('头像上传结果无效，请重新选择');
           // 原先缺少的字段最后保存。任一步失败时，账号仍需完成资料登记。
-          if (hadSavedAvatar) await this.saveAvatar(confirmedAvatar);
+          if (hadSavedAvatar) await this.saveAvatar(confirmedAvatar, !!previouslySubmitted);
           this.assertCurrentAccount(tokenAtStart, userID);
         }
         const apiPath = '/api/v1/miniprogram/profile/nickname';
@@ -296,7 +296,7 @@ Component({
           if (res.statusCode === 401 || res.data?.code === 401) this.triggerEvent('authrequired');
           throw new Error(res.data?.msg || '保存失败');
         }
-        if (pendingAvatar && !hadSavedAvatar) await this.saveAvatar(confirmedAvatar);
+        if (pendingAvatar && !hadSavedAvatar) await this.saveAvatar(confirmedAvatar, !!previouslySubmitted);
         const profile = await this.readSavedProfile(tokenAtStart, userID);
         if (String(profile.nickname || '').trim() !== nickname) throw new Error('昵称保存结果未确认，请重试');
         if (this.data.required && (!hasCompleteProfile(profile) || String(profile.avatar).trim() !== confirmedAvatar)) {
@@ -305,12 +305,17 @@ Component({
         const cachedUserInfo = wx.getStorageSync('userInfo') || {};
         wx.setStorageSync('userInfo', { ...cachedUserInfo, id: Number(profile.id), nickname, avatar: String(profile.avatar || '') });
         wx.removeStorageSync(NICKNAME_PROMPT_DAY_KEY + profile.id);
-        this.setData({ visible: false, saving: false, avatarUrl: String(profile.avatar || ''), avatarTemp: '' });
+        this.setData({ visible: false, saving: false, avatarUrl: String(profile.avatar || ''), avatarTemp: '', pendingAvatarUrl: '' });
         this.triggerEvent('completed', { nickname, avatar: profile.avatar, token: tokenAtStart, profile });
       } catch (error: any) {
-        console.error('保存昵称失败:', error);
-        wx.showToast({ title: error.message || '保存失败', icon: 'none' });
-        if (tokenAtStart === wx.getStorageSync('token')) this.setData({ saving: false });
+        if (tokenAtStart === wx.getStorageSync('token')) {
+          wx.showToast({ title: error.message || '保存失败', icon: 'none' });
+          this.setData({
+            saving: false,
+            avatarTemp: error.name === 'AvatarReviewRejected' ? '' : this.data.avatarTemp,
+            pendingAvatarUrl: error.name === 'AvatarReviewPending' ? confirmedAvatar : '',
+          });
+        }
       }
     },
 

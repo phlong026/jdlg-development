@@ -407,3 +407,23 @@ func TestLeadPhoneAutofillContract(t *testing.T) {
 		}
 	}
 }
+
+func TestMyTrackingLeadFilterKeepsDetailWindowWithoutDelegatingOwnership(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/lead?visitor=u:88&owner=other&limit=500&cursor=next&share_cursor=older&start=2026-11-01T00:00:00Z&end=2026-11-30T00:00:00Z&as_of=2026-12-01T00:00:00Z&content_id=content001&content_version=2&route_key=pages/contentreader/contentreader", nil)
+	f, err := myTrackingLeadFilter(c, " u:77 ")
+	if err != nil || f.Visitor != "u:77" || f.Owner != "" || f.Cursor != "" || f.Limit != 100 || f.ShareCursor != "older" || f.AsOf.IsZero() || f.Start.IsZero() || f.End.IsZero() || f.Content != "content001" || f.ContentVersion != 2 || f.Route != "pages/contentreader/contentreader" {
+		t.Fatalf("wrong lead context %+v %v", f, err)
+	}
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/lead?content_version=0", nil)
+	if _, err := myTrackingLeadFilter(c, "u:77"); err == nil {
+		t.Fatal("invalid version must not fall back to the default window")
+	}
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/lead", nil)
+	f, err = myTrackingLeadFilter(c, "u:77")
+	if err != nil || f.ShareCursor != "" || !f.AsOf.IsZero() || f.Visitor != "u:77" {
+		t.Fatalf("legacy caller changed: %+v %v", f, err)
+	}
+}

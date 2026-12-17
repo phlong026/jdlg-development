@@ -243,6 +243,11 @@ func TestAgentQuerySafeBusinessErrorsAndUsage(t *testing.T) {
 			service, repo, _, _ := queryFixture()
 			repo.snapshot.Run.Status = "failed"
 			repo.snapshot.Run.ErrorCode = code
+			if code == "rate_limited" {
+				// Only a known preflight rejection, not a paid historical run.
+				repo.snapshot.Run.CurrentStage = "understand_requirements"
+				repo.snapshot.Steps, repo.snapshot.Artifacts = nil, nil
+			}
 			repo.snapshot.Run.UsageUnknown = code == "provider_outcome_unknown"
 			view, err := service.RunSnapshot(context.Background(), 41, repo.snapshot.Run.TaskNo)
 			if err != nil {
@@ -261,12 +266,41 @@ func TestAgentQuerySafeBusinessErrorsAndUsage(t *testing.T) {
 	}
 }
 
+func TestAgentQueryLegacyDrawingDoesNotOfferFreshRun(t *testing.T) {
+	for _, code := range []string{"rate_limited", "files_unavailable"} {
+		for _, evidence := range []string{"artifact", "drawing_step", "finalizing", "malformed", "approval"} {
+			service, repo, _, _ := queryFixture()
+			r := repo.snapshot
+			r.Run.Status, r.Run.ErrorCode, r.Run.CurrentStage = "failed", code, "understand_requirements"
+			r.Steps = nil
+			if evidence != "artifact" {
+				r.Artifacts = nil
+			}
+			switch evidence {
+			case "drawing_step":
+				r.Steps = []model.AgentQueryStep{{StepCode: "generate_image_1", Status: "failed", ToolName: "generate_image"}}
+			case "finalizing":
+				r.Run.CurrentStage = "finalize_result"
+			case "malformed":
+				r.Run.DesignBriefJSON = "{"
+			case "approval":
+				r.Request.ImageApproval = &model.AgentImageQuote{}
+			}
+			view, err := service.RunSnapshot(context.Background(), 41, r.Run.TaskNo)
+			if err != nil || view.Retryable {
+				t.Fatalf("%s %s: offered a new run or hid the historical task: %v", code, evidence, err)
+			}
+		}
+	}
+}
+
 func TestAgentQueryConversationsAndCompleteRunPages(t *testing.T) {
 	service, repo, _, _ := queryFixture()
+	repo.list.Items[0].LastRunStatus, repo.list.Items[0].ImageConfirmationPending = "retry_waiting", true
 	repo.list.NextCursor = "opaque_anchor_cursor"
 	repo.list.HasMore = true
 	list, err := service.Conversations(context.Background(), 41, "previous_cursor", 0)
-	if err != nil || repo.limit != 20 || repo.cursor != "previous_cursor" || !list.HasMore || list.NextCursor != "opaque_anchor_cursor" || list.Items[0].CoverArtifact.DownloadImageIndex != 1 {
+	if err != nil || repo.limit != 20 || repo.cursor != "previous_cursor" || !list.HasMore || !list.Items[0].ImageConfirmationPending || list.NextCursor != "opaque_anchor_cursor" || list.Items[0].CoverArtifact.DownloadImageIndex != 1 {
 		t.Fatalf("conversation page changed: %+v err=%v", list, err)
 	}
 	detail, err := service.Conversation(context.Background(), 41, repo.detail.Conversation.ConversationNo, "run_cursor", 0)

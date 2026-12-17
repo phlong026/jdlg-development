@@ -32,6 +32,7 @@ function loadPage({
     exports: {},
     Page(value) { definition = value; },
     require(id) {
+      if (id.endsWith('/avatar-review')) return require('../miniprogram/utils/avatar-review');
       if (id.endsWith('/phase3-api')) return { workbenchAuthorization: authorization, workbenchContext: context, mySharesContext: shareContext };
       if (id.endsWith('/asset')) return { resolveAssetPath: value => value };
       if (id.endsWith('/parameter')) return { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) };

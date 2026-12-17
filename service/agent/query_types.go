@@ -108,14 +108,15 @@ type RunSnapshotView struct {
 }
 
 type ConversationListView struct {
-	ConversationID string             `json:"conversation_id"`
-	Title          string             `json:"title"`
-	Status         string             `json:"status"`
-	LastRunTaskNo  string             `json:"last_run_task_no"`
-	LastRunStatus  string             `json:"last_run_status"`
-	LastMessageAt  *time.Time         `json:"last_message_at,omitempty"`
-	CreatedAt      time.Time          `json:"created_at"`
-	CoverArtifact  *QueryArtifactView `json:"cover_artifact,omitempty"`
+	ConversationID           string             `json:"conversation_id"`
+	Title                    string             `json:"title"`
+	Status                   string             `json:"status"`
+	LastRunTaskNo            string             `json:"last_run_task_no"`
+	LastRunStatus            string             `json:"last_run_status"`
+	ImageConfirmationPending bool               `json:"image_confirmation_pending,omitempty"`
+	LastMessageAt            *time.Time         `json:"last_message_at,omitempty"`
+	CreatedAt                time.Time          `json:"created_at"`
+	CoverArtifact            *QueryArtifactView `json:"cover_artifact,omitempty"`
 }
 
 type ConversationPageView struct {
