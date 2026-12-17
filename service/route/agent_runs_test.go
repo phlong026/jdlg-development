@@ -46,6 +46,11 @@ func (f *agentRunAPIFixture) Create(ctx context.Context, userID int64, in agent.
 	f.mark(ctx, agentRunAPICall{operation: "create", userID: userID, input: in})
 	return f.result, f.err
 }
+func (f *agentRunAPIFixture) ConfirmImages(ctx context.Context, userID int64, task string, q model.AgentImageQuote) (agent.RunReceipt, error) {
+	f.mark(ctx, agentRunAPICall{operation: "confirm", userID: userID, task: task})
+	return f.result, f.err
+}
+
 func (f *agentRunAPIFixture) Cancel(ctx context.Context, userID int64, task string) (agent.RunReceipt, error) {
 	f.mark(ctx, agentRunAPICall{operation: "cancel", userID: userID, task: task})
 	return f.result, f.err
@@ -70,7 +75,7 @@ func agentRunValidJSON() string {
 
 func TestAgentRunRoutesAuthenticateBeforeReadingOrCallingService(t *testing.T) {
 	for _, owner := range []any{nil, int64(0), int64(-1), "41"} {
-		for _, path := range []string{agentRunTestBase, agentRunTestBase + "/" + agentRunTestTask + "/cancel"} {
+		for _, path := range []string{agentRunTestBase, agentRunTestBase + "/" + agentRunTestTask + "/confirm-images", agentRunTestBase + "/" + agentRunTestTask + "/cancel"} {
 			t.Run(fmt.Sprintf("%T_%v/%s", owner, owner, path), func(t *testing.T) {
 				service := &agentRunAPIFixture{}
 				probe := &agentAuthReadProbe{reader: strings.NewReader("private request body")}
@@ -88,11 +93,15 @@ func TestAgentRunRoutesAuthenticateBeforeReadingOrCallingService(t *testing.T) {
 }
 
 func TestAgentRunRoutesForwardOwnedInputsDeadlinesAndReceipts(t *testing.T) {
-	for _, operation := range []string{"create", "cancel"} {
+	for _, operation := range []string{"create", "cancel", "confirm"} {
 		t.Run(operation, func(t *testing.T) {
 			service := &agentRunAPIFixture{result: agent.RunReceipt{ConversationID: "conv_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", TaskNo: agentRunTestTask, Status: model.AgentRunStatusCancelRequested, Title: "建筑方案", Reused: true}}
 			path, body := agentRunTestBase, agentRunValidJSON()
 			maxDuration := 15 * time.Second
+			if operation == "confirm" {
+				path += "/" + agentRunTestTask + "/confirm-images"
+				body = `{"quote_id":"` + strings.Repeat("a", 64) + `","count":1,"unit_stones":7}`
+			}
 			if operation == "cancel" {
 				path += "/" + agentRunTestTask + "/cancel"
 				body = "{}"
@@ -264,6 +273,8 @@ func TestAgentRunRoutesRealSignatureAndProfileGate(t *testing.T) {
 		allowed      bool
 	}{
 		{http.MethodPost, agentRunTestBase, true},
+		{http.MethodPost, agentRunTestBase + "/" + agentRunTestTask + "/confirm-images", true},
+		{http.MethodPost, agentRunTestBase + "/" + agentRunTestTask + "/extra/confirm-images", false},
 		{http.MethodPost, agentRunTestBase + "/" + agentRunTestTask + "/cancel", true},
 		{http.MethodGet, agentRunTestBase, false},
 		{http.MethodPost, agentRunTestBase + "/" + agentRunTestTask + "/cancel/extra", false},

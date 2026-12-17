@@ -270,6 +270,9 @@ func isMiniprogramProfileAuthOnly(method, path string) bool {
 	switch method {
 	case http.MethodPost:
 		prefix, suffix := miniprogramAPIPrefix+"/agent/runs/", "/cancel"
+		if strings.HasSuffix(path, "/confirm-images") {
+			suffix = "/confirm-images"
+		}
 		segment := pathSingleSegmentBetween(path, prefix, suffix)
 		return segment != "" && path == prefix+segment+suffix
 	case http.MethodGet:

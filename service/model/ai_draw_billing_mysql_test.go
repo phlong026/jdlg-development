@@ -85,6 +85,36 @@ func agentDrawApplySQL(t *testing.T, db *sql.DB, direction string, limit int) er
 	return nil
 }
 
+// Seed the prior user action for downstream draw-only fixtures. The real
+// signed approval transaction is exercised separately in agent_image_approval_test.
+func agentDrawFixtureConsent(t *testing.T, db *sql.DB, id int64, intent *AgentIntentRecord) {
+	t.Helper()
+	var userID int64
+	var no string
+	if err := db.QueryRow("SELECT user_id,task_no FROM agent_runs WHERE id=?", id).Scan(&userID, &no); err != nil {
+		t.Fatal(err)
+	}
+	if intent == nil {
+		count := int64(3)
+		intent = &AgentIntentRecord{Version: 1, Decision: "execute", Plan: AgentIntentPlan{Action: "generate", Workflow: "image", Scope: "single", ExpectedOutput: "image", ExpectedCount: &count}}
+	}
+	intent.ImageQuote = NewAgentImageQuote(userID, no, intent.Plan, 100)
+	q, err := json.Marshal(intent.ImageQuote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brief, err := agentRunIntentJSON(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("UPDATE agent_runs SET design_brief_json=? WHERE id=?", brief, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("UPDATE agent_messages SET content_json=JSON_SET(content_json,'$.image_approval',CAST(? AS JSON)) WHERE role='user' AND run_id=?", string(q), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func agentDrawFixtureGuard(t *testing.T, db *sql.DB, userID int64) AIDrawAgentGuard {
 	t.Helper()
 	m := NewAgentRunModel(db)
@@ -93,6 +123,7 @@ func agentDrawFixtureGuard(t *testing.T, db *sql.DB, userID int64) AIDrawAgentGu
 	if _, err := db.Exec("UPDATE agent_runs SET status='executing_tool',lease_owner=?,lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 90 SECOND WHERE id=?", owner, r.Run.ID); err != nil {
 		t.Fatal(err)
 	}
+	agentDrawFixtureConsent(t, db, r.Run.ID, nil)
 	g := AIDrawAgentGuard{RunID: r.Run.ID, ConversationID: r.Run.ConversationID, LeaseOwner: owner}
 	return agentDrawFixtureStep(t, db, g, 1)
 }
@@ -380,13 +411,7 @@ func TestAgentDrawMySQLFrozenTargetCommittedBudget(t *testing.T) {
 		ExpectedCount: func() *int64 { value := int64(1); return &value }(), AttachmentIDs: []string{},
 		Constraints: []string{}, MissingInputs: []string{},
 	}}
-	raw, err := json.Marshal(intent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("UPDATE agent_runs SET design_brief_json=? WHERE id=?", string(raw), guard.RunID); err != nil {
-		t.Fatal(err)
-	}
+	agentDrawFixtureConsent(t, db, guard.RunID, &intent)
 	first := agentDrawFixtureCreate(t, m, guard, 1)
 	beforeBalance := agentDrawBalance(t, db, 1)
 	beforeTasks, beforeOrders, beforeRecords := agentDrawCount(t, db, "ai_tasks"), agentDrawCount(t, db, "user_orders"), agentDrawCount(t, db, "stone_records")

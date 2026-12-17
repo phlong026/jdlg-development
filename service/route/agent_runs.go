@@ -15,6 +15,7 @@ import (
 
 type agentRunAPI interface {
 	Create(context.Context, int64, agent.CreateRunInput) (agent.RunReceipt, error)
+	ConfirmImages(context.Context, int64, string, model.AgentImageQuote) (agent.RunReceipt, error)
 	Cancel(context.Context, int64, string) (agent.RunReceipt, error)
 }
 
@@ -31,6 +32,24 @@ func registerAgentRunRoutes(group *gin.RouterGroup, service agentRunAPI) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 		defer cancel()
 		result, err := service.Create(ctx, userID, input)
+		if err != nil {
+			agentRunFailure(c, err)
+			return
+		}
+		agentHTTPOK(c, result)
+	})
+	group.POST("/runs/:task_no/confirm-images", func(c *gin.Context) {
+		userID := agentAuthenticatedUser(c)
+		if userID == 0 {
+			return
+		}
+		var quote model.AgentImageQuote
+		if !workbenchBind(c, &quote) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+		defer cancel()
+		result, err := service.ConfirmImages(ctx, userID, c.Param("task_no"), quote)
 		if err != nil {
 			agentRunFailure(c, err)
 			return
@@ -55,6 +74,10 @@ func registerAgentRunRoutes(group *gin.RouterGroup, service agentRunAPI) {
 
 func agentRunFailure(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, model.ErrAgentImageConfirmation):
+		agentHTTPError(c, http.StatusConflict, "本次绘图已确认、已过期或内容发生变化，请刷新任务")
+	case errors.Is(err, model.ErrInsufficientStones):
+		agentHTTPError(c, http.StatusPaymentRequired, "灵石余额不足，尚未开始绘图")
 	case errors.Is(err, model.ErrAgentRunNotFound), errors.Is(err, agent.ErrNotFound):
 		agentHTTPError(c, http.StatusNotFound, "任务或相关资料不存在")
 	case errors.Is(err, model.ErrAgentRunInvalid):

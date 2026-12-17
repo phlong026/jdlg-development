@@ -178,6 +178,23 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	return runReceipt(record, record.Run.TaskNo != run.TaskNo), nil
 }
 
+func (s *RunService) ConfirmImages(ctx context.Context, userID int64, taskNo string, quote model.AgentImageQuote) (RunReceipt, error) {
+	if userID <= 0 || !runTaskID.MatchString(taskNo) {
+		return RunReceipt{}, model.ErrAgentRunNotFound
+	}
+	if !quote.Valid() {
+		return RunReceipt{}, model.ErrAgentRunInvalid
+	}
+	if s == nil || s.repo == nil {
+		return RunReceipt{}, ErrRunUnavailable
+	}
+	record, err := s.repo.ConfirmImages(ctx, userID, taskNo, quote)
+	if err != nil {
+		return RunReceipt{}, err
+	}
+	return runReceipt(record, false), nil
+}
+
 func (s *RunService) Cancel(ctx context.Context, userID int64, taskNo string) (RunReceipt, error) {
 	if userID <= 0 || !runTaskID.MatchString(taskNo) {
 		return RunReceipt{}, model.ErrAgentRunNotFound

@@ -18,10 +18,11 @@ var (
 // Stored in the original user message, independently of disposable ciphertext.
 // Attachment order is semantic; row locking may sort a separate copy.
 type AgentRunRequestMeta struct {
-	RequestDigest           string   `json:"request_digest"`
-	RequestedConversationNo string   `json:"requested_conversation_no"`
-	AttachmentIDs           []string `json:"attachment_ids"`
-	SourceArtifactID        string   `json:"source_artifact_id,omitempty"`
+	ImageApproval           *AgentImageQuote `json:"image_approval,omitempty"`
+	RequestDigest           string           `json:"request_digest"`
+	RequestedConversationNo string           `json:"requested_conversation_no"`
+	AttachmentIDs           []string         `json:"attachment_ids"`
+	SourceArtifactID        string           `json:"source_artifact_id,omitempty"`
 }
 
 type AgentRunRecord struct {
@@ -79,6 +80,8 @@ type AgentRunRepository interface {
 	ByIdempotency(context.Context, int64, string) (*AgentRunRecord, error)
 	Find(context.Context, int64, string) (*AgentRunRecord, error)
 	Create(context.Context, AgentRunCreateSpec, func(AgentRunSeed) (string, error)) (*AgentRunRecord, error)
+	ImagePriceCeiling(context.Context, bool) (int64, error)
+	ConfirmImages(context.Context, int64, string, AgentImageQuote) (*AgentRunRecord, error)
 	Cancel(context.Context, int64, string) (*AgentRunRecord, error)
 	Claim(context.Context, time.Duration) (*AgentRunClaim, error)
 	// Renew returns the current cancel_requested flag, not lease freshness.

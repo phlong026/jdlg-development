@@ -36,7 +36,7 @@ Page({
         if (!item || !CONV.test(item.conversation_id) || !RUN.test(item.last_run_task_no) || !statuses[item.last_run_status]) throw new Error('历史记录暂不可读取，请重试');
         const cover = item.cover_artifact || {}, url = cover.thumbnail_url || cover.preview_url || '';
         return { conversation_id: item.conversation_id, title: String(item.title || '助手会话'), task_no: item.last_run_task_no,
-          status: item.last_run_status, status_label: statuses[item.last_run_status], time: formatNoteTime(item.last_message_at || item.created_at),
+          status: item.last_run_status, status_label: item.last_run_status === 'retry_waiting' && item.image_confirmation_pending === true ? '待确认绘图' : statuses[item.last_run_status], time: formatNoteTime(item.last_message_at || item.created_at),
           cover_url: /^https:\/\//.test(url) && url.length <= 8192 ? url : '', cover_failed: false };
       });
       const old = reset ? [] : this.data.items;

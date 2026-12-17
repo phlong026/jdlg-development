@@ -58,6 +58,7 @@ type AgentConversationListItem struct {
 	ID, UserID                    int64
 	ConversationNo, Title, Status string
 	LastRunTaskNo, LastRunStatus  string
+	ImageConfirmationPending      bool
 	LastMessageAt                 *time.Time
 	CreatedAt                     time.Time
 	CoverArtifact                 *AgentQueryArtifact
