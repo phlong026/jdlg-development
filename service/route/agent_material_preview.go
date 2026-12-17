@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"os"
 	"service/agent"
+	"service/component"
 	"service/model"
+	"strconv"
 	"time"
 )
 
@@ -66,6 +68,16 @@ func registerAgentPreviewRoute(group *gin.RouterGroup, service materialPreviewAP
 		pdf, err := service.Preview(ctx, uid, c.Param("conversation_id"), body)
 		if errors.Is(err, model.ErrAgentRunInvalid) || errors.Is(err, model.ErrAgentRunNotFound) {
 			agentHTTPError(c, http.StatusConflict, "请重新核对所选图片和名称")
+			return
+		}
+		var issue *component.MaterialPreviewTextError
+		if errors.As(err, &issue) && issue.Slot >= 1 && issue.Slot <= model.MaxMaterialSlots && (issue.Field == "title" || issue.Field == "note") {
+			if !authorized(ctx, uid) || ctx.Err() != nil {
+				agentHTTPError(c, http.StatusForbidden, "请确认账号状态和手机号验证")
+				return
+			}
+			c.Header("X-Agent-Preview-Text", strconv.Itoa(issue.Slot)+":"+issue.Field)
+			agentHTTPError(c, http.StatusUnprocessableEntity, "图册文字含当前字体不支持的字符")
 			return
 		}
 		if err != nil || ctx.Err() != nil || len(pdf) == 0 {
