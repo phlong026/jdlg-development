@@ -10,7 +10,6 @@ import (
 	"image/png"
 	"log"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -55,10 +54,8 @@ func serveProjectNoteMedia(c *gin.Context, svc *tracking.Service, asset tracking
 			return
 		}
 	}
-	trusted := trackingTrustedProxyPrefixes(os.Getenv("TRACKING_TRUSTED_PROXY_CIDRS"))
-	if !contentMediaReadLimiter.allow(trackingRateKey(c.Request.RemoteAddr, c.GetHeader("X-Forwarded-For"), trusted)) {
-		c.Header("Retry-After", "1")
-		c.Status(http.StatusTooManyRequests)
+	admission := claimContentMediaRead(c, asset.ID)
+	if admission == nil {
 		return
 	}
 	key := svc.Config.Tenant + "/" + asset.ID + "/" + c.Query("variant")
@@ -77,7 +74,7 @@ func serveProjectNoteMedia(c *gin.Context, svc *tracking.Service, asset tracking
 		return
 	}
 	if withinPreviewDimensions {
-		serveContentMediaBytes(c, svc, asset)
+		serveContentMediaBytesAfterAdmission(c, svc, asset, admission)
 		return
 	}
 	timer := time.NewTimer(time.Second)
