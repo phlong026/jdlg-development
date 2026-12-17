@@ -31,6 +31,8 @@ Component({
     images: [],
     zoomed: false,
     zoomScale: 1,
+    originalReady: false,
+    imageMount: 0,
     generation: 0
   },
   lifetimes: {
@@ -99,7 +101,7 @@ Component({
         inflight: new Map()
       };
       this._resetTap();
-      this.setData({ open: true, index, images, zoomed: false, zoomScale: 1, generation });
+      this.setData({ open: true, index, images, zoomed: false, zoomScale: 1, originalReady: false, generation });
       return this._ensureCurrentLoaded();
     },
 
@@ -114,7 +116,8 @@ Component({
       }
       if (index !== this.data.index) {
         this._resetTap();
-        this.setData({ index, zoomed: false, zoomScale: 1 });
+        // 翻出去又翻回时，地址和下标相同，但已是新的图片节点。
+        this.setData({ index, zoomed: false, zoomScale: 1, originalReady: false, imageMount: this.data.imageMount + 1 });
       }
       const image = this.data.images[index];
       const variant = variantOf(image);
@@ -145,22 +148,20 @@ Component({
       if (!image || image.status !== 'error') return Promise.resolve(false);
       const variant = variantOf(image);
       const imageId = image.id;
-      const fallback = variant === ORIGINAL ? image.preview : '';
       this._keepWaiting(session, index, variant);
 
-      // 先真正卸载 <image>，再请求/挂载：同路径缓存也会重新解码。
+      // 只卸载失败的图层。同路径重试也能重新解码，已显示的预览和手势位置不变。
+      const keepPreview = variant === ORIGINAL && image.preview && image.src === image.preview;
       return new Promise(resolve => {
         this.setData({
-          ['images[' + index + '].src']: '',
+          imageMount: this.data.imageMount + 1,
+          ...(keepPreview ? {} : { ['images[' + index + '].src']: '' }),
           ['images[' + index + '].status']: 'idle',
           ['images[' + index + '].error']: ''
         }, () => {
           if (!this._requireSession(session)) {
             resolve(false);
             return;
-          }
-          if (fallback) {
-            this._patchImage(index, imageId, { src: fallback, status: 'loading' });
           }
           resolve(this._requestImage(index, variant, imageId));
         });
@@ -174,7 +175,7 @@ Component({
       this._endSession(session);
       this._resetTap();
       if (!this._detached) {
-        this.setData({ open: false, index: 0, images: [], zoomed: false, zoomScale: 1 });
+        this.setData({ open: false, index: 0, images: [], zoomed: false, zoomScale: 1, originalReady: false });
       }
     },
 
@@ -249,15 +250,32 @@ Component({
       return index === undefined || Number(index) === this.data.index;
     },
 
+    onOriginalLoad(event) {
+      if (!this._zoomEventCurrent(event) || !this._requireSession(this._session)) return;
+      const dataset = event?.currentTarget?.dataset || {};
+      const image = this.data.images[this.data.index];
+      if (!image || !sameID(image.id, dataset.id) || !image.original ||
+          dataset.src !== image.original || dataset.src !== image.src) return;
+      // 签名地址返回时图片仍可能在下载，只有当前原图真正加载成功才覆盖预览。
+      this.setData({ originalReady: true });
+    },
+
     onImageError(event) {
-      if (event && !this._eventCurrent(event)) return;
+      if (!this._zoomEventCurrent(event)) return;
       const session = this._session;
       if (!this._requireSession(session)) return;
       const dataset = event && event.currentTarget ? event.currentTarget.dataset || {} : {};
       const index = this.data.index;
       const image = this.data.images[index];
       if (!image || !sameID(image.id, dataset.id) || !image.src) return;
-      if (dataset.src && dataset.src !== image.src) return;
+      if (dataset.src && dataset.src !== image.src) {
+        // 原图已在加载或已显示，底层预览失效不能撤掉原图。
+        if (dataset.src === image.preview) {
+          this._invalidateSource(session, image.id, PREVIEW, dataset.src);
+          this._patchImage(index, image.id, { preview: '' });
+        }
+        return;
+      }
 
       const failedSrc = image.src;
       let failedVariant = variantOf(image);
@@ -280,6 +298,7 @@ Component({
       }
 
       if (failedVariant === ORIGINAL) {
+        if (this.data.originalReady) this.setData({ originalReady: false });
         this._invalidateSource(session, image.id, ORIGINAL, failedSrc);
         this._patchImage(index, image.id, {
           original: '',
@@ -312,6 +331,7 @@ Component({
     _eventCurrent(event) {
       const dataset = event && event.currentTarget ? event.currentTarget.dataset : null;
       if (!dataset) return true;
+      if (dataset.mount !== undefined && Number(dataset.mount) !== this.data.imageMount) return false;
       const generation = dataset.generation;
       if (generation === undefined || generation === null || generation === '') return true;
       return String(generation) === String(this._generation || 0);
