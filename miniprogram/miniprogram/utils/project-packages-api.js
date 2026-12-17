@@ -44,7 +44,7 @@ async function getSharedProjectPackageMediaPlayback(token, versionID, mediaID) {
 function addSharedProjectPackageFeedback(token, versionID, text, satisfaction, key) {
   return api.request(sharedPath(token, '/versions/' + pathID(versionID) + '/feedback'), 'POST', {
     text, satisfaction: satisfaction || '', idempotency_key: key,
-  });
+  }, {}, 30000, '反馈结果未确认，请先刷新核对');
 }
 function confirmSharedProjectPackageVersion(token, versionID, key) {
   return api.request(sharedPath(token, '/versions/' + pathID(versionID) + '/confirm'), 'POST', { idempotency_key: key });

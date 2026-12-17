@@ -34,7 +34,7 @@ function responseError(response, fallback) {
   return Object.assign(new Error(data.msg || fallback), { statusCode: response && response.statusCode || 0, code: data.code, authorization: data.data && data.data.authorization });
 }
 
-function request(path, method = 'GET', body = {}, query = {}, timeout = 10000) {
+function request(path, method = 'GET', body = {}, query = {}, timeout = 10000, networkMessage = '网络不可用，请检查连接') {
   const fullPath = path + queryString(query);
   const layoutHeaders = path === WORKBENCH + '/contents' || path.startsWith(WORKBENCH + '/contents/')
     ? { 'X-JDLG-Article-Layout': 'backgrounds-v1' } : {};
@@ -45,8 +45,14 @@ function request(path, method = 'GET', body = {}, query = {}, timeout = 10000) {
       if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
       else reject(responseError(response, '请求失败，请稍后重试'));
     },
-    fail() { reject(Object.assign(new Error('网络不可用，请检查连接'), { networkError: true })); },
+    fail() { reject(Object.assign(new Error(networkMessage), { networkError: true })); },
   }));
+}
+
+// All fields and chunks share one 20s server deadline. Leave 10s for the
+// signed request, commit and response. Never retry a write automatically.
+function moderatedPost(path, body) {
+  return request(path, 'POST', body, {}, 30000, '提交结果未确认，请先刷新核对');
 }
 
 // Company dates use China business time. Expiry is exclusive; the last included
@@ -103,7 +109,7 @@ function saveContent(draft, id) { return request(WORKBENCH + '/contents' + (id ?
 function deleteCreatedContent(id, revision) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/delete', 'POST', { expected_revision: Number(revision) }); }
 function deleteContentDraft(id, revision) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id), 'DELETE', { expected_revision: Number(revision) }); }
 function previewContent(id, revision, timeout) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/preview', 'POST', { expected_revision: revision }, {}, timeout); }
-function publishContent(id, revision, previewToken, key) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/publish', 'POST', { expected_revision: revision, preview_token: previewToken, idempotency_key: key }); }
+function publishContent(id, revision, previewToken, key) { return moderatedPost(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/publish', { expected_revision: revision, preview_token: previewToken, idempotency_key: key }); }
 function revokeContent(id, revision, reason, key) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/revoke', 'POST', { expected_revision: revision, reason, idempotency_key: key }); }
 function mySharesContext() { return request(MY_SHARES + '/context'); }
 function listMyShares(query) { return request(MY_SHARES, 'GET', {}, query); }
@@ -159,7 +165,7 @@ function freezeProjectNoteVersion(noteID, revision) { return request(projectNote
 // mode 省略或 'live'：实时链接，客户打开始终是这篇笔记最新发出的版本；'fixed'：固定在所选版本，服务端用「不带 mode」表示。
 function createProjectNoteShare(versionID, expiresAt, key, mode) { return request(projectNotePath('/versions/' + encodeURIComponent(versionID) + '/shares'), 'POST', Object.assign({ expires_at: expiresAt, idempotency_key: key }, mode === 'fixed' ? {} : { mode: mode || 'live' })); }
 function revokeProjectNoteShare(shareID) { return request(projectNotePath('/shares/' + encodeURIComponent(shareID) + '/revoke'), 'POST', {}); }
-function resolveProjectNoteFeedback(feedbackID, reply, key) { return request(projectNotePath('/feedback/' + encodeURIComponent(feedbackID) + '/resolve'), 'POST', { reply, idempotency_key: key }); }
+function resolveProjectNoteFeedback(feedbackID, reply, key) { return moderatedPost(projectNotePath('/feedback/' + encodeURIComponent(feedbackID) + '/resolve'), { reply, idempotency_key: key }); }
 function getSharedProjectNote(token) { return request(projectNotePath('/shared/' + encodeURIComponent(token))); }
 async function getSharedProjectNoteMediaPlayback(token, id, identity, versionID) {
   const playback = await request(projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id) + '/playback'), 'POST', {
@@ -172,7 +178,7 @@ async function getSharedProjectNoteMediaPlayback(token, id, identity, versionID)
 }
 function openSharedProjectNote(token, eventID, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/open'), 'POST', { event_id: eventID, acknowledged: true, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 function viewSharedProjectNote(token, eventID, versionID, actorID) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/views'), 'POST', { event_id: eventID, version_id: versionID, actor_id: actorID, profile_confirmed: true }); }
-function addSharedProjectNoteFeedback(token, text, key, satisfaction, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), 'POST', { text, idempotency_key: key, satisfaction: satisfaction || '', version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
+function addSharedProjectNoteFeedback(token, text, key, satisfaction, versionID, identity) { return moderatedPost(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), { text, idempotency_key: key, satisfaction: satisfaction || '', version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 function confirmSharedProjectNote(token, key, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/confirm'), 'POST', { idempotency_key: key, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 function setSharedProjectNoteLike(token, active, key, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/like'), 'POST', { active: !!active, idempotency_key: key, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 

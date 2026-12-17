@@ -2052,7 +2052,7 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(ctx c
 		return out, err
 	}
 	var operation ProjectNoteInteractionIdentity
-	err = s.transaction(ctx, func(r Repository) error {
+	apply := func(r Repository, write bool) error {
 		view, storedShare, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
@@ -2079,6 +2079,9 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(ctx c
 			return nil
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
+		}
+		if !write {
+			return nil
 		}
 		now := s.Now().UTC()
 		out = ProjectNoteFeedback{ID: id, ProjectID: view.Project.ID, VersionID: view.Version.ID, ShareID: view.Share.ID, ActorID: actor, OperationID: operation.OperationID, Text: text, Satisfaction: satisfaction, CreatedAt: now}
@@ -2113,7 +2116,16 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(ctx c
 			return s.OnNoticeEvent(sourceReadContext(ctx, r), notice)
 		}
 		return nil
-	})
+	}
+	if s.ModerateComment != nil {
+		if err := s.readTransaction(ctx, func(r Repository) error { return apply(r, false) }); err != nil || out.ID != "" {
+			return out, err
+		}
+		if err := s.ModerateComment(ctx, actor, text); err != nil {
+			return out, err
+		}
+	}
+	err = s.transaction(ctx, func(r Repository) error { return apply(r, true) })
 	return out, err
 }
 
@@ -2200,7 +2212,7 @@ func (s *Service) ProjectNoteResolveFeedback(ctx context.Context, scope Scope, f
 	if reply == "" || len(reply) > 4000 || !validID(key) {
 		return out, fail(400, "处理回复或幂等标识无效")
 	}
-	err := s.transaction(ctx, func(r Repository) error {
+	apply := func(r Repository, write bool) error {
 		feedback, err := projectNoteRequired[ProjectNoteFeedback](r, projectNoteFeedbackKind, feedbackID, "反馈不存在")
 		if err != nil {
 			return err
@@ -2219,6 +2231,9 @@ func (s *Service) ProjectNoteResolveFeedback(ctx context.Context, scope Scope, f
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
 		}
+		if !write {
+			return nil
+		}
 		now := s.Now().UTC()
 		out = ProjectNoteFeedbackResolution{ID: id, FeedbackID: feedback.ID, DesignerID: scope.Actor, Reply: reply, ResolvedAt: now}
 		if err = r.Insert(projectNoteRecord(projectNoteFeedbackResolutionKind, id, project.Owner, now, out, projectNoteActorKey(scope.Actor), project.ID, feedback.VersionID, feedback.ShareID)); err != nil {
@@ -2226,7 +2241,16 @@ func (s *Service) ProjectNoteResolveFeedback(ctx context.Context, scope Scope, f
 		}
 		feedback.Resolved, feedback.ResolvedAt, feedback.Reply = true, now, reply
 		return r.Put(projectNoteRecord(projectNoteFeedbackKind, feedback.ID, project.Owner, feedback.CreatedAt, feedback, projectNoteActorKey(feedback.ActorID), project.ID, feedback.VersionID, feedback.ShareID))
-	})
+	}
+	if s.ModerateComment != nil {
+		if err := s.readTransaction(ctx, func(r Repository) error { return apply(r, false) }); err != nil || out.ID != "" {
+			return out, err
+		}
+		if err := s.ModerateComment(ctx, scope.Actor, reply); err != nil {
+			return out, err
+		}
+	}
+	err := s.transaction(ctx, func(r Repository) error { return apply(r, true) })
 	return out, err
 }
 

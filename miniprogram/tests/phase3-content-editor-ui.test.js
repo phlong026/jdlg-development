@@ -459,6 +459,27 @@ test('publish stops after save when the user changes the draft during the reques
   assert.match(page.data.notice, /未保存修改/);
 });
 
+test('an unbound publisher can keep editing a saved draft and is not reported as published', async () => {
+  let publications = 0;
+  const { page } = loadEditor({
+    saveContent: async () => ({ content_id: 'content-one', revision: 2, version: 0, status: 'draft' }),
+    previewContent: async () => ({ preview_token: 'preview-current' }),
+    publishContent: async () => {
+      publications++;
+      throw Object.assign(new Error('当前发布账号未绑定微信，请先绑定微信后再发布'), { statusCode: 428 });
+    },
+  });
+  page.setData({ title: '庭院方案', owner_id: 'owner-a', blocks: [{ kind: 'paragraph', text: '保留正文' }] });
+  await page.publish();
+  assert.equal(publications, 1);
+  assert.match(page.data.error, /当前发布账号未绑定微信/);
+  assert.equal(page.data.title, '庭院方案');
+  assert.equal(page.data.blocks[0].text, '保留正文');
+  assert.equal(page.data.status, 'draft');
+  assert.equal(page.data.busy, false);
+  assert.notEqual(page.data.denied, true);
+});
+
 test('an uncertain publish retry reuses the saved revision and preview token instead of creating another draft revision', async () => {
   let saves = 0, previews = 0, publications = 0;
   const { page } = loadEditor({
