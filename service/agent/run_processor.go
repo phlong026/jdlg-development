@@ -373,6 +373,10 @@ func runStandardStep(code, status string) *model.AgentRunStep {
 
 func runProcessorMessage(code string) string {
 	switch code {
+	case model.AgentImageConfirmationRequired:
+		return "请确认绘图张数与费用，15 分钟内未确认将结束本次任务。"
+	case "image_confirmation_expired":
+		return "绘图确认已过期或费用发生变化，未继续出图。请核对原任务后再提交。"
 	case "":
 		return ""
 	case "intent_invalid":
@@ -397,14 +401,16 @@ func runProcessorMessage(code string) string {
 		return "任务资料暂不可读取"
 	case "tool_limit", "model_call_limit":
 		return "本次任务已达到调用次数上限"
-	case "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid":
+	case "model_unavailable", "tool_runtime_unavailable":
+		return "任务所需的模型或绘图工具暂不可用，请核对任务状态。"
+	case "tool_pending_retry", "tool_result_invalid":
 		return "工具任务正在等待结果确认"
 	case "tool_failed", "tool_cancelled":
 		return "工具任务未能完成"
 	case "insufficient_stones":
 		return "灵石余额不足，未创建绘图任务"
 	case "image_limit_exceeded":
-		return "本次任务累计最多生成3张图片"
+		return "已达到本次确认的绘图张数上限"
 	case "image_reference_unavailable":
 		return "参考图片不可用，请重新上传后提交"
 	case "image_arguments_invalid":

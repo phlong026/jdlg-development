@@ -145,7 +145,7 @@ func agentRunWriteError(err error) error {
 // conversation or attachment changes. Seal runs once, only for a new Run, and
 // must be pure local work; an error rolls back messages, bindings and admission.
 func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, seal func(AgentRunSeed) (string, error)) (*AgentRunRecord, error) {
-	if m == nil || m.DB == nil || spec.Run.UserID <= 0 || !agentRunIdempotencyKey.MatchString(spec.Run.IdempotencyKey) || !agentRunDigestPattern.MatchString(spec.Request.RequestDigest) {
+	if m == nil || m.DB == nil || spec.Run.UserID <= 0 || spec.Request.ImageApproval != nil || !agentRunIdempotencyKey.MatchString(spec.Run.IdempotencyKey) || !agentRunDigestPattern.MatchString(spec.Request.RequestDigest) {
 		return nil, ErrAgentRunInvalid
 	}
 	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})

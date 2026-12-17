@@ -336,7 +336,7 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 	}
 	query := `UPDATE agent_runs SET status=?,current_stage=?,context_ciphertext=NULLIF(?,''),error_code=?,error_message=?,next_retry_at=NULL`
 	args := []any{status, stage, ciphertext, cp.ErrorCode, cp.ErrorMessage}
-	if cp.RetryAfter > 0 {
+	if cp.RetryAfter > 0 && !(status == AgentRunStatusCancelRequested && cp.ErrorCode == AgentImageConfirmationRequired) {
 		query = strings.TrimSuffix(query, "next_retry_at=NULL") + "next_retry_at=TIMESTAMPADD(MICROSECOND,?,CURRENT_TIMESTAMP(3))"
 		args = append(args, cp.RetryAfter.Microseconds())
 	}
