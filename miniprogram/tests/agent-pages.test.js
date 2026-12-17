@@ -349,6 +349,36 @@ for (const extension of ['ts', 'js']) {
   });
 }
 
+for (const extension of ['ts', 'js']) {
+  test(extension + ': a fourth historical image keeps its own preview and child download slot without creating work', async () => {
+    const h = harness('agentdetail', extension);
+    const artifacts = Array.from({ length: 10 }, (_, i) => ({
+      ...snapshot().artifacts[0], artifact_id: art(i + 1), child_task_no: 'agt_' + String(Math.floor(i / 3) + 1).repeat(28),
+      image_index: i % 3, download_image_index: i % 3, preview_url: 'https://example.invalid/result' + (i + 1),
+    }));
+    let preview;
+    h.wx.previewImage = item => { preview = item.current; };
+    await ready(h, snapshot(1, { artifacts: artifacts.slice(0, 4) }));
+    assert.equal(h.page.data.artifacts.length, 4);
+    const button = { currentTarget: { dataset: { id: art(4) } } };
+    h.page.previewArtifact(button); h.page.saveOriginal(button);
+    assert.equal(preview, artifacts[3].preview_url);
+    assert.equal(h.calls.downloads[0].child_task_no, artifacts[3].child_task_no);
+    assert.equal(h.calls.downloads[0].download_image_index, 0);
+    h.deliver(snapshot(1, { artifacts: artifacts.slice(0, 9) }));
+    assert.equal(h.page.data.artifacts.length, 9);
+    assert.equal(h.page.data.artifactsTruncated, false);
+    h.deliver(snapshot(1, { artifacts: artifacts.slice(0, 9), artifacts_truncated: true }));
+    assert.equal(h.page.data.artifactsTruncated, true);
+    h.deliver(snapshot(1, { artifacts }));
+    assert.equal(h.page.data.artifacts.length, 9);
+    assert.equal(h.page.data.artifactsTruncated, true);
+    assert.equal(h.calls.create.length, 0);
+    h.deliver(snapshot());
+    assert.equal(h.page.data.artifactsTruncated, false);
+  });
+}
+
 for (const ext of ['ts', 'js']) {
   test('history distinguishes a pending quote from a retry without exposing the quote ' + ext, async () => {
     const list = harness('agenthistory', ext, { listConversations: async () => ({ items: [

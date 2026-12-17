@@ -146,3 +146,75 @@ func TestAgentQueryMySQLArtifactsUseCompleteChildPositionsAndAnchoredCover(t *te
 		t.Fatalf("read queries emitted artifact events: %d", got)
 	}
 }
+
+// Recreate historical multi-child results only in the isolated fixture. Each
+// child follows the real creation, settlement and private-manifest path; the
+// test groups completed rows for reading, never changes the live write cap.
+func TestAgentQueryMySQLExistingFourthResultAndOverflow(t *testing.T) {
+	db := agentDrawTestDB(t, true)
+	ctx := context.Background()
+	query := NewAgentQueryModel(db)
+	artifacts := NewAgentArtifactModel(db)
+	first := agentDrawFixtureGuard(t, db, 1)
+	var runNo, conversation string
+	if err := db.QueryRow("SELECT r.task_no,c.conversation_no FROM agent_runs r JOIN agent_conversations c ON c.id=r.conversation_id WHERE r.id=?", first.RunID).Scan(&runNo, &conversation); err != nil {
+		t.Fatal(err)
+	}
+	add := func(g AIDrawAgentGuard, n int64) string {
+		t.Helper()
+		child := agentArtifactFixtureSuccess(t, db, g, n)
+		if _, err := artifacts.EnsureFromChild(ctx, agentArtifactFixtureInput(g, child)); err != nil {
+			t.Fatal(err)
+		}
+		agentRunFixtureComplete(t, db, g.RunID)
+		if g.RunID != first.RunID {
+			agentQueryExec(t, db, "UPDATE ai_tasks SET agent_run_id=? WHERE task_no=?", first.RunID, child.TaskNo)
+			agentQueryExec(t, db, "UPDATE agent_artifacts SET run_id=?,conversation_id=? WHERE run_id=?", first.RunID, first.ConversationID, g.RunID)
+		}
+		return child.TaskNo
+	}
+	add(first, 3)
+	fourth := add(agentDrawFixtureGuard(t, db, 1), 1)
+	snap, err := query.OwnedRunSnapshot(ctx, 1, runNo)
+	if err != nil {
+		t.Fatalf("fourth result made the original task unreadable: %v", err)
+	}
+	if len(snap.Artifacts) != 4 || snap.Artifacts[3].Record.Artifact.ChildAITaskNo != fourth || snap.Artifacts[3].DownloadImageIndex != 0 {
+		t.Fatal("fourth result did not keep its own child and slot")
+	}
+	if _, err := query.OwnedRunSnapshot(ctx, 2, runNo); !errors.Is(err, ErrAgentRunNotFound) {
+		t.Fatalf("foreign run: %v", err)
+	}
+	if _, err := query.OwnedConversationDetail(ctx, 2, conversation, "", 1); !errors.Is(err, ErrAgentRunNotFound) {
+		t.Fatalf("foreign history: %v", err)
+	}
+	add(agentDrawFixtureGuard(t, db, 1), 3)
+	add(agentDrawFixtureGuard(t, db, 1), 2)
+	before := agentDrawBalance(t, db, 1)
+	nine, err := query.OwnedRunSnapshot(ctx, 1, runNo)
+	if err != nil || len(nine.Artifacts) != 9 || nine.Run.ArtifactsTruncated || agentDrawBalance(t, db, 1) != before {
+		t.Fatalf("nine results: %v", err)
+	}
+	add(agentDrawFixtureGuard(t, db, 1), 1)
+	before = agentDrawBalance(t, db, 1)
+	ten, err := query.OwnedRunSnapshot(ctx, 1, runNo)
+	if err != nil || len(ten.Artifacts) != 9 || !ten.Run.ArtifactsTruncated {
+		t.Fatalf("overflow lost the readable part: %v", err)
+	}
+	page, err := query.OwnedConversationDetail(ctx, 1, conversation, "", 1)
+	if err != nil || len(page.Artifacts) != 9 || len(page.Runs) != 1 || !page.Runs[0].ArtifactsTruncated {
+		t.Fatalf("history unavailable: %v", err)
+	}
+	for i, a := range nine.Artifacts {
+		if id := a.Record.Artifact.ArtifactNo; id != ten.Artifacts[i].Record.Artifact.ArtifactNo || id != page.Artifacts[i].Record.Artifact.ArtifactNo {
+			t.Fatal("inconsistent artifact order")
+		}
+	}
+	if agentDrawBalance(t, db, 1) != before || agentArtifactFixtureCount(t, db, "artifacts") != 10 {
+		t.Fatal("history read mutated results or balance")
+	}
+	agentQueryExec(t, db, "UPDATE ai_tasks SET user_id=2 WHERE task_no=?", fourth)
+	if _, err := query.OwnedRunSnapshot(ctx, 1, runNo); !errors.Is(err, ErrAgentRunNotFound) {
+		t.Fatalf("foreign child: %v", err)
+	}
+}
