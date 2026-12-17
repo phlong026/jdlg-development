@@ -491,8 +491,19 @@ Page({
   addRoomMaterial() { this.addMaterial('room'); },
   removeMaterial(e) { this.setMaterials(this.data.materialSlots.filter(item => item.id !== e.currentTarget.dataset.id)); },
   materialLabel(e) {
-    const name = String(e.detail.value || '').slice(0, 24);
-    this.setMaterials(this.data.materialSlots.map(row => row.id === e.currentTarget.dataset.id ? { ...row, name } : row));
+    const name = Array.from(String(e.detail.value || '')).slice(0, 24).join('');
+    const id = e.currentTarget.dataset.id, review = this._materialReview;
+    const index = review ? review.slots.findIndex(row => row.slot_id === id) : -1;
+    const rows = this.data.materialSlots.map(row => row.id === id ? { ...row, name } : row);
+    // The ticket binds image slots, not user labels. A label correction can
+    // keep the verified evidence and all explicit note selections intact.
+    if (review && index >= 0 && this.current() && this.data.materialOpen && !this.data.materialBusy) {
+      const names = review.names.slice(); names[index] = name;
+      this._materialReview = { ...review, names };
+      this.setData({ materialSlots: rows, materialNotice: '' });
+      return;
+    }
+    this.setMaterials(rows);
   },
   materialSelect(e) {
     const selected = Number(e.detail.value);
@@ -502,7 +513,7 @@ Page({
   changeMaterialNotes(e) {
     if (!this.current() || !this._materialReview || this.data.materialBusy) return;
     const id = e.currentTarget.dataset.id;
-    this.setData({ materialSlots: this.data.materialSlots.map(row => row.id === id && row.note ? { ...row, includeNote: e.detail.value === true } : row) });
+    this.setData({ materialSlots: this.data.materialSlots.map(row => row.id === id && row.note ? { ...row, includeNote: e.detail.value === true } : row), materialNotice: '' });
   },
   async previewMaterials() {
     const selection = this._materialReview;
@@ -526,7 +537,11 @@ Page({
       void previewFiles.sweep();
       if (!valid()) return;
       const code = err && err.statusCode;
-      const message = code === 403 ? '请确认账号状态，并先在保存原图时完成手机号验证。'
+      const issue = code === 422 && err.previewText;
+      const correctable = issue && Number.isInteger(issue.slot) && issue.slot >= 1 && issue.slot <= selection.slots.length;
+      const message = correctable && issue.field === 'title' ? '第 ' + issue.slot + ' 项名称含当前字体不支持的字符，修改名称后可直接再预览。'
+        : correctable && issue.field === 'note' ? '第 ' + issue.slot + ' 项原文含当前字体不支持的字符，请取消该项附带原文后再预览。'
+        : code === 403 ? '请确认账号状态，并先在保存原图时完成手机号验证。'
         : code === 409 || code === 400 ? '请重新核对所选图片和名称，名称中不要使用斜杠。'
         : code === 429 ? '预览忙，请稍后再试。' : '暂时无法预览，请稍后重试或取消附带文字。';
       this.setData({ materialNotice: message });

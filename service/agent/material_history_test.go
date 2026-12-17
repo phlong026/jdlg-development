@@ -254,6 +254,7 @@ with tempfile.TemporaryDirectory() as d:
 			t.Fatalf("v%d PDF read back: %v / %s", v, e, out)
 		}
 	}
+	originalFixtureRoom := f.objects[ids[1]]
 	verifyPDF(1, "6")
 	verifyPDF(2, "201")
 
@@ -272,8 +273,7 @@ with tempfile.TemporaryDirectory() as d:
 	cmd.Changes[0].Name = stringPointer("禁止旧基线")
 	save(h, cmd, model.ErrMaterialVersionConflict)
 	// Neither a restart nor the failed latest model run hides saved versions.
-	delete(f.objects, ids[1])
-	readOnly := NewMaterialHistory(repo, nil, objects, auth, bytes.Repeat([]byte{10}, 32), 32, 64<<20, false)
+	readOnly := NewMaterialHistory(repo, NewMaterialChecker(f, nil, nil), objects, auth, bytes.Repeat([]byte{10}, 32), 32, 64<<20, false)
 	p, err := readOnly.List(ctx, uid, materialConv, "")
 	if err != nil || len(p.Versions) != 6 || p.Versions[0].Version != 7 || p.NextCursor == "" {
 		t.Fatal(p, err)
@@ -300,6 +300,15 @@ with tempfile.TemporaryDirectory() as d:
 		t.Fatal("history bytes changed", err)
 	}
 	verifyPDF(7, "201", "二层次卧第7稿")
+	delete(f.objects, ids[1])
+	if v, err := readOnly.Detail(ctx, uid, materialConv, 1); err != nil || v.SourceStatus != "needs_review" || len(v.Slots) != 0 {
+		t.Fatal("withdrawn source exposed references", v, err)
+	}
+	if b, err := readOnly.PDF(ctx, uid, materialConv, 1); !errors.Is(err, ErrMaterialArchiveSource) || len(b) != 0 {
+		t.Fatal("withdrawn source exposed archived bytes", err)
+	}
+	// Restore this synthetic fixture only for the independent account proof.
+	f.objects[ids[1]] = originalFixtureRoom
 	objects.afterRead = func() { eligible = false }
 	if b, e := readOnly.PDF(ctx, uid, materialConv, 7); !errors.Is(e, model.ErrAgentRunNotFound) || len(b) > 0 {
 		t.Fatal("revoked async read released bytes", e)
@@ -452,5 +461,153 @@ func TestMaterialHistoryConcurrentPublishMySQL(t *testing.T) {
 	}
 	if page, err := a.List(ctx, 7, materialConv, ""); err != nil || len(page.Versions) != 1 || page.Versions[0].Version != 1 {
 		t.Fatal("should be one durable version", page, err)
+	}
+}
+
+func TestMaterialHistorySourceWithdrawalMySQL(t *testing.T) {
+	db := runProcessorMySQLDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	ddl, err := os.ReadFile("../schema-review/agent_material_history_v1.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range strings.Split(string(ddl), ";") {
+		if strings.TrimSpace(q) != "" {
+			if _, err := db.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err = model.NewOSSFileModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO users(id) VALUES(7)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO agent_conversations(conversation_no,user_id,status) VALUES(?,7,'active')", materialConv); err != nil {
+		t.Fatal(err)
+	}
+	addRun := func(id, status string) int64 {
+		t.Helper()
+		r, e := db.ExecContext(ctx, `INSERT INTO agent_runs(task_no,conversation_id,user_id,status,idempotency_key,user_prompt)
+       SELECT ?,id,7,?,?,'合成来源' FROM agent_conversations WHERE conversation_no=?`, id, status, id, materialConv)
+		if e != nil {
+			t.Fatal(e)
+		}
+		n, e := r.LastInsertId()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return n
+	}
+	owner := int64(7)
+	originalRun := addRun("run_history_source_fixture_first", "completed")
+	replacementRun := addRun("run_history_source_fixture_failed", "failed")
+	if _, err = db.ExecContext(ctx, "UPDATE agent_conversations SET last_run_id=? WHERE conversation_no=?", replacementRun, materialConv); err != nil {
+		t.Fatal(err)
+	}
+	original, _, ids := materialSample(t)
+	chosen := original.objects[ids[0]]
+	am := model.NewAgentAttachmentModel(db)
+	entry := &model.AgentAttachmentRecord{AgentAttachment: model.AgentAttachment{AttachmentNo: ids[0], FileName: "合成原始平面.png",
+		FileKind: "image", MIMEType: chosen.MIMEType, FileSize: uint64(chosen.Size), SHA256: chosen.SHA256}, ObjectKey: chosen.ObjectKey}
+	if err = am.Reserve(ctx, owner, materialConv, entry, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err = am.MarkReady(ctx, owner, entry.AttachmentNo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE agent_attachments SET run_id=? WHERE attachment_no=? AND user_id=7", originalRun, entry.AttachmentNo); err != nil {
+		t.Fatal(err)
+	}
+	checker := NewMaterialChecker(model.NewAgentQueryModel(db), original, original)
+	checker.preview = &materialPreview{key: bytes.Repeat([]byte{7}, 32), render: func(context.Context, string, []byte) ([]byte, error) {
+		return []byte("%PDF-1.7\n synthetic retained bytes \n%%EOF"), nil
+	}}
+	store := &testPrivateMaterialObjects{files: map[string][]byte{}}
+	h := NewMaterialHistory(model.NewMaterialHistoryModel(db), checker, store, func(context.Context, int64) bool { return true }, bytes.Repeat([]byte{9}, 32), 30, 64<<20, true)
+	raw, _ := json.Marshal(materialVersionCommand{Save: true, RequestID: strings.Repeat("e", 32),
+		Slots: []MaterialVersionSlot{{ID: "floor1", Kind: "floor_plan", Name: "一层", Image: entry.AttachmentNo}}})
+	v, err := h.Save(ctx, owner, materialConv, raw)
+	if err != nil || v.Version != 1 || v.SourceStatus != "verified" {
+		t.Fatal("first store", v, err)
+	}
+	reads := original.calls
+	if pdf, err := h.PDF(ctx, owner, materialConv, 1); err != nil || len(pdf) == 0 {
+		t.Fatal("an unrelated latest failed run hid a legitimately owned older source", err)
+	}
+	if original.calls != reads {
+		t.Fatal("archive read downloaded originals")
+	}
+	store.afterRead = func() {
+		// Real MySQL owner withdrawal takes place while the frozen object is
+		// being read, after the first authorization but before bytes can leave.
+		if _, err := db.ExecContext(ctx, "UPDATE agent_attachments SET deleted_at=NOW(3) WHERE attachment_no=? AND user_id=7", entry.AttachmentNo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pdf, err := h.PDF(ctx, owner, materialConv, 1); !errors.Is(err, ErrMaterialArchiveSource) || len(pdf) != 0 {
+		t.Fatal("withdrawn while streaming exposed bytes", err)
+	}
+	store.afterRead = func() { t.Fatal("withdrawn source reached private object store on a fresh download") }
+	if pdf, err := h.PDF(ctx, owner, materialConv, 1); !errors.Is(err, ErrMaterialArchiveSource) || len(pdf) != 0 {
+		t.Fatal("previously withdrawn exposed PDF", err)
+	}
+	for _, replay := range []bool{false, true} {
+		var detail MaterialVersionView
+		var err error
+		if replay {
+			detail, err = h.Save(ctx, owner, materialConv, raw)
+		} else {
+			detail, err = h.Detail(ctx, owner, materialConv, 1)
+		}
+		encoded, _ := json.Marshal(detail)
+		if err != nil || detail.SourceStatus != "needs_review" || detail.Version != 1 || len(detail.Slots) != 0 ||
+			bytes.Contains(encoded, []byte(entry.AttachmentNo)) || bytes.Contains(encoded, []byte(chosen.ObjectKey)) {
+			t.Fatal("unsafe metadata after withdrawal", detail, err)
+		}
+	}
+	page, err := h.List(ctx, owner, materialConv, "")
+	if err != nil || len(page.Versions) != 1 || page.Versions[0].Version != 1 || page.Versions[0].SourceStatus != "verify_on_open" {
+		t.Fatal("safe version history omitted", page, err)
+	}
+	if reads != original.calls || len(store.files) != 1 || store.putAttempts != 1 {
+		t.Fatal("withdrawal mutated storage or downloaded original")
+	}
+}
+
+func TestMaterialHistoryArchiveMetadataFingerprint(t *testing.T) {
+	f, _, ids := materialSample(t)
+	h := &MaterialHistory{checker: NewMaterialChecker(f, nil, nil)}
+	ctx := context.Background()
+	selected := []MaterialVersionSlot{{ID: "f", Kind: "floor_plan", Name: "一层", Image: ids[0]}}
+	manifest, err := json.Marshal(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact, _, _, err := h.sources(ctx, 7, materialConv, selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := model.MaterialVersionRecord{SourceSHA: exact, Manifest: manifest}
+	if !h.archiveSourcesMatch(ctx, 7, materialConv, r) {
+		t.Fatal("legitimate older sources rejected")
+	}
+	if h.archiveSourcesMatch(ctx, 2, materialConv, r) {
+		t.Fatal("another owner could verify the source")
+	}
+	o := f.objects[ids[0]]
+	o.Revision++
+	f.objects[ids[0]] = o
+	if h.archiveSourcesMatch(ctx, 7, materialConv, r) {
+		t.Fatal("replacement masqueraded as frozen source")
+	}
+	delete(f.objects, ids[0])
+	if h.archiveSourcesMatch(ctx, 7, materialConv, r) {
+		t.Fatal("withdrawn original verified")
+	}
+	if f.calls != 0 {
+		t.Fatal("archive source gate attempted to read original image bytes")
 	}
 }

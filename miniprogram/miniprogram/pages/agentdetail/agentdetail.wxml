@@ -101,10 +101,12 @@
           <text wx:if="{{!versionRows.length}}" class="hint">本会话还没有已保存的方案。先核对选定的楼层和房间图片。</text>
           <view wx:for="{{versionRows}}" wx:key="version" class="history-run">
             <view class="section-heading"><text class="history-run-title">版本 {{item.version}}</text><text class="muted">{{item.date}}</text></view>
-            <button class="text-button" data-version="{{item.version}}" bindtap="readMaterialVersion" disabled="{{versionBusy}}">查看此版本 PDF</button>
+            <text wx:if="{{item.sourceHeld}}" class="hint">来源待核</text>
+            <button wx:else class="text-button" data-version="{{item.version}}" bindtap="readMaterialVersion" disabled="{{versionBusy}}">查看此版本 PDF</button>
           </view>
+          <text wx:if="{{versionRows.length}}" class="hint">打开时会核对当时所选图片是否仍可使用。</text>
           <button wx:if="{{versionHasOlder}}" class="text-button" bindtap="moreMaterialVersions" disabled="{{versionBusy}}">加载更早版本</button>
-          <button wx:if="{{versionCanSave && versionRows.length && !versionEditing}}" class="text-button" bindtap="editLatestMaterialVersion" disabled="{{versionBusy || versionPending}}">从最新版修改</button>
+          <button wx:if="{{versionCanSave && versionRows.length && !versionRows[0].sourceHeld && !versionEditing}}" class="text-button" bindtap="editLatestMaterialVersion" disabled="{{versionBusy || versionPending}}">从最新版修改</button>
           <block wx:if="{{versionEditing}}">
             <text class="hint">正在编辑版本 {{versionEditing.version}} 的副本。楼层及同一房间的顺序不动，未修改的图片保留。</text>
             <view class="history-run" wx:for="{{versionEditing.slots}}" wx:key="slot_id">

@@ -28,8 +28,9 @@ type MaterialVersionRecord struct {
 }
 
 type MaterialVersionListItem struct {
-	Version   uint32    `json:"version"`
-	CreatedAt time.Time `json:"created_at"`
+	Version      uint32    `json:"version"`
+	CreatedAt    time.Time `json:"created_at"`
+	SourceStatus string    `json:"source_status,omitempty"`
 }
 
 const materialVersionColumns = "v.version_no,v.request_id,v.command_sha,v.source_sha,v.pdf_sha,v.object_id,v.pdf_bytes,v.manifest,v.ready,v.created_at"

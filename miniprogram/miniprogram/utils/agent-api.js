@@ -220,7 +220,7 @@ async function checkMaterials(conversationId, slots) {
 async function previewMaterials(conversationId, slots, names, ticket, notes = {}) {
   const rows = normalizedMaterials(conversationId, slots);
   if (rows.some(row => !row.attachment_id && !row.artifact_id) || !Array.isArray(names) || rows.length !== names.length
-    || names.some(s => typeof s !== 'string' || s.length > 24 || /[\/\\\u0000-\u001f\u007f]/.test(s))
+    || names.some(s => typeof s !== 'string' || Array.from(s).length > 24 || /[\/\\\u0000-\u001f\u007f]/.test(s))
     || typeof ticket !== 'string' || !previewTicket.test(ticket)) throw failure('请重新核对清单和名称', { statusCode: 400 });
   const token = currentToken();
   if (!token) throw sessionError();
@@ -242,7 +242,16 @@ async function previewMaterials(conversationId, slots, names, ticket, notes = {}
       responseType: 'arraybuffer', timeout: 45000,
       success(response) {
         if (currentToken() !== token) { reject(sessionError()); return; }
-        if (!response || response.statusCode !== 200) { reject(responseError(response)); return; }
+        if (!response || response.statusCode !== 200) {
+          const error = responseError(response);
+          if (error.statusCode === 422) {
+            const headers = response.header || {};
+            const key = Object.keys(headers).find(name => name.toLowerCase() === 'x-agent-preview-text');
+            const mark = /^([1-9]|1[0-2]):(title|note)$/.exec(key && String(headers[key]) || '');
+            if (mark && Number(mark[1]) <= rows.length) error.previewText = { slot: Number(mark[1]), field: mark[2] };
+          }
+          reject(error); return;
+        }
         const bytes = response.data;
         if (Object.prototype.toString.call(bytes) !== '[object ArrayBuffer]' || bytes.byteLength < 8 || bytes.byteLength > 12 * 1024 * 1024
           || new Uint8Array(bytes, 0, 5).join(',') !== '37,80,68,70,45') { reject(invalidResponse()); return; }
@@ -267,7 +276,9 @@ function materialVersionHeader(data) {
   return plainObject(data) && materialVersionNo(data.version) && typeof data.created_at === 'string' && data.created_at.length <= 48;
 }
 function materialVersionDetail(data) {
-  return materialVersionHeader(data) && Array.isArray(data.slots) && data.slots.length >= 1 && data.slots.length <= 12
+  if (!materialVersionHeader(data) || !Array.isArray(data.slots)) return false;
+  if (data.source_status === 'needs_review') return data.slots.length === 0;
+  return (data.source_status === undefined || data.source_status === 'verified') && data.slots.length >= 1 && data.slots.length <= 12
     && data.slots.every(slot => plainObject(slot) && materialVersionID.test(slot.slot_id || '') && ['floor_plan','room'].includes(slot.type)
       && typeof slot.name === 'string' && Array.from(slot.name).length <= 24
       && (ATTACHMENT.test(slot.image_id || '') || ARTIFACT.test(slot.image_id || ''))

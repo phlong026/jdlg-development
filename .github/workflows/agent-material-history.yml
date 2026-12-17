@@ -46,8 +46,10 @@ jobs:
           cache: false
       - name: Install offline renderer and verification tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y ghostscript util-linux poppler-utils python3-reportlab python3-pil fonts-wqy-zenhei
+          test -r /etc/apt/sources.list.d/ubuntu.sources
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${sources[@]}" update -qq
+          sudo apt-get "${sources[@]}" install --no-install-recommends -y ghostscript util-linux poppler-utils python3-reportlab python3-pil fonts-wqy-zenhei
           /usr/bin/python3 -I -B -c 'import reportlab, PIL'
       - name: Exercise versions, phantom uploads, privacy and immutable pages
         working-directory: service
@@ -62,6 +64,6 @@ jobs:
           test -f "$AGENT_PREVIEW_TEST_FONT"
           go test -mod=readonly -race -p 2 -v -count=1 -timeout=3m -run '^TestMaterialHistory' ./agent ./model ./route ./contentstorage | tee "$RUNNER_TEMP/material-history.log"
           ! grep -F -- '--- SKIP:' "$RUNNER_TEMP/material-history.log"
-          for test in EditsAreSlotScoped ArchivePDFMySQL ConcurrentPublishMySQL PersistentMySQL DefaultsAndConfiguration HTTPBoundary PrivateReadRechecksACL ArchiveKeepsReservedObject; do
+          for test in EditsAreSlotScoped ArchivePDFMySQL ArchiveMetadataFingerprint ConcurrentPublishMySQL SourceWithdrawalMySQL PersistentMySQL DefaultsAndConfiguration HTTPBoundary PrivateReadRechecksACL ArchiveKeepsReservedObject; do
             grep -F -- "--- PASS: TestMaterialHistory${test} " "$RUNNER_TEMP/material-history.log"
           done

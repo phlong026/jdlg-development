@@ -49,16 +49,23 @@ const initial = {
 function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY) {
   const active = (page, epoch, cv) => enabled && page.current() && page._versionEpoch === epoch && page._conversationID === cv;
   const fmt = (error, edit) => error && error.statusCode === 409
-    ? '已有更新或保存尚待确认，请先查看最新版本。'
+    ? edit ? '已有更新或保存尚待确认，请先查看最新版本。' : '方案来源待核或权限已变化，暂不能查看 PDF。'
     : edit ? '尚未确认保存。可在本会话继续用同一请求重试。'
     : '暂时无法读取方案版本，请稍后再试。';
   const receive = (page, data, append) => {
     const rows = append ? page.data.versionRows.slice() : [];
-    for (const row of data.versions) if (!rows.some(item => item.version === row.version)) rows.push({version:row.version,date:row.created_at.slice(0,16).replace('T',' ')});
+    for (const row of data.versions) if (!rows.some(item => item.version === row.version)) {
+      rows.push({version:row.version,date:row.created_at.slice(0,16).replace('T',' '),sourceHeld:!!(page._versionHeld && page._versionHeld.has(row.version))});
+    }
     const prior = page._versionCursor || '';
     page._versionCursor = data.next_cursor || '';
     page.setData({versionEnabled:true,versionCanSave:data.can_save===true,versionRows:rows,
       versionHasOlder:!!page._versionCursor && page._versionCursor!==prior,versionNotice:''});
+  };
+  const holdVersion = (page, version) => {
+    if (!page._versionHeld) page._versionHeld=new Set();
+    page._versionHeld.add(version);
+    page.setData({versionRows:page.data.versionRows.map(row=>row.version===version?{...row,sourceHeld:true}:row),versionEditing:null});
   };
   const submit = async page => {
     const pending = page._versionPending;
@@ -70,9 +77,12 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
       const saved = await api.saveMaterialVersion(cv,command);
       if (!active(page,epoch,cv)) return;
       page._versionPending=null; page._versionCursor='';
+      const held=saved.source_status==='needs_review';
+      if (held) holdVersion(page,saved.version);
       page.closeMaterials();
-      page.setData({versionBusy:false,versionOpen:true,versionEditing:null,versionPending:false,versionNotice:'已保存版本 '+saved.version});
+      page.setData({versionBusy:false,versionOpen:true,versionEditing:null,versionPending:false});
       await page.loadEarlierVersions(true);
+      if (active(page,epoch,cv)) page.setData({versionNotice:held?'版本已存在，来源待核，暂不能查看。':'已保存版本 '+saved.version});
     } catch (error) {
       if (active(page,epoch,cv)) {
         const invalid = error && (error.statusCode === 400 || error.statusCode === 413);
@@ -118,7 +128,7 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
     },
     resetMaterialVersions() {
       if (!enabled) return;
-      this._versionEpoch=(this._versionEpoch||0)+1;this._versionProbed=false;this._versionCursor='';
+      this._versionEpoch=(this._versionEpoch||0)+1;this._versionProbed=false;this._versionCursor='';this._versionHeld=null;
       // A short background/resume on this same page may keep the exact
       // idempotency command, but never saves it to disk or sends on resume.
       const held=this._versionPending;
@@ -146,7 +156,7 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
       if (!enabled || !this.current() || !this.data.versionOpen || this.data.versionBusy) return;
       const epoch=this._versionEpoch,cv=this._conversationID,actor=this._identity;
       const version=Number(e.currentTarget.dataset.version);
-      if (!this.data.versionRows.some(item=>item.version===version)) return;
+      if (!this.data.versionRows.some(item=>item.version===version && !item.sourceHeld)) return;
       this.setData({versionBusy:true,versionNotice:''});
       let lease;
       try {
@@ -158,7 +168,10 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
         if (!this.sameAccount(actor) && this._materialFile===lease) this.releasePreview();
       } catch (e) {
         if (lease && this._materialFile===lease) this.releasePreview();
-        if (active(this,epoch,cv)) this.setData({versionNotice:fmt(e,false)});
+        if (active(this,epoch,cv)) {
+          if (e && e.statusCode===409) holdVersion(this,version);
+          this.setData({versionNotice:fmt(e,false)});
+        }
       } finally { if (active(this,epoch,cv)) this.setData({versionBusy:false}); }
     },
     saveReviewedMaterialVersion() {
@@ -171,12 +184,13 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
     async editLatestMaterialVersion() {
       if (!enabled || !this.current() || !this.data.versionOpen || !this.data.versionCanSave || this.data.versionBusy || this._versionPending) return;
       const latest=this.data.versionRows[0];
-      if (!latest) return;
+      if (!latest || latest.sourceHeld) return;
       const epoch=this._versionEpoch,cv=this._conversationID;
       this.setData({versionBusy:true,versionNotice:''});
       try {
         const current=await api.getMaterialVersion(cv,latest.version);
         if (!active(this,epoch,cv)) return;
+        if (current.source_status==='needs_review') {holdVersion(this,latest.version);this.setData({versionNotice:'版本仍保留，来源待核，暂不能显示图片或编辑。'});return;}
         const sources=[{id:'',label:'保留原图'}], loaded=new Set();
         const add=(id,label)=>{
           if (validSource.test(id||'') && !loaded.has(id)) {

@@ -20,6 +20,8 @@ import (
 
 const materialHistoryMIME = "application/pdf"
 
+var ErrMaterialArchiveSource = errors.New("saved design PDF source is not currently verified")
+
 var materialRequestID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 type materialVersionObjects interface {
@@ -40,7 +42,7 @@ type MaterialHistory struct {
 func NewMaterialHistory(repo *model.MaterialHistoryModel, checker *MaterialChecker, objects materialVersionObjects, eligible func(context.Context, int64) bool, key []byte, count int, storage int64, writes bool) *MaterialHistory {
 	if repo == nil || objects == nil || eligible == nil || len(key) != 32 || count < 1 || count > 64 ||
 		storage < int64(model.MaxMaterialPDFBytes) || storage > 512<<20 ||
-		(writes && (checker == nil || checker.preview == nil)) {
+		checker == nil || checker.repo == nil || (writes && checker.preview == nil) {
 		return nil
 	}
 	return &MaterialHistory{repo, checker, objects, eligible, bytes.Clone(key), count, storage, writes}
@@ -170,7 +172,7 @@ func historyOwnedSlots(r model.MaterialVersionRecord) ([]MaterialVersionSlot, er
 }
 func historyView(r model.MaterialVersionRecord) (MaterialVersionView, error) {
 	items, err := historyOwnedSlots(r)
-	return MaterialVersionView{model.MaterialVersionListItem{Version: r.Version, CreatedAt: r.CreatedAt}, items}, err
+	return MaterialVersionView{model.MaterialVersionListItem{Version: r.Version, CreatedAt: r.CreatedAt, SourceStatus: "verified"}, items}, err
 }
 
 func (h *MaterialHistory) List(ctx context.Context, uid int64, conv, cursor string) (MaterialVersionPage, error) {
@@ -189,6 +191,10 @@ func (h *MaterialHistory) List(ctx context.Context, uid int64, conv, cursor stri
 	rows, err := h.repo.List(ctx, uid, conv, before)
 	if err != nil {
 		return MaterialVersionPage{}, err
+	}
+	// A history list does not scan every version's source or claim it did.
+	for i := range rows {
+		rows[i].SourceStatus = "verify_on_open"
 	}
 	page := MaterialVersionPage{Versions: rows}
 	if len(rows) == 7 {
@@ -213,10 +219,33 @@ func (h *MaterialHistory) Detail(ctx context.Context, uid int64, conv string, ve
 	if err != nil {
 		return MaterialVersionView{}, err
 	}
-	if !h.permit(ctx, uid, conv) {
+	view, err := historyView(r)
+	if err != nil || !h.archiveSourcesMatch(ctx, uid, conv, r) {
+		view = MaterialVersionView{model.MaterialVersionListItem{Version: r.Version, CreatedAt: r.CreatedAt, SourceStatus: "needs_review"}, []MaterialVersionSlot{}}
+	}
+	if !h.archiveRecordStillOwned(ctx, uid, conv, r) {
 		return MaterialVersionView{}, model.ErrAgentRunNotFound
 	}
-	return historyView(r)
+	return view, nil
+}
+
+// Check this version's bounded authorized metadata, not original file bytes.
+func (h *MaterialHistory) archiveSourcesMatch(ctx context.Context, uid int64, conv string, r model.MaterialVersionRecord) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	slots, err := historyOwnedSlots(r)
+	if err != nil {
+		return false
+	}
+	digest, _, _, err := h.sources(ctx, uid, conv, slots)
+	return err == nil && hmac.Equal([]byte(digest), []byte(r.SourceSHA))
+}
+
+func (h *MaterialHistory) archiveRecordStillOwned(ctx context.Context, uid int64, conv string, prior model.MaterialVersionRecord) bool {
+	current, err := h.repo.Get(ctx, uid, conv, prior.Version)
+	return err == nil && current.ObjectID == prior.ObjectID && current.PDFSHA == prior.PDFSHA &&
+		current.SourceSHA == prior.SourceSHA && h.permit(ctx, uid, conv)
 }
 
 func materialArchiveScope(uid int64) string { return fmt.Sprintf("agent-personal-material-v1-%d", uid) }
@@ -231,13 +260,22 @@ func (h *MaterialHistory) PDF(ctx context.Context, uid int64, conv string, versi
 	if err != nil {
 		return nil, err
 	}
+	if !h.archiveSourcesMatch(ctx, uid, conv, r) {
+		if !h.archiveRecordStillOwned(ctx, uid, conv, r) {
+			return nil, model.ErrAgentRunNotFound
+		}
+		return nil, ErrMaterialArchiveSource
+	}
 	data, mime, err := h.objects.GetPrivate(ctx, materialArchiveScope(uid), r.ObjectID, r.Size)
 	if err != nil || mime != materialHistoryMIME || !checkedHistoryPDF(data, r) {
 		return nil, ErrQueryUnavailable
 	}
-	current, err := h.repo.Get(ctx, uid, conv, version)
-	if err != nil || current.ObjectID != r.ObjectID || current.PDFSHA != r.PDFSHA || !h.permit(ctx, uid, conv) {
+	verified := h.archiveSourcesMatch(ctx, uid, conv, r)
+	if !h.archiveRecordStillOwned(ctx, uid, conv, r) {
 		return nil, model.ErrAgentRunNotFound
+	}
+	if !verified {
+		return nil, ErrMaterialArchiveSource
 	}
 	return data, nil
 }
@@ -263,7 +301,7 @@ func (h *MaterialHistory) Save(ctx context.Context, uid int64, conv string, data
 			return MaterialVersionView{}, model.ErrMaterialVersionConflict
 		}
 		if existing.Ready && h.permit(ctx, uid, conv) {
-			return historyView(*existing)
+			return h.Detail(ctx, uid, conv, existing.Version)
 		}
 	}
 	slots := cmd.Slots
@@ -337,7 +375,7 @@ func (h *MaterialHistory) Save(ctx context.Context, uid int64, conv string, data
 		return MaterialVersionView{}, model.ErrMaterialVersionConflict
 	}
 	if r.Ready && h.permit(ctx, uid, conv) {
-		return historyView(r)
+		return h.Detail(ctx, uid, conv, r.Version)
 	}
 	if !h.permit(ctx, uid, conv) {
 		return MaterialVersionView{}, model.ErrAgentRunNotFound
@@ -365,7 +403,7 @@ func (h *MaterialHistory) commit(ctx context.Context, uid int64, conv string, r 
 	if !h.permit(ctx, uid, conv) {
 		return MaterialVersionView{}, model.ErrAgentRunNotFound
 	}
-	return historyView(r)
+	return h.Detail(ctx, uid, conv, r.Version)
 }
 
 func (h *MaterialHistory) sources(ctx context.Context, uid int64, conv string, slots []MaterialVersionSlot) (string, []materialSlot, map[string]model.AgentMaterialImage, error) {

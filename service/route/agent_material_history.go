@@ -179,6 +179,8 @@ func materialHistoryFailure(c *gin.Context, err error) {
 		agentHTTPError(c, http.StatusNotFound, "方案版本不可用")
 	case errors.Is(err, model.ErrAgentRunInvalid):
 		agentHTTPError(c, http.StatusBadRequest, "请核对楼层、房间及对应图片")
+	case errors.Is(err, agent.ErrMaterialArchiveSource):
+		agentHTTPError(c, http.StatusConflict, "方案来源待核，暂不可查看 PDF")
 	case errors.Is(err, model.ErrMaterialVersionConflict):
 		agentHTTPError(c, http.StatusConflict, "方案已更新或仍在保存，请核对现有版本")
 	case errors.Is(err, model.ErrMaterialVersionQuota):

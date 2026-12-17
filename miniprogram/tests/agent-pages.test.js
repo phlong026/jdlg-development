@@ -539,7 +539,7 @@ for (const ext of ['ts', 'js']) {
       assert.equal(p.data.materialCanPreview, true);
       assert.doesNotMatch(JSON.stringify(h.calls.patches), /private-ticket/);
       if (action === 'edit') {
-        p.materialLabel(ev('二层平面'));
+        p.materialSelect(ev('2'));
         await p.previewMaterials();
         assert.equal(previews.length, 0);
         assert.equal(p.data.materialCanPreview, false);
@@ -675,5 +675,44 @@ for (const ext of ['ts','js']) {
     p.closeMaterialVersions();prepare();await p.saveReviewedMaterialVersion();assert.equal(sent,2);
     p.onUnload();assert.equal(p._versionPending,null);
     await p.retryMaterialVersionSave();assert.equal(sent,2);
+  });
+}
+
+for (const ext of ['ts','js']) {
+  test(ext+': glyph feedback allows an explicit correction without changing checked images or auto previewing', async () => {
+    const previews=[];
+    let checks=0;
+    const h=harness('agentdetail',ext,{
+      checkMaterials: async (_,slots)=> {checks++;return {complete:true,preview_ticket:'proof-ticket',slots:slots.map(row=>({slot_id:row.slot_id,status:'ready'}))};},
+      previewMaterials: async (...args)=>{
+        previews.push(plain(args));
+        const field=previews.length===1?'title':previews.length===2?'note':'';
+        throw field ? Object.assign(new Error(),{statusCode:422,previewText:{field,slot:2}}) : new Error();
+      },
+    });
+    await ready(h,snapshot(1,{user_message:{role:'user',content_text:'原任务尺寸16㎡，注意📐'}}));
+    const p=h.page;
+    p.openMaterials();p.addRoomMaterial();
+    const [a,b]=p.data.materialSlots, ev=(id,value)=>({currentTarget:{dataset:{id}},detail:{value}});
+    p.materialSelect(ev(a.id,'1'));p.materialSelect(ev(b.id,'3'));p.materialLabel(ev(b.id,'主卧📐'));
+    await p.checkMaterials();p.changeMaterialNotes(ev(b.id,true));
+    await p.previewMaterials();
+    assert.match(p.data.materialNotice,/第 2 项名称.*修改名称/);
+    p.materialLabel(ev(b.id,'主卧① 16㎡'));
+    assert.equal(p.data.materialCanPreview,true);
+    assert.equal(previews.length,1,'editing must never render');
+    await p.previewMaterials();
+    assert.match(p.data.materialNotice,/第 2 项原文.*取消/);
+    assert.deepEqual(previews[0][1],previews[1][1]);
+    assert.equal(previews[0][3],previews[1][3]);
+    assert.equal(previews[1][2][1],'主卧① 16㎡');
+    assert.deepEqual(previews[0][4],previews[1][4]);
+    p.changeMaterialNotes(ev(b.id,false));
+    assert.equal(previews.length,2,'omitting words must never render');
+    await p.previewMaterials();
+    assert.deepEqual(previews[2][4],{});
+    assert.deepEqual(previews[0][1],previews[2][1]);
+    assert.equal(checks,1);
+    assert.equal(h.calls.create.length,0);
   });
 }

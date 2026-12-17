@@ -81,3 +81,38 @@ test('same page and same actor can manually retry after background; no automatic
  p.resetMaterialVersions();p._conversationID='conv_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';await p.probeMaterialVersions();p.openMaterialVersions();
  await p.retryMaterialVersionSave();assert.equal(commands.length,2);assert.equal(p.data.versionPending,false);
 });
+test('retained version metadata remains visible but withdrawn sources cannot enter edit or open any PDF',async()=>{
+ let opened=0;
+ const p=page({listMaterialVersions:async()=>({can_save:true,versions:list(7)}),
+  getMaterialVersion:async()=>({version:7,source_status:'needs_review',slots:[]}),
+  getMaterialVersionPDF:async()=>{throw Object.assign(Error('unresolved'),{statusCode:409});}
+ },{enabled:true,open:async()=>opened++});
+ await p.probeMaterialVersions();p.openMaterialVersions();
+ assert.equal(p.data.versionRows[0].version,7);
+ await p.editLatestMaterialVersion();
+ assert.equal(p.data.versionEditing,null);assert.match(p.data.versionNotice,/来源待核/);
+ await p.readMaterialVersion({currentTarget:{dataset:{version:7}}});
+ assert.equal(opened,0);assert.equal(p.data.versionRows[0].sourceHeld,true);assert.match(p.data.versionNotice,/来源待核/);
+});
+
+test('committed same ID now restricted resolves pending without PDF, editing or a second retry',async()=>{
+ const commands=[];let viewRequests=0,detailRequests=0;
+ const p=page({listMaterialVersions:async()=>({can_save:true,versions:commands.length===0?[]:list(1)}),
+  saveMaterialVersion:async(_,cmd)=>{
+    commands.push(cmd);
+    if(commands.length===1)throw Error('already committed; network response cut before client');
+    return {version:1,source_status:'needs_review',slots:[]};
+  },
+  getMaterialVersionPDF:async()=>{viewRequests++;},
+  getMaterialVersion:async()=>{detailRequests++;},
+ },{enabled:true});
+ await p.probeMaterialVersions();await p.saveReviewedMaterialVersion();assert.equal(p.data.versionPending,true);
+ p.resetMaterialVersions();await p.probeMaterialVersions();p.openMaterialVersions();
+ assert.equal(commands.length,1);await p.retryMaterialVersionSave();
+ assert.equal(commands.length,2);assert.deepEqual(commands[0],commands[1]);
+ assert.equal(p.data.versionPending,false);assert.equal(p.data.versionRows[0].version,1);
+ assert.equal(p.data.versionRows[0].sourceHeld,true);assert.match(p.data.versionNotice,/来源待核/);
+ await p.readMaterialVersion({currentTarget:{dataset:{version:1}}});
+ await p.editLatestMaterialVersion();await p.retryMaterialVersionSave();
+ assert.equal(viewRequests,0);assert.equal(detailRequests,0);assert.equal(commands.length,2);
+});
