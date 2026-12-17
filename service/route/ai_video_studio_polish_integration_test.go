@@ -499,3 +499,47 @@ func TestStudioPolishHTTPProviderTimeoutBecomesUncertain(t *testing.T) {
 		t.Fatalf("task=%+v err=%v", stored, err)
 	}
 }
+
+// Cancel after provider lookup but before the reservation transaction starts.
+func TestStudioPolishHTTPDisconnectBeforeReservation(t *testing.T) {
+	f := newStudioPolishIntegrationFixture(t, http.NotFoundHandler())
+	draft := f.createDraft(t, f.userID, "text")
+	const prefix = "/ai-video-studio/prompt-polish/"
+	status, response := polishRequest(t, f.router, f.userID, http.MethodPost, prefix+"quotes", map[string]any{"draft_id": draft.ID, "expected_revision": draft.Revision})
+	if status != http.StatusOK {
+		t.Fatalf("quote status=%d", status)
+	}
+	body := map[string]any{"quote_id": polishData(t, response)["quote_id"], "idempotency_key": "disconnect"}
+	load := f.service.loadProvider
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.service.loadProvider = func(providerCtx context.Context) (chatStreamProvider, error) {
+		provider, err := load(providerCtx)
+		cancel()
+		return provider, err
+	}
+	client := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.router.ServeHTTP(w, r.WithContext(ctx))
+	})
+	status, _ = polishRequest(t, client, f.userID, http.MethodPost, prefix+"tasks", body)
+	f.service.loadProvider = load
+	if status != http.StatusServiceUnavailable || ctx.Err() == nil {
+		t.Fatalf("canceled submission status=%d ctx=%v", status, ctx.Err())
+	}
+	if _, err := f.store.GetPolishSubmission(t.Context(), f.userID, "disconnect"); err != sql.ErrNoRows {
+		t.Fatalf("canceled submission persisted or lookup failed: %v", err)
+	}
+	var balance int
+	if err := f.db.QueryRow("SELECT stones FROM users WHERE id=?", f.userID).Scan(&balance); err != nil || balance != 100 {
+		t.Fatalf("balance after disconnect=%d err=%v", balance, err)
+	}
+	for i := 0; i < 2; i++ {
+		status, _ = polishRequest(t, f.router, f.userID, http.MethodPost, prefix+"tasks", body)
+		if status != http.StatusOK {
+			t.Fatalf("retry %d status=%d", i, status)
+		}
+	}
+	if err := f.db.QueryRow("SELECT stones FROM users WHERE id=?", f.userID).Scan(&balance); err != nil || balance != 93 {
+		t.Fatalf("balance after replay=%d err=%v", balance, err)
+	}
+}
