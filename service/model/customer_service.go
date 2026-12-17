@@ -713,8 +713,8 @@ func (m *CustomerServiceModel) findEventLeadIDOn(db customerLeadDB, userID int64
 	if trimmedSessionNo == "" && trimmedTaskNo == "" {
 		return m.findLatestOpenLeadIDOn(db, userID)
 	}
-	where := []string{"user_id = ?"}
-	args := []interface{}{userID}
+	where := []string{"user_id = ?", "COALESCE(source,'') <> ?"}
+	args := []interface{}{userID, DesignerConsultationSource}
 	if trimmedTaskNo != "" {
 		where = append(where, "source_task_no = ?")
 		args = append(args, trimmedTaskNo)
@@ -744,10 +744,10 @@ func (m *CustomerServiceModel) findLatestOpenLeadIDOn(db customerLeadDB, userID 
 	err := db.QueryRow(`
 		SELECT id FROM customer_leads
 		WHERE user_id = ?
-		  AND status IN ('new', 'contacted')
+		  AND COALESCE(source,'') <> ? AND status IN ('new', 'contacted')
 		ORDER BY updated_at DESC, id DESC
 		LIMIT 1
-	`, userID).Scan(&id)
+	`, userID, DesignerConsultationSource).Scan(&id)
 	if err == sql.ErrNoRows {
 		return 0, nil
 	}

@@ -8,7 +8,6 @@ import {
   DEFAULT_CUSTOMER_SERVICE_URL,
   openEnterpriseCustomerServiceChat,
   resolveEnterpriseWechatServiceConfig,
-  tryOpenCustomerServiceDirect,
 } from '../../utils/enterpriseWechat';
 import { fetchFavoriteStatus, toggleFavorite } from '../../utils/favoriteApi';
 
@@ -222,6 +221,8 @@ function buildAvatarManageHint(isSelfHomepage: boolean, expanded: boolean): stri
 Page({
   allWorks: [] as DesignerWorkItem[],
   matchingWorks: [] as DesignerWorkItem[],
+  consultationPending: false,
+  consultationClosed: false,
   reviewPage: null as { path: string; token: string; offset: number } | null,
   data: {
     contentReady: false,
@@ -327,6 +328,7 @@ Page({
   },
 
   onUnload() {
+    this.consultationClosed = true;
     this.reviewPage = null;
   },
 
@@ -895,18 +897,47 @@ Page({
     }
   },
 
-  async onConsultDesigner() {
-    // 优先直接拉起企微客服，失败时再显示咨询弹窗
-    const opened = await tryOpenCustomerServiceDirect({
-      customerServiceCorpId: this.data.enterpriseWechatCustomerServiceCorpId,
-      customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl,
-    });
-    if (opened) {
+  onConsultDesigner() {
+    const id = Number(this.data.userId);
+    if (this.consultationClosed || this.consultationPending || !this.data.contentReady ||
+        !Number.isSafeInteger(id) || id <= 0 || this.data.isSelfHomepage || this.data.isPreviewMode) return;
+    const token = this.getAuthToken();
+    if (!token) {
+      // Visitors can still reach general support, without creating a request.
+      wx.showToast({ title: '指定对接请先登录', icon: 'none' });
+      this.showPlatformContact();
       return;
     }
-    this.setData({
-      contactPopupVisible: true,
+    const current = () => !this.consultationClosed && this.getAuthToken() === token &&
+      this.data.contentReady && !this.data.isSelfHomepage && Number(this.data.userId) === id;
+    this.consultationPending = true;
+    const finish = () => { this.consultationPending = false; };
+    wx.showModal({
+      title: '请平台对接设计师',
+      content: '向平台提交对接“' + this.data.profile.name + '”的请求？仅在线沟通，不提供你的手机号。',
+      confirmText: '提交请求',
+      success: async result => {
+        try {
+          if (!result.confirm || !current()) return;
+          // An older backend must never treat this as a generic enquiry.
+          const api = require('../../utils/phase3-api');
+          const receipt = await api.request('/api/v1/miniprogram/customer-service/consultation-requests/designer', 'POST', { designer_id: id });
+          if (!current()) return;
+          if (!(receipt?.id > 0) || receipt.designer_id !== id) throw new Error('无法确认对接请求');
+          wx.showToast({ title: receipt.existed ? '该请求已提交过' : '已提交给平台', icon: 'none' });
+          this.showPlatformContact();
+        } catch (error: any) {
+          const title = error?.statusCode === 401 ? '请先登录后再提交' :
+            error?.statusCode === 404 ? '该设计师暂不可对接' : '提交未确认，请重试';
+          if (current()) wx.showToast({ title, icon: 'none' });
+        } finally { finish(); }
+      },
+      fail: finish,
     });
+  },
+
+  showPlatformContact() {
+    this.setData({ contactPopupVisible: true });
     this.loadEnterpriseWechatServiceConfig();
   },
 
