@@ -13,12 +13,34 @@ name: Private material PDF
       - 'service/route/agent_material*.go'
       - 'miniprogram/miniprogram/pages/agentdetail/**'
       - 'miniprogram/miniprogram/utils/agent-api.*'
+      - 'miniprogram/miniprogram/utils/agent-preview-files.*'
+      - 'miniprogram/tests/agent-preview-files.test.js'
+      - 'miniprogram/miniprogram/app.js'
+      - 'miniprogram/miniprogram/app.ts'
+
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/agent-material-preview.yml'
+      - 'service/agent/material*.go'
+      - 'service/component/agent_material_pdf.go'
+      - 'service/component/pdf_page_render.go'
+      - 'service/component/report_pdf.go'
+      - 'service/reportpdf/agent_materials.py'
+      - 'service/model/agent_materials*.go'
+      - 'service/route/agent_material*.go'
+      - 'miniprogram/miniprogram/pages/agentdetail/**'
+      - 'miniprogram/miniprogram/utils/agent-api.*'
+      - 'miniprogram/miniprogram/utils/agent-preview-files.*'
+      - 'miniprogram/tests/agent-preview-files.test.js'
+      - 'miniprogram/miniprogram/app.js'
+      - 'miniprogram/miniprogram/app.ts'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -53,4 +75,4 @@ jobs:
           done
       - name: Validate explicit confirmation and stale callbacks in both checked-in clients
         working-directory: miniprogram
-        run: node --test tests/agent-api.test.js tests/agent-pages.test.js
+        run: node --test tests/agent-api.test.js tests/agent-pages.test.js tests/agent-preview-files.test.js

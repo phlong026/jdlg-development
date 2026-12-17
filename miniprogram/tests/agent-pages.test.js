@@ -49,6 +49,13 @@ function harness(kind, extension, overrides = {}, store) {
   vm.runInNewContext(source, { wx, console, Page: value => { definition = value; },
     require(name) {
       if (name.endsWith('/agent-api')) return api;
+      if (name.endsWith('/agent-preview-files')) {
+        const mod = {exports:{}};
+        const code = fs.readFileSync(path.join(root, 'utils/agent-preview-files.' + extension), 'utf8')
+          .replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n');
+        vm.runInNewContext(code, { wx, module:mod, setTimeout, clearTimeout });
+        return mod.exports;
+      }
       if (name.endsWith('/agent-stream')) return stream;
       if (name.endsWith('/agent-download')) return { createAgentDownload: options => ({ close() {}, save(item) { calls.downloads.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/note-time')) return { formatNoteTime: value => String(value || '') };
@@ -478,7 +485,7 @@ for (const ext of ['ts', 'js']) {
 
 for (const ext of ['ts', 'js']) {
   test(ext + ': preview requires an explicit selection, discards stale results and cleans local files', async () => {
-    for (const action of ['open', 'hide', 'edit', 'account', 'stale-file', 'error']) {
+    for (const action of ['open', 'hide', 'edit', 'account', 'stale-file', 'error', 'native-hide', 'native-account', 'native-unload']) {
       const gate = deferred(), previews = [], files = [], removed = [], opened = [];
       const h = harness('agentdetail', ext, {
         checkMaterials: async (_, slots) => ({
@@ -490,18 +497,29 @@ for (const ext of ['ts', 'js']) {
       await ready(h);
       const p = h.page;
       h.wx.env = {USER_DATA_PATH:'/app'};
+      const local = new Map();
       h.wx.getFileSystemManager = () => ({
+        mkdir(o) { o.success(); },
+        stat(o) { o.success({stats:{isFile:()=>true,size:local.get(o.path).byteLength}}); },
+        readFile(o) { o.success({data:local.get(o.filePath).slice(0,o.length)}); },
         writeFile(options) {
+          local.set(options.filePath, options.data);
           files.push(options.filePath);
           if (action === 'stale-file') p.closeMaterials();
           options.success();
         },
-        unlink({filePath}) { removed.push(filePath); },
+        unlink({filePath,success,fail}) {
+          if(!local.delete(filePath))return fail({errMsg:'unlink:fail no such file or directory'});
+          removed.push(filePath);success();
+        },
       });
       h.wx.openDocument = options => {
         assert.equal(options.showMenu, false);
         assert.equal(options.fileType, 'pdf');
         opened.push(options.filePath);
+        if(action === 'native-hide')p.onHide();
+        if(action === 'native-account')h.storage.set('token','new-account');
+        if(action === 'native-unload')p.onUnload();
         if (action === 'error') options.fail({}); else options.success();
       };
       p.openMaterials();
@@ -522,11 +540,17 @@ for (const ext of ['ts', 'js']) {
       assert.deepEqual(previews, [[conv, [{slot_id:slot.id,type:'floor_plan',attachment_id:att(1)}], ['一层平面'], 'private-ticket', {}]]);
       if (action === 'hide') p.onHide();
       if (action === 'account') h.storage.set('token', 'changed');
-      gate.resolve(new ArrayBuffer(8));
+      gate.resolve(Uint8Array.from(Buffer.from('%PDF-1.4')).buffer);
       await pending;
+      if (action === 'open' || action === 'native-hide') {
+        assert.equal(local.size,1,'native success is not close');
+        if(action === 'open')p.closeMaterials();
+        else p.onShow();
+      }
+      await tick();
       assert.deepEqual(removed, files);
       assert.equal(files.length, ['hide','account'].includes(action) ? 0 : 1);
-      assert.equal(opened.length, ['open','error'].includes(action) ? 1 : 0);
+      assert.equal(opened.length, ['open','error','native-hide','native-account','native-unload'].includes(action) ? 1 : 0);
       assert.equal(h.calls.create.length + h.calls.downloads.length, 0);
       assert.equal(h.storage.size, 2);
     }

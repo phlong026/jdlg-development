@@ -1,6 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/agent-api');
+const previewFiles = require('../../utils/agent-preview-files');
 const { watchRun } = require('../../utils/agent-stream');
 const { createAgentDownload } = require('../../utils/agent-download');
 const { formatNoteTime } = require('../../utils/note-time');
@@ -95,8 +96,16 @@ Page({
     this._restoredKey = ''; this._pending = null; this._snapshot = null;
     this.openInitial();
   },
+  releasePreview() {
+    const file = this._materialFile;
+    this._materialFile = null;
+    if (file) void file.release();
+  },
   onShow() {
     const account = identity();
+    const changed = !this.sameAccount(this._identity);
+    if (!this._visible || changed) this.releasePreview();
+    if (changed || !this._visible) void previewFiles.sweep();
     if (!this._identity || !account || account.token !== this._identity.token || account.userID !== this._identity.userID) {
       this.stopWork(); this._identity = account; this._pending = null; this._restoredKey = ''; this._snapshot = null; this._intentTaskNo = '';
       this.setData({ hasSnapshot: false, title: '', artifacts: [], artifactsTruncated: false, attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
@@ -105,8 +114,12 @@ Page({
     }
     if (!this._visible) { this._visible = true; this._restoredKey = ''; this.openInitial(); }
   },
-  onHide() { this._visible = false; this.stopWork(); },
-  onUnload() { this._destroyed = true; this.onHide(); },
+  onHide() {
+    // Opening a native PDF can hide this page before its success callback.
+    if (!this.sameAccount(this._identity)) this.releasePreview();
+    this._visible = false; this.stopWork();
+  },
+  onUnload() { this.releasePreview(); this._destroyed = true; this.onHide(); },
   sameAccount(account) { const now = identity(); return !!account && !!now && account.token === now.token && account.userID === now.userID; },
   current(epoch) { return !this._destroyed && this._visible && this.sameAccount(this._identity) && (epoch === undefined || epoch === this._epoch); },
   stopWork() {
@@ -400,6 +413,7 @@ Page({
     this.addFloorMaterial();
   },
   closeMaterials() {
+    if (this._visible) this.releasePreview();
     this._materialReview = null;
     this._materialEpoch = (this._materialEpoch || 0) + 1;
     this._materialRuns = null; this._materialSources = []; this._materialCursor = '';
@@ -488,18 +502,20 @@ Page({
     const epoch = this._materialEpoch, conversation = this._conversationID;
     const valid = () => this.current() && epoch === this._materialEpoch && selection === this._materialReview && conversation === this._conversationID;
     this.setData({ materialBusy: true, materialPreviewing: true, materialNotice: '' });
-    let fs, filePath;
+    this.releasePreview();
+    const actor = this._identity;
+    let lease;
     try {
       const notes = {};
       for (const row of this.data.materialSlots) if (row.includeNote && row.note) notes[row.id] = row.note;
       const bytes = await api.previewMaterials(conversation, selection.slots, selection.names, selection.ticket, notes);
       if (!valid()) return;
-      fs = wx.getFileSystemManager();
-      filePath = wx.env.USER_DATA_PATH + '/' + api.newClientRequestID() + '.pdf';
-      await new Promise((resolve, reject) => fs.writeFile({ filePath, data: bytes, success: resolve, fail: reject }));
-      if (!valid()) return;
-      await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType: 'pdf', showMenu: false, success: resolve, fail: reject }));
+      lease = this._materialFile = previewFiles.reserve();
+      await lease.open(bytes, valid);
+      if (!this.sameAccount(actor) && this._materialFile === lease) this.releasePreview();
     } catch (err) {
+      if (lease && this._materialFile === lease) this.releasePreview();
+      void previewFiles.sweep();
       if (!valid()) return;
       const code = err && err.statusCode;
       const message = code === 403 ? '请确认账号状态，并先在保存原图时完成手机号验证。'
@@ -507,9 +523,6 @@ Page({
         : code === 429 ? '预览忙，请稍后再试。' : '暂时无法预览，请稍后重试或取消附带文字。';
       this.setData({ materialNotice: message });
     } finally {
-      if (fs && filePath) {
-        try { fs.unlink({ filePath, fail: () => {} }); } catch (_) {}
-      }
       if (valid()) this.setData({ materialBusy: false, materialPreviewing: false });
     }
   },

@@ -25,6 +25,11 @@ func TestAgentMaterialPreviewBoundToCheck(t *testing.T) {
 		}
 		return view
 	}
+	if checker.EnablePreview("", "", "", "") ||
+		checker.EnablePreview("/usr/bin/false", "/usr/bin/false", "/usr/bin/false", "") ||
+		checker.EnablePreview("relative", "relative", "relative", fmt.Sprintf("%064x", 12345)) {
+		t.Fatal("missing credentials or relative paths must not enable the preview")
+	}
 	if v := check(); !v.Complete || v.PreviewTicket != "" {
 		t.Fatal("disabled preview changed check")
 	}
