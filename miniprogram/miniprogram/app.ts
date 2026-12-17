@@ -62,6 +62,7 @@ App<IAppOption>({
   },
 
   onLaunch(options: any) {
+    try { void require('./utils/agent-preview-files').sweep(); } catch (_) {}
     // 展示本地存储能力
     const logs = wx.getStorageSync('logs') || []
     logs.unshift(Date.now())

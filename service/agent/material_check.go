@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"service/model"
 )
@@ -14,12 +15,13 @@ import (
 // Labels stay on the device. This only checks the selected picture files,
 // not the architectural content or whether a real project is complete.
 type materialRepository interface {
-	OwnedMaterialImages(context.Context, int64, string, []string) (map[string]model.AgentStoredObject, error)
+	OwnedMaterialImages(context.Context, int64, string, []string, map[string]string) (map[string]model.AgentMaterialImage, error)
 }
 type materialReader interface {
 	Get(context.Context, string, int64) ([]byte, error)
 }
 type MaterialChecker struct {
+	preview          *materialPreview
 	repo             materialRepository
 	uploads, results materialReader
 }
@@ -33,10 +35,11 @@ type MaterialSlotResult struct {
 	Status string `json:"status"`
 }
 type MaterialCheckResult struct {
-	Complete bool                 `json:"complete"`
-	Slots    []MaterialSlotResult `json:"slots"`
+	PreviewTicket string               `json:"preview_ticket,omitempty"`
+	Complete      bool                 `json:"complete"`
+	Slots         []MaterialSlotResult `json:"slots"`
 }
-type materialSlot struct{ id, ref string }
+type materialSlot struct{ id, ref, kind string }
 
 var materialSlotID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
 
@@ -58,7 +61,7 @@ func materialSlots(body []byte) ([]materialSlot, error) {
 			return nil, model.ErrAgentRunInvalid
 		}
 		seen[id] = true
-		slot := materialSlot{id: id}
+		slot := materialSlot{id: id, kind: kind}
 		for key, val := range row {
 			if key == "slot_id" || key == "type" {
 				continue
@@ -95,7 +98,7 @@ func (s *MaterialChecker) Check(ctx context.Context, userID int64, conversation 
 			ids = append(ids, slot.ref)
 		}
 	}
-	sources, err := s.repo.OwnedMaterialImages(ctx, userID, conversation, ids)
+	sources, err := s.repo.OwnedMaterialImages(ctx, userID, conversation, ids, nil)
 	if err != nil {
 		return MaterialCheckResult{}, queryFailure(err)
 	}
@@ -129,7 +132,7 @@ func (s *MaterialChecker) Check(ctx context.Context, userID int64, conversation 
 			status = "over_limit"
 		case hashes[obj.SHA256] > 1:
 			status = "duplicate"
-		case s.readable(ctx, userID, slot.ref, obj):
+		case s.readImage(ctx, userID, slot.ref, obj.AgentStoredObject) != nil:
 			status = "ready"
 		}
 		result.Slots = append(result.Slots, MaterialSlotResult{SlotID: slot.id, Status: status})
@@ -138,27 +141,33 @@ func (s *MaterialChecker) Check(ctx context.Context, userID int64, conversation 
 	if ctx.Err() != nil {
 		return MaterialCheckResult{}, ErrQueryUnavailable
 	}
+	if result.Complete && s.preview != nil {
+		result.PreviewTicket = s.preview.ticket(userID, conversation, slots, sources, time.Now().Unix()+previewValidity)
+	}
 	return result, nil
 }
 
-func (s *MaterialChecker) readable(ctx context.Context, userID int64, ref string, o model.AgentStoredObject) bool {
+func (s *MaterialChecker) readImage(ctx context.Context, userID int64, ref string, o model.AgentStoredObject) []byte {
 	reader := s.uploads
 	if runAttachmentID.MatchString(ref) {
 		if !ownedAttachmentKey(o.ObjectKey, userID, ref) {
-			return false
+			return nil
 		}
 	} else {
 		reader = s.results
 		// The model already verifies the exact child against the original task.
 		parts := strings.Split(o.ObjectKey, "/")
 		if len(parts) < 5 || model.ValidateAgentStoredObject(o, userID, parts[len(parts)-3], "raw") != nil {
-			return false
+			return nil
 		}
 	}
 	b, err := reader.Get(ctx, o.ObjectKey, o.Size)
 	if err != nil || ctx.Err() != nil || int64(len(b)) != o.Size || fmt.Sprintf("%x", sha256.Sum256(b)) != o.SHA256 {
-		return false
+		return nil
 	}
 	meta, err := validateAttachment(o.ObjectKey, b)
-	return err == nil && meta.kind == "image" && meta.mime == o.MIMEType
+	if err != nil || meta.kind != "image" || meta.mime != o.MIMEType {
+		return nil
+	}
+	return b
 }

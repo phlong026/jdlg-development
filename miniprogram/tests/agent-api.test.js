@@ -282,3 +282,19 @@ test('material check uses only signed references, rejects inconsistent replies a
   await assert.rejects(h.api.checkMaterials(CONV,[...slots,...slots]));
   assert.equal(h.calls.length,n); assert.equal(h.uploads.length,0);
 });
+
+test('private PDF preview is a signed explicit-only request and rejects stale account responses', async () => {
+  const h=harness(), slot={slot_id:'s1',type:'room',artifact_id:ART};
+  const ticket='1900000000.'+'1'.repeat(64);
+  assert.equal(typeof h.api.previewMaterials,'function');
+  const pending=h.api.previewMaterials(CONV,[slot],['一层大厅'],ticket);
+  assert.equal(h.calls.length,1);
+  const call=h.calls[0];
+  assert.equal(call.header.signature_path,'/api/v1/miniprogram/agent/conversations/'+CONV+'/preview-materials');
+  assert.deepEqual(JSON.parse(call.header.signature_body),{slots:[slot],names:['一层大厅'],ticket});
+  assert.equal(call.responseType,'arraybuffer');
+  h.changeToken('different');
+  call.success({statusCode:200,data:new Uint8Array([37,80,68,70,45,49,46,55]).buffer});
+  await assert.rejects(pending,/登录账号/);
+  assert.equal(h.calls.length,1);
+});
