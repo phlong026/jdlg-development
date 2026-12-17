@@ -78,7 +78,7 @@ Page({
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
     draft: '', draftCount: 0, draftFocus: false, selectedAttachmentIDs: [], intentAttachments: [], selectedSource: null,
     submitting: false, pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, submitError: '',
-    materialOpen: false, materialWindowed: false, materialBusy: false, materialLoading: false, materialHasMore: false, materialNames: [], materialSlots: [], materialSummary: '', materialNotice: '',
+    materialOpen: false, materialWindowed: false, materialBusy: false, materialCanPreview: false, materialPreviewing: false, materialLoading: false, materialHasMore: false, materialNames: [], materialSlots: [], materialSummary: '', materialNotice: '',
     historyOpen: false, historyLoading: false, historyError: '', historyRuns: [], historyHasMore: false, historyWindowed: false,
     downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false, downloadError: '',
   },
@@ -395,21 +395,31 @@ Page({
     this._materialRuns = new Map(); this._materialSources = [null]; this._materialCursor = ''; this._materialSeq = 0;
     this._materialEpoch = (this._materialEpoch || 0) + 1;
     this.setData({ materialOpen: true, materialHasMore: true, materialNames: ['暂不选择图片'], materialSlots: [] });
-    this.appendMaterials(this.data.attachments, this.data.artifacts, [this._snapshot]);
+    this.appendMaterials(this.data.attachments, this.data.artifacts, [this._snapshot],
+      [{ role: 'user', task_no: this._taskNo, content_text: this.data.userPrompt }]);
     this.addFloorMaterial();
   },
   closeMaterials() {
+    this._materialReview = null;
     this._materialEpoch = (this._materialEpoch || 0) + 1;
     this._materialRuns = null; this._materialSources = []; this._materialCursor = '';
-    if (this.data.materialOpen) this.setData({ materialOpen: false, materialWindowed: false, materialBusy: false, materialLoading: false,
+    if (this.data.materialOpen) this.setData({ materialOpen: false, materialWindowed: false, materialBusy: false, materialCanPreview: false, materialPreviewing: false, materialLoading: false,
       materialHasMore: false, materialNames: [], materialSlots: [], materialSummary: '', materialNotice: '' });
   },
-  appendMaterials(attachments, artifacts, runs) {
+  appendMaterials(attachments, artifacts, runs, messages = []) {
     const names = this.data.materialNames.slice(), sources = this._materialSources;
-    const add = (ref, label) => {
+    const originalInput = task => {
+      if (!RUN.test(task) || !Array.isArray(messages)) return '';
+      const matching = messages.filter(m => m && m.role === 'user' && m.task_no === task);
+      const value = matching.length === 1 && matching[0].content_text;
+      if (typeof value !== 'string' || !value.trim() || Array.from(value).length > 240
+        || /[\\/\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]|(?:art|att|run|conv|agt)_[a-f0-9]{20,}|www\./i.test(value)) return '';
+      return value;
+    };
+    const add = (ref, label, note = '') => {
       if (sources.length >= 61 || sources.some(item => item && item.ref === ref)) return;
       const title = String(label || '').replace(/https?:\/\/\S+/gi, '').slice(0, 40);
-      names.push(sources.length + '. ' + title); sources.push({ ref });
+      names.push(sources.length + '. ' + title); sources.push({ ref, note });
     };
     for (const item of attachments) if (item.file_kind === 'image' && ATT.test(item.attachment_id)) add(item.attachment_id, '附件 · ' + item.file_name);
     const tasks = new Map(runs.map(run => [run.task_no, run]));
@@ -424,7 +434,7 @@ Page({
       if (!this._materialRuns.has(item.task_no)) this._materialRuns.set(item.task_no, this._materialRuns.size + 1);
       const stamp = formatNoteTime(run.created_at || '').slice(5, 16).replace('T', ' ');
       const label = '任务' + this._materialRuns.get(item.task_no) + ' 图' + position + ' · V' + item.version_no + ' · ' + stamp;
-      add(item.artifact_id, label + ' · ' + (item.title || '未命名'));
+      add(item.artifact_id, label + ' · ' + (item.title || '未命名'), originalInput(item.task_no));
     }
     this.setData({ materialNames: names, materialWindowed: windowed });
   },
@@ -437,7 +447,7 @@ Page({
       if (!this.current() || epoch !== this._materialEpoch) return;
       if (!page.conversation || page.conversation.conversation_id !== conversation) throw new Error();
       const runs = page.runs.filter(row => row.conversation_id === conversation && RUN.test(row.task_no));
-      this.appendMaterials([], page.artifacts, runs);
+      this.appendMaterials([], page.artifacts, runs, page.messages);
       this._materialCursor = page.next_cursor || '';
       const full = this._materialSources.length >= 61;
       this.setData({ materialHasMore: !!page.has_more && !!this._materialCursor && !full,
@@ -448,7 +458,8 @@ Page({
   },
   setMaterials(rows) {
     if (!this.current() || !this.data.materialOpen || this.data.materialBusy || !rows.length || rows.length > 12) return;
-    this.setData({ materialSlots: rows.map(row => ({ ...row, result: '' })), materialSummary: '' });
+    this._materialReview = null;
+    this.setData({ materialCanPreview: false, materialSlots: rows.map(row => ({ ...row, result: '', note: '', includeNote: false })), materialSummary: '', materialNotice: '' });
   },
   addMaterial(kind) {
     if (!this.data.materialOpen || this.data.materialSlots.length >= 12) return;
@@ -466,23 +477,62 @@ Page({
     if (!Number.isInteger(selected) || selected < 0 || selected >= this.data.materialNames.length) return;
     this.setMaterials(this.data.materialSlots.map(row => row.id === e.currentTarget.dataset.id ? { ...row, selected } : row));
   },
+  changeMaterialNotes(e) {
+    if (!this.current() || !this._materialReview || this.data.materialBusy) return;
+    const id = e.currentTarget.dataset.id;
+    this.setData({ materialSlots: this.data.materialSlots.map(row => row.id === id && row.note ? { ...row, includeNote: e.detail.value === true } : row) });
+  },
+  async previewMaterials() {
+    const selection = this._materialReview;
+    if (!selection || !this.current() || !this.data.materialOpen || this.data.materialBusy) return;
+    const epoch = this._materialEpoch, conversation = this._conversationID;
+    const valid = () => this.current() && epoch === this._materialEpoch && selection === this._materialReview && conversation === this._conversationID;
+    this.setData({ materialBusy: true, materialPreviewing: true, materialNotice: '' });
+    let fs, filePath;
+    try {
+      const notes = {};
+      for (const row of this.data.materialSlots) if (row.includeNote && row.note) notes[row.id] = row.note;
+      const bytes = await api.previewMaterials(conversation, selection.slots, selection.names, selection.ticket, notes);
+      if (!valid()) return;
+      fs = wx.getFileSystemManager();
+      filePath = wx.env.USER_DATA_PATH + '/' + api.newClientRequestID() + '.pdf';
+      await new Promise((resolve, reject) => fs.writeFile({ filePath, data: bytes, success: resolve, fail: reject }));
+      if (!valid()) return;
+      await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType: 'pdf', showMenu: false, success: resolve, fail: reject }));
+    } catch (err) {
+      if (!valid()) return;
+      const code = err && err.statusCode;
+      const message = code === 403 ? '请确认账号状态，并先在保存原图时完成手机号验证。'
+        : code === 409 || code === 400 ? '请重新核对所选图片和名称，名称中不要使用斜杠。'
+        : code === 429 ? '预览忙，请稍后再试。' : '暂时无法预览，请稍后重试或取消附带文字。';
+      this.setData({ materialNotice: message });
+    } finally {
+      if (fs && filePath) {
+        try { fs.unlink({ filePath, fail: () => {} }); } catch (_) {}
+      }
+      if (valid()) this.setData({ materialBusy: false, materialPreviewing: false });
+    }
+  },
   async checkMaterials() {
     if (!this.current() || !this.data.materialOpen || this.data.materialBusy || !this.data.materialSlots.length) return;
     const epoch = this._materialEpoch;
-    const rows = this.data.materialSlots.map(row => ({ ...row, result: '' }));
+    const rows = this.data.materialSlots.map(row => ({ ...row, result: '', note: '', includeNote: false }));
     const slots = rows.map(row => {
       const item = this._materialSources[row.selected], value = { slot_id: row.id, type: row.type };
       if (item) value[ATT.test(item.ref) ? 'attachment_id' : 'artifact_id'] = item.ref;
       return value;
     });
-    this.setData({ materialBusy: true, materialSummary: '', materialSlots: rows });
+    this._materialReview = null;
+    this.setData({ materialBusy: true, materialCanPreview: false, materialSummary: '', materialNotice: '', materialSlots: rows });
     try {
       const result = await api.checkMaterials(this._conversationID, slots);
       if (!this.current() || epoch !== this._materialEpoch) return;
       const statusText = { ready: '图片可用', missing: '尚未选择图片', unverified: '无法核实，请重选或稍后再试',
         duplicate: '图片重复，请为每项选择不同的图片', over_limit: '超过核对大小，请换图或分批核对' };
       const ready = result.slots.filter(slot => slot.status === 'ready').length;
-      this.setData({ materialSlots: rows.map((row, i) => ({ ...row, result: statusText[result.slots[i].status] })),
+      if (result.complete && result.preview_ticket) this._materialReview = { slots, names: rows.map(row => row.name), ticket: result.preview_ticket };
+      this.setData({ materialCanPreview: !!this._materialReview, materialSlots: rows.map((row, i) => ({ ...row, result: statusText[result.slots[i].status],
+          note: (this._materialReview && this._materialSources[row.selected] || {}).note || '' })),
         materialSummary: '图片可用 ' + ready + ' / ' + rows.length + (result.complete ? '，请自行确认内容对应' : '，请检查标出的项目') });
     } catch (err) {
       if (this.current() && epoch === this._materialEpoch) this.setData({ materialSummary: err && err.statusCode === 429 ? '正在核对资料，请稍后再试' : '核对未完成，请稍后重试' });

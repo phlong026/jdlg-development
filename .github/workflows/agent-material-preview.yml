@@ -1,0 +1,56 @@
+name: Private material PDF
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/agent-material-preview.yml'
+      - 'service/agent/material*.go'
+      - 'service/component/agent_material_pdf.go'
+      - 'service/component/pdf_page_render.go'
+      - 'service/component/report_pdf.go'
+      - 'service/reportpdf/agent_materials.py'
+      - 'service/model/agent_materials*.go'
+      - 'service/route/agent_material*.go'
+      - 'miniprogram/miniprogram/pages/agentdetail/**'
+      - 'miniprogram/miniprogram/utils/agent-api.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  material-preview:
+    name: Verify private eight-page preview and fail closed on missing pictures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.27.2'
+          cache: false
+      - name: Install isolated rendering and independent readback tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y ghostscript util-linux poppler-utils python3-reportlab python3-pil fonts-wqy-zenhei
+          /usr/bin/python3 -I -B -c 'import reportlab, PIL'
+      - name: Check six synthetic images, eight pages and rejection cases
+        working-directory: service
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AGENT_PREVIEW_TEST_PYTHON=/usr/bin/python3
+          export AGENT_PREVIEW_TEST_FONT="$(find /usr/share/fonts -iname 'wqy-zenhei.ttc' -print -quit)"
+          test -f "$AGENT_PREVIEW_TEST_FONT"
+          go test -count=1 -v ./agent ./route -run '^TestAgentMaterial' | tee "$RUNNER_TEMP/preview.log"
+          for test in PreviewBoundToCheck PreviewRealPDF PreviewRoute; do
+            grep -F -- "--- PASS: TestAgentMaterial${test} " "$RUNNER_TEMP/preview.log"
+          done
+      - name: Validate explicit confirmation and stale callbacks in both checked-in clients
+        working-directory: miniprogram
+        run: node --test tests/agent-api.test.js tests/agent-pages.test.js

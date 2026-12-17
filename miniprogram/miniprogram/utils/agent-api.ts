@@ -188,7 +188,8 @@ async function getConversation(conversationId, query) {
     && data.conversation.conversation_id === conversationId && validPage(data, 'runs') && Array.isArray(data.messages) && Array.isArray(data.artifacts));
 }
 
-async function checkMaterials(conversationId, slots) {
+const previewTicket = /^[0-9]{10}\.[a-f0-9]{64}$/;
+function normalizedMaterials(conversationId, slots) {
   validID(conversationId, CONVERSATION);
   const invalid = () => { throw failure('请检查所选资料', { statusCode: 400 }); };
   if (!Array.isArray(slots) || slots.length < 1 || slots.length > 12) invalid();
@@ -204,11 +205,53 @@ async function checkMaterials(conversationId, slots) {
     if ('artifact_id' in row) { validID(row.artifact_id, ARTIFACT); out.artifact_id = row.artifact_id; }
     return out;
   });
+  return rows;
+}
+
+async function checkMaterials(conversationId, slots) {
+  const rows = normalizedMaterials(conversationId, slots);
   return request(PREFIX + '/conversations/' + conversationId + '/check-materials', 'POST', { slots: rows }, {}, data =>
     Array.isArray(data.slots) && data.slots.length === rows.length && data.slots.every((item, i) =>
       plainObject(item) && item.slot_id === rows[i].slot_id && ['ready', 'missing', 'unverified', 'duplicate', 'over_limit'].includes(item.status)
       && ((!rows[i].artifact_id && !rows[i].attachment_id) === (item.status === 'missing')))
-    && data.complete === data.slots.every(item => item.status === 'ready'));
+    && data.complete === data.slots.every(item => item.status === 'ready')
+    && (data.preview_ticket === undefined || data.complete && typeof data.preview_ticket === 'string' && previewTicket.test(data.preview_ticket)));
+}
+
+async function previewMaterials(conversationId, slots, names, ticket, notes = {}) {
+  const rows = normalizedMaterials(conversationId, slots);
+  if (rows.some(row => !row.attachment_id && !row.artifact_id) || !Array.isArray(names) || rows.length !== names.length
+    || names.some(s => typeof s !== 'string' || s.length > 24 || /[\/\\\u0000-\u001f\u007f]/.test(s))
+    || typeof ticket !== 'string' || !previewTicket.test(ticket)) throw failure('请重新核对清单和名称', { statusCode: 400 });
+  const token = currentToken();
+  if (!token) throw sessionError();
+  const body = { slots: rows, names: names.slice(), ticket };
+  if (!plainObject(notes)) throw invalidResponse();
+  const selected = Object.keys(notes);
+  if (selected.length) {
+    body.notes = {};
+    for (const id of selected) {
+      const row = rows.find(item => item.slot_id === id);
+      if (!row || !row.artifact_id || typeof notes[id] !== 'string' || !notes[id].trim() || Array.from(notes[id]).length > 240) throw invalidResponse();
+      body.notes[id] = notes[id];
+    }
+  }
+  const path = PREFIX + '/conversations/' + conversationId + '/preview-materials';
+  return new Promise((resolve, reject) => {
+    wx.request({
+      url: ORIGIN + path, method: 'POST', header: headersFor(token, path, body), data: body,
+      responseType: 'arraybuffer', timeout: 45000,
+      success(response) {
+        if (currentToken() !== token) { reject(sessionError()); return; }
+        if (!response || response.statusCode !== 200) { reject(responseError(response)); return; }
+        const bytes = response.data;
+        if (Object.prototype.toString.call(bytes) !== '[object ArrayBuffer]' || bytes.byteLength < 8 || bytes.byteLength > 12 * 1024 * 1024
+          || new Uint8Array(bytes, 0, 5).join(',') !== '37,80,68,70,45') { reject(invalidResponse()); return; }
+        resolve(bytes);
+      },
+      fail() { reject(currentToken() === token ? failure('网络不可用，请稍后重试') : sessionError()); },
+    });
+  });
 }
 
 function normalizedCreate(input) {
@@ -402,5 +445,5 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
 export {};

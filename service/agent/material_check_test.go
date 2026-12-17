@@ -15,18 +15,23 @@ import (
 const materialConv = "conv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 type materialFixture struct {
-	objects        map[string]model.AgentStoredObject
+	objects        map[string]model.AgentMaterialImage
 	data           map[string][]byte
 	calls, queries int
 }
 
-func (f *materialFixture) OwnedMaterialImages(_ context.Context, u int64, c string, ids []string) (map[string]model.AgentStoredObject, error) {
+func (f *materialFixture) OwnedMaterialImages(_ context.Context, u int64, c string, ids []string, notes map[string]string) (map[string]model.AgentMaterialImage, error) {
 	f.queries++
 	if u != 7 || c != materialConv {
 		return nil, model.ErrAgentRunNotFound
 	}
 	if len(ids) > 12 {
 		panic("too many lookups")
+	}
+	for id, note := range notes {
+		if !strings.HasPrefix(id, "art_") || !strings.HasPrefix(note, "说明：") {
+			return nil, model.ErrAgentRunInvalid
+		}
 	}
 	return f.objects, nil
 }
@@ -38,9 +43,9 @@ func (f *materialFixture) Get(_ context.Context, key string, n int64) ([]byte, e
 	}
 	return b, nil
 }
-func TestAgentMaterialCheck(t *testing.T) {
-	f := &materialFixture{objects: map[string]model.AgentStoredObject{}, data: map[string][]byte{}}
-	s := NewMaterialChecker(f, f, f)
+func materialSample(t *testing.T) (*materialFixture, []map[string]string, []string) {
+	f := &materialFixture{objects: map[string]model.AgentMaterialImage{}, data: map[string][]byte{}}
+
 	var slots []map[string]string
 	var ids []string
 	for i := 0; i < 6; i++ {
@@ -55,11 +60,16 @@ func TestAgentMaterialCheck(t *testing.T) {
 			key = "agent/attachments/7/" + id + ".png"
 		}
 		b := acceptancePNG(t, byte(i+1))
-		f.objects[id] = model.AgentStoredObject{ObjectKey: key, SHA256: fmt.Sprintf("%x", sha256.Sum256(b)), MIMEType: "image/png", Size: int64(len(b))}
+		f.objects[id] = model.AgentMaterialImage{AgentStoredObject: model.AgentStoredObject{ObjectKey: key, SHA256: fmt.Sprintf("%x", sha256.Sum256(b)), MIMEType: "image/png", Size: int64(len(b))}}
 		f.data[key] = b
 		ids = append(ids, id)
 		slots = append(slots, slot)
 	}
+	return f, slots, ids
+}
+func TestAgentMaterialCheck(t *testing.T) {
+	f, slots, ids := materialSample(t)
+	s := NewMaterialChecker(f, f, f)
 	check := func(slots []map[string]string) MaterialCheckResult {
 		t.Helper()
 		raw, _ := json.Marshal(map[string]any{"slots": slots})

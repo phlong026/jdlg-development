@@ -35,7 +35,7 @@ func TestAgentMaterialMySQLReadOnly(t *testing.T) {
 	if err := attachments.MarkReady(ctx, 1, input.AttachmentNo); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := q.OwnedMaterialImages(ctx, 1, conv, []string{input.AttachmentNo}); err != nil || len(v) != 0 {
+	if v, err := q.OwnedMaterialImages(ctx, 1, conv, []string{input.AttachmentNo}, nil); err != nil || len(v) != 0 {
 		t.Fatal("unbound file accepted", err)
 	}
 	spec := agentRunFixtureSpec(1)
@@ -54,23 +54,33 @@ func TestAgentMaterialMySQLReadOnly(t *testing.T) {
 	}
 	before := state()
 	for i := 0; i < 2; i++ {
-		got, err := q.OwnedMaterialImages(ctx, 1, conv, ids)
-		if err != nil || len(got) != 2 || got[ids[0]].ObjectKey != input.ObjectKey || got[ids[1]] != results[0].Metadata.Raw {
+		got, err := q.OwnedMaterialImages(ctx, 1, conv, ids, nil)
+		if err != nil || len(got) != 2 || got[ids[0]].ObjectKey != input.ObjectKey || got[ids[1]].AgentStoredObject != results[0].Metadata.Raw || got[ids[1]].Revision != 1 {
 			t.Fatalf("existing files not found: %d %v", len(got), err)
 		}
 	}
-	if v, err := q.OwnedMaterialImages(ctx, 2, conv, ids); !errors.Is(err, ErrAgentRunNotFound) || len(v) != 0 {
+	if v, err := q.OwnedMaterialImages(ctx, 2, conv, ids, nil); !errors.Is(err, ErrAgentRunNotFound) || len(v) != 0 {
 		t.Fatal("foreign account", err)
 	}
-	if v, err := q.OwnedMaterialImages(ctx, 1, other.ConversationNo, ids); err != nil || len(v) != 0 {
+	if v, err := q.OwnedMaterialImages(ctx, 1, other.ConversationNo, ids, nil); err != nil || len(v) != 0 {
 		t.Fatal("foreign conversation", err)
+	}
+	for _, tc := range []struct {
+		note string
+		want bool
+	}{{spec.Run.UserPrompt, true}, {spec.Run.UserPrompt + " ", false}, {"INTERNAL_TOOL_PROMPT", false}} {
+		selected, err := q.OwnedMaterialImages(ctx, 1, conv, ids, map[string]string{ids[1]: tc.note})
+		_, found := selected[ids[1]]
+		if err != nil || found != tc.want {
+			t.Fatalf("unexpected original user message visibility: %v / %v", found, err)
+		}
 	}
 	if after := state(); after != before {
 		t.Fatal("writing, task creation or billing during check:", before, after)
 	}
 	agentQueryExec(t, db, "UPDATE agent_attachments SET deleted_at=NOW() WHERE attachment_no=?", input.AttachmentNo)
 	agentQueryExec(t, db, "UPDATE agent_artifacts SET status='deleted' WHERE artifact_no=?", ids[1])
-	if v, err := q.OwnedMaterialImages(ctx, 1, conv, append(ids, fmt.Sprintf("art_%032x", 0))); err != nil || len(v) != 0 {
+	if v, err := q.OwnedMaterialImages(ctx, 1, conv, append(ids, fmt.Sprintf("art_%032x", 0)), nil); err != nil || len(v) != 0 {
 		t.Fatal("unknown or deleted materials exposed", err)
 	}
 }

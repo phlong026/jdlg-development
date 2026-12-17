@@ -83,3 +83,6 @@ button[disabled] { color: #a59b90; opacity: .68; background: transparent; }
 .material-label { flex: 1; min-width: 0; padding: 8rpx 18rpx; font-size: 26rpx; }
 .material-choice { display: block; margin-top: 12rpx; padding: 16rpx; background: #faf0dd; border-radius: 12rpx; color: #745326; font-size: 26rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .material-summary { display: block; color: #745326; font-size: 26rpx; line-height: 1.5; margin-top: 16rpx; }
+.material-sheet { display: flex; flex-direction: column; max-height: 92vh; }
+.material-sheet .history-scroll { min-height: 0; flex-shrink: 1; }
+.material-sheet > button { flex-shrink: 0; }

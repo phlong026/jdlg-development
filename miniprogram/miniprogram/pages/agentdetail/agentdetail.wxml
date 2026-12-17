@@ -51,14 +51,13 @@
       <view class="composer"><textarea class="composer-input" value="{{draft}}" placeholder="补充需求或继续修改…" auto-height maxlength="2000" disabled="{{submitting || pendingSubmission || pendingBlocked}}" focus="{{draftFocus}}" bindinput="onDraftInput" confirm-type="send" bindconfirm="submit" /><view class="composer-toolbar"><picker range="{{modelLabels}}" value="{{modelIndex}}" bindchange="onModelChange" disabled="{{pendingSubmission || submitting || !models.length}}"><view class="model-picker">{{modelLabel}}⌄</view></picker><text class="draft-count">{{draftCount}}/2000</text><button class="send-button" bindtap="submit" disabled="{{submitting || pendingBlocked || (!pendingSubmission && (!draft || !models.length))}}" aria-label="提交修改需求">{{submitting ? '提交中' : pendingReceipt ? '查看任务' : pendingSubmission ? '确认上次提交' : '发送 ↑'}}</button></view></view>
     </view>
     <view wx:if="{{materialOpen}}" class="overlay" catchtap="closeMaterials" catchtouchmove="noop">
-      <view class="sheet" catchtap="noop">
+      <view class="sheet material-sheet" catchtap="noop">
         <view class="sheet-heading"><text class="section-title">核对已选成果</text><button class="text-button" bindtap="closeMaterials">关闭</button></view>
         <scroll-view scroll-y class="history-scroll">
           <text class="hint">请列出本次要核对的平面和房间。只检查所选图片是否可用，不识别图中内容，不判断方案是否完整。</text>
           <text class="hint">可选本次图片附件和本会话的生成成果。PDF 请用已上传的单页图片，不会自动拆页。</text>
           <text wx:if="{{materialWindowed}}" class="hint">有任务仅显示前 9 张图。加载更多只会列出其他任务，不会补齐该任务的图片。</text>
           <button wx:if="{{materialHasMore}}" class="text-button" bindtap="moreMaterials" disabled="{{materialLoading || materialBusy}}">{{materialLoading ? '读取中…' : '加载本会话更多任务'}}</button>
-          <text wx:if="{{materialNotice}}" class="hint">{{materialNotice}}</text>
           <view class="history-run" wx:for="{{materialSlots}}" wx:key="id">
             <view class="section-heading">
               <text class="muted">{{item.type === 'floor_plan' ? '平面' : '房间'}}</text>
@@ -69,6 +68,13 @@
               <view class="material-choice">{{item.selected ? materialNames[item.selected] : '选择对应图片'}} ›</view>
             </picker>
             <text wx:if="{{item.result}}" class="hint">{{item.result}}</text>
+            <block wx:if="{{materialCanPreview && item.note}}">
+              <text class="hint">我当时输入：{{item.note}}</text>
+              <view class="section-heading">
+                <text class="hint">将上方原文附在本图下</text>
+                <switch checked="{{item.includeNote}}" data-id="{{item.id}}" disabled="{{materialBusy}}" bindchange="changeMaterialNotes" />
+              </view>
+            </block>
           </view>
           <view wx:if="{{materialSlots.length < 12}}" class="result-actions">
             <button class="outline-button" bindtap="addFloorMaterial" disabled="{{materialBusy}}">＋ 楼层平面</button>
@@ -76,8 +82,14 @@
           </view>
           <text class="hint">最多 12 项，单图不超过 10 MB，合计不超过 32 MB。关闭后不保存清单。</text>
         </scroll-view>
+        <text wx:if="{{materialNotice}}" class="hint">{{materialNotice}}</text>
         <text wx:if="{{materialSummary}}" class="material-summary">{{materialSummary}}</text>
-        <button class="gold-button auth-button" bindtap="checkMaterials" disabled="{{materialBusy}}">{{materialBusy ? '正在核对…' : '核对图片 · 不生成不扣费'}}</button>
+        <block wx:if="{{materialCanPreview}}">
+          <text class="hint">确认后将提交上方名称、图片编号和勾选的原文，仅作临时预览，不存为历史版本，不扣费。</text>
+          <button class="gold-button auth-button" bindtap="previewMaterials" disabled="{{materialBusy}}">{{materialPreviewing ? '制作预览中…' : '确认所选 · 预览 PDF'}}</button>
+          <button class="text-button" bindtap="checkMaterials" disabled="{{materialBusy}}">重新核对图片</button>
+        </block>
+        <button wx:else class="gold-button auth-button" bindtap="checkMaterials" disabled="{{materialBusy}}">{{materialBusy ? '正在核对…' : '核对图片 · 不生成不扣费'}}</button>
       </view>
     </view>
     <view wx:if="{{historyOpen}}" class="overlay" catchtap="closeRunHistory" catchtouchmove="noop"><view class="sheet" catchtap="noop"><view class="sheet-heading"><text class="section-title">会话记录</text><button class="text-button" bindtap="closeRunHistory">关闭</button></view><scroll-view scroll-y class="history-scroll"><text wx:if="{{historyWindowed}}" class="hint">正在查看较早记录，刷新可返回最近任务。</text><view class="history-run {{item.selected ? 'history-run--selected' : ''}}" wx:for="{{historyRuns}}" wx:key="task_no" data-task="{{item.task_no}}" bindtap="selectHistoryRun"><view class="section-heading"><text class="history-run-title">{{item.title}}</text><text class="muted">{{item.status_label}}</text></view><text class="history-run-prompt">{{item.prompt}}</text><text class="muted">{{item.created_at}}</text></view><text wx:if="{{historyError}}" class="hint">{{historyError}}</text><button wx:if="{{historyHasMore}}" class="expand-button" bindtap="moreRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '加载中…' : '查看更早任务'}}</button><button class="text-button" bindtap="recentRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '正在读取…' : '刷新最近任务'}}</button></scroll-view></view></view>
