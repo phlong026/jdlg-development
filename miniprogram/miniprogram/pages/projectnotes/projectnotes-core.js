@@ -3712,7 +3712,20 @@ Page({
       const shareUsable = item => shareActive(item) && !!item.share_token;
       if (shareActive(share) && !share.share_token) throw new Error('分享已创建，但本机入口凭证已丢失。请到版本管理中明确恢复，系统不会自动新建或撤回分享。');
       if (share && !shareUsable(share)) share = null;
-      if (!share) share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.shareKey, 'live');
+      if (!share) {
+        try {
+          share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.shareKey, 'live');
+        } catch (error) {
+          // The live-only feature gate is not a loss of workbench entitlement.
+          // Never auto-create a fixed link, or downgrade any other 401/403.
+          if (error && error.statusCode === 403 && error.message === '实时分享未开放' && !error.authorization) {
+            if (!this.sendOperationCurrent(launch, true)) { this.stopStaleSend(launch); return null; }
+            this.setData({ busy: false, notice: '', error: '实时分享未开放，可继续编辑，或在版本管理中分享固定版本。' });
+            return null;
+          }
+          throw error;
+        }
+      }
       if (!this.sendOperationCurrent(launch, true)) { this.stopStaleSend(launch); return; }
       attempt.share = share;
       if (!share || !share.share_token) throw new Error('分享已创建，但本机没有入口凭证。请从版本管理中确认后再恢复发送。');
