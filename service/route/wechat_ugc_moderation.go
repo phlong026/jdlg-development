@@ -34,6 +34,9 @@ func newWechatUGCModerator(users *model.UserModel) wechatUGCModerator {
 					return err
 				}
 				openID = strings.TrimSpace(openID)
+				if openID == "" {
+					return errWechatUGCIdentityRequired
+				}
 			}
 			return api.CheckText(ctx, mini.AppID, mini.Secret, openID, scene, text)
 		})
@@ -91,6 +94,25 @@ func checkWechatUGC(c *gin.Context, moderate wechatUGCModerator, userID int64, s
 		return false
 	}
 	return true
+}
+
+var errWechatUGCIdentityRequired = errors.New("missing WeChat identity for moderation")
+
+func moderateWechatPublication(ctx context.Context, moderateUGC wechatUGCModerator, scope tracking.Scope, content tracking.Content) error {
+	if content.ContentOrigin == tracking.ContentOriginPlatform {
+		return nil
+	}
+	parts, err := publicationUGCText(content)
+	if err != nil {
+		return wechatUGCError(err)
+	}
+	// Publication already checked the tenant, owner, edit permission and
+	// actor-specific preview. Attribution must not select the moderation identity.
+	err = moderateUGC(ctx, scope.Actor, tracking.WechatTextSceneSocial, parts...)
+	if errors.Is(err, errWechatUGCIdentityRequired) {
+		return &tracking.Error{Status: http.StatusPreconditionRequired, Message: "当前发布账号未绑定微信，请先绑定微信后再发布"}
+	}
+	return wechatUGCError(err)
 }
 
 func publicationUGCText(content tracking.Content) ([]string, error) {

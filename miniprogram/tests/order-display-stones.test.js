@@ -48,14 +48,17 @@ test('order review moderation preserves the form and renders a safe explanation'
   for (const [statusCode, message] of [
     [422, '内容含违规信息，请修改后重试'],
     [503, '内容审核暂不可用，请稍后重试'],
+    [0, '评价结果未确认，请先刷新核对'],
   ]) {
     const toasts = [];
     const reviewForm = { orderId: 15, orderTitle: '设计服务', rating: 5, content: '评价草稿' };
     const page = loadPage('ordermanagement', () => assert.fail('Unexpected request'), {
       request(options) {
+        assert.equal(options.timeout, 30000);
         assert.equal(options.method, 'POST');
         assert.match(options.url, /orders\/15\/review$/);
         assert.equal(options.data.content, reviewForm.content);
+        if (!statusCode) return options.fail({ errMsg: 'request:fail timeout' });
         options.success({ statusCode, data: { code: statusCode, msg: 'provider details' } });
       },
       showToast(options) { toasts.push(options.title); },

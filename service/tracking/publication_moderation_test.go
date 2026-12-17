@@ -111,3 +111,46 @@ func TestPublishRevalidatesDraftAndPreviewAfterModeration(t *testing.T) {
 		})
 	}
 }
+
+func TestPublishDelegatedEditorCannotTransferAuthorshipOrLeakPreview(t *testing.T) {
+	s, _, author, draft, _ := publicationModerationFixture(t)
+	ctx := context.Background()
+	editor := author
+	editor.Actor = author.Actor + 1
+	preview, err := s.Preview(ctx, editor, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := preview["preview_token"].(string)
+	calls := 0
+	s.ModeratePublication = func(_ context.Context, actual Scope, content Content) error {
+		calls++
+		if actual.Actor != editor.Actor || content.CreatorID != author.Actor || !actual.Allows(content.Owner) {
+			t.Fatal("wrong actor or attribution")
+		}
+		return nil
+	}
+	for _, which := range []string{"no permission", "different tenant", "different scope", "another editor"} {
+		other := editor
+		switch which {
+		case "another editor":
+			other.Actor++
+		case "no permission":
+			other.Manage = false
+		case "different tenant":
+			other.Tenant = "unrelated-tenant"
+		case "different scope":
+			other.Owners = []string{"outside-owner"}
+		}
+		if _, err = s.Publish(ctx, other, draft.ID, draft.Revision, token, "delegate-publish-key"); err == nil || calls != 0 {
+			t.Fatalf("%s reached moderation or publication: %v", which, err)
+		}
+	}
+	if _, err = s.Publish(ctx, editor, draft.ID, draft.Revision, token, "delegate-publish-key"); err != nil {
+		t.Fatal(err)
+	}
+	version, err := s.ReadContent(ctx, draft.ID, 1)
+	if err != nil || version.CreatorID != author.Actor || calls != 1 {
+		t.Fatalf("author=%d, calls=%d, err=%v", version.CreatorID, calls, err)
+	}
+}

@@ -18,7 +18,7 @@ function queryString(query = {}) {
   return parts.length ? '?' + parts.join('&') : '';
 }
 
-function request(path, method = 'GET', body = {}, authenticated = true, headers = {}) {
+function request(path, method = 'GET', body = {}, authenticated = true, headers = {}, timeout = 10000) {
   let header = { 'Content-Type': 'application/json', ...headers };
   if (authenticated) {
     const token = String(wx.getStorageSync('token') || '');
@@ -29,13 +29,13 @@ function request(path, method = 'GET', body = {}, authenticated = true, headers 
     }
   }
   return new Promise((resolve, reject) => wx.request({
-    url: ORIGIN + path, method, data: body, header, timeout: 10000,
+    url: ORIGIN + path, method, data: body, header, timeout,
     success(response) {
       const result = response.data || {};
       if (response.statusCode >= 200 && response.statusCode < 300 && result.code === 0) resolve(result.data || {});
       else reject(Object.assign(new Error(result.msg || '项目合集暂不可用'), { statusCode: response.statusCode, code: result.code, data: result.data }));
     },
-    fail() { reject(Object.assign(new Error('网络不可用，请检查连接'), { networkError: true })); },
+    fail() { reject(Object.assign(new Error(method === 'POST' && path.endsWith('/publish') ? '发布结果未确认，请先刷新核对' : '网络不可用，请检查连接'), { networkError: true })); },
   }));
 }
 
@@ -83,13 +83,13 @@ function dissolveCollection(id, revision) { return request(collectionPath(id) + 
 function reorderCollection(id, revision, direction, targetID) { return request(collectionPath(id) + '/reorder', 'POST', { expected_revision: Number(revision), direction: Number(direction), ...(targetID ? { target_id: targetID } : {}) }); }
 function previewCollection(id, revision) { return request(collectionPath(id) + '/preview', 'POST', { expected_revision: Number(revision) }); }
 function publishCollection(id, revision, previewToken, key) {
-  return request(collectionPath(id) + '/publish', 'POST', { expected_revision: Number(revision), preview_token: previewToken, idempotency_key: key });
+  return request(collectionPath(id) + '/publish', 'POST', { expected_revision: Number(revision), preview_token: previewToken, idempotency_key: key }, true, {}, 30000);
 }
 function previewCollectionChapters(id, revision, chapterIDs) {
   return request(collectionPath(id) + '/chapters/preview', 'POST', { expected_revision: Number(revision), chapter_ids: chapterIDs });
 }
 function publishCollectionChapters(id, revision, previewToken, key) {
-  return request(collectionPath(id) + '/chapters/publish', 'POST', { expected_revision: Number(revision), preview_token: previewToken, idempotency_key: key });
+  return request(collectionPath(id) + '/chapters/publish', 'POST', { expected_revision: Number(revision), preview_token: previewToken, idempotency_key: key }, true, {}, 30000);
 }
 function revokeCollection(id, revision, reason, key) {
   return request(collectionPath(id) + '/revoke', 'POST', { expected_revision: Number(revision), reason, idempotency_key: key });

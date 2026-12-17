@@ -66,3 +66,43 @@ func TestWechatUGCResultUsesGenericPublicMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestWechatPublicationUsesOnlyCurrentPublisher(t *testing.T) {
+	const author, editor int64 = 41, 92
+	article := tracking.Content{CreatorID: author, Title: "草稿", Body: "图文内容", BodyFormat: "plain"}
+	for _, tc := range []struct {
+		name   string
+		bound  int64
+		status int
+	}{
+		{"authorized editor with unbound author", editor, 0},
+		{"unbound editor cannot borrow author identity", author, 428},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var checked []int64
+			check := func(_ context.Context, id int64, scene int, parts ...string) error {
+				checked = append(checked, id)
+				if scene != tracking.WechatTextSceneSocial || len(parts) != 2 || parts[1] != article.Body {
+					t.Fatal("wrong publication payload")
+				}
+				if id != tc.bound {
+					return errWechatUGCIdentityRequired
+				}
+				return nil
+			}
+			err := moderateWechatPublication(context.Background(), check, tracking.Scope{Actor: editor, Manage: true}, article)
+			if len(checked) != 1 || checked[0] != editor {
+				t.Fatalf("checked %v; want current editor only", checked)
+			}
+			if tc.status == 0 && err != nil {
+				t.Fatal(err)
+			}
+			if tc.status != 0 {
+				var public *tracking.Error
+				if !errors.As(err, &public) || public.Status != tc.status || !strings.Contains(public.Message, "微信") {
+					t.Fatalf("missing bind prompt %v", err)
+				}
+			}
+		})
+	}
+}
