@@ -286,3 +286,40 @@ func TestAgentAttachmentMySQLMissingSchemaFailsBeforeReservation(t *testing.T) {
 		t.Fatal("missing schema left OSS reservation")
 	}
 }
+
+func TestAgentAttachmentMySQLPendingPDFReferenceRequiresUnboundOwnedSource(t *testing.T) {
+	db := agentAttachmentTestDB(t)
+	m := NewAgentAttachmentModel(db)
+	ctx := context.Background()
+	pdf := agentAttachmentFixture(1, 100)
+	if err := m.Reserve(ctx, 1, "", pdf, 2000); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(uid int64) error {
+		img := agentAttachmentFixture(uid, 10)
+		img.FileKind, img.MIMEType = "image", "image/png"
+		img.PendingPDFID = pdf.ID
+		return m.Reserve(ctx, uid, "", img, 2000)
+	}
+	if err := reserve(1); !errors.Is(err, ErrAgentAttachmentConflict) {
+		t.Fatalf("uploading: %v", err)
+	}
+	if err := m.MarkReady(ctx, 1, pdf.AttachmentNo); err != nil {
+		t.Fatal(err)
+	}
+	if err := reserve(2); !errors.Is(err, ErrAgentAttachmentConflict) {
+		t.Fatalf("not owner: %v", err)
+	}
+	if err := reserve(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.BeginDelete(ctx, 1, pdf.AttachmentNo, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := reserve(1); !errors.Is(err, ErrAgentAttachmentConflict) {
+		t.Fatalf("deleted during render: %v", err)
+	}
+	if agentAttachmentRowCount(t, db, "oss_files") != 2 || agentAttachmentRowCount(t, db, "agent_attachments") != 2 {
+		t.Fatal("unexpected attachment admitted")
+	}
+}

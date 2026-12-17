@@ -235,6 +235,17 @@ async function getAttachment(attachmentId) {
   return request(PREFIX + '/attachments/' + attachmentId, 'GET', {}, {}, data => data.attachment_id === attachmentId && typeof data.file_name === 'string');
 }
 
+async function pdfReference(attachmentId, page, requestID) {
+  validID(attachmentId, ATTACHMENT);
+  if (!Number.isInteger(page) || page < 1 || page > 500 || !/^[A-Za-z0-9_-]{8,64}$/.test(requestID || '')) throw failure('请检查 PDF 页码', { statusCode: 400 });
+  // Bind all three fields to the signed path without exposing the private file ID there.
+  const selection = require('./crypto-js/src/sha256.js')(attachmentId + ':' + page + ':' + requestID).toString();
+  return request(PREFIX + '/attachments/pdf-page', 'POST', { attachment_id: attachmentId, page, client_request_id: requestID }, { selection }, data =>
+    ATTACHMENT.test(data.attachment_id) && data.attachment_id !== attachmentId && data.status === 'ready'
+    && data.file_kind === 'image' && data.mime_type === 'image/png' && typeof data.file_name === 'string'
+    && Number.isSafeInteger(data.file_size) && data.file_size > 0 && data.file_size <= 10 * 1024 * 1024);
+}
+
 async function deleteAttachment(attachmentId) {
   validID(attachmentId, ATTACHMENT);
   return request(PREFIX + '/attachments/' + attachmentId, 'DELETE', {}, {}, data => data.deleted === true);
@@ -368,5 +379,5 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getAttachment, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
 export {};
