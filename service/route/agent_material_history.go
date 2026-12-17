@@ -19,6 +19,7 @@ import (
 )
 
 const materialHistoryPrefix = "agent-material-history-v1"
+const materialHistoryUnreservedStaleCode = 40917
 
 type materialHistoryConfig struct {
 	bucket, region string
@@ -113,6 +114,7 @@ func registerAgentMaterialHistory(group *gin.RouterGroup, h materialHistoryAPI, 
 			materialHistoryFailure(c, err)
 			return
 		}
+		data.CanSave = writes
 		agentHTTPOK(c, data)
 	}))
 	group.GET(path+"/:version", with(8*time.Second, func(c *gin.Context, ctx context.Context, uid int64, conv string) {
@@ -180,6 +182,8 @@ func materialHistoryFailure(c *gin.Context, err error) {
 		agentHTTPError(c, http.StatusBadRequest, "请核对楼层、房间及对应图片")
 	case errors.Is(err, agent.ErrMaterialArchiveSource):
 		agentHTTPError(c, http.StatusConflict, "方案来源待核，暂不可查看 PDF")
+	case errors.Is(err, model.ErrMaterialVersionStale):
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"code": materialHistoryUnreservedStaleCode, "reason": "stale_unreserved", "msg": "本次未保存，方案已有新版"})
 	case errors.Is(err, model.ErrMaterialVersionConflict):
 		agentHTTPError(c, http.StatusConflict, "方案已更新或仍在保存，请核对现有版本")
 	case errors.Is(err, model.ErrMaterialVersionQuota):

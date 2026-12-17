@@ -209,20 +209,22 @@ function downloadNoteShareCover(id, version, timeline, video = false, isCurrent 
 function downloadDirectReaderPoster(url) {
     if (!url || typeof wx.downloadFile !== 'function')
         return Promise.resolve('');
-    return new Promise(resolve => wx.downloadFile({
-        url: url + (url.includes('?') ? '&' : '?') + 'prebuilt=1', timeout: SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
+    return new Promise((resolve, reject) => wx.downloadFile({ url: url + (url.includes('?') ? '&' : '?') + 'prebuilt=1', timeout: SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
         success: result => {
-            if (result.statusCode !== 200)
-                forgetDirectReaderPoster(result.tempFilePath);
-            resolve(result.statusCode === 200 ? result.tempFilePath || '' : '');
-        },
-        fail: () => resolve(''),
-    }));
+            if (result.statusCode === 200) {
+                resolve(result.tempFilePath || '');
+                return;
+            }
+            forgetDirectReaderPoster(result.tempFilePath);
+            if ([401, 403, 410, 428].includes(result.statusCode)) {
+                reject(Object.assign(new Error('封面访问已失效'), { statusCode: result.statusCode }));
+                return;
+            }
+            resolve('');
+        }, fail: () => { resolve(''); } }));
 }
-function forgetDirectReaderPoster(filePath) {
-    if (filePath)
-        wx.getFileSystemManager?.()?.unlink({ filePath, fail: () => {} });
-}
+function forgetDirectReaderPoster(filePath) { if (filePath)
+    wx.getFileSystemManager?.()?.unlink({ filePath, fail: () => { } }); }
 function prepareNoteShareCover(server, render, deferLocal) {
     if (deferLocal || typeof wx.createOffscreenCanvas !== 'function')
         return server.then(image => image || render());
@@ -515,9 +517,10 @@ Page({
             const primaryVideo = presentationView.kind === 'video' ? presentationView.media[0] : undefined;
             const frameKey = !this.managementPreview && primaryVideo && !coverSource && !noteShareSources(content, media).length
                 ? this.videoShareFrameKey(primaryVideo) : '';
-            const videoSharePreparing = Boolean(frameKey && this.videoShareFrame?.key !== frameKey);
-            // Direct protected shares leave the MP4 untouched until an explicit tap.
+            // Direct protected video shares show a lightweight poster or a play
+            // placeholder. An untouched card must not assign a playable MP4 URL.
             const posterFirst = !preview && !team && !inCollection && content.requires_login === true && !!primaryVideo;
+            const videoSharePreparing = !posterFirst && Boolean(frameKey && this.videoShareFrame?.key !== frameKey);
             const autoStart = !posterFirst && !preview && !quiet && primaryVideo?.playback_source && !contextualImage;
             const prioritizeIncoming = !preview && !quiet && !inCollection && content.requires_login === true && isIncomingNativeNote(resolvedOptions, id, version);
             if (!this.isCurrentReaderLoad(sequence, accountAtRead) || namedView && namedView !== this.namedViewOpen)
@@ -535,14 +538,14 @@ Page({
                     return;
                 if (prioritizeIncoming && firstGalleryImage)
                     this.beginReaderStartup(sequence, accountAtRead, 'image', firstGalleryImage.media_id);
+                else if (prioritizeIncoming && posterFirst && primaryVideo && !coverSource && content.reader_poster_video_id === primaryVideo.media_id)
+                    this.beginReaderStartup(sequence, accountAtRead, 'image', primaryVideo.media_id);
                 else if (prioritizeIncoming && autoStart && primaryVideo)
                     this.beginReaderStartup(sequence, accountAtRead, 'video', primaryVideo.media_id);
                 if (firstGalleryImage && protectedGalleryImage(firstGalleryImage))
                     void this.loadProtectedGalleryImage(firstGalleryImage, sequence);
                 if (posterFirst && primaryVideo && !coverSource && content.reader_poster_video_id === primaryVideo.media_id)
                     void this.loadDirectReaderPoster(primaryVideo, sequence, accountAtRead, frameKey);
-                else if (posterFirst && frameKey && this.videoShareFrame?.key !== frameKey)
-                    this.setData({ videoSharePreparing: false, videoShareUnavailable: true });
                 if (autoStart && primaryVideo)
                     void this.loadReaderVideo(primaryVideo);
                 if (deferMedia)
@@ -1074,10 +1077,7 @@ Page({
         }
         return resolveReaderMediaURL(source);
     },
-    releaseDirectReaderPoster() {
-        forgetDirectReaderPoster(this.directVideoPoster?.path);
-        this.directVideoPoster = null;
-    },
+    releaseDirectReaderPoster() { forgetDirectReaderPoster(this.directVideoPoster?.path); this.directVideoPoster = null; },
     directReaderPosterPath(video, sequence, account) {
         const value = this.directVideoPoster;
         return value && value.sequence === sequence && value.account === account && value.mediaID === video.media_id ? value.path : '';
@@ -1090,8 +1090,7 @@ Page({
             const ticket = await trackingApi.signedMediaURL(video.media_id);
             if (!current())
                 return;
-            // Only the authorized derivative is downloaded. Reuse its ephemeral
-            // path for card crops instead of calling the cold video cover path.
+            // Download only the authorized derivative; card crops reuse its ephemeral path.
             const poster = await downloadDirectReaderPoster(signedReaderVariant(ticket || '', 'video'));
             if (!current()) {
                 forgetDirectReaderPoster(poster);
@@ -1100,11 +1099,12 @@ Page({
             if (poster) {
                 this.releaseDirectReaderPoster();
                 this.directVideoPoster = { path: poster, sequence, account, mediaID: video.media_id };
-                const media = this.data.media.map(item => item.media_id === video.media_id ? { ...item, reader_poster: poster } : item);
+                const media = this.data.media.map((item) => item.media_id === video.media_id ? { ...item, reader_poster: poster } : item);
                 this.setData({ media }, () => {
                     if (!current())
                         return;
                     this.rebuildPresentation(0);
+                    this.finishReaderStartup('image', video.media_id);
                     const share = () => { if (current() && frameKey)
                         void this.prepareVideoShareFrame(frameKey, video, sequence, false, false); };
                     if (wx.nextTick)
@@ -1115,9 +1115,22 @@ Page({
                 return;
             }
         }
-        catch { /* A missing poster leaves the explicit Play action available. */ }
-        if (current() && frameKey && this.videoShareFrame?.key !== frameKey)
-            this.setData({ videoSharePreparing: false, videoShareUnavailable: true });
+        catch (error) {
+            if (!current())
+                return;
+            if (readerMediaRequiresLogin(error)) {
+                this.cancelReaderStartup();
+                gateReaderContent(this, readerGateKey(this.options));
+                return;
+            }
+            if (clearsVerifiedContent(error)) {
+                this.cancelReaderStartup();
+                clearReaderMediaAccess(this);
+                return;
+            }
+        }
+        if (current())
+            this.finishReaderStartup('image', video.media_id);
     },
     async loadReaderVideo(video) {
         const key = video.playerKey || video.media_id;
@@ -1743,11 +1756,7 @@ Page({
             return;
         this.setData({ videoSharePreparing: true, videoShareUnavailable: false });
         this.pausePlayers();
-        const frameKey = this.videoShareFrameKey(video);
-        const account = String(wx.getStorageSync('token') || '');
-        if (video.playback_source === 'tap-to-play' && !this.directReaderPosterPath(video, this.loadSequence, account) && this.data.content?.reader_poster_video_id === video.media_id)
-            return this.loadDirectReaderPoster(video, this.loadSequence, account, frameKey);
-        return this.prepareVideoShareFrame(frameKey, video, this.loadSequence, this.options.collection_id !== undefined, true);
+        return this.prepareVideoShareFrame(this.videoShareFrameKey(video), video, this.loadSequence, this.options.collection_id !== undefined, true);
     },
     async prepareVideoShareFrame(frameKey, video, sequence, inCollection, allowLocal = false) {
         const account = wx.getStorageSync('token');
@@ -1763,8 +1772,7 @@ Page({
         const shareImages = require('../../utils/shareImage');
         let chat = cached?.chat || serverFrame;
         let localFrame = '';
-        // Let WeChat crop this authorized temp thumbnail for the card. Do
-        // not save a second private copy to the share-image disk cache.
+        // WeChat crops this authorized temp thumbnail without a persistent second copy.
         if (!chat && posterFirst)
             chat = this.directReaderPosterPath(video, sequence, String(account || ''));
         if (!chat && allowLocal && !posterFirst && typeof wx.createVideoDecoder === 'function' && typeof wx.createOffscreenCanvas === 'function') {
@@ -1787,7 +1795,7 @@ Page({
             return;
         chat = chat || localFrame;
         if (!chat) {
-            this.setData({ videoSharePreparing: false, videoShareUnavailable: true });
+            this.setData({ videoSharePreparing: false, videoShareUnavailable: !posterFirst });
             return;
         }
         const frame = this.videoShareFrame = { key: frameKey, chat, timeline: cached?.timeline || chat };
@@ -1889,13 +1897,21 @@ Page({
         const title = '团队笔记', imageUrl = timeline ? '/assets/team-share/note-timeline.jpg' : '/assets/team-share/note-chat.jpg';
         return timeline ? { title, query, imageUrl } : { title, path: query ? '/' + ROUTE + '?' + query : '/pages/index/index', imageUrl };
     },
+    directVideoShareAuthorized() {
+        if (this.mainVideo()?.playback_source !== 'tap-to-play')
+            return true;
+        const account = String(wx.getStorageSync('token') || ''), options = this.options || {}, content = this.data.content;
+        return this.pageVisible === true && !!account && account === this.readerRenderedAccount &&
+            content?.content_id === options.content_id && content?.version === Number(options.content_version) &&
+            this.hasConfirmedContentReaderAccess?.(readerGateKey(options)) === true;
+    },
     getFriendSharePayload() {
         if (this.options?.team_root_id !== undefined)
             return this.getTeamSharePayload(false);
         if (this.managementPreview)
             return {};
         const content = this.data.content, view = this.data.presentationView;
-        if (!this.data.contentReady || !content || this.data.videoSharePreparing || this.data.videoShareUnavailable)
+        if (!this.data.contentReady || !content || !this.directVideoShareAuthorized() || this.data.videoSharePreparing || this.data.videoShareUnavailable)
             return {};
         const imageUrl = this.noteShareImage(false);
         if (!imageUrl)
@@ -1907,7 +1923,7 @@ Page({
         if (this.options?.team_root_id !== undefined)
             return this.getTeamSharePayload(true);
         const content = this.data.content, view = this.data.presentationView;
-        if (this.managementPreview || !this.data.contentReady || !content || this.data.isDocument || this.data.videoSharePreparing || this.data.videoShareUnavailable)
+        if (this.managementPreview || !this.data.contentReady || !content || !this.directVideoShareAuthorized() || this.data.isDocument || this.data.videoSharePreparing || this.data.videoShareUnavailable)
             return {};
         return { title: nativeShareTitle(view && view.momentsCopy, content.title), query: 'content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || ''), imageUrl: this.noteShareImage(true) };
     },

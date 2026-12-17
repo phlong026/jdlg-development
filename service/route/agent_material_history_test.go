@@ -76,6 +76,7 @@ type materialHistoryRouteFixture struct {
 	authCalls     int
 	observedOwner int64
 	withdrawn     bool
+	saveErr       error
 }
 
 func (f *materialHistoryRouteFixture) authorize(c context.Context, owner int64, conv string) error {
@@ -110,7 +111,10 @@ func (f *materialHistoryRouteFixture) PDF(c context.Context, uid int64, cv strin
 	return []byte("%PDF-fixture"), nil
 }
 func (f *materialHistoryRouteFixture) Save(c context.Context, uid int64, cv string, b []byte) (agent.MaterialVersionView, error) {
-	return agent.MaterialVersionView{}, f.authorize(c, uid, cv)
+	if err := f.authorize(c, uid, cv); err != nil {
+		return agent.MaterialVersionView{}, err
+	}
+	return agent.MaterialVersionView{}, f.saveErr
 }
 func TestMaterialHistoryHTTPBoundary(t *testing.T) {
 	f := &materialHistoryRouteFixture{}
@@ -167,6 +171,26 @@ func TestMaterialHistoryHTTPBoundary(t *testing.T) {
 	}
 	w = call(router(false), "POST", path, "7", "{}", 404)
 	call(router(false), "GET", path+"/7", "7", "", 200)
+	if got := call(r, "GET", path, "7", "", 200).Body.String(); !strings.Contains(got, `"can_save":true`) {
+		t.Fatal("write capability omitted", got)
+	}
+	if got := call(router(false), "GET", path, "7", "", 200).Body.String(); strings.Contains(got, "can_save") {
+		t.Fatal("read-only response advertised writes", got)
+	}
+	f.saveErr = model.ErrMaterialVersionStale
+	body := call(r, "POST", path, "7", "{}", 409).Body.String()
+	if !strings.Contains(body, `"code":40917`) || !strings.Contains(body, `"reason":"stale_unreserved"`) {
+		t.Fatal("missing typed confirmation that nothing was reserved", body)
+	}
+	body = call(r, "POST", path, "2", "{}", 404).Body.String()
+	if strings.Contains(body, "stale_unreserved") {
+		t.Fatal("other owners saw a stale archive detail", body)
+	}
+	f.saveErr = model.ErrMaterialVersionConflict
+	body = call(r, "POST", path, "7", "{}", 409).Body.String()
+	if strings.Contains(body, "stale_unreserved") || strings.Contains(body, `"code":40917`) {
+		t.Fatal("ambiguous conflicts must not look safely replaceable", body)
+	}
 	f.withdrawn = true
 	info := call(r, "GET", path+"/7", "7", "", 200)
 	if !strings.Contains(info.Body.String(), `"source_status":"needs_review"`) || !strings.Contains(info.Body.String(), `"slots":[]`) ||

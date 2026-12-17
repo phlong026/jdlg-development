@@ -16,7 +16,7 @@ const MANUAL = 'authored-cover';
 const WAIT = async () => { for (let i = 0; i < 24; i++) await Promise.resolve(); };
 
 function reader({ poster = true, manual = false, protect = true, allowed = true, posterStatus = 200, holdPoster = false } = {}) {
-  let def, token = 'same-user', rawCount = 0, serial = 0, pending;
+  let def, token = 'same-user', proof = allowed, rawCount = 0, serial = 0, pending;
   const signed = [], downloads = [], shareInputs = [], removed = [], playerProgress = [], raw = [];
   const content = {
     content_id: ID, title: '发给客户的视频笔记', version: 3, body_format: 'plain', presentation: 'video', requires_login: protect,
@@ -41,7 +41,10 @@ function reader({ poster = true, manual = false, protect = true, allowed = true,
     '../../utils/note-reader-actions': {},
     '../../utils/note-interactions': {},
     '../../utils/phase3-api': {},
-    '../../utils/shareImage': { prepareContentShareImage: async imgs => { shareInputs.push(...imgs); return imgs[0]; } },
+    '../../utils/shareImage': {
+      prepareContentShareImage: async imgs => { shareInputs.push(...imgs); return imgs[0]; },
+      contentShareFallbackImage: timeline => timeline ? '/assets/neutral-timeline.jpg' : '/assets/neutral-chat.jpg',
+    },
   };
   const wx = {
     getStorageSync: key => key === 'token' ? token : undefined,
@@ -65,7 +68,7 @@ function reader({ poster = true, manual = false, protect = true, allowed = true,
     ...def, data: JSON.parse(JSON.stringify(def.data)), pageVisible: true, entryGeneration: 1,
     options: { content_id: ID, content_version: '3' }, observers: [],
     setData(patch, callback) { Object.assign(this.data, patch); callback?.(); },
-    hasConfirmedContentReaderAccess: () => allowed,
+    hasConfirmedContentReaderAccess: () => proof,
     refreshPosterAvailability() {},
     prepareNoteShareImages() {},
     selectComponent() { return { play: () => raw.push(this.renderedMedia()[0].url), pause() {} }; },
@@ -74,6 +77,7 @@ function reader({ poster = true, manual = false, protect = true, allowed = true,
     page, signed, downloads, shareInputs, removed, raw, playerProgress,
     info: () => ({ rawCount, source: page.renderedMedia()[0]?.url, poster: page.data.presentationView?.poster }),
     changeActor: () => { token = 'another-user'; },
+    revokeReadProof: () => { proof = false; },
     finishDownload: () => { if (pending) pending(); },
     play() {
       const media = page.renderedMedia()[0];
@@ -127,8 +131,12 @@ test('missing or failed poster neither reports ready nor decodes MP4, preserves 
     assert.equal(w.info().poster, '');
     assert.equal(w.info().source, '');
     assert.equal(w.page.data.videoSharePreparing, false);
-    assert.equal(w.page.data.videoShareUnavailable, true);
-    await w.page.retryVideoShareCover(); await WAIT();
+    assert.equal(w.page.data.videoShareUnavailable, false);
+    const chat = w.page.getFriendSharePayload(), moments = w.page.getTimelineSharePayload();
+    assert.equal(chat.imageUrl, '/assets/neutral-chat.jpg');
+    assert.equal(chat.path, '/pages/contentreader/contentreader?content_id=content-video&content_version=3');
+    assert.equal(moments.imageUrl, '/assets/neutral-timeline.jpg');
+    assert.equal(moments.query, 'content_id=content-video&content_version=3');
     assert.equal(w.info().rawCount, 0);
     assert.ok(w.downloads.every(url => url.endsWith('/reader-poster?prebuilt=1')));
     assert.deepEqual(w.raw, []);
@@ -150,4 +158,27 @@ test('late private download is discarded on account change, and unauthenticated 
   assert.equal(denied.page.data.contentReady, false);
   assert.deepEqual(denied.downloads, []);
   assert.deepEqual(denied.signed, []);
+});
+
+test('direct video forwarding requires the exact current account, published target and active access proof', async () => {
+  for (const change of [w => w.changeActor(), w => w.revokeReadProof(), w => { w.page.options.content_version = '4'; }]) {
+    const w = reader({poster: false});
+    await w.page.loadContent(); await WAIT();
+    assert.equal(w.page.getFriendSharePayload().imageUrl, '/assets/neutral-chat.jpg');
+    change(w);
+    assert.equal(Object.keys(w.page.getFriendSharePayload()).length, 0);
+    assert.equal(Object.keys(w.page.getTimelineSharePayload()).length, 0);
+    assert.deepEqual(w.downloads, []);
+    assert.deepEqual(w.raw, []);
+  }
+});
+
+test('known loss of private poster permission clears the displayed note and prevents forwarding', async () => {
+  const w = reader({posterStatus:403});
+  await w.page.loadContent(); await WAIT();
+  assert.equal(w.page.data.contentReady, false);
+  assert.equal(w.page.data.content, null);
+  assert.equal(Object.keys(w.page.getFriendSharePayload()).length, 0);
+  assert.equal(Object.keys(w.page.getTimelineSharePayload()).length, 0);
+  assert.deepEqual(w.raw, []);
 });

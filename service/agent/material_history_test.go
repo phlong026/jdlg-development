@@ -271,7 +271,14 @@ with tempfile.TemporaryDirectory() as d:
 	cmd.Base = 5
 	cmd.RequestID = fmt.Sprintf("%032x", 9)
 	cmd.Changes[0].Name = stringPointer("禁止旧基线")
-	save(h, cmd, model.ErrMaterialVersionConflict)
+	save(h, cmd, model.ErrMaterialVersionStale)
+	if r, err := repo.ByRequest(ctx, uid, materialConv, cmd.RequestID); err != nil || r != nil {
+		t.Fatal("stale command unexpectedly reserved", r, err)
+	}
+	originalCommand := materialVersionCommand{Save: true, RequestID: fmt.Sprintf("%032x", 1), Slots: slots}
+	if replayed := save(h, originalCommand, nil); replayed.Version != 1 {
+		t.Fatal("an existing same-ID result did not return V1", replayed)
+	}
 	// Neither a restart nor the failed latest model run hides saved versions.
 	readOnly := NewMaterialHistory(repo, NewMaterialChecker(f, nil, nil), objects, auth, bytes.Repeat([]byte{10}, 32), 32, 64<<20, false)
 	p, err := readOnly.List(ctx, uid, materialConv, "")

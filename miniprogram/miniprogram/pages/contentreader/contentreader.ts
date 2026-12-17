@@ -193,8 +193,13 @@ function downloadNoteShareCover(id: string,version: number,timeline: boolean,vid
 }
 function downloadDirectReaderPoster(url: string): Promise<string>{
  if(!url||typeof wx.downloadFile!=='function')return Promise.resolve('');
- return new Promise(resolve=>wx.downloadFile({url:url+(url.includes('?')?'&':'?')+'prebuilt=1',timeout:SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
-  success:result=>{if(result.statusCode!==200)forgetDirectReaderPoster(result.tempFilePath);resolve(result.statusCode===200?result.tempFilePath||'':'');},fail:()=>{resolve('');}}));
+ return new Promise((resolve,reject)=>wx.downloadFile({url:url+(url.includes('?')?'&':'?')+'prebuilt=1',timeout:SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
+  success:result=>{
+   if(result.statusCode===200){resolve(result.tempFilePath||'');return;}
+   forgetDirectReaderPoster(result.tempFilePath);
+   if([401,403,410,428].includes(result.statusCode)){reject(Object.assign(new Error('封面访问已失效'),{statusCode:result.statusCode}));return;}
+   resolve('');
+  },fail:()=>{resolve('');}}));
 }
 function forgetDirectReaderPoster(filePath?: string){if(filePath)wx.getFileSystemManager?.()?.unlink({filePath,fail:()=>{}});}
 function prepareNoteShareCover(server: Promise<string>, render: ()=>Promise<string>, deferLocal: boolean): Promise<string>{
@@ -405,10 +410,10 @@ Page({
    const primaryVideo: ReaderRenderedMedia | undefined=presentationView.kind==='video'?presentationView.media[0]:undefined;
    const frameKey=!this.managementPreview&&primaryVideo&&!coverSource&&!noteShareSources(content,media).length
     ? this.videoShareFrameKey(primaryVideo) : '';
-   const videoSharePreparing=Boolean(frameKey&&this.videoShareFrame?.key!==frameKey);
    // Direct protected video shares show a lightweight poster or a play
    // placeholder. An untouched card must not assign a playable MP4 URL.
    const posterFirst=!preview&&!team&&!inCollection&&content.requires_login===true&&!!primaryVideo;
+   const videoSharePreparing=!posterFirst&&Boolean(frameKey&&this.videoShareFrame?.key!==frameKey);
    const autoStart=!posterFirst&&!preview&&!quiet&&primaryVideo?.playback_source&&!contextualImage;
    const prioritizeIncoming=!preview&&!quiet&&!inCollection&&content.requires_login===true&&isIncomingNativeNote(resolvedOptions,id,version);
    if(!this.isCurrentReaderLoad(sequence,accountAtRead)||namedView&&namedView!==this.namedViewOpen)return;
@@ -422,10 +427,11 @@ Page({
    this.setData({content,media,articleBlocks,presentationView,isDocument,teamReader:!!team,documentTitle,documentTotalPages,documentPages,documentHasMore:isDocument&&documentPages.length<documentTotalPages,documentLoadingPage:false,documentPageError:'',mediaErrors,videoSharePreparing,videoShareUnavailable:false,workbenchPreview,loading:false,contentReady:true},()=>{
     if(!this.isCurrentReaderLoad(sequence,accountAtRead))return;
     if(prioritizeIncoming&&firstGalleryImage)this.beginReaderStartup(sequence,accountAtRead,'image',firstGalleryImage.media_id);
+    else if(prioritizeIncoming&&posterFirst&&primaryVideo&&!coverSource&&content.reader_poster_video_id===primaryVideo.media_id)
+     this.beginReaderStartup(sequence,accountAtRead,'image',primaryVideo.media_id);
     else if(prioritizeIncoming&&autoStart&&primaryVideo)this.beginReaderStartup(sequence,accountAtRead,'video',primaryVideo.media_id);
     if(firstGalleryImage&&protectedGalleryImage(firstGalleryImage))void this.loadProtectedGalleryImage(firstGalleryImage,sequence);
     if(posterFirst&&primaryVideo&&!coverSource&&content.reader_poster_video_id===primaryVideo.media_id)void this.loadDirectReaderPoster(primaryVideo,sequence,accountAtRead,frameKey);
-    else if(posterFirst&&frameKey&&this.videoShareFrame?.key!==frameKey)this.setData({videoSharePreparing:false,videoShareUnavailable:true});
     if(autoStart&&primaryVideo)void this.loadReaderVideo(primaryVideo);
     if(deferMedia)void this.hydrateReaderImages(sourceMedia,resolveCover,resolveAsset,sequence,accountAtRead,inCollection,!!frameKey,teamArticle);
     if(gallery||deferMedia){
@@ -838,13 +844,18 @@ Page({
     this.setData({media},()=>{
      if(!current())return;
      this.rebuildPresentation(0);
+     this.finishReaderStartup('image',video.media_id);
      const share=()=>{if(current()&&frameKey)void this.prepareVideoShareFrame(frameKey,video,sequence,false,false);};
      if(wx.nextTick)wx.nextTick(share);else share();
     });
     return;
    }
-  }catch{ /* A missing poster leaves the explicit Play action available. */ }
-  if(current()&&frameKey&&this.videoShareFrame?.key!==frameKey)this.setData({videoSharePreparing:false,videoShareUnavailable:true});
+  }catch(error){
+   if(!current())return;
+   if(readerMediaRequiresLogin(error)){this.cancelReaderStartup();gateReaderContent(this,readerGateKey(this.options));return;}
+   if(clearsVerifiedContent(error)){this.cancelReaderStartup();clearReaderMediaAccess(this);return;}
+  }
+  if(current())this.finishReaderStartup('image',video.media_id);
  },
  async loadReaderVideo(video: ReaderRenderedMedia){
   const key=video.playerKey||video.media_id;
@@ -1288,10 +1299,7 @@ Page({
   if(!video)return;
   this.setData({videoSharePreparing:true,videoShareUnavailable:false});
   this.pausePlayers();
-  const frameKey=this.videoShareFrameKey(video),account=String(wx.getStorageSync('token')||'');
-  if(video.playback_source==='tap-to-play'&&!this.directReaderPosterPath(video,this.loadSequence,account)&&this.data.content?.reader_poster_video_id===video.media_id)
-   return this.loadDirectReaderPoster(video,this.loadSequence,account,frameKey);
-  return this.prepareVideoShareFrame(frameKey,video,this.loadSequence,this.options.collection_id!==undefined,true);
+  return this.prepareVideoShareFrame(this.videoShareFrameKey(video),video,this.loadSequence,this.options.collection_id!==undefined,true);
  },
  async prepareVideoShareFrame(frameKey: string, video: ReaderRenderedMedia, sequence: number, inCollection: boolean, allowLocal=false){
   const account=wx.getStorageSync('token');
@@ -1320,7 +1328,7 @@ Page({
   if(!current())return;
   chat=chat||localFrame;
   if(!chat){
-   this.setData({videoSharePreparing:false,videoShareUnavailable:true});
+   this.setData({videoSharePreparing:false,videoShareUnavailable:!posterFirst});
    return;
   }
   const frame=this.videoShareFrame={key:frameKey,chat,timeline:cached?.timeline||chat};
@@ -1412,11 +1420,18 @@ Page({
   const title='团队笔记',imageUrl=timeline?'/assets/team-share/note-timeline.jpg':'/assets/team-share/note-chat.jpg';
   return timeline?{title,query,imageUrl}:{title,path:query?'/'+ROUTE+'?'+query:'/pages/index/index',imageUrl};
  },
+ directVideoShareAuthorized(){
+  if(this.mainVideo()?.playback_source!=='tap-to-play')return true;
+  const account=String(wx.getStorageSync('token')||''),options=this.options||{},content=this.data.content;
+  return this.pageVisible===true&&!!account&&account===this.readerRenderedAccount&&
+   content?.content_id===options.content_id&&content?.version===Number(options.content_version)&&
+   this.hasConfirmedContentReaderAccess?.(readerGateKey(options))===true;
+ },
  getFriendSharePayload(){
   if(this.options?.team_root_id!==undefined)return this.getTeamSharePayload(false);
   if(this.managementPreview)return {};
   const content=this.data.content,view=this.data.presentationView;
-  if(!this.data.contentReady||!content||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
+  if(!this.data.contentReady||!content||!this.directVideoShareAuthorized()||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
   const imageUrl=this.noteShareImage(false);
   if(!imageUrl)return {};
   return {title:nativeShareTitle(view&&view.shareCopy,content.title),path:readerFriendPath(this.options),imageUrl};
@@ -1425,7 +1440,7 @@ Page({
  getTimelineSharePayload(){
   if(this.options?.team_root_id!==undefined)return this.getTeamSharePayload(true);
   const content=this.data.content,view=this.data.presentationView;
-  if(this.managementPreview||!this.data.contentReady||!content||this.data.isDocument||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
+  if(this.managementPreview||!this.data.contentReady||!content||!this.directVideoShareAuthorized()||this.data.isDocument||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
   return {title:nativeShareTitle(view&&view.momentsCopy,content.title),query:'content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||''),imageUrl:this.noteShareImage(true)};
  },
  // B14: 生成分享海报——封面+标题+小程序码 canvas 合成保存相册

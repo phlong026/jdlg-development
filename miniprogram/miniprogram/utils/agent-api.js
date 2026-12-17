@@ -102,7 +102,7 @@ function queryPath(path, query) {
   return path + (parts.length ? '?' + parts.join('&') : '');
 }
 
-function request(path, method = 'GET', body = {}, query = {}, validate) {
+function request(path, method = 'GET', body = {}, query = {}, validate, timeout = 20000) {
   return new Promise((resolve, reject) => {
     const token = currentToken();
     if (!token) { reject(failure('请先登录', { statusCode: 401, outcome: 'rejected' })); return; }
@@ -117,7 +117,7 @@ function request(path, method = 'GET', body = {}, query = {}, validate) {
     try {
       wx.request({
         url: ORIGIN + fullPath, method, data: body,
-        header: headersFor(token, fullPath, body), timeout: 20000,
+        header: headersFor(token, fullPath, body), timeout,
         success(response) {
           if (currentToken() !== token) { finish(sessionError()); return; }
           const envelope = response && response.data;
@@ -261,6 +261,69 @@ async function previewMaterials(conversationId, slots, names, ticket, notes = {}
     });
   });
 }
+
+
+const materialVersionID = /^[a-zA-Z0-9_-]{1,32}$/;
+const materialVersionCursor = /^[1-9][0-9]{0,9}\.[a-f0-9]{64}$/;
+function materialVersionNo(value) { return Number.isSafeInteger(value) && value >= 1 && value <= 64; }
+function materialVersionPath(conversation, version) {
+  const path = PREFIX + '/conversations/' + validID(conversation, CONVERSATION) + '/material-versions';
+  if (version === undefined) return path;
+  if (!materialVersionNo(version)) throw failure('无效的方案版本', { statusCode: 400 });
+  return path + '/' + version;
+}
+function materialVersionHeader(data) {
+  return plainObject(data) && materialVersionNo(data.version) && typeof data.created_at === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.test(data.created_at)
+    && Number.isFinite(Date.parse(data.created_at));
+}
+function materialVersionDetail(data) {
+  if (!materialVersionHeader(data) || !Array.isArray(data.slots)) return false;
+  if (data.source_status === 'needs_review') return data.slots.length === 0
+    && Object.keys(data).sort().join(',') === 'created_at,slots,source_status,version';
+  return (data.source_status === undefined || data.source_status === 'verified') && data.slots.length >= 1 && data.slots.length <= 12
+    && data.slots.every(slot => plainObject(slot) && materialVersionID.test(slot.slot_id || '') && ['floor_plan','room'].includes(slot.type)
+      && typeof slot.name === 'string' && Array.from(slot.name).length <= 24
+      && (ATTACHMENT.test(slot.image_id || '') || ARTIFACT.test(slot.image_id || ''))
+      && (slot.type === 'floor_plan' ? !slot.floor_slot_id : materialVersionID.test(slot.floor_slot_id || '')));
+}
+function normalizeMaterialVersion(data) {
+  if (data.source_status !== 'needs_review') return data;
+  return {version:data.version,created_at:data.created_at,source_status:'needs_review',slots:[]};
+}
+async function listMaterialVersions(conversation, cursor = '') {
+  if (cursor && !materialVersionCursor.test(cursor)) throw invalidResponse();
+  return request(materialVersionPath(conversation), 'GET', {}, {cursor}, data =>
+    Array.isArray(data.versions) && data.versions.length <= 6 && data.versions.every(materialVersionHeader)
+    && (data.next_cursor === undefined || materialVersionCursor.test(data.next_cursor))
+    && (data.can_save === undefined || typeof data.can_save === 'boolean'));
+}
+async function getMaterialVersion(conversation, version) {
+  return normalizeMaterialVersion(await request(materialVersionPath(conversation, version), 'GET', {}, {}, data => materialVersionDetail(data) && data.version === version));
+}
+async function saveMaterialVersion(conversation, command) {
+  if (!plainObject(command) || command.save !== true || !/^[a-f0-9]{32}$/.test(command.request_id || '')) throw invalidResponse();
+  return normalizeMaterialVersion(await request(materialVersionPath(conversation), 'POST', command, {}, data => materialVersionDetail(data) && data.version === command.base_version+1, 82000));
+}
+function getMaterialVersionPDF(conversation, version) {
+  const path = materialVersionPath(conversation, version) + '/pdf', token = currentToken();
+  return new Promise((resolve, reject) => {
+    if (!token) { reject(sessionError()); return; }
+    wx.request({
+      url: ORIGIN + path, method: 'GET', header: headersFor(token, path, {}), responseType: 'arraybuffer', timeout: 25000,
+      success(response) {
+        if (currentToken() !== token) { reject(sessionError()); return; }
+        if (!response || response.statusCode !== 200) { reject(responseError(response)); return; }
+        const bytes = response.data;
+        if (Object.prototype.toString.call(bytes) !== '[object ArrayBuffer]' || bytes.byteLength < 8 || bytes.byteLength > 12 * 1024 * 1024
+          || new Uint8Array(bytes, 0, 5).join(',') !== '37,80,68,70,45') { reject(invalidResponse()); return; }
+        resolve(bytes);
+      },
+      fail() { reject(currentToken() === token ? failure('网络不可用，请稍后重试') : sessionError()); },
+    });
+  });
+}
+
 
 function normalizedCreate(input) {
   const reject = () => { throw failure('请检查任务描述、模型和所选资料', { statusCode: 400, code: 'AGENT_INVALID_INPUT', outcome: 'rejected' }); };
@@ -453,4 +516,4 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { listMaterialVersions, getMaterialVersion, saveMaterialVersion, getMaterialVersionPDF, previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };

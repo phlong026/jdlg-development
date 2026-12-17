@@ -11,6 +11,7 @@ const MaxMaterialPDFBytes = 12 << 20
 
 var (
 	ErrMaterialVersionConflict = errors.New("design version changed or save is still pending")
+	ErrMaterialVersionStale    = errors.New("private design version baseline is stale and request was not reserved")
 	ErrMaterialVersionQuota    = errors.New("private design-version quota reached")
 )
 
@@ -186,6 +187,12 @@ func (m *MaterialHistoryModel) Reserve(ctx context.Context, owner int64, conv st
 	err = tx.QueryRowContext(ctx, "SELECT version_no,ready FROM agent_material_versions WHERE user_id=? AND conversation_id=? ORDER BY version_no DESC LIMIT 1", owner, convID).Scan(&prior, &ready)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return MaterialVersionRecord{}, err
+	}
+	// Only the absence of this exact owner/conversation request under the
+	// reservation locks, plus a demonstrably newer READY version, lets the
+	// client safely discard a draft. Pending or future versions stay ambiguous.
+	if ready && prior > want.Version-1 {
+		return MaterialVersionRecord{}, ErrMaterialVersionStale
 	}
 	if want.Version-1 != prior || (prior > 0 && !ready) {
 		return MaterialVersionRecord{}, ErrMaterialVersionConflict

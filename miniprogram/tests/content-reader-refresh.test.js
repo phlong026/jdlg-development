@@ -110,6 +110,10 @@ function harness(options = {}) {
     getStorageSync: key => options.storage?.[key] || null,
     navigateTo: options.navigateTo || (() => {}),
     downloadFile(request) {
+      if (request.url.includes('/reader-poster') && options.readVideoPoster) {
+        options.readVideoPoster(request);
+        return;
+      }
       if (request.url.includes('/share-cover?')) {
         options.shareCover(request);
         return;
@@ -1214,12 +1218,10 @@ for (const presentation of ['video', 'article']) test('verified '+presentation+'
   assert.equal(page.data.contentReady,true);
   assert.equal(page.data.content.title,'先显示正文');
   assert.equal(page.renderedMedia().find(asset=>asset.kind==='video').url,'');
-  if(presentation==='article') {
-    assert.ok(!signedMediaCalls.includes('video-one'),'长文视频点击后才申请播放地址');
-    const inline=page.renderedMedia().find(asset=>asset.kind==='video');
-    void page.playContentVideo({currentTarget:{dataset:{domId:inline.domId,playerKey:inline.playerKey}}});
-    await tick();
-  }
+  assert.ok(!signedMediaCalls.includes('video-one'),'受保护视频不在首屏申请播放地址');
+  const inline=page.renderedMedia().find(asset=>asset.kind==='video');
+  void page.playContentVideo({currentTarget:{dataset:{domId:inline.domId,playerKey:inline.playerKey}}});
+  await tick();
   assert.ok(signedMediaCalls.includes('video-one'));
   pending.get('video-one')(origin+'/api/v1/shared-video/video-ticket?exp=9&sig=ticket');
   await tick();
@@ -1261,13 +1263,14 @@ for (const preview of ['workbench_preview', 'management_preview']) test(preview+
   assert.deepEqual(authorized,['video-one','video-one']);
 });
 
-test('an incoming protected video starts playback before the secondary share cover and UI requests', async () => {
+test('an incoming protected video requests its prepared image before optional share work and playback', async () => {
   const origin = 'https://api.jiadilingguang.com', downloads = [], optional = [];
   const {page, signedMediaCalls, plays} = harness({
     confirmedAccess:true, storage:{token:'reader-account'}, apiOrigin:origin,
-    shareCover: request => downloads.push(request),
+    readVideoPoster: request => downloads.push(request),
+    shareCover: () => assert.fail('reader must not invoke the old cold video cover'),
     signedMedia: {'video-one':origin+'/api/v1/shared-video/video-ticket?exp=9&sig=ticket'},
-    firstContent:{title:'收件视频',presentation:'video',body:'先看这句',requires_login:true,
+    firstContent:{content_id:'content-0001',version:1,title:'收件视频',presentation:'video',body:'先看这句',requires_login:true,reader_poster_video_id:'video-one',
       media:[{kind:'video',media_id:'video-one',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
     workbenchContext: async () => { optional.push('poster'); return {}; },
     loadNoteInteractions: async () => { optional.push('comments'); },
@@ -1276,17 +1279,19 @@ test('an incoming protected video starts playback before the secondary share cov
   await page.loadContent(); await tick();
   assert.deepEqual(signedMediaCalls,['video-one']);
   assert.equal(page.data.contentReady,true);
-  assert.equal(plays(),1,'automatic playback must still start');
+  assert.equal(plays(),0);
   assert.deepEqual(optional,[]);
-  assert.deepEqual(downloads,[]);
-  const primary=page.mainVideo();
-  const frame={type:'timeupdate',detail:{currentTime:0.2,duration:30},currentTarget:{dataset:{playerKey:primary.playerKey,mediaId:primary.media_id,source:primary.url}}};
-  page.videoProgress(frame); page.videoProgress(frame); await tick();
+  assert.equal(downloads.length,1);
+  assert.match(downloads[0].url,/\/reader-poster\?exp=9&sig=ticket&prebuilt=1$/);
+  downloads[0].success({statusCode:404}); await tick();
   assert.deepEqual(optional,['poster','comments']);
-  assert.equal(downloads.length,1,'only one cover request follows initial playback progress');
-  downloads[0].fail({errMsg:'downloadFile:fail timeout'}); await tick();
-  assert.equal(page.data.contentReady,true,'a failed secondary cover must not block reading');
-  assert.equal(page.data.videoShareUnavailable,true,'cover retry remains available');
+  assert.equal(page.data.contentReady,true);
+  assert.equal(page.data.videoShareUnavailable,false,'a missing frame must not block a permitted generic card');
+  assert.ok(page.getFriendSharePayload().imageUrl);
+  const primary=page.mainVideo();
+  await page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
+  assert.equal(plays(),1);
+  assert.deepEqual(signedMediaCalls,['video-one','video-one']);
 });
 
 for(const outcome of ['first image','preview timeout','hide']) test('an incoming gallery schedules optional work after '+outcome,async()=>{
@@ -1379,7 +1384,8 @@ for(const statusCode of [401,403])test('a video playback ticket denial clears a 
   });
   page.pageVisible=true;
   await page.loadContent();
-  await tick();
+  const primary=page.mainVideo();
+  await page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
   assert.equal(page.data.contentReady,false);
   assert.equal(page.data.presentationView,null);
 });
@@ -1395,10 +1401,13 @@ test('an account change or hide while a ticket is pending never installs it in t
   });
   page.pageVisible=true;
   await page.loadContent();
+  const primary=page.mainVideo();
+  const playing=page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
   await tick();
   page.pageVisible=false;
   storage.token='different-account';
   finishTicket(origin+'/api/v1/shared-video/old-ticket');
+  await playing;
   await tick();
   assert.equal(page.mainVideo().url,'');
   assert.equal(plays(),0);
@@ -1611,19 +1620,27 @@ test('direct text renders before the declared first image ticket with no new cre
   assert.match(page.renderedMedia().find(item=>item.kind==='image').url,/\/reader-preview\?exp=9&sig=ticket$/);
 });
 
-test('the optional reader video poster reuses one authorized video ticket without changing the playback URL',async()=>{
-  const origin='https://api.jiadilingguang.com',video=origin+'/api/v1/shared-video/video-ticket?exp=9&sig=ticket',shares=[];
+test('the prepared poster uses a private derivative, and explicit playback uses a new Range ticket',async()=>{
+  const origin='https://api.jiadilingguang.com',downloads=[];
+  let signed=0;
+  const ticket=n=>origin+'/api/v1/shared-video/video-ticket-'+n+'?exp=9&sig=ticket';
   const {page,signedMediaCalls,plays}=harness({
     confirmedAccess:true,storage:{token:'reader-account'},apiOrigin:origin,
-    signedMedia:{'video-one':video},
-    firstContent:{title:'视频海报',presentation:'video',body:'正文',requires_login:true,reader_poster_video_id:'video-one',media:[{kind:'video',media_id:'video-one',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
-    shareCover:request=>shares.push(request),
+    issueMediaTicket:()=>ticket(++signed),
+    firstContent:{content_id:'content-0001',version:1,title:'视频海报',presentation:'video',body:'正文',requires_login:true,reader_poster_video_id:'video-one',media:[{kind:'video',media_id:'video-one',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
+    readVideoPoster:request=>{downloads.push(request.url);request.success({statusCode:200,tempFilePath:'wxfile://reader-variant.jpg'});},
+    shareCover:()=>assert.fail('does not regenerate from the unplayed source'),
   });
   page.pageVisible=true;page.options.st='older-card-token';
   await page.loadContent();await tick();
-  assert.equal(page.mainVideo().url,video,'byte-range route is not the poster route');
-  assert.equal(page.data.presentationView.nativePoster,video.replace('?','/reader-poster?'));
+  assert.equal(page.mainVideo().url,'');
+  assert.equal(page.data.presentationView.poster,'wxfile://reader-variant.jpg');
+  assert.equal(page.data.presentationView.nativePoster,'','no native poster request before the user taps');
+  assert.equal(plays(),0);
+  assert.deepEqual(downloads,[ticket(1).replace('?','/reader-poster?')+'&prebuilt=1']);
+  const primary=page.mainVideo();
+  await page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
+  assert.equal(page.mainVideo().url,ticket(2));
   assert.equal(plays(),1);
-  assert.deepEqual(signedMediaCalls,['video-one']);
-  assert.equal(shares.length,0,'not an outgoing card asset or an extra share operation');
+  assert.deepEqual(signedMediaCalls,['video-one','video-one']);
 });
