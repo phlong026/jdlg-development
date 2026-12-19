@@ -1,7 +1,10 @@
 package model
 
 import (
+	"context"
 	"database/sql"
+	"errors"
+	"math"
 	"strconv"
 	"time"
 )
@@ -48,6 +51,99 @@ func (m *InviteRelationModel) Create(inviterUserID, inviteeUserID int64) error {
 	          VALUES (?, ?, NOW(), 0)`
 	_, err := m.DB.Exec(query, inviterUserID, inviteeUserID)
 	return err
+}
+
+var ErrReciprocalInvitation = errors.New("accounts already share a registration invitation")
+
+// ErrInviteAccountMissing says the account behind an invite code is gone. The
+// code is unusable; the newcomer is not.
+var ErrInviteAccountMissing = errors.New("invitation account no longer exists")
+
+// BindWithRewards creates the relationship and both wallet entries as one
+// transaction. An existing relationship is an idempotent replay and is never
+// paid again, including relationships created by older releases.
+func (m *InviteRelationModel) BindWithRewards(inviterUserID, inviteeUserID, reward int64) (bool, error) {
+	if m == nil || m.DB == nil {
+		return false, errors.New("invite database unavailable")
+	}
+	if inviterUserID <= 0 || inviteeUserID <= 0 || inviterUserID == inviteeUserID {
+		return false, errors.New("invalid invitation relationship")
+	}
+	if reward <= 0 {
+		return false, errors.New("invite reward must be positive")
+	}
+	// READ COMMITTED on purpose: under the default REPEATABLE READ a locking read
+	// of a relationship that does not exist yet takes a gap lock, so two
+	// newcomers registering at once each wait for the other's insert. The two
+	// user rows below are the serialization point these writes need.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	// A stable lock order avoids cycles when two accounts submit at once.
+	firstUserID, secondUserID := inviterUserID, inviteeUserID
+	if firstUserID > secondUserID {
+		firstUserID, secondUserID = secondUserID, firstUserID
+	}
+	for _, userID := range []int64{firstUserID, secondUserID} {
+		var lockedID int64
+		if err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? FOR UPDATE", userID).Scan(&lockedID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) && userID == inviterUserID {
+				return false, ErrInviteAccountMissing
+			}
+			return false, err
+		}
+	}
+	var existingInviter int64
+	err = tx.QueryRowContext(ctx, "SELECT inviter_user_id FROM invite_relations WHERE invitee_user_id=? FOR UPDATE", inviteeUserID).Scan(&existingInviter)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	// Both user rows are locked: simultaneous requests in opposite directions
+	// cannot each earn a registration reward for the same two people.
+	var reverse bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM invite_relations WHERE invitee_user_id=? AND inviter_user_id=?)", inviterUserID, inviteeUserID).Scan(&reverse); err != nil {
+		return false, err
+	}
+	if reverse {
+		return false, ErrReciprocalInvitation
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO invite_relations
+		(inviter_user_id,invitee_user_id,invited_at,first_recharge_done)
+		VALUES (?,?,NOW(),0)`, inviterUserID, inviteeUserID); err != nil {
+		return false, err
+	}
+	for _, userID := range []int64{inviterUserID, inviteeUserID} {
+		result, updateErr := tx.ExecContext(ctx, "UPDATE users SET stones=stones+? WHERE id=? AND stones<=?", reward, userID, int64(math.MaxInt64)-reward)
+		if updateErr != nil {
+			return false, updateErr
+		}
+		updated, updateErr := result.RowsAffected()
+		if updateErr != nil {
+			return false, updateErr
+		}
+		if updated != 1 {
+			return false, errors.New("wallet missing or balance overflow")
+		}
+	}
+	records := NewStoneRecordModel(m.DB)
+	if err = records.CreateWithTx(tx, inviterUserID, "invite", reward, "邀请好友奖励", ""); err != nil {
+		return false, err
+	}
+	if err = records.CreateWithTx(tx, inviteeUserID, "invite", reward, "被邀请注册奖励", ""); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // GetInviterID 获取邀请人ID（被邀请人 -> 邀请人）

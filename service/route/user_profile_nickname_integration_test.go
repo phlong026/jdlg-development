@@ -40,6 +40,14 @@ func TestUserProfileNicknamePersistence(t *testing.T) {
 	if err := userModel.InitTable(); err != nil {
 		t.Fatal(err)
 	}
+	// The management list joins workbench memberships, and changing identity
+	// updates the user's leads in the same transaction.
+	if err := model.NewWorkbenchOrganizationModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.NewCustomerServiceModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
 	profileModel := model.NewUserProfileModel(db)
 	if err := profileModel.InitTable(); err != nil {
 		t.Fatal(err)

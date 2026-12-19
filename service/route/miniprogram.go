@@ -31,6 +31,29 @@ import (
 	"github.com/google/uuid"
 )
 
+// 旧客户端不带邀请码也可登录。无效、本人或互邀的码不发奖，存储失败则留给客户端重试。
+func bindInviteCodeWithReward(inviteCode string, inviteeID int64, codeModel *model.UserInviteCodeModel, relationModel *model.InviteRelationModel) (bool, error) {
+	inviteCode = strings.TrimSpace(inviteCode)
+	if inviteCode == "" {
+		return false, nil
+	}
+	if codeModel == nil || codeModel.DB == nil || relationModel == nil {
+		return false, errors.New("invite service unavailable")
+	}
+	inviterID, ok, err := codeModel.GetUserIDByCode(inviteCode)
+	if err != nil {
+		return false, err
+	}
+	if !ok || inviterID <= 0 || inviterID == inviteeID {
+		return false, nil
+	}
+	created, err := relationModel.BindWithRewards(inviterID, inviteeID, 50)
+	if errors.Is(err, model.ErrReciprocalInvitation) || errors.Is(err, model.ErrInviteAccountMissing) {
+		return false, nil
+	}
+	return created, err
+}
+
 // RegisterMiniprogramRoutes 注册小程序路由
 func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.AuthProcessor, codeSessionModel *model.CodeSessionRedisModel, userModel *model.UserRedisModel, stoneRecordModel *model.StoneRecordModel, inviteRelationModel *model.InviteRelationModel, userDBModel *model.UserModel, userInviteCodeModel *model.UserInviteCodeModel, userProfileModel *model.UserProfileModel, aiToolModel *model.AIToolModel, templateSquareConfigModel *model.TemplateSquareConfigModel) {
 	// rejectBannedMiniprogramUser 登录成功后的封禁校验：已封禁账号不允许建立新会话。
@@ -85,31 +108,10 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			return
 		}
 
-		// 邀请码绑定与奖励：新用户或未绑定过邀请人的用户，填写邀请码可得双方各50灵石（邀请码由后端 6 位唯一码解析）
-		if req.InviteCode != "" && inviteRelationModel != nil && userModel != nil && stoneRecordModel != nil && userDBModel != nil {
-			inviteeID := result.User.ID
-			hasInviter, _ := inviteRelationModel.HasInviter(inviteeID)
-			if !hasInviter {
-				var inviterID int64
-				var ok bool
-				if userInviteCodeModel != nil {
-					inviterID, ok = userInviteCodeModel.ResolveInviteCodeToUserID(req.InviteCode)
-				} else {
-					inviterID, ok = 0, false
-				}
-				if ok && inviterID > 0 && inviterID != inviteeID {
-					inviter, err := userDBModel.GetByID(inviterID)
-					if err == nil && inviter != nil {
-						if err := inviteRelationModel.Create(inviterID, inviteeID); err == nil {
-							// 双方各得50灵石
-							userModel.AddStones(inviterID, 50)
-							userModel.AddStones(inviteeID, 50)
-							stoneRecordModel.Create(inviterID, "invite", 50, "邀请好友奖励", "")
-							stoneRecordModel.Create(inviteeID, "invite", 50, "被邀请注册奖励", "")
-						}
-					}
-				}
-			}
+		if _, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel); err != nil {
+			log.Printf("[Invite] operation=wechat_login error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励发放失败，请重试登录"})
+			return
 		}
 
 		codeSession := result.CodeSession
@@ -338,31 +340,12 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			return
 		}
 
-		// 邀请码绑定与奖励
-		if req.InviteCode != "" && inviteRelationModel != nil && userModel != nil && stoneRecordModel != nil && userDBModel != nil {
-			inviteeID := result.User.ID
-			hasInviter, _ := inviteRelationModel.HasInviter(inviteeID)
-			if !hasInviter {
-				var inviterID int64
-				var inviteOK bool
-				if userInviteCodeModel != nil {
-					inviterID, inviteOK = userInviteCodeModel.ResolveInviteCodeToUserID(req.InviteCode)
-				} else {
-					inviterID, inviteOK = 0, false
-				}
-				if inviteOK && inviterID > 0 && inviterID != inviteeID {
-					inviter, invErr := userDBModel.GetByID(inviterID)
-					if invErr == nil && inviter != nil {
-						if err := inviteRelationModel.Create(inviterID, inviteeID); err == nil {
-							userModel.AddStones(inviterID, 50)
-							userModel.AddStones(inviteeID, 50)
-							stoneRecordModel.Create(inviterID, "invite", 50, "邀请好友奖励", "")
-							stoneRecordModel.Create(inviteeID, "invite", 50, "被邀请注册奖励", "")
-						}
-					}
-				}
-			}
+		if _, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel); err != nil {
+			log.Printf("[Invite] operation=phone_login error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励暂未到账，请重新获取短信验证码后登录"})
+			return
 		}
+
 		codeSession := result.CodeSession
 		if codeSession == nil || codeSession.SessionID == "" {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "登录会话创建失败"})
@@ -3136,17 +3119,15 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 		inviteeID := codeSession.UserID
-		hasInviter, _ := inviteRelationModel.HasInviter(inviteeID)
-		if hasInviter {
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "您已绑定过邀请人，无法重复绑定", "data": gin.H{"bound": true}})
+		if userInviteCodeModel == nil || userInviteCodeModel.DB == nil || inviteRelationModel == nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "服务暂不可用"})
 			return
 		}
-		var inviterID int64
-		var ok bool
-		if userInviteCodeModel != nil {
-			inviterID, ok = userInviteCodeModel.ResolveInviteCodeToUserID(inviteCode)
-		} else {
-			inviterID, ok = 0, false
+		inviterID, ok, err := userInviteCodeModel.GetUserIDByCode(inviteCode)
+		if err != nil {
+			log.Printf("[Invite] operation=lookup error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取邀请码失败"})
+			return
 		}
 		if !ok || inviterID <= 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "邀请码无效"})
@@ -3156,23 +3137,24 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "不能绑定自己的邀请码"})
 			return
 		}
-		if userDBModel == nil || inviteRelationModel == nil || userModel == nil || stoneRecordModel == nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "服务暂不可用"})
+		created, err := inviteRelationModel.BindWithRewards(inviterID, inviteeID, 50)
+		if errors.Is(err, model.ErrReciprocalInvitation) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "双方已有邀请关系"})
 			return
 		}
-		inviter, err := userDBModel.GetByID(inviterID)
-		if err != nil || inviter == nil {
+		if errors.Is(err, model.ErrInviteAccountMissing) {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "邀请码无效"})
 			return
 		}
-		if err := inviteRelationModel.Create(inviterID, inviteeID); err != nil {
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "绑定失败，您可能已绑定过邀请人", "data": gin.H{"bound": true}})
+		if err != nil {
+			log.Printf("[Invite] operation=bind error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "绑定失败，请稍后重试"})
 			return
 		}
-		userModel.AddStones(inviterID, 50)
-		userModel.AddStones(inviteeID, 50)
-		stoneRecordModel.Create(inviterID, "invite", 50, "邀请好友奖励", "")
-		stoneRecordModel.Create(inviteeID, "invite", 50, "被邀请注册奖励", "")
+		if !created {
+			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "您已绑定过邀请人，无法重复绑定", "data": gin.H{"bound": true}})
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
 			"msg":  "绑定成功，您与邀请人各获得 50 灵石",

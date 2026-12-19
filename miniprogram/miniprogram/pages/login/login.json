@@ -1,5 +1,6 @@
 {
   "usingComponents": {
+    "navigation-bar": "/components/navigation-bar/navigation-bar",
     "nickname-guard": "/components/nickname-guard/nickname-guard",
     "mini-icon": "/components/mini-icon/mini-icon"
   },

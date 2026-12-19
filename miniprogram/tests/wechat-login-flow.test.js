@@ -29,6 +29,8 @@ function loadLoginPage(extension, {
   let definition;
   const storage = {};
   const requests = [];
+  const downloads = [];
+  const hiddenMenus = [];
   const toasts = [];
   const modals = [];
   const navigation = [];
@@ -46,8 +48,11 @@ function loadLoginPage(extension, {
     setStorageSync: (key, value) => { storage[key] = value; },
     removeStorageSync: key => { delete storage[key]; },
     login: options => options.success({ code: 'wx-login-code' }),
+    hideShareMenu({ menus }) { hiddenMenus.push(...menus); },
+    downloadFile(options) { downloads.push(options); },
     request(options) {
       requests.push(options);
+      if (options.url.endsWith("/share-preview")) return;
       if (['/login', '/login/phone', '/login/password'].some(suffix => options.url.endsWith(suffix))) {
         if (deferLogin) return;
         if (loginError) {
@@ -121,7 +126,7 @@ function loadLoginPage(extension, {
   return {
     page,
     storage,
-    requests,
+    requests, downloads, hiddenMenus,
     toasts, modals,
     navigation,
     emitted,
@@ -420,6 +425,23 @@ for (const extension of ['ts', 'js']) {
 }
 
 for (const extension of ['ts', 'js']) {
+  for (const method of ['handleWechatLogin', 'handlePhoneLogin']) {
+    test(`${extension}: ${method} 登录失败后保留邀请码，成功后再清理`, async () => {
+      const failed = loadLoginPage(extension, { loginError: '邀请奖励发放暂不可用' });
+      failed.storage.pending_invite_code = 'AB23CD';
+      failed.page.onLoad({});
+      failed.page.setData({ agreedPrivacy: true, phone: '13800000000', smsCode: '111111' });
+      await failed.page[method]();
+      assert.equal(failed.storage.pending_invite_code, 'AB23CD');
+      const retry = loadLoginPage(extension);
+      retry.storage.pending_invite_code = failed.storage.pending_invite_code;
+      retry.page.onLoad({});
+      retry.page.setData({ agreedPrivacy: true, phone: '13800000000', smsCode: '222222' });
+      await retry.page[method]();
+      assert.equal(retry.requests.find(r => r.url.includes('/login')).data.invite_code, 'AB23CD');
+      assert.equal(retry.storage.pending_invite_code, undefined);
+    });
+  }
   test(`${extension}: 密码登录成功只清本次邀请，避免换号时误领`, async () => {
     for (const cachedCode of ['AB23CD', 'NEW123']) {
       const f = loadLoginPage(extension);
@@ -429,6 +451,94 @@ for (const extension of ['ts', 'js']) {
       await f.page.handlePasswordLogin();
       assert.equal(f.storage.token, 'login-token');
       assert.equal(f.storage.pending_invite_code, cachedCode === 'AB23CD' ? undefined : 'NEW123');
+    }
+  });
+}
+
+const noteStack = [
+  { route: 'pages/contentreader/contentreader', options: { content_id: 'note_001', content_version: '3', st: 'card-test-token' } },
+  { route: 'pages/login/login' },
+];
+
+for (const extension of ['ts', 'js']) {
+  test(extension + ': 分享笔记登录只展示同版本公开封面和署名，关闭资料卡不产生查看回执', async () => {
+    const f = loadLoginPage(extension, { pageStack: noteStack, profileNickname: '' });
+    f.page.onLoad({ from: 'share-view', title: '伪造标题', avatar: 'https://fake.example/x' });
+    assert.equal(f.page.data.noteMode, true);
+    assert.equal(f.requests.length, 1);
+    const preview = f.requests[0];
+    assert.equal(preview.url, 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/contents/note_001/versions/3/share-preview');
+    assert.ok(preview.timeout > 0);
+    assert.deepEqual(f.hiddenMenus, ['shareAppMessage', 'shareTimeline']);
+    assert.equal(preview.header['X-Share-Token'], 'card-test-token');
+    assert.equal(f.page.data.noteTitle, '');
+    assert.equal(f.downloads.length, 0);
+    preview.success({ statusCode: 200, data: { code: 0, data: {
+      content_id: 'note_001', version: 3, title: '庭院别墅', body: '不能泄露',
+      author: { display_name: '陈设计师', avatar: 'https://cdn.example/author.jpg' }, summary: '庭院怎么设计？',
+    } } });
+    assert.match(f.downloads[0].url, /note_001\/versions\/3\/share-cover\?format=timeline-cover$/);
+    f.downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://cover' });
+    assert.equal(f.page.data.noteCover, 'wxfile://cover');
+    assert.equal(f.page.data.noteTitle, '庭院别墅');
+    assert.equal(f.page.data.noteAuthor, '陈设计师');
+    assert.equal(f.page.data.noteSharedByAuthor, false);
+    assert.equal(f.page.data.noteSummary, '庭院怎么设计？');
+    assert.equal(f.page.data.noteAvatar, 'https://cdn.example/author.jpg');
+    assert.doesNotMatch(JSON.stringify(f.page.data), /不能泄露|伪造标题|card-test-token/);
+    f.page.setAgreement(true);
+    await f.page.onNoteContinue();
+    assert.equal(f.page.data.completingProfile, true);
+    f.page.onCloseNoteProfile();
+    assert.equal(f.page.data.completingProfile, false);
+    assert.equal(f.page.data.noteCover, 'wxfile://cover');
+    assert.equal(f.page.data.noteTitle, '庭院别墅');
+    assert.equal(f.page.data.resumeNote, true);
+    assert.deepEqual(f.emitted, []);
+    assert.deepEqual(f.navigation, []);
+    await f.page.onNoteContinue();
+    assert.equal(f.guardShows(), 2);
+    assert.equal(f.requests.filter(r => r.url.endsWith('/login')).length, 1);
+    f.setServerProfile({ nickname: '业主' });
+    await f.page.onNicknameCompleted({ detail: { profile: { id: 101 }, token: 'login-token' } });
+    assert.equal(f.emitted.length, 1);
+    assert.deepEqual(f.navigation, [{ method: 'navigateBack', delta: 1 }]);
+  });
+  test(extension + ': 非笔记、管理预览与私密卡不读取作品预览，不能从登录参数传入封面', () => {
+    for (const prior of [{route:'pages/projectnoteview/projectnoteview'}, {route:'pages/projectpackageview/projectpackageview'},
+      ...[{content_id:'../unsafe'}, {team_root_id:'team'}, {management_preview:'1'}, {content_version:'0'}].map(overrides =>
+        ({ ...noteStack[0], options: {...noteStack[0].options, ...overrides} }))]) {
+      const f = loadLoginPage(extension, { pageStack:[prior,noteStack[1]] });
+      f.page.onLoad({ from:'share-view', content_id:'note_001', content_version:3, cover:'https://fake.example/cover' });
+      assert.equal(f.page.data.noteMode,false);
+      assert.deepEqual(f.hiddenMenus, []);
+      assert.equal(f.requests.length,0);
+    }
+  });
+  test(extension + ': 仅在服务端核实当前版本的分享人是作者时才标注分享给您', () => {
+    const f = loadLoginPage(extension, { pageStack: [
+      { ...noteStack[0], options: { content_id: 'note_001', content_version: 3 },
+        __accessOptions: { st: 'original-card', shared_by_author: true } }, noteStack[1],
+    ] });
+    f.page.onLoad({ from: 'share-view' });
+    assert.equal(f.page.data.noteSharedByAuthor, false);
+    assert.equal(f.requests[0].header['X-Share-Token'], 'original-card');
+    f.requests[0].success({ statusCode: 200, data: { code: 0, data: {
+      content_id: 'note_001', version: 3, author: { display_name: '陈设计师' }, shared_by_author: true,
+    } } });
+    assert.equal(f.page.data.noteSharedByAuthor, true);
+    assert.doesNotMatch(JSON.stringify(f.page.data), /original-card/);
+  });
+  test(extension + ': 错版、离开后的响应不能回填，封面加载失败仍可登录', () => {
+    for (const stale of [false,true]) {
+      const f=loadLoginPage(extension,{pageStack:noteStack});
+      f.page.onLoad({ from:'share-view' });
+      f.page.onNoteCoverError();
+      assert.equal(f.page.data.noteCover,'');
+      if(stale) f.page.onUnload();
+      f.requests[0].success({statusCode:200,data:{code:0,data:{content_id:'note_001',version:stale?3:5,title:'旧内容'}}});
+      assert.equal(f.page.data.noteTitle,'');
+      assert.equal(f.downloads.length,0);
     }
   });
 }

@@ -48,6 +48,10 @@ func TestUserBanFlowAndListFilters(t *testing.T) {
 	if err := model.NewUserRedisModel(db, nil).InitStonesColumn(); err != nil {
 		t.Fatal(err)
 	}
+	// The management list also joins the user's workbench organization.
+	if err := model.NewWorkbenchOrganizationModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
 	profileDB := model.NewUserProfileModel(db)
 	if err := profileDB.InitTable(); err != nil {
 		t.Fatal(err)

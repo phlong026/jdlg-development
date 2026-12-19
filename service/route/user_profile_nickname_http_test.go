@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"github.com/tjfoc/gmsm/sm4"
+	"service/config"
 	"service/function"
 	"service/model"
 )
@@ -40,7 +41,15 @@ func testNicknameHTTPRoundTrip(t *testing.T, db *sql.DB, userID int64, assertRea
 	}
 	router := gin.New()
 	profiles := model.NewUserProfileModel(db)
-	RegisterUserProfileRoutes(router.Group("/api/v1/miniprogram"), model.NewCodeSessionRedisModel(db, rc), model.NewUserModel(db), profiles, nil)
+	reviewer := newProfileAvatarReviewer(&config.Config{
+		COS:        config.COSConfig{Domain: "https://static.example", Prefix: "assets/"},
+		Wechat:     config.WechatConfig{AppID: "wx-fixture", AppSecret: "fixture"},
+		VirtualPay: config.VirtualPayConfig{MessageToken: "test", MessageEncodingAESKey: "test"},
+	}, db, rc)
+	if err := reviewer.store.InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	RegisterUserProfileRoutes(router.Group("/api/v1/miniprogram"), model.NewCodeSessionRedisModel(db, rc), model.NewUserModel(db), profiles, reviewer)
 	request := func(method, suffix string, body any, want int) map[string]any {
 		t.Helper()
 		path := "/api/v1/miniprogram/profile" + suffix
@@ -100,7 +109,25 @@ func testNicknameHTTPRoundTrip(t *testing.T, db *sql.DB, userID int64, assertRea
 	}
 	request("PUT", "/nickname", map[string]string{"nickname": " \t "}, 400)
 	request("PUT", "/identity", map[string]any{"identity_type": "设计师"}, 200)
-	request("PUT", "/avatar", map[string]string{"avatar": "https://example.test/avatar.png"}, 200)
+	// Exercise the signed route for a pending review and a completed verdict
+	// without submitting an image to WeChat.
+	request("PUT", "/avatar", map[string]string{"avatar": "https://example.test/avatar.png"}, 400)
+	avatar := "https://static.example/assets/reference/" + strconv.FormatInt(userID, 10) + "/defc287e-41b2-4349-9f77-f7385904fed4.png"
+	if _, submit, err := reviewer.store.Start(t.Context(), userID, avatar, "nickname-request"); err != nil || !submit {
+		t.Fatalf("start review: %v %v", submit, err)
+	}
+	if bound, err := reviewer.store.Bind(t.Context(), userID, "nickname-request", "nickname-trace"); err != nil || !bound {
+		t.Fatalf("bind review: %v %v", bound, err)
+	}
+	poll := map[string]any{"avatar": avatar, "check_only": true}
+	request("PUT", "/avatar", poll, 202)
+	if matched, err := reviewer.store.Complete(t.Context(), "nickname-trace", "approved"); err != nil || !matched {
+		t.Fatalf("approve review: %v %v", matched, err)
+	}
+	request("PUT", "/avatar", poll, 200)
+	if got := request("GET", "", nil, 200)["data"].(map[string]any)["avatar"]; got != avatar {
+		t.Fatalf("approved avatar = %v", got)
+	}
 	assertReads("林间访客")
 	if _, err := db.Exec("DELETE FROM user_profiles WHERE user_id=?", userID); err != nil {
 		t.Fatal(err)

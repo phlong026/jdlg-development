@@ -40,6 +40,14 @@ Page({
         pendingLoginResult: null,
         accountOnly: false,
         shareView: false,
+        noteMode: false,
+        noteCover: '',
+        noteAuthor: '',
+        noteSharedByAuthor: false,
+        noteAvatar: '',
+        noteTitle: '',
+        noteSummary: '',
+        resumeNote: false,
     },
     /**
      * 生命周期函数--监听页面加载
@@ -53,6 +61,8 @@ Page({
             accountOnly: options.from === 'ai-action',
             shareView: options.from === 'share-view',
         });
+        if (this.data.shareView)
+            this.loadNotePreview();
         // 检查是否已登录
         const token = wx.getStorageSync('token');
         const agreedPrivacy = wx.getStorageSync(LOGIN_PRIVACY_AGREEMENT_STORAGE_KEY) === true;
@@ -63,8 +73,8 @@ Page({
         }
         // 邀请码：优先从本页参数，否则从全局缓存（分享进入首页后跳转登录时带过来）
         const inviteCode = options.invite_code || wx.getStorageSync('pending_invite_code') || '';
-        if (inviteCode) {
-            wx.removeStorageSync('pending_invite_code');
+        if (options.invite_code) {
+            wx.setStorageSync('pending_invite_code', inviteCode);
         }
         if (options.type === 'password') {
             this.setData({
@@ -81,6 +91,73 @@ Page({
                 agreedPrivacy,
             });
         }
+    },
+    loadNotePreview() {
+        // 只从阅读页取已解析的作品标识；卡片参数里的标题、作者、图片都不可信。
+        const stack = getCurrentPages();
+        const reader = stack[stack.length - 2];
+        if (reader?.route !== 'pages/contentreader/contentreader')
+            return;
+        const entry = reader.options || {};
+        if (entry.team_root_id !== undefined || entry.management_preview === '1' || entry.workbench_preview === '1')
+            return;
+        const id = String(entry.content_id || '');
+        const version = Number(entry.content_version);
+        if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
+            return;
+        const base = API_BASE_URL + '/api/v1/miniprogram/tracking/contents/' + id + '/versions/' + version;
+        this.setData({ noteMode: true });
+        // 登录页的通用分享卡不携带笔记上下文，转发入口保留在阅读页。
+        wx.hideShareMenu?.({ menus: ['shareAppMessage', 'shareTimeline'] });
+        // 阅读页会在解析分享后清除 options.st，原始入口仍由访问校验层持有。
+        const shareToken = String(reader.__accessOptions?.st || entry.st || '');
+        wx.request({
+            url: base + '/share-preview', method: 'GET', timeout: 6000,
+            header: /^[A-Za-z0-9_-]{8,128}$/.test(shareToken) ? { 'X-Share-Token': shareToken } : {},
+            success: (response) => {
+                if (this._authPageUnloaded)
+                    return;
+                const card = response.data?.data;
+                if (response.statusCode !== 200 || response.data?.code !== 0 || card?.content_id !== id || card.version !== version)
+                    return;
+                this.setData({
+                    noteAuthor: String(card.author?.display_name || '').trim(),
+                    noteSharedByAuthor: card.shared_by_author === true,
+                    noteAvatar: (0, profile_validation_1.hasSavedAvatar)(card.author?.avatar) ? card.author.avatar : '',
+                    noteTitle: String(card.title || '').trim(),
+                    noteSummary: String(card.summary || '').trim(),
+                });
+                // 关联项目和已撤回的作品没有公开预览，不能单独请求它们的封面。
+                wx.downloadFile({
+                    url: base + '/share-cover?format=timeline-cover', timeout: 8000,
+                    success: result => {
+                        if (!this._authPageUnloaded && result.statusCode === 200 && result.tempFilePath) {
+                            this.setData({ noteCover: result.tempFilePath });
+                        }
+                    },
+                    fail: () => {
+                        if (!this._authPageUnloaded)
+                            console.warn('笔记封面加载失败，使用默认图片');
+                    },
+                });
+            },
+            fail: () => {
+                if (!this._authPageUnloaded)
+                    console.warn('笔记预览暂不可用，保留登录入口');
+            },
+        });
+    },
+    onNoteCoverError() { this.setData({ noteCover: '' }); },
+    onNoteAvatarError() { this.setData({ noteAvatar: '' }); },
+    onCloseNoteProfile() {
+        this.setData({ completingProfile: false, resumeNote: true, profileError: '' });
+    },
+    onNoteContinue() {
+        if (this.data.loading)
+            return;
+        if (wx.getStorageSync('token'))
+            return this.enterAppAfterLogin();
+        return this.handleWechatLogin();
     },
     onReady() {
         if (wx.getStorageSync('token'))
@@ -332,6 +409,9 @@ Page({
             const token = loginResult.token;
             if (!token)
                 throw new Error('登录结果缺少 token');
+            if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
+                wx.removeStorageSync('pending_invite_code');
+            }
             wx.setStorageSync('token', token);
             wx.setStorageSync('userInfo', {
                 id: loginResult.id,
@@ -457,7 +537,7 @@ Page({
                     wx.removeStorageSync('userInfo');
                     const guard = this.selectComponent('#nicknameGuard');
                     guard?.setData?.({ visible: false });
-                    this.setData({ completingProfile: false });
+                    this.setData({ completingProfile: false, resumeNote: false });
                 }
                 this.setData({ loading: false, profileError: error.message || '个人资料读取失败，请重试' });
             }
@@ -684,6 +764,9 @@ Page({
             const token = loginResult.token;
             if (!token) {
                 throw new Error('登录结果缺少 token');
+            }
+            if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
+                wx.removeStorageSync('pending_invite_code');
             }
             wx.setStorageSync('token', token);
             wx.setStorageSync('userInfo', {
