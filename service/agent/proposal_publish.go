@@ -5,10 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"log"
+	"os/exec"
 	"strconv"
+	"time"
 
 	"service/model"
 )
@@ -24,18 +28,38 @@ type proposalDocumentStore interface {
 	Ensure(context.Context, model.AgentDocumentInput) (*model.AgentDocument, error)
 }
 
-// proposalPublisher stores the PDF and its cover as private objects and
-// registers a versioned document for the run that holds the lease. All object
-// keys come from server data; none come from the model.
-// ProposalPublisher stores documents and registers them.
+// ProposalPublisher stores the checked document and a private first-page preview.
 type ProposalPublisher struct {
 	Objects   proposalObjectWriter
 	Documents proposalDocumentStore
-	covers    [][]byte // optional injected cover renderings, one per publish
+	PDFToPPM  string
 }
 
-// proposalCoverImage is the cover the renderer produces; callers may inject a
-// real cover through covers. A plain colour image is a safe last resort.
+// Older records require a cover object even when a thumbnail is unavailable.
+// Never present that placeholder as the actual first page.
+var placeholderCoverName = fmt.Sprintf("%x.png", sha256.Sum256(proposalCoverImage()))
+
+func (p *ProposalPublisher) firstPage(ctx context.Context, pdf []byte) []byte {
+	if proposalCommandExecutable(p.PDFToPPM) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		// Use the already checked PDF. No signed URL or intermediate file is needed.
+		cmd := exec.CommandContext(ctx, p.PDFToPPM, "-f", "1", "-l", "1", "-singlefile", "-scale-to", "640", "-png", "-")
+		cmd.Stdin = bytes.NewReader(pdf)
+		cover, err := cmd.Output()
+		if err == nil && len(cover) <= 2<<20 {
+			cfg, err := png.DecodeConfig(bytes.NewReader(cover))
+			if err == nil && cfg.Width > 0 && cfg.Height > 0 && max(cfg.Width, cfg.Height) == 640 {
+				if _, err = png.Decode(bytes.NewReader(cover)); err == nil {
+					return cover
+				}
+			}
+		}
+	}
+	log.Print("[agent] document_cover=unavailable")
+	return proposalCoverImage()
+}
+
 func proposalCoverImage() []byte {
 	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	for y := 0; y < 8; y++ {
@@ -70,10 +94,7 @@ func (p *ProposalPublisher) Publish(ctx context.Context, in ToolInvocation, pdf 
 	if err != nil {
 		return nil, err
 	}
-	cover := proposalCoverImage()
-	if len(p.covers) > 0 {
-		cover, p.covers = p.covers[0], p.covers[1:]
-	}
+	cover := p.firstPage(ctx, pdf)
 	coverObject, err := store(cover, "png", "image/png")
 	if err != nil {
 		return nil, err

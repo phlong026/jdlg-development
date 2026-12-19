@@ -49,7 +49,10 @@ func documentView(ctx context.Context, signer QueryPreviewSigner, userID, conver
 	if signer == nil {
 		return QueryDocumentView{}, ErrQueryUnavailable
 	}
-	cover := queryPreview(ctx, signer, doc.CoverObjectKey)
+	var cover string
+	if path.Base(doc.CoverObjectKey) != placeholderCoverName {
+		cover = queryPreview(ctx, signer, doc.CoverObjectKey)
+	}
 	return QueryDocumentView{DocumentNo: doc.DocumentNo, ParentDocumentNo: doc.ParentDocumentNo,
 		RunID: doc.RunID, VersionNo: doc.VersionNo, Title: doc.Title,
 		CoverURL: cover, CoverUnavailable: cover == "",

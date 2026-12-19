@@ -281,6 +281,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				} else {
 					publisher := &agent.ProposalPublisher{
 						Objects: agent.NewCOSProposalStorage(component.GetCOSClient(), cfg), Documents: agentDocuments,
+						PDFToPPM: proposalConfig.PDFToPPM,
 					}
 					if enabledTools["build_report"] {
 						report := agent.NewBuildReportTool(renderer)
