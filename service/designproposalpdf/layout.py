@@ -1,6 +1,7 @@
 """Measure the booklet before drawing so pagination never depends on clipping."""
 from dataclasses import dataclass, field
 from functools import lru_cache
+from math import ceil
 
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfbase.pdfmetrics import stringWidth
@@ -52,6 +53,17 @@ def lines(text, font, size, width, narrow_rows=0, inset=0):
             used += cw
         result.append(para[start:].strip())
     return [line for line in result if line]
+
+
+def cover_room_priority(page):
+    """Prefer a public room, retaining the original order within each group."""
+    name = page["title"].rsplit("·", 1)[-1].replace(" ", "")
+    if any(word in name for word in ("储物", "储藏", "杂物", "设备间", "洗衣", "卫生间",
+                                     "洗手间", "浴室", "主卫", "次卫", "公卫", "私卫", "客卫")):
+        return 2
+    if any(word in name for word in ("客厅", "会客", "接待", "起居", "客餐厅", "家庭厅")):
+        return 0
+    return 1
 
 
 def material_parts(text):
@@ -170,7 +182,21 @@ class Book:
             text = self.data[field]
             while size > 12 and len(lines(text, face, size, WIDTH)) > 3:
                 size -= 2
-            for line in lines(text, face, size, WIDTH):
+            rows = lines(text, face, size, WIDTH)
+            if field == "title" and not comparison and len(rows) > 1 and len(text.splitlines()) == 1:
+                # Keep the title prominent. If a single line would need small
+                # type, balance the measured width over the existing lines.
+                units = stringWidth(text.expandtabs(2), face, 1)
+                fit = int(WIDTH / units)
+                if fit >= 30:
+                    size = min(size, fit)
+                    rows = lines(text, face, size, WIDTH)
+                else:
+                    width = min(WIDTH, ceil(units / len(rows)) * size)
+                    balanced = lines(text, face, size, width)
+                    if len(balanced) == len(rows):
+                        rows = balanced
+            for line in rows:
                 page.text(line, margin, self.y + size, face, size, color, field)
                 self.y += size * 1.38
             self.y += 9
@@ -181,7 +207,8 @@ class Book:
                 self.y += 15
         pictures = [p for p in self.data["pages"] if p.get("image")]
         if pictures:
-            hero = next((p for p in pictures if p.get("purpose") == "room_render"), pictures[0])
+            rooms = (p for p in pictures if p.get("purpose") == "room_render")
+            hero = pictures[0] if comparison else min(rooms, key=cover_room_priority, default=pictures[0])
             self.y += 20
             available = (self.comparison_index() if comparison else END - 48) - self.y
             if available < 110:

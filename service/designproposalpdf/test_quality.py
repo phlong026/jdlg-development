@@ -40,6 +40,44 @@ class DeliveryChecks(unittest.TestCase):
         self.text = [compact(p.extract_text()) for p in self.pdf.pages]
         return "".join(self.text)
 
+    def test_design_cover_fits_medium_titles_and_balances_long_ones(self):
+        for title, count in (("云岭山居", 1), ("云岭私宅｜新宋式室内设计方案册", 1),
+                             ("江南水岸庭院住宅全屋空间设计方案册", 2),
+                             ("悦山公馆四层联排别墅现代中式住宅室内空间改造与陈设设计方案册", 3)):
+            with self.subTest(title=title):
+                self.publish(dict(valid_snapshot(), title=title))
+                runs = []
+
+                def collect(value, cm, tm, font, size):
+                    if value.strip() and size >= 20:
+                        runs.append((value.strip(), size))
+
+                self.pdf.pages[0].extract_text(visitor_text=collect)
+                self.assertEqual("".join(line for line, _ in runs), title)
+                self.assertEqual(len(runs), count)
+                self.assertTrue(all(30 <= size <= 39 for _, size in runs))
+                if title == "云岭山居":
+                    self.assertEqual(runs[0][1], 39)
+                lengths = [len(line) for line, _ in runs]
+                self.assertLessEqual(max(lengths) - min(lengths), 2)
+
+    def test_design_cover_prefers_public_rooms_and_keeps_stable_fallback(self):
+        for names, chosen in ((("储物间", "公卫", "餐厅", "一层·接待区"), 4),
+                              (("卫生间", "会客厅", "客厅"), 2),
+                              (("主卫", "书房"), 2), (("茶室", "次卧"), 1),
+                              (("储物间", "卫生间"), 1)):
+            with self.subTest(rooms=names):
+                data = valid_snapshot()
+                for i, name in enumerate(names, 1):
+                    self.plan_and_room(i, data)
+                    room = data["pages"][-1]
+                    room["title"] = data["sections"][-1]["title"] = name
+                    path = data["assets"][room["image"]]["path"]
+                    Image.new("RGB", (240 + i, 160), "tan").save(path)
+                self.publish(data)
+                self.assertEqual(self.pdf.pages[0].images[0].image.width, 240 + chosen)
+                self.assertEqual(self.report["images"], len(names) * 2)
+
     def test_all_36_rows_are_readable_and_each_part_has_its_header(self):
         data = valid_snapshot()
         data["sections"][-1]["content"] = materials(36)
