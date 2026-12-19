@@ -891,7 +891,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 		},
 	}
 	registerPublicProjectCollectionHandlers(pub, svc, contentProfiles, contentAccess)
-	registerContentInteractionRoutes(pub, svc, users, codes, makeProjectNoteProfileResolver(users.DB))
+	registerContentInteractionRoutes(pub, svc, users, codes, makeProjectNoteProfileResolver(users.DB), contentAccess)
 	registerTrackingMaterialRoutes(pub, svc, users, codes)
 	registerTrackingMyRoutes(pub, svc, users, codes)
 	registerTrackingMyLeadRoute(pub, svc, customerServiceModel, users, codes)

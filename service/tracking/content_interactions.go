@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,12 +16,17 @@ import (
 
 const (
 	contentCommentKind  = "content_comment"
+	commentLikeKind     = "comment_like"
 	contentLikeKind     = "content_like"
 	contentFavoriteKind = "content_favorite"
 )
 
 type ContentComment struct {
 	ID        string    `json:"comment_id"`
+	ParentID  string    `json:"parent_id"`
+	IsAuthor  bool      `json:"is_author"`
+	Liked     bool      `json:"liked"`
+	LikeCount int       `json:"like_count"`
 	Text      string    `json:"text"`
 	CreatedAt time.Time `json:"created_at"`
 	Mine      bool      `json:"mine"`
@@ -30,6 +34,7 @@ type ContentComment struct {
 }
 
 type ContentInteractions struct {
+	RequiresLogin bool             `json:"-"`
 	LikeCount     int              `json:"like_count"`
 	FavoriteCount int              `json:"favorite_count"`
 	CommentCount  int              `json:"comment_count"`
@@ -47,6 +52,7 @@ type contentReaction struct {
 type storedContentComment struct {
 	ActorID   int64      `json:"actor_id"`
 	Target    string     `json:"target"`
+	ParentID  string     `json:"parent_id,omitempty"`
 	Text      string     `json:"text"`
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 }
@@ -194,10 +200,14 @@ func (s *Service) SetContentFavorite(ctx context.Context, id string, version int
 }
 
 func (s *Service) AddContentComment(ctx context.Context, id string, version int, actor int64, text string) (ContentComment, error) {
-	return s.addContentComment(ctx, s.publishedInteractionResolver(id, version), actor, text)
+	return s.AddContentReply(ctx, id, version, actor, "", text)
 }
 
-func (s *Service) addContentComment(ctx context.Context, resolve contentInteractionResolver, actor int64, text string) (ContentComment, error) {
+func (s *Service) AddContentReply(ctx context.Context, id string, version int, actor int64, parentID, text string) (ContentComment, error) {
+	return s.addContentComment(ctx, s.publishedInteractionResolver(id, version), actor, parentID, text)
+}
+
+func (s *Service) addContentComment(ctx context.Context, resolve contentInteractionResolver, actor int64, parentID, text string) (ContentComment, error) {
 	var out ContentComment
 	if actor <= 0 {
 		return out, fail(401, "未登录")
@@ -206,11 +216,19 @@ func (s *Service) addContentComment(ctx context.Context, resolve contentInteract
 	if count := utf8.RuneCountInString(text); count < 1 || count > 500 {
 		return out, fail(400, "评论需为1至500个字")
 	}
+	resolveReply := func(r Repository) (Content, string, string, error) {
+		content, target, err := resolve(r)
+		if err != nil || parentID == "" {
+			return content, target, "", err
+		}
+		root, err := commentThreadRoot(r, content.Owner, target, parentID)
+		return content, target, root, err
+	}
 	if s.ModerateComment != nil {
 		// Run the network check outside the storage transaction. Resolve the
 		// target again before saving in case its access changed during review.
 		if err := s.readTransaction(ctx, func(r Repository) error {
-			_, _, err := resolve(r)
+			_, _, _, err := resolveReply(r)
 			return err
 		}); err != nil {
 			return out, err
@@ -220,13 +238,13 @@ func (s *Service) addContentComment(ctx context.Context, resolve contentInteract
 		}
 	}
 	err := s.transaction(ctx, func(r Repository) error {
-		content, target, err := resolve(r)
+		content, target, root, err := resolveReply(r)
 		if err != nil {
 			return err
 		}
 		now := s.Now()
-		out = ContentComment{ID: opaque(), Text: text, CreatedAt: now, Mine: true, ActorID: actor}
-		stored := storedContentComment{ActorID: actor, Target: target, Text: text}
+		out = ContentComment{ID: opaque(), ParentID: root, Text: text, CreatedAt: now, Mine: true, ActorID: actor, IsAuthor: actor == content.CreatorID}
+		stored := storedContentComment{ActorID: actor, Target: target, Text: text, ParentID: root}
 		return r.Insert(contentInteractionRecord(contentCommentKind, out.ID, content.Owner, target, actor, now, stored))
 	})
 	return out, err
@@ -240,24 +258,14 @@ func (s *Service) deleteContentComment(ctx context.Context, resolve contentInter
 	if actor <= 0 {
 		return fail(401, "未登录")
 	}
-	if !validID(commentID) {
-		return fail(404, "评论不存在")
-	}
 	return s.transaction(ctx, func(r Repository) error {
 		content, target, err := resolve(r)
 		if err != nil {
 			return err
 		}
-		row, err := r.Get(contentCommentKind, commentID)
-		if errors.Is(err, ErrNotFound) {
-			return fail(404, "评论不存在")
-		}
+		row, comment, err := readContentComment(r, content.Owner, target, commentID)
 		if err != nil {
 			return err
-		}
-		var comment storedContentComment
-		if json.Unmarshal(row.Payload, &comment) != nil || !validStoredContentComment(row, comment, content.Owner, target) {
-			return fail(404, "评论不存在")
 		}
 		if comment.ActorID != actor {
 			return fail(403, "只能删除自己的评论")
@@ -306,6 +314,12 @@ func (s *Service) contentInteractions(ctx context.Context, resolve contentIntera
 		if err != nil {
 			return err
 		}
+		// Carry the same stored origin used by the reader out of this snapshot.
+		// Guests must not scan protected comments or their reaction records.
+		out.RequiresLogin = ContentRequiresLogin(content)
+		if out.RequiresLogin && actor <= 0 {
+			return fail(401, "未登录")
+		}
 		likes, err := scopedRecords(r, contentLikeKind, RecordQuery{Content: target})
 		if err != nil {
 			return err
@@ -326,63 +340,17 @@ func (s *Service) contentInteractions(ctx context.Context, resolve contentIntera
 		if err != nil {
 			return err
 		}
-		sort.Slice(rows, func(i, j int) bool {
-			if rows[i].At.Equal(rows[j].At) {
-				return rows[i].ID > rows[j].ID
-			}
-			return rows[i].At.After(rows[j].At)
-		})
-		start := 0
-		if cursor != "" {
-			start = -1
-			for i := range rows {
-				if rows[i].ID == cursor {
-					start = i + 1
-					break
-				}
-			}
-			if start < 0 {
-				return fail(400, "分页标识无效")
-			}
+		if err := out.pageComments(rows, content, target, actor, cursor, limit); err != nil {
+			return err
 		}
-		visible := make([]ContentComment, 0, len(rows))
-		for _, row := range rows {
-			var stored storedContentComment
-			if json.Unmarshal(row.Payload, &stored) != nil || !validStoredContentComment(row, stored, content.Owner, target) {
-				return ErrUnavailable
-			}
-			if stored.DeletedAt != nil {
-				continue
-			}
-			visible = append(visible, ContentComment{ID: row.ID, Text: stored.Text, CreatedAt: row.At, Mine: actor > 0 && stored.ActorID == actor, ActorID: stored.ActorID})
-		}
-		out.CommentCount = len(visible)
-		if start > len(rows) {
-			start = len(rows)
-		}
-		page := make([]ContentComment, 0, limit)
-		for _, row := range rows[start:] {
-			var stored storedContentComment
-			if json.Unmarshal(row.Payload, &stored) != nil || !validStoredContentComment(row, stored, content.Owner, target) {
-				return ErrUnavailable
-			}
-			if stored.DeletedAt != nil {
-				continue
-			}
-			if len(page) == limit {
-				out.NextCursor = page[len(page)-1].ID
-				break
-			}
-			page = append(page, ContentComment{ID: row.ID, Text: stored.Text, CreatedAt: row.At, Mine: actor > 0 && stored.ActorID == actor, ActorID: stored.ActorID})
-		}
-		out.Comments = page
-		return nil
+		return loadCommentLikes(r, out.Comments, content.Owner, target, actor)
 	})
 	return out, err
 }
 
 func validStoredContentComment(row Record, stored storedContentComment, owner, target string) bool {
 	count := utf8.RuneCountInString(stored.Text)
-	return stored.ActorID > 0 && stored.Target == target && count >= 1 && count <= 500 && stored.Text == strings.TrimSpace(stored.Text) &&
+	return (stored.ParentID == "" || validID(stored.ParentID) && stored.ParentID != row.ID) &&
+		stored.ActorID > 0 && stored.Target == target && count >= 1 && count <= 500 && stored.Text == strings.TrimSpace(stored.Text) &&
 		row.Kind == contentCommentKind && row.Content == target && row.Owner == owner && row.Visitor == "u:"+strconv.FormatInt(stored.ActorID, 10) && validID(row.ID)
 }

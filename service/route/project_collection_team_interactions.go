@@ -4,7 +4,6 @@ import (
 	"context"
 	"log"
 	"strconv"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"service/tracking"
@@ -14,7 +13,7 @@ func registerTeamNoteInteractionHandlers(collections *gin.RouterGroup, svc *trac
 	h := contentInteractionHandler{service: svc, profiles: profiles}
 	base := collections.Group("/:id/team/folders/:folder/items/:content/versions/:version/interactions", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), interactionRequestTimeout(c))
 		defer cancel()
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
@@ -44,7 +43,7 @@ func registerTeamNoteInteractionHandlers(collections *gin.RouterGroup, svc *trac
 		if !trackingBind(c, &input) {
 			return
 		}
-		comment, err := svc.AddTeamNoteComment(c.Request.Context(), reader, ref, input.Text)
+		comment, err := svc.AddTeamNoteReply(c.Request.Context(), reader, ref, input.ParentID, input.Text)
 		h.presentComment(c, comment, err)
 	}))
 	base.DELETE("/comments/:comment_id", handle(func(c *gin.Context, reader tracking.Scope, ref tracking.TeamCollectionNoteRef) {
@@ -63,4 +62,12 @@ func registerTeamNoteInteractionHandlers(collections *gin.RouterGroup, svc *trac
 	}
 	base.POST("/like", reaction(svc.SetTeamNoteLike))
 	base.POST("/favorite", reaction(svc.SetTeamNoteFavorite))
+	base.POST("/comments/:comment_id/like", handle(func(c *gin.Context, reader tracking.Scope, ref tracking.TeamCollectionNoteRef) {
+		active, ok := bindContentReaction(c)
+		if !ok {
+			return
+		}
+		count, err := svc.SetTeamNoteCommentLike(c.Request.Context(), reader, ref, c.Param("comment_id"), active)
+		trackingResponse(c, gin.H{"active": active, "count": count}, err)
+	}))
 }

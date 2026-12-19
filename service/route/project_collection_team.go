@@ -126,11 +126,10 @@ func registerProjectCollectionTeamHandlers(collections *gin.RouterGroup, svc *tr
 			return
 		}
 		out, err := svc.TeamProjectCollectionItemContent(c.Request.Context(), scope(c), c.Param("id"), c.Param("folder"), c.Param("content"), version)
-		if err != nil {
-			trackingResponse(c, nil, err)
-			return
+		if err == nil {
+			out, err = presentContentAuthor(c.Request.Context(), out, profiles)
 		}
-		miniprogramArticleLayoutResponse(c, out, nil)
+		miniprogramArticleLayoutResponse(c, out, err)
 	})
 	collections.GET("/:id/team/folders/:folder/items/:content/versions/:version/cover", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")

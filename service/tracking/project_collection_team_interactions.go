@@ -39,7 +39,15 @@ func (s *Service) SetTeamNoteFavorite(ctx context.Context, scope Scope, ref Team
 }
 
 func (s *Service) AddTeamNoteComment(ctx context.Context, scope Scope, ref TeamCollectionNoteRef, text string) (ContentComment, error) {
-	return s.addContentComment(ctx, s.teamInteractionResolver(ctx, scope, ref), scope.Actor, text)
+	return s.AddTeamNoteReply(ctx, scope, ref, "", text)
+}
+
+func (s *Service) AddTeamNoteReply(ctx context.Context, scope Scope, ref TeamCollectionNoteRef, parentID, text string) (ContentComment, error) {
+	return s.addContentComment(ctx, s.teamInteractionResolver(ctx, scope, ref), scope.Actor, parentID, text)
+}
+
+func (s *Service) SetTeamNoteCommentLike(ctx context.Context, scope Scope, ref TeamCollectionNoteRef, commentID string, active bool) (int, error) {
+	return s.setCommentLike(ctx, s.teamInteractionResolver(ctx, scope, ref), scope.Actor, commentID, active)
 }
 
 func (s *Service) DeleteTeamNoteComment(ctx context.Context, scope Scope, ref TeamCollectionNoteRef, commentID string) error {
