@@ -5,16 +5,30 @@ const phase3 = require('../../utils/phase3-api');
 const statusText = status => ({ queued: '等待处理', submitting: '提交中', submitted: '已受理', running: '生成中', processing: '生成中', partial_success: '部分完成', completed: '已完成', failed: '失败', uncertain: '待核对', cancelled: '已取消' }[status] || '状态待确认');
 const modeText = mode => ({ text: '文生视频', first_frame: '首帧图生', first_last_frame: '首尾帧', reference: '参考生成' }[mode] || '视频创作');
 
+const pad = value => String(value).padStart(2, '0');
+const durationText = value => {
+  const seconds = Math.floor(Number(value));
+  return Number.isFinite(seconds) && seconds > 0 ? pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60) : '';
+};
+const timeText = value => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const time = pad(date.getHours()) + ':' + pad(date.getMinutes());
+  return date.toDateString() === new Date().toDateString() ? '今天 ' + time : (date.getMonth() + 1) + '月' + date.getDate() + '日 ' + time;
+};
+
 Page({
-  data: { loading: true, error: '', batch: null, snapshot: {}, results: [], statusLabel: '', previewURL: '', adoptingResultID: '', cancelling: false, noteAdoptionOpen: false, adoptionStep: 'project', adoptionProjects: [], adoptionNotes: [], adoptionPositions: [], adoptionPosition: 0, adoptionCursor: '', adoptionLoading: false, adoptionError: '', adoptionProject: null, adoptionTarget: null, adoptionPending: false },
-  onLoad(options) { this._sessionEpoch = (this._sessionEpoch || 0) + 1; this._unloaded = false; this.id = options.batch_id; this.resultID = options.result_id || ''; this._token = String(wx.getStorageSync('token') || ''); this._visible = true; this.setData({ cancelling: false, adoptingResultID: '', previewURL: '' }); this.load(); },
+  data: { loading: true, error: '', batch: null, snapshot: {}, frames: [], createdLabel: '', results: [], statusLabel: '', players: [], loadingPreviewID: '', previewError: null, adoptingResultID: '', cancelling: false, noteAdoptionOpen: false, adoptionStep: 'project', adoptionProjects: [], adoptionNotes: [], adoptionPositions: [], adoptionPosition: 0, adoptionCursor: '', adoptionLoading: false, adoptionError: '', adoptionProject: null, adoptionTarget: null, adoptionPending: false },
+  onLoad(options) { this._sessionEpoch = (this._sessionEpoch || 0) + 1; this._unloaded = false; this._frameHydration = null; this._playbackAttempt = null; this.id = options.batch_id; this.resultID = options.result_id || ''; this._token = String(wx.getStorageSync('token') || ''); this._visible = true; this.setData({ cancelling: false, adoptingResultID: '', players: [], loadingPreviewID: '', previewError: null }); this.load(); },
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._token) {
       this._videoShareSheet = null;
+      this._frameHydration = null;
       this.stopPolling(); this.abortDownload(); this.closeNoteAdoption(); this.closeVideoPreview(); this._contentAdoptionAttempt = null;
       this._token = token; this._epoch = (this._epoch || 0) + 1; this._visible = true;
-      this.setData({ batch: null, snapshot: {}, results: [], loading: !!token, error: token ? '' : '请先登录', adoptingResultID: '', cancelling: false });
+      this.setData({ batch: null, snapshot: {}, frames: [], createdLabel: '', results: [], loading: !!token, error: token ? '' : '请先登录', adoptingResultID: '', cancelling: false });
       if (token) return this.load();
       return;
     }
@@ -44,28 +58,88 @@ Page({
     const epoch = this._epoch = (this._epoch || 0) + 1;
     if (!this.id) { this.setData({ loading: false, error: '任务标识无效' }); return; }
     const quiet = silent === true;
-    this.setData(quiet ? { error: '' } : { loading: true, error: '' });
+    this.setData(quiet ? { error: '' } : { loading: !this.data.batch, error: '' });
     try {
       const batch = await api.getBatch(this.id);
       if (!this.current(epoch)) return;
       this._pollFailures = 0;
-      const snapshot = Object.assign({}, batch.snapshot || {}, { mode_label: modeText((batch.snapshot || {}).mode) });
+      const input = batch.snapshot || {};
+      const snapshot = Object.assign({}, input, {
+        mode_label: modeText(input.mode || batch.mode),
+        resolution: String(input.resolution || '').toUpperCase(),
+      });
       const outputs = this.resultID ? (batch.results || []).filter(item => item.result_id === this.resultID) : batch.results || [];
       if (this.resultID && !outputs.length) {
-        this.setData({ loading: false, batch: null, results: [], error: '所选成片已不可用，请返回创作记录' });
+        this.closeVideoPreview();
+        this._frameHydration = null;
+        this.setData({ loading: false, batch: null, frames: [], results: [], error: '所选成片已不可用，请返回创作记录' });
         return;
       }
       const results = outputs.map(item => {
         const status = item.status === 'succeeded' ? 'completed' : item.status;
         const previous = this.data.results.find(row => row.result_id === item.result_id);
         return Object.assign({}, item, {
-          status, status_label: statusText(status), playback_url: previous && previous.playback_url || '',
+          status, status_label: statusText(status), duration_label: durationText(item.output_seconds), playback_url: previous && previous.playback_url || '',
           retained: !!item.stable_media_id || ['retained', 'ready', 'completed'].includes(item.retention_status),
         });
       });
-      this.setData({ loading: false, batch: Object.assign({}, batch, { charge: batch.charge || {} }), snapshot, results, statusLabel: statusText(batch.status) });
-    } catch (error) { if (this.current(epoch)) { this._pollFailures = Math.min(4, (this._pollFailures || 0) + 1); this.setData({ loading: false, error: error.message || '任务加载失败' }); } }
+      const previewResultID = this._playbackAttempt?.resultID || this.data.players[0]?.resultID;
+      if (previewResultID && !results.some(item => item.result_id === previewResultID && item.status === 'completed')) this.closeVideoPreview();
+      this.setData({ loading: false, batch: Object.assign({}, batch, { charge: batch.charge || {} }), snapshot, results, createdLabel: timeText(batch.created_at), statusLabel: statusText(batch.status) });
+      void this.loadFrames(snapshot, !quiet);
+    } catch (error) {
+      if (!this.current(epoch)) return;
+      const message = error.message || '任务加载失败';
+      if ([401, 403, 404].includes(Number(error.statusCode))) {
+        this._frameHydration = null;
+        this.closeVideoPreview();
+        this.abortDownload();
+        this.closeNoteAdoption();
+        this.setData({ loading: false, batch: null, snapshot: {}, frames: [], createdLabel: '', results: [], statusLabel: '', error: message });
+        return;
+      }
+      this._pollFailures = Math.min(4, (this._pollFailures || 0) + 1);
+      this.setData({ loading: false, error: message });
+    }
     if (this.current(epoch)) this.schedulePoll();
+  },
+  async loadFrames(snapshot, refresh) {
+    const frames = [
+      { id: 'first', label: '首帧图片', mediaID: snapshot.first_frame_media_id },
+      { id: 'last', label: '尾帧图片', mediaID: snapshot.last_frame_media_id },
+    ].filter(frame => frame.mediaID);
+    const key = JSON.stringify([this.id, snapshot.first_frame_media_id, snapshot.last_frame_media_id]);
+    const now = Date.now();
+    // Input images use ten-minute signed URLs. Task polling reuses the page's current preview.
+    const sameFrames = this._frameHydration?.key === key;
+    if (!refresh && sameFrames && this._frameHydration.expiresAt > now) return;
+    const pending = this._frameHydration = { key, expiresAt: now + 8 * 60 * 1000 };
+    const session = this.session();
+    if (!sameFrames) this.setData({ frames: frames.map(({ id, label }) => ({ id, label, url: '' })) });
+    const requests = new Map();
+    const resolved = await Promise.all(frames.map(async frame => {
+      try {
+        if (!requests.has(frame.mediaID)) requests.set(frame.mediaID, api.getMedia(frame.mediaID));
+        const media = await requests.get(frame.mediaID);
+        const url = String(media?.preview_url || media?.url || '');
+        const kind = media?.media_type || media?.kind;
+        return { id: frame.id, label: frame.label, url: kind === 'image' ? (url.startsWith('/') ? api.ORIGIN + url : url) : '' };
+      } catch (error) {
+        if (this._frameHydration === pending && this.ownsSession(session)) {
+          console.warn('[AI 视频] 任务图片读取失败', frame.id, error?.statusCode || '');
+        }
+        return { id: frame.id, label: frame.label, url: '' };
+      }
+    }));
+    if (this._frameHydration === pending && this.ownsSession(session)) this.setData({ frames: resolved });
+  },
+  onFrameImageError(event) {
+    const { index, url } = event.currentTarget.dataset;
+    const frame = this.data.frames[index];
+    if (!frame || frame.url !== url) return;
+    const frames = this.data.frames.slice();
+    frames[index] = Object.assign({}, frame, { url: '' });
+    this.setData({ frames });
   },
   async cancelQueued() {
     if (this.data.cancelling || !(this.data.batch || {}).can_cancel) return;
@@ -78,32 +152,52 @@ Page({
     finally { if (this.ownsSession(session)) this.setData({ cancelling: false }); }
   },
   async play(event) {
+    const item = this.data.results[Number(event.currentTarget.dataset.index)];
+    if (item?.status !== 'completed' || !item.result_id || this._visible === false || !this.current()) return;
+    const resultID = item.result_id;
+    if (resultID === this._playbackAttempt?.resultID || resultID === this.data.players[0]?.resultID) return;
     const session = this.session();
-    const item = this.data.results[Number(event.currentTarget.dataset.index)], resultID = item && item.result_id;
-    if (!resultID || this._visible === false || !this.current()) return;
-    const attempt = this._playbackAttempt = {};
+    const key = this._playerKey = (this._playerKey || 0) + 1;
+    const attempt = this._playbackAttempt = { resultID };
+    const ownsAttempt = () => this.ownsSession(session) && this._playbackAttempt === attempt && this._visible !== false;
+    this.pauseActiveVideo();
+    this.setData({ players: [], loadingPreviewID: resultID, previewError: null });
     try {
       const value = await api.playback(resultID);
-      if (!this.ownsSession(session) || this._playbackAttempt !== attempt) return;
-      const results = this.data.results.slice(), index = results.findIndex(row => row.result_id === resultID);
+      if (!ownsAttempt()) return;
+      const results = this.data.results.slice();
+      const index = results.findIndex(row => row.result_id === resultID && row.status === 'completed');
       if (index < 0) return;
-      const url = String(value.url || value.playback_url || '');
+      const url = String(value?.url || value?.playback_url || '');
       if (!url) throw new Error('暂未取得播放地址，请重试');
-      const previewURL = url.startsWith('/') ? api.ORIGIN + url : url;
-      results[index] = Object.assign({}, results[index], { playback_url: previewURL });
-      this.setData({ results, previewURL, error: '' });
+      const src = url.startsWith('/') ? api.ORIGIN + url : url;
+      results[index] = Object.assign({}, results[index], { playback_url: src });
+      this.setData({ results, players: [{ key, resultID, src }] });
     } catch (error) {
-      if (this.ownsSession(session) && this._playbackAttempt === attempt) this.setData({ error: error.message || '播放地址获取失败' });
+      if (ownsAttempt()) this.setData({ previewError: { resultID, message: error.message || '播放地址获取失败' } });
+    } finally {
+      if (ownsAttempt()) {
+        this._playbackAttempt = null;
+        this.setData({ loadingPreviewID: '' });
+      }
     }
+  },
+  pauseActiveVideo() {
+    const player = this.data.players[0];
+    if (player && typeof wx.createVideoContext === 'function') wx.createVideoContext('studio-detail-video-' + player.key)?.pause();
   },
   closeVideoPreview() {
     this._playbackAttempt = null;
-    if (this.data.previewURL) this.setData({ previewURL: '' });
+    this.pauseActiveVideo();
+    if (this.data.players.length || this.data.loadingPreviewID || this.data.previewError) {
+      this.setData({ players: [], loadingPreviewID: '', previewError: null });
+    }
   },
-  onVideoPreviewError() {
-    if (!this.data.previewURL || !this.current() || this._visible === false) return;
+  onVideoPreviewError(event) {
+    const player = this.data.players[0];
+    if (!player || !this.current() || this._visible === false || String(player.key) !== String(event.currentTarget.dataset.playerKey)) return;
     this.closeVideoPreview();
-    this.setData({ error: '视频播放失败，请重新打开预览' });
+    this.setData({ previewError: { resultID: player.resultID, message: '视频播放失败，请重新播放' } });
   },
   download(event) {
     const item = this.data.results[Number(event.currentTarget.dataset.index)];

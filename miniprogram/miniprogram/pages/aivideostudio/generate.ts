@@ -565,6 +565,7 @@ Page({
     this.pauseReferenceVideos();
     const url = String(item.media_url || item.url || '');
     if (!url || typeof wx.createInnerAudioContext !== 'function') { this.setData({ audioPreviewError: '音频暂时无法试听' }); return; }
+    if (this.data.inlinePreviewVisible) this.selectComponent?.('#studio-inline-result')?.closeVideoPreview();
     const player = wx.createInnerAudioContext();
     this._audioPlayer = player;
     this._audioMediaID = id;
@@ -997,7 +998,18 @@ Page({
   },
 
   ignoreLibraryTap() {},
-  openRecords() { this.stopAudioPreview(true); this.openLibrary('drafts'); },
+  openRecords() {
+    this.stopAudioPreview(true);
+    const session = this.session();
+    const draftID = this.data.draft_id;
+    const route = '/pages/aivideostudio/records';
+    wx.navigateTo({
+      url: draftID ? route + '?return_draft_id=' + encodeURIComponent(draftID) : route,
+      fail: () => {
+        if (this.ownsSession(session)) this.openLibrary('batches');
+      },
+    });
+  },
   openPrompts() { this.openLibrary('prompts'); },
   openLibrary(tab) {
     this._libraryPage = 0;

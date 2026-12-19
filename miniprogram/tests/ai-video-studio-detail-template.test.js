@@ -30,16 +30,36 @@ function fixture(t) {
   }));
 }
 
-test('原生详情先渲染生成画布，再渲染任务设置与真实费用', t => {
+test('原生详情先显示成片，再显示生成参数和真实费用，完成后可直接保存', t => {
   const render = fixture(t);
   if (!render) return;
-  const page = render({ results: [{ result_id: 'done-1', status: 'completed', status_label: '已完成' }] });
-  assert.ok(page.indexOf('生成结果') >= 0 && page.indexOf('生成结果') < page.indexOf('任务信息'));
-  for (const text of ['庭院漫游', '播放视频', '任务信息', 'test-batch-27', '首帧图生', '预计费用', '14 灵石', '已结算', '已退回', '走过水景']) {
-    assert.ok(page.includes(text), text);
+  const page = render({
+    snapshot: { ...snapshot, ratio: '16:9' },
+    frames: [
+      { id: 'first', label: '首帧图片', url: 'https://example.test/first.jpg' },
+      { id: 'last', label: '尾帧图片', url: 'https://example.test/last.jpg' },
+    ],
+    results: [{ result_id: 'done-1', status: 'completed', status_label: '已完成', duration_label: '00:05', poster_url: 'https://example.test/poster.jpg' }],
+  });
+  assert.ok(page.indexOf('poster.jpg') >= 0 && page.indexOf('poster.jpg') < page.indexOf('生成参数'));
+  for (const value of ['庭院漫游', '00:05', '任务信息', 'test-batch-27', '首帧图生', '16:9', '预计费用', '14 灵石', '已结算', '已退回', '走过水景', 'first.jpg', 'last.jpg']) {
+    assert.ok(page.includes(value), value);
   }
-  assert.doesNotMatch(page, /保存相册|用于内容创作|fullscreen-video/);
+  assert.doesNotMatch(page, /首帧参考|用于内容创作|fullscreen-video/);
   assert.match(page, /"bindtap":"openVideoShare"/);
+  assert.match(page, /"bindtap":"download"/);
+});
+
+test('缺少成片封面时明确标注首帧参考，文生视频仍可播放', t => {
+  const render = fixture(t);
+  if (!render) return;
+  const results = [{ result_id: 'done-1', status: 'completed' }];
+  const withFrame = render({ results, frames: [{ id: 'first', label: '首帧图片', url: 'https://example.test/first.jpg' }] });
+  assert.match(withFrame, /首帧参考/);
+  const withoutFrame = render({ results });
+  assert.match(withoutFrame, /"bindtap":"play"/);
+  assert.match(withoutFrame, /播放视频/);
+  assert.doesNotMatch(withoutFrame, /首帧参考/);
 });
 
 test('原生详情区分排队和失败，不把缺失成片写成成功', t => {
@@ -55,16 +75,24 @@ test('原生详情区分排队和失败，不把缺失成片写成成功', t => 
   assert.doesNotMatch(failed, /等待生成结果|取消排队任务|播放视频|undefined 灵石/);
 });
 
-test('详情保留真实视频的回看、采用和全屏入口，登录前不渲染私有任务', t => {
+test('详情仅在选中的结果原位播放，仍显示采用和下载，登录前不渲染私有任务', t => {
   const render = fixture(t);
   if (!render) return;
   const state = {
-    previewURL: 'https://example.test/signed.mp4',
-    results: [{ result_id: 'done-1', status: 'completed', retained: true, status_label: '已完成', playback_url: 'https://example.test/signed.mp4' }],
+    players: [{ key: 2, resultID: 'done-2', src: 'https://example.test/signed.mp4' }],
+    results: [
+      { result_id: 'done-1', status: 'completed', retained: true },
+      { result_id: 'done-2', status: 'completed', retained: true },
+    ],
     noteAdoptionOpen: true, adoptionStep: 'project', adoptionProjects: [{ project_id: 'p1', name: '测试院落项目' }],
   };
   const page = render(state);
-  for (const text of ['fullscreen-video', 'signed.mp4', '保存相册', '用于内容创作', '插入项目笔记', '测试院落项目']) assert.ok(page.includes(text), text);
-  assert.doesNotMatch(page, /wx-video|保存到创作素材/);
+  for (const text of ['wx-video', 'signed.mp4', '返回封面', '保存相册', '用于内容创作', '插入项目笔记', '测试院落项目']) assert.ok(page.includes(text), text);
+  assert.equal((page.match(/"tag":"wx-video"/g) || []).length, 1);
+  assert.match(page, /"showFullscreenBtn":true/);
+  assert.match(page, /"autoplay":true,"controls":true/);
+  assert.match(page, /"objectFit":"contain"/);
+  assert.ok(page.indexOf('第 2 条视频') < page.indexOf('signed.mp4') && page.indexOf('signed.mp4') < page.indexOf('生成参数'));
+  assert.doesNotMatch(page, /fullscreen-video|"bindtap":"retain"/);
   assert.doesNotMatch(render({ ...state, __profileAccessMounted: false }), /庭院漫游|signed.mp4/);
 });

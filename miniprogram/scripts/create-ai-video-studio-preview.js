@@ -63,6 +63,8 @@ function copyStudioPages() {
     if (!entry.isFile() || !allowedPageExtensions.has(path.extname(entry.name))) continue;
     copyFile(path.join(pageSource, entry.name), path.join(pageOutput, entry.name));
   }
+  const cover = path.join('assets', 'creation-cover.jpg');
+  copyFile(path.join(pageSource, cover), path.join(pageOutput, cover));
   for (const component of ['material-sheet', 'inline-result', 'fullscreen-video']) {
     const relativeDirectory = path.join('components', component);
     for (const extension of allowedPageExtensions) {
@@ -123,14 +125,16 @@ function writeAPIStub() {
   const audioURL = mediaOrigin ? mediaOrigin + '/assets/fixtures/tone-preview-5s.mp3' : '/assets/fixtures/tone-preview-5s.mp3';
   const stub = `'use strict';
 
-const OFFLINE_ERROR = '离线UI验收禁止提交生成任务，不会调用供应商或扣费';
 const rules = require('./ai-video-studio');
 const image = '/assets/welcome/courtyard.jpg';
+const cover = '/pages/aivideostudio/assets/creation-cover.jpg';
+const origin = ${JSON.stringify(mediaOrigin)};
 const video = ${JSON.stringify(videoURL)};
 const audio = ${JSON.stringify(audioURL)};
 let revision = 7;
 const savedDrafts = new Map();
 const polishTasks = new Map();
+const submittedBatches = new Map();
 
 function capabilities() {
   return Promise.resolve({
@@ -141,7 +145,7 @@ function capabilities() {
     modes: ['text', 'first_frame', 'first_last_frame', 'reference'].map(code => ({ code, enabled: true })),
     ratios: ['16:9', '9:16', '1:1', 'adaptive'],
     resolutions: ['768p', '2k'],
-    durations_by_resolution: { '768p': Array.from({ length: 27 }, (_, index) => index + 4), '2k': Array.from({ length: 12 }, (_, index) => index + 4) },
+    durations_by_resolution: { '768p': Array.from({ length: 12 }, (_, index) => index + 4), '2k': Array.from({ length: 12 }, (_, index) => index + 4) },
     quantity_max: 1,
     reference_limits: { image_max: 8, video_max: 3, audio_max: 3, total_max: 12, media_duration_min: 2, media_duration_max: 15, video_total_duration_max: 15, audio_total_duration_max: 15 },
   });
@@ -149,18 +153,17 @@ function capabilities() {
 
 function frameDraft() {
   return {
-    draft_id: 'frame-preview', revision: 7, name: '庭院漫游', mode: 'first_frame',
-    prompt: '清晨的现代庭院，镜头从水景缓慢推进到客厅落地窗，柔和自然光。',
+    draft_id: 'frame-preview', revision: 7, updated_at: sampleTime(0, 9, 40), name: '庭院光影', mode: 'first_last_frame',
+    prompt: '镜头沿石径缓慢推进，穿过庭院，午后的光落在浅色石墙上。',
     reference_prompt: '参考图1控制庭院材质与暖色光线。',
-    first_frame_media_id: 'fixture-courtyard-image', last_frame_media_id: '',
-    first_frame: { media_id: 'fixture-courtyard-image', media_type: 'image', name: '庭院首帧', width: 1200, height: 800, preview_url: image, url: image },
-    last_frame: {}, references: [], ratio: 'adaptive', resolution: '768p', duration: 5, quantity: 1,
+    first_frame_media_id: 'fixture-courtyard-image', last_frame_media_id: 'fixture-reference-image',
+    first_frame: fixtureMedia()[0], last_frame: fixtureMedia()[1], references: [], ratio: '16:9', resolution: '768p', duration: 5, quantity: 1,
   };
 }
 
 function referenceDraft() {
   return {
-    draft_id: 'reference-preview', revision: 7, name: '庭院漫游', mode: 'reference',
+    draft_id: 'reference-preview', revision: 7, updated_at: sampleTime(1, 16, 30), name: '庭院漫游', mode: 'reference',
     prompt: '庭院空间由近及远展开，保持自然、克制的镜头运动。',
     reference_prompt: '图片1控制建筑与庭院风格；视频1参考镜头推进节奏；音频1参考舒缓节拍。',
     first_frame_media_id: '', last_frame_media_id: '', first_frame: {}, last_frame: {}, ratio: '16:9', resolution: '768p', duration: 5, quantity: 1,
@@ -174,7 +177,7 @@ function referenceDraft() {
 
 function fixtureMedia() {
   return [
-    { media_id: 'fixture-courtyard-image', media_type: 'image', mime_type: 'image/jpeg', name: '庭院首帧', width: 1200, height: 800, preview_url: image, url: image },
+    { media_id: 'fixture-courtyard-image', media_type: 'image', mime_type: 'image/jpeg', name: '庭院首帧', width: 960, height: 384, preview_url: cover, url: cover },
     { media_id: 'fixture-reference-image', media_type: 'image', mime_type: 'image/jpeg', name: '庭院参考图', width: 1200, height: 800, preview_url: image, url: image },
     { media_id: 'fixture-reference-video', media_type: 'video', mime_type: 'video/mp4', name: '庭院推进参考', duration_seconds: 5, width: 960, height: 640, poster: image, poster_url: image, preview_url: image, url: video },
     { media_id: 'fixture-reference-audio', media_type: 'audio', mime_type: 'audio/mpeg', name: '舒缓节奏参考', duration_seconds: 5, url: audio },
@@ -182,7 +185,7 @@ function fixtureMedia() {
 }
 
 function getDraft(id) {
-  const draft = id === 'reference-preview' ? referenceDraft() : frameDraft();
+  const draft = savedDrafts.get(id) || (id === 'reference-preview' ? referenceDraft() : frameDraft());
   savedDrafts.set(draft.draft_id, draft);
   return Promise.resolve(draft);
 }
@@ -226,22 +229,66 @@ function createPolishFixture() {
 function pendingPolish() { return null; }
 function getPolishSubmission() { return Promise.resolve(createPolishFixture()); }
 function cancelPolishTask() { return Promise.resolve({ cancelled: true }); }
-function createBatch() { return Promise.reject(Object.assign(new Error(OFFLINE_ERROR), { statusCode: 503, offlineFixture: true })); }
-function idempotencyKey() { return 'offline-preview-never-submitted'; }
+function createBatch(input) {
+  const snapshot = savedDrafts.get(input.draft_id);
+  if (!snapshot) return Promise.reject(Object.assign(new Error('离线草稿不存在'), { statusCode: 404 }));
+  const batch_id = 'offline-submission-' + submittedBatches.size;
+  const batch = { batch_id, draft_id: input.draft_id, name: snapshot.name || '离线视频', mode: snapshot.mode,
+    status: 'processing', created_at: new Date().toISOString(), snapshot, readyAt: Date.now() + 2500 };
+  submittedBatches.set(batch_id, batch);
+  return Promise.resolve({ batch_id, draft_id: input.draft_id });
+}
+function idempotencyKey() { return 'offline-preview-' + submittedBatches.size; }
+function pendingSubmission() { return null; }
 function listMedia(input) { const items = fixtureMedia().filter(item => !input || !input.media_type || item.media_type === input.media_type); return Promise.resolve({ items, total: items.length }); }
 function listPrompts() { return Promise.resolve({ items: [{ prompt_id: 'prompt-demo', name: '庭院运镜', prompt: '镜头缓慢推进，保留庭院结构与自然光线。', revision: 1 }], total: 1 }); }
-function listDrafts() { return Promise.resolve({ items: [frameDraft(), referenceDraft()], total: 2 }); }
-function listBatches() { return Promise.resolve({ items: [{ batch_id: 'offline-batch', name: '庭院漫游', mode: 'first_frame', status: 'completed', created_at: '2026-11-17T10:30:00+08:00' }], total: 1 }); }
-function getBatch() { return Promise.resolve({ batch_id: 'offline-batch', name: '庭院漫游', status: 'completed', snapshot: frameDraft(), charge: { quoted_stones: 36, settled_stones: 36, released_stones: 0 }, results: [{ result_id: 'offline-result', status: 'completed', playback_url: video }], can_cancel: false }); }
-function playback() { return Promise.resolve({ url: video }); }
+function sampleTime(daysAgo, hours, minutes) {
+  const date = new Date();
+  date.setDate(date.getDate() - daysAgo);
+  date.setHours(hours, minutes, 0, 0);
+  return date.toISOString();
+}
+const examples = [
+  { batch_id: 'offline-batch', name: '庭院光影', mode: 'first_last_frame', status: 'completed', created_at: sampleTime(0, 10, 24), poster_url: cover },
+  { batch_id: 'offline-running', name: '沿石径入户', mode: 'reference', status: 'processing', created_at: sampleTime(0, 10, 18) },
+  { batch_id: 'offline-guesthouse', name: '山间民宿', mode: 'text', status: 'completed', created_at: sampleTime(1, 17, 35), poster_url: image },
+  { batch_id: 'offline-failed', name: '雨后庭院', mode: 'first_frame', status: 'failed', created_at: sampleTime(1, 16, 6) },
+];
+function paginate(items, { page = 1, page_size = 20 } = {}) {
+  return { items: items.slice((page - 1) * page_size, page * page_size), total: items.length, has_more: page * page_size < items.length };
+}
+function listDrafts(query) {
+  const drafts = [frameDraft(), referenceDraft(), ...savedDrafts.values()];
+  return Promise.resolve(paginate(Array.from(new Map(drafts.map(draft => [draft.draft_id, draft])).values()), query));
+}
+function statusOf(batch) {
+  return batch.readyAt && batch.readyAt <= Date.now() ? 'completed' : batch.status;
+}
+function listBatches(query) {
+  const submitted = Array.from(submittedBatches.values()).reverse().map(batch => ({ ...batch, status: statusOf(batch) }));
+  return Promise.resolve(paginate([...submitted, ...examples], query));
+}
+function getBatch(id) {
+  const batch = submittedBatches.get(id) || examples.find(item => item.batch_id === id);
+  if (!batch) return Promise.reject(Object.assign(new Error('离线任务不存在'), { statusCode: 404 }));
+  const status = statusOf(batch);
+  const snapshot = batch.snapshot || (batch.mode === 'reference' ? referenceDraft() : frameDraft());
+  const result = { result_id: 'result-' + id, status, error_message: status === 'failed' ? '离线样例任务失败' : '' };
+  if (status === 'completed') Object.assign(result, { playback_url: video, poster_url: batch.poster_url || cover, output_seconds: 5 });
+  const cost = Number(snapshot.duration || 5) * 10;
+  return Promise.resolve({ ...batch, status, snapshot: { ...snapshot, name: batch.name, mode: batch.mode }, charge: { quoted_stones: cost, settled_stones: status === 'completed' ? cost : 0, released_stones: 0 }, results: [result], can_cancel: false });
+}
+function playback() { return Promise.resolve({ url: '/assets/fixtures/courtyard-preview-5s.mp4' }); }
 
-module.exports = { ORIGIN: '', capabilities, getDraft, createDraft, updateDraft, getMedia, quote, createBatch, idempotencyKey, listMedia, listPrompts, listDrafts, listBatches, getBatch, playback, polishCapabilities, polishQuote, createPolishTask, getPolishTask, pendingPolish, getPolishSubmission, cancelPolishTask, OFFLINE_ERROR };
+module.exports = { ORIGIN: origin, capabilities, getDraft, createDraft, updateDraft, getMedia, quote, createBatch, idempotencyKey, pendingSubmission, listMedia, listPrompts, listDrafts, listBatches, getBatch, playback, polishCapabilities, polishQuote, createPolishTask, getPolishTask, pendingPolish, getPolishSubmission, cancelPolishTask };
 `;
   writeFile('miniprogram/utils/ai-video-studio-api.js', stub);
 }
 
 function writeApplicationFiles() {
   const app = `const nativePage = Page;
+const readStorage = wx.getStorageSync;
+wx.getStorageSync = key => key === 'token' ? 'offline-preview-local' : readStorage(key);
 Page = function offlinePreviewPage(definition) {
   definition.data = Object.assign({}, definition.data || {}, { __profileAccessMounted: true });
   const originalOnLoad = definition.onLoad;
@@ -251,12 +298,12 @@ Page = function offlinePreviewPage(definition) {
   };
   return nativePage(definition);
 };
-App({ onLaunch() { console.warn('[offline-ui-preview] local fixtures only; no token, network, provider, generation or billing'); } });
+App({ onLaunch() { console.warn('[offline-ui-preview] local fixtures only; no provider, production generation or billing'); } });
 `;
   writeFile('miniprogram/app.js', app);
   writeFile('miniprogram/utils/phase3-api.js', "'use strict'; module.exports = {};\n");
   writeFile('miniprogram/app.json', JSON.stringify({
-    pages: ['pages/aivideostudio/generate', 'pages/aivideostudio/index', 'pages/aivideostudio/materials', 'pages/aivideostudio/prompts', 'pages/aivideostudio/tutorial', 'pages/aivideostudio/polish', 'pages/aivideostudio/records', 'pages/aivideostudio/detail'],
+    pages: ['pages/aivideostudio/index', 'pages/aivideostudio/generate', 'pages/aivideostudio/materials', 'pages/aivideostudio/prompts', 'pages/aivideostudio/tutorial', 'pages/aivideostudio/polish', 'pages/aivideostudio/records', 'pages/aivideostudio/detail'],
     window: { navigationBarTitleText: 'AI 视频 · 离线UI验收', navigationBarBackgroundColor: '#fbfaf7', navigationBarTextStyle: 'black', backgroundColor: '#fbfaf7' },
     sitemapLocation: 'sitemap.json',
   }, null, 2) + '\n');
@@ -270,7 +317,7 @@ App({ onLaunch() { console.warn('[offline-ui-preview] local fixtures only; no to
     projectname: 'AI视频-离线UI验收', libVersion: sourceConfig.libVersion || '2.32.3',
     setting: { es6: true, enhance: true, minified: false, postcss: false, minifyWXSS: false, minifyWXML: false, urlCheck: false },
     condition: { miniprogram: { list: [
-      { name: '首帧图生视频', pathName: 'pages/aivideostudio/generate', query: 'draft_id=frame-preview', scene: null },
+      { name: '首尾帧生视频', pathName: 'pages/aivideostudio/generate', query: 'draft_id=frame-preview', scene: null },
       { name: '混合参考视频', pathName: 'pages/aivideostudio/generate', query: 'draft_id=reference-preview&kind=reference', scene: null },
       { name: 'AI润色结果', pathName: 'pages/aivideostudio/polish', query: 'task_id=offline-polish-task', scene: null },
     ] } },
@@ -281,9 +328,9 @@ function writeReadme() {
   writeFile('README-OFFLINE-PREVIEW.md', `# AI视频离线UI验收 fixture
 
 - 页面与样式从实际 \`pages/aivideostudio\` 的 JS/WXML/WXSS/JSON 复制；不复制 TS。
-- \`frame-preview\` 展示庭院首帧与普通提示词；\`reference-preview\` 展示图片、5秒本地视频、5秒低音量测试音 MP3 和结构化参考提示词。
-- Page 包装器只在本 fixture 将 \`__profileAccessMounted\` 设为 true，未读取或写入真实登录 token，也未更改生产登录守卫。
-- API 全部为本地 Promise stub。视频报价按离线夹具的 10 灵石/秒计算、润色报价为 4 灵石，均为离线展示且不扣费；视频 \`createBatch\` 固定拒绝，润色只返回本地示例文字。
+- \`frame-preview\` 展示庭院首尾帧与普通提示词；\`reference-preview\` 展示图片、5秒本地视频、5秒低音量测试音 MP3 和结构化参考提示词。
+- Page 包装器只在本 fixture 将 \`__profileAccessMounted\` 设为 true，仅在当前 AppService 为 token 键返回离线占位值，未写入微信存储或改动正式项目登录守卫。
+- API 全部为本地 Promise stub。视频报价按离线夹具的 10 灵石/秒计算、润色报价为 4 灵石，均为离线展示且不扣费；视频 \`createBatch\` 仅创建内存任务，模拟生成中到已完成，润色返回本地示例文字。
 - fixture 不包含任何供应商凭据，不访问外部网络，不产生生成费用。可选 loopback 地址仅用于读取本机夹具音视频文件。
 
 重新生成：

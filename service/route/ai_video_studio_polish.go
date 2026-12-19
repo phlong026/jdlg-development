@@ -113,15 +113,17 @@ func validateStudioPolishConfig(c model.AIVideoStudioPolishConfig) error {
 	return nil
 }
 
+// Pass the HTTP request context to database operations. Gin reuses its context
+// after the handler returns, while database/sql may still observe cancellation.
 func registerStudioPolishRoutes(g *gin.RouterGroup, s *studioPolishService) {
 	p := g.Group("/prompt-polish")
 	p.GET("/capabilities", func(c *gin.Context) {
-		cfg, err := s.store.Config(c, false)
+		cfg, err := s.store.Config(c.Request.Context(), false)
 		if err != nil {
 			studioError(c, 503, "润色配置暂不可读")
 			return
 		}
-		price, _, readyErr := s.readiness(c, cfg)
+		price, _, readyErr := s.readiness(c.Request.Context(), cfg)
 		reason := ""
 		if readyErr != nil {
 			reason = readyErr.Error()
@@ -143,7 +145,7 @@ func registerStudioPolishRoutes(g *gin.RouterGroup, s *studioPolishService) {
 			return
 		}
 		// Replays stay readable even after the operator disables new work.
-		previous, err := s.store.GetPolishSubmission(c, GetTokenUserID(c), in.Key)
+		previous, err := s.store.GetPolishSubmission(c.Request.Context(), GetTokenUserID(c), in.Key)
 		if err == nil {
 			if previous.QuoteID != in.QuoteID {
 				studioError(c, 409, "请求标识已经用于另一报价")
@@ -156,16 +158,16 @@ func registerStudioPolishRoutes(g *gin.RouterGroup, s *studioPolishService) {
 			studioPolishError(c, err, "读取提交")
 			return
 		}
-		cfg, err := s.store.Config(c, false)
+		cfg, err := s.store.Config(c.Request.Context(), false)
 		if err != nil {
 			studioPolishError(c, err, "读取配置")
 			return
 		}
-		if _, _, err = s.readiness(c, cfg); err != nil {
+		if _, _, err = s.readiness(c.Request.Context(), cfg); err != nil {
 			studioError(c, 503, err.Error())
 			return
 		}
-		task, _, err := s.store.CreatePolishTask(c, GetTokenUserID(c), in.QuoteID, in.Key)
+		task, _, err := s.store.CreatePolishTask(c.Request.Context(), GetTokenUserID(c), in.QuoteID, in.Key)
 		if err != nil {
 			studioPolishError(c, err, "创建任务")
 			return
@@ -177,7 +179,7 @@ func registerStudioPolishRoutes(g *gin.RouterGroup, s *studioPolishService) {
 			studioError(c, 400, "请求标识不合法")
 			return
 		}
-		task, err := s.store.GetPolishSubmission(c, GetTokenUserID(c), c.Param("key"))
+		task, err := s.store.GetPolishSubmission(c.Request.Context(), GetTokenUserID(c), c.Param("key"))
 		if err != nil {
 			studioPolishError(c, err, "查询提交")
 			return
@@ -185,7 +187,7 @@ func registerStudioPolishRoutes(g *gin.RouterGroup, s *studioPolishService) {
 		studioOK(c, studioPolishTaskView(task, false))
 	})
 	p.GET("/tasks/:id", func(c *gin.Context) {
-		task, err := s.store.GetPolishTask(c, GetTokenUserID(c), c.Param("id"))
+		task, err := s.store.GetPolishTask(c.Request.Context(), GetTokenUserID(c), c.Param("id"))
 		if err != nil {
 			studioPolishError(c, err, "读取任务")
 			return
@@ -193,11 +195,11 @@ func registerStudioPolishRoutes(g *gin.RouterGroup, s *studioPolishService) {
 		studioOK(c, studioPolishTaskView(task, false))
 	})
 	p.POST("/tasks/:id/cancel", func(c *gin.Context) {
-		if err := s.store.CancelPolishTask(c, GetTokenUserID(c), c.Param("id")); err != nil {
+		if err := s.store.CancelPolishTask(c.Request.Context(), GetTokenUserID(c), c.Param("id")); err != nil {
 			studioPolishError(c, err, "取消任务")
 			return
 		}
-		task, err := s.store.GetPolishTask(c, GetTokenUserID(c), c.Param("id"))
+		task, err := s.store.GetPolishTask(c.Request.Context(), GetTokenUserID(c), c.Param("id"))
 		if err != nil {
 			studioPolishError(c, err, "读取取消结果")
 			return
@@ -215,17 +217,17 @@ func (s *studioPolishService) quote(c *gin.Context) {
 		studioError(c, 400, "草稿参数不合法")
 		return
 	}
-	cfg, err := s.store.Config(c, false)
+	cfg, err := s.store.Config(c.Request.Context(), false)
 	if err != nil {
 		studioPolishError(c, err, "读取报价配置")
 		return
 	}
-	price, provider, err := s.readiness(c, cfg)
+	price, provider, err := s.readiness(c.Request.Context(), cfg)
 	if err != nil {
 		studioError(c, 503, err.Error())
 		return
 	}
-	draft, err := s.store.GetDraft(c, GetTokenUserID(c), in.DraftID)
+	draft, err := s.store.GetDraft(c.Request.Context(), GetTokenUserID(c), in.DraftID)
 	if err != nil {
 		studioPolishError(c, err, "读取草稿")
 		return
@@ -247,7 +249,7 @@ func (s *studioPolishService) quote(c *gin.Context) {
 		studioError(c, 400, err.Error())
 		return
 	}
-	if err = validateAIVideoStudioMedia(c, s.media, GetTokenUserID(c), &input); err != nil {
+	if err = validateAIVideoStudioMedia(c.Request.Context(), s.media, GetTokenUserID(c), &input); err != nil {
 		studioError(c, 400, err.Error())
 		return
 	}
@@ -266,7 +268,7 @@ func (s *studioPolishService) quote(c *gin.Context) {
 		return
 	}
 	q := model.AIVideoStudioQuote{ID: uuid.NewString(), UserID: GetTokenUserID(c), DraftID: draft.ID, DraftRevision: draft.Revision, QuoteVersion: cfg.Version, InputHash: hash, PriceCode: studioPolishPriceCode, UnitStones: *price.UnitStones, BillingUnit: "per_request", BillableUnits: 1, TotalStones: *price.UnitStones, InputSnapshot: snapshot, ExpiresAt: time.Now().Add(10 * time.Minute)}
-	if err = s.store.CreateQuote(c, q); err != nil {
+	if err = s.store.CreateQuote(c.Request.Context(), q); err != nil {
 		studioPolishError(c, err, "保存报价")
 		return
 	}
@@ -403,7 +405,7 @@ func registerStudioPolishManagement(g *gin.RouterGroup, s *studioPolishService) 
 			studioError(c, 400, "筛选条件不合法")
 			return
 		}
-		items, total, err := s.store.ListPolishTasks(c, status, keyword, size, (page-1)*size)
+		items, total, err := s.store.ListPolishTasks(c.Request.Context(), status, keyword, size, (page-1)*size)
 		if err != nil {
 			studioPolishError(c, err, "读取管理列表")
 			return
@@ -415,7 +417,7 @@ func registerStudioPolishManagement(g *gin.RouterGroup, s *studioPolishService) 
 		studioOK(c, gin.H{"items": views, "total": total, "page": page, "page_size": size})
 	})
 	p.GET("/tasks/:id", func(c *gin.Context) {
-		task, err := s.store.GetPolishTask(c, 0, c.Param("id"))
+		task, err := s.store.GetPolishTask(c.Request.Context(), 0, c.Param("id"))
 		if err != nil {
 			studioPolishError(c, err, "读取管理任务")
 			return
@@ -432,7 +434,7 @@ func registerStudioPolishManagement(g *gin.RouterGroup, s *studioPolishService) 
 			studioError(c, 400, "请填写明确的核对动作和10到500字依据")
 			return
 		}
-		task, err := s.store.GetPolishTask(c, 0, c.Param("id"))
+		task, err := s.store.GetPolishTask(c.Request.Context(), 0, c.Param("id"))
 		if err != nil {
 			studioPolishError(c, err, "读取核对任务")
 			return
@@ -449,11 +451,11 @@ func registerStudioPolishManagement(g *gin.RouterGroup, s *studioPolishService) 
 				return
 			}
 		}
-		if err = s.store.ReconcilePolishTask(c, task.TaskID, in.Action, strings.TrimSpace(in.Evidence), in.Result, int64(GetUserID(c)), GetUsername(c)); err != nil {
+		if err = s.store.ReconcilePolishTask(c.Request.Context(), task.TaskID, in.Action, strings.TrimSpace(in.Evidence), in.Result, int64(GetUserID(c)), GetUsername(c)); err != nil {
 			studioPolishError(c, err, "人工核对")
 			return
 		}
-		updated, err := s.store.GetPolishTask(c, 0, task.TaskID)
+		updated, err := s.store.GetPolishTask(c.Request.Context(), 0, task.TaskID)
 		if err != nil {
 			studioPolishError(c, err, "读取核对结果")
 			return

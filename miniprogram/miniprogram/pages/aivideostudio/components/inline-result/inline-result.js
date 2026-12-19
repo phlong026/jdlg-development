@@ -7,7 +7,7 @@ const statuses = {
   partial_success: '部分完成', completed: '已完成', failed: '失败', uncertain: '待核对', cancelled: '已取消',
 };
 const terminal = status => ['completed', 'partial_success', 'failed', 'cancelled'].includes(status);
-const state = () => ({ batch: null, results: [], statusLabel: '', loadError: '', actionError: '', loading: false, playingID: '', cancelling: false, previewURL: '' });
+const state = () => ({ batch: null, results: [], statusLabel: '', loadError: '', actionError: '', loading: false, playingID: '', cancelling: false, players: [] });
 const token = () => String(wx.getStorageSync('token') || '');
 
 Component({
@@ -98,6 +98,8 @@ Component({
             errorMessage: status === 'failed' ? (item.error_message || '此条视频生成失败') : '',
           };
         });
+        const previewID = this._action?.resultID || this.data.players[0]?.resultID;
+        if (previewID && !results.some(item => item.result_id === previewID && item.status === 'completed')) this.closeVideoPreview();
         this._failures = 0;
         const charge = batch.charge || {};
         this.setData({
@@ -138,28 +140,41 @@ Component({
         }
       }
     },
+    openTaskDetail() {
+      if (this.current() && this.data.batch) this.openDetail();
+    },
     useResult(event) {
       const id = event.currentTarget.dataset.id;
       if (!this.current() || !this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;
+      this.openDetail(id);
+    },
+    openDetail(resultID) {
+      const batch = '/pages/aivideostudio/detail?batch_id=' + encodeURIComponent(this._batchID);
+      const result = resultID ? '&result_id=' + encodeURIComponent(resultID) : '';
       wx.navigateTo({
-        url: '/pages/aivideostudio/detail?batch_id=' + encodeURIComponent(this._batchID) + '&result_id=' + encodeURIComponent(id),
-        fail: () => { if (this.current()) this.setData({ actionError: '未能打开成片，请重试' }); },
+        url: batch + result,
+        fail: () => { if (this.current()) this.setData({ actionError: '未能打开任务详情，请重试' }); },
       });
     },
     async play(event) {
       const id = event.currentTarget.dataset.id;
-      if (!this.current() || this._action || this.data.previewURL || !this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;
-      const action = this._action = {};
+      if (!this.current() || this._action?.resultID === id || this.data.players[0]?.resultID === id ||
+          !this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;
+      this.closeVideoPreview();
+      const action = this._action = { resultID: id };
       const ownsAction = () => this.current() && this._action === action;
       this.setData({ playingID: id, actionError: '' });
       try {
         const response = await api.playback(id);
         if (!ownsAction()) return;
         const path = String(response.url || response.playback_url || '');
-        const url = /^\/[^/]/.test(path) ? api.ORIGIN + path : path;
-        if (!url.startsWith('https://')) throw new Error('播放地址暂不可用，请重试');
+        const servicePath = path.length > 1 && path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\');
+        const url = path.startsWith('https://') ? path : (servicePath && api.ORIGIN ? api.ORIGIN + path : '');
+        if (!url) throw new Error('播放地址暂不可用，请重试');
         if (!this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;
-        this.setData({ previewURL: url });
+        // Remount the native player so events from its previous source keep their original key.
+        const key = this._playerKey = (this._playerKey || 0) + 1;
+        this.setData({ players: [{ key, resultID: id, url }] }, () => this.revealPlayer(key));
         this.triggerEvent('previewchange', { visible: true });
       } catch (error) {
         if (ownsAction()) this.setData({ actionError: error.message || '播放地址获取失败，请重试' });
@@ -170,13 +185,30 @@ Component({
         }
       }
     },
-    closeVideoPreview() {
-      if (!this.data.previewURL) return;
-      this.setData({ previewURL: '' });
-      this.triggerEvent('previewchange', { visible: false });
+    revealPlayer(key) {
+      if (typeof this.createSelectorQuery !== 'function' || typeof wx.pageScrollTo !== 'function') return;
+      const query = this.createSelectorQuery();
+      query.select('.result-player-frame').boundingClientRect();
+      query.selectViewport().scrollOffset();
+      query.exec(([frame, viewport] = []) => {
+        if (!frame || !viewport || !this.current() || this.data.players[0]?.key !== key) return;
+        const windowInfo = typeof wx.getWindowInfo === 'function' ? wx.getWindowInfo() : wx.getSystemInfoSync();
+        const inset = Math.max(0, (windowInfo.windowHeight - frame.height) / 2);
+        const scrollTop = Math.max(0, Math.round(viewport.scrollTop + frame.top - inset));
+        wx.pageScrollTo({ scrollTop, duration: 220 });
+      });
     },
-    onVideoPreviewError() {
-      if (!this.current() || !this.data.previewURL) return;
+    closeVideoPreview() {
+      const visible = this.data.players.length > 0;
+      const pending = !!this._action;
+      this._action = null;
+      if (!visible && !pending) return;
+      this.setData({ players: [], playingID: '' });
+      if (visible) this.triggerEvent('previewchange', { visible: false });
+    },
+    onVideoPreviewError(event) {
+      const player = this.data.players[0];
+      if (!this.current() || !player || String(player.key) !== String(event.currentTarget.dataset.playerKey)) return;
       this.closeVideoPreview();
       this.setData({ actionError: '视频暂时无法播放，请重新获取播放地址' });
     },

@@ -1,6 +1,3 @@
 {
-  "component": true,
-  "usingComponents": {
-    "fullscreen-video": "../fullscreen-video/fullscreen-video"
-  }
+  "component": true
 }

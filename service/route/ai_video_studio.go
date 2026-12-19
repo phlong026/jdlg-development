@@ -400,7 +400,7 @@ func RegisterAIVideoStudioRoutes(group *gin.RouterGroup, store *model.AIVideoStu
 	g.Use(func(c *gin.Context) {
 		userID := GetTokenUserID(c)
 		var approved int
-		err := store.DB.QueryRowContext(c, `SELECT COUNT(*) FROM certification_applications WHERE user_id=? AND type='designer' AND status='approved' AND TRIM(identity_type)='设计师'`, userID).Scan(&approved)
+		err := store.DB.QueryRowContext(c.Request.Context(), `SELECT COUNT(*) FROM certification_applications WHERE user_id=? AND type='designer' AND status='approved' AND TRIM(identity_type)='设计师'`, userID).Scan(&approved)
 		if err != nil {
 			studioError(c, 503, "设计师认证状态暂时无法核验")
 			return
@@ -966,7 +966,7 @@ func RegisterAIVideoStudioManagementRoutes(group *gin.RouterGroup, store *model.
 	registerStudioPolishManagement(g, polish)
 	registerStudioReconciliation(g, store)
 	g.GET("/config", func(c *gin.Context) {
-		config, err := store.Config(c, studioProviderConfigured())
+		config, err := store.Config(c.Request.Context(), studioProviderConfigured())
 		if err != nil {
 			studioError(c, 500, "配置读取失败")
 			return
@@ -975,7 +975,7 @@ func RegisterAIVideoStudioManagementRoutes(group *gin.RouterGroup, store *model.
 			config.Prices = defaultAIVideoStudioPrices()
 		}
 		readiness := studioReadiness(config, store, trackingService)
-		_, _, polishErr := polish.readiness(c, config)
+		_, _, polishErr := polish.readiness(c.Request.Context(), config)
 		polishReason := ""
 		if polishErr != nil {
 			polishReason = polishErr.Error()
@@ -1024,14 +1024,14 @@ func RegisterAIVideoStudioManagementRoutes(group *gin.RouterGroup, store *model.
 			studioError(c, 400, err.Error())
 			return
 		}
-		if err := store.UpdateConfig(c, config, input.ExpectedVersion); errors.Is(err, model.ErrAIVideoStudioConflict) {
+		if err := store.UpdateConfig(c.Request.Context(), config, input.ExpectedVersion); errors.Is(err, model.ErrAIVideoStudioConflict) {
 			studioError(c, 409, "配置已被其他管理员更新")
 			return
 		} else if err != nil {
 			studioError(c, 500, "配置保存失败")
 			return
 		}
-		updated, err := store.Config(c, studioProviderConfigured())
+		updated, err := store.Config(c.Request.Context(), studioProviderConfigured())
 		if err != nil {
 			studioError(c, 500, "配置保存后读取失败")
 			return
@@ -1040,7 +1040,7 @@ func RegisterAIVideoStudioManagementRoutes(group *gin.RouterGroup, store *model.
 			updated.Prices = defaultAIVideoStudioPrices()
 		}
 		readiness := studioReadiness(updated, store, trackingService)
-		_, _, polishErr := polish.readiness(c, updated)
+		_, _, polishErr := polish.readiness(c.Request.Context(), updated)
 		polishReason := ""
 		if polishErr != nil {
 			polishReason = polishErr.Error()

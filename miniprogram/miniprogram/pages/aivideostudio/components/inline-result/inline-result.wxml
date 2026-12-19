@@ -2,6 +2,7 @@
   <view class="result-header">
     <text class="result-heading">生成结果</text>
     <text wx:if="{{statusLabel}}" class="result-status {{batch.status}}">{{statusLabel}}</text>
+    <button wx:if="{{batch}}" class="result-detail-link" bindtap="openTaskDetail">任务详情</button>
     <button class="result-collapse" bindtap="close">收起</button>
   </view>
 
@@ -17,10 +18,29 @@
     <view wx:for="{{results}}" wx:key="result_id" class="result-item">
       <view class="result-item-row">
         <text class="result-item-title">视频 {{index + 1}}</text>
-        <button wx:if="{{item.status === 'completed'}}" class="result-button" data-id="{{item.result_id}}" bindtap="play" loading="{{playingID === item.result_id}}" disabled="{{!!playingID}}">播放</button>
-        <button wx:if="{{item.status === 'completed'}}" class="result-button" data-id="{{item.result_id}}" bindtap="useResult">使用成片</button>
+        <block wx:if="{{item.status === 'completed'}}">
+          <button wx:if="{{players[0].resultID === item.result_id}}" class="result-button" bindtap="closeVideoPreview">收起播放</button>
+          <button wx:else class="result-button" data-id="{{item.result_id}}" bindtap="play" loading="{{playingID === item.result_id}}" disabled="{{playingID === item.result_id}}">播放</button>
+          <button class="result-button" data-id="{{item.result_id}}" bindtap="useResult">使用成片</button>
+        </block>
         <text wx:else class="result-item-state">{{item.statusLabel}}</text>
       </view>
+      <block wx:if="{{players[0].resultID === item.result_id}}">
+        <view wx:for="{{players}}" wx:for-item="player" wx:key="key" class="result-player-frame">
+          <video
+            class="result-player"
+            src="{{player.url}}"
+            data-player-key="{{player.key}}"
+            controls="{{true}}"
+            autoplay="{{true}}"
+            object-fit="contain"
+            show-fullscreen-btn="{{true}}"
+            aria-label="播放生成视频"
+            binderror="onVideoPreviewError"
+            bindrendererror="onVideoPreviewError"
+          />
+        </view>
+      </block>
       <text wx:if="{{item.errorMessage}}" class="result-message result-error">{{item.errorMessage}}</text>
     </view>
     <button wx:if="{{batch.canCancel}}" class="result-button result-cancel" bindtap="cancelQueued" loading="{{cancelling}}" disabled="{{cancelling}}">取消排队任务</button>
@@ -31,4 +51,3 @@
     <button class="result-button" bindtap="retry" loading="{{loading}}" disabled="{{loading}}">重试</button>
   </view>
 </view>
-<fullscreen-video wx:if="{{previewURL}}" src="{{previewURL}}" bind:close="closeVideoPreview" bind:error="onVideoPreviewError" />

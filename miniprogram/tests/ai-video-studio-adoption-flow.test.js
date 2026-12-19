@@ -95,3 +95,62 @@ test('opening a chosen output only exposes actions for that result', async () =>
   assert.deepEqual(Array.from(page.data.results, r => r.result_id), ['second']);
   assert.equal(page.data.results[0].status, 'completed');
 });
+
+test('task pictures use signed input assets once per task, separate from output metadata', async () => {
+ const calls = [];
+ const { page } = detail({
+  getBatch: async () => ({
+   batch_id: 'batch-1', status: 'completed', mode: 'first_last_frame',
+   snapshot: { resolution: '768p', duration: 6, ratio: '16:9', first_frame_media_id: 'input-first', last_frame_media_id: 'input-last' },
+   results: [{ result_id: 'done', status: 'completed', output_seconds: 5.7 }],
+  }),
+  getMedia: async id => { calls.push(id); return { kind: 'image', url: 'https://example.test/' + id + '?sig=fixture' }; },
+ }, {});
+ await page.load();
+ await new Promise(resolve => setImmediate(resolve));
+ assert.deepEqual(calls, ['input-first', 'input-last']);
+ assert.deepEqual(Array.from(page.data.frames, item => [item.id, item.url]), [
+  ['first', 'https://example.test/input-first?sig=fixture'],
+  ['last', 'https://example.test/input-last?sig=fixture'],
+ ]);
+ assert.equal(page.data.results[0].duration_label, '00:05');
+ assert.equal(page.data.snapshot.resolution, '768P');
+ assert.equal(page.data.snapshot.mode_label, '首尾帧');
+ await page.load(true);
+ assert.equal(calls.length, 2);
+});
+
+test('task pictures arriving after an account change cannot replace the new task view', async () => {
+ let release, account = 'account-a';
+ const { page, setToken } = detail({
+  getBatch: async () => ({
+   batch_id: 'batch-1', status: 'completed', snapshot: account === 'account-a' ? { first_frame_media_id: 'private-input' } : {},
+  }),
+  getMedia: () => new Promise(resolve => { release = resolve; }),
+ }, {});
+ await page.load();
+ assert.equal(typeof release, 'function');
+ account = 'account-b'; setToken(account);
+ await page.onShow();
+ release({ kind: 'image', url: 'https://example.test/old-private-input' });
+ await new Promise(resolve => setImmediate(resolve));
+ assert.equal(page.data.frames.length, 0);
+});
+
+test('a rejected task refresh clears previously visible source pictures', async () => {
+ let calls = 0;
+ const { page } = detail({
+  getBatch: async () => {
+   if (calls++) throw Object.assign(new Error('创作记录不存在'), { statusCode: 404 });
+   return { batch_id: 'batch-1', status: 'completed', snapshot: { first_frame_media_id: 'private-input' } };
+  },
+  getMedia: async () => ({ kind: 'image', url: 'https://example.test/private-input' }),
+ }, {});
+ await page.load();
+ await new Promise(resolve => setImmediate(resolve));
+ assert.equal(page.data.frames[0].url, 'https://example.test/private-input');
+ await page.load(true);
+ assert.equal(page.data.batch, null);
+ assert.equal(page.data.frames.length, 0);
+ assert.equal(page.data.error, '创作记录不存在');
+});

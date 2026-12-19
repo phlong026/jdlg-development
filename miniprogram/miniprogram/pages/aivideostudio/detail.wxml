@@ -1,82 +1,116 @@
 <block wx:if="{{__profileAccessMounted}}">
-  <navigation-bar class="detail-navigation" title="任务详情" variant="workbench" back="{{true}}" background="#e6daca" />
+  <template name="output-actions">
+    <view class="detail-output-actions">
+      <button wx:if="{{item.status === 'completed'}}" class="detail-action detail-action--share" data-index="{{index}}" bindtap="openVideoShare">
+        <mini-icon name="share-up" size="32rpx" aria-hidden="true" /><text>分享视频</text>
+      </button>
+      <button wx:if="{{item.status === 'completed' && !item.retained}}" class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="retain">存到素材</button>
+      <button wx:if="{{item.status === 'completed' || item.playback_url}}" class="detail-action detail-action--primary" data-index="{{index}}" bindtap="download">保存相册</button>
+    </view>
+  </template>
+  <navigation-bar class="detail-navigation" title="任务详情" variant="studio" back="{{true}}" background="#F8F4EB" color="#29231D" />
 
-  <view class="detail-page">
-    <view class="detail-result-frame">
-      <view class="detail-result-inner">
-        <view class="detail-result-heading">
-          <view class="detail-result-copy">
-            <text class="detail-heading">生成结果</text>
-            <text wx:if="{{batch}}" class="detail-task-name">{{snapshot.name || 'AI 视频任务'}}</text>
-          </view>
-          <text wx:if="{{batch}}" class="detail-badge detail-badge--{{batch.status}}">{{statusLabel}}</text>
+  <view class="detail-page {{!loading && results.length === 1 && results[0].status === 'completed' ? 'detail-page--with-actions' : ''}}">
+    <view class="detail-result">
+      <view wx:if="{{batch}}" class="detail-result-heading">
+        <view class="detail-result-copy">
+          <text class="detail-task-name">{{snapshot.name || batch.name || 'AI 视频任务'}}</text>
+          <text wx:if="{{snapshot.mode_label || createdLabel}}" class="detail-task-meta">{{snapshot.mode_label}}{{snapshot.mode_label && createdLabel ? ' · ' : ''}}{{createdLabel}}</text>
         </view>
-
-        <view wx:if="{{loading}}" class="detail-canvas detail-state" aria-live="polite">
-          <view class="detail-status-symbol detail-status-symbol--running" aria-hidden="true"></view>
-          <text class="detail-state-title">正在读取任务…</text>
-        </view>
-        <view wx:elif="{{!batch}}" class="detail-canvas detail-state" aria-live="polite">
-          <view class="detail-status-symbol detail-status-symbol--failed" aria-hidden="true">!</view>
-          <text class="detail-state-title">{{error || '暂未读取到任务'}}</text>
-          <button class="detail-action detail-action--secondary" bindtap="load">重试</button>
-        </view>
-        <block wx:else>
-          <view wx:if="{{!results.length}}" class="detail-canvas detail-state" aria-live="polite">
-            <view class="detail-status-symbol detail-status-symbol--{{batch.status}}" aria-hidden="true">
-              <text wx:if="{{batch.status === 'failed' || batch.status === 'uncertain'}}">!</text>
-            </view>
-            <text class="detail-state-title">{{statusLabel || '状态待确认'}}</text>
-            <text wx:if="{{batch.error_message}}" class="detail-state-description">{{batch.error_message}}</text>
-            <text wx:elif="{{batch.status === 'queued' || batch.status === 'submitting' || batch.status === 'submitted' || batch.status === 'running' || batch.status === 'processing'}}" class="detail-state-description">成片生成后会显示在这里</text>
-            <text wx:elif="{{batch.status === 'failed' || batch.status === 'completed' || batch.status === 'partial_success'}}" class="detail-state-description">暂无可播放成片</text>
-          </view>
-
-          <view wx:for="{{results}}" wx:key="result_id" class="detail-output">
-            <view wx:if="{{results.length > 1}}" class="detail-output-heading">
-              <text class="detail-output-title">第 {{index + 1}} 条视频</text>
-              <text class="detail-badge detail-badge--{{item.status}}">{{item.status_label}}</text>
-            </view>
-            <button wx:if="{{item.status === 'completed'}}" class="detail-canvas detail-play" data-index="{{index}}" bindtap="play" aria-label="全屏播放第 {{index + 1}} 条视频">
-              <image wx:if="{{item.poster_url}}" class="detail-poster" src="{{item.poster_url}}" mode="aspectFill" aria-hidden="true" />
-              <view class="detail-play-content {{item.poster_url ? 'detail-play-content--poster' : ''}}">
-                <view class="detail-play-icon" aria-hidden="true"></view>
-                <text class="detail-state-title">播放视频</text>
-                <text class="detail-state-description">全屏预览</text>
-              </view>
-            </button>
-            <view wx:else class="detail-canvas detail-state" aria-live="polite">
-              <view class="detail-status-symbol detail-status-symbol--{{item.status}}" aria-hidden="true">
-                <text wx:if="{{item.status === 'failed' || item.status === 'uncertain'}}">!</text>
-              </view>
-              <text class="detail-state-title">{{item.status_label || statusLabel || '状态待确认'}}</text>
-              <text wx:if="{{item.error_message}}" class="detail-state-description">{{item.error_message}}</text>
-              <text wx:elif="{{item.status === 'queued' || item.status === 'submitting' || item.status === 'submitted' || item.status === 'running' || item.status === 'processing'}}" class="detail-state-description">成片生成后会显示在这里</text>
-            </view>
-            <text wx:if="{{item.status === 'completed' && item.error_message}}" class="detail-message" aria-live="polite">{{item.error_message}}</text>
-
-            <view wx:if="{{item.playback_url || (item.status === 'completed' && !item.retained)}}" class="detail-output-actions">
-              <button wx:if="{{item.playback_url}}" class="detail-action detail-action--primary" data-index="{{index}}" bindtap="download">保存相册</button>
-              <button wx:if="{{item.status === 'completed' && !item.retained}}" class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="retain">保存到创作素材</button>
-            </view>
-            <view wx:if="{{item.status === 'completed'}}" class="detail-output-actions"><button class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="openVideoShare">分享视频</button></view>
-            <block wx:if="{{item.retained}}">
-              <text class="detail-retained">已保存到素材</text>
-              <view class="detail-output-actions">
-                <button class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="adoptContent" loading="{{adoptingResultID === item.result_id}}" disabled="{{!!adoptingResultID}}">用于内容创作</button>
-                <button class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="startNoteAdoption" disabled="{{!!adoptingResultID}}">插入项目笔记</button>
-              </view>
-            </block>
-          </view>
-
-          <text wx:if="{{batch.status === 'uncertain'}}" class="detail-message" aria-live="polite">部分提交结果仍待核对，费用保留中，请勿重复生成。</text>
-          <text wx:if="{{error}}" class="detail-message detail-message--error" aria-live="polite">{{error}}</text>
-          <button wx:if="{{batch.can_cancel}}" class="detail-action detail-action--secondary detail-cancel" bindtap="cancelQueued" loading="{{cancelling}}" disabled="{{cancelling}}">取消排队任务</button>
-        </block>
+        <text class="detail-badge detail-badge--{{batch.status}}">{{statusLabel}}</text>
       </view>
+
+      <view wx:if="{{loading}}" class="detail-canvas detail-state" aria-live="polite">
+        <view class="detail-status-symbol detail-status-symbol--running" aria-hidden="true"></view>
+        <text class="detail-state-title">正在读取任务…</text>
+      </view>
+      <view wx:elif="{{!batch}}" class="detail-canvas detail-state" aria-live="polite">
+        <view class="detail-status-symbol detail-status-symbol--failed" aria-hidden="true">!</view>
+        <text class="detail-state-title">{{error || '暂未读取到任务'}}</text>
+        <button class="detail-action detail-action--secondary" bindtap="load">重试</button>
+      </view>
+      <block wx:else>
+        <view wx:if="{{!results.length}}" class="detail-canvas detail-state" aria-live="polite">
+          <view class="detail-status-symbol detail-status-symbol--{{batch.status}}" aria-hidden="true">
+            <text wx:if="{{batch.status === 'failed' || batch.status === 'uncertain'}}">!</text>
+          </view>
+          <text class="detail-state-title">{{statusLabel || '状态待确认'}}</text>
+          <text wx:if="{{batch.error_message}}" class="detail-state-description">{{batch.error_message}}</text>
+          <text wx:elif="{{batch.status === 'queued' || batch.status === 'submitting' || batch.status === 'submitted' || batch.status === 'running' || batch.status === 'processing'}}" class="detail-state-description">成片生成后会显示在这里</text>
+          <text wx:elif="{{batch.status === 'failed' || batch.status === 'completed' || batch.status === 'partial_success'}}" class="detail-state-description">暂无可播放成片</text>
+        </view>
+
+        <view wx:for="{{results}}" wx:key="result_id" class="detail-output">
+          <view wx:if="{{results.length > 1}}" class="detail-output-heading">
+            <text class="detail-output-title">第 {{index + 1}} 条视频</text>
+            <text class="detail-badge detail-badge--{{item.status}}">{{item.status_label}}</text>
+          </view>
+          <block wx:if="{{players.length && players[0].resultID === item.result_id}}">
+            <view class="detail-canvas detail-player-canvas">
+              <video wx:for="{{players}}" wx:for-item="player" wx:key="key" id="studio-detail-video-{{player.key}}"
+                class="detail-player" src="{{player.src}}" data-player-key="{{player.key}}"
+                controls autoplay object-fit="contain" show-fullscreen-btn="{{true}}" binderror="onVideoPreviewError" />
+            </view>
+            <button class="detail-poster-return" bindtap="closeVideoPreview">返回封面</button>
+          </block>
+          <button wx:elif="{{item.status === 'completed'}}" class="detail-canvas detail-play"
+            data-index="{{index}}" bindtap="play" disabled="{{loadingPreviewID === item.result_id}}" aria-label="播放第 {{index + 1}} 条视频">
+            <image wx:if="{{item.poster_url || (frames[0].id === 'first' && frames[0].url)}}" class="detail-poster" src="{{item.poster_url || frames[0].url}}" mode="{{snapshot.ratio && snapshot.ratio !== '16:9' ? 'aspectFit' : 'aspectFill'}}" aria-hidden="true" />
+            <text wx:if="{{loadingPreviewID === item.result_id}}" class="detail-play-loading">正在加载…</text>
+            <view wx:else class="detail-play-icon" aria-hidden="true"></view>
+            <text wx:if="{{loadingPreviewID !== item.result_id && !item.poster_url && !(frames[0].id === 'first' && frames[0].url)}}" class="detail-state-title">播放视频</text>
+            <text wx:if="{{!item.poster_url && frames[0].id === 'first' && frames[0].url}}" class="detail-preview-label">首帧参考</text>
+            <text wx:if="{{item.duration_label}}" class="detail-duration">{{item.duration_label}}</text>
+          </button>
+          <view wx:else class="detail-canvas detail-state" aria-live="polite">
+            <view class="detail-status-symbol detail-status-symbol--{{item.status}}" aria-hidden="true">
+              <text wx:if="{{item.status === 'failed' || item.status === 'uncertain'}}">!</text>
+            </view>
+            <text class="detail-state-title">{{item.status_label || statusLabel || '状态待确认'}}</text>
+            <text wx:if="{{item.error_message}}" class="detail-state-description">{{item.error_message}}</text>
+            <text wx:elif="{{item.status === 'queued' || item.status === 'submitting' || item.status === 'submitted' || item.status === 'running' || item.status === 'processing'}}" class="detail-state-description">成片生成后会显示在这里</text>
+          </view>
+          <text wx:if="{{previewError && previewError.resultID === item.result_id}}" class="detail-message detail-message--error" aria-live="polite">{{previewError.message}}</text>
+          <text wx:if="{{item.status === 'completed' && item.error_message}}" class="detail-message" aria-live="polite">{{item.error_message}}</text>
+
+          <template is="output-actions" wx:if="{{(results.length > 1 && item.status === 'completed') || (item.status !== 'completed' && item.playback_url)}}" data="{{item, index}}" />
+          <block wx:if="{{item.retained}}">
+            <text class="detail-retained">已保存到素材</text>
+            <view class="detail-output-actions">
+              <button class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="adoptContent" loading="{{adoptingResultID === item.result_id}}" disabled="{{!!adoptingResultID}}">用于内容创作</button>
+              <button class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="startNoteAdoption" disabled="{{!!adoptingResultID}}">插入项目笔记</button>
+            </view>
+          </block>
+        </view>
+
+        <view wx:if="{{snapshot.duration || snapshot.resolution || snapshot.ratio}}" class="detail-specs">
+          <text wx:if="{{snapshot.duration}}">{{snapshot.duration}} 秒</text>
+          <text wx:if="{{snapshot.resolution}}">{{snapshot.resolution}}</text>
+          <text wx:if="{{snapshot.ratio}}">{{snapshot.ratio}}</text>
+        </view>
+        <text wx:if="{{batch.status === 'uncertain'}}" class="detail-message" aria-live="polite">部分提交结果仍待核对，费用保留中，请勿重复生成。</text>
+        <text wx:if="{{error}}" class="detail-message detail-message--error" aria-live="polite">{{error}}</text>
+        <button wx:if="{{batch.can_cancel}}" class="detail-action detail-action--secondary detail-cancel" bindtap="cancelQueued" loading="{{cancelling}}" disabled="{{cancelling}}">取消排队任务</button>
+      </block>
     </view>
 
     <block wx:if="{{!loading && batch}}">
+      <view wx:if="{{snapshot.prompt || snapshot.reference_prompt || frames.length}}" class="detail-info detail-parameters">
+        <text class="detail-info-title">生成参数</text>
+        <view wx:if="{{snapshot.prompt || snapshot.reference_prompt}}" class="detail-prompt">
+          <text class="detail-info-label">提示词</text>
+          <text class="detail-prompt-text" selectable="{{true}}">{{snapshot.prompt || snapshot.reference_prompt}}</text>
+        </view>
+        <view wx:if="{{frames.length}}" class="detail-frames">
+          <view wx:for="{{frames}}" wx:key="id" class="detail-frame">
+            <text class="detail-info-label">{{item.label}}</text>
+            <view class="detail-frame-preview">
+              <image wx:if="{{item.url}}" class="detail-frame-image" src="{{item.url}}" mode="aspectFill" data-index="{{index}}" data-url="{{item.url}}" binderror="onFrameImageError" aria-hidden="true" />
+              <mini-icon wx:else name="image" size="36rpx" aria-hidden="true" />
+            </view>
+          </view>
+        </view>
+      </view>
       <view wx:if="{{noteAdoptionOpen}}" class="detail-info detail-adoption">
         <view class="detail-adoption-heading">
           <text class="detail-info-title">插入项目笔记</text>
@@ -119,10 +153,6 @@
           <text class="detail-info-label">生成方式</text>
           <text class="detail-info-value">{{snapshot.mode_label}}</text>
         </view>
-        <view wx:if="{{snapshot.resolution || snapshot.duration}}" class="detail-info-row">
-          <text class="detail-info-label">生成设置</text>
-          <text class="detail-info-value">{{snapshot.resolution}}{{snapshot.resolution && snapshot.duration ? ' · ' : ''}}{{snapshot.duration ? snapshot.duration + ' 秒' : ''}}</text>
-        </view>
         <view wx:if="{{snapshot.quantity}}" class="detail-info-row">
           <text class="detail-info-label">计划生成</text>
           <text class="detail-info-value">{{snapshot.quantity}} 条</text>
@@ -148,14 +178,12 @@
           <text class="detail-info-value">{{batch.created_at}}</text>
         </view>
 
-        <view wx:if="{{snapshot.prompt || snapshot.reference_prompt}}" class="detail-prompt">
-          <text class="detail-info-label">画面描述</text>
-          <text class="detail-prompt-text" selectable="{{true}}">{{snapshot.prompt || snapshot.reference_prompt}}</text>
-        </view>
       </view>
     </block>
   </view>
 
-  <fullscreen-video wx:if="{{previewURL}}" src="{{previewURL}}" bind:close="closeVideoPreview" bind:error="onVideoPreviewError" />
+  <view wx:if="{{!loading && results.length === 1 && results[0].status === 'completed'}}" class="detail-bottom-bar">
+    <template is="output-actions" data="{{item: results[0], index: 0}}" />
+  </view>
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

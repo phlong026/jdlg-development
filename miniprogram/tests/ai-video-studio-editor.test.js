@@ -626,6 +626,37 @@ test('opening an unresolved editor only queries and never creates a paid batch a
   assert.match(page.data.notice, /原请求/);
 });
 
+test('opening creation records preserves this editor and supports returning to its draft', () => {
+  const page = instance(loadPage(), { data: { draft_id: 'draft /1', prompt: '尚未保存', inlineBatchId: 'batch-current' } });
+  let navigation;
+  global.wx = { navigateTo(options) { navigation = options; } };
+  try {
+    page.openRecords();
+  } finally {
+    delete global.wx;
+  }
+  assert.equal(navigation.url, '/pages/aivideostudio/records?return_draft_id=draft%20%2F1');
+  assert.equal(page.data.prompt, '尚未保存');
+  assert.equal(page.data.inlineBatchId, 'batch-current');
+});
+
+test('record navigation safely falls back to the task sheet when the page stack is full', () => {
+  const page = instance(loadPage(), { data: { prompt: '继续编辑' } });
+  let fallbackTab;
+  page.openLibrary = tab => { fallbackTab = tab; };
+  global.wx = { navigateTo({ url, fail }) {
+    assert.equal(url, '/pages/aivideostudio/records');
+    fail({ errMsg: 'navigateTo:fail webview count limit' });
+  } };
+  try {
+    page.openRecords();
+  } finally {
+    delete global.wx;
+  }
+  assert.equal(fallbackTab, 'batches');
+  assert.equal(page.data.prompt, '继续编辑');
+});
+
 test('editor markup follows the confirmed two-tab workspace with the connected AI polish entry', () => {
   const root = path.resolve(__dirname, '../miniprogram/pages/aivideostudio');
   const markup = fs.readFileSync(path.join(root, 'generate.wxml'), 'utf8');
@@ -657,9 +688,9 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   assert.match(markup, /原时长已停用，请重新选择/);
   assert.match(markup, /bindtap="selectPricedDuration"/);
   assert.doesNotMatch(style, /linear-gradient|radial-gradient/);
-  assert.match(style, /#fbfaf7/i);
-  assert.match(style, /#9e6939/i);
-  assert.match(style, /\.frame-slot::before\s*\{[^}]*padding-top:\s*177\.7778%/);
+  assert.match(style, /#f8f4eb/i);
+  assert.match(style, /#965a32/i);
+  assert.match(style, /\.frame-slot::before\s*\{[^}]*padding-top:\s*56\.25%/);
   assert.match(style, /\.reference-add\s*\{[^}]*min-height:\s*80rpx/);
   const referenceAdd = markup.indexOf('class="reference-add"');
   assert.ok(referenceAdd >= 0 && referenceAdd < markup.indexOf('class="reference-list"'));
@@ -668,4 +699,12 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   assert.match(markup, /range="{{ratioOptionLabels}}"/);
   assert.match(markup, /referencePromptLength/);
   assert.match(style, /\.frame-image,\.frame-empty\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/);
+  const footer = markup.indexOf('class="bottom-bar"');
+  assert.ok(footer > markup.indexOf('class="draft-row"'));
+  assert.ok(footer < markup.indexOf('bindtap="openRecords"'));
+  assert.ok(footer < markup.indexOf('bindtap="saveDraft"'));
+  assert.match(markup, /class="frame-label">首帧图片/);
+  assert.match(markup, /class="frame-label">尾帧图片/);
+  assert.equal((markup.match(/catchtap="previewFrame"/g) || []).length, 2);
+  assert.equal((markup.match(/catchtap="removeFrame"/g) || []).length, 2);
 });

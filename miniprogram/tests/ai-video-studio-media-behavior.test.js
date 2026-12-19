@@ -671,6 +671,27 @@ test('reference audio and inline video are mutually exclusive', () => {
   assert.equal(player.destroyed, 1);
 });
 
+test('starting reference audio closes the mounted result player first', () => {
+  const player = audioContext();
+  const steps = [];
+  const wx = {
+    getStorageSync: () => 'token',
+    createInnerAudioContext() { steps.push('start-audio'); return player; },
+  };
+  const page = mount(loadPage('generate', {}, wx), {
+    inlinePreviewVisible: true,
+    references: [{ media_id: 'audio-1', media_type: 'audio', media_url: 'https://example.com/reference.mp3' }],
+  }, wx);
+  page.selectComponent = id => {
+    assert.equal(id, '#studio-inline-result');
+    return { closeVideoPreview() { steps.push('close-video'); page.onInlinePreviewChange({ detail: { visible: false } }); } };
+  };
+  page.toggleReferenceAudio({ currentTarget: { dataset: { id: 'audio-1' } } });
+  assert.deepEqual(steps, ['close-video', 'start-audio']);
+  assert.equal(page.data.inlinePreviewVisible, false);
+  page.stopAudioPreview(true);
+});
+
 test('late preview errors cannot update an unloaded or switched-account page', () => {
   let token = 'token', imageOptions, mediaOptions;
   const wx = {
@@ -1033,9 +1054,9 @@ test('old playback response cannot replace the new account result', async () => 
   };
   const wx = { getStorageSync: () => token };
   const page = mount(loadPage('detail', api, wx), { results: [] }, wx);
-  page.onLoad({ batch_id: 'batch-a' }); page.data.results = [{ result_id: 'result-a', playback_url: '' }];
+  page.onLoad({ batch_id: 'batch-a' }); page.data.results = [{ result_id: 'result-a', status: 'completed', playback_url: '' }];
   const playA = page.play({ currentTarget: { dataset: { index: 0 } } });
-  page.onUnload(); token = 'account-b'; page.onLoad({ batch_id: 'batch-b' }); page.data.results = [{ result_id: 'result-b', playback_url: '' }];
+  page.onUnload(); token = 'account-b'; page.onLoad({ batch_id: 'batch-b' }); page.data.results = [{ result_id: 'result-b', status: 'completed', playback_url: '' }];
   const playB = page.play({ currentTarget: { dataset: { index: 0 } } });
   plays[0].resolve({ url: '/a.mp4' });
   await playA;
@@ -1053,7 +1074,7 @@ test('video task preview opens only the latest requested result and closes witho
     playback: id => id === 'result-a' ? first.promise : second.promise,
   };
   const page = mount(loadPage('detail', api, wx), {
-    results: [{ result_id: 'result-a' }, { result_id: 'result-b' }],
+    results: [{ result_id: 'result-a', status: 'completed' }, { result_id: 'result-b', status: 'completed' }],
   }, wx);
   const playFirst = page.play({ currentTarget: { dataset: { index: 0 } } });
   const playSecond = page.play({ currentTarget: { dataset: { index: 1 } } });
@@ -1061,9 +1082,10 @@ test('video task preview opens only the latest requested result and closes witho
   await playSecond;
   first.resolve({ url: '/a.mp4' });
   await playFirst;
-  assert.equal(page.data.previewURL, 'https://api.example.com/b.mp4');
+  assert.equal(page.data.players[0].resultID, 'result-b');
+  assert.equal(page.data.players[0].src, 'https://api.example.com/b.mp4');
   page.closeVideoPreview();
-  assert.equal(page.data.previewURL, '');
+  assert.deepEqual(page.data.players, []);
   assert.equal(page.data.results[1].playback_url, 'https://api.example.com/b.mp4');
 });
 
@@ -1071,14 +1093,46 @@ test('video playback requests cannot reopen a hidden task detail', async () => {
   const pending = deferred();
   const wx = { getStorageSync: () => 'token' };
   const page = mount(loadPage('detail', { playback: () => pending.promise }, wx), {
-    results: [{ result_id: 'result-a', playback_url: '' }],
+    results: [{ result_id: 'result-a', status: 'completed', playback_url: '' }],
   }, wx);
   const playing = page.play({ currentTarget: { dataset: { index: 0 } } });
   page.onHide();
   pending.resolve({ url: 'https://api.example.com/a.mp4' });
   await playing;
-  assert.equal(page.data.previewURL, '');
+  assert.deepEqual(page.data.players, []);
   assert.equal(page.data.results[0].playback_url, '');
+});
+
+test('a previous native video error cannot close a newer player; the active video can be retried', async () => {
+  let calls = 0;
+  const paused = [];
+  const wx = {
+    getStorageSync: () => 'token',
+    createVideoContext: id => ({ pause: () => paused.push(id) }),
+  };
+  const api = { playback: async id => ({ url: 'https://api.example.com/' + id + '-' + ++calls + '.mp4' }) };
+  const page = mount(loadPage('detail', api, wx), {
+    results: [{ result_id: 'result-a', status: 'completed' }, { result_id: 'result-b', status: 'completed' }],
+  }, wx);
+  const tap = index => ({ currentTarget: { dataset: { index } } });
+  const error = player => ({ currentTarget: { dataset: { playerKey: String(player.key) } } });
+  await page.play(tap(0));
+  const first = page.data.players[0];
+  await page.play(tap(1));
+  const second = page.data.players[0];
+  page.onVideoPreviewError(error(first));
+  assert.equal(page.data.players[0], second);
+  assert.deepEqual(paused, ['studio-detail-video-' + first.key]);
+  page.onVideoPreviewError(error(second));
+  assert.deepEqual(page.data.players, []);
+  assert.equal(page.data.previewError.resultID, 'result-b');
+  await page.play(tap(1));
+  assert.equal(page.data.players[0].src, 'https://api.example.com/result-b-3.mp4');
+  const retry = page.data.players[0];
+  assert.notEqual(retry.key, second.key);
+  page.onHide();
+  assert.deepEqual(page.data.players, []);
+  assert.deepEqual(paused, [first, second, retry].map(player => 'studio-detail-video-' + player.key));
 });
 
 test('a completed result shares the downloaded MP4 to a chat or saves it for Moments', async () => {

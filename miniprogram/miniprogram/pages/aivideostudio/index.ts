@@ -3,8 +3,17 @@
 const api = require('../../utils/ai-video-studio-api');
 const modeLabel = mode => ({ text: '文生视频', first_frame: '首帧图生', first_last_frame: '首尾帧', reference: '参考生成' }[mode] || '视频创作');
 const statusLabel = status => ({ queued: '等待处理', submitting: '提交中', submitted: '已受理', running: '生成中', processing: '生成中', partial_success: '部分完成', completed: '已完成', failed: '生成失败', uncertain: '待核对', cancelled: '已取消' }[status] || '状态待确认');
+function timeLabel(value) {
+  if (!value || String(value).startsWith('0001-01-01')) return '';
+  const date = new Date(String(value).replace(' ', 'T'));
+  if (!Number.isFinite(date.getTime())) return '';
+  const time = [date.getHours(), date.getMinutes()].map(part => String(part).padStart(2, '0')).join(':');
+  if (date.toDateString() === new Date().toDateString()) return '今天 ' + time;
+  return (date.getMonth() + 1) + '月' + date.getDate() + '日 ' + time;
+}
+
 Page({
-  data: { __profileAccessMounted: true, historyTab: 'drafts', loading: true, error: '', capabilityError: '', draftsError: '', batchesError: '', capabilities: {}, drafts: [], batches: [] },
+  data: { __profileAccessMounted: true, historyTab: 'batches', loading: true, error: '', capabilityError: '', draftsError: '', batchesError: '', capabilities: {}, drafts: [], batches: [] },
   onLoad() { this._unloaded=false;this._token=String(wx.getStorageSync('token')||'');this._skipNextShow=true;this.load(); },
   onShow(){if(this._skipNextShow){this._skipNextShow=false;return}this._token=String(wx.getStorageSync('token')||'');this.load()},
   onUnload(){this._unloaded=true;this._epoch=(this._epoch||0)+1},
@@ -20,12 +29,17 @@ Page({
     const capabilities = values[0].status === 'fulfilled' ? values[0].value || {} : {};
     const capabilityError = typeof capabilities.enabled === 'boolean' ? '' : '暂时无法读取生成状态，可继续编辑草稿或查看记录';
     const drafts = values[1].status === 'fulfilled' ? (values[1].value.items || []).map(item => Object.assign({}, item, { mode_label: modeLabel(item.mode) })) : [];
-    const batches = values[2].status === 'fulfilled' ? (values[2].value.items || []).map(item => Object.assign({}, item, { mode_label: modeLabel(item.mode), status_label: statusLabel(item.status), created_at_label: String(item.created_at || '').replace('T', ' ').slice(0, 16) })) : [];
+    const batches = values[2].status === 'fulfilled' ? (values[2].value.items || []).map(item => Object.assign({}, item, { mode_label: modeLabel(item.mode), status_label: statusLabel(item.status), created_at_label: timeLabel(item.created_at) })) : [];
     this.setData({ loading: false, capabilities, capabilityError, drafts, batches, error: '', draftsError, batchesError });
   },
   switchHistoryTab(event) {
     const tab = event.currentTarget.dataset.tab;
     if (tab === 'drafts' || tab === 'batches') this.setData({ historyTab: tab });
+  },
+  onPosterError(event) {
+    const { id, url } = event.currentTarget.dataset;
+    const index = this.data.batches.findIndex(item => item.batch_id === id && item.poster_url === url);
+    if (index >= 0) this.setData({ ['batches[' + index + '].poster_url']: '' });
   },
   newCreation(event) { wx.navigateTo({ url: '/pages/aivideostudio/generate?kind=' + encodeURIComponent(event.currentTarget.dataset.kind || 'standard') }); },
   navigate(event) { wx.navigateTo({ url: event.currentTarget.dataset.url }); },
