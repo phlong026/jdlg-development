@@ -2,17 +2,48 @@
 <view class="private-page">
  <navigation-bar title="{{mode === 'customer' ? '客户详情' : '分享详情'}}" variant="workbench" back="{{true}}" background="#faf7f5" />
  <view class="page-body">
-  <view wx:if="{{loading}}" class="state" role="status">正在加载访问统计…</view><view wx:elif="{{loginRequired}}" class="state"><text>请先登录后查看访问详情</text><button bindtap="goLogin">去登录</button></view><view wx:elif="{{denied}}" class="state"><text>该分享已无查看权限</text><button bindtap="retry">重新检查</button></view><view wx:elif="{{error}}" class="state"><text>{{error}}</text><button bindtap="retry">重试</button></view>
+  <view wx:if="{{loading}}" class="state" role="status">正在加载访问统计…</view><view wx:elif="{{loginRequired}}" class="state"><text>请先登录后查看访问详情</text><button bindtap="goLogin">去登录</button></view><view wx:elif="{{denied}}" class="state"><text>{{mode === 'customer' ? '当前账号无权查看客户详情' : '该分享已无查看权限'}}</text><button bindtap="retry">重新检查</button></view><view wx:elif="{{error}}" class="state"><text>{{error}}</text><button bindtap="retry">重试</button></view>
   <block wx:else>
    <view wx:if="{{visitEnvironmentNote}}" class="material-context">{{visitEnvironmentNote}}</view>
-   <view wx:if="{{mode === 'customer' && eventsTruncated}}" class="material-context" role="status">已达统计上限，仅显示部分近期数据，请缩小时间范围核对。</view>
    <block wx:if="{{mode === 'customer'}}">
-    <view class="customer-summary"><view class="customer-identity"><image wx:if="{{customerAvatar}}" class="customer-avatar" src="{{customerAvatar}}" mode="aspectFill" data-avatar="{{customerAvatar}}" binderror="customerAvatarLoadError" /><view wx:else class="customer-avatar avatar-fallback"><mini-icon name="user" size="64rpx" color="#8f7458" /></view><text class="page-title">{{visitor_name || title}}</text><text class="identity-label" bindtap="showCustomerIdentity" role="button">{{customerIdentityLabel}}</text></view><view wx:if="{{customerHasPublicViews}}" class="summary-metrics"><view><text>查看</text><text class="summary-value">{{customerViews}}次</text></view><view><text>内容</text><text class="summary-value">{{customerContents}}份</text></view><view><text>停留</text><text class="summary-value">{{customerDuration}}</text></view></view><text wx:elif="{{customerMetricsText}}" class="muted">{{customerMetricsText}}</text></view>
+    <view wx:if="{{eventsTruncated || projectActivitiesTruncated || intentTruncated}}" class="partial-results">
+     <text wx:if="{{eventsTruncated}}">阅读明细不完整，仅统计已加载的记录。</text>
+     <text wx:if="{{projectActivitiesTruncated}}">项目动态仅展示每类最近 100 条。</text>
+     <text wx:if="{{intentTruncated}}">近 {{intentWindowDays}} 天意向依据不全，暂不判断。</text>
+     <text wx:if="{{eventsTruncated || projectActivitiesTruncated}}">请返回列表缩短日期核对。</text>
+    </view>
+    <view class="customer-summary"><view class="customer-identity"><image wx:if="{{customerAvatar}}" class="customer-avatar" src="{{customerAvatar}}" mode="aspectFill" data-avatar="{{customerAvatar}}" binderror="customerAvatarLoadError" /><view wx:else class="customer-avatar avatar-fallback"><mini-icon name="user" size="64rpx" color="#8f7458" /></view><text class="page-title">{{visitor_name || title}}</text><text class="identity-label" bindtap="showCustomerIdentity" role="button">{{customerIdentityLabel}}</text></view><view wx:if="{{customerHasPublicViews}}" class="summary-metrics"><view><text>{{eventsTruncated ? '已统计查看' : projectViews ? '公开查看' : '查看'}}</text><text class="summary-value">{{customerViews}}次</text></view><view><text>内容</text><text class="summary-value">{{customerContents}}份</text></view><view><text>停留</text><text class="summary-value">{{customerDuration}}</text></view></view><text wx:if="{{customerMetricsText}}" class="muted">{{customerMetricsText}}</text></view>
     <view wx:if="{{contactLabel}}" class="contact-status">{{contactLabel}}</view>
     <view class="customer-actions"><button wx:if="{{canConvertLead}}" class="lead-action" bindtap="convertLead" loading="{{leadBusy}}" disabled="{{leadBusy}}">转为线索</button><view wx:elif="{{leadConverted}}" class="lead-done">{{handoffText || '已转为线索'}}</view><button wx:elif="{{conversionReason}}" class="authorization-action" bindtap="explainConversion">查看授权说明</button><button wx:if="{{canLinkProject}}" class="project-action" bindtap="createCustomerProject">关联项目</button></view>
     <view wx:if="{{contentTitle}}" class="material-context">当前素材：{{contentTitle}}</view>
-    <view class="recent-browsing"><view class="section-head"><text>最近浏览</text></view><view class="state compact" wx:if="{{!entries.length && !loading}}">暂无浏览明细</view>
-     <view wx:for="{{visibleEntries}}" wx:key="view_id" class="entry-row" data-index="{{index}}" bindtap="{{item.can_manage_preview ? 'openEntryContent' : ''}}" role="{{item.can_manage_preview ? 'button' : 'listitem'}}" aria-label="{{item.can_manage_preview ? '预览固定版本 ' + item.title : item.title}}"><view class="entry-cover"><image wx:if="{{item.cover}}" src="{{item.cover}}" mode="aspectFill" data-id="{{item.view_id}}" data-cover="{{item.cover}}" binderror="entryCoverLoadError" /><view wx:else class="media-fallback"><mini-icon name="{{item.is_video ? 'video' : 'file'}}" size="48rpx" color="#b69e83" /></view><text wx:if="{{item.is_video}}" class="play-symbol">▶</text></view><view class="entry-copy"><text class="title">{{item.title}}</text><text class="meta">{{item.occurred_short_text}} · {{item.is_video ? '观看' + item.watch_text : '停留' + item.visible_text}}<text wx:if="{{item.is_video && item.progress}}"> · {{item.progress}}%</text></text></view><text wx:if="{{item.can_manage_preview}}" class="chevron">›</text></view>
+    <view wx:if="{{forwarding}}" class="forwarding">
+     <view class="section-head" bindtap="toggleForwarding" role="button" aria-expanded="{{forwardingExpanded}}">
+      <text>客户传播情况</text><text class="forward-toggle">{{forwardingExpanded ? '收起' : (forwarding.cardCount ? '查看明细' : '统计说明')}} ›</text>
+     </view>
+     <view wx:if="{{forwarding.partial}}" class="forward-note">只加载了部分记录，请缩短日期核对。</view>
+     <block wx:if="{{forwarding.cardCount}}">
+      <view class="summary-metrics">
+       <view><text>发起分享</text><text class="summary-value">{{forwarding.initiated}}次</text></view>
+       <view><text>带来访客</text><text class="summary-value">{{forwarding.visitors}}个</text></view>
+       <view><text>带来查看</text><text class="summary-value">{{forwarding.views}}次</text></view>
+      </view>
+      <view wx:if="{{forwarding.visitors}}" class="forward-note">{{forwarding.breakdown}}<text wx:if="{{forwarding.first}}">，其中 {{forwarding.first}} 个账号本期首次访问来自该客户的分享</text></view>
+      <view wx:else class="forward-note">暂未记录到其他访客打开分享卡。</view>
+     </block>
+     <view wx:elif="{{!forwarding.partial}}" class="forward-note">所选时段内暂无可核实的分享记录。</view>
+     <view wx:if="{{forwarding.sameCardOthers}}" class="forward-help">另有 {{forwarding.sameCardOthers}} 个访客打开过相同原卡，无法确认谁转发，未计入该客户带来的访问。</view>
+     <block wx:if="{{forwardingExpanded}}">
+      <view class="forward-help">发起分享按卡片去重，无法确认送达。只统计他人直接打开该客户新卡的访问，微信原卡转发无法识别中间人。<text wx:if="{{forwarding.first}}">本期首次按所选时段内可见的公开访问判断。</text></view>
+      <view wx:if="{{forwarding.cardCount > forwarding.recent.length}}" class="forward-note">共 {{forwarding.cardCount}} 张卡，显示最近 {{forwarding.recent.length}} 张</view>
+      <view class="forward-card" wx:for="{{forwarding.recent}}" wx:key="index">
+       <text class="title">{{item.title}}</text>
+       <text class="forward-note">{{item.source}}</text>
+       <view class="forward-result"><text>{{item.result}}</text><text wx:if="{{item.last}}" class="forward-note">{{item.last}}</text></view>
+      </view>
+     </block>
+    </view>
+    <view class="recent-browsing"><view class="section-head"><text>公开内容浏览</text></view><view class="state compact" wx:if="{{!entries.length && !loading}}">{{eventsTruncated ? '已加载的部分记录中未找到公开阅读' : '暂无公开内容浏览明细'}}</view>
+     <view wx:for="{{visibleEntries}}" wx:key="view_id" class="entry-row" data-index="{{index}}" bindtap="{{item.can_manage_preview ? 'openEntryContent' : ''}}" role="{{item.can_manage_preview ? 'button' : 'listitem'}}" aria-label="{{item.can_manage_preview ? '预览固定版本 ' + item.title : item.title}}"><view class="entry-cover"><image wx:if="{{item.cover}}" src="{{item.cover}}" mode="aspectFill" data-id="{{item.view_id}}" data-cover="{{item.cover}}" binderror="entryCoverLoadError" /><view wx:else class="media-fallback"><mini-icon name="{{item.is_video ? 'video' : 'file'}}" size="48rpx" color="#b69e83" /></view><text wx:if="{{item.is_video}}" class="play-symbol">▶</text></view><view class="entry-copy"><text class="title">{{item.title}}</text><text class="meta">{{item.occurred_short_text}} · {{item.is_video ? '观看' + item.watch_text : '停留' + item.visible_text}}<text wx:if="{{item.is_video && item.progress !== null}}"> · {{item.progress}}%</text></text></view><text wx:if="{{item.can_manage_preview}}" class="chevron">›</text></view>
      <button wx:if="{{entries.length > 2}}" class="text-action" bindtap="toggleEntries">{{entriesExpanded ? '收起' : '查看全部'}} ›</button>
     </view>
     <view wx:if="{{relatedProjects.length}}" class="related-projects"><view class="section-head"><text>关联项目</text></view><view wx:for="{{relatedProjects}}" wx:key="project_id" class="project-row" data-id="{{item.project_id}}" bindtap="openCustomerProject" role="button"><view class="project-cover media-fallback"><mini-icon name="file" size="48rpx" color="#b69e83" /></view><text class="title">{{item.project_name}}</text><text class="chevron">›</text></view></view>

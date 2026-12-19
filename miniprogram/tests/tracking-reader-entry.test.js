@@ -15,8 +15,9 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const untilReady = async (page, tries = 20) => { for (let i = 0; i < tries && !page.data.contentReady; i++) await settle(); };
 const direct = { content_id: 'content_one', content_version: '1', st: 'original_share' };
 
-function runtime({ failShares = false, failRequiredEventOnce = false, failRequiredEntryStatus = 0, failConfigUntilRecovery = false, initialToken = '', accepted = false, declined = false, deferScene = false, deferConfig = false, deferAccountEntry = false, deferReaderRender = false, profileGate = false, requiresLogin = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, team = false, contentStatus = () => 200, readerConfirmation = null, deferReaderRead = false } = {}) {
+function runtime({ failEntryOnce = false, omitReceiptOnce = false, failShares = false, failRequiredEventOnce = false, failRequiredEntryStatus = 0, failConfigUntilRecovery = false, initialToken = '', accepted = false, declined = false, deferScene = false, deferConfig = false, deferAccountEntry = false, deferReaderRender = false, profileGate = false, requiresLogin = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, team = false, contentStatus = () => 200, readerConfirmation = null, deferReaderRead = false } = {}) {
   let pageDefinition, appDefinition, currentPage, networkListener, configRecovered = !failConfigUntilRecovery, mono = 1000, randomByte = 7;
+  let disconnected = false, clockStart;
   const storage = accepted ? { share_tracking_consent_v1: { version: 'v1' } } : {};
   if(initialToken){storage.token=initialToken;storage.userInfo={id:42,token:initialToken,nickname:'客户',avatar:'https://cdn.example/avatar.png'};}
   const reads = [], directReads = [], pendingReaderReads = [];
@@ -37,6 +38,7 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800 }),
     showModal: options => modals.push(options),
     navigateTo: options => { navigations.push(options.url); navigationRequests.push(options); },
+    navigateBack() {},
     showToast() {},
     ...(customerActions ? { nextTick: callback => queueMicrotask(callback) } : {}),
     showShareMenu: options => shownMenus.push(options),
@@ -66,6 +68,7 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
       }
       if (suffix === '/entry') {
         entries.push({ ...request.data, request_account: request.header.token || '' });
+        if (disconnected || failEntryOnce && entries.length === 1) return request.fail({ errMsg: 'offline' });
         if (failRequiredEntryStatus && request.data.consent_version === 'workbench_view_v1') return request.success({ statusCode: failRequiredEntryStatus, data: { code: failRequiredEntryStatus } });
         const receipt = {
           entry_token: 'credential_' + entries.length, session_id: 'session_' + entries.length,
@@ -84,6 +87,7 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
       }
       if (suffix === '/events/batch') {
         eventRequests.push(JSON.parse(JSON.stringify(request.data)));
+        if (omitReceiptOnce && eventRequests.length === 1) return ok(request, { results: [] });
         if (failRequiredEventOnce && eventRequests.length === 1) return request.fail({ errMsg: 'offline' });
         events.push(...request.data.events);
         return ok(request, { results: request.data.events.map(event => ({ event_id: event.event_id, status: 'accepted' })) });
@@ -133,7 +137,8 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
     module: interactions, wx, require: name => name==='./project-collections-api' ? teamAPI : api,
   });
   const sandbox = {
-    module: { exports: {} }, wx, Date, Math, Promise, Uint8Array, setTimeout, clearTimeout, setInterval: () => 1,
+    module: { exports: {} }, wx, Math, Promise, Uint8Array, setTimeout, clearTimeout, setInterval: () => 1,
+    Date: class extends Date { static now() { return clockStart == null ? Date.now() : clockStart + mono - 1000; } },
     require: name => name === './api' ? api : require(path.join(root, 'utils/tracking', name.slice(2))),
     Page: definition => { pageDefinition = definition; },
     App: definition => { appDefinition = definition; },
@@ -187,6 +192,8 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
     profileReads: () => profileReads,
     releaseReaderRead() { assert.ok(pendingReaderReads.length, 'a reader GET is in flight'); pendingReaderReads.shift()(); },
     advance(ms) { mono += ms; },
+    startClock(timestamp, offline) { clockStart = timestamp; disconnected = offline; },
+    async launch() { appDefinition.onLaunch({}); await settle(); },
     releaseAccountEntry(overrides) { assert.ok(pendingAccountEntries.length, 'the original signed /entry is in flight'); pendingAccountEntries.shift()(overrides); },
     finishReaderRender() { assert.ok(pendingReaderRenders.length, 'the reader render callback is pending'); pendingReaderRenders.shift()(); },
     // 阅读器就绪流程会重发 /config，解析全部待定请求
@@ -198,7 +205,7 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
     hide() { page.onHide(); },
     async show() { page.onShow(); await settle(); },
     async switchAccount() { storage.token = 'different-account'; adapter.getSDK().tick(); await settle(); },
-    async restoreNetwork() { configRecovered = true; if (networkListener) networkListener({ isConnected: true }); else page.__retryRequiredBasicView?.(); await settle(); },
+    async restoreNetwork() { configRecovered = true; disconnected = false; if (networkListener) networkListener({ isConnected: true }); else page.__retryRequiredBasicView?.(); await settle(); },
     background() { appDefinition.onHide(); page.onHide(); },
     async foregroundAfter(ms) { mono += ms; appDefinition.onShow({}); page.onShow(); await settle(); },
     async external(options) { appDefinition.onShow({ path: route, scene: 1007, query: { ...options } }); page.onShow(); await settle(); },
@@ -1135,4 +1142,164 @@ test('an unsigned team card stays behind the private login guard', async()=>{
  assert.equal(t.page.onShareAppMessage().path,'/pages/index/index');
  assert.equal(t.page.onShareAppMessage().imageUrl,'/assets/team-share/note-chat.jpg');
  assert.equal(t.entries.length,0);
+});
+
+for (const action of ['hide', 'unload', 'switch', 'expired']) test('only a confirmed rendered basic view may finish after ' + action, async () => {
+  const t = runtime({ declined: true, initialToken: 'saved-account', profileGate: true, requiresLogin: true, deferAccountEntry: true });
+  await t.mount(direct); await untilReady(t.page); await settle();
+  assert.equal(t.entries.length, 1);
+  t.advance(1600);
+  t.hide();
+  if (action === 'unload') t.page.onUnload();
+  if (action === 'switch') await t.switchAccount();
+  if (action === 'expired') t.advance(90001);
+  t.releaseAccountEntry(); await settle(); await settle();
+  const count = ['switch', 'expired'].includes(action) ? 0 : 1;
+  assert.equal(t.events.length, count);
+  if (count) {
+    assert.equal(t.events[0].event_type, 'page_view');
+    assert.equal(t.events[0].event_id, t.entries[0].client_instance);
+    assert.equal(t.events[0].share_id, 'share:original_share');
+    assert.equal(t.storage.workbench_required_view_pending_v1, undefined);
+  }
+  if (action === 'hide') {
+    await t.show(); await settle();
+    assert.equal(t.events.length, 1);
+  }
+});
+
+const signedReader = { accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true };
+test('a different account must render its own signed reader before a heartbeat may enter it', async () => {
+  const t = runtime({ ...signedReader, deferAccountEntry: true });
+  await t.mount(); await untilReady(t.page); await settle();
+  t.advance(1600); await t.switchAccount(); t.releaseAccountEntry(); await settle();
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.views().length, 0);
+});
+
+test('a failed detached single view can never resume after switching accounts and back', async () => {
+  const t = runtime({ ...signedReader, accepted: false, declined: true, failEntryOnce: true });
+  await t.launch(); await t.mount(); await untilReady(t.page); await settle();
+  t.advance(1600); t.hide(); t.page.onUnload();
+  await t.switchAccount();
+  t.storage.token = signedReader.initialToken;
+  t.adapter.getSDK().tick();
+  await t.restoreNetwork(); await settle();
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.events.length, 0);
+});
+
+for (const optional of [true, false]) {
+  test('a timed out hidden reader cannot turn into a fresh unattributed visit, optional analytics=' + optional, async () => {
+    const t = runtime({ ...signedReader, accepted: optional, declined: !optional, deferAccountEntry: true });
+    await t.launch(); await t.mount(); await untilReady(t.page); await settle();
+    t.advance(1600); t.background(); t.advance(90000); t.releaseAccountEntry(); await settle();
+    await t.foregroundAfter(10); await settle(); await t.restoreNetwork(); await settle();
+    assert.equal(t.entries.length, 1);
+    assert.equal(t.events.length, 0);
+  });
+  test('reconnect finishes a closed signed reader inside its original window, optional analytics=' + optional, async () => {
+    const t = runtime({ ...signedReader, accepted: optional, declined: !optional, failEntryOnce: true });
+    await t.launch(); await t.mount(); await untilReady(t.page); await settle();
+    t.advance(1600); t.hide(); t.page.onUnload();
+    t.advance(1500); await t.restoreNetwork(); await settle();
+    assert.equal(t.entries.length, 2);
+    assert.deepEqual(t.entries[1], t.entries[0]);
+    assert.equal(t.events.length, 1);
+    assert.equal(t.events[0].event_type, 'page_view');
+    assert.equal(t.events[0].share_id, 'share:original_share');
+  });
+  test('missing batch acknowledgement retries only the same view after unload, optional analytics=' + optional, async () => {
+    const t = runtime({ ...signedReader, accepted: optional, declined: !optional, omitReceiptOnce: true });
+    await t.launch(); await t.mount(); await untilReady(t.page); await settle();
+    assert.equal(t.eventRequests.length, 1);
+    t.advance(1600); t.hide(); t.page.onUnload();
+    await t.restoreNetwork(); await settle();
+    assert.equal(t.eventRequests.length, 2);
+    const retried = t.eventRequests[1].events.filter(e => e.event_type === 'page_view');
+    assert.deepEqual(retried, t.eventRequests[0].events);
+    if (!optional) assert.deepEqual(t.events.map(e => e.event_type), ['page_view']);
+  });
+}
+
+test('100 independent signed opens keep one original view, version and card through five lifecycle sequences', async () => {
+  // Exercise both App/Page hide orders with simulated clocks and transport.
+  const identifiers = new Set();
+  for (const appFirst of [true, false]) {
+    for (const scenario of ['normal', 'slow', 'leave-before-response', 'offline', 'return-before-response']) {
+      for (let i = 0; i < 10; i++) {
+        const deferred = !['normal', 'offline'].includes(scenario);
+        const t = runtime({ ...signedReader, deferAccountEntry: deferred });
+        const displayed = 1700000000000 + identifiers.size * 60000;
+        t.startClock(displayed, scenario === 'offline');
+        const card = 'original_' + identifiers.size;
+        await t.launch(); await t.mount({ ...direct, content_version: '3', st: card }); await untilReady(t.page); await settle();
+        const sdk = t.adapter.getSDK(), state = sdk.get(t.page);
+        const view = state.pendingEntry?.opening.view || state.view;
+        t.advance(1600);
+        if (scenario === 'slow') { t.advance(3400); t.releaseAccountEntry(); await settle(); }
+        if (appFirst) t.background();
+        else { t.hide(); sdk.appHide(); }
+        t.advance(600);
+        if (scenario === 'leave-before-response') { t.releaseAccountEntry(); await settle(); }
+        await t.foregroundAfter(0);
+        if (scenario === 'return-before-response') t.releaseAccountEntry();
+        if (scenario === 'offline') await t.restoreNetwork();
+        await settle(); await sdk.flush();
+        const visits = t.events.filter(e => e.event_type === 'page_view');
+        assert.equal(visits.length, 1, scenario);
+        assert.deepEqual([visits[0].page_view_id, visits[0].content_version, visits[0].share_id, visits[0].occurred_at],
+          [view, 3, 'share:' + card, new Date(displayed).toISOString()], scenario);
+        assert.ok(t.entries.every(e => e.request_account === signedReader.initialToken && e.share_token === card));
+        identifiers.add(visits[0].page_view_id);
+      }
+    }
+  }
+  assert.equal(identifiers.size, 100);
+});
+
+test('20 negative reader cases create no visit or share gesture', async () => {
+  for (let i = 0; i < 4; i++) {
+    for (const scenario of ['cover', 'cancel-login', 'failed', 'self', 'preheated']) {
+      const t = runtime({ ...signedReader, initialToken: scenario === 'cancel-login' ? '' : 'reader-account',
+        deferReaderRender: scenario === 'cover', contentStatus: () => scenario === 'failed' ? 404 : 200,
+        deferAccountEntry: scenario === 'self' });
+      await t.launch();
+      await t.mount(scenario === 'preheated' ? { ...direct, workbench_preview: '1' } : direct);
+      await settle();
+      if (scenario === 'self') { t.releaseAccountEntry({ is_self_visit: true }); await settle(); }
+      if (scenario === 'cancel-login') { assert.equal(t.navigations.length, 1); t.hide(); await t.show(); }
+      if (scenario === 'preheated') assert.ok(t.shares.length > 0 && t.shares.every(s => s.prepared));
+      t.advance(1600); t.hide(); t.page.onUnload();
+      if (scenario === 'cover') t.finishReaderRender();
+      await settle(); await t.adapter.getSDK().flush();
+      assert.equal(t.views().length, 0, scenario);
+      assert.ok(!t.events.some(e => e.event_type === 'share_intent'));
+    }
+  }
+});
+
+test('two independent opens of one card cannot share a still-pending required view id', async () => {
+  const t = runtime({ ...signedReader, accepted:false, declined:true, deferAccountEntry:true });
+  await t.launch(); await t.mount(); await untilReady(t.page); await settle();
+  t.advance(1600); t.hide(); t.page.onUnload();
+  await t.mount(); await untilReady(t.page); await settle();
+  assert.equal(t.entries.length, 2);
+  assert.notEqual(t.entries[0].client_instance, t.entries[1].client_instance);
+  t.releaseAccountEntry(); t.releaseAccountEntry(); await settle();
+  assert.equal(new Set(t.events.map(e=>e.page_view_id)).size, 2);
+  assert.ok(t.events.every(e=>e.share_id==='share:original_share' && e.event_type==='page_view'));
+  t.hide(); await t.show(); await settle();
+  assert.equal(t.events.length, 2);
+});
+
+test('confirmed foreground render and unload in one clock tick retain the original opening without duration', async () => {
+  const t = runtime({ ...signedReader, deferAccountEntry: true });
+  await t.launch(); await t.mount(); await untilReady(t.page); await settle();
+  const opening = t.adapter.getSDK().get(t.page).pendingEntry.opening;
+  t.hide(); t.page.onUnload();
+  t.advance(2000); t.releaseAccountEntry(); await settle(); await t.adapter.getSDK().flush();
+  assert.deepEqual(t.events.map(e => e.event_type), ['page_view']);
+  assert.equal(t.events[0].page_view_id, opening.view);
+  assert.equal(t.events[0].occurred_at, opening.wall);
 });

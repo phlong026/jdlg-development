@@ -279,3 +279,94 @@ test('分享记录原生编译后显示实图和真实访客指标，左滑项�
  assert.match(tree,/share-card-swiped/);
  assert.match(tree,/confirmShareDelete/);
 });
+
+test('客户传播原生页面仅在授权下显示，原卡共用与新卡传播分栏展示', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+  const list = {
+    __profileAccessMounted: true, activeTab: 'customers', customerViewMode: 'visits',
+    forwardingCustomers: 2, customerVisits: [], forwardingToday: [
+      { visitor_key: 'u:77', nickname: '王先生', time: '16:20', result: '带来 1 个账号，查看 3 次' },
+      { visitor_key: 'u:88', nickname: '刘女士', time: '12:30', result: '带来 1 个匿名访客，查看 1 次' },
+    ],
+  };
+  const collapsed = compiledWXML('sharevisits', list);
+  assert.match(collapsed, /今日传播动态.*王先生.*带来 1 个账号，查看 3 次/);
+  assert.doesNotMatch(collapsed, /刘女士/);
+  assert.match(compiledWXML('sharevisits', { ...list, forwardingExpanded: true }), /刘女士/);
+  assert.doesNotMatch(compiledWXML('sharevisits', { ...list, authorization: { allowed: false } }), /王先生|今日传播/);
+  const detail = {
+    __profileAccessMounted: true, mode: 'customer', forwardingExpanded: true,
+    customerHasPublicViews: true, customerViews: 1, customerDuration: '8秒', customerContents: 1, entries: [],
+    relatedProjects: [], projectActivities: [], forwarding: {
+      initiated: 1, visitors: 1, views: 3, first: 1, sameCardOthers: 2, cardCount: 1, breakdown: '账号 1 · 匿名 0',
+      recent: [{ index: 0, title: '庭院方案 · V2', source: '朋友圈 · 今天发起', result: '1 个访客 · 查看 3 次' }],
+    },
+  };
+  const tree = compiledWXML('visitdetail', detail);
+  assert.match(tree, /客户传播情况.*发起分享.*带来访客.*带来查看/);
+  assert.match(tree, /另有 2 个访客打开过相同原卡/);
+  assert.match(tree, /庭院方案 · V2.*朋友圈.*1 个访客 · 查看 3 次/);
+  assert.doesNotMatch(compiledWXML('visitdetail', { ...detail, forwardingExpanded: false }), /庭院方案/);
+  assert.doesNotMatch(compiledWXML('visitdetail', { ...detail, denied: true }), /客户传播情况|庭院方案/);
+});
+
+test('素材局部结果下钻不展示完整总数，三项截断和计算中分开提示', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+ const data={__profileAccessMounted:true,activeTab:'customers',customerViewMode:'visits',customerVisits:[],contentFilter:'work',materialSummary:{countsCurrent:true,partial:true,visitor_count:99,views:111}};
+ const partial=compiledWXML('sharevisits',{...data,eventsTruncated:true,projectActivitiesTruncated:true,intentTruncated:true,intentWindowDays:14});
+ assert.doesNotMatch(partial,/查看 99人|浏览 111次/);
+ assert.match(partial,/阅读明细不完整/);
+ assert.match(partial,/最近 100 条/);
+ assert.match(partial,/14 天意向依据不全/);
+ const pending=compiledWXML('sharevisits',{...data,summaryPending:true});
+ assert.match(pending,/汇总与意向计算中/);
+ assert.doesNotMatch(pending,/尚无可核实的打开记录/);
+});
+
+test('仅有本次核查编号的可见记录提供依据与反馈入口', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+ const data={__profileAccessMounted:true,activeTab:'customers',customerViewMode:'visits',customerVisits:[{visit_key:'visit-id',check_code:'V-0123456789abcdef'}]};
+ assert.match(compiledWXML('sharevisits',data),/explainVisit.*依据与反馈/);
+ assert.doesNotMatch(compiledWXML('sharevisits',{...data,authorization:{allowed:false}}),/explainVisit|依据与反馈/);
+ assert.doesNotMatch(compiledWXML('sharevisits',{...data,customerVisits:[{visit_key:'old'}]}),/explainVisit|依据与反馈/);
+});
+
+test('明细分页期间可以继续查看，汇总异常、空白中间页和末页区分显示', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+ const data={__profileAccessMounted:true,activeTab:'customers',customerViewMode:'visits',customerVisits:[],readPage:true,customerVisitsCursor:'older'};
+ const empty=compiledWXML('sharevisits',{...data,summaryError:'汇总超时'});
+ assert.match(empty,/retryVisitSummary/);
+ assert.match(empty,/loadMoreCustomerVisits/);
+ assert.doesNotMatch(empty,/尚无可核实的打开记录/);
+ const partial=compiledWXML('sharevisits',{...data,eventsTruncated:true,projectActivitiesTruncated:true,customerVisitMoreError:'明细超时',customerVisits:[{visit_key:'test-row',title:'庭院方案'}]});
+ assert.match(partial,/庭院方案/);
+ assert.match(partial,/明细超时/);
+ assert.match(partial,/loadMoreCustomerVisits/);
+ assert.doesNotMatch(partial,/100 条/);
+ assert.match(partial,/项目汇总不完整/);
+ const waiting=compiledWXML('sharevisits',{...data,summaryPending:true,customerVisits:[{visit_key:'row',title:'庭院方案',duration_short_text:'观看8秒'}]});
+ assert.match(waiting,/观看8秒/);
+ assert.match(waiting,/loadMoreCustomerVisits/);
+ const end=compiledWXML('sharevisits',{...data,customerVisitsCursor:''});
+ assert.match(end,/尚无可核实的打开记录/);
+ assert.doesNotMatch(end,/loadMoreCustomerVisits/);
+});
+
+test('旧服务的详情游标只跟随本次绑定的分享窗口，切账号前清空快照和旧窗口', async () => {
+  const requests = [];
+  const { page, storage } = runtime('visitdetail', { listMyVisitorEntries: async (visitor, query) => {
+    requests.push({ ...query });
+    return { visitor_key: visitor, as_of: '2026-11-04T12:00:00Z', items: [], next_cursor: 'entry-next', share_window: { current_cursor: 'bound-window' } };
+  } });
+  page.onLoad({ visitor: 'u:77', channel: 'timeline', as_of: '2026-11-04T12:00:00Z', share_cursor: 'parent-window' });
+  page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  await page.loadCustomerEntries(false);
+  assert.equal(requests[0].share_cursor, 'parent-window');
+  assert.equal(requests[1].share_cursor, 'bound-window');
+  assert.equal(requests[1].cursor, 'entry-next');
+  page.onHide();
+  storage.token = 'account-two';
+  page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests[2].share_cursor, undefined);
+  assert.equal(requests[2].cursor, undefined);
+  assert.equal(requests[2].as_of, undefined);
+  assert.equal(requests[2].channel, 'timeline');
+});

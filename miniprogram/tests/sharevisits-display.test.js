@@ -363,7 +363,7 @@ test('访客和浏览记录：未采集不算 0 秒，超限明确标记且完�
  assert.equal(page.data.eventsTruncated,false);
  assert.match(page.data.customerVisits[0].duration_short_text,/未采集/);
  assert.match(page.data.customerVisits[2].duration_short_text,/不足1秒/);
- assert.match(fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8'),/eventsTruncated[\s\S]*仅显示部分/);
+ assert.match(fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8'),/eventsTruncated[\s\S]*阅读明细不完整/);
 });
 
 test('体验版本明确说明不计入正式统计，不在正式版本虚报',()=>{

@@ -106,6 +106,79 @@ test('客户详情仅为仍发布的工作台素材开放预览，并显示模�
  assert.equal(page.data.entries[2].cover,cover);
 });
 
+test('传播明细区分已发起、只核实打开、匿名访客和本期首次，保持本人浏览不变', async () => {
+ const summary = {
+  initiated:1,identified_count:2,anonymous_count:1,view_count:5,first_accounts:1,card_count:2,
+  recent:[
+   {title:'一层庭院',version:3,channel:'timeline',visitor_count:3,view_count:5,last_view:'2026-12-12T08:00:00Z'},
+   {title:'二层庭院',version:2,channel:'app_message',initiated_at:'2026-12-12T06:00:00Z',visitor_count:0,view_count:0},
+  ],
+ };
+ let response={visitor_key:'u:77',identity_state:'identified',page_views:2,visible_ms:7000,content_count:1,items:[],forwarding:summary};
+ const page=loadPage({visitor:'u:77',focus:'forwarding'},{listMyVisitorEntries:async()=>response});
+ const show=async()=>{page.onShow();await new Promise(resolve=>setImmediate(resolve))};
+ await show();
+ assert.equal(page.data.customerViews,2);
+ assert.equal(page.data.customerContents,1);
+ assert.equal(page.data.customerDuration,'7秒');
+ assert.equal(page.data.forwardingExpanded,true);
+ const report=page.data.forwarding;
+ assert.equal(report.initiated,1);
+ assert.equal(report.visitors,3);
+ assert.equal(report.first,1);
+ assert.equal(report.views,5);
+ assert.equal(report.breakdown,'账号 2 · 匿名 1');
+ assert.equal(report.recent[0].title,'一层庭院 · V3');
+ assert.match(report.recent[0].source,/朋友圈.*仅核实到打开记录/);
+ assert.match(report.recent[1].source,/微信好友或群聊.*发起/);
+ assert.match(report.recent[1].result,/暂未记录/);
+ page.toggleForwarding();
+ assert.equal(page.data.forwardingExpanded,false);
+ page.onHide();
+ assert.equal(page.data.forwarding,null);
+ response={...response,forwarding:{...summary,partial:true}};
+ await show();
+ assert.equal(page.data.forwarding.partial,true);
+ assert.equal(page.data.forwarding.first,0);
+ response={...response,forwarding:undefined};
+ await show();
+ assert.equal(page.data.forwarding,null);
+ response={...response,identity_state:'deleted',forwarding:summary};
+ await show();
+ assert.equal(page.data.forwarding,null);
+ const template=fs.readFileSync(path.join(root,'visitdetail.wxml'),'utf8');
+ assert.match(template,/客户传播情况/);
+ assert.match(template,/微信原卡转发无法识别中间人/);
+});
+
+test('详情继承项目筛选并在意向依据不全时清掉旧判断，翻页只发一次',async()=>{
+ let finish;const requests=[];
+ const page=loadPage({visitor:'u:77',channel:'project',intent:'high'}, {listMyVisitorEntries:async(_,q)=>{
+  requests.push(q);
+  if(q.cursor)return new Promise(resolve=>{finish=resolve});
+  return {visitor_key:'u:77',identity_state:'identified',intent_truncated:true,intent_window_days:14,project_activities_truncated:true,next_cursor:'more',as_of:'2026-12-12T00:00:00Z',items:[]};
+ }});
+ page.onShow();await new Promise(r=>setImmediate(r));
+ assert.equal(requests[0].channel,'project');
+ assert.equal(page.data.intent_level,'');
+ assert.equal(page.data.intentTruncated,true);
+ assert.equal(page.data.intentWindowDays,14);
+ assert.equal(page.data.projectActivitiesTruncated,true);
+ const more=page.load(false,page._epoch);page.load(false,page._epoch);
+ assert.equal(requests.length,2);
+ finish({visitor_key:'u:77',items:[]});await more;
+});
+
+test('客户详情区分工作台无权限、范围内无可见记录与普通查询失败', async () => {
+ for(const status of [403,404,500]){
+  const page=loadPage({visitor:'u:77'},{listMyVisitorEntries:async()=>{throw Object.assign(new Error('请求失败'),{statusCode:status})}});
+  page.onShow(); await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(page.data.denied,status===403);
+  if(status===404) assert.match(page.data.error,/尚无可核实的打开记录/);
+  if(status===500) assert.equal(page.data.error,'请求失败');
+ }
+});
+
 test('客户访问详情区分没有时长记录、短停留和真实零值，说明统计被截断',async()=>{
  const page=loadPage({visitor:'u:77'},{listMyVisitorEntries:async()=>({visitor_key:'u:77',identity_state:'identified',page_views:3,events_truncated:true,items:[{view_id:'a'},{view_id:'b',visible_ms:1},{view_id:'c',visible_ms:0,visible_ms_available:true}]})});
  page.onShow(); await new Promise(resolve=>setImmediate(resolve));
@@ -114,17 +187,33 @@ test('客户访问详情区分没有时长记录、短停留和真实零值，�
  assert.equal(page.data.entries[1].visible_text,'不足1秒');
  assert.equal(page.data.entries[2].visible_text,'0秒');
  assert.equal(page.data.eventsTruncated,true);
- assert.match(fs.readFileSync(path.join(root,'visitdetail.wxml'),'utf8'),/eventsTruncated[\s\S]*仅显示部分/);
+ assert.match(fs.readFileSync(path.join(root,'visitdetail.wxml'),'utf8'),/eventsTruncated[\s\S]*阅读明细不完整/);
 });
 
-test('较早分享转线索复用客户详情已显示的窗口与发布版本，不带翻页游标',async()=>{
+test('转线索复用客户详情已显示的时间范围和发布版本，不传旧分享或翻页游标',async()=>{
  const received=[];
- const options={visitor:'u:77',share_cursor:'older-signed-window',content_id:'content001',content_version:'2',route_key:'pages/contentreader/contentreader',start:'2026-11-01T00:00:00Z',end:'2026-11-30T00:00:00Z',as_of:'2026-12-01T00:00:00Z'};
+ const options={visitor:'u:77',channel:'timeline',share_cursor:'older-signed-window',content_id:'content001',content_version:'2',route_key:'pages/contentreader/contentreader',start:'2026-11-01T00:00:00Z',end:'2026-11-30T00:00:00Z',as_of:'2026-12-01T00:00:00Z'};
  const page=loadPage(options,{
   listMyVisitorEntries:async()=>({visitor_key:options.visitor,identity_state:'identified',as_of:options.as_of,can_convert_lead:true,next_cursor:'detail-only',items:[]}),
   convertMyVisitorToLead:async(visitor,filters)=>{received.push({visitor,...filters});return{converted:true}},
  });
  page.onShow(); await new Promise(resolve=>setImmediate(resolve));
  await page.convertLead();
- assert.deepEqual(received,[{...options,content_version:2}]);
+ const {share_cursor, ...expected}=options;
+ assert.deepEqual(received,[{...expected,content_version:2}]);
+});
+
+test('新客户详情后续页使用本次访问游标，保留来源和范围，丢弃旧分享游标',async()=>{
+ const calls=[];
+ const asOf='2026-12-01T00:00:00Z';
+ const page=loadPage({visitor:'u:77',share_cursor:'legacy-window',channel:'app_message',content_id:'content001',content_version:'2',route_key:'pages/contentreader/contentreader'},{
+  listMyVisitorEntries:async(visitor,query)=>{
+   calls.push({visitor,...query});
+   return {visitor_key:visitor,identity_state:'identified',as_of:asOf,next_cursor:query.cursor?'':'entry-only',items:[]};
+  },
+ });
+ page.onShow();await new Promise(resolve=>setImmediate(resolve));
+ await page.loadCustomerEntries(false);
+ assert.equal(calls.length,2);
+ assert.deepEqual(calls[1],{visitor:'u:77',limit:50,channel:'app_message',content_id:'content001',content_version:2,route_key:'pages/contentreader/contentreader',as_of:asOf,cursor:'entry-only'});
 });

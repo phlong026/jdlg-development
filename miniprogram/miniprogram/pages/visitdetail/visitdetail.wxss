@@ -14,3 +14,16 @@ button{margin:0;min-height:76rpx;border-radius:12rpx;font-size:29rpx}button::aft
 .load-more{width:100%;margin-top:24rpx;padding:12rpx 0;color:#8b7865;background:transparent;font-size:28rpx}
 .share-summary{padding:26rpx 0;border-bottom:1rpx solid #e4d9cf}.summary-metrics.two{grid-template-columns:repeat(2,minmax(0,1fr));margin:28rpx 0}.card{padding:26rpx 0;border-bottom:1rpx solid #e4d9cf;display:grid;gap:16rpx}.visitor{display:flex;align-items:center;gap:22rpx}.visitor image,.visitor-placeholder{width:84rpx;height:84rpx;flex:none;border-radius:50%}.visitor-placeholder{display:flex;align-items:center;justify-content:center;background:#ece2d6;color:#8b735a;font-size:30rpx}.visitor>view:nth-child(2){flex:1;min-width:0}.metrics{display:flex;gap:22rpx;flex-wrap:wrap;color:#8b6c4d;font-size:27rpx}.timeline{margin:4rpx 0 0 38rpx;padding-left:28rpx;border-left:2rpx solid #decdb8}.timeline-node{position:relative;padding:12rpx 0}.timeline-dot{position:absolute;left:-36rpx;top:25rpx;width:12rpx;height:12rpx;border-radius:50%;background:#b48a5b}.timeline-body{display:flex;flex-direction:column;gap:4rpx}.timeline-label{font-size:28rpx;color:#44301f}.timeline-time,.timeline-detail{font-size:25rpx;color:#8b7865}
 .contact-status{margin:0 0 22rpx;color:#665642;font-size:26rpx;line-height:1.5}
+
+.forwarding{padding:0 24rpx 22rpx;margin:0 0 28rpx;border:1rpx solid #e8dccb;border-radius:20rpx;background:#fffcf8}
+.forwarding .section-head{padding:14rpx 0 6rpx;min-height:60rpx;gap:12rpx}
+.forward-toggle{color:#905722;font-size:26rpx;font-weight:500;flex:none}
+.forwarding .summary-metrics{margin:16rpx 0 22rpx}
+.forwarding .summary-metrics>view{font-size:26rpx;overflow-wrap:anywhere}
+.forwarding .summary-value{font-size:36rpx;color:#5b3920}
+.forward-note,.forward-help{color:#78634f;font-size:25rpx;line-height:1.55}
+.forward-help{margin:16rpx 0 4rpx;background:#f6efe5;border-radius:12rpx;padding:14rpx 18rpx}
+.forward-card{display:flex;flex-direction:column;gap:6rpx;border-top:1rpx solid #e9dece;margin-top:18rpx;padding-top:18rpx;word-break:break-all}
+.forward-result{display:flex;align-items:center;justify-content:space-between;gap:6rpx 12rpx;flex-wrap:wrap;font-size:26rpx;color:#5b3920}
+.partial-results{padding:16rpx 20rpx;margin-bottom:20rpx;border-radius:12rpx;background:#fff0d8;color:#704519;font-size:26rpx;line-height:1.6}
+.partial-results>text{display:block}

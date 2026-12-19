@@ -86,7 +86,9 @@ test('reader share metadata stays inside native share boundaries and video copy 
  assert.match(source,/view\s*&&\s*view\.shareCopy/);
  assert.match(source,/view\s*&&\s*view\.momentsCopy/);
  assert.match(template,/bindtap="copyVideoCopy"/);
- assert.match(template,/wx:if="\{\{\(teamReader \|\| !managementPreview\) && presentationView\.kind === 'video'\}\}" class="reader-actions video-reader-actions"/);
+ assert.ok(template.includes('(teamReader || !managementPreview) && !isDocument'));
+ assert.ok(template.includes('class="note-interaction-dock"'));
+ assert.ok(template.includes('class="video-comment-sheet"'));
 });
 
 test('reader privacy choice stays explicit after content and moves settings to the settings page',()=>{

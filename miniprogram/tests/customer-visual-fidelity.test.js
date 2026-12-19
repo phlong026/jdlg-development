@@ -245,7 +245,7 @@ test('cover bindings carry actor and original URL guards and video progress stay
 test('compact customer dates are presentation fields and retain the original visit timestamp', async () => {
   const now = new Date(); now.setHours(12, 34, 0, 0);
   const occurred = now.toISOString();
-  const h = runtime('visitdetail', { listMyVisitorEntries: async () => ({ nickname: '林女士', identity_state: 'identified', items: [{ view_id: 'one', type: 'video', progress_pct: 55, occurred_at: occurred, visible_ms: 12000 }] }) });
+  const h = runtime('visitdetail', { listMyVisitorEntries: async () => ({ nickname: '林女士', identity_state: 'identified', items: [{ view_id: 'one', type: 'video', progress_available: true, progress_pct: 55, occurred_at: occurred, visible_ms: 12000 }] }) });
   h.page.onLoad({ visitor: 'u:77' }); h.page._token = 'account-one'; h.page._epoch = 1;
   await h.page.loadCustomerEntries(true, 1);
   assert.equal(h.page.data.entries[0].occurred_at, occurred);

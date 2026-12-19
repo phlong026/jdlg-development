@@ -309,3 +309,105 @@ test('server-created new sessions never reference previous views from another se
   assert.ok(events.filter(event => event.session_id !== first.session_id).every(event => event.previous_page_view_id === undefined));
   assert.ok(t.batches.flatMap(batch => batch.results).every(result => result.status === 'accepted'));
 });
+
+for (const delay of [0,2000,5000]) for (const exit of ['hide','unload','background']) {
+  test('visible reader records once at original time after '+exit+' with entry delay '+delay,async()=>{
+    const t=coreRuntime({deferFirst:delay>0,online:true});t.setAccount('a');
+    await t.mount('a',readerRoute,'original-card');t.advance(1600);
+    if(exit==='background') t.sdk.appHide();
+    t.sdk.hide('a',exit==='unload');
+    if(delay){t.advance(delay-1600);t.resolveFirst();await settle()}
+    if(exit!=='unload'){t.sdk.appShow();t.sdk.show('a');await settle()}
+    t.sdk.tick();await settle();await t.sdk.flush();
+    const visits=t.events().filter(e=>e.event_type==='page_view');
+    assert.equal(visits.length,1);assert.equal(visits[0].share_id,'share:original-card');
+    assert.equal(visits[0].occurred_at,new Date(1700000000000).toISOString());
+    assert.equal(visits[0].page_state,'visible');
+    assert.equal(visits[0].app_state,'foreground');
+  });
+}
+for(const reason of ['withdrawal','account','expiry','not-ready','blocked']){
+  test('late reader entry is discarded on '+reason,async()=>{
+    const t=coreRuntime({deferFirst:true,online:true});t.setAccount('a');
+    await t.mount('a',readerRoute,'private-card');t.advance(1600);
+    if(reason==='not-ready')t.sdk.ready('a',false);
+    if(reason==='blocked')t.sdk.block('a',true);
+    t.sdk.hide('a',true);
+    if(reason==='withdrawal'){t.sdk.configure(false,'');t.sdk.configure(true,'v1')}
+    if(reason==='account'){t.setAccount('b');t.sdk.tick();t.setAccount('a');t.sdk.tick()}
+    if(reason==='expiry')t.advance(100000);
+    t.resolveFirst();await settle();t.sdk.tick();await settle();
+    assert.equal(t.events().filter(e=>e.event_type==='page_view').length,0);
+  });
+}
+test('transient failure then closed reader retries only its own original view on next tick',async()=>{
+  const t=coreRuntime({failFirst:true,online:true}); t.setAccount('a');
+  await t.mount('a',readerRoute,'first');t.advance(1600);t.sdk.hide('a',true);
+  await t.mount('b',readerRoute,'second');t.advance(12000);t.sdk.tick();await settle();await t.sdk.flush();
+  const views=t.events().filter(e=>e.event_type==='page_view');
+  assert.deepEqual(views.map(v=>v.share_id).sort(),['share:first','share:second']);
+  assert.equal(t.sdk.context().share_id,'share:second');
+});
+
+test('share intent is sent immediately and survives queue pressure with its original IDs', async () => {
+  const t = coreRuntime({ online: true });
+  await t.mount('reader', readerRoute);
+  const context = t.sdk.context();
+  t.sdk.shareIntent(context, readerRoute, {}, 'card_B', 'app_message');
+  await settle();
+  assert.equal(t.batches.at(-1).events[0].share_id, 'card_B');
+
+  const offline = coreRuntime();
+  await offline.mount('reader', readerRoute);
+  offline.sdk.shareIntent(offline.sdk.context(), readerRoute, {}, 'card_B', 'app_message');
+  const intent = offline.events().find(e => e.event_type === 'share_intent');
+  for (let i = 0; i < 500; i++) offline.sdk.emit('reader', 'scroll_depth', { scroll_depth: 1 });
+  assert.deepEqual(offline.events().filter(e => e.event_type === 'share_intent'), [intent]);
+});
+
+test('only a receipt for the current batch removes a queued row and outcomes are counted once', async () => {
+  let sequence = 0, respond;
+  const batches = [];
+  const sdk = createTracker({
+    wall: () => 1700000000000, mono: () => 1, id: () => 'id_' + (++sequence),
+    account: () => 'a', load: () => [], save() {}, random: () => .5,
+    entry: async () => ({ entry_token: 'token', session_id: 'session', content_accessible: true }),
+    send: async body => { batches.push(body.events); return new Promise(resolve => { respond = resolve; }); },
+  });
+  sdk.configure(true, 'v1'); sdk.appShow(); sdk.register('reader', readerRoute, {});
+  sdk.show('reader'); sdk.ready('reader', true); await settle();
+  sdk.emit('reader', 'scroll_depth', { scroll_depth: 1 });
+  sdk.emit('reader', 'scroll_depth', { scroll_depth: 2 });
+  const [first, second, third] = sdk.queueForTest().map(row => row.event.event_id);
+  respond({ results: [{ event_id: first, status: 'accepted' }, { event_id: first, status: 'duplicate' },
+    { event_id: second, status: 'rejected', reason: 'stale_ack' }] });
+  await settle();
+  assert.deepEqual(batches[1].map(e => e.event_id), [second, third]);
+  respond({ results: [{ event_id: second, status: 'duplicate' }, { event_id: third, status: 'rejected', reason: 'event_id_conflict' }] });
+  await settle();
+  assert.equal(sdk.diagnostics().queued, 0);
+  assert.equal(sdk.diagnostics().dropped.rejected, 1);
+  assert.deepEqual(sdk.diagnostics().receipts, { accepted: 1, duplicate: 1, rejected: 1, lastRejection: 'event_id_conflict', timedOut: 0 });
+});
+
+test('a closed view that cannot finish in its window gets one timeout diagnostic', async () => {
+  const t = coreRuntime({ failFirst: true, online: true });
+  await t.mount('a', readerRoute, 'original');
+  t.advance(1600); t.sdk.hide('a', true);
+  t.advance(90000); t.sdk.tick(); t.sdk.tick(); await settle();
+  assert.equal(t.requests.length, 1);
+  assert.equal(t.sdk.diagnostics().receipts.timedOut, 1);
+});
+
+test('a delayed verified directory keeps its original card for the child after foreground recovery', async () => {
+  const t = coreRuntime({ deferFirst: true, online: true });
+  await t.mount('directory', 'pages/collectionreader/collectionreader', 'card_B');
+  t.advance(1600); t.sdk.hide('directory', false);
+  t.advance(600); t.resolveFirst(); await settle();
+  assert.equal(t.sdk.collectionToken('directory'), '');
+  t.sdk.show('directory'); await settle();
+  assert.equal(t.sdk.collectionToken('directory'), 'card_B');
+  assert.equal(t.events().filter(e => e.event_type === 'page_view').length, 1);
+  t.setAccount('other'); t.sdk.tick();
+  assert.equal(t.sdk.collectionToken('directory'), '');
+});
