@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS ai_image_attempts (
+    task_no VARCHAR(32) NOT NULL,
+    slot TINYINT UNSIGNED NOT NULL,
+    attempt TINYINT UNSIGNED NOT NULL,
+    model VARCHAR(128) NOT NULL,
+    quality VARCHAR(8) NOT NULL,
+    agent BOOLEAN NOT NULL DEFAULT FALSE,
+    requested_size VARCHAR(32) NOT NULL DEFAULT '',
+    request_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    http_status SMALLINT UNSIGNED NULL,
+    state VARCHAR(24) NOT NULL DEFAULT 'pending',
+    delivered BOOLEAN NOT NULL DEFAULT FALSE,
+    estimated_usd DECIMAL(12,6) NOT NULL,
+    actual_usd DECIMAL(12,6) UNSIGNED NULL,
+    dispatched_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    finished_at DATETIME(3) NULL,
+    reconciled_at DATETIME(3) NULL,
+    PRIMARY KEY (task_no,slot,attempt),
+    UNIQUE KEY uq_image_request (request_id),
+    KEY idx_image_dispatched (dispatched_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
