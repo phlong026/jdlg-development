@@ -298,3 +298,53 @@ func TestAgentNotificationsMySQL(t *testing.T) {
 		t.Fatal("enabled before schema deployment")
 	}
 }
+
+func TestAgentNotificationsMySQLDelayedBatchConsent(t *testing.T) {
+	setAgentNoticeConfig(t)
+	db := agentNoticeDB(t)
+	s := newAgentNotifications(t.Context(), db, noticeMini)
+	const second = "run_cccccccccccccccccccccccccccccccc"
+	const last = "run_dddddddddddddddddddddddddddddddd"
+	// WeChat permission was requested on 11, then two automatic handoffs
+	// committed before the permission dialog returned.
+	agentNoticeSQL(t, db, "UPDATE agent_runs SET status='completed' WHERE id=11")
+	agentNoticeSQL(t, db, `INSERT INTO agent_runs(id,user_id,conversation_id,parent_run_id,task_no,user_prompt,idempotency_key,status)
+ VALUES(12,41,10,11,?,'next',?,'completed'),(13,41,10,12,?,'next',?,'queued')`, second, "auto_batch_"+agentRunTestTask, last, "auto_batch_"+second)
+	agentNoticeSQL(t, db, "UPDATE agent_conversations SET last_run_id=13 WHERE id=10")
+	noticeRequest(t, s, 42, noticePayload, 404)
+	receipt := noticeRequest(t, s, 41, noticePayload, 200)
+	if receipt["task_no"] != agentRunTestTask || receipt["subscribed"] != true {
+		t.Fatal("receipt must echo the original task", receipt)
+	}
+	// Old and new clients racing to retry should resolve one binding.
+	var wg sync.WaitGroup
+	for _, task := range []string{agentRunTestTask, second, last} {
+		wg.Go(func() {
+			v, err := s.registration(t.Context(), 41, task, true)
+			if err != nil || !v.Subscribed {
+				t.Errorf("late retry: %+v %v", v, err)
+			}
+		})
+	}
+	wg.Wait()
+	var count, runID int
+	if err := db.QueryRow("SELECT COUNT(*),COALESCE(MAX(run_id),0) FROM agent_run_subscriptions").Scan(&count, &runID); err != nil || count != 1 || runID != 13 {
+		t.Fatalf("subscriptions=%d target=%d err=%v", count, runID, err)
+	}
+	agentNoticeSQL(t, db, "UPDATE users SET openid='rebound' WHERE id=41")
+	noticeRequest(t, s, 41, noticePayload, 409)
+	agentNoticeSQL(t, db, "DELETE FROM agent_run_subscriptions")
+	agentNoticeSQL(t, db, "UPDATE agent_runs SET cancel_requested=1 WHERE id=13")
+	noticeRequest(t, s, 41, noticePayload, 409)
+	agentNoticeSQL(t, db, "UPDATE agent_runs SET cancel_requested=0 WHERE id=13")
+	// Merely following a parent in the same conversation is insufficient:
+	// the first manual follow-up must break consent propagation.
+	agentNoticeSQL(t, db, "UPDATE agent_runs SET idempotency_key='manual_last' WHERE id=13")
+	noticeRequest(t, s, 41, noticePayload, 404)
+	agentNoticeSQL(t, db, "UPDATE agent_runs SET idempotency_key=? WHERE id=13", "auto_batch_"+second)
+	agentNoticeSQL(t, db, "UPDATE agent_runs SET idempotency_key='manual_next' WHERE id=12")
+	noticeRequest(t, s, 41, noticePayload, 404)
+	if err := db.QueryRow("SELECT COUNT(*) FROM agent_run_subscriptions").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unexpected subscription across a manual boundary: %d %v", count, err)
+	}
+}

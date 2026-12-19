@@ -8,11 +8,15 @@ const ORIGIN = 'https://api.jiadilingguang.com';
 const PREFIX = '/api/v1/miniprogram/agent';
 const MAX_SEQUENCE = '18446744073709551615';
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
-const EVENTS = new Set(['run.status', 'step.updated', 'message.delta', 'attachment.processed', 'artifact.created', 'tool.started', 'tool.completed', 'run.completed', 'run.failed', 'run.cancelled']);
+const EVENTS = new Set(['run.status', 'step.updated', 'message.delta', 'attachment.processed', 'artifact.created', 'document.created', 'tool.started', 'tool.completed', 'run.completed', 'run.failed', 'run.cancelled']);
 const STATUSES = new Set(['queued', 'validating', 'preparing_files', 'understanding', 'waiting_tool', 'executing_tool', 'waiting_child_task', 'finalizing', 'retry_waiting', 'completed', 'failed', 'cancel_requested', 'cancelled']);
 const MAX_STREAM_BYTES = 8 << 20;
 const MAX_PENDING_BYTES = 256 << 10;
 const MAX_EVENT_BYTES = 32 << 10;
+const OUTAGE_NOTICE_MS = 5000;
+const PREVIEW_REFRESH_MS = 180000; // Refresh before the five-minute signed URLs expire.
+const POLL_MIN_MS = 2500;
+const POLL_MAX_MS = 15000;
 
 function streamError(code, message, extra) { return Object.assign(new Error(message), { code }, extra || {}); }
 function tokenNow() { return String(wx.getStorageSync('token') || ''); }
@@ -75,7 +79,7 @@ function createAgentEventParser(options) {
   parser = createParser({
     maxBufferSize: 64 << 10,
     onError: resetRequired,
-    onComment() { if (!closed && typeof options.onComment === 'function') options.onComment(); },
+    onComment(value) { if (!closed && typeof options.onComment === 'function') options.onComment(value); },
     onEvent(frame) {
       if (closed) return;
       if (!sequence(frame.id) || frame.id === '0' || !EVENTS.has(frame.event) || utf8Size(frame.data) > MAX_EVENT_BYTES) { resetRequired(); return; }
@@ -86,6 +90,9 @@ function createAgentEventParser(options) {
       if (!plainObject(data) || data.task_no !== undefined && data.task_no !== options.taskNo) { resetRequired(); return; }
       if (frame.event === 'message.delta' && (typeof data.delta !== 'string' || !data.delta || utf8Size(data.delta) > 16 << 10)) { resetRequired(); return; }
       if (frame.event === 'run.status' && !STATUSES.has(data.status)) { resetRequired(); return; }
+      if (frame.event === 'document.created' && (typeof data.document_no !== 'string' || !/^doc_[0-9a-f]{32}$/.test(data.document_no)
+        || !Number.isInteger(data.version_no) || data.version_no < 1 || data.version_no > 0xffffffff
+        || typeof data.title !== 'string' || !data.title.trim() || utf8Size(data.title) > 255)) { resetRequired(); return; }
       if (TERMINAL.has(frame.event.slice(4)) && (frame.event !== 'run.' + data.status || !TERMINAL.has(data.status))) { resetRequired(); return; }
       try {
         const applied = typeof options.onEvent === 'function' ? options.onEvent({ id: frame.id, event: frame.event, data }) : false;
@@ -123,9 +130,9 @@ function httpError(status, response) {
 }
 
 /**
- * One page/session-scoped subscription. Every recovery aborts the previous
- * stream and reloads a complete snapshot; EOF never completes a business Run.
- * onEvent is synchronous. Page rendering may be batched after its state update.
+ * One page/session-scoped subscription. Only the server's rotation marker can
+ * resume directly from the cursor. Other endings recheck the canonical view.
+ * onEvent is synchronous: 'snapshot' requests signed data, false rejects a frame.
  */
 function watchRun(options) {
   const taskNo = options && options.taskNo;
@@ -141,6 +148,10 @@ function watchRun(options) {
   let polling = false;
   let streamFailures = 0;
   let snapshotFailures = 0;
+  let snapshotAt = null;
+  let pollDelay = POLL_MIN_MS;
+  let noticeTimer = null;
+  let noticeShown = false;
   let offline = false;
   let networkHandler = null;
 
@@ -157,6 +168,12 @@ function watchRun(options) {
     connection = value;
     notify('onConnection', value);
   };
+  // A retry replaces the data request but must not restart the outage clock.
+  const clearNotice = () => {
+    if (noticeTimer !== null) clearTimeout(noticeTimer);
+    noticeTimer = null;
+    noticeShown = false;
+  };
   const invalidate = () => {
     epoch++;
     if (timer !== null) { clearTimeout(timer); timer = null; }
@@ -167,6 +184,7 @@ function watchRun(options) {
   };
   const stop = () => {
     if (stopped) return;
+    clearNotice();
     const shouldNotify = scopeCurrent();
     invalidate();
     if (shouldNotify) state('stopped');
@@ -176,6 +194,7 @@ function watchRun(options) {
   };
   const stopAutomatic = () => {
     if (!scopeCurrent()) { stop(); return; }
+    clearNotice();
     invalidate();
     idle = true;
     state('stopped');
@@ -193,21 +212,33 @@ function watchRun(options) {
   };
   const report = (error, recoverable) => notify('onError', Object.assign(error || streamError('AGENT_STREAM_ERROR', '任务连接暂不可用'), { recoverable }));
   const fatal = error => !!error && (error.sessionChanged || [400, 401, 403, 404, 428].includes(error.statusCode));
+  const markOutage = () => {
+    if (noticeTimer !== null || noticeShown) return;
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      if (!scopeCurrent()) { stop(); return; }
+      if (idle) return;
+      noticeShown = true;
+      if (snapshotAt === null) report(streamError('AGENT_SYNC_DELAYED', '暂时无法读取任务，正在自动重试'), true);
+      else state('reconnecting');
+    }, OUTAGE_NOTICE_MS);
+  };
 
   const reload = (reason, delay = 0) => {
     if (!scopeCurrent()) { stop(); return; }
     invalidate();
-    state(polling ? 'polling' : reason === 'initial' ? 'loading' : 'reconnecting');
+    if (!noticeShown) state(polling ? 'polling' : reason === 'initial' ? 'loading' : 'syncing');
     schedule(loadSnapshot, delay);
   };
   const recover = (error, normalEOF = false) => {
     if (!scopeCurrent()) { stop(); return; }
     if (fatal(error)) { report(error, false); stopAutomatic(); return; }
-    if (!normalEOF) streamFailures++;
+    streamFailures = normalEOF ? 0 : streamFailures + 1;
     if (streamFailures >= 3) polling = true;
-    if (error && error.statusCode !== 409) report(error, true);
+    if (error && error.statusCode === 409) cursor = '0'; // Server explicitly rejected the local cursor.
+    else if (!normalEOF) markOutage();
     const delay = Math.max(error && error.retryAfterMs || 0, normalEOF ? 1000 : Math.min(10000, 1000 * Math.pow(2, Math.min(streamFailures - 1, 4))));
-    reload('recovery', polling ? Math.max(2500, delay) : delay);
+    reload('recovery', polling ? Math.max(POLL_MIN_MS, delay) : delay);
   };
 
   function openStream(expected) {
@@ -226,8 +257,10 @@ function watchRun(options) {
     let buffered = [];
     const began = Date.now();
     let requestEnded = false;
+    let rotating = false;
     const parser = createAgentEventParser({
       taskNo, after: cursor,
+      onComment(value) { rotating = value === 'rotate'; },
       onReset(error) { if (active(expected) && !requestEnded) recover(error); },
       onEvent(event) {
         if (!active(expected) || requestEnded) return false;
@@ -238,7 +271,9 @@ function watchRun(options) {
         if (applied === false || applied && typeof applied.then === 'function') return false;
         cursor = event.id;
         streamFailures = 0;
-        if (event.event === 'artifact.created' || TERMINAL.has(event.data.status) && event.event.startsWith('run.')) reload('event');
+        rotating = false;
+        if (applied === 'snapshot' || event.event === 'artifact.created' || event.event === 'document.created'
+          || TERMINAL.has(event.data.status) && event.event.startsWith('run.')) reload('event');
         return true;
       },
     });
@@ -255,8 +290,14 @@ function watchRun(options) {
           if (status !== 200) { recover(httpError(status, response)); return; }
           // An unsupported chunk implementation or JSON response can never be
           // interpreted as successful task completion. A fresh snapshot wins.
-          if (!headersAccepted) { polling = true; recover(streamError('AGENT_STREAM_UNSUPPORTED', '正在通过任务快照同步进度')); return; }
+          if (!headersAccepted) { polling = true; reload('unsupported', POLL_MIN_MS); return; }
           const normalEOF = Date.now() - began >= 5000;
+          if (rotating && normalEOF && Date.now() - snapshotAt < PREVIEW_REFRESH_MS) {
+            streamFailures = 0;
+            invalidate();
+            schedule(() => openStream(epoch), 0);
+            return;
+          }
           recover(null, normalEOF);
         },
         fail(error) {
@@ -271,7 +312,7 @@ function watchRun(options) {
     task = nativeTask;
     if (!task || typeof task.onChunkReceived !== 'function' || typeof task.onHeadersReceived !== 'function') {
       polling = true;
-      reload('unsupported', 2500);
+      reload('unsupported', POLL_MIN_MS);
       return;
     }
     try {
@@ -313,7 +354,7 @@ function watchRun(options) {
       });
     } catch (_) {
       polling = true;
-      reload('unsupported', 2500);
+      reload('unsupported', POLL_MIN_MS);
     }
   }
 
@@ -324,29 +365,40 @@ function watchRun(options) {
       if (!active(expected)) return null;
       return api.getRun(taskNo);
     }).then(snapshot => {
-      if (!snapshot || !active(expected)) return;
-      if (snapshot.task_no !== taskNo || !sequence(snapshot.last_event_id) || !STATUSES.has(snapshot.status)) throw streamError('AGENT_INVALID_RESPONSE', '任务记录暂不可读取');
+      if (!active(expected)) return;
+      if (!snapshot || snapshot.task_no !== taskNo || !sequence(snapshot.last_event_id)
+        || compareSequence(snapshot.last_event_id, cursor) < 0 || !STATUSES.has(snapshot.status)) throw streamError('AGENT_INVALID_RESPONSE', '任务记录暂不可读取');
       // Equal cursors are still fresh snapshots: usage and signed preview URLs
       // can change without a newly persisted event.
       if (typeof options.onSnapshot === 'function') options.onSnapshot(snapshot);
       if (!active(expected)) return;
+      clearNotice();
+      snapshotAt = Date.now();
+      if (snapshot.last_event_id !== cursor) pollDelay = POLL_MIN_MS;
       cursor = snapshot.last_event_id;
       snapshotFailures = 0;
       if (TERMINAL.has(snapshot.status)) { stopAutomatic(); return; }
-      if (polling) { state('polling'); schedule(() => reload('poll'), 2500); }
-      else openStream(expected);
+      if (polling) {
+        state('polling');
+        schedule(() => reload('poll'), pollDelay);
+        pollDelay = Math.min(POLL_MAX_MS, pollDelay * 2);
+      } else {
+        if (connection === 'reconnecting') state('syncing');
+        openStream(expected);
+      }
     }).catch(error => {
       if (!active(expected)) return;
       if (fatal(error)) { report(error, false); stopAutomatic(); return; }
       snapshotFailures++;
-      report(error, true);
-      reload('snapshot-error', Math.max(error && error.retryAfterMs || 0, Math.min(30000, 2500 * Math.pow(2, Math.min(snapshotFailures - 1, 4)))));
+      markOutage();
+      reload('snapshot-error', Math.max(error && error.retryAfterMs || 0, Math.min(30000, POLL_MIN_MS * Math.pow(2, Math.min(snapshotFailures - 1, 4)))));
     });
   }
 
   const refresh = () => {
     if (!scopeCurrent()) { stop(); return; }
     idle = false;
+    if (offline) markOutage();
     reload('refresh');
   };
   if (!token || !/^run_[0-9a-f]{32}$/.test(taskNo || '')) {
@@ -358,8 +410,12 @@ function watchRun(options) {
       if (!scopeCurrent()) { stop(); return; }
       offline = !!event && event.isConnected === false;
       if (idle) return;
-      if (offline) { invalidate(); state('reconnecting'); }
-      else reload('network-restored');
+      if (offline) { invalidate(); markOutage(); }
+      else {
+        if (streamFailures >= 3) { streamFailures = 0; polling = false; }
+        pollDelay = POLL_MIN_MS;
+        reload('network-restored');
+      }
     };
     wx.onNetworkStatusChange(networkHandler);
   }

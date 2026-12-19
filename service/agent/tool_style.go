@@ -132,9 +132,19 @@ func (t *CreateStyleTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 	if run.UserID <= 0 || run.ConversationID <= 0 {
 		return ToolOutcome{}, ErrImageToolInvalid
 	}
-	input, err := t.parse(in.Call.Arguments, in.AttachmentIDs)
+	allowed := in.AttachmentIDs
+	if len(in.RequiredStyleRefs) > 0 {
+		allowed = in.RequiredStyleRefs
+	}
+	input, err := t.parse(in.Call.Arguments, allowed)
 	if err != nil {
 		return createStyleFailure("image_arguments_invalid"), nil
+	}
+	if len(in.RequiredStyleRefs) > 0 {
+		// A follow-up may have no new attachments. Re-read the frozen selection
+		// through the same ownership and readiness checks, even if the model
+		// omitted an ID from the tool arguments.
+		input.reference = in.RequiredStyleRefs
 	}
 	// Build the model input: the user's notes plus any owned reference images.
 	parts := []json.RawMessage{json.RawMessage(`{"type":"input_text","text":` + mustJSONString(createStyleInstructions+"\n风格："+input.name+"\n补充要求："+input.notes) + `}`)}
@@ -159,7 +169,7 @@ func (t *CreateStyleTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 		return ToolOutcome{}, err
 	}
 	var card styleCard
-	if json.Unmarshal(answer, &card) != nil || strings.TrimSpace(card.Name) == "" {
+	if !decodeDesignOutput(answer, createStyleSchema, &card) || strings.TrimSpace(card.Name) == "" {
 		return createStyleFailure("image_arguments_invalid"), nil
 	}
 	// Keep the model's name but tie the card to the user's requested style.

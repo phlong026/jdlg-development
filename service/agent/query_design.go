@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"service/model"
@@ -12,12 +11,18 @@ import (
 // QueryDesignProgress counts only image deliveries. A proposal PDF is a
 // separate deliverable and an unavailable preview is not a failed drawing.
 type QueryDesignProgress struct {
-	BatchToken string            `json:"batch_token,omitempty"`
-	UnitStones int64             `json:"unit_stones"`
-	Items      []QueryDesignItem `json:"items"`
-	Completed  int               `json:"completed"`
-	Total      int               `json:"total"`
-	Plans      map[string]string `json:"plans,omitempty"`
+	BatchToken         string            `json:"batch_token,omitempty"`
+	FullBatchToken     string            `json:"full_batch_token,omitempty"`
+	FullBatchCount     int               `json:"full_batch_count,omitempty"`
+	FullBatchMaxStones int64             `json:"full_batch_max_stones"`
+	FullBatchActive    bool              `json:"full_batch_active,omitempty"`
+	FullBatchPaused    bool              `json:"full_batch_paused,omitempty"`
+	PDFState           string            `json:"pdf_state,omitempty"`
+	UnitStones         int64             `json:"unit_stones"`
+	Items              []QueryDesignItem `json:"items"`
+	Completed          int               `json:"completed"`
+	Total              int               `json:"total"`
+	Plans              map[string]string `json:"plans,omitempty"`
 }
 
 type QueryDesignItem struct {
@@ -34,34 +39,22 @@ type QueryDesignItem struct {
 
 func designQueryItem(g *designGoal, t DesignTarget) (QueryDesignItem, bool) {
 	item := QueryDesignItem{ID: t.ID, Label: t.Label, Kind: t.Kind, Status: "pending"}
-	if t.Page < 1 || t.Page > 500 || !runAttachmentID.MatchString(t.Source) || !queryText(t.Label, 1024) || strings.TrimSpace(t.Label) == "" {
-		return item, false
-	}
-	// Page numbers repeat across PDFs. The document ordinal must match the
-	// sealed source list, and the selected page must match the target ID.
-	var pageID string
-	for i, id := range g.Sources {
-		if id == t.Source {
-			pageID = fmt.Sprintf("D%dP%d", i+1, t.Page)
-			break
-		}
-	}
-	if pageID == "" {
+	if !t.matchesSource(g.Sources) || !queryText(t.Label, 1024) || strings.TrimSpace(t.Label) == "" {
 		return item, false
 	}
 	switch t.Kind {
 	case "color_plan":
 		item.Floor = strings.TrimSuffix(t.Label, "彩平")
-		return item, t.Room == 0 && t.ID == pageID && item.Floor != ""
+		return item, item.Floor != ""
 	case "room_render":
 		item.Floor, item.Room, _ = strings.Cut(t.Label, "·")
-		item.PlanID = pageID
+		item.PlanID = t.pageKey()
 		if b := validProposalRoomBox(t.RoomBox); b != nil {
 			// Stored geometry is in percent. Clients use fractions of the
 			// uncropped full page, from its top-left corner.
 			item.Box = &analyzePlanBox{X: b.X / 100, Y: b.Y / 100, Width: b.Width / 100, Height: b.Height / 100}
 		}
-		return item, t.Room > 0 && t.ID == fmt.Sprintf("%sR%d", pageID, t.Room) && item.Floor != "" && item.Room != ""
+		return item, item.Floor != "" && item.Room != ""
 	}
 	return item, false
 }
@@ -85,10 +78,19 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 		seen[t.ID], used[t.ArtifactID] = true, true
 		p.Items[i] = item
 	}
+	if run.IsCurrent && !run.CancelRequested && !model.AgentRunTerminal(run.Status) {
+		p.FullBatchActive = g.validFullBatch(run.ID)
+	}
 	if run.IsCurrent && model.AgentRunTerminal(run.Status) {
+		p.FullBatchPaused = run.Status == model.AgentRunStatusCompleted && (g.FullBatch != nil || g.FullBatchExpired) &&
+			g.Document == "" && (!g.imagesReady() || designPDF(g.Intent))
 		p.BatchToken = g.batchToken()
 		if p.BatchToken != "" {
 			p.UnitStones = g.Quote.Unit
+			if !run.UsageUnknown && run.ErrorCode != "provider_outcome_unknown" {
+				token, ids, cap := g.fullBatchOffer()
+				p.FullBatchToken, p.FullBatchCount, p.FullBatchMaxStones = token, len(ids), cap
+			}
 		}
 	}
 	current := map[string]*QueryArtifactView{}
@@ -126,10 +128,17 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 		}
 		if item.Artifact == nil {
 			item.Status = "unavailable"
+			p.FullBatchToken, p.FullBatchCount, p.FullBatchMaxStones = "", 0, 0
 			continue
 		}
 		item.Status = "completed"
 		p.Completed++
+	}
+	if designPDF(g.Intent) && p.Completed == p.Total {
+		p.PDFState = "pending"
+		if g.Document != "" {
+			p.PDFState = "generated"
+		}
 	}
 	p.Plans = s.planPreviewURLs(ctx, record, &g, p)
 	return p

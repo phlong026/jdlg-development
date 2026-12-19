@@ -73,9 +73,17 @@ type AgentEventInput struct {
 	Payload json.RawMessage
 }
 
+// Only the worker can schedule a continuation. Neither the HTTP request nor
+// model output provides a run spec or a sealing function.
+type AgentNextBatch struct {
+	Spec AgentRunCreateSpec
+	Seal func(AgentRunSeed) (string, error)
+}
+
 // Typed checkpoint, accepted only from a fresh lease. State, visible text, steps
 // and events commit atomically; terminal writes always release the lease.
 type AgentRunCheckpoint struct {
+	NextBatch         *AgentNextBatch
 	Status            string
 	Stage             string
 	ContextCiphertext string

@@ -12,6 +12,8 @@ Input is a validated snapshot JSON produced by the Agent build_document tool:
   }
 General reports set report_type, supply summary/body/table sections in reading
 order, and have no assets or design pages.
+Comparison books use comparison=true, no sections, and one original plan
+(plan_image) plus its color rendering (image) per selected target.
 Fonts are static-weight Noto CJK TTFs. Every text draw names its font explicitly
 (the default Latin font renders Chinese as black boxes).
 """
@@ -77,6 +79,10 @@ def validate(data):
     if not isinstance(data["sections"], list) or len(data["sections"]) > 40:
         raise ValueError("too many sections")
     report = "report_type" in data
+    comparison = data.get("comparison", False)
+    if type(comparison) is not bool or (comparison and (
+            report or data.get("draft", False) is not False or data["sections"])):
+        raise ValueError("invalid comparison document")
     kinds = ("design_note", "concept", "room_note", "material_table", "other")
     if report:
         if not isinstance(data["report_type"], str) or data["report_type"] not in REPORT_STYLES:
@@ -126,7 +132,18 @@ def validate(data):
             raise ValueError("missing or mismatched artifact")
     plans = {p["target_id"]: p.get("image") for p in data["pages"]
              if p.get("purpose") == "color_plan" and p.get("target_id")}
+    pairs = set()
     for page in data["pages"]:
+        if comparison:
+            target, artifact = page.get("target_id", ""), page.get("artifact_id")
+            plan = "floor-" + target
+            if (not re.fullmatch(r"D[1-9][0-9]*P[1-9][0-9]*", target) or not artifact
+                    or page.get("purpose") != "color_plan" or page.get("plan_image") != plan
+                    or "room_box" in page or page.get("note")
+                    or plan in pairs or page["image"] in pairs):
+                raise ValueError("invalid or duplicate floor comparison")
+            pairs.update((plan, page["image"]))
+            continue
         key, _, room = page.get("target_id", "").partition("R")
         if "plan_image" not in page and "room_box" not in page:
             if page.get("purpose") == "room_render" and (key in plans or data.get("draft") is not True):
@@ -150,6 +167,8 @@ def validate(data):
         raise ValueError("proposal is empty")
     if not isinstance(data["assets"], dict) or len(data["assets"]) > MAX_ASSETS:
         raise ValueError("too many assets")
+    if comparison and pairs != set(data["assets"]):
+        raise ValueError("incomplete comparison assets")
     for name, asset in data["assets"].items():
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) or not isinstance(asset, dict):
             raise ValueError("invalid asset name")
@@ -160,6 +179,7 @@ def validate(data):
 
 def load_assets(data, asset_root):
     assets = {}
+    compared = set()
     locators = {p["plan_image"] for p in data["pages"] if p.get("plan_image")}
     root = Path(asset_root).resolve() if asset_root else None
     for name in (p.get(k) for p in data["pages"] for k in ("image", "plan_image")):
@@ -173,7 +193,7 @@ def load_assets(data, asset_root):
         width, height = ImageReader(str(path)).getSize()
         if width < 1 or height < 1:
             raise ValueError("invalid image geometry")
-        if name in locators:
+        if name in locators or data.get("comparison"):
             # Check the actual plan before the vector marker adds ink to the page.
             with Image.open(path) as source:
                 if "A" in source.getbands() or "transparency" in source.info:
@@ -181,6 +201,12 @@ def load_assets(data, asset_root):
                     source = Image.alpha_composite(Image.new("RGBA", source.size, "white"), rgba)
                 if source.convert("L").getextrema()[0] >= 250:
                     raise ValueError("blank picture in floor plan")
+                if data.get("comparison"):
+                    # Compare visible pixels, not paths, alpha modes or file metadata.
+                    digest = hashlib.sha256(source.convert("RGB").tobytes()).digest()
+                    if (width, height, digest) in compared:
+                        raise ValueError("identical pictures in floor comparisons")
+                    compared.add((width, height, digest))
         assets[name] = (str(path), width, height)
     return assets
 
@@ -208,7 +234,7 @@ def decorate(book):
     for number, sheet in enumerate(book.sheets[1:], 2):
         starts.setdefault(sheet.kind, number)
     cover = book.sheets[0]
-    if starts and not book.report:
+    if starts and not book.report and not book.data.get("comparison"):
         slot = WIDTH / len(starts)
         for i, (name, number) in enumerate(starts.items()):
             x = LEFT + i * slot

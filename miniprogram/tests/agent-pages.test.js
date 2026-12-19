@@ -42,7 +42,7 @@ function harness(kind, extension, overrides = {}, store) {
     previewMaterials: (...args) => overrides.previewMaterials(...args),
     checkMaterials(cid, slots) { return overrides.checkMaterials(cid, slots); },
     confirmImages(no, quote) { return overrides.confirmImages(no, quote); },
-    cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
+    cancelRun(no) { calls.cancel.push(no); return overrides.cancelRun ? overrides.cancelRun(no) : Promise.resolve({ status: 'cancel_requested' }); },
     deleteAttachment(id) { calls.removed = id; return Promise.resolve({}); },
     getProjectContext(no) { calls.projectContext.push(no); return overrides.getProjectContext ? overrides.getProjectContext(no) : Promise.reject(Object.assign(new Error('not bound'), { statusCode: 404 })); },
     listProjectPreferences(projectId) { calls.preferences.push(projectId); return overrides.listProjectPreferences ? overrides.listProjectPreferences(projectId) : Promise.resolve({ items: [] }); },
@@ -55,9 +55,9 @@ function harness(kind, extension, overrides = {}, store) {
   let source = fs.readFileSync(path.join(root, 'pages', kind, kind + '.' + extension), 'utf8');
   if (extension === 'ts') source = source.replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n');
   vm.runInNewContext(source, { wx, console, setTimeout, clearTimeout, Page: value => { definition = value; },
+    getCurrentPages: () => overrides.pages || [],
     require(name) {
       if (name.endsWith('/agent-api')) return api;
-      if (name.endsWith('/agent-task-state')) return require(path.join(root, 'utils/agent-task-state.js'));
       if (name.endsWith('/agent-preview-files')) {
         const mod = {exports:{}};
         const code = fs.readFileSync(path.join(root, 'utils/agent-preview-files.' + extension), 'utf8')
@@ -65,6 +65,7 @@ function harness(kind, extension, overrides = {}, store) {
         vm.runInNewContext(code, { wx, module:mod, setTimeout, clearTimeout });
         return mod.exports;
       }
+      if (name.endsWith('/agent-task-state')) return require(path.join(root, 'utils/agent-task-state.js'));
       if (name.endsWith('/agent-stream')) return stream;
       if (name.endsWith('/agent-download')) return { createAgentDownload: options => ({ close() {}, save(item) { calls.downloads.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/agent-document')) return { createAgentDocumentViewer: options => ({ close() {}, open(item) { calls.documents.push(plain(item)); }, authorizePhone() {} }) };
@@ -123,7 +124,41 @@ function wholeDesign() {
     artifacts: [output(5)], design_progress: { items, completed: 5, total: 27 } });
 }
 
+test('detail navigation shows back, home and conversation history without a compose icon', () => {
+  const markup = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
+  const nav = markup.slice(markup.indexOf('<navigation-bar'), markup.indexOf('</navigation-bar>'));
+  assert.match(nav, /aria-label="返回上一页" bindtap="goBack"[^>]*><mini-icon name="chevron-left"/);
+  assert.match(nav, /aria-label="返回首页" bindtap="goHome"[^>]*><view class="home-icon"/);
+  assert.match(nav, /aria-label="会话记录" bindtap="openRunHistory"/);
+  assert.doesNotMatch(nav, /new-chat|newConversation|回首页新建对话/);
+});
+
 for (const extension of ['ts', 'js']) {
+  test(`${extension}: detail navigation pops one page or switches home without cancelling the running task`, async () => {
+    const pages = [{ route: 'pages/agenthistory/agenthistory' }, { route: 'pages/agentdetail/agentdetail' }];
+    const h = harness('agentdetail', extension, { pages });
+    const events = [];
+    h.wx.navigateBack = options => events.push(['back', options.delta]);
+    h.wx.switchTab = options => events.push(['home', options.url]);
+    await ready(h, wholeDesign());
+    h.page.goBack();
+    h.page.goHome();
+    pages.shift();
+    h.page.goBack();
+    assert.deepEqual(events, [['back', 1], ['home', '/pages/index/index'], ['home', '/pages/index/index']]);
+    assert.deepEqual(h.calls.create, []);
+    assert.deepEqual(h.calls.cancel, []);
+  });
+
+  test(`${extension}: detail navigation stays available without a task and handles a failed back action`, () => {
+    const h = harness('agentdetail', extension, { pages: [{}, {}] });
+    h.wx.navigateBack = options => options.fail();
+    h.page.goBack();
+    assert.equal(h.calls.navigation[0].url, '/pages/index/index');
+    h.calls.navigation[0].fail();
+    assert.match(h.calls.toasts[0].title, /首页/);
+  });
+
   test(`${extension}: an image revision highlights the source while keeping the original available`, async () => {
     const h = harness('agentdetail', extension), source = wholeDesign();
     const item = source.design_progress.items[1];
@@ -1171,6 +1206,181 @@ function editableDesign() {
   progress.unit_stones = 8;
   return design;
 }
+function quotedDesign() {
+  const design = wholeDesign();
+  design.status = 'completed';
+  design.design_progress.items[5].status = 'pending';
+  Object.assign(design.design_progress, {
+    batch_token: 'a'.repeat(32), unit_stones: 8,
+    full_batch_token: 'f'.repeat(32), full_batch_count: 22, full_batch_max_stones: 176,
+  });
+  return design;
+}
+
+const chooseFull = page => page.selectBatchMode({ currentTarget: { dataset: { mode: 'whole' } } });
+
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: whole authorization requires an accurate server quote, second confirmation and a single frozen request`, async () => {
+    const h = harness('agentdetail', extension), modals = [], q = quotedDesign();
+    h.wx.showModal = modal => modals.push(modal);
+    await ready(h, q);
+    const p = h.page;
+    p.openDesignList();
+    assert.equal(p.data.designBatch.whole, false);
+    p.tryOneDesign();
+    chooseFull(p);
+    assert.equal(p.data.designBatch.whole, true);
+    assert.equal(p.data.designBatch.full.cost, 176);
+    assert.ok(!JSON.stringify(p.data).includes('f'.repeat(32)));
+    p.confirmDesignBatch(); p.confirmDesignBatch();
+    assert.equal(modals.length, 1);
+    assert.match(modals[0].content, /22 张.*8 灵石.*176 灵石/);
+    assert.match(modals[0].content, /自动分批/);
+    assert.equal(h.calls.create.length, 0);
+    modals[0].success({ confirm: false });
+    assert.equal(h.calls.create.length, 0);
+    p.confirmDesignBatch();
+    q.design_progress.full_batch_token = 'b'.repeat(32);
+    h.deliver(q);
+    modals[1].success({ confirm: true });
+    assert.equal(h.calls.create.length, 0);
+    chooseFull(p); p.confirmDesignBatch(); modals[2].success({ confirm: true }); modals[2].success({ confirm: true });
+    await tick();
+    assert.equal(h.calls.create.length, 1);
+    assert.equal(h.calls.create[0].prompt, '整套出图 ' + 'b'.repeat(32) + ' 22 176');
+    assert.deepEqual(h.calls.create[0].attachment_ids, []);
+    assert.equal(h.calls.create[0].source_artifact_id, '');
+  });
+
+  test(`${extension}: whole authorization fails closed on incomplete offers and hides private commands`, async () => {
+    const h = harness('agentdetail', extension), q = quotedDesign();
+    await ready(h, q);
+    for (const change of [{ full_batch_token: '' }, { full_batch_count: 21 }, { full_batch_max_stones: 175 }, { unit_stones: Number.MAX_SAFE_INTEGER }]) {
+      h.deliver({ ...q, design_progress: { ...q.design_progress, ...change } });
+      assert.ok(!h.page.data.designBatch?.full);
+    }
+    h.deliver({ ...q, usage: { unknown: true } });
+    assert.ok(!h.page.data.designBatch?.full);
+    q.design_progress.items[6].status = 'unknown'; h.deliver(q);
+    assert.ok(!h.page.data.designBatch?.full);
+    const secret = '整套出图 ' + 'f'.repeat(32) + ' 22 176';
+    h.page.onDraftInput({ detail: { value: secret } }); await h.page.submit();
+    assert.equal(h.calls.create.length, 0);
+    h.deliver({ ...q, title: secret, user_message: { content_text: secret } });
+    assert.doesNotMatch(h.page.data.userPrompt + h.page.data.title, /ffffffff/);
+    const summary = require(path.join(root, 'utils/agent-task-state.js')).taskSummary({ ...row(3), title: secret.slice(0, 23) });
+    assert.doesNotMatch(summary.title, /ffffffff/);
+  });
+
+  test(`${extension}: whole batch keeps in-flight approval and cancellation scoped to the same chain`, async () => {
+    const prompts = [], posted = [], template = 'template_Foobar_123456789';
+    let reject;
+    const h = harness('agentdetail', extension, {
+      getNotificationSettings: async () => ({ enabled: true, template_id: template, subscribed: false }),
+      subscribeRun: async task => { posted.push(task); return { task_no: task, subscribed: true }; },
+      cancelRun: () => new Promise((_, fail) => { reject = fail; }),
+    });
+    h.wx.requestSubscribeMessage = options => prompts.push(options);
+    const q = wholeDesign(), p = h.page;
+    await ready(h, q);
+    p.setData({ documentBusy: true, documentAuthOpen: true, documentError: '过期操作' });
+    p.subscribeReminder();
+    h.deliver({ ...q, status: 'completed', next_batch_task_no: run(6) });
+    h.deliver({ ...q, task_no: run(6) }); await tick();
+    assert.equal(p.data.documentAuthOpen, false);
+    assert.equal(p.data.documentBusy, false);
+    assert.equal(p.data.documentError, '');
+    p.subscribeReminder();
+    assert.equal(prompts.length, 1);
+    prompts[0].success({ [template]: 'accept' }); await tick();
+    assert.deepEqual(posted, [q.task_no]);
+    assert.equal(p.data.reminderSubscribed, true);
+    const cancelling = p.cancelRun();
+    h.deliver({ ...q, status: 'completed', task_no: run(6), next_batch_task_no: run(7) });
+    h.deliver({ ...q, task_no: run(7) }); await tick();
+    assert.equal(p.data.cancelling, true);
+    reject(new Error('network')); await cancelling;
+    assert.equal(p.data.cancelling, false);
+    assert.equal(h.calls.watchers.at(-1).refreshes, 1);
+    assert.match(h.calls.toasts.at(-1).title, /取消未确认/);
+    assert.deepEqual(h.calls.cancel, [run(6)]);
+    p.startRun(run(8)); h.deliver({ ...q, task_no: run(8) }); await tick();
+    p.subscribeReminder();
+    p.startRun(run(9)); h.deliver({ ...q, task_no: run(9) }); await tick();
+    prompts[1].success({ [template]: 'accept' }); await tick();
+    assert.deepEqual(posted, [q.task_no]);
+  });
+
+  test(`${extension}: whole batch follows the server-owned next run without a new POST or loss of progress`, async () => {
+    const h = harness('agentdetail', extension), first = wholeDesign();
+    await ready(h, first);
+    h.page.onDraftInput({ detail: { value: '保留草稿' } });
+    const old = h.calls.watchers[0];
+    h.deliver({ ...first, status: 'completed', next_batch_task_no: run(6) });
+    assert.equal(old.stops, 1);
+    assert.equal(h.calls.watchers.at(-1).options.taskNo, run(6));
+    assert.equal(h.page.data.designView.completed, 5);
+    assert.equal(h.page.data.canContinue, false);
+    const successor = h.calls.watchers.at(-1).options;
+    successor.onError({ recoverable: true, message: '暂时无法读取任务，正在自动重试' });
+    assert.match(h.page.data.connectionText, /进度同步较慢/);
+    assert.equal(h.page.data.canCancel, true);
+    const next = { ...first, task_no: run(6), design_progress: { ...first.design_progress, full_batch_active: true } };
+    h.deliver(next);
+    assert.equal(h.page.data.connectionText, '');
+    assert.equal(h.page.data.draft, '保留草稿');
+    assert.equal(h.page.data.designView.automatic, true);
+    old.options.onSnapshot(first);
+    assert.equal(h.page.data.taskNo, run(6));
+    h.deliver({ ...next, status: 'completed', next_batch_task_no: run(5) });
+    assert.equal(h.calls.watchers.length, 2);
+    assert.equal(h.calls.create.length, 0);
+  });
+}
+
+test('whole approval and reminder controls stay in context, PDF completion needs a current file', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file), h = harness('agentdetail', 'js');
+  const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
+  await ready(h, wholeDesign());
+  assert.match(screen(), /我的任务/);
+  assert.doesNotMatch(screen(), /微信提醒/);
+  h.page.setData({ showRunReminder: true });
+  assert.match(screen(), /微信提醒/);
+  h.calls.watchers.at(-1).options.onConnection('reconnecting');
+  assert.equal((screen().match(/进度同步较慢/g) || []).length, 1);
+  assert.doesNotMatch(screen(), /在「我的任务」查看进度/);
+  h.calls.watchers.at(-1).options.onConnection('live');
+  const q = quotedDesign();
+  h.deliver({ ...q, design_progress: { ...q.design_progress, full_batch_paused: true } });
+  assert.match(screen(), /自动出图已暂停/);
+  assert.match(screen(), /安排出图/);
+  h.deliver(q); h.page.openDesignList(); chooseFull(h.page);
+  const sheet = screen();
+  for (const label of ['分批确认', '整套授权', '176 灵石', '自动分批', '确认整套']) assert.ok(sheet.includes(label), label);
+  assert.doesNotMatch(sheet, /ffffff|仅执行本批/);
+  h.page.closeDesignList();
+  q.design_progress.items = q.design_progress.items.slice(0,5);
+  q.design_progress.total = 5;
+  q.design_progress.pdf_state = 'pending';
+  h.deliver({ ...q, status: 'executing_tool' });
+  assert.match(screen(), /编排 PDF/);
+  assert.doesNotMatch(screen(), /PDF 待生成/);
+  h.deliver(q);
+  assert.match(screen(), /PDF 待生成/);
+  h.deliver({ ...q, documents:[{document_no:id('doc',1), title:'旧文件',version_no:1}] });
+  assert.match(screen(), /PDF 待生成/);
+  h.deliver({ ...q, documents:[{document_no:id('doc',2), title:'本次方案', version_no:2, current_run:true}] });
+  assert.doesNotMatch(screen(), /PDF 待生成/);
+  for (const pdf_state of ['generated', undefined]) {
+    h.deliver({ ...q, design_progress: { ...q.design_progress, pdf_state }, documents: [] });
+    assert.doesNotMatch(screen(), /PDF 待生成|发送“继续”/);
+    assert.match(screen(), /核对 PDF/);
+  }
+});
+
 const tapRow = id => ({ currentTarget: { dataset: { id } } });
 for (const extension of ['ts', 'js']) {
   test(`${extension}: confirm only the selected ordered targets, at most three, with no duplicate requests`, async () => {
@@ -1402,6 +1612,226 @@ test('a text-only model cannot confirm a paid plan or lose the chosen rooms', as
   assert.match(h.page.data.submitError, /支持出图/);
 });
 
+function failedAnalysis() {
+  const started_at = '2026-12-14T02:32:00+08:00';
+  return snapshot(1, {
+    intent: intent({ domain: 'architecture', workflow: 'floorplan_color', scope: 'all', expected_output: 'pdf' }),
+    status: 'failed', retryable: true, error_code: 'provider_error', error_message: '任务处理暂不可用，请稍后查看',
+    user_message: { content_text: '按参考图风格渲染平面图。'.repeat(9) + '每层附原图和对应的彩平。' },
+    assistant_message: { content_text: '我先核对楼层和房间，再列出出图清单和费用。\n' },
+    usage: { unknown: true }, artifacts: [], documents: [],
+    steps: [
+      { step_code: 'read_files', step_name: '读取资料', status: 'completed' },
+      { step_code: 'understand_requirements', step_name: '理解需求', status: 'completed' },
+      { step_code: 'read', tool_name: 'read_document', step_name: '拆分文档', status: 'completed' },
+      { step_code: 'analyze', tool_name: 'analyze_plan', step_name: '识别平面图', status: 'failed', error_code: 'provider_error' },
+      { step_code: 'finalize_result', step_name: '整理最终结果', status: 'running', started_at },
+    ],
+  });
+}
+for (const extension of ['ts', 'js']) {
+  test(extension + ': mobile PDF failure stops stale timers, removes progress copy and only rechecks status', async () => {
+    const h = harness('agentdetail', extension), failed = failedAnalysis();
+    await ready(h, failed);
+    const page = h.page;
+    assert.equal(page.data.steps.at(-1).status, 'stopped');
+    assert.equal(page.data.steps.at(-1).durationText, '');
+    assert.equal(page.data.stepsDone, 3);
+    assert.equal(page.data.hasAnswer, false);
+    assert.equal(page.data.canRetry, false);
+    assert.match(page.data.issue.title, /平面图识别/);
+    assert.match(page.data.issue.detail, /拆分/);
+    assert.match(page.data.issue.detail, /PDF/);
+    assert.match(page.data.usageText, /待核实/);
+    page.refreshChat(); page.refreshChat(); page.retryRun();
+    assert.equal(h.calls.watchers.at(-1).refreshes, 1);
+    assert.equal(h.calls.create.length, 0);
+    h.deliver({ ...failed, error_code: 'plan_request_rejected' });
+    assert.match(page.data.issue.detail, /未接受|拒绝/);
+    page.archiveTurn();
+    assert.equal(page.data.turns[0].answerText, '');
+    assert.equal(page.data.turns[0].answerHtml, '');
+    assert.match(page.data.turns[0].issue.title, /平面图识别/);
+    h.deliver({ ...failed, status: 'cancelled', usage: {}, error_message: '', assistant_message: { content_text: '保留已完成内容' } });
+    assert.equal(page.data.steps.at(-1).status, 'stopped');
+    assert.equal(page.data.answerPlain, '保留已完成内容');
+  });
+
+  test(extension + ': mobile PDF workflow labels match deliverables and long instructions remain accessible', async () => {
+    const h = harness('agentdetail', extension), s = failedAnalysis(), page = h.page;
+    const doc = { document_no: id('doc', 17), title: '平面对比册', version_no: 2 };
+    await ready(h, s);
+    assert.equal(page.data.promptLong, true);
+    assert.equal(page.data.promptExpanded, false);
+    page.togglePrompt({ currentTarget: { dataset: { task: run(1) } } });
+    h.deliver(s);
+    assert.equal(page.data.promptExpanded, true);
+    assert.equal(page.data.userPrompt, s.user_message.content_text);
+    assert.match(page.data.delivery.title, /对比/);
+    assert.match(page.data.delivery.plan, /原图.*彩平/);
+    assert.doesNotMatch(page.data.delivery.plan, /房间/);
+    h.deliver(snapshot(1, { intent: s.intent, documents: [doc], assistant_message: { content_text: s.assistant_message.content_text + '已交付对比文件。' } }));
+    assert.equal(page.data.documents.length, 1);
+    assert.equal(page.data.answerPlain, '已交付对比文件。');
+    page.openDocument({ currentTarget: { dataset: { id: doc.document_no } } });
+    assert.equal(h.calls.documents[0].document_no, doc.document_no);
+    page.startRun(run(5)); h.deliver(wholeDesign());
+    assert.equal(page.data.promptExpanded, false);
+    assert.match(page.data.delivery.title, /方案册/);
+    assert.match(page.data.delivery.plan, /房间/);
+    assert.equal(page.data.designView.completed, 5);
+    h.deliver(snapshot(5, { intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer'), artifacts: [] }));
+    assert.equal(page.data.delivery, null);
+    assert.equal(page.data.issue, null);
+    assert.equal(page.data.compactReply, true);
+  });
+}
+
+test('mobile PDF failure renders a single actionable explanation without a rating or hidden retry', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file);
+  const h = harness('agentdetail', 'js');
+  const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
+  await ready(h, failedAnalysis());
+  assert.match(screen(), /核对状态/);
+  assert.match(screen(), /refreshChat/);
+  assert.match(screen(), /展开需求/);
+  assert.doesNotMatch(screen(), /我先核对|有帮助|朗读回复|复制回复|重试此任务|任务处理暂不可用|INTERNAL_METADATA|work-step--running/);
+  h.page.toggleSteps();
+  assert.doesNotMatch(screen(), /work-step--running/);
+  h.page.togglePrompt({ currentTarget: { dataset: { task: run(1) } } });
+  assert.match(screen(), /收起需求/);
+});
+
+test('mobile PDF detail explicitly overrides the native 184px button defaults', () => {
+  const style = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxss'), 'utf8');
+  assert.match(style, /button:not\(\[size=['"]mini['"]\]\)\s*\{[^}]*width:\s*auto;[^}]*margin-left:\s*0;/);
+  for (const [name, basis] of [['add-button', '70rpx'], ['send-button', '78rpx']]) {
+    assert.ok(style.includes('.composer button.' + name + ' { flex: 0 0 ' + basis + ';'));
+  }
+  assert.match(style, /\.nav-tools button\.nav-action\s*\{[^}]*flex:\s*1 1 0/);
+  assert.match(style, /\.input-pill \.composer-input\s*\{[^}]*width:\s*0;/);
+});
+
+test('long instructions clamp the inner text so bubble padding never exposes a fourth line', () => {
+  const wxml = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
+  assert.equal((wxml.match(/class="msg-text">\s*<text class="[^"]*msg-text--folded/g) || []).length, 2, 'current and archived prompts');
+});
+test('waiting between tool calls does not promise a final PDF or restart a stale timer', async () => {
+  const h = harness('agentdetail', 'js');
+  const failed = failedAnalysis();
+  await ready(h, { ...failed, status: 'waiting_tool', current_stage: 'plan_next_step', error_code: '', error_message: '', usage: {},
+    steps: failed.steps.slice(0, 3) });
+  assert.equal(h.page.data.statusLabel, '正在安排下一步');
+  assert.equal(h.page.data.issue, null);
+  h.deliver(failed);
+  assert.equal(h.page.applyEvent({ event: 'step.updated', data: { task_no: run(1), step: 'finalize_result', status: 'running' } }), false);
+  assert.equal(h.page.data.steps.at(-1).status, 'stopped');
+});
+
+test('approved mobile conversation keeps natural schedule rows with icons, skips prose and preserves the original copy', async () => {
+  const h = harness('agentdetail', 'js');
+  const daily = text => snapshot(1, { attachments: [], artifacts: [], intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer'),
+    assistant_message: { content_text: text } });
+  const invitation = '# 四月聚会\n\n欢迎来参加。\n\n周五晚上 7 点\n东湖艺术馆\n\n请带上笔记本。';
+  await ready(h, daily(invitation));
+  assert.equal(h.page.data.meeting.time, '周五晚上 7 点');
+  assert.equal(h.page.data.meeting.place, '东湖艺术馆');
+  assert.match(h.page.data.meeting.before, /四月聚会/);
+  assert.match(h.page.data.meeting.after, /带上笔记本/);
+  h.page.copyAnswer(); assert.equal(h.calls.clipboard[0], invitation);
+  h.page.archiveTurn();
+  assert.equal(h.page.data.turns[0].meeting.place, '东湖艺术馆');
+  h.deliver(daily('时间：2027年4月18日 15:30\n地点：海棠路 105 号'));
+  assert.equal(h.page.data.meeting.time, '2027年4月18日 15:30');
+  assert.equal(h.page.data.meeting.place, '海棠路 105 号');
+  for (const value of ['昨天 8 点，我们一起去了商店。', '时间：尽快\n地点：还不确定', '周五早上 8 点\n带上一本书。', '~~~\n周五下午 4 点\n东湖艺术馆\n~~~', '周五下午 4 点\n[店](https://example.invalid)']) {
+    h.deliver(daily(value)); assert.equal(h.page.data.meeting, null, value);
+  }
+});
+
+test('approved mobile design prioritizes the feature image and keeps reminder access under more', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file);
+  const h = harness('agentdetail', 'js');
+  const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
+  await ready(h, wholeDesign());
+  h.page.setData({ showRunReminder: true });
+  assert.doesNotMatch(screen(), /建筑设计方案册 PDF|本轮结束提醒我/);
+  for (const label of ['mic-head', 'stop-square', '整套出图', '5/27']) assert.ok(screen().includes(label), label);
+  h.page.toggleMore();
+  assert.match(screen(), /本轮结束提醒我/);
+  h.page.closeMore();
+  h.deliver(snapshot(5, { intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer'),
+    attachments: [], artifacts: [], assistant_message: { content_text: '周日下午 2 点\n新城咖啡馆' } }));
+  for (const label of ['meeting-clock', 'meeting-pin', 'mic-head', 'wave', '新城咖啡馆']) assert.ok(screen().includes(label), label);
+  assert.doesNotMatch(screen(), /建筑设计方案册|工作流|整套出图|stop-square/);
+});
+
+test('completed architectural PDFs are visible above large renderings and older versions stay below', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file);
+  for (const workflow of ['floorplan_color', 'design_document']) {
+    const h = harness('agentdetail', 'js');
+    const s = wholeDesign();
+    s.status = 'completed';
+    s.intent = intent({domain: 'architecture', workflow, expected_output: 'pdf'});
+    const items = s.design_progress.items.filter(i => i.status === 'completed' && (workflow === 'design_document' || i.kind === 'color_plan'));
+    s.design_progress = { items, total: items.length, completed: items.length };
+    s.documents = [{ document_no: id('doc', 5), title: '本次交付文件', current_run: true },
+      { document_no: id('doc', 1), title: '过往版本' }];
+    const visible = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
+    await ready(h, s);
+    const text = visible();
+    assert.ok(text.includes('本次交付文件') && text.includes('design-hero'));
+    assert.ok(text.indexOf('本次交付文件') < text.indexOf('design-hero'), 'current PDF was below the image');
+    assert.ok(text.lastIndexOf('本次交付文件') < text.indexOf('design-hero'), 'duplicated PDF');
+    assert.ok(text.indexOf('过往版本') > text.indexOf('design-hero'), 'previous file presented as current');
+    h.deliver({ ...s, documents: s.documents.slice(1) });
+    assert.ok(visible().indexOf('过往版本') > visible().indexOf('design-hero'));
+  }
+});
+
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: progress refreshes distinguish signed changes from invalid frames and preserve the active task`, async () => {
+    const h = harness('agentdetail', extension); await ready(h, wholeDesign());
+    const { onEvent, onConnection, onError } = h.calls.watchers.at(-1).options;
+    const current = run(5);
+    for (const [event, data] of [
+      ['step.updated', { step: 'read_document_1', status: 'pending' }],
+      ['tool.started', { tool: 'read_document', status: 'running' }],
+      ['tool.completed', { tool: 'analyze_plan', status: 'completed' }],
+      ['attachment.processed', { attachment_id: att(2) }],
+      ['artifact.created', { artifact_id: art(1) }],
+      ['document.created', { document_no: id('doc', 1), version_no: 1, title: '方案册' }],
+      ['run.status', { task_no: current, status: 'failed' }],
+      ['run.completed', { task_no: current, status: 'completed' }],
+    ]) assert.equal(onEvent({ event, data }), 'snapshot', event);
+    assert.equal(h.page.data.status, 'waiting_child_task');
+    assert.equal(onEvent({ event: 'step.updated', data: { step: 'new', status: 'invalid' } }), false);
+    assert.equal(onEvent({ event: 'run.failed', data: { task_no: run(1), status: 'failed' } }), false);
+    assert.equal(onEvent({ event: 'unrecognized', data: {} }), false);
+    for (const state of ['syncing', 'live', 'polling']) {
+      onConnection(state); assert.equal(h.page.data.connectionText, '');
+    }
+    h.page.refreshChat(); onConnection('reconnecting');
+    assert.equal(h.page.data.refreshing, false);
+    assert.match(h.page.data.connectionText, /同步/);
+    onError({ recoverable: true, message: '网络异常' });
+    assert.equal(h.page.data.error, ''); assert.equal(h.page.data.hasSnapshot, true);
+    assert.equal(h.page.data.designView.completed, 5);
+    onConnection('live'); assert.equal(h.page.data.connectionText, '');
+    assert.deepEqual(h.calls.create, []); assert.deepEqual(h.calls.cancel, []);
+  });
+}
+
+
 for (const ext of ['ts', 'js']) {
   test('history distinguishes a pending quote from a retry without exposing the quote ' + ext, async () => {
     const list = harness('agenthistory', ext, { listConversations: async () => ({ items: [
@@ -1426,13 +1856,23 @@ for (const ext of ['ts', 'js']) {
     const reply = deferred(), approved = [];
     const h = harness('agentdetail', ext, { confirmImages(no, q) { approved.push([no, plain(q)]); return reply.promise; } });
     await ready(h, snapshot(1, { status: 'understanding' }));
-    assert.equal(h.page.applyEvent({ event: 'run.status', data: { status: 'retry_waiting', task_no: run(1) } }), false);
+    // A valid quote transition fetches the authoritative price without treating
+    // the event as a broken stream or allowing approval from the event alone.
+    assert.equal(h.page.applyEvent({ event: 'run.status', data: { status: 'retry_waiting', task_no: run(1) } }), 'snapshot');
+    assert.equal(h.page.data.status, 'understanding');
+    assert.equal(h.page.data.imageQuote, null);
     h.deliver(pending);
+    assert.equal(h.page.data.statusLabel, '待确认绘图');
+    assert.equal(h.page.data.currentStepLabel, '');
     assert.equal(h.page.data.imageQuote.total, 14);
+    assert.equal(h.page.applyEvent({ event: 'run.status', data: { status: 'executing_tool', task_no: run(1) } }), 'snapshot');
+    assert.equal(h.page.data.status, 'retry_waiting');
     const tap = id => h.page.confirmImages({ currentTarget: { dataset: { quote: id } } });
     await tap('b'.repeat(64));
     assert.equal(approved.length, 0);
     const first = tap(quote.quote_id);
+    await h.page.cancelRun();
+    assert.equal(h.calls.cancel.length, 0);
     await tap(quote.quote_id);
     assert.deepEqual(approved, [[run(1), { ...quote, total: 14 }]]);
     reply.resolve({}); await first;
@@ -1705,11 +2145,11 @@ for (const ext of ['ts', 'js']) {
 for (const ext of ['ts', 'js']) {
   test(ext + ': material notes never expose or forward whole-design batch authorization', async () => {
     const token = 'c'.repeat(32);
-    const prompt = '按计划出图 ' + token + ' D1P1';
+    const prompt = '整套出图 ' + token + ' 22 176';
     const h = harness('agentdetail', ext, {
       getConversation: async () => ({
         conversation: { conversation_id: conv }, runs: [snapshot(2)],
-        messages: [{ task_no: run(2), role: 'user', content_text: prompt }],
+        messages: [{ task_no: run(2), role: 'user', content_text: '按计划出图 ' + token + ' D1P1' }],
         artifacts: snapshot(2).artifacts, has_more: false,
       }),
       checkMaterials: async (_, slots) => ({ complete: true, preview_ticket: 'test-ticket',

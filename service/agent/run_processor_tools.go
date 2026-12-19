@@ -92,6 +92,9 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 	}
 	extended := runExtended(x.state.Tools)
 	for _, call := range x.state.Pending.ToolCalls {
+		if x.state.FullBatch && call.Name == "generate_image" && len(x.state.Pending.ToolCalls) != 1 {
+			return false
+		}
 		schema, exists := schemas[call.Name]
 		if x.state.DesignPolicy && !x.canOffer(call.Name) {
 			return false
@@ -257,6 +260,9 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 			if err == nil && call.Name == "read_document" {
 				invocation.AttachmentIDs = x.design.Sources
 			}
+			if err == nil && call.Name == "create_style" && len(x.design.StyleRefs) > 0 {
+				invocation.RequiredStyleRefs = x.design.StyleRefs
+			}
 		}
 	}
 	replayDocument := err == nil && !first && call.Name == "build_document" && x.design != nil && x.design.Document != "" && x.design.DocumentCall == invocation.ExecutionID
@@ -300,6 +306,8 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 			code := runResponseErrorCode(rejected.Code)
 			if rejected.OutcomeUnknown {
 				code = "provider_outcome_unknown"
+			} else if call.Name == "analyze_plan" && code == "provider_error" && rejected.HTTPStatus >= 400 && rejected.HTTPStatus < 500 {
+				code = "plan_request_rejected"
 			}
 			log.Printf("[AgentRunProcessor] tool model request ended: run=%d tool=%s code=%s http=%d", x.lease.claim.Run.ID, call.Name, code, rejected.HTTPStatus)
 			if x.lease.userCancel.Load() {
@@ -359,6 +367,10 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if x.lease.userCancel.Load() {
 		return true, x.toolTerminal(model.AgentRunStatusCancelled, "user_cancelled", step, event)
 	}
+	if x.state.FullBatch && failure != "" {
+		step.ErrorCode, step.ErrorMessage = failure, runProcessorMessage(failure)
+		return true, x.toolTerminal(model.AgentRunStatusFailed, failure, step, event)
+	}
 	if x.state.reportTask() {
 		if failure == "" {
 			return x.completeReport(outcome.Output, step, event)
@@ -410,7 +422,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		cp = model.AgentRunCheckpoint{Status: model.AgentRunStatusWaitingTool, Stage: x.toolStep("pending").StepCode, Step: step, Events: []model.AgentEventInput{event}}
 	} else {
 		x.state.Phase, x.state.Pending, x.state.ToolIndex = RunPhaseModelReady, nil, 0
-		cp = model.AgentRunCheckpoint{Status: model.AgentRunStatusFinalizing, Stage: "finalize_result", Step: step, Events: []model.AgentEventInput{event}}
+		cp = model.AgentRunCheckpoint{Status: x.modelStatus(), Stage: x.modelStage(), Step: step, Events: []model.AgentEventInput{event}}
 	}
 	if err := x.save(cp, true); err != nil {
 		if errors.Is(err, ErrRunContextInvalid) {

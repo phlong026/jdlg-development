@@ -177,8 +177,9 @@ func validateProposalPDFReceipt(snapshot, pdf, raw []byte) error {
 		return ErrProposalPDFOutput
 	}
 	var expected struct {
-		Sections []json.RawMessage `json:"sections"`
-		Pages    []struct {
+		Comparison bool              `json:"comparison"`
+		Sections   []json.RawMessage `json:"sections"`
+		Pages      []struct {
 			Image string `json:"image"`
 		} `json:"pages"`
 	}
@@ -215,6 +216,7 @@ func validateProposalPDFReceipt(snapshot, pdf, raw []byte) error {
 	if receipt.Status != "passed" || receipt.SHA256 != wantHash ||
 		receipt.Pages <= 0 || receipt.Pages > 256 || receipt.CheckedPages != receipt.Pages ||
 		receipt.Sections != len(expected.Sections) || receipt.Images != images || receipt.Materials < 0 ||
+		expected.Comparison && (images == 0 || images != len(expected.Pages) || receipt.Pages != images+1) ||
 		receipt.Attempts <= 0 || receipt.Attempts > 3 || receipt.Adjustments == nil {
 		return ErrProposalPDFOutput
 	}

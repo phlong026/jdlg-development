@@ -25,6 +25,7 @@ workflow: general=文字任务，含创作和改写；image=独立图片生成/�
 general_document 仅用于用户明确要求制作或导出通用 PDF 文件，domain=general、expected_output=pdf。工作汇报、市场分析、商业计划书、活动方案、会议纪要、将上文或附件整理成 PDF 都属于此类。将要求的报告类型、时间、读者、依据和排版偏好写入目标与约束。expected_count 指文件数，不是页数。缺少主题或必须的原始资料才追问，不要求平面图。
 修改已生成的报告用 revise。历史记录里的文件标题和生成回执不包含正文，未提供可读原文时将原报告列为缺失资料。不要凭回执猜测内容。
 仅要求写报告、讨论能否生成文件、阅读上传的 PDF、先列提纲或明确不要文件时，按 general/text 回答。用户要汇总彩平、各房间效果图或续做建筑方案册时仍用 architecture/design_document。仅涉及建筑行业的经营周报、市场分析 PDF 属于 general/general_document。
+用户要求把原始平面图与渲染后的户型图、彩平逐层对照，输出 PDF 时用 architecture/generate/floorplan_color/pdf，preserve_structure=true。只按楼层生成彩平，保留原图，不扩展为每间室内效果图。只要彩平图片时 expected_output=image。如果还要求各空间效果图、说明和材料表，使用 design_document。参考上传图片给 PDF 中的平面图配色时，将指定的 PDF 和参考图都列入 attachment_ids。
 示例（domain/action/workflow/expected_output）：
 “只分析户型，先别画” architecture/analyze/general/text；“写一段立面设计说明” architecture/generate/general/text；“画一张现代别墅外观” architecture/generate/image/image。
 “帮我给这栋别墅写一条朋友圈文案” general/generate/general/text；接着“再改短一点” general/revise/general/text；“把刚才的文案做成海报” general/generate/image/image；“整理活动方案草稿” general/generate/general/text。
@@ -100,6 +101,7 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 	if plan.SourceArtifactID != "" && plan.SourceArtifactID != state.SourceArtifactID {
 		return nil, model.ErrAgentIntentInvalid
 	}
+	plan = state.normalizeDesignPDF(plan)
 	r := &model.AgentIntentRecord{Version: 1, Plan: plan}
 	clarify := func(message string) (*model.AgentIntentRecord, error) {
 		r.Decision, r.Message = "clarify", message
@@ -173,7 +175,7 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 		return r, model.ValidateAgentIntentRecord(*r)
 	}
 	if designWorkflow(plan.Workflow) && ((plan.Workflow == "design_document" && plan.ExpectedOutput != "pdf") ||
-		(plan.Workflow != "design_document" && plan.ExpectedOutput != "image")) {
+		(!designPDF(plan) && plan.ExpectedOutput != "image")) {
 		return clarify("请确认需要文字建议、图纸或效果图，还是完整的建筑方案册。")
 	}
 	// These workflows became executable once the extended toolset is frozen at
@@ -183,6 +185,9 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 	extended := runExtended(state.Tools)
 	switch plan.Workflow {
 	case "floorplan_color":
+		if floorComparison(plan) && !state.DesignPolicy {
+			return unsupported("当前会话尚未启用逐层对比 PDF，请在新版助手中新建任务。")
+		}
 		if !extended {
 			return unsupported("已理解彩平需求，并保留所选或全部平面图的范围。当前尚未接通平面图逐页识别、结构保持与完整覆盖校验，暂不能交付这项工作流。")
 		}
@@ -423,7 +428,7 @@ func (x *runProcessorExecution) acceptIntent() (bool, error) {
 			ErrorCode: model.AgentImageConfirmationRequired, ErrorMessage: runProcessorMessage(model.AgentImageConfirmationRequired), Release: true, RetryAfter: 15 * time.Minute}, true)
 	}
 	cp := model.AgentRunCheckpoint{Status: model.AgentRunStatusUnderstanding, Stage: "understand_requirements", Intent: record}
-	if x.state.DesignVersion == x.lease.claim.Run.ID && x.state.VisibleText == "" {
+	if x.state.DesignVersion == x.lease.claim.Run.ID && x.state.VisibleText == "" && !floorComparison(record.Plan) {
 		x.state.VisibleText = "我先核对楼层和房间，再列出出图清单和费用。\n"
 		cp.VisibleText, cp.MessageDelta = &x.state.VisibleText, x.state.VisibleText
 	}

@@ -40,6 +40,27 @@ func (t DesignTarget) pageKey() string {
 	return key
 }
 
+// Page numbers repeat across PDFs. Both display and publication must bind
+// the target to the same source, page and (for a rendering) room ordinal.
+func (t DesignTarget) matchesSource(sources []string) bool {
+	if t.Page < 1 || t.Page > 500 || !runAttachmentID.MatchString(t.Source) {
+		return false
+	}
+	for i, id := range sources {
+		if id != t.Source {
+			continue
+		}
+		key := fmt.Sprintf("D%dP%d", i+1, t.Page)
+		switch t.Kind {
+		case "color_plan":
+			return t.Room == 0 && t.ID == key
+		case "room_render":
+			return t.Room > 0 && t.ID == fmt.Sprintf("%sR%d", key, t.Room)
+		}
+	}
+	return false
+}
+
 type designPage struct {
 	Source       string                    `json:"attachment_id"`
 	Page         int                       `json:"page"`
@@ -81,6 +102,7 @@ type designGoal struct {
 	LastRun          int64                                `json:"last_run,omitempty"`
 	Intent           model.AgentIntentPlan                `json:"intent"`
 	Sources          []string                             `json:"sources"`
+	StyleRefs        []string                             `json:"style_refs,omitempty"`
 	Choices          []string                             `json:"choices,omitempty"`
 	SelectionPending bool                                 `json:"selection_pending,omitempty"`
 	Selection        []string                             `json:"selection,omitempty"`
@@ -88,6 +110,8 @@ type designGoal struct {
 	Included         []string                             `json:"included,omitempty"`
 	OrderedBatch     bool                                 `json:"ordered_batch,omitempty"`
 	BatchTargets     []string                             `json:"batch_targets,omitempty"`
+	FullBatch        *fullBatchApproval                   `json:"full_batch,omitempty"`
+	FullBatchExpired bool                                 `json:"full_batch_expired,omitempty"` // receipt-only after a price or scope change
 	PageAssets       map[string]model.AgentInternalObject `json:"page_assets,omitempty"`
 	PlanPreviews     []string                             `json:"plan_previews,omitempty"`
 	sectionsReady    bool
@@ -274,8 +298,14 @@ func (g *designGoal) selectTargets(pages []designPage) ([]DesignTarget, string) 
 			selected = append(selected, t)
 		}
 	}
-	if len(selected) > 0 && (len(g.Selection) == 0 || len(selected) == len(g.Selection)) &&
-		(len(g.Selection) > 0 || (g.Intent.Scope != "single" || len(selected) == 1) && (g.Intent.ExpectedCount == nil || int64(len(selected)) == *g.Intent.ExpectedCount)) {
+	// A single PDF may contain multiple selected drawings.
+	count := g.Intent.ExpectedCount
+	matchesCount := count == nil || int64(len(selected)) == *count || designPDF(g.Intent) && *count == 1
+	matchesScope := g.Intent.Scope != "single" || len(selected) == 1
+	if len(g.Selection) > 0 {
+		matchesScope, matchesCount = true, len(selected) == len(g.Selection)
+	}
+	if len(selected) > 0 && matchesScope && matchesCount {
 		return selected, ""
 	}
 	return nil, "请指定本次交付项，回复「选择 " + all[0].ID + "」，多项用空格分隔。候选：" + designOptions(all)
@@ -383,6 +413,7 @@ func (g *designGoal) refreshQuote(unit int64, style string, run int64) {
 	if code != g.Quote.Code {
 		changed := g.Quote.Code != ""
 		g.Quote = designQuote{Code: code, Unit: unit, IssuedRun: run}
+		g.FullBatch = nil
 		g.BatchRun, g.Attempts, g.BatchTargets, g.OrderedBatch = 0, 0, nil, false
 		if len(g.Items) == 1 && !changed && len(g.Review) == 0 {
 			g.Quote.ApprovedRun = run
@@ -462,6 +493,9 @@ func (g *designGoal) allowsDrawing(run int64) bool {
 		return false
 	}
 	if g.OrderedBatch {
+		if g.FullBatch != nil && !g.validFullBatch(run) {
+			return false
+		}
 		return g.Attempts < 3 && g.nextOrderedTarget() != ""
 	}
 	used := 0
@@ -492,6 +526,9 @@ func (g *designGoal) capacityNote(items []DesignTarget) string {
 		t.Previous = t.ArtifactID
 		t.ExecutionID = "tool_" + strings.Repeat("a", 64)
 		t.RunID = 9223372036854775807
+	}
+	if floorComparison(g.Intent) && len(items) > maxComparisonFloors {
+		return "每层对照需要一张原图和一张彩平，每册最多 60 层。请回复「选择」加交付项编号，分册制作。"
 	}
 	if g.Intent.Workflow == "design_document" && (len(items) > 120 || rooms+3 > 40) {
 		return "单册可容纳 120 张图、37 份房间说明。请指定本册范围，回复「选择」加交付项编号。"
@@ -552,6 +589,9 @@ func (g *designGoal) statusText() string {
 	}
 	if unresolved > 0 || g.OrderedBatch && len(missing) > 0 {
 		text := fmt.Sprintf("已完成 %d/%d 张。", complete, len(g.Items))
+		if g.FullBatch != nil && unresolved == 0 && !g.incompleteBatch(g.LastRun) {
+			return text + "已保留全部成果，可在出图清单查看剩余项目。"
+		}
 		if unresolved > 0 {
 			text += fmt.Sprintf("%d 张结果待核实，暂不重复生成。", unresolved)
 		}
@@ -585,6 +625,9 @@ func (g *designGoal) statusText() string {
 			counts = append(counts, fmt.Sprintf("房间 %d/%d", roomDone, rooms))
 		}
 		return fmt.Sprintf("已完成 %d/%d 张（%s）。剩余 %d 张，从%s接着做。回复「继续」可处理下一批。", complete, len(g.Items), strings.Join(counts, "，"), len(missing), strings.Join(missing[:min(3, len(missing))], "、"))
+	}
+	if floorComparison(g.Intent) && g.Document == "" {
+		return fmt.Sprintf("已完成 %d 张彩平，逐层对比 PDF 仍待生成。回复「继续」可接着排版。", complete)
 	}
 	if g.Intent.Workflow == "design_document" && g.Document == "" {
 		return fmt.Sprintf("已完成 %d 张图，方案册仍待生成。", complete)

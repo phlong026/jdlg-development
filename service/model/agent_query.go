@@ -195,6 +195,12 @@ func (m *AgentQueryModel) OwnedRunSnapshot(ctx context.Context, userID int64, ta
 		return nil, err
 	}
 	snapshot := &AgentRunSnapshotRecord{Run: run}
+	if run.Status == AgentRunStatusCompleted && !run.IsCurrent {
+		snapshot.NextBatchTaskNo, err = AutoBatchTail(ctx, tx, userID, run.ConversationID, run.ID, run.TaskNo)
+		if err != nil {
+			return nil, err
+		}
+	}
 	snapshot.Messages, snapshot.Request, err = agentQueryMessages(ctx, tx, run)
 	if err != nil {
 		return nil, err

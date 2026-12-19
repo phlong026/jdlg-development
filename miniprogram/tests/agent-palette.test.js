@@ -25,9 +25,11 @@ function contrast(a, b) {
 test('warm chat theme keeps both speakers distinct and actions readable', () => {
   const darkestCanvas = '#eee4d8';
   const bubble = color('.msg-text', 'background');
+  assert.equal(bubble, '#fbe8ce', 'use the approved light apricot message surface');
+  assert.equal(color('.msg-text'), '#2d190e');
   const reply = renderMarkdown('示例').split('color:')[1].slice(0, 7);
   const checks = [
-    ['message surface', bubble, darkestCanvas, 2],
+    ['user bubble on the warmest background', color('.msg-text'), darkestCanvas, 7],
     ['user text', color('.msg-text'), bubble, 7],
     ['answer', reply, darkestCanvas, 10],
     ['progress', color('.stage-value'), darkestCanvas, 7],
@@ -41,4 +43,12 @@ test('warm chat theme keeps both speakers distinct and actions readable', () => 
     const ratio = contrast(foreground, background);
     assert.ok(ratio >= minimum, name + ' contrast ' + ratio.toFixed(2));
   }
+});
+
+test('short daily replies use the reference measure and relative heading size in native rich-text', () => {
+  assert.match(css, /\.msg-assistant--daily \.msg-body\s*\{[^}]*max-width:\s*16\.5em/);
+  assert.match(css, /\.msg-user--daily \.msg-text\s*\{[^}]*font-size:\s*33rpx/);
+  const heading = renderMarkdown('# 邻里交流会').split('>')[0];
+  assert.match(heading, /font-size:1\.1875em/);
+  assert.match(heading, /margin:0 0 0\.6em/);
 });

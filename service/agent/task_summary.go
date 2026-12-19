@@ -56,7 +56,7 @@ func SummarizeTask(runID int64, status, errorCode string, goal []byte) TaskSumma
 		out.TaskState = "partial"
 	case status == model.AgentRunStatusFailed:
 		return out
-	case g.SelectionPending || g.Note != "" || len(g.Items) == 0 || out.DesignCompleted < out.DesignTotal || (g.Intent.Workflow == "design_document" && g.Document == ""):
+	case g.SelectionPending || g.Note != "" || len(g.Items) == 0 || out.DesignCompleted < out.DesignTotal || (designPDF(g.Intent) && g.Document == ""):
 		out.TaskState = "waiting"
 	}
 	return out

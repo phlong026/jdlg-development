@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"service/model"
@@ -128,4 +129,28 @@ func repeatHex(c byte) string {
 		out[i] = c
 	}
 	return string(out)
+}
+
+func TestDocumentViewsMarkOnlyTheRequestedPublication(t *testing.T) {
+	docs := []model.AgentDocument{}
+	for _, run := range []int64{7, 6} {
+		docs = append(docs, model.AgentDocument{DocumentNo: "doc_" + repeatHex(byte('a'+run-6)), RunID: run, ConversationID: 50, UserID: 41, Title: "私宅方案", VersionNo: 1, ObjectKey: "file.pdf", CoverObjectKey: "file.png"})
+	}
+	service := NewQueryService(nil, nil, &querySignerFixture{url: "https://private.example.test/cover"}, nil)
+	service.SetDocuments(&queryDocumentsFixture{docs: docs})
+	for _, run := range []int64{6, 8, 0} {
+		views := service.documentViews(context.Background(), 41, 50, run)
+		if len(views) != 2 {
+			t.Fatal("lost version history")
+		}
+		for _, view := range views {
+			raw, err := json.Marshal(view)
+			var result struct {
+				Current bool `json:"current_run"`
+			}
+			if err != nil || json.Unmarshal(raw, &result) != nil || result.Current != (view.RunID == run) {
+				t.Fatalf("run %d, wrong marker on %d", run, view.RunID)
+			}
+		}
+	}
 }

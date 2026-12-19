@@ -247,8 +247,8 @@ func (m *AgentArtifactModel) EnsureFromChild(ctx context.Context, input AgentArt
 		return nil, ErrAgentArtifactNotFound
 	}
 	var owner, conversationID int64
-	var status, leaseOwner string
-	if err := tx.QueryRowContext(ctx, "SELECT user_id,conversation_id,status,lease_owner FROM agent_runs WHERE id=? FOR UPDATE", g.RunID).Scan(&owner, &conversationID, &status, &leaseOwner); err != nil {
+	var status, leaseOwner, taskNo string
+	if err := tx.QueryRowContext(ctx, "SELECT user_id,conversation_id,status,lease_owner,task_no FROM agent_runs WHERE id=? FOR UPDATE", g.RunID).Scan(&owner, &conversationID, &status, &leaseOwner, &taskNo); err != nil {
 		return nil, ErrAgentArtifactNotFound
 	}
 	checkFence := func() error {
@@ -298,6 +298,7 @@ func (m *AgentArtifactModel) EnsureFromChild(ctx context.Context, input AgentArt
 		parentID = &parent.Artifact.ID
 		version = parent.Artifact.VersionNo + 1
 	}
+	created := false
 	results := make([]AgentArtifactRecord, 0, len(images))
 	for _, image := range images {
 		artifactNo := agentArtifactStableNo(input.ChildTaskNo, image.Index)
@@ -352,6 +353,7 @@ func (m *AgentArtifactModel) EnsureFromChild(ctx context.Context, input AgentArt
 		if err := appendAgentRunEvents(ctx, tx, g.RunID, []AgentEventInput{agentRunEvent("artifact.created", record.Summary())}); err != nil {
 			return nil, err
 		}
+		created = true
 		results = append(results, *record)
 	}
 	if err := checkFence(); err != nil {
@@ -359,6 +361,9 @@ func (m *AgentArtifactModel) EnsureFromChild(ctx context.Context, input AgentArt
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	if created {
+		notifyAgentRunEvents(m.DB, input.UserID, taskNo)
 	}
 	return results, nil
 }

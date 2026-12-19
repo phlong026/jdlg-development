@@ -18,12 +18,14 @@ const validToken = token => typeof token === 'string' && /^[0-9a-f]{32}$/.test(t
 
 function isBatchCommand(prompt) {
   const [command, token] = String(prompt || '').trim().split(/\s+/, 2);
-  return command === '按计划出图' && validToken(token);
+  return (command === '按计划出图' || command === '整套出图') && validToken(token);
 }
 
 // The raw authorization only belongs in the frozen request, not in a chat
 // bubble, conversation history, or an editable composer after reconnecting.
 function displayPrompt(prompt, design) {
+  const text = String(prompt || '').trim();
+  if (text.startsWith('整套出图 ') || (text.startsWith('整套出图') && isBatchCommand(text))) return '按已确认的整套方案出图';
   if (!isBatchCommand(prompt)) return prompt || '';
   const ids = prompt.trim().split(/\s+/).slice(2);
   const labels = ids.map(id => design && design.rows.find(row => row.id === id));
@@ -40,17 +42,23 @@ function prepareBatch(snapshot, rows) {
   if (!eligible.length || !eligible.every(row => validTarget(row.id))) return null;
   const failures = eligible.filter(row => row.status === 'failed');
   const allowed = new Set(eligible.map(row => row.id));
-  function selection(ids) {
+  const { full_batch_token: fullToken, full_batch_count: count, full_batch_max_stones: cost } = snapshot.design_progress;
+  const full = validToken(fullToken) && count === eligible.length && Number.isSafeInteger(cost) && cost === count * unit
+    && rows.every(row => row.status === 'completed' || allowed.has(row.id))
+    && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown'
+    ? { token: fullToken, count, cost } : null;
+  function selection(ids, whole = false) {
     const picks = [];
     for (const id of ids) {
       const row = eligible.find(candidate => candidate.id === id);
       if (row && !picks.some(pick => pick.id === id) && picks.length < 3) picks.push({ id, label: row.label });
     }
-    const batch = { picks, unit, cost: picks.length * unit, failedCount: failures.length };
+    const batch = { picks, unit, cost: picks.length * unit, failedCount: failures.length,
+      whole: !!(full && whole), full: full ? { count, cost } : null };
     const display = rows.map(row => ({ ...row, selectable: allowed.has(row.id), order: picks.findIndex(pick => pick.id === row.id) + 1 }));
     return { designBatch: batch, designRows: display };
   }
-  return { token, unit, eligible, failures, selection };
+  return { token, unit, eligible, failures, full, selection };
 }
 
 // Only send the featured drawing and its exact page through setData. Never
@@ -129,7 +137,10 @@ function prepareDesign(snapshot, artifactView) {
     let hint = '';
     if (revising && current && revising.id === current.id) hint = '下方为修改前的原图。';
     else if (active && current && current.room && !selectedID) hint = '先看看' + current.room + '的效果。';
-    return { total: items.length, completed, stages, summary, hint, unknown, feature: current || null };
+    return { total: items.length, completed, stages, summary, hint, unknown, feature: current || null,
+      automatic: !terminal && progress.full_batch_active === true,
+      paused: snapshot.status === 'completed' && progress.full_batch_paused === true && completed < items.length
+        && !unknown && !snapshot.usage?.unknown };
   }
   return { rows, artifacts, view, feature, batch: prepareBatch(snapshot, rows) };
 }

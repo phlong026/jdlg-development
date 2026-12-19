@@ -71,13 +71,14 @@ var proposalAssetKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // proposalSnapshot is the contract shared with designproposalpdf/render.py.
 type proposalSnapshot struct {
-	Title    string                       `json:"title"`
-	Subtitle string                       `json:"subtitle,omitempty"`
-	Date     string                       `json:"date,omitempty"`
-	Draft    bool                         `json:"draft,omitempty"`
-	Sections []proposalSection            `json:"sections"`
-	Pages    []proposalPage               `json:"pages"`
-	Assets   map[string]map[string]string `json:"assets"`
+	Title      string                       `json:"title"`
+	Subtitle   string                       `json:"subtitle,omitempty"`
+	Date       string                       `json:"date,omitempty"`
+	Draft      bool                         `json:"draft,omitempty"`
+	Comparison bool                         `json:"comparison,omitempty"`
+	Sections   []proposalSection            `json:"sections"`
+	Pages      []proposalPage               `json:"pages"`
+	Assets     map[string]map[string]string `json:"assets"`
 }
 
 // DocumentImageReader reads one owned result image for the document preview.
@@ -244,9 +245,16 @@ func (t *BuildDocumentTool) prepareDocumentAssets(ctx context.Context, state *mo
 	if err != nil {
 		return nil, nil, err
 	}
+	// A comparison always pairs each color plan with its own frozen source.
+	// For room pages, reuse the same-floor color plan when available.
+	comparison := floorComparison(goal.Intent)
+	originals := roomPlans
+	if comparison {
+		originals = colorPlans
+	}
 	var missing []string
-	for identity := range roomPlans {
-		if colorPlans[identity] {
+	for identity := range originals {
+		if !comparison && colorPlans[identity] {
 			continue
 		}
 		pageKey := identity.Key
@@ -272,7 +280,7 @@ func (t *BuildDocumentTool) prepareDocumentAssets(ctx context.Context, state *mo
 		out[name] = map[string]string{"path": path}
 	}
 	sort.Strings(missing)
-	if len(missing) > 0 && !allowMissingFloor {
+	if len(missing) > 0 && (comparison || !allowMissingFloor) {
 		return nil, missing, ErrUnavailable
 	}
 	return out, missing, nil
@@ -284,7 +292,11 @@ func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title str
 	if state == nil || title == "" {
 		return proposalSnapshot{}, ErrToolResultInvalid
 	}
-	out := proposalSnapshot{Title: title, Sections: []proposalSection{}, Pages: []proposalPage{}, Assets: assets}
+	goal, err := loadDesignGoal(state)
+	if err != nil {
+		return proposalSnapshot{}, err
+	}
+	out := proposalSnapshot{Title: title, Comparison: floorComparison(goal.Intent), Sections: []proposalSection{}, Pages: []proposalPage{}, Assets: assets}
 	if len(state.Document) > 0 {
 		var doc struct {
 			Sections []proposalSection `json:"sections"`
@@ -345,7 +357,12 @@ func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title str
 						page.Image = "artifact-" + image.ArtifactID
 					}
 				}
-				if image.Purpose == "room_render" && proposalAssetKey.MatchString(image.PageKey) {
+				if out.Comparison {
+					page.PlanImage = "floor-" + image.PageKey
+					if page.Image == "" || assets[page.PlanImage] == nil || image.Purpose != "color_plan" || image.TargetID != image.PageKey {
+						return proposalSnapshot{}, ErrToolResultInvalid
+					}
+				} else if image.Purpose == "room_render" && proposalAssetKey.MatchString(image.PageKey) {
 					page.PlanImage = colorPlans[documentPageIdentity{Key: image.PageKey, Source: image.Source, Page: image.Page}]
 					if page.PlanImage == "" {
 						if name := "floor-" + image.PageKey; assets[name] != nil {

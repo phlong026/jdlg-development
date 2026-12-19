@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"strings"
 
 	"service/model"
 )
@@ -152,6 +153,20 @@ func (s *QueryService) queryEventPayload(taskNo string, event model.AgentQueryEv
 		if description != "" {
 			result["description"] = description
 		}
+	case "document.created":
+		no, ok := queryEventString(fields, "document_no", true, 64)
+		if !ok || !model.IsAgentDocumentNo(no) {
+			return bad()
+		}
+		version, ok := queryEventNumber(fields, "version_no", true, math.MaxUint32)
+		if !ok || version == 0 {
+			return bad()
+		}
+		title, ok := queryEventString(fields, "title", true, 255)
+		if !ok || strings.TrimSpace(title) == "" {
+			return bad()
+		}
+		result = map[string]any{"document_no": no, "version_no": version, "title": title}
 	case "attachment.processed":
 		id, ok := queryEventString(fields, "attachment_id", true, 64)
 		if !ok || !runAttachmentID.MatchString(id) {
@@ -184,6 +199,18 @@ func (s *QueryService) queryEventPayload(taskNo string, event model.AgentQueryEv
 		return bad()
 	}
 	return encoded, nil
+}
+
+// WatchRunEvents is optional. Repositories without local event signals keep
+// the existing polling path and the same authorized RunEvents query.
+func (s *QueryService) WatchRunEvents(userID int64, no string) (<-chan struct{}, func()) {
+	if s == nil {
+		return nil, nil
+	}
+	if source, ok := s.repo.(model.AgentRunEventSource); ok {
+		return source.WatchRunEvents(userID, no)
+	}
+	return nil, nil
 }
 
 func (s *QueryService) RunEvents(ctx context.Context, userID int64, no string, after uint64, limit int) (RunEventPageView, error) {

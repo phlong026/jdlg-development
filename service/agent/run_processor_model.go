@@ -297,6 +297,9 @@ func runExecutionInstructions(state *RunExecutionContext) string {
 	if state != nil && state.Intent != nil && state.Intent.Decision == "answer" && state.Intent.Plan.Domain == "architecture" {
 		return architectureAdviceInstructions
 	}
+	if state != nil && state.FullBatch {
+		return runModelInstructions + "对外名称为甲第AI助手。用户已确认本次整套清单和费用。仅按本轮服务器清单执行，逐项调用工具，每次只生成当前编号的一张图，每轮最多三张。未完成的其他批次由服务端调度。图片齐全后按清单补齐所有缺失章节，最后调用 build_document 交付所需 PDF，不要重复出图或编造交付结果。"
+	}
 	if state != nil && runExtended(state.Tools) {
 		return runModelInstructions + runModelInstructionsTools
 	}
@@ -306,6 +309,83 @@ func runExecutionInstructions(state *RunExecutionContext) string {
 	plan := state.Intent.Plan
 	return runModelInstructions + "\n本次冻结目标：最多生成" + strconv.FormatInt(*plan.ExpectedCount, 10) +
 		"张图；不得增加生成数量，只能使用冻结目标中的参考附件和来源成果，结构保持要求必须与冻结目标一致。"
+}
+
+func (x *runProcessorExecution) localBookletCallID() string {
+	return "local_booklet_" + strconv.FormatInt(x.lease.claim.Run.ID, 10)
+}
+
+// A saved publication is the answer. The goal outlives a run, so its
+// document number alone is not evidence that this turn produced a PDF.
+// Check the encrypted tool result before opening a new provider connection,
+// including on recovery after the completed tool checkpoint.
+func (x *runProcessorExecution) finishPublishedDesign() (bool, error) {
+	s := x.state
+	if !s.DesignPolicy || s.DesignVersion == 0 || s.ToolCount == 0 || s.RevisionTarget != "" ||
+		s.Intent == nil || s.Intent.Decision != "execute" || !designPDF(s.Intent.Plan) {
+		return false, nil
+	}
+	run := x.lease.claim.Run.ID
+	calls := make(map[string]string)
+	localID := x.localBookletCallID()
+	for _, raw := range s.Replay {
+		var item struct {
+			Type, Name, Output string
+			CallID             string `json:"call_id"`
+		}
+		if json.Unmarshal(raw, &item) != nil || item.CallID == "" {
+			continue
+		}
+		if item.Type == "function_call" {
+			calls[item.CallID] = item.Name
+			continue
+		}
+		name, fromModel := calls[item.CallID]
+		local := !fromModel && item.CallID == localID
+		if item.Type != "function_call_output" || !local && name != "build_document" {
+			continue
+		}
+		var doc struct {
+			ID      string `json:"document_no"`
+			Version uint32 `json:"version_no"`
+		}
+		if json.Unmarshal([]byte(item.Output), &doc) != nil || doc.ID == "" {
+			// Local dispatch has no provider function call to replay. Even
+			// on failure it must terminate here, without a paid follow-up.
+			if local {
+				return true, x.finish(model.AgentRunStatusFailed, "document_unavailable", nil)
+			}
+			continue
+		}
+		if !model.IsAgentDocumentNo(doc.ID) || doc.Version == 0 {
+			return true, x.finish(model.AgentRunStatusFailed, "tool_result_invalid", nil)
+		}
+		if x.p.Tasks == nil {
+			return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
+		}
+		ctx, done := x.lease.operation(true, runTaskStateTimeout)
+		_, g, err := x.currentDesign(ctx)
+		done()
+		if errors.Is(err, model.ErrAgentTaskConflict) {
+			// A replaced goal cannot regain this run's version on retry.
+			return true, x.finish(model.AgentRunStatusFailed, "tool_result_invalid", nil)
+		}
+		if err != nil {
+			return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
+		}
+		// Only settleDesign can set these fields. A draft must never adopt
+		// the formal document still attached to the conversation.
+		if s.DesignDraft {
+			if s.DraftDocumentNo != doc.ID {
+				return true, x.finish(model.AgentRunStatusFailed, "tool_result_invalid", nil)
+			}
+		} else if g.LastRun != run || g.Intent.Workflow != s.Intent.Plan.Workflow || !designPDF(g.Intent) || !g.imagesReady() ||
+			g.Document != doc.ID || g.DocumentCall != runToolExecutionID(run, item.CallID) {
+			return true, x.finish(model.AgentRunStatusFailed, "tool_result_invalid", nil)
+		}
+		return true, x.endDesignTurn()
+	}
+	return false, nil
 }
 
 func (x *runProcessorExecution) callModel() (bool, error) {
@@ -322,6 +402,9 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 		if claim.Request.ExecutableImageQuote(claim.Run.UserID, claim.Run.TaskNo, intent) == nil {
 			return true, x.finish(model.AgentRunStatusFailed, "image_confirmation_expired", runStandardStep(x.modelStage(), "failed"))
 		}
+	}
+	if done, err := x.finishPublishedDesign(); done {
+		return true, err
 	}
 	if int(x.state.RequestSeq) >= x.budget.modelRequests {
 		if x.state.DesignVersion != 0 {
@@ -341,11 +424,18 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if x.state.DesignVersion != 0 {
 		ctx, done := x.lease.operation(true, runTaskStateTimeout)
 		err := x.refreshDesign(ctx)
+		if err == nil && x.state.FullBatch && x.state.RequestSeq == 0 && !x.sameBatchModel(ctx) {
+			done()
+			return true, x.finish(model.AgentRunStatusFailed, "workflow_unavailable", nil)
+		}
 		done()
 		if err != nil {
 			return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
 		}
 		g := x.design
+		if x.state.FullBatch && (!g.validFullBatch(x.lease.claim.Run.ID) || g.imagesReady() && !designPDF(g.Intent)) {
+			return true, x.endDesignTurn()
+		}
 		waiting := strings.Contains(g.Note, "请回复「采用 ") || strings.HasPrefix(g.Note, "请指定本次交付项") || strings.HasPrefix(g.Note, "请提供需要处理的户型图") || strings.HasPrefix(g.Note, "当前绘图价格")
 		if x.state.DesignDraft && (x.state.DraftDocumentNo != "" || x.state.ToolFailures > 0) {
 			return true, x.endDesignTurn()
@@ -359,6 +449,11 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	}
 	// The last allowed request cannot use a tool result, so it closes tools too.
 	closed := x.toolsClosedReason() != "" || x.extended() && int(x.state.RequestSeq)+1 >= x.budget.modelRequests
+	if closed && x.state.FullBatch {
+		// The server writes the receipt and can continue a growing booklet.
+		// A paid final answer without tools cannot add a single deliverable.
+		return true, x.endDesignTurn()
+	}
 	req, err := x.request(closed)
 	if err != nil {
 		return x.inputFailure(err)
@@ -537,6 +632,54 @@ func (x *runProcessorExecution) usageRecordFor(pending *RunResponseCheckpoint) m
 	return u
 }
 
+// A text-only final can omit the last tool despite a confirmed PDF goal.
+// Schedule just the publication, never drawing, rewriting or a second build.
+// Keep the provider's original output intact and use the same frozen schemas,
+// budget, lease, idempotency and tool checkpoints as an explicit invocation.
+func (x *runProcessorExecution) scheduleMissingBooklet() error {
+	s := x.state
+	if !s.DesignPolicy || s.DesignVersion == 0 || s.DesignDraft || s.RevisionTarget != "" || s.Pending.Status != "completed" || s.Pending.Refused ||
+		s.Intent == nil || s.Intent.Decision != "execute" || s.Intent.Plan.Action != "generate" ||
+		!designPDF(s.Intent.Plan) || s.Intent.Plan.ExpectedOutput != "pdf" || !designCapabilities(s.Intent.Plan, s.Tools) ||
+		s.ToolFailures != 0 || x.toolsClosedReason() != "" || int(s.RequestSeq) >= x.budget.modelRequests {
+		return nil
+	}
+	prompt := strings.TrimSpace(s.Prompt)
+	if s.ToolCount == 0 && prompt != "更新方案册" && prompt != "继续" && !(s.FullBatch && prompt == autoBookletPrompt) {
+		return nil
+	}
+	if x.design == nil {
+		if x.p.Tasks == nil {
+			return ErrUnavailable
+		}
+		ctx, done := x.lease.operation(true, runTaskStateTimeout)
+		defer done()
+		if err := x.refreshDesign(ctx); err != nil {
+			return err
+		}
+	}
+	g := x.design
+	if g.LastRun != x.lease.claim.Run.ID || g.Intent.Workflow != s.Intent.Plan.Workflow || g.SelectionPending || !x.canOffer("build_document") {
+		return nil
+	}
+	id := x.localBookletCallID()
+	for _, raw := range s.Replay {
+		var item struct {
+			Type, Name string
+			CallID     string `json:"call_id"`
+		}
+		if json.Unmarshal(raw, &item) != nil || item.CallID == id || item.Type == "function_call" && item.Name == "build_document" {
+			return nil
+		}
+	}
+	args := json.RawMessage(`{"title":"建筑设计方案册","subtitle":null,"date":null}`)
+	if floorComparison(g.Intent) {
+		args = json.RawMessage(`{"title":"逐层平面图与彩平对比","subtitle":null,"date":null}`)
+	}
+	s.Pending.ToolCalls = []RunToolCall{{Name: "build_document", CallID: id, OutputItemID: "fc_" + id, Arguments: args}}
+	return nil
+}
+
 func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 	pending := x.state.Pending
 	if pending == nil || x.state.RequestSeq == 0 {
@@ -559,6 +702,9 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 		}
 		return true, x.finish(model.AgentRunStatusCancelled, code, runStandardStep(x.modelStage(), "skipped"))
 	}
+	if x.state.FullBatch && pending.UsageRecord.RequestStatus == "usage_unknown" && (pending.Error == nil || pending.Error.RequestStarted) {
+		return true, x.finish(model.AgentRunStatusFailed, "provider_outcome_unknown", runStandardStep(x.modelStage(), "failed"))
+	}
 	if pending.Error != nil {
 		failure := pending.Error
 		if failure.Retryable && failure.HTTPStatus == 429 && failure.RequestStarted && !failure.OutcomeUnknown &&
@@ -576,12 +722,20 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 		}
 		return true, x.finish(model.AgentRunStatusFailed, code, runStandardStep(x.modelStage(), "failed"))
 	}
+	if x.state.FullBatch && pending.Refused {
+		return true, x.finish(model.AgentRunStatusFailed, "design_incomplete", runStandardStep(x.modelStage(), "failed"))
+	}
 	if x.state.planning() {
 		return x.acceptIntent()
 	}
 	if x.state.ToolCount == 0 {
 		if err := x.save(model.AgentRunCheckpoint{Status: x.modelStatus(), Stage: x.modelStage(), Step: runStandardStep("understand_requirements", "completed")}, false); err != nil {
 			return true, err
+		}
+	}
+	if len(pending.ToolCalls) == 0 {
+		if err := x.scheduleMissingBooklet(); err != nil {
+			return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
 		}
 	}
 	if len(pending.ToolCalls) > 0 {

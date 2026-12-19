@@ -67,6 +67,7 @@ type RunResponseCheckpoint struct {
 type RunExecutionContext struct {
 	PreviousRunID             int64                    `json:"previous_run_id,omitempty"`
 	DesignPolicy              bool                     `json:"design_policy,omitempty"`
+	FullBatch                 bool                     `json:"full_batch,omitempty"`
 	DesignVersion             int64                    `json:"design_version,omitempty"`
 	DesignDraft               bool                     `json:"design_draft,omitempty"`
 	DraftDocumentNo           string                   `json:"draft_document_no,omitempty"`
@@ -136,10 +137,12 @@ type ToolInvocation struct {
 	ChildTaskNo      string
 	AttachmentIDs    []string
 	SourceArtifactID string
-	FrozenTarget     *model.AgentIntentRecord
-	FrozenExecution  bool
-	DesignTarget     *DesignTarget
-	DraftGoalVersion int64 // Nonzero only for an explicitly requested draft of this goal.
+	// RequiredStyleRefs contains the images explicitly chosen for this design goal.
+	RequiredStyleRefs []string
+	FrozenTarget      *model.AgentIntentRecord
+	FrozenExecution   bool
+	DesignTarget      *DesignTarget
+	DraftGoalVersion  int64 // Nonzero only for an explicitly requested draft of this goal.
 	// SkipInternalReferenceLookup is used only for checkpoint syntax/replay
 	// validation. The first real tool execution always performs ownership and
 	// content validation through Assets before charging.

@@ -54,8 +54,10 @@ function paragraph(lines) {
 }
 
 function heading(level, text) {
-  const size = level === 1 ? 38 : level === 2 ? 35 : 33;
-  return '<p style="margin:10rpx 0 22rpx;font-size:' + size + 'rpx;font-weight:600;line-height:1.5;color:#2f1d0f">' + inline(text) + '</p>';
+  // Dynamic native rich-text nodes do not reliably convert rpx. Scale with
+  // the surrounding 32rpx chat body so the heading retains its hierarchy.
+  const size = (level === 1 ? 38 : level === 2 ? 35 : 33) / 32;
+  return '<p style="margin:0 0 0.6em;font-size:' + size + 'em;font-weight:600;line-height:1.5;color:#2f1d0f">' + inline(text) + '</p>';
 }
 
 function listItem(text, ordered, index) {

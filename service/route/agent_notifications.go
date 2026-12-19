@@ -159,6 +159,36 @@ func agentNoticeFailure(c *gin.Context, err error) {
 	}
 }
 
+// A WeChat dialog can outlive the run that opened it. Lock in the same order
+// as batch admission (user, conversation, then run/subscription) so the opt-in
+// is either migrated by that transaction or attached to its committed successor.
+func agentNoticeTarget(ctx context.Context, tx *sql.Tx, uid int64, taskNo string) (string, error) {
+	var owner, id, conversationID, head int64
+	var status string
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? FOR UPDATE", uid).Scan(&owner); err != nil {
+		return "", err
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT id,conversation_id,status FROM agent_runs WHERE user_id=? AND task_no=?", owner, taskNo).Scan(&id, &conversationID, &status); err != nil {
+		return "", err
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(last_run_id,0) FROM agent_conversations WHERE id=? AND user_id=? AND status='active' FOR UPDATE", conversationID, owner).Scan(&head); err != nil {
+		return "", err
+	}
+	if id == head {
+		return taskNo, nil
+	}
+	if status != model.AgentRunStatusCompleted {
+		return "", sql.ErrNoRows
+	}
+	// The registration query below also requires this tail to be the active
+	// conversation head. A later manual turn must not inherit permission.
+	tail, err := model.AutoBatchTail(ctx, tx, owner, conversationID, id, taskNo)
+	if err == nil && tail == "" {
+		return "", sql.ErrNoRows
+	}
+	return tail, err
+}
+
 func (s *agentNotifications) registration(ctx context.Context, uid int64, taskNo string, subscribe bool) (agentNoticeSettings, error) {
 	var view agentNoticeSettings
 	if !noticeTaskNo.MatchString(taskNo) {
@@ -172,13 +202,16 @@ func (s *agentNotifications) registration(ctx context.Context, uid int64, taskNo
 	row := s.db.QueryRowContext
 	var tx *sql.Tx
 	if subscribe {
-		// Serialize opt-in with task completion and duplicate taps.
 		var err error
-		tx, err = s.db.BeginTx(ctx, nil)
+		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return view, err
 		}
 		defer tx.Rollback()
+		taskNo, err = agentNoticeTarget(ctx, tx, uid, taskNo)
+		if err != nil {
+			return view, err
+		}
 		query += " FOR UPDATE"
 		row = tx.QueryRowContext
 	}

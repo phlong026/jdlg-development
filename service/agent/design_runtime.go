@@ -23,7 +23,10 @@ func designCapabilities(plan model.AgentIntentPlan, frozen []RunToolDefinition) 
 	for _, t := range frozen {
 		names[t.Name] = true
 	}
-	return names["read_document"] && names["analyze_plan"] && names["generate_image"] && (plan.Workflow != "design_document" || names["build_document"] && names["save_section"]) && (plan.Style == "" || plan.ReuseStyle || names["create_style"])
+	return names["read_document"] && names["analyze_plan"] && names["generate_image"] &&
+		(!designPDF(plan) || names["build_document"]) &&
+		(plan.Workflow != "design_document" || names["save_section"]) &&
+		(plan.Style == "" || plan.ReuseStyle || names["create_style"])
 }
 
 func (x *runProcessorExecution) taskClaim() model.AgentTaskUpdate {
@@ -222,6 +225,9 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 				sources = g.Sources
 			}
 			g = designGoal{Version: c.RunID, Intent: record.Plan, Sources: sources}
+			if designPDF(record.Plan) {
+				g.StyleRefs = x.state.designStyleReferences(record.Plan)
+			}
 			// Documents published on older runs retain their own immutable
 			// files. Sections for a newly requested proposal start empty.
 			s.Document = nil
@@ -244,6 +250,9 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 					g.Document = ""
 				}
 			}
+		}
+		if g.LastRun != c.RunID {
+			g.FullBatch = nil
 		}
 		g.LastRun = c.RunID
 		x.state.DesignVersion = g.Version
@@ -334,7 +343,7 @@ func (x *runProcessorExecution) refreshDesign(ctx context.Context) error {
 			return err
 		}
 	}
-	if g.Intent.Workflow == "design_document" && g.imagesReady() {
+	if designPDF(g.Intent) && g.imagesReady() {
 		_, missing, err := designSections(s, &g)
 		if err != nil {
 			return err
@@ -357,6 +366,12 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 	_, miss, err := designSections(state, g)
 	if len(g.Sources) > 0 {
 		rows = append(rows, "已选 PDF 附件编号："+strings.Join(g.Sources, "、"))
+	}
+	if len(g.StyleRefs) > 0 && len(state.Style) == 0 {
+		rows = append(rows, "调用 create_style 提取指定图片的配色与材质，参考图编号为"+strings.Join(g.StyleRefs, "、")+"。平面结构以 PDF 为准。")
+	}
+	if floorComparison(g.Intent) {
+		rows = append(rows, "逐层对比 PDF 只需要每层彩平，原始平面由系统自动配对。全部完成后调用 build_document，不需要房间效果图或文字章节。")
 	}
 	if err == nil && g.Intent.Workflow == "design_document" && len(miss) > 0 {
 		rows = append(rows, "方案册大纲按设计说明、设计理念、各层彩平、各房间效果图和说明、材料表编排。每张房间效果图由系统自动附上同层平面，定位图无需另行出图。只用 save_section 保存待补的文字章节，按房间编号配对。材料表用 Markdown 表格，一行一项，写明使用位置、材料和看样要点。资料未提供的尺寸、品牌和价格标为待确认。")
@@ -422,6 +437,9 @@ func (x *runProcessorExecution) canOffer(name string) bool {
 	if g == nil {
 		return false
 	}
+	if s.FullBatch && (!g.validFullBatch(x.lease.claim.Run.ID) || name != "generate_image" && name != "save_section" && name != "build_document") {
+		return false
+	}
 	switch name {
 	case "read_document", "analyze_plan":
 		return len(g.Items) == 0
@@ -440,7 +458,7 @@ func (x *runProcessorExecution) canOffer(name string) bool {
 	case "save_section":
 		return g.Intent.Workflow == "design_document" && g.imagesReady() && g.Note == "" && g.Document == "" && s.RevisionTarget == ""
 	case "build_document":
-		if g.Intent.Workflow != "design_document" || len(g.Items) == 0 || g.Note != "" || g.Document != "" || s.RevisionTarget != "" {
+		if !designPDF(g.Intent) || len(g.Items) == 0 || g.Note != "" || g.Document != "" || s.RevisionTarget != "" {
 			return false
 		}
 		return g.imagesReady() && g.sectionsReady
@@ -514,6 +532,9 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 				return errDesignNotAllowed
 			}
 			if !own {
+				if x.state.FullBatch && !g.validFullBatch(run) {
+					return errDesignNotAllowed
+				}
 				if revision {
 					if t.Editing || t.ArtifactID != in.SourceArtifactID {
 						return errDesignNotAllowed
@@ -638,13 +659,19 @@ func (x *runProcessorExecution) endDesignTurn() error {
 		return x.park("task_state_unavailable", runTaskStateTimeout, false)
 	}
 	text := g.statusText()
-	if !x.state.DesignDraft && len(g.Items) > 0 && g.Note == "" && g.Intent.Workflow == "design_document" {
+	sectionCount := 0
+	if !x.state.DesignDraft && len(g.Items) > 0 && g.Note == "" && designPDF(g.Intent) {
 		sections, missing, err := designSections(s, &g)
 		if err != nil {
 			return x.finish(model.AgentRunStatusFailed, "tool_result_invalid", nil)
 		}
+		sectionCount = len(sections)
 		if g.Document != "" {
-			text += "\n方案册已生成，可在本轮或原轮次的 PDF 卡片打开。"
+			if floorComparison(g.Intent) {
+				text += "\n逐层对比 PDF 已生成，每层原图与彩平同页展示。"
+			} else {
+				text += "\n方案册已生成，可在本轮或原轮次的 PDF 卡片打开。"
+			}
 			for _, section := range sections {
 				if len(text)+len(section.Content)+len(section.Title) > 12<<10 {
 					break
@@ -671,7 +698,7 @@ func (x *runProcessorExecution) endDesignTurn() error {
 	closed := x.toolsClosedReason() != "" || int(x.state.RequestSeq) >= x.budget.modelRequests-1
 	status, code, step := model.AgentRunStatusCompleted, "", "completed"
 	incompleteBatch := g.incompleteBatch(x.lease.claim.Run.ID)
-	unfinished := g.imagesReady() && g.Intent.Workflow == "design_document" && g.Document == ""
+	unfinished := g.imagesReady() && designPDF(g.Intent) && g.Document == ""
 	if strings.HasPrefix(g.Note, "请先拆分") || strings.Contains(g.Note, "仍待识别") || strings.HasPrefix(g.Note, "需要先生成项目风格卡") {
 		unfinished = true
 	}
@@ -686,7 +713,14 @@ func (x *runProcessorExecution) endDesignTurn() error {
 			}
 		}
 	}
-	if incompleteBatch || unfinished && !closed {
+	next, err := x.nextFullBatch(g, s.Goal, sectionCount)
+	if err != nil {
+		return err
+	}
+	if next != nil && g.imagesReady() {
+		text = fmt.Sprintf("清单内 %d 张图已全部保存，PDF 仍待编排。", len(g.Items))
+	}
+	if incompleteBatch || next == nil && unfinished && (!closed || x.state.FullBatch) {
 		status, code, step = model.AgentRunStatusFailed, "design_incomplete", "failed"
 	}
 	if x.state.DesignDraft {
@@ -708,11 +742,12 @@ func (x *runProcessorExecution) endDesignTurn() error {
 	}
 	// DB appends exactly this delta to the previously published receipt.
 	g.PageAssets = nil // Storage handles belong to live execution, not the archived receipt.
+	g.FullBatchExpired = x.state.FullBatch && g.FullBatch == nil
 	receipt, err := json.Marshal(g)
 	if err != nil {
 		return err
 	}
-	return x.save(model.AgentRunCheckpoint{Status: status, DesignReceipt: receipt, Stage: "finalize_result", ErrorCode: code, ErrorMessage: runProcessorMessage(code), MessageDelta: text, Step: runStandardStep("finalize_result", step)}, false)
+	return x.save(model.AgentRunCheckpoint{Status: status, NextBatch: next, DesignReceipt: receipt, Stage: "finalize_result", ErrorCode: code, ErrorMessage: runProcessorMessage(code), MessageDelta: text, Step: runStandardStep("finalize_result", step)}, false)
 }
 
 func (x *runProcessorExecution) updateDesign(ctx context.Context, mutate func(*model.AgentTaskState, *designGoal) error) error {

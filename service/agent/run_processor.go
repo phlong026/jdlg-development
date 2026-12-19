@@ -368,19 +368,24 @@ func (x *runProcessorExecution) finish(status, code string, step *model.AgentRun
 
 func (x *runProcessorExecution) modelStatus() string {
 	if x.state != nil && x.state.ToolCount > 0 {
-		return model.AgentRunStatusFinalizing
+		return model.AgentRunStatusWaitingTool
 	}
 	return model.AgentRunStatusUnderstanding
 }
 
 func (x *runProcessorExecution) modelStage() string {
 	if x.state != nil && x.state.ToolCount > 0 {
-		return "finalize_result"
+		return model.AgentRunStagePlanNext
 	}
 	return "understand_requirements"
 }
 
 func runStandardStep(code, status string) *model.AgentRunStep {
+	// Choosing the next tool is a run stage, not an extra deliverable.
+	// The final step only starts when the model has stopped calling tools.
+	if code == model.AgentRunStagePlanNext {
+		return nil
+	}
 	step := &model.AgentRunStep{StepCode: code, Status: status}
 	switch code {
 	case "read_files":
@@ -426,6 +431,8 @@ func runProcessorMessage(code string) string {
 		return "任务已取消"
 	case "context_key_unavailable", "context_invalid":
 		return "任务恢复信息暂不可用，正在等待处理"
+	case "plan_request_rejected":
+		return "平面图识别服务未接受本次请求，任务已停止。请保留原任务并联系平台核查。"
 	case "provider_outcome_unknown":
 		return "模型请求结果尚未确认，已暂停自动重试"
 	case "rate_limited":

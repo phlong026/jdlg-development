@@ -96,7 +96,7 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 	}
 	defer tx.Rollback()
 	// The conversation and run must be owned by this user and still leased.
-	var status, leaseOwner string
+	var status, leaseOwner, taskNo string
 	if err := tx.QueryRowContext(ctx, "SELECT status FROM agent_conversations WHERE id=? AND user_id=? FOR UPDATE", in.ConversationID, in.UserID).Scan(&status); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrAgentDocumentNotFound
@@ -104,8 +104,8 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 		return nil, err
 	}
 	var owner, conversationID int64
-	if err := tx.QueryRowContext(ctx, "SELECT user_id,conversation_id,status,COALESCE(lease_owner,'') FROM agent_runs WHERE id=? FOR UPDATE", in.RunID).
-		Scan(&owner, &conversationID, &status, &leaseOwner); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT user_id,conversation_id,status,COALESCE(lease_owner,''),task_no FROM agent_runs WHERE id=? FOR UPDATE", in.RunID).
+		Scan(&owner, &conversationID, &status, &leaseOwner, &taskNo); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrAgentDocumentNotFound
 		}
@@ -165,6 +165,7 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	notifyAgentRunEvents(m.DB, in.UserID, taskNo)
 	return m.GetOwned(ctx, in.UserID, in.ConversationID, no)
 }
 

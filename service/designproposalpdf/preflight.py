@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 from pypdf import PdfReader
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 
 from layout import END, H, LEFT, W
@@ -36,9 +37,24 @@ def verify_sources(book, matches):
     illustrated = [s for s in book.sheets[1:] if s.pictures]
     if len(images) != len(illustrated):
         raise ValueError("missing image sheet")
+    order = ("image", "plan_image")
+    if book.data.get("comparison"):
+        order = ("plan_image", "image")
+        if (len(book.sheets) != len(images) + 1
+                or [link[0] for link in book.sheets[0].links] != list(range(2, len(images) + 2))):
+            raise ValueError("missing comparison or directory entry")
     for page, sheet in zip(images, illustrated):
-        if [page[k] for k in ("image", "plan_image") if k in page] != [p[0] for p in sheet.pictures]:
+        if [page[k] for k in order if k in page] != [p[0] for p in sheet.pictures]:
             raise ValueError("missing or reordered image")
+        if book.data.get("comparison"):
+            _, ax, ay, aw, ah = sheet.pictures[0]
+            _, bx, by, _, _ = sheet.pictures[1]
+            if ax + aw > bx and ay + ah > by:
+                raise ValueError("overlapping comparison pictures")
+            for _, x, y, w, h in sheet.pictures:
+                if (min(w, h) <= 0 or x < LEFT - .1 or x + w > W - LEFT + .1
+                        or y < sheet.bands[0][2] or y + h > END + .1):
+                    raise ValueError("comparison picture outside bounds")
         if bool(page.get("room_box")) != bool(sheet.marker):
             raise ValueError("missing room marker")
     merged = {idx for i, idx in matches.items()
@@ -111,6 +127,17 @@ def check_layout(book):
     return issues
 
 
+def verify_picture(obj, path):
+    # A page can contain a different floor at exactly the same resolution.
+    # ReportLab embeds JPEG files directly and losslessly compresses other pixels.
+    if "/DCTDecode" in obj.get("/Filter", []):
+        expected = Path(path).read_bytes()
+    else:
+        expected = ImageReader(path).getRGBData()
+    if obj.get_data() != expected:
+        raise ValueError("PDF picture content mismatch")
+
+
 def verify_file(path, book):
     pdf = PdfReader(path, strict=True)
     if len(pdf.pages) != len(book.sheets):
@@ -119,6 +146,7 @@ def verify_file(path, book):
     if outline != [(title, i) for i, s in enumerate(book.sheets) for title in s.bookmarks]:
         raise ValueError("PDF outline mismatch")
     image_objects = {}
+    plans = {p["plan_image"] for p in book.data["pages"] if p.get("plan_image")}
     for number, (page, sheet) in enumerate(zip(pdf.pages, book.sheets), 1):
         if abs(float(page.mediabox.width) - W) > .1 or abs(float(page.mediabox.height) - H) > .1:
             raise ValueError("unexpected media box")
@@ -136,7 +164,7 @@ def verify_file(path, book):
                 obj = page["/Resources"]["/XObject"][args[0]]
                 if obj["/Subtype"] != "/Image":
                     raise ValueError("unexpected drawing")
-                draws.append((obj["/Width"], obj["/Height"], matrix, obj.indirect_reference))
+                draws.append((obj["/Width"], obj["/Height"], matrix, obj))
 
         actual = page.extract_text(visitor_operand_before=visit)
         expected = "".join(word[0] for word in sheet.words)
@@ -154,7 +182,10 @@ def verify_file(path, book):
             if not any(all(abs(a - b) < .05 for a, b in zip(rect, [x, H - y - h, w, h]))
                        for rect in rectangles):
                 raise ValueError("missing or displaced room marker")
-        for (iw, ih, m, ref), (name, x, y, w, h) in zip(draws, sheet.pictures):
+        for (iw, ih, m, obj), (name, x, y, w, h) in zip(draws, sheet.pictures):
+            if name not in image_objects and (book.data.get("comparison") or name in plans):
+                verify_picture(obj, book.assets[name][0])
+            ref = obj.indirect_reference
             if image_objects.setdefault(name, ref) != ref:
                 raise ValueError("inconsistent floor plan or cover image")
             if (iw, ih) != book.assets[name][1:] or abs(iw * h - ih * w) > .1:

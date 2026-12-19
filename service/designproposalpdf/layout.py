@@ -155,11 +155,13 @@ class Book:
         self.y += h
 
     def cover(self):
-        page = self.new("设计方案")
+        comparison = self.data.get("comparison")
+        page = self.new("户型对照" if comparison else "设计方案")
         page.bookmarks.append(self.data["title"])
         margin = LEFT
         page.rects.append((margin, 106, 34, 2.5, BRONZE))
-        page.text("室 内 设 计 方 案", margin, 137, self.sans, 10, BRONZE)
+        page.text("平 面 图 渲 染 对 照" if comparison else "室 内 设 计 方 案",
+                  margin, 137, self.sans, 10, BRONZE)
         self.y = 164
         for field, size, face, color in (("title", 39, self.bold, INK),
                                          ("subtitle", 13, self.sans, MUTED)):
@@ -181,7 +183,7 @@ class Book:
         if pictures:
             hero = next((p for p in pictures if p.get("purpose") == "room_render"), pictures[0])
             self.y += 20
-            available = END - self.y - 48
+            available = (self.comparison_index() if comparison else END - 48) - self.y
             if available < 110:
                 raise ValueError("cover title too large")
             _, w, h = self.assets[hero["image"]]
@@ -189,6 +191,52 @@ class Book:
             self.picture(hero["image"], available)
         else:
             page.rects.append((margin, END - 8, WIDTH, 1, BRONZE))
+
+    def comparison_index(self):
+        """All selected plans fit in a linked grid. Full titles also appear as bookmarks."""
+        pages = self.data["pages"]
+        columns = min(4, len(pages))
+        slot = WIDTH / columns
+        y = END - 21 * ((len(pages) + columns - 1) // columns)
+        self.sheet.rects.append((LEFT, y - 10, WIDTH, .6, HAIRLINE))
+        for i, page in enumerate(pages):
+            row, column = divmod(i, columns)
+            x, top = LEFT + column * slot, y + row * 21
+            label = lines(page["title"], self.sans, 10, slot - 39)
+            self.sheet.text(f"{i + 2:02d}", x, top + 14, self.serif, 12, BRONZE)
+            self.sheet.text(label[0] + ("…" if len(label) > 1 else ""),
+                            x + 22, top + 14, self.sans, 10)
+            self.sheet.links.append((i + 2, x, top, slot, 21))
+        return y - 29
+
+    def comparison(self, i, page):
+        sheet = self.new("分层对照")
+        self.heading(page["title"], ("page", i))
+        panels = [(page["plan_image"], "原始平面图"), (page["image"], "彩色平面图")]
+        gap, caption = 18, 27
+        height = END - self.y
+        if height < 200:
+            raise ValueError("comparison title too large")
+        # Give two portrait drawings adjacent columns; floor plans of the usual
+        # landscape proportions get a full-width row each. Never crop to fit.
+        side = all(self.assets[name][1] < self.assets[name][2] for name, _ in panels)
+        width = (WIDTH - gap) / 2 if side else WIDTH
+        panel_height = height if side else (height - gap) / 2
+        if side:
+            panel_height = min(panel_height, caption + max(
+                width * self.assets[name][2] / self.assets[name][1] for name, _ in panels))
+            self.y += (height - panel_height) / 2
+        for j, (name, label) in enumerate(panels):
+            x = LEFT + j * (width + gap) if side else LEFT
+            top = self.y if side else self.y + j * (panel_height + gap)
+            sheet.rects.append((x, top, 2.5, 13, MUTED if j == 0 else BRONZE))
+            sheet.text(label, x + 10, top + 11, self.bold, 12, INK if j == 0 else BRONZE)
+            _, iw, ih = self.assets[name]
+            scale = min(width / iw, (panel_height - caption) / ih)
+            w, h = iw * scale, ih * scale
+            sheet.pictures.append((name, x + (width - w) / 2,
+                                   top + caption + (panel_height - caption - h) / 2, w, h))
+        sheet.band("pair", self.y, panel_height if side else height)
 
     def measure_heading(self, title, indent):
         size, step, gap = self.heading_style
@@ -425,6 +473,10 @@ class Book:
         self.cover()
         sections = list(enumerate(self.data["sections"]))
         pages = list(enumerate(self.data["pages"]))
+        if self.data.get("comparison"):
+            for i, page in pages:
+                self.comparison(i, page)
+            return {}
         matches = {}
         for i, page in pages:
             if not page.get("image"):

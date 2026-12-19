@@ -106,6 +106,7 @@ type QueryDocumentView struct {
 	DocumentNo       string `json:"document_no"`
 	ParentDocumentNo string `json:"parent_document_no,omitempty"`
 	RunID            int64  `json:"run_id"`
+	CurrentRun       bool   `json:"current_run,omitempty"`
 	VersionNo        uint32 `json:"version_no"`
 	Title            string `json:"title"`
 	CoverURL         string `json:"cover_url"`
@@ -115,6 +116,7 @@ type QueryDocumentView struct {
 
 type RunSnapshotView struct {
 	QueryRunView
+	NextBatchTaskNo  string                `json:"next_batch_task_no,omitempty"`
 	UserMessage      QueryMessageView      `json:"user_message"`
 	AssistantMessage QueryMessageView      `json:"assistant_message"`
 	Attachments      []QueryAttachmentView `json:"attachments"`

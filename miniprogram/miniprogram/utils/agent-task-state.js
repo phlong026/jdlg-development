@@ -33,7 +33,7 @@ function taskSummary(item) {
   return {
     conversation_id: item.conversation_id, task_no: item.last_run_task_no,
     // Server titles can be truncated in the middle of a batch authorization.
-    title: title.startsWith('按计划出图 ') ? '按已确认的计划出图' : title.slice(0, 120) || '助手会话',
+    title: title.startsWith('按计划出图 ') ? '按已确认的计划出图' : title.startsWith('整套出图 ') ? '按已确认的整套方案出图' : title.slice(0, 120) || '助手会话',
     icon: total > 0 ? 'image' : result ? 'file' : 'comment',
     status, task_state: state, status_label: pending ? '待确认绘图' : explicit && (state !== 'completed' || result) ? config.label : stages[status],
     filter: config.filter, progress: counts.join(' · '),

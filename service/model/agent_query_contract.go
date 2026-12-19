@@ -50,13 +50,14 @@ type AgentQueryArtifact struct {
 }
 
 type AgentRunSnapshotRecord struct {
-	Run            AgentQueryRun
-	Request        AgentRunRequestMeta
-	Messages       []AgentQueryMessage
-	Attachments    []AgentAttachmentRecord
-	Steps          []AgentQueryStep
-	Artifacts      []AgentQueryArtifact
-	SourceArtifact *AgentQueryArtifact
+	NextBatchTaskNo string
+	Run             AgentQueryRun
+	Request         AgentRunRequestMeta
+	Messages        []AgentQueryMessage
+	Attachments     []AgentAttachmentRecord
+	Steps           []AgentQueryStep
+	Artifacts       []AgentQueryArtifact
+	SourceArtifact  *AgentQueryArtifact
 	// Only a bounded, owned design receipt and its independently verified
 	// earlier images. The private JSON is never a public response.
 	DesignGoal      []byte               `json:"-"`

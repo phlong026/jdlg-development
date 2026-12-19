@@ -111,8 +111,9 @@ type responsesToolSchema struct {
 	properties map[string]any
 }
 
-// Some Responses providers reject length and range constraints in strict tools.
-// Keep them in the frozen Run definition and validate them in the tool runtime.
+// Some Responses providers reject length and range constraints on strict
+// function parameters and structured output. Only the wire copy loses them;
+// the local tools still enforce the original bounds.
 func responsesProviderToolSchema(schema map[string]any) map[string]any {
 	wire := maps.Clone(schema)
 	for _, keyword := range []string{"minimum", "maximum", "minLength", "maxLength", "maxItems"} {
@@ -185,6 +186,9 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 		schema, err := responsesJSONObject(req.OutputSchema, 16<<10)
 		if err != nil || len(req.Tools) > 0 || !responsesSchemaName.MatchString(req.SchemaName) || schema["type"] != "object" || schema["additionalProperties"] != false {
 			return bad("invalid_input")
+		}
+		if req.SchemaName == analyzePlanSchemaName || req.SchemaName == createStyleSchemaName {
+			schema = responsesProviderToolSchema(schema)
 		}
 		params.Text = responses.ResponseTextConfigParam{Format: responses.ResponseFormatTextConfigUnionParam{OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{
 			Name: req.SchemaName, Schema: schema, Strict: openai.Bool(true)}}}

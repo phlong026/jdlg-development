@@ -13,8 +13,8 @@ import (
 
 const analyzePlanSchemaName = "floor_plan"
 
-// analyzePlanSchema is the strict output schema M0 verified against the real
-// gateway. Coordinates are percentages of the page image, origin top-left.
+// analyzePlanSchema adds local size limits to the M0 wire format.
+// Coordinates are percentages of the page image, origin top-left.
 const analyzePlanSchema = `{
   "type":"object",
   "properties":{
@@ -323,7 +323,7 @@ func (t *AnalyzePlanTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 		return ToolOutcome{}, err
 	}
 	var result analyzePlanResult
-	if json.Unmarshal(answer, &result) != nil {
+	if !decodeDesignOutput(answer, analyzePlanSchema, &result) {
 		return analyzePlanFailure("image_arguments_invalid"), nil
 	}
 	result = analyzePlanClean(result)

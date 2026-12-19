@@ -107,7 +107,7 @@ func (s *QueryService) stepName(code string) string {
 }
 
 func (s *QueryService) validStage(stage string) bool {
-	return stage == "" || stage == "queued" || s.stepName(stage) != ""
+	return stage == "" || stage == "queued" || stage == model.AgentRunStagePlanNext || s.stepName(stage) != ""
 }
 func queryStepStatus(status string) bool {
 	switch status {
@@ -129,10 +129,19 @@ func queryError(code string) (string, string) {
 	switch code {
 	case "model_unavailable", "user_cancelled", "context_key_unavailable", "context_invalid", "attachment_changed", "files_unavailable", "tool_limit", "model_call_limit", "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid", "tool_failed", "tool_cancelled", "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "usage_unavailable", "usage_missing", "model_capability", "tool_definition_invalid", "visible_text_invalid", "task_state_unavailable", "internal_assets_unavailable":
 		return code, runProcessorMessage(code)
-	case model.AgentImageConfirmationRequired, "image_confirmation_expired", "intent_invalid", "intent_tool_forbidden", "workflow_unavailable", "drawing_price_changed", "design_incomplete", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
+	case model.AgentImageConfirmationRequired, "image_confirmation_expired", "plan_request_rejected", "intent_invalid", "intent_tool_forbidden", "workflow_unavailable", "drawing_price_changed", "design_incomplete", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
 		return code, runProcessorMessage(code)
 	}
 	return "task_unavailable", runProcessorMessage("task_unavailable")
+}
+
+// Older runs have no HTTP status. Name the failed service without inferring
+// whether the provider rejected the request or processed it.
+func queryStageError(code, stage string) (string, string) {
+	if tool, _, ok := parseRunToolStep(stage); ok && tool == "analyze_plan" && code == "provider_error" {
+		return code, "平面图识别服务未能完成本次识别。请保留原任务并联系平台核查。"
+	}
+	return queryError(code)
 }
 
 func (s *QueryService) queryRun(record model.AgentQueryRun, userID int64) (QueryRunView, error) {
@@ -142,7 +151,7 @@ func (s *QueryService) queryRun(record model.AgentQueryRun, userID int64) (Query
 	if record.ID <= 0 || record.ConversationID <= 0 || !runTaskID.MatchString(record.TaskNo) || !runConversationID.MatchString(record.ConversationNo) || !queryRunStatus(record.Status) || !s.validStage(record.CurrentStage) || !queryText(record.Title, 1024) || !modelCodePattern.MatchString(record.ModelCode) {
 		return QueryRunView{}, ErrQueryUnavailable
 	}
-	code, message := queryError(record.ErrorCode)
+	code, message := queryStageError(record.ErrorCode, record.CurrentStage)
 	retryable := false
 	preflight := record.CurrentStage == "read_files" || record.CurrentStage == "understand_requirements"
 	if preflight && record.Status == model.AgentRunStatusFailed && !record.CancelRequested && !record.UsageUnknown {
@@ -167,13 +176,19 @@ func (s *QueryService) queryRun(record model.AgentQueryRun, userID int64) (Query
 	return QueryRunView{ConversationID: record.ConversationNo, TaskNo: record.TaskNo, Title: record.Title, ModelCode: record.ModelCode, Status: record.Status, CurrentStage: record.CurrentStage, CancelRequested: record.CancelRequested, ArtifactsTruncated: record.ArtifactsTruncated, ErrorCode: code, ErrorMessage: message, Retryable: retryable, Intent: intent, Usage: QueryUsageView{InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, Unknown: record.UsageUnknown}, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
 }
 
-func queryMessage(record model.AgentQueryMessage) (QueryMessageView, error) {
+func queryMessage(record model.AgentQueryMessage, runStatus string) (QueryMessageView, error) {
 	limit := 256 << 10
 	if record.Role == "user" {
 		limit = 8 << 10
 	}
 	if !runTaskID.MatchString(record.TaskNo) || (record.Role != "user" && record.Role != "assistant") || record.SequenceNo == 0 || !queryText(record.ContentText, limit) || (record.MessageType != "" && record.MessageType != "text") {
 		return QueryMessageView{}, ErrQueryUnavailable
+	}
+	// Suppress only the fixed in-progress placeholder. Keep real partial
+	// answers, user input and the durable message/event history intact.
+	if record.Role == "assistant" && (runStatus == model.AgentRunStatusFailed || runStatus == model.AgentRunStatusCancelled) &&
+		strings.TrimSpace(record.ContentText) == "我先核对楼层和房间，再列出出图清单和费用。" {
+		record.ContentText = ""
 	}
 	return QueryMessageView{TaskNo: record.TaskNo, Role: record.Role, MessageType: "text", ContentText: record.ContentText, SequenceNo: strconv.FormatUint(record.SequenceNo, 10), CreatedAt: record.CreatedAt}, nil
 }
@@ -189,7 +204,7 @@ func (s *QueryService) queryStep(record model.AgentQueryStep) (QueryStepView, er
 		(record.ChildTaskNo != "" && (!queryChildTaskID.MatchString(record.ChildTaskNo) || record.ToolName != tool)) {
 		return QueryStepView{}, ErrQueryUnavailable
 	}
-	code, message := queryError(record.ErrorCode)
+	code, message := queryStageError(record.ErrorCode, record.StepCode)
 	return QueryStepView{StepCode: record.StepCode, StepName: name, StepOrder: record.StepOrder, Status: record.Status, Progress: record.Progress, ToolName: record.ToolName, ToolResultSummary: queryStepSummary(record.ToolResultSummary), ChildTaskNo: record.ChildTaskNo, ErrorCode: code, ErrorMessage: message, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
 }
 
@@ -288,6 +303,7 @@ func (s *QueryService) documentViews(ctx context.Context, userID, conversationID
 		}
 		view, err := documentView(ctx, s.artifacts, userID, conversationID, doc)
 		if err == nil {
+			view.CurrentRun = runID > 0 && doc.RunID == runID
 			out = append(out, view)
 			seen[doc.DocumentNo] = true
 		}
@@ -339,6 +355,12 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 		return RunSnapshotView{}, err
 	}
 	result := RunSnapshotView{QueryRunView: run, LastEventID: strconv.FormatUint(record.LastEventID, 10), Attachments: []QueryAttachmentView{}, Steps: []QueryStepView{}, Artifacts: []QueryArtifactView{}}
+	if record.NextBatchTaskNo != "" {
+		if record.Run.Status != model.AgentRunStatusCompleted || record.NextBatchTaskNo == no || !runTaskID.MatchString(record.NextBatchTaskNo) {
+			return RunSnapshotView{}, ErrQueryUnavailable
+		}
+		result.NextBatchTaskNo = record.NextBatchTaskNo
+	}
 	if len(record.Messages) != 2 || len(record.Attachments) != len(record.Request.AttachmentIDs) || len(record.Attachments) > ResponsesMaxAttachments || len(record.Steps) > 16 || len(record.Artifacts) > model.AgentResultReadWindow {
 		return RunSnapshotView{}, ErrQueryUnavailable
 	}
@@ -352,7 +374,7 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 		if message.TaskNo != no || roles[message.Role] {
 			return RunSnapshotView{}, ErrQueryUnavailable
 		}
-		value, err := queryMessage(message)
+		value, err := queryMessage(message, run.Status)
 		if err != nil {
 			return RunSnapshotView{}, err
 		}
@@ -392,6 +414,17 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 		if step.ToolName != "" && !reportStep || step.ChildTaskNo != "" || strings.HasPrefix(step.StepCode, "generate_image_") {
 			result.Retryable = false
 		}
+		// Old workers used finalization during tool selection. Do not advance
+		// its timer during a later tool or after this run has stopped.
+		if model.AgentRunTerminal(run.Status) && (value.Status == "running" || value.Status == "pending") {
+			value.Status, value.CompletedAt = "skipped", run.CompletedAt
+		}
+		if value.StepCode == "finalize_result" && value.Status == "running" && run.CurrentStage != "finalize_result" {
+			value.Status, value.StartedAt, value.CompletedAt = "pending", nil, nil
+		}
+		if value.StepCode == "finalize_result" && value.Status == "skipped" {
+			value.StartedAt = nil
+		}
 		result.Steps = append(result.Steps, value)
 	}
 	sort.SliceStable(result.Steps, func(i, j int) bool { return result.Steps[i].StepOrder < result.Steps[j].StepOrder })
@@ -420,15 +453,16 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 		return RunSnapshotView{}, ErrQueryUnavailable
 	}
 	result.DesignProgress = s.designProgress(ctx, record, &result)
-	// Ordinary reports belong to a single turn. Never substitute another
+	// Reports and floor comparisons belong to a single turn. Never substitute another
 	// publication in the conversation, even if the report hasn't arrived yet.
-	if result.Intent != nil && result.Intent.Plan.Workflow == "general_document" && result.Intent.Decision == "execute" {
+	if result.Intent != nil && (result.Intent.Plan.Workflow == "general_document" || floorComparison(result.Intent.Plan)) && result.Intent.Decision == "execute" {
 		if s.documents != nil {
 			doc, err := s.documents.FindByRun(ctx, userID, record.Run.ConversationID, record.Run.ID)
 			if err != nil && !errors.Is(err, model.ErrAgentDocumentNotFound) {
 				log.Printf("[甲第助手] 查询本轮报告失败 type=%T", err)
 			} else if err == nil && doc != nil && doc.RunID == record.Run.ID {
 				if view, err := documentView(ctx, s.artifacts, userID, record.Run.ConversationID, *doc); err == nil {
+					view.CurrentRun = true
 					result.Documents = []QueryDocumentView{view}
 				}
 			}
@@ -530,7 +564,7 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 		return ConversationDetailView{}, err
 	}
 	result := ConversationDetailView{Conversation: conv, Runs: []QueryRunView{}, Messages: []QueryMessageView{}, Artifacts: []QueryArtifactView{}, NextCursor: record.NextCursor, HasMore: record.HasMore}
-	runs := map[string]int64{}
+	runs := map[string]model.AgentQueryRun{}
 	for _, run := range record.Runs {
 		if run.ConversationID != record.Conversation.ID || run.ConversationNo != no {
 			return ConversationDetailView{}, model.ErrAgentRunNotFound
@@ -542,19 +576,19 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 		if err != nil {
 			return ConversationDetailView{}, err
 		}
-		runs[run.TaskNo] = run.ID
+		runs[run.TaskNo] = run
 		result.Runs = append(result.Runs, value)
 	}
 	messageRoles := map[string]bool{}
 	sequences := map[uint64]bool{}
 	for _, message := range record.Messages {
 		key := message.TaskNo + ":" + message.Role
-		if runs[message.TaskNo] == 0 || messageRoles[key] || sequences[message.SequenceNo] {
+		if runs[message.TaskNo].ID == 0 || messageRoles[key] || sequences[message.SequenceNo] {
 			return ConversationDetailView{}, ErrQueryUnavailable
 		}
 		messageRoles[key] = true
 		sequences[message.SequenceNo] = true
-		value, err := queryMessage(message)
+		value, err := queryMessage(message, runs[message.TaskNo].Status)
 		if err != nil {
 			return ConversationDetailView{}, err
 		}
@@ -570,11 +604,11 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 	for _, artifact := range record.Artifacts {
 		counts[artifact.TaskNo]++
 		id := artifact.Record.Artifact.ArtifactNo
-		if runs[artifact.TaskNo] == 0 || seenArtifacts[id] || counts[artifact.TaskNo] > model.AgentResultReadWindow {
+		if runs[artifact.TaskNo].ID == 0 || seenArtifacts[id] || counts[artifact.TaskNo] > model.AgentResultReadWindow {
 			return ConversationDetailView{}, ErrQueryUnavailable
 		}
 		seenArtifacts[id] = true
-		value, err := s.artifact(ctx, userID, record.Conversation.ID, runs[artifact.TaskNo], artifact)
+		value, err := s.artifact(ctx, userID, record.Conversation.ID, runs[artifact.TaskNo].ID, artifact)
 		if err != nil {
 			return ConversationDetailView{}, err
 		}

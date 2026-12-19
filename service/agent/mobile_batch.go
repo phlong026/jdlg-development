@@ -12,10 +12,15 @@ import (
 
 const mobileBatchPrefix = "按计划出图 "
 
-func batchCommand(prompt string) bool { return strings.HasPrefix(prompt, mobileBatchPrefix) }
+func batchCommand(prompt string) bool {
+	return strings.HasPrefix(prompt, mobileBatchPrefix) || strings.HasPrefix(prompt, fullBatchPrefix)
+}
 
 // Model context needs the confirmed order, not the UI revision.
 func modelBatchText(text string) string {
+	if token, _, _ := parseFullBatch(text); token != "" {
+		return "按已确认清单依次出图。每次只执行服务端分配的本批交付项，全部完成后按确认的目标交付。"
+	}
 	if _, ids := parseBatch(text); len(ids) > 0 {
 		return "按已确认的顺序仅生成本批交付项：" + strings.Join(ids, "、") + "。其余项目留待另行确认。"
 	}
@@ -41,6 +46,7 @@ func (g designGoal) batchToken() string {
 		return ""
 	}
 	g.PageAssets = nil
+	g.FullBatchExpired = false
 	data, err := json.Marshal(g)
 	if err != nil {
 		return ""
@@ -91,6 +97,9 @@ func (g designGoal) acceptsBatch(prompt string, previous int64) bool {
 // An explicit selection authorizes exactly these items once, preserving the
 // full original goal for the next batch and for the final completeness check.
 func (g *designGoal) approveBatch(prompt string, previous, run int64) error {
+	if strings.HasPrefix(prompt, fullBatchPrefix) {
+		return g.approveFullBatch(prompt, previous, run)
+	}
 	_, ids := parseBatch(prompt)
 	if run <= previous || len(ids) == 0 {
 		return errDesignNotAllowed
@@ -99,6 +108,7 @@ func (g *designGoal) approveBatch(prompt string, previous, run int64) error {
 		return errDesignNotAllowed
 	}
 	g.LastRun, g.BatchRun, g.Quote.ApprovedRun = run, run, run
+	g.FullBatch = nil
 	g.BatchTargets, g.Attempts, g.OrderedBatch = ids, 0, true
 	return nil
 }
@@ -128,8 +138,20 @@ func (g *designGoal) prepareMobileBatch(prompt string, previous, run int64, raw 
 	if json.Unmarshal(raw, g) != nil || g.approveBatch(prompt, previous, run) != nil {
 		return nil, nil, model.ErrAgentRunConflict
 	}
+	return g.mobileBatchRecord()
+}
+
+func (g *designGoal) mobileBatchRecord() ([]byte, *model.AgentIntentRecord, error) {
 	plan := g.Intent
 	plan.Domain, plan.AttachmentIDs = "architecture", nil
+	if g.FullBatch != nil {
+		// Billing reads this count as the run's image ceiling. A single PDF
+		// can require many images; the original requested count stays in g.
+		plan.ExpectedCount = nil
+		if n := int64(len(g.BatchTargets)); n > 0 {
+			plan.ExpectedCount = &n
+		}
+	}
 	record := &model.AgentIntentRecord{Version: 1, Plan: plan, Decision: "execute"}
 	goal, err := json.Marshal(g)
 	return goal, record, err

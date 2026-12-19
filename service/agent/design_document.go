@@ -9,6 +9,9 @@ import (
 )
 
 func designSections(state *model.AgentTaskState, g *designGoal) ([]savedSection, []string, error) {
+	if floorComparison(g.Intent) {
+		return []savedSection{}, nil, nil
+	}
 	var doc struct {
 		Sections []savedSection `json:"sections"`
 	}
@@ -103,16 +106,36 @@ func filterDesignDocumentState(state *model.AgentTaskState) (*model.AgentTaskSta
 	if err != nil || g.Version == 0 {
 		return state, err
 	}
-	if state == nil || len(g.Items) == 0 || g.Note != "" {
+	comparison := floorComparison(g.Intent)
+	if len(g.Items) == 0 || g.Note != "" || g.SelectionPending || comparison && len(g.Items) > maxComparisonFloors {
 		return nil, ErrToolResultInvalid
 	}
+	// Old unmanaged snapshots lack source ordinals. New floor comparisons
+	// always require them, as do current managed booklets with sealed sources.
+	checkSource := comparison || len(g.Sources) > 0
+	targets, artifacts := map[string]bool{}, map[string]bool{}
 	images := make([]documentPlanImage, 0, len(g.Items))
 	for _, item := range g.Items {
-		if !runArtifactID.MatchString(item.ArtifactID) {
+		if checkSource && !item.matchesSource(g.Sources) || comparison && item.Kind != "color_plan" {
+			return nil, ErrToolResultInvalid
+		}
+		if item.ID == "" || targets[item.ID] || artifacts[item.ArtifactID] || !runArtifactID.MatchString(item.ArtifactID) {
 			return nil, fmt.Errorf("%w: %s", ErrToolResultInvalid, item.ID)
 		}
+		targets[item.ID], artifacts[item.ArtifactID] = true, true
 		images = append(images, documentPlanImage{ArtifactID: item.ArtifactID, Purpose: item.Kind, StepName: item.Label,
 			TargetID: item.ID, PageKey: item.pageKey(), Source: item.Source, Page: item.Page, RoomBox: validProposalRoomBox(item.RoomBox)})
+	}
+	if len(g.Selection) > 0 {
+		if len(g.Selection) != len(targets) {
+			return nil, ErrToolResultInvalid
+		}
+		for _, id := range g.Selection {
+			if !targets[id] {
+				return nil, ErrToolResultInvalid
+			}
+			delete(targets, id)
+		}
 	}
 	sections, missing, err := designSections(state, &g)
 	if err != nil {

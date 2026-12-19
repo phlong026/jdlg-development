@@ -151,7 +151,7 @@ func agentRunWriteError(err error) error {
 // conversation or attachment changes. Seal runs once, only for a new Run, and
 // must be pure local work; an error rolls back messages, bindings and admission.
 func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, seal func(AgentRunSeed) (string, error)) (*AgentRunRecord, error) {
-	if m == nil || m.DB == nil || spec.Run.UserID <= 0 || spec.Request.ImageApproval != nil || !agentRunIdempotencyKey.MatchString(spec.Run.IdempotencyKey) || !agentRunDigestPattern.MatchString(spec.Request.RequestDigest) {
+	if m == nil || m.DB == nil || spec.Run.UserID <= 0 || spec.Request.ImageApproval != nil || strings.HasPrefix(strings.ToLower(spec.Run.IdempotencyKey), autoBatchPrefix) || !agentRunIdempotencyKey.MatchString(spec.Run.IdempotencyKey) || !agentRunDigestPattern.MatchString(spec.Request.RequestDigest) {
 		return nil, ErrAgentRunInvalid
 	}
 	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -160,7 +160,11 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	}
 	defer tx.Rollback()
 	var owner int64
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? FOR UPDATE", spec.Run.UserID).Scan(&owner); err != nil {
+	lock := "SELECT id FROM users WHERE id=?"
+	if spec.PrepareDesignBatch != nil && strings.HasPrefix(spec.Run.UserPrompt, "整套出图 ") {
+		lock += " AND " + autoBatchUserCondition
+	}
+	if err := tx.QueryRowContext(ctx, lock+" FOR UPDATE", spec.Run.UserID).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrAgentRunNotFound
 		}
@@ -176,6 +180,21 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	if !errors.Is(err, ErrAgentRunNotFound) {
 		return nil, err
 	}
+	record, err := insertAgentRun(ctx, tx, spec, seal)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	notifyAgentRunEvents(m.DB, record.Run.UserID, record.Run.TaskNo)
+	return record, nil
+}
+
+// Caller holds the user lock and checks idempotency or provides a unique,
+// server-derived continuation key. Admission and sealing share the transaction.
+func insertAgentRun(ctx context.Context, tx *sql.Tx, spec AgentRunCreateSpec, seal func(AgentRunSeed) (string, error)) (*AgentRunRecord, error) {
+	owner := spec.Run.UserID
 	if err := validateAgentRunCreate(spec); err != nil || seal == nil {
 		return nil, ErrAgentRunInvalid
 	}
@@ -229,6 +248,18 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	}
 	if spec.Run.ConversationID != 0 && spec.Run.ConversationID != conv.ID {
 		return nil, ErrAgentRunConflict
+	}
+	if spec.PrepareDesignBatch != nil && (strings.HasPrefix(spec.Run.UserPrompt, "整套出图 ") || spec.Run.ParentRunID != nil) {
+		if previousRunID <= 0 || spec.Run.ParentRunID != nil && *spec.Run.ParentRunID != previousRunID {
+			return nil, ErrAgentRunConflict
+		}
+		var unknown bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent_model_usage WHERE run_id=? AND user_id=? AND request_status='usage_unknown')", previousRunID, owner).Scan(&unknown); err != nil {
+			return nil, err
+		}
+		if unknown {
+			return nil, ErrAgentRunConflict
+		}
 	}
 	if spec.ProjectContext != nil {
 		p := spec.ProjectContext
@@ -344,9 +375,6 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 		return nil, err
 	}
 	record.Run.ContextCiphertext = ciphertext
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
 	return record, nil
 }
 
@@ -481,8 +509,22 @@ func (m *AgentRunModel) Cancel(ctx context.Context, userID int64, no string) (*A
 	if record.Run.TaskNo != no {
 		return nil, ErrAgentRunNotFound
 	}
+	requested := record
+	if record.Run.Status == AgentRunStatusCompleted {
+		tail, err := AutoBatchTail(ctx, tx, userID, conversationID, record.Run.ID, no)
+		if err != nil {
+			return nil, err
+		}
+		if tail != "" {
+			no = tail
+			record, err = queryAgentRun(ctx, tx, "WHERE r.user_id=? AND r.conversation_id=? AND r.task_no=? FOR UPDATE", userID, conversationID, no)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	if AgentRunTerminal(record.Run.Status) || record.Run.CancelRequested {
-		return record, tx.Commit()
+		return requested, tx.Commit()
 	}
 	status := AgentRunStatusCancelRequested
 	instant := record.Run.Status == AgentRunStatusQueued && record.Run.AttemptCount == 0 && record.Run.LeaseOwner == "" && record.Run.LeaseUntil == nil
@@ -498,6 +540,11 @@ func (m *AgentRunModel) Cancel(ctx context.Context, userID int64, no string) (*A
 	}
 	events := []AgentEventInput{agentRunEvent("run.status", map[string]any{"task_no": no, "status": status, "stage": record.Run.CurrentStage})}
 	if instant {
+		remaining, err := skipRemainingRunSteps(ctx, tx, record.Run.ID)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, remaining...)
 		events = append(events, agentRunEvent("run.cancelled", map[string]any{"task_no": no, "status": status}))
 	}
 	if err := appendAgentRunEvents(ctx, tx, record.Run.ID, events); err != nil {
@@ -509,6 +556,12 @@ func (m *AgentRunModel) Cancel(ctx context.Context, userID int64, no string) (*A
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	notifyAgentRunEvents(m.DB, record.Run.UserID, record.Run.TaskNo)
+	if requested.Run.TaskNo != no {
+		// The cancellation receipt always identifies the resource the client
+		// requested. Its next snapshot points to the cancelled successor.
+		return requested, nil
 	}
 	return record, nil
 }

@@ -197,6 +197,26 @@ class DeliveryChecks(unittest.TestCase):
                 self.publish(data)
         self.assertFalse(self.out.exists())
 
+    def test_same_size_substituted_locator_is_blocked_without_an_overview(self):
+        data = valid_snapshot()
+        self.plan_and_room(1, data)
+        del data["pages"][0]
+        data["pages"][0]["plan_image"] = "floor-D1P1"
+        original = data["assets"]["floor-D1P1"] = data["assets"].pop("planD1P1")
+        wrong = self.root / "wrong.png"
+        Image.new("RGB", (201, 144), "plum").save(wrong)
+        draw = render.Canvas.drawImage
+
+        def substitute(canvas, path, *args, **kwargs):
+            if Path(path) == Path(original["path"]).resolve():
+                path = str(wrong)
+            return draw(canvas, path, *args, **kwargs)
+
+        with patch.object(render.Canvas, "drawImage", substitute), self.assertRaisesRegex(
+                ValueError, "picture content"):
+            self.publish(data)
+        self.assertFalse(self.out.exists())
+
     def test_only_explicit_draft_can_omit_unavailable_room_plan(self):
         data = valid_snapshot()
         self.plan_and_room(1, data)

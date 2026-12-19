@@ -68,8 +68,13 @@ func normalizeCreateRun(input CreateRunInput) (CreateRunInput, model.AgentRunReq
 	if !runClientRequestID.MatchString(input.ClientRequestID) || !modelCodePattern.MatchString(input.ModelCode) || len(input.Prompt) == 0 || len(input.Prompt) > 8<<10 || !utf8.ValidString(input.Prompt) || strings.IndexFunc(input.Prompt, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.AttachmentIDs) > ResponsesMaxAttachments || (input.ConversationID != "" && !runConversationID.MatchString(input.ConversationID)) || (input.SourceArtifactID != "" && (!runArtifactID.MatchString(input.SourceArtifactID) || input.ConversationID == "")) || (input.ProjectID != "" && (!runProjectID.MatchString(input.ProjectID) || input.ConversationID != "")) {
 		return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
 	}
+	if strings.HasPrefix(strings.ToLower(input.ClientRequestID), autoBatchKeyPrefix) {
+		return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
+	}
 	if batchCommand(input.Prompt) {
-		if token, _ := parseBatch(input.Prompt); token == "" || input.ConversationID == "" || len(input.AttachmentIDs) > 0 || input.SourceArtifactID != "" {
+		token, _ := parseBatch(input.Prompt)
+		full, _, _ := parseFullBatch(input.Prompt)
+		if (token == "" && full == "") || input.ConversationID == "" || len(input.AttachmentIDs) > 0 || input.SourceArtifactID != "" {
 			return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
 		}
 	}
@@ -83,12 +88,16 @@ func normalizeCreateRun(input CreateRunInput) (CreateRunInput, model.AgentRunReq
 	if input.AttachmentIDs == nil {
 		input.AttachmentIDs = []string{}
 	}
+	return input, createRunMeta(input), nil
+}
+
+func createRunMeta(input CreateRunInput) model.AgentRunRequestMeta {
 	// The idempotency key is the lookup key, not part of request semantics.
 	semantic := input
 	semantic.ClientRequestID = ""
 	data, _ := json.Marshal(semantic)
 	digest := sha256.Sum256(data)
-	return input, model.AgentRunRequestMeta{RequestDigest: hex.EncodeToString(digest[:]), RequestedConversationNo: input.ConversationID, AttachmentIDs: append([]string{}, input.AttachmentIDs...), SourceArtifactID: input.SourceArtifactID}, nil
+	return model.AgentRunRequestMeta{RequestDigest: hex.EncodeToString(digest[:]), RequestedConversationNo: input.ConversationID, AttachmentIDs: append([]string{}, input.AttachmentIDs...), SourceArtifactID: input.SourceArtifactID}
 }
 
 func runReceipt(record *model.AgentRunRecord, reused bool) RunReceipt {
@@ -228,6 +237,7 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 				return "", ErrModelCapability
 			}
 			state.Intent, state.DesignVersion, state.RequestPurpose = approved, batch.Version, runPurposeExecution
+			state.FullBatch = batch.FullBatch != nil
 		}
 		if err := validateRunInitialInputBudget(state); err != nil {
 			return "", err
