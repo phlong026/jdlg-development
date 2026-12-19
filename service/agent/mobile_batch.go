@@ -141,17 +141,26 @@ func (g *designGoal) prepareMobileBatch(prompt string, previous, run int64, raw 
 	return g.mobileBatchRecord()
 }
 
+// Billing reads the run's count as an image ceiling. The goal keeps the
+// original document count. An approved subset cannot raise an image limit.
+func (g *designGoal) freezeBatchCount(plan *model.AgentIntentPlan) {
+	n := int64(len(g.BatchTargets))
+	if n == 0 {
+		if g.FullBatch != nil { // section-only continuation
+			plan.ExpectedCount = nil
+		}
+		return
+	}
+	if g.FullBatch == nil && !designPDF(*plan) && plan.ExpectedCount != nil {
+		n = min(n, *plan.ExpectedCount)
+	}
+	plan.ExpectedCount = &n
+}
+
 func (g *designGoal) mobileBatchRecord() ([]byte, *model.AgentIntentRecord, error) {
 	plan := g.Intent
 	plan.Domain, plan.AttachmentIDs = "architecture", nil
-	if g.FullBatch != nil {
-		// Billing reads this count as the run's image ceiling. A single PDF
-		// can require many images; the original requested count stays in g.
-		plan.ExpectedCount = nil
-		if n := int64(len(g.BatchTargets)); n > 0 {
-			plan.ExpectedCount = &n
-		}
-	}
+	g.freezeBatchCount(&plan)
 	record := &model.AgentIntentRecord{Version: 1, Plan: plan, Decision: "execute"}
 	goal, err := json.Marshal(g)
 	return goal, record, err

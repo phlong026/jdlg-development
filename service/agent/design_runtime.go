@@ -185,6 +185,10 @@ func (x *runProcessorExecution) designIntent(ctx context.Context, plan model.Age
 	if draft {
 		prior.Target = "汇编现有成果并标明缺项的方案册草稿"
 		prior.ExpectedCount = nil
+	} else if g.authorize(plain, c.RunID, x.state.History) {
+		// Preview the exact batch on this detached goal. Only refreshDesign
+		// may persist approval, after rechecking scope, style and price.
+		g.freezeBatchCount(&prior)
 	}
 	prior.AttachmentIDs = nil
 	for _, id := range g.Intent.AttachmentIDs {

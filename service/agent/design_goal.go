@@ -298,6 +298,22 @@ func (g *designGoal) selectTargets(pages []designPage) ([]DesignTarget, string) 
 			selected = append(selected, t)
 		}
 	}
+	// Naming floors alone can match their color plans without resolving any
+	// rooms. Never confirm a partial proposal merely because it is one PDF.
+	if g.Intent.Workflow == "design_document" && len(named) > 0 && len(g.Selection) == 0 {
+		for _, t := range selected {
+			if t.Room > 0 {
+				floor, _, _ := strings.Cut(t.Label, "·")
+				delete(named, floor)
+			}
+		}
+		request := g.Intent.Target + " " + strings.Join(g.Intent.Constraints, " ")
+		allRooms := strings.Contains(request, "全部房间") || strings.Contains(request, "所有房间") ||
+			strings.Contains(request, "每个房间") || strings.Contains(request, "各房间")
+		if len(named) > 0 || allRooms && len(selected) < len(all) {
+			return nil, "部分楼层的房间范围尚未明确。请回复「选择」加本册需要的彩平和房间编号，多项用空格分隔。候选：" + designOptions(all) + g.reviewText()
+		}
+	}
 	// A single PDF may contain multiple selected drawings.
 	count := g.Intent.ExpectedCount
 	matchesCount := count == nil || int64(len(selected)) == *count || designPDF(g.Intent) && *count == 1
