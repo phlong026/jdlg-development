@@ -44,3 +44,35 @@ test('long gallery copy keeps every paragraph and reserves space below the fixed
   assert.match(body, /overflow-wrap: anywhere/);
   assert.doesNotMatch(body, /line-clamp|overflow:\s*hidden|(?:^|;)\s*(?:max-)?height:/);
 });
+
+test('reading a landscape gallery uses the reference opening height, real tags and a stable pager', () => {
+  const content = { title:'庭院', presentation:'gallery', tags:['乡村别墅', '#庭院', '庭院', '  '] };
+  const media = [{kind:'image', media_id:'wide', width:1600, height:1000}, {kind:'image', media_id:'tall', width:900, height:1600}];
+  const screen = {windowWidth:426, windowHeight:923};
+  const render = galleryIndex => buildContentPresentation(content,media,screen,{prefix:'reader', fullWidthGallery:true,galleryIndex});
+  assert.equal(render(0).galleryHeight,329);
+  assert.equal(render(1).galleryHeight,329);
+  assert.deepEqual(render(0).topics,['#乡村别墅','#庭院']);
+  assert.ok(buildContentPresentation(content,media,screen).galleryHeight>329, '编辑器保留已有布局');
+});
+
+test('reading video adapts to metadata and preserves the player identity across layouts', () => {
+  const content = {title:'看庭院',presentation:'video',body:'从庭院走进家，光线正好。'};
+  const view = (width,height) => buildContentPresentation(content,[{kind:'video',media_id:'clip',width,height}],{windowWidth:390,windowHeight:844},{prefix:'reader',immersiveVideo:true,fullWidthVideo:true});
+  const wide = view(1920,1080), tall = view(1080,1920);
+  assert.equal(wide.landscape,true);
+  assert.equal(wide.media[0].height,219);
+  assert.equal(tall.landscape,false);
+  assert.equal(tall.media[0].fitMode,'cover');
+  assert.equal(tall.media[0].domId,wide.media[0].domId);
+  assert.equal(tall.bodyExpandable,true);
+});
+
+test('recent gallery timestamps use the local calendar date and keep the time', () => {
+  const now = new Date();
+  const yesterday = new Date(now.getFullYear(),now.getMonth(),now.getDate()-1,16,20);
+  const view = buildContentPresentation({presentation:'gallery',published_at:yesterday.toISOString()}, [], {}, {prefix:'reader',fullWidthGallery:true});
+  assert.equal(view.publishedAt,'昨天 16:20');
+  const empty = buildContentPresentation({presentation:'gallery',published_at:'bad'},[],{}, {prefix:'reader',fullWidthGallery:true});
+  assert.equal(empty.publishedAt,'');
+});

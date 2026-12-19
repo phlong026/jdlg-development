@@ -1989,7 +1989,7 @@ test('editor and reader implement the selected warm-gold content studio hierarch
   assert.match(editorStyle, /position:\s*sticky/);
 
   assert.doesNotMatch(readerWxml, /class="reader-brand"/, '阅读页不再展示品牌头');
-  assert.match(readerWxml, /class="reader-actions[^"]*"/);
+  assert.match(readerWxml, /class="note-top"/);
   assert.match(readerWxml, /open-type="share"/);
   assert.match(readerWxml, /bindtap="openNoteMore"/);
   assert.match(readerWxml, /class="note-interaction-dock"/);

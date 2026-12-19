@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
+const { execFileSync } = require('node:child_process');
 
 const componentPath = path.join(__dirname, '../miniprogram/components/article-video-player/article-video-player');
 const sample = {
@@ -60,8 +62,63 @@ function createPlayer(t, methods) {
   };
   setAsset(sample);
   registration.lifetimes.attached.call(instance);
-  return { instance, calls, events, setAsset, key, emit, slide };
+  return { instance, calls, events, setAsset, key, emit, slide, properties: registration.properties };
 }
+
+const compiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+
+test('note playback keeps one video when the portrait, landscape and comments layouts switch', { skip: !fs.existsSync(compiler) }, t => {
+  const { instance, emit, key, properties } = createPlayer(t);
+  const file = './components/article-video-player/article-video-player.wxml';
+  const runtime = { window: {}, console };
+  const source = execFileSync(compiler, [file], { cwd: path.resolve(__dirname, '../miniprogram'), encoding: 'utf8', timeout: 10000 });
+  vm.runInNewContext(source, runtime);
+  const render = runtime.$gwx(file);
+  const tree = data => render({ ...instance.data, ...data }).children[0];
+  const bar = node => node.children.find(item => item.attr.class === 'article-player__toolbar');
+  const video = node => node.children.find(item => item.tag === 'wx-video').attr;
+  const frame = tree({});
+  assert.equal(frame.attr.style, 'width:216px;height:384px');
+  assert.equal(bar(frame).children[0].attr.activeColor, '#e8bc78');
+  assert.equal(bar(frame).children[1].children[0], '00:00 / 01:24');
+
+  for (const field of ['noteStage', 'noteCompact', 'noteLandscape', 'noteLandscapeHeight']) assert.ok(properties[field], field);
+  emit('play');
+  emit('timeupdate', { currentTime: 21 });
+  const stage = { noteStage: true, tapToToggle: true, showMuteButton: true, objectFit: 'cover' };
+  const portrait = tree(stage);
+  assert.equal(portrait.attr.style, 'width:100%;height:100%');
+  assert.equal(video(portrait).objectFit, 'cover');
+  const controls = bar(portrait).children;
+  assert.deepEqual(Array.from(controls, node => node.attr.ariaLabel || node.children[0]),
+    ['暂停', '00:21', '视频进度', '01:24', '静音', '全屏']);
+  assert.equal(controls[2].attr.activeColor, '#ffffff');
+  assert.doesNotMatch(JSON.stringify(portrait), /全屏观看/);
+
+  const wide = { ...stage, noteLandscape: true, noteLandscapeHeight: 210, objectFit: 'contain' };
+  const landscape = tree(wide);
+  assert.equal(video(landscape).objectFit, 'contain');
+  assert.match(video(landscape).style, /height:210px/);
+  assert.match(JSON.stringify(landscape), /全屏观看/);
+  assert.equal((JSON.stringify(landscape).match(/"catchtap":"enterFullscreen"/g) || []).length, 2);
+
+  emit('pause');
+  const comments = tree({ ...wide, noteCompact: true });
+  assert.equal(comments.children.filter(item => item.tag === 'wx-video').length, 1);
+  assert.equal(video(comments)['data-source-key'], key());
+  assert.equal(video(comments).src, video(portrait).src);
+  assert.doesNotMatch(JSON.stringify(comments), /全屏观看|wx-button|210px/);
+  assert.match(JSON.stringify(comments), /togglePicturePlayback/);
+  assert.equal(bar(comments).children.length, 1);
+  assert.equal(bar(comments).children[0].attr.value, 250);
+  assert.equal(bar(comments).children[0].attr.bindchange, 'seekChanged');
+  assert.equal(bar(tree(wide)).children[2].attr.value, 250);
+
+  emit('fullscreenchange', { fullScreen: true });
+  const full = tree(wide);
+  assert.equal(video(full).controls, true);
+  assert.doesNotMatch(JSON.stringify(full), /全屏观看|wx-slider|210px/);
+});
 
 test('video metadata drives progress and time without changing the article frame', t => {
   const { instance, emit, events } = createPlayer(t);

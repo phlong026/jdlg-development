@@ -1,9 +1,19 @@
+<template name="player-fullscreen-icon">
+  <view class="article-player__fullscreen-icon">
+    <view class="article-player__corner article-player__corner--tl"></view>
+    <view class="article-player__corner article-player__corner--tr"></view>
+    <view class="article-player__corner article-player__corner--bl"></view>
+    <view class="article-player__corner article-player__corner--br"></view>
+  </view>
+</template>
 <view
   wx:for="{{sources}}" wx:for-item="source" wx:key="key"
-  class="article-player {{tapToToggle ? 'article-player--note' : ''}}" style="width:{{frameWidth ? frameWidth + 'px' : '100%'}};height:{{frameHeight}}px"
+  class="article-player {{tapToToggle ? 'article-player--note' : ''}} {{noteStage ? 'article-player--stage' : ''}} {{noteStage && noteCompact ? 'article-player--compact' : noteStage && noteLandscape && !fullscreen ? 'article-player--wide' : ''}}"
+  style="width:{{noteStage || !frameWidth ? '100%' : frameWidth + 'px'}};height:{{noteStage ? '100%' : frameHeight + 'px'}}"
 >
   <video
     id="article-video" class="article-player__video" src="{{source.address}}" data-source-key="{{source.key}}"
+    style="{{noteStage && noteLandscape && !noteCompact && !fullscreen && noteLandscapeHeight ? 'height:' + noteLandscapeHeight + 'px' : ''}}"
     autoplay="{{autoplay}}" poster="{{poster}}" muted="{{muted}}"
     controls="{{nativeControls || fullscreen}}"
     show-center-play-btn="{{nativeControls || fullscreen}}"
@@ -23,7 +33,7 @@
       wx:if="{{tapToToggle}}" class="article-player__picture" aria-role="button" aria-label="{{playing ? '暂停视频' : ended ? '重新播放视频' : '播放视频'}}"
       data-source-key="{{source.key}}" catchtap="togglePicturePlayback"
     />
-    <view wx:if="{{!tapToToggle || !playing}}" class="article-player__center">
+    <view wx:if="{{!(noteStage && noteCompact) && (!tapToToggle || !playing)}}" class="article-player__center">
       <button
         class="article-player__action article-player__toggle {{playing ? 'article-player__toggle--playing' : ''}}"
         size="mini" aria-label="{{playing ? '暂停' : tapToToggle && ended ? '重新播放' : '播放'}}" catchtap="togglePlayback"
@@ -33,38 +43,44 @@
         <view wx:else class="article-player__play-icon"></view>
       </button>
     </view>
+    <view wx:if="{{noteStage && noteLandscape && !noteCompact}}" class="article-player__wide-prompt">
+      <view style="height:{{noteLandscapeHeight / 2}}px"></view>
+      <button class="article-player__action article-player__watch" size="mini" catchtap="enterFullscreen">
+        <template is="player-fullscreen-icon"/>
+        <text>全屏观看</text>
+      </button>
+    </view>
     <view class="article-player__toolbar">
       <button
-        wx:if="{{tapToToggle}}" class="article-player__action article-player__bar-button"
+        wx:if="{{tapToToggle && !(noteStage && noteCompact)}}" class="article-player__action article-player__bar-button"
         size="mini" aria-label="{{playing ? '暂停' : ended ? '重新播放' : '播放'}}" catchtap="togglePlayback"
       >
         <view wx:if="{{playing}}" class="article-player__pause-icon"></view>
         <view wx:elif="{{ended}}" class="article-player__replay-icon"></view>
         <view wx:else class="article-player__play-icon"></view>
       </button>
+      <text wx:if="{{noteStage && !noteCompact}}" class="article-player__time">{{timeLabel}}</text>
       <slider
         class="article-player__progress" aria-label="视频进度"
         value="{{progress}}" min="0" max="1000" step="1"
-        block-size="12" block-color="#ffffff" activeColor="#e8bc78" backgroundColor="rgba(255,255,255,0.42)"
+        block-size="12" block-color="#ffffff" activeColor="{{noteStage ? '#ffffff' : '#e8bc78'}}" backgroundColor="rgba(255,255,255,0.42)"
         disabled="{{!duration}}" data-source-key="{{source.key}}" bindchanging="seekChanging" bindchange="seekChanged"
       />
-      <text class="article-player__time">{{timeLabel}} / {{durationLabel}}</text>
-      <button
-        wx:if="{{showMuteButton}}" class="article-player__action article-player__bar-button"
-        size="mini" aria-label="{{muted ? '取消静音' : '静音'}}" catchtap="toggleMute"
-      >
-        <view class="article-player__speaker">
-          <text aria-hidden="{{true}}">{{muted ? '×' : ')'}}</text>
-        </view>
-      </button>
-      <button class="article-player__action article-player__bar-button" size="mini" aria-label="全屏" catchtap="enterFullscreen">
-        <view class="article-player__fullscreen-icon">
-          <view class="article-player__corner article-player__corner--tl"></view>
-          <view class="article-player__corner article-player__corner--tr"></view>
-          <view class="article-player__corner article-player__corner--bl"></view>
-          <view class="article-player__corner article-player__corner--br"></view>
-        </view>
-      </button>
+      <block wx:if="{{!noteStage || !noteCompact}}">
+        <text class="article-player__time">{{noteStage ? durationLabel : timeLabel + ' / ' + durationLabel}}</text>
+        <button
+          wx:if="{{showMuteButton}}" class="article-player__action article-player__bar-button"
+          size="mini" aria-label="{{muted ? '取消静音' : '静音'}}" catchtap="toggleMute"
+        >
+          <view wx:if="{{noteStage}}" class="article-player__volume {{muted ? 'article-player__volume--off' : ''}}"></view>
+          <view wx:else class="article-player__speaker">
+            <text aria-hidden="{{true}}">{{muted ? '×' : ')'}}</text>
+          </view>
+        </button>
+        <button class="article-player__action article-player__bar-button" size="mini" aria-label="全屏" catchtap="enterFullscreen">
+          <template is="player-fullscreen-icon"/>
+        </button>
+      </block>
     </view>
   </block>
 </view>
