@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+
 	"service/model"
 )
 
@@ -31,8 +33,13 @@ func (g *designGoal) spatialCall() (string, json.RawMessage, error) {
 		if b := i.Box; b != nil {
 			prompt += fmt.Sprintf("请返回与第一张完全同机位、同比例的完整画面。修正区域按画面左上角起算，左 %.2f%%，上 %.2f%%，宽 %.2f%%，高 %.2f%%。", b.X, b.Y, b.Width, b.Height)
 		}
+		ratio := i.AspectRatio
+		if ratio == "" {
+			// Historical checkpoints are replayed byte-for-byte.
+			ratio = "4:3"
+		}
 		args := ImageToolArguments{DesignBrief: ImageDesignBrief{BuildingType: "interior", PreserveStructure: true}, ReferenceAttachmentIDs: []string{}, SourceArtifactID: t.ArtifactID,
-			GenerationMode: "image_to_image", AspectRatio: "4:3", GenerateCount: 1, UserInstructions: prompt, Purpose: t.Kind, StepName: t.ID, InternalReferences: []model.AgentInternalObject{g.PageAssets[t.pageKey()]}}
+			GenerationMode: "image_to_image", AspectRatio: ratio, GenerateCount: 1, UserInstructions: prompt, Purpose: t.Kind, StepName: t.ID, InternalReferences: []model.AgentInternalObject{g.PageAssets[t.pageKey()]}}
 		b, err := json.Marshal(args)
 		return "generate_image", b, err
 	}
@@ -135,6 +142,9 @@ func (x *runProcessorExecution) bindSpatial(ctx context.Context, in *ToolInvocat
 	}
 	t, issue := g.spatialTarget()
 	if name == "generate_image" {
+		if _, valid := spatialStyle(g.StyleHash, state.Style); !valid {
+			return false, errDesignNotAllowed
+		}
 		in.SpatialParent = g.Document
 		t.Reference, t.Box, t.Previous, t.UnitStones, t.Style = g.PageAssets[t.pageKey()], *t.RoomBox, t.ArtifactID, s.Unit, state.Style
 		if issue.Box != nil {
@@ -188,4 +198,20 @@ func (x *runProcessorExecution) settleSpatial(ctx context.Context, in ToolInvoca
 		s.LastExecution = in.ExecutionID
 		return nil
 	})
+}
+
+// Match the image tool's presets against the owned pixels, never against
+// model text. Allow at most the same 2% alignment slack as the patch renderer.
+func spatialAspectRatio(data []byte) string {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return ""
+	}
+	for _, p := range [][2]int{{1, 1}, {16, 9}, {9, 16}, {4, 3}, {3, 4}, {21, 9}, {3, 2}, {2, 3}, {5, 4}, {4, 5}} {
+		x, y := int64(cfg.Width)*int64(p[1]), int64(cfg.Height)*int64(p[0])
+		if 100*max(x, y) <= 102*min(x, y) {
+			return fmt.Sprintf("%d:%d", p[0], p[1])
+		}
+	}
+	return ""
 }

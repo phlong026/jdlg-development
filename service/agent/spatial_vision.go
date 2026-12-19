@@ -24,14 +24,15 @@ const (
 // SpatialReview is an observation of one immutable result. Box, when present,
 // is a percentage of the result image, never of the original drawing.
 type SpatialReview struct {
-	TargetID   string          `json:"target_id"`
-	ArtifactID string          `json:"artifact_id"`
-	Verdict    string          `json:"verdict"`
-	Issue      string          `json:"issue"`
-	Evidence   string          `json:"evidence"`
-	Confidence float64         `json:"confidence"`
-	Box        *analyzePlanBox `json:"box,omitempty"`
-	Correction string          `json:"correction,omitempty"`
+	TargetID    string          `json:"target_id"`
+	ArtifactID  string          `json:"artifact_id"`
+	Verdict     string          `json:"verdict"`
+	Issue       string          `json:"issue"`
+	Evidence    string          `json:"evidence"`
+	Confidence  float64         `json:"confidence"`
+	Box         *analyzePlanBox `json:"box,omitempty"`
+	Correction  string          `json:"correction,omitempty"`
+	AspectRatio string          `json:"aspect_ratio,omitempty"`
 }
 
 // SpatialReviewTool compares a rendered source PDF page to an owned image.
@@ -106,6 +107,10 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 		review.Evidence = note
 		return review.outcome()
 	}
+	style, valid := spatialStyle(g.StyleHash, state.Style)
+	if !valid {
+		return failClosed("风格卡与原出图批次不一致，请人工核对风格版本。")
+	}
 	ref := g.PageAssets[target.pageKey()]
 	if model.ValidateAgentInternalObject(ref, run.UserID, run.ConversationID) != nil || !spatialSourceMatches(&g, state, target, ref) {
 		return failClosed("原图页或空间位置无法核实，请确认图纸版本和定位。")
@@ -114,19 +119,29 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err != nil || int64(len(plan)) != ref.Size || fmt.Sprintf("%x", sha256.Sum256(plan)) != ref.SHA256 {
 		return failClosed("暂时无法读取原图，请稍后再核对。")
 	}
-	source, ok := spatialImage(plan, ref.MIMEType, target.RoomBox)
-	if !ok {
+	source, note := spatialImage(plan, ref.MIMEType, target.RoomBox)
+	if note != "" {
 		return failClosed("原图或选定区域不够清晰，请核对原图。")
 	}
 	result, err := t.read(ctx, run.UserID, run.ConversationID, target.ArtifactID)
 	if err != nil {
 		return failClosed("暂时无法读取已生成的图片，请稍后再核对。")
 	}
-	render, ok := spatialImage(result, "", nil)
-	if !ok {
-		return failClosed("生成的图片缺少可辨识的细节，请人工核对。")
+	render, note := spatialImage(result, "", nil)
+	if note != "" {
+		return failClosed(note)
 	}
-	meta, err := json.Marshal(map[string]any{"target_id": id, "kind": target.Kind, "page": target.Page, "label": target.Label, "room_box": target.RoomBox})
+	ratio := spatialAspectRatio(result)
+	if g.Spatial != nil && g.Spatial.Status == "rechecking" {
+		current, issue := g.spatialTarget()
+		if issue == nil || current.ID != id || current.ArtifactID != target.ArtifactID {
+			return failClosed("待核对的图片版本不一致，请人工核对。")
+		}
+		if issue.AspectRatio != "" && issue.AspectRatio != ratio {
+			return failClosed("候选图比例与原图不一致，已保留原图，请人工核对。")
+		}
+	}
+	meta, err := json.Marshal(map[string]any{"target_id": id, "kind": target.Kind, "page": target.Page, "label": target.Label, "room_box": target.RoomBox, "style_card": style})
 	if err != nil {
 		return ToolOutcome{}, err
 	}
@@ -147,7 +162,15 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err := ctx.Err(); err != nil {
 		return ToolOutcome{}, err
 	}
-	review.assess(answer, target)
+	review.assess(answer, target, style != nil)
+	if review.Verdict == SpatialRepair {
+		if ratio == "" {
+			review.Verdict, review.Issue, review.Correction, review.Box = SpatialReviewNeeded, "uncertain", "", nil
+			review.Evidence = "成图比例不受支持，无法安全重绘，请人工核对。" + review.Evidence
+		} else {
+			review.AspectRatio = ratio
+		}
+	}
 	return review.outcome()
 }
 
@@ -166,7 +189,9 @@ func spatialSourceMatches(g *designGoal, s *model.AgentTaskState, t DesignTarget
 		return false
 	}
 	if len(s.Plan) == 0 {
-		return true
+		// Legacy goals could omit the parsed plan. Manual changes must
+		// always be verified against the approved page and its digest.
+		return g.PlanRevision == 0
 	}
 	pages, note, err := g.designPages(s)
 	if err != nil || note != "" {
@@ -179,6 +204,11 @@ func spatialSourceMatches(g *designGoal, s *model.AgentTaskState, t DesignTarget
 		if t.Kind == "color_plan" {
 			return true
 		}
+		// An owner may correct a crop or add a room after recognition.
+		// Accept only the sealed edit, never a later reanalysis of the page.
+		if g.PlanRevision > 0 && t.Revision > 0 && t.InputHash == reviewedRoomHash(t, ref) {
+			return true
+		}
 		room, ok := p.room(t.Room)
 		return ok && room.BBox == *t.RoomBox
 	}
@@ -186,42 +216,57 @@ func spatialSourceMatches(g *designGoal, s *model.AgentTaskState, t DesignTarget
 }
 
 // Limit both decoded and transmitted size before involving a paid model.
-// Check contrast inside the room, so a page border cannot hide a blank room.
-func spatialImage(data []byte, mime string, box *analyzePlanBox) (json.RawMessage, bool) {
+func spatialImage(data []byte, mime string, box *analyzePlanBox) (json.RawMessage, string) {
+	const invalid = "图片尺寸、格式或内容异常，请核对原文件。"
 	if len(data) == 0 || int64(len(data)) > model.AgentArtifactMaxImageBytes {
-		return nil, false
+		return nil, invalid
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || format != "jpeg" && format != "png" && format != "webp" || mime != "" && mime != "image/"+format ||
 		min(cfg.Width, cfg.Height) < 96 || max(cfg.Width, cfg.Height) > 8192 || cfg.Width*cfg.Height > attachmentMaxPixels {
-		return nil, false
+		return nil, invalid
 	}
-	preview, mime, err := thumbnailAtEdge(data, "image/"+format, 1280)
-	if err != nil || len(preview) > attachmentImageLimit {
-		return nil, false
-	}
-	im, _, err := image.Decode(bytes.NewReader(preview))
-	if err != nil {
-		return nil, false
-	}
-	bounds := im.Bounds()
+	var preview []byte
 	if box != nil {
-		w, h := float64(bounds.Dx())/100, float64(bounds.Dy())/100
-		bounds = image.Rect(int(box.X*w), int(box.Y*h), int((box.X+box.Width)*w), int((box.Y+box.Height)*h))
-		if min(bounds.Dx(), bounds.Dy()) < 12 {
-			return nil, false
+		// Crop from the original pixels, never from a downsampled page.
+		preview = spatialRoomSheet(data, box)
+		mime = "image/png"
+	} else {
+		result := mime == ""
+		preview, mime, err = thumbnailAtEdge(data, "image/"+format, spatialImageEdge)
+		if err != nil || len(preview) > attachmentImageLimit {
+			return nil, invalid
+		}
+		im, _, err := image.Decode(bytes.NewReader(preview))
+		if err != nil {
+			return nil, invalid
+		}
+		if note := spatialImageQuality(im, im.Bounds(), result); note != "" {
+			return nil, note
 		}
 	}
-	lo, hi := uint32(65535), uint32(0)
-	for y := bounds.Min.Y; y < bounds.Max.Y; y += max(1, bounds.Dy()/96) {
-		for x := bounds.Min.X; x < bounds.Max.X; x += max(1, bounds.Dx()/96) {
-			r, g, b, a := im.At(x, y).RGBA()
-			luma := (r+2*g+b)/4 + (65535 - a)
-			lo, hi = min(lo, luma), max(hi, luma)
-		}
+	if len(preview) == 0 || len(preview) > attachmentImageLimit {
+		return nil, invalid
 	}
-	if hi-lo < 12*257 {
+	return json.RawMessage(`{"type":"input_image","detail":"auto","image_url":"data:` + mime + `;base64,` + base64.StdEncoding.EncodeToString(preview) + `"}`), ""
+}
+
+// Use only the card bound to the drawing quote. Free-form project notes,
+// source references and the long description do not belong in a review.
+func spatialStyle(expected string, raw json.RawMessage) (map[string]any, bool) {
+	if expected == "" && len(raw) == 0 {
+		return nil, true
+	}
+	hash := sha256.Sum256(raw)
+	if fmt.Sprintf("%x", hash[:8]) != expected {
 		return nil, false
 	}
-	return json.RawMessage(`{"type":"input_image","detail":"auto","image_url":"data:` + mime + `;base64,` + base64.StdEncoding.EncodeToString(preview) + `"}`), true
+	if len(raw) == 0 {
+		return nil, true
+	}
+	var card styleCard
+	if !decodeDesignOutput(raw, createStyleSchema, &card) || strings.TrimSpace(card.Name) == "" {
+		return nil, false
+	}
+	return map[string]any{"name": card.Name, "palette": card.Palette[:min(4, len(card.Palette))], "materials": card.Materials[:min(6, len(card.Materials))], "lighting": card.Lighting, "furniture_language": card.FurnitureLanguage}, true
 }

@@ -14,7 +14,7 @@ import (
 	"service/model"
 )
 
-const spatialTestAnswer = `{"target_id":"D1P1R1","view":"room","subject":"match","proportions":"match","openings":"not_visible","layout":"match","plan_evidence":"原图中洗手盆靠左，淋浴间位于内侧","render_evidence":"成图中洗手盆靠左，淋浴间也在内侧","confidence":0.96,"box":{"x":0,"y":0,"width":0,"height":0}}`
+const spatialTestAnswer = `{"target_id":"D1P1R1","view":"room","subject":"match","proportions":"match","openings":"not_visible","layout":"match","visual_quality":"clear","style_check":"not_requested","opening_issue":"none","plan_evidence":"原图中洗手盆靠左，淋浴间位于内侧","render_evidence":"成图中洗手盆靠左，淋浴间也在内侧","confidence":0.96,"box":{"x":0,"y":0,"width":0,"height":0}}`
 
 type spatialVisionFixture struct {
 	in     ToolInvocation
@@ -129,6 +129,9 @@ func TestSpatialVisionRepairsOnlyLocalizedConflict(t *testing.T) {
 		f := newSpatialVisionFixture(t)
 		f.model.answer = strings.NewReplacer(`"proportions":"match","openings":"not_visible","layout":"match"`, `"proportions":"match","openings":"match","layout":"match"`, `"x":0,"y":0,"width":0,"height":0`, `"x":5,"y":21,"width":13,"height":28`, "成图中洗手盆靠左，淋浴间也在内侧", "成图把淋浴间移到了门外").Replace(f.model.answer)
 		f.model.answer = strings.Replace(f.model.answer, `"`+issue+`":"match"`, `"`+issue+`":"conflict"`, 1)
+		if issue == "openings" {
+			f.model.answer = strings.Replace(f.model.answer, `"opening_issue":"none"`, `"opening_issue":"same_wall_position"`, 1)
+		}
 		v := f.check(t, SpatialRepair)
 		if v.Issue != issue || v.Box == nil || *v.Box != (analyzePlanBox{X: 5, Y: 21, Width: 13, Height: 28}) || strings.Contains(v.Correction, "门外") {
 			t.Fatalf("unsafe local correction: %+v", v)
@@ -156,6 +159,9 @@ func TestSpatialVisionWeakOrMalformedEvidenceCannotApproveOrRedraw(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			f := newSpatialVisionFixture(t)
 			f.model.answer = strings.NewReplacer(rewrite...).Replace(f.model.answer)
+			if strings.Contains(f.model.answer, `"openings":"conflict"`) {
+				f.model.answer = strings.Replace(f.model.answer, `"opening_issue":"none"`, `"opening_issue":"same_wall_position"`, 1)
+			}
 			v := f.check(t, SpatialReviewNeeded)
 			if v.Issue != "uncertain" || strings.Contains(v.Evidence, "调用工具") {
 				t.Fatalf("unsafe evidence: %+v", v)

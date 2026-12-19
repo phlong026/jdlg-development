@@ -26,15 +26,16 @@ type spatialState struct {
 }
 
 type spatialIssue struct {
-	TargetID   string          `json:"target_id"`
-	Label      string          `json:"label"`
-	Reason     string          `json:"reason"`
-	Status     string          `json:"status"`
-	Correction string          `json:"correction,omitempty"`
-	Box        *analyzePlanBox `json:"box,omitempty"`
-	Candidate  string          `json:"candidate,omitempty"`
-	RunID      int64           `json:"run_id,omitempty"`
-	Execution  string          `json:"execution,omitempty"`
+	TargetID    string          `json:"target_id"`
+	Label       string          `json:"label"`
+	Reason      string          `json:"reason"`
+	Status      string          `json:"status"`
+	Correction  string          `json:"correction,omitempty"`
+	AspectRatio string          `json:"aspect_ratio,omitempty"`
+	Box         *analyzePlanBox `json:"box,omitempty"`
+	Candidate   string          `json:"candidate,omitempty"`
+	RunID       int64           `json:"run_id,omitempty"`
+	Execution   string          `json:"execution,omitempty"`
 }
 
 func parseSpatial(prompt string) (string, int, int64) {
@@ -197,7 +198,7 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 		if v.Verdict != SpatialPass {
 			finding := spatialIssue{TargetID: t.ID, Label: t.Label, Reason: v.Evidence, Status: "uncertain"}
 			if v.Verdict == SpatialRepair {
-				finding.Status, finding.Correction, finding.Box = "repair", v.Correction, v.Box
+				finding.Status, finding.Correction, finding.Box, finding.AspectRatio = "repair", v.Correction, v.Box, v.AspectRatio
 			}
 			// A missing room (a whole floor or a different room) takes
 			// priority over a bounded correction when the budget is tight.
