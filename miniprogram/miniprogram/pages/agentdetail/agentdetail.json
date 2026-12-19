@@ -1,7 +1,7 @@
 {
-  "navigationBarTitleText": "甲地AI助手",
+  "navigationBarTitleText": "甲第AI助手",
   "navigationStyle": "custom",
-  "enablePullDownRefresh": true,
+  "enablePullDownRefresh": false,
   "usingComponents": {
     "login-guard": "/components/login-guard/login-guard",
     "navigation-bar": "/components/navigation-bar/navigation-bar",

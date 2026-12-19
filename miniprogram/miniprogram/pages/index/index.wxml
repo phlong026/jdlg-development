@@ -39,8 +39,8 @@
           <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
           <text class="assistant-entry-title">甲第AI助手</text>
         </view>
-        <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-label="历史记录">
-          <text>历史记录</text>
+        <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-label="我的任务和历史记录">
+          <text>我的任务</text>
           <view class="assistant-entry-chevron" aria-hidden="true"></view>
         </view>
       </view>
@@ -116,6 +116,17 @@
           <text>{{assistantError}}</text><text wx:if="{{assistantVoiceNeedsSettings}}" class="assistant-feedback-action" bindtap="onAssistantVoiceSettings" role="button">打开设置</text>
         </view>
         <view wx:if="{{assistantPendingState !== 'none'}}" class="assistant-pending-action" bindtap="onAssistantSubmit" role="button" aria-disabled="{{assistantSubmitting}}">{{assistantSubmitting ? '正在确认任务…' : assistantSubmitLabel}}</view>
+      </view>
+      <view wx:if="{{assistantRecentTask && assistantPendingState === 'none'}}" class="assistant-recent assistant-recent--{{assistantRecentTask.task_state}}" bindtap="onAssistantResumeTask" role="button" aria-live="polite" aria-label="{{assistantRecentTask.title}}，{{assistantRecentTask.status_label}}，{{assistantRecentTask.progress}}，{{assistantRecentTask.action}}">
+        <view class="assistant-recent-copy">
+          <text class="assistant-recent-title">{{assistantRecentTask.title}}</text>
+          <view class="assistant-recent-state">
+            <text class="assistant-recent-dot"></text>
+            <text>{{assistantRecentTask.stale ? '进度待更新' : assistantRecentTask.status_label}}</text>
+            <text wx:if="{{assistantRecentTask.progress}}" class="assistant-recent-count">{{assistantRecentTask.progress}}</text>
+          </view>
+        </view>
+        <view class="assistant-recent-action"><text>{{assistantRecentTask.action}}</text><view class="assistant-entry-chevron" aria-hidden="true"></view></view>
       </view>
     </view>
   </view>

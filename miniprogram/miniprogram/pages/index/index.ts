@@ -290,6 +290,7 @@ Page({
 
   onAssistantPromptInput(e: any) { this._agentHome?.input(e?.detail?.value); },
   onAssistantHistoryTap() { return this._agentHome?.history(); },
+  onAssistantResumeTask() { return this._agentHome?.resumeTask(); },
   onAssistantModelTap() { return this._agentHome?.modelTap(); },
   onAssistantModelChange(e: any) { this._agentHome?.selectModel(e?.detail?.value); },
   onAssistantRetryModels() { return this._agentHome?.retryModels(); },

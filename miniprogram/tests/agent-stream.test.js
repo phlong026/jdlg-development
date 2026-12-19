@@ -277,7 +277,12 @@ test('Agent watch backs off failed streams and snapshots without busy looping', 
   const before = h.calls(); await h.time.tick(2500); assert.equal(h.calls(), before + 1);
   await h.time.tick(2499); assert.equal(h.calls(), before + 1);
   await h.time.tick(1); assert.equal(h.calls(), before + 2);
-  assert.ok(h.time.count() <= 1); watch.stop();
+  assert.equal(h.time.count(), 2, 'one retry and one independent outage notice');
+  await h.time.tick(2500);
+  assert.equal(h.states.at(-1), 'reconnecting');
+  assert.equal(h.calls(), before + 2, 'the notice must not add another query');
+  assert.equal(h.time.count(), 1); watch.stop();
+  assert.equal(h.time.count(), 0);
 });
 
 test('Agent watch resets after application rejects a frame and bounds bytes before headers', async () => {
@@ -288,6 +293,170 @@ test('Agent watch resets after application rejects a frame and bounds bytes befo
     assert.equal(h.requests[0].aborted, 1); await h.time.tick(1000);
     assert.equal(h.calls(), 2); assert.equal(h.requests[1].options.header['Last-Event-ID'], '0'); watch.stop();
   }
+});
+
+test('scheduled rotation follows only applied events and refreshes signed previews before expiry', async () => {
+  const h = harness(); h.setSnapshot({ last_event_id: '9007199254740993' });
+  const watch = h.start(); await h.time.tick(0);
+  h.requests[0].headers();
+  h.requests[0].push(frame('9007199254740994'));
+  h.setSnapshot({ last_event_id: '9007199254740994', artifacts: [{ preview_url: 'fresh' }] });
+  for (let i = 0; i < 4; i++) {
+    const stream = h.requests[i];
+    await h.time.tick(45000);
+    stream.push(': rota'); stream.push('te\n\n');
+    stream.complete();
+    await h.time.tick(1000);
+    const next = h.requests[i + 1];
+    assert.notEqual(next.options.header.tm, stream.options.header.tm);
+    assert.equal(next.options.header['Last-Event-ID'], '9007199254740994');
+    next.headers();
+    assert.equal(h.calls(), i < 3 ? 1 : 2);
+  }
+  assert.equal(h.snapshots.at(-1).artifacts[0].preview_url, 'fresh');
+  assert.ok(!h.states.includes('reconnecting') && !h.states.includes('polling'));
+  assert.deepEqual(h.errors, []);
+  h.setSnapshot({ status: 'completed', last_event_id: '9007199254740995' });
+  h.requests.at(-1).push(frame('9007199254740995', 'run.completed', { status: 'completed' }));
+  await h.time.tick(0);
+  assert.equal(h.states.at(-1), 'stopped');
+  watch.stop();
+});
+
+test('tool transitions, signed output and PDF publication request a snapshot without spending failure retries', async () => {
+  const h = harness({ apply: () => 'snapshot' }); const watch = h.start(); await h.time.tick(0);
+  const steps = [
+    ['run.status', { status: 'retry_waiting', task_no: RUN }],
+    ['step.updated', { step: 'read_document_1', status: 'pending' }],
+    ['tool.started', { step: 'read_document_1', status: 'running', tool: 'read_document' }],
+    ['tool.completed', { step: 'read_document_1', status: 'completed', tool: 'read_document' }],
+    ['attachment.processed', { attachment_id: 'att_' + '2'.repeat(32), status: 'ready' }],
+    ['artifact.created', { artifact_id: 'art_' + '3'.repeat(32) }],
+    ['document.created', { document_no: 'doc_' + '4'.repeat(32), title: '图纸', version_no: 1 }],
+    ['run.status', { status: 'completed', task_no: RUN }],
+  ];
+  for (const [i, [event, data]] of steps.entries()) {
+    const request = h.requests[i]; request.headers();
+    const id = String(i + 1);
+    h.setSnapshot({ last_event_id: id, status: i === steps.length - 1 ? 'completed' : 'executing_tool' });
+    request.push(frame(id, event, data));
+    await h.time.tick(0);
+    assert.equal(h.snapshots.at(-1).last_event_id, id);
+    assert.equal(h.calls(), i + 2);
+  }
+  assert.equal(h.states.at(-1), 'stopped');
+  assert.ok(!h.states.includes('reconnecting') && !h.states.includes('polling'));
+  assert.deepEqual(h.errors, []);
+  watch.stop();
+});
+
+test('a PDF event never bypasses validation and triggers one authoritative refresh per chunk', async () => {
+  const doc = { document_no: 'doc_' + '3'.repeat(32), title: '方案册', version_no: 1 };
+  for (const invalid of [{ document_no: 'x' }, { document_no: [doc.document_no] }, { version_no: 0 }, { version_no: 4294967296 }, { title: 3 }]) {
+    const h = harness(); let reset = false;
+    const parser = h.module.createAgentEventParser({ taskNo: RUN, after: '0', onEvent() {}, onReset() { reset = true; } });
+    parser.feed(Buffer.from(frame('1', 'document.created', { ...doc, ...invalid })));
+    assert.equal(reset, true); assert.equal(parser.cursor(), '0');
+  }
+  const h = harness(); const watch = h.start(); await h.time.tick(0);
+  h.requests[0].headers(); h.setSnapshot({ documents: [doc], last_event_id: '2', status: 'completed' });
+  h.requests[0].push(frame('1', 'document.created', doc) + frame('2', 'run.completed', { status: 'completed' }));
+  await h.time.tick(0);
+  assert.equal(h.calls(), 2); assert.equal(h.snapshots[1].documents[0].title, '方案册');
+  assert.equal(h.states.at(-1), 'stopped'); assert.deepEqual(h.errors, []); watch.stop();
+});
+
+test('brief outages and manual refresh are silent, a sustained offline period reports once and recovers', async () => {
+  const h = harness(); const watch = h.start(); await h.time.tick(0); h.requests[0].headers();
+  watch.refresh(); await h.time.tick(0); h.requests.at(-1).headers();
+  h.network(false); await h.time.tick(4999); h.network(true); await h.time.tick(0);
+  h.requests.at(-1).headers();
+  assert.ok(!h.states.includes('reconnecting')); assert.deepEqual(h.errors, []);
+  h.network(false); await h.time.tick(4900); h.network(false); await h.time.tick(100);
+  assert.equal(h.states.at(-1), 'reconnecting');
+  const count = h.calls(); await h.time.tick(20000);
+  assert.equal(h.calls(), count);
+  assert.equal(h.states.filter(s => s === 'reconnecting').length, 1); assert.deepEqual(h.errors, []);
+  h.network(true); await h.time.tick(0); h.requests.at(-1).headers();
+  assert.equal(h.states.at(-1), 'live'); assert.equal(h.calls(), count + 1);
+  watch.stop(); assert.equal(h.time.count(), 0);
+});
+
+test('a failed stream preserves the last good page while a delayed snapshot recovery is in flight', async () => {
+  const h = harness({ deferredSnapshots: true }); const watch = h.start(); await h.time.tick(0);
+  h.pendingSnapshots[0].resolve(h.getSnapshot()); await drain();
+  h.requests[0].headers(); h.requests[0].fail();
+  await h.time.tick(4999); assert.ok(!h.states.includes('reconnecting')); assert.deepEqual(h.errors, []);
+  await h.time.tick(1); assert.equal(h.states.at(-1), 'reconnecting');
+  h.pendingSnapshots[1].resolve({ ...h.getSnapshot(), status: 'completed' }); await drain();
+  assert.equal(h.states.at(-1), 'stopped'); assert.equal(h.snapshots.length, 2); watch.stop();
+});
+
+test('initial snapshot failures give one delayed retry notice and cannot leak across accounts', async () => {
+  for (const cancel of [true, false]) {
+    const h = harness(); h.failSnapshots(new Error('private-error'));
+    const watch = h.start(); await h.time.tick(4999);
+    assert.equal(h.errors.length, 0);
+    if (cancel) h.changeToken('account-b');
+    await h.time.tick(12000);
+    assert.equal(h.errors.length, cancel ? 0 : 1);
+    assert.ok(!h.states.includes('reconnecting'));
+    if (!cancel) {
+      assert.equal(h.errors[0].recoverable, true);
+      assert.doesNotMatch(h.errors[0].message, /private-error/);
+      h.failSnapshots(null); watch.refresh(); await h.time.tick(0);
+      assert.equal(h.snapshots.length, 1);
+    }
+    watch.stop(); assert.equal(h.time.count(), 0);
+  }
+});
+
+test('polling slows for unchanged tasks, then updates promptly after progress', async () => {
+  const h = harness({ unsupported: true }); const watch = h.start(); await h.time.tick(0);
+  await h.time.tick(60000);
+  assert.ok(h.calls() >= 4 && h.calls() <= 9, 'idle fallback should avoid full snapshots every 2.5 s');
+  h.setSnapshot({ last_event_id: '4' }); await h.time.tick(15000);
+  assert.equal(h.snapshots.at(-1).last_event_id, '4');
+  h.setSnapshot({ status: 'completed', last_event_id: '5' }); await h.time.tick(15000);
+  assert.equal(h.states.at(-1), 'stopped');
+  watch.stop();
+});
+
+test('manual offline refresh of a stopped task recovers on reconnection without waking a second subscription', async () => {
+  const h = harness(); h.setSnapshot({ status: 'completed' });
+  const watch = h.start(); await h.time.tick(0);
+  h.network(false); await h.time.tick(6000);
+  assert.equal(h.states.at(-1), 'stopped');
+  watch.refresh(); await h.time.tick(5000);
+  assert.equal(h.calls(), 1); assert.equal(h.states.at(-1), 'reconnecting');
+  h.network(true); await h.time.tick(0);
+  assert.equal(h.calls(), 2); assert.equal(h.states.at(-1), 'stopped');
+  assert.equal(h.requests.length, 0); watch.stop();
+});
+
+test('stale snapshots cannot roll back applied text or silently skip the next event', async () => {
+  const h = harness(); const watch = h.start(); await h.time.tick(0);
+  h.requests[0].headers(); h.requests[0].push(frame('1'));
+  watch.refresh(); await h.time.tick(0);
+  assert.equal(h.snapshots.length, 1); assert.equal(h.requests.length, 1);
+  h.setSnapshot({ last_event_id: '1', assistant_message: { content_text: '中文🌳' } });
+  await h.time.tick(2500);
+  assert.equal(h.requests[1].options.header['Last-Event-ID'], '1');
+  h.requests[1].headers(); h.requests[1].push(frame('1') + frame('2'));
+  assert.deepEqual(h.events.map(e => e.id), ['1', '2']);
+  assert.ok(!h.states.includes('reconnecting')); watch.stop();
+});
+
+test('a healthy unmarked close breaks the consecutive failure streak and reads any missed terminal state', async () => {
+  const h = harness(); const watch = h.start(); await h.time.tick(0);
+  h.requests[0].fail(); await h.time.tick(1000);
+  h.requests[1].fail(); await h.time.tick(2000);
+  h.requests[2].headers(); await h.time.tick(45000); h.requests[2].complete(); await h.time.tick(1000);
+  h.requests[3].fail(); await h.time.tick(1000);
+  assert.equal(h.requests.length, 5); assert.ok(!h.states.includes('polling'));
+  h.requests[4].headers(); h.setSnapshot({ status: 'completed', last_event_id: '3' });
+  await h.time.tick(45000); h.requests[4].complete(); await h.time.tick(1000);
+  assert.equal(h.states.at(-1), 'stopped'); assert.ok(!h.states.includes('reconnecting')); watch.stop();
 });
 
 test('Agent parser generated runtime is deterministic and has no browser/Node transport imports', () => {

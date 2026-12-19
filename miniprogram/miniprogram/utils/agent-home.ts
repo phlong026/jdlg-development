@@ -1,6 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('./agent-api');
+const taskView = require('./agent-task-state');
 const { getSpeechRecorder, speechRecorderInUse, holdSpeechRecorder, releaseSpeechRecorder } = require('./wechat-voice');
 
 // A new homepage conversation leaves room for the prompt and file directory in
@@ -9,6 +10,7 @@ const AGENT_HOME_LIMITS = Object.freeze({ attachments: 5, fileBytes: 40 * 1024 *
 const FILE_LIMITS = Object.freeze({ pdf: 20 << 20, jpg: 10 << 20, jpeg: 10 << 20, png: 10 << 20, webp: 10 << 20, txt: 2 << 20, md: 2 << 20 });
 const ATTACHMENT = /^att_[0-9a-f]{32}$/, RUN = /^run_[0-9a-f]{32}$/, CONVERSATION = /^conv_[0-9a-f]{32}$/;
 const MODEL = /^[a-z][a-z0-9_-]{0,63}$/;
+const PROJECT = /^[A-Za-z0-9_-]{8,128}$/;
 const VOICE_CALLBACK_TIMEOUT_MS = 8000;
 let localSequence = 0;
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -38,12 +40,20 @@ function nativeCall(method, options, fallback = '操作未完成，请重试') {
   });
 }
 function pendingKey(account) { return 'jdlg_agent_pending_home_v1:' + account.userID; }
+const PROJECT_LAUNCH_KEY = 'jdlg_agent_project_launch_v1';
+function projectLaunch(account) {
+  try { const value = wx.getStorageSync(PROJECT_LAUNCH_KEY); return value && value.version === 1 && value.user_id === account.userID && /^[A-Za-z0-9_-]{8,128}$/.test(value.project_id || '') ? value.project_id : ''; } catch (_) { return ''; }
+}
+function clearProjectLaunch(account, projectID) {
+  try { const value = wx.getStorageSync(PROJECT_LAUNCH_KEY); if (value && value.user_id === account.userID && value.project_id === projectID) wx.removeStorageSync(PROJECT_LAUNCH_KEY); } catch (_) {}
+}
 function validPending(value, account) {
   const body = value && value.body;
   return value && value.version === 1 && value.userID === account.userID && body && body.conversation_id === '' && body.source_artifact_id === ''
     && /^[A-Za-z0-9_-]{8,64}$/.test(body.client_request_id || '') && MODEL.test(body.model_code || '') && typeof body.prompt === 'string' && validPrompt(body.prompt)
     && Array.isArray(body.attachment_ids) && body.attachment_ids.length <= AGENT_HOME_LIMITS.attachments
     && body.attachment_ids.every(id => typeof id === 'string' && ATTACHMENT.test(id)) && new Set(body.attachment_ids).size === body.attachment_ids.length
+    && (body.project_id === undefined || typeof body.project_id === 'string' && PROJECT.test(body.project_id))
     && (!value.receipt || RUN.test(value.receipt.task_no || '') && CONVERSATION.test(value.receipt.conversation_id || ''));
 }
 
@@ -51,14 +61,14 @@ function initialAgentHomeData() {
   return { assistantPrompt: '', assistantAttachments: [], assistantModelLabel: '选择模型', assistantModels: [], assistantModelLabels: [], assistantModelIndex: 0,
     assistantModelCode: '', assistantModelsLoading: false, assistantModelError: '', assistantError: '', assistantSubmitting: false,
     assistantLocked: false, assistantPendingState: 'none', assistantSubmitLabel: '发送', assistantHasUploadWork: false,
-    assistantVoiceStage: 'idle', assistantVoiceNeedsSettings: false };
+    assistantVoiceStage: 'idle', assistantVoiceNeedsSettings: false, assistantRecentTask: null };
 }
 
 function createAgentHomeController(page) {
   const state = initialAgentHomeData();
   let visible = false, destroyed = false, seenToken = token(), account = null, origin = seenToken ? 'unverified' : 'anonymous';
   let entries = new Map(), catalog = [], defaultModel = '', chosenModel = '', pending = null, blocked = false;
-  let voiceAttempt = null;
+  let voiceAttempt = null, requestedProjectID = '';
   let modelGeneration = 0, selectionGeneration = 0, navigationGeneration = 0, choosing = false, submitting = false, navigating = false, activating = null;
   const alive = () => !destroyed;
   const owns = owner => alive() && !!owner && !!account && owner.token === account.token && owner.userID === account.userID && sameSession(owner);
@@ -266,9 +276,96 @@ function createAgentHomeController(page) {
     }
     entries = new Map();
   }
+  let recentOwner = null, recentTask = null, recentTimer, seenResult = '';
+  function stopRecent() {
+    if (recentTimer !== undefined) clearTimeout(recentTimer);
+    recentTimer = undefined;
+    recentOwner = null;
+    recentTask = null;
+    if (state.assistantRecentTask) update({ assistantRecentTask: null });
+  }
+  function renderRecent(stale = false) {
+    if (!recentTask) { update({ assistantRecentTask: null }); return; }
+    // The public home may only be optimistically mounted. Show anonymous
+    // progress from the signed response, and keep titles behind the account gate.
+    const { status_label, progress, action, task_state } = recentTask;
+    update({ assistantRecentTask: { status_label, progress, action, task_state, stale,
+      title: owned() ? recentTask.title : '最近任务' } });
+  }
+  function watchRecent() {
+    if (recentOwner && sameSession(recentOwner)) {
+      if (recentTask) renderRecent(state.assistantRecentTask?.stale);
+      return;
+    }
+    stopRecent();
+    const owner = session();
+    if (!owner || typeof api.listConversations !== 'function') return;
+    recentOwner = owner;
+    async function refresh() {
+      if (!alive() || !visible || owner !== recentOwner) return;
+      if (!sameSession(owner)) { stopRecent(); return; }
+      let working = false, stale = false;
+      try {
+        const page = await api.listConversations({ limit: 8 });
+        if (!alive() || !visible || owner !== recentOwner) return;
+        if (!sameSession(owner)) { stopRecent(); return; }
+        if (!Array.isArray(page.items) || page.items.length > 8) throw new Error('任务列表暂不可读取');
+        const rows = page.items.map(taskView.taskSummary);
+        if (rows.some(row => !row)) throw new Error('任务列表暂不可读取');
+        working = rows.some(row => row.task_state === 'working');
+        const active = rows.find(row => row.task_state === 'working');
+        const next = rows.find((row, index) => {
+          if (!row.remind) return false;
+          if (row.task_state !== 'completed') return true;
+          const item = page.items[index], at = Date.parse(item.last_message_at || item.created_at);
+          // Old deliveries remain available in the task center, not pinned to the composer.
+          return row.task_no !== seenResult && (!Number.isFinite(at) || Date.now() - at < 48 * 60 * 60 * 1000);
+        });
+        // A fresh completion should be visible even if another job is still running.
+        const finished = recentTask?.task_state === 'working' && rows.find(row => row.task_no === recentTask.task_no && row.remind && row.task_state !== 'working');
+        recentTask = finished || active || next || null;
+        renderRecent();
+      } catch (failure) {
+        if (!alive() || !visible || owner !== recentOwner) return;
+        if (!sameSession(owner) || [401, 403, 428].includes(failure.statusCode)) { stopRecent(); return; }
+        if (recentTask) renderRecent(true);
+        working = recentTask?.task_state === 'working';
+        stale = true;
+      }
+      if (working && owner === recentOwner && visible) {
+        recentTimer = setTimeout(refresh, stale ? 30000 : 15000);
+        recentTimer?.unref?.();
+      }
+    }
+    void refresh();
+  }
+  async function openTasks(resume) {
+    if (navigating || submitting) return;
+    const target = resume ? recentTask : null, holder = recentOwner;
+    if (resume && (!target || !sameSession(holder))) { stopRecent(); return; }
+    const activated = await activate({ requireModels: false });
+    if (!activated || !activeOwner(activated.account) || navigating || submitting) return;
+    if (resume && (!sameSession(holder) || holder !== recentOwner || activated.restored)) return;
+    cancelVoice();
+    const owner = activated.account, generation = ++navigationGeneration;
+    navigating = true; refreshLock();
+    const settle = () => {
+      if (generation !== navigationGeneration) return false;
+      navigating = false; refreshLock();
+      return activeOwner(owner);
+    };
+    const fail = () => { if (settle()) error(resume ? '任务打开失败，请重试' : '历史记录打开失败，请重试'); };
+    try { wx.navigateTo({ url: target ? taskView.taskURL(target) : '/pages/agenthistory/agenthistory',
+      success() {
+        if (target?.task_state === 'completed' && sameSession(owner)) seenResult = target.task_no;
+        settle();
+      }, fail,
+    }); } catch (_) { fail(); }
+  }
   function reconcile() {
     const latest = token();
-    if (latest === seenToken) return false;
+    if (latest === seenToken && (!account || sameSession(account))) return false;
+    stopRecent(); seenResult = '';
     cancelVoice();
     seenToken = latest; selectionGeneration++; modelGeneration++; navigationGeneration++; choosing = false;
     discardLocal(false); account = null; catalog = []; chosenModel = ''; defaultModel = ''; pending = null; blocked = false; submitting = false; navigating = false;
@@ -326,7 +423,7 @@ function createAgentHomeController(page) {
     } catch (_) { if (alive() && sameSession(owner) && generation === modelGeneration) { catalog = []; update({ assistantModelError: '模型列表暂不可用，请重试' }); } }
     finally { if (alive() && sameSession(owner) && generation === modelGeneration) { update({ assistantModelsLoading: false }); renderModels(); } }
   }
-  async function activate() {
+  async function activate({ requireModels = true } = {}) {
     if (!alive() || !visible) return null;
     reconcile();
     if (owned()) return { account, restored: false };
@@ -347,7 +444,7 @@ function createAgentHomeController(page) {
       const value = verifiedPageSession(page);
       if (!value) return null;
       adopt(value);
-      await loadModels();
+      if (requireModels) await loadModels();
       return activeOwner(value) ? { account: value, restored: !!pending && pending.body.client_request_id !== before } : null;
     })().catch(() => { if (alive()) error('登录未能确认，请稍后重试'); return null; }).finally(() => { activating = null; });
     return activating;
@@ -481,11 +578,25 @@ function createAgentHomeController(page) {
       renderEntries();
     }
   }
-  function navigateReceipt() {
+  async function navigateReceipt() {
     if (!current() || !pending || !pending.receipt || navigating) return;
     const frozen = copy(pending), owner = account, generation = ++navigationGeneration;
     const receipt = frozen.receipt;
     navigating = true; refreshLock();
+    const projectID = frozen.body.project_id || '';
+    if (projectID && PROJECT.test(projectID)) {
+      // The server bound this trusted project snapshot in the same transaction
+      // as the new conversation. Clear only the matching account's launch cue.
+      if (generation !== navigationGeneration || !sameSession(owner) || !current()) {
+        if (generation === navigationGeneration) { navigating = false; refreshLock(); }
+        return;
+      }
+      clearProjectLaunch(owner, projectID); requestedProjectID = '';
+    }
+    if (generation !== navigationGeneration || !sameSession(owner) || !current()) {
+      if (generation === navigationGeneration) { navigating = false; refreshLock(); }
+      return;
+    }
     const failed = () => { if (generation === navigationGeneration) { navigating = false; refreshLock(); if (current()) error('任务已提交，页面打开失败，请点击查看任务重试'); } };
     try { wx.navigateTo({ url: '/pages/agentdetail/agentdetail?task_no=' + receipt.task_no + '&conversation_id=' + receipt.conversation_id,
       success() {
@@ -512,8 +623,11 @@ function createAgentHomeController(page) {
       if ([...entries.values()].some(item => item.status === 'extracting')) { error('请等待选页完成，或取消选页发送原 PDF'); return; }
       if ([...entries.values()].some(item => item.status !== 'ready' || !ATTACHMENT.test(item.attachmentId || ''))) { error('请等待所有附件上传完成，或移除上传失败的附件'); return; }
       if (!state.assistantModels.some(model => model.model_code === chosenModel)) { error('请先选择支持所选资料的可用模型'); return; }
-      const value = { version: 1, userID: account.userID, body: { client_request_id: api.newClientRequestID(), conversation_id: '', prompt,
-        attachment_ids: [...entries.values()].map(item => item.attachmentId), model_code: chosenModel, source_artifact_id: '' },
+      const projectID = requestedProjectID && PROJECT.test(requestedProjectID) ? requestedProjectID : '';
+      const body = { client_request_id: api.newClientRequestID(), conversation_id: '', prompt,
+        attachment_ids: [...entries.values()].map(item => item.attachmentId), model_code: chosenModel, source_artifact_id: '' };
+      if (projectID) body.project_id = projectID;
+      const value = { version: 1, userID: account.userID, body,
         attachments: [...entries.values()].map(item => ({ attachment_id: item.attachmentId, file_name: item.name, file_size: item.size, file_kind: item.fileKind })) };
       try {
         if (wx.getStorageSync(pendingKey(account))) { restorePending(); return; }
@@ -542,7 +656,11 @@ function createAgentHomeController(page) {
       if (!api.isUncertainCreateError(failure) && failure.outcome === 'rejected') {
         const removed = clearStored(frozen, owner);
         if (removed) pending = null; else blocked = true;
-        error(removed ? message(failure, '任务未能提交，请检查后重试') : '未能更新提交记录，请稍后重新进入');
+        const projectID = frozen.body.project_id || '';
+        if (removed && projectID && PROJECT.test(projectID)) {
+          clearProjectLaunch(owner, projectID); requestedProjectID = '';
+          error('项目绑定未完成，本次不会改成普通聊天重发。可从项目重新进入，或手动发送普通提问。');
+        } else error(removed ? message(failure, '任务未能提交，请检查后重试') : '未能更新提交记录，请稍后重新进入');
       } else error('提交结果待确认，请点击确认原请求，避免重复提交');
     } finally { if (alive() && sameSession(owner)) { submitting = false; refreshLock(); } }
   }
@@ -552,12 +670,18 @@ function createAgentHomeController(page) {
       visible = true; navigating = false; reconcile();
       const verified = verifiedPageSession(page);
       if (verified) adopt(verified);
+      watchRecent();
       refreshLock(); page.setData(copy(state));
-      if (owned()) { restorePending(); if (!catalog.length && !state.assistantModelsLoading) void loadModels(); }
+      if (owned()) {
+        // Never attach a newly selected project to an older retry receipt.
+        let hasPending = false; try { hasPending = !!wx.getStorageSync(pendingKey(account)); } catch (_) {}
+        requestedProjectID = hasPending ? '' : projectLaunch(account);
+        restorePending(); if (!catalog.length && !state.assistantModelsLoading) void loadModels();
+      }
     },
-    hide() { visible = false; cancelVoice(); navigationGeneration++; },
+    hide() { stopRecent(); visible = false; cancelVoice(); navigationGeneration++; },
     destroy() {
-      visible = false; destroyed = true; cancelVoice(); selectionGeneration++; modelGeneration++; navigationGeneration++;
+      visible = false; destroyed = true; stopRecent(); cancelVoice(); selectionGeneration++; modelGeneration++; navigationGeneration++;
       discardLocal(false);
       if (page.__accessDestroyed === true) delete page._agentHomeAnonymousHandoff;
     },
@@ -606,18 +730,8 @@ function createAgentHomeController(page) {
       const value = Number(index); if (Number.isInteger(value) && state.assistantModels[value]) { chosenModel = state.assistantModels[value].model_code; renderModels(); error(''); }
     },
     async retryModels() { const activated = await activate(); if (activated && activeOwner(activated.account)) await loadModels(); },
-    async history() {
-      if (navigating) return;
-      const activated = await activate(); if (!activated || !activeOwner(activated.account) || navigating) return;
-      cancelVoice();
-      const owner = activated.account;
-      const generation = ++navigationGeneration;
-      navigating = true; refreshLock();
-      const failed = () => { if (generation === navigationGeneration) { navigating = false; refreshLock(); if (activeOwner(owner)) error('历史记录打开失败，请重试'); } };
-      try { wx.navigateTo({ url: '/pages/agenthistory/agenthistory',
-        success() { if (generation === navigationGeneration) { navigating = false; refreshLock(); } }, fail: failed,
-      }); } catch (_) { failed(); }
-    },
+    history() { return openTasks(false); },
+    resumeTask() { return openTasks(true); },
     submit,
     voice, cancelVoice, openVoiceSettings,
   };

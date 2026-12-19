@@ -52,7 +52,7 @@ function harness(extension, overrides = {}, shared) {
   let source = fs.readFileSync(path.join(root, 'agent-home.' + extension), 'utf8');
   if (extension === 'ts') source = source.replace(/\nexport \{\};\n?$/, '\n');
   vm.runInNewContext(source, { module, exports: module.exports, wx, console, Promise, Date, Map, Set, setTimeout, clearTimeout,
-    require(name) { if (name === './agent-api') return api; if (name === './wechat-voice') return voiceRuntime.exports; throw new Error('unexpected dependency ' + name); },
+    require(name) { if (name === './agent-api') return api; if (name === './agent-task-state') return require(path.join(root, 'agent-task-state.js')); if (name === './wechat-voice') return voiceRuntime.exports; throw new Error('unexpected dependency ' + name); },
   }, { filename: 'agent-home.' + extension });
   const page = { data: module.exports.initialAgentHomeData(), __accessOptimistic: false, __accessActiveToken: 'account-a', __accessUserID: 1,
     setData(value) { calls.patches.push(plain(value)); Object.assign(this.data, plain(value)); },

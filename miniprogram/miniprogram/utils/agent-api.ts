@@ -172,7 +172,7 @@ async function listModels() {
 
 async function getRun(taskNo) {
   validID(taskNo, RUN);
-  return request(PREFIX + '/runs/' + taskNo, 'GET', {}, {}, data => data.task_no === taskNo
+  return request(PREFIX + '/runs/' + taskNo, 'GET', {}, { view_version: 2 }, data => data.task_no === taskNo
     && CONVERSATION.test(data.conversation_id) && RUN_STATUSES.has(data.status) && validSequence(data.last_event_id)
     && plainObject(data.user_message) && plainObject(data.assistant_message)
     && Array.isArray(data.attachments) && Array.isArray(data.steps) && Array.isArray(data.artifacts));
@@ -329,7 +329,7 @@ function getMaterialVersionPDF(conversation, version) {
 function normalizedCreate(input) {
   const reject = () => { throw failure('请检查任务描述、模型和所选资料', { statusCode: 400, code: 'AGENT_INVALID_INPUT', outcome: 'rejected' }); };
   if (!plainObject(input)) reject();
-  const allowed = new Set(['client_request_id', 'conversation_id', 'prompt', 'attachment_ids', 'model_code', 'source_artifact_id']);
+  const allowed = new Set(['client_request_id', 'conversation_id', 'prompt', 'attachment_ids', 'model_code', 'source_artifact_id', 'project_id']);
   if (Object.keys(input).some(key => !allowed.has(key))) reject();
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(input.client_request_id || '') || !MODEL.test(input.model_code || '')
@@ -338,9 +338,13 @@ function normalizedCreate(input) {
   if (!Array.isArray(attachments) || attachments.length > 5 || attachments.some(value => typeof value !== 'string' || !ATTACHMENT.test(value)) || new Set(attachments).size !== attachments.length) reject();
   const conversation = input.conversation_id == null ? '' : input.conversation_id;
   const source = input.source_artifact_id == null ? '' : input.source_artifact_id;
+  const project = input.project_id == null ? '' : input.project_id;
   if (conversation !== '' && (typeof conversation !== 'string' || !CONVERSATION.test(conversation))) reject();
   if (source !== '' && (typeof source !== 'string' || !ARTIFACT.test(source) || !conversation)) reject();
-  return { client_request_id: input.client_request_id, conversation_id: conversation, prompt, attachment_ids: attachments.slice(), model_code: input.model_code, source_artifact_id: source };
+  if (typeof project !== 'string' || project && !/^[A-Za-z0-9_-]{8,128}$/.test(project)) throw failure('项目参数无效', { statusCode: 400, outcome: 'rejected' });
+  const normalized = { client_request_id: input.client_request_id, conversation_id: conversation, prompt, attachment_ids: attachments.slice(), model_code: input.model_code, source_artifact_id: source };
+  if (project) normalized.project_id = project;
+  return normalized;
 }
 
 async function createRun(input) {
@@ -350,6 +354,24 @@ async function createRun(input) {
   } catch (error) {
     throw createOutcome(error);
   }
+}
+
+function validNotificationTemplate(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(value);
+}
+
+async function getNotificationSettings(taskNo = '') {
+  if (taskNo !== '') validID(taskNo, RUN);
+  return request(PREFIX + '/notification-settings', 'GET', {}, { task_no: taskNo }, data =>
+    typeof data.enabled === 'boolean' && typeof data.subscribed === 'boolean'
+      && (data.enabled ? validNotificationTemplate(data.template_id) : data.template_id === ''));
+}
+
+async function subscribeRun(taskNo, templateId) {
+  validID(taskNo, RUN);
+  if (!validNotificationTemplate(templateId)) throw failure('当前提醒模板不可用', { statusCode: 400 });
+  return request(PREFIX + '/runs/' + taskNo + '/subscribe', 'POST', { template_id: templateId }, {},
+    data => data.task_no === taskNo && data.subscribed === true);
 }
 
 async function confirmImages(taskNo, quote) {
@@ -366,6 +388,38 @@ async function confirmImages(taskNo, quote) {
 async function cancelRun(taskNo) {
   validID(taskNo, RUN);
   return request(PREFIX + '/runs/' + taskNo + '/cancel', 'POST', {}, {}, data => validReceipt(data) && data.task_no === taskNo);
+}
+
+function validProjectID(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(value)) throw failure('项目编号无效', { statusCode: 400, outcome: 'rejected' });
+  return value;
+}
+
+async function bindProject(conversationId, projectId) {
+  validID(conversationId, CONVERSATION); validProjectID(projectId);
+  return request(PREFIX + '/conversations/' + conversationId + '/project-binding', 'POST', { project_id: projectId }, {}, data => data.conversation_id === conversationId && data.project_id === projectId && typeof data.source === 'string');
+}
+
+async function getProjectContext(conversationId) {
+  validID(conversationId, CONVERSATION);
+  return request(PREFIX + '/conversations/' + conversationId + '/project-context', 'GET', {}, {}, data => data.conversation_id === conversationId && typeof data.project_id === 'string');
+}
+
+async function listProjectPreferences(projectId) {
+  validProjectID(projectId);
+  return request(PREFIX + '/projects/' + projectId + '/preferences', 'GET', {}, {}, data => Array.isArray(data.items));
+}
+
+async function saveProjectPreference(projectId, key, value) {
+  validProjectID(projectId);
+  if (typeof key !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(key) || !plainObject(value) && !Array.isArray(value)) throw failure('偏好参数无效', { statusCode: 400, outcome: 'rejected' });
+  return request(PREFIX + '/projects/' + projectId + '/preferences', 'PUT', { key, value }, {}, data => data.key === key && (plainObject(data.value) || Array.isArray(data.value)));
+}
+
+async function deleteProjectPreference(projectId, key) {
+  validProjectID(projectId);
+  if (typeof key !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(key)) throw failure('偏好参数无效', { statusCode: 400, outcome: 'rejected' });
+  return request(PREFIX + '/projects/' + projectId + '/preferences/' + key, 'DELETE', {}, {}, data => data.deleted === true);
 }
 
 async function getAttachment(attachmentId) {
@@ -517,5 +571,5 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { listMaterialVersions, getMaterialVersion, saveMaterialVersion, getMaterialVersionPDF, previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { listMaterialVersions, getMaterialVersion, saveMaterialVersion, getMaterialVersionPDF, previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
 export {};

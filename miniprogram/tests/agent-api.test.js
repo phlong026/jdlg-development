@@ -143,6 +143,8 @@ test('Agent create distinguishes known rejections from unresolved responses with
 test('Agent snapshot and conversation detail keep complete DTOs and decimal event ids', async () => {
   const h = harness();
   const run = h.api.getRun(RUN);
+  assert.ok(h.calls[0].url.endsWith('/runs/' + RUN + '?view_version=2'));
+  assert.equal(h.calls[0].header.signature_path, '/api/v1/miniprogram/agent/runs/' + RUN + '?view_version=2');
   success(h.calls[0], snapshot());
   assert.equal((await run).last_event_id, '9007199254740993');
   const detail = h.api.getConversation(CONV, { cursor: 'opaque' });
@@ -248,6 +250,35 @@ test('Agent upload failures clean private files and native exceptions stay priva
     assert.equal(h.files.size, 0); assert.equal(h.directories.size, 0);
     if (kind === 'server') assert.equal(h.gates.length, 1);
   }
+});
+
+test('single-task notification registration signs the owned task and rejects a mismatched receipt', async () => {
+  const { api, calls } = harness();
+  const template = 'task_notice_template_123456789';
+  const config = api.getNotificationSettings(RUN);
+  assert.ok(calls[0].url.endsWith('/agent/notification-settings?task_no=' + RUN));
+  success(calls[0], { enabled: true, template_id: template, subscribed: false });
+  assert.equal((await config).template_id, template);
+  const post = api.subscribeRun(RUN, template);
+  assert.ok(calls[1].url.endsWith('/agent/runs/' + RUN + '/subscribe'));
+  assert.equal(calls[1].method, 'POST');
+  assert.equal(calls[1].header.signature_body, JSON.stringify({ template_id: template }));
+  success(calls[1], { task_no: 'run_' + '2'.repeat(32), subscribed: true });
+  await assert.rejects(post, { code: 'AGENT_INVALID_RESPONSE' });
+  await assert.rejects(api.subscribeRun(RUN, ''));
+  await assert.rejects(api.getNotificationSettings('bad'));
+  assert.equal(calls.length, 2);
+});
+
+test('notification settings fail closed and consent cannot cross a login change', async () => {
+  const { api, calls, changeToken } = harness();
+  const config = api.getNotificationSettings();
+  success(calls[0], { enabled: true, template_id: '', subscribed: false });
+  await assert.rejects(config, { code: 'AGENT_INVALID_RESPONSE' });
+  const post = api.subscribeRun(RUN, 'task_notice_template_123456789');
+  changeToken('other-login');
+  success(calls[1], { task_no: RUN, subscribed: true });
+  await assert.rejects(post, { sessionChanged: true });
 });
 
 test('image confirmation signs the exact quote once on the same task', async () => {

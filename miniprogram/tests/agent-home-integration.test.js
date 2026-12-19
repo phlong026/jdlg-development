@@ -581,6 +581,27 @@ for (const extension of ['ts', 'js']) {
 }
 
 for (const extension of ['ts', 'js']) {
+  test(extension + ': signed recent-task lookup resumes its original run after verification without waiting for a model', async t => {
+    const h = harness({ extension, token: 'account-a' });
+    t.after(() => h.dispose());
+    h.holdModels(); await h.mount();
+    const [request] = h.requests('GET', '/conversations?limit=8');
+    assert.equal(request.options.header.token, 'account-a');
+    const item = { conversation_id: identifier('conv', 88), last_run_task_no: identifier('run', 89),
+      title: 'PRIVATE_CUSTOMER_NAME', last_run_status: 'completed', task_state: 'waiting', design_completed: 5, design_total: 27 };
+    h.reply(request, { items: [item], has_more: false, next_cursor: '' }); await drain();
+    assert.equal(h.page.data.assistantRecentTask.status_label, '待确认');
+    assert.doesNotMatch(JSON.stringify(h.page.data), /PRIVATE_CUSTOMER_NAME/);
+    assert.equal(h.calls.gates.length, 0);
+    void h.page.onAssistantResumeTask(); void h.page.onAssistantResumeTask(); await drain();
+    assert.equal(h.calls.navigation.length, 1);
+    assert.equal(h.calls.navigation[0].options.url, '/pages/agentdetail/agentdetail?conversation_id=' + item.conversation_id + '&task_no=' + item.last_run_task_no);
+    assert.equal(h.createRequests().length, 0);
+    assert.equal(h.requests('GET', '/conversations?limit=8').length, 1);
+  });
+}
+
+for (const extension of ['ts', 'js']) {
   test(extension + ': select PDF page 2 explicitly, then submit exactly one image and no PDF', async () => {
     const h = harness({ extension, token: 'account-a' }); await h.mount();
     await h.pick([h.addFile('原始图纸.pdf')]); const original = h.uploadSuccess(); await drain();

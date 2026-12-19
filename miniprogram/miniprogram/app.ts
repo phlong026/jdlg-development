@@ -62,7 +62,7 @@ App<IAppOption>({
   },
 
   onLaunch(options: any) {
-    try { void require('./utils/agent-preview-files').sweep(); } catch (_) {}
+    try { void require('./utils/agent-preview-files').sweep(); } catch (_) { console.warn('资料预览清理暂不可用'); }
     // 展示本地存储能力
     const logs = wx.getStorageSync('logs') || []
     logs.unshift(Date.now())

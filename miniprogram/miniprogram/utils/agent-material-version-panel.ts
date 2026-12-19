@@ -259,5 +259,4 @@ function materialVersionPanel(api, previewFiles, modal, enabled = STAGE_HISTORY)
   };
 }
 module.exports={materialVersionPanel,initial};
-
 export {};
