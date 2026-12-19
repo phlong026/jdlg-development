@@ -15,6 +15,7 @@ import (
 // DesignTarget identifies one deliverable independently of model call IDs and
 // the display name. The quoted page and room geometry stay fixed across turns.
 type DesignTarget struct {
+	RepairBox   *model.AgentImageRegion   `json:"-"`
 	ID          string                    `json:"id"`
 	Kind        string                    `json:"kind"`
 	Label       string                    `json:"label"`
@@ -100,6 +101,7 @@ type designQuote struct {
 	ApprovedRun int64  `json:"approved_run,omitempty"`
 }
 type designGoal struct {
+	Spatial          *spatialState                        `json:"spatial_review,omitempty"`
 	Version          int64                                `json:"design_version"`
 	LastRun          int64                                `json:"last_run,omitempty"`
 	Intent           model.AgentIntentPlan                `json:"intent"`

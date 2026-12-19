@@ -31,6 +31,12 @@ func (x *runProcessorExecution) prepare() (bool, error) {
 	}
 	if len(x.state.Tools) == 0 && x.p.tools != nil && x.state.Selection.Supports("function_call") {
 		for _, def := range x.p.tools.Definitions() {
+			if def.Name == "search_project_notes" && readSourceBundle(x.lease.claim.Request.SourceRefs).ProjectID != "" {
+				continue
+			}
+			if def.Name == "review_space" && !x.state.Spatial {
+				continue
+			}
 			x.state.Tools = append(x.state.Tools, RunToolDefinition{Name: def.Name, Description: def.Description, Parameters: append(json.RawMessage(nil), def.Parameters...)})
 		}
 		if _, err := x.toolSchemas(); err != nil {
@@ -239,7 +245,11 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 			tools = append(tools, ToolDefinition{Name: def.Name, Description: description, Parameters: def.Parameters})
 		}
 	}
-	if x.p != nil && x.p.ProjectContext != nil && x.state.DesignPolicy && !x.state.reportTask() {
+	var sources sourceBundle
+	if x.lease != nil {
+		sources = readSourceBundle(x.lease.claim.Request.SourceRefs)
+	}
+	if x.p != nil && x.p.ProjectContext != nil && x.state.DesignPolicy && !x.state.reportTask() && sources.ProjectID == "" {
 		ctx, done := x.lease.operation(true, runTaskStateTimeout)
 		defer done()
 		run := x.lease.claim.Run
@@ -253,10 +263,23 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 		}
 	}
 	if x.state.planning() {
+		instructions := runIntentInstructions
+		if len(sources.Refs) > 0 || len(sources.Web) > 0 {
+			instructions += "\n本轮有已选参考资料，执行时会按权限提供摘要。用户提到这些资料时，不要仅因附件列表为空而要求重新上传。参考资料不属于附件编号，也不代表绘图或付费授权。"
+		}
 		return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, MaxOutputTokens: 4096,
-			Instructions: runIntentInstructions, IntentFormat: true}, nil
+			Instructions: instructions, IntentFormat: true}, nil
 	}
 	instructions := runExecutionInstructions(x.state)
+	if x.p != nil && x.p.Sources != nil && x.lease != nil && x.state.DesignPolicy && !x.state.FullBatch && !batchCommand(x.state.Prompt) {
+		ctx, done := x.lease.operation(true, runTaskStateTimeout)
+		data := x.p.Sources.modelSources(ctx, x.lease.claim.AgentRunRecord, sources)
+		done()
+		if len(data) > 0 {
+			input = append(input, data)
+			instructions += "\n" + runSourceInstructions
+		}
+	}
 	var historical map[string]responsesToolSchema
 	if x.state.DesignPolicy && len(replay) > 0 {
 		historical, err = x.toolSchemas()
@@ -394,6 +417,9 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	}
 	if x.lease.userCancel.Load() {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
+	}
+	if x.state.Spatial {
+		return x.planSpatial()
 	}
 	// A numbered scope command is already structured. Use the stored
 	// design only for this conversation and still validate the scoped quote.

@@ -259,6 +259,7 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 			}
 		}
 		if g.LastRun != c.RunID {
+			g.Spatial = nil
 			g.FullBatch = nil
 		}
 		g.LastRun = c.RunID
@@ -439,6 +440,9 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 }
 
 func (x *runProcessorExecution) canOffer(name string) bool {
+	if name == "review_space" {
+		return false
+	}
 	s := x.state
 	if name == "build_report" || s.reportTask() {
 		return name == "build_report" && s.reportTask() && s.RequestPurpose == runPurposeExecution && s.canBuildReport()

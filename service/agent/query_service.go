@@ -25,11 +25,13 @@ type DocumentStore interface {
 }
 
 type QueryService struct {
-	repo        QueryRepository
-	attachments QueryPreviewSigner
-	artifacts   QueryPreviewSigner
-	steps       StepNamer
-	documents   DocumentStore
+	Sources      *RunSourceService
+	spatialPrice spatialPrice
+	repo         QueryRepository
+	attachments  QueryPreviewSigner
+	artifacts    QueryPreviewSigner
+	steps        StepNamer
+	documents    DocumentStore
 }
 
 // steps names tool steps; history stays readable without it except for runs
@@ -432,13 +434,19 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 		}
 		result.Steps = append(result.Steps, value)
 	}
+	s.addSourceViews(ctx, record, &result)
 	sort.SliceStable(result.Steps, func(i, j int) bool { return result.Steps[i].StepOrder < result.Steps[j].StepOrder })
+	spatialImages := spatialArtifactVisibility(record.DesignGoal, record.Run.ID)
+	spatialToken, _, _ := parseSpatial(result.UserMessage.ContentText)
 	seenArtifacts := map[string]bool{}
 	for _, artifact := range record.Artifacts {
 		if artifact.TaskNo != no || seenArtifacts[artifact.Record.Artifact.ArtifactNo] {
 			return RunSnapshotView{}, ErrQueryUnavailable
 		}
 		seenArtifacts[artifact.Record.Artifact.ArtifactNo] = true
+		if !spatialImages.permits(artifact, spatialToken != "") {
+			continue
+		}
 		value, err := s.artifact(ctx, userID, record.Run.ConversationID, record.Run.ID, artifact)
 		if err != nil {
 			return RunSnapshotView{}, err
@@ -491,7 +499,7 @@ func (s *QueryService) conversationView(ctx context.Context, userID int64, item 
 		LastMessageAt:            item.LastMessageAt, CreatedAt: item.CreatedAt}
 	result.TaskSummary = SummarizeTask(item.LastRunID, item.LastRunStatus, item.LastError, item.DesignGoal)
 	result.HasDeliverable = item.HasDocument || result.DesignCompleted > 0
-	if item.CoverArtifact != nil {
+	if item.CoverArtifact != nil && spatialArtifactVisibility(item.DesignGoal, 0).permits(*item.CoverArtifact, false) {
 		value, err := s.artifact(ctx, userID, item.ID, 0, *item.CoverArtifact)
 		if err != nil {
 			return result, err
@@ -584,6 +592,7 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 		runs[run.TaskNo] = run
 		result.Runs = append(result.Runs, value)
 	}
+	spatialRuns := map[string]bool{}
 	messageRoles := map[string]bool{}
 	sequences := map[uint64]bool{}
 	for _, message := range record.Messages {
@@ -597,6 +606,10 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 		if err != nil {
 			return ConversationDetailView{}, err
 		}
+		if value.Role == "user" {
+			token, _, _ := parseSpatial(value.ContentText)
+			spatialRuns[message.TaskNo] = token != ""
+		}
 		result.Messages = append(result.Messages, value)
 	}
 	for no := range runs {
@@ -606,6 +619,7 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 	}
 	seenArtifacts := map[string]bool{}
 	counts := map[string]int{}
+	spatialImages := spatialArtifactVisibility(record.Conversation.DesignGoal, 0)
 	for _, artifact := range record.Artifacts {
 		counts[artifact.TaskNo]++
 		id := artifact.Record.Artifact.ArtifactNo
@@ -613,6 +627,9 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 			return ConversationDetailView{}, ErrQueryUnavailable
 		}
 		seenArtifacts[id] = true
+		if !spatialImages.permits(artifact, spatialRuns[artifact.TaskNo]) {
+			continue
+		}
 		value, err := s.artifact(ctx, userID, record.Conversation.ID, runs[artifact.TaskNo].ID, artifact)
 		if err != nil {
 			return ConversationDetailView{}, err
@@ -626,6 +643,9 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 // queryStepSummary keeps one step's tool outcome bounded and single-line so a
 // detail row stays cheap to render on a phone.
 func queryStepSummary(raw string) string {
+	if strings.HasPrefix(raw, sourceSummaryPrefix) {
+		return ""
+	}
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		return ""

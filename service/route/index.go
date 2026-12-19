@@ -303,7 +303,13 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 						buildTool.ImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
 							return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).Read(ctx, userID, conversationID, artifactID)
 						}
+						if err := agentTools.Register(agent.NewSpatialReviewTool(buildTool.ImageSource), agent.SpatialReviewToolSpec()); err != nil {
+							log.Printf("[甲第助手] 空间核验工具注册失败 %v", err)
+						} else {
+							enabledTools["review_space"] = true
+						}
 						buildTool.FindPublished = agentDocuments.FindByRun
+						buildTool.FindParent = agentDocuments.GetOwned
 						buildTool.Publish = publisher.Publish
 						if err := agentTools.Register(buildTool, agent.BuildDocumentToolSpec()); err != nil {
 							log.Printf("[甲第助手] 汇编文档工具注册失败: %v", err)
@@ -324,7 +330,9 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		projectResolver := newAgentProjectBindingResolver(trackingService, userDBModel)
 		projectContexts := agent.NewProjectContextService(model.NewAgentProjectContextModel(userDBModel.DB))
 		projectContexts.SetProjectResolver(projectResolver)
+		runSources := agent.NewRunSourceService()
 		if enabledTools["search_templates"] {
+			runSources.Templates = templateModel
 			if err := agentTools.Register(agent.NewSearchTemplatesTool(templateModel), agent.SearchTemplatesToolSpec()); err != nil {
 				log.Printf("[甲第助手] 模板搜索工具注册失败: %v", err)
 			}
@@ -334,9 +342,16 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				log.Printf("[甲第助手] 项目笔记工具注册失败: %v", err)
 			}
 			registerAgentProjectRoutes(miniprogramAI.Group("/agent"), projectContexts, projectResolver)
+			runSources.Projects = projectContexts
+			registerAgentPersonalRoutes(miniprogramAI.Group("/agent"), projectContexts)
 		}
-		agentTools.Enable(agent.EnabledToolNames(enabledTools)...)
+		enabledNames := agent.EnabledToolNames(enabledTools)
+		if enabledTools["review_space"] {
+			enabledNames = append(enabledNames, "review_space")
+		}
+		agentTools.Enable(enabledNames...)
 		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
+		agentRunService.Sources = runSources
 		if enabledTools["search_project_notes"] {
 			agentRunService.SetProjectResolver(projectResolver)
 		}
@@ -347,6 +362,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentQueryRepo := model.NewAgentQueryModel(userDBModel.DB)
 		agentArtifactStorage := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
 		agentQueries := agent.NewQueryService(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage, agentTools)
+		agentQueries.Sources = runSources
 		agentQueries.SetDocuments(agentDocuments)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
 		materialCheck := agent.NewMaterialChecker(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage)
@@ -355,6 +371,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		registerConfiguredMaterialPreview(miniprogramAI.Group("/agent"), materialCheck, materialLimit, userDBModel)
 		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentAttachmentStorage)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
+		agentWorker.Sources = runSources
 		if enabledTools["search_project_notes"] {
 			agentWorker.ProjectContext = projectContexts.ModelContext
 		}
@@ -363,6 +380,10 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 			var unit int64
 			err := userDBModel.DB.QueryRowContext(ctx, "SELECT stones FROM ai_pricing WHERE scene=?", scene).Scan(&unit)
 			return unit, err
+		}
+		if enabledTools["review_space"] {
+			agentRunService.SetSpatialPrice(agentWorker.DesignPrice)
+			agentQueries.SetSpatialPrice(agentWorker.DesignPrice)
 		}
 		agentWorker.Assets = agentInternalAssets
 		stopAgentRuns = startAgentRunProcessor(reportContext, userDBModel.DB, agentWorker, agentCipher)

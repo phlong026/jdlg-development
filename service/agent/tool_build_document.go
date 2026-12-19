@@ -102,6 +102,7 @@ type BuildDocumentTool struct {
 	// assets are read or ReportLab is invoked. It makes a lost tool response a
 	// read-only replay even though PDF bytes can contain varying metadata.
 	FindPublished func(context.Context, int64, int64, int64) (*model.AgentDocument, error)
+	FindParent    func(context.Context, int64, int64, string) (*model.AgentDocument, error)
 	// Images and AssetRoot let the renderer see produced result images. Both
 	// are optional only for documents whose snapshot has no selected image.
 	Images DocumentImageReader
@@ -410,6 +411,24 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	state, err := in.Tasks.Load(ctx, run.UserID, run.ConversationID)
 	if err != nil {
 		return ToolOutcome{}, err
+	}
+	if in.SpatialParent != "" {
+		if t.FindParent != nil {
+			parent, err := t.FindParent(ctx, run.UserID, run.ConversationID, in.SpatialParent)
+			if err != nil || parent == nil || parent.DocumentNo != in.SpatialParent || parent.Title == "" {
+				return buildDocumentFailure("document_unavailable"), nil
+			}
+			args.title = parent.Title
+		}
+		g, err := loadDesignGoal(state)
+		if err != nil || g.LastRun != run.ID || g.Document != in.SpatialParent || g.applySpatialCandidates() != nil {
+			return buildDocumentFailure("document_unavailable"), nil
+		}
+		copyState := *state
+		if err := g.store(&copyState); err != nil {
+			return ToolOutcome{}, err
+		}
+		state = &copyState
 	}
 	var managedImages int
 	if in.DraftGoalVersion != 0 {

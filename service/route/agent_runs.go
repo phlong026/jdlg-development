@@ -27,7 +27,7 @@ func agentDirectImageRelease(c *gin.Context, appID string, input agent.CreateRun
 	const release = model.AgentDirectImageRelease125
 	const referer = "https://servicewechat.com/" + release + "/page-frame.html"
 	r := c.Request
-	if c.GetString("session_id") == "" || input.ProjectID != "" || r.URL.RawQuery != "" || r.URL.ForceQuery ||
+	if c.GetString("session_id") == "" || input.ProjectID != "" || input.HasSources() || r.URL.RawQuery != "" || r.URL.ForceQuery ||
 		len(r.Header.Values("Referer")) != 1 || r.Referer() != referer ||
 		len(r.Header.Values("User-Agent")) != 1 || !strings.Contains(r.UserAgent(), "MicroMessenger/") ||
 		!strings.HasPrefix(release, appID+"/") {

@@ -86,7 +86,7 @@ func (s *ProjectContextService) SetProjectResolver(resolve ProjectAccessResolver
 }
 
 func (s *ProjectContextService) requireCurrentProject(ctx context.Context, userID int64, projectID string) (ProjectBindingInput, error) {
-	if s == nil || s.Resolver == nil {
+	if s == nil || s.Resolver == nil || strings.EqualFold(strings.TrimSpace(projectID), personalScope) {
 		return ProjectBindingInput{}, model.ErrAgentRunInvalid
 	}
 	return s.Resolver(ctx, userID, projectID)

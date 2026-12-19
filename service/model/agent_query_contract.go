@@ -44,9 +44,12 @@ type AgentQueryStep struct {
 }
 
 type AgentQueryArtifact struct {
-	Record             AgentArtifactRecord
-	TaskNo             string
-	DownloadImageIndex int // position among the child's complete images, not its original slot
+	// Internal only. Never expose the review command or a parent's key.
+	SpatialCommand      string `json:"-"`
+	SpatialContinuation bool   `json:"-"`
+	Record              AgentArtifactRecord
+	TaskNo              string
+	DownloadImageIndex  int // position among the child's complete images, not its original slot
 }
 
 type AgentRunSnapshotRecord struct {

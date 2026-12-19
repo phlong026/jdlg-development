@@ -66,12 +66,16 @@ func (c *runModelCaller) JSON(ctx context.Context, call ModelJSONCall) (json.Raw
 	if err := x.saveToolModelCall(); err != nil {
 		return nil, err
 	}
+	unknown := x.state.ToolModelCall.Fact.RequestStatus == "usage_unknown"
 	if done, err := x.recordUsage(x.state.ToolModelCall.Fact); done {
 		return nil, err
 	}
 	x.state.ToolModelCall = nil
 	if err := x.saveToolModelCall(); err != nil {
 		return nil, err
+	}
+	if unknown && x.state.Spatial {
+		return nil, &ResponsesError{Code: "provider_outcome_unknown", RequestStarted: true, OutcomeUnknown: true}
 	}
 	if responseErr != nil {
 		return nil, responseErr

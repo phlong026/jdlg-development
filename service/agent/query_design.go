@@ -11,18 +11,19 @@ import (
 // QueryDesignProgress counts only image deliveries. A proposal PDF is a
 // separate deliverable and an unavailable preview is not a failed drawing.
 type QueryDesignProgress struct {
-	BatchToken         string            `json:"batch_token,omitempty"`
-	FullBatchToken     string            `json:"full_batch_token,omitempty"`
-	FullBatchCount     int               `json:"full_batch_count,omitempty"`
-	FullBatchMaxStones int64             `json:"full_batch_max_stones"`
-	FullBatchActive    bool              `json:"full_batch_active,omitempty"`
-	FullBatchPaused    bool              `json:"full_batch_paused,omitempty"`
-	PDFState           string            `json:"pdf_state,omitempty"`
-	UnitStones         int64             `json:"unit_stones"`
-	Items              []QueryDesignItem `json:"items"`
-	Completed          int               `json:"completed"`
-	Total              int               `json:"total"`
-	Plans              map[string]string `json:"plans,omitempty"`
+	SpatialReview      *QuerySpatialReview `json:"spatial_review,omitempty"`
+	BatchToken         string              `json:"batch_token,omitempty"`
+	FullBatchToken     string              `json:"full_batch_token,omitempty"`
+	FullBatchCount     int                 `json:"full_batch_count,omitempty"`
+	FullBatchMaxStones int64               `json:"full_batch_max_stones"`
+	FullBatchActive    bool                `json:"full_batch_active,omitempty"`
+	FullBatchPaused    bool                `json:"full_batch_paused,omitempty"`
+	PDFState           string              `json:"pdf_state,omitempty"`
+	UnitStones         int64               `json:"unit_stones"`
+	Items              []QueryDesignItem   `json:"items"`
+	Completed          int                 `json:"completed"`
+	Total              int                 `json:"total"`
+	Plans              map[string]string   `json:"plans,omitempty"`
 }
 
 type QueryDesignItem struct {
@@ -140,6 +141,7 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 			p.PDFState = "generated"
 		}
 	}
+	p.SpatialReview = s.spatialView(ctx, record, &g, p)
 	p.Plans = s.planPreviewURLs(ctx, record, &g, p)
 	return p
 }

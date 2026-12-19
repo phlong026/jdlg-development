@@ -26,8 +26,7 @@ func (x *runProcessorExecution) sameBatchModel(ctx context.Context) bool {
 // Neither model output nor a replayed "continue" message carries authority.
 // An interrupted/rejected admission leaves the last receipt available.
 func (x *runProcessorExecution) nextFullBatch(g designGoal, goalJSON []byte, sections int) (*model.AgentNextBatch, error) {
-	s, parent := x.state, x.lease.claim.AgentRunRecord
-	p := parent.Run
+	s, p := x.state, x.lease.claim.Run
 	if !s.FullBatch || s.DesignDraft || s.RevisionTarget != "" || s.ToolFailures != 0 || s.DesignVersion != g.Version ||
 		p.CancelRequested || x.lease.userCancel.Load() || g.Document != "" || !g.validFullBatch(p.ID) || g.incompleteBatch(p.ID) || g.Attempts != len(g.BatchTargets) {
 		return nil, nil
@@ -43,6 +42,12 @@ func (x *runProcessorExecution) nextFullBatch(g designGoal, goalJSON []byte, sec
 		}
 		prompt = autoBookletPrompt
 	}
+	return x.continueBatch(g, goalJSON, prompt, offset, sections)
+}
+
+func (x *runProcessorExecution) continueBatch(g designGoal, goalJSON []byte, prompt string, offset, sections int) (*model.AgentNextBatch, error) {
+	s, parent := x.state, x.lease.claim.AgentRunRecord
+	p := parent.Run
 	uid, err := uuid.NewRandom()
 	if err != nil {
 		return nil, err
@@ -56,10 +61,20 @@ func (x *runProcessorExecution) nextFullBatch(g designGoal, goalJSON []byte, sec
 	spec.PrepareDesignBatch = func(previous, id int64, raw []byte) ([]byte, *model.AgentIntentRecord, error) {
 		// Both values originate from the same goal_json column, second read FOR UPDATE.
 		var locked designGoal
-		if previous != p.ID || id <= previous || !bytes.Equal(goalJSON, raw) || json.Unmarshal(raw, &locked) != nil || !locked.validFullBatch(previous) {
+		if previous != p.ID || id <= previous || !bytes.Equal(goalJSON, raw) || json.Unmarshal(raw, &locked) != nil {
 			return nil, nil, model.ErrAgentRunConflict
 		}
-		locked.startFullBatch(id, offset, sections)
+		if s.Spatial {
+			if locked.Spatial == nil || locked.LastRun != previous || locked.Version != s.DesignVersion || locked.Spatial.Status == "completed" || locked.Spatial.Status == "needs_review" {
+				return nil, nil, model.ErrAgentRunConflict
+			}
+			locked.LastRun, locked.BatchRun, locked.Quote.ApprovedRun = id, id, id
+		} else {
+			if !locked.validFullBatch(previous) {
+				return nil, nil, model.ErrAgentRunConflict
+			}
+			locked.startFullBatch(id, offset, sections)
+		}
 		data, intent, err := locked.mobileBatchRecord()
 		approved = intent
 		return data, intent, err
@@ -72,7 +87,7 @@ func (x *runProcessorExecution) nextFullBatch(g designGoal, goalJSON []byte, sec
 		}
 		// Carry the original compact history, not the previous model's raw tool
 		// replies. Current deliverables and required chapters come from agent_tasks.
-		state := &RunExecutionContext{Version: 2, DesignPolicy: true, FullBatch: true, DesignVersion: g.Version, PreviousRunID: p.ID,
+		state := &RunExecutionContext{Version: 2, DesignPolicy: true, Spatial: s.Spatial, FullBatch: s.FullBatch, DesignVersion: g.Version, PreviousRunID: p.ID,
 			RequestPurpose: runPurposeExecution, Phase: RunPhaseReady, Selection: s.Selection, Prompt: prompt, Intent: approved, Tools: s.Tools, History: s.History, SummaryJSON: s.SummaryJSON}
 		if err := validateRunInitialInputBudget(state); err != nil {
 			return "", model.ErrAgentRunConflict

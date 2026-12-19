@@ -16,6 +16,7 @@ import (
 // RunProcessor owns no in-memory job truth. Configure its optional timing fields
 // before Run starts; every execution is fenced by a fresh repository claim.
 type RunProcessor struct {
+	Sources *RunSourceService
 	repo    model.AgentRunRepository
 	catalog RunModelCatalog
 	files   RunFileReader

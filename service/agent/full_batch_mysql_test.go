@@ -33,6 +33,12 @@ func fullBatchTestImage(t *testing.T, ctx context.Context, store *model.AIDrawSt
 	if _, err = store.BeginDispatch(ctx, in.ChildTaskNo); err != nil {
 		t.Fatal(err)
 	}
+	if in.SpatialParent != "" || in.DesignTarget != nil && in.DesignTarget.RepairBox != nil {
+		plan, err := model.NewAgentDrawReferenceModel(store.DB).OwnedPlan(ctx, in.Claim.Run.UserID, in.ChildTaskNo)
+		if err != nil || plan.SourceArtifactID != in.DesignTarget.Previous || len(plan.InternalReferences) != 1 || plan.InternalReferences[0] != in.DesignTarget.Reference {
+			t.Fatalf("dispatch must resolve only the current approved image and original plan: %v", err)
+		}
+	}
 	settlement := model.AIDrawSettlement{TaskNo: in.ChildTaskNo, Status: status}
 	if status == "success" {
 		folder := fmt.Sprintf("ai_assets/agent/results/1/%s/%s/", in.ChildTaskNo, in.ExecutionID[5:37])

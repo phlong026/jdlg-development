@@ -252,7 +252,14 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	}
 	ctx, stop := x.lease.operation(!invocation.CancelRequested, timeout)
 	var outcome ToolOutcome
-	if x.state.DesignVersion != 0 {
+	replaySpatial := false
+	if x.state.Spatial {
+		replaySpatial, err = x.bindSpatial(ctx, &invocation)
+		if err == nil && !replaySpatial && call.Name == "review_space" && !first && x.state.RequestSeq > x.state.Pending.UsageRecord.RequestSeq {
+			stop()
+			return true, x.toolTerminal(model.AgentRunStatusFailed, "provider_outcome_unknown", x.toolStep("failed"), runToolEvent("tool.completed", x.toolStep("failed")))
+		}
+	} else if x.state.DesignVersion != 0 {
 		if call.Name == "generate_image" {
 			invocation.DesignTarget, err = x.claimDesignTarget(ctx, &invocation)
 		} else {
@@ -266,10 +273,12 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		}
 	}
 	replayDocument := err == nil && !first && call.Name == "build_document" && x.design != nil && x.design.Document != "" && x.design.DocumentCall == invocation.ExecutionID
-	if err == nil && x.state.DesignPolicy && !replayDocument && !x.canOffer(call.Name) && !(call.Name == "generate_image" && invocation.DesignTarget != nil) {
+	if err == nil && x.state.DesignPolicy && !x.state.Spatial && !replayDocument && !x.canOffer(call.Name) && !(call.Name == "generate_image" && invocation.DesignTarget != nil) {
 		err = errDesignNotAllowed
 	}
-	if err == nil {
+	if replaySpatial {
+		outcome.Status = "completed"
+	} else if err == nil {
 		outcome, err = x.p.tools.Advance(ctx, invocation)
 	}
 	if errors.Is(err, errDesignPrice) {
@@ -278,7 +287,14 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if errors.Is(err, errDesignNotAllowed) {
 		outcome, err = ToolOutcome{Status: "failed", ErrorCode: "image_arguments_invalid"}, nil
 	}
-	if err == nil && x.state.DesignVersion != 0 {
+	if err == nil && x.state.Spatial {
+		if !replaySpatial {
+			err = x.settleSpatial(ctx, invocation, outcome)
+		}
+		if errors.Is(err, errDesignNotAllowed) {
+			err = ErrImageToolInvalid
+		}
+	} else if err == nil && x.state.DesignVersion != 0 {
 		err = x.settleDesign(ctx, invocation, outcome)
 	}
 	stop()
@@ -354,6 +370,10 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		// Only our fixed business codes may become public. Upstream/runtime
 		// messages are never copied into a Run or persisted event.
 		switch outcome.ErrorCode {
+		case "provider_outcome_unknown":
+			if x.state.Spatial {
+				failure = outcome.ErrorCode
+			}
 		case "image_confirmation_expired", "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "drawing_price_changed", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
 			failure = outcome.ErrorCode
 		}
@@ -365,11 +385,19 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	step = x.toolStep(stepStatus)
 	event := runToolEvent("tool.completed", step)
 	if x.lease.userCancel.Load() {
-		return true, x.toolTerminal(model.AgentRunStatusCancelled, "user_cancelled", step, event)
+		code := "user_cancelled"
+		if failure == "provider_outcome_unknown" {
+			code = failure
+		}
+		return true, x.toolTerminal(model.AgentRunStatusCancelled, code, step, event)
 	}
-	if x.state.FullBatch && failure != "" {
+	if (x.state.FullBatch || x.state.Spatial) && failure != "" {
 		step.ErrorCode, step.ErrorMessage = failure, runProcessorMessage(failure)
 		return true, x.toolTerminal(model.AgentRunStatusFailed, failure, step, event)
+	}
+	if x.state.Spatial {
+		x.state.Phase, x.state.Pending, x.state.ToolIndex = RunPhaseModelReady, nil, 0
+		return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusWaitingTool, Stage: model.AgentRunStagePlanNext, Step: step, Events: []model.AgentEventInput{event}}, true)
 	}
 	if x.state.reportTask() {
 		if failure == "" {
@@ -386,6 +414,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	var output json.RawMessage
 	if failure == "" {
 		x.state.ToolFailures = 0
+		recordSearchSources(step, outcome.Output)
 		if call.Name == "search_project_notes" {
 			outcome.Output, err = projectSearchReceipt(outcome.Output)
 		}

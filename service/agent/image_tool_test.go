@@ -392,6 +392,54 @@ func TestAgentImageToolCancellationAndImmutableMismatch(t *testing.T) {
 	}
 }
 
+func TestAgentImageToolStopsUncertainSpatialRepairOnly(t *testing.T) {
+	for _, mode := range []string{"ordinary", "room", "patch"} {
+		t.Run(mode, func(t *testing.T) {
+			in := imageToolTestInvocation()
+			ref := imageToolInternalRef(7, 3, 11)
+			in.SourceArtifactID, in.Assets = "art_"+repeatHex('c'), ownedAssetsFake{}
+			in.DesignTarget = &DesignTarget{ID: "D1P1R1", Kind: "room_render", Label: "一层·卧室", Previous: in.SourceArtifactID, Reference: ref, UnitStones: 5,
+				Box: analyzePlanBox{X: 5, Y: 10, Width: 30, Height: 40}}
+			if mode != "ordinary" {
+				in.SpatialParent = publishedDesignNo
+			}
+			if mode == "patch" {
+				in.DesignTarget.RepairBox = &model.AgentImageRegion{X: 10, Y: 10, Width: 20, Height: 20}
+			}
+			var args map[string]any
+			if err := json.Unmarshal([]byte(imageToolTestArgs), &args); err != nil {
+				t.Fatal(err)
+			}
+			args["step_name"], args["purpose"], args["generation_mode"] = "D1P1R1", "room_render", "image_to_image"
+			args["source_artifact_id"], args["internal_references"] = in.SourceArtifactID, []any{ref}
+			in.Call.Arguments, _ = json.Marshal(args)
+			draw, artifacts := &imageToolDrawFake{status: "processing"}, &imageToolArtifactFake{}
+			runtime := NewImageToolRuntime(draw, artifacts)
+			started, err := runtime.Advance(context.Background(), in)
+			if err != nil || started.Status != "pending" || draw.child == nil {
+				t.Fatal("admission", err)
+			}
+			in.ChildTaskNo = started.ChildTaskNo
+			draw.child.DispatchState = "request_sent"
+			if out, err := runtime.Advance(context.Background(), in); err != nil || out.Status != "pending" {
+				t.Fatal("live request was interrupted", err)
+			}
+			draw.child.DispatchState = "uncertain"
+			out, err := runtime.Advance(context.Background(), in)
+			if err != nil || out.ChildTaskNo != in.ChildTaskNo || draw.newTasks != 1 || draw.cancelCalls != 0 || draw.child.RefundedStones != 0 || artifacts.calls != 0 {
+				t.Fatalf("lost or modified unreconciled child: %+v %v", out, err)
+			}
+			if mode == "ordinary" {
+				if out.Status != "pending" {
+					t.Fatal("ordinary edit status changed")
+				}
+			} else if out.Status != "failed" || out.ErrorCode != "provider_outcome_unknown" || out.ErrorMessage == "" {
+				t.Fatalf("must stop instead of polling or redrawing: %+v", out)
+			}
+		})
+	}
+}
+
 func TestAgentImageArtifactDescriptionBoundedUTF8(t *testing.T) {
 	value := imageArtifactDescription(strings.Repeat("设计需求", 2000))
 	if len(value) > 2048 || !utf8.ValidString(value) || !strings.HasSuffix(value, "…") {
