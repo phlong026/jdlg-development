@@ -332,6 +332,7 @@ def render(data, out_path, font_dir, asset_root, pdftoppm=None):
                 continue
             try:
                 verify_file(candidate, book)
+                verify_pixels(candidate, book, pdftoppm)
             except (ValueError, PdfReadError):
                 # Rebuild once from the immutable input. Never infer missing text,
                 # publish a partial file or loop on a corrupt input.
@@ -339,7 +340,6 @@ def render(data, out_path, font_dir, asset_root, pdftoppm=None):
                     raise
                 repairs.add("rebuild")
                 continue
-            verify_pixels(candidate, book.sheets, pdftoppm)
             digest = hashlib.sha256()
             with candidate.open("rb") as handle:
                 for chunk in iter(lambda: handle.read(1024 * 1024), b""):
