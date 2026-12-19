@@ -1,0 +1,526 @@
+package agent
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image/png"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"service/component"
+	"service/model"
+)
+
+// Opt-in because the original PDF, images and approved text must stay outside
+// source control. The private fixture has manifest.json, input.pdf and a PNG
+// named after each quoted target ID. Keys in Sections are the quoted titles.
+type fullBatchReplay struct {
+	Prompt   string
+	Pages    map[int]analyzePlanResult
+	Targets  []struct{ ID, Label, SHA256 string }
+	Sections map[string]string
+}
+
+// Use local Poppler on the uploaded PDF, not a stored plan snapshot. The
+// recognition responses do not depend on a PDF text layer or a live model.
+type replayPlanPages struct {
+	readDocumentFake
+	dir string
+}
+
+func (p *replayPlanPages) PageSizes(ctx context.Context, pdf []byte) ([]component.PDFPageSize, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	prefix := filepath.Join(p.dir, "page")
+	cmd := exec.CommandContext(ctx, "pdftoppm", "-l", "6", "-scale-to", "1024", "-png", "-", prefix)
+	cmd.Stdin = bytes.NewReader(pdf)
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	files, err := filepath.Glob(prefix + "-*.png")
+	if err != nil || len(files) != 5 {
+		return nil, fmt.Errorf("expected 5 pages, rendered %d", len(files))
+	}
+	p.render = map[int][]byte{}
+	p.pages = nil
+	for i, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		size, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		p.pages = append(p.pages, component.PDFPageSize{Width: float64(size.Width), Height: float64(size.Height)})
+		p.render[i+1] = data
+	}
+	return p.readDocumentFake.PageSizes(ctx, pdf)
+}
+
+func (p *replayPlanPages) RenderPage(_ context.Context, _ []byte, page int, size component.PDFPageSize, _ int) ([]byte, int, int, error) {
+	p.renderN++
+	return p.render[page], int(size.Width), int(size.Height), nil
+}
+
+func TestFullBatchMySQLFourFloorReplay(t *testing.T) {
+	for _, scenario := range []string{"continuous", "resume"} {
+		t.Run(scenario, func(t *testing.T) { replayFourFloors(t, scenario) })
+	}
+}
+
+func replayFourFloors(t *testing.T, scenario string) {
+	root, out := os.Getenv("JDLG_REPLAY_FIXTURE"), os.Getenv("JDLG_REPLAY_OUTPUT")
+	if root == "" {
+		t.Skip("requires a private four-floor fixture")
+	}
+	if !filepath.IsAbs(root) || !filepath.IsAbs(out) || root == out {
+		t.Fatal("use separate absolute paths for the fixture and output")
+	}
+	out = filepath.Join(out, scenario)
+	if err := os.MkdirAll(out, 0700); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var fixture fullBatchReplay
+	if err := json.Unmarshal(read("manifest.json"), &fixture); err != nil || len(fixture.Targets) != 27 || len(fixture.Sections) != 26 || len(fixture.Pages) != 4 {
+		t.Fatal("incomplete manifest", err)
+	}
+	t.Setenv("AGENT_RUN_MAX_TOOL_CALLS", "12")
+	t.Setenv("AGENT_RUN_MAX_MODEL_REQUESTS", "16")
+	t.Setenv("AGENT_RUNS_PER_USER_DAY", "20")
+	ctx := context.Background()
+	db := runProcessorMySQLDB(t)
+	if _, err := db.Exec("ALTER TABLE users ADD status VARCHAR(20) DEFAULT 'active', ADD merge_status VARCHAR(20) DEFAULT 'normal', ADD user_type VARCHAR(20) DEFAULT 'miniprogram', ADD stones BIGINT UNSIGNED NOT NULL DEFAULT 1000"); err != nil {
+		t.Fatal(err)
+	}
+	for _, setup := range []func() error{model.NewAITaskModel(db).InitTable, model.NewOSSFileModel(db).InitTable, model.NewUserOrderModel(db).InitTable, model.NewStoneRecordModel(db).InitTable, model.NewAIPricingModel(db, nil).InitTable} {
+		if err := setup(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applyAgentMigrationFile(t, ctx, db, "agent_draw_v1_up.sql")
+	applyAgentMigrationFile(t, ctx, db, "agent_tools_v1_up.sql")
+	if _, err := db.Exec("UPDATE ai_pricing SET stones=20 WHERE scene='ai_draw_single'"); err != nil {
+		t.Fatal(err)
+	}
+	files := NewAttachmentService(model.NewAgentAttachmentModel(db), &attachmentMemoryStorage{objects: map[string][]byte{}})
+	pdf := read("input.pdf")
+	uploaded, err := files.Upload(ctx, 1, "", "私宅平面图.pdf", pdf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	split := &replayPlanPages{dir: t.TempDir()}
+	doc := NewReadDocumentTool(split)
+	doc.PDF = files.Read
+	registry, assets := NewToolRegistry(), newInternalAssetsFake()
+	reader := &proposalImageReaderFake{data: map[string][]byte{}}
+	store := model.NewAIDrawStore(db)
+	var draws, digests []string
+	failures := 0
+	images := &processorTestTool{testToolSteps: testToolSteps{defs: []ToolDefinition{ImageToolDefinition()}}, advance: func(ctx context.Context, in ToolInvocation) (ToolOutcome, error) {
+		target := in.DesignTarget
+		if target == nil || target.UnitStones != 20 || slices.Contains(draws, target.ID) || len(draws) >= 27 {
+			t.Fatal("unpriced, repeated or excess drawing")
+		}
+		want := fixture.Targets[len(draws)]
+		if target.ID != want.ID || target.Label != want.Label || target.Page == 3 || target.Reference.SHA256 != hashOf(split.render[target.Page]) {
+			t.Fatalf("wrong target or source page: %s", target.ID)
+		}
+		if scenario == "resume" && len(draws) == 13 && failures == 0 {
+			failures++
+			return fullBatchTestImage(t, ctx, store, in, reader, "failed", nil)
+		}
+		data := read(target.ID + ".png")
+		digest := hashOf(data)
+		if digest != want.SHA256 || slices.Contains(digests, digest) {
+			t.Fatalf("substituted or repeated original: %s", target.ID)
+		}
+		draws = append(draws, target.ID)
+		digests = append(digests, digest)
+		return fullBatchTestImage(t, ctx, store, in, reader, "success", data)
+	}}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs("../designproposalpdf/render.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetRoot := t.TempDir()
+	renderer, err := NewProposalPDFRenderer(ProposalPDFConfig{PythonPath: python, ScriptPath: script, AssetRoot: assetRoot, FontDir: os.Getenv("JDLG_REPLAY_FONTS")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt proposalPDFReceipt
+	renderer.runner = func(ctx context.Context, dir, python string, args ...string) ([]byte, error) {
+		data, err := runProposalCommand(ctx, dir, python, args...)
+		if err == nil {
+			err = json.Unmarshal(data, &receipt)
+		}
+		return data, err
+	}
+	capture := &draftCapture{next: renderer}
+	book := NewBuildDocumentTool(capture)
+	book.AssetRoot, book.InternalAssets, book.Images = assetRoot, assets, reader
+	docs, objects := model.NewAgentDocumentModel(db), &proposalWriterFake{}
+	pub := &ProposalPublisher{Objects: objects, Documents: docs}
+	pub.PDFToPPM, err = exec.LookPath("pdftoppm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	book.FindPublished, book.FindParent, book.Publish = docs.FindByRun, docs.GetOwned, pub.Publish
+	designTestRegister(t, registry, doc, ReadDocumentToolSpec())
+	designTestRegister(t, registry, NewAnalyzePlanTool(), AnalyzePlanToolSpec())
+	designTestRegister(t, registry, images, ImageToolSpec())
+	designTestRegister(t, registry, NewSaveSectionTool(), SaveSectionToolSpec())
+	designTestRegister(t, registry, book, BuildDocumentToolSpec())
+	registry.Enable("read_document", "analyze_plan", "generate_image", "save_section", "build_document")
+	repo := model.NewAgentRunModel(db)
+	catalog, _ := agentCatalogTestService()
+	cipher, _, _ := runCipherFixture(t)
+	worker := NewRunProcessor(repo, catalog, files, cipher, model.NewAgentUsageModel(db), registry)
+	worker.Tasks, worker.Assets = model.NewAgentTaskModel(db), assets
+	worker.DesignPrice = func(ctx context.Context, scene string) (int64, error) {
+		var price int64
+		err := db.QueryRowContext(ctx, "SELECT stones FROM ai_pricing WHERE scene=?", scene).Scan(&price)
+		return price, err
+	}
+	svc := NewRunService(repo, catalog, cipher, registry)
+	in := CreateRunInput{ClientRequestID: "replay_start", ModelCode: "design_pro", Prompt: fixture.Prompt, AttachmentIDs: []string{uploaded.AttachmentID}}
+	initial, err := svc.Create(ctx, 1, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := repo.Find(ctx, 1, initial.TaskNo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid := start.Run.ConversationID
+	load := func() *model.AgentTaskState {
+		t.Helper()
+		state, err := worker.Tasks.Load(ctx, 1, cid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	selected := []int{1, 2, 4, 5}
+	n := 0
+	worker.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
+		return runMySQLResponder(func(_ context.Context, req ResponsesRequest, _ func(string) error) (*ResponsesResult, error) {
+			n++
+			switch n {
+			case 1:
+				plan := intentTestPlan()
+				plan.Workflow, plan.Target, plan.Scope, plan.ExpectedOutput, plan.ExpectedCount, plan.PreserveStructure = "design_document", "逐层彩平和逐房间效果图方案册", "all", "pdf", nil, true
+				plan.AttachmentIDs = in.AttachmentIDs
+				return processorTestResult(n, intentTestJSON(t, plan)), nil
+			case 2:
+				return processorTestCallResult(n, "read_document", string(readDocumentArgs(t, uploaded.AttachmentID, "[1,2,3,4,5]"))), nil
+			case 3, 5, 7, 9:
+				var state struct{ Sources []readDocumentSource }
+				if json.Unmarshal(load().Plan, &state) != nil || len(state.Sources) != 1 || len(state.Sources[0].Pages) != 5 {
+					t.Fatal("missing five page split")
+				}
+				page := selected[(n-3)/2]
+				args := mustJSON(t, map[string]any{"page": page, "reference": state.Sources[0].Pages[page-1].Reference, "text_layer": []any{}})
+				return processorTestCallResult(n, "analyze_plan", string(args)), nil
+			case 4, 6, 8, 10:
+				if req.SchemaName != analyzePlanSchemaName {
+					t.Fatalf("expected plan recognition, got %q", req.SchemaName)
+				}
+				return processorTestResult(n, string(mustJSON(t, fixture.Pages[selected[(n-4)/2]]))), nil
+			default:
+				return processorTestResult(n, "请确认绘图清单和费用。"), nil
+			}
+		}), nil
+	}
+	once := func(task, status string) *model.AgentRunRecord {
+		t.Helper()
+		claimed, runErr := worker.RunOnce(ctx)
+		r, err := repo.Find(ctx, 1, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !claimed || runErr != nil || r.Run.Status != status {
+			t.Fatalf("run %d status=%s code=%s requests=%d draws=%d err=%v", r.Run.ID, r.Run.Status, r.Run.ErrorCode, n, len(draws), runErr)
+		}
+		return r
+	}
+	once(initial.TaskNo, "completed")
+	g, err := loadDesignGoal(load())
+	if err != nil || len(g.Items) != 27 || len(draws) != 0 || split.renderN != 5 || !bytes.Equal(split.pdf, pdf) || !slices.Equal(g.ExcludedPages, []int{3}) {
+		t.Fatalf("wrong quote: %v, items=%d, excluded=%v, pages=%d, requests=%d", err, len(g.Items), g.ExcludedPages, split.renderN, n)
+	}
+	token, ids, cap := g.fullBatchOffer()
+	if token == "" || len(ids) != 27 || cap != 540 {
+		t.Fatalf("full-batch offer: %d items, %d stones", len(ids), cap)
+	}
+	t.Log("verified new conversation and fresh 27-item quote")
+	// The second path also exercises the phone review endpoints. A saved
+	// review must invalidate the old scope without dispatching any job.
+	if scenario == "resume" {
+		plans := PlanReviewService{Repo: model.NewAgentQueryModel(db), Assets: assets}
+		f, err := plans.Read(ctx, 1, initial.TaskNo)
+		if err != nil || len(f.Floors) != 4 || f.Floors[1].Page != 2 || len(f.Floors[1].Rooms) != 7 {
+			t.Fatal("review page mismatch", err)
+		}
+		data, mime, err := plans.Preview(ctx, 1, initial.TaskNo, f.Floors[1].ID)
+		if err != nil || mime != "image/png" || !bytes.Equal(data, split.render[2]) {
+			t.Fatal("reviewed page was not p2", err)
+		}
+		if _, _, err = plans.Preview(ctx, 1, initial.TaskNo, "D1P3"); err == nil {
+			t.Fatal("unused alternative disclosed")
+		}
+		f.Style.Name = "新宋式"
+		f.Style.Description = "保留平面结构和风格统一"
+		if err = plans.Save(ctx, 1, initial.TaskNo, f); err != nil {
+			t.Fatal("save reviewed quote", err)
+		}
+		old := CreateRunInput{ClientRequestID: "replay_stale_quote", ConversationID: initial.ConversationID, ModelCode: "design_pro", Prompt: fmt.Sprintf("整套出图 %s %d %d", token, len(ids), cap)}
+		if _, err := svc.Create(ctx, 1, old); err == nil {
+			t.Fatal("stale quote accepted")
+		}
+		before := token
+		g, err = loadDesignGoal(load())
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, ids, cap = g.fullBatchOffer()
+		view, err := NewQueryService(plans.Repo, &querySignerFixture{}, &querySignerFixture{}, registry).RunSnapshot(ctx, 1, initial.TaskNo)
+		if err != nil || view.DesignProgress == nil || view.DesignProgress.Estimate == nil || view.DesignProgress.Estimate.Balance != 1000 || !view.DesignProgress.PlanConfirmed || token == "" || before == token || view.DesignProgress.FullBatchToken != token || len(ids) != 27 || cap != 540 || len(draws) != 0 {
+			t.Fatal("review did not refresh unspent quote", err)
+		}
+		t.Log("reviewed floor 2 and style, original quote invalid, 27 images and balance unchanged")
+	}
+	in = CreateRunInput{ClientRequestID: "replay_quote", ConversationID: initial.ConversationID, ModelCode: "design_pro", Prompt: fmt.Sprintf("整套出图 %s %d %d", token, len(ids), cap)}
+	first, err := svc.Create(ctx, 1, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dupe, err := svc.Create(ctx, 1, in); err != nil || !dupe.Reused || dupe.TaskNo != first.TaskNo {
+		t.Fatal("duplicate approval", err)
+	}
+	n = 0
+	sections := [][2]string{{"design_note", "设计说明"}, {"concept", "设计理念"}, {"material_table", "材料表"}}
+	for _, target := range g.Items[4:] {
+		sections = append(sections, [2]string{"room_note", target.ID + " " + target.Label})
+	}
+	worker.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
+		return runMySQLResponder(func(_ context.Context, req ResponsesRequest, _ func(string) error) (*ResponsesResult, error) {
+			n++
+			if req.IntentFormat || n > 54 {
+				t.Fatal("unexpected replanning or excess request")
+			}
+			if n <= 27 {
+				target := g.Items[n-1]
+				var args map[string]any
+				if err := json.Unmarshal([]byte(imageToolTestArgs), &args); err != nil {
+					t.Fatal(err)
+				}
+				args["step_name"], args["purpose"] = target.ID, target.Kind
+				args["generation_mode"], args["internal_references"] = "image_to_image", []model.AgentInternalObject{g.PageAssets[target.pageKey()]}
+				return processorTestCallResult(n, "generate_image", string(mustJSON(t, args))), nil
+			}
+			if slices.Contains(registryToolNames(req.Tools), "generate_image") {
+				t.Fatal("drawing still offered after 27 results")
+			}
+			if n == 54 {
+				return processorTestCallResult(n, "build_document", `{"title":"四层私宅｜新宋式室内设计方案册","subtitle":"四层住宅空间设计｜彩色平面图、空间效果图与材料说明","date":null}`), nil
+			}
+			section := sections[n-28]
+			args := map[string]string{"kind": section[0], "title": section[1], "content": fixture.Sections[section[1]]}
+			return processorTestCallResult(n, "save_section", string(mustJSON(t, args))), nil
+		}), nil
+	}
+	query := NewQueryService(model.NewAgentQueryModel(db), &querySignerFixture{}, &querySignerFixture{}, registry)
+	query.SetDocuments(docs)
+	var chain []map[string]any
+	var last *model.AgentRunRecord
+	task := first.TaskNo
+	turns := 11
+	if scenario == "resume" {
+		turns++
+	}
+	for turn := 1; turn <= turns; turn++ {
+		status := "completed"
+		if scenario == "resume" && turn == 5 {
+			status = "failed"
+		}
+		r := once(task, status)
+		if last != nil && (r.Run.ParentRunID == nil || *r.Run.ParentRunID != last.Run.ID) {
+			t.Fatal("broken parent link", turn)
+		}
+		last = r
+		progress, err := query.RunSnapshot(ctx, 1, task)
+		if err != nil || progress.DesignProgress == nil {
+			t.Fatal("missing public receipt", err)
+		}
+		p := progress.DesignProgress
+		var balance, jobs, documents int
+		if err := db.QueryRow("SELECT stones,(SELECT COUNT(*) FROM ai_tasks WHERE user_id=1),(SELECT COUNT(*) FROM agent_documents WHERE user_id=1) FROM users WHERE id=1").Scan(&balance, &jobs, &documents); err != nil {
+			t.Fatal(err)
+		}
+		want := min(turn*3, 27)
+		if failures != 0 {
+			want = min(13+3*(turn-5), 27)
+		}
+		if len(draws) != want || jobs != want+failures || balance != 1000-20*want || p.Completed != want || p.Total != 27 || p.FullBatchPaused {
+			t.Fatalf("turn %d: draws=%d jobs=%d balance=%d completed=%d total=%d paused=%t", turn, len(draws), jobs, balance, p.Completed, p.Total, p.FullBatchPaused)
+		}
+		requests := n
+		if failures > 0 && status != "failed" {
+			requests++
+		}
+		t.Logf("batch=%d images=%d jobs=%d balance=%d PDF=%s requests=%d", turn, want, jobs, balance, p.PDFState, requests)
+		chain = append(chain, map[string]any{"batch": turn, "status": r.Run.Status, "error": r.Run.ErrorCode, "run": r.Run.ID, "images": p.Completed, "jobs": jobs, "balance": balance, "pdf": p.PDFState, "documents": documents, "requests": requests})
+		if status == "failed" {
+			if r.Run.ErrorCode != "image_generation_failed" {
+				t.Fatal("wrong failure category", r.Run.ErrorCode)
+			}
+			renewed, err := loadDesignGoal(load())
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, left, stones := renewed.fullBatchOffer()
+			if code == "" || !slices.Equal(left, ids[13:]) || stones != 280 || p.FullBatchToken != code || p.FullBatchCount != 14 || p.FullBatchMaxStones != 280 || progress.NextBatchTaskNo != "" || documents != 0 || capture.calls != 0 {
+				t.Fatalf("incorrect recovery quote: code=%s remaining=%d/%d stones=%d/%d", r.Run.ErrorCode, len(left), p.FullBatchCount, stones, p.FullBatchMaxStones)
+			}
+			if claimed, err := worker.RunOnce(ctx); claimed || err != nil {
+				t.Fatal("continued after failure without user approval", err)
+			}
+			chain[len(chain)-1]["retry_targets"] = left
+			chain[len(chain)-1]["retry_budget"] = stones
+			in.ClientRequestID = "replay_resume"
+			in.Prompt = fmt.Sprintf("整套出图 %s %d %d", p.FullBatchToken, p.FullBatchCount, p.FullBatchMaxStones)
+			first, err = svc.Create(ctx, 1, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last, task = nil, first.TaskNo
+			n = len(draws)
+			continue
+		}
+		if turn < turns {
+			original, err := query.RunSnapshot(ctx, 1, first.TaskNo)
+			if err != nil || original.NextBatchTaskNo == "" || original.NextBatchTaskNo == task || documents != 0 || capture.calls != 0 {
+				t.Fatal("missing continuation or premature publication", turn, err)
+			}
+			task = original.NextBatchTaskNo
+		} else if p.PDFState != "generated" || documents != 1 || progress.NextBatchTaskNo != "" {
+			t.Fatal("missing final document or extra continuation")
+		}
+	}
+	if claimed, err := worker.RunOnce(ctx); claimed || err != nil {
+		t.Fatal("unexpected extra worker turn", err)
+	}
+	if !slices.Equal(draws, ids) || capture.calls != 1 || len(capture.snap.Pages) != 27 || len(capture.snap.Sections) != 26 || receipt.CheckedPages != receipt.Pages || receipt.Materials != 14 || receipt.Images != 27 {
+		t.Fatalf("incomplete document, images=%d sections=%d receipt=%+v", len(capture.snap.Pages), len(capture.snap.Sections), receipt)
+	}
+	plans := map[string]string{}
+	artifacts := model.NewAgentArtifactModel(db)
+	storage := &attachmentMemoryStorage{objects: objects.objects}
+	for i, page := range capture.snap.Pages {
+		item := g.Items[i]
+		if page.TargetID != item.ID || hashOf(reader.data[page.ArtifactID]) != digests[i] {
+			t.Fatalf("wrong published image %s", item.ID)
+		}
+		artifact, err := artifacts.GetOwned(ctx, 1, cid, page.ArtifactID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storage.objects[artifact.Metadata.Raw.ObjectKey] = reader.data[page.ArtifactID]
+		if item.Kind == "color_plan" {
+			plans[item.ID] = page.Image
+			continue
+		}
+		if page.PlanImage == "" || page.PlanImage != plans[item.pageKey()] || page.RoomBox == nil || item.RoomBox == nil || *page.RoomBox != *item.RoomBox {
+			t.Fatalf("missing or wrong floor locator %s", item.ID)
+		}
+	}
+	published, err := docs.FindByRun(ctx, 1, cid, last.Run.ID)
+	if err != nil || published == nil {
+		t.Fatal("missing publication", err)
+	}
+	document := objects.objects[published.ObjectKey]
+	if hashOf(document) != receipt.SHA256 || !bytes.HasPrefix(document, []byte("%PDF-")) || len(objects.objects[published.CoverObjectKey]) == 0 {
+		t.Fatal("stored document or cover mismatch")
+	}
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(out, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("booklet.pdf", document)
+	write("cover.png", objects.objects[published.CoverObjectKey])
+	audit := map[string]any{"input_sha256": hashOf(pdf), "scenario": scenario, "mode": "isolated MySQL, Poppler input pages, replayed model and drawing responses, memory storage", "pages": selected, "excluded": g.ExcludedPages, "batch_log": chain, "targets": fixture.Targets, "render": receipt}
+	delivery := DeliverableService{Queries: query, Images: storage, PDF: storage, Docs: docs}
+	audit["package"] = verifyReplayPackage(t, delivery, task, out, g.Items, digests, receipt.SHA256)
+	write("receipt.json", mustJSON(t, audit))
+}
+
+// Read the closed archive back independently. Both the shared room names and
+// the filenames must resolve to the same bytes as the accepted publication.
+func verifyReplayPackage(t *testing.T, service DeliverableService, task, out string, items []DesignTarget, digests []string, pdfHash string) []string {
+	t.Helper()
+	file, err := os.CreateTemp(out, "package-*.tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(file.Name())
+	err = service.Write(context.Background(), file, 1, task, "")
+	closeErr := file.Close()
+	if err != nil || closeErr != nil {
+		t.Fatal("package write failed", err, closeErr)
+	}
+	z, err := zip.OpenReader(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	if len(z.File) != len(items)+1 {
+		t.Fatalf("package has %d entries", len(z.File))
+	}
+	var names []string
+	for i, entry := range z.File {
+		prefix, suffix, want := "设计方案-", ".pdf", pdfHash
+		if i < len(items) {
+			prefix, suffix, want = items[i].pageKey()+"/"+items[i].ID+"-", ".png", digests[i]
+		}
+		if !strings.HasPrefix(entry.Name, prefix) || !strings.HasSuffix(entry.Name, suffix) || strings.ContainsAny(entry.Name, "\\") || strings.Contains(entry.Name, "..") {
+			t.Fatalf("unexpected package entry %s", entry.Name)
+		}
+		input, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(input)
+		if closeErr := input.Close(); err != nil || closeErr != nil || hashOf(raw) != want {
+			t.Fatalf("package entry %s bytes mismatch", entry.Name)
+		}
+		names = append(names, entry.Name)
+	}
+	if err := os.Rename(file.Name(), filepath.Join(out, "deliverables.zip")); err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
