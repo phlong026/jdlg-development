@@ -101,6 +101,10 @@ type designQuote struct {
 	ApprovedRun int64  `json:"approved_run,omitempty"`
 }
 type designGoal struct {
+	PlanEditedRun    int64                                `json:"plan_edited_run,omitempty"`
+	PlanRevision     int                                  `json:"plan_revision,omitempty"`
+	LastRoomNumber   int                                  `json:"last_room_number,omitempty"`
+	AcceptedSample   string                               `json:"accepted_sample,omitempty"`
 	Spatial          *spatialState                        `json:"spatial_review,omitempty"`
 	Version          int64                                `json:"design_version"`
 	LastRun          int64                                `json:"last_run,omitempty"`
@@ -459,6 +463,9 @@ func containsDesignID(values []string, id string) bool {
 func (g *designGoal) refreshQuote(unit int64, style string, run int64) {
 	h := sha256.New()
 	fmt.Fprintf(h, "%d/%d/%s/%s", g.Version, unit, style, g.DrawScene)
+	if g.PlanRevision > 0 {
+		fmt.Fprintf(h, "/reviewed/%d", g.PlanRevision)
+	}
 	for _, t := range g.Items {
 		fmt.Fprintf(h, "/%s:%d:%s:%s", t.ID, t.Revision, t.Label, t.InputHash)
 	}
@@ -643,6 +650,9 @@ func (g *designGoal) statusText() string {
 			missing = append(missing, t.Label+"（"+t.ID+"）")
 		}
 	}
+	if g.PlanRevision > 0 && g.samplePending() {
+		return "样图已完成。请先核对这张图和风格，满意后再确认剩余费用。"
+	}
 	if unresolved > 0 || g.OrderedBatch && len(missing) > 0 {
 		text := fmt.Sprintf("已完成 %d/%d 张。", complete, len(g.Items))
 		if g.FullBatch != nil && unresolved == 0 && !g.incompleteBatch(g.LastRun) {
@@ -656,7 +666,7 @@ func (g *designGoal) statusText() string {
 		}
 		return text
 	}
-	if g.Quote.Code != "" && g.Quote.ApprovedRun == 0 {
+	if len(missing) > 0 && g.Quote.Code != "" && g.Quote.ApprovedRun == 0 {
 		var order []string
 		groups := map[string][]string{}
 		for _, t := range g.Items {

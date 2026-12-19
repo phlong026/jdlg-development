@@ -75,6 +75,8 @@ type readDocumentSource struct {
 }
 
 type readDocumentSourcePage struct {
+	Width     int                       `json:"width,omitempty"`
+	Height    int                       `json:"height,omitempty"`
 	Page      int                       `json:"page"`
 	Reference model.AgentInternalObject `json:"reference"`
 }
@@ -288,7 +290,7 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 	if in.Tasks != nil {
 		source := readDocumentSource{AttachmentID: out.AttachmentID, TotalPages: out.TotalPages, Pages: make([]readDocumentSourcePage, 0, len(out.Pages))}
 		for _, page := range out.Pages {
-			source.Pages = append(source.Pages, readDocumentSourcePage{Page: page.Page, Reference: page.Reference})
+			source.Pages = append(source.Pages, readDocumentSourcePage{Page: page.Page, Reference: page.Reference, Width: page.Width, Height: page.Height})
 		}
 		if _, err := in.Tasks.Update(ctx, in.TaskClaim, func(state *model.AgentTaskState) error {
 			plan := struct {

@@ -50,7 +50,7 @@ func parseFullBatch(prompt string) (string, int, int64) {
 // whole stones and must survive a round trip through the Mini Program.
 func (g designGoal) fullBatchOffer() (string, []string, int64) {
 	revision := g.batchToken()
-	if revision == "" || g.Intent.Action != "generate" || g.Document != "" || len(g.Review) > 0 {
+	if revision == "" || (g.PlanRevision > 0 && g.samplePending()) || g.Intent.Action != "generate" || g.Document != "" || len(g.Review) > 0 {
 		return "", nil, 0
 	}
 	var targets []string

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"strings"
 
 	"service/model"
@@ -11,19 +12,23 @@ import (
 // QueryDesignProgress counts only image deliveries. A proposal PDF is a
 // separate deliverable and an unavailable preview is not a failed drawing.
 type QueryDesignProgress struct {
-	SpatialReview      *QuerySpatialReview `json:"spatial_review,omitempty"`
-	BatchToken         string              `json:"batch_token,omitempty"`
-	FullBatchToken     string              `json:"full_batch_token,omitempty"`
-	FullBatchCount     int                 `json:"full_batch_count,omitempty"`
-	FullBatchMaxStones int64               `json:"full_batch_max_stones"`
-	FullBatchActive    bool                `json:"full_batch_active,omitempty"`
-	FullBatchPaused    bool                `json:"full_batch_paused,omitempty"`
-	PDFState           string              `json:"pdf_state,omitempty"`
-	UnitStones         int64               `json:"unit_stones"`
-	Items              []QueryDesignItem   `json:"items"`
-	Completed          int                 `json:"completed"`
-	Total              int                 `json:"total"`
-	Plans              map[string]string   `json:"plans,omitempty"`
+	SamplePending      bool                       `json:"sample_pending,omitempty"`
+	CanReviewPlan      bool                       `json:"can_review_plan,omitempty"`
+	PlanConfirmed      bool                       `json:"plan_confirmed,omitempty"`
+	Estimate           *model.AgentDesignEstimate `json:"estimate,omitempty"`
+	SpatialReview      *QuerySpatialReview        `json:"spatial_review,omitempty"`
+	BatchToken         string                     `json:"batch_token,omitempty"`
+	FullBatchToken     string                     `json:"full_batch_token,omitempty"`
+	FullBatchCount     int                        `json:"full_batch_count,omitempty"`
+	FullBatchMaxStones int64                      `json:"full_batch_max_stones"`
+	FullBatchActive    bool                       `json:"full_batch_active,omitempty"`
+	FullBatchPaused    bool                       `json:"full_batch_paused,omitempty"`
+	PDFState           string                     `json:"pdf_state,omitempty"`
+	UnitStones         int64                      `json:"unit_stones"`
+	Items              []QueryDesignItem          `json:"items"`
+	Completed          int                        `json:"completed"`
+	Total              int                        `json:"total"`
+	Plans              map[string]string          `json:"plans,omitempty"`
 }
 
 type QueryDesignItem struct {
@@ -85,10 +90,30 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 	if run.IsCurrent && model.AgentRunTerminal(run.Status) {
 		p.FullBatchPaused = run.Status == model.AgentRunStatusCompleted && (g.FullBatch != nil || g.FullBatchExpired) &&
 			g.Document == "" && (!g.imagesReady() || designPDF(g.Intent))
+		p.PlanConfirmed = g.PlanRevision > 0
+		if g.PlanEditedRun == run.ID && p.PlanConfirmed {
+			view.AssistantMessage.ContentText = g.statusText()
+			if g.imagesReady() && designPDF(g.Intent) && g.Document == "" {
+				view.AssistantMessage.ContentText += " 回复「更新方案册」可以按保留的图片成册。"
+			}
+		}
 		p.BatchToken = g.batchToken()
 		if p.BatchToken != "" {
 			p.UnitStones = g.Quote.Unit
 			if !run.UsageUnknown && run.ErrorCode != "provider_outcome_unknown" {
+				p.CanReviewPlan = run.Status == model.AgentRunStatusCompleted && g.canReviewPlan()
+				p.SamplePending = p.CanReviewPlan && g.samplePending()
+				if repo, ok := s.repo.(interface {
+					DesignEstimate(context.Context, int64, int) (*model.AgentDesignEstimate, error)
+				}); ok {
+					_, limit := runAdmissionLimits()
+					estimate, err := repo.DesignEstimate(ctx, run.UserID, limit)
+					if err != nil {
+						log.Printf("[甲第助手] 暂无绘图额度估算 type=%T", err)
+					} else {
+						p.Estimate = estimate
+					}
+				}
 				token, ids, cap := g.fullBatchOffer()
 				p.FullBatchToken, p.FullBatchCount, p.FullBatchMaxStones = token, len(ids), cap
 			}
@@ -129,6 +154,7 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 		}
 		if item.Artifact == nil {
 			item.Status = "unavailable"
+			p.CanReviewPlan, p.SamplePending = false, false
 			p.FullBatchToken, p.FullBatchCount, p.FullBatchMaxStones = "", 0, 0
 			continue
 		}

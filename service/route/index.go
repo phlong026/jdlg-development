@@ -366,6 +366,8 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentQueries.Sources = runSources
 		agentQueries.SetDocuments(agentDocuments)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
+		registerAgentPlanRoutes(miniprogramAI.Group("/agent"), agent.PlanReviewService{Repo: agentQueryRepo, Assets: agentInternalAssets},
+			agent.DeliverableService{Queries: agentQueries, Images: agentArtifactStorage, PDF: agentPDFs, Docs: agentDocuments}, agentDownloadAuthorized(userDBModel))
 		materialCheck := agent.NewMaterialChecker(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage)
 		materialLimit := newAgentStreamLimiter(2, 1)
 		registerAgentMaterialRoute(miniprogramAI.Group("/agent"), materialCheck, materialLimit)

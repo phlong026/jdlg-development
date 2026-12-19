@@ -80,7 +80,7 @@ func parseBatch(prompt string) (string, []string) {
 
 func (g designGoal) acceptsBatch(prompt string, previous int64) bool {
 	token, ids := parseBatch(prompt)
-	if token == "" || previous != g.LastRun || token != g.batchToken() {
+	if token == "" || previous != g.LastRun || token != g.batchToken() || (g.PlanRevision > 0 && g.samplePending()) {
 		return false
 	}
 	for _, id := range ids {

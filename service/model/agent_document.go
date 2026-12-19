@@ -63,13 +63,23 @@ func IsAgentDocumentObjectKey(key string) bool {
 	return len(key) <= 512 && agentDocumentObjectPattern.MatchString(key)
 }
 
+// OwnsPDF verifies the storage binding independently of the row owner.
+// ProposalPublisher uses the producing run ID, not the display version.
+func (d *AgentDocument) OwnsPDF() bool {
+	if d == nil || len(d.ObjectKey) > 512 {
+		return false
+	}
+	parts := agentDocumentObjectPattern.FindStringSubmatch(d.ObjectKey)
+	return parts != nil && parts[1] == strconv.FormatInt(d.UserID, 10) && parts[2] == strconv.FormatInt(d.ConversationID, 10) && parts[3] == strconv.FormatInt(d.RunID, 10) && parts[5] == "pdf"
+}
+
 func validateDocumentObject(object AgentStoredObject, userID int64, wantPDF bool) error {
 	parts := agentDocumentObjectPattern.FindStringSubmatch(object.ObjectKey)
 	if parts == nil || len(object.ObjectKey) > 512 || parts[1] != strconv.FormatInt(userID, 10) ||
 		object.Size <= 0 || object.Size > AgentDocumentMaxPDFBytes || !agentRunDigestPattern.MatchString(object.SHA256) || parts[4] != object.SHA256 {
 		return ErrAgentDocumentInvalid
 	}
-	// parts[1]=user, [2]=conversation, [3]=version, [4]=hash, [5]=extension.
+	// parts[1]=user, [2]=conversation, [3]=run, [4]=hash, [5]=extension.
 	if wantPDF && (parts[5] != "pdf" || object.MIMEType != "application/pdf") {
 		return ErrAgentDocumentInvalid
 	}

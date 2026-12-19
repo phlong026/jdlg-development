@@ -245,7 +245,7 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 		if g.needsStyleName(s) && strings.HasPrefix(strings.TrimSpace(x.state.Prompt), "风格 ") && record.Plan.Style != "" {
 			g.Intent.Style, g.Intent.ReuseStyle, g.Version = record.Plan.Style, false, c.RunID
 		}
-		if g.Version != c.RunID && len(g.Items) > 0 && designScopeCommand(x.state.Prompt) {
+		if g.PlanRevision == 0 && g.Version != c.RunID && len(g.Items) > 0 && designScopeCommand(x.state.Prompt) {
 			pages, note, err := g.designPages(s)
 			if err != nil {
 				return err
@@ -295,7 +295,7 @@ func (x *runProcessorExecution) refreshDesign(ctx context.Context) error {
 	}
 	run := x.lease.claim.Run.ID
 	var note string
-	if x.state.RevisionTarget == "" && (len(g.Items) == 0 || len(g.PageAssets) == 0 || g.SelectionPending || designScopeCommand(x.state.Prompt)) {
+	if x.state.RevisionTarget == "" && (len(g.Items) == 0 || len(g.PageAssets) == 0 || g.SelectionPending || g.PlanRevision == 0 && designScopeCommand(x.state.Prompt)) {
 		note, err = g.refreshSelection(s, x.state.Prompt)
 		if err != nil {
 			return err
@@ -692,6 +692,9 @@ func (x *runProcessorExecution) endDesignTurn() error {
 		return x.park("task_state_unavailable", runTaskStateTimeout, false)
 	}
 	text := g.statusText()
+	if g.PlanRevision > 0 && designScopeCommand(x.state.Prompt) {
+		text = "已保留手工核对的清单。请在「核对设计」中修改房间，切换原始方案请重新上传图纸。\n" + text
+	}
 	sectionCount := 0
 	if !x.state.DesignDraft && len(g.Items) > 0 && g.Note == "" && designPDF(g.Intent) {
 		sections, missing, err := designSections(s, &g)
