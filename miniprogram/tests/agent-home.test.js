@@ -359,3 +359,34 @@ for (const extension of ['ts', 'js']) {
     await h.show(); assert.equal(h.page.data.assistantPrompt, '保留文本'); assert.equal(h.page.data.assistantAttachments[0].status, 'ready');
   });
 }
+
+for (const ext of ['ts','js']) {
+  test(ext + ': home only sends independent public keywords after opt-in, keeps frozen keywords for retries and clears on navigation', async () => {
+    const h = harness(ext, { createRun() { return h.calls.create.length === 1 ? Promise.reject({outcome:'unknown'}) : Promise.resolve(receipt()); } });
+    await h.show();
+    h.controller.input('帮我根据客户资料查一下行业动态');
+    h.wx.showActionSheet = o => { assert.match(o.itemList[2], /联网/); o.success({tapIndex:2}); };
+    h.wx.showModal = o => { assert.equal(o.editable, true); assert.doesNotMatch(JSON.stringify(o), /客户资料查/); o.success({confirm:true,content:'  乡村民宿动态  '}); };
+    await h.controller.chooseAttachments();
+    assert.equal(h.page.data.assistantWebQuery, '乡村民宿动态');
+    await h.controller.submit();
+    assert.equal(h.calls.create[0].web_query,'乡村民宿动态');
+    const retry = harness(ext, {}, h.storage); await retry.show();
+    assert.equal(retry.page.data.assistantWebQuery,'乡村民宿动态');
+    await retry.controller.submit(); assert.deepEqual(retry.calls.create[0], h.calls.create[0]);
+    retry.calls.navigation[0].success(); await tick();
+    assert.equal(retry.page.data.assistantWebQuery,'');
+  });
+}
+
+for(const ext of ['ts','js']) {
+  test(ext + ': project launch is visible in composer, removable, and never carried to a different account', async () => {
+    const h=harness(ext);const name='jdlg_agent_project_launch_v1';
+    h.storage.set(name,{version:1,user_id:1,project_id:'project_123',project_name:'河畔项目'});
+    await h.show();assert.equal(h.page.data.assistantProjectName,'河畔项目');
+    h.controller.leaveProject();assert.equal(h.storage.has(name),false);
+    h.controller.input('普通对话');await h.controller.submit();assert.equal(h.calls.create[0].project_id,undefined);
+    const next=harness(ext);next.storage.set(name,{version:1,user_id:2,project_id:'project_123',project_name:'他人项目'});
+    await next.show();assert.equal(next.page.data.assistantProjectName,'');
+  });
+}

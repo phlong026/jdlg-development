@@ -1,6 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/agent-api');
+const { validReferences, validWebQuery, referenceList, referenceBody, referenceState, sourceList, sourceTarget } = require('../../utils/agent-references');
 const previewFiles = require('../../utils/agent-preview-files');
 const { watchRun } = require('../../utils/agent-stream');
 const { createAgentDownload } = require('../../utils/agent-download');
@@ -147,9 +148,13 @@ function validPending(value, userID, conversationID) {
     && typeof body.model_code === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.model_code)
     && Array.isArray(body.attachment_ids) && body.attachment_ids.length <= 5 && body.attachment_ids.every(id => ATT.test(id)) && new Set(body.attachment_ids).size === body.attachment_ids.length
     && (body.source_artifact_id === '' || ART.test(body.source_artifact_id))
-    && Object.keys(body).sort().join(',') === 'attachment_ids,client_request_id,conversation_id,model_code,prompt,source_artifact_id'
+    && Object.keys(body).every(key => ['attachment_ids', 'client_request_id', 'conversation_id', 'model_code', 'prompt', 'source_artifact_id', 'project_note_ids', 'template_ids', 'web_query'].includes(key))
+    && validReferences(body, textBytes)
     && (!value.receipt || (RUN.test(value.receipt.task_no) && value.receipt.conversation_id === conversationID));
 }
+
+const closedPersonal = { personalOpen: false, personalBusy: false, personalReady: false, personalSaved: '', personalDraft: '', personalHint: '' };
+const closedReferences = { referencesOpen: false, templateKeyword: '', templateHits: [], searchingTemplates: false, referenceHint: '' };
 
 Page({
   data: {
@@ -159,12 +164,13 @@ Page({
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, answerHtml: '', answerPlain: '', usageText: '', taskError: '',
     turns: [], turnWorkOpen: {}, stepsOpen: false, expandedSteps: {}, stepsDone: 0, progressPercent: 0, currentStepLabel: '',
     taskNo: '', scrollAnchor: '', rating: '', readingTask: '', moreOpen: false, preferencesOpen: false, refreshing: false, reusableFiles: [],
-    designView: null, designRows: [], designBatch: null, designListOpen: false, locatorOpen: false, planWidth: 200, extraArtifacts: [],
+    spatialReview: null, spatialOpen: false, repairLimit: 0, designView: null, designRows: [], designBatch: null, designListOpen: false, locatorOpen: false, planWidth: 200, extraArtifacts: [],
     voiceStage: 'idle', voiceNeedsSettings: false, uploading: false, inputError: '',
     showRunReminder: false, reminderBusy: false, reminderSubscribed: false, reminderHint: '',
     compactReply: false, isArchitecture: false, workMark: '',
     canContinue: false, canRetry: false, canCancel: false, cancelling: false, imageQuote: null, approving: false,
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
+    ...closedPersonal, ...closedReferences, ...referenceState([], ''), referenceSources: [], sourcesOpen: false, webNotice: '', projectNotes: [],
     draft: '', draftCount: 0, draftFocus: false, selectedAttachmentIDs: [], intentAttachments: [], selectedSource: null,
     submitting: false, pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, submitError: '',
     materialOpen: false, materialWindowed: false, materialBusy: false, materialCanPreview: false, materialPreviewing: false, materialLoading: false, materialHasMore: false, materialNames: [], materialSlots: [], materialSummary: '', materialNotice: '',
@@ -217,18 +223,23 @@ Page({
   current(epoch) { return !this._destroyed && this._visible && this.sameAccount(this._identity) && (epoch === undefined || epoch === this._epoch); },
   clearConversation() {
     this._design = null; this._rejectedBatchToken = ''; this._selectedDesignID = ''; this._addedFiles = []; this._catalog = null;
-    this.setData({ turns: [], turnWorkOpen: {}, answerPlain: '', answerHtml: '', hasAnswer: false,
+    this.setData({ ...closedPersonal, ...closedReferences, ...referenceState([], ''), referenceSources: [], webNotice: '', projectNotes: [],
+      turns: [], turnWorkOpen: {}, answerPlain: '', answerHtml: '', hasAnswer: false,
       meeting: null, delivery: null, issue: null, promptLong: false, promptExpanded: false, usageText: '',
-      rating: '', designView: null, designRows: [], designBatch: null, extraArtifacts: [], taskNo: '', readingTask: '',
+      rating: '', spatialReview: null, spatialOpen: false, repairLimit: 0, designView: null, designRows: [], designBatch: null, extraArtifacts: [], taskNo: '', readingTask: '',
       historyOpen: false, preferencesOpen: false, designListOpen: false, locatorOpen: false, moreOpen: false, reusableFiles: [], models: [], modelLabels: [] });
   },
   resetProjectMemory() {
     this._projectMemoryCycle = (this._projectMemoryCycle || 0) + 1;
     this._projectMemoryRequest = (this._projectMemoryRequest || 0) + 1;
     this._projectMemoryLoadedKey = '';
-    this.setData({ projectMemoryLoading: false, projectMemoryError: '', projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false });
+    this.setData({ projectNotes: [], projectMemoryLoading: false, projectMemoryError: '', projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false });
   },
-  hideProjectMemory() { this.setData({ projectMemoryLoading: false, projectMemoryError: '', projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false }); },
+  hideProjectMemory() {
+    const items = this.data.referenceItems.filter(row => row.kind !== 'project_note');
+    this.setData({ ...referenceState(items, this.data.webQuery), projectNotes: [], projectMemoryLoading: false, projectMemoryError: '', projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false });
+    if (this._snapshot?.sources) this.setData(sourceList(this._snapshot, this.data, formatNoteTime));
+  },
   projectMemoryKey(account, conversationID) { return account.userID + ':' + account.token + ':' + conversationID + ':' + (this._projectMemoryCycle || 0); },
   projectMemoryCurrent(epoch, account, conversationID, key, request) {
     return this.current(epoch) && this.sameAccount(account) && this._conversationID === conversationID && this._projectMemoryLoadedKey === key && this._projectMemoryRequest === request;
@@ -242,7 +253,8 @@ Page({
     if (this._download) this._download.close(); this._download = null; if (this._document) this._document.close(); this._document = null;
     this._submitting = false; this._confirmingBatch = null; this._reminderChecked = false;
     if (!continuation) this._reminderTemplate = '';
-    this.setData({ showRunReminder: false, reminderBusy: continuation && this.data.reminderBusy, reminderSubscribed: false, reminderHint: '',
+    this.setData({ ...closedPersonal, ...closedReferences, referenceSources: [], sourcesOpen: false, webNotice: '',
+      showRunReminder: false, reminderBusy: continuation && this.data.reminderBusy, reminderSubscribed: false, reminderHint: '',
       documentAuthOpen: false, documentBusy: false, documentError: '',
       submitting: false, cancelling: continuation && this.data.cancelling, imageQuote: null, approving: false, historyLoading: false, downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false,
       voiceStage: 'idle', uploading: false, voiceNeedsSettings: false, inputError: '', readingTask: '', moreOpen: false, preferencesOpen: false, refreshing: false });
@@ -274,15 +286,15 @@ Page({
     this._design = null;
     if (!preserveIntent) { this._modelChosen = false; this._chosenModelCode = ''; this._selectedDesignID = ''; this._addedFiles = []; this._filesTouched = false; }
     if (continuation && this.data.hasSnapshot) {
-      this.setData({ taskNo, canContinue: false, canCancel: true, canRetry: false, designBatch: null, designListOpen: false,
+      this.setData({ taskNo, canContinue: false, canCancel: true, canRetry: false, designBatch: null, designListOpen: false, spatialOpen: false, repairLimit: 0,
         connectionText: '', error: '', taskError: '', submitError: '' });
     } else this.setData({ loading: true, error: '', hasSnapshot: false, answerChunks: [], answerExpanded: false, artifacts: [], artifactsTruncated: false, documents: [], attachments: [], steps: [],
       sourceArtifact: null, intentSummary: '', intentNotice: '', historyOpen: false, taskError: '', submitError: '',
-      taskNo, designView: null, designRows: [], designBatch: null, extraArtifacts: [], designListOpen: false, locatorOpen: false,
+      taskNo, spatialReview: null, spatialOpen: false, repairLimit: 0, designView: null, designRows: [], designBatch: null, extraArtifacts: [], designListOpen: false, locatorOpen: false,
       isArchitecture: false, rating: '', answerHtml: '', answerPlain: '', hasAnswer: false, canContinue: false,
       meeting: null, delivery: null, issue: null, promptLong: false, promptExpanded: preserveIntent && this.data.promptExpanded, usageText: '',
       stepsOpen: false, expandedSteps: {}, scrollAnchor: '', planWidth: 200 });
-    if (!preserveIntent) this.setData({ selectedSource: null, selectedAttachmentIDs: [], intentAttachments: [], draft: '', draftCount: 0 });
+    if (!preserveIntent) this.setData({ ...referenceState([], ''), selectedSource: null, selectedAttachmentIDs: [], intentAttachments: [], draft: '', draftCount: 0 });
     this._download = createAgentDownload({ isCurrent: () => this.current(epoch), onState: patch => this.setData(patch), onSaved: () => wx.showToast({ title: '原图已保存', icon: 'success' }) });
     this._document = createAgentDocumentViewer({ isCurrent: () => this.current(epoch), onState: patch => this.setData(patch) });
     this._watch = watchRun({ taskNo, isCurrent: () => this.current(epoch),
@@ -362,8 +374,7 @@ Page({
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
     const intent = intentView(snapshot.intent, snapshot.status);
     const imageQuote = pendingQuote(snapshot);
-    const artifactsTruncated = snapshot.artifacts_truncated === true || snapshot.artifacts.length > ARTIFACT_WINDOW;
-    const artifacts = snapshot.artifacts.slice(0, ARTIFACT_WINDOW).map(item => this.artifactView(item, intent.generalImage));
+    const priorReview = this._design?.review?.offer;
     const beforeBatch = this._design && this._design.batch;
     this._design = intent.showDesign ? prepareDesign(snapshot, item => this.artifactView(item)) : null;
     if (this._design && this._design.batch && (this._design.batch.token === this._rejectedBatchToken
@@ -379,6 +390,12 @@ Page({
     const before = this.data.designView && this.data.designView.feature;
     const after = designView && designView.feature;
     const sameFeature = !!(before && after && before.id === after.id);
+    // During spatial review a rendered candidate is not a deliverable until it
+    // appears in the checked design. Keep it out of galleries and reusable files.
+    const reviewing = this._design?.review && this._design.review.view.status !== 'ready';
+    const visible = reviewing ? snapshot.artifacts.filter(item => this._design.artifacts.has(item.artifact_id)) : snapshot.artifacts;
+    const artifactsTruncated = (!reviewing && snapshot.artifacts_truncated === true) || visible.length > ARTIFACT_WINDOW;
+    const artifacts = visible.slice(0, ARTIFACT_WINDOW).map(item => this.artifactView(item, intent.generalImage));
     const extraArtifacts = this._design ? artifacts.filter(item => !this._design.artifacts.has(item.artifact_id)) : artifacts;
     const awaitingIntent = !snapshot.intent && ['queued', 'validating', 'preparing_files', 'understanding'].includes(snapshot.status);
     // Legacy booklet snapshots can include recent versions. A report lookup
@@ -390,6 +407,14 @@ Page({
       title: typeof item.title === 'string' && item.title.trim() && item.title.length <= 128 ? item.title : intent.report ? 'PDF 报告' : '设计方案',
       cover_url: !intent.report && validURL(item.cover_url) ? item.cover_url : '', cover_unavailable: intent.report || item.cover_unavailable === true,
     }));
+    const review = this._design?.review;
+    const offer = review?.offer;
+    const canStart = !!(offer && offer.token !== this._rejectedBatchToken && documents.length && snapshot.error_code !== 'design_plan_changed');
+    const spatialReview = review && (canStart || review.view.status !== 'ready') ? {
+      ...review.view, canStart, unit: canStart ? offer.unit : 0, limits: canStart ? [0, 1, 2, 3].slice(0, offer.count + 1) : [],
+      published: documents.some(doc => doc.featured) && review.view.status === 'completed' && review.view.repaired > 0,
+    } : null;
+    const sameReview = canStart && priorReview?.token === offer.token && priorReview.unit === offer.unit && priorReview.count === offer.count;
     const missingReport = intent.report && snapshot.status === 'completed' && !documents.length;
     let taskError = imageQuote ? '' : snapshot.error_message || '';
     if (snapshot.error_code === 'design_plan_changed' && !taskError) taskError = '出图计划暂不可用，请重新核对清单和费用。';
@@ -399,12 +424,14 @@ Page({
     const userPrompt = displayPrompt(snapshot.user_message.content_text, this._design);
     const issue = taskIssue(snapshot, intent, designView, documents);
     const unknown = snapshot.usage?.unknown || snapshot.error_code === 'provider_outcome_unknown';
-    const missingDelivery = !!intent.delivery && snapshot.status === 'completed' && !!designView && designView.completed === designView.total
+    const missingDelivery = !review && !!intent.delivery && snapshot.status === 'completed' && !!designView && designView.completed === designView.total
       && !documents.some(doc => doc.featured) && !unknown;
     const compactReply = (awaitingIntent || intent.textReply) && !stepView.steps.some(step => step.isTool) && !artifacts.length && !documents.length
       && !snapshot.error_message && snapshot.status !== 'failed' && snapshot.status !== 'cancelled';
     this.setData({ loading: false, error: '', hasSnapshot: true, title: displayPrompt(snapshot.title), status: snapshot.status, imageQuote, statusLabel: imageQuote ? '待确认绘图' : missingReport ? '文件暂不可用' : intent.statusLabel || runLabel(snapshot.status, snapshot.current_stage), createdAt: formatNoteTime(snapshot.created_at),
-      designView, extraArtifacts, ...selection,
+      ...sourceList(snapshot, {attachments, projectMemory:this.data.projectMemory, projectNotes:this.data.projectNotes}, formatNoteTime),
+      designView, extraArtifacts, ...selection, spatialReview,
+      spatialOpen: !!spatialReview && this.data.spatialOpen, repairLimit: sameReview ? this.data.repairLimit : 0,
       pdfPending: missingDelivery && snapshot.design_progress.pdf_state === 'pending',
       pdfNeedsCheck: missingDelivery && snapshot.design_progress.pdf_state !== 'pending',
       designListOpen: !!designView && this.data.designListOpen, planWidth: sameFeature ? this.data.planWidth : 200,
@@ -511,7 +538,11 @@ Page({
       const page = await api.listProjectPreferences(projectID);
       if (!this.projectMemoryCurrent(epoch, account, conversationID, key, request)) return;
       const preferences = (page.items || []).filter(item => item && /^[a-z][a-z0-9_]{0,63}$/.test(item.key || '') && item.value && typeof item.value === 'object').map(item => ({ key: item.key, text: typeof item.value.text === 'string' ? item.value.text.slice(0, 2000) : JSON.stringify(item.value).slice(0, 2000), source: item.source === 'user' ? '用户保存' : '已保存', updated_at: formatNoteTime(item.updated_at) }));
-      this.setData({ projectMemoryLoading: false, projectMemory: { project_id: projectID, project_name: context.project && context.project.name || '当前项目' }, projectPreferences: preferences });
+      const projectNotes = referenceList('project_note', context.notes);
+      const items = this.data.referenceItems.filter(row => row.kind !== 'project_note' || projectNotes.some(note => note.key === row.key));
+      this.setData({ ...referenceState(items, this.data.webQuery), projectNotes, projectMemoryLoading: false,
+        projectMemory: { project_id: projectID, project_name: context.project && context.project.name || '当前项目' }, projectPreferences: preferences });
+      if (this._snapshot?.sources) this.setData(sourceList(this._snapshot, this.data, formatNoteTime));
     } catch (error) {
       if (!this.projectMemoryCurrent(epoch, account, conversationID, key, request)) return;
       // An unbound or revoked project is not an assistant task failure.
@@ -603,6 +634,52 @@ Page({
   findArtifact(id) {
     return this.data.artifacts.find(item => item.artifact_id === id) || (this._design && this._design.artifacts.get(id));
   },
+  hasDraftInputs() {
+    return this.data.draft.trim() || this.data.selectedSource || this.data.selectedAttachmentIDs.length || this.data.referenceItems.length || this.data.webQuery;
+  },
+  openSpatialReview() {
+    if (this.current() && this.data.spatialReview) this.setData({ spatialOpen: true, repairLimit: 0 });
+  },
+  closeSpatialReview() { this.setData({ spatialOpen: false, repairLimit: 0 }); },
+  canReview() {
+    return this.current() && this._design?.review?.offer && this.data.spatialReview?.canStart && this.data.spatialOpen
+      && this.data.canContinue && !this._confirmingBatch && !this._submitting && !this._pending
+      && !this.data.pendingBlocked && !this.data.uploading && this.data.voiceStage === 'idle';
+  },
+  selectRepairLimit(event) {
+    const count = Number(event.currentTarget.dataset.count);
+    if (this.canReview() && this.data.spatialReview.limits.includes(count)) this.setData({ repairLimit: count });
+  },
+  confirmSpatialReview() {
+    if (!this.canReview()) return;
+    const epoch = this._epoch, offer = this._design.review.offer, count = this.data.repairLimit;
+    if (!this.data.spatialReview.limits.includes(count)) return;
+    if (this.hasDraftInputs()) { wx.showToast({ title: '请先处理草稿或资料', icon: 'none' }); return; }
+    const model = this.data.models[this.data.modelIndex];
+    if (!model || (Array.isArray(model.capabilities) && !['function_call', 'image_input'].every(cap => model.capabilities.includes(cap)))) {
+      wx.showToast({ title: '请先选择支持识图和工具调用的模型', icon: 'none' }); return;
+    }
+    const cost = count * offer.unit, modal = this._confirmingBatch = {};
+    const finish = approved => {
+      if (this._confirmingBatch !== modal) return;
+      this._confirmingBatch = null;
+      if (!approved || !this.current(epoch)) return;
+      const latest = this._design?.review?.offer;
+      if (!this.canReview() || this.hasDraftInputs() || latest.token !== offer.token || latest.count !== offer.count || latest.unit !== offer.unit
+        || count !== this.data.repairLimit || this.data.models[this.data.modelIndex]?.model_code !== model.model_code) {
+        wx.showToast({ title: '核验计划已变更，请重新确认', icon: 'none' }); return;
+      }
+      this.closeSpatialReview();
+      this.submitRun(['空间核验', offer.token, count, cost].join(' '));
+    };
+    try {
+      wx.showModal({ title: count ? '确认核验和自动修复' : '确认仅检查',
+        content: (count ? '只重绘问题图，最多 ' + count + ' 张，每张 ' + offer.unit + ' 灵石，重绘上限 ' + cost
+          + ' 灵石。修复后全部通过复核再生成新版 PDF，保留旧版。' : '对照原始户型检查效果图，不重绘，不更改现有方案册。') + '模型用量另计。',
+        confirmText: count ? '确认授权' : '仅检查', confirmColor: '#724925', cancelText: '取消',
+        success: result => finish(result.confirm === true), fail: () => finish(false) });
+    } catch (_) { finish(false); wx.showToast({ title: '无法打开确认框，请稍后重试', icon: 'none' }); }
+  },
   openDesignList() {
     if (this._design && this.current()) this.setData({ designListOpen: true, locatorOpen: false });
   },
@@ -642,7 +719,7 @@ Page({
     const ids = view.picks.map(pick => pick.id);
     const full = view.whole && batch.full;
     if (view.whole ? !full : !ids.length) return;
-    if (this.data.draft.trim() || this.data.selectedSource || this.data.selectedAttachmentIDs.length) {
+    if (this.hasDraftInputs()) {
       wx.showToast({ title: '请先处理输入框中的草稿或附件', icon: 'none' });
       return;
     }
@@ -657,7 +734,7 @@ Page({
       if (this._confirmingBatch !== modal) return;
       this._confirmingBatch = null;
       if (!approved || !this.current(epoch)) return;
-      if (!this.canArrangeBatch() || this.data.draft.trim() || this.data.selectedSource || this.data.selectedAttachmentIDs.length
+      if (!this.canArrangeBatch() || this.hasDraftInputs()
         || this._design.batch.token !== batch.token || this._design.batch.unit !== batch.unit
         || this.data.models[this.data.modelIndex]?.model_code !== model.model_code || this.data.designBatch.whole !== view.whole
         || (full && (this._design.batch.full?.token !== full.token || this._design.batch.full.count !== full.count || this._design.batch.full.cost !== full.cost))
@@ -695,7 +772,7 @@ Page({
     }
     if (!this._design.feature(id)) { this.previewUnavailable(); return; }
     this._selectedDesignID = id;
-    this.setData({ designView: this._design.view(id), designListOpen: false, locatorOpen: false, planWidth: 200 });
+    this.setData({ designView: this._design.view(id), designListOpen: false, locatorOpen: false, spatialOpen: false, planWidth: 200 });
   },
   openLocator() {
     const feature = this.data.designView && this.data.designView.feature;
@@ -885,12 +962,122 @@ Page({
     });
     this.chooseModel();
   },
+  openReferenceSource(event) {
+    const index = Number(event.currentTarget.dataset.index);
+    if (!this.current() || !this.data.referenceSources.some(row => row.index === index)) return;
+    const target = sourceTarget(this._snapshot?.sources?.[index], this.data);
+    if (!target) return;
+    const fail = () => wx.showToast({ title: '来源暂不可用', icon: 'none' });
+    if (target.path) wx.navigateTo({ url: target.path, fail });
+    else if (target.copy) wx.setClipboardData({ data: target.copy, fail });
+    else this.previewAttachment({ currentTarget: { dataset: { id: target.attachment } } });
+  },
+  toggleSources() { this.setData({ sourcesOpen: !this.data.sourcesOpen }); },
+  canEditReferences() {
+    return this.current() && !this.data.pendingSubmission && !this.data.pendingBlocked && !this.data.submitting;
+  },
+  openReferences() {
+    if (this.canEditReferences()) this.setData({ moreOpen: false, referencesOpen: true, referenceHint: '' });
+  },
+  closeReferences() { this._referenceSearch = null; this._queryModal = null; this.setData(closedReferences); },
+  onTemplateInput(event) {
+    this._referenceSearch = null;
+    this.setData({ templateKeyword: String(event.detail.value || '').slice(0,60), templateHits: [], searchingTemplates: false, referenceHint: '' });
+  },
+  async searchTemplates() {
+    const keyword = this.data.templateKeyword.trim(), epoch = this._epoch;
+    if (!this.canEditReferences() || !this.data.referencesOpen || this.data.searchingTemplates || !keyword) return;
+    const request = this._referenceSearch = {};
+    const current = () => this.current(epoch) && this._referenceSearch === request && this.data.referencesOpen;
+    this.setData({ searchingTemplates: true, referenceHint: '' });
+    try {
+      const result = await api.searchTemplates(keyword);
+      if (!current()) return;
+      const templateHits = referenceList('template', result.list);
+      this.setData({ templateHits, referenceHint: templateHits.length ? '' : '没有找到相关模板，请换个关键词。' });
+    } catch (error) {
+      if (current()) this.setData({ referenceHint: error.message || '模板暂不可用，请稍后重试。' });
+    } finally { if (current()) this.setData({ searchingTemplates: false }); }
+  },
+  toggleReference(event) {
+    if (!this.canEditReferences()) return;
+    const key = event.currentTarget.dataset.key, items = this.data.referenceItems.slice();
+    const index = items.findIndex(item => item.key === key);
+    if (index >= 0) items.splice(index, 1);
+    else {
+      if (!this.data.referencesOpen) return;
+      const row = [...this.data.projectNotes, ...this.data.templateHits].find(item => item.key === key);
+      if (!row) return;
+      if (items.length >= 8) { this.setData({ referenceHint: '项目笔记和模板合计最多 8 条。' }); return; }
+      items.push(row);
+    }
+    this.setData({ ...referenceState(items, this.data.webQuery), referenceHint: '' });
+  },
+  editWebQuery() {
+    if (!this.canEditReferences() || !this.data.referencesOpen) return;
+    const epoch = this._epoch, modal = this._queryModal = {};
+    const current = () => this._queryModal === modal && this.current(epoch) && this.data.referencesOpen && this.canEditReferences();
+    wx.showModal({ title: '仅向搜索服务发送关键词', content: this.data.webQuery, editable: true,
+      placeholderText: '请输入公开关键词，勿填客户或项目资料', confirmText: '本次使用', confirmColor: '#844d26',
+      success: result => {
+        if (!current() || !result.confirm) return;
+        const query = String(result.content || '').trim();
+        if (!validWebQuery(query, textBytes)) { this.setData({ referenceHint: '请输入一行公开关键词，最多 200 字节。' }); return; }
+        this.setData({ webQuery: query, referenceHint: '' });
+      },
+      fail: () => { if (current()) this.setData({ referenceHint: '暂时无法编辑关键词，请稍后重试。' }); },
+    });
+  },
+  removeWebQuery() { if (this.canEditReferences()) this.setData({ webQuery: '', referenceHint: '' }); },
+  openPersonalPreference() {
+    if (!this.current() || this.data.personalBusy) return;
+    this.setData({ ...closedPersonal, moreOpen: false, personalOpen: true });
+    return this.updatePersonalPreference('read');
+  },
+  closePersonalPreference() { this._personalRequest = null; this.setData(closedPersonal); },
+  onPersonalInput(event) { this.setData({ personalDraft: String(event.detail.value || '').slice(0, 512), personalHint: '' }); },
+  savePersonalPreference() { return this.updatePersonalPreference('save'); },
+  deletePersonalPreference() { return this.updatePersonalPreference('delete'); },
+  async updatePersonalPreference(operation) {
+    if (!this.current() || !this.data.personalOpen || this.data.personalBusy) return;
+    if (operation !== 'read' && !this.data.personalReady) return;
+    const text = this.data.personalDraft.trim();
+    if (operation === 'save' && !text || operation === 'delete' && !this.data.personalSaved) return;
+    const epoch = this._epoch, request = this._personalRequest = {};
+    const current = () => this.current(epoch) && this._personalRequest === request && this.data.personalOpen;
+    this.setData({ personalBusy: true, personalHint: '' });
+    try {
+      let value = '';
+      if (operation === 'read') {
+        const result = await api.listPreferences();
+        value = result.items.find(item => item?.key === 'personal_preference')?.value?.text || '';
+      } else if (operation === 'save') value = (await api.savePersonalPreference(text)).value.text;
+      else await api.deletePersonalPreference();
+      if (!current()) return;
+      const saved = typeof value === 'string' ? value.slice(0,512) : '';
+      this.setData({ personalReady: true, personalSaved: saved, personalDraft: saved,
+        personalHint: operation === 'read' ? '' : operation === 'save' ? '已保存，后续对话生效。' : '偏好已删除。' });
+    } catch (error) {
+      if (!current()) return;
+      const unavailable = error.statusCode === 404 || error.statusCode === 403;
+      if (unavailable) this.setData({ ...closedPersonal, personalOpen: true, personalHint: '个人偏好暂不可用。' });
+      else this.setData({ personalHint: error.message || '个人偏好暂不可用，请稍后重试。' });
+    } finally { if (current()) this.setData({ personalBusy: false }); }
+  },
   toggleMore() { this.setData({ moreOpen: !this.data.moreOpen }); },
   closeMore() { this.setData({ moreOpen: false }); },
   togglePreferences() { this.setData({ preferencesOpen: !this.data.preferencesOpen }); },
   goBack() {
     if (getCurrentPages().length <= 1) return this.goHome();
     wx.navigateBack({ delta: 1, fail: () => this.goHome() });
+  },
+  leaveProject() {
+    const epoch = this._epoch, project = this.data.projectMemory;
+    if (!project || !this.canEditReferences() || this.data.uploading) return;
+    wx.showModal({ title: '退出当前项目', content: '回到首页开启普通会话。当前会话和资料保留在原项目，新的会话不会带入这些内容。',
+      confirmText: '回到首页', confirmColor: '#844d26', success: result => {
+        if (result.confirm && this.current(epoch) && this.data.projectMemory?.project_id === project.project_id && this.canEditReferences()) this.goHome();
+      } });
   },
   goHome() {
     wx.switchTab({
@@ -987,7 +1174,11 @@ Page({
     this._addedFiles = (Array.isArray(saved.files) ? saved.files : []).filter(item => item && saved.body.attachment_ids.includes(item.attachment_id)
       && !this.data.attachments.some(other => other.attachment_id === item.attachment_id)).slice(0, 5);
     const draft = displayPrompt(saved.body.prompt, this._design);
-    this.setData({ pendingSubmission: true, pendingReceipt: !!saved.receipt, pendingBlocked: false, draft, draftCount: Array.from(draft).length,
+    const selected = [
+      ...referenceList('project_note', (saved.body.project_note_ids || []).map(note_id => ({ note_id, title: '已选项目笔记' }))),
+      ...referenceList('template', (saved.body.template_ids || []).map(id => ({ id, name: '已选模板' }))),
+    ];
+    this.setData({ ...referenceState(selected, saved.body.web_query || ''), pendingSubmission: true, pendingReceipt: !!saved.receipt, pendingBlocked: false, draft, draftCount: Array.from(draft).length,
       selectedAttachmentIDs: saved.body.attachment_ids.slice(), selectedSource: source || (saved.body.source_artifact_id ? { artifact_id: saved.body.source_artifact_id, title: '已选定的历史成果' } : null),
       submitError: saved.receipt ? '任务已提交，点击下方按钮查看' : '上次提交结果待确认，点击下方按钮使用原请求确认，不会重复创建任务' });
   },
@@ -1006,13 +1197,19 @@ Page({
     if (this._pending && this._pending.receipt) { this.openPendingTask(); return; }
     if (!this._pending) {
       const prompt = batchPrompt || this.data.draft.trim(), model = this.data.models[this.data.modelIndex];
-      if (!batchPrompt && isBatchCommand(prompt)) { this.setData({ submitError: '请在出图清单中选择并确认本批计划' }); return; }
+      if (!batchPrompt && isBatchCommand(prompt)) { this.setData({ submitError: prompt.startsWith('空间核验') ? '请在空间一致性检查中确认授权' : '请在出图清单中选择并确认本批计划' }); return; }
       if (!this.data.canContinue || !this._snapshot) return;
       if (!prompt || Array.from(prompt).length > 2000 || textBytes(prompt) > 8192 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(prompt)) { this.setData({ submitError: '请输入不超过2000字的修改需求' }); return; }
       if (!model) { this.setData({ submitError: '请先选择支持当前资料的模型' }); return; }
       const body = { client_request_id: api.newClientRequestID(), conversation_id: this._conversationID, prompt,
         attachment_ids: batchPrompt ? [] : this.data.selectedAttachmentIDs.slice(), model_code: model.model_code,
         source_artifact_id: !batchPrompt && this.data.selectedSource ? this.data.selectedSource.artifact_id : '' };
+      if (!batchPrompt) {
+        if (this.data.referenceItems.some(row => row.kind === 'project_note' && !this.data.projectNotes.some(note => note.id === row.id))) {
+          this.setData({ submitError: '请等待项目资料加载完成，或移除已选笔记。' }); return;
+        }
+        Object.assign(body, referenceBody(this.data.referenceItems, this.data.webQuery));
+      }
       const pending = { version: 1, userID: this._identity.userID, body, files: batchPrompt ? [] : this._addedFiles.slice() };
       try { this.persistPending(pending); } catch (error) { if (error.pendingChanged) { this._restoredKey = ''; this.restorePending(); this.renderIntentAttachments(); this.chooseModel(); } else this.setData({ submitError: '无法保存提交信息，请稍后重试' }); return; }
       this._pending = pending;
@@ -1057,7 +1254,7 @@ Page({
     // an older stream snapshot must not re-enable the rejected quotation.
     this._rejectedBatchToken = body.prompt.split(' ')[1];
     if (this._design) this._design.batch = null;
-    this.setData({ pendingSubmission: false, pendingReceipt: false, designBatch: null, designListOpen: false,
+    this.setData({ pendingSubmission: false, pendingReceipt: false, designBatch: null, designListOpen: false, spatialOpen: false, spatialReview: null,
       designRows: this._design ? this._design.rows : [], submitError: '出图计划已更新，正在读取最新任务。' });
     wx.showToast({ title: '计划已更新，请重新选择', icon: 'none' });
     try {
@@ -1087,10 +1284,18 @@ Page({
   },
   retryRun() {
     if (!this.current() || !this.data.canRetry || this.data.pendingSubmission || !this._snapshot || this.data.uploading || this.data.voiceStage !== 'idle') return;
+    if (this.data.webQuery || this.data.referenceItems.length) { this.setData({ submitError: '请先处理输入栏中已选的参考资料。' }); return; }
     this._addedFiles = [];
     this.setData({ draft: this._snapshot.user_message.content_text || '', draftCount: Array.from(this._snapshot.user_message.content_text || '').length,
       selectedAttachmentIDs: this.data.attachments.map(item => item.attachment_id), selectedSource: this.data.sourceArtifact });
-    this.renderIntentAttachments(); this.submit();
+    this.renderIntentAttachments();
+    // A failed task snapshot does not contain the original web query. Never
+    // infer it from the private prompt or submit a new run silently without it.
+    if (this._snapshot.web_status || this._snapshot.source_unavailable_count
+      || (Array.isArray(this._snapshot.sources) && this._snapshot.sources.some(row => row && row.kind !== 'attachment'))) {
+      this.setData({ submitError: '已恢复需求，请重新选择本次参考资料或联网关键词，确认后发送。' }); return;
+    }
+    this.submit();
   },
   async confirmImages(event) {
     const quote = pendingQuote(this._snapshot);

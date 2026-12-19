@@ -2,6 +2,7 @@
 'use strict';
 
 const { generateRequestParams, paramsToHeaders } = require('./parameter');
+const { validReferences } = require('./agent-references');
 const ORIGIN = 'https://api.jiadilingguang.com';
 const PREFIX = '/api/v1/miniprogram/agent';
 const RUN = /^run_[0-9a-f]{32}$/;
@@ -257,7 +258,7 @@ async function previewMaterials(conversationId, slots, names, ticket, notes = {}
 function normalizedCreate(input) {
   const reject = () => { throw failure('请检查任务描述、模型和所选资料', { statusCode: 400, code: 'AGENT_INVALID_INPUT', outcome: 'rejected' }); };
   if (!plainObject(input)) reject();
-  const allowed = new Set(['client_request_id', 'conversation_id', 'prompt', 'attachment_ids', 'model_code', 'source_artifact_id', 'project_id']);
+  const allowed = new Set(['client_request_id', 'conversation_id', 'prompt', 'attachment_ids', 'model_code', 'source_artifact_id', 'project_id', 'project_note_ids', 'template_ids', 'web_query']);
   if (Object.keys(input).some(key => !allowed.has(key))) reject();
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(input.client_request_id || '') || !MODEL.test(input.model_code || '')
@@ -271,6 +272,10 @@ function normalizedCreate(input) {
   if (source !== '' && (typeof source !== 'string' || !ARTIFACT.test(source) || !conversation)) reject();
   if (typeof project !== 'string' || project && !/^[A-Za-z0-9_-]{8,128}$/.test(project)) throw failure('项目参数无效', { statusCode: 400, outcome: 'rejected' });
   const normalized = { client_request_id: input.client_request_id, conversation_id: conversation, prompt, attachment_ids: attachments.slice(), model_code: input.model_code, source_artifact_id: source };
+  if (!validReferences(input, utf8Size)) reject();
+  if (input.project_note_ids?.length) normalized.project_note_ids = input.project_note_ids.slice();
+  if (input.template_ids?.length) normalized.template_ids = input.template_ids.slice();
+  if (input.web_query) normalized.web_query = input.web_query.trim();
   if (project) normalized.project_id = project;
   return normalized;
 }
@@ -331,6 +336,27 @@ async function bindProject(conversationId, projectId) {
 async function getProjectContext(conversationId) {
   validID(conversationId, CONVERSATION);
   return request(PREFIX + '/conversations/' + conversationId + '/project-context', 'GET', {}, {}, data => data.conversation_id === conversationId && typeof data.project_id === 'string');
+}
+
+async function searchTemplates(keyword) {
+  if (typeof keyword !== 'string' || !keyword.trim() || Array.from(keyword).length > 60) throw failure('请输入不超过 60 字的模板关键词');
+  return request('/api/v1/miniprogram/templates/search', 'GET', {}, { keyword: keyword.trim(), page: 1, page_size: 8 }, data => Array.isArray(data.list));
+}
+
+const personalKey = 'personal_preference';
+
+async function listPreferences() {
+  return request(PREFIX + '/preferences', 'GET', {}, {}, data => Array.isArray(data.items));
+}
+
+async function savePersonalPreference(text) {
+  if (typeof text !== 'string' || !text.trim() || Array.from(text).length > 512) throw failure('请输入不超过 512 字的个人偏好');
+  return request(PREFIX + '/preferences', 'PUT', { key: personalKey, value: { text: text.trim() } }, {},
+    data => data.key === personalKey && typeof data.value?.text === 'string');
+}
+
+async function deletePersonalPreference() {
+  return request(PREFIX + '/preferences/' + personalKey, 'DELETE', {}, {}, data => data.deleted === true);
 }
 
 async function listProjectPreferences(projectId) {
@@ -499,5 +525,5 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { searchTemplates, listPreferences, savePersonalPreference, deletePersonalPreference, previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
 export {};

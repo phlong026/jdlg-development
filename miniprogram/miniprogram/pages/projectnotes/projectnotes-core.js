@@ -2071,7 +2071,7 @@ Page({
     const profile = wx.getStorageSync('userInfo') || {};
     const userID = Number(profile.id);
     if (!/^[A-Za-z0-9_-]{8,128}$/.test(projectID) || !Number.isSafeInteger(userID) || userID <= 0) { this.setData({ error: '请先重新登录后再使用项目助手。' }); return; }
-    try { wx.setStorageSync('jdlg_agent_project_launch_v1', { version: 1, user_id: userID, project_id: projectID, created_at: Date.now() }); }
+    try { wx.setStorageSync('jdlg_agent_project_launch_v1', { version: 1, user_id: userID, project_id: projectID, project_name: String(this.data.selectedProject.name || '').slice(0, 80), created_at: Date.now() }); }
     catch (_) { this.setData({ error: '无法暂存项目绑定信息，请稍后重试。' }); return; }
     wx.switchTab({ url: '/pages/index/index', fail: () => this.setData({ error: '助手入口打开失败，请稍后重试。' }) });
   },

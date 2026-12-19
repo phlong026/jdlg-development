@@ -19,13 +19,16 @@ const validToken = token => typeof token === 'string' && /^[0-9a-f]{32}$/.test(t
 
 function isBatchCommand(prompt) {
   const [command, token] = String(prompt || '').trim().split(/\s+/, 2);
-  return (command === '按计划出图' || command === '整套出图') && validToken(token);
+  return (command === '按计划出图' || command === '整套出图' || command === '空间核验') && validToken(token);
 }
 
 // The raw authorization only belongs in the frozen request, not in a chat
 // bubble, conversation history, or an editable composer after reconnecting.
 function displayPrompt(prompt, design) {
   const text = String(prompt || '').trim();
+  if (text.startsWith('空间核验 ') || (text.startsWith('空间核验') && isBatchCommand(text))) {
+    return text.split(/\s+/)[2] === '0' ? '检查效果图与原始户型的一致性' : '核验空间并按授权修复问题图';
+  }
   if (text.startsWith('整套出图 ') || (text.startsWith('整套出图') && isBatchCommand(text))) return '按已确认的整套方案出图';
   if (!isBatchCommand(prompt)) return prompt || '';
   const ids = prompt.trim().split(/\s+/).slice(2);
@@ -33,6 +36,39 @@ function displayPrompt(prompt, design) {
   return ids.length && ids.length <= 3 && labels.every(Boolean)
     ? '按计划出图 · ' + labels.map(row => row.label).join('、')
     : '按已确认的计划出图';
+}
+
+
+const reviewLabels = {
+  ready: '空间一致性检查', checking: '核对原始户型', repairing: '局部重绘中', rechecking: '复核重绘结果',
+  publishing: '正在重新编排方案册', completed: '空间核验完成', needs_review: '有空间待核实', stopped: '空间核验已暂停',
+};
+const issueLabels = { repair: '待修正', uncertain: '待核实', repairing: '重绘中', repaired: '已修正', unresolved: '未通过' };
+
+// Keep the server-issued authorization outside page data, like the batch token.
+function prepareReview(snapshot, rows) {
+  const raw = snapshot.design_progress.spatial_review;
+  if (!raw || snapshot.intent.plan.workflow !== 'design_document' || snapshot.intent.plan.expected_output !== 'pdf'
+    || !Object.prototype.hasOwnProperty.call(reviewLabels, raw.status) || !Number.isSafeInteger(raw.total)
+    || raw.total < 1 || raw.total > rows.length || !rows.every(row => row.status === 'completed')) return null;
+  const { status, total, checked = 0, repaired = 0, attempts = 0 } = raw;
+  // Attempts reset with each new budget. Repaired rooms carry over between batches.
+  if (![checked, repaired, attempts].every(n => Number.isSafeInteger(n) && n >= 0) || checked > total || repaired > total || attempts > 3) return null;
+  const issues = [];
+  for (const issue of Array.isArray(raw.issues) ? raw.issues.slice(0, total) : []) {
+    const row = issue && rows.find(item => item.id === issue.target_id);
+    if (!row || !Object.prototype.hasOwnProperty.call(issueLabels, issue.status)) continue;
+    issues.push({ id: row.id, label: row.label, state: issueLabels[issue.status], available: row.available,
+      reason: typeof issue.reason === 'string' ? issue.reason.slice(0, 160) : '' });
+  }
+  const { review_token: token, repair_count: count, unit_stones: unit, max_stones: max } = raw;
+  const offer = ['ready', 'needs_review', 'stopped', 'completed'].includes(status)
+    && ['completed', 'cancelled', 'failed'].includes(snapshot.status) && validToken(token)
+    && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown'
+    && Number.isSafeInteger(count) && count >= 0 && count <= 3 && Number.isSafeInteger(unit) && unit >= 0
+    && Number.isSafeInteger(max) && max === count * unit ? { token, count, unit, max } : null;
+  return { offer, view: { status, title: reviewLabels[status], total, checked, repaired, attempts, issues,
+    running: ['checking', 'repairing', 'rechecking', 'publishing'].includes(status) } };
 }
 
 function prepareBatch(snapshot, rows) {
@@ -143,7 +179,7 @@ function prepareDesign(snapshot, artifactView) {
       paused: snapshot.status === 'completed' && progress.full_batch_paused === true && completed < items.length
         && !unknown && !snapshot.usage?.unknown };
   }
-  return { rows, artifacts, view, feature, batch: prepareBatch(snapshot, rows) };
+  return { rows, artifacts, view, feature, batch: prepareBatch(snapshot, rows), review: prepareReview(snapshot, rows) };
 }
 
 module.exports = { prepareDesign, displayPrompt, isBatchCommand };
