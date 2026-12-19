@@ -11,7 +11,6 @@ import (
 	"image/png"
 	"log"
 	"os/exec"
-	"strconv"
 	"time"
 
 	"service/model"
@@ -72,6 +71,10 @@ func proposalCoverImage() []byte {
 	return buf.Bytes()
 }
 
+func proposalObjectPrefix(userID, conversationID, runID int64) string {
+	return fmt.Sprintf("agent/documents/%d/%d/%d/", userID, conversationID, runID)
+}
+
 func (p *ProposalPublisher) Publish(ctx context.Context, in ToolInvocation, pdf []byte, title string) (*model.AgentDocument, error) {
 	if p == nil || p.Objects == nil || p.Documents == nil || len(pdf) == 0 || len(pdf) > model.AgentDocumentMaxPDFBytes {
 		return nil, ErrUnavailable
@@ -80,7 +83,7 @@ func (p *ProposalPublisher) Publish(ctx context.Context, in ToolInvocation, pdf 
 	if run.UserID <= 0 || run.ConversationID <= 0 || run.ID <= 0 || run.LeaseOwner == "" || title == "" {
 		return nil, ErrImageToolInvalid
 	}
-	base := "agent/documents/" + strconv.FormatInt(run.UserID, 10) + "/" + strconv.FormatInt(run.ConversationID, 10) + "/" + strconv.FormatInt(run.ID, 10) + "/"
+	base := proposalObjectPrefix(run.UserID, run.ConversationID, run.ID)
 	store := func(data []byte, ext, mime string) (model.AgentStoredObject, error) {
 		sum := sha256.Sum256(data)
 		hash := hex.EncodeToString(sum[:])

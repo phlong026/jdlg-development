@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net/url"
+	"strings"
 	"testing"
 
 	"service/model"
@@ -37,7 +39,7 @@ func (f *queryDocumentsFixture) FindByRun(_ context.Context, userID, conversatio
 func TestQueryDocumentViewSignsCoverAndHidesObjectKeys(t *testing.T) {
 	doc := model.AgentDocument{DocumentNo: "doc_" + repeatHex('a'), ConversationID: 50, RunID: 9, UserID: 41,
 		VersionNo: 2, ParentDocumentNo: "doc_" + repeatHex('b'), Title: "黄总私宅 · 设计方案",
-		ObjectKey: "agent/documents/41/50/1/secret.pdf", CoverObjectKey: "agent/documents/41/50/1/cover.png"}
+		ObjectKey: "agent/documents/41/50/9/secret.pdf", CoverObjectKey: "agent/documents/41/50/9/" + strings.Repeat("a", 64) + ".png"}
 	signer := &querySignerFixture{url: "https://private.example.test/signed"}
 	view, err := documentView(context.Background(), signer, 41, 50, doc)
 	if err != nil {
@@ -151,6 +153,33 @@ func TestDocumentViewsMarkOnlyTheRequestedPublication(t *testing.T) {
 			if err != nil || json.Unmarshal(raw, &result) != nil || result.Current != (view.RunID == run) {
 				t.Fatalf("run %d, wrong marker on %d", run, view.RunID)
 			}
+		}
+	}
+}
+
+func TestDocumentCoverUsesPrivateCOSPreviewOnlyForItsRun(t *testing.T) {
+	base, cfg := newAgentCOSFixture(t, "ai_assets/", nil)
+	signer := NewCOSArtifactStorage(base.client, cfg)
+	key := "agent/documents/41/50/9/" + strings.Repeat("a", 64)
+	doc := model.AgentDocument{UserID: 41, ConversationID: 50, RunID: 9, VersionNo: 1, Title: "方案",
+		ObjectKey: key + ".pdf", CoverObjectKey: key + ".png"}
+	ctx := context.Background()
+	v, err := documentView(ctx, signer, 41, 50, doc)
+	u, parseErr := url.Parse(v.CoverURL)
+	if err != nil || parseErr != nil || v.CoverUnavailable || u.Scheme != "https" || u.Path != "/"+doc.CoverObjectKey || u.Query().Get("q-signature") == "" || u.Query().Get("x-cos-security-token") == "" {
+		t.Error("document card is missing its signed cover")
+	}
+	if raw, err := signer.PreviewURL(ctx, doc.ObjectKey); err == nil || raw != "" {
+		t.Error("PDF must stay behind the download endpoint")
+	}
+	for _, wrong := range []string{doc.ObjectKey, "agent/documents/41/50/9/broken.png",
+		strings.Replace(key, "/41/", "/42/", 1) + ".png", strings.Replace(key, "/50/", "/51/", 1) + ".png",
+		strings.Replace(key, "/9/", "/8/", 1) + ".png", "other/" + key + ".png", key + ".png/../other.png"} {
+		doc.CoverObjectKey = wrong
+		sign := &querySignerFixture{url: "https://private.example.test/cover"}
+		v, err := documentView(ctx, sign, 41, 50, doc)
+		if err != nil || v.CoverURL != "" || !v.CoverUnavailable || len(sign.keys) != 0 || v.DownloadURL == "" {
+			t.Errorf("invalid cover did not fall back safely: %s", wrong)
 		}
 	}
 }

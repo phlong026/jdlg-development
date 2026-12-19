@@ -50,7 +50,9 @@ func documentView(ctx context.Context, signer QueryPreviewSigner, userID, conver
 		return QueryDocumentView{}, ErrQueryUnavailable
 	}
 	var cover string
-	if path.Base(doc.CoverObjectKey) != placeholderCoverName {
+	name := path.Base(doc.CoverObjectKey)
+	if name != placeholderCoverName && isDocumentCoverKey(doc.CoverObjectKey) &&
+		doc.CoverObjectKey == proposalObjectPrefix(userID, conversationID, doc.RunID)+name {
 		cover = queryPreview(ctx, signer, doc.CoverObjectKey)
 	}
 	return QueryDocumentView{DocumentNo: doc.DocumentNo, ParentDocumentNo: doc.ParentDocumentNo,

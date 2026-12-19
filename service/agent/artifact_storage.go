@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	cos "github.com/tencentyun/cos-go-sdk-v5"
@@ -42,8 +43,14 @@ func (s *COSArtifactStorage) Get(ctx context.Context, key string, maxBytes int64
 	return data, nil
 }
 
+// Document thumbnails share the short-lived signer with image previews.
+// PDF bytes remain accessible only through the authorized download endpoint.
+func isDocumentCoverKey(key string) bool {
+	return strings.HasSuffix(key, ".png") && model.IsAgentDocumentObjectKey(key)
+}
+
 func (s *COSArtifactStorage) PreviewURL(ctx context.Context, key string) (string, error) {
-	if s == nil || !s.base.Ready() || !model.IsAgentArtifactObjectKey(key) {
+	if s == nil || !s.base.Ready() || (!model.IsAgentArtifactObjectKey(key) && !isDocumentCoverKey(key)) {
 		return "", ErrUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
