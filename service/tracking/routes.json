@@ -5,6 +5,18 @@
     "Public": false,
     "Audience": "neutral"
   },
+  "pages/agentdetail/plan-review": {
+    "Title": "甲第AI助手核对设计",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
+  "pages/agentdetail/deliverables": {
+    "Title": "甲第AI助手打包下载成果",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
   "pages/agenthistory/agenthistory": {
     "Title": "甲地AI助手历史记录",
     "Type": "excluded",

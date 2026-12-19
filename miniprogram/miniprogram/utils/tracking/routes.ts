@@ -8,6 +8,18 @@ const ROUTES = {
     "collect": false,
     "exclusionReason": "private-conversation"
   },
+  "pages/agentdetail/plan-review": {
+    "kind": "excluded",
+    "readiness": "excluded-private-conversation",
+    "collect": false,
+    "exclusionReason": "private-conversation"
+  },
+  "pages/agentdetail/deliverables": {
+    "kind": "excluded",
+    "readiness": "excluded-private-conversation",
+    "collect": false,
+    "exclusionReason": "private-conversation"
+  },
   "pages/agenthistory/agenthistory": {
     "kind": "excluded",
     "readiness": "excluded-private-conversation",

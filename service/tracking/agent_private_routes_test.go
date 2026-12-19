@@ -9,7 +9,7 @@ import (
 // An authenticated client cannot override the shipped exclusion by submitting
 // an analytics entry for an Agent conversation, even with full profile access.
 func TestAgentPrivateRoutesRejectAnalyticsEntries(t *testing.T) {
-	for _, route := range []string{"pages/agentdetail/agentdetail", "pages/agenthistory/agenthistory"} {
+	for _, route := range []string{"pages/agentdetail/agentdetail", "pages/agentdetail/plan-review", "pages/agentdetail/deliverables", "pages/agenthistory/agenthistory"} {
 		t.Run(route, func(t *testing.T) {
 			svc, _ := fixture(t)
 			svc.Config.Routes = LoadConfig().Routes

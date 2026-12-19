@@ -71,7 +71,22 @@ function prepareReview(snapshot, rows) {
     running: ['checking', 'repairing', 'rechecking', 'publishing'].includes(status) } };
 }
 
+function batchEstimate(info, count, price) {
+  if (!info || !Number.isSafeInteger(info.balance) || !Number.isSafeInteger(info.daily_remaining)) {
+    return '余额与额度未获取。绘图之外的模型用量另计。';
+  }
+  const batches = Math.ceil(count / 3);
+  const balance = '余额 ' + info.balance + ' 灵石' + (price > info.balance ? '（余额不足）' : '');
+  const duration = count && Number.isSafeInteger(info.seconds_per_image) && info.seconds_per_image > 0
+    ? '按近期记录估算，绘图约 ' + Math.ceil(info.seconds_per_image * count / 60) + ' 分钟'
+    : '暂未估算耗时';
+  const remaining = '近 24 小时还可运行 ' + info.daily_remaining + ' 次';
+  const need = count ? '，出图至少 ' + batches + ' 批' + (batches > info.daily_remaining ? '（额度不足）' : '') : '';
+  return balance + '。' + remaining + need + '。' + duration + '，不含排队和成册。模型用量另计。';
+}
+
 function prepareBatch(snapshot, rows) {
+  if (snapshot.design_progress.sample_pending === true) return null;
   const { batch_token: token, unit_stones: unit } = snapshot.design_progress;
   if (!['completed', 'failed', 'cancelled'].includes(snapshot.status) || !validToken(token)
     || !Number.isSafeInteger(unit) || unit < 0 || !Number.isSafeInteger(unit * 3)) return null;
@@ -92,6 +107,8 @@ function prepareBatch(snapshot, rows) {
     }
     const batch = { picks, unit, cost: picks.length * unit, failedCount: failures.length,
       whole: !!(full && whole), full: full ? { count, cost } : null };
+    batch.estimate = batchEstimate(snapshot.design_progress.estimate,
+      batch.whole ? full.count : picks.length, batch.whole ? full.cost : batch.cost);
     const display = rows.map(row => ({ ...row, selectable: allowed.has(row.id), order: picks.findIndex(pick => pick.id === row.id) + 1 }));
     return { designBatch: batch, designRows: display };
   }
@@ -129,6 +146,7 @@ function prepareDesign(snapshot, artifactView) {
   const revising = !terminal && request.action === 'revise' && request.workflow === 'image' && snapshot.source_artifact
     && items.find(item => item.artifact && item.artifact.artifact_id === snapshot.source_artifact.artifact_id);
   const rows = items.map(item => ({
+    floor: item.floor || '', room: item.room || '', kind: item.kind,
     id: item.id, label: title(item), status: item === revising ? 'running' : item.status,
     available: !!(item.status === 'completed' && item.artifact && artifacts.has(item.artifact.artifact_id)),
     state: item === revising ? '修改中' : terminal && item.status === 'running' ? '未完成' : statuses[item.status],
@@ -175,6 +193,9 @@ function prepareDesign(snapshot, artifactView) {
     if (revising && current && revising.id === current.id) hint = '下方为修改前的原图。';
     else if (active && current && current.room && !selectedID) hint = '先看看' + current.room + '的效果。';
     return { total: items.length, completed, stages, summary, hint, unknown, feature: current || null,
+      canReviewPlan: progress.can_review_plan === true && snapshot.status === 'completed' && !unknown
+        && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown' && validToken(progress.batch_token),
+      planConfirmed: progress.plan_confirmed === true, samplePending: progress.sample_pending === true,
       automatic: !terminal && progress.full_batch_active === true,
       paused: snapshot.status === 'completed' && progress.full_batch_paused === true && completed < items.length
         && !unknown && !snapshot.usage?.unknown };

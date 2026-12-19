@@ -179,6 +179,16 @@ async function getRun(taskNo) {
     && Array.isArray(data.attachments) && Array.isArray(data.steps) && Array.isArray(data.artifacts));
 }
 
+async function reviewPlan(taskNo, form) {
+  validID(taskNo, RUN);
+  const path = PREFIX + '/runs/' + taskNo + '/design-plan';
+  if (form) return request(path, 'PUT', form, {}, data => data.saved === true);
+  return request(path, 'GET', {}, {}, data => typeof data.token === 'string' && data.token.length === 32
+    && plainObject(data.style) && Number.isSafeInteger(data.unit) && data.unit >= 0
+    && Array.isArray(data.floors) && data.floors.length > 0 && data.floors.length <= 256
+    && data.floors.every(f => plainObject(f) && typeof f.id === 'string' && Array.isArray(f.rooms)));
+}
+
 async function listConversations(query) {
   return request(PREFIX + '/conversations', 'GET', {}, pageQuery(query, 50), data => validPage(data, 'items'));
 }
@@ -525,5 +535,5 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { searchTemplates, listPreferences, savePersonalPreference, deletePersonalPreference, previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { reviewPlan, searchTemplates, listPreferences, savePersonalPreference, deletePersonalPreference, previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
 export {};

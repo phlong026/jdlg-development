@@ -47,6 +47,8 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'pages/index/index.ts',
  'pages/agentdetail/agentdetail.ts',
  'pages/agentdetail/design-view.ts',
+ 'pages/agentdetail/plan-review.ts',
+ 'pages/agentdetail/deliverables.ts',
  'pages/agentdetail/reply-reader.ts',
  'pages/agenthistory/agenthistory.ts',
  'utils/ai-stream.ts',
@@ -103,8 +105,8 @@ for (const source of sources) {
 }
 // These native Agent styles intentionally use standard CSS in editable SCSS.
 // Keep checked-in WXSS deterministic without depending on an IDE compiler.
-for (const page of ['agentdetail', 'agenthistory']) {
-  const source = path.join(root, 'pages', page, page + '.scss');
+for (const page of ['agentdetail/agentdetail', 'agentdetail/plan-review', 'agentdetail/deliverables', 'agenthistory/agenthistory']) {
+  const source = path.join(root, 'pages', page + '.scss');
   const output = source.replace(/\.scss$/, '.wxss');
   const content = fs.readFileSync(source, 'utf8');
   if (process.argv.includes('--check')) {
