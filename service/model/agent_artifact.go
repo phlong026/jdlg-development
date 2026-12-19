@@ -152,11 +152,12 @@ const agentArtifactColumns = `a.id,a.artifact_no,a.conversation_id,a.run_id,a.us
 	a.oss_file_id,a.object_key,a.child_ai_task_no,a.title,COALESCE(a.description,''),COALESCE(a.metadata_json,''),a.status,a.created_at,
 	COALESCE((SELECT p.artifact_no FROM agent_artifacts p WHERE p.id=a.parent_artifact_id AND p.user_id=a.user_id AND p.conversation_id=a.conversation_id),'')`
 
-func scanAgentArtifact(row aiAPIConfigScanner) (*AgentArtifactRecord, error) {
+func scanAgentArtifact(row aiAPIConfigScanner, extra ...any) (*AgentArtifactRecord, error) {
 	r := &AgentArtifactRecord{}
 	a := &r.Artifact
-	err := row.Scan(&a.ID, &a.ArtifactNo, &a.ConversationID, &a.RunID, &a.UserID, &a.ParentArtifactID, &a.ArtifactType, &a.VersionNo,
-		&a.OSSFileID, &a.ObjectKey, &a.ChildAITaskNo, &a.Title, &a.Description, &a.MetadataJSON, &a.Status, &a.CreatedAt, &r.ParentArtifactNo)
+	columns := []any{&a.ID, &a.ArtifactNo, &a.ConversationID, &a.RunID, &a.UserID, &a.ParentArtifactID, &a.ArtifactType, &a.VersionNo,
+		&a.OSSFileID, &a.ObjectKey, &a.ChildAITaskNo, &a.Title, &a.Description, &a.MetadataJSON, &a.Status, &a.CreatedAt, &r.ParentArtifactNo}
+	err := row.Scan(append(columns, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAgentArtifactNotFound
 	}
@@ -246,8 +247,8 @@ func (m *AgentArtifactModel) EnsureFromChild(ctx context.Context, input AgentArt
 		return nil, ErrAgentArtifactNotFound
 	}
 	var owner, conversationID int64
-	var status, leaseOwner string
-	if err := tx.QueryRowContext(ctx, "SELECT user_id,conversation_id,status,lease_owner FROM agent_runs WHERE id=? FOR UPDATE", g.RunID).Scan(&owner, &conversationID, &status, &leaseOwner); err != nil {
+	var status, leaseOwner, taskNo string
+	if err := tx.QueryRowContext(ctx, "SELECT user_id,conversation_id,status,lease_owner,task_no FROM agent_runs WHERE id=? FOR UPDATE", g.RunID).Scan(&owner, &conversationID, &status, &leaseOwner, &taskNo); err != nil {
 		return nil, ErrAgentArtifactNotFound
 	}
 	checkFence := func() error {
@@ -297,6 +298,7 @@ func (m *AgentArtifactModel) EnsureFromChild(ctx context.Context, input AgentArt
 		parentID = &parent.Artifact.ID
 		version = parent.Artifact.VersionNo + 1
 	}
+	created := false
 	results := make([]AgentArtifactRecord, 0, len(images))
 	for _, image := range images {
 		artifactNo := agentArtifactStableNo(input.ChildTaskNo, image.Index)
@@ -351,6 +353,7 @@ func (m *AgentArtifactModel) EnsureFromChild(ctx context.Context, input AgentArt
 		if err := appendAgentRunEvents(ctx, tx, g.RunID, []AgentEventInput{agentRunEvent("artifact.created", record.Summary())}); err != nil {
 			return nil, err
 		}
+		created = true
 		results = append(results, *record)
 	}
 	if err := checkFence(); err != nil {
@@ -358,6 +361,9 @@ func (m *AgentArtifactModel) EnsureFromChild(ctx context.Context, input AgentArt
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	if created {
+		notifyAgentRunEvents(m.DB, input.UserID, taskNo)
 	}
 	return results, nil
 }

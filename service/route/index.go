@@ -2,14 +2,105 @@ package route
 
 import (
 	"context"
-	"github.com/gin-gonic/gin"
+	"fmt"
 	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+
+	"github.com/gin-gonic/gin"
 	"service/agent"
 	"service/component"
 	"service/config"
 	"service/model"
 	"service/processor"
 )
+
+// readyProposalPDFConfig proves the local dependencies before exposing a tool
+// that may be reached only after paid drawing work has completed.
+func readyProposalPDFConfig(config agent.ProposalPDFConfig) (agent.ProposalPDFConfig, error) {
+	if err := proposalExecutable(config.PythonPath); err != nil {
+		return config, err
+	}
+	if err := proposalReadableFile(config.ScriptPath); err != nil {
+		return config, err
+	}
+	pdftoppm := config.PDFToPPM
+	if pdftoppm == "" {
+		var err error
+		pdftoppm, err = exec.LookPath("pdftoppm")
+		if err != nil {
+			return config, fmt.Errorf("proposal PDF preflight unavailable")
+		}
+		pdftoppm, err = filepath.Abs(pdftoppm)
+		if err != nil {
+			return config, fmt.Errorf("proposal PDF preflight path invalid")
+		}
+	}
+	if err := proposalExecutable(pdftoppm); err != nil {
+		return config, fmt.Errorf("proposal PDF preflight unavailable")
+	}
+	config.PDFToPPM = pdftoppm
+	assetRoot := config.AssetRoot
+	if assetRoot == "" {
+		assetRoot = os.TempDir()
+	}
+	if !filepath.IsAbs(assetRoot) {
+		return config, fmt.Errorf("proposal asset root is not absolute")
+	}
+	probe, err := os.MkdirTemp(assetRoot, "jdlg-agent-proposal-assets-")
+	if err != nil {
+		return config, fmt.Errorf("proposal asset root unavailable: %w", err)
+	}
+	defer os.RemoveAll(probe)
+	info, err := os.Stat(probe)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		if err == nil {
+			err = os.ErrPermission
+		}
+		return config, fmt.Errorf("proposal asset root is not private: %w", err)
+	}
+	if err := os.Remove(probe); err != nil {
+		return config, fmt.Errorf("proposal asset root cleanup failed: %w", err)
+	}
+	config.AssetRoot = assetRoot
+	if err := agent.CheckProposalPDFRuntime(context.Background(), config); err != nil {
+		return config, fmt.Errorf("proposal runtime check failed")
+	}
+	return config, nil
+}
+
+func proposalExecutable(path string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("proposal python is not absolute")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("proposal python unavailable: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("proposal python is not executable")
+	}
+	return nil
+}
+
+func proposalReadableFile(path string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("proposal renderer script is not absolute")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("proposal renderer script unavailable: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("proposal renderer script is not a regular file")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("proposal renderer script unreadable: %w", err)
+	}
+	return file.Close()
+}
 
 // RegisterRoutes 注册所有路由
 func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
@@ -58,6 +149,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 	stopPolish := func() {}
 	stopAgentAttachments := func() {}
 	stopAgentRuns := func() {}
+	stopAgentNotifications := func() {}
 	reportModule, reportErr := NewReportModule(reportContext, component.GetDB(), cfg)
 	if reportErr != nil {
 		log.Printf("[report] error module=disabled reason=readiness_check_failed")
@@ -135,19 +227,145 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentRuns := model.NewAgentRunModel(userDBModel.DB)
 		agentArtifacts := model.NewAgentArtifactModel(userDBModel.DB)
 		agentDraw := component.NewAIDrawService(model.NewAIDrawStore(userDBModel.DB))
-		agentTools := agent.NewImageToolRuntime(agentDraw, agentArtifacts)
+		// The registry owns what the model may call. Empty AGENT_TOOLS_ENABLED
+		// offers only the shipped image tool, so the default behaviour is
+		// unchanged. Further tools are registered and enabled by name.
+		agentTools := agent.NewToolRegistry()
+		if err := agentTools.Register(agent.NewImageToolRuntime(agentDraw, agentArtifacts), agent.ImageToolSpec()); err != nil {
+			log.Printf("[甲第助手] 图片工具注册失败，新任务将没有生图能力: %v", err)
+		}
+		agentDocuments := model.NewAgentDocumentModel(userDBModel.DB)
+		agentInternalAssets := agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg)
+		enabledTools := agent.EnabledToolsFromEnvironment()
+		if enabledTools["read_document"] {
+			if gs := os.Getenv("AGENT_PDF_GS"); gs != "" {
+				renderer, err := component.NewGhostscriptPageRenderer(gs)
+				if err != nil {
+					log.Printf("[甲第助手] Ghostscript 配置无效，拆分文档工具不可用: %v", err)
+				} else {
+					docTool := agent.NewReadDocumentTool(renderer)
+					docTool.PDF = func(ctx context.Context, userID int64, attachmentID string) (agent.AttachmentInput, error) {
+						return agentAttachments.Read(ctx, userID, attachmentID)
+					}
+					if err := agentTools.Register(docTool, agent.ReadDocumentToolSpec()); err != nil {
+						log.Printf("[甲第助手] 拆分文档工具注册失败: %v", err)
+					}
+				}
+			} else {
+				log.Printf("[甲第助手] AGENT_PDF_GS 未配置，拆分文档工具不可用")
+			}
+		}
+		if enabledTools["analyze_plan"] {
+			if err := agentTools.Register(agent.NewAnalyzePlanTool(), agent.AnalyzePlanToolSpec()); err != nil {
+				log.Printf("[甲第助手] 识别平面图工具注册失败: %v", err)
+			}
+		}
+		if enabledTools["save_section"] {
+			if err := agentTools.Register(agent.NewSaveSectionTool(), agent.SaveSectionToolSpec()); err != nil {
+				log.Printf("[甲第助手] 保存章节工具注册失败: %v", err)
+			}
+		}
+		if enabledTools["build_document"] || enabledTools["build_report"] {
+			proposalConfig := agent.ProposalPDFConfig{
+				PythonPath: os.Getenv("AGENT_PROPOSAL_PYTHON"), ScriptPath: os.Getenv("AGENT_PROPOSAL_SCRIPT"),
+				PDFToPPM: os.Getenv("AGENT_PROPOSAL_PDFTOPPM"),
+				FontDir:  os.Getenv("AGENT_PROPOSAL_FONT_DIR"), AssetRoot: os.Getenv("AGENT_PROPOSAL_ASSET_ROOT"),
+			}
+			proposalConfig, err := readyProposalPDFConfig(proposalConfig)
+			if err != nil {
+				log.Printf("[甲第助手] 方案册本地依赖不可用，汇编文档工具不注册")
+			} else {
+				renderer, err := agent.NewProposalPDFRenderer(proposalConfig)
+				if err != nil {
+					log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用")
+				} else {
+					publisher := &agent.ProposalPublisher{
+						Objects: agent.NewCOSProposalStorage(component.GetCOSClient(), cfg), Documents: agentDocuments,
+						PDFToPPM: proposalConfig.PDFToPPM,
+					}
+					if enabledTools["build_report"] {
+						report := agent.NewBuildReportTool(renderer)
+						report.FindPublished, report.Publish = agentDocuments.FindByRun, publisher.Publish
+						if err := agent.CheckReportPDFRuntime(context.Background(), proposalConfig); err != nil {
+							log.Printf("[甲第助手] 通用 PDF 自检失败，报告工具不注册")
+						} else if err := agentTools.Register(report, agent.BuildReportToolSpec()); err != nil {
+							log.Printf("[甲第助手] 通用报告工具注册失败: %v", err)
+						}
+					}
+					if enabledTools["build_document"] {
+						buildTool := agent.NewBuildDocumentTool(renderer)
+						buildTool.AssetRoot = proposalConfig.AssetRoot
+						buildTool.InternalAssets = agentInternalAssets
+						artifactModel := model.NewAgentArtifactModel(userDBModel.DB)
+						artifactStore := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
+						// The image reader is per-request; the tool resolves ownership at
+						// render time through TaskClaim, so bind it in Advance instead.
+						buildTool.ImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
+							return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).Read(ctx, userID, conversationID, artifactID)
+						}
+						buildTool.FindPublished = agentDocuments.FindByRun
+						buildTool.Publish = publisher.Publish
+						if err := agentTools.Register(buildTool, agent.BuildDocumentToolSpec()); err != nil {
+							log.Printf("[甲第助手] 汇编文档工具注册失败: %v", err)
+						}
+					}
+				}
+			}
+		}
+		if enabledTools["create_style"] {
+			styleTool := agent.NewCreateStyleTool()
+			styleTool.StyleRef = func(ctx context.Context, userID int64, attachmentID string) (agent.AttachmentInput, error) {
+				return agentAttachments.Read(ctx, userID, attachmentID)
+			}
+			if err := agentTools.Register(styleTool, agent.CreateStyleToolSpec()); err != nil {
+				log.Printf("[甲第助手] 确定风格工具注册失败: %v", err)
+			}
+		}
+		projectResolver := newAgentProjectBindingResolver(trackingService, userDBModel)
+		projectContexts := agent.NewProjectContextService(model.NewAgentProjectContextModel(userDBModel.DB))
+		projectContexts.SetProjectResolver(projectResolver)
+		if enabledTools["search_templates"] {
+			if err := agentTools.Register(agent.NewSearchTemplatesTool(templateModel), agent.SearchTemplatesToolSpec()); err != nil {
+				log.Printf("[甲第助手] 模板搜索工具注册失败: %v", err)
+			}
+		}
+		if enabledTools["search_project_notes"] {
+			if err := agentTools.Register(agent.NewSearchProjectNotesTool(projectContexts), agent.SearchProjectNotesToolSpec()); err != nil {
+				log.Printf("[甲第助手] 项目笔记工具注册失败: %v", err)
+			}
+			registerAgentProjectRoutes(miniprogramAI.Group("/agent"), projectContexts, projectResolver)
+		}
+		agentTools.Enable(agent.EnabledToolNames(enabledTools)...)
 		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
+		if enabledTools["search_project_notes"] {
+			agentRunService.SetProjectResolver(projectResolver)
+		}
 		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)
+		agentNotices := newAgentNotifications(reportContext, userDBModel.DB, miniprogramCredentials())
+		registerAgentNotificationRoutes(miniprogramAI.Group("/agent"), agentNotices)
+		stopAgentNotifications = startAgentNotifications(reportContext, agentNotices)
 		agentQueryRepo := model.NewAgentQueryModel(userDBModel.DB)
 		agentArtifactStorage := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
-		agentQueries := agent.NewQueryService(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage)
+		agentQueries := agent.NewQueryService(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage, agentTools)
+		agentQueries.SetDocuments(agentDocuments)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
 		materialCheck := agent.NewMaterialChecker(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage)
 		materialLimit := newAgentStreamLimiter(2, 1)
 		registerAgentMaterialRoute(miniprogramAI.Group("/agent"), materialCheck, materialLimit)
 		registerConfiguredMaterialPreview(miniprogramAI.Group("/agent"), materialCheck, materialLimit, userDBModel)
 		registerConfiguredMaterialHistory(miniprogramAI.Group("/agent"), materialCheck, userDBModel, cfg)
+		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentAttachmentStorage)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
+		if enabledTools["search_project_notes"] {
+			agentWorker.ProjectContext = projectContexts.ModelContext
+		}
+		agentWorker.Tasks = model.NewAgentTaskModel(userDBModel.DB)
+		agentWorker.DesignPrice = func(ctx context.Context, scene string) (int64, error) {
+			var unit int64
+			err := userDBModel.DB.QueryRowContext(ctx, "SELECT stones FROM ai_pricing WHERE scene=?", scene).Scan(&unit)
+			return unit, err
+		}
+		agentWorker.Assets = agentInternalAssets
 		stopAgentRuns = startAgentRunProcessor(reportContext, userDBModel.DB, agentWorker, agentCipher)
 		stopAgentAttachments = startAgentAttachmentCleanup(reportContext, agentAttachments)
 		RegisterReportRoutes(miniprogram, miniprogramAI, v1, reportModule)
@@ -297,6 +515,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterUtilityToolRoutes(miniprogram, utilityToolModel)
 	}
 	return func() {
+		stopAgentNotifications()
 		stopAgentRuns()
 		stopAgentAttachments()
 		stopPolish()

@@ -197,3 +197,44 @@ func TestAgentResponsesConnectionIsExplicitAndNonSerializable(t *testing.T) {
 		t.Fatalf("internal result serialized raw model state: %s", result)
 	}
 }
+
+func TestAgentResponsesParamsAcceptRegisteredToolSets(t *testing.T) {
+	plan := ToolDefinition{Name: "analyze_plan", Description: "识别平面图", Parameters: json.RawMessage(`{"type":"object","properties":{"page":{"type":"integer"}},"required":["page"],"additionalProperties":false}`)}
+	req := responsesTestRequest(t)
+	req.Tools = []ToolDefinition{responsesTestTool(), plan}
+	params, schemas, err := buildResponsesParams(req)
+	if err != nil || len(schemas) != 2 || len(params.Tools) != 2 {
+		t.Fatalf("registered tool set rejected: schemas=%d err=%v", len(schemas), err)
+	}
+	for i, name := range []string{"generate_image", "analyze_plan"} {
+		if params.Tools[i].OfFunction == nil || params.Tools[i].OfFunction.Name != name {
+			t.Fatalf("tool %d lost its identity on the wire", i)
+		}
+	}
+	renamed := plan
+	renamed.Name = "Analyze"
+	for _, tc := range []struct {
+		name  string
+		tools []ToolDefinition
+	}{
+		{"duplicate_names", []ToolDefinition{responsesTestTool(), responsesTestTool()}},
+		{"unregistered_name_style", []ToolDefinition{renamed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := responsesTestRequest(t)
+			req.Tools = tc.tools
+			_, _, err := buildResponsesParams(req)
+			responsesAssertError(t, err, "invalid_tool")
+		})
+	}
+	t.Run("too_many_tools", func(t *testing.T) {
+		tools := make([]ToolDefinition, responsesMaxTools+1)
+		for i := range tools {
+			tools[i] = ToolDefinition{Name: "tool_" + string(rune('a'+i)), Parameters: plan.Parameters}
+		}
+		req := responsesTestRequest(t)
+		req.Tools = tools
+		_, _, err := buildResponsesParams(req)
+		responsesAssertError(t, err, "invalid_input")
+	})
+}

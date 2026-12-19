@@ -351,6 +351,99 @@ func TestAgentIntentContextCannotRestoreUnauthorizedExecution(t *testing.T) {
 	}
 }
 
+func intentTestExtendTools(state *RunExecutionContext) {
+	state.Tools = append(state.Tools,
+		RunToolDefinition{Name: "split_document", Description: "拆分平面图文档", Parameters: json.RawMessage(`{"type":"object"}`)},
+		RunToolDefinition{Name: "compose_color_plan", Description: "合成彩色平面图", Parameters: json.RawMessage(`{"type":"object"}`)},
+		RunToolDefinition{Name: "save_document_section", Description: "保存方案章节", Parameters: json.RawMessage(`{"type":"object"}`)},
+		RunToolDefinition{Name: "assemble_document", Description: "汇编方案册", Parameters: json.RawMessage(`{"type":"object"}`)},
+	)
+}
+
+func TestAgentIntentExtendedWorkflowsExecuteWithFrozenTools(t *testing.T) {
+	cases := []struct {
+		name     string
+		change   func(*model.AgentIntentPlan, *RunExecutionContext)
+		decision string
+	}{
+		{"color plan with tools", func(p *model.AgentIntentPlan, s *RunExecutionContext) {
+			p.Workflow, p.Scope, p.ExpectedOutput, p.ExpectedCount = "floorplan_color", "all", "image", nil
+			intentTestExtendTools(s)
+		}, "execute"},
+		{"room renders with tools", func(p *model.AgentIntentPlan, s *RunExecutionContext) {
+			p.Workflow, p.Scope, p.ExpectedOutput, p.ExpectedCount = "room_render", "all", "image", nil
+			intentTestExtendTools(s)
+		}, "execute"},
+		{"design document with tools", func(p *model.AgentIntentPlan, s *RunExecutionContext) {
+			p.Workflow, p.Scope, p.ExpectedOutput, p.ExpectedCount, p.Style = "design_document", "all", "pdf", nil, "新宋式"
+			intentTestExtendTools(s)
+		}, "execute"},
+		{"design document revise stays clarify", func(p *model.AgentIntentPlan, s *RunExecutionContext) {
+			p.Workflow, p.Scope, p.ExpectedOutput, p.ExpectedCount, p.Action = "design_document", "all", "pdf", nil, "revise"
+			intentTestExtendTools(s)
+		}, "clarify"},
+		{"plain image still executes on extended set", func(_ *model.AgentIntentPlan, s *RunExecutionContext) {
+			intentTestExtendTools(s)
+		}, "execute"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, state := runCipherFixture(t)
+			state.SourceArtifactID = ""
+			plan := intentTestPlan()
+			tc.change(&plan, state)
+			record, err := resolveRunIntent(plan, state)
+			if err != nil || record.Decision != tc.decision {
+				t.Fatal("wrong decision", record, err)
+			}
+		})
+	}
+}
+
+func TestAgentIntentContextValidatesExtendedExecution(t *testing.T) {
+	build := func(t *testing.T) *RunExecutionContext {
+		t.Helper()
+		_, _, state := runCipherFixture(t)
+		state.SourceArtifactID = ""
+		state.Version, state.RequestPurpose, state.Phase = 2, runPurposeExecution, RunPhaseModelReady
+		state.Intent = &model.AgentIntentRecord{Version: 1, Decision: "execute", Plan: intentTestPlan()}
+		intentTestExtendTools(state)
+		return state
+	}
+	if err := validateRunIntentContext(build(t)); err != nil {
+		t.Fatal("extended execution rejected", err)
+	}
+	missing := build(t)
+	missing.Tools = missing.Tools[1:]
+	if err := validateRunIntentContext(missing); err == nil {
+		t.Fatal("extended execution without the image tool accepted")
+	}
+	legacy := build(t)
+	legacy.Tools = legacy.Tools[:1]
+	if err := validateRunIntentContext(legacy); err != nil {
+		t.Fatal("single-image execution rejected", err)
+	}
+}
+
+// Regression: an image-workflow plan with a null count arrives with the
+// extended toolset frozen (tools beyond generate_image enabled). The record
+// validator requires a count for image executions, so the resolver must fill
+// the default before validating regardless of the extended set.
+func TestAgentIntentImageWorkflowFillsCountWithExtendedTools(t *testing.T) {
+	_, _, state := runCipherFixture(t)
+	state.SourceArtifactID = ""
+	intentTestExtendTools(state)
+	plan := intentTestPlan()
+	plan.ExpectedCount = nil
+	record, err := resolveRunIntent(plan, state)
+	if err != nil || record.Decision != "execute" {
+		t.Fatalf("decision=%s err=%v", record.Decision, err)
+	}
+	if record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount != 1 {
+		t.Fatalf("image execution count=%v", record.Plan.ExpectedCount)
+	}
+}
+
 func TestAgentIntentUnconfirmedRecoveryDoesNotExecute(t *testing.T) {
 	for _, cancel := range []bool{false, true} {
 		f := newProcessorTestFixture(t, &frozenProcessorTool{advance: func(context.Context, ToolInvocation) (ToolOutcome, error) {

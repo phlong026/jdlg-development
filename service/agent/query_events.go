@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"strings"
 
 	"service/model"
 )
@@ -35,7 +36,7 @@ func queryEventNumber(fields map[string]json.RawMessage, key string, required bo
 // Each supported event has a fresh display-only payload. Unknown event types
 // and malformed required fields force a snapshot reset instead of skipping a
 // durable sequence number or forwarding unreviewed fields.
-func queryEventPayload(taskNo string, event model.AgentQueryEvent) (json.RawMessage, error) {
+func (s *QueryService) queryEventPayload(taskNo string, event model.AgentQueryEvent) (json.RawMessage, error) {
 	bad := func() (json.RawMessage, error) { return nil, model.ErrAgentQueryResetRequired }
 	if len(event.PayloadJSON) == 0 || !queryText(event.PayloadJSON, 32<<10) {
 		return bad()
@@ -55,13 +56,13 @@ func queryEventPayload(taskNo string, event model.AgentQueryEvent) (json.RawMess
 			return bad()
 		}
 		stage, ok := queryEventString(fields, "stage", false, 64)
-		if !ok || !queryStage(stage) {
+		if !ok || !s.validStage(stage) {
 			return bad()
 		}
 		result = map[string]any{"task_no": taskNo, "status": status, "stage": stage}
 	case "step.updated":
 		step, ok := queryEventString(fields, "step", true, 64)
-		if !ok || queryStepName(step) == "" {
+		if !ok || s.stepName(step) == "" {
 			return bad()
 		}
 		status, ok := queryEventString(fields, "status", true, 24)
@@ -73,10 +74,10 @@ func queryEventPayload(taskNo string, event model.AgentQueryEvent) (json.RawMess
 			return bad()
 		}
 		child, ok := queryEventString(fields, "child_task_no", false, 64)
-		if !ok || child != "" && !queryChildTaskID.MatchString(child) {
+		if !ok || !validQueryStepChild(step, child) {
 			return bad()
 		}
-		result = map[string]any{"step": step, "status": status, "label": queryStepName(step), "progress": progress}
+		result = map[string]any{"step": step, "status": status, "label": s.stepName(step), "progress": progress}
 		if child != "" {
 			result["child_task_no"] = child
 		}
@@ -88,11 +89,13 @@ func queryEventPayload(taskNo string, event model.AgentQueryEvent) (json.RawMess
 		result = map[string]any{"task_no": taskNo, "delta": delta}
 	case "tool.started", "tool.completed":
 		step, ok := queryEventString(fields, "step", true, 64)
-		if !ok || (step != "generate_image_1" && step != "generate_image_2" && step != "generate_image_3") {
+		// The event's tool must be the one that owns the step code.
+		owner, _, isToolStep := parseRunToolStep(step)
+		if !ok || !isToolStep || s.stepName(step) == "" {
 			return bad()
 		}
 		tool, ok := queryEventString(fields, "tool", true, 64)
-		if !ok || tool != "generate_image" {
+		if !ok || tool != owner {
 			return bad()
 		}
 		status, ok := queryEventString(fields, "status", true, 24)
@@ -103,7 +106,7 @@ func queryEventPayload(taskNo string, event model.AgentQueryEvent) (json.RawMess
 			return bad()
 		}
 		child, ok := queryEventString(fields, "child_task_no", false, 64)
-		if !ok || child != "" && !queryChildTaskID.MatchString(child) {
+		if !ok || !validQueryStepChild(step, child) {
 			return bad()
 		}
 		result = map[string]any{"step": step, "tool": tool, "status": status}
@@ -150,6 +153,20 @@ func queryEventPayload(taskNo string, event model.AgentQueryEvent) (json.RawMess
 		if description != "" {
 			result["description"] = description
 		}
+	case "document.created":
+		no, ok := queryEventString(fields, "document_no", true, 64)
+		if !ok || !model.IsAgentDocumentNo(no) {
+			return bad()
+		}
+		version, ok := queryEventNumber(fields, "version_no", true, math.MaxUint32)
+		if !ok || version == 0 {
+			return bad()
+		}
+		title, ok := queryEventString(fields, "title", true, 255)
+		if !ok || strings.TrimSpace(title) == "" {
+			return bad()
+		}
+		result = map[string]any{"document_no": no, "version_no": version, "title": title}
 	case "attachment.processed":
 		id, ok := queryEventString(fields, "attachment_id", true, 64)
 		if !ok || !runAttachmentID.MatchString(id) {
@@ -184,6 +201,18 @@ func queryEventPayload(taskNo string, event model.AgentQueryEvent) (json.RawMess
 	return encoded, nil
 }
 
+// WatchRunEvents is optional. Repositories without local event signals keep
+// the existing polling path and the same authorized RunEvents query.
+func (s *QueryService) WatchRunEvents(userID int64, no string) (<-chan struct{}, func()) {
+	if s == nil {
+		return nil, nil
+	}
+	if source, ok := s.repo.(model.AgentRunEventSource); ok {
+		return source.WatchRunEvents(userID, no)
+	}
+	return nil, nil
+}
+
 func (s *QueryService) RunEvents(ctx context.Context, userID int64, no string, after uint64, limit int) (RunEventPageView, error) {
 	if err := s.ready(ctx, userID); err != nil {
 		return RunEventPageView{}, err
@@ -205,19 +234,26 @@ func (s *QueryService) RunEvents(ctx context.Context, userID int64, no string, a
 	if page.Run.TaskNo != no {
 		return RunEventPageView{}, model.ErrAgentRunNotFound
 	}
-	if _, err := queryRun(page.Run, userID); err != nil {
+	if _, err := s.queryRun(page.Run, userID); err != nil {
 		return RunEventPageView{}, err
 	}
 	if len(page.Events) > limit || page.LastEventID < after || page.NextAfterSeq < after || page.NextAfterSeq > page.LastEventID || page.HasMore != (page.NextAfterSeq < page.LastEventID) {
 		return RunEventPageView{}, model.ErrAgentQueryResetRequired
 	}
-	result := RunEventPageView{Status: page.Run.Status, Events: []RunEventView{}, LastEventID: page.LastEventID, NextAfterSeq: page.NextAfterSeq, HasMore: page.HasMore}
+	result := RunEventPageView{
+		ImageConfirmationPending: page.Run.Status == model.AgentRunStatusRetryWaiting && page.Run.ErrorCode == model.AgentImageConfirmationRequired && !page.Run.CancelRequested,
+		Status:                   page.Run.Status,
+		Events:                   []RunEventView{},
+		LastEventID:              page.LastEventID,
+		NextAfterSeq:             page.NextAfterSeq,
+		HasMore:                  page.HasMore,
+	}
 	last := after
 	for _, event := range page.Events {
 		if last == math.MaxUint64 || event.Seq != last+1 || event.Seq > page.LastEventID {
 			return RunEventPageView{}, model.ErrAgentQueryResetRequired
 		}
-		payload, err := queryEventPayload(no, event)
+		payload, err := s.queryEventPayload(no, event)
 		if err != nil {
 			return RunEventPageView{}, err
 		}

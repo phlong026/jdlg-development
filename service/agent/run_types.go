@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"service/model"
 )
@@ -64,6 +65,13 @@ type RunResponseCheckpoint struct {
 // Replay holds only model output and tool output items. File input data URLs are
 // rebuilt from immutable owned references and are never persisted in this blob.
 type RunExecutionContext struct {
+	PreviousRunID             int64                    `json:"previous_run_id,omitempty"`
+	DesignPolicy              bool                     `json:"design_policy,omitempty"`
+	FullBatch                 bool                     `json:"full_batch,omitempty"`
+	DesignVersion             int64                    `json:"design_version,omitempty"`
+	DesignDraft               bool                     `json:"design_draft,omitempty"`
+	DraftDocumentNo           string                   `json:"draft_document_no,omitempty"`
+	RevisionTarget            string                   `json:"revision_target,omitempty"`
 	Version                   int                      `json:"version"`
 	RequestPurpose            string                   `json:"request_purpose,omitempty"`
 	Intent                    *model.AgentIntentRecord `json:"intent,omitempty"`
@@ -81,8 +89,26 @@ type RunExecutionContext struct {
 	SafeRetryCount            uint32                   `json:"safe_retry_count"`
 	ToolCount                 uint32                   `json:"tool_count"`
 	ToolIndex                 int                      `json:"tool_index"`
-	Pending                   *RunResponseCheckpoint   `json:"pending,omitempty"`
-	VisibleText               string                   `json:"visible_text"`
+	// ToolFailures counts consecutive failed tool calls; ToolsClosed marks a run
+	// that may no longer execute tools and must answer in text.
+	ToolFailures uint32 `json:"tool_failures,omitempty"`
+	ToolsClosed  bool   `json:"tools_closed,omitempty"`
+	// ToolRetryCount persists infrastructure recovery backoff for the current
+	// tool call. It never changes the call's idempotent execution identity.
+	ToolRetryCount uint32                 `json:"tool_retry_count,omitempty"`
+	Pending        *RunResponseCheckpoint `json:"pending,omitempty"`
+	VisibleText    string                 `json:"visible_text"`
+	// ToolModelCall journals a model request made from inside a tool.
+	ToolModelCall *RunToolModelCall `json:"tool_model_call,omitempty"`
+}
+
+// RunToolModelCall is written before a tool's model request is sent, holding
+// the unknown-usage fact, and again with the real fact once it returns. A
+// crash can therefore only backfill one of those two, never a third.
+type RunToolModelCall struct {
+	Purpose string                `json:"purpose"`
+	Fact    model.AgentModelUsage `json:"fact"`
+	Done    bool                  `json:"done"`
 }
 
 type RunModelCatalog interface {
@@ -111,22 +137,75 @@ type ToolInvocation struct {
 	ChildTaskNo      string
 	AttachmentIDs    []string
 	SourceArtifactID string
-	FrozenTarget     *model.AgentIntentRecord
-	FrozenExecution  bool
-	CancelRequested  bool
+	// RequiredStyleRefs contains the images explicitly chosen for this design goal.
+	RequiredStyleRefs []string
+	FrozenTarget      *model.AgentIntentRecord
+	FrozenExecution   bool
+	DesignTarget      *DesignTarget
+	DraftGoalVersion  int64 // Nonzero only for an explicitly requested draft of this goal.
+	// SkipInternalReferenceLookup is used only for checkpoint syntax/replay
+	// validation. The first real tool execution always performs ownership and
+	// content validation through Assets before charging.
+	SkipInternalReferenceLookup bool
+	CancelRequested             bool
+	// Model meters the tool's own model requests against the run.
+	Model ModelCaller
+	// Tasks lets the tool extend the conversation's task progress, as its run.
+	Tasks     TaskStore
+	TaskClaim model.AgentTaskUpdate
+	// Assets stores files the tool produces for its own conversation.
+	Assets InternalAssetStore
 }
 
-// A05 must check this fresh lease/cancel flag again in its own child-task and
-// billing transaction. An in-memory preflight check alone is insufficient.
-type ToolRuntime interface {
+// ModelCaller lets a tool make metered model requests on behalf of its run.
+type ModelCaller interface {
+	// JSON performs one request whose answer must be JSON shaped by the strict
+	// schema. Nothing is sent once the run's request budget is spent.
+	JSON(ctx context.Context, call ModelJSONCall) (json.RawMessage, error)
+}
+
+type ModelJSONCall struct {
+	Purpose         string // 记账用的用途名，如 analyze_plan
+	SchemaName      string
+	Schema          json.RawMessage
+	Instructions    string
+	UserContent     []json.RawMessage // Text and images within one user message.
+	MaxOutputTokens int64
+}
+
+// Tool is one capability the model can call. A05 must check the fresh
+// lease/cancel flag again in its own child-task and billing transaction; an
+// in-memory preflight check alone is insufficient.
+type Tool interface {
 	Definitions() []ToolDefinition
 	Advance(context.Context, ToolInvocation) (ToolOutcome, error)
 }
 
+// StepNamer resolves a tool step code such as "generate_image_2" to the name
+// shown in progress, or "" for any other code.
+type StepNamer interface{ StepName(code string) string }
+
+// ToolRuntime is what the run services use for tools; production wires one
+// ToolRegistry. Definitions lists the tools offered to new runs. Serves
+// reports whether every tool frozen into an in-flight run can still execute
+// with an unchanged definition.
+type ToolRuntime interface {
+	Tool
+	StepNamer
+	Serves(frozen []RunToolDefinition) bool
+	// Timeout bounds one Advance of the named tool; 0 selects the default.
+	Timeout(name string) time.Duration
+}
+
+// ToolOutcome is one Advance result. A completed outcome must carry a JSON
+// output for the model; a child-task tool must also bring back its task number.
 type ToolOutcome struct {
 	Status       string // pending/completed/failed/cancelled
 	ChildTaskNo  string
 	Output       json.RawMessage
 	ErrorCode    string
 	ErrorMessage string // fixed, safe business message, not an upstream error
+	// Images are stored files to show the model right after Output. Only their
+	// references enter the encrypted context; bytes are read back per request.
+	Images []model.AgentInternalObject
 }

@@ -135,7 +135,7 @@ func TestPDFReferenceRealGhostscriptToImageResolver(t *testing.T) {
 		t.Fatal("cross-user reference")
 	}
 	plan := &model.AgentDrawReferencePlan{UserID: 7, ConversationID: 11, RunID: 12, AttachmentIDs: []string{ref.AttachmentID}}
-	images, err := NewDrawReferenceResolver(imagePlanFake{plan: plan}, s, nil, nil).Resolve(ctx, "fixture", 7)
+	images, err := NewDrawReferenceResolver(imagePlanFake{plan: plan}, s, nil, nil, nil).Resolve(ctx, "fixture", 7)
 	if err != nil || len(images) != 1 {
 		t.Fatalf("resolver: %v", err)
 	}

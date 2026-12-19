@@ -195,7 +195,6 @@ func TestAgentResponsesRequiresValidTerminal(t *testing.T) {
 		{"empty_output", responsesTestTerminal("completed", "", responsesTestUsage), "protocol_error"},
 		{"unfinished_tool", responsesTestTerminal("completed", strings.ReplaceAll(responsesTestCall, `"status":"completed"`, `"status":"incomplete"`), responsesTestUsage), "invalid_tool"},
 		{"unknown_tool", responsesTestTerminal("completed", strings.ReplaceAll(responsesTestCall, "generate_image", "run_shell"), responsesTestUsage), "invalid_tool"},
-		{"missing_reasoning_state", responsesTestTerminal("completed", strings.ReplaceAll(responsesTestReasoning, "opaque_encrypted_state", "")+","+responsesTestCall, responsesTestUsage), "protocol_error"},
 		{"duplicate_calls", responsesTestTerminal("completed", responsesTestCall+","+strings.ReplaceAll(responsesTestCall, "fc_test", "fc_other"), responsesTestUsage), "invalid_tool"},
 		{"duplicate_arguments", responsesTestTerminal("completed", strings.ReplaceAll(responsesTestCall, `\"prompt\":\"新中式别墅\"`, `\"prompt\":\"a\",\"prompt\":\"b\"`), responsesTestUsage), "invalid_tool"},
 	}
@@ -317,5 +316,58 @@ func TestAgentResponsesOutputLimits(t *testing.T) {
 				t.Fatalf("oversized response retained state: %+v", result)
 			}
 		})
+	}
+}
+
+// A closing request offers no tools. Some models still emit a function_call
+// after the text; nothing could execute it, so the streamed text is the answer
+// and the call is dropped rather than failing a run that already finished.
+func TestAgentResponsesIgnoresToolCallWhenNoToolsOffered(t *testing.T) {
+	body := &responsesTestBody{Reader: strings.NewReader(
+		responsesTestEvent(`{"type":"response.created","response":{"id":"resp_test","status":"in_progress"}}`) +
+			responsesTestEvent(`{"type":"response.output_text.delta","delta":"已生成三层彩平"}`) +
+			responsesTestTerminal("completed", responsesTestMessage+","+responsesTestCall, responsesTestUsage))}
+	a := responsesTestAdapter(t, responsesTestTransport(func(*http.Request) (*http.Response, error) {
+		return responsesTestReply(body, 200), nil
+	}))
+	req := responsesTestRequest(t) // no Tools: schemas stay empty
+	result, err := a.Respond(context.Background(), req, nil)
+	if err != nil {
+		t.Fatalf("closing request with a stray call: %v", err)
+	}
+	if result.Text != "完整答复" || len(result.ToolCalls) != 0 {
+		t.Fatalf("text=%q calls=%d", result.Text, len(result.ToolCalls))
+	}
+	for _, item := range result.OutputItems {
+		if strings.Contains(string(item), "function_call") {
+			t.Fatalf("dropped call leaked into replay: %s", item)
+		}
+	}
+}
+
+// Gateways may omit encrypted reasoning state on a final answer. Dropping the
+// item only weakens a future replay, so the answer must survive it.
+func TestAgentResponsesDropsReasoningWithoutEncryptedState(t *testing.T) {
+	stripped := strings.ReplaceAll(responsesTestReasoning, "opaque_encrypted_state", "")
+	body := &responsesTestBody{Reader: strings.NewReader(
+		responsesTestEvent(`{"type":"response.created","response":{"id":"resp_test","status":"in_progress"}}`) +
+			responsesTestEvent(`{"type":"response.output_text.delta","delta":"三层彩平已生成"}`) +
+			responsesTestTerminal("completed", stripped+","+responsesTestMessage, responsesTestUsage))}
+	a := responsesTestAdapter(t, responsesTestTransport(func(*http.Request) (*http.Response, error) {
+		return responsesTestReply(body, 200), nil
+	}))
+	req := responsesTestRequest(t)
+	req.Tools = []ToolDefinition{responsesTestTool()}
+	result, err := a.Respond(context.Background(), req, nil)
+	if err != nil {
+		t.Fatalf("reasoning without state must not fail the run: %v", err)
+	}
+	if result.Text != "完整答复" {
+		t.Fatalf("text=%q", result.Text)
+	}
+	for _, item := range result.OutputItems {
+		if strings.Contains(string(item), "rs_test") {
+			t.Fatalf("stateless reasoning leaked into replay: %s", item)
+		}
 	}
 }

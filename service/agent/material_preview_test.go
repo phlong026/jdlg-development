@@ -16,6 +16,16 @@ import (
 	"service/component"
 )
 
+func TestAgentMaterialPreviewExcludesBatchCommands(t *testing.T) {
+	command := "按计划出图 0123456789abcdef0123456789abcdef room1"
+	if visibleMaterialText(command, 240) || visibleMaterialText("  "+command, 240) {
+		t.Fatal("internal batch revision must not be included in preview notes")
+	}
+	if !visibleMaterialText("根据一层平面图布置客厅", 240) {
+		t.Fatal("ordinary design brief should remain available")
+	}
+}
+
 func TestAgentMaterialPreviewBoundToCheck(t *testing.T) {
 	ctx := context.Background()
 	f, slots, ids := materialSample(t)

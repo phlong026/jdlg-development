@@ -31,6 +31,12 @@ func NewImageToolRuntime(draw ImageDrawService, artifacts ImageArtifactWriter) *
 	return &ImageToolRuntime{draw: draw, artifacts: artifacts}
 }
 
+// ImageToolSpec is how the image tool registers: its progress label and the
+// fact that it executes through a billed child task.
+func ImageToolSpec() ToolSpec {
+	return ToolSpec{Label: "生成效果图", ChildTasks: true}
+}
+
 func (*ImageToolRuntime) Definitions() []ToolDefinition {
 	return []ToolDefinition{ImageToolDefinition()}
 }
@@ -47,6 +53,9 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		in.Call.Name != "generate_image" || !responsesSafeID(in.Call.CallID) ||
 		in.ExecutionID != runToolExecutionID(run.ID, in.Call.CallID) {
 		return ToolOutcome{}, ErrImageToolInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return ToolOutcome{}, err
 	}
 	childNo := model.AgentDrawTaskNo(in.ExecutionID)
 	if in.ChildTaskNo != "" && in.ChildTaskNo != childNo {
@@ -68,12 +77,30 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	if !exists && in.CancelRequested {
 		return ToolOutcome{Status: "cancelled"}, nil
 	}
-	args, err := parseImageToolArguments(in.Call.Arguments, in)
+	parseInvocation := in
+	if exists {
+		// A durable child already proves the request was accepted with this
+		// digest. Do not require a transient page/crop object to still exist
+		// merely to reconcile its terminal result.
+		parseInvocation.SkipInternalReferenceLookup = true
+	}
+	args, err := parseImageToolArgumentsContext(ctx, in.Call.Arguments, parseInvocation)
 	if err != nil {
 		if exists {
 			return ToolOutcome{}, err
 		}
 		return imageToolFailure("image_arguments_invalid"), nil
+	}
+	if in.DesignTarget != nil {
+		if !imageArgumentsMatchDesignTarget(args, in.DesignTarget) {
+			// A durable child may already have charged the frozen target. Treat a
+			// later malformed/replayed call as a reconciliation conflict, never as
+			// a business rejection that could release that accounted child.
+			if exists {
+				return ToolOutcome{}, model.ErrAIDrawConflict
+			}
+			return imageToolFailure("image_arguments_invalid"), nil
+		}
 	}
 	if in.FrozenExecution && !args.matchesFrozenTarget(in.FrozenTarget, frozenReferenceSubset(in.FrozenTarget, in.AttachmentIDs)) {
 		if exists {
@@ -83,9 +110,16 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	}
 	guard := model.AIDrawAgentGuard{RunID: run.ID, ConversationID: run.ConversationID,
 		LeaseOwner: run.LeaseOwner, ExecutionID: in.ExecutionID, RequestDigest: args.digest(),
-		AttachmentIDs: args.ReferenceAttachmentIDs, SourceArtifactID: args.SourceArtifactID}
+		AttachmentIDs: args.ReferenceAttachmentIDs, SourceArtifactID: args.SourceArtifactID,
+		InternalReferences: args.InternalReferences}
+	if in.DesignTarget != nil {
+		unit := in.DesignTarget.UnitStones
+		guard.ExpectedUnitStones = &unit
+	}
 	scene := "ai_draw_single"
-	referenceCount := len(args.ReferenceAttachmentIDs)
+	// The provider takes at most five images: uploads, the chosen source and
+	// stored files together. This is the same count the billing layer enforces.
+	referenceCount := len(args.ReferenceAttachmentIDs) + len(args.InternalReferences)
 	if args.SourceArtifactID != "" {
 		referenceCount++
 	}
@@ -96,11 +130,42 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	}
 	// Create also verifies an existing child's immutable digest, before checking
 	// current prices or attachment availability. It never duplicates a charge.
+	general := isGeneralImagePlan(in.FrozenTarget)
+	var prompt string
+	title := "设计效果图"
+	if general {
+		prompt = args.generalPrompt()
+		title = args.StepName
+		if title == "" {
+			title = "生成图片"
+		}
+	} else {
+		prompt = args.prompt()
+	}
+	resultLabel := args.StepName
+	payload := map[string]interface{}{
+		"prompt": prompt, "generate_count": args.GenerateCount,
+		"aspect_ratio": args.AspectRatio, "generation_mode": args.GenerationMode,
+		"agent_purpose": args.Purpose, "agent_step_name": resultLabel,
+	}
+	if in.DesignTarget != nil {
+		prompt = args.promptWithStyle(in.DesignTarget.Style)
+		payload["prompt"] = prompt
+		resultLabel = in.DesignTarget.Label
+		payload["agent_step_name"] = resultLabel
+		payload["agent_target_id"] = in.DesignTarget.ID
+		payload["agent_target_kind"] = in.DesignTarget.Kind
+		targetIndex := 0
+		if args.SourceArtifactID != "" {
+			targetIndex++
+		}
+		payload["agent_target_reference_index"] = targetIndex
+		if in.DesignTarget.Kind == "room_render" {
+			payload["agent_crop_box"] = map[string]float64{"x": in.DesignTarget.Box.X, "y": in.DesignTarget.Box.Y, "width": in.DesignTarget.Box.Width, "height": in.DesignTarget.Box.Height}
+		}
+	}
 	child, err = t.draw.Create(ctx, component.AIDrawCreateInput{UserID: run.UserID, TaskNo: childNo,
-		Scene: scene, Agent: &guard, PreparedPrompt: true, Payload: map[string]interface{}{
-			"prompt": args.prompt(), "generate_count": args.GenerateCount,
-			"aspect_ratio": args.AspectRatio, "generation_mode": args.GenerationMode,
-		}})
+		Scene: scene, Agent: &guard, PreparedPrompt: true, Payload: payload})
 	if err != nil {
 		if exists {
 			return ToolOutcome{}, err
@@ -120,6 +185,8 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 			return imageToolFailure("image_arguments_invalid"), nil
 		case errors.Is(err, model.ErrAIDrawUnavailable):
 			return imageToolFailure("drawing_unavailable"), nil
+		case errors.Is(err, model.ErrAIDrawPriceChanged):
+			return imageToolFailure("drawing_price_changed"), nil
 		default:
 			// Commit/network/lease errors do not prove that no child exists.
 			return ToolOutcome{}, err
@@ -142,7 +209,7 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	case "success":
 		artifacts, err := t.artifacts.EnsureFromChild(ctx, model.AgentArtifactEnsureInput{UserID: run.UserID,
 			Guard: guard, ChildTaskNo: childNo, SourceArtifactID: args.SourceArtifactID,
-			Title: "设计效果图", Description: imageArtifactDescription(args.prompt())})
+			Title: title, Description: imageArtifactDescription(prompt)})
 		if err != nil {
 			return ToolOutcome{}, err
 		}
@@ -152,6 +219,13 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		summaries := make([]model.AgentArtifactSummary, 0, len(artifacts))
 		for _, artifact := range artifacts {
 			summaries = append(summaries, artifact.Summary())
+		}
+		// Remember the produced images in task progress so build_document can
+		// assemble them later. The legacy single-image run has no Tasks.
+		if in.Tasks != nil && in.DesignTarget == nil && !general {
+			if err := recordImageResults(ctx, in, summaries, args.Purpose, resultLabel); err != nil {
+				return ToolOutcome{}, err
+			}
 		}
 		out.Status = "completed"
 		out.Output, err = json.Marshal(struct {
@@ -171,6 +245,19 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		return ToolOutcome{}, model.ErrAIDrawConflict
 	}
 	return out, nil
+}
+
+func imageArgumentsMatchDesignTarget(args ImageToolArguments, target *DesignTarget) bool {
+	if target == nil || (target.Kind != "color_plan" && target.Kind != "room_render") || target.ID == "" || target.Label == "" ||
+		target.UnitStones < 0 || target.Reference.ObjectKey == "" {
+		return false
+	}
+	// step_name is the durable target ID, never a model-authored display label.
+	// References beyond the target would change scope and can switch billing to
+	// the multi-reference price scene, so the design runner refuses them.
+	return args.Purpose == target.Kind && args.StepName == target.ID && args.GenerateCount == 1 &&
+		len(args.ReferenceAttachmentIDs) == 0 && args.SourceArtifactID == target.Previous &&
+		len(args.InternalReferences) == 1 && args.InternalReferences[0] == target.Reference
 }
 
 func imageChildMatches(child *model.AIDrawTask, in ToolInvocation, no string) bool {

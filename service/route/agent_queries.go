@@ -60,12 +60,13 @@ func (l *agentStreamLimiter) release(userID int64) {
 }
 
 type agentQueryRouteOptions struct {
+	ReconcileInterval                                                           time.Duration
 	StreamDuration, PollInterval, HeartbeatInterval, WriteTimeout, QueryTimeout time.Duration
 	Limiter                                                                     *agentStreamLimiter
 }
 
 func defaultAgentQueryRouteOptions() agentQueryRouteOptions {
-	return agentQueryRouteOptions{StreamDuration: 45 * time.Second, PollInterval: time.Second,
+	return agentQueryRouteOptions{StreamDuration: 45 * time.Second, PollInterval: time.Second, ReconcileInterval: 30 * time.Second,
 		HeartbeatInterval: 10 * time.Second, WriteTimeout: 5 * time.Second, QueryTimeout: 5 * time.Second,
 		Limiter: newAgentStreamLimiter(128, 4)}
 }
@@ -86,6 +87,25 @@ func registerAgentQueryRoutesWithOptions(group *gin.RouterGroup, service agentQu
 		if err != nil {
 			agentQueryFailure(c, err)
 			return
+		}
+		// Legacy pages reject the entire snapshot above three previews and have
+		// no confirmation button. Only the presentation varies, never consent.
+		if c.Query("view_version") != "2" {
+			if len(view.Artifacts) > 3 {
+				view.Artifacts = view.Artifacts[:3]
+				view.ArtifactsTruncated = true
+				if view.ErrorMessage == "" {
+					view.ErrorMessage = "当前仅显示前 3 张，请更新小程序后查看其余成果。"
+				}
+			}
+			if view.Status == model.AgentRunStatusRetryWaiting && view.ErrorCode == model.AgentImageConfirmationRequired && !view.CancelRequested {
+				text := agent.LegacyImageConfirmationText(owner, view.TaskNo, view.Intent)
+				view.AssistantMessage.ContentText = text
+				view.ErrorMessage = "同意费用请复制确认单，返回首页粘贴到甲第AI助手并发送。"
+				if text == "" {
+					view.ErrorMessage = "报价暂不可用，请刷新原任务或取消。未确认不收绘图费。"
+				}
+			}
 		}
 		agentHTTPOK(c, view)
 	})
@@ -181,7 +201,7 @@ func agentEventPageValid(page agent.RunEventPageView, after uint64) bool {
 			return false
 		}
 		switch event.Type {
-		case "run.status", "step.updated", "message.delta", "attachment.processed", "artifact.created", "tool.started", "tool.completed", "run.completed", "run.failed", "run.cancelled":
+		case "run.status", "step.updated", "message.delta", "attachment.processed", "artifact.created", "document.created", "tool.started", "tool.completed", "run.completed", "run.failed", "run.cancelled":
 		default:
 			return false
 		}
@@ -238,10 +258,25 @@ func serveAgentRunEvents(c *gin.Context, service agentQueryAPI, options agentQue
 	defer options.Limiter.release(owner)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), options.StreamDuration)
 	defer cancel()
+	// Register before the first read. An event committed during a repeatable
+	// read stays pending until the next query. Cross-process writes still
+	// arrive via reconciliation even if there is no local notification.
+	taskNo := c.Param("task_no")
+	var changed <-chan struct{}
+	interval := options.PollInterval
+	if source, ok := service.(model.AgentRunEventSource); ok {
+		wake, release := source.WatchRunEvents(owner, taskNo)
+		if release != nil {
+			defer release()
+		}
+		if wake != nil && options.ReconcileInterval > 0 {
+			changed, interval = wake, options.ReconcileInterval
+		}
+	}
 	read := func() (agent.RunEventPageView, error) {
 		readCtx, stop := context.WithTimeout(ctx, options.QueryTimeout)
 		defer stop()
-		return service.RunEvents(readCtx, owner, c.Param("task_no"), after, 100)
+		return service.RunEvents(readCtx, owner, taskNo, after, 100)
 	}
 	page, err := read()
 	if err != nil {
@@ -263,13 +298,17 @@ func serveAgentRunEvents(c *gin.Context, service agentQueryAPI, options agentQue
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("X-Accel-Buffering", "no")
 	c.Header("X-Content-Type-Options", "nosniff")
+	// The last flush, HTTP/1 chunk terminator or HTTP/2 END_STREAM must
+	// precede the socket deadline. Expired deadlines cannot be extended.
+	end, _ := ctx.Deadline()
+	closeBy := end.Add(time.Second)
 	write := func(frame []byte) error {
-		if err := ctx.Err(); err != nil {
+		if err := c.Request.Context().Err(); err != nil {
 			return err
 		}
 		deadline := time.Now().Add(options.WriteTimeout)
-		if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
-			deadline = end
+		if closeBy.Before(deadline) {
+			deadline = closeBy
 		}
 		if err := controller.SetWriteDeadline(deadline); err != nil {
 			return err
@@ -287,27 +326,31 @@ func serveAgentRunEvents(c *gin.Context, service agentQueryAPI, options agentQue
 		// HTTP/2 write deadlines actively reset an idle stream. After a
 		// successful flush retain the bounded stream deadline, not the short
 		// per-write deadline; the next write installs its own short timeout.
-		if end, ok := ctx.Deadline(); ok {
-			return controller.SetWriteDeadline(end)
-		}
-		return nil
+		return controller.SetWriteDeadline(closeBy)
 	}
 	if write([]byte(": connected\n\n")) != nil {
 		return
 	}
 	heartbeat := time.NewTicker(options.HeartbeatInterval)
 	defer heartbeat.Stop()
-	poll := time.NewTicker(options.PollInterval)
+	poll := time.NewTicker(interval)
 	defer poll.Stop()
-	for {
+stream:
+	for ctx.Err() == nil {
 		for _, event := range page.Events {
+			if ctx.Err() != nil {
+				break stream
+			}
 			frame, err := agentEventFrame(event)
 			if err != nil || write(frame) != nil {
 				return
 			}
 			after = event.Seq
 		}
-		if model.AgentRunTerminal(page.Status) && after == page.LastEventID {
+		// A status event carries no price. End once after delivering it so
+		// older clients refresh the snapshot. An idle reconnect stays open.
+		refreshQuote := page.ImageConfirmationPending && len(page.Events) > 0 && !page.HasMore
+		if (model.AgentRunTerminal(page.Status) || refreshQuote) && after == page.LastEventID {
 			return
 		}
 		if !page.HasMore {
@@ -315,11 +358,19 @@ func serveAgentRunEvents(c *gin.Context, service agentQueryAPI, options agentQue
 			for {
 				select {
 				case <-ctx.Done():
-					return
+					break stream
 				case <-heartbeat.C:
 					if write([]byte(": heartbeat\n\n")) != nil {
 						return
 					}
+				case _, ok := <-changed:
+					if !ok {
+						// Losing the optional signal source must not cause a hot loop.
+						changed = nil
+						poll.Reset(options.PollInterval)
+						continue
+					}
+					break waiting
 				case <-poll.C:
 					break waiting
 				}
@@ -328,7 +379,17 @@ func serveAgentRunEvents(c *gin.Context, service agentQueryAPI, options agentQue
 		page, err = read()
 		// An unavailable database or disconnected stream is not a failed Run.
 		// The client obtains another snapshot before resuming its subscription.
+		if ctx.Err() != nil {
+			break
+		}
 		if err != nil || !agentEventPageValid(page, after) {
+			return
+		}
+	}
+	// A comment does not consume a durable event sequence. Clients that
+	// understand it resume quietly from the last event they actually applied.
+	if ctx.Err() == context.DeadlineExceeded && c.Request.Context().Err() == nil {
+		if err := write([]byte(": rotate\n\n")); err != nil {
 			return
 		}
 	}

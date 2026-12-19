@@ -35,7 +35,12 @@ type processorTestRepo struct {
 	before      func(model.AgentRunCheckpoint, *RunExecutionContext) error
 }
 
-func (r *processorTestRepo) ImagePriceCeiling(context.Context, bool) (int64, error) { return 7, nil }
+func (r *processorTestRepo) ImagePriceCeiling(_ context.Context, multi bool) (int64, error) {
+	if multi {
+		return 11, nil
+	}
+	return 7, nil
+}
 func (r *processorTestRepo) ConfirmImages(context.Context, int64, string, model.AgentImageQuote) (*model.AgentRunRecord, error) {
 	panic("unexpected confirmation")
 }
@@ -213,14 +218,45 @@ func (r *processorTestResponder) Respond(ctx context.Context, req ResponsesReque
 }
 
 type processorTestTool struct {
+	testToolSteps
 	advance func(context.Context, ToolInvocation) (ToolOutcome, error)
 }
 
 func (r *processorTestTool) Definitions() []ToolDefinition {
+	if r.defs != nil {
+		return r.defs
+	}
 	return []ToolDefinition{responsesTestTool()}
 }
 func (r *processorTestTool) Advance(ctx context.Context, value ToolInvocation) (ToolOutcome, error) {
 	return r.advance(ctx, value)
+}
+
+// testToolSteps lends the registry's matching and step naming to the
+// single-tool stand-ins so they can be used as a ToolRuntime directly.
+type testToolSteps struct{ defs []ToolDefinition }
+
+func (s testToolSteps) toolDefs() []ToolDefinition {
+	if len(s.defs) == 0 {
+		return []ToolDefinition{responsesTestTool()}
+	}
+	return s.defs
+}
+func (s testToolSteps) Serves(frozen []RunToolDefinition) bool {
+	return toolDefinitionsServed(s.toolDefs(), frozen)
+}
+func (testToolSteps) Timeout(string) time.Duration { return toolDefaultTimeout }
+func (s testToolSteps) StepName(code string) string {
+	name, _, ok := parseRunToolStep(code)
+	if !ok {
+		return ""
+	}
+	for _, def := range s.toolDefs() {
+		if def.Name == name {
+			return "生成效果图"
+		}
+	}
+	return ""
 }
 
 type processorTestFiles func(context.Context, int64, string) (AttachmentInput, error)
@@ -289,18 +325,39 @@ func (f *processorTestFixture) editState(t *testing.T, edit func(*model.AgentRun
 	f.repo.record = r
 	f.repo.mu.Unlock()
 }
+
+// lastSealedState reopens the last encrypted checkpoint, for runs whose final
+// checkpoint no longer carries a context.
+func (f *processorTestFixture) lastSealedState(t *testing.T) *RunExecutionContext {
+	t.Helper()
+	record, _, _ := f.repo.snapshot()
+	for i := len(f.repo.checkpoints) - 1; i >= 0; i-- {
+		if sealed := f.repo.checkpoints[i].ContextCiphertext; sealed != "" {
+			record.Run.ContextCiphertext = sealed
+			state, err := f.cipher.Open(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return state
+		}
+	}
+	t.Fatal("no sealed checkpoint")
+	return nil
+}
 func processorTestResult(n int, text string) *ResponsesResult {
 	output, _ := json.Marshal(map[string]any{"type": "message", "id": fmt.Sprintf("msg_%d", n), "role": "assistant", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}})
 	return &ResponsesResult{ResponseID: fmt.Sprintf("resp_%d", n), Text: text, OutputItems: []json.RawMessage{output}, Status: "completed",
 		Usage: ResponsesUsage{State: "valid", InputTokens: 100, CachedInputTokens: 5, OutputTokens: 20, TotalTokens: 120}}
 }
 func processorTestToolResult(n int) *ResponsesResult {
+	return processorTestCallResult(n, "generate_image", `{"prompt":"现代中式别墅"}`)
+}
+func processorTestCallResult(n int, name, args string) *ResponsesResult {
 	result := processorTestResult(n, "")
 	callID, itemID := fmt.Sprintf("call_%d", n), fmt.Sprintf("fc_%d", n)
-	args := json.RawMessage(`{"prompt":"现代中式别墅"}`)
-	raw, _ := json.Marshal(map[string]any{"type": "function_call", "id": itemID, "call_id": callID, "name": "generate_image", "arguments": string(args), "status": "completed"})
-	result.OutputItems = []json.RawMessage{json.RawMessage(`{"type":"reasoning","id":"rs_fixture","encrypted_content":"opaque_reasoning_for_replay","summary":[]}`), raw}
-	result.ToolCalls = []ToolCall{{CallID: callID, OutputItemID: itemID, Name: "generate_image", Arguments: args}}
+	raw, _ := json.Marshal(map[string]any{"type": "function_call", "id": itemID, "call_id": callID, "name": name, "arguments": args, "status": "completed"})
+	result.OutputItems = []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"type":"reasoning","id":"rs_%d","encrypted_content":"opaque_reasoning_for_replay","summary":[]}`, n)), raw}
+	result.ToolCalls = []ToolCall{{CallID: callID, OutputItemID: itemID, Name: name, Arguments: json.RawMessage(args)}}
 	return result
 }
 
@@ -539,6 +596,74 @@ func TestAgentRunProcessorToolPollingReplaysEncryptedOutputWithoutNewRequests(t 
 	for _, call := range calls {
 		if call.ExecutionID != calls[0].ExecutionID {
 			t.Fatal("poll changed execution key")
+		}
+	}
+}
+
+func TestAgentRunProcessorToolRecoveryBacksOffAndResets(t *testing.T) {
+	var calls []ToolInvocation
+	runtime := &processorTestTool{advance: func(_ context.Context, call ToolInvocation) (ToolOutcome, error) {
+		calls = append(calls, call)
+		switch {
+		case len(calls) <= 8:
+			return ToolOutcome{}, errors.New("fixture runtime temporarily unavailable")
+		case len(calls) == 9:
+			return ToolOutcome{Status: "pending", ChildTaskNo: "child_fixture"}, nil
+		default:
+			return ToolOutcome{Status: "completed", ChildTaskNo: "child_fixture", Output: json.RawMessage(`{"artifact_id":"art_fixture"}`)}, nil
+		}
+	}}
+	f := newProcessorTestFixture(t, runtime)
+	f.responder.fn = func(_ context.Context, _ ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
+		if n == 1 {
+			return processorTestToolResult(n), nil
+		}
+		return processorTestResult(n, "效果图已生成"), nil
+	}
+	for attempt, wantDelay := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute, time.Minute} {
+		f.run(t)
+		state := f.state(t)
+		last := f.repo.checkpoints[len(f.repo.checkpoints)-1]
+		wantCount := uint32(attempt + 1)
+		if wantCount > runMaxToolRetryBackoff {
+			wantCount = runMaxToolRetryBackoff
+		}
+		if state.ToolRetryCount != wantCount || last.RetryAfter != wantDelay {
+			t.Fatalf("tool recovery attempt %d: retries=%d delay=%s", attempt+1, state.ToolRetryCount, last.RetryAfter)
+		}
+	}
+	f.run(t)
+	if state := f.state(t); state.ToolRetryCount != 0 {
+		t.Fatalf("successful child reconciliation did not reset retry state: %d", state.ToolRetryCount)
+	}
+	if last := f.repo.checkpoints[len(f.repo.checkpoints)-1]; last.RetryAfter != 2*time.Second {
+		t.Fatalf("normal child polling changed: %s", last.RetryAfter)
+	}
+	f.run(t)
+	record, _, _ := f.repo.snapshot()
+	if record.Run.Status != model.AgentRunStatusCompleted || f.responder.calls.Load() != 2 {
+		t.Fatalf("recovered task did not complete once: status=%s model_calls=%d", record.Run.Status, f.responder.calls.Load())
+	}
+	for _, call := range calls {
+		if call.ExecutionID != calls[0].ExecutionID {
+			t.Fatal("tool recovery changed the idempotent execution identity")
+		}
+	}
+}
+
+func TestAgentRunProcessorDoesNotRetryPermanentToolConflicts(t *testing.T) {
+	for _, failure := range []error{model.ErrAIDrawConflict, model.ErrAgentIntentInvalid, ErrImageToolInvalid} {
+		runtime := &processorTestTool{advance: func(context.Context, ToolInvocation) (ToolOutcome, error) {
+			return ToolOutcome{}, failure
+		}}
+		f := newProcessorTestFixture(t, runtime)
+		f.responder.fn = func(_ context.Context, _ ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
+			return processorTestToolResult(n), nil
+		}
+		f.run(t)
+		record, _, _ := f.repo.snapshot()
+		if record.Run.Status != model.AgentRunStatusFailed || record.Run.ErrorCode != "tool_result_invalid" || f.responder.calls.Load() != 1 {
+			t.Fatalf("permanent conflict was retried: err=%v status=%s code=%s model=%d", failure, record.Run.Status, record.Run.ErrorCode, f.responder.calls.Load())
 		}
 	}
 }

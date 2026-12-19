@@ -21,7 +21,7 @@ const agentQueryRunColumns = `r.id,r.user_id,r.conversation_id,r.task_no,c.conve
 	r.status,r.current_stage,r.error_code,r.cancel_requested,r.input_tokens,r.output_tokens,
 	EXISTS(SELECT 1 FROM agent_model_usage u WHERE u.run_id=r.id AND u.user_id=r.user_id AND u.request_status='usage_unknown'),
 	CASE WHEN OCTET_LENGTH(COALESCE(r.design_brief_json,''))<=8192 THEN COALESCE(r.design_brief_json,'') ELSE '' END,
-	r.created_at,r.updated_at,r.started_at,r.completed_at`
+	r.created_at,r.updated_at,r.started_at,r.completed_at,COALESCE(c.last_run_id=r.id AND c.status='active',0)`
 
 const agentQueryRunJoin = ` FROM agent_runs r JOIN agent_conversations c ON c.id=r.conversation_id AND c.user_id=r.user_id `
 
@@ -51,7 +51,7 @@ func scanAgentQueryRun(row aiAPIConfigScanner) (AgentQueryRun, error) {
 	err := row.Scan(&run.ID, &run.UserID, &run.ConversationID, &run.TaskNo, &run.ConversationNo, &run.Title, &run.ModelCode,
 		&run.Status, &run.CurrentStage, &run.ErrorCode, &run.CancelRequested, &run.InputTokens, &run.OutputTokens, &run.UsageUnknown,
 		&run.DesignBriefJSON,
-		&run.CreatedAt, &run.UpdatedAt, &run.StartedAt, &run.CompletedAt)
+		&run.CreatedAt, &run.UpdatedAt, &run.StartedAt, &run.CompletedAt, &run.IsCurrent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return run, ErrAgentRunNotFound
 	}
@@ -146,7 +146,7 @@ func agentQueryAttachments(ctx context.Context, tx *sql.Tx, run AgentQueryRun, r
 }
 
 func agentQuerySteps(ctx context.Context, tx *sql.Tx, run AgentQueryRun) ([]AgentQueryStep, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT s.step_code,s.step_name,s.status,s.tool_name,s.child_task_no,s.error_code,s.step_order,s.progress,s.started_at,s.completed_at
+	rows, err := tx.QueryContext(ctx, `SELECT s.step_code,s.step_name,s.status,s.tool_name,COALESCE(s.tool_result_summary,''),s.child_task_no,s.error_code,s.step_order,s.progress,s.started_at,s.completed_at
 		FROM agent_run_steps s JOIN agent_runs r ON r.id=s.run_id WHERE s.run_id=? AND r.user_id=? AND r.conversation_id=? ORDER BY s.step_order,s.id LIMIT 17`, run.ID, run.UserID, run.ConversationID)
 	if err != nil {
 		return nil, err
@@ -156,11 +156,11 @@ func agentQuerySteps(ctx context.Context, tx *sql.Tx, run AgentQueryRun) ([]Agen
 	seen := map[string]bool{}
 	for rows.Next() {
 		var step AgentQueryStep
-		if err := rows.Scan(&step.StepCode, &step.StepName, &step.Status, &step.ToolName, &step.ChildTaskNo, &step.ErrorCode, &step.StepOrder, &step.Progress, &step.StartedAt, &step.CompletedAt); err != nil {
+		if err := rows.Scan(&step.StepCode, &step.StepName, &step.Status, &step.ToolName, &step.ToolResultSummary, &step.ChildTaskNo, &step.ErrorCode, &step.StepOrder, &step.Progress, &step.StartedAt, &step.CompletedAt); err != nil {
 			return nil, err
 		}
 		if len(steps) == 16 || seen[step.StepCode] || !agentRunIdentifier.MatchString(step.StepCode) || len(step.StepCode) > 64 || !validAgentRunText(step.StepName, 512) || step.Progress > 100 ||
-			!validAgentRunText(step.ToolName, 64) || !validAgentRunText(step.ChildTaskNo, 40) || !validAgentRunText(step.ErrorCode, 64) {
+			!validAgentRunText(step.ToolName, 64) || !validAgentRunText(step.ToolResultSummary, 32<<10) || !validAgentRunText(step.ChildTaskNo, 40) || !validAgentRunText(step.ErrorCode, 64) {
 			return nil, errAgentQueryData
 		}
 		switch step.Status {
@@ -195,6 +195,12 @@ func (m *AgentQueryModel) OwnedRunSnapshot(ctx context.Context, userID int64, ta
 		return nil, err
 	}
 	snapshot := &AgentRunSnapshotRecord{Run: run}
+	if run.Status == AgentRunStatusCompleted && !run.IsCurrent {
+		snapshot.NextBatchTaskNo, err = AutoBatchTail(ctx, tx, userID, run.ConversationID, run.ID, run.TaskNo)
+		if err != nil {
+			return nil, err
+		}
+	}
 	snapshot.Messages, snapshot.Request, err = agentQueryMessages(ctx, tx, run)
 	if err != nil {
 		return nil, err
@@ -216,6 +222,9 @@ func (m *AgentQueryModel) OwnedRunSnapshot(ctx context.Context, userID int64, ta
 		if err != nil {
 			return nil, err
 		}
+	}
+	if err := agentQueryDesign(ctx, tx, snapshot); err != nil {
+		return nil, err
 	}
 	snapshot.LastEventID, err = agentQueryEventHead(ctx, tx, run)
 	if err != nil {
@@ -332,19 +341,27 @@ func (c agentQueryChild) artifact(record AgentArtifactRecord) (AgentQueryArtifac
 	if c.runID == 0 {
 		return AgentQueryArtifact{}, ErrAgentRunNotFound
 	}
-	if c.owner != a.UserID || c.conversationID != a.ConversationID || c.runID != a.RunID || c.status != "success" || !agentRunNoPattern.MatchString(c.taskNo) ||
-		!aiDrawExecutionPattern.MatchString(c.execution) || AgentDrawTaskNo(c.execution) != a.ChildAITaskNo ||
+	if c.owner != a.UserID || c.conversationID != a.ConversationID || c.runID != a.RunID {
+		return AgentQueryArtifact{}, errAgentQueryData
+	}
+	return agentQueryVerifiedChild(record, c.taskNo, c.execution, c.status, c.payload)
+}
+
+func agentQueryVerifiedChild(record AgentArtifactRecord, taskNo, execution, status, payload string) (AgentQueryArtifact, error) {
+	a := record.Artifact
+	if status != "success" || !agentRunNoPattern.MatchString(taskNo) ||
+		!aiDrawExecutionPattern.MatchString(execution) || AgentDrawTaskNo(execution) != a.ChildAITaskNo ||
 		(a.ParentArtifactID != nil && !agentArtifactNoPattern.MatchString(record.ParentArtifactNo)) {
 		return AgentQueryArtifact{}, errAgentQueryData
 	}
-	images, err := AgentCompleteImages(c.payload, c.owner, a.ChildAITaskNo)
+	images, err := AgentCompleteImages(payload, a.UserID, a.ChildAITaskNo)
 	if err != nil {
 		return AgentQueryArtifact{}, err
 	}
 	for index, image := range images {
 		if image.Index == record.Metadata.ImageIndex && image.Raw == record.Metadata.Raw && *image.Preview == record.Metadata.Preview &&
 			agentQuerySameObject(image.Thumbnail, record.Metadata.Thumbnail) {
-			return AgentQueryArtifact{Record: record, TaskNo: c.taskNo, DownloadImageIndex: index}, nil
+			return AgentQueryArtifact{Record: record, TaskNo: taskNo, DownloadImageIndex: index}, nil
 		}
 	}
 	return AgentQueryArtifact{}, errAgentQueryData

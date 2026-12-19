@@ -112,7 +112,10 @@ func (*runServiceCatalogFixture) Connection(context.Context, ModelSelection) (Re
 	panic("create must not open a model connection")
 }
 
-type runServiceToolFixture struct{ calls int }
+type runServiceToolFixture struct {
+	testToolSteps
+	calls int
+}
 
 func (f *runServiceToolFixture) Definitions() []ToolDefinition {
 	f.calls++
@@ -192,6 +195,44 @@ func TestAgentRunServiceCreatesValidEncryptedSeedAndSafeReceipt(t *testing.T) {
 		if strings.Contains(string(encoded), secret) {
 			t.Fatalf("receipt leaked %s", secret)
 		}
+	}
+}
+
+func TestAgentRunServiceBindsExplicitProjectInNewConversationAndMakesItIdempotent(t *testing.T) {
+	s, repo, _, _, _ := newRunServiceFixture(t)
+	var resolveCalls int
+	s.SetProjectResolver(func(_ context.Context, userID int64, projectID string) (ProjectBindingInput, error) {
+		resolveCalls++
+		if userID != 41 || projectID != "project_0123456789abcdef" {
+			t.Fatalf("unexpected resolver scope: user=%d project=%s", userID, projectID)
+		}
+		return ProjectBindingInput{ProjectID: projectID, Project: ProjectContextProject{Name: "张宅"}, Notes: []ProjectContextNote{{ID: "note_0123456789abcdef", Title: "客厅", Body: "保留挑空"}}}, nil
+	})
+	in := runServiceInputFixture()
+	in.ProjectID = "project_0123456789abcdef"
+	first, err := s.Create(context.Background(), 41, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolveCalls != 1 || repo.spec.ProjectContext == nil || repo.spec.ProjectContext.ProjectID != in.ProjectID || repo.spec.ProjectContext.Source != "project_notes" || !json.Valid(repo.spec.ProjectContext.Project) || !json.Valid(repo.spec.ProjectContext.Notes) {
+		t.Fatalf("project binding was not prepared from live resolver: %+v", repo.spec.ProjectContext)
+	}
+	if !strings.Contains(string(repo.spec.ProjectContext.Notes), "保留挑空") {
+		t.Fatal("trusted note snapshot was not preserved for transactional binding")
+	}
+	if replay, err := s.Create(context.Background(), 41, in); err != nil || !replay.Reused || replay.TaskNo != first.TaskNo || resolveCalls != 1 {
+		t.Fatalf("replay should not re-resolve mutable project ACL: %+v %v calls=%d", replay, err, resolveCalls)
+	}
+	changed := in
+	changed.ProjectID = "project_fedcba9876543210"
+	if _, err := s.Create(context.Background(), 41, changed); !errors.Is(err, model.ErrAgentRunConflict) || resolveCalls != 1 {
+		t.Fatalf("project id must participate in idempotency semantics: %v calls=%d", err, resolveCalls)
+	}
+	continued := runServiceInputFixture()
+	continued.ConversationID = "conv_" + strings.Repeat("a", 32)
+	continued.ProjectID = in.ProjectID
+	if _, err := s.Create(context.Background(), 41, continued); !errors.Is(err, model.ErrAgentRunInvalid) || resolveCalls != 1 {
+		t.Fatalf("a project may bind only at new-conversation creation: %v calls=%d", err, resolveCalls)
 	}
 }
 

@@ -17,6 +17,7 @@ const AgentResultReadWindow = 9
 // service constructs an explicit public projection and signs preview objects.
 // No query record contains execution ciphertext or provider configuration.
 type AgentQueryRun struct {
+	IsCurrent                                bool
 	ID, UserID, ConversationID               int64
 	TaskNo, ConversationNo, Title, ModelCode string
 	Status, CurrentStage, ErrorCode          string
@@ -36,6 +37,7 @@ type AgentQueryMessage struct {
 
 type AgentQueryStep struct {
 	StepCode, StepName, Status, ToolName, ChildTaskNo, ErrorCode string
+	ToolResultSummary                                            string
 	StepOrder                                                    uint32
 	Progress                                                     uint8
 	StartedAt, CompletedAt                                       *time.Time
@@ -48,17 +50,27 @@ type AgentQueryArtifact struct {
 }
 
 type AgentRunSnapshotRecord struct {
-	Run            AgentQueryRun
-	Request        AgentRunRequestMeta
-	Messages       []AgentQueryMessage
-	Attachments    []AgentAttachmentRecord
-	Steps          []AgentQueryStep
-	Artifacts      []AgentQueryArtifact
-	SourceArtifact *AgentQueryArtifact
-	LastEventID    uint64
+	NextBatchTaskNo string
+	Run             AgentQueryRun
+	Request         AgentRunRequestMeta
+	Messages        []AgentQueryMessage
+	Attachments     []AgentAttachmentRecord
+	Steps           []AgentQueryStep
+	Artifacts       []AgentQueryArtifact
+	SourceArtifact  *AgentQueryArtifact
+	// Only a bounded, owned design receipt and its independently verified
+	// earlier images. The private JSON is never a public response.
+	DesignGoal      []byte               `json:"-"`
+	DesignArtifacts []AgentQueryArtifact `json:"-"`
+	DesignSources   map[string]bool      `json:"-"`
+	LastEventID     uint64
 }
 
 type AgentConversationListItem struct {
+	LastRunID                     int64
+	LastError                     string
+	DesignGoal                    []byte `json:"-"`
+	HasDocument                   bool
 	ID, UserID                    int64
 	ConversationNo, Title, Status string
 	LastRunTaskNo, LastRunStatus  string

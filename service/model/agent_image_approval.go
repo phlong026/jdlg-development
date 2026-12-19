@@ -39,11 +39,32 @@ func NewAgentImageQuote(userID int64, no string, plan AgentIntentPlan, unit int6
 }
 
 func (q AgentImageQuote) Matches(userID int64, no string, intent *AgentIntentRecord) bool {
-	if !q.Valid() || intent == nil || intent.Decision != "execute" || intent.ImageQuote == nil || *intent.ImageQuote != q {
+	if !q.Valid() || intent == nil || intent.Plan.Workflow != "image" || intent.Decision != "execute" || intent.ImageQuote == nil || *intent.ImageQuote != q {
 		return false
 	}
 	bound := NewAgentImageQuote(userID, no, intent.Plan, q.UnitStones)
 	return bound != nil && *bound == q
+}
+
+// WeChat release sequence 21 belongs to this app's 8.0.125. Record the
+// exact release on creation, never inherit it from a conversation or a read.
+const AgentDirectImageRelease125 = "wx94fdc48861913ede/21"
+
+func (r AgentRunRequestMeta) DirectImageFlow() bool {
+	return r.DirectImageRelease == AgentDirectImageRelease125
+}
+
+// ExecutableImageQuote keeps the price and quantity checks identical for
+// both flows. A direct request never fabricates a manual image approval.
+func (r AgentRunRequestMeta) ExecutableImageQuote(userID int64, no string, intent *AgentIntentRecord) *AgentImageQuote {
+	q := r.ImageApproval
+	if q == nil && r.DirectImageFlow() && intent != nil {
+		q = intent.ImageQuote
+	}
+	if q == nil || !q.Matches(userID, no, intent) {
+		return nil
+	}
+	return q
 }
 
 // Quote the upper bound of applicable reference modes, never a new price.

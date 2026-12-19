@@ -1,0 +1,140 @@
+package component
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"service/model"
+)
+
+// A receipt belongs to a single synchronous HTTP request and the subsequent save.
+type imageReceiptKey struct{}
+type imageReceipt struct {
+	row    model.ImageAttempt
+	store  *model.AITaskModel
+	parent context.Context
+	sent   bool
+}
+
+func currentImageReceipt(ctx context.Context) *imageReceipt {
+	if ctx == nil {
+		return nil
+	}
+	r, _ := ctx.Value(imageReceiptKey{}).(*imageReceipt)
+	return r
+}
+
+func beginImageAttempt(task *AITaskContext, slot, attempt int) (context.Context, func(bool, error), error) {
+	if task == nil || task.ctx == nil || !hasImageAttemptBudget(task.ctx) {
+		return nil, nil, context.DeadlineExceeded
+	}
+	name := resolveConfiguredModel(task.APIConfig)
+	quality := imageTaskQuality(task.Payload)
+	row := model.ImageAttempt{TaskNo: task.TaskNo, Slot: slot, Attempt: attempt, Model: name, Quality: quality, Agent: task.agentTask != nil, EstimatedUSD: model.ImageEstimateUSD(name, quality, len(task.agentImages))}
+	r := &imageReceipt{row: row, store: task.imageStore, parent: task.ctx}
+	return context.WithValue(task.ctx, imageReceiptKey{}, r), r.finish, nil
+}
+
+func recordImageSize(ctx context.Context, size string) {
+	r := currentImageReceipt(ctx)
+	if r == nil {
+		return
+	}
+	if len(size) <= 32 && strings.Trim(size, "0123456789xX:Kk ") == "" {
+		r.row.RequestedSize = size
+	}
+}
+
+// Reserve as close to POST as possible. Preparation and downloading references
+// do not create a billable attempt. Never let a failed reserve reach the network.
+func markImageDispatched(ctx context.Context) error {
+	r := currentImageReceipt(ctx)
+	if r == nil {
+		return nil
+	}
+	if r.sent {
+		return model.ErrAIDrawDispatchAlreadyStarted
+	}
+	if !hasImageAttemptBudget(r.parent) {
+		return context.DeadlineExceeded
+	}
+	if r.store != nil {
+		dbctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := r.store.ReserveImageAttempt(dbctx, r.row); err != nil {
+			log.Printf("[AI任务] 无法登记生图请求，已停止派发 task=%s slot=%d attempt=%d", r.row.TaskNo, r.row.Slot, r.row.Attempt)
+			return model.ErrAIDrawUnavailable
+		}
+	}
+	r.sent = true
+	return nil
+}
+
+func recordImageResponse(ctx context.Context, resp *http.Response) {
+	r := currentImageReceipt(ctx)
+	if r == nil || resp == nil {
+		return
+	}
+	r.row.HTTPStatus = resp.StatusCode
+	for _, header := range []string{"X-Oneapi-Request-Id", "X-Request-Id", "X-Laozhang-Request-Id", "Request-Id"} {
+		id := strings.TrimSpace(resp.Header.Get(header))
+		if id != "" && len(id) <= 128 && strings.Trim(id, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_.:") == "" {
+			r.row.RequestID = id
+			break
+		}
+	}
+}
+
+func (r *imageReceipt) finish(delivered bool, err error) {
+	if !r.sent {
+		return
+	}
+	a := &r.row
+	a.Delivered = delivered
+	a.State = "pending"
+	switch {
+	case delivered:
+		a.State = "delivered"
+	case a.HTTPStatus == 400 || a.HTTPStatus == 401 || a.HTTPStatus == 403 || a.HTTPStatus == 404 || a.HTTPStatus == 422 || a.HTTPStatus == 451 || (a.Agent && a.HTTPStatus == 429):
+		a.State = "unbilled"
+		a.EstimatedUSD = 0
+	case a.HTTPStatus == 200 && err != nil:
+		a.State = "undelivered"
+	}
+	if r.store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if e := r.store.FinishImageAttempt(ctx, *a); e != nil {
+			log.Printf("[AI任务] 生图回执写入失败，保留待核记录 task=%s slot=%d attempt=%d status=%d", a.TaskNo, a.Slot, a.Attempt, a.HTTPStatus)
+		}
+	}
+}
+
+// Only the provider POST gets the shorter deadline. Saving uses the original task context.
+func imageNetworkTimeout(ctx context.Context, requested time.Duration) time.Duration {
+	if r := currentImageReceipt(ctx); r != nil {
+		if deadline, ok := r.parent.Deadline(); ok {
+			return min(requested, time.Until(deadline)-30*time.Second)
+		}
+	}
+	return requested
+}
+
+// Use the frozen assistant request, not a live configuration, for the
+// dashboard estimate. User charges are governed by the accepted quote.
+func drawSettlementCostFen(task *model.AIDrawTask, name string, generated int64) int64 {
+	if task.AgentRunID != nil && (name == agentWebImageModel || name == nanoBanana3) {
+		var payload map[string]interface{}
+		if json.Unmarshal([]byte(task.RequestPayload), &payload) == nil {
+			unit := model.ImageEstimateUSD(name, imageTaskQuality(payload), agentReferenceCount(payload))
+			// Same conversion as the existing 20-fen estimate per USD 0.03.
+			return int64(math.Round(unit * float64(generated) * 20 / .03))
+		}
+	}
+	return model.AIModelUnitCostFen(name, generated)
+}

@@ -5,17 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"service/model"
-)
-
-const (
-	runProcessorMaxRequests = 6
-	runProcessorMaxTools    = 3
-	runProcessorMaxRetries  = 2
 )
 
 // RunProcessor owns no in-memory job truth. Configure its optional timing fields
@@ -29,15 +24,22 @@ type RunProcessor struct {
 	tools   ToolRuntime
 
 	ResponderFactory RunResponderFactory
-	Workers          int
-	LeaseDuration    time.Duration
-	RenewInterval    time.Duration
-	PollInterval     time.Duration
+	// Tasks, when set, gives extended runs the conversation's earlier progress
+	// and lets tools extend it. Configure before Run starts.
+	ProjectContext func(context.Context, int64, int64) (json.RawMessage, error)
+	Tasks          TaskStore
+	DesignPrice    func(context.Context, string) (int64, error)
+	// Assets, when set, lets tools store files and show them to the model.
+	Assets        InternalAssetStore
+	Workers       int
+	LeaseDuration time.Duration
+	RenewInterval time.Duration
+	PollInterval  time.Duration
 }
 
 func NewRunProcessor(repo model.AgentRunRepository, catalog RunModelCatalog, files RunFileReader, cipher *RunContextCipher, usage RunUsageRecorder, tools ToolRuntime) *RunProcessor {
 	return &RunProcessor{repo: repo, catalog: catalog, files: files, cipher: cipher, usage: usage, tools: tools,
-		Workers: 2, LeaseDuration: 90 * time.Second, RenewInterval: 10 * time.Second, PollInterval: time.Second}
+		Workers: envInt(os.Getenv, "AGENT_WORKER_COUNT", 2, 1, 8), LeaseDuration: 90 * time.Second, RenewInterval: 10 * time.Second, PollInterval: time.Second}
 }
 
 // RunProcessorError contains an internal safe category, never a dependency error
@@ -45,6 +47,14 @@ func NewRunProcessor(repo model.AgentRunRepository, catalog RunModelCatalog, fil
 type RunProcessorError struct{ Code string }
 
 func (e *RunProcessorError) Error() string { return "Agent 任务处理暂不可用" }
+
+// runMaxToolFailures caps consecutive tool failures before the model must stop
+// calling tools and answer in text.
+const runMaxToolFailures = 4
+
+// runToolsClosedNote is appended to the input when the run may no longer
+// execute tools, so the model reports progress instead of starting new work.
+const runToolsClosedNote = "（系统提示：本轮已不能再调用工具。请不要调用任何工具，直接根据已有结果向用户说明：完成了什么、哪些没有完成或失败及原因、用户接下来可以怎么做。）"
 
 type runProcessorTiming struct{ lease, renew, poll time.Duration }
 
@@ -77,10 +87,20 @@ func (p *RunProcessor) Run(ctx context.Context) {
 		go func() {
 			defer group.Done()
 			for ctx.Err() == nil {
-				_, err := p.RunOnce(ctx)
-				if err != nil && ctx.Err() == nil {
-					log.Printf("[AgentRunProcessor] execution error type=%T", err)
-				}
+				// A panic from any tool must not take down this worker (or the
+				// process): the run keeps its lease and is recovered by lease
+				// expiry, exactly as a worker crash would be.
+				func() {
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							log.Printf("[AgentRunProcessor] worker recovered from panic type=%T", recovered)
+						}
+					}()
+					_, err := p.RunOnce(ctx)
+					if err != nil && ctx.Err() == nil {
+						log.Printf("[AgentRunProcessor] execution error type=%T", err)
+					}
+				}()
 				timer := time.NewTimer(timing.poll)
 				select {
 				case <-ctx.Done():
@@ -121,7 +141,7 @@ func (p *RunProcessor) RunOnce(ctx context.Context) (bool, error) {
 		// even when cancellation was requested; never guess that child is stopped.
 		return true, x.park(code, time.Minute, false)
 	}
-	x.state = state
+	x.state, x.budget = state, runBudgetFor(state.Tools)
 	for {
 		if lease.lost.Load() {
 			return true, model.ErrAgentRunLeaseLost
@@ -275,7 +295,12 @@ type runProcessorExecution struct {
 	p        *RunProcessor
 	lease    *runProcessorLease
 	state    *RunExecutionContext
+	budget   runBudget
 	prepared []json.RawMessage
+	// images caches the tool images this claim sent, so a run does not
+	// download the same file for every model request.
+	images map[string][]byte
+	design *designGoal
 }
 
 func (x *runProcessorExecution) save(cp model.AgentRunCheckpoint, seal bool) error {
@@ -343,19 +368,24 @@ func (x *runProcessorExecution) finish(status, code string, step *model.AgentRun
 
 func (x *runProcessorExecution) modelStatus() string {
 	if x.state != nil && x.state.ToolCount > 0 {
-		return model.AgentRunStatusFinalizing
+		return model.AgentRunStatusWaitingTool
 	}
 	return model.AgentRunStatusUnderstanding
 }
 
 func (x *runProcessorExecution) modelStage() string {
 	if x.state != nil && x.state.ToolCount > 0 {
-		return "finalize_result"
+		return model.AgentRunStagePlanNext
 	}
 	return "understand_requirements"
 }
 
 func runStandardStep(code, status string) *model.AgentRunStep {
+	// Choosing the next tool is a run stage, not an extra deliverable.
+	// The final step only starts when the model has stopped calling tools.
+	if code == model.AgentRunStagePlanNext {
+		return nil
+	}
 	step := &model.AgentRunStep{StepCode: code, Status: status}
 	switch code {
 	case "read_files":
@@ -383,16 +413,32 @@ func runProcessorMessage(code string) string {
 		return "未能可靠识别本次需求，请补充具体要求后重新提交"
 	case "intent_tool_forbidden":
 		return "本次需求未授权绘图，已阻止工具执行"
+	case "document_unavailable":
+		return "未能生成 PDF，请检查资料是否齐全，或稍后重试"
+	case "report_arguments_invalid":
+		return "报告结构有误。请检查标题、首节摘要、正文和表格列数，表头下需有分隔行"
+	case "section_too_large":
+		return "方案章节超出可保存范围，请缩短说明或材料表后重试"
+	case "project_not_bound":
+		return "本会话没有可访问的项目"
+	case "design_incomplete":
+		return "本轮仍有未完成的交付项，已保存进度"
+	case "drawing_price_changed":
+		return "绘图单价已变动，请查看最新报价后再确认。"
 	case "workflow_unavailable":
 		return "当前能力尚不能完成这项需求，请查看说明"
 	case "user_cancelled":
 		return "任务已取消"
 	case "context_key_unavailable", "context_invalid":
 		return "任务恢复信息暂不可用，正在等待处理"
+	case "plan_request_rejected":
+		return "平面图识别服务未接受本次请求，任务已停止。请保留原任务并联系平台核查。"
 	case "provider_outcome_unknown":
 		return "模型请求结果尚未确认，已暂停自动重试"
 	case "rate_limited":
 		return "模型服务繁忙，稍后重试"
+	case "invalid_input":
+		return "模型请求参数校验未通过"
 	case "input_too_large", "context_limit":
 		return "任务资料或上下文超过处理范围"
 	case "attachment_changed":
@@ -405,6 +451,10 @@ func runProcessorMessage(code string) string {
 		return "任务所需的模型或绘图工具暂不可用，请核对任务状态。"
 	case "tool_pending_retry", "tool_result_invalid":
 		return "工具任务正在等待结果确认"
+	case "task_state_unavailable":
+		return "任务进展暂不可读取，正在等待处理"
+	case "internal_assets_unavailable":
+		return "工具产出的文件暂不可读取，正在等待处理"
 	case "tool_failed", "tool_cancelled":
 		return "工具任务未能完成"
 	case "insufficient_stones":

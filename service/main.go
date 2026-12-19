@@ -458,7 +458,8 @@ func main() {
 	// A restarted server can already have paid Agent children waiting in MySQL.
 	agentReferences := agent.NewDrawReferenceResolver(model.NewAgentDrawReferenceModel(db),
 		agent.NewAttachmentService(model.NewAgentAttachmentModel(db), agent.NewCOSAttachmentStorage(component.GetCOSClient(), cfg)),
-		model.NewAgentArtifactModel(db), agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg))
+		model.NewAgentArtifactModel(db), agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg),
+		agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg))
 	component.InitAITaskProcessor(taskModel, apiConfigModel, userModel, stoneRecordModel, supportTicketModel, aiOpsSettingsModel, contentAuditModel, requestPool, cfg, agentReferences)
 	route.ResumePendingAIVideoTasks(videoTaskModel, userModel, pricingModel, stoneRecordModel, supportTicketModel, cfg)
 

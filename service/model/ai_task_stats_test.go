@@ -3,7 +3,10 @@ package model
 import "testing"
 
 func TestLaoZhangDrawModelUnitCost(t *testing.T) {
-	for _, name := range []string{"gpt-image-2.6-web", "gpt-image-2.5-sunburst-vip"} {
+	for _, name := range []string{"gpt-image-2.5-web", "gpt-image-2.6-web", "gpt-image-2.5-sunburst-vip"} {
+		if got := ImageEstimateUSD(name, "2K", 2); got != .03 {
+			t.Errorf("bad estimate for %s: %v", name, got)
+		}
 		if got := AIModelUnitCostYuan(name); got != 0.20 {
 			t.Errorf("AIModelUnitCostYuan(%q) = %.2f, want 0.20", name, got)
 		}
@@ -79,6 +82,17 @@ func TestQueueConditionForManagement(t *testing.T) {
 		}
 		if len(args) != 0 {
 			t.Errorf("queue=%q 应无参数, got %v", tc.queue, args)
+		}
+	}
+}
+
+func TestAssistantModelCostsUseCurrentEstimates(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		count, want int64
+	}{{"gpt-image-2.5-web", 1, 20}, {"gpt-image-2.5-web", 3, 60}, {"gemini-nano-banana-3", 1, 23}} {
+		if got := AIModelUnitCostFen(tc.name, tc.count); got != tc.want {
+			t.Errorf("%s × %d cost = %d, want %d", tc.name, tc.count, got, tc.want)
 		}
 	}
 }

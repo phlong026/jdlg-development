@@ -11,6 +11,7 @@ import (
 	"hash/crc64"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"log"
@@ -64,6 +65,36 @@ func agentDrawPNG(t *testing.T, shade uint8) []byte {
 	}
 	var out bytes.Buffer
 	if err := png.Encode(&out, im); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func agentDrawSizedPNG(t *testing.T, width, height int, shade uint8) []byte {
+	t.Helper()
+	im := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			im.Set(x, y, color.RGBA{R: shade, G: uint8(x), B: uint8(y), A: 255})
+		}
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, im); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func agentDrawSizedJPEG(t *testing.T, width, height int, shade uint8) []byte {
+	t.Helper()
+	im := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			im.Set(x, y, color.RGBA{R: shade, G: uint8(x), B: uint8(y), A: 255})
+		}
+	}
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, im, &jpeg.Options{Quality: 90}); err != nil {
 		t.Fatal(err)
 	}
 	return out.Bytes()
@@ -182,6 +213,99 @@ func TestAgentDrawPrivateReferenceAtDequeue(t *testing.T) {
 				t.Fatal("private result leaked public URL")
 			}
 		})
+	}
+}
+
+func TestAgentDrawCountsInternalReferencesAsPrivateImages(t *testing.T) {
+	p, task, _ := agentDrawFixture(t)
+	inputs := [][]byte{agentDrawPNG(t, 18), agentDrawPNG(t, 43)}
+	task.Payload["agent_reference_objects"] = []interface{}{map[string]interface{}{"object_key": "a"}, map[string]interface{}{"object_key": "b"}}
+	calls := 0
+	task.privateResolver = agentDrawResolverFunc(func(context.Context, string, int64) ([]PrivateReferenceImage, error) {
+		calls++
+		return []PrivateReferenceImage{{MIMEType: "image/png", Data: inputs[0]}, {MIMEType: "image/png", Data: inputs[1]}}, nil
+	})
+	if err := p.materializeAgentReferences(task); err != nil || calls != 1 || len(task.agentImages) != 2 {
+		t.Fatalf("internal references not materialized: %v calls=%d images=%d", err, calls, len(task.agentImages))
+	}
+	// The resolver must return exactly what the stored request names.
+	task.agentImages = nil
+	task.Payload["agent_reference_objects"] = append(task.Payload["agent_reference_objects"].([]interface{}), map[string]interface{}{"object_key": "c"})
+	if err := p.materializeAgentReferences(task); err == nil {
+		t.Fatal("a count mismatch was not refused")
+	}
+	if agentReferenceCount(map[string]interface{}{}) != 0 || agentReferenceCount(task.Payload) != 3 ||
+		agentReferenceCount(map[string]interface{}{"agent_reference_attachment_ids": []string{"a", "b"}, "agent_source_artifact_id": "s"}) != 3 ||
+		agentReferenceCount(map[string]interface{}{"agent_reference_attachment_ids": []interface{}{"a"}, "agent_reference_objects": []interface{}{}}) != 1 {
+		t.Fatal("reference count does not follow the stored request")
+	}
+}
+
+func TestAgentDrawTargetReferenceIndexControlsCropAndColorPlanOverlay(t *testing.T) {
+	p, task, storage := agentDrawFixture(t)
+	source := agentDrawSizedPNG(t, 8, 6, 10)
+	lineArt := agentDrawSizedPNG(t, 24, 18, 240)
+	task.Payload = map[string]interface{}{
+		"agent_reference_objects":      []interface{}{map[string]interface{}{"object_key": "source"}, map[string]interface{}{"object_key": "plan"}},
+		"agent_target_reference_index": 1,
+		"agent_purpose":                "color_plan",
+		"agent_crop_box":               map[string]interface{}{"x": 25.0, "y": 25.0, "width": 50.0, "height": 50.0},
+	}
+	task.privateResolver = agentDrawResolverFunc(func(context.Context, string, int64) ([]PrivateReferenceImage, error) {
+		return []PrivateReferenceImage{{MIMEType: "image/png", Data: source}, {MIMEType: "image/png", Data: lineArt}}, nil
+	})
+	if err := p.materializeAgentReferences(task); err != nil {
+		t.Fatal(err)
+	}
+	if first, _, err := image.Decode(bytes.NewReader(task.agentImages[0].Data)); err != nil || first.Bounds().Dx() != 8 || first.Bounds().Dy() != 6 {
+		t.Fatalf("source image was cropped instead of target: %v", err)
+	}
+	if target, _, err := image.Decode(bytes.NewReader(task.agentImages[1].Data)); err != nil || target.Bounds().Dx() != 12 || target.Bounds().Dy() != 9 {
+		t.Fatalf("target crop was not applied: %v", err)
+	}
+
+	// Execute with a fresh target page (no crop): the final colour plan must
+	// take its dimensions from the indexed line-art page, not a preceding source.
+	p, task, storage = agentDrawFixture(t)
+	task.Payload = map[string]interface{}{
+		"agent_reference_objects":      []interface{}{map[string]interface{}{"object_key": "source"}, map[string]interface{}{"object_key": "plan"}},
+		"agent_target_reference_index": 1,
+		"agent_purpose":                "color_plan",
+	}
+	task.privateResolver = agentDrawResolverFunc(func(context.Context, string, int64) ([]PrivateReferenceImage, error) {
+		return []PrivateReferenceImage{{MIMEType: "image/png", Data: source}, {MIMEType: "image/png", Data: lineArt}}, nil
+	})
+	p.AgentHTTPClient = &http.Client{Transport: agentDrawRoundTrip(func(*http.Request) (*http.Response, error) {
+		return agentDrawHTTPResponse(http.StatusOK, agentDrawImageResponse(agentDrawSizedPNG(t, 3, 2, 80))), nil
+	})}
+	result := p.executeAgentDrawTask(task)
+	if !result.Success || len(storage.objects) == 0 {
+		t.Fatalf("color plan execution failed: %+v", result)
+	}
+	final, _, err := image.Decode(bytes.NewReader(storage.objects[0].data))
+	if err != nil || final.Bounds().Dx() != 24 || final.Bounds().Dy() != 18 {
+		t.Fatalf("colour layer was not composed onto target line art: %v", err)
+	}
+}
+
+func TestAgentDrawCropChangesDerivedReferenceMIMEToPNG(t *testing.T) {
+	p, task, _ := agentDrawFixture(t)
+	task.Payload = map[string]interface{}{
+		"agent_reference_objects":      []interface{}{map[string]interface{}{"object_key": "room"}},
+		"agent_target_reference_index": 0,
+		"agent_crop_box":               map[string]interface{}{"x": 25.0, "y": 25.0, "width": 50.0, "height": 50.0},
+	}
+	task.privateResolver = agentDrawResolverFunc(func(context.Context, string, int64) ([]PrivateReferenceImage, error) {
+		return []PrivateReferenceImage{{MIMEType: "image/jpeg", Data: agentDrawSizedJPEG(t, 20, 16, 80)}}, nil
+	})
+	if err := p.materializeAgentReferences(task); err != nil {
+		t.Fatal(err)
+	}
+	if got := task.agentImages[0].MIMEType; got != "image/png" {
+		t.Fatalf("cropped PNG retained stale MIME %q", got)
+	}
+	if contentType, _, err := validateAgentDrawImage(task.agentImages[0].Data); err != nil || contentType != task.agentImages[0].MIMEType {
+		t.Fatalf("cropped image MIME does not match bytes: type=%q err=%v", contentType, err)
 	}
 }
 

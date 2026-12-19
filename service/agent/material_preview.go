@@ -26,7 +26,8 @@ const previewValidity = 300
 var privateMaterialText = regexp.MustCompile(`(?i)(://|[\\/]|(?:art|att|run|conv|agt)_[a-f0-9]{20,}|www\.)`)
 
 func visibleMaterialText(value string, limit int) bool {
-	return utf8.ValidString(value) && utf8.RuneCountInString(value) <= limit && !privateMaterialText.MatchString(value) && strings.IndexFunc(value, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
+	return utf8.ValidString(value) && utf8.RuneCountInString(value) <= limit &&
+		!batchCommand(strings.TrimSpace(value)) && !privateMaterialText.MatchString(value) && strings.IndexFunc(value, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
 }
 
 type materialPreview struct {

@@ -165,10 +165,25 @@ func (c *RunContextCipher) Open(record model.AgentRunRecord) (*RunExecutionConte
 			return nil, ErrRunContextInvalid
 		}
 	}
+	prices := state.Selection.Catalog
+	bound := func(u model.AgentModelUsage) bool {
+		return u.RunID == record.Run.ID && u.UserID == record.Run.UserID && u.ModelID == record.Run.ModelID && u.ProviderCode == record.Run.ProviderCode &&
+			u.InputPricePerMillion == prices.InputPricePerMillion && u.CachedInputPricePerMillion == prices.CachedInputPricePerMillion &&
+			u.OutputPricePerMillion == prices.OutputPricePerMillion && u.Currency == prices.Currency
+	}
 	if state.Pending != nil {
 		u := state.Pending.UsageRecord
-		prices := state.Selection.Catalog
-		if u.RunID != record.Run.ID || u.UserID != record.Run.UserID || u.RequestSeq != state.RequestSeq || u.ModelID != record.Run.ModelID || u.ProviderCode != record.Run.ProviderCode || u.InputPricePerMillion != prices.InputPricePerMillion || u.CachedInputPricePerMillion != prices.CachedInputPricePerMillion || u.OutputPricePerMillion != prices.OutputPricePerMillion || u.Currency != prices.Currency {
+		// A tool's own model calls move the sequence past the request that
+		// issued the call; only such a run may carry that or an open journal.
+		if !bound(u) || u.RequestSeq > state.RequestSeq || !runExtended(state.Tools) && (u.RequestSeq != state.RequestSeq || state.ToolModelCall != nil) {
+			return nil, ErrRunContextInvalid
+		}
+	}
+	if call := state.ToolModelCall; call != nil {
+		fact := call.Fact
+		if state.Phase != RunPhaseToolPending || state.Pending == nil || !bound(fact) || fact.RequestSeq != state.RequestSeq || fact.RequestSeq <= state.Pending.UsageRecord.RequestSeq ||
+			!responsesSafeID(call.Purpose) || !call.Done && fact.RequestStatus != "usage_unknown" ||
+			fact.RequestStatus == "usage_unknown" && (fact.InputTokens != 0 || fact.OutputTokens != 0 || fact.CachedInputTokens != 0 || fact.EstimatedCostMicroUSD != 0) {
 			return nil, ErrRunContextInvalid
 		}
 	}
@@ -176,7 +191,16 @@ func (c *RunContextCipher) Open(record model.AgentRunRecord) (*RunExecutionConte
 }
 
 func validateRunExecutionContext(state *RunExecutionContext) error {
-	if state == nil || (state.Version != 1 && state.Version != 2) || len(state.Prompt) == 0 || len(state.Prompt) > 8<<10 || len(state.Attachments) > ResponsesMaxAttachments || len(state.VisibleText) > ResponsesMaxTextBytes || len(state.History) > 12 || len(state.Tools) > 1 || len(state.Replay) > 256 || state.RequestSeq > 8 || state.ToolCount > 3 || state.SafeRetryCount > 3 || state.ToolIndex < 0 || state.ToolIndex > 3 {
+	if state == nil {
+		return ErrRunContextInvalid
+	}
+	// An extended run may use the whole step budget; its enforcement limits
+	// come from configuration, these ceilings only bound a corrupt checkpoint.
+	maxTools, maxRequests := 3, 8
+	if runExtended(state.Tools) {
+		maxTools, maxRequests = runMaxToolSteps, runMaxModelRequests
+	}
+	if (state.Version != 1 && state.Version != 2) || len(state.Prompt) == 0 || len(state.Prompt) > 8<<10 || len(state.Attachments) > ResponsesMaxAttachments || len(state.VisibleText) > ResponsesMaxTextBytes || len(state.History) > 12 || len(state.Tools) > responsesMaxTools || len(state.Replay) > 256 || int(state.RequestSeq) > maxRequests || int(state.ToolCount) > maxTools || state.SafeRetryCount > 3 || state.ToolRetryCount > runMaxToolRetryBackoff || state.ToolIndex < 0 || state.ToolIndex > maxTools {
 		return ErrRunContextInvalid
 	}
 	if err := validateRunIntentContext(state); err != nil {
@@ -209,6 +233,10 @@ func validateRunExecutionContext(state *RunExecutionContext) error {
 	if _, err := validateCatalogEntry(&state.Selection.Catalog); err != nil || !state.Selection.Catalog.IsEnabled || state.Selection.Catalog.APIConfigID == nil || state.Selection.ProviderFingerprint == "" {
 		return ErrRunContextInvalid
 	}
+	// Only a run with tools beyond the image tool hands failures back to the model.
+	if state.ToolFailures > runMaxToolFailures || !runExtended(state.Tools) && (state.ToolFailures != 0 || state.ToolsClosed) {
+		return ErrRunContextInvalid
+	}
 	var size uint64
 	seen := map[string]bool{}
 	for _, ref := range state.Attachments {
@@ -220,6 +248,13 @@ func validateRunExecutionContext(state *RunExecutionContext) error {
 	}
 	if size > ResponsesMaxRawInputBytes {
 		return ErrRunContextInvalid
+	}
+	toolNames := map[string]bool{}
+	for _, tool := range state.Tools {
+		if _, err := responsesJSONObject(tool.Parameters, 16<<10); !runToolName.MatchString(tool.Name) || toolNames[tool.Name] || err != nil {
+			return ErrRunContextInvalid
+		}
+		toolNames[tool.Name] = true
 	}
 	historyBytes := 0
 	for _, message := range state.History {

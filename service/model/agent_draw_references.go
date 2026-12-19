@@ -8,11 +8,12 @@ import (
 )
 
 type AgentDrawReferencePlan struct {
-	UserID           int64
-	ConversationID   int64
-	RunID            int64
-	AttachmentIDs    []string
-	SourceArtifactID string
+	UserID             int64
+	ConversationID     int64
+	RunID              int64
+	AttachmentIDs      []string
+	SourceArtifactID   string
+	InternalReferences []AgentInternalObject
 }
 
 type AgentDrawReferenceModel struct{ DB *sql.DB }
@@ -50,6 +51,24 @@ func (m *AgentDrawReferenceModel) OwnedPlan(ctx context.Context, userID int64, t
 		json.Unmarshal(server["agent_reference_attachment_ids"], &plan.AttachmentIDs) != nil || json.Unmarshal(server["agent_source_artifact_id"], &plan.SourceArtifactID) != nil ||
 		len(plan.AttachmentIDs) > 5 || plan.SourceArtifactID != request.SourceArtifactID {
 		return nil, ErrAIDrawInvalid
+	}
+	// Internal files have no request-side list: their key names the one
+	// conversation allowed to read them.
+	if raw, ok := server["agent_reference_objects"]; ok && json.Unmarshal(raw, &plan.InternalReferences) != nil {
+		return nil, ErrAIDrawInvalid
+	}
+	references := len(plan.AttachmentIDs) + len(plan.InternalReferences)
+	if plan.SourceArtifactID != "" {
+		references++
+	}
+	// Create refuses more than five; a longer stored list was altered.
+	if references > 5 {
+		return nil, ErrAIDrawInvalid
+	}
+	for _, ref := range plan.InternalReferences {
+		if ValidateAgentInternalObject(ref, userID, plan.ConversationID) != nil {
+			return nil, ErrAIDrawInvalid
+		}
 	}
 	allowed, seen := map[string]bool{}, map[string]bool{}
 	for _, id := range request.AttachmentIDs {

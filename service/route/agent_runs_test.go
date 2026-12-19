@@ -189,6 +189,24 @@ func TestAgentRunRoutesRejectUnknownTrailingMalformedAndOversizedJSON(t *testing
 	}
 }
 
+func TestAgentRunRoutesPassOptionalProjectIDWithoutChangingLegacyPayload(t *testing.T) {
+	service := &agentRunAPIFixture{}
+	body := strings.TrimSuffix(agentRunValidJSON(), "}") + `,"project_id":"project_0123456789abcdef"}`
+	response := httptest.NewRecorder()
+	agentRunTestRouter(service, int64(41)).ServeHTTP(response, httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(body)))
+	assertAgentHTTPResponse(t, response, http.StatusOK)
+	if len(service.calls) != 1 || service.calls[0].input.ProjectID != "project_0123456789abcdef" {
+		t.Fatalf("project id was not passed to the run service: %+v", service.calls)
+	}
+	legacy := &agentRunAPIFixture{}
+	response = httptest.NewRecorder()
+	agentRunTestRouter(legacy, int64(41)).ServeHTTP(response, httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(agentRunValidJSON())))
+	assertAgentHTTPResponse(t, response, http.StatusOK)
+	if len(legacy.calls) != 1 || legacy.calls[0].input.ProjectID != "" {
+		t.Fatalf("legacy request unexpectedly gained project state: %+v", legacy.calls)
+	}
+}
+
 func TestAgentRunRoutesMapWrappedErrorsWithoutLeakingDependencies(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -283,6 +301,93 @@ func TestAgentRunRoutesRealSignatureAndProfileGate(t *testing.T) {
 	} {
 		if got := isMiniprogramProfileAuthOnly(test.method, test.path); got != test.allowed {
 			t.Fatalf("profile exception %s %s = %v", test.method, test.path, got)
+		}
+	}
+}
+
+func TestLegacyImageBalanceFailureClearsPendingSubmission(t *testing.T) {
+	service := &agentRunAPIFixture{err: model.ErrInsufficientStones}
+	router := agentRunTestRouter(service, int64(41))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(agentRunValidJSON())))
+	assertAgentHTTPResponse(t, rec, http.StatusPaymentRequired)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(`{"prompt":"【绘图确认单】最多 1 张\n绘图确认编号：run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbb"}`)))
+	assertAgentHTTPResponse(t, rec, http.StatusConflict)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, agentRunTestBase+"/"+agentRunTestTask+"/confirm-images", strings.NewReader(`{"quote_id":"`+strings.Repeat("a", 64)+`","count":1,"unit_stones":7}`)))
+	assertAgentHTTPResponse(t, rec, http.StatusPaymentRequired)
+}
+
+// A signed create cannot opt out of price confirmation by changing its client headers.
+func TestAgentRunAllClientsRequireImageConfirmation(t *testing.T) {
+	fixture := newAgentAuthFixture(t, "on")
+	svc := &agentRunAPIFixture{}
+	registerAgentRunRoutes(fixture.agent, svc)
+	const ref = "https://servicewechat.com/wx94fdc48861913ede/21/page-frame.html"
+	const wx = "Mozilla/5.0 MicroMessenger/8.0.64"
+	for _, tc := range []struct {
+		name, ref, ua, query string
+	}{
+		{"release125", ref, wx, ""},
+		{"trial", strings.Replace(ref, "/21/", "/0/", 1), wx, ""},
+		{"older", strings.Replace(ref, "/21/", "/20/", 1), wx, ""},
+		{"future", strings.Replace(ref, "/21/", "/22/", 1), wx, ""},
+		{"devtools", strings.Replace(ref, "/21/", "/devtools/", 1), wx, ""},
+		{"displayVersion", strings.Replace(ref, "/21/", "/8.0.125/", 1), wx, ""},
+		{"otherApp", strings.Replace(ref, "wx94", "wx95", 1), wx, ""},
+		{"otherOrigin", strings.Replace(ref, ".com/", ".com.example/", 1), wx, ""},
+		{"partialMatch", ref + "?x=1", wx, ""},
+		{"noRef", "", wx, ""},
+		{"browser", ref, "Mozilla/5.0", ""},
+		{"signedNewVersion", ref, wx, "?view_version=2"},
+		{"duplicate", ref, wx, ""},
+		{"project", ref, wx, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := agentRunValidJSON()
+			if tc.name == "project" {
+				body = strings.Replace(body, `"prompt":`, `"project_id":"project_one","prompt":`, 1)
+			}
+			req := httptest.NewRequest(http.MethodPost, agentRunTestBase+tc.query, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", tc.ua)
+			req.Header.Set("Referer", tc.ref)
+			if tc.name == "duplicate" {
+				req.Header.Add("Referer", ref)
+			}
+			if tc.name == "noRef" {
+				req.Header.Set("X-App-Version", "8.0.125")
+			}
+			fixture.sign(t, req, []byte(body))
+			rec := httptest.NewRecorder()
+			before := len(svc.calls)
+			fixture.router.ServeHTTP(rec, req)
+			assertAgentHTTPResponse(t, rec, 200)
+			if len(svc.calls) != before+1 || svc.calls[before].input.DirectImageRelease != "" {
+				t.Error("wrong image confirmation policy")
+			}
+		})
+	}
+	for _, signed := range []bool{true, false} {
+		body := agentRunValidJSON()
+		if signed {
+			body = strings.Replace(body, `"prompt":`, `"direct_image_release":"wx94fdc48861913ede/21","prompt":`, 1)
+		}
+		req := httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(body))
+		req.Header.Set("Referer", ref)
+		req.Header.Set("User-Agent", wx)
+		expected := http.StatusUnauthorized
+		if signed {
+			fixture.sign(t, req, []byte(body))
+			expected = http.StatusBadRequest
+		}
+		rec := httptest.NewRecorder()
+		before := len(svc.calls)
+		fixture.router.ServeHTTP(rec, req)
+		assertAgentHTTPResponse(t, rec, expected)
+		if len(svc.calls) != before {
+			t.Fatal("untrusted release reached create")
 		}
 	}
 }

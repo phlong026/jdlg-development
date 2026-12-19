@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"service/model"
 )
@@ -405,7 +406,10 @@ func TestAgentFrozenTargetExecutionInstructions(t *testing.T) {
 	state := &RunExecutionContext{Version: 2, RequestPurpose: runPurposeExecution,
 		Intent: frozenTargetTestRecord(model.AgentIntentPlan{Action: "generate", Workflow: "image", Scope: "single", ExpectedOutput: "image", ExpectedCount: int64Ptr(1), AttachmentIDs: []string{}, Constraints: []string{}, MissingInputs: []string{}})}
 	x := &runProcessorExecution{state: state}
-	req := x.request()
+	req, err := x.request(false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(req.Instructions, "冻结目标") || !strings.Contains(req.Instructions, "不得增加生成数量") {
 		t.Fatalf("execution instructions omit frozen target limits: %q", req.Instructions)
 	}
@@ -497,5 +501,16 @@ func (r *frozenProcessorTool) Definitions() []ToolDefinition {
 func (r *frozenProcessorTool) Advance(ctx context.Context, value ToolInvocation) (ToolOutcome, error) {
 	return r.advance(ctx, value)
 }
+
+func (r *frozenProcessorTool) StepName(code string) string {
+	if name, ok := strings.CutSuffix(code, "_1"); ok {
+		return name
+	}
+	return code
+}
+
+func (r *frozenProcessorTool) Serves([]RunToolDefinition) bool { return true }
+
+func (r *frozenProcessorTool) Timeout(string) time.Duration { return 0 }
 
 func int64Ptr(value int64) *int64 { return &value }

@@ -15,6 +15,8 @@ const AgentIntentMaxBytes = 8 << 10
 // AgentIntentPlan records the user's requested outcome, not model reasoning or
 // a claim that the requested work has already been completed.
 type AgentIntentPlan struct {
+	// Older plans predate domain routing and keep their original JSON.
+	Domain            string   `json:"domain,omitempty"`
 	Action            string   `json:"action"`
 	Workflow          string   `json:"workflow"`
 	Scope             string   `json:"scope"`
@@ -61,8 +63,9 @@ func agentIntentText(value string, limit int) bool {
 }
 
 func ValidateAgentIntentPlan(p AgentIntentPlan) error {
-	if !agentIntentOneOf(p.Action, "analyze", "generate", "revise", "clarify") ||
-		!agentIntentOneOf(p.Workflow, "general", "image", "floorplan_color", "room_render", "design_document", "unknown") ||
+	if !agentIntentOneOf(p.Domain, "", "architecture", "general") ||
+		!agentIntentOneOf(p.Action, "analyze", "generate", "revise", "clarify") ||
+		!agentIntentOneOf(p.Workflow, "general", "image", "floorplan_color", "room_render", "design_document", "general_document", "unknown") ||
 		!agentIntentOneOf(p.Scope, "single", "selected", "all", "unspecified") ||
 		!agentIntentOneOf(p.ExpectedOutput, "text", "image", "pdf", "unknown") ||
 		!agentIntentText(p.Target, 512) || !agentIntentText(p.Style, 256) || !agentIntentText(p.Question, 768) ||
@@ -94,18 +97,39 @@ func ValidateAgentIntentPlan(p AgentIntentPlan) error {
 	return nil
 }
 
+// agentIntentExtendedWorkflow lists the batch workflows that execute through
+// the frozen multi-tool set instead of the single image tool. Their execute
+// records keep the generate-only, no-missing-input rules but drop the single
+// image workflow's count and scope ceilings.
+func agentIntentExtendedWorkflow(workflow string) bool {
+	return workflow == "floorplan_color" || workflow == "room_render" || workflow == "design_document"
+}
+
+// A request to write or revise prose keeps its original action for follow-ups.
+// It never grants permission to create or edit an image.
+func (p AgentIntentPlan) TextReply() bool {
+	return p.Action == "analyze" || (p.Workflow == "general" && p.ExpectedOutput == "text" &&
+		(p.Action == "generate" || p.Action == "revise"))
+}
+
 func ValidateAgentIntentRecord(record AgentIntentRecord) error {
-	if record.ImageQuote != nil && (!record.ImageQuote.Valid() || record.Decision != "execute" || record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount != record.ImageQuote.Count) {
+	if record.ImageQuote != nil && (!record.ImageQuote.Valid() || record.Plan.Workflow != "image" || record.Decision != "execute" || record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount != record.ImageQuote.Count) {
 		return ErrAgentIntentInvalid
 	}
 	if record.Version != 1 || ValidateAgentIntentPlan(record.Plan) != nil ||
 		!agentIntentOneOf(record.Decision, "answer", "execute", "clarify", "unsupported") ||
 		!agentIntentText(record.Message, 2048) ||
-		record.Decision == "answer" && record.Plan.Action != "analyze" ||
-		record.Decision == "execute" && (record.Plan.AnalysisOnly || record.Plan.Workflow != "image" ||
-			!agentIntentOneOf(record.Plan.Action, "generate", "revise") || record.Plan.ExpectedOutput != "image" ||
-			record.Plan.Scope == "all" || len(record.Plan.MissingInputs) != 0 ||
-			record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount > 3) {
+		record.Decision == "answer" && (!record.Plan.TextReply() || len(record.Plan.MissingInputs) != 0 || record.Plan.SourceArtifactID != "") ||
+		record.Decision == "execute" && (record.Plan.AnalysisOnly ||
+			!agentIntentOneOf(record.Plan.Action, "generate", "revise") ||
+			record.Plan.Workflow != "image" && record.Plan.Workflow != "general_document" && !agentIntentExtendedWorkflow(record.Plan.Workflow) ||
+			record.Plan.Workflow == "general_document" && (record.Plan.Domain != "general" || record.Plan.ExpectedOutput != "pdf" ||
+				len(record.Plan.MissingInputs) != 0 || record.Plan.SourceArtifactID != "" ||
+				record.Plan.ExpectedCount != nil && *record.Plan.ExpectedCount != 1) ||
+			record.Plan.Workflow == "image" && (record.Plan.ExpectedOutput != "image" ||
+				record.Plan.Scope == "all" || len(record.Plan.MissingInputs) != 0 ||
+				record.Plan.ExpectedCount == nil || *record.Plan.ExpectedCount > 3) ||
+			agentIntentExtendedWorkflow(record.Plan.Workflow) && (record.Plan.Domain == "general" || record.Plan.Action != "generate" || len(record.Plan.MissingInputs) != 0)) {
 		return ErrAgentIntentInvalid
 	}
 	return nil

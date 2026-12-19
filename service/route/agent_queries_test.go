@@ -33,10 +33,11 @@ type queryAPICall struct {
 	limit      int
 }
 type queryAPIFake struct {
-	mu     sync.Mutex
-	calls  []queryAPICall
-	err    error
-	events func(context.Context, uint64) (agent.RunEventPageView, error)
+	snapshot agent.RunSnapshotView
+	mu       sync.Mutex
+	calls    []queryAPICall
+	err      error
+	events   func(context.Context, uint64) (agent.RunEventPageView, error)
 }
 
 func (f *queryAPIFake) mark(call queryAPICall) {
@@ -47,7 +48,7 @@ func (f *queryAPIFake) mark(call queryAPICall) {
 func (f *queryAPIFake) count() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.calls) }
 func (f *queryAPIFake) RunSnapshot(_ context.Context, uid int64, id string) (agent.RunSnapshotView, error) {
 	f.mark(queryAPICall{op: "run", owner: uid, id: id})
-	return agent.RunSnapshotView{}, f.err
+	return f.snapshot, f.err
 }
 func (f *queryAPIFake) Conversations(_ context.Context, uid int64, cursor string, limit int) (agent.ConversationPageView, error) {
 	f.mark(queryAPICall{op: "list", owner: uid, cursor: cursor, limit: limit})
@@ -455,5 +456,78 @@ func TestAgentQueryRealTokenAndSignedQuery(t *testing.T) {
 	f.router.ServeHTTP(rec, request)
 	if rec.Code != 401 || fake.count() != 1 {
 		t.Fatal("missing token reached query service")
+	}
+}
+
+func TestAgentQuerySnapshotKeepsLegacyClientsReadable(t *testing.T) {
+	fake := &queryAPIFake{}
+	router := queryTestRouter(fake, int64(7), queryTestOptions())
+	read := func(query string) agent.RunSnapshotView {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, queryTestBase+"/runs/"+queryTestRun+query, nil))
+		var reply struct {
+			Data agent.RunSnapshotView `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("read snapshot: %d %v", rec.Code, err)
+		}
+		return reply.Data
+	}
+	fake.snapshot.Artifacts = make([]agent.QueryArtifactView, 4)
+	if got := read(""); len(got.Artifacts) != 3 || !got.ArtifactsTruncated {
+		t.Errorf("old detail page refuses %d artifacts, truncated=%v", len(got.Artifacts), got.ArtifactsTruncated)
+	}
+	if got := read("?view_version=2"); len(got.Artifacts) != 4 || got.ArtifactsTruncated {
+		t.Errorf("current detail page lost results: %d, truncated=%v", len(got.Artifacts), got.ArtifactsTruncated)
+	}
+	fake.snapshot = agent.RunSnapshotView{QueryRunView: agent.QueryRunView{
+		Status: model.AgentRunStatusRetryWaiting, ErrorCode: model.AgentImageConfirmationRequired, ErrorMessage: "请确认绘图", TaskNo: queryTestRun,
+	}}
+	if got := read(""); strings.Contains(got.ErrorMessage, "更新小程序") || got.AssistantMessage.ContentText != "" {
+		t.Fatal("missing quote must fail closed without requiring an unavailable update")
+	}
+	count := int64(2)
+	intent := &model.AgentIntentRecord{Version: 1, Decision: "execute", Plan: model.AgentIntentPlan{Workflow: "image", ExpectedCount: &count}}
+	intent.ImageQuote = model.NewAgentImageQuote(7, queryTestRun, intent.Plan, 7)
+	fake.snapshot.Intent = intent
+	got := read("")
+	for _, part := range []string{"绘图确认单", "2 张", "7 灵石", "14 灵石", "15 分钟", "复制", "首页", queryTestRun, intent.ImageQuote.ID} {
+		if !strings.Contains(got.AssistantMessage.ContentText, part) {
+			t.Errorf("legacy detail cannot display/copy %q", part)
+		}
+	}
+	if got.TaskNo != queryTestRun || got.Retryable || got.Status != model.AgentRunStatusRetryWaiting {
+		t.Error("legacy task must keep the pending quote")
+	}
+	if got := read("?view_version=2"); got.ErrorMessage != "请确认绘图" || got.AssistantMessage.ContentText != "" {
+		t.Error("current page should use its original confirmation button")
+	}
+	fake.snapshot.CancelRequested = true
+	if got := read(""); got.AssistantMessage.ContentText != "" {
+		t.Error("cancelled quote remains visible")
+	}
+	fake.snapshot.CancelRequested = false
+	intent.ImageQuote.UnitStones++
+	if got := read(""); got.AssistantMessage.ContentText != "" {
+		t.Error("unbound quote remains visible")
+	}
+}
+
+func TestAgentQuerySSERefreshesPendingQuoteOnlyAfterNewEvents(t *testing.T) {
+	for _, start := range []string{"0", "1"} {
+		fake := &queryAPIFake{events: func(_ context.Context, after uint64) (agent.RunEventPageView, error) {
+			page := agent.RunEventPageView{Status: model.AgentRunStatusRetryWaiting, ImageConfirmationPending: true, LastEventID: 1, NextAfterSeq: 1}
+			if after == 0 {
+				page.Events = []agent.RunEventView{queryEvent(1, "run.status", `{"status":"retry_waiting"}`)}
+			}
+			return page, nil
+		}}
+		req := httptest.NewRequest(http.MethodGet, queryTestBase+"/runs/"+queryTestRun+"/events?after_seq="+start, nil)
+		rec := queryRecorder()
+		queryTestRouter(fake, int64(7), queryTestOptions()).ServeHTTP(rec, req)
+		if rec.Code != 200 || (start == "0" && (fake.count() != 1 || !strings.Contains(rec.Body.String(), "retry_waiting"))) || (start == "1" && fake.count() < 2) {
+			t.Fatalf("cursor %s: %d reads, %s", start, fake.count(), rec.Body.String())
+		}
 	}
 }

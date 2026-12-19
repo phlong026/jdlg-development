@@ -357,6 +357,72 @@ func TestAgentDrawMySQLCreateRollbackIdempotencyAndFrozenPrice(t *testing.T) {
 	}
 }
 
+func TestAgentDrawMySQLPriceGuardRejectsWithoutChargeAndReplayKeepsChild(t *testing.T) {
+	db := agentDrawTestDB(t, true)
+	m := NewAIDrawStore(db)
+	ctx := context.Background()
+	guard := agentDrawFixtureGuard(t, db, 1)
+
+	// A price mismatch is detected before any task, order, ledger record or
+	// wallet mutation. Zero is a valid configured price, so it must be checked
+	// as an actual expected quote rather than treated as an omitted value.
+	zero := int64(0)
+	guard.ExpectedUnitStones = &zero
+	if _, err := m.Create(ctx, agentDrawFixtureInput(guard), agentDrawFreeze(1)); !errors.Is(err, ErrAIDrawPriceChanged) {
+		t.Fatalf("changed quote accepted: %v", err)
+	}
+	if agentDrawBalance(t, db, 1) != 1000 {
+		t.Fatal("changed quote changed wallet")
+	}
+	for _, table := range []string{"ai_tasks", "user_orders", "stone_records"} {
+		if got := agentDrawCount(t, db, table); got != 0 {
+			t.Fatalf("changed quote created %s rows: %d", table, got)
+		}
+	}
+
+	var unit int64
+	if err := db.QueryRow("SELECT stones FROM ai_pricing WHERE scene='ai_draw_single'").Scan(&unit); err != nil {
+		t.Fatal(err)
+	}
+	guard.ExpectedUnitStones = &unit
+	created := agentDrawFixtureCreate(t, m, guard, 1)
+	if got := agentDrawBalance(t, db, 1); got != 1000-unit {
+		t.Fatalf("first accepted request charged %d, want %d", got, 1000-unit)
+	}
+	if _, err := db.Exec("UPDATE ai_pricing SET stones=? WHERE scene='ai_draw_single'", unit+1); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a response lost after the first transaction committed. The same
+	// execution must replay from its frozen child before checking today's quote.
+	replayed, err := m.Create(ctx, agentDrawFixtureInput(guard), func(AIPricing) (AIDrawFrozen, error) {
+		t.Fatal("lost-response replay recalculated billing")
+		return AIDrawFrozen{}, ErrAIDrawInvalid
+	})
+	if err != nil || !replayed.Reused || replayed.TaskNo != created.TaskNo || replayed.ChargedStones != unit {
+		t.Fatalf("lost-response replay did not retain original child: %+v %v", replayed, err)
+	}
+	if agentDrawBalance(t, db, 1) != 1000-unit {
+		t.Fatal("lost-response replay charged a second time")
+	}
+	for _, table := range []string{"ai_tasks", "user_orders", "stone_records"} {
+		if got := agentDrawCount(t, db, table); got != 1 {
+			t.Fatalf("lost-response replay duplicated %s rows: %d", table, got)
+		}
+	}
+
+	// Free scenes are supported by the billing store; expected zero must remain
+	// distinct from an absent expected quote and create a zero-charge child.
+	freeGuard := agentDrawFixtureStep(t, db, guard, 2)
+	freeGuard.ExpectedUnitStones = &zero
+	if _, err := db.Exec("UPDATE ai_pricing SET stones=0 WHERE scene='ai_draw_single'"); err != nil {
+		t.Fatal(err)
+	}
+	free := agentDrawFixtureCreate(t, m, freeGuard, 1)
+	if free.ChargedStones != 0 || agentDrawBalance(t, db, 1) != 1000-unit {
+		t.Fatalf("free price changed charge or wallet: %+v", free)
+	}
+}
+
 func TestAgentDrawMySQLRunImageBudgetAndOverflow(t *testing.T) {
 	db := agentDrawTestDB(t, true)
 	m := NewAIDrawStore(db)

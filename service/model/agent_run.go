@@ -119,6 +119,12 @@ func validateAgentRunCreate(spec AgentRunCreateSpec) error {
 	} else if !agentConversationNo.MatchString(spec.Request.RequestedConversationNo) {
 		return ErrAgentRunInvalid
 	}
+	if spec.ProjectContext != nil {
+		p := spec.ProjectContext
+		if spec.Request.RequestedConversationNo != "" || strings.TrimSpace(p.ProjectID) == "" || len(p.ProjectID) > 128 || p.Source != "project_notes" || !validAgentProjectContextJSON(p.Project, 16<<10) || !validAgentProjectContextJSON(p.Notes, 48<<10) {
+			return ErrAgentRunInvalid
+		}
+	}
 	seen := make(map[string]bool, len(spec.Request.AttachmentIDs))
 	for _, no := range spec.Request.AttachmentIDs {
 		if len(no) > 40 || !strings.HasPrefix(no, "att_") || !agentRunIdentifier.MatchString(no) || seen[no] {
@@ -145,7 +151,7 @@ func agentRunWriteError(err error) error {
 // conversation or attachment changes. Seal runs once, only for a new Run, and
 // must be pure local work; an error rolls back messages, bindings and admission.
 func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, seal func(AgentRunSeed) (string, error)) (*AgentRunRecord, error) {
-	if m == nil || m.DB == nil || spec.Run.UserID <= 0 || spec.Request.ImageApproval != nil || !agentRunIdempotencyKey.MatchString(spec.Run.IdempotencyKey) || !agentRunDigestPattern.MatchString(spec.Request.RequestDigest) {
+	if m == nil || m.DB == nil || spec.Run.UserID <= 0 || spec.Request.ImageApproval != nil || strings.HasPrefix(strings.ToLower(spec.Run.IdempotencyKey), autoBatchPrefix) || !agentRunIdempotencyKey.MatchString(spec.Run.IdempotencyKey) || !agentRunDigestPattern.MatchString(spec.Request.RequestDigest) {
 		return nil, ErrAgentRunInvalid
 	}
 	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -154,7 +160,11 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	}
 	defer tx.Rollback()
 	var owner int64
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? FOR UPDATE", spec.Run.UserID).Scan(&owner); err != nil {
+	lock := "SELECT id FROM users WHERE id=?"
+	if spec.PrepareDesignBatch != nil && strings.HasPrefix(spec.Run.UserPrompt, "整套出图 ") {
+		lock += " AND " + autoBatchUserCondition
+	}
+	if err := tx.QueryRowContext(ctx, lock+" FOR UPDATE", spec.Run.UserID).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrAgentRunNotFound
 		}
@@ -170,6 +180,21 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	if !errors.Is(err, ErrAgentRunNotFound) {
 		return nil, err
 	}
+	record, err := insertAgentRun(ctx, tx, spec, seal)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	notifyAgentRunEvents(m.DB, record.Run.UserID, record.Run.TaskNo)
+	return record, nil
+}
+
+// Caller holds the user lock and checks idempotency or provides a unique,
+// server-derived continuation key. Admission and sealing share the transaction.
+func insertAgentRun(ctx context.Context, tx *sql.Tx, spec AgentRunCreateSpec, seal func(AgentRunSeed) (string, error)) (*AgentRunRecord, error) {
+	owner := spec.Run.UserID
 	if err := validateAgentRunCreate(spec); err != nil || seal == nil {
 		return nil, ErrAgentRunInvalid
 	}
@@ -189,6 +214,7 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 		return nil, ErrAgentRunQuota
 	}
 	var conv AgentConversation
+	var previousRunID int64
 	conv.UserID = owner
 	if spec.Request.RequestedConversationNo == "" {
 		result, err := tx.ExecContext(ctx, "INSERT INTO agent_conversations(conversation_no,user_id,title) VALUES(?,?,?)", spec.NewConversationNo, owner, spec.Title)
@@ -201,8 +227,8 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 		}
 		conv.ConversationNo = spec.NewConversationNo
 	} else {
-		err := tx.QueryRowContext(ctx, `SELECT id,conversation_no,COALESCE(summary_json,''),status FROM agent_conversations
-			WHERE conversation_no=? AND user_id=? FOR UPDATE`, spec.Request.RequestedConversationNo, owner).Scan(&conv.ID, &conv.ConversationNo, &conv.SummaryJSON, &conv.Status)
+		err := tx.QueryRowContext(ctx, `SELECT id,conversation_no,COALESCE(summary_json,''),status,COALESCE(last_run_id,0) FROM agent_conversations
+			WHERE conversation_no=? AND user_id=? FOR UPDATE`, spec.Request.RequestedConversationNo, owner).Scan(&conv.ID, &conv.ConversationNo, &conv.SummaryJSON, &conv.Status, &previousRunID)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && (conv.ConversationNo != spec.Request.RequestedConversationNo || conv.Status != "active")) {
 			return nil, ErrAgentRunNotFound
 		}
@@ -222,6 +248,25 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	}
 	if spec.Run.ConversationID != 0 && spec.Run.ConversationID != conv.ID {
 		return nil, ErrAgentRunConflict
+	}
+	if spec.PrepareDesignBatch != nil && (strings.HasPrefix(spec.Run.UserPrompt, "整套出图 ") || spec.Run.ParentRunID != nil) {
+		if previousRunID <= 0 || spec.Run.ParentRunID != nil && *spec.Run.ParentRunID != previousRunID {
+			return nil, ErrAgentRunConflict
+		}
+		var unknown bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent_model_usage WHERE run_id=? AND user_id=? AND request_status='usage_unknown')", previousRunID, owner).Scan(&unknown); err != nil {
+			return nil, err
+		}
+		if unknown {
+			return nil, ErrAgentRunConflict
+		}
+	}
+	if spec.ProjectContext != nil {
+		p := spec.ProjectContext
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_project_contexts(conversation_id,user_id,project_id,project_json,notes_json,source,bound_at)
+			VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP(3))`, conv.ID, owner, p.ProjectID, string(p.Project), string(p.Notes), p.Source); err != nil {
+			return nil, agentRunWriteError(err)
+		}
 	}
 	source, err := agentRunSourceArtifact(ctx, tx, owner, conv.ID, spec.Request.SourceArtifactID)
 	if err != nil {
@@ -252,6 +297,32 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	runID, err := result.LastInsertId()
 	if err != nil {
 		return nil, err
+	}
+	if spec.PrepareDesignBatch != nil {
+		// Persist the plan with admission, so cancelling even a queued run leaves
+		// an editable receipt. A failed seal rolls back both changes.
+		var raw []byte
+		err := tx.QueryRowContext(ctx, "SELECT goal_json FROM agent_tasks WHERE user_id=? AND conversation_id=? AND OCTET_LENGTH(goal_json) BETWEEN 1 AND ? FOR UPDATE", owner, conv.ID, AgentTaskSectionMaxBytes).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrAgentRunConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+		goal, intent, err := spec.PrepareDesignBatch(previousRunID, runID, raw)
+		if err != nil {
+			return nil, err
+		}
+		brief, err := agentRunIntentJSON(intent)
+		if err != nil || intent == nil || !intent.MayHaveDesignProgress() || len(goal) == 0 || !validAgentTaskSection(goal) {
+			return nil, ErrAgentRunInvalid
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE agent_tasks SET goal_json=?,version=version+1 WHERE user_id=? AND conversation_id=?", string(goal), owner, conv.ID); err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE agent_runs SET design_brief_json=? WHERE id=? AND user_id=?", brief, runID, owner); err != nil {
+			return nil, err
+		}
 	}
 	attachments, err := bindAgentRunAttachments(ctx, tx, owner, conv.ID, runID, spec.Request.AttachmentIDs)
 	if err != nil {
@@ -293,7 +364,7 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 	if err != nil {
 		return nil, err
 	}
-	ciphertext, err := seal(AgentRunSeed{Record: *record, Attachments: attachments, SourceArtifact: source, History: history, SummaryJSON: conv.SummaryJSON})
+	ciphertext, err := seal(AgentRunSeed{PreviousRunID: previousRunID, Record: *record, Attachments: attachments, SourceArtifact: source, History: history, SummaryJSON: conv.SummaryJSON})
 	if err != nil {
 		return nil, err
 	}
@@ -304,9 +375,6 @@ func (m *AgentRunModel) Create(ctx context.Context, spec AgentRunCreateSpec, sea
 		return nil, err
 	}
 	record.Run.ContextCiphertext = ciphertext
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
 	return record, nil
 }
 
@@ -441,8 +509,22 @@ func (m *AgentRunModel) Cancel(ctx context.Context, userID int64, no string) (*A
 	if record.Run.TaskNo != no {
 		return nil, ErrAgentRunNotFound
 	}
+	requested := record
+	if record.Run.Status == AgentRunStatusCompleted {
+		tail, err := AutoBatchTail(ctx, tx, userID, conversationID, record.Run.ID, no)
+		if err != nil {
+			return nil, err
+		}
+		if tail != "" {
+			no = tail
+			record, err = queryAgentRun(ctx, tx, "WHERE r.user_id=? AND r.conversation_id=? AND r.task_no=? FOR UPDATE", userID, conversationID, no)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	if AgentRunTerminal(record.Run.Status) || record.Run.CancelRequested {
-		return record, tx.Commit()
+		return requested, tx.Commit()
 	}
 	status := AgentRunStatusCancelRequested
 	instant := record.Run.Status == AgentRunStatusQueued && record.Run.AttemptCount == 0 && record.Run.LeaseOwner == "" && record.Run.LeaseUntil == nil
@@ -458,6 +540,11 @@ func (m *AgentRunModel) Cancel(ctx context.Context, userID int64, no string) (*A
 	}
 	events := []AgentEventInput{agentRunEvent("run.status", map[string]any{"task_no": no, "status": status, "stage": record.Run.CurrentStage})}
 	if instant {
+		remaining, err := skipRemainingRunSteps(ctx, tx, record.Run.ID)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, remaining...)
 		events = append(events, agentRunEvent("run.cancelled", map[string]any{"task_no": no, "status": status}))
 	}
 	if err := appendAgentRunEvents(ctx, tx, record.Run.ID, events); err != nil {
@@ -470,6 +557,12 @@ func (m *AgentRunModel) Cancel(ctx context.Context, userID int64, no string) (*A
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	notifyAgentRunEvents(m.DB, record.Run.UserID, record.Run.TaskNo)
+	if requested.Run.TaskNo != no {
+		// The cancellation receipt always identifies the resource the client
+		// requested. Its next snapshot points to the cancelled successor.
+		return requested, nil
+	}
 	return record, nil
 }
 
@@ -480,7 +573,7 @@ func agentRunEvent(kind string, payload any) AgentEventInput {
 
 func validAgentRunEvent(event AgentEventInput) bool {
 	switch event.Type {
-	case "run.status", "step.updated", "message.delta", "tool.started", "tool.completed", "artifact.created", "run.completed", "run.failed", "run.cancelled":
+	case "run.status", "step.updated", "message.delta", "tool.started", "tool.completed", "artifact.created", "document.created", "run.completed", "run.failed", "run.cancelled":
 	default:
 		return false
 	}

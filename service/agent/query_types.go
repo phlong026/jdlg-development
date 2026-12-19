@@ -65,17 +65,20 @@ type QueryAttachmentView struct {
 }
 
 type QueryStepView struct {
-	StepCode     string     `json:"step_code"`
-	StepName     string     `json:"step_name"`
-	StepOrder    uint32     `json:"step_order"`
-	Status       string     `json:"status"`
-	Progress     uint8      `json:"progress"`
-	ToolName     string     `json:"tool_name,omitempty"`
-	ChildTaskNo  string     `json:"child_task_no,omitempty"`
-	ErrorCode    string     `json:"error_code,omitempty"`
-	ErrorMessage string     `json:"error_message,omitempty"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	StepCode  string `json:"step_code"`
+	StepName  string `json:"step_name"`
+	StepOrder uint32 `json:"step_order"`
+	Status    string `json:"status"`
+	Progress  uint8  `json:"progress"`
+	ToolName  string `json:"tool_name,omitempty"`
+	// ToolResultSummary is the bounded human-readable outcome of one tool call,
+	// used by the detail page to explain what a step actually produced.
+	ToolResultSummary string     `json:"tool_result_summary,omitempty"`
+	ChildTaskNo       string     `json:"child_task_no,omitempty"`
+	ErrorCode         string     `json:"error_code,omitempty"`
+	ErrorMessage      string     `json:"error_message,omitempty"`
+	StartedAt         *time.Time `json:"started_at,omitempty"`
+	CompletedAt       *time.Time `json:"completed_at,omitempty"`
 }
 
 type QueryArtifactView struct {
@@ -96,27 +99,47 @@ type QueryArtifactView struct {
 	CreatedAt          time.Time `json:"created_at"`
 }
 
+// QueryDocumentView is the public handle for an assembled proposal PDF. The
+// PDF itself is fetched through the authorized download endpoint, never by
+// exposing its private object key.
+type QueryDocumentView struct {
+	DocumentNo       string `json:"document_no"`
+	ParentDocumentNo string `json:"parent_document_no,omitempty"`
+	RunID            int64  `json:"run_id"`
+	CurrentRun       bool   `json:"current_run,omitempty"`
+	VersionNo        uint32 `json:"version_no"`
+	Title            string `json:"title"`
+	CoverURL         string `json:"cover_url"`
+	DownloadURL      string `json:"download_url"`
+	CoverUnavailable bool   `json:"cover_unavailable"`
+}
+
 type RunSnapshotView struct {
 	QueryRunView
+	NextBatchTaskNo  string                `json:"next_batch_task_no,omitempty"`
 	UserMessage      QueryMessageView      `json:"user_message"`
 	AssistantMessage QueryMessageView      `json:"assistant_message"`
 	Attachments      []QueryAttachmentView `json:"attachments"`
 	Steps            []QueryStepView       `json:"steps"`
 	Artifacts        []QueryArtifactView   `json:"artifacts"`
+	Documents        []QueryDocumentView   `json:"documents,omitempty"`
 	SourceArtifact   *QueryArtifactView    `json:"source_artifact,omitempty"`
+	DesignProgress   *QueryDesignProgress  `json:"design_progress,omitempty"`
 	LastEventID      string                `json:"last_event_id"`
 }
 
 type ConversationListView struct {
+	TaskSummary
+	HasDeliverable           bool               `json:"has_deliverable"`
 	ConversationID           string             `json:"conversation_id"`
 	Title                    string             `json:"title"`
 	Status                   string             `json:"status"`
 	LastRunTaskNo            string             `json:"last_run_task_no"`
 	LastRunStatus            string             `json:"last_run_status"`
-	ImageConfirmationPending bool               `json:"image_confirmation_pending,omitempty"`
 	LastMessageAt            *time.Time         `json:"last_message_at,omitempty"`
 	CreatedAt                time.Time          `json:"created_at"`
 	CoverArtifact            *QueryArtifactView `json:"cover_artifact,omitempty"`
+	ImageConfirmationPending bool               `json:"image_confirmation_pending,omitempty"`
 }
 
 type ConversationPageView struct {
@@ -130,6 +153,7 @@ type ConversationDetailView struct {
 	Runs         []QueryRunView       `json:"runs"`
 	Messages     []QueryMessageView   `json:"messages"`
 	Artifacts    []QueryArtifactView  `json:"artifacts"`
+	Documents    []QueryDocumentView  `json:"documents,omitempty"`
 	NextCursor   string               `json:"next_cursor"`
 	HasMore      bool                 `json:"has_more"`
 }
@@ -143,9 +167,10 @@ type RunEventView struct {
 }
 
 type RunEventPageView struct {
-	Status       string
-	Events       []RunEventView
-	LastEventID  uint64
-	NextAfterSeq uint64
-	HasMore      bool
+	ImageConfirmationPending bool
+	Status                   string
+	Events                   []RunEventView
+	LastEventID              uint64
+	NextAfterSeq             uint64
+	HasMore                  bool
 }

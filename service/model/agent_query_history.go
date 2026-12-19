@@ -231,9 +231,9 @@ func agentQueryConversationCovers(ctx context.Context, tx *sql.Tx, userID, ancho
 }
 
 func agentQueryConversationHead(ctx context.Context, tx *sql.Tx, item *AgentConversationListItem, anchor int64) error {
-	err := tx.QueryRowContext(ctx, "SELECT r.task_no,r.status,"+agentQueryImagePending+","+agentQueryRequestTime+
+	err := tx.QueryRowContext(ctx, "SELECT r.id,r.error_code,r.task_no,r.status,"+agentQueryImagePending+","+agentQueryRequestTime+
 		" FROM agent_runs r WHERE r.user_id=? AND r.conversation_id=? AND r.id<=? ORDER BY r.id DESC LIMIT 1", item.UserID, item.ID, anchor).
-		Scan(&item.LastRunTaskNo, &item.LastRunStatus, &item.ImageConfirmationPending, &item.LastMessageAt)
+		Scan(&item.LastRunID, &item.LastError, &item.LastRunTaskNo, &item.LastRunStatus, &item.ImageConfirmationPending, &item.LastMessageAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -242,6 +242,9 @@ func agentQueryConversationHead(ctx context.Context, tx *sql.Tx, item *AgentConv
 	}
 	if !agentRunNoPattern.MatchString(item.LastRunTaskNo) || !validAgentRunStatus(item.LastRunStatus) {
 		return errAgentQueryData
+	}
+	if err := agentListProgress(ctx, tx, item.UserID, []*AgentConversationListItem{item}); err != nil {
+		return err
 	}
 	item.CoverArtifact, err = agentQueryConversationCover(ctx, tx, item.UserID, item.ID, anchor)
 	return err
@@ -275,7 +278,7 @@ func (m *AgentQueryModel) ListOwnedConversations(ctx context.Context, userID int
 	// Keyset filtering MUST follow MAX-per-conversation aggregation. Filtering
 	// the aggregate input by lastRun would repeat seen conversations via older
 	// Runs. New Runs above the fixed anchor never move this pagination window.
-	query := `SELECT c.id,c.user_id,c.conversation_no,c.title,c.status,r.task_no,r.status,` + agentQueryImagePending + `,` + agentQueryRequestTime + `,c.created_at,r.id
+	query := `SELECT c.id,c.user_id,c.conversation_no,c.title,c.status,r.task_no,r.status,` + agentQueryImagePending + `,` + agentQueryRequestTime + `,c.created_at,r.id,r.error_code
 		FROM agent_conversations c JOIN (
 			SELECT conversation_id,MAX(id) AS last_run_id FROM agent_runs WHERE user_id=? AND id<=? GROUP BY conversation_id
 		) recent ON recent.conversation_id=c.id
@@ -298,7 +301,7 @@ func (m *AgentQueryModel) ListOwnedConversations(ctx context.Context, userID int
 		var item AgentConversationListItem
 		var runID int64
 		if err := rows.Scan(&item.ID, &item.UserID, &item.ConversationNo, &item.Title, &item.Status, &item.LastRunTaskNo, &item.LastRunStatus,
-			&item.ImageConfirmationPending, &item.LastMessageAt, &item.CreatedAt, &runID); err != nil {
+			&item.ImageConfirmationPending, &item.LastMessageAt, &item.CreatedAt, &runID, &item.LastError); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -306,6 +309,7 @@ func (m *AgentQueryModel) ListOwnedConversations(ctx context.Context, userID int
 			rows.Close()
 			return nil, errAgentQueryData
 		}
+		item.LastRunID = runID
 		page.Items = append(page.Items, item)
 		lastRunIDs = append(lastRunIDs, runID)
 	}
@@ -320,6 +324,13 @@ func (m *AgentQueryModel) ListOwnedConversations(ctx context.Context, userID int
 		last := page.Items[len(page.Items)-1]
 		page.NextCursor = agentQueryEncodeCursor(agentQueryCursor{Version: 1, Kind: "conversations", UserID: userID, AnchorRunID: anchor,
 			LastRunID: lastRunIDs[limit-1], ConversationID: last.ID})
+	}
+	heads := make([]*AgentConversationListItem, len(page.Items))
+	for i := range page.Items {
+		heads[i] = &page.Items[i]
+	}
+	if err := agentListProgress(ctx, tx, userID, heads); err != nil {
+		return nil, err
 	}
 	if err := agentQueryConversationCovers(ctx, tx, userID, anchor, page.Items); err != nil {
 		return nil, err
@@ -411,4 +422,45 @@ func (m *AgentQueryModel) OwnedConversationDetail(ctx context.Context, userID in
 		return nil, err
 	}
 	return page, nil
+}
+
+// One query per page, bounded by the same keyset as the list. Older deployments
+// without the optional design tables can still return ordinary chat history.
+func agentListProgress(ctx context.Context, tx *sql.Tx, userID int64, items []*AgentConversationListItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	args := []any{AgentTaskSectionMaxBytes, userID}
+	byID := make(map[int64]*AgentConversationListItem, len(items))
+	for _, item := range items {
+		args = append(args, item.LastRunID)
+		byID[item.LastRunID] = item
+	}
+	markers := "?" + strings.Repeat(",?", len(items)-1)
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,
+ CASE WHEN OCTET_LENGTH(t.goal_json) BETWEEN 1 AND ? THEN t.goal_json END,
+ EXISTS(SELECT 1 FROM agent_documents d WHERE d.user_id=r.user_id AND d.conversation_id=r.conversation_id AND d.run_id=r.id)
+ FROM agent_runs r LEFT JOIN agent_tasks t ON t.user_id=r.user_id AND t.conversation_id=r.conversation_id
+ WHERE r.user_id=? AND r.id IN (`+markers+")", args...)
+	if agentProjectContextSchemaMissing(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var goal []byte
+		var doc bool
+		if err := rows.Scan(&id, &goal, &doc); err != nil {
+			return err
+		}
+		item := byID[id]
+		if item == nil {
+			return errAgentQueryData
+		}
+		item.DesignGoal, item.HasDocument = goal, doc
+	}
+	return rows.Err()
 }

@@ -23,10 +23,11 @@ type DrawReferenceResolver struct {
 	files     RunFileReader
 	artifacts ImageArtifactReader
 	storage   ArtifactStorage
+	assets    InternalAssetStore
 }
 
-func NewDrawReferenceResolver(plans ImageReferencePlans, files RunFileReader, artifacts ImageArtifactReader, storage ArtifactStorage) *DrawReferenceResolver {
-	return &DrawReferenceResolver{plans: plans, files: files, artifacts: artifacts, storage: storage}
+func NewDrawReferenceResolver(plans ImageReferencePlans, files RunFileReader, artifacts ImageArtifactReader, storage ArtifactStorage, assets InternalAssetStore) *DrawReferenceResolver {
+	return &DrawReferenceResolver{plans: plans, files: files, artifacts: artifacts, storage: storage, assets: assets}
 }
 
 // Resolve runs only after the child leaves the memory queue. No temporary COS
@@ -39,7 +40,7 @@ func (r *DrawReferenceResolver) Resolve(ctx context.Context, taskNo string, user
 	if err != nil || plan == nil || plan.UserID != userID || plan.ConversationID <= 0 || plan.RunID <= 0 {
 		return nil, ErrUnavailable
 	}
-	count := len(plan.AttachmentIDs)
+	count := len(plan.AttachmentIDs) + len(plan.InternalReferences)
 	if plan.SourceArtifactID != "" {
 		count++
 	}
@@ -78,6 +79,20 @@ func (r *DrawReferenceResolver) Resolve(ctx context.Context, taskNo string, user
 			return nil, ErrUnavailable
 		}
 		if err := appendImage(object.MIMEType, data); err != nil {
+			return nil, err
+		}
+	}
+	// Stored files come next. GetOwned serves a file only to the plan's
+	// conversation and only when its bytes still match the reference.
+	for _, ref := range plan.InternalReferences {
+		if r.assets == nil {
+			return nil, ErrUnavailable
+		}
+		data, err := r.assets.GetOwned(ctx, userID, plan.ConversationID, ref)
+		if err != nil {
+			return nil, ErrUnavailable
+		}
+		if err := appendImage(ref.MIMEType, data); err != nil {
 			return nil, err
 		}
 	}

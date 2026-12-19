@@ -221,6 +221,62 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		return
 	}
 
+	if !t.Run("release125_draw_and_revise_without_synthetic_approval", func(t *testing.T) {
+		var conversation, source string
+		for i, action := range []string{"generate", "revise"} {
+			f.replies([]acceptanceModelReply{acceptanceIntentReply(t, action, nil, source, 1),
+				{name: "generate_image", arguments: acceptanceArguments(t, nil, source, 1)},
+				{text: "效果图已生成。"}}, acceptanceDrawReply{status: http.StatusOK, data: acceptancePNG(t, uint8(200+i))})
+			in := CreateRunInput{DirectImageRelease: model.AgentDirectImageRelease125, ClientRequestID: "release125_" + action, ConversationID: conversation, SourceArtifactID: source, Prompt: "生成一张现代中式别墅外观效果图", ModelCode: request.ModelCode}
+			if i == 1 {
+				in.Prompt = "按原图把外墙改成浅色石材。"
+			}
+			receipt, err := f.service.Create(f.ctx, 1, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := f.advance(t, receipt.TaskNo)
+			if !run.Request.DirectImageFlow() || run.Request.ImageApproval != nil || run.Run.ErrorCode == model.AgentImageConfirmationRequired {
+				t.Fatal("legacy flow stalled or manufactured approval", run.Run.Status, run.Run.ErrorCode)
+			}
+			child := f.child(t, run.Run.ID)
+			in.DirectImageRelease = ""
+			replay, err := f.service.Create(f.ctx, 1, in)
+			if err != nil || !replay.Reused || replay.TaskNo != receipt.TaskNo {
+				t.Fatal("cross-version retry replaced task", err)
+			}
+			f.dispatch(t, child, "resolved")
+			run = f.advance(t, receipt.TaskNo)
+			artifact := f.checkCompleted(t, run, nil, uint32(i+1), source)
+			f.checkLedger(t, child.TaskNo, 7, 0)
+			f.expectScalar(t, 1, "SELECT COUNT(*) FROM ai_tasks WHERE agent_run_id=?", run.Run.ID)
+			f.expectScalar(t, 0, "SELECT COUNT(*) FROM agent_messages WHERE run_id=? AND role='user' AND JSON_CONTAINS_PATH(content_json,'one','$.image_approval')=1", run.Run.ID)
+			source, conversation = artifact.ArtifactID, receipt.ConversationID
+		}
+		// A new client in the same conversation must still wait for approval.
+		f.replies([]acceptanceModelReply{acceptanceIntentReply(t, "revise", nil, source, 1)})
+		in := CreateRunInput{ClientRequestID: "release129_revise", ConversationID: conversation, SourceArtifactID: source, Prompt: "按原图把外墙改成灰色。", ModelCode: request.ModelCode}
+		receipt, err := f.service.Create(f.ctx, 1, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.DirectImageRelease = model.AgentDirectImageRelease125
+		if replay, err := f.service.Create(f.ctx, 1, in); err != nil || !replay.Reused || replay.TaskNo != receipt.TaskNo {
+			t.Fatal("old client changed new request", err)
+		}
+		run := f.advance(t, receipt.TaskNo)
+		if run.Request.DirectImageFlow() || run.Run.ErrorCode != model.AgentImageConfirmationRequired || run.Run.Status != model.AgentRunStatusRetryWaiting {
+			t.Fatal("new request inherited direct draw policy", run.Run.Status, run.Run.ErrorCode)
+		}
+		f.expectScalar(t, 0, "SELECT COUNT(*) FROM ai_tasks WHERE agent_run_id=?", run.Run.ID)
+		f.expectScalar(t, 961, "SELECT stones FROM users WHERE id=1")
+		f.checkCounts(t, 18, 6)
+	}) {
+		return
+	}
+
+	// Keep the unsettled case last. Its outstanding retry can otherwise be
+	// claimed by the worker of the next scenario on a slower race build.
 	t.Run("unknown_provider_outcome_survives_restart_and_cancel_without_replay_or_refund", func(t *testing.T) {
 		f.replies([]acceptanceModelReply{acceptanceIntentReply(t, "generate", nil, "", 1),
 			{name: "generate_image", arguments: acceptanceArguments(t, nil, "", 1)}}, acceptanceDrawReply{unknown: true})
@@ -255,8 +311,8 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		f.expectScalar(t, 1, "SELECT COUNT(*) FROM ai_tasks WHERE agent_run_id=?", run.Run.ID)
 		f.expectScalar(t, 0, "SELECT COUNT(*) FROM agent_run_events WHERE run_id=? AND event_type IN ('run.failed','run.cancelled','run.completed')", run.Run.ID)
 		f.checkLedger(t, child.TaskNo, 7, 0)
-		f.expectScalar(t, 968, "SELECT stones FROM users WHERE id=1")
-		f.checkCounts(t, 13, 5)
+		f.expectScalar(t, 954, "SELECT stones FROM users WHERE id=1")
+		f.checkCounts(t, 20, 7)
 		acceptanceSafeJSON(t, view)
 	})
 }

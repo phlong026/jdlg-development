@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"path"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -103,13 +104,16 @@ func BuildResponsesToolOutput(callID string, output json.RawMessage) (json.RawMe
 	return data, nil
 }
 
+var responsesSchemaName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
 type responsesToolSchema struct {
 	parameters map[string]any
 	properties map[string]any
 }
 
-// Some Responses providers reject length and range constraints in strict tools.
-// Keep them in the frozen Run definition and validate them in the tool runtime.
+// Some Responses providers reject length and range constraints on strict
+// function parameters and structured output. Only the wire copy loses them;
+// the local tools still enforce the original bounds.
 func responsesProviderToolSchema(schema map[string]any) map[string]any {
 	wire := maps.Clone(schema)
 	for _, keyword := range []string{"minimum", "maximum", "minLength", "maxLength", "maxItems"} {
@@ -145,12 +149,14 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 	if req.MaxOutputTokens == 0 {
 		req.MaxOutputTokens = responsesDefaultTokens
 	}
-	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > responsesMaxTokens || len(req.Tools) > 1 {
+	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > responsesMaxTokens || len(req.Tools) > responsesMaxTools {
 		return bad("invalid_input")
 	}
 	schemas := make(map[string]responsesToolSchema)
 	for _, tool := range req.Tools {
-		if tool.Name != "generate_image" || !utf8.ValidString(tool.Description) || len(tool.Description) > 4096 {
+		// Only registered tool names travel; the registry is the single source
+		// of what the model may call.
+		if !runToolName.MatchString(tool.Name) || schemas[tool.Name].parameters != nil || !utf8.ValidString(tool.Description) || len(tool.Description) > 4096 {
 			return bad("invalid_tool")
 		}
 		obj, err := responsesJSONObject(tool.Parameters, 16<<10)
@@ -175,15 +181,35 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 			Name: tool.Name, Description: openai.String(tool.Description), Strict: openai.Bool(true), Parameters: responsesProviderToolSchema(obj),
 		}})
 	}
+	if len(req.OutputSchema) > 0 {
+		// Strict structured output for metered calls made from inside a tool.
+		schema, err := responsesJSONObject(req.OutputSchema, 16<<10)
+		if err != nil || len(req.Tools) > 0 || !responsesSchemaName.MatchString(req.SchemaName) || schema["type"] != "object" || schema["additionalProperties"] != false {
+			return bad("invalid_input")
+		}
+		if req.SchemaName == analyzePlanSchemaName || req.SchemaName == createStyleSchemaName {
+			schema = responsesProviderToolSchema(schema)
+		}
+		params.Text = responses.ResponseTextConfigParam{Format: responses.ResponseFormatTextConfigUnionParam{OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{
+			Name: req.SchemaName, Schema: schema, Strict: openai.Bool(true)}}}
+	}
+	if req.InternalImages < 0 || req.InternalImages > ResponsesMaxInternalImages {
+		return bad("invalid_input")
+	}
 	input := make(responses.ResponseInputParam, 0, len(req.InputItems))
-	budget := responsesInputBudget{raw: len(req.Instructions)}
+	// Uploads stay limited to five; declared tool-produced images add their own.
+	budget := responsesInputBudget{raw: len(req.Instructions), attachmentLimit: ResponsesMaxAttachments + req.InternalImages}
 	calls := make(map[string]bool)
+	historySchemas := req.HistorySchemas
+	if historySchemas == nil {
+		historySchemas = schemas
+	}
 	for _, raw := range req.InputItems {
 		if len(raw) > ResponsesMaxRequestBytes-budget.encoded {
 			return bad("input_too_large")
 		}
 		budget.encoded += len(raw)
-		if err := validateResponsesInput(raw, &budget, calls, schemas); err != nil {
+		if err := validateResponsesInput(raw, &budget, calls, historySchemas); err != nil {
 			return bad(err.Code)
 		}
 		input = append(input, param.Override[responses.ResponseInputItemUnionParam](json.RawMessage(raw)))
@@ -220,7 +246,8 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 	return params, schemas, nil
 }
 
-type responsesInputBudget struct{ raw, encoded, attachments int }
+// attachmentLimit is zero when only uploads are expected.
+type responsesInputBudget struct{ raw, encoded, attachments, attachmentLimit int }
 
 func validateResponsesInput(raw []byte, budget *responsesInputBudget, calls map[string]bool, schemas map[string]responsesToolSchema) *ResponsesError {
 	bad := func(code string) *ResponsesError { return &ResponsesError{Code: code} }
@@ -264,7 +291,13 @@ func validateResponsesInput(raw []byte, budget *responsesInputBudget, calls map[
 				budget.raw += len(text)
 			case "input_file", "input_image":
 				budget.attachments++
-				if budget.attachments > ResponsesMaxAttachments || content["file_id"] != nil || content["file_url"] != nil {
+				// Uploads count against five; a request that declares
+				// tool-produced images widens that by exactly their number.
+				allowedAttachments := budget.attachmentLimit
+				if allowedAttachments == 0 {
+					allowedAttachments = ResponsesMaxAttachments
+				}
+				if budget.attachments > allowedAttachments || content["file_id"] != nil || content["file_url"] != nil {
 					return bad("invalid_input")
 				}
 				field, limit := "file_data", attachmentPDFLimit

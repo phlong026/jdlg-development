@@ -23,6 +23,23 @@ func queryIntentFixture(t *testing.T) (model.AgentIntentRecord, string) {
 	return intent, string(raw)
 }
 
+func TestAgentQueryTextDoesNotAttachOldDesignDocuments(t *testing.T) {
+	service, repo, _, _ := queryFixture()
+	store := &queryDocumentsFixture{}
+	service.SetDocuments(store)
+	intent, _ := queryIntentFixture(t)
+	intent.Plan.Domain = "general"
+	raw, err := json.Marshal(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.snapshot.Run.DesignBriefJSON = string(raw)
+	view, err := service.RunSnapshot(context.Background(), 41, repo.snapshot.Run.TaskNo)
+	if err != nil || view.Intent == nil || view.Intent.Plan.Domain != "general" || store.userID != 0 || len(view.Documents) != 0 {
+		t.Fatalf("ordinary text queried the design document store: user=%d err=%v", store.userID, err)
+	}
+}
+
 func TestAgentQueryValidatedIntentSurvivesTerminalAndHistory(t *testing.T) {
 	service, repo, _, _ := queryFixture()
 	intent, raw := queryIntentFixture(t)

@@ -18,12 +18,14 @@ import (
 var ErrRunUnavailable = errors.New("agent run service unavailable")
 
 type CreateRunInput struct {
-	ClientRequestID  string   `json:"client_request_id"`
-	ConversationID   string   `json:"conversation_id"`
-	Prompt           string   `json:"prompt"`
-	AttachmentIDs    []string `json:"attachment_ids"`
-	ModelCode        string   `json:"model_code"`
-	SourceArtifactID string   `json:"source_artifact_id"`
+	DirectImageRelease string   `json:"-"` // Historical tasks only. New requests must confirm their quote.
+	ClientRequestID    string   `json:"client_request_id"`
+	ConversationID     string   `json:"conversation_id"`
+	Prompt             string   `json:"prompt"`
+	AttachmentIDs      []string `json:"attachment_ids"`
+	ModelCode          string   `json:"model_code"`
+	SourceArtifactID   string   `json:"source_artifact_id"`
+	ProjectID          string   `json:"project_id,omitempty"`
 }
 
 type RunReceipt struct {
@@ -35,14 +37,23 @@ type RunReceipt struct {
 }
 
 type RunService struct {
-	repo    model.AgentRunRepository
-	catalog RunModelCatalog
-	cipher  *RunContextCipher
-	tools   ToolRuntime
+	repo            model.AgentRunRepository
+	catalog         RunModelCatalog
+	cipher          *RunContextCipher
+	tools           ToolRuntime
+	projectResolver ProjectAccessResolver
 }
 
 func NewRunService(repo model.AgentRunRepository, catalog RunModelCatalog, cipher *RunContextCipher, tools ToolRuntime) *RunService {
 	return &RunService{repo: repo, catalog: catalog, cipher: cipher, tools: tools}
+}
+
+// SetProjectResolver enables first-run project binding only when the project
+// note feature is explicitly wired. An empty project_id retains legacy runs.
+func (s *RunService) SetProjectResolver(resolve ProjectAccessResolver) {
+	if s != nil {
+		s.projectResolver = resolve
+	}
 }
 
 var runClientRequestID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
@@ -50,11 +61,22 @@ var runConversationID = regexp.MustCompile(`^conv_[0-9a-f]{32}$`)
 var runTaskID = regexp.MustCompile(`^run_[0-9a-f]{32}$`)
 var runAttachmentID = regexp.MustCompile(`^att_[0-9a-f]{32}$`)
 var runArtifactID = regexp.MustCompile(`^art_[0-9a-f]{32}$`)
+var runProjectID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
 
 func normalizeCreateRun(input CreateRunInput) (CreateRunInput, model.AgentRunRequestMeta, error) {
 	input.Prompt = strings.TrimSpace(input.Prompt)
-	if !runClientRequestID.MatchString(input.ClientRequestID) || !modelCodePattern.MatchString(input.ModelCode) || len(input.Prompt) == 0 || len(input.Prompt) > 8<<10 || !utf8.ValidString(input.Prompt) || strings.IndexFunc(input.Prompt, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.AttachmentIDs) > ResponsesMaxAttachments || (input.ConversationID != "" && !runConversationID.MatchString(input.ConversationID)) || (input.SourceArtifactID != "" && (!runArtifactID.MatchString(input.SourceArtifactID) || input.ConversationID == "")) {
+	if !runClientRequestID.MatchString(input.ClientRequestID) || !modelCodePattern.MatchString(input.ModelCode) || len(input.Prompt) == 0 || len(input.Prompt) > 8<<10 || !utf8.ValidString(input.Prompt) || strings.IndexFunc(input.Prompt, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.AttachmentIDs) > ResponsesMaxAttachments || (input.ConversationID != "" && !runConversationID.MatchString(input.ConversationID)) || (input.SourceArtifactID != "" && (!runArtifactID.MatchString(input.SourceArtifactID) || input.ConversationID == "")) || (input.ProjectID != "" && (!runProjectID.MatchString(input.ProjectID) || input.ConversationID != "")) {
 		return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
+	}
+	if strings.HasPrefix(strings.ToLower(input.ClientRequestID), autoBatchKeyPrefix) {
+		return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
+	}
+	if batchCommand(input.Prompt) {
+		token, _ := parseBatch(input.Prompt)
+		full, _, _ := parseFullBatch(input.Prompt)
+		if (token == "" && full == "") || input.ConversationID == "" || len(input.AttachmentIDs) > 0 || input.SourceArtifactID != "" {
+			return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
+		}
 	}
 	seen := map[string]bool{}
 	for _, id := range input.AttachmentIDs {
@@ -66,12 +88,16 @@ func normalizeCreateRun(input CreateRunInput) (CreateRunInput, model.AgentRunReq
 	if input.AttachmentIDs == nil {
 		input.AttachmentIDs = []string{}
 	}
+	return input, createRunMeta(input), nil
+}
+
+func createRunMeta(input CreateRunInput) model.AgentRunRequestMeta {
 	// The idempotency key is the lookup key, not part of request semantics.
 	semantic := input
 	semantic.ClientRequestID = ""
 	data, _ := json.Marshal(semantic)
 	digest := sha256.Sum256(data)
-	return input, model.AgentRunRequestMeta{RequestDigest: hex.EncodeToString(digest[:]), RequestedConversationNo: input.ConversationID, AttachmentIDs: append([]string{}, input.AttachmentIDs...), SourceArtifactID: input.SourceArtifactID}, nil
+	return model.AgentRunRequestMeta{RequestDigest: hex.EncodeToString(digest[:]), RequestedConversationNo: input.ConversationID, AttachmentIDs: append([]string{}, input.AttachmentIDs...), SourceArtifactID: input.SourceArtifactID}
 }
 
 func runReceipt(record *model.AgentRunRecord, reused bool) RunReceipt {
@@ -104,12 +130,38 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	if !errors.Is(err, model.ErrAgentRunNotFound) {
 		return RunReceipt{}, err
 	}
+	if IsLegacyImageConfirmation(in.Prompt) {
+		return s.confirmLegacyImages(ctx, userID, in)
+	}
 	if !s.cipher.Ready() || s.catalog == nil {
 		return RunReceipt{}, ErrRunUnavailable
 	}
 	selection, err := s.catalog.Resolve(ctx, in.ModelCode, []string{"text"})
 	if err != nil {
 		return RunReceipt{}, err
+	}
+	var projectContext *model.AgentProjectContextBinding
+	if in.ProjectID != "" {
+		if s.projectResolver == nil {
+			return RunReceipt{}, model.ErrAgentRunInvalid
+		}
+		bound, err := s.projectResolver(ctx, userID, in.ProjectID)
+		if err != nil {
+			return RunReceipt{}, err
+		}
+		bound, err = normalizeProjectBinding(bound)
+		if err != nil || bound.ProjectID != in.ProjectID {
+			return RunReceipt{}, model.ErrAgentRunInvalid
+		}
+		project, marshalErr := json.Marshal(bound.Project)
+		if marshalErr != nil {
+			return RunReceipt{}, model.ErrAgentRunInvalid
+		}
+		notes, marshalErr := json.Marshal(bound.Notes)
+		if marshalErr != nil {
+			return RunReceipt{}, model.ErrAgentRunInvalid
+		}
+		projectContext = &model.AgentProjectContextBinding{ProjectID: bound.ProjectID, Project: project, Notes: notes, Source: "project_notes"}
 	}
 	uid, err := uuid.NewRandom()
 	if err != nil {
@@ -120,9 +172,22 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 		return RunReceipt{}, ErrRunUnavailable
 	}
 	run := model.AgentRun{TaskNo: "run_" + strings.ReplaceAll(uid.String(), "-", ""), UserID: userID, ModelCode: selection.Catalog.ModelCode, ProviderCode: selection.Catalog.ProviderCode, ModelID: selection.Catalog.ModelID, Status: model.AgentRunStatusQueued, CurrentStage: "queued", UserPrompt: in.Prompt, IdempotencyKey: in.ClientRequestID}
-	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, MaxActivePerUser: 2, MaxRunsPerUserDay: 20}
+	active, daily := runAdmissionLimits()
+	// Persist only for a fresh run. A retry from another client must return
+	// the original task without changing either its digest or billing policy.
+	meta.DirectImageRelease = in.DirectImageRelease
+	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, ProjectContext: projectContext, MaxActivePerUser: active, MaxRunsPerUserDay: daily}
+	var batch designGoal
+	var approved *model.AgentIntentRecord
+	if batchCommand(in.Prompt) {
+		spec.PrepareDesignBatch = func(previous, run int64, raw []byte) ([]byte, *model.AgentIntentRecord, error) {
+			goal, intent, err := batch.prepareMobileBatch(in.Prompt, previous, run, raw)
+			approved = intent
+			return goal, intent, err
+		}
+	}
 	record, err := s.repo.Create(ctx, spec, func(seed model.AgentRunSeed) (string, error) {
-		state := &RunExecutionContext{Version: 2, RequestPurpose: runPurposePlanning, Phase: RunPhaseReady, Selection: selection, Prompt: in.Prompt, SourceArtifactID: in.SourceArtifactID, SummaryJSON: seed.SummaryJSON}
+		state := &RunExecutionContext{Version: 2, DesignPolicy: true, PreviousRunID: seed.PreviousRunID, RequestPurpose: runPurposePlanning, Phase: RunPhaseReady, Selection: selection, Prompt: in.Prompt, SourceArtifactID: in.SourceArtifactID, SummaryJSON: seed.SummaryJSON}
 		// A summary is optional context. Oversized or invalid legacy summaries
 		// must not prevent an otherwise valid conversation from continuing.
 		if len(state.SummaryJSON) > 8<<10 || (state.SummaryJSON != "" && !json.Valid([]byte(state.SummaryJSON))) {
@@ -166,6 +231,13 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 			for _, definition := range s.tools.Definitions() {
 				state.Tools = append(state.Tools, RunToolDefinition{definition.Name, definition.Description, definition.Parameters})
 			}
+		}
+		if spec.PrepareDesignBatch != nil {
+			if approved == nil || !selection.Supports("function_call") || !designCapabilities(approved.Plan, state.Tools) {
+				return "", ErrModelCapability
+			}
+			state.Intent, state.DesignVersion, state.RequestPurpose = approved, batch.Version, runPurposeExecution
+			state.FullBatch = batch.FullBatch != nil
 		}
 		if err := validateRunInitialInputBudget(state); err != nil {
 			return "", err

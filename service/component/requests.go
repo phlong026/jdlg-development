@@ -169,6 +169,7 @@ type AITaskContext struct {
 	ctx             context.Context        // 上下文（用于取消）
 	cancel          context.CancelFunc     // 取消函数
 	agentTask       *model.AIDrawTask
+	imageStore      *model.AITaskModel
 	agentDispatch   func(context.Context) error
 	privateResolver PrivateReferenceResolver
 	agentImages     []PrivateReferenceImage
@@ -800,7 +801,7 @@ func isGPTImage2VipConfig(apiConfig *AIAPIConfigData) bool {
 	providerCode := strings.ToLower(strings.TrimSpace(apiConfig.ProviderCode))
 	endpoint := strings.ToLower(strings.TrimSpace(apiConfig.APIEndpoint))
 	model := strings.ToLower(resolveConfiguredModel(apiConfig))
-	return providerCode == "gpt-image-2-vip" ||
+	return providerCode == "gpt-image-2-web" || providerCode == "gpt-image-2-vip" ||
 		(strings.Contains(endpoint, "api.laozhang.ai") && strings.Contains(model, "gpt-image-2-vip"))
 }
 
@@ -1021,6 +1022,9 @@ func resolveExecutionMeta(taskCtx *AITaskContext, requestBody map[string]interfa
 		apiEndpoint = strings.TrimSpace(taskCtx.APIConfig.APIEndpoint)
 	}
 	modelText := extractModelFromValue(requestBody)
+	if taskCtx != nil && taskCtx.agentTask != nil && isGeminiGenerateContentConfig(taskCtx.APIConfig) {
+		return extractModelFromEndpoint(apiEndpoint), apiEndpoint
+	}
 	if modelText == "" && taskCtx != nil {
 		modelText = extractModelFromValue(taskCtx.Payload)
 	}
@@ -1926,7 +1930,11 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 
 	// 自动替换占位符 {{prompt}} 和图片
 	if taskCtx.Prompt != "" {
-		replacePlaceholder(body, "{{prompt}}", taskCtx.Prompt)
+		prompt := taskCtx.Prompt
+		if taskCtx.agentTask != nil && extractModelFromEndpoint(taskCtx.APIConfig.APIEndpoint) == nanoBanana3 {
+			prompt += "\n本次仅输出一张完整图片，不要分层或额外输出其他版本。"
+		}
+		replacePlaceholder(body, "{{prompt}}", prompt)
 	}
 	rawImageURL := taskCtx.ImageURL
 	if rawImageURL == "" && len(taskCtx.ImageURLs) > 0 {
@@ -2012,7 +2020,8 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 	// 绘画任务：根据 payload 计算并注入 {{aspect_ratio}} 和 {{image_size}}
 	if taskCtx.TaskType == "ai_draw" {
 		aspectRatio = GetAspectRatioFromPayload(taskCtx.Payload)
-		normalizedImageSize = GetImageSizeFromPayload(taskCtx.Payload)
+		qualityPayload := imageSizePayload(taskCtx)
+		normalizedImageSize = GetImageSizeFromPayload(qualityPayload)
 		requestImageSize = normalizedImageSize
 		if followSource || manualSize {
 			var aspect drawCanvasSize
@@ -2030,16 +2039,19 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 				return nil, err
 			}
 			var preferredLongEdge int
-			normalizedImageSize, preferredLongEdge = drawSourceQuality(taskCtx.Payload)
+			normalizedImageSize, preferredLongEdge = drawSourceQuality(qualityPayload)
 			aspectRatio = closestDrawAspect(aspect, drawSourceFallbackAspects)
+			if taskCtx.agentTask != nil && isNanoBananaConfig(taskCtx.APIConfig) {
+				aspectRatio = closestDrawAspect(aspect, nanoBananaAspects)
+			}
 			requestImageSize = normalizedImageSize
 			switch {
 			case isGPTImage2VipConfig(taskCtx.APIConfig):
-				switch resolveConfiguredModel(taskCtx.APIConfig) {
-				case config.LaoZhangWebImageModel, config.LaoZhangVIPFallbackImageModel, "gpt-image-2.5-flare-vip":
+				name := resolveConfiguredModel(taskCtx.APIConfig)
+				if (taskCtx.agentTask != nil && name == agentWebImageModel) || name == config.LaoZhangWebImageModel || name == config.LaoZhangVIPFallbackImageModel || name == "gpt-image-2.5-flare-vip" {
 					size := drawSourceProviderSize(aspect, preferredLongEdge)
 					requestImageSize = fmt.Sprintf("%dx%d", size.width, size.height)
-				default:
+				} else {
 					legacyAspect := closestDrawAspect(aspect, drawSourceLegacyGPTAspects)
 					requestImageSize = gptImage2VipPixelSizeMap[normalizedImageSize][legacyAspect]
 				}
@@ -2047,7 +2059,16 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 				requestImageSize = seedreamPixelSizeMap[normalizedImageSize][aspectRatio]
 			}
 		} else if isGPTImage2VipConfig(taskCtx.APIConfig) {
-			requestImageSize = GetGPTImage2VipSizeFromPayload(taskCtx.Payload)
+			requestImageSize = GetGPTImage2VipSizeFromPayload(qualityPayload)
+			if taskCtx.agentTask != nil && resolveConfiguredModel(taskCtx.APIConfig) == agentWebImageModel {
+				var aspect drawCanvasSize
+				if _, err := fmt.Sscanf(aspectRatio, "%d:%d", &aspect.width, &aspect.height); err != nil {
+					return nil, fmt.Errorf("非法绘图比例: %w", err)
+				}
+				_, edge := drawSourceQuality(qualityPayload)
+				size := drawSourceProviderSize(aspect.aspect(), edge)
+				requestImageSize = fmt.Sprintf("%dx%d", size.width, size.height)
+			}
 		} else if isSeedreamAPIConfig(taskCtx.APIConfig) {
 			requestImageSize = GetSeedreamImageSizeFromPayload(taskCtx.Payload)
 		}
@@ -2071,6 +2092,9 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 
 	if taskCtx.TaskType == "ai_draw" && !isRunningHubAsyncConfig(taskCtx.APIConfig) {
 		enforceAIDrawResolutionFields(body, taskCtx.APIConfig, aspectRatio, normalizedImageSize, requestImageSize)
+		if taskCtx.agentTask != nil && body["model"] == agentWebImageModel {
+			delete(body, "quality")
+		}
 		if isGeminiGenerateContentConfig(taskCtx.APIConfig) {
 			stripGeminiDrawTopLevelFields(body)
 			log.Printf("[AI任务] Gemini generateContent 请求体已按接口文档清理顶层业务字段")

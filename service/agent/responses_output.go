@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -28,12 +29,14 @@ func responsesCompleted(result *ResponsesResult, resp responses.Response, schema
 		total += len(raw)
 		if _, err := responsesJSONObject([]byte(raw), ResponsesMaxOutputBytes); err != nil ||
 			!responsesSafeID(item.ID) || seenItems[item.ID] {
+			log.Printf("[甲第助手] 输出 item 结构不合法 valid_id=%v dup=%v", responsesSafeID(item.ID), seenItems[item.ID])
 			return bad("protocol_error")
 		}
 		seenItems[item.ID] = true
 		switch item.Type {
 		case "message":
 			if item.Role != "assistant" || item.Status != "completed" || len(item.Content) == 0 {
+				log.Printf("[甲第助手] message item 不合法 assistant=%v completed=%v content=%d", item.Role == "assistant", item.Status == "completed", len(item.Content))
 				return bad("protocol_error")
 			}
 			for _, content := range item.Content {
@@ -60,12 +63,24 @@ func responsesCompleted(result *ResponsesResult, resp responses.Response, schema
 		case "reasoning":
 			// Encrypted state is opaque. Preserve it exactly, never send it to
 			// the text callback or reconstruct it from a reasoning summary.
+			// Some gateways omit encrypted_content on a final answer; dropping
+			// that item only weakens a future replay's reasoning chain, while
+			// failing here would discard a run whose text already streamed.
 			if item.EncryptedContent == "" {
-				return bad("protocol_error")
+				log.Print("[甲第助手] reasoning item 缺少加密内容，跳过该块")
+				continue
 			}
 		case "function_call":
 			call := item.AsFunctionCall()
 			schema, known := schemas[call.Name]
+			// A closing request offers no tools, yet a model may still emit a
+			// call out of habit. Nothing could execute it and the answer is the
+			// text it already streamed, so the call is dropped instead of
+			// failing a run that has otherwise finished. A call for an unknown
+			// tool while tools are offered stays a protocol violation.
+			if len(schemas) == 0 {
+				continue
+			}
 			if !known || !responsesSafeID(call.CallID) || seenCalls[call.CallID] || call.Async || call.Namespace != "" ||
 				(call.Caller.Type != "" && call.Caller.Type != "direct") ||
 				(call.Status != "" && call.Status != responses.ResponseFunctionToolCallStatusCompleted) ||

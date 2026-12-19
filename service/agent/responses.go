@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,15 +24,20 @@ const (
 	ResponsesMaxEventBytes    = 5 << 20
 	ResponsesMaxOutputBytes   = 4 << 20
 	ResponsesMaxTextBytes     = 256 << 10
-	responsesMaxToolBytes     = 64 << 10
-	responsesMaxInputItems    = 256
-	responsesMaxOutputItems   = 128
-	responsesMaxToolCalls     = 3
-	responsesDefaultTimeout   = 120 * time.Second
-	responsesMaxTimeout       = 5 * time.Minute
-	responsesDefaultTokens    = 4096
-	responsesMaxTokens        = 32768
-	responsesMaxInstructions  = 32 << 10
+	// Tool-produced images travel under their own budget: per request at most
+	// ResponsesMaxInternalImages images and ResponsesMaxInternalBytes in total.
+	ResponsesMaxInternalImages = 20
+	ResponsesMaxInternalBytes  = 24 << 20
+	responsesMaxToolBytes      = 64 << 10
+	responsesMaxInputItems     = 256
+	responsesMaxOutputItems    = 128
+	responsesMaxToolCalls      = 3
+	responsesMaxTools          = 16
+	responsesDefaultTimeout    = 120 * time.Second
+	responsesMaxTimeout        = 5 * time.Minute
+	responsesDefaultTokens     = 4096
+	responsesMaxTokens         = 32768
+	responsesMaxInstructions   = 32 << 10
 )
 
 // ResponsesConnection contains server-resolved credentials, never client input.
@@ -47,12 +53,22 @@ type ResponsesConnection struct {
 // ResponsesRequest is an internal request. InputItems must come from the builders
 // below or from an earlier successful ResponsesResult, not an HTTP request body.
 type ResponsesRequest struct {
-	ModelID         string            `json:"-"`
-	Instructions    string            `json:"-"`
-	InputItems      []json.RawMessage `json:"-"`
-	Tools           []ToolDefinition  `json:"-"`
-	MaxOutputTokens int64             `json:"-"`
-	IntentFormat    bool              `json:"-"`
+	ModelID      string            `json:"-"`
+	Instructions string            `json:"-"`
+	InputItems   []json.RawMessage `json:"-"`
+	Tools        []ToolDefinition  `json:"-"`
+	// HistorySchemas validate earlier calls after their tools cease to be offered.
+	HistorySchemas  map[string]responsesToolSchema `json:"-"`
+	MaxOutputTokens int64                          `json:"-"`
+	IntentFormat    bool                           `json:"-"`
+	// OutputSchema asks for strict JSON output shaped by it. Such a request
+	// carries no tools and never streams to the user.
+	OutputSchema json.RawMessage `json:"-"`
+	SchemaName   string          `json:"-"`
+	// InternalImages counts the image parts expanded from tool-produced files
+	// in InputItems. They sit outside the five-upload limit but inside the
+	// internal image budget.
+	InternalImages int `json:"-"`
 }
 
 // ToolDefinition declares a server-owned schema. The adapter never executes it.
@@ -205,6 +221,11 @@ func (a *ResponsesAdapter) Respond(ctx context.Context, req ResponsesRequest, on
 		if code == "cancelled" {
 			result.Status = "cancelled"
 		}
+		// Raw events may contain private documents, prompts or tool arguments.
+		if code == "protocol_error" || code == "invalid_tool" || code == "usage_invalid" {
+			log.Printf("[甲第助手] 网关协议拒绝 code=%s http=%d accepted=%v terminal=%v",
+				code, state.httpStatus, state.accepted, state.terminal)
+		}
 		return result, state.safeError(code)
 	}
 	if a == nil || a.connection.HTTPClient == nil {
@@ -298,6 +319,8 @@ func (a *ResponsesAdapter) Respond(ctx context.Context, req ResponsesRequest, on
 			}
 			// Providers may resolve a configured model alias to a dated snapshot.
 			if !resp.JSON.Output.Valid() || len(resp.Output) == 0 || resp.Error.Code != "" {
+				log.Printf("[甲第助手] 终态输出不合法 output_valid=%v output_len=%d has_error=%v",
+					resp.JSON.Output.Valid(), len(resp.Output), resp.Error.Code != "")
 				return fail("protocol_error")
 			}
 			if result.Usage.State == "invalid" {

@@ -418,22 +418,15 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 		prompt = BuildAIDrawPrompt(payload)
 	}
 
-	if !trustedAgent {
-		log.Printf("[AITaskProcessor] 提示词: %s", prompt)
-	}
 	if !trustedAgent && len(imageURLs) > 0 {
 		log.Printf("[AITaskProcessor] 多图URL数量: %d", len(imageURLs))
-	} else if !trustedAgent {
-		log.Printf("[AITaskProcessor] 单图URL: %s", imageURL)
 	}
 
 	// 直接使用内置配置（有图片就传 true，无论是单图还是多图）
 	hasImage := imageURL != "" || len(imageURLs) > 0
 	if trustedAgent {
 		imageURL, imageURLs = "", nil
-		refs, _ := payload["agent_reference_attachment_ids"].([]interface{})
-		source, _ := payload["agent_source_artifact_id"].(string)
-		hasImage = len(refs) > 0 || source != ""
+		hasImage = agentReferenceCount(payload) > 0
 	}
 	apiConfigData := p.getConfiguredAIConfig(taskType, hasImage)
 	if task.Scene == "new_minnan_tool_text_to_image" {
@@ -441,8 +434,12 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 	} else if task.Scene == "new_minnan_tool_image_to_image" {
 		apiConfigData = p.getRunningHubImageToImageConfig()
 	}
+	// Only DB-bound assistant tasks use the single-dispatch image plan.
+	if trustedAgent && taskType == "ai_draw" {
+		apiConfigData = p.resolveAgentImagePlan(apiConfigData, hasImage, payload)
+	}
 	if apiConfigData == nil {
-		errMsg := "不支持的任务类型: " + taskType
+		errMsg := "任务类型或供应商地址无效: " + taskType
 		log.Printf("[AITaskProcessor] %s", errMsg)
 		p.handleTaskResult(task, &AITaskResult{TaskNo: task.TaskNo, AgentOutcome: "failed", AgentErrorCode: "provider_config_invalid", Error: "绘图配置暂不可用", PreDispatchFailure: true})
 		return nil
@@ -472,6 +469,7 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 	}
 	if trustedAgent {
 		taskCtx.agentTask = bound
+		taskCtx.imageStore = p.taskModel
 		p.privateMu.RLock()
 		taskCtx.privateResolver = p.privateReferences
 		p.privateMu.RUnlock()
@@ -1189,7 +1187,7 @@ func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskRes
 	}
 	input := model.AIDrawSettlement{TaskNo: task.TaskNo, Status: status, GeneratedCount: generated, ResultPayload: encoded,
 		ErrorCode: code, ErrorMessage: safeMessage, UsedModel: result.UsedModel, APIEndpoint: safeDrawEndpoint(result.APIEndpoint),
-		ProviderCode: result.ProviderCode, APICost: model.AIModelUnitCostFen(result.UsedModel, generated), PreDispatchFailure: result.PreDispatchFailure}
+		ProviderCode: result.ProviderCode, APICost: drawSettlementCostFen(bound, result.UsedModel, generated), PreDispatchFailure: result.PreDispatchFailure}
 	// Retrying this immutable settlement is safe; a provider request is never
 	// retried here. The store atomically updates the task, wallet and ledger.
 	for attempt := 0; attempt < 3; attempt++ {

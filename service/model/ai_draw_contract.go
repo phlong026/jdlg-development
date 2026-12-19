@@ -9,6 +9,7 @@ import (
 )
 
 var (
+	ErrAIDrawPriceChanged           = errors.New("drawing quote changed")
 	ErrAIDrawInvalid                = errors.New("invalid drawing request")
 	ErrAIDrawNotFound               = errors.New("drawing task not found")
 	ErrAIDrawConflict               = errors.New("drawing request conflicts with stored state")
@@ -21,13 +22,18 @@ var (
 // Guard comes only from the authenticated Agent runtime, never client payload.
 // ExecutionID is A04's stable tool_<sha256(run, provider_call)> identity.
 type AIDrawAgentGuard struct {
-	RunID            int64
-	ConversationID   int64
-	LeaseOwner       string
-	ExecutionID      string
-	RequestDigest    string
-	AttachmentIDs    []string
-	SourceArtifactID string
+	ExpectedUnitStones *int64
+	RunID              int64
+	ConversationID     int64
+	LeaseOwner         string
+	ExecutionID        string
+	RequestDigest      string
+	AttachmentIDs      []string
+	SourceArtifactID   string
+	// InternalReferences are files tools stored for the same conversation: a
+	// split page, a room crop. They are read back from the internal store at
+	// dispatch, never from a client URL.
+	InternalReferences []AgentInternalObject
 }
 
 type AIDrawCreateInput struct {

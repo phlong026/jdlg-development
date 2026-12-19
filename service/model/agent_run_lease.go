@@ -116,7 +116,11 @@ func validAgentRunStatus(status string) bool {
 	return false
 }
 
-func agentRunTransition(from, to string, cancelRequested bool) bool {
+// AgentRunStagePlanNext waits for the model to select another tool or finish.
+// There is no selected tool or step row to start until that decision returns.
+const AgentRunStagePlanNext = "plan_next_step"
+
+func agentRunTransition(from, stage, to string, cancelRequested bool) bool {
 	if !validAgentRunStatus(from) || !validAgentRunStatus(to) || AgentRunTerminal(from) {
 		return false
 	}
@@ -146,7 +150,7 @@ func agentRunTransition(from, to string, cancelRequested bool) bool {
 	case AgentRunStatusUnderstanding:
 		return to == AgentRunStatusWaitingTool || to == AgentRunStatusFinalizing
 	case AgentRunStatusWaitingTool:
-		return to == AgentRunStatusExecutingTool
+		return to == AgentRunStatusExecutingTool || stage == AgentRunStagePlanNext && to == AgentRunStatusFinalizing
 	case AgentRunStatusExecutingTool:
 		return to == AgentRunStatusWaitingChildTask || to == AgentRunStatusWaitingTool || to == AgentRunStatusFinalizing
 	case AgentRunStatusWaitingChildTask:
@@ -158,6 +162,12 @@ func agentRunTransition(from, to string, cancelRequested bool) bool {
 }
 
 func validateAgentRunCheckpoint(cp AgentRunCheckpoint) error {
+	if cp.NextBatch != nil && (cp.Status != AgentRunStatusCompleted || cp.ErrorCode != "" || len(cp.DesignReceipt) == 0) {
+		return ErrAgentRunInvalid
+	}
+	if len(cp.DesignReceipt) > 0 && (!AgentRunTerminal(cp.Status) || !validAgentTaskSection(cp.DesignReceipt)) {
+		return ErrAgentRunInvalid
+	}
 	if !validAgentRunStatus(cp.Status) || !validAgentRunText(cp.Stage, 64) || !validAgentRunText(cp.ContextCiphertext, agentRunContextLimit) ||
 		!validAgentRunText(cp.ErrorCode, 64) || !validAgentRunText(cp.ErrorMessage, 4000) || utf8.RuneCountInString(cp.ErrorMessage) > 1000 ||
 		!validAgentRunText(cp.MessageDelta, agentRunVisibleLimit) || len(cp.Events) > 16 || cp.RetryAfter < 0 || cp.RetryAfter > 24*time.Hour ||
@@ -214,12 +224,19 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	var conversationID int64
-	if err := tx.QueryRowContext(ctx, "SELECT conversation_id FROM agent_runs WHERE id=?", id).Scan(&conversationID); err != nil {
+	var conversationID, userID int64
+	if err := tx.QueryRowContext(ctx, "SELECT conversation_id,user_id FROM agent_runs WHERE id=?", id).Scan(&conversationID, &userID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrAgentRunLeaseLost
 		}
 		return nil, err
+	}
+	var batchUserActive bool
+	if cp.NextBatch != nil {
+		// Match Create's lock order before checking the shared daily quota.
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE("+autoBatchUserCondition+",FALSE) FROM users WHERE id=? FOR UPDATE", userID).Scan(&batchUserActive); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.QueryRowContext(ctx, "SELECT id FROM agent_conversations WHERE id=? FOR UPDATE", conversationID).Scan(&conversationID); err != nil {
 		return nil, err
@@ -235,11 +252,17 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 	if !fresh || record.Run.LeaseOwner != owner || AgentRunTerminal(record.Run.Status) {
 		return nil, ErrAgentRunLeaseLost
 	}
+	// Cancellation can win the conversation lock after the worker prepared a
+	// successor. Keep the image receipt, skip finalization and suppress notices.
+	if cp.NextBatch != nil && record.Run.CancelRequested {
+		cp.Status, cp.ErrorCode, cp.ErrorMessage = AgentRunStatusCancelled, "user_cancelled", "任务已取消"
+		cp.NextBatch, cp.Step, cp.VisibleText, cp.MessageDelta = nil, nil, nil, ""
+	}
 	status := cp.Status
 	if record.Run.CancelRequested && !AgentRunTerminal(status) && status != AgentRunStatusWaitingChildTask {
 		status = AgentRunStatusCancelRequested
 	}
-	if !agentRunTransition(record.Run.Status, status, record.Run.CancelRequested) {
+	if !agentRunTransition(record.Run.Status, record.Run.CurrentStage, status, record.Run.CancelRequested) {
 		return nil, ErrAgentRunConflict
 	}
 	intentJSON, err := agentRunIntentJSON(cp.Intent)
@@ -309,6 +332,18 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 			return nil, ErrAgentRunConflict
 		}
 	}
+	if status == AgentRunStatusFailed || status == AgentRunStatusCancelled {
+		remaining, err := skipRemainingRunSteps(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, remaining...)
+	}
+	if len(cp.DesignReceipt) > 0 {
+		if _, err := tx.ExecContext(ctx, "UPDATE agent_messages SET content_json=? WHERE id=?", string(cp.DesignReceipt), messageID); err != nil {
+			return nil, err
+		}
+	}
 	if text != oldText {
 		if _, err := tx.ExecContext(ctx, "UPDATE agent_messages SET content_text=? WHERE id=?", text, messageID); err != nil {
 			return nil, err
@@ -375,10 +410,52 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 	if err != nil {
 		return nil, err
 	}
+	var next *AgentRunRecord
+	if cp.NextBatch != nil && batchUserActive {
+		next, err = admitNextBatch(ctx, tx, record, cp.NextBatch)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	if len(events) > 0 {
+		notifyAgentRunEvents(m.DB, record.Run.UserID, record.Run.TaskNo)
+	}
+	if next != nil {
+		notifyAgentRunEvents(m.DB, next.Run.UserID, next.Run.TaskNo)
+	}
 	return record, nil
+}
+
+// The caller holds the run lock. Publish skipped steps in the same transaction
+// as the terminal event, without asserting an outcome for a pending child.
+func skipRemainingRunSteps(ctx context.Context, tx *sql.Tx, runID int64) ([]AgentEventInput, error) {
+	const open = " WHERE run_id=? AND child_task_no='' AND status IN ('pending','running')"
+	rows, err := tx.QueryContext(ctx, "SELECT step_code,step_name,progress FROM agent_run_steps"+open+" ORDER BY step_order,id FOR UPDATE", runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []AgentEventInput
+	for rows.Next() {
+		var code, label string
+		var progress uint8
+		if err := rows.Scan(&code, &label, &progress); err != nil {
+			return nil, err
+		}
+		events = append(events, agentRunEvent("step.updated", map[string]any{"step": code, "status": "skipped", "label": label, "progress": progress}))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(events) > 0 {
+		if _, err := tx.ExecContext(ctx, "UPDATE agent_run_steps SET status='skipped',completed_at=CURRENT_TIMESTAMP(3)"+open, runID); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
 }
 
 const agentRunStepColumns = `id,run_id,step_code,step_name,step_order,status,progress,tool_name,tool_call_id,
