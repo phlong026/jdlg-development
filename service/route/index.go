@@ -235,6 +235,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 			log.Printf("[甲第助手] 图片工具注册失败，新任务将没有生图能力: %v", err)
 		}
 		agentDocuments := model.NewAgentDocumentModel(userDBModel.DB)
+		agentPDFs := agent.NewCOSProposalStorage(component.GetCOSClient(), cfg)
 		agentInternalAssets := agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg)
 		enabledTools := agent.EnabledToolsFromEnvironment()
 		if enabledTools["read_document"] {
@@ -280,7 +281,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 					log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用")
 				} else {
 					publisher := &agent.ProposalPublisher{
-						Objects: agent.NewCOSProposalStorage(component.GetCOSClient(), cfg), Documents: agentDocuments,
+						Objects: agentPDFs, Documents: agentDocuments,
 						PDFToPPM: proposalConfig.PDFToPPM,
 					}
 					if enabledTools["build_report"] {
@@ -369,7 +370,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		materialLimit := newAgentStreamLimiter(2, 1)
 		registerAgentMaterialRoute(miniprogramAI.Group("/agent"), materialCheck, materialLimit)
 		registerConfiguredMaterialPreview(miniprogramAI.Group("/agent"), materialCheck, materialLimit, userDBModel)
-		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentAttachmentStorage)
+		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentPDFs)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
 		agentWorker.Sources = runSources
 		if enabledTools["search_project_notes"] {

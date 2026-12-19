@@ -3,6 +3,10 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"path"
+	"strings"
 	"time"
 
 	cos "github.com/tencentyun/cos-go-sdk-v5"
@@ -52,4 +56,17 @@ func (s *COSProposalStorage) Put(ctx context.Context, key, mime string, data []b
 		return ErrUnavailable
 	}
 	return nil
+}
+
+// Get reads a published PDF by its exact private key. Upload attachments
+// and document covers must never pass through this endpoint.
+func (s *COSProposalStorage) Get(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
+	if s == nil || !s.base.Ready() || !model.IsAgentDocumentObjectKey(key) || !strings.HasSuffix(key, ".pdf") || maxBytes <= 0 || maxBytes > model.AgentDocumentMaxPDFBytes {
+		return nil, ErrUnavailable
+	}
+	data, err := s.base.readPrivateObject(ctx, key, maxBytes)
+	if err != nil || !bytes.HasPrefix(data, []byte("%PDF-")) || path.Base(key) != fmt.Sprintf("%x.pdf", sha256.Sum256(data)) {
+		return nil, ErrUnavailable
+	}
+	return data, nil
 }
