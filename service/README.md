@@ -68,11 +68,134 @@ Endpoint 接受 HTTPS API base 或完整 `/responses` 地址，仅允许 443。�
 
 请求显式 `store:false`、`parallel_tool_calls:false`、SDK 重试次数为 0。PDF 和图片使用归属校验后的 data URL；TXT/MD 作为用户资料文本输入，不能提升为系统指令。一次最多 5 个附件、原始文件总计 40 MiB、编码后请求最多 64 MiB。普通请求默认 120 秒；SSE 总量最多 8 MiB，原始 output 最多 4 MiB，可见文本最多 256 KiB。
 
-只转发 `response.output_text.delta` 的可见文本，工具参数不会随着增量执行。必须收到有效 `response.completed` 才认为模型完成；EOF、缺失终态、failed 和 incomplete 都不能当成功。完整 output item 保留顺序和未知扩展字段，包括加密 reasoning，交由后续 Run 层加密保存；不得透传给前端。工具结果按 `call_id` 配对，A03 只提供 `generate_image` 声明和解析，实际执行由 A05 负责。
+只转发 `response.output_text.delta` 的可见文本，工具参数不会随着增量执行。必须收到有效 `response.completed` 才认为模型完成；EOF、缺失终态、failed 和 incomplete 都不能当成功。完整 output item 保留顺序和未知扩展字段，包括加密 reasoning，交由后续 Run 层加密保存；不得透传给前端。工具结果按 `call_id` 配对；工具声明由注册表提供（见下一节），实际执行由各工具运行时负责，生图为 A05。
 
 HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SDK 不自动重发潜在已计费请求。有效 usage 记录 input/cached/output token、请求价格快照及 response ID；缺失用量明确标记 `usage_unknown`，不能记为已确认零成本。`agent_model_usage` 的 `(run_id,request_seq)` 重放必须内容一致；单次插入与 Run 累计成本在同一事务中完成。
 
+### 工具注册表与单轮预算
+
+工具统一注册在 `ToolRegistry`：注册表决定模型能看到哪些工具、按工具名分发调用，并给执行进度里的工具步骤命名（步骤码形如 `generate_image_2`，序号是本轮的工具调用序数，最多 13）。`Enable` 只决定**新任务**拿到的工具；任务在创建时把工具定义冻结进加密上下文，之后即使开关关闭，进行中的任务仍按冻结的定义执行。工具被注销或定义改变时，进行中的任务暂停等待，不会带着不一致的工具继续跑。
+
+单轮预算按任务冻结的工具集决定，所以改配置或关开关都不会改变进行中任务的限额。只带 `generate_image`（或没有工具）的任务沿用上线时的限额：6 次模型请求、3 次工具调用、2 次限流重试、单次输出 4096 token。带其他工具的任务读取下表配置；非法值回落默认，超过上限的值被截断，配置错误不会解除限制。
+
+| 环境变量 | 默认 | 范围 | 说明 |
+| --- | --- | --- | --- |
+| `AGENT_RUN_MAX_MODEL_REQUESTS` | 16 | 1–64 | 每轮模型请求上限（含工具内部的模型调用） |
+| `AGENT_RUN_MAX_TOOL_CALLS` | 12 | 1–13 | 每轮工具调用上限；13 = 详情页 16 步减去 3 个固定步骤 |
+| `AGENT_RUN_MAX_OUTPUT_TOKENS` | 8192 | 1–32768 | 单次模型调用的输出上限 |
+| `AGENT_RUNS_PER_USER_ACTIVE` | 2 | 1–100 | 每人同时进行的任务数 |
+| `AGENT_RUNS_PER_USER_DAY` | 20 | 1–100000 | 每人每天的任务数 |
+| `AGENT_WORKER_COUNT` | 2 | 1–8 | 处理任务的 Worker 数 |
+
+工具内部发起的模型调用（识图、定风格等）通过 `ModelCaller` 走同一个流式通道，以严格的 JSON Schema 约束输出，并计入本轮的请求预算。每次请求发送前先在加密上下文里登记一条「用量未知」的事实，返回后换成真实用量再记账；进程崩溃时只会补记这两者之一，不会多记也不会漏记。同步执行的工具按注册表里的时限运行（默认 30 秒，最长 15 分钟）。
+
+任务进展存在会话级新表 `agent_tasks` 里（迁移 `agent_tools_v1_up.sql`，人工执行：`./applinux migrate agent_tools_v1_up.sql`，不进启动白名单）。每个会话一行，分目标、风格卡、页面与房间清单、文档、计数五个分区，由写入它的工具定义各自的结构，每个分区不超过 64 KiB 的合法 JSON。工具通过 `ToolInvocation.Tasks` 以本轮任务的身份（用户、会话、租约）写入，版本每次加一，持有过期副本的写入被拒。带生图以外工具的任务在每轮开始时读取任务进展，拼成不超过 8 KiB 的一段文字放在本轮需求之后带给模型；放不下的分区会被省略并点名。读取失败时任务等待重试，不判失败。
+
+工具产出的图片（拆出来的页面、识别用的局部图、生成结果的预览）不进加密上下文，也不发给用户：工具通过 `ToolInvocation.Assets` 把文件存进对象存储的 `agent/internal/{用户}/{会话}/{内容哈希}.png` 目录（私有读写，单文件不超过 10 MiB），在 `ToolOutcome.Images` 里只交回引用。处理器把引用作为一条紧跟工具结果的消息记进上下文，发请求时才读回字节展开成图片；单次请求最多 20 张、合计不超过 24 MiB，且与其它内容共用 40 MiB 的原始输入预算，放不下的图片换成「已省略」的文字说明，对象不存在或与引用不符的换成「读取失败」。存储暂时读不到时任务等待重试（`internal_assets_unavailable`），不判失败；工具交回别的会话的引用时任务按 `tool_result_invalid` 暂停。同一次占用内每个文件只读一次。
+
+内部文件也可以作为绘图参考。`AIDrawAgentGuard.InternalReferences` 随子任务一起冻结在 `ai_tasks.request_payload` 的 `agent_reference_objects` 里，重放时清单必须完全一致，否则按另一个请求处理、不重复扣费。创建子任务时逐个核对引用属于本用户本会话，并且与上传图、选定来源合计不超过五张，不满足的在扣费前拒绝；派发时按「选定来源 → 内部文件 → 上传图」的顺序读回，归属计划 `OwnedPlan` 会再次核对清单与归属。`generate_image` 接收 `internal_references`。受管设计清单的每项绑定一份已核对的图纸或房间裁切范围。
+
+额外工具通过 `AGENT_TOOLS_ENABLED`（逗号分隔的工具名）打开；留空时仅注册默认绘图能力。工具的注册与 `Enable` 分开：没注册的工具即使写在开关里也不会提供给模型。Ghostscript 页面渲染器由 `AGENT_PDF_GS`（绝对路径）提供，只有启用 `read_document` 且该变量有效时才注册拆分文档工具；本机无 Ghostscript 时工具不可用，不影响其余流程。
+
+拆分文档工具把 PDF 每页渲染成图片、提取带坐标的文字层，图片以内部引用交回（加密上下文只存引用），文字只用于识别房间名。每次最多处理 20 页，页面预览长边最多 1024 像素；Ghostscript 在独立临时目录、默认安全模式、绝对路径下运行，有超时和输出大小上限。真实样本（黄总私宅1121.pdf，5 页）在服务器 Ghostscript 10.02.1 上验证过页数、尺寸、彩图与文字层。
+
+识别平面图工具接收拆分文档产出的页面引用与该页的文字层（文字 + 中心百分比坐标），用 `ModelCaller.JSON` 做一次严格 JSON 识别（楼层名、主体区域、每个空间的名称/类别/位置）。M0 实证文字层是必需的：只看图会把「接待区\学习区」误读成器械健身区。模型输出经过代码后处理：排除楼梯/电梯/设备/室外，合并相邻同类的重复框，越界框丢弃；清洗结果按来源附件与页码合并进会话的 plan 分区。有明确标注的独立房间分别保留，归属不清的空间进入待确认清单。越权引用、识图失败或记账耗尽时不会写入任务进展。
+
+确定风格工具用一次带记账的严格 JSON 模型调用，把用户指定的风格名、可选的本轮上传参考图和补充要求变成一份风格卡（配色含色值、材质、光线、家具语言、描述），写入会话任务进展的 style 分区。后续所有房间效果图共用同一份风格卡，保证风格统一。参考图只认本轮附件编号，读回时缩成预览；识图失败或预算耗尽不写状态。
+
+彩平合成 `ComposeColorPlan` 把图像模型产出的色块层放大到线稿分辨率、用 11×11 中值滤波洗掉模型自己画的细线，再与原线稿正片叠底：墙、门窗、尺寸、房间名全部来自原图，户型不变（M0 实测「直接改图」会重画线并丢失细节，不可用）。中值滤波用 256 桶直方图，每张图每像素 O(256)，大图上不会退化成排序的平方开销。
+
+`generate_image` 新增三个可选字段：`purpose`（color_plan/room_render/free）、`step_name`（受管设计任务填交付项编号）和 `internal_references`（拆分文档等工具产出的内部图片引用）。旧参数不含这些字段，行为逐字不变；新字段全部进入请求摘要，引用变化时不会重用到别的付费子任务。内部引用必须属于本会话，且计入参考图总数与单/多图定价档位；合计上限仍为 5 张、每轮出图仍为 3 张。彩平回写前会将颜色层与原线稿合成，房间效果图使用报价时冻结的房间位置裁切参考。跨轮继续从已登记的成果接着做。
+
+### 首页助手的日常对话和建筑设计
+
+任务快照和会话历史中的 `intent.plan.domain` 可取 `general` 或 `architecture`。前者处理日常内容，后者处理建筑与空间设计。规划器按本轮要交付的内容选择领域，旧记录允许缺少该字段，无需数据库迁移。领域决定专业提示和呈现方式，只有 `intent.decision` 与已启用的工具、交付范围及报价共同允许执行。
+
+| 用户举例 | 领域 | 工作流和处理方式 |
+| --- | --- | --- |
+| 给这栋别墅写一条朋友圈，再改短一点 | `general` | `general` 新写和改写均返回 `answer`，不启动绘图 |
+| 把上面的门店经营数据汇总成一份 PDF 周报 | `general` | `general_document` 只调用 `build_report`。普通文字报告、只列大纲或阅读 PDF 仍按文字请求处理 |
+| 分析户型动线，先别画 | `architecture` | 只返回咨询文字。可按需读取 PDF 和识别平面，不能生成图片、保存章节或成册 |
+| 做读书会海报 / 画别墅外观 | 分别为 `general` / `architecture` | 都可使用 `image`。普通海报不附加建筑条件，不读内部图纸、不写入方案清单 |
+| 每层彩平、逐房间效果图、完整建筑方案 | `architecture` | 分别进入 `floorplan_color`、`room_render`、`design_document`。按已有报价与批次规则处理 |
+
+一般文字轮和独立图片轮不展示其他任务的方案册。已发布文件仍可从原任务打开。切换话题后，孤立的“继续”不启动旧建筑任务。新计划遇到跨话题的“继续出图”先让用户区分具体图片和原建筑任务。回复“继续建筑出图”可明确回到原清单，仍需原报价有效且已确认。当前获准批次缺图时，即便尝试次数用完也会返回 `design_incomplete`，保留已生成结果。
+
+### 甲第AI助手的整套出图进度
+
+`GET /api/v1/miniprogram/agent/runs/:task_no` 可返回 `design_progress`。当轮有受管建筑出图清单时，服务端读取该轮确认的范围和跨批次成果。已归档轮次使用本轮回执，日常对话、建筑咨询、独立图片和无法确认归属的旧记录不带该字段。旧客户端仍可读取原有的 `steps`、`artifacts` 和 `documents`，无需新增数据库字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `total`、`completed` | 清单图片总数和已核实成果数。PDF 单列，当前轮次结束不等于整套完成 |
+| `items[]` | 每项有 `id`、`kind`（`color_plan` 或 `room_render`）、`label`、`floor`、`status`。房间另有 `room` 和同页的 `plan_id` |
+| `items[].status` | `pending` 待处理，`running` 本轮正在执行，`completed` 已核实成果，`unavailable` 原成果未通过核对。报价待确认不会显示正在生成 |
+| `items[].artifact` | 复用原成果预览结构，包含原轮次的 `task_no`。预览短链失效可重读快照，不会重复出图 |
+| `items[].box` | 房间相对整张平面的左上角 `x`、`y` 和 `width`、`height`，均为 0 到 1 的比例。缺失时不画框 |
+| `plans[plan_id]` | 可选的同页原图缩略图短链。优先使用 `id` 与 `plan_id` 相同的彩平，不能按楼层名称套用其他图纸 |
+
+当同页尚无彩平时，服务端会在房间效果图生成后尝试单独保存一份长边不超过 512 像素的私有定位缩略图。存储目录为已有 COS 前缀下的 `agent/plan-previews/`。部署时可按原图纸的保留期限管理该目录。查询只核对所属会话、原 PDF 的可用状态及各成果的生成记录，并签发五分钟预览链接。原附件失效、缩略图生成失败或旧任务缺少缩略图时省略对应链接，仍可查看已完成的效果图。内部文件及成果原图不用于生成预览链接。
+
+### 甲第AI助手通用 PDF 报告
+
+在现有 `AGENT_TOOLS_ENABLED` 列表中追加 `build_report`，保留已启用的工具。服务沿用下方方案册的渲染配置、私有文件存储及已有的 `agent_documents` 表。需要模型支持 `function_call`。读入用户上传的 PDF 还要有 `pdf_input` 和 `image_input`。仅生成文字和表格报告无需拆图、报价或绘图工具。
+
+| 报告类型 | 大纲侧重 |
+| --- | --- |
+| `work_report` 工作汇报 | 结果、差异、问题和下一步 |
+| `market_analysis` 市场分析 | 范围、来源、比较和建议 |
+| `business_plan` 商业计划书 | 需求、产品、经营方式、假设、风险和里程碑 |
+| `general_report` 综合报告 | 按读者和用途组织会议纪要、活动方案等内容 |
+
+每轮生成一份可多页的 PDF。工具接收标题、可空副标题与日期、类型及 2 至 12 节内容。第一节必须为摘要，之后至少一节正文，可穿插 2 至 8 列的表格。模型使用本轮资料和明确引用的上文拟稿。旧报告的卡片只保留标题回执，修改时若缺少正文需补传原件。报告文件不包含建筑图册页。表格和正文均受单次模型输出及工具参数大小限制。
+
+启动时先执行公共渲染自检，再用 `--check-report-runtime` 核对报告功能。第二项自检失败时只停用通用报告。变更开关后重启服务，已运行的任务按创建时固定的工具处理。回滚前应先让在途报告完成，再撤下 `build_report` 并按版本回退。无需新增数据库字段。
+
+后端用合法文件编号、所属账号、会话、任务和标题核对保存结果。只有成功登记后才返回完成回执。任务快照的 `documents` 只返回该轮报告，使用已有文档下载接口。报告结构有误可自动修正一次，仍然失败返回 `report_arguments_invalid`。渲染或保存失败返回 `document_unavailable`。保存应答不确定时按同一任务查回记录，避免重复发布。
+
+### 甲第设计方案册
+
+| 用户要交付的内容 | 任务目标 | 正式交付条件 |
+| --- | --- | --- |
+| 逐层彩平图片 | `floorplan_color` + `image` | 按已确认的图纸版本逐层出图 |
+| 原图与渲染户型图逐层对比 | `floorplan_color` + `pdf` | 每层同时具备原平面和对应彩平。封面含可点击目录，每层单独一页，最多 60 组 |
+| 建筑设计方案册 | `design_document` + `pdf` | 清单内全部图片、设计说明、设计理念、每间房的说明和材料表齐备。每个空间效果页须有同层平面，有定位数据时标出位置 |
+
+用户指定参考图片为上传的 PDF 配色时，任务保留选定的参考图片编号，风格工具再次核对所有权及可读状态。计价按出图清单计算，原平面和房间定位图不另算绘图。一个 PDF 可以包含多层，遇到同层多版本时先确定采用哪一页。
+
+对照册使用既有的 `build_document`，无需 `save_section`。正式成册前核对原文件、页码、交付项和图片编号，选区缺项、同图复用或原图不可读时停止交付。对照册渲染使用 `comparison=true`，校验原图与彩平一一对应、回读图像内容并检查页数。任务快照只返回该轮的对照 PDF。快照中的 `documents[].current_run` 为 `true` 时说明该文件由当前任务生成，当前版本排在首位。其余历史文档省略标记，客户端保留在历史区域。两种模式都沿用原有下载接口和权限，无需迁移数据库。服务和渲染脚本须配套升级，回退时先处理完已开始的成册任务。
+
+在 `AGENT_TOOLS_ENABLED` 中开启 `read_document,analyze_plan,create_style,save_section,build_document`，并保留绘图能力和单价配置。拆图使用 `AGENT_PDF_GS`。每批付费范围由用户确认，仍遵守每轮最多三张图的限制。
+
+| 配置 | 用途 |
+|---|---|
+| `AGENT_PROPOSAL_PYTHON` | 解释器绝对路径。需能导入 ReportLab、Pillow 和 pypdf。 |
+| `AGENT_PROPOSAL_SCRIPT` | `designproposalpdf/render.py` 的绝对路径。将同目录的 `layout.py` 和 `preflight.py` 一起发布。 |
+| `AGENT_PROPOSAL_PDFTOPPM` | Poppler 的 `pdftoppm` 可执行文件绝对路径。留空时从服务进程的 PATH 解析并固定，建议部署时明确配置。 |
+| `AGENT_PROPOSAL_FONT_DIR` | 字体目录绝对路径。正式交付建议提供 NotoSerifSC-Regular.ttf、NotoSerifSC-SemiBold.ttf、NotoSansSC-Regular.ttf 三个静态字体。留空使用阅读器相关的 STSong-Light 回退，需在目标设备复核。 |
+| `AGENT_PROPOSAL_ASSET_ROOT` | 允许服务写入的绝对目录。留空使用系统临时目录，每册独立存放。 |
+
+本次本地验证组合为 Python 3.9、ReportLab 5.0.0、Pillow 11.3.0、pypdf 6.13.2、Poppler 26.11.0。使用以下命令可以在部署环境重放启动检查，示例假定已配置字体目录和 Poppler 路径。
+
+```sh
+"$AGENT_PROPOSAL_PYTHON" "$AGENT_PROPOSAL_SCRIPT" --check-runtime \
+  --font-dir "$AGENT_PROPOSAL_FONT_DIR" --pdftoppm "$AGENT_PROPOSAL_PDFTOPPM"
+# 启用 build_report 时还要检查通用报告模板
+"$AGENT_PROPOSAL_PYTHON" "$AGENT_PROPOSAL_SCRIPT" --check-report-runtime \
+  --font-dir "$AGENT_PROPOSAL_FONT_DIR" --pdftoppm "$AGENT_PROPOSAL_PDFTOPPM"
+```
+
+服务注册工具前会实际生成中文小样、提取文字并栅格化页面。只接受成功退出并返回 `ready` 的探测。失败时不注册 `build_document`，完整方案工作流不能据此启动付费绘图。新后端要求渲染器返回逐页检查回执，升级与回滚须以相同版本的 Go 服务和三个 Python 文件为一组。已登记的旧版本文件不会改写。
+
+[成册大纲、质检及故障恢复](../docs/agent/方案册交付检查与恢复-20261212.md) · [设计交付与验收](../docs/agent/意图拆解与设计交付-20261212.md) · [项目接口及迁移](../docs/agent/项目搜索与跨会话偏好-20261212.md)
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
+
+### 助手与主线绘图的兼容约定
+
+- 普通绘图继续读取主线配置及备用模型。数据库绑定的助手任务按冻结请求选择绘图规格。默认使用 `gpt-image-2.5-web`，请求已指定 4K 时使用 `gemini-nano-banana-3`。同一出图位置只提交一次，结果未知时保留记录供核对。
+- 用户灵石按确认的报价结算。后台模型成本为估算值，出图回执表 `ai_image_attempts` 由原有任务表初始化程序创建。旧客户端新发的绘图需求也必须确认。已入队的历史任务沿用冻结的数据。
+- 接入顺序、可选开关与回退见 [8.0.134 主线合入清单](../docs/miniprogram-8.0.134-main.md)。
 
 ## 项目结构
 
@@ -384,6 +507,16 @@ result, err := strategy.Login(ctx, req)
 ## 三期内容、分享和通知
 
 首批实现的接口、默认关闭开关、迁移/回退及未完成项见[三期接入说明](../docs/phase3/README.md)。本地构建不代表生产部署或服务号真实验收。
+
+### 笔记评论与回复
+
+公开版本和团队笔记均沿用各自的 `/interactions` 路径。支持回复的阅读器在首次获取、翻页和刷新时都传入 `GET /interactions?comment_threads=1`。未传、重复或值不是 `1` 时，返回 `comment_threads: false`，只在未删除的一级评论中计数、分页和生成游标。即使原评论被删除，其回复也不会提升为旧版一级评论。两个视图共用同一笔记版本的点赞和收藏数据。
+
+GET 返回 `comment_threads: true` 时，`comments` 中的每条记录包含 `parent_id`、`is_author`、`liked` 和 `like_count`。一级评论按时间倒序，回复按正序紧随，`limit` 仍限制总条数，跨页按 `parent_id` 归组。作者标识只认服务端保存的原作者。旧服务未声明该能力时，客户端继续使用普通评论。
+
+评论读取沿用正文权限。平台公开笔记保持可匿名读取，工作台受保护笔记需验证登录状态、有效账号及完整头像昵称，团队笔记继续按团队共享授权读取。
+
+`POST /comments` 可在 `text` 之外传入 `parent_id` 指定回复目标。楼内回复归入同一条一级评论，一级评论删除后保留其他人的发言。`POST /comments/:comment_id/like` 必须传布尔字段 `active`，返回 `active` 和 `count`。写操作沿用现有身份与版本校验，回复沿用评论审核，数据复用现有跟踪记录表，无需迁移。评论和回复提交的请求超时为 30 秒，包含最长 20 秒的文本审核。其他互动操作维持 8 秒超时。
 
 ## 三期内容链接导入
 
