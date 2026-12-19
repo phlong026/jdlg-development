@@ -170,6 +170,25 @@ function workbenchGallerySource(source, mediaID) {
 function protectedGalleryImage(asset) {
     return asset.contextual_image || asset.signed_gallery_image;
 }
+// 让头像中心与微信真实胶囊对齐，只使用胶囊左侧的可用宽度。
+function noteNavigation(screen) {
+    const width = screen.windowWidth || 375;
+    let menu;
+    try {
+        menu = wx.getMenuButtonBoundingClientRect?.();
+    }
+    catch { /* 桌面端及早期基础库没有胶囊，按系统状态栏保留空间。 */ }
+    const valid = menu && menu.left > 0 && menu.left < width && menu.height > 0 && menu.top > 0;
+    const center = valid && menu ? menu.top + menu.height / 2 : (screen.statusBarHeight || 20) + 24;
+    const row = Math.max(44, Math.min(50, Math.round(width * 88 / 750)));
+    const top = Math.max(0, Math.round(center - row / 2));
+    return { top, row, height: top + row + 9, right: valid && menu ? Math.ceil(width - menu.left) + 8 : 104 };
+}
+function noteViewerAvatar() {
+    const info = wx.getStorageSync?.('userInfo') || {};
+    const avatar = String(info.avatar || info.avatarUrl || info.avatar_url || '');
+    return avatar.startsWith('https://') ? avatar : '';
+}
 function presentationOptions(window, galleryIndex, descriptionExpanded) { const safeBottom = window && window.safeArea && window.screenHeight ? Math.max(0, window.screenHeight - window.safeArea.bottom) : 0; return { prefix: 'reader', galleryIndex, descriptionExpanded, fullWidthGallery: true, fullWidthVideo: true, immersiveVideo: true, videoChromeHeight: (Number(window && window.statusBarHeight) || 20) + 44 + 76 + safeBottom }; }
 function nativeShareTitle(value, fallback) { return String(value || fallback || '自有内容').replace(/\s+/g, ' ').trim().slice(0, 80); }
 function noteShareSources(content, media, documentPages) {
@@ -247,7 +266,9 @@ function prepareNoteShareCover(server, render, deferLocal) {
 Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
-    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoLoading: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false, teamReader: false },
+    data: { ...noteActions.data, ...noteInteractions.data,
+        noteNav: { top: 20, row: 44, height: 73, right: 104 }, videoCommentsOpen: false, commentAvatar: '', commentEmojis: ['😊', '👍', '❤️', '👏', '😍', '🤝', '🎉', '😁'],
+        loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoLoading: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false, teamReader: false },
     onLoad(options) { this.namedViewOpen = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.pageVisible = true; this.managementPreview = options?.team_root_id !== undefined || String(options && options.management_preview || '') === '1'; if (options?.team_root_id !== undefined)
         wx.hideShareMenu?.({ menus: ['shareAppMessage', 'shareTimeline'] }); this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); this.loadContent(); },
     onShow() {
@@ -311,7 +332,7 @@ Page({
         const quiet = this.data.contentReady === true && !!this.data.content && accountAtLoad === this.readerRenderedAccount;
         this.pausePlayers();
         this.fullscreenMedia = '';
-        const playback = { videoStarted: {}, videoLoading: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false };
+        const playback = { videoCommentsOpen: false, commentComposerOpen: false, commentReplyId: '', commentReplyName: '', commentAvatar: '', videoStarted: {}, videoLoading: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false };
         this.setData(quiet ? { error: '', ...playback } : { loading: true, error: '', content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, ...playback, contentReady: false });
         try {
             const workbenchPreview = String(this.options.workbench_preview || '') === '1';
@@ -539,7 +560,8 @@ Page({
             };
             if (team)
                 Object.assign(presentationView, { teamVideoProgress: {} });
-            this.setData({ content, media, articleBlocks, presentationView, isDocument, teamReader: !!team, documentTitle, documentTotalPages, documentPages, documentHasMore: isDocument && documentPages.length < documentTotalPages, documentLoadingPage: false, documentPageError: '', mediaErrors, videoSharePreparing, videoShareUnavailable: false, workbenchPreview, loading: false, contentReady: true }, () => {
+            this.setNoteNavigationTone(presentationView.kind === 'video');
+            this.setData({ noteNav: noteNavigation(window), commentAvatar: noteViewerAvatar(), content, media, articleBlocks, presentationView, isDocument, teamReader: !!team, documentTitle, documentTotalPages, documentPages, documentHasMore: isDocument && documentPages.length < documentTotalPages, documentLoadingPage: false, documentPageError: '', mediaErrors, videoSharePreparing, videoShareUnavailable: false, workbenchPreview, loading: false, contentReady: true }, () => {
                 if (!this.isCurrentReaderLoad(sequence, accountAtRead))
                     return;
                 if (prioritizeIncoming && firstGalleryImage)
@@ -587,7 +609,7 @@ Page({
                     else if (!deferMedia && (typeof wx.downloadFile === 'function' || typeof wx.createOffscreenCanvas === 'function'))
                         void this.prepareNoteShareImages(content, presentationView.media, sequence, inCollection);
                     void this.refreshPosterAvailability(content, sequence, posterCapabilitySequence);
-                    if (presentationView.kind === 'video')
+                    if (presentationView.kind === 'video' || presentationView.kind === 'gallery')
                         this.refreshVideoAuthorFollow(sequence);
                 });
                 if (this.pendingReaderAction?.kind === 'consult')
@@ -811,7 +833,64 @@ Page({
     onReachBottom() { if (this.data.isDocument)
         return this.loadNextDocumentPage(); },
     loadMoreNoteComments() { return this.loadNoteInteractions(true); },
-    scrollToNoteComments() { wx.pageScrollTo({ selector: '#note-comments', duration: 200, fail: () => wx.showToast({ title: '请向下查看评论', icon: 'none' }) }); },
+    setNoteNavigationTone(dark) {
+        wx.setNavigationBarColor?.({ frontColor: dark ? '#ffffff' : '#000000', backgroundColor: dark ? '#101010' : '#ffffff' });
+    },
+    noteBack() {
+        if (this.data.commentComposerOpen) {
+            this.closeCommentComposer();
+            return;
+        }
+        if (this.data.videoCommentsOpen) {
+            this.closeVideoComments();
+            return;
+        }
+        wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/index/index' }) });
+    },
+    scrollToNoteComments() {
+        if (this.data.presentationView?.kind === 'video') {
+            if (this.managementPreview && !this.data.teamReader)
+                return;
+            this.setData({ videoCommentsOpen: true, noteMenuOpen: false });
+            return;
+        }
+        wx.pageScrollTo({ selector: '#note-comments', offsetTop: this.data.presentationView?.kind === 'gallery' ? -this.data.noteNav.height : 0,
+            duration: 200, fail: () => wx.showToast({ title: '请向下查看评论', icon: 'none' }) });
+    },
+    openNoteInput() {
+        if (!wx.getStorageSync('token')) {
+            wx.navigateTo({ url: '/pages/login/login' });
+            return;
+        }
+        if (this.data.presentationView?.kind === 'video')
+            this.scrollToNoteComments();
+        this.openCommentComposer();
+    },
+    closeVideoComments() {
+        if (this.data.commentSubmitting)
+            return;
+        this.setData({ videoCommentsOpen: false, commentComposerOpen: false, commentReplyId: '', commentReplyName: '' });
+    },
+    noteSheetTouchStart(event) {
+        this.sheetStartY = event.touches[0]?.clientY;
+    },
+    noteSheetTouchEnd(event) {
+        const start = this.sheetStartY;
+        this.sheetStartY = undefined;
+        if (typeof start === 'number' && event.changedTouches[0]?.clientY - start > 48)
+            this.closeVideoComments();
+    },
+    addCommentSymbol(event) {
+        if (this.data.commentSubmitting)
+            return;
+        const symbol = String(event.currentTarget.dataset.symbol || '');
+        if (!symbol || !this.data.commentEmojis.includes(symbol) && symbol !== '@')
+            return;
+        if (!this.data.commentComposerOpen)
+            this.openNoteInput();
+        if (this.data.commentComposerOpen)
+            this.setCommentText({ detail: { value: (this.data.commentText || '') + symbol } });
+    },
     renderedMedia() { return this.data.presentationView && Array.isArray(this.data.presentationView.media) ? this.data.presentationView.media : []; },
     applyReaderConfiguration(configuration, sequence) {
         if (sequence !== this.loadSequence)
@@ -916,7 +995,7 @@ Page({
             return;
         this.setData({ media }, () => this.rebuildPresentation(this.data.presentationView && this.data.presentationView.galleryIndex));
     },
-    onResize() { this.rebuildPresentation(this.data.presentationView && this.data.presentationView.galleryIndex); },
+    onResize() { this.setData({ noteNav: noteNavigation(wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()) }); this.rebuildPresentation(this.data.presentationView && this.data.presentationView.galleryIndex); },
     acceptTracking() { if (tracking.setConsent(true)) {
         this.setData({ consented: true, consentChoicePending: false });
     } },
@@ -1192,7 +1271,7 @@ Page({
     },
     videoDesignerID() {
         const view = this.data.presentationView;
-        return view?.kind === 'video' ? view.author?.designerID || '' : '';
+        return view?.kind === 'video' || view?.kind === 'gallery' ? view.author?.designerID || '' : '';
     },
     refreshVideoAuthorFollow(sequence) {
         const designerID = this.videoDesignerID(), user = wx.getStorageSync('userInfo') || {};
@@ -1225,7 +1304,7 @@ Page({
         catch (error) {
             if (!current())
                 return;
-            console.warn('[content-reader] 视频作者关注请求失败', method, readerErrorFields(error).statusCode || 'unavailable');
+            console.warn('[content-reader] 笔记作者关注请求失败', method, readerErrorFields(error).statusCode || 'unavailable');
             if (method !== 'GET')
                 wx.showToast({ title: '操作失败，请重试', icon: 'none' });
         }
@@ -1553,7 +1632,8 @@ Page({
         this.pausePlayers();
         wx.setClipboardData({ data: url, success: () => { tracking.block(this, true); wx.showModal({ title: '原文链接已复制', content: '请在浏览器中打开原文。原文中的阅读、滚动和播放不在本系统记录范围内。', showCancel: false, complete: () => tracking.block(this, false) }); } });
     },
-    copyVideoCopy() { const view = this.data.presentationView; if (!this.data.contentReady || !view || view.kind !== 'video')
+    copyVideoCopy() { if (this.data.noteMenuOpen)
+        this.closeNoteMore(); const view = this.data.presentationView; if (!this.data.contentReady || !view || view.kind !== 'video')
         return; const text = String(view.shareCopy || view.bodyText || view.title || '').trim(); if (!text)
         return; wx.setClipboardData({ data: text, success: () => wx.showToast({ title: '视频文案已复制', icon: 'success' }) }); },
     invalidatePosterAvailability() { this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; if (this.data.posterAvailable || this.data.posterBusy)
@@ -1662,6 +1742,8 @@ Page({
         return noteInteractions.methods.toggleNoteFavorite.call(this);
     },
     requestReaderConsultation() {
+        if (this.data.noteMenuOpen)
+            this.closeNoteMore();
         const key = readerActionKey(this.options), generation = this.entryGeneration, account = String(wx.getStorageSync('token') || '');
         if (!key || this.pageVisible === false || !this.data.contentReady || this.managementPreview || this.data.workbenchPreview)
             return;

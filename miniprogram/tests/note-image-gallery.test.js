@@ -4,9 +4,12 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
+const { execFileSync } = require('node:child_process');
 
 const componentRoot = path.join(__dirname, '../miniprogram/components/note-image-gallery/note-image-gallery');
 const componentPath = componentRoot + '.js';
+const compiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function loadDefinition(t) {
@@ -716,11 +719,13 @@ test('the first pinch has a mounted native zoom surface; only it or a zoomed dra
   const wxml = fs.readFileSync(componentRoot + '.wxml', 'utf8');
   const zoom = wxml.match(/<movable-area\b[^>]*>/)[0];
   assert.doesNotMatch(zoom, /wx:if="/, 'do not mount the pinch target during touchstart');
+  for (const surface of [zoom, wxml.match(/<movable-view\b[^>]*>/)[0]]) {
+    assert.match(surface, /data-mount="\{\{imageMount\}\}"/, '翻回同一张图时忽略旧节点的缩放手势');
+  }
   assert.match(zoom, /scale-area="\{\{true\}\}"/);
   assert.match(zoom, /data-zoomed="\{\{zoomed\}\}"/);
   assert.match(zoom, /bindtouchmove="\{\{gesture\.routeTouchMove\}\}"/);
   assert.match(wxml, /<movable-view[^>]*direction="\{\{zoomed [^"]*'all'[^"]*'none'\}\}"[^>]*scale="\{\{true\}\}"/);
-  const vm = require('node:vm');
   const module = {exports:{}};
   vm.runInNewContext(fs.readFileSync(componentRoot + '.wxs', 'utf8'), {module});
   const touch = (fingerCount, zoomed = false) => ({touches: Array.from({length:fingerCount}, () => ({})), currentTarget: {dataset:{zoomed}}});
@@ -760,6 +765,102 @@ test('first fit opens the cached light preview and zoom requests only the curren
   instance.onScale({ detail: { scale: 2 }, currentTarget: { dataset: { index: 0 } } });
   assert.equal(instance.data.zoomed, false, 'delayed scale from previous slide is ignored');
   assert.equal(loads.calls.length, 1);
+  const stale = { currentTarget: { dataset: { index: 1, generation: instance.data.generation, mount: instance.data.imageMount } } };
+  await instance.onChange({ detail: { current: 0 } });
+  await instance.onChange({ detail: { current: 1 } });
+  instance.onScale({ ...stale, detail: { scale: 2 } });
+  assert.equal(instance.data.zoomed, false, '翻回同一张图后旧手势不能再次触发放大');
+  assert.equal(loads.calls.length, 1);
+  instance.onScale({ detail: { scale: 1.1 } });
+  instance.onZoomTouchEnd({ ...stale, touches: [] });
+  assert.equal(instance.data.zoomScale, 1, '旧手势结束不能打断当前的双指缩放');
+});
+
+test('reader zoom keeps the rendered preview under the original until its image load event', { skip: !fs.existsSync(compiler) }, async t => {
+  const { instance } = createGallery(t);
+  const file = './components/note-image-gallery/note-image-gallery';
+  const runtime = vm.createContext({ window: {}, console });
+  vm.runInContext(execFileSync(compiler, [file + '.wxml', file + '.wxs'], {
+    cwd: path.join(__dirname, '../miniprogram'), encoding: 'utf8', timeout: 10000,
+  }), runtime);
+  const render = runtime.$gwx(file + '.wxml');
+  function zoomImages(node = render(instance.data)) {
+    if (node.tag === 'wx-movable-view') return Array.from(node.children, child => child.attr);
+    return Array.from(node.children || []).flatMap(zoomImages);
+  }
+  const preview = 'https://example.test/shared-image/a/reader-preview';
+  const original = 'https://example.test/shared-image/a';
+  const loads = loadRecorder();
+  const options = { images: [{ id: 'a', preview }], originalOnZoom: true, load: loads.load };
+  for (const gesture of ['pinch', 'double tap']) {
+    await instance.open(options);
+    assert.deepEqual(zoomImages().map(image => image.src), [preview]);
+    if (gesture === 'pinch') {
+      instance.onScale({ detail: { scale: 1.8 } });
+      instance.onZoomTouchEnd({ touches: [] });
+    } else {
+      instance.onImageTap();
+      instance.onImageTap();
+    }
+    const scale = instance.data.zoomScale;
+    loads.pending.at(-1).resolve(original);
+    await flush();
+    const layers = zoomImages();
+    assert.deepEqual(layers.map(image => image.src), [preview, original], '拿到签名地址时原图还没有加载完成');
+    assert.deepEqual(layers.map(image => image.ariaHidden), [false, true]);
+    assert.match(layers[1].style, /opacity:\s*0/);
+    assert.match(JSON.stringify(render(instance.data)), /正在加载原图/);
+    const imageEvent = layer => ({ currentTarget: { dataset: {
+      id: layer['data-id'], src: layer['data-src'], index: layer['data-index'],
+      generation: layer['data-generation'], mount: layer['data-mount'],
+    } } });
+    assert.equal(layers[1]['data-mount'], instance.data.imageMount);
+    instance[layers[1].bindload](imageEvent(layers[1]));
+    assert.deepEqual(zoomImages().map(image => image.ariaHidden), [true, false]);
+    assert.match(zoomImages()[1].style, /opacity:\s*1/);
+    assert.doesNotMatch(JSON.stringify(render(instance.data)), /正在加载原图/);
+    instance[layers[0].binderror](imageEvent(layers[0]));
+    assert.deepEqual(zoomImages().map(image => image.src), [original], '预览失效不影响已可见的原图');
+    assert.equal(instance.data.zoomScale, scale);
+    instance.close();
+  }
+  assert.deepEqual(loads.calls, Array(2).fill({ id: 'a', variant: 'original' }));
+});
+
+test('an original decode failure and retry never unmount the zoomed preview', async t => {
+  const { instance, setDataCalls } = createGallery(t);
+  const loads = loadRecorder();
+  const options = { images: [{ id: 'a', preview: 'small' }, { id: 'b', preview: 'other' }], originalOnZoom: true, load: loads.load };
+  await instance.open(options);
+  instance.onScale({ detail: { scale: 2 } });
+  loads.pending[0].resolve('first');
+  await flush();
+  const event = { currentTarget: { dataset: { id: 'a', index: 0, src: 'first', generation: instance.data.generation } } };
+  instance.onImageError(event);
+  assert.equal(instance.data.images[0].src, 'small');
+  assert.match(instance.data.images[0].error, /原图/);
+  setDataCalls.length = 0;
+  const retry = instance.retry();
+  assert.ok(!setDataCalls.flat().includes('images[0].src'), '原图重试不清空预览图');
+  loads.pending[1].resolve('second');
+  await retry;
+  instance.onOriginalLoad(event);
+  assert.equal(instance.data.originalReady, false, '旧地址的回调不能显示重试中的原图');
+  const current = { currentTarget: { dataset: { ...event.currentTarget.dataset, src: 'second', mount: instance.data.imageMount } } };
+  instance.onOriginalLoad(current);
+  assert.equal(instance.data.originalReady, true);
+  await instance.onChange({ detail: { current: 1 } });
+  instance.onOriginalLoad(current);
+  assert.equal(instance.data.originalReady, false);
+  await instance.onChange({ detail: { current: 0 } });
+  instance.onOriginalLoad(current);
+  assert.equal(instance.data.originalReady, false, '翻回时新挂载的原图仍需等待加载');
+  instance.onImageError(current);
+  assert.equal(instance.data.images[0].src, 'second', '上次展示同一张图的失效事件不影响新图层');
+  instance.close();
+  await instance.open({ images: [{ id: 'a', preview: 'small', original: 'second' }], startOriginal: true });
+  instance.onOriginalLoad(current);
+  assert.equal(instance.data.originalReady, false);
 });
 
 test('pinch scale, retained native fit and double tap preserve the active slot and restore the swiper', async t => {

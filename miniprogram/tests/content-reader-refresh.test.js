@@ -40,9 +40,11 @@ test('native reader keeps the article beside a transient error but hides it afte
   assert.match(immersive, /"autoplay":true/);
   assert.match(immersive, /"tapToToggle":true/);
   assert.match(immersive, /"showMuteButton":true/);
-  assert.doesNotMatch(immersive, /开启声音|原比例全屏|写评论/);
-  assert.match(immersive, /"bindinput":"setCommentText"/);
-  assert.match(immersive, /"bindtap":"submitNoteComment"/);
+  assert.doesNotMatch(immersive, /开启声音|原比例全屏|video-comment-sheet/);
+  assert.match(immersive, /"bindtap":"openNoteInput"/);
+  const composing = JSON.stringify(render({ ...videoData, videoCommentsOpen:true, commentComposerOpen:true }));
+  assert.match(composing, /"bindinput":"setCommentText"/);
+  assert.match(composing, /"bindtap":"submitNoteComment"/);
   assert.match(immersive, /"bindtap":"toggleNoteLike"/);
   assert.match(immersive, /"bindtap":"toggleNoteFavorite"/);
   const style = fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.wxss'), 'utf8');
@@ -1643,4 +1645,28 @@ test('the prepared poster uses a private derivative, and explicit playback uses 
   assert.equal(page.mainVideo().url,ticket(2));
   assert.equal(plays(),1);
   assert.deepEqual(signedMediaCalls,['video-one','video-one']);
+});
+
+test('gallery follow and video sheet use verified note data and keep playback in place', async () => {
+  const {page,gallery} = harness({storage:{userInfo:{id:2}},firstContent:{
+    presentation:'gallery',title:'庭院',body:'正文',author:{display_name:'设计师',designer_user_id:'99'},
+    media:[{kind:'image',media_id:'garden-one',url:'https://example.test/cover.jpg',width:1600,height:1000}],
+  }});
+  page.pageVisible=true;
+  await page.loadContent();
+  assert.equal(page.data.videoCanFollow,true);
+  assert.equal(page.data.noteNav.right >= 90,true);
+  const original = {kind:'video',media:[{domId:'reader-media-0'}],descriptionExpanded:true};
+  page.data.presentationView=original;
+  page.data.videoStarted={clip:true};
+  page.scrollToNoteComments();
+  assert.equal(page.data.videoCommentsOpen,true);
+  assert.equal(page.data.presentationView,original);
+  assert.equal(page.data.videoStarted.clip,true);
+  page.noteSheetTouchStart({touches:[{clientY:112}]});
+  page.noteSheetTouchEnd({changedTouches:[{clientY:184}]});
+  assert.equal(page.data.videoCommentsOpen,false);
+  assert.equal(page.data.presentationView.descriptionExpanded,true);
+  assert.equal(page.data.videoStarted.clip,true);
+  assert.equal(gallery.opens.length,0);
 });

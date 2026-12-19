@@ -1,5 +1,25 @@
 <import src="/templates/auth-welcome.wxml" />
-<scroll-view wx:if="{{visible}}" class="nickname-guard-mask {{embedded ? 'nickname-guard-embedded' : ''}}" catchtap="onMaskTap" scroll-y="{{!embedded}}">
+<form wx:if="{{visible && noteMode}}" class="ng-note-card" bindsubmit="onConfirm">
+  <button class="ng-note-close" aria-label="返回封面" bindtap="onNoteClose" disabled="{{saving}}">×</button>
+  <text class="ng-note-title">{{missingNickname ? '怎么称呼您？' : '选择您的头像'}}</text>
+  <text class="ng-note-desc">{{!missingNickname ? '用微信里的头像就好。' : (missingAvatar ? '用微信里的头像和昵称就好，不用填真名。' : '用微信昵称就好，不用填真名。')}}</text>
+  <button wx:if="{{missingAvatar}}" class="ng-note-row" open-type="chooseAvatar" bind:chooseavatar="onChooseAvatar" disabled="{{uploading || saving}}">
+    <text class="ng-note-label">头像</text>
+    <image wx:if="{{avatarTemp}}" class="ng-note-avatar" src="{{avatarTemp}}" mode="aspectFill" />
+    <view wx:else class="ng-note-avatar ng-note-camera"></view>
+    <text>{{avatarTemp ? '更换头像' : '选择微信头像'}}</text>
+    <view class="ng-note-arrow"></view>
+  </button>
+  <label wx:if="{{missingNickname}}" class="ng-note-row">
+    <text class="ng-note-label">昵称</text>
+    <input class="ng-note-input" name="nickname" type="nickname" maxlength="32" value="{{nickname}}"
+      cursor-spacing="120" adjust-position="{{true}}" disabled="{{saving}}" placeholder="点选微信昵称"
+      placeholder-class="ng-note-placeholder" bindinput="onNicknameInput" />
+    <view class="ng-note-arrow"></view>
+  </label>
+  <button class="ng-note-confirm" form-type="submit" loading="{{saving}}" disabled="{{saving}}">{{saving ? '保存中...' : (confirmText || '确认并查看笔记')}}</button>
+</form>
+<scroll-view wx:elif="{{visible}}" class="nickname-guard-mask {{embedded ? 'nickname-guard-embedded' : ''}}" catchtap="onMaskTap" scroll-y="{{!embedded}}">
   <template wx:if="{{!embedded}}" is="auth-backdrop" />
   <view class="{{embedded ? 'ng-embedded-content' : 'aw-content ng-content'}}">
     <template wx:if="{{!embedded}}" is="auth-intro" />

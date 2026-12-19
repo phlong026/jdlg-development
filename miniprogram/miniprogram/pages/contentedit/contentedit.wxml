@@ -134,7 +134,20 @@
          <text class="video-add-plus" aria-hidden="{{true}}">+</text>
         </button>
        </view>
-       <view wx:if="{{videoCoverAutoLoading}}" class="video-cover-loading" role="status"><text>正在生成候选封面</text></view>
+       <view wx:if="{{videoBlocks.length && context.video_cover_frames && !serverReadOnly}}" class="video-inline-cover">
+        <view class="video-inline-cover-head">
+         <text>截取封面</text>
+         <button class="text-action" bindtap="chooseVideoCoverImage" disabled="{{busy}}">从素材库选图</button>
+        </view>
+        <view wx:if="{{videoCoverCandidates.loading}}" class="video-inline-cover-status" role="status">正在生成候选封面…</view>
+        <block wx:else>
+         <template wx:if="{{videoCoverCandidates.frames.length}}" is="video-cover-candidates" data="{{frames: videoCoverCandidates.frames, selectedPath: videoCoverPath, inline: true, busy}}" />
+         <view wx:if="{{!videoCoverCandidates || videoCoverCandidates.error}}" class="video-inline-cover-status" role="status">
+          <text wx:if="{{videoCoverCandidates.error}}">{{videoCoverCandidates.error}}</text>
+          <button class="text-action" bindtap="reloadVideoCoverCandidates" disabled="{{busy}}">{{videoCoverCandidates ? '重新生成' : '获取候选封面'}}</button>
+         </view>
+        </block>
+       </view>
        <view wx:if="{{editorVideoLoading}}" class="video-preview-status">
         <text class="video-loading" role="status">正在加载视频…</text>
        </view>
@@ -245,26 +258,20 @@
  <view class="video-cover-picker-body">
   <view class="video-cover-picker-preview">
    <image wx:if="{{videoCoverPicker.preview}}" src="{{videoCoverPicker.preview}}" mode="aspectFit" />
-   <view wx:else class="video-cover-picker-placeholder"><mini-icon name="video" size="52rpx" color="#9f9284" /><text>{{videoCoverPicker.seeking ? '正在获取画面…' : '请选择一个画面'}}</text></view>
+   <view wx:else class="video-cover-picker-placeholder"><mini-icon name="video" size="52rpx" color="#9f9284" /><text>{{videoCoverPicker.seeking ? '正在获取画面…' : '请选择封面'}}</text></view>
    <view wx:if="{{videoCoverPicker.seeking}}" class="video-cover-picker-preview-loading"><text>正在获取画面…</text></view>
   </view>
-  <view class="video-cover-picker-tabs" role="tablist">
+  <view wx:if="{{context.video_cover_frames}}" class="video-cover-picker-tabs" role="tablist">
    <button class="{{videoCoverPicker.mode === 'candidates' ? 'selected' : ''}}" bindtap="showVideoCoverCandidates" role="tab" aria-selected="{{videoCoverPicker.mode === 'candidates'}}">推荐画面</button>
    <button class="{{videoCoverPicker.mode === 'manual' ? 'selected' : ''}}" bindtap="showManualVideoCover" role="tab" aria-selected="{{videoCoverPicker.mode === 'manual'}}">手动选帧</button>
   </view>
-  <block wx:if="{{videoCoverPicker.mode === 'candidates'}}">
+  <block wx:if="{{context.video_cover_frames && videoCoverPicker.mode === 'candidates'}}">
    <view wx:if="{{videoCoverPicker.loading}}" class="video-cover-picker-status" role="status"><text>正在生成候选画面…</text></view>
    <view wx:elif="{{videoCoverPicker.error}}" class="video-cover-picker-error" role="alert"><text>{{videoCoverPicker.error}}</text><button class="text-action" bindtap="retryVideoCoverFrames">重新生成</button></view>
-   <view wx:elif="{{videoCoverPicker.frames.length}}" class="video-cover-candidate-grid" role="list">
-    <button wx:for="{{videoCoverPicker.frames}}" wx:key="time" class="video-cover-candidate {{videoCoverPicker.selected && videoCoverPicker.selected.path === item.path ? 'selected' : ''}}" data-time="{{item.time}}" bindtap="selectVideoCoverFrame" role="listitem" aria-label="选择 {{item.label}} 的画面">
-     <image src="{{item.path}}" mode="aspectFill" />
-     <text class="video-cover-candidate-time">{{item.label}}</text>
-     <text wx:if="{{item.recommended}}" class="video-cover-candidate-mark">推荐</text>
-    </button>
-   </view>
+   <template wx:elif="{{videoCoverPicker.frames.length}}" is="video-cover-candidates" data="{{frames: videoCoverPicker.frames, selectedPath: videoCoverPicker.selected.path, inline: false, busy}}" />
    <view wx:else class="video-cover-picker-status"><text>暂时没有可用画面</text><button class="text-action" bindtap="retryVideoCoverFrames">重新生成</button></view>
   </block>
-  <block wx:else>
+  <block wx:elif="{{context.video_cover_frames}}">
    <view class="video-cover-manual-copy"><text>拖动时间轴，选择视频中的任意画面</text><text>{{videoCoverPicker.positionLabel}}</text></view>
    <slider class="video-cover-picker-slider" min="0" max="{{videoCoverPicker.duration > 1 ? videoCoverPicker.duration - 1 : videoCoverPicker.duration}}" value="{{videoCoverPicker.position}}" step="{{videoCoverPicker.duration < 100 ? 1 : 100}}" bindchange="seekVideoCoverFrame" disabled="{{videoCoverPicker.seeking || !videoCoverPicker.duration}}" activeColor="#a87943" backgroundColor="#e8e1d8" aria-label="视频封面时间轴" />
    <view class="video-cover-picker-time"><text>0:00</text><text>结束</text></view>
@@ -272,10 +279,26 @@
   <view wx:if="{{videoCoverPicker.error && videoCoverPicker.mode === 'manual'}}" class="video-cover-picker-error" role="alert"><text>{{videoCoverPicker.error}}</text><button class="text-action" bindtap="retryVideoCoverFrames">重试</button></view>
  </view>
  <view class="video-cover-picker-actions">
+  <button class="video-cover-picker-library" bindtap="chooseVideoCoverFromAlbum" disabled="{{busy}}">从手机相册选图</button>
   <button class="video-cover-picker-library" bindtap="chooseVideoCoverImage" disabled="{{videoCoverPicker.seeking}}">从素材库选图</button>
-  <button class="primary video-cover-picker-confirm" bindtap="confirmVideoCoverFrame" loading="{{videoCoverPicker.seeking}}" disabled="{{!videoCoverPicker.canConfirm || videoCoverPicker.seeking}}">使用此帧</button>
+  <button wx:if="{{context.video_cover_frames}}" class="primary video-cover-picker-confirm" bindtap="confirmVideoCoverFrame" loading="{{videoCoverPicker.seeking}}" disabled="{{!videoCoverPicker.canConfirm || videoCoverPicker.seeking}}">使用此帧</button>
  </view>
 </view>
+
+<template name="video-cover-candidates">
+ <view class="video-cover-candidate-grid" aria-label="视频候选封面">
+  <button wx:for="{{frames}}" wx:key="time" class="video-cover-candidate {{selectedPath === item.path ? 'selected' : ''}}"
+   data-time="{{item.time}}" data-path="{{item.path}}" data-inline="{{inline}}" bindtap="selectVideoCoverFrame" disabled="{{busy}}"
+   aria-label="{{item.loadFailed ? '重新加载' : selectedPath === item.path ? '已选' : '选择'}} {{item.label}} 的画面">
+   <view class="video-cover-candidate-photo">
+    <text wx:if="{{item.loadFailed}}" class="video-cover-candidate-retry">重试</text>
+    <image wx:else src="{{item.path}}" mode="aspectFit" data-path="{{item.path}}" binderror="reportVideoCoverImageError" />
+    <text wx:if="{{selectedPath === item.path}}" class="video-cover-candidate-check" aria-hidden="true">✓</text>
+   </view>
+   <text class="video-cover-candidate-time">{{item.label}}</text>
+  </button>
+ </view>
+</template>
 
 <template name="editor-management-actions">
  <button wx:if="{{id && version > 0 && status !== 'revoked'}}" class="danger" bindtap="revoke" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">撤回发布</button>
@@ -334,22 +357,25 @@
 
   <block wx:elif="{{view.kind === 'video'}}">
    <view class="content-video content-video-{{view.videoLayout}}">
-    <view class="presentation-video-brand"><text class="presentation-video-brand-mark">甲</text><text>甲第灵光</text><text class="presentation-video-brand-type">{{view.videoLayout === 'douyin' ? '沉浸视频' : '视频号作品'}}</text></view>
+    <view wx:if="{{!readerStage}}" class="presentation-video-brand"><text class="presentation-video-brand-mark">甲</text><text>甲第灵光</text><text class="presentation-video-brand-type">{{view.videoLayout === 'douyin' ? '沉浸视频' : '视频号作品'}}</text></view>
+    <image wx:if="{{readerStage && view.poster && (view.landscape || compact)}}" class="stage-backdrop" src="{{view.poster}}" mode="aspectFill" aria-hidden="{{true}}" />
     <view wx:if="{{view.media[0]}}" class="presentation-media presentation-video-shell" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px">
      <view wx:if="{{(view.poster || view.media[0].playback_source && !view.media[0].url) && !videoStarted[view.media[0].playerKey]}}" class="presentation-video-poster" data-dom-id="{{view.media[0].domId}}" data-player-key="{{view.media[0].playerKey}}" bindtap="playContentVideo">
-      <image wx:if="{{view.poster}}" src="{{view.poster}}" mode="aspectFill" />
+      <image wx:if="{{readerStage && (view.landscape || compact) && view.poster}}" class="stage-poster" src="{{view.poster}}" mode="aspectFit" style="{{compact ? '' : 'height:' + view.media[0].height + 'px'}}" />
+      <image wx:elif="{{view.poster}}" src="{{view.poster}}" mode="aspectFill" />
       <text class="presentation-video-play" aria-label="{{videoLoading && videoLoading[view.media[0].playerKey] ? '视频加载中' : '播放视频'}}">{{videoLoading && videoLoading[view.media[0].playerKey] ? (view.teamVideoProgress && view.teamVideoProgress[view.media[0].playerKey] || '…') : '▶'}}</text>
      </view>
      <article-video-player wx:else id="{{view.media[0].domId}}" class="presentation-video"
       asset="{{view.media[0]}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}"
-      tap-to-toggle="{{true}}" show-mute-button="{{view.immersiveVideo}}" object-fit="{{view.media[0].fitMode || 'contain'}}"
+      note-stage="{{!!readerStage}}" note-compact="{{!!compact}}" note-landscape="{{!!view.landscape}}" note-landscape-height="{{view.media[0].height}}"
+      tap-to-toggle="{{true}}" show-mute-button="{{readerStage || view.immersiveVideo}}" object-fit="{{compact ? 'contain' : view.media[0].fitMode || 'contain'}}"
       data-source="{{view.media[0].url}}" data-media-id="{{view.media[0].media_id}}" data-player-key="{{view.media[0].playerKey}}" data-error-key="{{view.media[0].errorKey}}" data-tracking="{{tracking}}"
       bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState"
       bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen"
      />
     </view>
     <view wx:if="{{view.media[0] && mediaErrors[view.media[0].errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[view.media[0].errorKey]}}</text><button data-media-id="{{view.media[0].media_id}}" data-error-key="{{view.media[0].errorKey}}" bindtap="retryMedia">重新加载</button></view>
-    <view class="presentation-note-copy presentation-video-copy">
+    <view wx:if="{{!readerStage}}" class="presentation-note-copy presentation-video-copy">
      <view wx:if="{{view.title}}" class="presentation-title" selectable="{{true}}">{{view.title}}</view>
      <text wx:if="{{view.bodyText}}" class="presentation-body {{view.descriptionExpanded ? 'is-expanded' : ''}}" selectable="{{true}}">{{view.bodyText}}</text>
      <button wx:if="{{view.bodyExpandable}}" class="presentation-copy-toggle" bindtap="toggleContentDescription">{{view.descriptionExpanded ? '收起' : '展开全文'}}</button>
@@ -361,7 +387,14 @@
   <view wx:if="{{view.kind === 'gallery'}}" class="presentation-note-copy">
    <view wx:if="{{view.title}}" class="presentation-title" selectable="{{true}}">{{view.title}}</view>
    <text wx:if="{{view.bodyText}}" class="presentation-body" selectable="{{true}}">{{view.bodyText}}</text>
-   <view wx:if="{{view.sourceNote || view.publishedAt}}" class="presentation-meta"><text>{{view.sourceNote}}</text><text>{{view.publishedAt}}</text></view>
+   <view wx:if="{{readerGallery && view.topics.length}}" class="note-topics">
+    <text wx:for="{{view.topics}}" wx:key="*this" selectable="{{true}}">{{item}}</text>
+   </view>
+   <view wx:if="{{view.sourceNote || view.publishedAt || readerActions}}" class="presentation-meta">
+    <text wx:if="{{view.publishedAt}}">{{view.publishedAt}}</text>
+    <text wx:if="{{view.sourceNote}}">{{view.sourceNote}}</text>
+    <button wx:if="{{readerActions}}" class="note-more" bindtap="openNoteMore" aria-label="更多操作"><mini-icon name="more" size="40rpx" /></button>
+   </view>
   </view>
 
   <block wx:if="{{view.kind === 'article'}}">

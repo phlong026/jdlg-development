@@ -43,23 +43,20 @@ function reader(options = {}) {
   return { page, calls, account, navigation };
 }
 
-test('video footer offers reactions and keeps copy and more in secondary actions', () => {
+test('video header owns follow, the footer owns comments and reactions, and more keeps sharing and copy', () => {
   const wxml = fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.wxml'), 'utf8');
-  assert.doesNotMatch(wxml, /video-copy-action|复制视频转发文案/);
-  const start = wxml.indexOf('class="reader-actions video-reader-actions"');
-  const end = wxml.indexOf('class="note-interaction-dock"', start);
-  const footer = wxml.slice(start, end);
-  assert.ok(start >= 0, 'video footer missing');
-  for (const handler of ['toggleVideoAuthorFollow', 'toggleNoteLike', 'toggleNoteFavorite', 'scrollToNoteComments']) {
+  const footer = wxml.split('class="note-interaction-dock"')[1].split('</view>')[0];
+  for (const handler of ['openNoteInput', 'toggleNoteLike', 'toggleNoteFavorite', 'scrollToNoteComments']) {
     assert.ok(footer.includes(handler), handler);
   }
-  assert.match(footer, /open-type="share"/);
-  assert.match(wxml, /class="video-secondary-actions"[^>]*>[\s\S]*bindtap="copyVideoCopy"[\s\S]*bindtap="openNoteMore"/);
-  assert.match(wxml, /class="note-interaction-dock"/);
+  assert.doesNotMatch(footer, /toggleVideoAuthorFollow|copyVideoCopy/);
+  assert.ok(wxml.split('class="note-top"')[1].split('<navigation-bar')[0].includes('toggleVideoAuthorFollow'));
+  const menu = wxml.split('<template name="reader-note-menu">')[1].split('</template>')[0];
+  assert.match(menu, /class="note-menu-item" open-type="share"/);
+  assert.match(menu, /bindtap="copyVideoCopy"/);
+  assert.match(menu, /bindtap="requestReaderConsultation"/);
   assert.match(wxml, /bindtap="openNoteMore"/);
-  assert.match(wxml, /class="note-menu-item" open-type="share"/);
   assert.doesNotMatch(wxml, /class="poster-action"/);
-
 });
 
 test('published article and video menus explain the native Moments action', () => {

@@ -94,3 +94,7 @@
 .uni-nav--studio .uni-nav-back { margin-left:24rpx; background:transparent; box-shadow:none; }
 .uni-nav--studio .uni-nav-chevron { width:18rpx; height:18rpx; border-color:#30251c; border-width:4rpx; }
 .uni-nav--studio .uni-nav-title-main { font-size:34rpx; }
+
+.uni-nav--note .uni-nav-back { margin-left: 12rpx; background: transparent; box-shadow: none; }
+.uni-nav--note .uni-nav-chevron { width: 20rpx; height: 20rpx; border-color: #191a19; border-width: 3rpx; }
+.uni-nav--note .uni-nav-title-main { font-size: 32rpx; }

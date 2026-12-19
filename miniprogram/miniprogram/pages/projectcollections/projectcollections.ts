@@ -75,7 +75,7 @@ const initial = () => ({
   collectionTab: 'mine', discoverItems: [], discoverCursor: '', discoverLoaded: false, discoverLoading: false,
   discoverOrganizationID: '', discoverMembers: [], discoverMemberChoices: allDiscoverMembers(), discoverMemberID: '', discoverMemberName: '全部成员', discoverMemberSelectorName: '全部成员',
   discoverMemberCursor: '', discoverMemberPickerOpen: false, discoverFiltersOpen: false, discoverMembersLoading: false, discoverMembersError: '',
-  discoverError: '', discoverCopyError: '', copyingCollectionID: '', copyOwnerIndex: 0,
+  discoverError: '', discoverCopyError: '', copyingCollectionID: '', copyOwnerIndex: 0, copyRefreshNeeded: false,
   quickCreateOpen: false, quickTitle: '', quickParentID: '', quickParentTitle: '', quickBusy: false,
   tagManagerOpen: false, dragID: '', dragTarget: '', dragMode: '', dragTitle: '', dragY: 0, dragCanRoot: false, dragWrite: false,
   managementScopes: [], managementScopeIndex: 0, managementPublishTarget: null,
@@ -431,9 +431,9 @@ Page({
     this.hydrateItems('selectedItems', this.data.selectedItems);
   },
   async loadHome(epoch) {
-    const quiet = this.loaded === true;
+    const quiet = this.loaded === true && !this.data.copyRefreshNeeded;
     const operation = this._editorOperation || 0;
-    this.setData({ loading: !quiet, loginRequired: false, denied: false, error: '', notice: '' });
+    this.setData({ loading: !quiet, loginRequired: false, denied: false, error: '', notice: this.data.copyRefreshNeeded ? this.data.notice : '' });
     try {
       const context = await api.workbenchContext();
       if (!this.currentRequest(epoch)) return;
@@ -457,6 +457,7 @@ Page({
         if (!this.currentRequest(epoch)) return;
       }
       const collections = this.folderSummaries(page.items || []);
+      if (this.data.copyRefreshNeeded) this.setData({ copyRefreshNeeded: false, notice: '' });
       let pendingItem = this.data.pendingItem;
       if (pendingItem && !owners.includes(pendingItem.owner_id)) pendingItem = null;
       if (this.requestedDocumentID) {
@@ -769,12 +770,16 @@ Page({
       attempts.delete(attempt);
       this._copyRequest = null;
       this._discoverRequest = null;
+      const hasChildren = Number(copied.child_count) > 0;
+      this.setData({ collectionTab: 'mine', discoverFiltersOpen: false, discoverLoading: false, copyingCollectionID: '',
+        loading: hasChildren, error: '', notice: '已复制为草稿' });
+      if (hasChildren) return this.openCopiedTree(copied, epoch);
       const collections = [collectionSummary(copied), ...this.data.collections.filter(item => item.collection_id !== copied.collection_id)];
-      this.setData({ collections, collectionTab: 'mine', discoverFiltersOpen: false, discoverLoading: false, copyingCollectionID: '' });
+      this.setData({ collections });
       this.rebuildCollectionTree();
       await this.openEditorByID(copied.collection_id, epoch);
       if (this.currentRequest(epoch) && this.data.current?.collection_id === copied.collection_id) {
-        const count = (copied.items || []).length;
+        const count = archivedCount(copied);
         this.setData({ notice: count ? '已复制为草稿，仅包含可转存的作品' : '已复制为空合集草稿，没有可转存的作品' });
       }
     } catch (error) {
@@ -784,6 +789,36 @@ Page({
         this._copyRequest = null;
         this.setData({ copyingCollectionID: '' });
       }
+    }
+  },
+  async openCopiedTree(copied, epoch) {
+    // The copy reply contains only the root's direct works. Read the directory and aggregate
+    // detail before opening it, so an empty root never hides populated subcollections.
+    const id = copied.collection_id;
+    try {
+      const [page, detail] = await Promise.all([this.listAllCollections(), api.getCollection(id)]);
+      if (!this.currentRequest(epoch)) return;
+      const folders = page.items || [];
+      const hierarchy = collectionHierarchy(folders);
+      if (detail.collection_id !== id || detail.owner_id !== copied.owner_id || !hierarchy.paths.has(id)
+        || (hierarchy.children.get(id) || []).length < copied.child_count) throw new Error('副本目录尚未加载完整');
+      const expanded = new Set(this.data.expandedCollectionIDs);
+      for (const [folderID, path] of hierarchy.paths) {
+        if (path[0].collection_id === id && hierarchy.children.has(folderID)) expanded.add(folderID);
+      }
+      this._detailTrail = [];
+      this.setData({ collections: this.folderSummaries(folders), nextCursor: '', loading: false,
+        expandedCollectionIDs: Array.from(expanded), collectionSearch: '', withdrawnOnly: false,
+        notice: archivedCount(copied) ? '已复制为草稿，保留原分类和可转存作品' : '已复制并保留分类，没有可转存的作品' });
+      this.rebuildCollectionTree();
+      return this.openManagement({ currentTarget: { dataset: { id } } }, detail);
+    } catch (error) {
+      if (!this.currentRequest(epoch)) return;
+      if (this.authorizationFailure(error)) {
+        wx.showToast({ title: '已复制为草稿，请恢复权限后查看', icon: 'none' });
+        return;
+      }
+      this.setData({ loading: false, copyRefreshNeeded: true, notice: '已复制为草稿，请刷新合集查看分类', error: error.message || '分类加载失败' });
     }
   },
   openTeamCollection(event) {
@@ -2353,7 +2388,7 @@ Page({
     if (this.drag || this.dragWrite) return;
     wx.redirectTo({ url: '/pages/nativereferences/nativereferences', fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) });
   },
-  retry() { this.onShow(); },
+  retry() { return this.onShow(); },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
 });
 export {};

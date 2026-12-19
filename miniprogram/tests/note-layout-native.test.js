@@ -9,13 +9,19 @@ test('current reader WXML compiles note actions without bypassing the access gat
  base.presentationView.author={displayName:'设计师小林',avatar:''};
  base.presentationView.publishedAt='2026-11-09 13:25';
  const output=JSON.stringify(render(base));
- assert.match(output,/note-toolbar/);assert.match(output,/完整正文/);assert.match(output,/note-interaction-dock/);assert.match(output,/note-comments/);
+ assert.match(output,/note-top/);assert.match(output,/完整正文/);assert.match(output,/note-interaction-dock/);assert.match(output,/note-comments/);
  assert.equal((output.match(/设计师小林/g)||[]).length,1);
  assert.ok(output.indexOf('presentation-gallery') < output.indexOf('完整正文'));
- assert.ok(output.indexOf('完整正文') < output.indexOf('设计师小林'));
+ assert.ok(output.indexOf('设计师小林') < output.indexOf('presentation-gallery'));
  assert.ok(output.indexOf('完整正文') < output.indexOf('openNoteMore'));
  assert.match(output,/2026-11-09 13:25/);
  assert.doesNotMatch(output,/分享笔记|还没有评论，来说说你的想法/);
+ const shared=JSON.stringify(render({...base,content:{...base.content,requires_login:true}}));
+ assert.doesNotMatch(shared,/笔记详情/);
+ assert.equal((shared.match(/设计师小林/g)||[]).length,1);
+ assert.ok(shared.indexOf('设计师小林') < shared.indexOf('presentation-gallery'));
+ assert.ok(shared.indexOf('设计师小林') < shared.indexOf('完整正文'));
+ assert.ok(shared.indexOf('完整正文') < shared.indexOf('openNoteMore'));
  const menu=JSON.stringify(render({...base,noteMenuOpen:true,noteMenu:[{key:'edit',label:'编辑笔记'},{key:'delete',label:'删除笔记'}]}));
  assert.match(menu,/编辑笔记/);assert.match(menu,/删除笔记/);
  assert.match(menu,/分享给好友/);
@@ -25,14 +31,17 @@ test('current reader WXML compiles note actions without bypassing the access gat
   assert.doesNotMatch(preview,/管理预览|不计入客户浏览|management-preview-badge|note-comments|video-reader-actions/);
   const workbench=JSON.stringify(render({
    ...base,workbenchPreview:true,trackedFriendReady:true,presentationView:{...base.presentationView,kind,blocks:kind==='article' ? [{kind:'paragraph',text:'完整正文'}] : []},
-   noteMenuOpen:true,commentComposerOpen:kind!=='video'
+   noteMenuOpen:true,commentComposerOpen:true
   }));
-  for(const control of ['设计师小林','openType":"share','toggleNoteLike','toggleNoteFavorite','setCommentText','submitNoteComment','note-comments']) {
+  for(const control of ['设计师小林','openType":"share','toggleNoteLike','toggleNoteFavorite','setCommentText','submitNoteComment','scrollToNoteComments']) {
    assert.ok(workbench.includes(control),kind+' '+control);
   }
   assert.doesNotMatch(workbench,/管理预览|不计入客户浏览|management-preview-badge/);
-  assert.ok(workbench.indexOf('完整正文') < workbench.indexOf('设计师小林'), kind+' author appears below body');
-  assert.ok(workbench.indexOf('完整正文') < workbench.indexOf('openNoteMore'), kind+' more appears below body');
+  assert.match(workbench, /openNoteMore/);
+  assert.match(workbench, /完整正文/);
+  assert.equal(workbench.indexOf('完整正文') < workbench.indexOf('设计师小林'), kind === 'article', kind+' byline');
+  if(kind!=='video')assert.match(workbench,/note-comments/);
+  else assert.match(JSON.stringify(render({...base,workbenchPreview:true,presentationView:{...base.presentationView,kind},videoCommentsOpen:true})),/video-comment-sheet/);
  }
  const pending=JSON.stringify(render({...base,trackedFriendReady:false,trackedFriendPending:true,noteMenuOpen:true}));
  assert.match(pending,/retryTrackedSharing/);
@@ -52,4 +61,48 @@ test('note action CSS defines layers and every static native icon',()=>{
  const wxml=fs.readFileSync(path.join(root,'pages/contentreader/contentreader.wxml'),'utf8');
  const names=new Set([...actions.matchAll(/icon:\s*'([^']+)'/g),...wxml.matchAll(/<mini-icon[^>]+name="([^"{]+)"/g)].map(match=>match[1]));
  for(const name of names)assert.ok(iconCSS.includes('.mi-'+name+' {'),name+' icon missing');
+});
+
+test('shared notes use a plain back arrow and keep the fixed actions above the scrolling toolbar', () => {
+ const nav = path.join(root, 'components/navigation-bar/navigation-bar');
+ for (const ext of ['scss', 'wxss']) {
+  const css = fs.readFileSync(nav + '.' + ext, 'utf8');
+  assert.match(css, /\.uni-nav--note \.uni-nav-back\s*\{[^}]*background:\s*transparent/);
+ }
+ const css = fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.wxss'), 'utf8');
+ assert.match(css, /\.reader-shared \.note-toolbar\s*\{[^}]*z-index:\s*auto/);
+});
+
+test('four reference views keep a single top author and reuse the playing video when commenting',{skip:!fs.existsSync(compiler)},()=>{
+ const file='./pages/contentreader/contentreader.wxml';
+ const runtime={window:{},console};vm.createContext(runtime);
+ vm.runInContext(execFileSync(compiler,[file],{cwd:root,encoding:'utf8',timeout:10000}),runtime);
+ const render=runtime.$gwx(file);
+ const author={displayName:'庭院设计师',avatar:'wxfile://avatar'};
+ const base={__profileAccessMounted:true,contentReady:true,content:{},videoCanFollow:true,mediaErrors:{},interactionAvailable:true,commentCount:26,commentThreads:true,videoStarted:{clip:true},
+   commentRows:[{comment_id:'parent',text:'有台阶吗',author:{nickname:'山间清风'},replies:[{comment_id:'child',text:'留了缓坡',is_author:true,author:{nickname:'设计师'}},{comment_id:'later',text:'其他回复'}]}]};
+ const media=[{media_id:'view',domId:'reader-media-0',playerKey:'clip',reader_url:'wxfile://garden',url:'wxfile://clip',height:230,width:400}];
+ for(const kind of ['gallery','video']) for(const landscape of [false,true]) {
+  const view={kind,landscape,media,title:'标题原文',author,bodyText:'设计说明',galleryIndex:0,topics:['#庭院'],poster:'wxfile://cover',immersiveVideo:true};
+  const show=(extras={})=>JSON.stringify(render({...base,presentationView:view,...extras}));
+  const body=show();
+  assert.equal(body.split('庭院设计师').length,2);
+  assert.ok(body.indexOf('庭院设计师')<body.indexOf(kind==='gallery'?'presentation-gallery':'presentation-video-shell'));
+  for(const action of ['toggleVideoAuthorFollow','toggleNoteLike','toggleNoteFavorite','scrollToNoteComments','openNoteMore']) assert.ok(body.includes(action),action);
+  if(kind==='gallery'){
+   for(const label of ['#庭院','有台阶吗','留了缓坡','toggleCommentLike','replyToComment','toggleCommentReplies'])assert.ok(body.includes(label),label);
+   assert.doesNotMatch(body,/其他回复|video-comment-sheet/);
+  }else{
+   assert.match(body,/"noteStage":true/);
+   assert.equal(body.includes('"noteLandscape":true'),landscape);
+   assert.equal(body.includes('stage-caption-wide'),landscape,'横屏视频单独为两行简介预留空间');
+   assert.doesNotMatch(body,/有台阶吗|video-comment-sheet/);
+   const sheet=show({videoCommentsOpen:true});
+   assert.ok(sheet.includes('庭院设计师'));
+   for(const label of ['有台阶吗','留了缓坡','video-comment-sheet','closeVideoComments','"noteCompact":true','reader-media-0'])assert.ok(sheet.includes(label),label);
+   assert.equal(sheet.split('"tag":"wx-article-video-player"').length,2);
+   assert.doesNotMatch(sheet,/标题原文|设计说明|toggleNoteFavorite/);
+  }
+  assert.doesNotMatch(show({__profileAccessMounted:false}),/庭院设计师|设计说明/);
+ }
 });

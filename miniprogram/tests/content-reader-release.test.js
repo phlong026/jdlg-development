@@ -86,18 +86,22 @@ test('team graphic and video notes render the same native comment and action con
   const runtime = { window: {}, console }; vm.createContext(runtime); vm.runInContext(source, runtime);
   const render = runtime.$gwx(file);
   for (const kind of ['gallery','video']) {
-    const output=JSON.stringify(render({
+    const state={
       __profileAccessMounted:true, contentReady:true, teamReader:true, managementPreview:true,
       content:{title:'团队笔记'}, presentationView:{kind,media:[]}, trackedFriendReady:true,
       interactionAvailable:true, likeCount:3, favoriteCount:2, commentCount:1, commentComposerOpen:kind==='gallery',
       comments:[{comment_id:'note-comment',text:'团队评论文字',author:{nickname:'同事'}}],
-    }));
-    assert.match(output,kind==='gallery'?/note-interaction-dock/:/video-dock-actions/);
-    assert.match(output,/团队评论文字/);
+    };
+    const output=JSON.stringify(render(state));
+    assert.match(output,/note-interaction-dock/);
     assert.match(output,/toggleNoteLike/);
     assert.match(output,/toggleNoteFavorite/);
-    assert.match(output,/submitNoteComment/);
     assert.match(output,/"openType":"share"/);
+    const comments=JSON.stringify(render({...state,videoCommentsOpen:kind==='video',commentComposerOpen:true}));
+    assert.match(comments,/团队评论文字/);
+    assert.match(comments,/submitNoteComment/);
+    assert.match(comments,/评论仅对有权阅读这篇团队笔记的成员可见/);
+    assert.doesNotMatch(comments,/评论将随当前笔记版本公开展示|咨询平台顾问/);
     assert.doesNotMatch(output,/评论将随当前笔记版本公开展示|咨询平台顾问/);
   }
 });

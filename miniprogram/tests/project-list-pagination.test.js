@@ -273,7 +273,11 @@ for (const started of [false, true]) {
     } });
     await page.onShow(); page.setProjectKeyword({ detail: { value: '查询' } });
     const pending = started ? page.searchProjects() : null;
-    page.openProjectCreation(); assert.equal(page.data.pageView, 'create');
+    page.openProjectCreation();
+    assert.equal(page.data.pageView, 'list');
+    assert.equal(page.data.noteCreateSheetOpen, true);
+    await page.createNoteWithKind({ currentTarget: { dataset: { kind: 'gallery' } } });
+    assert.equal(page.data.pageView, 'editor');
     if (started) { finish({ items: [{ project_id: 'old', name: '查询旧结果' }], total_count: 99 }); await pending; }
     await page.handleBack(); await tick();
     assert.equal(page.data.pageView, 'list'); assert.equal(page.data.projectListLoading, false);

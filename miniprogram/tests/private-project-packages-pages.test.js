@@ -169,6 +169,8 @@ test('opening a visible directory records only the directory, opening a version 
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(views.map(row => row.slice(0, 2)), [['package-token', ''], ['package-token', 'v2']]);
   assert.notEqual(views[0][2], views[1][2]);
+  assert.deepEqual(views.map(row => row[3]), [102, 102]);
+  assert.ok(views.every(row => Number.isFinite(Date.parse(row[4]))));
   page.handleBack();
   await page.openVersion({ currentTarget: { dataset: { id: 'v1' } } });
   page.onHide();
@@ -1005,4 +1007,30 @@ test('a queued gallery slide is still in the viewport before a freed download sl
   swipe(2);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['image-01', 'image-04', 'image-03']);
+});
+
+test('目录重新验证后补报断网前显示的资料包版本，保留原时间与编号', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const views = [], directory = { delivery: { delivery_id: 'delivery-3', sharer_id: 201 }, items: [{ version_id: 'v3' }] };
+  const page = pageHarness('projectpackageview', {
+    getSharedProjectPackage: async () => directory,
+    getSharedProjectPackageVersion: async (_token, id) => ({ package: directory, version: { version_id: id, body: '第三版', media: [] } }),
+    viewSharedProjectPackage: async (...args) => {
+      views.push(args);
+      if (views.length === 2) throw new Error('offline');
+    },
+  }, { getStorageSync: key => key === 'userInfo' ? { id: 102 } : 'session-token' });
+  page.onLoad({ pps: 'package-token' });
+  page.__privateNoteIdentity = { shareToken: 'package-token', token: 'session-token', userID: 102 };
+  await page.onShow();
+  await page.openVersion({ currentTarget: { dataset: { id: 'v3' } } });
+  await new Promise(setImmediate);
+  page.onHide();
+  assert.equal(page.data.versionView, null);
+  await page.onShow();
+  assert.equal(page.data.pageView, 'directory');
+  t.mock.timers.tick(1000);
+  await new Promise(setImmediate);
+  assert.deepEqual(views.map(row => row[1]), ['', 'v3', 'v3']);
+  assert.deepEqual(views[2], views[1]);
 });

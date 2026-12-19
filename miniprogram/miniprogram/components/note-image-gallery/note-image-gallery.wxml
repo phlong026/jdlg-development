@@ -21,16 +21,22 @@
         <block wx:if="{{index === itemIndex}}">
           <block wx:if="{{image.src}}">
             <movable-area class="note-gallery__zoom" scale-area="{{true}}"
-              data-generation="{{generation}}" data-index="{{itemIndex}}" data-zoomed="{{zoomed}}"
+              data-generation="{{generation}}" data-index="{{itemIndex}}" data-mount="{{imageMount}}" data-zoomed="{{zoomed}}"
               bindtouchmove="{{gesture.routeTouchMove}}" bindtouchstart="onGalleryTouchStart"
               bindtouchend="onZoomTouchEnd" bindtouchcancel="onZoomTouchEnd">
               <movable-view class="note-gallery__zoom-view" direction="{{zoomed ? 'all' : 'none'}}" scale="{{true}}"
                 scale-min="1" scale-max="4" scale-value="{{zoomScale}}"
-                data-generation="{{generation}}" data-index="{{itemIndex}}" bindscale="onScale">
-                <image id="note-gallery-current-image" data-id="{{image.id}}" data-src="{{image.src}}"
-                  data-generation="{{generation}}" data-index="{{itemIndex}}"
-                  class="note-gallery__image" src="{{image.src}}" mode="aspectFit"
+                data-generation="{{generation}}" data-index="{{itemIndex}}" data-mount="{{imageMount}}" bindscale="onScale">
+                <image wx:if="{{image.preview}}" id="note-gallery-current-image" data-id="{{image.id}}" data-src="{{image.preview}}"
+                  data-generation="{{generation}}" data-index="{{itemIndex}}" data-mount="{{imageMount}}" aria-hidden="{{originalReady}}"
+                  class="note-gallery__image" src="{{image.preview}}" mode="aspectFit"
                   bindtap="onImageTap" binderror="onImageError" aria-label="第{{itemIndex + 1}}张图片" />
+                <image wx:if="{{image.src !== image.preview}}" id="{{image.preview ? 'note-gallery-original-image' : 'note-gallery-current-image'}}"
+                  data-id="{{image.id}}" data-src="{{image.src}}" data-generation="{{generation}}" data-index="{{itemIndex}}"
+                  data-mount="{{imageMount}}" aria-hidden="{{!originalReady && !!image.preview}}"
+                  class="note-gallery__image note-gallery__original" src="{{image.src}}" mode="aspectFit"
+                  style="opacity: {{originalReady || !image.preview ? 1 : 0}}"
+                  bindload="onOriginalLoad" bindtap="onImageTap" binderror="onImageError" aria-label="第{{itemIndex + 1}}张图片" />
               </movable-view>
             </movable-area>
           </block>
@@ -50,7 +56,7 @@
 
     <view class="note-gallery__footer">
       <text wx:if="{{images[index].error && images[index].src}}" class="note-gallery__error">{{images[index].error}}</text>
-      <text wx:elif="{{images[index].status === 'loading' && images[index].src}}" class="note-gallery__hint">
+      <text wx:elif="{{images[index].src && (images[index].status === 'loading' || (images[index].src !== images[index].preview && !originalReady))}}" class="note-gallery__hint">
         {{images[index].variant === 'original' ? '正在加载原图…' : '正在加载图片…'}}
       </text>
       <button wx:if="{{images[index].error}}" class="note-gallery__action" bindtap="retry">重试</button>

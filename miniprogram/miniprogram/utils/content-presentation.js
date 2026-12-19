@@ -151,6 +151,15 @@ function articleBlocks(content, media, document, frameWidth, windowHeight, prefi
   return blocks;
 }
 
+function publishedLabel(value, relative) {
+  const stamp = formatNoteTime(value);
+  if (!relative || stamp.length !== 16) return stamp;
+  const day = new Date();
+  if (stamp.slice(0, 10) === formatNoteTime(day).slice(0, 10)) return '今天 ' + stamp.slice(11);
+  day.setDate(day.getDate() - 1);
+  return stamp.slice(0, 10) === formatNoteTime(day).slice(0, 10) ? '昨天 ' + stamp.slice(11) : stamp;
+}
+
 function buildContentPresentation(content, media, windowInfo, options = {}) {
   const safeContent = content || {};
   const document = articleDocument(safeContent);
@@ -203,8 +212,16 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
   const galleryDots = kind === 'gallery' && viewMedia.length > 1
     ? viewMedia.slice(firstDot, firstDot + 7).map((_, index) => firstDot + index)
     : [];
+  // 首图决定整组轮播高度。横幅稿的画面为 852 × 658，不随翻页或单张说明变化。
+  const first = viewMedia[0];
+  const readerGallery = kind === 'gallery' && fullWidth && prefix === 'reader';
+  const galleryRatio = readerGallery && first && first.intrinsicWidth > first.intrinsicHeight ? 658 / 852 : 1.12;
+  const topics = readerGallery && Array.isArray(safeContent.tags)
+    ? [...new Set(safeContent.tags.filter(tag => typeof tag === 'string').map(tag => tag.trim())
+      .filter(tag => tag && tag !== '#').map(tag => tag.startsWith('#') ? tag : '#' + tag))]
+    : [];
   const galleryHeight = kind === 'gallery' && viewMedia.length
-    ? Math.max(1, Math.min(Math.round(frameWidth * 1.12), Math.round(windowHeight * 0.62)))
+    ? Math.max(1, Math.min(Math.round(frameWidth * galleryRatio), Math.round(windowHeight * 0.62)))
     : 0;
   const sourceNote = String(safeContent.source_note || '').trim();
   return {
@@ -213,9 +230,11 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
     author: contentAuthor(safeContent),
     // Import guidance belongs to the editor, not the published attribution.
     sourceNote: sourceNote === '链接导入的可编辑草稿，请在发布前核对正文、排版和媒体。' ? '' : sourceNote,
-    publishedAt: formatNoteTime(safeContent.published_at),
+    publishedAt: publishedLabel(safeContent.published_at, readerGallery || immersiveVideo),
     bodyText,
-    bodyExpandable: kind === 'video' && bodyText.length > 110,
+    topics,
+    landscape: kind === 'video' && !!first && first.intrinsicWidth >= first.intrinsicHeight,
+    bodyExpandable: kind === 'video' && (immersiveVideo ? !!(bodyText || sourceNote || safeContent.published_at || String(safeContent.title || '').length > 16) : bodyText.length > 110),
     descriptionExpanded: options.descriptionExpanded === true,
     videoLayout,
     immersiveVideo,

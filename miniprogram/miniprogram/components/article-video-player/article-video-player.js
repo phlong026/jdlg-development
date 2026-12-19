@@ -39,7 +39,11 @@ Component({
     poster: String,
     objectFit: { type: String, value: 'contain' },
     tapToToggle: Boolean,
-    showMuteButton: Boolean
+    showMuteButton: Boolean,
+    noteStage: Boolean,
+    noteCompact: Boolean,
+    noteLandscape: Boolean,
+    noteLandscapeHeight: Number
   },
   data: {
     sources: [],

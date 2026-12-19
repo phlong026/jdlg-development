@@ -493,6 +493,112 @@ test('copy chooses a permitted destination, reuses the retry key, and edits the 
   assert.equal(navigations.at(-1), '/pages/collectionreader/collectionreader?collection_id=my-copy&collection_version=1');
 });
 
+const copiedTree = { ...copied, child_count: 1, total_count: 2 };
+const copiedFolders = [
+  copiedTree,
+  { ...copiedTree, collection_id: 'sub', parent_id: copiedTree.collection_id, title: '建筑外观' },
+  { ...copied, collection_id: 'leaf', parent_id: 'sub', title: '庭院', total_count: 1 },
+];
+const copiedDetail = { ...copiedTree, aggregate_items: ['work-1', 'work-2'].map(content_id => ({
+  content_id, content_version: 1, title: content_id, available: true, copied: true,
+})) };
+
+test('team and published copies with an empty root open the copied categories and all nested works', async () => {
+  for (const team of [true, false]) {
+    let lists = 0;
+    const source = team ? { ...published, team_shared: true } : { ...published, entry_kind: 'published_snapshot' };
+    const { page } = runtime({
+      listTeamCollections: async () => discoveryPage([source]),
+      listAllCollections: async () => ({ items: ++lists === 1 ? [] : copiedFolders }),
+      [team ? 'copyTeamCollection' : 'copyPublishedCollection']: async () => copiedTree,
+      getCollection: async id => { assert.equal(id, copiedTree.collection_id); return copiedDetail; },
+    });
+    await page.onShow();
+    await page.switchCollectionTab(tabEvent('others'));
+    await page.copyDiscoveredCollection(rowEvent(source.collection_id, source.version));
+    assert.equal(lists, 2);
+    assert.equal(page.data.collectionTab, 'mine');
+    assert.equal(page.data.managing, true);
+    assert.equal(page.data.editing, false);
+    assert.equal(page.data.managementCollection.collection_id, copiedTree.collection_id);
+    assert.deepEqual(Array.from(page.data.managementFolderRows, row => row.title), ['建筑外观']);
+    assert.deepEqual(Array.from(page.data.managementScopes.slice(2), row => row.label), ['建筑外观', '建筑外观 / 庭院']);
+    assert.deepEqual(Array.from(page.data.managementItems, row => row.content_id), ['work-1', 'work-2']);
+    assert.match(page.data.notice, /已复制.*保留.*分类/);
+    assert.doesNotMatch(page.data.notice, /空合集|没有可转存/);
+    page.goBack();
+    assert.deepEqual(Array.from(page.data.directoryRows, row => row.collection_id), ['my-copy', 'sub', 'leaf']);
+  }
+});
+
+test('a team tree with no transferable works still opens its copied categories', async () => {
+  const emptyFolders = copiedFolders.map(row => ({ ...row, total_count: 0 }));
+  const { page } = runtime({
+    listTeamCollections: async () => discoveryPage([{ ...published, team_shared: true }]),
+    listAllCollections: async () => ({ items: emptyFolders }),
+    copyTeamCollection: async () => emptyFolders[0],
+    getCollection: async () => emptyFolders[0],
+  });
+  await page.onShow();
+  await page.switchCollectionTab(tabEvent('others'));
+  await page.copyDiscoveredCollection(rowEvent(published.collection_id, published.version));
+  assert.equal(page.data.managing, true);
+  assert.deepEqual(Array.from(page.data.managementFolderRows, row => row.title), ['建筑外观']);
+  assert.equal(page.data.managementItems.length, 0);
+  assert.match(page.data.notice, /已复制.*保留.*分类.*没有可转存的作品/);
+  assert.doesNotMatch(page.data.notice, /复制失败|空合集草稿/);
+});
+
+test('copy success survives a failed directory or detail read and refreshing never posts a second copy', async () => {
+  for (const failure of ['list', 'detail', 'missing-child']) {
+    let lists = 0, copies = 0;
+    const { page } = runtime({
+      copyPublishedCollection: async () => { copies++; return copiedTree; },
+      listAllCollections: async () => {
+        if (++lists === 1) return { items: [] };
+        if (lists === 2 && failure === 'list') throw new Error('断网');
+        return { items: lists === 2 && failure === 'missing-child' ? [copiedTree] : copiedFolders };
+      },
+      getCollection: async () => { if (failure === 'detail') throw new Error('断网'); return copiedDetail; },
+    });
+    await page.onShow();
+    await page.switchCollectionTab(tabEvent('others'));
+    await page.copyDiscoveredCollection(rowEvent(published.collection_id, published.version));
+    assert.equal(page.data.collectionTab, 'mine');
+    assert.equal(page.data.copyingCollectionID, '');
+    assert.equal(page.data.loading, false);
+    assert.equal(page.data.copyRefreshNeeded, true);
+    assert.match(page.data.notice, /已复制.*刷新/);
+    assert.equal(page.data.discoverCopyError, '');
+    await page.retry();
+    assert.equal(page.data.copyRefreshNeeded, false);
+    assert.equal(page.data.collections.length, 3);
+    assert.equal(copies, 1);
+  }
+});
+
+test('a late copy directory refresh cannot leak folders into the next account', async () => {
+  const pending = deferred();
+  let lists = 0;
+  const { page, switchAccount } = runtime({
+    copyPublishedCollection: async () => copiedTree,
+    listAllCollections: async () => ++lists === 2 ? pending.promise : { items: [] },
+    getCollection: async () => copiedDetail,
+  });
+  await page.onShow();
+  await page.switchCollectionTab(tabEvent('others'));
+  const copying = page.copyDiscoveredCollection(rowEvent(published.collection_id, published.version));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(lists, 2);
+  switchAccount();
+  await page.onShow();
+  pending.resolve({ items: copiedFolders });
+  await copying;
+  assert.equal(page.data.collections.length, 0);
+  assert.equal(page.data.managing, false);
+  assert.equal(page.data.notice, '');
+});
+
 test('a copied item reads its public fixed version and an ordinary item keeps workbench preview', () => {
   const { page, navigations } = runtime();
   page.setData({ managementSourceItems: [
@@ -537,6 +643,11 @@ test('native collection page keeps the two tabs and the public preview and copy 
   assert.match(tree, /"children":\["筛选"\]/);
   assert.match(tree, /查看公开合集/);
   assert.match(tree, /复制到我的合集/);
+  assert.match(tree, /保留.*分类.*仅复制可转存的作品/);
+  const failedRead = JSON.stringify(render({ ...data, collectionTab: 'mine', copyRefreshNeeded: true, notice: '已复制为草稿，请刷新合集' }));
+  assert.match(failedRead, /已复制为草稿，请刷新合集/);
+  assert.match(failedRead, /"bindtap":"retry"/);
+  assert.doesNotMatch(failedRead, /还没有合集|重新复制/);
   assert.match(tree, /cover\/public-source/);
   const expanded = JSON.stringify(render({ ...data, discoverFiltersOpen: true }));
   assert.match(expanded, /discover-filter/);

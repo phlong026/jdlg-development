@@ -204,3 +204,105 @@
   bottom: 0;
   border-width: 0 2px 2px 0;
 }
+
+/* Only the standalone reader owns the viewport and its blurred backdrop. */
+.article-player--stage {
+  background: transparent;
+}
+
+.article-player--stage:not(.article-player--compact) .article-player__picture {
+  background: linear-gradient(transparent 60%, rgba(0,0,0,.36) 80%, rgba(0,0,0,.87));
+}
+
+.article-player--wide .article-player__video {
+  position: absolute;
+  top: 0;
+  bottom: 14%;
+  max-height: 86%;
+  margin: auto 0;
+}
+
+.article-player--wide .article-player__center {
+  top: 43%;
+}
+
+/* The spacer can shrink on short screens to keep the button above the copy. */
+.article-player__wide-prompt {
+  position: absolute;
+  top: 43%;
+  bottom: 360rpx;
+  bottom: calc(360rpx + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.article-player--stage button.article-player__watch {
+  box-sizing: border-box;
+  min-width: 190rpx;
+  font-weight: 400;
+  flex-shrink: 0;
+  gap: 14rpx;
+  margin-top: 20rpx;
+  width: 190rpx;
+  height: 58rpx;
+  border: 1px solid rgba(255, 255, 255, .26);
+  border-radius: 32rpx;
+  color: #fff;
+  background: rgba(255, 255, 255, .13);
+  font-size: 23rpx;
+  line-height: 1;
+  pointer-events: auto;
+}
+
+.article-player--stage .article-player__toolbar {
+  bottom: 110rpx;
+  bottom: calc(110rpx + env(safe-area-inset-bottom));
+  height: 88rpx;
+  padding: 0 10rpx;
+  background: transparent;
+}
+
+.article-player--stage .article-player__bar-button {
+  width: 70rpx;
+  height: 88rpx;
+}
+
+.article-player--stage .article-player__time {
+  margin: 0 6rpx;
+  font-size: 21rpx;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, .45);
+}
+
+.article-player--stage .article-player__progress {
+  margin: 0 14rpx;
+}
+
+.article-player--stage .article-player__bar-button .article-player__pause-icon {
+  width: 19rpx;
+  height: 23rpx;
+  border-width: 5rpx;
+}
+
+.article-player--stage .article-player__fullscreen-icon {
+  transform: scale(.84);
+}
+
+.article-player__volume {
+  width: 34rpx;
+  height: 34rpx;
+  background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 6 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h3l6 5ZM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14'/%3E%3C/svg%3E");
+}
+
+.article-player__volume--off {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 6 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h3l6 5ZM16 9l6 6m0-6-6 6'/%3E%3C/svg%3E");
+}
+
+.article-player--compact .article-player__toolbar {
+  bottom: 0;
+  height: 60rpx;
+  padding: 0 24rpx;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .32));
+}

@@ -6,6 +6,10 @@
     <view wx:if="{{loginRequired}}" class="state"><text class="state-title">登录后管理合集</text><button class="primary" bindtap="goLogin">去登录</button></view>
     <view wx:elif="{{denied}}" class="state"><text class="state-title">设计师工作台暂不可用</text><text>{{error || '请联系管理员重新授权。'}}</text><button class="secondary" bindtap="retry">重新检查授权</button></view>
     <view wx:elif="{{loading}}" class="state">正在加载合集…</view>
+    <view wx:elif="{{copyRefreshNeeded}}" class="state">
+      <text class="state-title">{{notice}}</text><text>{{error}}</text>
+      <button class="secondary" bindtap="retry">刷新合集</button>
+    </view>
     <view wx:elif="{{collectionTab !== 'others' && error && !editing && !quickCreateOpen && !collections.length && !ownerChoices.length}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="retry">重试</button></view>
 
     <block wx:elif="{{!editing && !managing}}">
@@ -40,7 +44,7 @@
             <text wx:else>{{ownerChoices[copyOwnerIndex].display_name}}</text>
           </view>
         </view>
-        <text wx:if="{{discoverItems.length}}" class="discover-hint">仅复制可转存的作品</text>
+        <text wx:if="{{discoverItems.length}}" class="discover-hint">保留原分类，仅复制可转存的作品</text>
         <view wx:if="{{discoverLoading && !discoverItems.length}}" class="state" role="status">正在加载同事合集…</view>
         <view wx:elif="{{discoverLoaded && !discoverItems.length && !discoverError}}" class="empty"><text class="empty-title">{{discoverMemberID ? '该成员暂无共享合集' : '本组织暂无其他成员共享的合集'}}</text></view>
         <view wx:if="{{discoverCopyError}}" class="error" role="status">{{discoverCopyError}}</view>
@@ -62,7 +66,7 @@
             <button wx:if="{{item.entry_kind === 'published_snapshot'}}" class="secondary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="openReader">查看已发版本 V{{item.version}}</button>
             <button wx:elif="{{item.isTeamCollection || item.team_shared}}" class="secondary" data-id="{{item.collection_id}}" bindtap="openTeamCollection">打开团队合集</button>
             <button wx:elif="{{item.version}}" class="secondary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="openReader">查看公开合集</button>
-            <button class="primary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="copyDiscoveredCollection" disabled="{{!!copyingCollectionID || !ownerChoices.length}}" loading="{{copyingCollectionID === item.collection_id}}" aria-label="复制到我的合集，仅复制可转存的作品">复制到我的合集</button>
+            <button class="primary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="copyDiscoveredCollection" disabled="{{!!copyingCollectionID || !ownerChoices.length}}" loading="{{copyingCollectionID === item.collection_id}}" aria-label="复制到我的合集，保留原分类，仅复制可转存的作品">复制到我的合集</button>
           </view>
         </view>
         <view wx:if="{{discoverError}}" class="error" role="status"><text>{{discoverError}}</text><button class="secondary" bindtap="retryDiscover" disabled="{{discoverLoading}}">重试</button></view>

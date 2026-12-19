@@ -16,27 +16,27 @@
 </template>
 
 <template name="note-gallery">
-  <view class="note-gallery {{viewportMedia ? (packageMedia ? 'package-media-probe' : 'reader-media-probe') : ''}}" data-gallery="{{gallery.key}}">
-    <swiper class="note-gallery-swiper" style="height:{{gallery.frameHeight}}px" current="{{positions[gallery.key] || 0}}" data-key="{{gallery.key}}" data-version-id="{{packageVersion}}" bindchange="onNoteGalleryChange" circular="{{false}}" autoplay="{{false}}">
+  <view class="note-gallery {{viewportMedia ? (packageMedia ? 'package-media-probe' : 'reader-media-probe') : ''}} {{ownerGallery ? 'owner-note-gallery' : ''}}" data-gallery="{{gallery.key}}">
+    <swiper class="note-gallery-swiper" style="{{ownerGallery ? '' : ('height:' + gallery.frameHeight + 'px')}}" current="{{positions[gallery.key] || 0}}" data-key="{{gallery.key}}" data-version-id="{{packageVersion}}" bindchange="onNoteGalleryChange" circular="{{false}}" autoplay="{{false}}">
       <swiper-item wx:for="{{gallery.items}}" wx:for-item="galleryItem" wx:key="galleryItemKey">
         <view class="note-gallery-slide">
           <template wx:if="{{packageMedia}}" is="package-note-asset" data="{{item: galleryItem, gallery: true}}" />
           <template wx:elif="{{managedMedia}}" is="managed-note-asset" data="{{item: galleryItem, gallery: true, mediaContext: mediaContext}}" />
-          <image wx:elif="{{galleryItem.local_path}}" class="note-gallery-image" src="{{galleryItem.local_path}}" mode="aspectFill" lazy-load data-id="{{galleryItem.media_id}}" data-src="{{galleryItem.local_path}}" bindtap="openImage" binderror="{{viewportMedia ? 'onSharedNoteImageError' : ''}}" />
+          <image wx:elif="{{galleryItem.local_path}}" class="note-gallery-image" src="{{galleryItem.local_path}}" mode="{{ownerGallery ? 'aspectFit' : 'aspectFill'}}" lazy-load="{{!ownerGallery}}" data-id="{{galleryItem.media_id}}" data-gallery="{{gallery.key}}" data-gallery-item="{{galleryItem.galleryItemKey}}" data-src="{{galleryItem.local_path}}" bindtap="openImage" binderror="{{viewportMedia ? 'onSharedNoteImageError' : ''}}" />
           <button wx:elif="{{viewportMedia}}" class="note-media-missing" data-id="{{galleryItem.media_id}}" bindtap="loadReaderMediaItem">{{galleryItem.preview_error ? '图片加载失败，重试' : '点击加载图片'}}</button>
           <view wx:else class="note-gallery-missing">{{galleryItem.preview_pending ? '正在加载图片…' : '图片加载失败'}}</view>
         </view>
       </swiper-item>
     </swiper>
     <view class="note-gallery-meta">
-      <view class="note-gallery-dots" aria-hidden="{{true}}">
+      <view wx:if="{{!ownerGallery}}" class="note-gallery-dots" aria-hidden="{{true}}">
         <block wx:for="{{gallery.items}}" wx:for-index="dot" wx:key="galleryItemKey">
           <view wx:if="{{gallery.items.length <= 7 || (dot >= (positions[gallery.key] || 0) - 3 && dot <= (positions[gallery.key] || 0) + 3)}}" class="note-gallery-dot {{dot === (positions[gallery.key] || 0) ? 'is-current' : ''}}" />
         </block>
       </view>
       <text class="note-gallery-count">{{(positions[gallery.key] || 0) + 1}} / {{gallery.items.length}}</text>
     </view>
-    <scroll-view wx:if="{{gallery.hasCaptions}}" scroll-y="{{true}}" class="note-gallery-caption"><text selectable="{{true}}">{{gallery.items[positions[gallery.key] || 0].caption}}</text></scroll-view>
+    <scroll-view wx:if="{{!ownerGallery && gallery.hasCaptions}}" scroll-y="{{true}}" class="note-gallery-caption"><text selectable="{{true}}">{{gallery.items[positions[gallery.key] || 0].caption}}</text></scroll-view>
   </view>
 </template>
 
@@ -64,31 +64,30 @@
         <view wx:elif="{{item.kind === 'list'}}" class="{{item.className}}" style="{{item.style}}">
           <view wx:for="{{item.items}}" wx:for-item="listItem" wx:for-index="listIndex" wx:key="listIndex" class="note-list-item"><text class="note-list-marker">{{item.ordered ? (listIndex + 1) + '.' : '•'}}</text><text selectable="{{true}}">{{listItem}}</text></view>
         </view>
-        <template wx:elif="{{item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext, viewportMedia: viewportMedia, packageMedia: packageMedia, packageVersion: packageVersion}}" />
+        <template wx:elif="{{item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext, viewportMedia: viewportMedia, packageMedia: packageMedia, packageVersion: packageVersion, ownerGallery: ownerGallery}}" />
         <view wx:elif="{{item.kind === 'image' || item.kind === 'video'}}" class="note-media {{viewportMedia ? (packageMedia ? 'package-media-probe' : 'reader-media-probe') : ''}}" data-id="{{item.media_id}}">
           <template wx:if="{{packageMedia}}" is="package-note-asset" data="{{item: item}}" />
           <template wx:elif="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
           <block wx:elif="{{item.local_path}}"><image wx:if="{{item.kind === 'image'}}" src="{{item.local_path}}" mode="widthFix" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindtap="openImage" binderror="{{viewportMedia ? 'onSharedNoteImageError' : ''}}" /><video wx:elif="{{handleVideoErrors}}" id="note-video-{{item.key}}" src="{{item.local_path}}" poster="{{item.poster || ''}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" /><video wx:else id="note-video-{{item.key}}" src="{{item.local_path}}" poster="{{item.poster || ''}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" bindloadedmetadata="onNoteVideoMetadata" /></block>
           <button wx:elif="{{viewportMedia}}" class="note-media-missing" data-id="{{item.media_id}}" bindtap="loadReaderMediaItem">{{item.preview_error ? '素材加载失败，重试' : item.kind === 'video' ? '点击加载视频' : '点击加载图片'}}</button>
           <view wx:elif="{{item.preview_pending}}" class="note-media-missing">正在加载素材…</view>
-          <button wx:elif="{{handleVideoErrors && item.kind === 'video'}}" class="note-media-missing" bindtap="retryMediaDownloads">视频播放失败，重新加载</button>
           <view wx:else class="note-media-missing">素材加载失败，可重试</view>
-          <text wx:if="{{item.caption}}" class="note-caption" selectable="{{true}}">{{item.caption}}</text>
+          <text wx:if="{{item.caption && (!ownerGallery || item.kind !== 'image')}}" class="note-caption" selectable="{{true}}">{{item.caption}}</text>
         </view>
+        <text wx:if="{{leadTitle && index === 0 && (item.kind === 'gallery' || item.kind === 'image')}}" class="reader-note-heading">{{leadTitle}}</text>
       </block>
     </block>
     <rich-text wx:elif="{{format === 'rich_text'}}" class="note-rich" nodes="{{body}}" selectable="{{true}}" />
     <text wx:else class="note-plain" selectable="{{true}}">{{body}}</text>
 
     <block wx:for="{{format === 'article_v2' ? media : ((groups && groups.length ? groups : media))}}" wx:key="key">
-      <template wx:if="{{format !== 'article_v2' && item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext, viewportMedia: viewportMedia, packageMedia: packageMedia, packageVersion: packageVersion}}" />
+      <template wx:if="{{format !== 'article_v2' && item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext, viewportMedia: viewportMedia, packageMedia: packageMedia, packageVersion: packageVersion, ownerGallery: ownerGallery}}" />
       <view wx:elif="{{format !== 'article_v2' && (item.kind === 'image' || item.kind === 'video')}}" class="note-media {{viewportMedia ? (packageMedia ? 'package-media-probe' : 'reader-media-probe') : ''}}" data-id="{{item.media_id}}">
         <template wx:if="{{packageMedia}}" is="package-note-asset" data="{{item: item}}" />
           <template wx:elif="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
         <block wx:elif="{{item.local_path}}"><image wx:if="{{item.kind === 'image'}}" src="{{item.local_path}}" mode="widthFix" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindtap="openImage" binderror="{{viewportMedia ? 'onSharedNoteImageError' : ''}}" /><video wx:elif="{{handleVideoErrors}}" id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" /><video wx:else id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" bindloadedmetadata="onNoteVideoMetadata" /></block>
         <button wx:elif="{{viewportMedia}}" class="note-media-missing" data-id="{{item.media_id}}" bindtap="loadReaderMediaItem">{{item.preview_error ? '素材加载失败，重试' : item.kind === 'video' ? '点击加载视频' : '点击加载图片'}}</button>
         <view wx:elif="{{item.preview_pending}}" class="note-media-missing">正在加载素材…</view>
-        <button wx:elif="{{handleVideoErrors && item.kind === 'video'}}" class="note-media-missing" bindtap="retryMediaDownloads">视频播放失败，重新加载</button>
         <view wx:else class="note-media-missing">素材加载失败，可重试</view>
       </view>
       <button wx:elif="{{item.kind !== 'image' && item.kind !== 'video' && allowAttachments}}" class="note-attachment" data-id="{{item.media_id}}" bindtap="openAttachment">打开{{item.title || '附件'}}</button>

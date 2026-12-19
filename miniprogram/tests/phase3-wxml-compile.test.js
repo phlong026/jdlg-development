@@ -18,8 +18,7 @@ const countRenderedMedia = (node, tag, src) => {
     + Object.values(node.children || {}).reduce((count, child) => count + countRenderedMedia(child, tag, src), 0);
 };
 function compile(file) {
-  const shared = './components/project-note-document/note-document.wxml';
-  const files = /pages\/(?:projectnotes|projectnoteview|projectpackageview)\//.test(file) ? [file, shared] : /pages\/(?:contentedit|contentreader)\//.test(file) ? [file, './components/content-presentation/content-presentation.wxml'] : [file];
+  const files = /pages\/(?:contentedit|contentreader)\//.test(file) ? [file, './components/content-presentation/content-presentation.wxml'] : [file];
   if (/pages\/contentworkbench\//.test(file)) files.push('./pages/contentworkbench/content-card.wxml');
   // 页面自己带的 .wxs（项目笔记页筛素材用的那个）要和模板一起交给编译器。
   const script = file.replace(/\.wxml$/, '.wxs');
@@ -56,6 +55,105 @@ test('project draft preview and both recipient readers render the same ordered d
   }
 });
 
+test('独立编译的固定资料包保留版本绑定、图库预览与视频按需播放', { skip: !available }, () => {
+  const file = './pages/projectpackageview/projectpackageview.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const media = [
+    { kind: 'image', media_id: 'cover', local_path: '/tmp/cover-preview.jpg' },
+    { kind: 'image', media_id: 'detail', local_path: '' },
+    { kind: 'video', media_id: 'video', poster: '/tmp/poster.jpg', frameWidth: 318, frameHeight: 179 },
+  ];
+  for (const format of ['article_v2', 'plain']) {
+    const groups = groupNoteImages(media, media);
+    const version = { version_id: 'frozen-v2', body_format: format, title: '院落方案', revision: 2 };
+    const tree = context.$gwx(file)({
+      __profileAccessMounted: true, pageView: 'version', directory: { project: { name: '田园' } },
+      versionView: { version }, media, mediaGroups: groups, articleBlocks: groups, galleryPositions: {},
+    });
+    const output = JSON.stringify(tree);
+    assert.match(output, /package-media-probe/);
+    assert.match(output, /"data-version-id":"frozen-v2"/);
+    assert.match(output, /onPackagePreviewError/);
+    assert.match(output, /查看原图/);
+    assert.match(output, /播放视频/);
+    assert.doesNotMatch(output, /owner-note-gallery|retryMediaDownloads|"tag":"wx-video"/);
+    assert.equal(countRenderedMedia(tree, 'wx-image', '/tmp/cover-preview.jpg'), 1);
+    assert.equal(countRenderedMedia(tree, 'wx-image', '/tmp/poster.jpg'), 1);
+  }
+});
+
+test('an owner can read a live gallery in a separately compiled page package', { skip: !available }, () => {
+  const file = './pages/projectnoteview/projectnoteview.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const warnings = [];
+  const context = { window: {}, console: { ...console, warn: message => warnings.push(message) } };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const images = Array.from({ length: 4 }, (_, index) => ({
+    kind: 'image', media_id: 'photo-' + index, key: 'photo-' + index, local_path: '/tmp/project-photo-' + index + '.jpg',
+    caption: '内部图片说明',
+  }));
+  const attachment = { kind: 'document', media_id: 'file-one', key: 'file-one', title: '方案附件.pdf' };
+  const paragraph = { kind: 'paragraph', key: 'note-text', className: 'article-paragraph', text: '给业主看的正式方案说明。' };
+  const render = context.$gwx(file);
+  const tree = render({
+    __profileAccessMounted: true, shareReady: true, galleryNote: true, originalImages: images.map(image => image.media_id), attachments: [attachment],
+    view: { project: { name: '现场发布会' }, share: { is_live: true }, version: { title: '现场发布会', revision: 1, body_format: 'article_v2' } },
+    articleBlocks: groupNoteImages([...images, paragraph], images), media: [...images, attachment], galleryPositions: {}, feedbackRows: [],
+  });
+  const output = JSON.stringify(tree);
+  assert.match(output, /现场发布会/);
+  assert.match(output, /方案资料/);
+  assert.match(output, /给业主看的正式方案说明/);
+  assert.match(output, /1 \/ 4/);
+  assert.match(output, /"data-gallery":"note-gallery-0"[^}]*"data-gallery-item":"note-image-0-1"[^}]*"data-id":"photo-1"/);
+  assert.match(output, /"tag":"wx-note-image-gallery","attr":\{[^}]*"id":"projectNoteImageGallery"/);
+  assert.match(output, /方案附件\.pdf/);
+  assert.doesNotMatch(output, /内部图片说明/);
+  for (const image of images) assert.equal(countRenderedMedia(tree, 'wx-image', image.local_path), 1);
+  assert.deepEqual(warnings, [], 'the reader package must contain its body templates');
+});
+
+test('owner resources show a single attachment row, one Word export and a horizontal original selector', { skip: !available }, () => {
+  const file = './pages/projectnoteview/projectnoteview.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const attachments = [{ media_id: 'file-one', kind: 'document', key: 'file-one', title: '美丽乡村促进会简介.docx' }];
+  const originalImages = Array.from({ length: 12 }, (_, index) => 'photo-' + (index + 1));
+  const data = {
+    __profileAccessMounted: true, shareReady: true, originalImages, attachments,
+    view: { version: { title: '现场发布会', revision: 1, body_format: 'plain', body: '给业主看的正文' } },
+    media: attachments, feedbackRows: [],
+  };
+  const render = context.$gwx(file);
+  const owner = JSON.stringify(render(data));
+  const notesEnd = owner.indexOf('给业主看的正文');
+  const resourcesStart = owner.indexOf('方案资料');
+  assert.ok(notesEnd > -1 && resourcesStart > notesEnd);
+  assert.equal(owner.split('美丽乡村促进会简介.docx').length - 1, 1);
+  assert.ok(owner.indexOf('美丽乡村促进会简介.docx') > resourcesStart);
+  assert.equal(owner.split('exportSharedProjectNoteWord').length - 1, 1);
+  assert.match(owner, /导出方案 Word/);
+  assert.match(owner, /"tag":"wx-scroll-view","attr":\{[^{}]*"scrollX":true/);
+  assert.equal(owner.split('saveOriginalImage').length - 1, 12);
+  assert.match(owner, /第12张/);
+  assert.doesNotMatch(owner, /下载 Word \/ 原图|保存原图1|reader-downloads/);
+
+  const noImages = JSON.stringify(render({ ...data, originalImages: [] }));
+  assert.doesNotMatch(noImages, /保存原图|saveOriginalImage/);
+  const preview = JSON.stringify(render({ ...data, canReturnToEditor: true }));
+  assert.match(preview, /美丽乡村促进会简介\.docx/);
+  assert.doesNotMatch(preview, /导出方案 Word|saveOriginalImage/);
+});
+
 test('compiled multi-image preview presents the selected caption and native swiper', { skip: !available }, () => {
   const result = compile('./pages/projectnotes/projectnotes.wxml');
   assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -74,6 +172,32 @@ test('compiled multi-image preview presents the selected caption and native swip
   assert.doesNotMatch(rendered, /第一张的说明/);
   assert.match(rendered, /aspectFill/);
   assert.match(rendered, /note-gallery-dot is-current/);
+});
+
+test('native project creation asks for the project name in the two note editors', { skip: !available }, () => {
+  const file = './pages/projectnotes/projectnotes.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const render = data => JSON.stringify(context.$gwx(file)({ __profileAccessMounted: true, ...data }));
+  const choice = render({ pageView: 'list', noteCreateSheetOpen: true, newProjectNote: true });
+  assert.match(choice, /createNoteWithKind/);
+  assert.doesNotMatch(choice, /setProjectName/);
+
+  for (const [noteLayout, mediaSection] of [['gallery', 'gallery-strip'], ['video', 'video-card-row']]) {
+    const editor = render({ pageView: 'editor', editorMode: 'edit', noteLayout, selectedProject: { project_id: '' },
+      newProjectNote: true, noteMedia: [], ownerChoices: [] });
+    assert.equal((editor.match(/setProjectName/g) || []).length, 1);
+    assert.doesNotMatch(editor, /setNoteTitle|createProjectNoteProject/);
+    assert.ok(editor.indexOf(mediaSection) < editor.indexOf('项目名称'));
+    assert.ok(editor.indexOf('项目名称') < editor.indexOf('layout-desc-input'));
+    assert.match(editor, /保存笔记时一并创建项目/);
+    const existing = render({ pageView: 'editor', editorMode: 'edit', noteLayout, selectedProject: { project_id: 'existing' }, noteMedia: [] });
+    assert.match(existing, /setNoteTitle/);
+    assert.doesNotMatch(existing, /setProjectName/);
+  }
 });
 
 test('native customer view renders upgraded image and video blocks', { skip: !available }, () => {
@@ -190,7 +314,7 @@ for (const [name, media, documentIDs, visualPaths] of richTextMatrix) {
       });
       if (page === 'projectnoteview') Object.assign(data, {
         view: { project: { name: '示例项目' }, version },
-        media, mediaGroups: groups, allowAttachments: true, handleVideoErrors: true,
+        media, mediaGroups: groups, attachments: documents,
       });
       if (page === 'projectpackageview') Object.assign(data, {
         pageView: 'version', versionView: { version }, media, mediaGroups: groups,

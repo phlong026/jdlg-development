@@ -1989,7 +1989,7 @@ test('editor and reader implement the selected warm-gold content studio hierarch
   assert.match(editorStyle, /position:\s*sticky/);
 
   assert.doesNotMatch(readerWxml, /class="reader-brand"/, '阅读页不再展示品牌头');
-  assert.match(readerWxml, /class="reader-actions[^"]*"/);
+  assert.match(readerWxml, /class="note-top"/);
   assert.match(readerWxml, /open-type="share"/);
   assert.match(readerWxml, /bindtap="openNoteMore"/);
   assert.match(readerWxml, /class="note-interaction-dock"/);
@@ -2308,7 +2308,7 @@ function videoCoverFixture({ existing = false, respond, upload, save } = {}) {
     time_ms, jpeg_base64: 'AQID', recommended: time_ms === 3500,
   }));
   const writes = [];
-  const { page, token } = loadEditor({
+  const { page, token, mediaChoosers, toasts } = loadEditor({
     videoCoverFrames: respond || (async (_id, _owner, time) => ({
       duration_ms: 10000,
       frames: time === undefined ? samples : [{ time_ms: time, jpeg_base64: 'AQID', recommended: false }],
@@ -2323,15 +2323,165 @@ function videoCoverFixture({ existing = false, respond, upload, save } = {}) {
     }),
   });
   page.setData({
-    context: { video_cover_frames: true, video_editor_fields: true, presentation_formats: ['video'] },
+    context: { video_cover_frames: true, media_upload_configured: true, video_editor_fields: true, presentation_formats: ['video'] },
     presentation: 'video', title: '庭院方案', owner_id: 'owner-a', rights: 'own',
     id: existing ? 'content-one' : '', revision: existing ? 1 : 0,
     cover_media_id: existing ? 'old-cover' : '',
     media: [{ media_id: 'clip', kind: 'video' }, { media_id: 'old-cover', kind: 'image', local_path: 'old.jpg' }],
     blocks: [{ kind: 'video', media_id: 'clip' }],
   });
-  return { page, writes, token, samples };
+  return { page, writes, token, samples, mediaChoosers, toasts };
 }
+
+test('an album photo replaces the video cover independently of failed frame extraction', async () => {
+  const uploads = [], drafts = [];
+  const { page, mediaChoosers } = videoCoverFixture({
+    existing: true,
+    respond: async () => { throw new Error('视频选帧暂不可用'); },
+    upload: async (...args) => { uploads.push(args); return { media_id: 'album-image', kind: 'image' }; },
+    save: async draft => {
+      drafts.push(draft);
+      if (drafts.length === 1) throw new Error('网络暂时中断');
+      return { content_id: 'content-one', revision: 2, version: 0, status: 'draft' };
+    },
+  });
+  await page.openVideoCoverPicker();
+  assert.match(page.data.videoCoverPicker.error, /选帧暂不可用/);
+  page.chooseVideoCoverFromAlbum();
+  const picker = mediaChoosers[0];
+  assert.equal(picker.count, 1);
+  assert.equal(picker.mediaType.join(','), 'image');
+  assert.equal(picker.sourceType.join(','), 'album');
+  page._epoch += 1; // 系统相册返回会更新页面读取代次。
+  picker.success({ tempFiles: [{ tempFilePath: 'tmp://photo.png' }] });
+  assert.equal(page.data.videoCoverPath, 'tmp://photo.png');
+  assert.equal(page.data.cover_media_id, 'old-cover');
+  assert.equal(page.data.videoCoverPicker, null);
+  assert.equal(uploads.length, 0);
+
+  await page.saveDraft();
+  assert.equal(page.data.pendingVideoCover.path, 'tmp://photo.png');
+  await page.saveDraft();
+  assert.deepEqual(uploads[0].slice(0, 4), ['tmp://photo.png', 'image', 'owner-a', 'own']);
+  assert.notEqual(uploads[0][4], '视频封面.jpg');
+  assert.equal(uploads.length, 1);
+  assert.equal(drafts[1].cover_media_id, 'album-image');
+  assert.equal(drafts[1].media_ids.join(','), 'clip');
+  assert.equal(page.data.cover_media_id, 'album-image');
+  assert.equal(page.data.pendingVideoCover, null);
+});
+
+test('album selection works with frame extraction disabled and ignores cancel or a stale account', async () => {
+  const { page, mediaChoosers, toasts, token } = videoCoverFixture({ existing: true });
+  page.setData({ context: { ...page.data.context, video_cover_frames: false } });
+  await page.openVideoCoverPicker();
+  assert.ok(page.data.videoCoverPicker);
+  page.chooseVideoCoverFromAlbum();
+  mediaChoosers[0].fail({ errMsg: 'chooseMedia:fail cancel' });
+  assert.equal(toasts.length, 0);
+  assert.equal(page.data.videoCoverPath, 'old.jpg');
+
+  page.chooseVideoCoverFromAlbum();
+  token('another-account');
+  mediaChoosers[1].success({ tempFiles: [{ tempFilePath: 'tmp://stale.png' }] });
+  assert.equal(page.data.videoCoverPath, 'old.jpg');
+  assert.equal(page.data.pendingVideoCover, null);
+});
+
+test('a pending automatic frame cannot overwrite an album cover', async () => {
+  let finish;
+  const { page, mediaChoosers, samples } = videoCoverFixture({
+    respond: () => new Promise(resolve => { finish = resolve; }),
+  });
+  const load = page.loadVideoCoverCandidates(true);
+  page.chooseVideoCoverFromAlbum();
+  mediaChoosers[0].success({ tempFiles: [{ tempFilePath: 'tmp://photo.jpg' }] });
+  assert.equal(page.data.videoCoverAutoLoading, false);
+  finish({ duration_ms: 10000, frames: samples });
+  await load;
+  await page.openVideoCoverPicker();
+  assert.equal(page.data.videoCoverPicker.preview, 'tmp://photo.jpg');
+  assert.equal(page.data.videoCoverPicker.canConfirm, false);
+  assert.equal(page.data.pendingVideoCover.path, 'tmp://photo.jpg');
+});
+
+test('a video upload renders five candidate thumbnails beneath the video and clicking the fifth updates its preview', { skip: !fs.existsSync(wxmlCompiler) }, async () => {
+  const timepoints = [1000, 3000, 5000, 7000, 9000];
+  const calls = [];
+  const { page, writes } = videoCoverFixture({
+    respond: async (id, owner, time) => {
+      calls.push({ id, owner, time });
+      const frames = (time === undefined ? timepoints : [time]).map(time_ms => ({
+        time_ms, jpeg_base64: Buffer.from(String(time_ms)).toString('base64'), recommended: time_ms === 5000,
+      }));
+      return { duration_ms: 10000, frames };
+    },
+  });
+  const launch = { token: 'session-token', id: '', signature: page.draftSignature(false), handled: false, replaceVideo: true };
+  await page.receivePickedMedia({ kind: 'media', asset: { kind: 'video', media_id: 'uploaded-clip' } }, launch);
+  await page.loadVideoCoverCandidates();
+  assert.equal(writes.length, 6, 'five thumbnail files and the initial video cover');
+  assert.deepEqual(writes.slice(0, 5).map(write => Buffer.from(write.data, 'base64').toString()), timepoints.map(String));
+
+  const file = './pages/contentedit/contentedit.wxml';
+  const compiled = spawnSync(wxmlCompiler, [file, './components/content-presentation/content-presentation.wxml'], {
+    cwd: path.dirname(root), encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+  });
+  assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout);
+  const context = { window: {}, console };
+  vm.runInNewContext(compiled.stdout, context);
+  const allNodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(allNodes)] : [];
+  const render = () => allNodes(context.$gwx(file)({
+    ...page.data, __profileAccessMounted: true, __profileAccessReady: true, loading: false, authorizationLoading: false,
+  }));
+  const isClass = (node, name) => String(node.attr?.class || '').split(/\s+/).includes(name);
+  const buttons = () => render().filter(node => isClass(node, 'video-cover-candidate'));
+  assert.deepEqual(Array.from(buttons(), node => Number(node.attr['data-time'])), timepoints);
+  assert.equal(buttons().length, 5);
+  const clicked = buttons()[4];
+  page.selectVideoCoverFrame({ currentTarget: { dataset: { time: clicked.attr['data-time'], inline: clicked.attr['data-inline'] } } });
+  assert.equal(page.data.pendingVideoCover.time, 9000);
+  assert.equal(page.data.videoCoverPath, writes[4].filePath);
+  assert.ok(isClass(buttons()[4], 'selected'));
+  assert.ok(render().find(node => isClass(node, 'video-thumbnail')).children.some(node => node.tag === 'wx-image' && node.attr.src === writes[4].filePath));
+  assert.equal(calls.length, 2, 'selecting a ready thumbnail needs no new network request');
+
+  page.setData({ context: { ...page.data.context, video_cover_frames: false } });
+  await page.openVideoCoverPicker();
+  const actions = render().find(node => isClass(node, 'video-cover-picker-actions'));
+  assert.deepEqual(Array.from(actions.children, node => node.attr.bindtap), ['chooseVideoCoverFromAlbum', 'chooseVideoCoverImage']);
+});
+
+test('an unavailable opening frame preserves all five candidates and can select a generated frame', async () => {
+  const times = [1000, 3000, 5000, 7000, 9000];
+  const { page, writes } = videoCoverFixture({
+    respond: async (_id, _owner, time) => {
+      if (time === 0) throw new Error('开头画面暂不可用');
+      return { duration_ms: 10000, frames: times.map(time_ms => ({ time_ms, jpeg_base64: 'AQID', recommended: time_ms === 5000 })) };
+    },
+  });
+  await page.loadVideoCoverCandidates(true);
+  assert.equal(page.data.videoCoverCandidates.frames.length, 5);
+  assert.equal(page.data.videoCoverCandidates.error, '');
+  assert.equal(page.data.pendingVideoCover.time, 5000);
+  assert.equal(page.data.videoCoverPath, writes[2].filePath);
+  assert.equal(page.data.videoCoverAutoLoading, false);
+});
+
+test('a failed candidate has an actionable retry and a replaced frame cannot select the new video cover', async () => {
+  const { page, samples } = videoCoverFixture();
+  await page.loadVideoCoverCandidates(true);
+  const frame = page.data.videoCoverCandidates.frames[0];
+  const event = { currentTarget: { dataset: { time: frame.time, path: frame.path, inline: true } } };
+  page.reportVideoCoverImageError(event);
+  assert.equal(page.data.videoCoverCandidates.frames[0].loadFailed, true);
+  assert.match(page.data.videoCoverCandidates.error, /加载失败/);
+  await page.selectVideoCoverFrame(event);
+  assert.equal(page.data.videoCoverCandidates.frames.length, samples.length);
+  assert.notEqual(page.data.videoCoverCandidates.frames[0].path, frame.path);
+  page.selectVideoCoverFrame(event);
+  assert.equal(page.data.pendingVideoCover.time, 0, 'ignore a click from the previous frame strip');
+});
 
 test('video AI writing waits for the automatic cover to settle', () => {
   const { page, actionSheets } = loadEditor();
@@ -2690,6 +2840,9 @@ for (const statusCode of [401, 403]) {
     await coverPage.loadVideoCoverCandidates(true);
     assert.equal(coverPage.data.authorization, null);
     assert.equal(coverPage.data.denied, statusCode === 403);
+    assert.equal(coverPage.data.videoCoverCandidates, null);
+    assert.equal(coverPage.data.videoCoverPicker, null);
+    assert.equal(coverPage.data.videoCoverAutoLoading, false);
 
     const { page: thumbnailPage } = loadEditor({ downloadWorkbenchCover: async () => { throw denied(); } });
     thumbnailPage._loaded = true;

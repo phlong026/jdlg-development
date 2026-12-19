@@ -61,11 +61,12 @@ test('package feedback confirmation receipt and media remain exact-version bound
 
 test('directory and version visits send independent events without acknowledging anything', async () => {
   const { api, calls } = loadAPI();
-  await api.viewSharedProjectPackage('a/b', '', 'directory-event');
-  await api.viewSharedProjectPackage('a/b', 'v/2', 'version-event');
+  const at = '2026-12-11T16:00:00.000Z';
+  await api.viewSharedProjectPackage('a/b', '', 'directory-event', 102, at);
+  await api.viewSharedProjectPackage('a/b', 'v/2', 'version-event', 102, at);
   assert.deepEqual(calls.map(c => [c.method, c.route, { ...c.body }]), [
-    ['POST', '/api/v1/miniprogram/project-packages/shared/a%2Fb/views', { event_id: 'directory-event', profile_confirmed: true }],
-    ['POST', '/api/v1/miniprogram/project-packages/shared/a%2Fb/versions/v%2F2/views', { event_id: 'version-event', profile_confirmed: true }],
+    ['POST', '/api/v1/miniprogram/project-packages/shared/a%2Fb/views', { event_id: 'directory-event', actor_id: 102, displayed_at: at, profile_confirmed: true }],
+    ['POST', '/api/v1/miniprogram/project-packages/shared/a%2Fb/versions/v%2F2/views', { event_id: 'version-event', actor_id: 102, displayed_at: at, profile_confirmed: true }],
   ]);
 });
 

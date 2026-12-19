@@ -113,6 +113,9 @@ test('named private-note view API uses its own endpoint and confirmed-profile pa
     assert.equal(request.method, 'POST');
     assert.deepEqual(JSON.parse(JSON.stringify(request.data)), { event_id: 'view-event-one', profile_confirmed: true });
     assert.match(request.header.signedPath, /\/shared\/share%2Fone\/views$/);
+    const at = '2026-12-11T16:00:00.000Z';
+    await api.viewSharedProjectNote('share/one', 'view-event-two', 'version-one', 101, at);
+    assert.equal(calls[1].options.data.displayed_at, at);
   }
 });
 
@@ -623,7 +626,7 @@ test('a denied project creation releases the creation lock while preserving its 
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
   page.setData({ loading: false, owners: ['owner-one'], ownerID: 'owner-one' });
-  page.openProjectCreation(); page.setProjectName({ detail: { value: '未保存项目' } });
+  page.openProjectCreation(); await startGalleryNote(page); page.setProjectName({ detail: { value: '未保存项目' } });
   await page.createProjectNoteProject();
   assertCreatorGate(page, 403);
   assert.equal(page.data.projectName, '未保存项目');
@@ -1009,13 +1012,14 @@ test('M01 hidden project creation is recovered once and creation inputs stay bou
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
   page.setData({ loading: false, owners: ['owner-one'], ownerID: 'owner-one' });
-  page.openProjectCreation(); page.setProjectName({ detail: { value: '新项目' } });
+  page.openProjectCreation(); await startGalleryNote(page); page.setProjectName({ detail: { value: '新项目' } });
   const pending = page.createProjectNoteProject(); await new Promise(resolve => setImmediate(resolve));
   page.setProjectName({ detail: { value: '不能覆盖在途创建' } });
   assert.equal(page.data.projectName, '新项目');
   page.onHide(); finish(); await pending;
-  assert.equal(page.data.selectedProject, null);
+  assert.equal(page.data.selectedProject.project_id, '');
   await page.onShow();
+  assert.equal(page.data.pageView, 'editor');
   assert.equal(page.data.selectedProject.project_id, saved.project_id);
   assert.ok(payloads[0].operation_id);
   assert.equal(page.data.projectCreatePending, false);
@@ -2422,19 +2426,104 @@ test('the template helper that filters media agrees with the layout module', () 
   assert.equal(module.exports.videoId([]), '');
 });
 
-test('creating a project opens the type sheet on the new project instead of the editor', async () => {
-  const created = { project_id: 'new-project', name: '林宅改造', owner_id: 'designer-one', revision: 1, customer_ref: '' };
+for (const kind of ['gallery', 'video']) {
+  test('new project saves the first ' + kind + ' note and its selected media from one editor', async () => {
+    const calls = [];
+    const page = pageHarness('projectnotes', {
+      createProjectNoteProject: async input => { calls.push(['project', input]); return { project_id: 'created-project', revision: 1, ...input }; },
+      uploadProjectNoteMedia: async (id, file) => { calls.push(['upload', id, file]); return { media_id: 'uploaded-media', kind: kind === 'video' ? 'video' : 'image' }; },
+      createProjectNote: async (id, draft) => { calls.push(['note', id, draft]); return { ...draft, project_id: id, note_id: 'created-note', revision: 1 }; },
+    });
+    page._visible = true; page._token = 'session-token'; page._epoch = 1;
+    page.setData({ loading: false, owners: ['designer-one'], ownerID: 'designer-one' });
+    page.openProjectCreation();
+    assert.equal(page.data.pageView, 'list');
+    assert.equal(page.data.noteCreateSheetOpen, true);
+    await page.createNoteWithKind({ currentTarget: { dataset: { kind } } });
+    assert.equal(page.data.pageView, 'editor');
+    assert.equal(page.data.navigationTitle, kind === 'video' ? '新建视频笔记' : '新建图文笔记');
+    const file = kind === 'video' ? '/tmp/room.mp4' : '/tmp/yard.jpg';
+    await page.uploadNoteMedia([{ tempFilePath: file, fileType: kind === 'video' ? 'video' : 'image' }]);
+    page.setProjectName({ detail: { value: '林宅改造' } });
+    page.setNoteBody({ detail: { value: '保留原有庭院尺度。' } });
+    assert.equal(page.data.noteMedia[0].local_path, file);
+    assert.equal(calls.length, 0, 'typing and picking media only affect the local draft');
+    await page.createProjectNote();
+    assert.deepEqual(calls.map(item => item[0]), ['project', 'upload', 'note']);
+    assert.equal(calls[0][1].name, '林宅改造');
+    assert.equal(calls[1][1], 'created-project');
+    assert.equal(calls[2][1], 'created-project');
+    assert.equal(calls[2][2].title, '林宅改造');
+    assert.deepEqual(Array.from(calls[2][2].media_ids), ['uploaded-media']);
+    assert.equal(page.data.note.note_id, 'created-note');
+    assert.equal(page.data.noteDirty, false);
+  });
+}
+
+test('first note retries only the unlinked local file after a partial upload error', async () => {
+  const uploaded = [], notes = [];
+  let projectCreates = 0, fail = true;
   const page = pageHarness('projectnotes', {
-    createProjectNoteProject: async () => created,
-    getProjectNoteProject: async () => ({ project: created, notes: [], versions: [] }),
+    createProjectNoteProject: async input => { projectCreates++; return { project_id: 'p', revision: 1, ...input }; },
+    uploadProjectNoteMedia: async (_id, file) => {
+      uploaded.push(file);
+      if (file === '/tmp/second.jpg' && fail) throw Object.assign(new Error('稍后重试'), { statusCode: 503 });
+      return { media_id: file === '/tmp/first.jpg' ? 'first' : 'second', kind: 'image' };
+    },
+    createProjectNote: async (id, draft) => { notes.push(draft); return { ...draft, project_id: id, note_id: 'n', revision: 1 }; },
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
-  page.setData({ loading: false, pageView: 'create', projectName: '林宅改造', ownerID: 'designer-one', owners: ['designer-one'] });
-  await page.createProjectNoteProject();
-  await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(page.data.pageView, 'detail');
-  assert.equal(page.data.selectedProject.project_id, 'new-project');
-  assert.equal(page.data.noteCreateSheetOpen, true, '「创建并写笔记」在新项目详情里先选笔记类型');
+  page.setData({ loading: false, owners: ['designer-one'], ownerID: 'designer-one' });
+  page.openProjectCreation(); await startGalleryNote(page);
+  page.setProjectName({ detail: { value: '林宅改造' } });
+  page.setNoteBody({ detail: { value: '庭院说明' } });
+  await page.uploadNoteMedia(['/tmp/first.jpg', '/tmp/second.jpg'].map(tempFilePath => ({ tempFilePath, fileType: 'image' })));
+  page.setNoteImageCaption({ currentTarget: { dataset: { id: page.data.noteMedia[1].media_id } }, detail: { value: '保留的说明' } });
+  await page.createProjectNote();
+  assert.equal(page.data.pageView, 'editor');
+  assert.match(page.data.error, /上传失败/);
+  assert.equal(notes.length, 0);
+  fail = false;
+  await page.createProjectNote();
+  assert.equal(projectCreates, 1);
+  assert.deepEqual(uploaded, ['/tmp/first.jpg', '/tmp/second.jpg', '/tmp/second.jpg']);
+  assert.deepEqual(Array.from(notes[0].media_ids), ['first', 'second']);
+  assert.equal(JSON.parse(notes[0].body).blocks[1].caption, '保留的说明');
+});
+
+test('first note handles project access loss during deferred media upload', async () => {
+  let creates = 0, uploads = 0, notes = 0;
+  const page = pageHarness('projectnotes', {
+    createProjectNoteProject: async input => { creates++; return { project_id: 'p', revision: 1, ...input }; },
+    uploadProjectNoteMedia: async () => { uploads++; throw Object.assign(new Error('项目已不可用'), { statusCode: 404 }); },
+    createProjectNote: async () => { notes++; },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ loading: false, owners: ['designer-one'], ownerID: 'designer-one' });
+  page.openProjectCreation(); await startGalleryNote(page);
+  page.setProjectName({ detail: { value: '林宅改造' } });
+  page.setNoteBody({ detail: { value: '庭院说明' } });
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/yard.jpg', fileType: 'image' }]);
+  await page.createProjectNote();
+  assert.equal(page.data.projectLoadFailed, true);
+  assert.match(page.data.error, /项目访问权限已变更/);
+  assert.equal(page.data.selectedProject, null);
+  await page.createProjectNote();
+  assert.deepEqual({ creates, uploads, notes }, { creates: 1, uploads: 1, notes: 0 });
+});
+
+test('closing the new project type chooser has no write or draft side effects', async () => {
+  let writes = 0;
+  const page = pageHarness('projectnotes', { createProjectNoteProject: async () => { writes++; } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ loading: false, owners: ['designer-one'], ownerID: 'designer-one' });
+  page.openProjectCreation();
+  assert.equal(page.data.noteCreateSheetOpen, true);
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'list');
+  assert.equal(page.data.noteCreateSheetOpen, false);
+  assert.equal(page.data.selectedProject, null);
+  assert.equal(writes, 0);
 });
 
 test('member view opened from a project package returns directly to that package', async () => {
@@ -2448,7 +2537,7 @@ test('member view opened from a project package returns directly to that package
   assert.equal(page.data.pageView, 'members');
 });
 
-test('project creation is a separate step and keeps readable owner labels separate from owner ids', async () => {
+test('the first note editor keeps readable owner labels and confirms leaving without saving', async () => {
   let modal;
   const page = pageHarness('projectnotes', {}, { showModal: options => { modal = options; } });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
@@ -2461,16 +2550,16 @@ test('project creation is a separate step and keeps readable owner labels separa
     ownerID: 'designer-40',
   });
 
-  page.openProjectCreation();
-  assert.equal(page.data.pageView, 'create');
-  assert.equal(page.data.navigationTitle, '新建项目');
+  page.openProjectCreation(); await startGalleryNote(page);
+  assert.equal(page.data.pageView, 'editor');
+  assert.equal(page.data.navigationTitle, '新建图文笔记');
   page.setOwnerID({ detail: { value: 1 } });
   assert.equal(page.data.ownerID, 'company-2');
   assert.equal(page.data.ownerIndex, 1);
 
   page.setProjectName({ detail: { value: '未保存项目' } });
   const pending = page.handleBack();
-  assert.equal(page.data.pageView, 'create');
+  assert.equal(page.data.pageView, 'editor');
   modal.success({ confirm: true });
   await pending;
   assert.equal(page.data.pageView, 'list');
@@ -2480,7 +2569,7 @@ test('project creation is a separate step and keeps readable owner labels separa
 
 test('project list and detail keep one title and one empty-note action', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
-  assert.match(template, /pageView === 'create'/);
+  assert.doesNotMatch(template, /pageView === 'create'/);
   assert.match(template, /range="\{\{ownerChoices\}\}" range-key="display_name"/);
   assert.match(template, /class="detail-summary-row"/);
   assert.doesNotMatch(template, /class="page-title">我的项目/);
@@ -2491,7 +2580,7 @@ test('project list and detail keep one title and one empty-note action', () => {
   assert.match(template, /activeMemberCount === null \? '项目成员' : activeMemberCount \+ ' 位成员'/);
   assert.match(template, /wx:for="\{\{memberRows\}\}"/);
   assert.doesNotMatch(template, /range="\{\{confirmerChoices\}\}"/);
-  const projectList = template.split("pageView === 'list'")[2].split("pageView === 'create'")[0];
+  const projectList = template.slice(template.indexOf("<block wx:if=\"{{pageView === 'list'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'detail'"));
   assert.match(projectList, /class="list-dock"/);
   assert.equal((projectList.match(/bindtap="openProjectCreation"/g) || []).length, 1, 'empty and populated lists share one bottom create action');
   const styles = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxss'), 'utf8');
@@ -2582,7 +2671,7 @@ test('project template separates core views and delegates custom navigation back
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
   assert.match(template, /custom-back="\{\{true\}\}"/);
   assert.match(template, /bind:back="handleBack"/);
-  for (const view of ['list', 'create', 'detail', 'editor', 'version', 'members', 'history']) {
+  for (const view of ['list', 'detail', 'editor', 'version', 'members', 'history']) {
     assert.match(template, new RegExp(`pageView === '${view}'`));
   }
   assert.doesNotMatch(template, /CRM 项目关联接入中|转发不会增加权限|完整项目记录/);
@@ -3065,10 +3154,8 @@ test('a like that hits a newer version keeps the unsent comment draft', async ()
 
 test('the reading page shows comments, the comment bar and the composer only for link recipients', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
-  assert.match(template, /class="section-title">评论 \{\{feedbackRows.length\}\}<\/text>/);
+  assert.match(template, /wx:if="\{\{!memberMode && !canReturnToEditor\}\}" class="comments-card">\s*<view class="reader-tool-row">\s*<text class="reader-tool-title">评论 \{\{feedbackRows\.length\}\}<\/text>/);
   assert.doesNotMatch(template, /反馈给设计师|radio-group|setSatisfaction|提交反馈/);
-  const commentsPosition = template.indexOf('评论 {{feedbackRows.length}}');
-  assert.match(template.slice(template.lastIndexOf('<view', commentsPosition), commentsPosition), /wx:if="\{\{!memberMode && !canReturnToEditor\}\}" class="card comments-card"/);
   assert.match(template, /wx:elif="\{\{shareReady && view && !memberMode && !canReturnToEditor\}\}" class="comment-dock"/);
   const dock = template.slice(template.indexOf('class="comment-dock"'), template.indexOf('composer-mask'));
   assert.match(dock, /bindtap="openCommentComposer"/);
@@ -3872,7 +3959,8 @@ test('saving preserves newer input and restores the submitted structured baselin
 
 test('new list items accept their first input and new drafts do not reuse an old share', () => {
   const page = pageHarness('projectnotes', {});
-  page.setData({ noteBlocks: [{ kind: 'list', ordered: false, items: [''] }], activeShare: { share_id: 'old', share_token: 'old-token' } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'p' }, pageView: 'detail', noteBlocks: [{ kind: 'list', ordered: false, items: [''] }], activeShare: { share_id: 'old', share_token: 'old-token' } });
   page.setNoteListItem({ currentTarget: { dataset: { index: 0, itemIndex: 0 } }, detail: { value: '管线编号' } });
   assert.equal(page.data.noteBlocks[0].items[0], '管线编号');
 
@@ -4277,7 +4365,7 @@ test('private reader reports a named view only after the confirmed body is rende
   const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', sharer_id: 202 }, version: { version_id: 'version-one', body_format: 'plain', body: '客户正文', media: [] } };
   const page = pageHarness('projectnoteview', {
     getSharedProjectNote: async () => view,
-    viewSharedProjectNote: async (token, id) => { reported.push([token, id]); },
+    viewSharedProjectNote: async (...args) => { reported.push(args); },
     openSharedProjectNote: async () => { acknowledged += 1; },
   });
   page.onLoad({ pns: 'private-share-one' });
@@ -4295,6 +4383,7 @@ test('private reader reports a named view only after the confirmed body is rende
   assert.equal(reported.length, 1);
   assert.equal(reported[0][0], 'private-share-one');
   assert.match(reported[0][1], /^project-note-view-/);
+  assert.ok(Number.isFinite(Date.parse(reported[0][4])));
   assert.equal(acknowledged, 0);
 });
 
@@ -5610,14 +5699,13 @@ test('an absent form baseline is clean and never opens a discard dialog', async 
   assert.equal(modalCount, 0);
 });
 
-test('cancelled project creation and collaboration mutations keep unsaved draft input', async () => {
+test('cancelled collaboration mutations keep unsaved draft input', async () => {
   const detail = {
     project: { project_id: 'project-one', revision: 2, status: 'initial' },
     notes: [{ note_id: 'note-one', revision: 2, title: '标题', body: '已保存', body_format: 'plain', media_ids: [] }],
     versions: [], shares: [], feedbacks: [{ feedback_id: 'feedback-one', text: '请调整' }], confirmations: [], members: [{ actor_id: 202, active: true }],
   };
   const actions = [
-    page => { page.setData({ loading: false, projectName: '新项目', ownerID: 'owner-one' }); return page.createProjectNoteProject(); },
     page => page.revokeProjectNoteMember({ currentTarget: { dataset: { account: 202 } } }),
     page => page.setProjectNoteConfirmer({ currentTarget: { dataset: { account: 202 } } }),
     page => { page.setData({ feedbackID: 'feedback-one', feedbackReply: '已处理' }); return page.resolveProjectNoteFeedback(); },
@@ -5771,7 +5859,8 @@ for (const statusCode of [403, 500]) {
     assert.equal(calls, 2);
     assert.equal(page.data.projectLoadFailed, false);
     page.openProjectCreation();
-    assert.equal(page.data.pageView, 'create');
+    assert.equal(page.data.pageView, 'list');
+    assert.equal(page.data.noteCreateSheetOpen, true);
     assert.equal(page.data.ownerID, 'designer-40');
   });
 }
@@ -7701,7 +7790,9 @@ test('project creation selects only a returned customer and retains paging and o
     createProjectNoteProject: async input => { created.push(input); return { project_id: 'p1', ...input }; },
   });
   page._token = 'session-token'; page._visible = true; page._epoch = 1;
-  page.setData({ pageView: 'create', projectName: '张宅', ownerID: 'designer-101', loading: false });
+  page.setData({ ownerID: 'designer-101', owners: ['designer-101'], loading: false });
+  page.openProjectCreation(); await startGalleryNote(page);
+  page.setProjectName({ detail: { value: '张宅' } });
   await page.openProjectCustomers(); await page.loadMoreProjectCustomers();
   assert.equal(queries[1].cursor, 'customer-next'); assert.equal(queries[1].as_of, '2026-11-13T12:00:00Z');
   await page.loadOlderProjectCustomers(); assert.equal(queries[2].share_cursor, 'older-shares'); assert.equal(queries[2].cursor, '');
@@ -7729,10 +7820,10 @@ test('project detail can bind, replace and unbind an authorized customer after c
 
 test('project note template keeps project creation minimal and editor actions to save or send', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
-  const createView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'create'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'detail'"));
   const editorView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'editor'"), template.indexOf("<block wx:elif=\"{{pageView === 'version'"));
-  assert.match(createView, /项目名称/);
-  assert.doesNotMatch(createView, /选择本人客户|搜索客户昵称|项目地点|建筑面积/);
+  const firstNoteName = editorView.slice(editorView.indexOf('class="first-note-name"'), editorView.indexOf('class="layout-title-row"'));
+  assert.match(firstNoteName, /项目名称/);
+  assert.doesNotMatch(firstNoteName, /选择本人客户|搜索客户昵称|项目地点|建筑面积/);
   // 原编辑器和图文/视频布局各有一套底部栏，每套里新建和已保存状态各只有一个保存动作。
   const legacyDock = editorView.slice(editorView.indexOf('class="editor-dock">'), editorView.indexOf('class="editor-dock layout-dock"'));
   assert.equal((legacyDock.match(/>保存笔记</g) || []).length, 2, '原编辑器新建和已保存状态各保留一个保存动作');
@@ -7790,13 +7881,12 @@ test('project detail keeps one safe-area new-note action and folds management to
 
 test('project list, detail, create and more sheet follow the approved compact hierarchy', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
-  const listView = template.slice(template.indexOf("<block wx:if=\"{{pageView === 'list'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'create'}}\">"));
-  const createView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'create'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'detail'"));
+  const listView = template.slice(template.indexOf("<block wx:if=\"{{pageView === 'list'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'detail'"));
   const detailView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'detail'"), template.indexOf("<block wx:elif=\"{{pageView === 'editor'"));
   assert.match(listView, /class="project-search"/);
   assert.match(listView, /placeholder="搜索名称、地点或风格"/);
-  assert.match(createView, /class="create-hint"[^>]*>客户与项目资料可稍后补充</);
-  assert.match(createView, /class="create-dock"/);
+  assert.match(listView, /bindtap="openProjectCreation"/);
+  assert.doesNotMatch(template, /class="create-dock"/);
   assert.match(detailView, /class="detail-summary-row"/);
   assert.match(detailView, />项目资料</);
   assert.match(detailView, /class="detail-summary-actions"/);
@@ -8012,7 +8102,7 @@ test('project list keeps a failed real cover as a single-row placeholder', async
 
 test('project list cover markup renders only downloaded protected images', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
-  const listView = template.slice(template.indexOf("<block wx:if=\"{{pageView === 'list'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'create'}}\">"));
+  const listView = template.slice(template.indexOf("<block wx:if=\"{{pageView === 'list'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'detail'"));
   assert.match(listView, /<image wx:if="\{\{item\.preview_path\}\}"[^>]+mode="aspectFill"[^>]+binderror="projectListPreviewLoadError"/);
   assert.match(listView, /data-project-id="\{\{item\.project_id\}\}"/);
   assert.match(listView, /data-media-id="\{\{item\.preview_media_id\}\}"/);
@@ -8196,11 +8286,10 @@ test('project search filters authorized local rows immediately before its server
   assert.deepEqual(page.data.projects.map(item => item.search_visible), [true, true]);
 });
 
-test('minimal project creation promises the existing automatic note step', () => {
+test('the first note editor explains when the project is created', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
-  const createView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'create'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'detail'"));
-  assert.match(createView, />创建并写笔记</);
-  assert.doesNotMatch(createView, />创建项目</);
+  assert.match(template, /保存笔记时一并创建项目/);
+  assert.doesNotMatch(template, /创建并写笔记/);
 });
 
 test('private preview uses the approved send-preview shell without changing collaboration actions', () => {
@@ -8213,7 +8302,7 @@ test('private preview uses the approved send-preview shell without changing coll
   assert.match(template, /再次编辑不会改变已发送内容/);
   assert.match(template, /bindtap="returnToEditor"/);
   assert.match(template, /open-type="share"[^>]*>发给客户</);
-  assert.match(template, /class="card comments-card"/);
+  assert.match(template, /class="comments-card"/);
   assert.match(template, /class="card confirm"/);
 });
 
@@ -8231,13 +8320,12 @@ test('private preview shows return-to-edit only to the real sharer', async () =>
 test('sender preview hides recipient collaboration panels while recipients keep them', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
   assert.match(template, /title="\{\{canReturnToEditor \? '发送预览' : '方案详情'\}\}"/);
-  for (const label of ['下载当前固定版本', '评论 {{feedbackRows.length}}', '此版本完整协作记录', '方案版本确认']) {
-    const position = template.indexOf(label);
-    assert.notEqual(position, -1, `missing recipient panel: ${label}`);
-    const openingView = template.lastIndexOf('<view', position);
-    assert.match(template.slice(openingView, position), /wx:if="\{\{!memberMode && !canReturnToEditor/);
+  for (const panel of ['reader-resources', 'comments-card']) {
+    assert.ok(template.includes('<view wx:if="{{!memberMode && !canReturnToEditor}}" class="' + panel + '">'));
   }
-  assert.match(template, /<text wx:if="\{\{!canReturnToEditor\}\}" class="footer">/);
+  assert.match(template, /wx:if="\{\{!memberMode && !canReturnToEditor && readerPanel === 'activity'\}\}" id="reader-activity"/);
+  assert.match(template, /wx:if="\{\{!memberMode && !canReturnToEditor && \(canConfirm \|\| confirmed\)\}\}" class="card confirm"/);
+  assert.match(template, /<text wx:if="\{\{memberMode\}\}" class="footer">/);
   assert.match(template, /wx:if="\{\{shareReady && canReturnToEditor\}\}" class="share-dock share-dock-split"><button class="secondary" bindtap="returnToEditor">返回编辑/);
   assert.match(template, /open-type="share">发给客户/);
 });
@@ -8561,7 +8649,10 @@ test('customer deep link preselects only a freshly authorized exact customer', a
       projectCustomers: async value => { query = value; return { items: allowed ? [{ customer_ref: 'u:202', nickname: '张女士' }] : [] }; },
     });
     page.onLoad({ customer_ref: 'u:202' }); await page.onShow();
-    assert.equal(query.visitor, 'u:202'); assert.equal(page.data.pageView, 'create');
+    assert.equal(query.visitor, 'u:202');
+    assert.equal(page.data.noteCreateSheetOpen, true);
+    await startGalleryNote(page);
+    assert.equal(page.data.pageView, 'editor');
     assert.equal(page.data.customerRef, allowed ? 'u:202' : '');
     if (!allowed) assert.match(page.data.error, /无法关联/);
     page.onUnload();

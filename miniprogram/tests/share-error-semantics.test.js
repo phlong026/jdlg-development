@@ -40,6 +40,7 @@ function harness(api, visibleMedia = []) {
       if (id.includes('article-document')) return require(path.join(root, 'utils/article-document.js'));
       if (id === '../../utils/private-share-view') return require(path.join(root, 'utils/private-share-view.js'));
       if (id.includes('project-note-media')) return require(path.join(root, 'utils/project-note-media.js'));
+      if (id === '../../utils/project-note-layout') return require(path.join(root, 'utils/project-note-layout.js'));
       throw new Error('unexpected require ' + id);
     },
   });
