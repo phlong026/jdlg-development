@@ -77,6 +77,7 @@ func newAgentNotifications(ctx context.Context, db *sql.DB, mini wechatCredentia
 		return nil
 	}
 	rows.Close()
+	log.Print("[agent] notifications=enabled")
 	return &agentNotifications{db: db, config: cfg, api: newTrackingWechatAPI(mini)}
 }
 
