@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"service/model"
@@ -102,6 +104,7 @@ type designGoal struct {
 	LastRun          int64                                `json:"last_run,omitempty"`
 	Intent           model.AgentIntentPlan                `json:"intent"`
 	Sources          []string                             `json:"sources"`
+	ExcludedPages    []int                                `json:"excluded_pages,omitempty"`
 	StyleRefs        []string                             `json:"style_refs,omitempty"`
 	Choices          []string                             `json:"choices,omitempty"`
 	SelectionPending bool                                 `json:"selection_pending,omitempty"`
@@ -184,6 +187,12 @@ func (g *designGoal) selectTargets(pages []designPage) ([]DesignTarget, string) 
 			}
 		}
 	}
+	// “四层彩平” may describe a count or a particular floor. If the
+	// requested count exceeds the named subset, show all available IDs for
+	// clarification without silently treating every floor as selected.
+	if n := g.Intent.ExpectedCount; g.Intent.Workflow == "floorplan_color" && n != nil && *n > int64(len(named)) {
+		named = nil
+	}
 	var floors, rooms []DesignTarget
 	for _, floor := range order {
 		if len(named) > 0 && !named[floor] {
@@ -253,7 +262,11 @@ func (g *designGoal) selectTargets(pages []designPage) ([]DesignTarget, string) 
 					}
 				}
 				if ri >= len(chosen.Spaces) && !containsDesignID(g.Included, id) && !containsDesignID(g.Selection, id) {
-					g.Review = append(g.Review, designCandidate{ID: id, Label: floor + "·" + name})
+					// An explicit list settles which uncertain rooms to include.
+					// Unselected candidates must not block this narrower order.
+					if len(g.Selection) == 0 {
+						g.Review = append(g.Review, designCandidate{ID: id, Label: floor + "·" + name})
+					}
 					continue
 				}
 				rooms = append(rooms, DesignTarget{ID: id, Kind: "room_render", Label: floor + "·" + name, Source: chosen.Source, Page: chosen.Page, Room: ri + 1, RoomBox: &r.BBox, InputHash: fingerprint(ri + 1)})
@@ -331,9 +344,34 @@ func designScopeCommand(text string) bool {
 	return head == "采用" || head == "选择" || head == "纳入"
 }
 
+// Only an explicit user clause can remove a page. The model's inferred
+// scope, a missing tool result or a drawing's text cannot grant this.
+func excludedPlanPage(clause string) int {
+	clause = strings.Join(strings.Fields(clause), "")
+	for _, prefix := range []string{"排除第", "不要第"} {
+		number, ok := strings.CutPrefix(clause, prefix)
+		if !ok {
+			continue
+		}
+		number, ok = strings.CutSuffix(number, "页")
+		n, err := strconv.Atoi(number)
+		if ok && err == nil && n > 0 && strconv.Itoa(n) == number {
+			return n
+		}
+	}
+	return 0
+}
+
 // Re-reading or analyzing a drawing must not alter an accepted page or crop.
 // Recompute only while scope is undecided or the user requests a new selection.
 func (g *designGoal) refreshSelection(s *model.AgentTaskState, prompt string) (string, error) {
+	if len(g.Sources) == 1 && len(g.Items) == 0 {
+		for _, clause := range strings.FieldsFunc(prompt, func(r rune) bool { return strings.ContainsRune("，。；;,.！!\n", r) }) {
+			if page := excludedPlanPage(clause); page > 0 && !slices.Contains(g.ExcludedPages, page) {
+				g.ExcludedPages = append(g.ExcludedPages, page)
+			}
+		}
+	}
 	pages, note, err := g.designPages(s)
 	if err != nil || note != "" {
 		return note, err
@@ -487,7 +525,7 @@ func (g *designGoal) reviewText() string {
 	for _, c := range g.Review {
 		rows = append(rows, c.ID+" "+c.Label)
 	}
-	return "\n待核实空间（本次未计价）：" + strings.Join(rows, "、") + "。如需出图，请回复「纳入 " + g.Review[0].ID + "」核对新报价。"
+	return "\n待核实空间（本次未计价）：" + strings.Join(rows, "、") + "。如需出图，请回复「纳入 " + g.Review[0].ID + "」核对新报价。也可回复「选择」加全部所需编号，未选空间不出图。"
 }
 
 // Delivering a batch is independent of whether its attempt budget permits
@@ -679,6 +717,9 @@ func (g *designGoal) designPages(state *model.AgentTaskState) ([]designPage, str
 			return nil, "请先拆分所选 PDF 并识别楼层与房间。", nil
 		}
 		for number := 1; number <= source.TotalPages; number++ {
+			if len(g.Sources) == 1 && slices.Contains(g.ExcludedPages, number) {
+				continue
+			}
 			var ref model.AgentInternalObject
 			for _, rendition := range source.Pages {
 				if rendition.Page == number {

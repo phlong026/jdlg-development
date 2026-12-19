@@ -365,9 +365,15 @@ func (x *runProcessorExecution) acceptIntent() (bool, error) {
 	if err != nil {
 		return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
 	}
+	return x.acceptResolvedIntent(plan)
+}
+
+func (x *runProcessorExecution) acceptResolvedIntent(plan model.AgentIntentPlan) (bool, error) {
+	ctx, stop := x.lease.operation(true, runTaskStateTimeout)
+	defer stop()
 	record, err := resolveRunIntent(plan, x.state)
 	if err != nil {
-		logIntentRejection("resolve", pending, &plan, x.state)
+		logIntentRejection("resolve", x.state.Pending, &plan, x.state)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
 	if err := x.startDesign(ctx, record); err != nil {

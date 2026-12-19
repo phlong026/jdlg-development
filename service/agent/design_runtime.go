@@ -42,6 +42,9 @@ func designDraftRequest(prompt string, plan model.AgentIntentPlan) bool {
 
 // A prose choice such as “选择 第二版标题” cannot select a drawing.
 func designCommand(text string) bool {
+	if excludedPlanPage(text) > 0 {
+		return true
+	}
 	switch text {
 	case "继续", "继续出图", "继续建筑出图", "更新方案册", "确认", "确认报价", "确认并开始":
 		return true
@@ -378,8 +381,30 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 		rows = append(rows, "逐层对比 PDF 只需要每层彩平，原始平面由系统自动配对。全部完成后调用 build_document，不需要房间效果图或文字章节。")
 	}
 	if err == nil && g.Intent.Workflow == "design_document" && len(miss) > 0 {
-		rows = append(rows, "方案册大纲按设计说明、设计理念、各层彩平、各房间效果图和说明、材料表编排。每张房间效果图由系统自动附上同层平面，定位图无需另行出图。只用 save_section 保存待补的文字章节，按房间编号配对。材料表用 Markdown 表格，一行一项，写明使用位置、材料和看样要点。资料未提供的尺寸、品牌和价格标为待确认。")
-		rows = append(rows, "待保存章节："+strings.Join(miss[:min(6, len(miss))], "、"))
+		rows = append(rows, "方案册大纲按设计说明、设计理念、各层彩平、各房间效果图和说明、材料表编排。每张房间效果图由系统自动附上同层平面，定位图无需另行出图。材料表用 Markdown 表格，一行一项，写明使用位置、材料和看样要点。资料未提供的尺寸、品牌和价格标为待确认。")
+		if g.imagesReady() && g.Document == "" && g.Note == "" && x.state.RevisionTarget == "" {
+			// The response parser rejects the entire reply if it exceeds the
+			// call limit. Show only the chapters this turn can actually save.
+			limit := min(len(miss), responsesMaxToolCalls, x.budget.toolCalls-int(x.state.ToolCount))
+			if limit > 0 && !x.state.ToolsClosed {
+				rows = append(rows, fmt.Sprintf("本次只调用 save_section，每次一章，至少 1 次，最多 %d 次。仅填写下列待保存章节，按给出的 kind 和 title 原样配对。设计说明和理念各不超过 400 字，房间说明每间不超过 180 字，材料表不超过 1200 字。", limit))
+				for _, title := range miss[:limit] {
+					kind := "room_note"
+					switch title {
+					case "设计说明":
+						kind = "design_note"
+					case "设计理念":
+						kind = "concept"
+					case "材料表":
+						kind = "material_table"
+					default:
+						title = strings.TrimSuffix(title, "说明")
+					}
+					rows = append(rows, fmt.Sprintf("kind=%s title=%s", kind, title))
+				}
+			}
+			return strings.Join(rows, "\n")
+		}
 	}
 	n := 0
 	next := ""

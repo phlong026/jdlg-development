@@ -395,6 +395,22 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if x.lease.userCancel.Load() {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
 	}
+	// A numbered scope command is already structured. Use the stored
+	// design only for this conversation and still validate the scoped quote.
+	if x.state.planning() && x.state.DesignPolicy && len(x.state.Attachments) == 0 && x.state.SourceArtifactID == "" {
+		cmd := strings.TrimSpace(x.state.Prompt)
+		if (designScopeCommand(cmd) && designCommand(cmd)) || excludedPlanPage(cmd) > 0 {
+			ctx, stop := x.lease.operation(true, runTaskStateTimeout)
+			plan, err := x.designIntent(ctx, model.AgentIntentPlan{})
+			stop()
+			if err != nil {
+				return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
+			}
+			if x.state.DesignVersion != 0 {
+				return x.acceptResolvedIntent(plan)
+			}
+		}
+	}
 	// A worker reclaiming an expired, unconfirmed quote must not issue an
 	// execution request. Never infer consent from the model's image count.
 	if intent := x.state.Intent; intent != nil && intent.Decision == "execute" && intent.Plan.Workflow == "image" {
