@@ -119,6 +119,11 @@ func (out *ContentInteractions) pageComments(rows []Record, content Content, tar
 		if json.Unmarshal(row.Payload, &stored) != nil || !validStoredContentComment(row, stored, content.Owner, target) {
 			return ErrUnavailable
 		}
+		// Filter by the stored parent before counting, pagination and orphan handling.
+		// Deleting a parent must never promote its replies on a flat reader.
+		if !out.CommentThreads && stored.ParentID != "" {
+			continue
+		}
 		comments[row.ID] = stored
 		if stored.DeletedAt == nil {
 			out.CommentCount++

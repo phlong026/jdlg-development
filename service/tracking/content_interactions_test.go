@@ -103,14 +103,14 @@ func TestContentInteractionsAreIdempotentAndActorScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20)
+	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.LikeCount != 2 || got.FavoriteCount != 1 || !got.Liked || !got.Favorited {
 		t.Fatalf("unexpected interactions: %#v", got)
 	}
-	anonymous, err := s.ContentInteractions(ctx, content.ID, content.Version, 0, "", 20)
+	anonymous, err := s.ContentInteractions(ctx, content.ID, content.Version, 0, CommentPage{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestContentInteractionsAreIdempotentAndActorScoped(t *testing.T) {
 	if _, err := s.SetContentLike(ctx, content.ID, content.Version, 11, false); err != nil {
 		t.Fatal(err)
 	}
-	got, err = s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20)
+	got, err = s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20})
 	if err != nil || got.LikeCount != 1 || got.Liked {
 		t.Fatalf("idempotent removal failed: %#v %v", got, err)
 	}
@@ -150,7 +150,7 @@ func TestConcurrentContentReactionWritesRemainIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20)
+	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20})
 	if err != nil || got.LikeCount != 1 || !got.Liked {
 		t.Fatalf("concurrent reaction result = %#v, %v", got, err)
 	}
@@ -226,14 +226,14 @@ func TestContentCommentsValidatePaginateAndSoftDelete(t *testing.T) {
 		}
 		comments = append(comments, comment)
 	}
-	first, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 2)
+	first, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.CommentCount != 3 || len(first.Comments) != 2 || first.Comments[0].Text != "第三条" || first.NextCursor == "" {
 		t.Fatalf("first page = %#v", first)
 	}
-	second, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, first.NextCursor, 2)
+	second, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Cursor: first.NextCursor, Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestContentCommentsValidatePaginateAndSoftDelete(t *testing.T) {
 	if err := s.DeleteContentComment(ctx, content.ID, content.Version, 11, comments[0].ID); err != nil {
 		t.Fatal("repeated delete must be idempotent:", err)
 	}
-	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20)
+	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20})
 	if err != nil || got.CommentCount != 2 || len(got.Comments) != 2 {
 		t.Fatalf("deleted comment remained visible: %#v %v", got, err)
 	}
@@ -272,7 +272,7 @@ func TestContentInteractionsRejectUnpublishedForeignVersionAndRevokedContent(t *
 	if _, err := s.Revoke(ctx, scope, content.ID, content.Revision, "撤回互动测试", "interaction-revoke"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20); err == nil {
+	if _, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20}); err == nil {
 		t.Fatal("revoked content interactions remained readable")
 	}
 	if _, err := s.SetContentLike(ctx, content.ID, content.Version, 11, true); err == nil {
@@ -363,11 +363,11 @@ func TestContentInteractionsAreIsolatedByPublishedVersion(t *testing.T) {
 	if _, err = s.AddContentComment(ctx, second.ID, second.Version, 12, "第二版评论"); err != nil {
 		t.Fatal(err)
 	}
-	v1, err := s.ContentInteractions(ctx, first.ID, first.Version, 11, "", 20)
+	v1, err := s.ContentInteractions(ctx, first.ID, first.Version, 11, CommentPage{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2, err := s.ContentInteractions(ctx, second.ID, second.Version, 12, "", 20)
+	v2, err := s.ContentInteractions(ctx, second.ID, second.Version, 12, CommentPage{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestContentReplyPaginationLikesAndDeletion(t *testing.T) {
 	}
 	page := func(actor int64, after string, limit int) ContentInteractions {
 		t.Helper()
-		got, err := s.ContentInteractions(ctx, c.ID, c.Version, actor, after, limit)
+		got, err := s.ContentInteractions(ctx, c.ID, c.Version, actor, CommentPage{Cursor: after, Limit: limit, IncludeReplies: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -491,7 +491,7 @@ func TestContentReplyChecksParentBeforeAndAfterModeration(t *testing.T) {
 			t.Fatalf("reply accepted without a live parent: %v", err)
 		}
 	}
-	got, err := s.ContentInteractions(ctx, c.ID, c.Version, 12, "", 20)
+	got, err := s.ContentInteractions(ctx, c.ID, c.Version, 12, CommentPage{Limit: 20, IncludeReplies: true})
 	if err != nil || reviews != 1 || got.CommentCount != 0 {
 		t.Fatalf("unexpected review count %d, comments %+v, err %v", reviews, got, err)
 	}

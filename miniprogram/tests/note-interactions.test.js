@@ -25,7 +25,7 @@ function runtime(token='account-a',clock=Date){
 const first={comment_id:'comment-one',text:'第一条',created_at:'2026-11-09T10:00:00Z',mine:false,author:{nickname:'访客'}};
 
 test('loads the published fixed-version interaction snapshot with authenticated signing enabled',async()=>{
- const t=runtime();const loading=t.page.loadNoteInteractions();assert.equal(t.requests.length,1);assert.equal(t.requests[0].suffix,'/contents/content_one/versions/2/interactions?limit=20');assert.equal(t.requests[0].method,'GET');assert.equal(t.requests[0].authenticated,true);
+ const t=runtime();const loading=t.page.loadNoteInteractions();assert.equal(t.requests.length,1);assert.equal(t.requests[0].suffix,'/contents/content_one/versions/2/interactions?limit=20&comment_threads=1');assert.equal(t.requests[0].method,'GET');assert.equal(t.requests[0].authenticated,true);
  t.ok(0,{like_count:3,favorite_count:2,comment_count:1,liked:true,favorited:false,comments:[first],next_cursor:'next-page'});await loading;
  assert.equal(t.page.data.interactionAvailable,true);assert.equal(t.page.data.likeCount,3);assert.equal(t.page.data.comments[0].comment_id,'comment-one');assert.equal(t.page.data.commentCursor,'next-page');assert.equal(t.page.data.commentHasMore,true);
 });
@@ -33,7 +33,7 @@ test('loads the published fixed-version interaction snapshot with authenticated 
 test('a WXML tap event starts a fresh load instead of being mistaken for pagination',async()=>{
  const t=runtime();Object.assign(t.page.data,{interactionAvailable:true,comments:[first],commentCursor:'cursor-one',commentHasMore:true});
  const loading=t.page.loadNoteInteractions({type:'tap',currentTarget:{dataset:{}}});
- assert.equal(t.requests[0].suffix,'/contents/content_one/versions/2/interactions?limit=20');
+ assert.equal(t.requests[0].suffix,'/contents/content_one/versions/2/interactions?limit=20&comment_threads=1');
  t.ok(0,{like_count:0,favorite_count:0,comment_count:0,comments:[]});await loading;
  assert.equal(t.page.data.comments.length,0);assert.equal(t.page.data.commentHasMore,false);
 });
@@ -50,7 +50,7 @@ for(const boundary of ['account','version','sequence','hidden'])test('discards a
 
 test('pagination is single-flight, de-duplicates comments and remains retryable after failure',async()=>{
  const t=runtime();let loading=t.page.loadNoteInteractions();t.ok(0,{like_count:1,favorite_count:0,comment_count:3,comments:[first],next_cursor:'cursor-one'});await loading;
- loading=t.page.loadNoteInteractions(true);t.page.loadNoteInteractions(true);assert.equal(t.requests.length,2,'duplicate load-more is ignored while pending');assert.match(t.requests[1].suffix,/cursor=cursor-one/);
+ loading=t.page.loadNoteInteractions(true);t.page.loadNoteInteractions(true);assert.equal(t.requests.length,2,'duplicate load-more is ignored while pending');assert.ok(t.requests[1].suffix.endsWith('?limit=20&comment_threads=1&cursor=cursor-one'));
  t.fail(1);await loading;assert.equal(t.page.data.interactionLoading,false);assert.equal(t.page.data.commentHasMore,true);assert.match(t.page.data.interactionError,/重试/);
  loading=t.page.loadNoteInteractions(true);assert.equal(t.requests.length,3);t.ok(2,{like_count:1,favorite_count:0,comment_count:2,comments:[first,{...first,comment_id:'comment-two',text:'第二条'}]});await loading;
  assert.equal(t.page.data.comments.map(item=>item.comment_id).join(','),'comment-one,comment-two');assert.equal(t.page.data.commentHasMore,false);assert.equal(t.page.data.interactionError,'');
@@ -142,6 +142,7 @@ test('checks the saved reaction when a network failure makes the write outcome u
  t.requests[0].pending.reject(Object.assign(new Error('timeout'),{networkError:true}));
  await new Promise(setImmediate);
  assert.equal(t.requests.length,2);assert.equal(t.requests[1].method,'GET');
+ assert.ok(t.requests[1].suffix.endsWith('?limit=1&comment_threads=1'));
  assert.equal(t.page.data.likePending,true);
  t.ok(1,{liked:false,like_count:6,favorited:true,favorite_count:99});await writing;
  assert.equal(t.page.data.liked,false);assert.equal(t.page.data.likeCount,6);assert.equal(t.page.data.favoriteCount,1);
@@ -229,7 +230,7 @@ function setTeamReader(t) {
 test('team draft loads, comments, likes and collects through the same interaction UI and a scoped workbench route',async()=>{
  const t=runtime();setTeamReader(t);
  const pending=t.page.loadNoteInteractions();
- assert.equal(t.requests[0]?.suffix,teamURL+'?limit=20');
+ assert.equal(t.requests[0]?.suffix,teamURL+'?limit=20&comment_threads=1');
  assert.equal(t.requests[0].credential,'team');
  t.ok(0,{like_count:1,favorite_count:0,comment_count:0,comments:[]});await pending;
  t.page.data.commentText='团队讨论';
@@ -244,7 +245,7 @@ test('team draft loads, comments, likes and collects through the same interactio
 test('team interactions discard an identical note response after changing its collection context',async()=>{
  const t=runtime();setTeamReader(t);
  const loading=t.page.loadNoteInteractions();
- assert.equal(t.requests[0]?.suffix,teamURL+'?limit=20');
+ assert.equal(t.requests[0]?.suffix,teamURL+'?limit=20&comment_threads=1');
  t.page.teamEntry={...t.page.teamEntry,root:'other-root'};
  t.page.options.team_root_id='other-root';
  t.ok(0,{like_count:15,liked:true,comments:[first]});await loading;
@@ -473,7 +474,7 @@ test('changed account never reuses reply state, comment votes or pagination curs
  const like=p.toggleCommentLike(tapComment(answer));
  t.storage.token='other';
  const read=p.loadNoteInteractions(true);
- assert.equal(t.requests[2].suffix,'/contents/content_one/versions/2/interactions?limit=20');
+ assert.equal(t.requests[2].suffix,'/contents/content_one/versions/2/interactions?limit=20&comment_threads=1');
  assert.equal(p.data.commentRows.length,0);
  assert.equal(p.data.commentReplyId,'');
  assert.equal(p.data.commentText,'');

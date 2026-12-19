@@ -3,7 +3,6 @@ package route
 import (
 	"context"
 	"log"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"service/tracking"
@@ -34,8 +33,7 @@ func registerTeamNoteInteractionHandlers(collections *gin.RouterGroup, svc *trac
 	}
 
 	base.GET("", handle(func(c *gin.Context, reader tracking.Scope, ref tracking.TeamCollectionNoteRef) {
-		limit, _ := strconv.Atoi(c.Query("limit"))
-		out, err := svc.TeamNoteInteractions(c.Request.Context(), reader, ref, c.Query("cursor"), limit)
+		out, err := svc.TeamNoteInteractions(c.Request.Context(), reader, ref, requestedCommentPage(c))
 		h.presentInteractions(c, out, err)
 	}))
 	base.POST("/comments", handle(func(c *gin.Context, reader tracking.Scope, ref tracking.TeamCollectionNoteRef) {

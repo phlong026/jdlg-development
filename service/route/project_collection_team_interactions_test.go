@@ -162,7 +162,18 @@ func TestTeamNoteInteractionsFollowGrantAndStayPrivate(t *testing.T) {
 	request(http.MethodPost, likePath, map[string]bool{"active": true}, http.StatusOK)
 	reply := map[string]string{"text": "团队回复", "parent_id": comment.ID}
 	request(http.MethodPost, fixedChildPath+"/comments", reply, http.StatusOK)
-	thread := read(fixedPath)
+	if old := read(fixedPath + "?limit=1"); old.CommentThreads || old.CommentCount != 1 || len(old.Comments) != 1 || old.Comments[0].ID != comment.ID || old.NextCursor != "" || old.LikeCount != 1 || old.FavoriteCount != 1 {
+		t.Fatalf("legacy team reader includes replies or changed counts: %+v", old)
+	}
+	first := read(fixedPath + "?limit=1&comment_threads=1")
+	if first.CommentCount != 2 || first.NextCursor != comment.ID || len(first.Comments) != 1 || first.Comments[0].ID != comment.ID {
+		t.Fatalf("team first page: %+v", first)
+	}
+	second := read(fixedChildPath + "?limit=1&comment_threads=1&cursor=" + first.NextCursor)
+	if second.CommentCount != 2 || second.NextCursor != "" || len(second.Comments) != 1 || second.Comments[0].ParentID != comment.ID {
+		t.Fatalf("team reply page: %+v", second)
+	}
+	thread := read(fixedPath + "?comment_threads=1")
 	if !thread.CommentThreads || len(thread.Comments) != 2 || thread.Comments[0].ID != comment.ID ||
 		!thread.Comments[0].Liked || thread.Comments[0].LikeCount != 1 || thread.Comments[0].IsAuthor ||
 		thread.Comments[1].ParentID != comment.ID || !thread.Comments[1].IsAuthor {
@@ -181,9 +192,10 @@ func TestTeamNoteInteractionsFollowGrantAndStayPrivate(t *testing.T) {
 	request(http.MethodPost, likePath, map[string]bool{"active": true}, http.StatusNotFound)
 	request(http.MethodPost, fixedPath+"/comments", reply, http.StatusNotFound)
 	request(http.MethodGet, fixedPath, nil, http.StatusNotFound)
+	request(http.MethodGet, fixedPath+"?comment_threads=1", nil, http.StatusNotFound)
 	request(http.MethodPost, fixedPath+"/comments", map[string]string{"text": "组织外评论"}, http.StatusNotFound)
 	request(http.MethodPost, fixedPath+"/favorite", map[string]bool{"active": true}, http.StatusNotFound)
-	public, err := svc.ContentInteractions(ctx, fixed.ID, fixed.Version, outsider.Actor, "", 20)
+	public, err := svc.ContentInteractions(ctx, fixed.ID, fixed.Version, outsider.Actor, tracking.CommentPage{Limit: 20})
 	if err != nil || public.LikeCount != 0 || public.FavoriteCount != 0 || public.CommentCount != 1 || public.Comments[0].Text != "公开评论" {
 		t.Fatalf("public interactions contain private activity: %+v %v", public, err)
 	}

@@ -96,7 +96,7 @@ func (h contentInteractionHandler) presentInteractions(c *gin.Context, interacti
 	}
 	comments := h.presentComments(c.Request.Context(), interactions.Comments)
 	trackingResponse(c, contentInteractionPresentation{
-		CommentThreads: true,
+		CommentThreads: interactions.CommentThreads,
 		LikeCount:      interactions.LikeCount, FavoriteCount: interactions.FavoriteCount, CommentCount: interactions.CommentCount,
 		Liked: interactions.Liked, Favorited: interactions.Favorited, Comments: comments, NextCursor: interactions.NextCursor,
 	}, nil)
@@ -111,15 +111,20 @@ func (h contentInteractionHandler) presentComment(c *gin.Context, comment tracki
 	trackingResponse(c, presented[0], nil)
 }
 
+func requestedCommentPage(c *gin.Context) tracking.CommentPage {
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	values := c.QueryArray("comment_threads")
+	return tracking.CommentPage{Cursor: c.Query("cursor"), Limit: limit, IncludeReplies: len(values) == 1 && values[0] == "1"}
+}
+
 func (h contentInteractionHandler) get(c *gin.Context) {
 	id, version, err := parseContentInteractionTarget(c)
 	if err != nil {
 		trackingResponse(c, nil, err)
 		return
 	}
-	limit, _ := strconv.Atoi(c.Query("limit"))
 	actor := GetTokenUserID(c)
-	out, err := h.service.ContentInteractions(c.Request.Context(), id, version, actor, c.Query("cursor"), limit)
+	out, err := h.service.ContentInteractions(c.Request.Context(), id, version, actor, requestedCommentPage(c))
 	if out.RequiresLogin {
 		// optionalAuth already verified a supplied signature. Reuse the reader's
 		// account and profile checks before projecting any commenter profiles.

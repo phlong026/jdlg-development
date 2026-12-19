@@ -522,7 +522,9 @@ result, err := strategy.Login(ctx, req)
 
 ### 笔记评论与回复
 
-公开版本和团队笔记均沿用各自的 `/interactions` 路径。GET 返回 `comment_threads: true` 时，`comments` 中的每条记录包含 `parent_id`、`is_author`、`liked` 和 `like_count`。一级评论按时间倒序，回复按正序紧随，`limit` 仍限制总条数，跨页按 `parent_id` 归组。作者标识只认服务端保存的原作者。旧服务未声明该能力时，客户端继续使用普通评论。
+公开版本和团队笔记均沿用各自的 `/interactions` 路径。支持回复的阅读器在首次获取、翻页和刷新时都传入 `GET /interactions?comment_threads=1`。未传、重复或值不是 `1` 时，返回 `comment_threads: false`，只在未删除的一级评论中计数、分页和生成游标。即使原评论被删除，其回复也不会提升为旧版一级评论。两个视图共用同一笔记版本的点赞和收藏数据。
+
+GET 返回 `comment_threads: true` 时，`comments` 中的每条记录包含 `parent_id`、`is_author`、`liked` 和 `like_count`。一级评论按时间倒序，回复按正序紧随，`limit` 仍限制总条数，跨页按 `parent_id` 归组。作者标识只认服务端保存的原作者。旧服务未声明该能力时，客户端继续使用普通评论。
 
 评论读取沿用正文权限。平台公开笔记保持可匿名读取，工作台受保护笔记需验证登录状态、有效账号及完整头像昵称，团队笔记继续按团队共享授权读取。
 

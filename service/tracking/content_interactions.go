@@ -33,15 +33,23 @@ type ContentComment struct {
 	ActorID   int64     `json:"-"`
 }
 
+// CommentPage defaults to the flat contract used by readers without reply support.
+type CommentPage struct {
+	Cursor         string
+	Limit          int
+	IncludeReplies bool
+}
+
 type ContentInteractions struct {
-	RequiresLogin bool             `json:"-"`
-	LikeCount     int              `json:"like_count"`
-	FavoriteCount int              `json:"favorite_count"`
-	CommentCount  int              `json:"comment_count"`
-	Liked         bool             `json:"liked"`
-	Favorited     bool             `json:"favorited"`
-	Comments      []ContentComment `json:"comments"`
-	NextCursor    string           `json:"next_cursor,omitempty"`
+	CommentThreads bool             `json:"-"`
+	RequiresLogin  bool             `json:"-"`
+	LikeCount      int              `json:"like_count"`
+	FavoriteCount  int              `json:"favorite_count"`
+	CommentCount   int              `json:"comment_count"`
+	Liked          bool             `json:"liked"`
+	Favorited      bool             `json:"favorited"`
+	Comments       []ContentComment `json:"comments"`
+	NextCursor     string           `json:"next_cursor,omitempty"`
 }
 
 type contentReaction struct {
@@ -294,12 +302,13 @@ func validateReactionRows(rows []Record, kind, owner, target string, actor int64
 	return count, selected, nil
 }
 
-func (s *Service) ContentInteractions(ctx context.Context, id string, version int, actor int64, cursor string, limit int) (ContentInteractions, error) {
-	return s.contentInteractions(ctx, s.publishedInteractionResolver(id, version), actor, cursor, limit)
+func (s *Service) ContentInteractions(ctx context.Context, id string, version int, actor int64, page CommentPage) (ContentInteractions, error) {
+	return s.contentInteractions(ctx, s.publishedInteractionResolver(id, version), actor, page)
 }
 
-func (s *Service) contentInteractions(ctx context.Context, resolve contentInteractionResolver, actor int64, cursor string, limit int) (ContentInteractions, error) {
-	out := ContentInteractions{Comments: []ContentComment{}}
+func (s *Service) contentInteractions(ctx context.Context, resolve contentInteractionResolver, actor int64, page CommentPage) (ContentInteractions, error) {
+	cursor, limit := page.Cursor, page.Limit
+	out := ContentInteractions{Comments: []ContentComment{}, CommentThreads: page.IncludeReplies}
 	if cursor != "" && !validID(cursor) {
 		return out, fail(400, "分页标识无效")
 	}
@@ -342,6 +351,9 @@ func (s *Service) contentInteractions(ctx context.Context, resolve contentIntera
 		}
 		if err := out.pageComments(rows, content, target, actor, cursor, limit); err != nil {
 			return err
+		}
+		if !page.IncludeReplies {
+			return nil
 		}
 		return loadCommentLikes(r, out.Comments, content.Owner, target, actor)
 	})

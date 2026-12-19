@@ -31,6 +31,11 @@ function request(proof,suffix,method,body={}){
  const timeout=method==='POST'&&suffix==='/comments'?30000:undefined;
  return proof.team?require('./project-collections-api').request(path,method,body,true,{},timeout):api.request(path,method,body,undefined,true,timeout);
 }
+// Older readers cannot distinguish replies from top-level comments.
+function readInteractions(proof,limit,cursor=''){
+ const suffix='?limit='+limit+'&comment_threads=1'+(cursor?'&cursor='+encodeURIComponent(cursor):'');
+ return request(proof,suffix,'GET');
+}
 function capture(page){
  const ref=contentRef(page);if(!ref)return null;
  const token=sessionToken();
@@ -186,7 +191,6 @@ const methods={
   if(more&&(!this.data.commentHasMore||this.data.interactionLoading))return;
   const requestID=(this._noteInteractionLoadID||0)+1;this._noteInteractionLoadID=requestID;
   const cursor=more?String(this.data.commentCursor||''):'';
-  const suffix='?limit=20'+(cursor?'&cursor='+encodeURIComponent(cursor):'');
   if(changedIdentity){
    this._noteInteractionActionID=(this._noteInteractionActionID||0)+1;
    this._noteInteractionCommentID=(this._noteInteractionCommentID||0)+1;
@@ -195,7 +199,7 @@ const methods={
   }
   this.setData(changedIdentity?{...data,interactionLoading:true}:{interactionLoading:true,interactionError:''});
   try{
-   const result=await request(proof,suffix,'GET');
+   const result=await readInteractions(proof,20,cursor);
    if(requestID!==this._noteInteractionLoadID||!isCurrent(this,proof))return;
    const nextCursor=String(result&&result.next_cursor||''),incoming=Array.isArray(result&&result.comments)?result.comments:[];
    this._noteInteractionLoadedKey=proof.identity;
@@ -360,7 +364,7 @@ const methods={
     message='暂未确认，请刷新重试';
     // A response can be lost after commit. Refresh only this reaction so the other write can finish independently.
     try{
-     const result=await request(proof,'?limit=1','GET');
+     const result=await readInteractions(proof,1);
      if(!current())return;
      const savedCount=count(result&&result[resource+'_count']),savedState=result&&result[stateKey];
      if(typeof savedState==='boolean'&&savedCount!==null){

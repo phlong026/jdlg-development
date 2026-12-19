@@ -26,8 +26,8 @@ func (s *Service) teamInteractionResolver(ctx context.Context, scope Scope, ref 
 	}
 }
 
-func (s *Service) TeamNoteInteractions(ctx context.Context, scope Scope, ref TeamCollectionNoteRef, cursor string, limit int) (ContentInteractions, error) {
-	return s.contentInteractions(ctx, s.teamInteractionResolver(ctx, scope, ref), scope.Actor, cursor, limit)
+func (s *Service) TeamNoteInteractions(ctx context.Context, scope Scope, ref TeamCollectionNoteRef, page CommentPage) (ContentInteractions, error) {
+	return s.contentInteractions(ctx, s.teamInteractionResolver(ctx, scope, ref), scope.Actor, page)
 }
 
 func (s *Service) SetTeamNoteLike(ctx context.Context, scope Scope, ref TeamCollectionNoteRef, active bool) (int, error) {
