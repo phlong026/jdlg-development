@@ -16,6 +16,7 @@ import (
 type contentInteractionHandler struct {
 	service  *tracking.Service
 	profiles projectNoteProfileResolver
+	access   publicContentIdentityPolicy
 }
 
 type contentCommentAuthor struct {
@@ -25,6 +26,10 @@ type contentCommentAuthor struct {
 
 type contentCommentPresentation struct {
 	ID        string               `json:"comment_id"`
+	ParentID  string               `json:"parent_id"`
+	IsAuthor  bool                 `json:"is_author"`
+	Liked     bool                 `json:"liked"`
+	LikeCount int                  `json:"like_count"`
 	Text      string               `json:"text"`
 	CreatedAt time.Time            `json:"created_at"`
 	Mine      bool                 `json:"mine"`
@@ -32,13 +37,14 @@ type contentCommentPresentation struct {
 }
 
 type contentInteractionPresentation struct {
-	LikeCount     int                          `json:"like_count"`
-	FavoriteCount int                          `json:"favorite_count"`
-	CommentCount  int                          `json:"comment_count"`
-	Liked         bool                         `json:"liked"`
-	Favorited     bool                         `json:"favorited"`
-	Comments      []contentCommentPresentation `json:"comments"`
-	NextCursor    string                       `json:"next_cursor,omitempty"`
+	CommentThreads bool                         `json:"comment_threads"`
+	LikeCount      int                          `json:"like_count"`
+	FavoriteCount  int                          `json:"favorite_count"`
+	CommentCount   int                          `json:"comment_count"`
+	Liked          bool                         `json:"liked"`
+	Favorited      bool                         `json:"favorited"`
+	Comments       []contentCommentPresentation `json:"comments"`
+	NextCursor     string                       `json:"next_cursor,omitempty"`
 }
 
 func parseContentInteractionTarget(c *gin.Context) (string, int, error) {
@@ -76,6 +82,7 @@ func (h contentInteractionHandler) presentComments(ctx context.Context, comments
 		}
 		out = append(out, contentCommentPresentation{
 			ID: comment.ID, Text: comment.Text, CreatedAt: comment.CreatedAt, Mine: comment.Mine,
+			ParentID: comment.ParentID, IsAuthor: comment.IsAuthor, Liked: comment.Liked, LikeCount: comment.LikeCount,
 			Author: contentCommentAuthor{Nickname: nickname, Avatar: sanitizePublicImageURL(profile.Avatar)},
 		})
 	}
@@ -89,7 +96,8 @@ func (h contentInteractionHandler) presentInteractions(c *gin.Context, interacti
 	}
 	comments := h.presentComments(c.Request.Context(), interactions.Comments)
 	trackingResponse(c, contentInteractionPresentation{
-		LikeCount: interactions.LikeCount, FavoriteCount: interactions.FavoriteCount, CommentCount: interactions.CommentCount,
+		CommentThreads: interactions.CommentThreads,
+		LikeCount:      interactions.LikeCount, FavoriteCount: interactions.FavoriteCount, CommentCount: interactions.CommentCount,
 		Liked: interactions.Liked, Favorited: interactions.Favorited, Comments: comments, NextCursor: interactions.NextCursor,
 	}, nil)
 }
@@ -103,19 +111,36 @@ func (h contentInteractionHandler) presentComment(c *gin.Context, comment tracki
 	trackingResponse(c, presented[0], nil)
 }
 
+func requestedCommentPage(c *gin.Context) tracking.CommentPage {
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	values := c.QueryArray("comment_threads")
+	return tracking.CommentPage{Cursor: c.Query("cursor"), Limit: limit, IncludeReplies: len(values) == 1 && values[0] == "1"}
+}
+
 func (h contentInteractionHandler) get(c *gin.Context) {
 	id, version, err := parseContentInteractionTarget(c)
 	if err != nil {
 		trackingResponse(c, nil, err)
 		return
 	}
-	limit, _ := strconv.Atoi(c.Query("limit"))
-	out, err := h.service.ContentInteractions(c.Request.Context(), id, version, GetTokenUserID(c), c.Query("cursor"), limit)
+	actor := GetTokenUserID(c)
+	out, err := h.service.ContentInteractions(c.Request.Context(), id, version, actor, requestedCommentPage(c))
+	if out.RequiresLogin {
+		// optionalAuth already verified a supplied signature. Reuse the reader's
+		// account and profile checks before projecting any commenter profiles.
+		if actor > 0 {
+			h.access.auth = func(c *gin.Context) { c.Next() }
+		}
+		if !requirePublicContentIdentity(c, tracking.Content{ContentOrigin: tracking.ContentOriginWorkbench}, h.access) {
+			return
+		}
+	}
 	h.presentInteractions(c, out, err)
 }
 
 type contentCommentInput struct {
-	Text string `json:"text"`
+	Text     string `json:"text"`
+	ParentID string `json:"parent_id"`
 }
 
 func (h contentInteractionHandler) addComment(c *gin.Context) {
@@ -128,7 +153,7 @@ func (h contentInteractionHandler) addComment(c *gin.Context) {
 	if !trackingBind(c, &input) {
 		return
 	}
-	comment, err := h.service.AddContentComment(c.Request.Context(), id, version, GetTokenUserID(c), input.Text)
+	comment, err := h.service.AddContentReply(c.Request.Context(), id, version, GetTokenUserID(c), input.ParentID, input.Text)
 	h.presentComment(c, comment, err)
 }
 
@@ -148,6 +173,12 @@ func bindContentReaction(c *gin.Context) (bool, bool) {
 
 func (h contentInteractionHandler) setLike(c *gin.Context) {
 	h.setReaction(c, h.service.SetContentLike)
+}
+
+func (h contentInteractionHandler) setCommentLike(c *gin.Context) {
+	h.setReaction(c, func(ctx context.Context, id string, version int, actor int64, active bool) (int, error) {
+		return h.service.SetContentCommentLike(ctx, id, version, actor, c.Param("comment_id"), active)
+	})
 }
 
 func (h contentInteractionHandler) setFavorite(c *gin.Context) {
@@ -176,10 +207,24 @@ func (h contentInteractionHandler) deleteComment(c *gin.Context) {
 	trackingResponse(c, gin.H{"deleted": err == nil}, err)
 }
 
-func registerContentInteractionRoutes(pub *gin.RouterGroup, service *tracking.Service, users *model.UserModel, codes *model.CodeSessionRedisModel, profiles projectNoteProfileResolver) {
+func interactionRequestTimeout(c *gin.Context) time.Duration {
+	// New comments and replies include a moderation scan of up to 20 seconds.
+	if c.Request.Method == http.MethodPost && strings.HasSuffix(c.FullPath(), "/interactions/comments") {
+		return 30 * time.Second
+	}
+	return 8 * time.Second
+}
+
+func registerContentInteractionRoutes(pub *gin.RouterGroup, service *tracking.Service, users *model.UserModel, codes *model.CodeSessionRedisModel, profiles projectNoteProfileResolver, access ...publicContentIdentityPolicy) {
 	h := contentInteractionHandler{service: service, profiles: profiles}
+	if len(access) == 1 {
+		h.access = access[0]
+	}
+	if h.access.auth == nil {
+		h.access.auth = TokenAuthRequired(codes)
+	}
 	base := pub.Group("/contents/:id/versions/:version/interactions", func(c *gin.Context) {
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), interactionRequestTimeout(c))
 		defer cancel()
 		c.Request = c.Request.WithContext(ctx)
 		c.Header("Cache-Control", "private, no-store")
@@ -193,11 +238,12 @@ func registerContentInteractionRoutes(pub *gin.RouterGroup, service *tracking.Se
 			c.Next()
 			return
 		}
-		TokenAuthRequired(codes)(c)
+		h.access.auth(c)
 	}
 	base.GET("", optionalAuth, MiniprogramBannedBlock(users), h.get)
 	authed := base.Group("", TokenAuthRequired(codes), MiniprogramBannedBlock(users))
 	authed.POST("/comments", h.addComment)
+	authed.POST("/comments/:comment_id/like", h.setCommentLike)
 	authed.POST("/like", h.setLike)
 	authed.POST("/favorite", h.setFavorite)
 	authed.DELETE("/comments/:comment_id", h.deleteComment)

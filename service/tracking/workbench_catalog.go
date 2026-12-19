@@ -36,6 +36,8 @@ func (s *Service) WorkbenchContents(ctx context.Context, scope Scope, f Filter) 
 			return out, fail(400, "标签标识无效")
 		}
 	}
+	// 工具和模板访问快照供客户跟踪使用。旧排序会转到 Contents，也要在分页前排除。
+	f.excludeToolAndTemplateSnapshots = true
 	order := f.Sort
 	switch order {
 	case "", workbenchCreatedAt:

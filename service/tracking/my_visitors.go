@@ -2,7 +2,6 @@ package tracking
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"sort"
 	"strconv"
@@ -10,27 +9,36 @@ import (
 	"time"
 )
 
-// 我的客户视图（按访客聚合的分享链路数据）。数据源与分享记录同表
+// 我的客户视图（按访客聚合的客户访问数据）。数据源与分享记录同表
 // （tracking_records），差别只在透镜：从"分享日志"换成"谁最热、看了多久"。
-// 严格限定在登录账号自己创建的分享集合内；同事与全租户数据永不出现在这里。
+// 范围是登录账号的内容：只要是我的内容，客户经我的分享、同事的分享、直接打开
+// 进来都算；我分享出去的链接带来谁的访问也算（机构设计师分享的是机构内容）。
+// 仅被我转发过的内容不属于我，只保留经我分享的那部分；全租户其余数据不出现。
 //
-// 意向口径：链路内自包含计算——事实只来自本人分享的访问与业务动作，规则
+// 意向口径：链路内自包含计算——事实只来自上述范围内的访问与业务动作，规则
 // 阈值/人工修正语义与管理端一致（同一 activeRule + loadIntentOverrides），
-// 但事实集合限定本人 session，因此同事链路的 session/view 证据不会混入。
-// 链路推导标签不写入管理端意向审计（recordIntentEvaluations 是 owner 级
-// 全量评估的回放凭证，链路推导标签写入会造成两个口径互相污染）。
+// 但事实集合限定本人可见的 session。链路推导标签不写入管理端意向审计
+// （recordIntentEvaluations 是 owner 级全量评估的回放凭证，链路推导标签写入
+// 会造成两个口径互相污染）。
 
 const (
-	// myVisitorShareCap bounds one aggregation to the newest 400 shares of the
-	// actor. 超出部分本期不参与榜单，避免单请求扫描失去预算上限。
-	myVisitorShareCap = 400
 	// myVisitorSharePage is one actorShares page while collecting the share set.
 	myVisitorSharePage = 50
+	// shareTokenLifetime is how long a shared card keeps attributing visits.
+	shareTokenLifetime = 30 * 24 * time.Hour
+	// sessionTail is how long a session may keep reporting after entry (the
+	// entry expiry in service.go). A share created just before its own expiry
+	// can therefore date visits up to one lifetime plus this tail.
+	sessionTail = 72 * time.Hour
 )
 
 // MyVisitEntry is one counted page view of one visitor: 时间、来源、时长与
 // 视频进度。它是逐次明细的最小单位（仿真稿④的时间线）。
 type MyVisitEntry struct {
+	openRecord        string
+	owner             string
+	source            VisitSource
+	ProgressAvailable bool      `json:"progress_available"`
 	View              string    `json:"view_id"`
 	Session           string    `json:"session_id"`
 	Occurred          time.Time `json:"occurred_at"`
@@ -55,6 +63,7 @@ type MyVisitEntry struct {
 // session_count/last_visit/intent），小程序按顶层字段消费。
 type MyVisitor struct {
 	ProjectActivityCount int `json:"project_activity_count"`
+	ProjectViews         int `json:"project_views"`
 	Visitor
 	First        time.Time `json:"first_visit"`
 	ContentCount int       `json:"content_count"`
@@ -83,10 +92,15 @@ type MyContentStat struct {
 // MyVisitorDetail is the drill-down payload of one visitor: 页头（身份+意向+累计）
 // 与逐次明细一次返回，小程序访问详情页一次拉取即可渲染。
 type MyVisitorDetail struct {
-	EventsTruncated            bool                        `json:"events_truncated,omitempty"`
+	Forwarding                 *CustomerForwarding         `json:"forwarding,omitempty"`
+	ProjectViews               int                         `json:"project_views"`
 	ProjectActivities          []MyProjectCustomerActivity `json:"project_activities"`
 	ProjectActivitiesTruncated bool                        `json:"project_activities_truncated,omitempty"`
-	ShareWindow                *MyShareWindow              `json:"share_window,omitempty"`
+	// EventsTruncated mirrors List.EventsTruncated: the event scan behind this
+	// detail hit its cap and kept only the newest visits.
+	EventsTruncated  bool `json:"events_truncated,omitempty"`
+	IntentTruncated  bool `json:"intent_truncated,omitempty"`
+	IntentWindowDays int  `json:"intent_window_days,omitempty"`
 	Visitor
 	CanConvertLead bool           `json:"can_convert_lead"`
 	Intent         Intent         `json:"intent"`
@@ -106,6 +120,7 @@ type MyVisitorDetail struct {
 }
 
 type myVisitorAccumulator struct {
+	projectViews int
 	first, last  time.Time
 	views        int
 	sessions     map[string]bool
@@ -127,80 +142,14 @@ func (a *myVisitorAccumulator) entry(view string) *MyVisitEntry {
 	return item
 }
 
-// myActorShares collects the actor's newest shares up to the aggregation cap.
-type MyShareWindow struct {
-	Limit         int    `json:"limit"`
-	Truncated     bool   `json:"truncated"`
-	CurrentCursor string `json:"current_cursor,omitempty"`
-	NextCursor    string `json:"next_cursor,omitempty"`
-}
-
-type myShareWindowCursor struct {
-	At        time.Time `json:"at"`
-	ID        string    `json:"id"`
-	Signature string    `json:"signature"`
-}
-
-func myShareWindowSignature(scope Scope, actor int64, f Filter) string {
-	signatureFilter := Filter{AsOf: f.AsOf, Owner: f.Owner, Route: f.Route, Content: f.Content, ContentVersion: f.ContentVersion}
-	if f.CreatedWindow {
-		signatureFilter.CreatedWindow = true
-		signatureFilter.Start = f.Start
-		signatureFilter.End = f.End
-	}
-	return detailSignature(signatureFilter, "my-share-window-v1", actorVisitorKey(actor), scope)
-}
-
-func (s *Service) myActorShares(r Repository, scope Scope, actor int64, f Filter) ([]Share, *MyShareWindow, error) {
-	out := []Share{}
-	window := &MyShareWindow{Limit: myVisitorShareCap}
-	beforeAt, beforeID := time.Time{}, ""
-	if f.ShareCursor != "" {
-		var cursor myShareWindowCursor
-		raw, err := base64.RawURLEncoding.DecodeString(f.ShareCursor)
-		expected := myShareWindowSignature(scope, actor, f)
-		parent := myShareWindowSignature(scope, actor, Filter{AsOf: f.AsOf, Owner: f.Owner, CreatedWindow: f.CreatedWindow, Start: f.Start, End: f.End})
-		materialScoped := f.Route != "" || f.Content != "" || f.ContentVersion > 0
-		if len(f.ShareCursor) > 4096 || err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.At.IsZero() || cursor.ID == "" || cursor.Signature != expected && !(materialScoped && cursor.Signature == parent) {
-			return nil, nil, fail(400, "分享统计窗口已变化，请返回最新分享")
-		}
-		beforeAt, beforeID = cursor.At, cursor.ID
-		window.CurrentCursor = base64.RawURLEncoding.EncodeToString(marshal(myShareWindowCursor{cursor.At, cursor.ID, expected}))
-	}
-	var last actorShareRow
-	for len(out) <= myVisitorShareCap {
-		limit := myVisitorSharePage
-		if remaining := myVisitorShareCap + 1 - len(out); remaining < limit {
-			limit = remaining
-		}
-		rows, err := s.actorShares(r, scope, actor, f, "", beforeAt, beforeID, limit, false)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, row := range rows {
-			if len(out) == myVisitorShareCap {
-				window.Truncated = true
-				window.NextCursor = base64.RawURLEncoding.EncodeToString(marshal(myShareWindowCursor{last.at, last.id, myShareWindowSignature(scope, actor, f)}))
-				return out, window, nil
-			}
-			out = append(out, row.share)
-			last = row
-		}
-		if len(rows) < limit {
-			break
-		}
-		beforeAt, beforeID = last.at, last.id
-	}
-	return out, window, nil
-}
-
 type myShareScanEvent struct {
+	source  VisitSource
 	row     Record
 	ev      Event
 	visitor string
 }
 
-// visitFeedEventCap caps how many share events one 客户查看 scan may collect.
+// visitFeedEventCap caps how many events one workbench scan may collect.
 func (s *Service) visitFeedEventCap() int {
 	if s.Config.VisitFeedEventCap > 0 {
 		return s.Config.VisitFeedEventCap
@@ -208,106 +157,311 @@ func (s *Service) visitFeedEventCap() int {
 	return 60000
 }
 
-// myShareEventScan gathers the accepted events of the actor's shares with the
-// visitor already resolved (identity links + deletion tombstones applied).
-// 事件按「新者优先」扫描并有硬上限（visitFeedEventCap）：超限时保留最近的访问并置
-// truncated，客户查看在大账号的大窗口下也能返回，而不是撞单事务读取预算直接 422。
-// 读取按键集分页跨多个只读事务进行，每个事务的读取量独立受限。
-func (s *Service) myShareEventScan(ctx context.Context, scope Scope, actor int64, f Filter) ([]myShareScanEvent, []Share, *MyShareWindow, bool, error) {
-	return s.myShareEventScanForWindow(ctx, scope, actor, f, f)
+// contentOwners is the owner boundary for visits read by content. It can only
+// narrow the permitted owners: Owners may also hold materials the actor only
+// distributed, and those never widen it. Nil means Owners is the boundary.
+func contentOwners(scope Scope, owner string) []string {
+	permitted := permittedOwners(scope, owner)
+	if scope.ContentOwners == nil {
+		return permitted
+	}
+	out := []string{}
+	for _, o := range permitted {
+		if includes(scope.ContentOwners, o) {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
-// myShareEventScanForWindow keeps the event/rule time window independent from
-// the share-creation window carried by a signed share cursor.
-func (s *Service) myShareEventScanForWindow(ctx context.Context, scope Scope, actor int64, f, shareFilter Filter) ([]myShareScanEvent, []Share, *MyShareWindow, bool, error) {
-	actorKey := actorVisitorKey(actor)
-	var shares []Share
-	var window *MyShareWindow
-	if e := s.readTransaction(ctx, func(r Repository) error {
-		var e error
-		shares, window, e = s.myActorShares(r, scope, actor, shareFilter)
-		return e
-	}); e != nil {
-		return nil, nil, nil, false, e
-	}
-	if f.MaterialKind == "collection" {
-		kept := shares[:0]
-		for _, share := range shares {
-			if share.Route == projectCollectionReaderRoute && (f.Content == "" || share.Content == f.Content) {
-				kept = append(kept, share)
-			}
+// borrowedOwners are the permitted owners that are not the actor's content:
+// the actor only distributed their materials. Visits there stay limited to the
+// actor's own shares.
+func borrowedOwners(scope Scope, owner string) []string {
+	content := contentOwners(scope, owner)
+	out := []string{}
+	for _, o := range permittedOwners(scope, owner) {
+		if !includes(content, o) {
+			out = append(out, o)
 		}
-		shares = kept
 	}
-	if len(shares) == 0 {
-		return nil, shares, window, false, nil
+	return out
+}
+
+// A card can predate the visit by its lifetime plus the reporting tail of
+// a session that started just before expiry.
+func actorShareWindow(scope Scope, actor int64, f Filter) RecordQuery {
+	return RecordQuery{Owners: permittedOwners(scope, f.Owner), VisitorKeys: []string{actorVisitorKey(actor)}, ShareScope: &scope,
+		ExactVisitors: true, AtFrom: f.Start.Add(-shareTokenLifetime - sessionTail), AtThrough: f.AsOf}
+}
+
+// Non-prepared cards, including console links without a session, are
+// distribution records in their own right.
+func myPlainSharedIDs(r Repository, scope Scope, actor int64, f Filter) ([]string, error) {
+	q := actorShareWindow(scope, actor, f)
+	q.ExcludePreparedShares = true
+	rows, err := scopedRecords(r, "share", q)
+	if err != nil {
+		return nil, err
 	}
-	shareIDs := make([]string, 0, len(shares))
-	byID := make(map[string]Share, len(shares))
-	for _, share := range shares {
-		if f.MaterialKind == "collection" && f.ContentVersion > 0 && share.Version != f.ContentVersion {
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		sh, owned, err := decodeActorShare(row, scope, actor)
+		if err != nil {
+			return nil, err
+		}
+		if owned && !sh.Revoked && !sh.Prepared {
+			ids = append(ids, sh.ID)
+		}
+	}
+	return ids, nil
+}
+
+// Only the collection version picker needs cards with a gesture but no
+// opening. Limit its token lookup to this actor's reported share IDs.
+func mySharedIDs(r Repository, scope Scope, actor int64, f Filter) ([]string, error) {
+	out, err := myPlainSharedIDs(r, scope, actor, f)
+	if err != nil {
+		return nil, err
+	}
+	window := actorShareWindow(scope, actor, f)
+	query := window
+	query.Types = []string{"share_intent"}
+	rows, err := scopedRecords(r, "event", query)
+	if err != nil {
+		return nil, err
+	}
+	gestures := map[string][]myShareScanEvent{}
+	for _, row := range rows {
+		var ev Event
+		if json.Unmarshal(row.Payload, &ev) != nil {
+			return nil, ErrUnavailable
+		}
+		if ev.Share == "" || ev.Received.After(f.AsOf) {
 			continue
 		}
-		shareIDs = append(shareIDs, share.ID)
-		byID[share.ID] = share
-	}
-	if len(shareIDs) == 0 {
-		return nil, shares, window, false, nil
-	}
-	// 事件按发生时间降序键集分页：每轮独立只读事务（预算各算各的），
-	// 先到先收，收满上限即止并标记 truncated；窗口读完则完整。
-	cap := s.visitFeedEventCap()
-	accepted := make([]myShareScanEvent, 0, 1024)
-	truncated := false
-	cursorAt, cursorID := f.End.Add(15*time.Second), ""
-	for len(accepted) < cap {
-		var page []Record
-		e := s.readTransaction(ctx, func(r Repository) error {
-			var err error
-			page, err = pageRecords(r, "event", RecordQuery{Owners: permittedOwners(scope, f.Owner), Shares: shareIDs,
-				AtFrom: f.Start, BeforeAt: cursorAt, BeforeID: cursorID, AtThrough: f.AsOf,
-				Descending: true, Limit: 5000,
-				Types: visitFeedEventTypes(f),
-			})
-			return err
-		})
-		if e != nil {
-			return nil, nil, nil, false, e
+		if len(gestures[ev.Share]) == 0 {
+			window.Shares = append(window.Shares, ev.Share)
 		}
-		if len(page) == 0 {
-			break
+		gestures[ev.Share] = append(gestures[ev.Share], myShareScanEvent{row: row, ev: ev})
+	}
+	if len(window.Shares) == 0 {
+		return out, nil
+	}
+	tokens, err := scopedRecords(r, "share", window)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range tokens {
+		sh, owned, err := decodeActorShare(row, scope, actor)
+		if err != nil {
+			return nil, err
 		}
-		stop := false
-		for _, row := range page {
-			var ev Event
-			if json.Unmarshal(row.Payload, &ev) != nil {
-				return nil, nil, nil, false, ErrUnavailable
-			}
-			if _, known := byID[row.Share]; !known {
-				continue
-			}
-			if ev.Share != "" && ev.Share != row.Share {
-				continue
-			}
-			if ev.Received.After(f.AsOf) || ev.Occurred.After(f.AsOf) || row.Visitor == actorKey || excludedMyShareEvent(ev) {
-				continue
-			}
-			accepted = append(accepted, myShareScanEvent{row: row, ev: ev})
-			if len(accepted) >= cap {
-				stop = true
-				truncated = true
+		if !owned || !sh.Prepared || sh.Revoked || sh.Origin != "miniprogram" || sh.Session == "" || row.Share == "" {
+			continue
+		}
+		for _, g := range gestures[sh.ID] {
+			if shareIntentMatches(sh, row.At, g.row, g.ev) && g.ev.Occurred.Before(sh.Expires) {
+				out = append(out, sh.ID)
 				break
 			}
 		}
-		if stop || len(page) < 5000 {
+	}
+	return out, nil
+}
+
+// myWorkbenchEventScan gathers every customer visit the designer may see in
+// [f.Start, f.End]: visits to the designer's own content however they arrived
+// (own share, a colleague's share, direct), plus visits brought by the
+// designer's own shares of other permitted content. The designer's own visits
+// are skipped inside SQL.
+func (s *Service) myWorkbenchEventScan(ctx context.Context, scope Scope, actor int64, f Filter) ([]myShareScanEvent, []Share, bool, error) {
+	events, shares, omitted, err := s.scanWorkbenchEvents(ctx, scope, actor, f)
+	return events, shares, !omitted.IsZero(), err
+}
+
+func eligibleWorkbenchEvent(row Record, ev Event, asOf time.Time) bool {
+	return (ev.Share == "" || ev.Share == row.Share) && !ev.Received.After(asOf) && !ev.Occurred.After(asOf) && !excludedMyShareEvent(ev)
+}
+
+// Keep one extra eligible event to identify which window actually lost data.
+// A full last page by itself does not prove there are more events.
+func (s *Service) scanWorkbenchEvents(ctx context.Context, scope Scope, actor int64, f Filter) ([]myShareScanEvent, []Share, time.Time, error) {
+	actorKey := actorVisitorKey(actor)
+	eventCap, pageSize := s.visitFeedEventCap(), 5000
+	if f.RecentOnly {
+		eventCap = min(eventCap, 200)
+	}
+	scan := func(query RecordQuery) ([]myShareScanEvent, error) {
+		query.AtFrom, query.AtThrough = f.Start, f.AsOf
+		// Keep a bounded page even when only one extra eligible event is
+		// needed. A run of excluded receipts must not cause a query per row.
+		query.Descending, query.Limit, query.Types = true, min(pageSize-1, eventCap)+1, visitFeedEventTypes(f)
+		query.ExcludeVisitorKeys = []string{actorKey}
+		out := []myShareScanEvent{}
+		cursorAt, cursorID := f.End.Add(15*time.Second), ""
+		for len(out) <= eventCap {
+			query.BeforeAt, query.BeforeID = cursorAt, cursorID
+			var page []Record
+			if e := s.readTransaction(ctx, func(r Repository) error {
+				var err error
+				page, err = pageRecords(r, "event", query)
+				return err
+			}); e != nil {
+				return nil, e
+			}
+			if len(page) == 0 {
+				break
+			}
+			// Each scan event is large. Grow by whole batches, bounded by
+			// actual results and the remaining budget, instead of copying it on
+			// each small capacity increase.
+			if need := len(out) + len(page); need > cap(out) {
+				next := make([]myShareScanEvent, len(out), min(eventCap+1, max(need, 4*cap(out))))
+				copy(next, out)
+				out = next
+			}
+			for _, row := range page {
+				var ev Event
+				if json.Unmarshal(row.Payload, &ev) != nil {
+					return nil, ErrUnavailable
+				}
+				// Share 列是入场分享，payload 是访客转发时产生的新分享：转发不是一次对我的访问。
+				if !eligibleWorkbenchEvent(row, ev, f.AsOf) {
+					continue
+				}
+				// The validated event already contains the fields used by reductions.
+				row.Payload = nil
+				out = append(out, myShareScanEvent{row: row, ev: ev})
+				if len(out) > eventCap {
+					return out, nil
+				}
+			}
+			if len(page) < query.Limit {
+				break
+			}
+			oldest := page[len(page)-1]
+			cursorAt, cursorID = oldest.At, oldest.ID
+		}
+		return out, nil
+	}
+	prongs, prepared, sent, err := s.workbenchEventQueries(ctx, scope, actor, f)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	accepted := []myShareScanEvent{}
+	seen := map[string]bool{}
+	var omitted time.Time
+	for _, query := range prongs {
+		rows, e := scan(query)
+		if e != nil {
+			return nil, nil, time.Time{}, e
+		}
+		if len(prongs) == 1 {
+			accepted = rows
 			break
 		}
-		oldest := page[len(page)-1]
-		cursorAt, cursorID = oldest.At, oldest.ID
+		// 同一条访问可以同时经内容和分享两路读到：按记录 ID 去重。
+		for _, item := range rows {
+			if !seen[item.row.ID] {
+				seen[item.row.ID] = true
+				accepted = append(accepted, item)
+			}
+		}
+	}
+	if len(accepted) > eventCap {
+		// 两路各保留各自最新的一段；合并后仍按时间取最新，截断只丢最旧的访问。
+		sort.SliceStable(accepted, func(i, j int) bool {
+			if !accepted[i].row.At.Equal(accepted[j].row.At) {
+				return accepted[i].row.At.After(accepted[j].row.At)
+			}
+			return accepted[i].row.ID > accepted[j].row.ID
+		})
+		omitted = accepted[eventCap].row.At
+		accepted = accepted[:eventCap]
+	}
+	events, shares, err := s.resolveWorkbenchEvents(ctx, scope, actor, f, prepared, sent, accepted)
+	return events, shares, omitted, err
+}
+
+// A workbench read always starts with the same owner and distribution grants.
+// Page reads can reuse the grants while advancing across hidden rows.
+func (s *Service) workbenchEventQueries(ctx context.Context, scope Scope, actor int64, f Filter) ([]RecordQuery, map[string]actorShareRow, []string, error) {
+	var shared, sent []string
+	prepared := map[string]actorShareRow{}
+	borrowed := borrowedOwners(scope, f.Owner)
+	// Own content uses event time directly. Only collection version pickers
+	// need tokens that have no visit at all.
+	if len(borrowed) > 0 || f.MaterialKind == "collection" {
+		if e := s.readQueryTransaction(ctx, func(r Repository) error {
+			var err error
+			shareScope := scope
+			shareScope.Owners = borrowed
+			if f.MaterialKind == "collection" {
+				sent, err = mySharedIDs(r, scope, actor, f)
+				shared = sent
+			} else {
+				shared, err = myPlainSharedIDs(r, shareScope, actor, f)
+			}
+			if err != nil || len(borrowed) == 0 {
+				return err
+			}
+			query := actorShareWindow(shareScope, actor, f)
+			query.PreparedWithViewSince = f.Start
+			rows, err := scopedRecords(r, "share", query)
+			if err != nil {
+				return err
+			}
+			known := map[string]bool{}
+			for _, id := range shared {
+				known[id] = true
+			}
+			for _, row := range rows {
+				sh, owned, e := decodeActorShare(row, scope, actor)
+				if e != nil {
+					return e
+				}
+				if !owned || !sh.Prepared || sh.Revoked || sh.Origin != "miniprogram" {
+					continue
+				}
+				prepared[sh.ID] = actorShareRow{share: sh, at: row.At}
+				if !known[sh.ID] {
+					shared = append(shared, sh.ID)
+				}
+			}
+			return nil
+		}); e != nil {
+			return nil, nil, nil, e
+		}
+	}
+	prongs := []RecordQuery{{Owners: contentOwners(scope, f.Owner)}}
+	// 我自己的内容已由内容这一路按时间全量读到；按分享取数只需查我仅转发过的
+	// 归属，否则独立设计师的同一批事件要读两遍。
+	if len(shared) > 0 && len(borrowed) > 0 {
+		prongs = append(prongs, RecordQuery{Owners: borrowed, Shares: shared})
+	}
+	return prongs, prepared, sent, nil
+}
+
+// Check the signed share, identity at the requested snapshot and current
+// tombstones before either a full reduction or a single page can expose a row.
+func (s *Service) resolveWorkbenchEvents(ctx context.Context, scope Scope, actor int64, f Filter, prepared map[string]actorShareRow, sent []string, accepted []myShareScanEvent) ([]myShareScanEvent, []Share, error) {
+	actorKey := actorVisitorKey(actor)
+	if len(prepared) > 0 {
+		var err error
+		accepted, err = s.verifyPreparedViews(ctx, borrowedOwners(scope, f.Owner), f, prepared, accepted)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	sessions := make([]string, 0, len(accepted))
+	sessionSeen := map[string]bool{}
 	for i := range accepted {
-		sessions = append(sessions, accepted[i].row.Session)
+		id := accepted[i].row.Session
+		if !sessionSeen[id] {
+			sessions = append(sessions, id)
+			sessionSeen[id] = true
+		}
 	}
 	// 会话元数据与删除标记分块读取：每块独立只读事务，避免总量撞预算。
 	meta := sessionMeta{identity: map[string]Record{}, deleted: map[string]bool{}, state: map[string]summaryState{}}
@@ -334,14 +488,18 @@ func (s *Service) myShareEventScanForWindow(ctx context.Context, scope Scope, ac
 			}
 			return nil
 		}); e != nil {
-			return nil, nil, nil, false, e
+			return nil, nil, e
 		}
 	}
 	resolve := func(row Record) string { return resolvedMyShareVisitor(meta, row, f.AsOf) }
 	keys := make([]string, 0, len(accepted))
+	seenKeys := map[string]bool{}
 	for i := range accepted {
 		accepted[i].visitor = resolve(accepted[i].row)
-		keys = append(keys, accepted[i].visitor)
+		if k := accepted[i].visitor; !seenKeys[k] {
+			keys = append(keys, k)
+			seenKeys[k] = true
+		}
 	}
 	deleted := map[string]bool{}
 	for len(keys) > 0 {
@@ -355,7 +513,7 @@ func (s *Service) myShareEventScanForWindow(ctx context.Context, scope Scope, ac
 			tombstones, e = scopedRecords(r, "deletion", RecordQuery{IDs: keys[:n]})
 			return e
 		}); e != nil {
-			return nil, nil, nil, false, e
+			return nil, nil, e
 		}
 		for _, row := range tombstones {
 			deleted[row.ID] = true
@@ -371,17 +529,179 @@ func (s *Service) myShareEventScanForWindow(ctx context.Context, scope Scope, ac
 	}
 	// 折叠与统计按时间正序的语义保持不变：截断收集的是新者优先，返回前恢复正序。
 	sort.SliceStable(kept, func(i, j int) bool {
-		if !kept[i].row.At.Equal(kept[j].row.At) {
-			return kept[i].row.At.Before(kept[j].row.At)
+		if !kept[i].ev.Occurred.Equal(kept[j].ev.Occurred) {
+			return kept[i].ev.Occurred.Before(kept[j].ev.Occurred)
+		}
+		if (kept[i].ev.Type == "page_view") != (kept[j].ev.Type == "page_view") {
+			return kept[i].ev.Type == "page_view"
 		}
 		return kept[i].row.ID < kept[j].row.ID
 	})
-	return kept, shares, window, truncated, nil
+	// 入场分享决定访问来源与合集版本。我真正发出去的分享也要带回：分享过但
+	// 还没人看的版本仍要出现在版本选择里。
+	ids := []string{}
+	unique := map[string]bool{}
+	if f.MaterialKind == "collection" {
+		for _, id := range sent {
+			ids = append(ids, id)
+			unique[id] = true
+		}
+	}
+	for _, item := range kept {
+		id := item.row.Share
+		if id != "" && !unique[id] {
+			ids = append(ids, id)
+			unique[id] = true
+		}
+	}
+	shares, err := s.mySharesByIDs(ctx, scope, actor, f, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Resolve the channel once for all views, including the customer list and drill-down.
+	resolved := make(map[string]entryShare, len(shares))
+	legacy := []*visitGroup{}
+	for _, sh := range shares {
+		if !validShareChannel(sh.Channel) && sh.Session != "" {
+			legacy = append(legacy, &visitGroup{share: sh.ID})
+			continue
+		}
+		resolved[sh.ID] = entryShare{share: sh, channel: sh.Channel}
+	}
+	if len(legacy) > 0 {
+		if err := s.readQueryTransaction(ctx, func(r Repository) error {
+			older, e := s.entryShares(r, scope, f, legacy)
+			if e != nil {
+				return e
+			}
+			for id, v := range older {
+				resolved[id] = v
+			}
+			return nil
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+	for i := range kept {
+		ev := kept[i].ev
+		if ev.Type == "page_view" {
+			kept[i].source = sourceOf(ev.Share, resolved, ev.Attribution)
+		}
+	}
+	return kept, shares, nil
+}
+
+// A delayed share gesture may establish a send, but must never broaden the
+// set of visitors a distributor can see. Verify the same evidence either way.
+func (s *Service) verifyPreparedViews(ctx context.Context, borrowed []string, f Filter, prepared map[string]actorShareRow, accepted []myShareScanEvent) ([]myShareScanEvent, error) {
+	type viewKey struct{ owner, share, session, view, visitor string }
+	key := func(i myShareScanEvent) viewKey {
+		return viewKey{i.row.Owner, i.row.Share, i.row.Session, i.ev.View, i.row.Visitor}
+	}
+	valid := map[viewKey]bool{}
+	children := map[string][]myShareScanEvent{}
+	for _, item := range accepted {
+		ev := item.ev
+		token, ok := prepared[item.row.Share]
+		sh := token.share
+		if !ok || sh.Owner != item.row.Owner || ev.Share != sh.ID || ev.Type != "page_view" || ev.View == "" || ev.Session == "" || ev.Session != item.row.Session ||
+			sh.Session == "" || sh.Session == ev.Session || item.row.Visitor == "" || ev.Received.Before(token.at) ||
+			(ev.Attribution != "share" && ev.Attribution != "") || ev.Occurred.Before(token.at) || !ev.Occurred.Before(sh.Expires) {
+			continue
+		}
+		if sh.Route == ev.Route && sh.Content == ev.Content && sh.Version == ev.Version {
+			valid[key(item)] = true
+		}
+		// A collection's child route has a different content ID. The
+		// server's original entry must pin this exact collection version.
+		if ev.Attribution == "share" && sh.Route == projectCollectionReaderRoute && ev.Route == publishedReaderRoute {
+			if ev.CollectionID == "" && ev.CollectionVersion == 0 {
+				// Older events can only be verified while the original
+				// collection entry is still available in this session.
+				children[ev.Session] = append(children[ev.Session], item)
+			} else if ev.CollectionID == sh.Content && ev.CollectionVersion == sh.Version {
+				valid[key(item)] = true
+			}
+		}
+	}
+	if len(children) > 0 {
+		sessions := make([]string, 0, len(children))
+		for session := range children {
+			sessions = append(sessions, session)
+		}
+		for len(sessions) > 0 {
+			n := min(len(sessions), sessionMetaChunk)
+			if err := s.readTransaction(ctx, func(r Repository) error {
+				rows, err := scopedRecords(r, "session", RecordQuery{IDs: sessions[:n], Owners: borrowed, AtThrough: f.AsOf})
+				if err != nil {
+					return err
+				}
+				for _, row := range rows {
+					var entry Entry
+					if json.Unmarshal(row.Payload, &entry) != nil {
+						return ErrUnavailable
+					}
+					sh := prepared[entry.Share].share
+					if entry.Session != row.ID || entry.Owner != sh.Owner || entry.CollectionID != sh.Content || entry.CollectionVersion != sh.Version || entry.Attribution != "share" || entry.Self || entry.Preview {
+						continue
+					}
+					for _, item := range children[row.ID] {
+						if item.ev.Share == entry.Share && item.row.Owner == entry.Owner && item.ev.Route == entry.Route &&
+							item.ev.Content == entry.Content && item.ev.Version == entry.Version && item.row.Visitor == entry.Visitor {
+							valid[key(item)] = true
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+			sessions = sessions[n:]
+		}
+	}
+	keep := accepted[:0]
+	for _, item := range accepted {
+		if _, ok := prepared[item.row.Share]; !ok || valid[key(item)] {
+			keep = append(keep, item)
+		}
+	}
+	return keep, nil
+}
+
+// mySharesByIDs loads authorized share rows by ID.
+func (s *Service) mySharesByIDs(ctx context.Context, scope Scope, actor int64, f Filter, ids []string) ([]Share, error) {
+	out := []Share{}
+	for len(ids) > 0 {
+		n := min(len(ids), sessionMetaChunk)
+		chunk := ids[:n]
+		ids = ids[n:]
+		if e := s.readTransaction(ctx, func(r Repository) error {
+			rows, err := scopedRecords(r, "share", RecordQuery{Owners: permittedOwners(scope, f.Owner), Shares: chunk, AtThrough: f.AsOf})
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				share, _, err := decodeActorShare(row, scope, actor)
+				if err != nil {
+					return err
+				}
+				out = append(out, share)
+			}
+			return nil
+		}); e != nil {
+			return nil, e
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // visitFeedEventTypes narrows material-view scans to the two event types that
 // count toward material statistics.
 func visitFeedEventTypes(f Filter) []string {
+	if f.ReadSummary || f.ReadPage {
+		return []string{"page_view"}
+	}
 	if f.MaterialKind != "" {
 		return []string{"page_view", "share_intent"}
 	}
@@ -393,7 +713,10 @@ func visitFeedEventTypes(f Filter) []string {
 func myEventContentKey(ev Event, sharesByID map[string]Share) (string, bool) {
 	if ev.Route == projectCollectionReaderRoute {
 		share, ok := sharesByID[ev.Share]
-		if ok && share.Content != "" {
+		if !ok {
+			return directCollectionKey(ev)
+		}
+		if share.Content != "" {
 			return projectCollectionReaderRoute + "\x00" + contentKey(share.Content, share.Version), true
 		}
 		return "", false
@@ -404,11 +727,24 @@ func myEventContentKey(ev Event, sharesByID map[string]Share) (string, bool) {
 	return ev.Route + "\x00" + contentKey(ev.Content, ev.Version), true
 }
 
+// directCollectionKey recognizes a collection directory opened without a share:
+// the event itself carries the collection and its version. A work inside the
+// collection only carries the work, so it cannot be resolved this way.
+func directCollectionKey(ev Event) (string, bool) {
+	if ev.Share != "" || ev.Route != projectCollectionReaderRoute || ev.Content == "" || ev.Version < 1 {
+		return "", false
+	}
+	return projectCollectionReaderRoute + "\x00" + contentKey(ev.Content, ev.Version), true
+}
+
 // Entry validation stamps the share after checking the collection version and
 // child membership; the event itself carries the work's version.
 func myCollectionEventKey(ev Event, sharesByID map[string]Share) (string, bool) {
 	share, ok := sharesByID[ev.Share]
-	if !ok || share.Route != projectCollectionReaderRoute || share.Content == "" || share.Version < 1 {
+	if !ok {
+		return directCollectionKey(ev)
+	}
+	if share.Route != projectCollectionReaderRoute || share.Content == "" || share.Version < 1 {
 		return "", false
 	}
 	if ev.Route == projectCollectionReaderRoute {
@@ -459,10 +795,10 @@ func myMaterialKeyMatches(key string, f Filter) bool {
 }
 
 func videoProgressPct(ev Event) int {
-	if ev.Duration <= 0 || ev.Position <= 0 {
+	if ev.Duration <= 0 || ev.Unique <= 0 {
 		return 0
 	}
-	pct := int(ev.Position * 100 / ev.Duration)
+	pct := int(ev.Unique * 100 / ev.Duration)
 	if pct > 100 {
 		pct = 100
 	}
@@ -477,37 +813,20 @@ func sharesByID(shares []Share) map[string]Share {
 	return out
 }
 
-// myVisitorAggregates folds the actor's share events into per-visitor and
-// per-view accumulators. within() 门禁在任何状态写入之前：窗口外 page_view
-// 不建条目、不计 session/素材/分享，heartbeats 只属于窗口内已建立的访问。
-func (s *Service) myVisitorAggregates(ctx context.Context, scope Scope, actor int64, f Filter) (myVisitorAggregates, []Share, error) {
+// foldMyVisitorAggregates folds the scanned events into per-visitor and per-view
+// accumulators. within() 门禁在任何状态写入之前：窗口外 page_view 不建条目、
+// 不计 session/素材/分享，heartbeats 只属于窗口内已建立的访问。
+// It lets callers reuse one authorized event scan for multiple time windows and
+// performs no repository reads.
+func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, f Filter) myVisitorAggregates {
 	out := myVisitorAggregates{visitors: map[string]*myVisitorAccumulator{}}
-	events, shares, window, truncated, err := s.myShareEventScan(ctx, scope, actor, f)
-	if err != nil {
-		return out, nil, err
-	}
-	out = foldMyVisitorAggregates(events, shares, window, f)
-	out.eventsTruncated = truncated
-	return out, shares, nil
-}
-
-// foldMyVisitorAggregates lets callers reuse one authorized event scan for
-// multiple time windows. It performs no repository reads.
-func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, window *MyShareWindow, f Filter) myVisitorAggregates {
-	out := myVisitorAggregates{window: window, visitors: map[string]*myVisitorAccumulator{}}
 	byID := sharesByID(shares)
-	sort.Slice(events, func(i, j int) bool {
-		if events[i].ev.Occurred.Equal(events[j].ev.Occurred) {
-			return events[i].ev.ID < events[j].ev.ID
-		}
-		return events[i].ev.Occurred.Before(events[j].ev.Occurred)
-	})
 	viewVisitor := map[string]string{}
 	for _, item := range events {
 		visitor := item.visitor
 		ev := item.ev
 		if ev.Type == "page_view" {
-			if !within(ev.Occurred, f) || !myEventMatchesMaterial(ev, byID, f) {
+			if !within(ev.Occurred, f) || !myEventMatchesMaterial(ev, byID, f) || !visitSourceMatches(item.source, f.Channel) || viewVisitor[ev.View] != "" {
 				continue
 			}
 			a := out.visitors[visitor]
@@ -516,17 +835,23 @@ func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, window *
 				out.visitors[visitor] = a
 			}
 			viewVisitor[ev.View] = visitor
-			a.shares[ev.Share] = true
+			// 直接打开没有入场分享，不能被计成一次分享。
+			if ev.Share != "" {
+				a.shares[ev.Share] = true
+			}
 			a.sessions[item.row.Session] = true
 			if key, ok := myEventContentKey(ev, byID); ok {
 				a.contents[key] = true
 			}
 			entry := a.entry(ev.View)
+			entry.openRecord = item.row.ID
 			entry.Session = item.row.Session
 			entry.Route = ev.Route
 			entry.Content = ev.Content
 			entry.Version = ev.Version
 			entry.ShareID = ev.Share
+			entry.source = item.source
+			entry.owner = item.row.Owner
 			if entry.Occurred.IsZero() || ev.Occurred.Before(entry.Occurred) {
 				entry.Occurred = ev.Occurred
 			}
@@ -548,6 +873,9 @@ func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, window *
 			continue
 		}
 		entry := target.entry(ev.View)
+		if item.visitor != visitor || ev.Session != entry.Session || item.row.Owner != entry.owner {
+			continue
+		}
 		switch ev.Type {
 		case "visible_segment":
 			if ev.Delta <= 0 {
@@ -569,7 +897,7 @@ func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, window *
 				target.last = hi
 			}
 		case "gallery_view":
-			if ev.GalleryTotal <= 0 || ev.Media == "" || !within(ev.Occurred, f) || ev.Session != entry.Session || ev.Content != entry.Content || ev.Version != entry.Version || item.visitor != visitor || ev.Share != entry.ShareID {
+			if ev.GalleryTotal <= 0 || ev.Media == "" || !within(ev.Occurred, f) || ev.Content != entry.Content || ev.Version != entry.Version || ev.Share != entry.ShareID {
 				continue
 			}
 			if entry.gallerySeen == nil {
@@ -582,9 +910,11 @@ func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, window *
 			if ev.Watch <= 0 || !within(ev.Occurred, f) {
 				continue
 			}
+			if ev.Share != entry.ShareID || ev.Content != entry.Content || ev.Version != entry.Version {
+				continue
+			}
 			target.watch += ev.Watch
 			entry.VideoWatch += ev.Watch
-			pct := videoProgressPct(ev)
 			if ev.Media != "" && ev.Duration > 0 && (ev.Unique > 0 || len(ev.Ranges) > 0) {
 				if entry.videoPeaks == nil {
 					entry.videoPeaks = map[string][2]int64{}
@@ -610,11 +940,15 @@ func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, window *
 					}
 				}
 			}
-			if pct > target.progress {
-				target.progress = pct
-			}
-			if pct > entry.Progress {
-				entry.Progress = pct
+
+		}
+	}
+	for _, a := range out.visitors {
+		for _, entry := range a.entries {
+			if entry.coverageAvailable {
+				entry.ProgressAvailable = true
+				entry.Progress = entry.coverageProgress
+				a.progress = max(a.progress, entry.Progress)
 			}
 		}
 	}
@@ -623,30 +957,27 @@ func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, window *
 
 // myVisitorAggregates 是一次窗口聚合的结果：按访客的累计器 + 本次涉及的分享。
 type myVisitorAggregates struct {
-	eventsTruncated bool
-	window          *MyShareWindow
-	visitors        map[string]*myVisitorAccumulator
-	shares          []Share
+	visitors map[string]*myVisitorAccumulator
+	shares   []Share
 }
 
 // myIntentFacts 是链路内意向计算的输入。规则按 f.Owner 收敛后的归属解析；
 // 业务动作事实按规则窗口收集且 session 必须属于本人链路聚合结果。
 type myIntentFacts struct {
+	incomplete bool
 	rule       RuleConfig
 	mixedRules bool
 	business   map[string][]Record
 	overrides  map[string]Record
 }
 
-func (s *Service) myIntentFacts(ctx context.Context, r Repository, scope Scope, f Filter, ruleAgg map[string]*myVisitorAccumulator, now time.Time) (myIntentFacts, error) {
+func (s *Service) myIntentFacts(ctx context.Context, r Repository, scope Scope, reads myVisitReads) (myIntentFacts, error) {
+	f, ruleAgg, now := reads.ruleFilter, reads.rules.visitors, reads.ruleFilter.AsOf
 	out := myIntentFacts{business: map[string][]Record{}, overrides: map[string]Record{}}
 	effective := ownerScope(scope, f.Owner)
-	rule, mixed, err := activeRule(r, effective, now)
-	if err != nil {
-		return out, err
-	}
-	out.rule, out.mixedRules = rule, mixed
-	if mixed || !s.Config.IntentEnabled {
+	rule := reads.rule
+	out.rule, out.mixedRules, out.incomplete = rule, reads.mixed, reads.intentTruncated
+	if reads.mixed || !s.Config.IntentEnabled || len(ruleAgg) == 0 {
 		// 多归属规则不一致：与管理端一致返回 ScopeRequired 语义，不取事实。
 		return out, nil
 	}
@@ -709,6 +1040,10 @@ func (s *Service) myIntentFacts(ctx context.Context, r Repository, scope Scope, 
 func (s *Service) myIntent(scope Scope, key string, a *myVisitorAccumulator, facts myIntentFacts, now time.Time) Intent {
 	rule := facts.rule
 	in := Intent{Level: "unknown", Reasons: []string{"证据不足，待判断"}, Rule: rule.Version, Start: now.AddDate(0, 0, -rule.WindowDays), End: now, Calculated: now, Thresholds: rule.RuleParameters, Exclusions: rule.Exclusions, ParticipatingMetrics: rule.Metrics, Timezone: rule.Timezone, OverrideState: "none", Evidence: []IntentEvidence{}}
+	if facts.incomplete {
+		in.Reasons = []string{"意向依据不全，暂不判断"}
+		return in
+	}
 	if facts.mixedRules {
 		in.ScopeRequired = true
 		in.Rule = "mixed"
@@ -846,7 +1181,7 @@ func (s *Service) myIntent(scope Scope, key string, a *myVisitorAccumulator, fac
 	return in
 }
 
-// MyVisitors lists the actor's share-reachable visitors aggregated per person.
+// MyVisitors lists the customers of the actor's content aggregated per person.
 // 意向按规则窗口独立聚合（ruleFilter），榜单统计按展示窗口（f）——两窗口解耦。
 func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Filter) (List, error) {
 	out := List{Items: []MyVisitor{}}
@@ -854,66 +1189,42 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 		return out, err
 	}
 	var err error
-	f, err = s.Normalize(f)
+	f.RecentOnly = false
+	f, err = s.normalizeMyVisitFilter(f)
 	if err != nil {
 		return out, err
 	}
 	out.Snapshot = Snapshot{f.AsOf, MetricVersion}
 	effective := ownerScope(scope, f.Owner)
-	// 事件扫描跨事务分页（自带预算），不进入下面的主只读事务——内存实现的
-	// 互斥锁不可重入；规则读取与项目活动各自有界，留在主事务里。
-	var rule RuleConfig
-	if e := s.readTransaction(ctx, func(r Repository) error {
-		var e error
-		rule, _, e = activeRule(r, effective, f.AsOf)
-		return e
-	}); e != nil {
-		return out, e
-	}
-	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner, ShareCursor: f.ShareCursor}
-	dispAgg, _, err := s.myVisitorAggregates(ctx, scope, actor, f)
+	reads, err := s.readMyVisits(ctx, scope, actor, f)
 	if err != nil {
 		return out, err
 	}
-	// 意向窗口的事件扫描与主事务解耦（分块读取各有独立预算）。
-	ruleShareFilter := ruleFilter
-	ruleShareFilter.Route, ruleShareFilter.Content, ruleShareFilter.ContentVersion = f.Route, f.Content, f.ContentVersion
-	if f.CreatedWindow {
-		ruleShareFilter.CreatedWindow = true
-		ruleShareFilter.Start, ruleShareFilter.End = f.Start, f.End
-	}
-	ruleEvents, ruleShares, ruleWindow, ruleTruncated, err := s.myShareEventScanForWindow(ctx, scope, actor, ruleFilter, ruleShareFilter)
-	if err != nil {
-		return out, err
-	}
-	ruleAgg := foldMyVisitorAggregates(ruleEvents, ruleShares, ruleWindow, ruleFilter)
+	out.EventsTruncated, out.IntentTruncated, out.IntentWindowDays = reads.truncated, reads.intentTruncated, reads.rule.WindowDays
+	events, shares, dispAgg, ruleAgg := reads.events, reads.shares, reads.display, reads.rules
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
-		projectActivities, projectTruncated, err := s.myProjectCustomerActivities(ctx, r, scope, actor, f)
+		projectActivities, projectTruncated, err := s.projectReadActivities(ctx, r, scope, actor, f, false)
 		if err != nil {
 			return err
 		}
 		if f.Route == "" && f.Content == "" && f.ContentVersion == 0 {
 			includeProjectCustomers(dispAgg.visitors, projectActivities)
 		}
-		out.ShareWindow = dispAgg.window
-		out.EventsTruncated = dispAgg.eventsTruncated || ruleTruncated
 		out.ProjectActivitiesTruncated = projectTruncated
-		keys := make([]string, 0, len(dispAgg.visitors))
 		facts := make([]factView, 0, len(dispAgg.visitors))
 		for key := range dispAgg.visitors {
-			keys = append(keys, key)
-			facts = append(facts, factView{PageView: PageView{ID: "my-visitor-" + key}, Visitor: key})
+			facts = append(facts, factView{Visitor: key})
 		}
-		sort.Strings(keys)
 		profiles, _, err := s.queryProfiles(ctx, r, facts)
 		if err != nil {
 			return err
 		}
-		factsData, err := s.myIntentFacts(ctx, r, scope, ruleFilter, ruleAgg.visitors, f.AsOf)
+		factsData, err := s.myIntentFacts(ctx, r, scope, reads)
 		if err != nil {
 			return err
 		}
 		items := make([]MyVisitor, 0, len(dispAgg.visitors))
+		visible := map[string]string{}
 		for key, a := range dispAgg.visitors {
 			if f.Visitor != "" && key != f.Visitor {
 				continue
@@ -939,14 +1250,22 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 			} else {
 				out.Anonymous++
 			}
-			items = append(items, MyVisitor{ProjectActivityCount: len(projectActivities[key]), Visitor: visitor, First: a.first, ContentCount: len(a.contents), VideoWatch: a.watch, Progress: a.progress})
+			if a.views == 0 && a.projectViews > 0 && visitor.State == "identified" {
+				out.ProjectOnlyCount++
+			}
+			visible[key] = visitor.Nickname
+			out.ViewCount += a.views + a.projectViews
+			items = append(items, MyVisitor{ProjectViews: a.projectViews, ProjectActivityCount: len(projectActivities[key]), Visitor: visitor, First: a.first, ContentCount: len(a.contents), VideoWatch: a.watch, Progress: a.progress})
+		}
+		if businessDay(s.Now()).Equal(businessDay(f.AsOf)) {
+			out.dailyForwarding(scope, f, events, sharesByID(shares), dispAgg, visible)
 		}
 		sort.Slice(items, func(i, j int) bool {
 			a, b := items[i].Visitor, items[j].Visitor
 			cmp := 0
 			switch f.Sort {
 			case "page_views":
-				cmp = a.Views - b.Views
+				cmp = (a.Views + items[i].ProjectViews) - (b.Views + items[j].ProjectViews)
 			case "shares":
 				cmp = a.Shares - b.Shares
 			case "visible_ms":
@@ -983,15 +1302,16 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 	return out, nil
 }
 
-// MyVisitorEntries returns the per-view timeline of one visitor restricted to
-// the actor's own shares. 访问详情页的逐次记录数据源。
+// MyVisitorEntries returns the per-view timeline of one customer of the actor's
+// content. 访问详情页的逐次记录数据源。
 func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64, f Filter) (MyVisitorDetail, error) {
 	out := MyVisitorDetail{Items: []MyVisitEntry{}}
 	if err := s.authorizeMyShares(scope, actor); err != nil {
 		return out, err
 	}
 	var err error
-	f, err = s.Normalize(f)
+	f.RecentOnly = false
+	f, err = s.normalizeMyVisitFilter(f)
 	if err != nil {
 		return out, err
 	}
@@ -1000,47 +1320,27 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 	}
 	out.Snapshot = Snapshot{f.AsOf, MetricVersion}
 	effective := ownerScope(scope, f.Owner)
-	// 规则读取与两次事件扫描（展示窗口 + 意向窗口）都跨事务分页（自带预算），
-	// 不进入主只读事务——内存实现的互斥锁不可重入。
-	var rule RuleConfig
-	if e := s.readTransaction(ctx, func(r Repository) error {
-		var e error
-		rule, _, e = activeRule(r, effective, f.AsOf)
-		return e
-	}); e != nil {
-		return out, e
-	}
-	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner, ShareCursor: f.ShareCursor}
-	events, shares, window, truncated, err := s.myShareEventScan(ctx, scope, actor, f)
+	reads, err := s.readMyVisits(ctx, scope, actor, f)
 	if err != nil {
 		return out, err
 	}
-	dispAgg := foldMyVisitorAggregates(events, shares, window, f)
-	ruleShareFilter := ruleFilter
-	ruleShareFilter.Route, ruleShareFilter.Content, ruleShareFilter.ContentVersion = f.Route, f.Content, f.ContentVersion
-	if f.CreatedWindow {
-		ruleShareFilter.CreatedWindow = true
-		ruleShareFilter.Start, ruleShareFilter.End = f.Start, f.End
-	}
-	ruleEvents, ruleShares, ruleWindow, ruleTruncated, err := s.myShareEventScanForWindow(ctx, scope, actor, ruleFilter, ruleShareFilter)
-	if err != nil {
-		return out, err
-	}
-	ruleAgg := foldMyVisitorAggregates(ruleEvents, ruleShares, ruleWindow, ruleFilter)
+	out.EventsTruncated, out.IntentTruncated, out.IntentWindowDays = reads.truncated, reads.intentTruncated, reads.rule.WindowDays
+	events, shares, dispAgg, ruleAgg := reads.events, reads.shares, reads.display, reads.rules
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
-		projectActivities, projectTruncated, err := s.myProjectCustomerActivities(ctx, r, scope, actor, f)
+		projectActivities, projectTruncated, err := s.projectReadActivities(ctx, r, scope, actor, f, true)
 		if err != nil {
 			return err
 		}
 		if f.Route == "" && f.Content == "" && f.ContentVersion == 0 {
 			includeProjectCustomers(dispAgg.visitors, projectActivities)
 		}
-		out.ShareWindow = dispAgg.window
-		out.EventsTruncated = truncated || ruleTruncated
 		out.ProjectActivities = projectActivities[f.Visitor]
 		out.ProjectActivitiesTruncated = projectTruncated
 		a, ok := dispAgg.visitors[f.Visitor]
 		if !ok {
+			if out.EventsTruncated || projectTruncated {
+				return fail(422, "当前仅加载了部分记录，请缩短日期范围后重试")
+			}
 			return fail(404, "访客记录不可访问")
 		}
 		entries := make([]MyVisitEntry, 0, len(a.entries))
@@ -1053,13 +1353,41 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 			}
 			return entries[i].Occurred.After(entries[j].Occurred)
 		})
-		materials, err := s.myShareMaterials(ctx, r, effective, myVisitMaterialRows(shares, events, f))
+		start, end, cursor, first, err := paginateDetail(f, len(entries), "my-visit-entries-v1", f.Visitor, scope)
 		if err != nil {
 			return err
 		}
+		page := entries[start:end]
 		shareIndex := sharesByID(shares)
-		for i := range entries {
-			entry := &entries[i]
+		out.Forwarding, err = customerForwarding(r, scope, f, a, events, shareIndex, out.EventsTruncated)
+		if err != nil {
+			return err
+		}
+		targets := make([]Share, 0, len(page))
+		if out.Forwarding != nil {
+			for _, c := range out.Forwarding.Recent {
+				targets = append(targets, c.card)
+			}
+		}
+		for i := range page {
+			targets = visitMaterialTargets(targets, &page[i], shareIndex)
+		}
+		materials, err := s.myShareMaterials(ctx, r, effective, myVisitMaterialRows(targets, nil, Filter{}))
+		if err != nil {
+			return err
+		}
+		if out.Forwarding != nil {
+			for i := range out.Forwarding.Recent {
+				c := &out.Forwarding.Recent[i]
+				sh := c.card
+				c.Title = materials[sh.Route+"\x00"+contentKey(sh.Content, sh.Version)].Title
+				if strings.TrimSpace(c.Title) == "" {
+					c.Title = s.myRouteTitle(sh.Route)
+				}
+			}
+		}
+		for i := range page {
+			entry := &page[i]
 			key, ok := myEventContentKey(Event{Route: entry.Route, Content: entry.Content, Version: entry.Version, Share: entry.ShareID}, shareIndex)
 			if ok {
 				if material, exists := materials[key]; exists {
@@ -1074,7 +1402,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		if err != nil {
 			return err
 		}
-		factsData, err := s.myIntentFacts(ctx, r, scope, ruleFilter, ruleAgg.visitors, f.AsOf)
+		factsData, err := s.myIntentFacts(ctx, r, scope, reads)
 		if err != nil {
 			return err
 		}
@@ -1090,15 +1418,12 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		visitor.Shares = len(a.shares)
 		visitor.Intent = s.myIntent(effective, f.Visitor, ruleAcc, factsData, f.AsOf)
 		applyBSideDowngrade(profiles, f.Visitor, &visitor.Intent)
+		out.ProjectViews = a.projectViews
 		out.Visitor, out.Intent = visitor, visitor.Intent
 		out.First, out.Last, out.Views = a.first, a.last, a.views
 		out.Visible, out.Sessions, out.ShareCount = a.visible, len(a.sessions), len(a.shares)
 		out.ContentCount, out.VideoWatch, out.Progress = len(a.contents), a.watch, a.progress
-		start, end, cursor, first, err := paginateDetail(f, len(entries), "my-visit-entries-v1", f.Visitor, scope)
-		if err != nil {
-			return err
-		}
-		out.Items, out.Cursor, out.FirstCursor = entries[start:end], cursor, first
+		out.Items, out.Cursor, out.FirstCursor = page, cursor, first
 		return nil
 	})
 	if err != nil {
@@ -1116,7 +1441,7 @@ func applyBSideDowngrade(profiles map[string]Visitor, key string, intent *Intent
 	}
 }
 
-// MyContentStats aggregates the actor's share traffic per material:
+// MyContentStats aggregates every visit to the actor's content per material:
 // 素材热度榜（查看人数按访客去重；被转发=窗口内客户的分享意图事件）。
 func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, f Filter) (List, error) {
 	out := List{Items: []MyContentStat{}}
@@ -1145,17 +1470,12 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 	}
 	out.Snapshot = Snapshot{f.AsOf, MetricVersion}
 	// 事件扫描跨事务分页（自带预算），不进入主只读事务——内存实现的互斥锁不可重入。
-	shareFilter := f
-	if f.MaterialKind != "" {
-		shareFilter.Route, shareFilter.Content, shareFilter.ContentVersion = "", "", 0
-	}
-	events, shares, window, truncated, err := s.myShareEventScanForWindow(ctx, scope, actor, f, shareFilter)
+	events, shares, truncated, err := s.myWorkbenchEventScan(ctx, scope, actor, f)
 	if err != nil {
 		return out, err
 	}
+	out.EventsTruncated = truncated
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
-		out.ShareWindow = window
-		out.EventsTruncated = truncated
 		byID := sharesByID(shares)
 		type contentAcc struct {
 			visitors       map[string]bool
@@ -1172,7 +1492,8 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 			if f.Content != "" {
 				versions := map[int]bool{}
 				for _, share := range shares {
-					if share.Version < 1 {
+					// 入场分享也含其它素材：版本选择只收这个合集的分享。
+					if share.Route != projectCollectionReaderRoute || share.Content != f.Content || share.Version < 1 {
 						continue
 					}
 					if !versions[share.Version] {
@@ -1187,6 +1508,7 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 				sort.Sort(sort.Reverse(sort.IntSlice(out.CollectionVersions)))
 			}
 		}
+		seenViews := map[string]bool{}
 		for _, item := range events {
 			key, ok := keyForEvent(item.ev, byID)
 			if !ok || !myMaterialKeyMatches(key, f) || (f.MaterialKind == "content" && item.ev.Route == projectCollectionReaderRoute) {
@@ -1199,6 +1521,15 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 				continue
 			}
 			if !within(item.ev.Occurred, f) {
+				continue
+			}
+			if isView {
+				if seenViews[item.ev.View] || !visitSourceMatches(item.source, f.Channel) {
+					continue
+				}
+				seenViews[item.ev.View] = true
+			} else if f.Channel != "" && f.Channel != "all" {
+				// A forward alone has no reader entry channel.
 				continue
 			}
 			stat := acc[key]

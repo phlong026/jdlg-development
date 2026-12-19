@@ -103,14 +103,14 @@ func TestContentInteractionsAreIdempotentAndActorScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20)
+	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.LikeCount != 2 || got.FavoriteCount != 1 || !got.Liked || !got.Favorited {
 		t.Fatalf("unexpected interactions: %#v", got)
 	}
-	anonymous, err := s.ContentInteractions(ctx, content.ID, content.Version, 0, "", 20)
+	anonymous, err := s.ContentInteractions(ctx, content.ID, content.Version, 0, CommentPage{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestContentInteractionsAreIdempotentAndActorScoped(t *testing.T) {
 	if _, err := s.SetContentLike(ctx, content.ID, content.Version, 11, false); err != nil {
 		t.Fatal(err)
 	}
-	got, err = s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20)
+	got, err = s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20})
 	if err != nil || got.LikeCount != 1 || got.Liked {
 		t.Fatalf("idempotent removal failed: %#v %v", got, err)
 	}
@@ -150,7 +150,7 @@ func TestConcurrentContentReactionWritesRemainIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20)
+	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20})
 	if err != nil || got.LikeCount != 1 || !got.Liked {
 		t.Fatalf("concurrent reaction result = %#v, %v", got, err)
 	}
@@ -226,14 +226,14 @@ func TestContentCommentsValidatePaginateAndSoftDelete(t *testing.T) {
 		}
 		comments = append(comments, comment)
 	}
-	first, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 2)
+	first, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.CommentCount != 3 || len(first.Comments) != 2 || first.Comments[0].Text != "第三条" || first.NextCursor == "" {
 		t.Fatalf("first page = %#v", first)
 	}
-	second, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, first.NextCursor, 2)
+	second, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Cursor: first.NextCursor, Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestContentCommentsValidatePaginateAndSoftDelete(t *testing.T) {
 	if err := s.DeleteContentComment(ctx, content.ID, content.Version, 11, comments[0].ID); err != nil {
 		t.Fatal("repeated delete must be idempotent:", err)
 	}
-	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20)
+	got, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20})
 	if err != nil || got.CommentCount != 2 || len(got.Comments) != 2 {
 		t.Fatalf("deleted comment remained visible: %#v %v", got, err)
 	}
@@ -272,7 +272,7 @@ func TestContentInteractionsRejectUnpublishedForeignVersionAndRevokedContent(t *
 	if _, err := s.Revoke(ctx, scope, content.ID, content.Revision, "撤回互动测试", "interaction-revoke"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, "", 20); err == nil {
+	if _, err := s.ContentInteractions(ctx, content.ID, content.Version, 11, CommentPage{Limit: 20}); err == nil {
 		t.Fatal("revoked content interactions remained readable")
 	}
 	if _, err := s.SetContentLike(ctx, content.ID, content.Version, 11, true); err == nil {
@@ -350,17 +350,24 @@ func TestContentInteractionsAreIsolatedByPublishedVersion(t *testing.T) {
 	if _, err = s.SetContentFavorite(ctx, second.ID, second.Version, 12, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.AddContentComment(ctx, first.ID, first.Version, 11, "第一版评论"); err != nil {
+	firstComment, err := s.AddContentComment(ctx, first.ID, first.Version, 11, "第一版评论")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err = s.SetContentCommentLike(ctx, second.ID, second.Version, 12, firstComment.ID, true); trackingErrorStatus(err) != 404 {
+		t.Fatalf("cross-version comment like: %v", err)
+	}
+	if _, err = s.AddContentReply(ctx, second.ID, second.Version, 12, firstComment.ID, "跨版本回复"); trackingErrorStatus(err) != 404 {
+		t.Fatalf("cross-version comment reply: %v", err)
 	}
 	if _, err = s.AddContentComment(ctx, second.ID, second.Version, 12, "第二版评论"); err != nil {
 		t.Fatal(err)
 	}
-	v1, err := s.ContentInteractions(ctx, first.ID, first.Version, 11, "", 20)
+	v1, err := s.ContentInteractions(ctx, first.ID, first.Version, 11, CommentPage{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2, err := s.ContentInteractions(ctx, second.ID, second.Version, 12, "", 20)
+	v2, err := s.ContentInteractions(ctx, second.ID, second.Version, 12, CommentPage{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,6 +376,124 @@ func TestContentInteractionsAreIsolatedByPublishedVersion(t *testing.T) {
 	}
 	if v2.LikeCount != 0 || v2.FavoriteCount != 1 || len(v2.Comments) != 1 || v2.Comments[0].Text != "第二版评论" {
 		t.Fatalf("v2 interactions mixed: %#v", v2)
+	}
+}
+
+func TestContentReplyPaginationLikesAndDeletion(t *testing.T) {
+	s, author, c := publishedInteractionFixture(t)
+	ctx := t.Context()
+	now := s.Now()
+	s.Now = func() time.Time { return now }
+	add := func(actor int64, parent, text string) ContentComment {
+		t.Helper()
+		now = now.Add(time.Second)
+		comment, err := s.AddContentReply(ctx, c.ID, c.Version, actor, parent, text)
+		if err != nil || !comment.Mine || comment.IsAuthor != (actor == author.Actor) {
+			t.Fatalf("add %s: %+v %v", text, comment, err)
+		}
+		return comment
+	}
+	page := func(actor int64, after string, limit int) ContentInteractions {
+		t.Helper()
+		got, err := s.ContentInteractions(ctx, c.ID, c.Version, actor, CommentPage{Cursor: after, Limit: limit, IncludeReplies: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	older := add(10, "", "老评论")
+	question := add(11, "", "有台阶吗")
+	answer := add(author.Actor, question.ID, "留了缓坡")
+	thanks := add(11, answer.ID, "谢谢")
+	if thanks.ParentID != question.ID || answer.ParentID != question.ID {
+		t.Fatalf("reply nesting must be one level: %+v %+v", answer, thanks)
+	}
+	for _, action := range []struct {
+		actor  int64
+		active bool
+		want   int
+	}{{11, true, 1}, {11, true, 1}, {12, true, 2}, {12, false, 1}, {12, false, 1}} {
+		count, err := s.SetContentCommentLike(ctx, c.ID, c.Version, action.actor, answer.ID, action.active)
+		if err != nil || count != action.want {
+			t.Fatalf("comment like %+v: %d %v", action, count, err)
+		}
+	}
+	first := page(11, "", 2)
+	if first.CommentCount != 4 || first.LikeCount != 0 || first.Liked || len(first.Comments) != 2 ||
+		first.Comments[0].ID != question.ID || first.Comments[0].Liked || first.Comments[1].ID != answer.ID ||
+		first.NextCursor != answer.ID || !first.Comments[1].Liked || !first.Comments[1].IsAuthor || first.Comments[1].Mine {
+		t.Fatalf("first page: %+v", first)
+	}
+	second := page(11, first.NextCursor, 2)
+	if len(second.Comments) != 2 || second.Comments[0].ID != thanks.ID || second.Comments[1].ID != older.ID || second.NextCursor != "" {
+		t.Fatalf("second page: %+v", second)
+	}
+	guest := page(0, "", 2)
+	if guest.Comments[1].Liked || guest.Comments[1].LikeCount != 1 || guest.Comments[0].Mine {
+		t.Fatalf("guest inherited viewer state: %+v", guest)
+	}
+	if err := s.DeleteContentComment(ctx, c.ID, c.Version, 11, question.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetContentCommentLike(ctx, c.ID, c.Version, 11, question.ID, true); trackingErrorStatus(err) != 404 {
+		t.Fatalf("like on deleted comment: %v", err)
+	}
+	if _, err := s.AddContentReply(ctx, c.ID, c.Version, 11, question.ID, "旧的回复目标"); trackingErrorStatus(err) != 404 {
+		t.Fatalf("reply to deleted comment: %v", err)
+	}
+	remaining := page(11, question.ID, 10)
+	if remaining.CommentCount != 3 || len(remaining.Comments) != 3 || remaining.Comments[0].ID != answer.ID || remaining.Comments[0].ParentID != "" || !remaining.Comments[0].Liked {
+		t.Fatalf("deleting the parent hid replies or invalidated the cursor: %+v", remaining)
+	}
+	newReply := add(11, answer.ID, "缓坡的尺寸呢")
+	if newReply.ParentID != answer.ID || page(11, "", 10).Comments[1].ID != newReply.ID {
+		t.Fatal("the surviving comment cannot receive replies")
+	}
+}
+
+func TestContentCommentLikesUseOneScopedQueryPerPage(t *testing.T) {
+	store := &indexedTestStore{rows: reviewStore{}, t: t}
+	repo := indexedTestRepo{store}
+	page := []ContentComment{{ID: "comment-001"}, {ID: "comment-002"}}
+	for _, id := range []string{"comment-001", "comment-002", "off-page-003"} {
+		key := commentLikeTarget("note-target", id)
+		row := contentInteractionRecord(commentLikeKind, reactionID(commentLikeKind, key, 12), "owner-a", key, 12, time.Now(), contentReaction{ActorID: 12, Target: key})
+		if err := repo.Insert(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := loadCommentLikes(repo, page, "owner-a", "note-target", 12); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.calls) != 1 || store.calls[0].kind != commentLikeKind || len(store.calls[0].query.ContentIDs) != 2 ||
+		page[0].LikeCount != 1 || !page[0].Liked || page[1].LikeCount != 1 || !page[1].Liked {
+		t.Fatalf("expected one batched lookup for visible comments only: calls=%+v page=%+v", store.calls, page)
+	}
+}
+
+func TestContentReplyChecksParentBeforeAndAfterModeration(t *testing.T) {
+	s, _, c := publishedInteractionFixture(t)
+	ctx := t.Context()
+	parent, err := s.AddContentComment(ctx, c.ID, c.Version, 11, "提问")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviews := 0
+	s.ModerateComment = func(ctx context.Context, actor int64, text string) error {
+		reviews++
+		if actor != 12 || text != "回复" {
+			t.Fatalf("unexpected moderation: %d %q", actor, text)
+		}
+		return s.DeleteContentComment(ctx, c.ID, c.Version, 11, parent.ID)
+	}
+	for _, id := range []string{"missing-comment", parent.ID} {
+		if _, err := s.AddContentReply(ctx, c.ID, c.Version, 12, id, " 回复 "); trackingErrorStatus(err) != 404 {
+			t.Fatalf("reply accepted without a live parent: %v", err)
+		}
+	}
+	got, err := s.ContentInteractions(ctx, c.ID, c.Version, 12, CommentPage{Limit: 20, IncludeReplies: true})
+	if err != nil || reviews != 1 || got.CommentCount != 0 {
+		t.Fatalf("unexpected review count %d, comments %+v, err %v", reviews, got, err)
 	}
 }
 

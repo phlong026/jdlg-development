@@ -99,9 +99,13 @@ func trackingVisibleMinutes(visibleMS int64) int64 {
 
 // buildTrackingLeadSummary renders the human-readable demand digest stored on
 // the lead row. It must stay factual: metrics and content titles only.
-func buildTrackingLeadSummary(v tracking.Visitor, contents []tracking.VisitorContent) string {
+func buildTrackingLeadSummary(v tracking.Visitor, contents []tracking.VisitorContent, source string) string {
 	var b strings.Builder
-	b.WriteString("近30天到访 ")
+	if source == trackingMyLeadSource {
+		b.WriteString("筛选范围内到访 ")
+	} else {
+		b.WriteString("近30天到访 ")
+	}
 	b.WriteString(strconv.Itoa(v.Sessions))
 	b.WriteString(" 次，累计浏览 ")
 	b.WriteString(strconv.Itoa(v.Views))
@@ -194,14 +198,15 @@ func myTrackingLeadFilter(c *gin.Context, visitor string) (tracking.Filter, erro
 		return tracking.Filter{}, err
 	}
 	return tracking.Filter{
-		Visitor: strings.TrimSpace(visitor), Limit: 100, ShareCursor: q.ShareCursor,
+		Visitor: strings.TrimSpace(visitor), Limit: 100, Channel: q.Channel,
 		Start: q.Start, End: q.End, AsOf: q.AsOf, Content: q.Content, Route: q.Route, ContentVersion: q.ContentVersion,
 	}, nil
 }
 
-// registerTrackingMyLeadRoute exposes conversion only after MyVisitorEntries
-// proves the visitor belongs to the authenticated actor's own share graph.
-// It intentionally does not reuse the management visitor query.
+// registerTrackingMyLeadRoute exposes conversion for customers reachable in the
+// actor's workbench scope (since 2026-12-08 that is the content scope, matching
+// the relationship verifier). It intentionally does not reuse the management
+// visitor query.
 func registerTrackingMyLeadRoute(pub *gin.RouterGroup, svc *tracking.Service, leads *model.CustomerServiceModel, users *model.UserModel, codes *model.CodeSessionRedisModel) {
 	if os.Getenv("TRACKING_MY_CUSTOMER_VIEW_ENABLED") != "true" {
 		return
@@ -220,6 +225,8 @@ func registerTrackingMyLeadRoute(pub *gin.RouterGroup, svc *tracking.Service, le
 			return
 		}
 		current := c.MustGet("tracking.my.scope").(tracking.Scope)
+		// 2026-12-08 用户拍板：转线索与展示同口径——我的内容的客户（含同事
+		// 分享、直接打开）都可转；业务联系授权门禁照旧由服务端状态决定。
 		filter, err := myTrackingLeadFilter(c, in.Visitor)
 		if err != nil {
 			trackingResponse(c, nil, err)
@@ -296,7 +303,7 @@ func convertVisitorSnapshotToLead(leads trackingLeadAtomicStore, _ *model.UserId
 	}
 	unlock := lockTrackingLeadConversion(userID)
 	defer unlock()
-	summary := buildTrackingLeadSummary(visitor, contents)
+	summary := buildTrackingLeadSummary(visitor, contents, source)
 	intentLevel := strings.TrimSpace(visitor.Intent.Level)
 	event := &model.CustomerServiceEventCreateInput{
 		UserID:        userID,

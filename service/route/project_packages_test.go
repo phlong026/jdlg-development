@@ -339,3 +339,20 @@ func TestProjectPackageReaderPreviewOnlyReadsPreparedPrivateImage(t *testing.T) 
 		t.Fatalf("revoked lookup touched cover store: %d -> %d", gets, after)
 	}
 }
+
+func TestProjectPackageViewsRejectChangedDisplayedAccount(t *testing.T) {
+	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
+	registerProjectPackageTestHandlers(router, svc, scope, actor)
+	project, _, version, _ := createProjectNoteShare(t, svc, router)
+	delivery := createProjectPackage(t, router, project, version)
+	*actor = 101
+	root := "/api/v1/miniprogram/project-packages/shared/" + delivery.Token
+	for kind, path := range map[string]string{"directory": root + "/views", "version": root + "/versions/" + version.ID + "/views"} {
+		for _, check := range []struct{ account, status int }{{102, http.StatusConflict}, {0, http.StatusBadRequest}, {101, http.StatusOK}} {
+			rec := projectNoteRequest(t, router, http.MethodPost, path, map[string]any{"event_id": "account-view-" + kind, "actor_id": check.account, "profile_confirmed": true})
+			if rec.Code != check.status {
+				t.Errorf("%s actor=%d: got %d, want %d", kind, check.account, rec.Code, check.status)
+			}
+		}
+	}
+}

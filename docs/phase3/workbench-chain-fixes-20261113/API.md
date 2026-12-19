@@ -2,6 +2,8 @@
 
 本页描述修复分支代码，不表示服务器已发布。响应保持`{code,msg,data}`，小程序身份和签名沿用既有请求层；所有本人范围由服务端核验。
 
+> 2026-12-08 更新：`share_window` / `share_cursor` 分段已停用。客户查看改为按内容归属取数，不再按「最新 400 条分享」分段（带上 `share_cursor` 不产生效果，响应不再带 `share_window`）。现行契约见 [share-tracking/my-visits.md](../../share-tracking/my-visits.md)，下文关于分享窗口的描述仅作历史记录。
+
 ## 项目与客户关联
 
 `GET /api/v1/miniprogram/tracking/my-visitors/project-customers`：获取本人客户候选，支持`q/visitor/limit/cursor/as_of/share_cursor`。`visitor`为精确的`u:<账号ID>`，仅当前有权关系可返回。普通页返回items、next_cursor、as_of、share_window；items包括customer_ref、nickname、conversion_status、customer_handoff、project_activity_count。
@@ -38,6 +40,8 @@
 采用只修改草稿，不自动冻结、发布或更新已有固定分享版本。已有块格式正文在项目页保持排版预览及标题编辑，不把JSON作为纯正文再次保存。
 
 旧AI图片`POST /api/v1/miniprogram/workbench/contents/from-generation`新增可选idempotency_key；新客户端失败重试复用，成功后优先继续编辑已存内容，明确另存才换键。旧客户端无键时按任务+归属提供兼容稳定键。已删除草稿不能靠重试复活，已编辑正文不被原生成输入覆盖。
+
+用户点击“存为内容发客户”后，服务器转存本人已成功任务的结果图并创建草稿。支持本站 CDN `static.jiadilingguang.com`。本站旧 COS 域名下不带查询参数的图片也通过该 CDN 下载。浏览工具或完成生成不会触发此接口。
 
 ## 发布与回退
 

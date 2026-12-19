@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -214,11 +215,27 @@ func recordShareColumn(kind string) string {
 	}
 }
 
-// buildScopedQuery only interpolates fixed column names. Every caller value,
+// A single session batch avoids hundreds of parameter range checks. Match
+// ASCII session IDs against the indexed column using its own UTF-8 collation.
+// Keep the original comparison for legacy IDs outside the session format.
+func useSessionTable(kind string, ids []string) bool {
+	if (kind != "identity" && kind != "deletion_session") || len(ids) < 100 || len(ids) > sessionMetaChunk {
+		return false
+	}
+	for _, id := range ids {
+		if !validID(id) {
+			return false
+		}
+	}
+	return true
+}
+
+// scopedRecordSelection only interpolates fixed column names. Every caller value,
 // including limits, is bound. Identity aliases remain tenant/session scoped.
-func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []any) {
+func scopedRecordSelection(tenant, kind string, q RecordQuery, limit int) (string, []any) {
+	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.999999") }
 	where := []string{"r.tenant_id=?", "r.kind=?"}
-	args := []any{maxQueryPayloadBytes, tenant, kind}
+	args := []any{tenant, kind}
 	addIn := func(column string, values []string) {
 		if values == nil {
 			return
@@ -237,7 +254,16 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 		args = append(args, q.ProjectDesigner)
 	}
 	addIn("r.owner_id", q.Owners)
-	addIn("r.record_id", q.IDs)
+	if q.RecordIDDigest != "" {
+		where = append(where, "SHA2(r.record_id,256)=?")
+		args = append(args, q.RecordIDDigest)
+	}
+	if useSessionTable(kind, q.IDs) {
+		where = append(where, "r.record_id IN (SELECT j.id FROM JSON_TABLE(?, '$[*]' COLUMNS(id VARCHAR(128) CHARACTER SET ascii PATH '$' ERROR ON ERROR)) AS j)")
+		args = append(args, string(marshal(q.IDs)))
+	} else {
+		addIn("r.record_id", q.IDs)
+	}
 	addIn("r.content_id", q.ContentIDs)
 	addIn(recordSessionColumn(kind), q.Sessions)
 	if kind == "share" || kind == "share_request" {
@@ -245,9 +271,48 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 	} else {
 		addIn(recordShareColumn(kind), q.Shares)
 	}
+	if scope := q.ShareScope; kind == "share" && scope != nil && scope.ContentOwners != nil {
+		// Match allowsShareOrganization before LIMIT, including same-owner cards.
+		issuer := "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.issuer_organization_id'))"
+		conditions := []string{}
+		if len(scope.ContentOwners) > 0 {
+			conditions = append(conditions, "r.owner_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(scope.ContentOwners)), ",")+")")
+			for _, owner := range scope.ContentOwners {
+				args = append(args, owner)
+			}
+		}
+		if scope.OrganizationID > 0 {
+			conditions = append(conditions, issuer+"=?")
+			args = append(args, strconv.FormatInt(scope.OrganizationID, 10))
+		}
+		if scope.CanUseLegacyShares() {
+			conditions = append(conditions, "("+issuer+" IS NULL AND r.occurred_at>=?)")
+			args = append(args, stamp(scope.LegacyShareSince))
+		}
+		if len(conditions) == 0 {
+			conditions = append(conditions, "1=0")
+		}
+		where = append(where, "("+strings.Join(conditions, " OR ")+")")
+	}
 	if kind == "share" && q.ExcludeHiddenShares {
 		hidden := "JSON_EXTRACT(r.payload,'$.hidden_from_my_shares')"
 		where = append(where, "COALESCE(JSON_TYPE("+hidden+")='BOOLEAN' AND JSON_UNQUOTE("+hidden+")='true',FALSE)=FALSE")
+	}
+	if !q.PreparedWithViewSince.IsZero() {
+		if kind != "share" || q.AtThrough.IsZero() {
+			where = append(where, "1=0")
+		} else {
+			where = append(where, "r.share_id<>'' AND JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.prepared'))='true' AND EXISTS(SELECT 1 FROM tracking_records opened WHERE opened.tenant_id=r.tenant_id AND opened.kind='event' AND opened.owner_id=r.owner_id AND opened.share_id=r.share_id AND opened.occurred_at>=? AND opened.occurred_at<=? AND JSON_UNQUOTE(JSON_EXTRACT(opened.payload,'$.event_type'))='page_view')")
+			args = append(args, stamp(q.PreparedWithViewSince), stamp(q.AtThrough))
+		}
+	}
+	if q.ExcludePreparedShares {
+		// Rows written before preheating existed carry no prepared field.
+		if kind != "share" {
+			where = append(where, "1=0")
+		} else {
+			where = append(where, "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.prepared')),'false')<>'true'")
+		}
 	}
 	if q.Content != "" {
 		column := "r.content_id"
@@ -331,7 +396,6 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 			args = append(args, q.ProjectNoteActiveInvitationsAt.UTC().Format("2006-01-02T15:04:05.000000000"))
 		}
 	}
-	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.999999") }
 	if !q.AtFrom.IsZero() {
 		where = append(where, "r.occurred_at>=?")
 		args = append(args, stamp(q.AtFrom.Truncate(time.Microsecond)))
@@ -389,6 +453,13 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 			where = append(where, clause+")")
 		}
 	}
+	if len(q.ExcludeVisitorKeys) > 0 {
+		// Exact scalar match: a designer's own visits are written under their own key.
+		where = append(where, recordVisitorColumn(kind)+" NOT IN ("+strings.TrimSuffix(strings.Repeat("?,", len(q.ExcludeVisitorKeys)), ",")+")")
+		for _, key := range q.ExcludeVisitorKeys {
+			args = append(args, key)
+		}
+	}
 	if q.hasAfterCursor() {
 		// MySQL's default utf8mb4 collation is case-insensitive, while Go compares
 		// record IDs bytewise. Keep SQL cursor comparison and ordering bytewise too,
@@ -406,14 +477,31 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 	if q.WithoutExactSummary {
 		where = append(where, "NOT EXISTS (SELECT 1 FROM tracking_records summary_state WHERE summary_state.tenant_id=r.tenant_id AND summary_state.kind='summary_state' AND summary_state.record_id="+recordSessionColumn(kind)+" AND JSON_UNQUOTE(JSON_EXTRACT(summary_state.payload,'$.complete'))='true' AND JSON_EXTRACT(summary_state.payload,'$.deferred_from') IS NULL)")
 	}
-	if len(q.Types) > 0 && kind == "event" {
+	// Match the optional tracking_visit_open generated expression exactly.
+	// The original JSON predicate still works on databases without the index.
+	if kind == "event" && len(q.Owners) > 0 && q.Descending && len(q.Types) == 1 && q.Types[0] == "page_view" {
+		where = append(where, "(CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(r.payload,_utf8mb4'$.event_type'))=_utf8mb4'page_view' THEN 1 ELSE 0 END)=1")
+	} else if len(q.Types) > 0 && kind == "event" {
 		slots := strings.TrimSuffix(strings.Repeat("?,", len(q.Types)), ",")
 		where = append(where, "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.event_type')) IN ("+slots+")")
 		for _, eventType := range q.Types {
 			args = append(args, eventType)
 		}
 	}
-	args = append(args, limit)
+	return " FROM tracking_records r WHERE " + strings.Join(where, " AND "), append(args, limit)
+}
+
+// Binary ID ordering requires a filesort. First locate the oldest timestamp
+// needed for one page using tracking_scope_time, then sort only that band.
+// Include all rows at the boundary so equal timestamps never split arbitrarily.
+func visitOpenFloorQuery(tenant string, q RecordQuery, limit int) (string, []any) {
+	from, args := scopedRecordSelection(tenant, "event", q, limit)
+	return "SELECT DATE_FORMAT(MIN(recent.occurred_at),'%Y-%m-%d %H:%i:%s.%f') FROM (SELECT r.occurred_at" +
+		from + " ORDER BY r.occurred_at DESC LIMIT ?) recent", args
+}
+
+func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []any) {
+	from, args := scopedRecordSelection(tenant, kind, q, limit)
 	order := " ORDER BY r.occurred_at,BINARY r.record_id LIMIT ?"
 	if q.Descending {
 		order = " ORDER BY r.occurred_at DESC,BINARY r.record_id DESC LIMIT ?"
@@ -436,7 +524,7 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 		// Keep the usual per-record guard, but measure the metadata actually read.
 		columns = strings.ReplaceAll(columns, "r.payload", projection)
 	}
-	return "SELECT " + columns + " FROM tracking_records r WHERE " + strings.Join(where, " AND ") + order, args
+	return "SELECT " + columns + from + order, append([]any{maxQueryPayloadBytes}, args...)
 }
 
 func sqlDirection(descending bool) string {
@@ -452,7 +540,26 @@ func (r *sqlRepo) ListScoped(kind string, q RecordQuery) ([]Record, error) {
 	if r.budget.err != nil {
 		return nil, r.budget.err
 	}
-	query, args := buildScopedQuery(r.tenant, kind, q, maxQueryRecords-r.budget.rows+1)
+	limit := maxQueryRecords - r.budget.rows + 1
+	// Only read transactions run at REPEATABLE READ. Both statements must
+	// see exactly the same rows, including concurrent inserts and deletions.
+	if r.readOnly && kind == "event" && q.Descending && q.Limit > 0 && q.Limit <= 200 &&
+		len(q.Owners) == 1 && len(q.Types) == 1 && q.Types[0] == "page_view" {
+		probe, args := visitOpenFloorQuery(r.tenant, q, limit)
+		var floor sql.NullString
+		if err := r.tx.QueryRowContext(r.ctx, probe, args...).Scan(&floor); err != nil {
+			return nil, err
+		}
+		if !floor.Valid {
+			return []Record{}, nil
+		}
+		at, err := time.ParseInLocation("2006-01-02 15:04:05.999999", floor.String, time.UTC)
+		if err != nil {
+			return nil, err
+		}
+		q.AtFrom = at
+	}
+	query, args := buildScopedQuery(r.tenant, kind, q, limit)
 	rows, err := r.tx.QueryContext(r.ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -460,6 +567,9 @@ func (r *sqlRepo) ListScoped(kind string, q RecordQuery) ([]Record, error) {
 	defer rows.Close()
 	out := []Record{}
 	for rows.Next() {
+		if kind == "event" && len(out) == 0 && q.Limit > 0 {
+			out = make([]Record, 0, min(5000, q.Limit))
+		}
 		var row Record
 		var at string
 		var payload []byte

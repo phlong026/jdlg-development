@@ -528,7 +528,9 @@ func TestMySharesReturnsAuthorizedCoverWithOrWithoutSearch(t *testing.T) {
 	}
 	for _, search := range []string{"", "庭院"} {
 		got := list(search).Cover
-		if got == nil || got.URL != cover.URL {
+		// The list hands covers to native image components, so the tracking
+		// media URL must come back in its publicly readable /cover form.
+		if got == nil || got.URL != cover.URL+"/cover" {
 			t.Fatalf("search %q cover = %+v", search, got)
 		}
 	}

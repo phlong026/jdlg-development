@@ -67,7 +67,7 @@ func TestMyProjectCustomerFilterRunsBeforeActivityLimit(t *testing.T) {
 	s, scope, _ := projectNoteFixture(t)
 	ctx := context.Background()
 	_, _, _, share := seedProjectNote(t, s, scope, 101)
-	if _, err := s.ProjectNoteOpenShare(ctx, share.Token, 101, "open-own-customer"); err != nil {
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 101, share.VersionID, "view-own-customer", true); err != nil {
 		t.Fatal(err)
 	}
 	err := s.transaction(ctx, func(r Repository) error {
@@ -77,8 +77,8 @@ func TestMyProjectCustomerFilterRunsBeforeActivityLimit(t *testing.T) {
 		}
 		for i := 0; i < 150; i++ {
 			id := fmt.Sprintf("zz-other-%04d", i)
-			fact := ProjectNoteOpenFact{ID: id, ProjectID: p.ID, ActorID: 102, OpenedAt: s.Now()}
-			if err := r.Insert(projectNoteRecord(projectNoteOpenKind, id, p.Owner, s.Now(), fact, "u:102", "", "", "")); err != nil {
+			fact := ProjectNoteViewFact{ID: id, ProjectID: p.ID, ActorID: 102, ViewedAt: s.Now()}
+			if err := r.Insert(projectNoteRecord(projectNoteViewKind, id, p.Owner, s.Now(), fact, "u:102", "", "", "")); err != nil {
 				return err
 			}
 		}
@@ -97,7 +97,7 @@ func TestMyProjectCustomerFilterRunsBeforeActivityLimit(t *testing.T) {
 	}
 }
 
-func TestMyCustomerLinkedProjectAppearsWithoutFakingVisit(t *testing.T) {
+func TestMyCustomerLinkedProjectStaysInRosterUntilViewed(t *testing.T) {
 	s, scope, _ := projectNoteFixture(t)
 	ctx := context.Background()
 	p, err := s.ProjectNoteCreateProject(ctx, scope, ProjectNoteProjectInput{Name: "已关联未浏览", Owner: "owner-a", CustomerRef: "u:101"})
@@ -108,16 +108,15 @@ func TestMyCustomerLinkedProjectAppearsWithoutFakingVisit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items := myVisitorItems(t, list)
-	if len(items) != 1 || items[0].Key != "u:101" || items[0].Views != 0 {
-		t.Fatalf("linked customer missing or counted as visit: %+v", items)
+	if len(myVisitorItems(t, list)) != 0 || list.Identified+list.Anonymous != 0 || list.ViewCount != 0 {
+		t.Fatalf("link alone added a visitor: %+v", list)
 	}
-	detail, err := s.MyVisitorEntries(ctx, scope, scope.Actor, Filter{Visitor: "u:101", Limit: 20})
-	if err != nil {
-		t.Fatal(err)
+	if _, err := s.MyVisitorEntries(ctx, scope, scope.Actor, Filter{Visitor: "u:101", Limit: 20}); err == nil {
+		t.Fatal("customer link was exposed as a visit")
 	}
-	if len(detail.ProjectActivities) != 1 || detail.ProjectActivities[0].Kind != "project_linked" || detail.ProjectActivities[0].ProjectID != p.ID {
-		t.Fatalf("link fact not distinguished: %+v", detail.ProjectActivities)
+	project, err := s.ProjectNoteGetProject(ctx, scope, p.ID)
+	if err != nil || project.CustomerRef != "u:101" {
+		t.Fatalf("project roster changed: %+v %v", project, err)
 	}
 }
 

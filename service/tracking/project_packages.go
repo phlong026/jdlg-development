@@ -102,9 +102,10 @@ type projectPackageRequest struct {
 }
 
 type ProjectPackageView struct {
-	Project  ProjectNoteProject     `json:"project"`
-	Delivery ProjectPackageDelivery `json:"delivery"`
-	Items    []ProjectPackageItem   `json:"items"`
+	memberSince time.Time
+	Project     ProjectNoteProject     `json:"project"`
+	Delivery    ProjectPackageDelivery `json:"delivery"`
+	Items       []ProjectPackageItem   `json:"items"`
 }
 
 type ProjectPackageVersionView struct {
@@ -519,12 +520,13 @@ func (s *Service) projectPackageReadIn(ctx context.Context, r Repository, token 
 	if !projectPackageRecipient(stored.RecipientIDs, actor) {
 		return out, stored, fail(403, "当前账号不在本次接收名单")
 	}
-	if _, err = projectNoteLoadMember(r, project.ID, actor); err != nil {
+	_, memberSince, err := projectNoteMemberGrant(r, project.ID, actor)
+	if err != nil {
 		return out, stored, err
 	}
 	public := stored.ProjectPackageDelivery
 	public.Token, public.RecipientIDs, public.Items = "", nil, nil
-	out = ProjectPackageView{Project: project, Delivery: public, Items: append([]ProjectPackageItem(nil), stored.Items...)}
+	out = ProjectPackageView{memberSince: memberSince, Project: project, Delivery: public, Items: append([]ProjectPackageItem(nil), stored.Items...)}
 	return out, stored, nil
 }
 
@@ -588,7 +590,7 @@ func (s *Service) ProjectPackageReadVersion(ctx context.Context, token string, a
 			if json.Unmarshal(row.Payload, &feedback) != nil || feedback.VersionID != versionID {
 				return ErrUnavailable
 			}
-			view.Feedbacks = append(view.Feedbacks, feedback)
+			view.Feedbacks = append(view.Feedbacks, feedback.forReader())
 		}
 		rows, err = pageRecords(r, projectNoteFeedbackResolutionKind, RecordQuery{Content: versionID, Descending: true, Limit: 51})
 		if err != nil {
@@ -707,7 +709,7 @@ func (s *Service) ProjectPackageAddFeedback(ctx context.Context, token string, a
 			if old.Text != text || old.Satisfaction != satisfaction || old.VersionID != versionID {
 				return fail(409, "反馈幂等标识已用于其他内容")
 			}
-			out = old
+			out = old.forReader()
 			return nil
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
@@ -717,36 +719,7 @@ func (s *Service) ProjectPackageAddFeedback(ctx context.Context, token string, a
 		}
 		now := s.Now().UTC()
 		out = ProjectNoteFeedback{ID: id, ProjectID: view.Package.Project.ID, VersionID: versionID, ShareID: delivery.ID, ActorID: actor, Text: text, Satisfaction: satisfaction, CreatedAt: now}
-		if err = r.Insert(projectNoteRecord(projectNoteFeedbackKind, id, view.Package.Project.Owner, now, out, projectNoteActorKey(actor), view.Package.Project.ID, versionID, delivery.ID)); err != nil {
-			return err
-		}
-		if satisfaction == ProjectNoteSatisfactionNeedsAdjustment || satisfaction == ProjectNoteSatisfactionUnsatisfied {
-			current, drives, statusErr := projectNoteVersionDrivesStatus(r, view.Package.Project, versionID)
-			if statusErr != nil {
-				return statusErr
-			}
-			if drives {
-				project := view.Package.Project
-				project.CurrentVersionID, project.Status, project.UpdatedAt = current.ID, ProjectNoteProjectStatusRevising, now
-				project.Revision++
-				if err = r.Put(projectNoteRecord(projectNoteProjectKind, project.ID, project.Owner, now, project, projectNoteActorKey(project.DesignerID), "", project.ID, "")); err != nil {
-					return err
-				}
-			}
-		}
-		if actor == view.Package.Project.DesignerID || !s.Config.Enabled {
-			return nil
-		}
-		notice := NoticeEvent{ID: projectNoteFeedbackNoticeID(out.ID), Kind: ProjectNoteFeedbackNoticeKind, Owner: view.Package.Project.Owner, RecipientID: view.Package.Project.DesignerID, VisitorKey: projectNoteActorKey(actor), ShareID: delivery.ID, ProjectID: view.Package.Project.ID, ContentID: versionID, Route: ProjectNoteNoticeRoute, OccurredAt: now}
-		row := record("notice_event", notice.ID, notice.Owner, now, notice)
-		row.Visitor, row.Content, row.Share = notice.VisitorKey, notice.ContentID, notice.ShareID
-		if err = r.Insert(row); err != nil {
-			return err
-		}
-		if s.OnNoticeEvent != nil {
-			return s.OnNoticeEvent(sourceReadContext(ctx, r), notice)
-		}
-		return nil
+		return s.saveProjectFeedback(ctx, r, view.Package.Project, out)
 	}
 	if s.ModerateComment != nil {
 		if err := s.readTransaction(ctx, func(r Repository) error { return apply(r, false) }); err != nil || out.ID != "" {
@@ -785,7 +758,7 @@ func (s *Service) ProjectPackageConfirmVersion(ctx context.Context, token string
 				return storedErr
 			}
 			out = stored.ProjectNoteConfirmation
-			return s.projectNoteMarkCurrentVersionConfirmed(r, project, versionID, s.Now().UTC())
+			return nil // Replaying a receipt must not undo a later change request.
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
 		}

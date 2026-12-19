@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -205,6 +206,53 @@ func checkPublicContentIdentity(c *gin.Context, content tracking.Content, access
 func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver, access ...publicContentIdentityPolicy) {
 	registerPublicDocumentPreviewHandlers(group, svc, access...)
 	group.GET("/contents/:id/versions/:version/share-cover", func(c *gin.Context) { servePublicContentShareCover(c, svc) })
+	group.GET("/contents/:id/versions/:version/share-preview", trackingEntryRateLimit(), func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		version, err := strconv.Atoi(c.Param("version"))
+		if err != nil || version < 1 {
+			trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "素材版本无效"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+		defer cancel()
+		content, err := svc.ReadContent(ctx, c.Param("id"), version)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		if content.ID != c.Param("id") || content.Version != version || content.ReadOnly ||
+			content.ProjectID != "" || !tracking.ContentRequiresLogin(content) {
+			trackingResponse(c, nil, &tracking.Error{Status: 404, Message: "内容不可访问"})
+			return
+		}
+		// Resolve current visibility instead of trusting a cached byline from the published snapshot.
+		content.Author = nil
+		content, err = presentContentAuthor(ctx, content, profiles)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		card := gin.H{"content_id": content.ID, "version": content.Version, "title": content.Title}
+		if author := content.Author; author != nil && author.DesignerUserID != "" && usableDesignerName(author.DisplayName) {
+			byline := gin.H{"display_name": author.DisplayName}
+			if author.Avatar != "" {
+				byline["avatar"] = author.Avatar
+			}
+			card["author"] = byline
+			// 首屏只在当前版本的有效卡片确由作者分享时才称其为分享人。
+			if token := c.GetHeader("X-Share-Token"); token != "" {
+				share, resolveErr := svc.ResolveShareRecord(ctx, token)
+				if resolveErr == nil && share.Origin == "miniprogram" && share.Route == "pages/contentreader/contentreader" &&
+					share.Content == content.ID && share.Version == content.Version && share.Sharer == "u:"+author.DesignerUserID {
+					card["shared_by_author"] = true
+				}
+			}
+		}
+		if summary := friendCardSummary(content); summary != "" {
+			card["summary"] = summary
+		}
+		trackingResponse(c, card, nil)
+	})
 	group.GET("/contents/:id/versions/:version", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		version, err := strconv.Atoi(c.Param("version"))
@@ -241,6 +289,23 @@ func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Serv
 		}
 		miniprogramArticleLayoutResponse(c, content, err)
 	})
+}
+
+// The reader uses share_copy as the public friend-card title (80 UTF-16 units).
+// Forty runes fit even when every character needs a surrogate pair. Never excerpt blocks.
+func friendCardSummary(content tracking.Content) string {
+	if content.BodyFormat != "article_v2" {
+		return ""
+	}
+	var card struct {
+		ShareCopy string `json:"share_copy"`
+	}
+	if err := json.Unmarshal([]byte(content.Body), &card); err != nil {
+		log.Printf("[content-preview] warn operation=read_share_copy error_type=%T", err)
+		return ""
+	}
+	text := []rune(strings.Join(strings.Fields(card.ShareCopy), " "))
+	return string(text[:min(len(text), 40)])
 }
 
 type publicProtectedReaderContent struct {

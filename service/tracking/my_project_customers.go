@@ -3,7 +3,6 @@ package tracking
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ const myProjectActivityLimit = 100
 // Only metadata goes into the unified customer timeline. Private正文, feedback
 // text, media IDs and share credentials stay behind the project API.
 type MyProjectCustomerActivity struct {
+	Source      string    `json:"view_source,omitempty"`
 	ID          string    `json:"activity_id"`
 	ProjectID   string    `json:"project_id"`
 	ProjectName string    `json:"project_name"`
@@ -28,25 +28,92 @@ func emptyMyCustomerAccumulator() *myVisitorAccumulator {
 	return &myVisitorAccumulator{sessions: map[string]bool{}, shares: map[string]bool{}, contents: map[string]bool{}, entries: map[string]*MyVisitEntry{}, entryCovered: map[string][]interval{}}
 }
 
-func (s *Service) myProjectCustomerActivities(ctx context.Context, r Repository, scope Scope, actor int64, f Filter) (map[string][]MyProjectCustomerActivity, bool, error) {
-	return s.myProjectCustomerActivitiesForKinds(ctx, r, scope, actor, f, []string{projectNoteViewKind, projectNoteOpenKind, projectNoteFeedbackKind, projectNoteConfirmKind}, true)
+func (s *Service) projectReadActivities(ctx context.Context, r Repository, scope Scope, actor int64, f Filter, detail bool) (map[string][]MyProjectCustomerActivity, bool, error) {
+	if f.Route != "" || f.Content != "" || f.ContentVersion != 0 || f.Channel != "" && f.Channel != "all" && f.Channel != "project" {
+		return nil, false, nil
+	}
+	if !detail {
+		return s.myProjectCustomerActivitiesForKinds(ctx, r, scope, actor, f, []string{projectNoteViewKind})
+	}
+	return s.myProjectCustomerActivitiesForKinds(ctx, r, scope, actor, f, []string{projectNoteViewKind, projectNoteOpenKind, projectNoteFeedbackKind, projectNoteConfirmKind})
 }
 
-func (s *Service) myProjectCustomerActivitiesForKinds(ctx context.Context, r Repository, scope Scope, actor int64, f Filter, kinds []string, includeLinked bool) (map[string][]MyProjectCustomerActivity, bool, error) {
-	out := map[string][]MyProjectCustomerActivity{}
+func projectActivityQuery(scope Scope, actor int64, f Filter, limit int) RecordQuery {
+	q := RecordQuery{ProjectDesigner: actor, Owners: permittedOwners(scope, f.Owner), AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf, Descending: true, Limit: limit}
+	if f.Visitor != "" {
+		q.VisitorKeys = []string{f.Visitor}
+		q.ExactVisitors = true
+	}
+	return q
+}
+
+// The read cursor advances over scanned rows, even if a page consists entirely
+// of late, deleted or revoked views. The extra row belongs to the next page.
+func (s *Service) projectVisitPage(ctx context.Context, r Repository, scope Scope, actor int64, f Filter, beforeAt time.Time, beforeID string, limit int) (map[string][]MyProjectCustomerActivity, []Record, bool, error) {
+	if s.IsContentOperator == nil || limit <= 0 {
+		return nil, nil, false, nil
+	}
+	q := projectActivityQuery(scope, actor, f, limit+1)
+	q.BeforeAt, q.BeforeID = beforeAt, beforeID
+	rows, err := pageRecords(r, projectNoteViewKind, q)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	more := len(rows) > limit
+	if more {
+		rows = rows[:limit]
+	}
+	visible, err := s.visibleProjectActivities(ctx, r, scope, actor, f, rows)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return visible, rows, more, nil
+}
+
+// Client display time determines order. A late receipt must not consume a
+// slot or shift page two of a snapshot taken before that receipt arrived.
+func projectActivityPage(r Repository, kind string, q RecordQuery) ([]Record, error) {
+	if kind != projectNoteViewKind {
+		return pageRecords(r, kind, q)
+	}
+	var rows []Record
+	for len(rows) < q.Limit {
+		page, err := pageRecords(r, kind, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range page {
+			var view struct {
+				Received time.Time `json:"received_at"`
+			}
+			if json.Unmarshal(row.Payload, &view) != nil {
+				return nil, ErrUnavailable
+			}
+			if !view.Received.After(q.AtThrough) {
+				rows = append(rows, row)
+				if len(rows) == q.Limit {
+					break
+				}
+			}
+		}
+		if len(page) < q.Limit {
+			break
+		}
+		last := page[len(page)-1]
+		q.BeforeAt, q.BeforeID = last.At, last.ID
+	}
+	return rows, nil
+}
+
+func (s *Service) myProjectCustomerActivitiesForKinds(ctx context.Context, r Repository, scope Scope, actor int64, f Filter, kinds []string) (map[string][]MyProjectCustomerActivity, bool, error) {
 	if s.IsContentOperator == nil {
-		return out, false, nil
-	} // Existing accounts with no project capability still see public traffic.
-	projects := map[string]ProjectNoteProject{}
-	denied := map[string]bool{}
+		return map[string][]MyProjectCustomerActivity{}, false, nil
+	}
+	q := projectActivityQuery(scope, actor, f, myProjectActivityLimit+1)
+	var records []Record
 	truncated := false
 	for _, kind := range kinds {
-		query := RecordQuery{ProjectDesigner: actor, Owners: permittedOwners(scope, f.Owner), AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf, Descending: true, Limit: myProjectActivityLimit + 1}
-		if f.Visitor != "" {
-			query.VisitorKeys = []string{f.Visitor}
-			query.ExactVisitors = true
-		}
-		rows, err := pageRecords(r, kind, query)
+		rows, err := projectActivityPage(r, kind, q)
 		if err != nil {
 			return nil, false, err
 		}
@@ -54,130 +121,145 @@ func (s *Service) myProjectCustomerActivitiesForKinds(ctx context.Context, r Rep
 			truncated = true
 			rows = rows[:myProjectActivityLimit]
 		}
-		for _, row := range rows {
-			if strings.HasPrefix(row.ID, "request:") {
-				continue
-			}
-			var fact struct {
-				ProjectID string `json:"project_id"`
-				Actor     int64  `json:"actor_id"`
-				Confirmer int64  `json:"confirmer_id"`
-				Title     string `json:"title"`
-				VersionID string `json:"version_id"`
-				Revision  int    `json:"revision"`
-			}
-			if json.Unmarshal(row.Payload, &fact) != nil {
-				return nil, false, ErrUnavailable
-			}
-			customer := fact.Actor
-			if kind == projectNoteConfirmKind {
-				customer = fact.Confirmer
-			}
-			if customer <= 0 || customer == actor || fact.ProjectID == "" || denied[fact.ProjectID] {
-				continue
-			}
-			project, found := projects[fact.ProjectID]
-			if !found {
-				project, err = projectNoteLoadProject(r, fact.ProjectID)
-				if err != nil {
-					var te *Error
-					if errors.As(err, &te) && te.Status == 404 {
-						denied[fact.ProjectID] = true
-						continue
-					}
-					return nil, false, err
-				}
-				if project.DesignerID != actor || project.Owner != row.Owner || !scope.Allows(project.Owner) {
-					denied[fact.ProjectID] = true
-					continue
-				}
-				if err = s.projectNoteGrant(ctx, r, project); err != nil {
-					var te *Error
-					if errors.As(err, &te) && te.Status == 404 {
-						denied[fact.ProjectID] = true
-						continue
-					}
-					return nil, false, err
-				}
-				projects[fact.ProjectID] = project
-			}
-			key := projectNoteActorKey(customer)
-			if row.Visitor != key || project.Owner != row.Owner {
-				continue
-			}
-			if _, err = r.Get("deletion", key); err == nil {
-				continue
-			} else if !errors.Is(err, ErrNotFound) {
-				return nil, false, err
-			}
-			out[key] = append(out[key], MyProjectCustomerActivity{ID: row.ID, ProjectID: project.ID, ProjectName: project.Name, Title: fact.Title, VersionID: fact.VersionID, Revision: fact.Revision, Kind: kind, At: row.At})
-		}
+		records = append(records, rows...)
 	}
-	if !includeLinked {
-		return out, truncated, nil
-	}
-	// A trusted association is a separate fact, never a fabricated page view.
-	linkedRows, err := pageRecords(r, projectNoteProjectKind, RecordQuery{Owners: permittedOwners(scope, f.Owner), VisitorKeys: []string{projectNoteActorKey(actor)}, ExactVisitors: true, Descending: true, Limit: myProjectActivityLimit + 1})
+	out, err := s.visibleProjectActivities(ctx, r, scope, actor, f, records)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(linkedRows) > myProjectActivityLimit {
-		truncated = true
-		linkedRows = linkedRows[:myProjectActivityLimit]
-	}
-	for _, row := range linkedRows {
-		var project ProjectNoteProject
-		if json.Unmarshal(row.Payload, &project) != nil {
-			return nil, false, ErrUnavailable
+	if len(kinds) > 1 {
+		for key := range out {
+			sort.Slice(out[key], func(i, j int) bool {
+				a, b := out[key][i], out[key][j]
+				if a.At.Equal(b.At) {
+					return a.ID < b.ID
+				}
+				return a.At.After(b.At)
+			})
 		}
-		if project.DesignerID != actor || project.Owner != row.Owner || !scope.Allows(project.Owner) {
-			continue
-		}
-		customer, valid := visitorAccount(project.CustomerRef)
-		if !valid || customer == actor || (f.Visitor != "" && f.Visitor != project.CustomerRef) {
-			continue
-		}
-		if err = projectNoteRequireProjectActive(r, project.ID); err != nil {
-			var te *Error
-			if errors.As(err, &te) && te.Status == 404 {
-				continue
-			}
-			return nil, false, err
-		}
-		if err = s.projectNoteGrant(ctx, r, project); err != nil {
-			var te *Error
-			if errors.As(err, &te) && te.Status == 404 {
-				continue
-			}
-			return nil, false, err
-		}
-		if _, err = r.Get("deletion", project.CustomerRef); err == nil {
-			continue
-		} else if !errors.Is(err, ErrNotFound) {
-			return nil, false, err
-		}
-		out[project.CustomerRef] = append(out[project.CustomerRef], MyProjectCustomerActivity{ID: "linked:" + project.ID, ProjectID: project.ID, ProjectName: project.Name, Kind: "project_linked", At: project.CreatedAt})
-	}
-	for key := range out {
-		sort.Slice(out[key], func(i, j int) bool {
-			a, b := out[key][i], out[key][j]
-			if a.At.Equal(b.At) {
-				return a.ID < b.ID
-			}
-			return a.At.After(b.At)
-		})
 	}
 	return out, truncated, nil
 }
 
+func (s *Service) visibleProjectActivities(ctx context.Context, r Repository, scope Scope, actor int64, f Filter, rows []Record) (map[string][]MyProjectCustomerActivity, error) {
+	out := map[string][]MyProjectCustomerActivity{}
+	type candidate struct {
+		activity       MyProjectCustomerActivity
+		owner, visitor string
+	}
+	var candidates []candidate
+	var ids []string
+	for _, row := range rows {
+		if strings.HasPrefix(row.ID, "request:") {
+			continue
+		}
+		var fact struct {
+			Received  time.Time `json:"received_at"`
+			Source    string    `json:"view_source"`
+			ProjectID string    `json:"project_id"`
+			Actor     int64     `json:"actor_id"`
+			Confirmer int64     `json:"confirmer_id"`
+			Title     string    `json:"title"`
+			VersionID string    `json:"version_id"`
+			Revision  int       `json:"revision"`
+		}
+		if json.Unmarshal(row.Payload, &fact) != nil {
+			return nil, ErrUnavailable
+		}
+		if row.Kind == projectNoteViewKind && fact.Received.After(f.AsOf) {
+			continue
+		}
+		customer := fact.Actor
+		if row.Kind == projectNoteConfirmKind {
+			customer = fact.Confirmer
+		}
+		key := projectNoteActorKey(customer)
+		if customer <= 0 || customer == actor || fact.ProjectID == "" || row.Visitor != key {
+			continue
+		}
+		ids = append(ids, fact.ProjectID)
+		activity := MyProjectCustomerActivity{Source: fact.Source, ID: row.ID, ProjectID: fact.ProjectID, Title: fact.Title, VersionID: fact.VersionID, Revision: fact.Revision, Kind: row.Kind, At: row.At}
+		candidates = append(candidates, candidate{activity: activity, owner: row.Owner, visitor: key})
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	// Batch both lookups inside this read transaction. A project name must
+	// only be attached after checking current ownership, grant and deletion.
+	ids = uniqueSorted(ids)
+	records, err := scopedRecords(r, projectNoteProjectKind, RecordQuery{IDs: ids, Owners: permittedOwners(scope, f.Owner)})
+	if err != nil {
+		return nil, err
+	}
+	projects := make(map[string]ProjectNoteProject, len(records))
+	for _, row := range records {
+		var project ProjectNoteProject
+		if json.Unmarshal(row.Payload, &project) != nil || project.ID != row.ID {
+			return nil, ErrUnavailable
+		}
+		if project.DesignerID == actor && project.Owner == row.Owner && scope.Allows(row.Owner) {
+			projects[row.ID] = project
+		}
+	}
+	deletions, err := scopedRecords(r, projectNoteProjectDeletionKind, RecordQuery{IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range deletions {
+		var deletion ProjectNoteProjectDeletion
+		if json.Unmarshal(row.Payload, &deletion) != nil || !deletion.validFor(row.ID) {
+			return nil, ErrUnavailable
+		}
+		delete(projects, row.ID)
+	}
+	grants := map[string]bool{}
+	for _, item := range candidates {
+		project, ok := projects[item.activity.ProjectID]
+		if !ok || project.Owner != item.owner {
+			continue
+		}
+		if _, checked := grants[project.Owner]; !checked {
+			err := s.projectNoteGrant(ctx, r, project)
+			if err != nil && !projectNoteMissing(err) {
+				return nil, err
+			}
+			grants[project.Owner] = err == nil
+		}
+		if grants[project.Owner] {
+			item.activity.ProjectName = project.Name
+			out[item.visitor] = append(out[item.visitor], item.activity)
+		}
+	}
+	// Query tombstones once for the small, already authorized set of
+	// accounts. Apply them before any counts, profiles or cards are built.
+	if len(out) > 0 {
+		keys := make([]string, 0, len(out))
+		for k := range out {
+			keys = append(keys, k)
+		}
+		removed, err := scopedRecords(r, "deletion", RecordQuery{IDs: keys})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range removed {
+			delete(out, row.ID)
+		}
+	}
+	return out, nil
+}
+
 func includeProjectCustomers(aggregates map[string]*myVisitorAccumulator, activities map[string][]MyProjectCustomerActivity) {
 	for key, items := range activities {
-		a := aggregates[key]
-		if a == nil {
-			a = emptyMyCustomerAccumulator()
-			aggregates[key] = a
-		}
 		for _, item := range items {
+			if item.Kind != projectNoteViewKind {
+				continue
+			}
+			a := aggregates[key]
+			if a == nil {
+				a = emptyMyCustomerAccumulator()
+				aggregates[key] = a
+			}
+			a.projectViews++
 			if a.first.IsZero() || item.At.Before(a.first) {
 				a.first = item.At
 			}

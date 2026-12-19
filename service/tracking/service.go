@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -35,6 +36,7 @@ type Service struct {
 	ResolvePublicSnapshot     func(context.Context, string) (LegacyMetadata, error)
 	VerifyCRM                 func(context.Context, Scope, string, string, string) error
 	ResolveVisitorProfiles    VisitorProfileResolver
+	ResolveColleagues         func(context.Context, int64, []int64) (map[int64]bool, error)
 	// ModerateComment is checked before inserting a public or team comment.
 	ModerateComment func(context.Context, int64, string) error
 	// ModeratePublication checks the current draft before publishing an immutable version.
@@ -565,7 +567,20 @@ func (s *Service) createShare(ctx context.Context, in ShareInput, token string, 
 			return nil
 		}
 		tok := opaque()
-		sh := Share{Channel: in.Channel, Prepared: in.Prepared, ID: opaque(), Route: in.Route, Content: in.Content, Version: in.Version, Owner: owner, Sharer: visitor, Session: session, Parent: parent, Origin: origin, Expires: now.Add(30 * 24 * time.Hour)}
+		sh := Share{Channel: in.Channel, Prepared: in.Prepared, ID: opaque(), Route: in.Route, Content: in.Content, Version: in.Version, Owner: owner, Sharer: visitor, Session: session, Parent: parent, Origin: origin, Expires: now.Add(shareTokenLifetime)}
+		if origin == "miniprogram" && account > 0 {
+			// The membership at issuance is immutable, including on retries after a move.
+			org, err := s.projectCollectionDiscoveryOrganization(ctx, r, account)
+			if err != nil {
+				var denied *Error
+				if !errors.As(err, &denied) || denied.Status != http.StatusForbidden {
+					return ErrUnavailable
+				}
+				// Ordinary customers can share, but cannot acquire those visits later.
+				org = 0
+			}
+			sh.IssuerOrganizationID = &org
+		}
 		rec := record("share", hash(tok), owner, now, sh)
 		rec.Share, rec.Visitor, rec.Session = sh.ID, sh.Sharer, sh.Session
 		if e := r.Insert(rec); e != nil {
@@ -610,6 +625,10 @@ func validShareChannel(channel string) bool { return channel == "app_message" ||
 func (s *Service) validateEvent(ctx context.Context, r Repository, en Entry, e *Event, available availabilityCheck) error {
 	now := s.Now()
 	e.Attribution = en.Attribution
+	e.CollectionID, e.CollectionVersion = "", 0
+	if e.Type == "page_view" {
+		e.CollectionID, e.CollectionVersion = en.CollectionID, en.CollectionVersion
+	}
 	if e.Schema != 1 || !validID(e.ID) || (e.Type != "share_intent" && !validID(e.View)) || e.Session != en.Session {
 		return fail(400, "事件版本或上下文无效")
 	}
@@ -870,7 +889,7 @@ func (s *Service) accept(ctx context.Context, token string, events []Event, prof
 			if e.Type != "share_intent" {
 				binding, err := decode[map[string]string](r, "view_binding", e.View)
 				want := map[string]string{"session": en.Session, "route": e.Route, "content": e.Content, "version": strconv.Itoa(e.Version)}
-				if err == nil && string(marshal(binding)) != string(marshal(want)) {
+				if err == nil && !maps.Equal(binding, want) {
 					res.Reason = "page_view_binding_conflict"
 					out = append(out, res)
 					continue
@@ -881,6 +900,18 @@ func (s *Service) accept(ctx context.Context, token string, events []Event, prof
 					}
 				} else if err != nil {
 					return err
+				} else if e.Type == "page_view" {
+					// Older clients can send a segment before its opening, so a binding
+					// alone isn't proof. Check only re-used IDs inside the tenant transaction.
+					prior, err := scopedRecords(r, "event", RecordQuery{Owners: []string{en.Owner}, Sessions: []string{en.Session}, View: e.View, Types: []string{"page_view"}, Limit: 1})
+					if err != nil {
+						return err
+					}
+					if len(prior) > 0 {
+						res.Status = "duplicate"
+						out = append(out, res)
+						continue
+					}
 				}
 			}
 			if e.Type == "visible_segment" || strings.HasPrefix(e.Type, "video_") && e.Seq > 0 {

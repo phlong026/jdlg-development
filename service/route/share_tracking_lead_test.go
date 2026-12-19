@@ -85,7 +85,7 @@ func TestBuildTrackingLeadSummary(t *testing.T) {
 	visitor.Intent.Reasons = []string{"30天内5次会话", "已收藏素材"}
 	got := buildTrackingLeadSummary(visitor, []tracking.VisitorContent{
 		{Title: "三层宅基地方案"}, {Title: "造价测算说明"}, {Title: "施工流程"},
-	})
+	}, trackingLeadSource)
 	for _, want := range []string{"到访 5 次", "浏览 23 个页面", "约 43 分钟", "《三层宅基地方案》", "等 3 份素材", "意向：high", "30天内5次会话"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("summary %q missing %q", got, want)
@@ -93,13 +93,13 @@ func TestBuildTrackingLeadSummary(t *testing.T) {
 	}
 	// Sub-minute visibility still reports one readable minute, not zero.
 	visitor.Visible = 1200
-	short := buildTrackingLeadSummary(visitor, nil)
+	short := buildTrackingLeadSummary(visitor, nil, trackingLeadSource)
 	if !strings.Contains(short, "约 1 分钟") || !strings.Contains(short, "暂无素材浏览记录") {
 		t.Fatal(short)
 	}
 	// A reason is optional punctuation, never a fabricated motive.
 	visitor.Intent.Reasons = nil
-	if plain := buildTrackingLeadSummary(visitor, nil); strings.Contains(plain, "（）") {
+	if plain := buildTrackingLeadSummary(visitor, nil, trackingLeadSource); strings.Contains(plain, "（）") {
 		t.Fatal(plain)
 	}
 }
@@ -410,9 +410,9 @@ func TestLeadPhoneAutofillContract(t *testing.T) {
 
 func TestMyTrackingLeadFilterKeepsDetailWindowWithoutDelegatingOwnership(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/lead?visitor=u:88&owner=other&limit=500&cursor=next&share_cursor=older&start=2026-11-01T00:00:00Z&end=2026-11-30T00:00:00Z&as_of=2026-12-01T00:00:00Z&content_id=content001&content_version=2&route_key=pages/contentreader/contentreader", nil)
+	c.Request = httptest.NewRequest(http.MethodPost, "/lead?visitor=u:88&owner=other&limit=500&cursor=next&share_cursor=older&channel=app_message&start=2026-11-01T00:00:00Z&end=2026-11-30T00:00:00Z&as_of=2026-12-01T00:00:00Z&content_id=content001&content_version=2&route_key=pages/contentreader/contentreader", nil)
 	f, err := myTrackingLeadFilter(c, " u:77 ")
-	if err != nil || f.Visitor != "u:77" || f.Owner != "" || f.Cursor != "" || f.Limit != 100 || f.ShareCursor != "older" || f.AsOf.IsZero() || f.Start.IsZero() || f.End.IsZero() || f.Content != "content001" || f.ContentVersion != 2 || f.Route != "pages/contentreader/contentreader" {
+	if err != nil || f.Visitor != "u:77" || f.Owner != "" || f.Cursor != "" || f.Limit != 100 || f.Channel != "app_message" || f.AsOf.IsZero() || f.Start.IsZero() || f.End.IsZero() || f.Content != "content001" || f.ContentVersion != 2 || f.Route != "pages/contentreader/contentreader" {
 		t.Fatalf("wrong lead context %+v %v", f, err)
 	}
 	c, _ = gin.CreateTestContext(httptest.NewRecorder())
@@ -423,7 +423,27 @@ func TestMyTrackingLeadFilterKeepsDetailWindowWithoutDelegatingOwnership(t *test
 	c, _ = gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/lead", nil)
 	f, err = myTrackingLeadFilter(c, "u:77")
-	if err != nil || f.ShareCursor != "" || !f.AsOf.IsZero() || f.Visitor != "u:77" {
+	if err != nil || f.Channel != "" || !f.AsOf.IsZero() || f.Visitor != "u:77" {
 		t.Fatalf("legacy caller changed: %+v %v", f, err)
+	}
+}
+
+type scopedLeadSummaryFixture struct{ summary string }
+
+func (f *scopedLeadSummaryFixture) ConvertTrackingLead(_ *model.CustomerLeadCreateInput, event *model.CustomerServiceEventCreateInput, _ bool) (model.TrackingLeadConversionResult, error) {
+	f.summary = event.DemandSummary
+	return model.TrackingLeadConversionResult{LeadID: 91}, nil
+}
+
+func TestTrackingLeadSummaryUsesDisplayedWindow(t *testing.T) {
+	v := tracking.Visitor{Key: "u:42", State: "identified", IdentityType: "乡墅业主", Sessions: 2, Views: 3}
+	for _, tc := range []struct{ source, prefix string }{{trackingMyLeadSource, "筛选范围内到访 2 次"}, {trackingLeadSource, "近30天到访 2 次"}} {
+		f := &scopedLeadSummaryFixture{}
+		if _, err := convertVisitorSnapshotToLead(f, nil, 11, v, nil, tc.source, tc.source == trackingMyLeadSource); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(f.summary, tc.prefix) {
+			t.Errorf("source %s: got %q", tc.source, f.summary)
+		}
 	}
 }

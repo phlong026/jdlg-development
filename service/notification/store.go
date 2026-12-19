@@ -733,7 +733,7 @@ func noticeFromEvent(event Event) Notification {
 		title, body = "私人项目有新访问", "有受邀账号查看了你分享的固定版本"
 		route = projectNoteNotificationRoute(event)
 	} else if event.Kind == "project_note_feedback" {
-		title, body = "项目收到业主反馈", "业主对固定方案提交了反馈，请及时处理"
+		title, body = "项目收到新反馈", "有人对方案提交了反馈，请查看对应版本"
 		route = projectNoteNotificationRoute(event)
 	} else if event.Kind == "project_package_receipt" {
 		title, body = "收到阅读回执", "接收人已主动确认阅读该固定方案"

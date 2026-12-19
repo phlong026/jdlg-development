@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"service/model"
@@ -53,6 +54,7 @@ func contentInteractionRouteFixture(t *testing.T) (*gin.Engine, *tracking.Servic
 	})
 	base.GET("", h.get)
 	base.POST("/comments", h.addComment)
+	base.POST("/comments/:comment_id/like", h.setCommentLike)
 	base.POST("/like", h.setLike)
 	base.POST("/favorite", h.setFavorite)
 	base.DELETE("/comments/:comment_id", h.deleteComment)
@@ -157,6 +159,41 @@ func TestContentInteractionProductionRoutesRequireAuthenticationForWrites(t *tes
 	}
 }
 
+func TestInteractionRoutesAllowModerationOnlyForNewComments(t *testing.T) {
+	_, svc, _ := contentInteractionRouteFixture(t)
+	router := gin.New()
+	var deadline time.Time
+	router.Use(func(c *gin.Context) {
+		c.Next()
+		deadline, _ = c.Request.Context().Deadline()
+	})
+	registerContentInteractionRoutes(router.Group("/public"), svc, nil, nil, nil)
+	registerTeamNoteInteractionHandlers(router.Group("/workbench"), svc, nil, func(*gin.Context) tracking.Scope { return tracking.Scope{} })
+	for _, base := range []string{
+		"/public/contents/content-001/versions/1/interactions",
+		"/workbench/collection-001/team/folders/folder-001/items/content-001/versions/1/interactions",
+	} {
+		for _, tc := range []struct {
+			method, suffix string
+			timeout        time.Duration
+		}{
+			{http.MethodPost, "/comments", 30 * time.Second},
+			{http.MethodGet, "", 8 * time.Second},
+			{http.MethodPost, "/comments/comment-001/like", 8 * time.Second},
+			{http.MethodDelete, "/comments/comment-001", 8 * time.Second},
+			{http.MethodPost, "/like", 8 * time.Second},
+			{http.MethodPost, "/favorite", 8 * time.Second},
+		} {
+			req := httptest.NewRequest(tc.method, base+tc.suffix, strings.NewReader("{}"))
+			start := time.Now()
+			router.ServeHTTP(httptest.NewRecorder(), req)
+			if deadline.Before(start.Add(tc.timeout)) || deadline.After(time.Now().Add(tc.timeout)) {
+				t.Errorf("%s %s timeout %s, want %s", tc.method, req.URL.Path, deadline.Sub(start), tc.timeout)
+			}
+		}
+	}
+}
+
 func TestContentInteractionRegistrationDoesNotCachePersonalStateAndRequiresLogin(t *testing.T) {
 	_, svc, content := contentInteractionRouteFixture(t)
 	router := gin.New()
@@ -185,7 +222,7 @@ func TestContentInteractionRegistrationDoesNotCachePersonalStateAndRequiresLogin
 	if got := profileGateRequest(router, http.MethodGet, stale, ""); got.Code != http.StatusNotFound {
 		t.Fatalf("unpublished version read = %d", got.Code)
 	}
-	for _, endpoint := range []string{"/comments", "/like", "/favorite"} {
+	for _, endpoint := range []string{"/comments", "/comments/comment-001/like", "/like", "/favorite"} {
 		write := httptest.NewRecorder()
 		router.ServeHTTP(write, httptest.NewRequest(http.MethodPost, path+endpoint, strings.NewReader(`{}`)))
 		if write.Code != http.StatusUnauthorized {
@@ -195,6 +232,130 @@ func TestContentInteractionRegistrationDoesNotCachePersonalStateAndRequiresLogin
 	if got := profileGateRequest(router, http.MethodDelete, path+"/comments/comment-001", ""); got.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous deletion = %d", got.Code)
 	}
+}
+
+func TestPublicInteractionsRespectWorkbenchReaderIdentity(t *testing.T) {
+	_, svc, public := contentInteractionRouteFixture(t)
+	scope := tracking.Scope{Tenant: svc.Config.Tenant, Actor: 7, Owners: []string{"owner-a"}, Manage: true}
+	protected := publishAccessGateFixture(t, svc, scope, "仅登录可见的笔记", tracking.ContentOriginWorkbench)
+	parent, err := svc.AddContentComment(t.Context(), protected.ID, protected.Version, scope.Actor, "受保护的原作者回复")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddContentReply(t.Context(), protected.ID, protected.Version, scope.Actor, parent.ID, "受保护的楼中楼"); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	v1 := router.Group("/api/v1")
+	v1.Use(miniprogramProfileGateMiddlewares(TokenAuthRequired(nil), func(context.Context, int64) (miniprogramProfile, error) {
+		t.Fatal("public tracking GET must defer to the stored origin")
+		return miniprogramProfile{}, nil
+	})...)
+	resolutions := 0
+	profiles := func(context.Context, []int64) (map[int64]model.UserProfilePresentation, error) {
+		resolutions++
+		return map[int64]model.UserProfilePresentation{7: {Nickname: "仅登录可见的成员", Avatar: "https://cdn.example.com/guarded.png"}}, nil
+	}
+	authCalls := 0
+	access := publicContentIdentityPolicy{
+		auth: func(c *gin.Context) {
+			authCalls++
+			actor := map[string]int64{"active": 11, "incomplete": 12, "inactive": 13}[c.GetHeader("token")]
+			if actor == 0 {
+				c.AbortWithStatus(http.StatusUnauthorized)
+				return
+			}
+			c.Set("user_id", actor)
+			c.Next()
+		},
+		verify: func(_ context.Context, actor int64) error {
+			if actor == 13 {
+				return &tracking.Error{Status: 401, Message: "账号登录状态无效"}
+			}
+			return nil
+		},
+		load: func(_ context.Context, actor int64) (miniprogramProfile, error) {
+			if actor == 12 {
+				return miniprogramProfile{Nickname: "未补全用户"}, nil
+			}
+			return miniprogramProfile{Nickname: "已登录用户", Avatar: "https://cdn.example.com/viewer.png"}, nil
+		},
+	}
+	registerContentInteractionRoutes(v1.Group("/miniprogram/tracking"), svc, nil, nil, profiles, access)
+	get := func(id, token string) *httptest.ResponseRecorder {
+		return profileGateRequest(router, http.MethodGet, "/api/v1/miniprogram/tracking/contents/"+id+"/versions/1/interactions?limit=20", token)
+	}
+	if got := get(public.ID, ""); got.Code != http.StatusOK || got.Header().Get("X-Content-Requires-Login") != "" {
+		t.Fatalf("public note should still be anonymous: %d %s", got.Code, got.Body.String())
+	}
+	if got := get(protected.ID, ""); got.Code != http.StatusUnauthorized || got.Header().Get("X-Content-Requires-Login") != "1" || resolutions != 0 || strings.Contains(got.Body.String(), "受保护的原作者回复") {
+		t.Fatalf("protected comments were available before login: %d %s", got.Code, got.Body.String())
+	}
+	for token, want := range map[string]int{"invalid": 401, "incomplete": 428, "inactive": 401} {
+		got := get(protected.ID, token)
+		if got.Code != want || resolutions != 0 || strings.Contains(got.Body.String(), "受保护的原作者回复") {
+			t.Fatalf("protected comments visible to %s: %d %s", token, got.Code, got.Body.String())
+		}
+	}
+	for token, want := range map[string]int{"": 401, "incomplete": 428} {
+		got := profileGateRequest(router, http.MethodGet, "/api/v1/miniprogram/tracking/contents/"+protected.ID+"/versions/1/interactions?comment_threads=1", token)
+		if got.Code != want || resolutions != 0 || strings.Contains(got.Body.String(), "受保护的原作者回复") {
+			t.Fatalf("threaded view bypassed login or profile: %d %s", got.Code, got.Body.String())
+		}
+	}
+	authCalls = 0
+	if got := get(protected.ID, "active"); got.Code != http.StatusOK || authCalls != 1 || resolutions != 1 || !strings.Contains(got.Body.String(), "受保护的原作者回复") || !strings.Contains(got.Body.String(), "guarded.png") {
+		t.Fatalf("authorized reader denied or authenticated twice: auth=%d %d %s", authCalls, got.Code, got.Body.String())
+	} else if strings.Contains(got.Body.String(), "受保护的楼中楼") {
+		t.Fatal("legacy reader received protected replies")
+	}
+	threaded := profileGateRequest(router, http.MethodGet, "/api/v1/miniprogram/tracking/contents/"+protected.ID+"/versions/1/interactions?comment_threads=1", "active")
+	if threaded.Code != http.StatusOK || authCalls != 2 || resolutions != 2 || !strings.Contains(threaded.Body.String(), "受保护的楼中楼") {
+		t.Fatalf("authorized threaded reader missing replies: %d %s", threaded.Code, threaded.Body.String())
+	}
+}
+
+func TestContentCommentThreadPresentation(t *testing.T) {
+	router, svc, content := contentInteractionRouteFixture(t)
+	path := "/api/v1/miniprogram/tracking/contents/" + content.ID + "/versions/1/interactions"
+	parent, err := svc.AddContentComment(t.Context(), content.ID, 1, content.CreatorID, "图纸在这里")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, suffix, body string, status int) []byte {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path+suffix, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("test-user", "11")
+		router.ServeHTTP(rec, req)
+		if rec.Code != status || strings.Contains(rec.Body.String(), "actor_id") || strings.Contains(rec.Body.String(), "creator_id") {
+			t.Fatalf("%s %s => %d %s", method, suffix, rec.Code, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+	get := call(http.MethodGet, "?comment_threads=1", "", http.StatusOK)
+	if !strings.Contains(string(get), `"comment_threads":true`) || !strings.Contains(string(get), `"is_author":true`) {
+		t.Fatalf("missing comment capabilities or author badge: %s", get)
+	}
+	post := call(http.MethodPost, "/comments", `{"text":"有二楼吗？","parent_id":"`+parent.ID+`"}`, http.StatusOK)
+	if !strings.Contains(string(post), `"parent_id":"`+parent.ID+`"`) || !strings.Contains(string(post), `"is_author":false`) {
+		t.Fatalf("reply was not linked to its parent: %s", post)
+	}
+	like := "/comments/" + parent.ID + "/like"
+	call(http.MethodPost, like, "{}", http.StatusBadRequest)
+	for range 2 {
+		res := call(http.MethodPost, like, `{"active":true}`, http.StatusOK)
+		if !strings.Contains(string(res), `"active":true`) || !strings.Contains(string(res), `"count":1`) {
+			t.Fatalf("expected exactly one reaction: %s", res)
+		}
+	}
+	get = call(http.MethodGet, "?comment_threads=1", "", http.StatusOK)
+	if !strings.Contains(string(get), `"like_count":1`) || !strings.Contains(string(get), `"liked":true`) || !strings.Contains(string(get), `"comment_count":2`) {
+		t.Fatalf("missing comment like or reply: %s", get)
+	}
+	call(http.MethodPost, "/comments/nonexistent/like", `{"active":true}`, http.StatusNotFound)
+	call(http.MethodPost, "/comments", `{"text":"失效回复","parent_id":"nonexistent"}`, http.StatusNotFound)
 }
 
 func TestContentCommentModerationPrecedesPersistence(t *testing.T) {
@@ -231,8 +392,83 @@ func TestContentCommentModerationPrecedesPersistence(t *testing.T) {
 	if got := strings.Join(inspected, "/"); got != "审核未通过/服务异常/允许发布" {
 		t.Fatalf("unexpected moderation inputs: %q", got)
 	}
-	saved, err := svc.ContentInteractions(t.Context(), content.ID, 1, 11, "", 20)
+	saved, err := svc.ContentInteractions(t.Context(), content.ID, 1, 11, tracking.CommentPage{Limit: 20})
 	if err != nil || saved.CommentCount != 1 || len(saved.Comments) != 1 || saved.Comments[0].Text != "允许发布" {
 		t.Fatalf("unchecked comments reached storage: %+v %v", saved, err)
+	}
+}
+
+func TestCommentThreadOptInProtectsLegacyCountsAndCursors(t *testing.T) {
+	router, svc, c := contentInteractionRouteFixture(t)
+	ctx := t.Context()
+	path := "/api/v1/miniprogram/tracking/contents/" + c.ID + "/versions/1/interactions"
+	now := time.Now()
+	svc.Now = func() time.Time { now = now.Add(time.Second); return now }
+	add := func(parent, text string) string {
+		t.Helper()
+		row, err := svc.AddContentReply(ctx, c.ID, 1, 11, parent, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.ID
+	}
+	read := func(suffix string) contentInteractionPresentation {
+		t.Helper()
+		r := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path+suffix, nil)
+		req.Header.Set("test-user", "11")
+		router.ServeHTTP(r, req)
+		if r.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", suffix, r.Code)
+		}
+		return projectCollectionRouteData[contentInteractionPresentation](t, r.Body.Bytes())
+	}
+	oldest := add("", "第一条")
+	newest := add("", "第二条")
+	before := read("?limit=1")
+	reply := add(newest, "楼内回复")
+	add(reply, "再回复")
+	add(oldest, "第一条下的回复")
+	if _, err := svc.SetContentCommentLike(ctx, c.ID, 1, 11, reply, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"?limit=1", "?limit=1&comment_threads=0", "?limit=1&comment_threads=unknown", "?limit=1&comment_threads=1&comment_threads=0"} {
+		got := read(query)
+		if got.CommentThreads || got.CommentCount != 2 || got.CommentCount != before.CommentCount || got.NextCursor != newest || len(got.Comments) != 1 || got.Comments[0].ID != newest {
+			t.Fatalf("legacy page %s contains replies or counts them: %+v", query, got)
+		}
+	}
+	last := read("?limit=1&cursor=" + before.NextCursor)
+	if last.CommentCount != 2 || len(last.Comments) != 1 || last.Comments[0].ID != oldest || last.NextCursor != "" {
+		t.Fatalf("old cursor: %+v", last)
+	}
+	threaded := read("?limit=20&comment_threads=1")
+	if !threaded.CommentThreads || threaded.CommentCount != 5 || len(threaded.Comments) != 5 || threaded.Comments[1].ParentID != newest || !threaded.Comments[1].Liked {
+		t.Fatalf("threaded page: %+v", threaded)
+	}
+	badCursor := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, path+"?limit=1&cursor="+reply, nil)
+	req.Header.Set("test-user", "11")
+	router.ServeHTTP(badCursor, req)
+	if badCursor.Code != http.StatusBadRequest {
+		t.Fatalf("legacy accepted a reply cursor: %d", badCursor.Code)
+	}
+	for i, id := range []string{newest, oldest} {
+		if err := svc.DeleteContentComment(ctx, c.ID, 1, 11, id); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			afterDelete := read("?limit=1&cursor=" + before.NextCursor)
+			if afterDelete.CommentCount != 1 || len(afterDelete.Comments) != 1 || afterDelete.Comments[0].ID != oldest {
+				t.Fatalf("legacy cursor lost after deletion: %+v", afterDelete)
+			}
+		}
+		got := read("?limit=20")
+		if got.CommentCount != 1-i || len(got.Comments) != 1-i || got.NextCursor != "" {
+			t.Fatalf("orphan reply shown on legacy: %+v", got)
+		}
+	}
+	if got := read("?limit=20&comment_threads=1"); got.CommentCount != 3 || len(got.Comments) != 3 {
+		t.Fatalf("surviving replies lost: %+v", got)
 	}
 }

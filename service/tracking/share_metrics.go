@@ -22,56 +22,80 @@ func clientShares(r Repository, scope Scope, f Filter) ([]shareFact, error) {
 	// the window followed by an intent inside it is intentionally omitted;
 	// discovering those IDs would require another window-wide event scan.
 	// Missing intents can undercount gestures, never establish delivery.
-	owners := permittedOwners(scope, f.Owner)
-	rows, err := scopedRecords(r, "share", RecordQuery{Owners: owners, AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf})
+	window := RecordQuery{Owners: permittedOwners(scope, f.Owner), AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf}
+	// 先读转发手势，再按需回查分享行。小程序每打开一个页面都会写入预热令牌，
+	// 整窗分享行成千上万条，而真实手势只有几百条；整窗读取会把单事务读预算
+	// 占满（2026-12-08 生产 30 天 422）。没有意图背书的预热令牌本来就不计。
+	intents := map[string][]struct {
+		row   Record
+		event Event
+	}{}
+	backed := []string{}
+	intentQuery := window
+	intentQuery.Types = []string{"share_intent"}
+	events, err := scopedRecords(r, "event", intentQuery)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range events {
+		var ev Event
+		if json.Unmarshal(row.Payload, &ev) != nil || ev.Type != "share_intent" || ev.Share == "" || ev.Received.After(f.AsOf) {
+			continue
+		}
+		intents[ev.Share] = append(intents[ev.Share], struct {
+			row   Record
+			event Event
+		}{row, ev})
+		backed = appendUnique(backed, ev.Share)
+	}
+	var tokens []Record
+	if len(backed) > 0 {
+		tokenQuery := window
+		tokenQuery.Shares = backed
+		if tokens, err = scopedRecords(r, "share", tokenQuery); err != nil {
+			return nil, err
+		}
+	}
+	plainQuery := window
+	plainQuery.ExcludePreparedShares = true
+	plain, err := scopedRecords(r, "share", plainQuery)
 	if err != nil {
 		return nil, err
 	}
 	type candidate struct {
 		share Share
 		at    time.Time
+		id    string
 	}
 	candidates := []candidate{}
-	sessions := []string{}
-	for _, row := range rows {
-		var sh Share
-		if json.Unmarshal(row.Payload, &sh) != nil || sh.Session == "" || sh.Sharer == "" || sh.Sharer != row.Visitor || sh.Owner != row.Owner {
-			continue
-		}
-		candidates = append(candidates, candidate{sh, row.At})
-		if sh.Prepared {
-			sessions = appendUnique(sessions, sh.Session)
-		}
-	}
-	intents := map[string][]struct {
-		row   Record
-		event Event
-	}{}
-	if len(sessions) > 0 {
-		// 只取 share_intent 事件：整段拉会话事件会在分享覆盖面变大后打满读预算
-		// （2026-10-29 生产 422 事故）。类型过滤在 SQL 与内存两条路径都生效。
-		events, err := scopedRecords(r, "event", RecordQuery{Owners: owners, Sessions: sessions, AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf, Types: []string{"share_intent"}})
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range events {
-			var ev Event
-			if json.Unmarshal(row.Payload, &ev) != nil || ev.Type != "share_intent" || ev.Received.After(f.AsOf) {
+	seen := map[string]bool{}
+	// 一条未预热的分享也可以带意图，两次读取各命中一次：按记录 ID 去重。
+	for _, rows := range [][]Record{tokens, plain} {
+		for _, row := range rows {
+			if seen[row.ID] {
 				continue
 			}
-			intents[ev.Share] = append(intents[ev.Share], struct {
-				row   Record
-				event Event
-			}{row, ev})
+			var sh Share
+			if json.Unmarshal(row.Payload, &sh) != nil || sh.Session == "" || sh.Sharer == "" || sh.Sharer != row.Visitor || sh.Owner != row.Owner {
+				continue
+			}
+			seen[row.ID] = true
+			candidates = append(candidates, candidate{share: sh, at: row.At, id: row.ID})
 		}
 	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].at.Equal(candidates[j].at) {
+			return candidates[i].at.Before(candidates[j].at)
+		}
+		return candidates[i].id < candidates[j].id
+	})
 	out := []shareFact{}
-	for _, candidate := range candidates {
-		sh := candidate.share
+	for _, item := range candidates {
+		sh := item.share
 		if sh.Prepared {
 			initiated := false
 			for _, intent := range intents[sh.ID] {
-				if shareIntentMatches(sh, candidate.at, intent.row, intent.event) {
+				if shareIntentMatches(sh, item.at, intent.row, intent.event) {
 					initiated = true
 					break
 				}
@@ -84,7 +108,7 @@ func clientShares(r Repository, scope Scope, f Filter) ([]shareFact, error) {
 		if !validShareChannel(channel) {
 			channel = ""
 		}
-		out = append(out, shareFact{id: sh.ID, sharer: sh.Sharer, route: sh.Route, content: sh.Content, version: sh.Version, at: candidate.at, channel: channel, owner: sh.Owner, session: sh.Session})
+		out = append(out, shareFact{id: sh.ID, sharer: sh.Sharer, route: sh.Route, content: sh.Content, version: sh.Version, at: item.at, channel: channel, owner: sh.Owner, session: sh.Session})
 	}
 	return out, nil
 }

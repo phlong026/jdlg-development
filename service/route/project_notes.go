@@ -556,17 +556,18 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 	})
 	root.POST("/shared/:token/views", func(c *gin.Context) {
 		var input struct {
-			EventID          string `json:"event_id"`
-			ProfileConfirmed bool   `json:"profile_confirmed"`
-			VersionID        string `json:"version_id"`
-			ActorID          int64  `json:"actor_id"`
+			DisplayedAt      time.Time `json:"displayed_at"`
+			EventID          string    `json:"event_id"`
+			ProfileConfirmed bool      `json:"profile_confirmed"`
+			VersionID        string    `json:"version_id"`
+			ActorID          int64     `json:"actor_id"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
 		}
 		actor := deps.actor(c)
 		switch {
-		case input.VersionID == "" && input.ActorID == 0:
+		case input.VersionID == "" && input.ActorID == 0 && input.DisplayedAt.IsZero():
 			// 旧版小程序不上报展示版本与账号：沿用修复前的做法，按链接当前版本登记。
 			// 服务端会先于客户端上线，这段时间里这些读者的查看不能记不上。
 		case input.VersionID == "" || input.ActorID == 0:
@@ -577,7 +578,7 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 				return
 			}
 		}
-		out, err := svc.ProjectNoteViewShare(c.Request.Context(), c.Param("token"), actor, input.VersionID, input.EventID, input.ProfileConfirmed)
+		out, err := svc.ProjectNoteViewShare(c.Request.Context(), c.Param("token"), actor, input.VersionID, input.EventID, input.ProfileConfirmed, input.DisplayedAt)
 		trackingResponse(c, out, err)
 	})
 	root.POST("/shared/:token/feedback", func(c *gin.Context) {

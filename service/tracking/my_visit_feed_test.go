@@ -18,25 +18,25 @@ func myVisitFeedItems(t *testing.T, list List) []MyVisitFeedItem {
 	return items
 }
 
-func TestMyVisitFeedListsEveryPageViewInsideActorShares(t *testing.T) {
+func TestMyVisitFeedListsEveryPageViewOnActorContent(t *testing.T) {
 	s, _, scope, now := myVisitorsFixture(t)
 	out, err := s.MyVisitFeed(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
 	items := myVisitFeedItems(t, out)
-	if len(items) != 3 {
-		t.Fatalf("items = %d, want 3: %+v", len(items), items)
+	if len(items) != 4 {
+		t.Fatalf("items = %d, want 4 (含同事分享带来的 view-3): %+v", len(items), items)
 	}
-	if items[0].View != "view-2" || items[1].View != "view-1b" || items[2].View != "view-1" {
-		t.Fatalf("order = %s/%s/%s, want newest page views", items[0].View, items[1].View, items[2].View)
+	if items[0].View != "view-3" || items[1].View != "view-2" || items[2].View != "view-1b" || items[3].View != "view-1" {
+		t.Fatalf("order = %s/%s/%s/%s, want newest page views", items[0].View, items[1].View, items[2].View, items[3].View)
 	}
-	if items[1].ContentPageViews != 2 || items[2].ContentPageViews != 2 {
-		t.Fatalf("u:77 c-1 cumulative views = %d/%d, want 2/2", items[1].ContentPageViews, items[2].ContentPageViews)
+	if items[2].ContentPageViews != 2 || items[3].ContentPageViews != 2 {
+		t.Fatalf("u:77 c-1 cumulative views = %d/%d, want 2/2", items[2].ContentPageViews, items[3].ContentPageViews)
 	}
 	for _, item := range items {
-		if item.Visitor.Key == "u:99" || item.Visitor.Key == "u:11" {
-			t.Fatalf("other sharer/self visit leaked: %+v", item)
+		if item.Visitor.Key == "u:11" {
+			t.Fatalf("self visit leaked: %+v", item)
 		}
 	}
 }
@@ -128,7 +128,7 @@ func TestMyVisitFeedIncludesOwnNamedProjectViewsWithoutPublicMetrics(t *testing.
 	}
 }
 
-func TestMyVisitFeedDoesNotRepeatPrivateViewsInOlderShareWindows(t *testing.T) {
+func TestMyVisitFeedListsPrivateProjectViewsOnce(t *testing.T) {
 	ctx := context.Background()
 	s, designer, project, version, _ := projectPackageFixture(t)
 	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{version.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "window-package-draft"})
@@ -147,27 +147,16 @@ func TestMyVisitFeedDoesNotRepeatPrivateViewsInOlderShareWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
-	for i := 0; i < myVisitorShareCap+1; i++ {
+	// 打开页面就会写入预热令牌；它们不带访问，不能挤掉项目私有查看。
+	for i := 0; i < 401; i++ {
 		seedMyShare(rows, fmt.Sprintf("window-share-%04d", i), project.Owner, actorVisitorKey(designer.Actor), s.Now().Add(-time.Duration(i+1)*time.Second))
 	}
-
-	first, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{Limit: 20})
+	out, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.ShareWindow == nil || first.ShareWindow.NextCursor == "" || len(myVisitFeedItems(t, first)) != 1 {
-		t.Fatalf("first share window = %+v items=%+v", first.ShareWindow, first.Items)
-	}
-	older, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{AsOf: first.Snapshot.AsOf, ShareCursor: first.ShareWindow.NextCursor, Limit: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if older.ShareWindow == nil || older.ShareWindow.CurrentCursor == "" || len(myVisitFeedItems(t, older)) != 0 {
-		t.Fatalf("older share window repeated private views: window=%+v items=%+v", older.ShareWindow, older.Items)
-	}
-	rebound, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{AsOf: first.Snapshot.AsOf, ShareCursor: older.ShareWindow.CurrentCursor, Limit: 20})
-	if err != nil || len(myVisitFeedItems(t, rebound)) != 0 {
-		t.Fatalf("rebound older window repeated private views: items=%+v err=%v", rebound.Items, err)
+	if items := myVisitFeedItems(t, out); len(items) != 1 {
+		t.Fatalf("private project view = %+v, want exactly one activity card", items)
 	}
 }
 
@@ -226,27 +215,7 @@ func TestMyVisitFeedFiltersBeforePaginationAndBindsCursor(t *testing.T) {
 	}
 }
 
-func TestMyVisitFeedCursorBindsShareWindow(t *testing.T) {
-	s, rows, scope, now := myVisitorsFixture(t)
-	for i := 0; i < 401; i++ {
-		seedMyShare(rows, fmt.Sprintf("recent-%04d", i), "company", "u:11", now.Add(-time.Duration(i+1)*time.Second))
-	}
-	visitPV(rows, "recent-view-a", "company", "u:77", "recent-session", "recent-content", "recent-0000", now.Add(-500*time.Millisecond), 0)
-	visitPV(rows, "recent-view-b", "company", "u:77", "recent-session", "recent-content", "recent-0000", now.Add(-250*time.Millisecond), 0)
-
-	first, err := s.MyVisitFeed(context.Background(), scope, 11, Filter{AsOf: now, Limit: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Cursor == "" || first.ShareWindow == nil || first.ShareWindow.NextCursor == "" {
-		t.Fatalf("missing detail/share cursors: %+v", first)
-	}
-	if _, err := s.MyVisitFeed(context.Background(), scope, 11, Filter{AsOf: now, Limit: 1, Cursor: first.Cursor, ShareCursor: first.ShareWindow.NextCursor}); err == nil {
-		t.Fatal("detail cursor must be bound to share_cursor")
-	}
-}
-
-func TestMyVisitFeedScansShareEventsOnceForDisplayAndIntentWindows(t *testing.T) {
+func TestMyVisitFeedScansEventsOnceForDisplayAndIntentWindows(t *testing.T) {
 	s, rows, scope, now := myVisitorsFixture(t)
 	probe := &myShareQueryStore{reviewStore: rows}
 	s.Store = probe
@@ -255,12 +224,16 @@ func TestMyVisitFeedScansShareEventsOnceForDisplayAndIntentWindows(t *testing.T)
 	}
 	broadEventScans := 0
 	for _, query := range probe.queries {
-		if query.kind == "event" && len(query.q.Shares) > 0 && len(query.q.Types) == 0 {
-			broadEventScans++
+		if query.kind != "event" || len(query.q.Types) > 0 {
+			continue
+		}
+		broadEventScans++
+		if len(query.q.ExcludeVisitorKeys) != 1 || query.q.ExcludeVisitorKeys[0] != "u:11" {
+			t.Fatalf("the designer's own visits must be skipped inside the query: %+v", query.q)
 		}
 	}
 	if broadEventScans != 1 {
-		t.Fatalf("broad share event scans = %d, want 1: %+v", broadEventScans, probe.queries)
+		t.Fatalf("broad event scans = %d, want 1: %+v", broadEventScans, probe.queries)
 	}
 }
 
@@ -275,6 +248,28 @@ func TestMyVisitFeedReusesOneScanWithinReadBudget(t *testing.T) {
 	}
 	if len(myVisitFeedItems(t, out)) != 1 {
 		t.Fatalf("budget page = %+v, want one item", out.Items)
+	}
+}
+
+// 扫描到顶就停，后面是否还有更旧的访问不再读取：这种情况必须如实标记，否则
+// 客户端把「只取到最近的访问」当成全部。窗口内的事件数少于上限时不标记。
+func TestMyVisitFeedFlagsTruncationWhenTheScanReachesItsCap(t *testing.T) {
+	s, _, scope, now := myVisitorsFixture(t)
+	out, err := s.MyVisitFeed(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.EventsTruncated {
+		t.Fatal("a window smaller than the event cap must not be flagged truncated")
+	}
+	s.Config.VisitFeedEventCap = 3
+	out, err = s.MyVisitFeed(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := myVisitFeedItems(t, out)
+	if !out.EventsTruncated || len(items) == 0 || items[0].View != "view-3" {
+		t.Fatalf("capped scan = truncated:%v items:%+v, want truncated with the newest visit kept", out.EventsTruncated, items)
 	}
 }
 
@@ -303,8 +298,8 @@ func TestMyVisitFeedContentCountUsesSelectedDateWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := myVisitFeedItems(t, out)
-	if len(items) != 2 {
-		t.Fatalf("date-window items = %d, want 2: %+v", len(items), items)
+	if len(items) != 3 {
+		t.Fatalf("date-window items = %d, want 3 (窗口外的 view-1 不计): %+v", len(items), items)
 	}
 	for _, item := range items {
 		if item.View == "view-1b" && item.ContentPageViews != 1 {
@@ -393,6 +388,10 @@ func TestMyVisitFeedUsesUniquePlayedCoverageInsteadOfSeekPosition(t *testing.T) 
 	items := myVisitFeedItems(t, out)
 	for _, item := range items {
 		if item.View == "view-1" {
+			detail, err := s.MyVisitorEntries(context.Background(), scope, 11, Filter{AsOf: now, Visitor: "u:77", Limit: 20})
+			if err != nil || detail.Progress != 20 || len(detail.Items) != 2 || !detail.Items[1].ProgressAvailable || detail.Items[1].Progress != 20 {
+				t.Fatalf("detail must also use played coverage: %+v %v", detail, err)
+			}
 			if !item.ProgressAvailable || item.Progress != 20 || item.VideoWatch != 4000 {
 				t.Fatalf("video progress = available:%v pct:%d watch:%d, want true/20/4000", item.ProgressAvailable, item.Progress, item.VideoWatch)
 			}
@@ -722,7 +721,9 @@ func TestMyVisitorEntriesIncludeAuthorizedVersionCover(t *testing.T) {
 		t.Fatalf("customer details: items=%+v err=%v", detail.Items, err)
 	}
 	for _, item := range detail.Items {
-		if item.Status != "published" || item.Version != 1 || item.Cover == nil || item.Cover.URL != cover.URL {
+		// Native image components load the /cover rendition anonymously; the
+		// bare media path would 401 for workbench content.
+		if item.Status != "published" || item.Version != 1 || item.Cover == nil || item.Cover.URL != cover.URL+"/cover" {
 			t.Fatalf("expected the authorized visit version cover, got %+v", item)
 		}
 	}

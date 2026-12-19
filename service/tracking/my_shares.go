@@ -64,9 +64,27 @@ func actorVisitorKey(actor int64) string {
 	return "u:" + strconv.FormatInt(actor, 10)
 }
 
+// CanUseLegacyShares is false if no current grant time is verifiable or the
+// account has belonged to more than one institution.
+func (scope Scope) CanUseLegacyShares() bool {
+	return scope.OrganizationID > 0 && !scope.MultipleOrganizations && !scope.LegacyShareSince.IsZero()
+}
+
+// Personal material and explicit view grants remain independent of the issuer's
+// organization. A historical card without a snapshot is ambiguous after a move.
+func (scope Scope) allowsShareOrganization(share Share, issuedAt time.Time) bool {
+	if scope.ContentOwners == nil || includes(scope.ContentOwners, share.Owner) {
+		return true
+	}
+	if share.IssuerOrganizationID == nil {
+		return scope.CanUseLegacyShares() && !issuedAt.Before(scope.LegacyShareSince)
+	}
+	return scope.OrganizationID > 0 && *share.IssuerOrganizationID == scope.OrganizationID
+}
+
 func shareVisibleToActor(scope Scope, actor int64, share Share) bool {
 	key := actorVisitorKey(actor)
-	return key != "" && scope.Actor == actor && scope.View && scope.Allows(share.Owner) && share.Sharer == key
+	return key != "" && scope.Actor == actor && scope.View && scope.Allows(share.Owner) && share.Sharer == key && scope.allowsShareOrganization(share, share.issuedAt)
 }
 
 func (s *Service) authorizeMyShares(scope Scope, actor int64) error {
@@ -87,6 +105,7 @@ func decodeActorShare(row Record, scope Scope, actor int64) (Share, bool, error)
 	if share.ID == "" || row.Share != "" && share.ID != row.Share || share.Owner != row.Owner || row.Visitor != "" && share.Sharer != row.Visitor {
 		return share, false, ErrUnavailable
 	}
+	share.issuedAt = row.At
 	return share, shareVisibleToActor(scope, actor, share), nil
 }
 
@@ -102,6 +121,7 @@ func (s *Service) actorShares(r Repository, scope Scope, actor int64, f Filter, 
 		VisitorKeys:         []string{actorVisitorKey(actor)},
 		ExactVisitors:       true,
 		ExcludeHiddenShares: excludeHidden,
+		ShareScope:          &scope,
 		AtThrough:           f.AsOf,
 		Descending:          true,
 		BeforeAt:            beforeAt,
@@ -484,6 +504,11 @@ func (s *Service) myShareMaterials(ctx context.Context, r Repository, scope Scop
 		material := VisitorContent{ID: share.Content, Version: share.Version, Route: share.Route, Title: version.Title, Type: version.Type, Status: version.Status, Accessible: true}
 		if version.Cover != nil && version.Cover.Kind == "image" && version.Cover.URL == "/api/v1/miniprogram/tracking/media/"+version.Cover.ID {
 			cover := *version.Cover
+			// The bare media path requires login for workbench content, which
+			// native image components cannot present. The /cover rendition of
+			// the same published reference stays publicly readable, the same
+			// contract project collections already rely on.
+			cover.URL += "/cover"
 			material.Cover = &cover
 			mediaIDs = appendUnique(mediaIDs, cover.ID)
 		}

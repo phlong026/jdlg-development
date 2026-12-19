@@ -291,6 +291,11 @@ func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any
 				log.Printf("[content-media] error operation=warm_video_list_cover content=%s version=%d error_type=%T", content.ID, content.Version, err)
 			}
 		}
+		if imageID == "" && videoID != "" {
+			if asset, ok := legacyShareCoverVideo(content); ok {
+				_, _ = getReaderPreview(ctx, svc, asset, readerPosterSpec, func(ctx context.Context) ([]byte, error) { return readerPosterSource(ctx, svc, asset) }, nil)
+			}
+		}
 		for _, format := range []string{chatCoverFormat, timelineCoverFormat} {
 			if _, err := loadContentShareCoverFrom(ctx, svc, content, format, read); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
 				log.Printf("[content-media] error operation=warm_share_cover content=%s version=%d format=%s error_type=%T", content.ID, content.Version, format, err)

@@ -2,6 +2,9 @@ package route
 
 import (
 	"context"
+	"database/sql/driver"
+	"errors"
+	"log"
 	"time"
 
 	"service/model"
@@ -25,8 +28,20 @@ func confirmConsultationAfterCommit(confirmed consultationConfirmed, token strin
 	// The business request is already committed. Copy only the identifiers the
 	// tracking service needs, and keep its timeout independent of the response.
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		_ = confirmed(ctx, token, account, leadID, target...)
+		attempt := func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			return confirmed(ctx, token, account, leadID, target...)
+		}
+		// ConfirmConsultation rechecks the original entry and deduplicates
+		// by lead ID, including when the first commit lost its response.
+		err := attempt()
+		if errors.Is(err, tracking.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, driver.ErrBadConn) {
+			time.Sleep(100 * time.Millisecond)
+			err = attempt()
+		}
+		if err != nil {
+			log.Printf("[tracking] consultation confirmation failed lead_id=%d error_type=%T", leadID, err)
+		}
 	}()
 }

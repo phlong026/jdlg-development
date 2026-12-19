@@ -32,6 +32,7 @@ type RecordQuery struct {
 	ProjectNoteActiveInvitationsAt             time.Time // Server time; excludes revoked/expired invitations before LIMIT.
 	Owners, IDs, Sessions, VisitorKeys, Shares []string
 	Content, View                              string
+	RecordIDDigest                             string   // Only for resolving an opaque, exact-time page boundary.
 	ContentIDs                                 []string // Sorted values for the indexed record content_id column.
 	// ProjectNoteVersionLatest orders project-note versions by their business
 	// revision before record creation time; opaque IDs are never semantic order.
@@ -63,8 +64,22 @@ type RecordQuery struct {
 	// ExactVisitors disables identity-link expansion. It is used when a server
 	// selected principal (for example Share.Sharer) must match exactly.
 	ExactVisitors bool
+	// ExcludeVisitorKeys drops rows whose original visitor key is listed. The
+	// workbench uses it to skip the designer's own visits inside SQL: those rows
+	// are the larger half of one designer's events and never become cards.
+	ExcludeVisitorKeys []string
+	// ShareScope filters the issuer organization before the sharer's page limit.
+	ShareScope *Scope
 	// ExcludeHiddenShares affects only the sharer's management list.
 	ExcludeHiddenShares bool
+	// ExcludePreparedShares keeps only share rows that are not preheated tokens.
+	// Forward counting reads real shares by creation window and resolves preheated
+	// tokens by their share_intent IDs, so preheat volume never enters the read budget.
+	// It must be pushed into the SQL WHERE clause for the same reason as Types.
+	ExcludePreparedShares bool
+	// Candidate IDs only. The caller still checks the actual accepted view,
+	// version, time, actor and authorization before exposing any traffic.
+	PreparedWithViewSince time.Time
 	// WithoutExactSummary keeps only rows whose session lacks a complete
 	// projection without a legacy deferred marker. Current projections include
 	// future accepted events and create all their buckets; BuiltAt gates their use.
@@ -115,7 +130,7 @@ func pageRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 		})
 	}
 	if q.hasCursor() {
-		kept := rows[:0:0]
+		kept := rows[:0]
 		for _, row := range rows {
 			if rowMatchesCursor(row, q) {
 				kept = append(kept, row)
@@ -342,7 +357,11 @@ func (q RecordQuery) projectMetadata(row Record) (Record, error) {
 	return row, nil
 }
 func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
-	if !includes(q.Owners, row.Owner) || !includes(q.IDs, row.ID) {
+	if !includes(q.Owners, row.Owner) || !includes(q.IDs, row.ID) || q.RecordIDDigest != "" && hash(row.ID) != q.RecordIDDigest {
+		return false, nil
+	}
+	// 预热排除只对分享记录有意义：其它类型与 SQL 的 1=0 一样一行都不返回。
+	if (q.ExcludePreparedShares || !q.PreparedWithViewSince.IsZero()) && row.Kind != "share" {
 		return false, nil
 	}
 	if q.ProjectDesigner > 0 {
@@ -498,7 +517,7 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 	// Select their established JSON fields, never silently skip dependencies.
 	switch row.Kind {
 	case "entry", "session":
-		if q.VisitorKeys != nil || q.Sessions != nil {
+		if q.VisitorKeys != nil || q.Sessions != nil || q.ExcludeVisitorKeys != nil {
 			var en Entry
 			if json.Unmarshal(row.Payload, &en) != nil {
 				return false, ErrUnavailable
@@ -507,7 +526,7 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 		}
 	case "identity":
 		session = row.ID
-		if q.VisitorKeys != nil {
+		if q.VisitorKeys != nil || q.ExcludeVisitorKeys != nil {
 			var link map[string]string
 			if json.Unmarshal(row.Payload, &link) != nil {
 				return false, ErrUnavailable
@@ -515,12 +534,27 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			original = link["visitor_key"]
 		}
 	case "share":
-		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares {
+		if q.ShareScope != nil || q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares || !q.PreparedWithViewSince.IsZero() || q.ExcludeVisitorKeys != nil {
 			var sh Share
 			if json.Unmarshal(row.Payload, &sh) != nil {
 				return false, ErrUnavailable
 			}
+			if q.ShareScope != nil && !q.ShareScope.allowsShareOrganization(sh, row.At) {
+				return false, nil
+			}
 			if q.ExcludeHiddenShares && sh.HiddenFromMyShares {
+				return false, nil
+			}
+			if !q.PreparedWithViewSince.IsZero() {
+				if q.AtThrough.IsZero() || !sh.Prepared || row.Share == "" || q.VisitorKeys != nil && !includes(q.VisitorKeys, sh.Sharer) {
+					return false, nil
+				}
+				events, err := scopedRecords(r, "event", RecordQuery{Owners: []string{row.Owner}, Shares: []string{row.Share}, Types: []string{"page_view"}, AtFrom: q.PreparedWithViewSince, AtThrough: q.AtThrough, Limit: 1})
+				if err != nil || len(events) == 0 {
+					return false, err
+				}
+			}
+			if q.ExcludePreparedShares && sh.Prepared {
 				return false, nil
 			}
 			original, share, session = sh.Sharer, sh.ID, sh.Session
@@ -543,6 +577,10 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 				return false, ErrUnavailable
 			}
 		}
+	}
+	// 与 SQL 的 NOT IN 一致：只看原始访客键，不展开身份链接。
+	if len(q.ExcludeVisitorKeys) > 0 && includes(q.ExcludeVisitorKeys, original) {
+		return false, nil
 	}
 	if !includes(q.Sessions, session) || !includes(q.Shares, share) {
 		return false, nil

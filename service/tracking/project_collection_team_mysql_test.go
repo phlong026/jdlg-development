@@ -143,12 +143,18 @@ func TestTeamProjectCollectionWithMySQL(t *testing.T) {
 		t.Fatal("other organization opened team tree")
 	}
 	copied, err := svc.CopyTeamProjectCollection(ctx, peer, root.ID, ProjectCollectionCopyInput{Owner: peer.Owners[0], IdempotencyKey: "team-mysql-copy"})
-	if err != nil || len(copied.Items) != 1 || copied.Items[0].ContentID != source.ID {
+	if err != nil || len(copied.Items) != 0 || copied.ChildCount != 1 || copied.TotalCount != 1 {
 		t.Fatalf("team copy=%+v err=%v", copied, err)
 	}
 	replayed, err := svc.CopyTeamProjectCollection(ctx, peer, root.ID, ProjectCollectionCopyInput{Owner: peer.Owners[0], IdempotencyKey: "team-mysql-copy"})
 	if err != nil || replayed.ID != copied.ID {
 		t.Fatalf("team copy replay=%+v err=%v", replayed, err)
+	}
+	mine := copiedCollectionsByTitle(t, svc, peer, 3)
+	copiedChild := mine["子目录"]
+	if copiedChild.ParentID != copied.ID || mine["空目录"].ParentID != copiedChild.ID ||
+		len(copiedChild.Items) != 1 || copiedChild.Items[0].ContentID != source.ID || !copiedChild.Items[0].Available {
+		t.Fatalf("persisted team copy=%+v", mine)
 	}
 	detail, err := svc.ProjectCollection(ctx, owner, root.ID)
 	if err != nil || detail.ReadableCount == nil || *detail.ReadableCount != 1 ||

@@ -22,6 +22,7 @@ type ProjectCollectionChapter struct {
 
 type projectCollectionChapterSource struct {
 	ID                    string `json:"collection_id"`
+	ParentID              string `json:"parent_id,omitempty"`
 	Revision              int    `json:"revision"`
 	RevokedThroughVersion int    `json:"revoked_through_version,omitempty"`
 }
@@ -109,7 +110,13 @@ func (s *Service) projectCollectionChapterBook(r Repository, scope Scope, root P
 			return book, fail(400, fmt.Sprintf("「%s」暂无可公开作品，请重新选择", folder.Title))
 		}
 		book.Chapters = append(book.Chapters, ProjectCollectionChapter{Title: folder.Title, Start: start, Count: len(positions) - start})
-		book.Sources = append(book.Sources, projectCollectionChapterSource{ID: id, Revision: folder.Revision, RevokedThroughVersion: folder.RevokedThroughVersion})
+		// Only a relationship between two selected chapters belongs to this
+		// snapshot. Never recover an unpublished parent from the live directory.
+		source := projectCollectionChapterSource{ID: id, Revision: folder.Revision, RevokedThroughVersion: folder.RevokedThroughVersion}
+		if chosen[folder.ParentID] {
+			source.ParentID = folder.ParentID
+		}
+		book.Sources = append(book.Sources, source)
 	}
 	// Resolve unique fixed works in a batch, then expand them back to their
 	// real chapter positions. A work can appear in multiple chapters.
@@ -173,6 +180,7 @@ func hideWithdrawnProjectCollectionChapters(r Repository, book *publishedProject
 		folders[folder.ID] = folder
 	}
 	kept := make([]ProjectCollectionChapter, 0, len(book.Chapters))
+	keptSources := make([]projectCollectionChapterSource, 0, len(book.Chapters))
 	for index, section := range book.Chapters {
 		source := book.ChapterSources[index]
 		folder, ok := folders[source.ID]
@@ -184,7 +192,8 @@ func hideWithdrawnProjectCollectionChapters(r Repository, book *publishedProject
 			continue
 		}
 		kept = append(kept, section)
+		keptSources = append(keptSources, source)
 	}
-	book.Chapters = kept
+	book.Chapters, book.ChapterSources = kept, keptSources
 	return nil
 }

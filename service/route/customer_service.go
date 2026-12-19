@@ -409,7 +409,11 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 					UserID: codeSession.UserID, LeadID: id, SessionNo: req.SessionNo,
 					EventType: "consultation_request_submitted", Source: source,
 				})
-				if proofErr == nil && (source != "content_reader" || content != nil) {
+				if proofErr != nil {
+					// This insert has no idempotency key. Never replay an
+					// ambiguous write or count a consultation without proof.
+					log.Printf("[CustomerService] consultation proof unconfirmed lead_id=%d error_type=%T", id, proofErr)
+				} else if source != "content_reader" || content != nil {
 					confirmConsultationAfterCommit(confirmed, c.GetHeader("X-Tracking-Token"), codeSession.UserID, id, content)
 				}
 			}

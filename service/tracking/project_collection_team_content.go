@@ -115,7 +115,7 @@ func (s *Service) TeamProjectCollectionItemContent(ctx context.Context, scope Sc
 		if err != nil {
 			return err
 		}
-		out = Content{ID: note.ID, Version: version, Title: note.Title, Type: note.Type, Presentation: ContentPresentation(note), Body: note.Body, BodyFormat: note.BodyFormat, PublishedAt: note.PublishedAt, RequiresLogin: true, Media: []Asset{}}
+		out = Content{ID: note.ID, CreatorID: note.CreatorID, Version: version, Title: note.Title, Type: note.Type, Presentation: ContentPresentation(note), Body: note.Body, BodyFormat: note.BodyFormat, PublishedAt: note.PublishedAt, RequiresLogin: true, Media: []Asset{}}
 		rewrite := func(a Asset) Asset {
 			a.URL = teamNoteMediaPath(rootID, folderID, contentID, version, a.ID)
 			return a

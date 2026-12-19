@@ -218,7 +218,7 @@ func publicTrackingReadPath(method, path string) bool {
 		if err != nil || version < 1 {
 			return false
 		}
-		if len(parts) == 4 || len(parts) == 5 && (parts[4] == "share-cover" || parts[4] == "document-preview" || parts[4] == "interactions") {
+		if len(parts) == 4 || len(parts) == 5 && (parts[4] == "share-cover" || parts[4] == "share-preview" || parts[4] == "document-preview" || parts[4] == "interactions") {
 			return true
 		}
 		if len(parts) != 7 || parts[4] != "document-preview" || parts[5] != "pages" {

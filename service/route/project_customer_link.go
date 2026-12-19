@@ -95,24 +95,57 @@ func verifyMyCustomerRelationship(ctx context.Context, db *sql.DB, scope trackin
 
 // These are index/EXISTS predicates, not an application scan of the latest
 // 400 shares. A relationship remains verifiable when analytics moves windows.
+// 2026-12-08 用户拍板：写口径与展示口径一致——我的内容（ContentOwners）上的
+// 非本人访问也算关联依据（经同事的分享、直接打开都算）。
 func projectCustomerRelationshipQuery(scope tracking.Scope, ref string, customer int64) (string, []any) {
 	slots := strings.TrimSuffix(strings.Repeat("?,", len(scope.Owners)), ",")
+	content := scope.ContentOwners
+	if content == nil {
+		content = scope.Owners
+	}
+	contentSlots := strings.TrimSuffix(strings.Repeat("?,", len(content)), ",")
 	args := []any{scope.Tenant, ref, scope.Tenant, ref, projectCustomerActorKey(scope.Actor)}
 	for _, owner := range scope.Owners {
 		args = append(args, owner)
+	}
+	// The content branch below preserves personal and explicit grants. Sharing
+	// another owner's work only establishes a relationship for this institution.
+	issuerFilter := ""
+	if scope.ContentOwners != nil {
+		issuer := "JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.issuer_organization_id'))"
+		issuerFilter = " AND (FALSE"
+		if scope.OrganizationID > 0 {
+			issuerFilter += " OR " + issuer + "=?"
+			args = append(args, strconv.FormatInt(scope.OrganizationID, 10))
+		}
+		if scope.CanUseLegacyShares() {
+			issuerFilter += " OR (" + issuer + " IS NULL AND sh.occurred_at>=?)"
+			args = append(args, scope.LegacyShareSince.UTC().Format("2006-01-02 15:04:05.999999"))
+		}
+		issuerFilter += ")"
 	}
 	args = append(args, customer, scope.Actor, scope.Tenant, projectCustomerActorKey(scope.Actor), scope.Actor)
 	for _, owner := range scope.Owners {
 		args = append(args, owner)
 	}
 	args = append(args, ref, ref)
+	contentBranch := ""
+	if len(content) > 0 {
+		// 内容分支：客户在我的内容上有过非本人访问。归属与访客键都可走索引。
+		contentBranch = ` OR EXISTS(SELECT 1 FROM tracking_records seen WHERE seen.tenant_id=? AND seen.kind='event' AND seen.visitor_key=? AND seen.owner_id IN (` + contentSlots + `) AND seen.visitor_key<>?)`
+		args = append(args, scope.Tenant, ref)
+		for _, owner := range content {
+			args = append(args, owner)
+		}
+		args = append(args, projectCustomerActorKey(scope.Actor))
+	}
 	query := `SELECT NOT EXISTS(SELECT 1 FROM tracking_records tomb WHERE tomb.tenant_id=? AND tomb.kind='deletion' AND tomb.record_id=?) AND (
  EXISTS(SELECT 1 FROM tracking_records e JOIN tracking_records sh ON sh.tenant_id=e.tenant_id AND sh.kind='share' AND sh.owner_id=e.owner_id AND (sh.share_id=e.share_id OR (sh.share_id='' AND JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.share_id'))=e.share_id))
- WHERE e.tenant_id=? AND e.kind='event' AND e.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.sharer_id'))=? AND e.owner_id IN (` + slots + `))
+ WHERE e.tenant_id=? AND e.kind='event' AND e.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(sh.payload,'$.sharer_id'))=? AND e.owner_id IN (` + slots + `)` + issuerFilter + `)
  OR EXISTS(SELECT 1 FROM customer_service_events touch WHERE touch.user_id=? AND touch.event_type='share_intent_convert' AND touch.source='share_tracking_my' AND JSON_UNQUOTE(JSON_EXTRACT(touch.payload,'$.converted_by'))=?)
  OR EXISTS(SELECT 1 FROM tracking_records project WHERE project.tenant_id=? AND project.kind='note_project' AND project.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(project.payload,'$.designer_id'))=? AND project.owner_id IN (` + slots + `)
  AND NOT EXISTS(SELECT 1 FROM tracking_records deleted WHERE deleted.tenant_id=project.tenant_id AND deleted.kind='note_project_deletion' AND deleted.record_id=project.record_id)
- AND (JSON_UNQUOTE(JSON_EXTRACT(project.payload,'$.customer_ref'))=? OR EXISTS(SELECT 1 FROM tracking_records activity WHERE activity.tenant_id=project.tenant_id AND activity.owner_id=project.owner_id AND activity.kind IN ('note_open','note_feedback','note_confirm') AND activity.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(activity.payload,'$.project_id'))=project.record_id))))`
+ AND (JSON_UNQUOTE(JSON_EXTRACT(project.payload,'$.customer_ref'))=? OR EXISTS(SELECT 1 FROM tracking_records activity WHERE activity.tenant_id=project.tenant_id AND activity.owner_id=project.owner_id AND activity.kind IN ('note_open','note_feedback','note_confirm') AND activity.visitor_key=? AND JSON_UNQUOTE(JSON_EXTRACT(activity.payload,'$.project_id'))=project.record_id)))` + contentBranch + `)`
 	return query, args
 }
 
@@ -158,6 +191,8 @@ func myProjectCustomerChoices(ctx context.Context, svc *tracking.Service, m *mod
 		}
 		return map[string]any{"items": []myProjectCustomerChoice{{CustomerRef: f.Visitor, Nickname: name, ConversionStatus: status, Handoff: state}}, "next_cursor": "", "cursor": "", "as_of": svc.Now()}, nil
 	}
+	// 2026-12-08 用户拍板：写口径与展示口径一致，核验含内容分支——选择器照
+	// 客户查看的全量列，列出即可关联。
 	list, err := svc.MyVisitors(ctx, scope, scope.Actor, f)
 	if err != nil {
 		return nil, err
@@ -193,5 +228,5 @@ func myProjectCustomerChoices(ctx context.Context, svc *tracking.Service, m *mod
 		}
 		items = append(items, myProjectCustomerChoice{CustomerRef: visitor.Key, Nickname: name, ConversionStatus: status, Handoff: state, ProjectActivityCount: visitor.ProjectActivityCount})
 	}
-	return map[string]any{"items": items, "next_cursor": list.Cursor, "cursor": list.Cursor, "as_of": list.AsOf, "share_window": list.ShareWindow}, nil
+	return map[string]any{"items": items, "next_cursor": list.Cursor, "cursor": list.Cursor, "as_of": list.AsOf}, nil
 }

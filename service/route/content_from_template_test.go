@@ -82,6 +82,31 @@ func TestTemplateContentImportRetryReusesDraftAndPrivateMedia(t *testing.T) {
 		Description: "公开文案" + model.LegacyTemplatePromptPrefix + "private-prompt",
 		Images:      `["https://static.jiadilingguang.com/templates/1.jpg","https://static.jiadilingguang.com/templates/2.jpg"]`,
 	}
+	const route = "pages/templatesquaredetails/templatesquaredetails"
+	ctx := context.Background()
+	svc.Config.DefaultOwner = scope.Owners[0]
+	svc.Config.Routes[route] = tracking.Route{Public: true}
+	svc.ResolveLegacy = func(string, int64) (tracking.LegacyMetadata, error) {
+		return tracking.LegacyMetadata{Title: template.Name, Type: "template", VersionSeed: "template-v1"}, nil
+	}
+	visit := tracking.EntryInput{Route: route, Content: tracking.LegacyID(route, template.ID), Client: "template-visitor", Consent: "v1"}
+	if _, err := svc.Enter(ctx, visit, scope.Actor); err != nil {
+		t.Fatal(err)
+	}
+	list := func() []tracking.Content {
+		t.Helper()
+		res := workbenchRequest(t, router, http.MethodGet, "/workbench/contents", nil)
+		var page struct {
+			Data struct{ Items []tracking.Content }
+		}
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &page) != nil {
+			t.Fatalf("workbench listing failed: %d %s", res.Code, res.Body)
+		}
+		return page.Data.Items
+	}
+	if items := list(); len(items) != 0 {
+		t.Errorf("expected an empty workbench after browsing a template, got %d items", len(items))
+	}
 	router.POST("/template-import", newTemplateContentImportHandler(svc, func(int64) (*model.Template, error) { return template, nil }, nil,
 		func(ctx context.Context, platform contentimport.Platform, url string, max int64) ([]byte, string, error) {
 			if platform != "square_template" || max != 10<<20 {
@@ -110,6 +135,9 @@ func TestTemplateContentImportRetryReusesDraftAndPrivateMedia(t *testing.T) {
 	if len(seen) != 2 || !strings.HasSuffix(seen[0], "/1.jpg") || !strings.HasSuffix(seen[1], "/2.jpg") {
 		t.Fatalf("wrong order or refetched files: %v", seen)
 	}
+	if items := list(); len(items) != 1 || items[0].ID != first || items[0].ReadOnly || items[0].Status != "draft" {
+		t.Fatalf("expected only the editable draft after two saves, got %+v", items)
+	}
 	item := workbenchRequest(t, router, http.MethodGet, "/workbench/contents/"+first, nil)
 	var result struct{ Data tracking.Content }
 	if item.Code != 200 || json.Unmarshal(item.Body.Bytes(), &result) != nil {
@@ -122,6 +150,19 @@ func TestTemplateContentImportRetryReusesDraftAndPrivateMedia(t *testing.T) {
 	if draft.Status != "draft" || draft.Rights != "own" || draft.Presentation != "gallery" || draft.Cover == nil || len(draft.Media) != 2 ||
 		draft.Cover.ID != draft.Media[0].ID || strings.Contains(draft.Body, "private-prompt") || !strings.Contains(draft.Body, "公开文案") {
 		t.Fatalf("wrong draft: %s", item.Body)
+	}
+	preview, err := svc.Preview(ctx, scope, first, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Publish(ctx, scope, first, draft.Revision, preview["preview_token"].(string), "publish-template-note"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Enter(ctx, visit, scope.Actor); err != nil {
+		t.Fatal(err)
+	}
+	if items := list(); len(items) != 1 || items[0].ID != first || items[0].ReadOnly || items[0].Status != "published" {
+		t.Fatalf("revisiting the template should leave only the published note, got %+v", items)
 	}
 }
 

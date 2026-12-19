@@ -221,7 +221,7 @@ func TestTeamProjectCollectionRoutesInheritDirectoryAndRevalidateContent(t *test
 		t.Fatalf("copy: %d %s", copiedRec.Code, copiedRec.Body.String())
 	}
 	copied := projectCollectionRouteData[tracking.ProjectCollection](t, copiedRec.Body.Bytes())
-	if copied.ID == "" || copied.Owner != peer.Owners[0] {
+	if copied.ID == "" || copied.Owner != peer.Owners[0] || copied.ChildCount != 1 || copied.TotalCount != 1 || copied.DirectCount != 0 || len(copied.Items) != 0 {
 		t.Fatalf("copied collection: %#v", copied)
 	}
 	replayed := workbenchRequest(t, router, http.MethodPost, "/workbench/project-collections/"+root.ID+"/team/copy", copyBody)

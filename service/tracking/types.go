@@ -52,9 +52,18 @@ func safeURL(s string) bool {
 }
 
 type Scope struct {
-	Tenant                           string
-	Actor                            int64
-	Owners                           []string
+	Tenant string
+	Actor  int64
+	Owners []string
+	// ContentOwners are the owners whose customer visits the actor may read no
+	// matter how the customer arrived. Owners can also contain materials the
+	// actor only distributed; those stay limited to the actor's own shares.
+	// Nil means Owners is the content boundary.
+	ContentOwners []string
+	// Only borrowed material depends on the sharer's current institution.
+	OrganizationID                   int64
+	MultipleOrganizations            bool
+	LegacyShareSince                 time.Time
 	View, Manage, CRM, Delete, Rules bool
 }
 
@@ -220,6 +229,10 @@ type Draft struct {
 	ContentOrigin string `json:"-"`
 }
 type Share struct {
+	issuedAt time.Time // Server creation time, attached only on workbench reads.
+	// Missing on legacy cards. Zero records a known non-member at issuance.
+	IssuerOrganizationID *int64 `json:"issuer_organization_id,omitempty"`
+
 	Channel   string `json:"channel,omitempty"`
 	Prepared  bool   `json:"prepared,omitempty"`
 	ID        string `json:"share_id"`
@@ -283,6 +296,11 @@ type Entry struct {
 	ConsentVersion    string    `json:"-"`
 }
 type Event struct {
+	// The accepted page view pins the collection context before navigation
+	// replaces the session's latest entry. Client values are never trusted.
+	CollectionID      string `json:"collection_id,omitempty"`
+	CollectionVersion int    `json:"collection_version,omitempty"`
+
 	// Attribution is overwritten by the server from the signed entry context.
 	Attribution   string     `json:"attribution_status,omitempty"`
 	SourceChannel string     `json:"source_channel,omitempty"`
@@ -328,7 +346,9 @@ type Result struct {
 	Reason string `json:"reason,omitempty"`
 }
 type Filter struct {
-	ShareCursor                                      string // Bounded actor-share aggregation window; independent of detail pagination.
+	ReadPage                                         bool `json:",omitempty"`
+	ReadSummary                                      bool `json:",omitempty"`
+	RecentOnly                                       bool `json:",omitempty"` // First page of my-visits only, followed by a full request at the same snapshot.
 	ContentVersion                                   int
 	Start, End, AsOf                                 time.Time
 	Content, Identity, Intent, Search, ContentSearch string
@@ -356,25 +376,36 @@ type Filter struct {
 	TagID          string `json:",omitempty"`
 	ProjectID      string
 	Related        bool
+
+	excludeToolAndTemplateSnapshots bool
 }
 type Snapshot struct {
 	AsOf   time.Time `json:"as_of"`
 	Metric string    `json:"metric_version"`
 }
 type List struct {
-	CollectionVersions         []int          `json:"collection_versions,omitempty"`
-	UnassignedOnly             bool           `json:"unassigned_only,omitempty"`
-	TagID                      string         `json:"tag_id,omitempty"`
-	ProjectActivitiesTruncated bool           `json:"project_activities_truncated,omitempty"`
-	EventsTruncated            bool           `json:"events_truncated,omitempty"`
-	ShareWindow                *MyShareWindow `json:"share_window,omitempty"`
-	FirstCursor                string         `json:"first_cursor,omitempty"`
-	ProfileRevision            string         `json:"profile_revision,omitempty"`
-	OmittedPageCount           int            `json:"omitted_page_count,omitempty"`
-	Items                      any            `json:"items"`
-	Cursor                     string         `json:"next_cursor,omitempty"`
-	Identified                 int            `json:"identified_count"`
-	Anonymous                  int            `json:"anonymous_count"`
+	ReadPage            bool              `json:"read_page,omitempty"`
+	ReadSummary         bool              `json:"read_summary,omitempty"`
+	SummaryPending      bool              `json:"summary_pending,omitempty"`
+	ForwardingToday     []DailyForwarding `json:"forwarding_today,omitempty"`
+	ForwardingCustomers int               `json:"forwarding_customers,omitempty"`
+
+	ProjectOnlyCount           int    `json:"project_only_count,omitempty"`
+	ViewCount                  int    `json:"view_count,omitempty"`
+	CollectionVersions         []int  `json:"collection_versions,omitempty"`
+	UnassignedOnly             bool   `json:"unassigned_only,omitempty"`
+	TagID                      string `json:"tag_id,omitempty"`
+	ProjectActivitiesTruncated bool   `json:"project_activities_truncated,omitempty"`
+	EventsTruncated            bool   `json:"events_truncated,omitempty"`
+	IntentTruncated            bool   `json:"intent_truncated,omitempty"`
+	IntentWindowDays           int    `json:"intent_window_days,omitempty"`
+	FirstCursor                string `json:"first_cursor,omitempty"`
+	ProfileRevision            string `json:"profile_revision,omitempty"`
+	OmittedPageCount           int    `json:"omitted_page_count,omitempty"`
+	Items                      any    `json:"items"`
+	Cursor                     string `json:"next_cursor,omitempty"`
+	Identified                 int    `json:"identified_count"`
+	Anonymous                  int    `json:"anonymous_count"`
 	Snapshot
 }
 type IntentRule struct {

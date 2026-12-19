@@ -15,6 +15,8 @@ func TestMyCollectionStatsCountDirectoryAndFixedChildrenOncePerVisitor(t *testin
 func checkMyCollectionStatsByPublication(t *testing.T, chapters bool) {
 	t.Helper()
 	s, scope, first, second, _, v1 := publishedCollectionFixture(t)
+	s.ResolveCollectionDiscoveryOrganization = func(context.Context, int64) (int64, error) { return 1, nil }
+	scope.OrganizationID = 1
 	ctx := context.Background()
 	var v2 PublishedProjectCollection
 	if chapters {
@@ -79,6 +81,8 @@ func checkMyCollectionStatsByPublication(t *testing.T, chapters bool) {
 	}
 	colleague := scope
 	colleague.Actor++
+	// 机构内容：同事只是分享过，不是他的内容。他的工作台只看得到自己分享带来的访问。
+	colleague.ContentOwners = []string{}
 	view(EntryInput{Route: projectCollectionReaderRoute, Content: v2.ID, Version: v2.Version,
 		ShareToken: shareToken(colleague.Actor, v2.Version)}, 102, "colleague")
 
@@ -88,9 +92,10 @@ func checkMyCollectionStatsByPublication(t *testing.T, chapters bool) {
 		t.Fatal(err)
 	}
 	rows := stats.Items.([]MyContentStat)
+	// 这是我的合集：同事分享带来的那次访问也计入（2 位访客、4 次浏览）。
 	if len(rows) != 1 || rows[0].ContentID != v2.ID || rows[0].Version != v2.Version ||
-		rows[0].Visitors != 1 || rows[0].Views != 3 || rows[0].DirectoryViews != 1 || rows[0].ContentViews != 2 || rows[0].Last == nil {
-		t.Fatalf("collection stats = %+v, want the scoped version with three views from one visitor", rows)
+		rows[0].Visitors != 2 || rows[0].Views != 4 || rows[0].DirectoryViews != 2 || rows[0].ContentViews != 2 || rows[0].Last == nil {
+		t.Fatalf("collection stats = %+v, want the scoped version with four views from two visitors", rows)
 	}
 	if !slices.Equal(stats.CollectionVersions, []int{v2.Version, v1.Version}) {
 		t.Fatalf("version choices = %v, want both shared versions newest first", stats.CollectionVersions)
@@ -100,7 +105,9 @@ func checkMyCollectionStatsByPublication(t *testing.T, chapters bool) {
 		t.Fatal(err)
 	}
 	visitors := myVisitorItems(t, drill)
-	if len(visitors) != 1 || visitors[0].Key != "u:101" || visitors[0].Views != 3 {
+	own, _ := findMyVisitor(visitors, "u:101")
+	viaColleague, _ := findMyVisitor(visitors, "u:102")
+	if len(visitors) != 2 || own.Views != 3 || viaColleague.Views != 1 {
 		t.Fatalf("collection visitors = %+v", visitors)
 	}
 
@@ -129,6 +136,17 @@ func checkMyCollectionStatsByPublication(t *testing.T, chapters bool) {
 	if err != nil || len(empty.Items.([]MyContentStat)) != 0 || len(empty.CollectionVersions) != 0 {
 		t.Fatalf("an actor without a share received collection data: %+v err=%v", empty, err)
 	}
+	// 同一内容的另一位所有者：即使没有分享记录，也看得到内容的全部客户访问。
+	coOwner := colleague
+	coOwner.Actor++
+	coOwner.ContentOwners = scope.Owners
+	shared, err := s.MyContentStats(ctx, coOwner, coOwner.Actor, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows := shared.Items.([]MyContentStat); len(rows) != 1 || rows[0].Visitors != 2 || rows[0].Views != 4 {
+		t.Fatalf("co-owner collection stats = %+v, want the content's four views from two visitors", rows)
+	}
 	if _, err := s.RevokeProjectCollection(ctx, scope, v2.ID, v2.Revision, "合集访问验收", "revoke-stat-collection"); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +155,7 @@ func checkMyCollectionStatsByPublication(t *testing.T, chapters bool) {
 		t.Fatal(err)
 	}
 	after := revoked.Items.([]MyContentStat)
-	if len(after) != 1 || after[0].Status != "已撤回" || after[0].Cover != nil || after[0].Views != 3 {
+	if len(after) != 1 || after[0].Status != "已撤回" || after[0].Cover != nil || after[0].Views != 4 {
 		t.Fatalf("revoked collection stats = %+v", after)
 	}
 }

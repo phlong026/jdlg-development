@@ -111,3 +111,63 @@ func TestProjectNoteViewRouteKeepsAcceptingClientsThatDoNotReportTheDisplayedVer
 		t.Fatalf("legacy view without profile confirmation = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 }
+
+func TestProjectViewTimeUsesAuthorizedDisplayAndPreservesFirstReceipt(t *testing.T) {
+	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
+	registerProjectPackageTestHandlers(router, svc, scope, actor)
+	project, _, version, share := createProjectNoteShare(t, svc, router)
+	delivery := createProjectPackage(t, router, project, version)
+	*actor = 101
+	created := svc.Now()
+	now := created.Add(30 * time.Second)
+	svc.Now = func() time.Time { return now }
+	const base = "/api/v1/miniprogram/"
+	pkg := base + "project-packages/shared/" + delivery.Token
+	paths := map[string]string{
+		"project":   base + "project-notes/member-projects/" + project.ID + "/versions/" + version.ID + "/views",
+		"share":     base + "project-notes/shared/" + share.Token + "/views",
+		"directory": pkg + "/views",
+		"version":   pkg + "/versions/" + version.ID + "/views",
+	}
+	for kind, path := range paths {
+		t.Run(kind, func(t *testing.T) {
+			now = created.Add(30 * time.Second)
+			withoutActor := map[string]any{"event_id": kind + "-no-account", "displayed_at": created}
+			if kind != "project" {
+				withoutActor["profile_confirmed"] = true
+			}
+			if rec := projectNoteRequest(t, router, http.MethodPost, path, withoutActor); rec.Code != http.StatusBadRequest {
+				t.Fatalf("timestamp without displayed account: HTTP %d", rec.Code)
+			}
+			read := func(key string, displayed, wantView, wantReceived time.Time) {
+				t.Helper()
+				body := map[string]any{"event_id": kind + "-view-" + key, "actor_id": 101, "displayed_at": displayed}
+				if kind != "project" {
+					body["profile_confirmed"] = true
+				}
+				if kind == "share" {
+					body["version_id"] = version.ID
+				}
+				rec := projectNoteRequest(t, router, http.MethodPost, path, body)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+				}
+				fact := projectNoteData[struct {
+					ViewedAt   time.Time `json:"viewed_at"`
+					ReceivedAt time.Time `json:"received_at"`
+				}](t, rec)
+				if !fact.ViewedAt.Equal(wantView) || !fact.ReceivedAt.Equal(wantReceived) {
+					t.Errorf("%s: view=%v received=%v, want %v %v", key, fact.ViewedAt, fact.ReceivedAt, wantView, wantReceived)
+				}
+			}
+			displayed, first := created.Add(3*time.Second), now
+			read("delayed", displayed, displayed, first)
+			now = now.Add(10 * time.Second)
+			read("delayed", now, displayed, first)
+			read("future", now.Add(time.Second), now, now)
+			read("before-grant", created.Add(-time.Second), now, now)
+			now = displayed.Add(90 * time.Second)
+			read("stale", displayed, now, now)
+		})
+	}
+}
