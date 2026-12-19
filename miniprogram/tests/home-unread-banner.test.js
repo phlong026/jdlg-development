@@ -88,8 +88,45 @@ for (const extension of ['ts', 'js']) {
     await settle();
     assert.equal(page.data.unreadBannerVisible, true);
     assert.equal(page.data.unreadCount, 2);
-    assert.equal(runtime.timers.size, 1);
+    assert.deepEqual([...runtime.timers.values()].map(timer => timer.delay).sort((a, b) => a - b), [5000, 10000]);
     page.onHide();
+    assert.equal(runtime.timers.size, 0);
+    assert.equal(page.data.unreadBannerVisible, false);
+  });
+
+  test(`${extension}: banner auto-dismisses after five seconds without reopening for the same unread count`, async () => {
+    const runtime = load(extension);
+    const page = runtime.createPage();
+    const initial = page.checkUnreadNotifications();
+    runtime.requests[0].resolve({ unread_count: 3 });
+    await initial;
+    assert.equal(page.data.unreadBannerVisible, true);
+    assert.equal(runtime.timers.size, 1);
+    const [id, timer] = [...runtime.timers][0];
+    assert.equal(timer.delay, 5000);
+
+    const refresh = page.checkUnreadNotifications();
+    runtime.requests[1].resolve({ unread_count: 3 });
+    await refresh;
+    assert.deepEqual([...runtime.timers.keys()], [id], '刷新同一批消息不能延长显示时间');
+    runtime.timers.delete(id);
+    timer.callback();
+    assert.equal(page.data.unreadBannerVisible, false);
+    assert.equal(page.data.unreadCount, 3);
+
+    const recreated = runtime.createPage();
+    const sameUnread = recreated.checkUnreadNotifications();
+    runtime.requests[2].resolve({ unread_count: 3 });
+    await sameUnread;
+    assert.equal(recreated.data.unreadBannerVisible, false);
+    assert.equal(runtime.timers.size, 0);
+
+    const newUnread = recreated.checkUnreadNotifications();
+    runtime.requests[3].resolve({ unread_count: 4 });
+    await newUnread;
+    assert.equal(recreated.data.unreadBannerVisible, true);
+    assert.equal([...runtime.timers.values()][0].delay, 5000);
+    recreated.onUnload();
     assert.equal(runtime.timers.size, 0);
   });
   test(`${extension}: dismiss survives home page recreation for the same runtime account`, async () => {
@@ -101,6 +138,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(first.data.unreadBannerVisible, true);
     first.dismissUnreadBanner();
     assert.equal(first.data.unreadBannerVisible, false);
+    assert.equal(runtime.timers.size, 0);
 
     const recreated = runtime.createPage();
     const second = recreated.checkUnreadNotifications();
@@ -186,14 +224,17 @@ for (const extension of ['ts', 'js']) {
     assert.equal(runtime.requests.some(item => String(item.args[0]).includes('read-all')), false);
     runtime.navigations[0].fail(new Error('blocked'));
     assert.equal(page.data.unreadBannerVisible, true);
+    assert.equal([...runtime.timers.values()][0].delay, 5000);
     assert.match(runtime.toasts[0].title, /打开失败|重试/);
+    page.goToMessageCenter();
+    assert.equal(runtime.timers.size, 0);
 
     const dismissedDuringNavigation = runtime.createPage();
     dismissedDuringNavigation._unreadBannerPageVisible = true;
     dismissedDuringNavigation.setData({ unreadCount: 2, unreadBannerVisible: true });
     dismissedDuringNavigation.goToMessageCenter();
     dismissedDuringNavigation.dismissUnreadBanner();
-    runtime.navigations[1].fail(new Error('late failure'));
+    runtime.navigations[2].fail(new Error('late failure'));
     assert.equal(dismissedDuringNavigation.data.unreadBannerVisible, false, '迟到的跳转失败不能覆盖用户再次关闭');
 
     const hiddenDuringNavigation = runtime.createPage();
@@ -201,7 +242,7 @@ for (const extension of ['ts', 'js']) {
     hiddenDuringNavigation.setData({ unreadCount: 2, unreadBannerVisible: true });
     hiddenDuringNavigation.goToMessageCenter();
     hiddenDuringNavigation.onHide();
-    runtime.navigations[2].fail(new Error('late failure'));
+    runtime.navigations[3].fail(new Error('late failure'));
     assert.equal(hiddenDuringNavigation.data.unreadBannerVisible, false, '页面离开后不能被跳转回调重新打开横幅');
   });
 
@@ -217,6 +258,7 @@ for (const extension of ['ts', 'js']) {
     const second = page.checkUnreadNotifications();
     assert.equal(page.data.unreadCount, 0);
     assert.equal(page.data.unreadBannerVisible, false);
+    assert.equal(runtime.timers.size, 0);
     runtime.requests[1].reject(new Error('offline'));
     await second;
     assert.equal(page.data.unreadCount, 0, '新账号请求失败时不能残留旧账号数据');

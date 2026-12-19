@@ -21,6 +21,7 @@ const TEMPLATE_DETAIL_CACHE_TTL = 2 * 60 * 1000;
 const featuredDetailPrefetching = new Set();
 const dismissedUnreadCounts = new Map();
 const UNREAD_REFRESH_INTERVAL_MS = 10000;
+const UNREAD_BANNER_DURATION_MS = 5000;
 function hasRegisteredSession() {
     if (typeof wx.getStorageSync !== 'function')
         return false;
@@ -150,12 +151,31 @@ Page({
             clearTimeout(this._unreadRefreshTimer);
         this._unreadRefreshTimer = undefined;
     },
+    scheduleUnreadBannerDismiss(token) {
+        if (this._unreadBannerDismissTimer !== undefined)
+            return;
+        this._unreadBannerDismissTimer = setTimeout(() => {
+            this._unreadBannerDismissTimer = undefined;
+            if (token === String(wx.getStorageSync('token') || '')) {
+                this.dismissUnreadBanner();
+            }
+            else {
+                this.setData({ unreadBannerVisible: false });
+            }
+        }, UNREAD_BANNER_DURATION_MS);
+    },
+    stopUnreadBannerDismiss() {
+        if (this._unreadBannerDismissTimer !== undefined)
+            clearTimeout(this._unreadBannerDismissTimer);
+        this._unreadBannerDismissTimer = undefined;
+    },
     // 关闭只隐藏当前这批未读消息。有新的未读时可以再次提醒。
     async checkUnreadNotifications() {
         const epoch = (this._unreadRequestEpoch || 0) + 1;
         this._unreadRequestEpoch = epoch;
         const token = String(wx.getStorageSync('token') || '');
         if (token !== this._unreadBannerToken) {
+            this.stopUnreadBannerDismiss();
             this._unreadBannerToken = token;
             this.setData({ unreadCount: 0, unreadBannerVisible: false });
         }
@@ -174,10 +194,12 @@ Page({
                 dismissedUnreadCounts.set(token, count);
             if (dismissedCount !== undefined && count > dismissedCount)
                 dismissedUnreadCounts.delete(token);
-            this.setData({
-                unreadCount: count,
-                unreadBannerVisible: count > 0 && !dismissedUnreadCounts.has(token),
-            });
+            const unreadBannerVisible = count > 0 && !dismissedUnreadCounts.has(token);
+            this.setData({ unreadCount: count, unreadBannerVisible });
+            if (unreadBannerVisible)
+                this.scheduleUnreadBannerDismiss(token);
+            else
+                this.stopUnreadBannerDismiss();
         }
         catch (error) {
             if (epoch === this._unreadRequestEpoch && token === String(wx.getStorageSync('token') || '')) {
@@ -186,6 +208,7 @@ Page({
         }
     },
     dismissUnreadBanner() {
+        this.stopUnreadBannerDismiss();
         const token = String(wx.getStorageSync('token') || '');
         if (token)
             dismissedUnreadCounts.set(token, this.data.unreadCount);
@@ -194,11 +217,8 @@ Page({
     },
     goToMessageCenter() {
         const token = String(wx.getStorageSync('token') || '');
-        if (token)
-            dismissedUnreadCounts.set(token, this.data.unreadCount);
-        this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
+        this.dismissUnreadBanner();
         const navigationEpoch = this._unreadRequestEpoch;
-        this.setData({ unreadBannerVisible: false });
         wx.navigateTo({
             url: '/pages/messagecenter/messagecenter',
             fail: () => {
@@ -210,6 +230,7 @@ Page({
                     dismissedUnreadCounts.delete(token);
                 if (token === String(wx.getStorageSync('token') || '') && this.data.unreadCount > 0) {
                     this.setData({ unreadBannerVisible: true });
+                    this.scheduleUnreadBannerDismiss(token);
                 }
                 wx.showToast({ title: '消息中心打开失败，请重试', icon: 'none' });
             },
@@ -219,6 +240,9 @@ Page({
         this._agentHome?.hide();
         this._unreadBannerPageVisible = false;
         this.stopUnreadRefresh();
+        this.stopUnreadBannerDismiss();
+        if (this.data.unreadBannerVisible)
+            this.setData({ unreadBannerVisible: false });
         this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
     },
     onUnload() {
@@ -226,6 +250,7 @@ Page({
         this._agentHome?.destroy();
         this._unreadBannerPageVisible = false;
         this.stopUnreadRefresh();
+        this.stopUnreadBannerDismiss();
         this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
     },
     // 已登录但昵称为空时强制完善资料（登录即完善，新老用户一致）；首页引导弹窗显示期间不叠加，等下次进入首页再检查。
