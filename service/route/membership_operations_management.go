@@ -26,6 +26,7 @@ LEFT JOIN user_memberships um ON um.user_id = u.id
 const membershipOperationsSuccessfulRechargeExists = `EXISTS (
 	SELECT 1 FROM user_orders uo
 	WHERE uo.user_id = u.id AND uo.type = 'recharge' AND uo.status = 'success'
+	  AND uo.amount > 0 AND uo.order_category IN ('', 'recharge')
 )`
 
 func buildMembershipOperationsWhere(filters membershipOperationsFilters) (string, []interface{}) {
@@ -48,24 +49,24 @@ func buildMembershipOperationsWhere(filters membershipOperationsFilters) (string
 	case "active":
 		where += ` AND ((um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW()) OR (um.user_id IS NULL AND ` + membershipOperationsSuccessfulRechargeExists + `))`
 	case "expiring":
-		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW() AND um.plan_code <> ? AND um.expired_at <= DATE_ADD(NOW(), INTERVAL 7 DAY)`
+		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW() AND um.plan_code <> ? AND YEAR(um.expired_at) < 2099 AND um.expired_at <= DATE_ADD(NOW(), INTERVAL 7 DAY)`
 		args = append(args, model.DefaultRechargePermanentPlanCode)
 	case "expired":
 		where += ` AND um.user_id IS NOT NULL AND (um.status <> 'active' OR um.expired_at <= NOW())`
 	case "lifetime":
-		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.plan_code = ?`
+		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW() AND (um.plan_code = ? OR YEAR(um.expired_at) >= 2099)`
 		args = append(args, model.DefaultRechargePermanentPlanCode)
 	case "legacy":
 		where += ` AND um.user_id IS NULL AND ` + membershipOperationsSuccessfulRechargeExists
 	case "permission_disabled":
-		where += ` AND um.user_id IS NOT NULL AND um.template_download_enabled = 0`
+		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW() AND um.template_download_enabled = 0`
 	}
 
 	switch strings.TrimSpace(filters.PermissionState) {
 	case "enabled":
-		where += ` AND ((um.user_id IS NOT NULL AND um.template_download_enabled = 1) OR (um.user_id IS NULL AND ` + membershipOperationsSuccessfulRechargeExists + `))`
+		where += ` AND ((um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW() AND um.template_download_enabled = 1) OR (um.user_id IS NULL AND ` + membershipOperationsSuccessfulRechargeExists + `))`
 	case "disabled":
-		where += ` AND um.user_id IS NOT NULL AND um.template_download_enabled = 0`
+		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW() AND um.template_download_enabled = 0`
 	}
 
 	return where, args
@@ -224,22 +225,11 @@ func queryLatestSuccessfulRechargeOrder(db *sql.DB, userID int64) gin.H {
 }
 
 func buildManagementMembershipPayload(userMembershipModel *model.UserMembershipModel, userOrderModel *model.UserOrderModel, userID int64) (gin.H, error) {
-	activeMembership, legacyRecharge, _, err := resolveUserMembershipAccess(userMembershipModel, userOrderModel, userID)
+	access, err := resolveUserMembershipAccess(userMembershipModel, userOrderModel, userID)
 	if err != nil {
 		return nil, err
 	}
-	if activeMembership == nil && userMembershipModel != nil {
-		if currentMembership, currentErr := userMembershipModel.GetByUserID(userID); currentErr == nil && currentMembership != nil {
-			if currentMembership.Status == "active" && !currentMembership.ExpiredAt.After(time.Now()) {
-				_ = userMembershipModel.UpdateStatusByUserID(userID, "expired")
-				currentMembership.Status = "expired"
-			}
-			if currentMembership.Status != "active" {
-				activeMembership = currentMembership
-			}
-		}
-	}
-	return buildUserMembershipPayload(activeMembership, legacyRecharge), nil
+	return buildUserMembershipPayload(access.CurrentMembership, access.LegacyRecharge, access.HasEntitlement), nil
 }
 
 func RegisterMembershipOperationsManagementRoutes(r *gin.RouterGroup, userDBModel *model.UserModel, userProfileModel *model.UserProfileModel, userMembershipModel *model.UserMembershipModel, userOrderModel *model.UserOrderModel) {

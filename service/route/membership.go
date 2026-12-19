@@ -2,6 +2,7 @@ package route
 
 import (
 	"database/sql"
+	"math"
 	"net/http"
 	"service/model"
 	"strconv"
@@ -51,34 +52,59 @@ func buildMembershipPlanPayload(plan *model.MembershipPlan) gin.H {
 	}
 }
 
-func resolveUserMembershipAccess(userMembershipModel *model.UserMembershipModel, userOrderModel *model.UserOrderModel, userID int64) (activeMembership *model.UserMembership, legacyRecharge bool, hasEntitlement bool, err error) {
+func effectiveMembershipStatus(current *model.UserMembership, now time.Time) string {
+	if current.Status == "active" && !current.ExpiredAt.After(now) {
+		return "expired"
+	}
+	return current.Status
+}
+
+type userMembershipAccess struct {
+	CurrentMembership *model.UserMembership
+	ActiveMembership  *model.UserMembership
+	LegacyRecharge    bool
+	HasEntitlement    bool
+}
+
+func resolveUserMembershipAccess(userMembershipModel *model.UserMembershipModel, userOrderModel *model.UserOrderModel, userID int64) (userMembershipAccess, error) {
+	var access userMembershipAccess
 	if userID <= 0 {
-		return nil, false, false, nil
+		return access, nil
 	}
 	if userMembershipModel != nil {
-		activeMembership, err = userMembershipModel.GetActiveByUserID(userID)
+		current, err := userMembershipModel.GetByUserID(userID)
 		if err != nil && err != sql.ErrNoRows {
-			return nil, false, false, err
+			return access, err
 		}
-		if err == nil && activeMembership != nil {
-			return activeMembership, false, activeMembership.TemplateDownloadEnabled, nil
+		if err == nil && current != nil {
+			access.CurrentMembership = current
+			if effectiveMembershipStatus(current, time.Now()) == "active" {
+				access.ActiveMembership = current
+				access.HasEntitlement = current.TemplateDownloadEnabled
+			}
+			// Any managed row is authoritative, including expired, revoked and
+			// explicitly disabled rows. It must never regain access through an
+			// older recharge order.
+			return access, nil
 		}
 	}
 	if userOrderModel != nil {
-		legacyRecharge, err = userOrderModel.HasSuccessfulRecharge(userID)
+		legacyRecharge, err := userOrderModel.HasSuccessfulRecharge(userID)
 		if err != nil {
-			return nil, false, false, err
+			return access, err
 		}
+		access.LegacyRecharge = legacyRecharge
+		access.HasEntitlement = legacyRecharge
 	}
-	return nil, legacyRecharge, legacyRecharge, nil
+	return access, nil
 }
 
-func buildUserMembershipPayload(activeMembership *model.UserMembership, legacyRecharge bool) gin.H {
+func buildUserMembershipPayload(currentMembership *model.UserMembership, legacyRecharge bool, hasEntitlement bool) gin.H {
 	payload := gin.H{
-		"has_membership":            activeMembership != nil,
+		"has_membership":            currentMembership != nil,
 		"legacy_recharge_member":    legacyRecharge,
 		"download_member_label":     "下载会员",
-		"template_download_enabled": legacyRecharge,
+		"template_download_enabled": hasEntitlement,
 		"lifetime_membership":       false,
 		"status":                    "inactive",
 		"plan_code":                 "",
@@ -92,41 +118,36 @@ func buildUserMembershipPayload(activeMembership *model.UserMembership, legacyRe
 		"expired_at_text":           "",
 		"remaining_days":            0,
 	}
-	if activeMembership == nil {
+	if currentMembership == nil {
 		if legacyRecharge {
 			payload["status"] = "legacy_active"
 		}
 		return payload
 	}
-	isLifetime := model.IsLifetimeMembership(activeMembership)
-	remaining := int(time.Until(activeMembership.ExpiredAt).Hours() / 24)
-	if !isLifetime && time.Until(activeMembership.ExpiredAt) > 0 {
-		remaining += 1
-		if remaining < 1 {
-			remaining = 1
-		}
-	}
-	payload["has_membership"] = true
-	payload["legacy_recharge_member"] = legacyRecharge
-	payload["download_member_label"] = activeMembership.PlanTitle
-	payload["template_download_enabled"] = activeMembership.TemplateDownloadEnabled
+	now := time.Now()
+	effectiveStatus := effectiveMembershipStatus(currentMembership, now)
+	isLifetime := effectiveStatus == "active" && model.IsLifetimeMembership(currentMembership)
+	payload["download_member_label"] = currentMembership.PlanTitle
+	payload["template_download_enabled"] = effectiveStatus == "active" && hasEntitlement
 	payload["lifetime_membership"] = isLifetime
-	payload["status"] = activeMembership.Status
-	payload["plan_code"] = activeMembership.PlanCode
-	payload["plan_title"] = activeMembership.PlanTitle
-	payload["source_order_no"] = activeMembership.SourceOrderNo
-	payload["started_at"] = activeMembership.StartedAt
-	payload["granted_at"] = activeMembership.GrantedAt
-	payload["expired_at"] = activeMembership.ExpiredAt
-	payload["started_at_text"] = formatMembershipTimeText(activeMembership.StartedAt)
-	payload["granted_at_text"] = formatMembershipTimeText(activeMembership.GrantedAt)
+	payload["status"] = effectiveStatus
+	payload["plan_code"] = currentMembership.PlanCode
+	payload["plan_title"] = currentMembership.PlanTitle
+	payload["source_order_no"] = currentMembership.SourceOrderNo
+	payload["started_at"] = currentMembership.StartedAt
+	payload["granted_at"] = currentMembership.GrantedAt
+	payload["expired_at"] = currentMembership.ExpiredAt
+	payload["started_at_text"] = formatMembershipTimeText(currentMembership.StartedAt)
+	payload["granted_at_text"] = formatMembershipTimeText(currentMembership.GrantedAt)
 	if isLifetime {
 		payload["expired_at_text"] = "长期有效"
 		payload["remaining_days"] = 0
 		return payload
 	}
-	payload["expired_at_text"] = formatMembershipTimeText(activeMembership.ExpiredAt)
-	payload["remaining_days"] = remaining
+	payload["expired_at_text"] = formatMembershipTimeText(currentMembership.ExpiredAt)
+	if effectiveStatus == "active" {
+		payload["remaining_days"] = int(math.Ceil(currentMembership.ExpiredAt.Sub(now).Hours() / 24))
+	}
 	return payload
 }
 
@@ -156,22 +177,11 @@ func RegisterMembershipRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSe
 			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
 			return
 		}
-		activeMembership, legacyRecharge, _, err := resolveUserMembershipAccess(userMembershipModel, userOrderModel, codeSession.UserID)
+		access, err := resolveUserMembershipAccess(userMembershipModel, userOrderModel, codeSession.UserID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取会员状态失败: " + err.Error()})
 			return
 		}
-		if activeMembership == nil && userMembershipModel != nil {
-			if currentMembership, currentErr := userMembershipModel.GetByUserID(codeSession.UserID); currentErr == nil && currentMembership != nil {
-				if currentMembership.Status == "active" && !currentMembership.ExpiredAt.After(time.Now()) {
-					_ = userMembershipModel.UpdateStatusByUserID(codeSession.UserID, "expired")
-					currentMembership.Status = "expired"
-				}
-				if currentMembership.Status != "active" {
-					activeMembership = currentMembership
-				}
-			}
-		}
-		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": buildUserMembershipPayload(activeMembership, legacyRecharge)})
+		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": buildUserMembershipPayload(access.CurrentMembership, access.LegacyRecharge, access.HasEntitlement)})
 	})
 }

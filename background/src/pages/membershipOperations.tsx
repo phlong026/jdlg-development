@@ -257,7 +257,7 @@ const MembershipOperations: React.FC = () => {
                                         const sourceOrder = item.source_order;
                                         const latestRecharge = item.latest_recharge_order;
                                         // 权限异常：有会员记录但下载权限关闭（行高亮，可一键修复）
-                                        const permissionIssue = !item.template_download_enabled && !item.legacy_recharge_member;
+                                        const permissionIssue = item.status === 'active' && !item.template_download_enabled && !item.legacy_recharge_member;
                                         const expiringSoon = item.status === 'active' && !item.lifetime_membership && item.remaining_days > 0 && item.remaining_days <= 7;
                                         const rowClass = permissionIssue ? 'row-perm-issue' : expiringSoon ? 'row-expiring' : '';
                                         return (
@@ -336,7 +336,7 @@ const MembershipOperations: React.FC = () => {
                             users.map((item) => {
                                 const sourceOrder = item.source_order;
                                 const latestRecharge = item.latest_recharge_order;
-                                const permissionIssue = !item.template_download_enabled && !item.legacy_recharge_member;
+                                const permissionIssue = item.status === 'active' && !item.template_download_enabled && !item.legacy_recharge_member;
                                 return (
                                     <div
                                         key={item.user_id}
