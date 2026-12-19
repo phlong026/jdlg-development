@@ -368,6 +368,9 @@ func aiDrawReplay(task *AIDrawTask, in AIDrawCreateInput) error {
 	if raw := fields["agent_reference_objects"]; len(raw) > 0 && json.Unmarshal(raw, &internal) != nil || len(internal) != len(g.InternalReferences) {
 		return ErrAIDrawConflict
 	}
+	if err := g.checkRoomReplay(fields); err != nil {
+		return err
+	}
 	for i := range internal {
 		if internal[i] != g.InternalReferences[i] {
 			return ErrAIDrawConflict
@@ -488,6 +491,9 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	fields["generate_count"], _ = json.Marshal(frozen.GenerateCount)
 	charge := price.Stones * frozen.GenerateCount
 	if in.Agent != nil {
+		if err := in.Agent.freezeRoomGeometry(fields); err != nil {
+			return nil, err
+		}
 		intent, _ := ParseAgentIntentRecord(parent.DesignBriefJSON)
 		var limit int64
 		if intent != nil && intent.Decision == "execute" && agentIntentExtendedWorkflow(intent.Plan.Workflow) && in.Agent.ExpectedUnitStones != nil {

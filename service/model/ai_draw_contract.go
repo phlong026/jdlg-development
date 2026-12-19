@@ -22,14 +22,15 @@ var (
 // Guard comes only from the authenticated Agent runtime, never client payload.
 // ExecutionID is A04's stable tool_<sha256(run, provider_call)> identity.
 type AIDrawAgentGuard struct {
-	ExpectedUnitStones *int64
-	RunID              int64
-	ConversationID     int64
-	LeaseOwner         string
-	ExecutionID        string
-	RequestDigest      string
-	AttachmentIDs      []string
-	SourceArtifactID   string
+	RoomCrop, RepairBox *AgentImageRegion
+	ExpectedUnitStones  *int64
+	RunID               int64
+	ConversationID      int64
+	LeaseOwner          string
+	ExecutionID         string
+	RequestDigest       string
+	AttachmentIDs       []string
+	SourceArtifactID    string
 	// InternalReferences are files tools stored for the same conversation: a
 	// split page, a room crop. They are read back from the internal store at
 	// dispatch, never from a client URL.
