@@ -40,6 +40,7 @@ type PublishedMaterial struct {
 	Cover       *Asset     `json:"cover,omitempty"`
 	PublishedAt *time.Time `json:"published_at,omitempty"`
 	Route       string     `json:"route_key"`
+	Presentation string     `json:"presentation,omitempty"`
 }
 type PublishedMaterials struct {
 	Items  []PublishedMaterial `json:"items"`
@@ -70,7 +71,11 @@ func (s *Service) publishedMaterialOf(ctx context.Context, r Repository, scope S
 	if !scope.Allows(snapshot.Owner) || snapshot.Owner != master.Owner {
 		return PublishedMaterial{}, fail(404, "素材不可访问")
 	}
-	return PublishedMaterial{ID: snapshot.ID, Version: snapshot.Version, Title: snapshot.Title, Status: "published", Cover: snapshot.Cover, PublishedAt: snapshot.PublishedAt, Route: publishedReaderRoute}, nil
+	presentation := snapshot.Presentation
+	if presentation == "" {
+		presentation = ContentPresentation(snapshot)
+	}
+	return PublishedMaterial{ID: snapshot.ID, Version: snapshot.Version, Title: snapshot.Title, Status: "published", Cover: snapshot.Cover, PublishedAt: snapshot.PublishedAt, Route: publishedReaderRoute, Presentation: presentation}, nil
 }
 func (s *Service) publishedMaterialAccess(scope Scope) error {
 	if err := s.authorized(scope); err != nil {
