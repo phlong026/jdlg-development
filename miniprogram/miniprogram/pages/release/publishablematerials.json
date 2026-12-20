@@ -2,7 +2,8 @@
   "navigationBarTitleText": "可发布素材",
   "usingComponents": {
     "navigation-bar": "/components/navigation-bar/navigation-bar",
-    "mini-icon": "/components/mini-icon/mini-icon"
+    "mini-icon": "/components/mini-icon/mini-icon",
+    "login-guard": "/components/login-guard/login-guard"
   },
   "enablePullDownRefresh": true
 }
