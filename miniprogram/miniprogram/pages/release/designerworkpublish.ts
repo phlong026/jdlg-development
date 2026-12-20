@@ -121,6 +121,7 @@ Page({
     thirdTabIndex: -1,
     imageUrls: [] as string[],
     coverIndex: 0,
+    mediaType: 'image',
     form: {
       name: '',
       description: '',
@@ -420,6 +421,41 @@ Page({
     });
   },
 
+  onMediaTypeTap(e: any) {
+    const value = String(e.currentTarget.dataset.value || 'image');
+    if (value !== 'image') {
+      wx.showToast({ title: '视频创建暂未开放', icon: 'none' });
+      return;
+    }
+    this.setData({ mediaType: 'image' });
+  }
+  onVideoEntryTap() {
+    wx.showToast({ title: '视频创建暂未开放，当前可先发布图片作品', icon: 'none' });
+  }
+  async onReplaceCover() {
+    if (this.data.uploading || !(this.data.imageUrls || []).length) return;
+    try {
+      const result: any = await new Promise((resolve, reject) => {
+        wx.chooseMedia({ count: 1, mediaType: ['image'], sourceType: ['album', 'camera'], success: resolve, fail: reject });
+      });
+      const filePath = String(result.tempFiles?.[0]?.tempFilePath || '');
+      if (!filePath) return;
+      this.setData({ uploading: true });
+      wx.showLoading({ title: '替换封面中...', mask: true });
+      const imageUrl = await this.uploadImage(filePath);
+      const imageUrls = (this.data.imageUrls || []).slice();
+      imageUrls[Number(this.data.coverIndex || 0)] = imageUrl;
+      this.setData({ imageUrls });
+    } catch (_) {
+      wx.showToast({ title: '封面替换失败', icon: 'none' });
+    } finally {
+      this.setData({ uploading: false });
+      wx.hideLoading();
+    }
+  }
+  onSaveDraft() {
+    wx.showToast({ title: '当前接口仅支持提交审核，草稿保存暂未开放', icon: 'none' });
+  }
   onScopeTap(e: any) {
     const value = String(e.currentTarget.dataset.value || 'homepage_only');
     this.setData({
