@@ -402,6 +402,13 @@ Page({
             },
         });
     },
+    onOpenPublishableMaterials() {
+        if (this.data.isManageMode) return;
+        wx.navigateTo({
+            url: '/pages/release/publishablematerials',
+            fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }),
+        });
+    },
     onViewWork(e) {
         if (this.data.isManageMode)
             return;
