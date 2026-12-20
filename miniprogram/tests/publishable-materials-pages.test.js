@@ -2,7 +2,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const root = path.resolve(__dirname, '..', 'miniprogram', 'miniprogram');
+const root = path.resolve(__dirname, '..');
 const listPage = fs.readFileSync(path.join(root, 'pages/release/publishablematerials.js'), 'utf8');
 const listWxml = fs.readFileSync(path.join(root, 'pages/release/publishablematerials.wxml'), 'utf8');
 const publishPage = fs.readFileSync(path.join(root, 'pages/release/designerworkpublish.js'), 'utf8');
