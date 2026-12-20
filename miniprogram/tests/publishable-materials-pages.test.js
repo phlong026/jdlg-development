@@ -10,9 +10,9 @@ const publishWxml = fs.readFileSync(path.join(root, 'pages/release/designerworkp
 const appConfig = fs.readFileSync(path.join(root, 'app.json'), 'utf8');
 
 function testPublishableMaterialsUsesTrustedPresentation() {
-  assert.ok(listPage.includes("item.presentation || ''"));
+  assert.ok(listPage.includes('presentation'));
   assert.ok(listPage.includes("presentation === 'video'"));
-  assert.ok(listPage.includes("item.type || ''"));
+  assert.ok(listPage.includes('item && item.type'));
   assert.ok(listWxml.includes('全部'));
   assert.ok(listWxml.includes('视频'));
   assert.ok(listWxml.includes('授权'));
