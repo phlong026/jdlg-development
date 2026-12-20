@@ -112,6 +112,10 @@ func checkPDFRuntime(ctx context.Context, config ProposalPDFConfig, probe string
 func runProposalCommand(ctx context.Context, dir, python string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, python, args...)
 	cmd.Dir = dir
+	// A renderer script may spawn a helper that inherits stdout after the
+	// parent is killed. Close that pipe shortly after cancellation so a timed
+	// out preflight does not wait for the helper's full sleep or render window.
+	cmd.WaitDelay = 100 * time.Millisecond
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard
