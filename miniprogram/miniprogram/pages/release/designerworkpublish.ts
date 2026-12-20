@@ -428,10 +428,10 @@ Page({
       return;
     }
     this.setData({ mediaType: 'image' });
-  }
+  },
   onVideoEntryTap() {
     wx.showToast({ title: '视频创建暂未开放，当前可先发布图片作品', icon: 'none' });
-  }
+  },
   async onReplaceCover() {
     if (this.data.uploading || !(this.data.imageUrls || []).length) return;
     try {
@@ -452,10 +452,10 @@ Page({
       this.setData({ uploading: false });
       wx.hideLoading();
     }
-  }
+  },
   onSaveDraft() {
     wx.showToast({ title: '当前接口仅支持提交审核，草稿保存暂未开放', icon: 'none' });
-  }
+  },
   onScopeTap(e: any) {
     const value = String(e.currentTarget.dataset.value || 'homepage_only');
     this.setData({
