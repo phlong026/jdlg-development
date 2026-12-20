@@ -13,9 +13,9 @@ function testPublishableMaterialsUsesTrustedPresentation() {
   assert.ok(listPage.includes('presentation'));
   assert.ok(listPage.includes("presentation === 'video'"));
   assert.ok(listPage.includes('item && item.type'));
-  assert.ok(listWxml.includes('全部'));
-  assert.ok(listWxml.includes('视频'));
-  assert.ok(listWxml.includes('授权'));
+  assert.ok(listPage.includes("label: '全部'"));
+  assert.ok(listPage.includes("label: '视频'"));
+  assert.ok(listPage.includes('已授权 · 可分享'));
   assert.ok(listWxml.includes('加载更多'));
 }
 function testDesignerPublishBoundariesAreExplicit() {
