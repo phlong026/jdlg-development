@@ -302,6 +302,12 @@ const ROUTES = {
     "collect": false,
     "exclusionReason": "private-publishing"
   },
+  "pages/release/publishablematerials": {
+    "kind": "excluded",
+    "readiness": "excluded-private-publishing",
+    "collect": false,
+    "exclusionReason": "private-publishing"
+  },
   "pages/release/designerworkpublish": {
     "kind": "excluded",
     "readiness": "excluded-private-publishing",
