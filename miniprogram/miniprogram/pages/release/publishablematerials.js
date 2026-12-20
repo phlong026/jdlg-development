@@ -38,7 +38,7 @@ Page({
   },
 
   onLoad() {
-    wx.showShareMenu({ withShareTicket: true }).catch(() => {});
+    try { wx.showShareMenu({ withShareTicket: true }); } catch (_) {}
     this.refresh();
   },
 
@@ -100,6 +100,7 @@ Page({
         .filter(item => item.status === 'published' && item.route_key === READER && item.content_id && Number(item.content_version) > 0)
         .map(item => ({
           ...item,
+          title: String(item.title || '未命名素材'),
           materialType: materialKind(item),
           coverURL: '',
           authorizedText: '已授权 · 可分享',
