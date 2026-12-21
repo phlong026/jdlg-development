@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"math"
 	"net/url"
 	"strings"
 	"testing"
@@ -83,6 +84,36 @@ func TestExtractInnerFields_RefundEvidence(t *testing.T) {
 	}
 	if legacyCase.RetCode == nil || *legacyCase.RetCode != 5 || legacyCase.MchRefundID != "RFVP-3" {
 		t.Fatalf("legacy refund evidence wrong: %+v", legacyCase)
+	}
+}
+
+func TestInvalidCoinReceiptPrices(t *testing.T) {
+	price := func(v int64) *int64 { return &v }
+	valid := []*xpayCoinInfo{
+		{Quantity: 5000, OrigPrice: price(10), ActualPrice: price(50000)},
+		{Quantity: 100, OrigPrice: price(10), ActualPrice: price(1000)},
+		{Quantity: 100, OrigPrice: price(10), ActualPrice: price(900)},
+		{Quantity: 100},
+		{Quantity: 100, OrigPrice: price(10)},
+		{Quantity: 100, ActualPrice: price(1000)},
+	}
+	for _, info := range valid {
+		if invalidCoinReceiptPrices(info) {
+			t.Fatalf("valid coin receipt prices rejected: %+v", info)
+		}
+	}
+	invalid := []*xpayCoinInfo{
+		nil,
+		{Quantity: 5000, OrigPrice: price(10), ActualPrice: price(50001)},
+		{Quantity: 100, OrigPrice: price(0), ActualPrice: price(1000)},
+		{Quantity: 100, OrigPrice: price(10), ActualPrice: price(0)},
+		{Quantity: 100, OrigPrice: price(10), ActualPrice: price(-1)},
+		{Quantity: math.MaxInt64, OrigPrice: price(2), ActualPrice: price(1)},
+	}
+	for _, info := range invalid {
+		if !invalidCoinReceiptPrices(info) {
+			t.Fatalf("invalid coin receipt prices accepted: %+v", info)
+		}
 	}
 }
 

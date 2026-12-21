@@ -490,7 +490,7 @@ func TestEncryptedRechargePushAcknowledgesOnlyCommittedDelivery(t *testing.T) {
 	}
 	router := gin.New()
 	RegisterWXMsgRoutes(router.Group("/api/v1"), cfg, deps)
-	plain := []byte(`{"Event":"xpay_coin_pay_notify","OutTradeNo":"notify-retry","OpenId":"openid-41","Env":0,"CoinInfo":{"Quantity":100,"OrigPrice":10,"ActualPrice":10}}`)
+	plain := []byte(`{"Event":"xpay_coin_pay_notify","OutTradeNo":"notify-retry","OpenId":"openid-41","Env":0,"CoinInfo":{"Quantity":100,"OrigPrice":10,"ActualPrice":1000}}`)
 	encrypted := encryptOfficialRouteEvent(t, keys, plain)
 	body, err := json.Marshal(map[string]string{"Encrypt": encrypted})
 	if err != nil {
@@ -575,6 +575,62 @@ func TestCoinRechargeUsesSignedQuantityAndFrozenEnvironment(t *testing.T) {
 				t.Fatal(err)
 			}
 			if balance != tc.expectedWallet || (tc.expectedWallet == 10 && version != model.RechargeSettlementVersionManualReview) {
+				t.Fatalf("wallet=%d version=%d", balance, version)
+			}
+		})
+	}
+}
+
+func TestCoinRechargeAcceptsActualTotalEqualToUnitPriceTimesQuantity(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		origPrice      int64
+		actualPrice    int64
+		expectedWallet int64
+		expectedReview int
+	}{
+		{"production-receipt", 10, 1000, 110, model.RechargeSettlementVersionAtomic},
+		{"actual-above-unit-times-quantity", 10, 1001, 10, model.RechargeSettlementVersionManualReview},
+		{"non-positive-orig-price", 0, 1000, 10, model.RechargeSettlementVersionManualReview},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+			setupPaymentRouteTables(t, db)
+			insertVirtualRecharge(t, db, tc.name, time.Now())
+			if _, err := db.Exec("UPDATE user_orders SET pay_mode='short_series_coin', xpay_env=0 WHERE order_no=?", tc.name); err != nil {
+				t.Fatal(err)
+			}
+			orders := model.NewUserOrderModel(db)
+			deps := VirtualPayDeps{UserOrderModel: orders, XPayMessageLogModel: model.NewXPayMessageLogModel(db), GetAccessToken: func(string, string) (string, error) { t.Fatal("coin must not use cash-order lookup"); return "", nil }}
+			meta, err := orders.GetVirtualPayOrderMeta(tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := 0
+			receipt := &xpayInnerFields{
+				Event: "xpay_coin_pay_notify", OutTradeNo: tc.name, OpenID: "openid-41", Env: &env,
+				CoinInfo: &xpayCoinInfo{Quantity: 100, OrigPrice: &tc.origPrice, ActualPrice: &tc.actualPrice},
+			}
+			raw, err := json.Marshal(receipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := deps.XPayMessageLogModel.Insert(&model.XPayMessageLog{Event: receipt.Event, OutTradeNo: receipt.OutTradeNo, OpenID: receipt.OpenID, RawPayload: string(raw)}); err != nil {
+				t.Fatal(err)
+			}
+			state, settleErr := advanceVirtualPayOrder(context.Background(), &config.Config{}, deps, meta, "")
+			if tc.expectedWallet == 110 {
+				if settleErr != nil || state != string(virtualpay.OrderStatePaid) {
+					t.Fatalf("state=%s err=%v", state, settleErr)
+				}
+			} else if settleErr == nil || state == string(virtualpay.OrderStatePaid) {
+				t.Fatalf("contradictory price must require review: state=%s err=%v", state, settleErr)
+			}
+			var balance, version int
+			if err := db.QueryRow("SELECT stones,(SELECT settlement_version FROM user_orders WHERE order_no=?) FROM users WHERE id=41", tc.name).Scan(&balance, &version); err != nil {
+				t.Fatal(err)
+			}
+			if int64(balance) != tc.expectedWallet || version != tc.expectedReview {
 				t.Fatalf("wallet=%d version=%d", balance, version)
 			}
 		})

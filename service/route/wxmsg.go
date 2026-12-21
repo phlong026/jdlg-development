@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -571,9 +572,11 @@ func createExternalRefundTicket(deps VirtualPayDeps, order *model.UserOrder, ref
 	}
 }
 
-// The coin notification attests the purchased quantity. Its price fields do
-// not establish an order total. Never use a user's aggregate balance to
-// decide whether this individual recharge has been paid.
+// The coin notification attests the purchased quantity and unit price.
+// OrigPrice is the per-coin list price in fen while ActualPrice is the total
+// paid in fen; comparing them directly would reject every multi-coin order.
+// Never use a user's aggregate balance to decide whether this individual
+// recharge has been paid.
 func settleVerifiedCoinReceipt(deps VirtualPayDeps, cfg *config.Config, meta *model.VirtualPayOrderMeta, receipt *xpayInnerFields) error {
 	if receipt.Event != "xpay_coin_pay_notify" || receipt.OutTradeNo != meta.OrderNo {
 		return errors.New("coin receipt does not match order")
@@ -588,9 +591,7 @@ func settleVerifiedCoinReceipt(deps VirtualPayDeps, cfg *config.Config, meta *mo
 		validEnv = (*meta.XPayEnv == 0 || *meta.XPayEnv == 1) && *receipt.Env == *meta.XPayEnv
 	}
 	info := receipt.CoinInfo
-	invalidPrices := (info.OrigPrice != nil && *info.OrigPrice <= 0) || (info.ActualPrice != nil && *info.ActualPrice <= 0) ||
-		(info.OrigPrice != nil && info.ActualPrice != nil && *info.ActualPrice > *info.OrigPrice)
-	if !validEnv || meta.OpenID != receipt.OpenID || info.Quantity <= 0 || info.Quantity != meta.Amount || invalidPrices {
+	if !validEnv || meta.OpenID != receipt.OpenID || info.Quantity <= 0 || info.Quantity != meta.Amount || invalidCoinReceiptPrices(info) {
 		if _, err := deps.UserOrderModel.MarkRechargeSettlementReview(meta.OrderNo); err != nil {
 			return fmt.Errorf("mark inconsistent coin receipt for review: %w", err)
 		}
@@ -605,6 +606,29 @@ func settleVerifiedCoinReceipt(deps VirtualPayDeps, cfg *config.Config, meta *mo
 		}
 	}
 	return nil
+}
+
+// invalidCoinReceiptPrices rejects malformed or contradictory price fields.
+// Missing price fields are tolerated for older receipts. OrigPrice is the
+// per-coin price and ActualPrice is the total paid, so ActualPrice may not
+// exceed Quantity × OrigPrice.
+func invalidCoinReceiptPrices(info *xpayCoinInfo) bool {
+	if info == nil {
+		return true
+	}
+	if info.OrigPrice != nil && *info.OrigPrice <= 0 {
+		return true
+	}
+	if info.ActualPrice != nil && *info.ActualPrice <= 0 {
+		return true
+	}
+	if info.OrigPrice == nil || info.ActualPrice == nil {
+		return false
+	}
+	if info.Quantity > math.MaxInt64 / *info.OrigPrice {
+		return true
+	}
+	return *info.ActualPrice > info.Quantity**info.OrigPrice
 }
 
 func advanceCoinRecharge(cfg *config.Config, deps VirtualPayDeps, meta *model.VirtualPayOrderMeta) (string, error) {
