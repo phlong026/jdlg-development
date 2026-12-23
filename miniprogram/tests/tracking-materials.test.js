@@ -141,3 +141,76 @@ test('pagination failure retains authorized materials and retries the same curso
   assert.equal(t.page.data.shareMaterialsState, 'hidden');
   assert.equal(t.page.data.shareMaterials.length, 0);
 });
+
+test('publishable catalogue opens exactly the selected fixed version for sharing, never shares the catalogue', async () => {
+  const pagePath = 'pages/release/publishablematerials';
+  const wxml = fs.readFileSync(path.join(root, pagePath + '.wxml'), 'utf8');
+  const button = wxml.match(/<button[^>]+class="share-button"[^>]*>去分享<\/button>/)[0];
+  for (const attr of ['catchtap="openMaterial"', 'data-id="{{item.content_id}}"', 'data-version="{{item.content_version}}"']) assert.ok(button.includes(attr), attr);
+  assert.ok(!button.includes('open-type="share"'), 'only the authorized reader prepares native share metadata');
+  const b = { ...material, content_id: 'material_two', content_version: 7, title: '第二个作品' };
+  const navigations = [], calls = [], menus = [];
+  let definition, reply = b, account = 'a';
+  const wx = { getStorageSync: () => account, navigateTo: ({ url }) => navigations.push(url), showToast() {}, hideShareMenu: x => menus.push(...x.menus) };
+  const api = { request: async (...args) => { calls.push(args); return typeof reply === 'function' ? reply() : reply; } };
+  vm.runInNewContext(fs.readFileSync(path.join(root, pagePath + '.js'), 'utf8'), {
+    Page: x => { definition = x; }, wx, require: name => name.endsWith('/tracking/api') ? api : {},
+  });
+  const page = { ...definition, refresh() {}, listScope: { account }, data: { items: [material, { ...b, content_version: 6 }, b], opening: '' }, setData(patch) { Object.assign(this.data, patch); } };
+  page.onLoad();
+  assert.deepEqual(menus, ['shareAppMessage', 'shareTimeline']);
+  const click = version => page.openMaterial({ currentTarget: { dataset: { id: b.content_id, version } } });
+  await click(7);
+  assert.equal(calls[0][0], '/materials/material_two/versions/7');
+  assert.equal(calls[0][1], 'GET');
+  assert.equal(calls[0][4], true, 'the detail check requires authentication');
+  assert.deepEqual(navigations, ['/pages/contentreader/contentreader?content_id=material_two&content_version=7']);
+  assert.deepEqual({ ...page.onShareAppMessage({ from: 'menu' }) }, { title: '甲第灵光', path: '/pages/index/index', imageUrl: '/assets/share/home-chat.jpg' });
+  for (const response of [material, { ...b, content_version: 8 }, { ...b, status: 'withdrawn' }, { ...b, route_key: 'pages/my/my' }, () => Promise.reject(new Error('403'))]) {
+    reply = response;
+    await click(7);
+  }
+  const count = calls.length;
+  await click(0); await click(7.5); await click(99);
+  assert.equal(calls.length, count);
+  for (const invalidate of [() => { account = 'b'; }, () => page.onHide(), () => page.onUnload()]) {
+    page.listScope = { account }; page.data.items = [material, b];
+    let finish;
+    reply = () => new Promise(resolve => { finish = resolve; });
+    const pending = click(7);
+    invalidate(); finish(b); await pending;
+  }
+  assert.equal(navigations.length, 1, 'revocation, malformed versions and stale responses must never navigate');
+});
+
+test('publishable catalogue discards stale account lists, pagination and protected cover completions', async () => {
+  const requests = [], covers = [];
+  let definition, account = 'a';
+  const api = { mediaURL: x => x, request: url => new Promise((ok, fail) => requests.push({ url, ok, fail })) };
+  const media = { resolveProtectedMediaURL: () => new Promise(ok => covers.push(ok)) };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/release/publishablematerials.js'), 'utf8'), {
+    Page: x => { definition = x; }, wx: { getStorageSync: () => account, hideShareMenu() {} },
+    require: name => name.endsWith('/protected-media') ? media : api,
+  });
+  const page = { ...definition, data: JSON.parse(JSON.stringify(definition.data)), setData(v) { Object.assign(this.data, v); } };
+  const result = title => ({ items: [{ ...material, title }], next_cursor: 'more' });
+  page.onLoad(); page.onShow();
+  assert.equal(requests.length, 1, 'first show coalesces the initial list request');
+  page.onHide(); account = 'b'; page.onShow();
+  requests[1].ok(result('B')); await settle();
+  requests[0].ok(result('A')); await settle();
+  assert.equal(page.data.visibleItems[0].title, 'B');
+  assert.equal(covers.length, 1, 'no cover requested for a discarded list');
+  page.loadMore(); assert.ok(page.data.loadingMore);
+  page.onHide(); account = 'a'; page.onShow();
+  requests[3].ok(result('A')); await settle();
+  requests[2].fail({ statusCode: 403 }); await settle();
+  assert.equal(page.data.visibleItems[0].title, 'A');
+  covers[1]('wxfile://A'); covers[0]('wxfile://B'); await settle();
+  assert.equal(page.data.visibleItems[0].coverURL, 'wxfile://A', 'same material id and version must not reuse another account’s cover');
+  assert.equal(page.data.loadingMore, false);
+  page.loadMore(); requests[4].fail({ statusCode: 403 }); await settle();
+  assert.equal(page.data.items.length, 0, 'revocation clears previously loaded rows');
+  page.onShow(); page.onUnload(); requests[5].ok(result('late')); await settle();
+  assert.equal(page.data.visibleItems.length, 0);
+});

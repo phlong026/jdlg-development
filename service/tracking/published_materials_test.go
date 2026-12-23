@@ -45,7 +45,7 @@ func TestPublishedMaterialsScopeSnapshotAndRevocation(t *testing.T) {
 	if err != nil || len(list.Items) != 1 {
 		t.Fatal(list, err)
 	}
-	if list.Items[0].Title != "published title" || list.Items[0].Version != 1 || list.Items[0].Status != "published" {
+	if list.Items[0].Title != "published title" || list.Items[0].Version != 1 || list.Items[0].Status != "published" || list.Items[0].Presentation != "article" {
 		t.Fatal(list)
 	}
 	encoded, _ := json.Marshal(list)

@@ -242,15 +242,25 @@ test('cover bindings carry actor and original URL guards and video progress stay
   assert.match(detail, /binderror="entryCoverLoadError"/);
   assert.match(detail, /item\.is_video && item\.progress/);
 });
-test('compact customer dates are presentation fields and retain the original visit timestamp', async () => {
-  const now = new Date(); now.setHours(12, 34, 0, 0);
-  const occurred = now.toISOString();
-  const h = runtime('visitdetail', { listMyVisitorEntries: async () => ({ nickname: '林女士', identity_state: 'identified', items: [{ view_id: 'one', type: 'video', progress_available: true, progress_pct: 55, occurred_at: occurred, visible_ms: 12000 }] }) });
+test('compact customer dates are presentation fields and retain the original visit timestamp', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-21T00:05:00+08:00'));
+  const occurred = new Date('2026-12-21T00:02:00+08:00').toISOString();
+  const previous = new Date('2026-12-20T23:59:00+08:00').toISOString();
+  const h = runtime('visitdetail', { listMyVisitorEntries: async () => ({
+    nickname: '林女士', identity_state: 'identified', items: [
+      { view_id: 'one', type: 'video', progress_available: true, progress_pct: 55, occurred_at: occurred, visible_ms: 12000 },
+      { view_id: 'two', type: 'video', occurred_at: previous },
+    ],
+  }) });
   h.page.onLoad({ visitor: 'u:77' }); h.page._token = 'account-one'; h.page._epoch = 1;
   await h.page.loadCustomerEntries(true, 1);
-  assert.equal(h.page.data.entries[0].occurred_at, occurred);
-  assert.equal(h.page.data.entries[0].occurred_short_text, '今天 12:34');
-  assert.match(h.page.data.entries[0].occurred_text, /^\d{4}-/);
-  assert.equal(h.page.data.entries[0].is_video, true);
-  assert.equal(h.page.data.entries[0].progress, 55);
+  const [today, yesterday] = h.page.data.entries;
+  assert.equal(today.occurred_at, occurred);
+  assert.equal(today.occurred_short_text, '今天 00:02');
+  assert.equal(today.occurred_text, '2026-12-21 00:02');
+  assert.equal(today.is_video, true);
+  assert.equal(today.progress, 55);
+  assert.equal(yesterday.occurred_at, previous);
+  assert.equal(yesterday.occurred_short_text, '昨天 23:59');
+  assert.equal(yesterday.occurred_text, '2026-12-20 23:59');
 });

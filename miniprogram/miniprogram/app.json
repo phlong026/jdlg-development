@@ -124,7 +124,8 @@
       "root": "pages/release",
       "pages": [
         "release",
-        "designerworkpublish"
+        "designerworkpublish",
+        "publishablematerials"
       ]
     },
     {

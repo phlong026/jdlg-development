@@ -307,6 +307,12 @@
     "Public": false,
     "Audience": "bside"
   },
+  "pages/release/publishablematerials": {
+    "Title": "pages/release/publishablematerials",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
   "pages/release/designerworkpublish": {
     "Title": "pages/release/designerworkpublish",
     "Type": "excluded",

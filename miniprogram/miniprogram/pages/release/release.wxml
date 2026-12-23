@@ -8,7 +8,7 @@
   <view class="summary-card">
     <view class="summary-header">
       <view>
-        <text class="summary-title">发布概览</text>
+        <view class="summary-title-row"><text class="summary-title">发布概览</text><button class="publish-materials-entry" bindtap="onOpenPublishableMaterials">可发布素材</button></view>
       </view>
     </view>
     <view wx:if="{{summaryStatus === 'loading'}}" class="empty-desc">正在加载发布概览…</view>

@@ -10,12 +10,13 @@
 
     <view class="panel-card">
       <text class="panel-title">作品信息</text>
+      <view class="media-kind-row"><button class="media-kind active" data-value="image" bindtap="onMediaTypeTap">图片作品</button><button class="media-kind disabled" bindtap="onVideoEntryTap" disabled>视频作品（暂不支持创建）</button></view>
       <view class="form-item">
-        <text class="form-label">作品标题</text>
+        <view class="form-label-row"><text class="form-label">作品标题</text><text class="counter">{{form.name.length}}/40</text></view>
         <input class="form-input" placeholder="例如：庭院餐吧夜景方案" value="{{form.name}}" bindinput="onNameInput" maxlength="40" />
       </view>
       <view class="form-item">
-        <text class="form-label">作品描述</text>
+        <view class="form-label-row"><text class="form-label">作品描述</text><text class="counter">{{form.description.length}}/300</text></view>
         <textarea confirm-hold="{{true}}" class="form-textarea" placeholder="简单介绍作品亮点、适合人群、设计思路" value="{{form.description}}" bindinput="onDescriptionInput" maxlength="300" adjust-position="{{false}}" cursor-spacing="140" disable-default-padding="{{true}}" show-confirm-bar="{{false}}" />
       </view>
       <view class="form-item">
@@ -54,7 +55,10 @@
           <view class="upload-remove" bindtap="onRemoveImage" data-index="{{index}}">×</view>
         </view>
       </view>
+      <view class="cover-preview-row" wx:if="{{imageUrls.length}}"><image class="cover-preview" src="{{imageUrls[coverIndex]}}" mode="aspectFill" /><view class="cover-preview-copy"><text class="form-label">当前封面</text><text class="panel-tip">用户会先看到这张图</text></view><button class="replace-cover-btn" bindtap="onReplaceCover" loading="{{uploading}}">替换封面</button></view>
     </view>
+
+    <view class="panel-card project-disabled-card"><view class="panel-title-row"><text class="panel-title">关联项目</text><text class="disabled-label">暂不支持</text></view><text class="panel-tip">当前发布接口不支持项目关联，先保留为明确的不可用状态。</text></view>
 
     <view class="panel-card">
       <text class="panel-title">展示范围</text>
@@ -85,9 +89,7 @@
       </view>
     </view>
 
-    <view class="submit-bar">
-      <view class="submit-btn" bindtap="onSubmit">{{saving ? (editMode ? '保存中...' : '提交中...') : (editMode ? '保存修改' : '提交审核')}}</view>
-    </view>
+    <view class="submit-bar"><button class="draft-btn" bindtap="onSaveDraft" disabled>保存草稿（暂不支持）</button><view class="submit-btn" bindtap="onSubmit">{{saving ? (editMode ? '保存中...' : '提交中...') : (editMode ? '保存修改' : '提交审核')}}</view></view>
   </view>
 </view>
 </block>

@@ -69,6 +69,7 @@
 | pages/allrounddesign/allrounddesign | form | onShareAppMessage | /pages/allrounddesign/allrounddesign | rendered | 未真机验证 |
 | pages/release/release | excluded | onShareAppMessage | /pages/release/release | excluded-private-publishing | 未真机验证 |
 | pages/release/designerworkpublish | excluded | 无 | 按原回调/无静态path | excluded-private-publishing | 未真机验证 |
+| pages/release/publishablematerials | excluded | 无 | 按原回调/无静态path | excluded-private-publishing | 未真机验证 |
 | pages/buildingreplacement/buildingreplacement | form | onShareAppMessage | /pages/buildingreplacement/buildingreplacement | rendered | 未真机验证 |
 | pages/checkin/checkin | excluded | onShareAppMessage | /pages/checkin/checkin | excluded-private-rewards | 未真机验证 |
 | pages/Identityauthen/Identityauthen | excluded | onShareAppMessage | /pages/Identityauthen/Identityauthen | excluded-private-identity | 未真机验证 |
