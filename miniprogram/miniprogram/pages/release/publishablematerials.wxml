@@ -4,7 +4,7 @@
   <view class="page-intro">
     <view>
       <text class="page-title">可发布素材</text>
-      <text class="page-subtitle">只显示已发布且当前账号有权分享的内容</text>
+      <text class="page-subtitle">仅展示已授权的作品；点「去分享」后，在作品页分享给好友。</text>
     </view>
   </view>
   <view class="tab-row" role="tablist">
@@ -19,7 +19,7 @@
   <view wx:elif="{{error}}" class="state-card"><text class="state-title">{{error}}</text><button class="outline-button" bindtap="refresh">重试</button></view>
   <view wx:elif="{{!visibleItems.length}}" class="state-card empty"><mini-icon name="file" size="84rpx" color="#c9b597" /><text class="state-title">暂无可发布素材</text><text class="muted">先在内容工作台发布作品，审核通过后会出现在这里。</text></view>
   <view wx:else class="material-list">
-    <view wx:for="{{visibleItems}}" wx:key="content_id" class="material-card" bindtap="openMaterial" data-id="{{item.content_id}}">
+    <view wx:for="{{visibleItems}}" wx:key="content_id" class="material-card" bindtap="openMaterial" data-id="{{item.content_id}}" data-version="{{item.content_version}}">
       <view class="cover-shell">
         <image wx:if="{{item.coverURL}}" class="cover" src="{{item.coverURL}}" mode="aspectFill" />
         <view wx:else class="cover-placeholder"><mini-icon name="{{item.materialType === 'video' ? 'play' : 'file'}}" size="48rpx" color="#b79066" /></view>
@@ -29,8 +29,8 @@
         <text class="material-title">{{item.title || '未命名素材'}}</text>
         <view class="material-meta"><text>{{item.authorizedText}}</text><text>{{item.updatedText}}</text></view>
         <view class="material-actions">
-          <button class="share-button" catchtap="shareHint" data-id="{{item.content_id}}">分享</button>
-          <button class="open-button" loading="{{opening === item.content_id}}" catchtap="openMaterial" data-id="{{item.content_id}}">打开</button>
+          <button class="share-button" catchtap="openMaterial" data-id="{{item.content_id}}" data-version="{{item.content_version}}">去分享</button>
+          <button class="open-button" loading="{{opening === item.content_id}}" catchtap="openMaterial" data-id="{{item.content_id}}" data-version="{{item.content_version}}">打开</button>
         </view>
       </view>
     </view>

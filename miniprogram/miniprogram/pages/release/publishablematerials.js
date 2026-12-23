@@ -38,26 +38,21 @@ Page({
   },
 
   onLoad() {
-    try { wx.showShareMenu({ withShareTicket: true }); } catch (_) {}
+    wx.hideShareMenu?.({ menus: ['shareAppMessage', 'shareTimeline'] });
     this.refresh();
   },
 
   onShow() {
-    if (this.data.loaded) this.refresh();
+    if (this.data.loaded || !this.isCurrentList(this.listScope)) this.refresh();
   },
 
   onPullDownRefresh() {
     this.refresh().finally(() => wx.stopPullDownRefresh());
   },
 
-  onShareAppMessage(event) {
-    const id = String(event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.id || '');
-    const item = this.data.items.find(row => row.content_id === id);
-    if (!item) return { title: '可发布素材' };
-    return {
-      title: item.title || '设计作品',
-      path: '/' + READER + '?content_id=' + encodeURIComponent(item.content_id) + '&content_version=' + item.content_version,
-    };
+  // Do not let the private catalogue (including its screenshot) leave the workbench.
+  onShareAppMessage() {
+    return { title: '甲第灵光', path: '/pages/index/index', imageUrl: '/assets/share/home-chat.jpg' };
   },
 
   setTab(event) {
@@ -81,23 +76,27 @@ Page({
     this.setData({ visibleItems });
   },
 
-  async refresh() {
-    if (this.data.loadingMore) return;
-    this.setData({ loading: true, error: '', cursor: '', hasMore: true, items: [], visibleItems: [] });
-    try {
-      await this.fetchPage('', false);
-    } catch (error) {
-      this.setData({ error: '素材暂未加载，请重试', loading: false, loaded: true });
-    }
+  isCurrentList(scope) {
+    return !!scope && this.listScope === scope && scope.account === wx.getStorageSync('token');
   },
 
-  async fetchPage(cursor, more) {
+  async refresh() {
+    const account = wx.getStorageSync('token');
+    const scope = this.listScope = account ? { account } : null;
+    this.openRequest = null;
+    this.setData({ opening: '', loading: !!scope, loadingMore: false, loaded: false, error: '', cursor: '', hasMore: !!scope, items: [], visibleItems: [] });
+    if (scope) await this.fetchPage('', false, scope);
+  },
+
+  async fetchPage(cursor, more, scope) {
+    if (!this.isCurrentList(scope)) return;
     if (more) this.setData({ loadingMore: true });
     const suffix = '/materials?limit=20' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
     try {
       const result = await api.request(suffix, 'GET', {}, undefined, true);
+      if (!this.isCurrentList(scope)) return;
       const items = (result.items || [])
-        .filter(item => item.status === 'published' && item.route_key === READER && item.content_id && Number(item.content_version) > 0)
+        .filter(item => item.status === 'published' && item.route_key === READER && /^[A-Za-z0-9_-]{8,128}$/.test(item.content_id || '') && Number.isSafeInteger(Number(item.content_version)) && Number(item.content_version) > 0)
         .map(item => ({
           ...item,
           title: String(item.title || '未命名素材'),
@@ -116,18 +115,24 @@ Page({
         loaded: true,
       });
       this.applyFilter();
-      items.forEach(item => this.loadCover(item));
+      items.forEach(item => this.loadCover(item, scope));
     } catch (error) {
-      this.setData({ loading: false, loadingMore: false, loaded: true, error: more ? '' : '素材暂未加载，请重试' });
-      throw error;
+      if (!this.isCurrentList(scope)) return;
+      if ([401, 403, 404].includes(Number(error && error.statusCode))) {
+        this.listScope = null;
+        this.openRequest = null;
+        this.setData({ opening: '', items: [], visibleItems: [], cursor: '', hasMore: false, loading: false, loadingMore: false, loaded: true, error: '素材不可访问，请刷新后重试' });
+      } else {
+        this.setData({ loading: false, loadingMore: false, loaded: true, error: more ? '' : '素材暂未加载，请重试' });
+      }
     }
   },
 
-  async loadCover(item) {
+  async loadCover(item, scope) {
     if (!item.cover || !item.cover.url) return;
     try {
       const url = await resolveProtectedMediaURL(api.mediaURL(item.cover.url));
-      if (!url) return;
+      if (!url || !this.isCurrentList(scope)) return;
       const rows = this.data.items.slice();
       const index = rows.findIndex(row => row.content_id === item.content_id && row.content_version === item.content_version);
       if (index < 0) return;
@@ -141,33 +146,48 @@ Page({
 
   loadMore() {
     if (!this.data.hasMore || this.data.loadingMore || this.data.loading) return;
-    this.fetchPage(this.data.cursor, true);
+    this.fetchPage(this.data.cursor, true, this.listScope);
+  },
+
+  onHide() {
+    this.openRequest = null;
+    this.listScope = null;
+    this.setData({ opening: '', items: [], visibleItems: [], cursor: '', hasMore: false, loading: false, loadingMore: false, loaded: false });
+  },
+
+  onUnload() {
+    this.openRequest = null;
+    this.listScope = null;
   },
 
   async openMaterial(event) {
-    const id = String(event.currentTarget.dataset.id || '');
-    const item = this.data.items.find(row => row.content_id === id);
-    if (!item || this.data.opening) return;
+    const { id, version } = event.currentTarget.dataset;
+    const fixedVersion = Number(version);
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(id || '') || !Number.isSafeInteger(fixedVersion) || fixedVersion < 1) return;
+    const item = this.data.items.find(row => row.content_id === id && Number(row.content_version) === fixedVersion &&
+      row.route_key === READER && row.status === 'published');
+    const scope = this.listScope;
+    if (!item || !this.isCurrentList(scope) || this.data.opening) return;
+    const request = this.openRequest = {};
+    const current = () => this.openRequest === request && this.isCurrentList(scope);
     this.setData({ opening: id });
     try {
-      const entry = await api.request('/materials/' + encodeURIComponent(id) + '/versions/' + item.content_version, 'GET', {}, undefined, true);
-      if (entry.route_key !== READER || entry.content_id !== id || Number(entry.content_version) !== Number(item.content_version) || entry.status !== 'published') {
+      const entry = await api.request('/materials/' + encodeURIComponent(id) + '/versions/' + fixedVersion, 'GET', {}, undefined, true);
+      if (!current()) return;
+      if (entry.route_key !== READER || entry.content_id !== id || Number(entry.content_version) !== fixedVersion || entry.status !== 'published') {
         throw new Error('内容入口无效');
       }
       wx.navigateTo({
-        url: '/' + READER + '?content_id=' + encodeURIComponent(id) + '&content_version=' + item.content_version,
-        fail: () => wx.showToast({ title: '打开失败，请重试', icon: 'none' }),
+        url: '/' + READER + '?content_id=' + encodeURIComponent(id) + '&content_version=' + fixedVersion,
+        fail: () => { if (this.isCurrentList(scope)) wx.showToast({ title: '打开失败，请重试', icon: 'none' }); },
       });
     } catch (_) {
-      wx.showToast({ title: '素材不可访问，请刷新后重试', icon: 'none' });
+      if (current()) wx.showToast({ title: '素材不可访问，请刷新后重试', icon: 'none' });
     } finally {
-      this.setData({ opening: '' });
+      if (this.openRequest === request) {
+        this.openRequest = null;
+        this.setData({ opening: '' });
+      }
     }
-  },
-
-  shareHint(event) {
-    const id = String(event.currentTarget.dataset.id || '');
-    if (!id) return;
-    wx.showToast({ title: '请点击右上角转发', icon: 'none' });
   },
 });
