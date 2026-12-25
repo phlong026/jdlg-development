@@ -1366,11 +1366,9 @@ const Templates: React.FC = () => {
         </div>
     );
 
-    return (
-        <>
-            <div className="templates-container">
-                <div className="templates-toolbar section-card">
-                    {isMobile ? null : (
+    const templateToolbar = (
+                <div className={budgetOpen ? 'templates-toolbar' : 'templates-toolbar section-card'}>
+                    {isMobile || budgetOpen ? null : (
                         <div className="templates-toolbar-top">
                             <div className="toolbar-title-block">
                                 <h3>模板检索与内容运营</h3>
@@ -1395,8 +1393,8 @@ const Templates: React.FC = () => {
                                 className="search-input"
                             />
                         </div>
-                        <MobileFold label="筛选与操作" activeCount={(categoryFilter !== 'all' ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0)}>
-                        {isMobile ? templateManageActions : null}
+                        <MobileFold label={budgetOpen ? '筛选' : '筛选与操作'} activeCount={(categoryFilter !== 'all' ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0)}>
+                        {isMobile && !budgetOpen ? templateManageActions : null}
                         <div className="filters">
                             <select
                                 className="filter-select"
@@ -1432,7 +1430,7 @@ const Templates: React.FC = () => {
                     {isMobile ? null : (
                     <div className="templates-toolbar-footer">
                         <div className="toolbar-summary">
-                            {templatesLoaded ? <>本页显示 <strong>{filteredTemplates.length}</strong> / {templates.length} 个；筛选结果共 {templateTotal} 个模板</> : '模板列表尚未成功加载'}
+                            {budgetOpen ? `本页 ${filteredTemplates.length} 套` : templatesLoaded ? <>本页显示 <strong>{filteredTemplates.length}</strong> / {templates.length} 个；筛选结果共 {templateTotal} 个模板</> : '模板列表尚未成功加载'}
                             {searchKeyword ? <span className="summary-tag">本页关键词：{searchKeyword}</span> : null}
                             {categoryFilter !== 'all' ? <span className="summary-tag">分类：{getCategoryLabel(categoryFilter)}</span> : null}
                             {statusFilter !== 'all' ? <span className="summary-tag">状态：{getStatusLabel(statusFilter).label}</span> : null}
@@ -1444,14 +1442,19 @@ const Templates: React.FC = () => {
                     </div>
                     )}
                 </div>
+    );
 
+    return (
+        <>
+            <div className="templates-container">
+                {!budgetOpen && templateToolbar}
                 {budgetOpen && <TemplateBudget
-                    templates={filteredTemplates} pagination={templatePagination}
+                    templates={filteredTemplates} pagination={templatePagination} filters={templateToolbar}
                     loading={loading || !templatesLoaded} listError={templatesError}
                     reloadTemplates={loadTemplates} onClose={() => setBudgetOpen(false)}
                 />}
 
-                {requestedTemplateId !== null && (
+                {!budgetOpen && requestedTemplateId !== null && (
                     <section className="section-card linked-template" aria-label="指定模板定位" aria-live="polite">
                         <h4>指定模板 #{requestedTemplateId}</h4>
                         {(!linkedStateMatchesTarget || linkedTemplateLoading) && <p>正在按 ID 读取模板详情...</p>}
@@ -1466,7 +1469,7 @@ const Templates: React.FC = () => {
                     </section>
                 )}
 
-                {tabConfigSectionOpen && (
+                {!budgetOpen && tabConfigSectionOpen && (
                     <div className="section-card tab-config-management">
                         <h4>模板广场标签配置（小程序与发布页统一读取）</h4>
                         <fieldset className="tab-config-grid" disabled={!tabConfigLoadedRef.current || tabConfigLoading}>
@@ -1580,7 +1583,7 @@ const Templates: React.FC = () => {
                     </div>
                 )}
 
-                {featuredGroupSectionOpen && (
+                {!budgetOpen && featuredGroupSectionOpen && (
                     <div className="section-card featured-group-management">
                         <div className="section-header">
                             <h4>首页精选案例组管理</h4>
@@ -1666,7 +1669,7 @@ const Templates: React.FC = () => {
                     </div>
                 )}
 
-                {categorySectionOpen && (
+                {!budgetOpen && categorySectionOpen && (
                     <div className="category-management section-card">
                         <h4>分类列表</h4>
                         <div className="category-list">

@@ -175,3 +175,35 @@ test('只修改客户可选单价时区分展示价影响与另算我家影响�
   await click('保存草稿'); await click('发布草稿');
   assert.ok(message.includes('1 套关联作品的客户试算'));
 });
+
+test('预算配置只在批量关联显示模板筛选，离开后恢复列表工具', async () => {
+  const h = await page();
+  h.button('预算配置').props.onClick(); h.render();
+  const mounted = h.find(n => typeof n.props?.onClose === 'function' && n.props?.templates);
+  assert.ok(mounted.props.filters);
+  assert.doesNotMatch(textOf(h.render()), /模板检索与内容运营|添加模板|搜索本页/);
+  mounted.props.onClose(); h.render();
+  assert.ok(h.button('添加模板'));
+  const panelState = await panel();
+  panelState.budget.filters = '测试模板筛选';
+  assert.doesNotMatch(panelState.text(), /测试模板筛选/);
+  await panelState.click('批量关联');
+  assert.match(panelState.text(), /测试模板筛选/);
+  await panelState.click('统一调价');
+  assert.doesNotMatch(panelState.text(), /测试模板筛选/);
+});
+
+test('空闲时隐藏重复操作提示和无变化对比，保留试算边界与改价影响', async () => {
+  const { click, text, change, h } = await panel();
+  assert.match(text(), /框架结构.*桩基.*装修.*庭院/);
+  assert.doesNotMatch(text(), /有变化|当前生效配置|仅发布后更新|保存草稿再发布|→|发布影响/);
+  change('地上计价建面', '400');
+  assert.ok(text().includes('未保存'));
+  assert.ok(text().includes('发布影响 · 1 套作品'));
+  assert.ok(text().includes('→'));
+  assert.equal(h.button('发布草稿').props.disabled, true);
+  await click('统一调价');
+  assert.ok(h.nodes().some(n => n.type === 'details' && textOf(n).includes('94.5%') && !n.props.open));
+  change('标准型单价', '725');
+  assert.match(text(), /1 套.*试算.*图册/);
+});

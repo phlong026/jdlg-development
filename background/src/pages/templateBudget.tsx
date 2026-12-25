@@ -9,6 +9,7 @@ type TemplateRow = { id: string; name: string; status: string; publishScope?: st
 interface Props {
     templates: TemplateRow[];
     pagination: React.ReactNode;
+    filters: React.ReactNode;
     loading: boolean;
     listError: string;
     reloadTemplates: () => void;
@@ -89,7 +90,7 @@ function impacts(previous: BudgetConfig, next: BudgetConfig) {
     return Array.from(ids).filter(id => before.get(previous.bindings[id]) !== after.get(next.bindings[id]));
 }
 
-const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listError, reloadTemplates, onClose }) => {
+const TemplateBudget: React.FC<Props> = ({ templates, pagination, filters, loading, listError, reloadTemplates, onClose }) => {
     const [tab, setTab] = useState<typeof tabs[number]>('预算母版');
     const [record, setRecord] = useState<BudgetSnapshot | null>(null);
     const [local, setLocal] = useState<BudgetConfig | null>(null);
@@ -147,7 +148,7 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
     const master = local.masters.find(m => m.id === masterId);
     const affected = impacts(record.published, local);
     const ratesChanged = Object.keys(defaults).some(key => (local.rates[key] ?? defaults[key]) !== (record.published.rates[key] ?? defaults[key]));
-    const rateNotice = ratesChanged ? `统一调价将用于 ${Object.keys(local.bindings).length} 套关联作品的客户试算，图册精装交付价不随单价变化。` : '';
+    const rateNotice = ratesChanged ? `调价影响 ${Object.keys(local.bindings).length} 套关联作品的客户试算，图册价不变。` : '';
     const bound = Object.keys(local.bindings).filter(id => local.bindings[id] === masterId);
     const bindingPages = Math.ceil(bound.length / bindingPageSize);
     const currentPage = Math.min(bindingPage, bindingPages);
@@ -196,7 +197,7 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
         setMasterId(id);
     }
     function removeMaster() {
-        if (bound.length || !window.confirm('确定从当前配置移除这份未关联的母版吗？')) return;
+        if (bound.length || !window.confirm('删除这份母版？')) return;
         const masters = local!.masters.filter(m => m.id !== masterId);
         patch({ masters }); setMasterId(masters[0]?.id || '');
     }
@@ -204,26 +205,26 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
         const bindings = { ...local!.bindings };
         if (target && (multiCatalog || !master || unavailable)) return;
         const replacing = ids.filter(id => bindings[id] && bindings[id] !== target);
-        if (replacing.length && !window.confirm(`将${target ? '更换' : '撤销'} ${replacing.length} 套模板的母版关联。保存并发布后生效，确定继续吗？`)) return;
+        if (replacing.length && !window.confirm(`确认${target ? '更换' : '撤销'} ${replacing.length} 套模板的关联？发布后生效。`)) return;
         for (const id of ids) {
             if (target) bindings[id] = target;
             else delete bindings[id];
         }
         patch({ bindings }); setChecked([]);
-        setNotice(`已在本地${target ? '关联' : '撤销关联'} ${ids.length} 套作品，保存草稿后可发布。`);
+        setNotice(`已${target ? '关联' : '撤销关联'} ${ids.length} 套，待保存。`);
     }
     async function write(command: BudgetCommand) {
         if (blocked || writing.current || !alive.current) return;
         if (command.action === 'publish' && (dirty || !record!.draft || problem ||
-            !window.confirm(`将发布已保存草稿，${affected.length} 套作品的默认配置有变化。${rateNotice}请确认面积、价格口径和单价已经复核，确定发布吗？`))) return;
-        if (command.action === 'rollback' && (dirty || !window.confirm(`以 v${command.version} 的配置发布新版本。当前草稿会清空，既有咨询记录保留。确定回退吗？`))) return;
+            !window.confirm(`发布后将更新 ${affected.length} 套作品的默认配置。${rateNotice}历史咨询保留原价。确认发布？`))) return;
+        if (command.action === 'rollback' && (dirty || !window.confirm(`按 v${command.version} 重新发布并清空草稿？历史咨询保留原价。`))) return;
         writing.current = true;
         setBusy(true); setError(''); setNotice('');
         try {
             const next = await updateBudgetConfig(command);
             if (!alive.current) return;
             load(next);
-            setNotice(command.action === 'save' ? '草稿已保存，广场展示未改变。' : `已发布 v${next.published_version}，历史咨询保留原价格。`);
+            setNotice(command.action === 'save' ? '广场价格未变。' : '广场已更新，历史咨询保留原价。');
         } catch (e: any) {
             if (!alive.current) return;
             const uncertain = !e.status || e.status === 409 || e.status >= 500;
@@ -255,8 +256,8 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
 
     return <section className="section-card template-budget" aria-label="预算配置">
         <div className="budget-bar">
-            <h4>模板广场预算配置</h4>
-            <span>{record.published_version ? `已发布 v${record.published_version}` : '尚未发布'} · {dirty ? '有未保存的修改' : record.draft ? '草稿已保存' : '当前生效配置'}</span>
+            <h4>预算配置</h4>
+            <span>{record.published_version ? `已发布 v${record.published_version}` : '尚未发布'}{dirty ? ' · 未保存' : record.draft ? ' · 草稿已保存' : ''}</span>
             <button className="btn-secondary" disabled={busy} onClick={() => { if (discard()) onClose(); }}>返回模板列表</button>
         </div>
         <div className="budget-nav">
@@ -266,14 +267,14 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
             {(tab === '预算母版' || tab === '批量关联') && <div className="budget-choose">
                 <label>当前母版
                     <select aria-label="当前母版" value={masterId} onChange={e => { setMasterId(e.target.value); setBindingPage(1); }} disabled={!master}>
-                        {!master && <option value="">请先新建母版</option>}
+                        {!master && <option value="">暂无母版</option>}
                         {local.masters.map((m, i) => <option value={m.id} key={m.id}>{i + 1}. {m.name || '未命名'}{catalog(m) ? ' · 图册' : ''}</option>)}
                     </select>
                 </label>
                 {tab === '预算母版' && <button className="btn-secondary" disabled={local.masters.length >= 500} onClick={addMaster}>新建母版</button>}
                 {master && <span>关联 {bound.length} 套</span>}
             </div>}
-            {tab === '预算母版' && (!master ? <p>新建母版并核对试算参数，再到「批量关联」选择已发布的模板。</p> : <>
+            {tab === '预算母版' && master && <>
                 <div className="budget-fields">
                     <label>母版名称<input aria-label="母版名称" maxLength={80} value={master.name} onChange={e => updateMaster({ name: e.target.value })} /></label>
                     <label>价格口径<select aria-label="价格口径" value={catalog(master) ? 'catalog' : 'estimate'} onChange={e => updateMaster({ catalogPrice: e.target.value === 'catalog' ? 0 : undefined })}>
@@ -281,7 +282,7 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
                     </select></label>
                     {catalog(master) && numeric('图册精装交付价', master.catalogPrice || undefined, v => updateMaster({ catalogPrice: Number(v) }), '元', '按原图册录入')}
                 </div>
-                <p>{catalog(master) ? '请核对原图册的交付范围与时效。下方参数仅供另算我家，不改变图册价。' : '结构与基础固定为框架结构和桩基础。桩基待核，装修和庭院未计入。'}</p>
+                <p>{catalog(master) ? '核对图册范围和有效期。下方参数仅用于客户试算。' : '框架结构 · 桩基待核 · 不含装修和庭院'}</p>
                 <div className="budget-fields">
                     {numeric('建筑占地', master.footprintArea || undefined, v => updateMaster({ footprintArea: Number(v) }), '㎡')}
                     {numeric('地上计价建面', master.buildingArea || undefined, v => updateMaster({ buildingArea: Number(v) }), '㎡')}
@@ -296,7 +297,7 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
                     <strong>{catalog(master) ? '图册精装交付价' : '主要工程试算'}　{problem ? '待核对' : currency(amount(master, local.rates))}</strong>
                     <button className="btn-secondary" onClick={removeMaster} disabled={!!bound.length} title={bound.length ? '请先撤销关联' : ''}>删除母版</button>
                 </div>
-                {bound.length > 0 && <details><summary>查看和撤销已关联的模板</summary>
+                {bound.length > 0 && <details><summary>已关联模板</summary>
                     <div className="budget-ids">{bound.slice((currentPage - 1) * bindingPageSize, currentPage * bindingPageSize).map(id =>
                         <button key={id} onClick={() => associate([id])}>撤销 #{id}</button>
                     )}</div>
@@ -306,11 +307,12 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
                         <button className="btn-secondary" disabled={currentPage >= bindingPages} onClick={() => setBindingPage(currentPage + 1)}>下一页关联</button>
                     </nav>}
                 </details>}
-            </>)}
+            </>}
             {tab === '批量关联' && <>
+                {filters}
                 <div className="budget-choose">
-                    <label>按编号跨页查找
-                        <input aria-label="模板编号" inputMode="numeric" placeholder="请输入模板编号" disabled={searching}
+                    <label>模板编号
+                        <input aria-label="模板编号" inputMode="numeric" placeholder="跨页查找" disabled={searching}
                             value={lookupId} onChange={e => { setLookupId(e.target.value); setLookupError(''); setFound(null); }} />
                     </label>
                     <button className="btn-secondary" onClick={findTemplate} disabled={searching || !lookupId.trim()}>{searching ? '查找中…' : '查找作品'}</button>
@@ -326,9 +328,9 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
                     <button className="btn-secondary" disabled={unavailable || !checked.some(id => local.bindings[id])}
                         onClick={() => associate(checked.filter(id => local.bindings[id]))}>撤销关联</button>
                 </div>
-                <p>已选 {checked.length} 套，跨页保留。沿用上方模板筛选，仅已发布到广场的作品可关联。</p>
-                {checked.length > 0 && <details><summary>核对所选模板编号</summary><p>{checked.map(id => '#' + id).join('、')}</p></details>}
-                {multiCatalog && <p role="alert">图册母版只能关联一套作品，请先撤销已有绑定或缩小选择范围。</p>}
+                <p>已选 {checked.length} 套（跨页保留）</p>
+                {checked.length > 0 && <details><summary>所选编号</summary><p>{checked.map(id => '#' + id).join('、')}</p></details>}
+                {multiCatalog && <p role="alert">图册母版只能关联一套，请减少选择或先解绑。</p>}
                 {listError ? <p role="alert">{listError} <button className="btn-secondary" onClick={reloadTemplates}>重新加载模板</button></p> :
                     loading ? <p>正在读取模板…</p> :
                     !templates.length ? <p>本页没有匹配的模板，请调整筛选或翻页。</p> :
@@ -336,7 +338,7 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
                 {pagination}
             </>}
             {tab === '统一调价' && <>
-                <p>单位为元/㎡，留空沿用默认单价。修改后同步试算各母版的主要工程，不改动图册交付价。</p>
+                <p>{ratesChanged ? '留空用默认价。' : '留空用默认价，图册价不变。'}</p>
                 {Object.entries(rateGroups).map(([name, rates]) => <div className="budget-rates" key={name}>
                     <b>{name}</b>
                     <div className="budget-fields">{Object.entries(rates).map(([key, fallback]) =>
@@ -347,10 +349,13 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
                         }, '元/㎡', '默认 ' + Number(fallback.toFixed(2)))
                     )}</div>
                 </div>)}
-                <p>固定框架结构 735 元/㎡，水电等 100 元/㎡。地上建面不含地下室，门窗面积按地上建面的 25% 试算。各项取整后按 94.5% 计价。</p>
+                <details>
+                    <summary>固定单价和计算规则</summary>
+                    <p>框架结构 735 元/㎡，水电等 100 元/㎡。地下室另计，门窗按地上建面的 25% 估算。各项取整后按 94.5% 计价。</p>
+                </details>
             </>}
             {tab === '版本记录' && <>
-                <p>回退会以所选配置发布新版本，并清空当前草稿。请先核实版本与模板状态。</p>
+                {record.history.some(item => item.version !== record.published_version) && <p>回退将重新发布并清空草稿。</p>}
                 {record.history.length === 0 && <p>暂时没有版本记录。</p>}
                 {record.history.map(item => <div className="budget-bar" key={item.version}>
                     <b>v{item.version}</b><span>{new Date(item.created_at).toLocaleString('zh-CN')}</span>
@@ -361,7 +366,7 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
         </fieldset>
         <div className="budget-summary">
             <div className="budget-bar">
-                <b>发布影响 · {affected.length} 套作品的默认配置有变化</b>
+                <b>{(dirty || record.draft) && <>发布影响 · {affected.length} 套作品的默认配置</>}</b>
                 <div className="budget-actions">
                     <button className="btn-secondary" disabled={busy} onClick={refresh}>重新加载</button>
                     <button className="btn-secondary" disabled={blocked || !dirty || !!problem} onClick={() => write({ action: 'save', revision: record.revision, config: local })}>保存草稿</button>
@@ -371,15 +376,15 @@ const TemplateBudget: React.FC<Props> = ({ templates, pagination, loading, listE
             {rateNotice && <p>{rateNotice}</p>}
             {problem && <p role="alert">{problem}</p>}
             {error && <p role="alert">{error}</p>}
-            <p role="status">{busy ? '正在处理，请稍候…' : notice || (dirty ? '当前修改尚未保存，需先保存草稿再发布。' : '仅发布后更新广场价格，历史咨询单保留原价。')}</p>
-            {!problem && <details open={tab === '统一调价'}>
-                <summary>查看母版金额与受影响的模板</summary>
+            {(busy || notice) && <p role="status">{busy ? '处理中…' : notice}</p>}
+            {!problem && (dirty || record.draft || tab === '统一调价') && local.masters.length > 0 && <details open={tab === '统一调价'}>
+                <summary>{affected.length ? '母版价格与涉及模板' : '母版价格'}</summary>
                 {local.masters.map(m => {
                     const old = record.published.masters.find(item => item.id === m.id);
                     return <div key={m.id} className="budget-bar">
                         <span>{m.name} · {catalog(m) ? '图册价' : '参考价'}</span>
                         <span>{old && catalog(old) !== catalog(m) && (catalog(old) ? '原图册价 ' : '原参考价 ')}
-                            {old ? currency(amount(old, record.published.rates)) : '新增'} → <b>{currency(amount(m, local.rates))}</b></span>
+                            {(dirty || record.draft) && <>{old ? currency(amount(old, record.published.rates)) : '新增'} → </>}<b>{currency(amount(m, local.rates))}</b></span>
                     </div>;
                 })}
                 {affected.length > 0 && <p>涉及模板 {affected.map(id => '#' + id).join('、')}</p>}
