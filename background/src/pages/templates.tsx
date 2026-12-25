@@ -31,6 +31,7 @@ import {
 } from '../api/templates';
 import { useLocation } from 'react-router-dom';
 import './templates.scss';
+import TemplateBudget from './templateBudget';
 import MobileFold from '../component/MobileFold';
 import { useIsMobile } from '../component/useIsMobile';
 
@@ -161,6 +162,7 @@ const Templates: React.FC = () => {
     const templateQueryRef = useRef({ page: templatePage, category: categoryFilter, status: statusFilter });
     templateQueryRef.current = { page: templatePage, category: categoryFilter, status: statusFilter };
     const lastTemplateQueryRef = useRef('');
+    const [budgetOpen, setBudgetOpen] = useState(false);
     const [showAddModal, setShowAddModal] = useState(false);
     const [showEditModal, setShowEditModal] = useState(false);
     const [showCategoryModal, setShowCategoryModal] = useState(false);
@@ -1327,8 +1329,17 @@ const Templates: React.FC = () => {
         return handleEdit(visibleLinkedTemplate, requestedTemplateId);
     };
 
+    const templatePagination = (
+        <nav className="template-pagination" aria-label="模板分页">
+            <button className="btn-secondary" disabled={loading || templatePage <= 1} onClick={() => setTemplatePage(page => Math.max(1, page - 1))}>上一页模板</button>
+            <span>第 {templatePage} / {templatesLoaded ? Math.max(1, Math.ceil(templateTotal / templatePageSize)) : '—'} 页，每页 {templatePageSize} 条</span>
+            <button className="btn-secondary" disabled={loading || !templatesLoaded || templatePage * templatePageSize >= templateTotal} onClick={() => setTemplatePage(page => page + 1)}>下一页模板</button>
+        </nav>
+    );
+
     const templateManageActions = (
         <div className="toolbar-actions management-actions">
+            <button className="btn-secondary" onClick={() => setBudgetOpen(true)} aria-expanded={budgetOpen} disabled={budgetOpen}>预算配置</button>
             <button className="btn-secondary" onClick={toggleFeaturedSection}>
                 精选案例组管理
             </button>
@@ -1433,6 +1444,12 @@ const Templates: React.FC = () => {
                     </div>
                     )}
                 </div>
+
+                {budgetOpen && <TemplateBudget
+                    templates={filteredTemplates} pagination={templatePagination}
+                    loading={loading || !templatesLoaded} listError={templatesError}
+                    reloadTemplates={loadTemplates} onClose={() => setBudgetOpen(false)}
+                />}
 
                 {requestedTemplateId !== null && (
                     <section className="section-card linked-template" aria-label="指定模板定位" aria-live="polite">
@@ -1688,6 +1705,7 @@ const Templates: React.FC = () => {
                     </div>
                 )}
 
+                {!budgetOpen && <>
                 <div className="templates-stats">
                     <div className="stat-item">
                         <span className="stat-label">筛选结果总数</span>
@@ -1784,11 +1802,8 @@ const Templates: React.FC = () => {
                     </div>
                 )}
 
-                <nav className="template-pagination" aria-label="模板分页">
-                    <button className="btn-secondary" disabled={loading || templatePage <= 1} onClick={() => setTemplatePage(page => Math.max(1, page - 1))}>上一页模板</button>
-                    <span>第 {templatePage} / {templatesLoaded ? Math.max(1, Math.ceil(templateTotal / templatePageSize)) : '—'} 页，每页 {templatePageSize} 条</span>
-                    <button className="btn-secondary" disabled={loading || !templatesLoaded || templatePage * templatePageSize >= templateTotal} onClick={() => setTemplatePage(page => page + 1)}>下一页模板</button>
-                </nav>
+                {templatePagination}
+                </>}
 
                 {/* 新增模板弹窗 */}
                 {showAddModal && (

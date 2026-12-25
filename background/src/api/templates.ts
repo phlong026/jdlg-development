@@ -1,4 +1,4 @@
-import { get, post, put, patch, del } from '../utils/request';
+import { get, post, put, patch, del, request } from '../utils/request';
 import { API_ENDPOINTS } from '../config/api';
 
 // 模板分类
@@ -111,8 +111,8 @@ export const getTemplateList = async (params?: TemplateListParams) => {
 };
 
 // 获取模板详情
-export const getTemplateDetail = async (id: string) => {
-    const res = await get<TemplateItem>(API_ENDPOINTS.TEMPLATES.DETAIL(id));
+export const getTemplateDetail = async (id: string, signal?: AbortSignal) => {
+    const res = await request<TemplateItem>(API_ENDPOINTS.TEMPLATES.DETAIL(id), { method: 'GET', signal });
     return res.data!;
 };
 
@@ -260,3 +260,45 @@ export const updateFeaturedCaseGroup = async (id: string, data: FeaturedCaseGrou
 export const deleteFeaturedCaseGroup = async (id: string) => {
     await del(API_ENDPOINTS.TEMPLATES.FEATURED_GROUPS.DELETE(id));
 };
+
+// 造价以元计，独立于解锁模板所需的灵石。
+export interface BudgetMaster {
+    id: string;
+    name: string;
+    footprintArea: number;
+    buildingArea: number;
+    floorCount: number;
+    basementType: string;
+    roofType: string;
+    facadeStyle: string;
+    windowStandard: string;
+    catalogPrice?: number;
+}
+
+export interface BudgetConfig {
+    masters: BudgetMaster[];
+    bindings: Record<string, string>;
+    rates: Record<string, number>;
+}
+
+export interface BudgetSnapshot {
+    revision: number;
+    published_version: number;
+    draft: BudgetConfig | null;
+    published: BudgetConfig;
+    history: { version: number; created_at: string }[];
+}
+
+export type BudgetCommand = { revision: number } & (
+    { action: 'save'; config: BudgetConfig } |
+    { action: 'publish' } |
+    { action: 'rollback'; version: number }
+);
+
+export const getBudgetConfig = async () => (await request<BudgetSnapshot>(API_ENDPOINTS.TEMPLATES.BUDGET_CONFIG, {
+    method: 'GET', signal: AbortSignal.timeout(15000),
+})).data!;
+
+export const updateBudgetConfig = async (command: BudgetCommand) => (await request<BudgetSnapshot>(API_ENDPOINTS.TEMPLATES.BUDGET_CONFIG, {
+    method: 'PUT', body: JSON.stringify(command), signal: AbortSignal.timeout(20000),
+})).data!;
