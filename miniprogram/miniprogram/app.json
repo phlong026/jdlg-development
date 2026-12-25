@@ -343,7 +343,8 @@
     {
       "root": "pages/aicost",
       "pages": [
-        "aicost"
+        "aicost",
+        "reference"
       ]
     },
     {

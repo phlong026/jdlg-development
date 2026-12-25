@@ -22,6 +22,7 @@ function loadCostPage() {
     exports: {},
     Page(value) { definition = value; },
     require(name) {
+      if (name === '../../utils/buildingEstimate') return require('../miniprogram/utils/buildingEstimate');
       if (name.endsWith('costRegions')) return require(path.join(root, 'utils/costRegions.js'));
       if (name.endsWith('asset')) return { resolveAssetPath: value => value };
       if (name.endsWith('cloudImage')) return { prepareCloudImage: async () => '' };

@@ -646,3 +646,87 @@ page {
   color: #9d7047;
   text-decoration: underline;
 }
+
+.consult-page {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: linear-gradient(#e6daca, #f6f0e7 46%);
+  color: #523928;
+  font-size: 28rpx;
+  line-height: 1.55;
+}
+.consult-scroll { flex: 1; min-height: 0; }
+.consult-section {
+  margin: 20rpx 28rpx;
+  border-radius: 24rpx;
+  padding: 24rpx;
+  background: #fffdf9;
+}
+.consult-image {
+  display: block;
+  width: 100%;
+  height: 306rpx;
+  border-radius: 14rpx;
+  background: #f0eae1;
+  margin-bottom: 20rpx;
+}
+.consult-title { display: block; font-size: 30rpx; font-weight: 600; }
+.consult-note { display: block; font-size: 24rpx; color: #765f4e; margin-top: 7rpx; }
+.consult-row { display: flex; justify-content: space-between; align-items: center; gap: 12rpx; }
+.consult-row .consult-toggle {
+  flex: none;
+  width: auto;
+  margin: 0;
+  padding: 8rpx 20rpx;
+  line-height: 48rpx;
+  font-size: 25rpx;
+  color: #784626;
+  background: #f5ece2;
+  border-radius: 40rpx;
+  &::after { border: none; }
+}
+.consult-amount { display: block; font-size: 38rpx; font-weight: 650; color: #ba451f; }
+.consult-terms { display: block; margin-top: 12rpx; font-size: 26rpx; }
+.consult-question {
+  box-sizing: border-box;
+  margin-top: 16rpx;
+  padding: 18rpx;
+  width: 100%;
+  height: 174rpx;
+  font-size: 28rpx;
+  border-radius: 12rpx;
+  background: #f7f2eb;
+}
+.consult-footer {
+  padding: 14rpx 30rpx calc(20rpx + env(safe-area-inset-bottom));
+  background: #fffdf9;
+  border-top: 1rpx solid #eadfce;
+}
+.consult-page .consult-submit {
+  width: 100%;
+  margin-top: 16rpx;
+  border-radius: 44rpx;
+  background: #69472f;
+  color: #fffaf2;
+  font-size: 30rpx;
+  line-height: 88rpx;
+  &::after { border: none; }
+}
+
+.designer-search {
+  flex: 1;
+  min-width: 0;
+  height: 76rpx;
+  background: #f7f2eb;
+  border-radius: 14rpx;
+  padding: 0 18rpx;
+}
+.designer-choice {
+  margin-top: 20rpx;
+  padding-top: 20rpx;
+  border-top: 1rpx solid #eadfce;
+}
+.designer-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.designer-choice .consult-toggle[disabled] { color: #998e81; }

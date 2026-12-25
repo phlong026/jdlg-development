@@ -41,6 +41,18 @@
         <view class="status-badge {{isFree || unlocked ? 'active' : 'locked'}}" wx:if="{{!isExhibitionTemplate}}">
           <text>{{statusBadgeText}}</text>
         </view>
+        <text wx:if="{{isExhibitionTemplate && contentReady}}" class="template-id">#{{templateId}}</text>
+      </view>
+      <view wx:if="{{contentReady && publicShareImages.length}}" class="template-consult-row">
+        <view wx:if="{{budget}}" class="detail-budget" bindtap="onBudgetTap" aria-role="button" aria-label="查看{{budget.label}}{{budget.amount}}万明细">
+          <view class="detail-budget-price"><text class="detail-budget-number">{{budget.amount}}</text>万<text class="detail-budget-label">{{budget.label}} ›</text></view>
+          <text class="detail-budget-caption">{{budget.hint}}</text>
+        </view>
+        <text wx:else class="detail-budget-caption">带当前效果图问方案</text>
+        <button class="template-consult" bindtap="onTemplateConsult">
+          <text>咨询设计师</text>
+          <text class="template-consult-hint" wx:if="{{budget}}">带图问方案 ›</text>
+        </button>
       </view>
       <view class="template-desc-block">
         <text wx:if="{{templateDesc || (noteContent && noteContent !== '没有描述')}}" class="template-desc" selectable>{{templateDesc || noteContent}}</text>

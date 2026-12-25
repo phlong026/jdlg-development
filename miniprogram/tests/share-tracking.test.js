@@ -32,7 +32,7 @@ test('revoking consent clears persisted pending analytics',async()=>{const t=set
 test('server rejected records do not retry indefinitely',async()=>{const t=setup({send:async body=>({results:body.events.map(e=>({event_id:e.event_id,status:'rejected',reason:'deleted'}))})});await mount(t);await t.sdk.flush();assert.equal(t.events().length,0);assert.ok(t.sdk.diagnostics().dropped.rejected>0);});
 test('segment sequence is ordered and idempotency identifiers unique',async()=>{const t=setup();await mount(t);for(let i=0;i<3;i++){t.advance(10000);t.sdk.tick();}const e=types(t,'visible_segment');assert.deepEqual(e.map(x=>x.seq),[1,2,3]);assert.equal(new Set(e.map(x=>x.segment_id)).size,1);assert.equal(new Set(t.events().map(x=>x.event_id)).size,t.events().length);});
 test('public readiness rejects error/default/loading-only states',()=>{assert.equal(routes.ready('pages/inspirationdetail/inspirationdetail',{loading:false,detail:null},true),false);assert.equal(routes.ready('pages/utilitytools/utilitytools',{loading:false,tools:[]},true),false);assert.equal(routes.ready('pages/inspirationdetail/inspirationdetail',{loading:false,detail:{id:1}},true),true);assert.equal(routes.ready('pages/login/login',{},true),false);assert.equal(routes.ready('pages/contentreader/contentreader',{contentReady:true,error:'revoked'},true),false);});
-test('all reviewed routes including public snapshots have explicit route policy',()=>{const app=require('../miniprogram/app.json');const all=app.pages.concat(...app.subPackages.map(p=>p.pages.map(x=>p.root+'/'+x)));assert.equal(all.length,88);all.forEach(route=>assert.ok(routes.ROUTES[route],route));});
+test('all reviewed routes including public snapshots have explicit route policy',()=>{const app=require('../miniprogram/app.json');const all=app.pages.concat(...app.subPackages.map(p=>p.pages.map(x=>p.root+'/'+x)));assert.equal(all.length,89);all.forEach(route=>assert.ok(routes.ROUTES[route],route));});
 test('original share query and image/title remain untouched by token utility',()=>{assert.equal(appendToken('/pages/x?prompt=a%26b&x=1','opaque'),'/pages/x?prompt=a%26b&x=1&st=opaque');assert.equal(appendToken('/pages/x?st=old&x=1','new'),'/pages/x?x=1&st=new');assert.deepEqual(splitPath('/pages/x?id=12&prompt=secret',''),{route:'pages/x',query:{id:'12',prompt:'secret'}});assert.equal(routes.binding('pages/aitooldetail/aitooldetail',{id:'12',prompt:'secret'}).id.startsWith('legacy:'),true);});
 test('share callback is invoked once and unchanged when SDK disabled',()=>{let called=0;const value={title:'original',path:'/pages/index/index?business=1',imageUrl:'cover'};const page=wrapPage({onShareAppMessage(){called++;return value;}});assert.equal(page.onShareAppMessage(),value);assert.equal(called,1);});
 function video(){let time=0,events=[];const v=createVideoTracker({mono:()=>time,emit:(type,event)=>events.push({type,...event})},'media','player');return{v,events,advance:n=>time+=n};}
@@ -111,8 +111,13 @@ for(const [name,method] of [['utilitytools','loadTools'],['distribution','loadDe
 test('template successful first-page cache is ready and uses real displayCards field',async()=>{
  const t=publicPageRuntime('template'),p=t.page;p.getCurrentMainTab=()=>({value:'scene',label:'场景'});p.getCurrentSubTab=()=>undefined;p.getCurrentThirdTab=()=>undefined;
  p.syncWaterfallCards=cards=>p.setData({displayCards:cards});p.warmLeadingCards=()=>{};
- p.templateFirstPageCache['scene::::::']={cards:[{id:17}],nextPage:2,hasMore:false};await p.loadTemplates(true);
+ p.templateFirstPageCache['scene::::::']={cards:[{id:17}],nextPage:2,hasMore:false,expires:Date.now()+30000};await p.loadTemplates(true);
  assert.equal(t.requests.length,0);assert.equal(p.data.displayCards[0].id,17);assert.equal(routes.ready(p.route,p.data,true),true);
+ p.templateFirstPageCache['scene::::::'].expires=Date.now()-1000;
+ const refresh=p.loadTemplates(true);
+ assert.equal(t.requests.length,1,'过期的价格卡片需要重新获取');
+ t.respond({list:[],total:0});await refresh;
+ assert.equal(p.data.displayCards.length,0);
 });
 test('designer public homepage needs a successful real profile; self-management and failed loads stay private',async()=>{
  const t=publicPageRuntime('designerhome'),p=t.page;p.data.userId=12;

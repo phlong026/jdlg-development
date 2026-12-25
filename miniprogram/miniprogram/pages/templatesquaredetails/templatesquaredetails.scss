@@ -807,3 +807,36 @@ page {
 .template-engagement-like.is-active {
   color: #8c432b;
 }
+
+.template-id { padding-top: 10rpx; font-size: 24rpx; color: #906344; }
+.template-consult-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-top: 18rpx;
+  padding: 16rpx 24rpx;
+  border: 1rpx solid #ecd1b1;
+  border-radius: 22rpx;
+  background: #f8ead8;
+}
+.detail-budget { flex: 1; min-width: 0; }
+.detail-budget-price { color: #ba451f; font-size: 26rpx; font-weight: 600; }
+.detail-budget-number { font-size: 44rpx; margin-right: 4rpx; line-height: 1.15; }
+.detail-budget-label { margin-left: 12rpx; font-weight: 500; font-size: 24rpx; }
+.detail-budget-caption { display: block; color: #705d4c; font-size: 23rpx; margin-top: 5rpx; }
+.template-consult-row .template-consult {
+  flex-shrink: 0;
+  width: auto;
+  margin: 0;
+  padding: 6rpx 12rpx 6rpx 45rpx;
+  border-left: 1rpx solid #dfbf9a;
+  border-radius: 0;
+  background: transparent;
+  color: #754321;
+  font-size: 29rpx;
+  line-height: 1.4;
+  &::after { border: 0; }
+  &:active { color: #ba451f; }
+  .template-consult-hint { display: block; font-size: 22rpx; font-weight: 400; margin-top: 4rpx; }
+}

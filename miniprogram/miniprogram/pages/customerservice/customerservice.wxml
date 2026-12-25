@@ -4,6 +4,82 @@
   <text>账号已切换，请重新进入咨询。</text>
   <button bindtap="reopenConsultation">重新进入咨询</button>
 </view>
+<view wx:elif="{{source === 'template_budget'}}" class="consult-page">
+  <navigation-bar title="{{designerPicker ? '选择意向设计师' : '咨询设计师'}}" background="#e6daca" style="flex-shrink:0" />
+  <scroll-view wx:if="{{designerPicker}}" scroll-y class="consult-scroll">
+    <view class="consult-section">
+      <view class="consult-row">
+        <input class="designer-search" value="{{designerKeyword}}" maxlength="40" placeholder="输入姓名或擅长风格" confirm-type="search" bindinput="onDesignerKeyword" bindconfirm="searchPreferredDesigner" />
+        <button class="consult-toggle" disabled="{{designerLoading}}" bindtap="searchPreferredDesigner">搜索</button>
+      </view>
+      <view class="consult-row designer-choice">
+        <text>由平台安排设计师</text>
+        <button class="consult-toggle" data-id="0" bindtap="choosePreferredDesigner">选择</button>
+      </view>
+      <view class="consult-note" wx:if="{{designerLoading}}">正在读取设计师名录…</view>
+      <view class="consult-note" wx:elif="{{designerError}}">{{designerError}}</view>
+      <view class="consult-note" wx:elif="{{!designerList.length}}">没有找到匹配的设计师，可以换个关键词。</view>
+      <view class="consult-row designer-choice" wx:for="{{designerList}}" wx:key="id">
+        <view class="designer-name" data-id="{{item.id}}" bindtap="viewPreferredDesigner" aria-role="button">
+          <text class="consult-title">{{item.name}} ›</text>
+          <text class="consult-note">{{item.title || '查看设计师主页'}}</text>
+        </view>
+        <button class="consult-toggle" data-id="{{item.id}}" bindtap="choosePreferredDesigner">{{preferredDesigner.id === item.id ? '已选择' : '选择'}}</button>
+      </view>
+      <view class="consult-row designer-choice" wx:if="{{!designerError && !designerLoading && (designerPage > 1 || designerHasMore)}}">
+        <button class="consult-toggle" disabled="{{designerPage === 1}}" data-delta="-1" bindtap="changeDesignerPage">上一页</button>
+        <text>第 {{designerPage}} 页</text>
+        <button class="consult-toggle" disabled="{{!designerHasMore}}" data-delta="1" bindtap="changeDesignerPage">下一页</button>
+      </view>
+    </view>
+  </scroll-view>
+  <scroll-view wx:else scroll-y class="consult-scroll">
+    <view wx:if="{{!templatePreview}}" class="consult-section">
+      <text>{{templateExpired ? '效果图已失效，请返回后重新选择。' : '正在读取效果图…'}}</text>
+      <button wx:if="{{templateExpired}}" class="consult-submit" bindtap="returnToTemplate">返回选图</button>
+    </view>
+    <block wx:else>
+      <view class="consult-section">
+        <image src="{{templatePreview.image}}" mode="aspectFit" class="consult-image" />
+        <text class="consult-title">{{templatePreview.title}}</text>
+        <text class="consult-note">模板 #{{templatePreview.templateId}} · 第 {{templatePreview.number}} 张公开效果图</text>
+      </view>
+      <view class="consult-section" wx:if="{{templatePreview.version && (!templateReceipt || includeBudget)}}">
+        <view class="consult-row">
+          <text class="consult-title">{{includeBudget ? (templatePreview.adjusted ? '随图附上我的预算' : '随图附上参考预算') : '仅发送效果图和问题'}}</text>
+          <button wx:if="{{!templateReceipt}}" disabled="{{templatePending}}" class="consult-toggle" bindtap="toggleTemplateBudget">{{includeBudget ? '移除预算' : '附上预算'}}</button>
+        </view>
+        <block wx:if="{{includeBudget}}">
+          <text class="consult-amount">{{templatePreview.amount}}</text>
+          <text class="consult-terms">{{templatePreview.summary}}</text>
+          <text class="consult-note">主要工程试算 · V{{templatePreview.version}} · 框架结构，桩基待核，装修与庭院另计。</text>
+        </block>
+      </view>
+      <view class="consult-section consult-row">
+        <view class="designer-name">
+          <text class="consult-title">{{preferredDesigner ? preferredDesigner.name : '由平台安排设计师'}}</text>
+          <text class="consult-note" wx:if="{{preferredDesigner}}">意向设计师 · 以平台协调结果为准</text>
+        </view>
+        <button wx:if="{{!templateReceipt}}" class="consult-toggle" disabled="{{templatePending}}" bindtap="openDesignerPicker">{{preferredDesigner ? '更换' : '选设计师'}}</button>
+      </view>
+      <view class="consult-section">
+        <text class="consult-title">{{templateReceipt ? '已发送的问题' : '想请设计师帮你看什么？'}}</text>
+        <text wx:if="{{templateReceipt}}" class="consult-terms">{{inputText}}</text>
+        <textarea wx:else class="consult-question" value="{{inputText}}" maxlength="300" disabled="{{templatePending}}" bindinput="onInput" placeholder="例如，我家面宽 12 米，可以改成两层吗？" />
+      </view>
+    </block>
+  </scroll-view>
+  <view wx:if="{{designerPicker}}" class="consult-footer">
+    <button class="consult-submit" bindtap="closeDesignerPicker">返回咨询，不更改选择</button>
+  </view>
+  <view wx:elif="{{templatePreview}}" class="consult-footer">
+    <text class="consult-note" wx:if="{{templateReceipt}}">咨询已提交 · 编号 {{templateReceipt}}。平台顾问会跟进你的需求。</text>
+    <text class="consult-note" wx:else>选定联系方式后，以上内容将转给平台顾问，由顾问协调设计师跟进。</text>
+    <button wx:if="{{templateReceipt}}" class="consult-submit" bindtap="returnToTemplate">返回查看方案</button>
+    <button wx:else class="consult-submit" loading="{{templatePending}}" disabled="{{templatePending || !inputText}}" bindtap="handoffHuman">选择联系方式并提交</button>
+  </view>
+  <intercept-modal />
+</view>
 <view wx:else class="page">
   <navigation-bar title="AI建房顾问" background="#dcc7ad" />
 

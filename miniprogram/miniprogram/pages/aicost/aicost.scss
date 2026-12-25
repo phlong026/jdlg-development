@@ -191,3 +191,149 @@
   color: #fffaf0;
   box-shadow: 0 10rpx 22rpx rgba(113, 80, 63, 0.18);
 }
+
+.template-mode {
+  .cost-scroll-wrap {
+    margin-bottom: 0;
+  }
+
+  .bottom-action {
+    position: static;
+    flex-shrink: 0;
+    background: #fffaf3;
+    border-top: 1px solid rgba(188, 168, 145, 0.34);
+  }
+}
+
+.template-reference,
+.template-state {
+  padding: 24rpx 28rpx;
+  color: #654831;
+  font-size: 28rpx;
+  line-height: 1.5;
+  border-bottom: 1px solid rgba(188, 168, 145, 0.28);
+}
+
+.template-heading,
+.template-floors,
+.template-actions,
+.template-totals {
+  display: flex;
+  gap: 18rpx;
+}
+
+.template-heading {
+  align-items: center;
+  margin-bottom: 16rpx;
+}
+
+.template-thumbnail {
+  width: 142rpx;
+  height: 130rpx;
+  flex-shrink: 0;
+  border-radius: 12rpx;
+  background: #e9dbca;
+}
+
+.template-origin,
+.template-floors .form-row {
+  min-width: 0;
+  flex: 1;
+}
+
+.template-title {
+  display: block;
+  color: #553927;
+  font-size: 30rpx;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.template-hint,
+.template-error {
+  display: block;
+  color: #745d47;
+  font-size: 24rpx;
+  line-height: 1.55;
+}
+
+.template-floors + .template-hint {
+  margin-bottom: 18rpx;
+}
+
+.template-reset {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0 8rpx;
+  line-height: 84rpx;
+  color: #80532a;
+  font-size: 25rpx;
+  font-weight: 600;
+  background: transparent;
+
+  &::after {
+    border: none;
+  }
+}
+
+.template-totals {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4rpx;
+}
+
+.template-amount,
+.template-delta {
+  display: block;
+  font-weight: 700;
+  color: #603919;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.template-amount {
+  font-size: 40rpx;
+}
+
+.template-difference {
+  text-align: right;
+}
+
+.template-delta {
+  font-size: 30rpx;
+}
+
+.template-error {
+  color: #963a24;
+}
+
+.template-actions {
+  margin-top: 16rpx;
+
+  .submit-btn {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    height: 88rpx;
+    font-size: 30rpx;
+    border-radius: 16rpx;
+    background: #80532e;
+    box-shadow: none;
+  }
+
+  .template-secondary {
+    color: #6b4527;
+    border: 1px solid #b58d64;
+    background: #fffdf9;
+  }
+
+  .submit-btn[disabled] {
+    color: #766958;
+    border-color: #e3d9cc;
+    background: #e9e2da;
+  }
+}

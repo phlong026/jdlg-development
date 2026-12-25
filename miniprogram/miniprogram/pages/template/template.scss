@@ -243,6 +243,17 @@
   box-sizing: border-box;
 }
 
+.budget-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text { font-size: 30rpx; line-height: 1; }
+  padding: 0 4rpx 16rpx;
+  font-size: 23rpx;
+  line-height: 1.45;
+  color: #755237;
+}
+
 .template-result-summary {
   padding: 2rpx 8rpx 18rpx;
 }
@@ -403,4 +414,34 @@
 
 .template-list-retry::after {
   border: 0;
+}
+
+.card-budget {
+  padding: 13rpx 18rpx 16rpx;
+  background: #fffdf9;
+  color: #ba451f;
+  &:active { background: #f7ecdf; }
+}
+.card-budget-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4rpx;
+  font-size: 24rpx;
+  font-weight: 600;
+}
+.card-budget-number {
+  font-size: 44rpx;
+  line-height: 1.17;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.card-budget-label { margin-left: auto; color: #7c4a2b; font-size: 23rpx; font-weight: 600; }
+.card-budget-arrow { color: #7c4a2b; font-size: 32rpx; line-height: 1; }
+.card-budget-hint {
+  display: block;
+  margin-top: 5rpx;
+  color: #776250;
+  font-size: 21rpx;
+  line-height: 1.45;
 }

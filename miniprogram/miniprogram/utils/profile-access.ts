@@ -25,6 +25,7 @@ const PUBLIC_BROWSE_ROUTES = new Set([
   'pages/aitooldetail/aitooldetail',
   'pages/aitoolworkbench/aitoolworkbench',
   'pages/aicost/aicost',
+  'pages/aicost/reference',
   'pages/renovationbudget/index',
   'pages/newminnantool/newminnantool',
   'pages/allrounddesign/allrounddesign',

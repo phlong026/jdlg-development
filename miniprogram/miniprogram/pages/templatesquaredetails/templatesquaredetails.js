@@ -8,6 +8,7 @@ const asset_1 = require("../../utils/asset");
 const perf_1 = require("../../utils/perf");
 const shareImage_1 = require("../../utils/shareImage");
 const favoriteApi_1 = require("../../utils/favoriteApi");
+const templateBudget_1 = require("../../utils/templateBudget");
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
 const LOCAL_ENTERPRISE_WECHAT_QRCODE = (0, asset_1.resolveAssetPath)('/assets/企业微信二维码.png');
@@ -54,6 +55,7 @@ Page({
     data: {
         templateId: 0,
         template: null,
+        budget: null,
         contentReady: false,
         timelineShareReady: false,
         publicShareImages: [],
@@ -148,6 +150,8 @@ Page({
     recentViewsTemplateID: 0,
     recentViewsRequest: null,
     templateNoteOperation: null,
+    // Keep the anonymous projection separate from the viewer's unlocked originals.
+    publicBudgetDetail: null,
     detailLoadedToken: '',
     detailNeedsRefreshOnShow: false,
     requestedShareImageRef: '',
@@ -156,6 +160,7 @@ Page({
      */
     onLoad(options) {
         const token = wx.getStorageSync('token') || '';
+        this.publicBudgetDetail = null;
         this.requestedShareImageRef = String(options.image_ref || '').trim().slice(0, 64);
         this.setData({
             token,
@@ -164,6 +169,7 @@ Page({
             timelineShareReady: false,
             publicShareImages: [],
             template: null,
+            budget: null,
             templateName: '',
             mainImage: '',
             imageList: [],
@@ -208,7 +214,8 @@ Page({
      */
     onHide() {
         this.templateNoteOperation = null;
-        if (this.data.savingTemplateNote) this.setData({ savingTemplateNote: false });
+        if (this.data.savingTemplateNote)
+            this.setData({ savingTemplateNote: false });
         this.stopEnterpriseWechatAutoCheck();
     },
     onUnload() {
@@ -219,7 +226,6 @@ Page({
         this.stopEnterpriseWechatAutoCheck();
     },
     async loadCreatorCertificationStatus(userId) {
-        var _a;
         const safeUserId = Number(userId || 0);
         if (!safeUserId) {
             return;
@@ -240,14 +246,20 @@ Page({
                     fail: reject,
                 });
             });
-            const certStatusLabel = mapDesignerCertStatusLabel(String(((_a = data === null || data === void 0 ? void 0 : data.profile) === null || _a === void 0 ? void 0 : _a.cert_status) || ''));
+            const certStatusLabel = mapDesignerCertStatusLabel(String(data?.profile?.cert_status || ''));
             this.setData({
-                userInfo: Object.assign(Object.assign({}, (this.data.userInfo || {})), { certStatusLabel }),
+                userInfo: {
+                    ...(this.data.userInfo || {}),
+                    certStatusLabel,
+                },
             });
         }
         catch (error) {
             this.setData({
-                userInfo: Object.assign(Object.assign({}, (this.data.userInfo || {})), { certStatusLabel: '' }),
+                userInfo: {
+                    ...(this.data.userInfo || {}),
+                    certStatusLabel: '',
+                },
             });
         }
     },
@@ -256,6 +268,7 @@ Page({
      */
     onPullDownRefresh() {
         if (this.data.templateId > 0) {
+            (0, perf_1.clearPageCache)(buildPublicTemplateDetailCacheKey(this.data.templateId));
             this.loadTemplateDetail().finally(() => wx.stopPullDownRefresh());
             return;
         }
@@ -308,11 +321,11 @@ Page({
             const timeout = setTimeout(() => resolve(share), FRIEND_SHARE_IMAGE_WAIT_MS);
             const finish = (imageUrl) => {
                 clearTimeout(timeout);
-                resolve(imageUrl ? Object.assign(Object.assign({}, share), { imageUrl }) : share);
+                resolve(imageUrl ? { ...share, imageUrl } : share);
             };
             this.preparePublicShareImage(shareSourceUrl).then(finish, () => finish(''));
         });
-        return Object.assign(Object.assign({}, share), { promise });
+        return { ...share, promise };
     },
     getTimelineSharePayload,
     onShareTimeline() { return getTimelineSharePayload.call(this); },
@@ -356,7 +369,10 @@ Page({
             const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}/comments`;
             const requestBody = { content };
             const params = (0, parameter_1.generateRequestParams)(token, requestBody, apiPath, deviceID);
-            const headers = Object.assign(Object.assign({}, (0, parameter_1.paramsToHeaders)(params)), { 'Content-Type': 'application/json' });
+            const headers = {
+                ...(0, parameter_1.paramsToHeaders)(params),
+                'Content-Type': 'application/json',
+            };
             const response = await new Promise((resolve, reject) => {
                 wx.request({
                     url: `${API_BASE_URL}${apiPath}`,
@@ -395,7 +411,7 @@ Page({
         }
         catch (error) {
             wx.showToast({
-                title: (error === null || error === void 0 ? void 0 : error.message) || '评论发布失败',
+                title: error?.message || '评论发布失败',
                 icon: 'none',
             });
         }
@@ -404,14 +420,16 @@ Page({
         }
     },
     loadTemplateRecentViews(templateId) {
-        if (!(templateId > 0) || templateId !== this.data.templateId || this.recentViewsRequest?.templateId === templateId) return;
+        if (!(templateId > 0) || templateId !== this.data.templateId || this.recentViewsRequest?.templateId === templateId)
+            return;
         const request = { templateId };
         this.recentViewsRequest = request;
         const isNewTemplate = this.recentViewsTemplateID !== templateId;
         this.recentViewsTemplateID = templateId;
         this.setData({ recentViewsLoading: true, ...(isNewTemplate ? { recentViewCount: null } : {}) });
-        const finish = count => {
-            if (this.recentViewsRequest !== request || this.data.templateId !== templateId) return;
+        const finish = (count) => {
+            if (this.recentViewsRequest !== request || this.data.templateId !== templateId)
+                return;
             this.recentViewsRequest = null;
             this.setData({ recentViewsLoading: false, recentViewCount: count });
         };
@@ -420,18 +438,21 @@ Page({
             method: 'GET',
             timeout: 2500,
             success: response => {
-                const body = response.data || {};
+                const body = (response.data || {});
                 const count = body.data?.view_count_30d;
-                finish(response.statusCode === 200 && body.code === 0 && Number.isSafeInteger(count) && count >= 0 ? count : null);
+                finish(response.statusCode === 200 && body.code === 0 && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null);
             },
             fail: () => finish(null),
         });
     },
-
     async toggleTemplateExplicitLike() {
         const token = String(wx.getStorageSync('token') || '');
-        if (!token) { wx.showToast({ title: '请先登录', icon: 'none' }); return; }
-        if (!this.data.contentReady || this.data.explicitLikeCount === null || this.data.explicitLiked === null || this.data.explicitLikeSaving) return;
+        if (!token) {
+            wx.showToast({ title: '请先登录', icon: 'none' });
+            return;
+        }
+        if (!this.data.contentReady || this.data.explicitLikeCount === null || this.data.explicitLiked === null || this.data.explicitLikeSaving)
+            return;
         const templateId = this.data.templateId, requestId = ++this.explicitLikeRequestID;
         const current = () => this.explicitLikeRequestID === requestId && this.data.templateId === templateId
             && token === String(wx.getStorageSync('token') || '');
@@ -440,34 +461,40 @@ Page({
         try {
             const { request } = require('../../utils/phase3-api');
             const result = await request('/api/v1/miniprogram/templates/' + encodeURIComponent(templateId) + '/explicit-like', 'POST', { liked });
-            if (!current()) return;
-            if (typeof result.explicit_liked !== 'boolean') throw new Error('点赞响应无效');
+            if (!current())
+                return;
+            if (typeof result.explicit_liked !== 'boolean')
+                throw new Error('点赞响应无效');
             this.setData({
                 explicitLiked: result.explicit_liked,
                 explicitLikeCount: Number.isInteger(result.explicit_like_count) ? result.explicit_like_count : null,
             });
-        } catch (error) {
-            if (current()) wx.showToast({ title: error?.message || '点赞失败，请重试', icon: 'none' });
-        } finally {
-            if (current()) this.setData({ explicitLikeSaving: false });
+        }
+        catch (error) {
+            if (current())
+                wx.showToast({ title: error?.message || '点赞失败，请重试', icon: 'none' });
+        }
+        finally {
+            if (current())
+                this.setData({ explicitLikeSaving: false });
         }
     },
-
     promptTemplateNoteLogin() {
         wx.showModal({
             title: '登录后另存图文笔记',
             content: '登录后可将模板广场的作品存入自己的图文草稿。',
             confirmText: '去登录',
             success: (result) => {
-                if (result.confirm) wx.navigateTo({ url: '/pages/login/login' });
+                if (result.confirm)
+                    wx.navigateTo({ url: '/pages/login/login' });
             },
         });
     },
-
     async saveTemplateNote() {
         const token = String(wx.getStorageSync('token') || '');
         const templateId = Number(this.data.templateId);
-        if (this.data.savingTemplateNote || !this.data.contentReady || !(templateId > 0)) return;
+        if (this.data.savingTemplateNote || !this.data.contentReady || !(templateId > 0))
+            return;
         if (!token) {
             this.promptTemplateNoteLogin();
             return;
@@ -480,26 +507,34 @@ Page({
         try {
             const { request } = require('../../utils/phase3-api');
             const result = await request('/api/v1/miniprogram/workbench/contents/from-template', 'POST', { template_id: templateId }, {}, 50000);
-            if (!current()) return;
-            if (!result.content_id) throw new Error('未取得图文笔记，请重试');
+            if (!current())
+                return;
+            if (!result.content_id)
+                throw new Error('未取得图文笔记，请重试');
             wx.navigateTo({ url: '/pages/contentedit/contentedit?id=' + encodeURIComponent(result.content_id) });
-        } catch (error) {
-            if (!current()) return;
+        }
+        catch (error) {
+            if (!current())
+                return;
             if (error?.statusCode === 401) {
                 this.promptTemplateNoteLogin();
-            } else if (error?.statusCode === 403 || error?.statusCode === 404) {
+            }
+            else if (error?.statusCode === 403 || error?.statusCode === 404) {
                 const content = error.message === '该模板不可存为图文笔记'
                     ? '该模板可能已下架或暂时不可用。' : error.message;
                 wx.showModal({ title: '暂时无法另存', content, showCancel: false });
-            } else {
+            }
+            else {
                 wx.showToast({ title: error?.message || '保存图文笔记失败', icon: 'none' });
             }
-        } finally {
-            if (current()) this.setData({ savingTemplateNote: false });
-            if (this.templateNoteOperation === operation) this.templateNoteOperation = null;
+        }
+        finally {
+            if (current())
+                this.setData({ savingTemplateNote: false });
+            if (this.templateNoteOperation === operation)
+                this.templateNoteOperation = null;
         }
     },
-
     async onMakeSame() {
         if (this.data.startingMakeSame)
             return;
@@ -539,7 +574,7 @@ Page({
                 });
             });
             const parsed = JSON.parse(fileContent || '{}');
-            const message = String((parsed === null || parsed === void 0 ? void 0 : parsed.msg) || (parsed === null || parsed === void 0 ? void 0 : parsed.message) || '').trim();
+            const message = String(parsed?.msg || parsed?.message || '').trim();
             return message || fallback;
         }
         catch (error) {
@@ -561,7 +596,7 @@ Page({
                 },
                 fail: (err) => {
                     wx.hideLoading();
-                    if (String((err === null || err === void 0 ? void 0 : err.errMsg) || '').includes('auth deny')) {
+                    if (String(err?.errMsg || '').includes('auth deny')) {
                         wx.showModal({
                             title: '提示',
                             content: '需要授权相册权限才能保存图片',
@@ -604,7 +639,7 @@ Page({
             },
             fail: (err) => {
                 wx.hideLoading();
-                wx.showToast({ title: String((err === null || err === void 0 ? void 0 : err.errMsg) || '下载失败').includes('domain list') ? '下载域名未配置' : '下载失败', icon: 'none' });
+                wx.showToast({ title: String(err?.errMsg || '下载失败').includes('domain list') ? '下载域名未配置' : '下载失败', icon: 'none' });
             },
         });
     },
@@ -778,9 +813,8 @@ Page({
         return result;
     },
     async onEnterpriseWechatPhoneAuth(e) {
-        var _a, _b;
-        const phoneCode = String(((_a = e === null || e === void 0 ? void 0 : e.detail) === null || _a === void 0 ? void 0 : _a.code) || '').trim();
-        const errorMessage = String(((_b = e === null || e === void 0 ? void 0 : e.detail) === null || _b === void 0 ? void 0 : _b.errMsg) || '').trim();
+        const phoneCode = String(e?.detail?.code || '').trim();
+        const errorMessage = String(e?.detail?.errMsg || '').trim();
         if (!phoneCode) {
             if (errorMessage.includes('deny') || errorMessage.includes('cancel')) {
                 wx.showToast({ title: '你已取消手机号授权', icon: 'none' });
@@ -803,7 +837,7 @@ Page({
         }
         catch (error) {
             wx.hideLoading();
-            wx.showToast({ title: String((error === null || error === void 0 ? void 0 : error.message) || '手机号验证失败'), icon: 'none' });
+            wx.showToast({ title: String(error?.message || '手机号验证失败'), icon: 'none' });
         }
         finally {
             this.setData({ enterpriseWechatPhoneSubmitting: false });
@@ -849,7 +883,10 @@ Page({
         const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}/download`;
         const requestBody = {};
         const params = (0, parameter_1.generateRequestParams)(token, requestBody, apiPath, deviceID);
-        const headers = Object.assign(Object.assign({}, (0, parameter_1.paramsToHeaders)(params)), { 'Content-Type': 'application/json' });
+        const headers = {
+            ...(0, parameter_1.paramsToHeaders)(params),
+            'Content-Type': 'application/json',
+        };
         const result = await new Promise((resolve, reject) => {
             wx.request({
                 url: `${API_BASE_URL}${apiPath}`,
@@ -916,7 +953,7 @@ Page({
         }
         catch (error) {
             wx.hideLoading();
-            const message = String((error === null || error === void 0 ? void 0 : error.message) || '图片下载失败');
+            const message = String(error?.message || '图片下载失败');
             if (message.includes('手机号') || message.includes('企业微信') || message.includes('联系方式')) {
                 this.setData({ showEnterpriseWechatModal: true });
                 this.startEnterpriseWechatAutoCheck();
@@ -1004,7 +1041,7 @@ Page({
                 wx.request({
                     url: `${API_BASE_URL}${apiPath}`,
                     method: 'GET',
-                    header: Object.assign(Object.assign({}, (0, parameter_1.paramsToHeaders)(params)), { 'Content-Type': 'application/json' }),
+                    header: { ...(0, parameter_1.paramsToHeaders)(params), 'Content-Type': 'application/json' },
                     data: {},
                     success: (requestRes) => {
                         const body = (requestRes.data || {});
@@ -1027,14 +1064,8 @@ Page({
             });
             if (token !== String(wx.getStorageSync('token') || '').trim() || token !== String(this.data.token || '').trim())
                 return;
-            let imageList = [];
-            const images = typeof res.images === 'string' ? JSON.parse(res.images || '[]') : res.images;
-            if (Array.isArray(images)) {
-                imageList = images.map((item) => (0, asset_1.normalizeCosUrl)(typeof item === 'string' ? item : ((item === null || item === void 0 ? void 0 : item.image) || (item === null || item === void 0 ? void 0 : item.url) || (item === null || item === void 0 ? void 0 : item.preview_url) || ''))).filter(Boolean);
-            }
-            const mainImage = (0, asset_1.normalizeCosUrl)(res.preview_url || res.thumbnail || '') || imageList[0] || this.data.mainImage || '';
-            if (mainImage)
-                imageList = [mainImage, ...imageList.filter((item) => item !== mainImage)];
+            const imageList = (0, templateBudget_1.templateGallery)(res);
+            const mainImage = imageList[0] || this.data.mainImage || '';
             this.setData({
                 template: res,
                 explicitLiked: this.explicitLikeRequestID === explicitLikeRequestID && !this.data.explicitLikeSaving
@@ -1064,13 +1095,13 @@ Page({
             void this.prepareCurrentShareImages();
         }
         catch (error) {
-            const statusCode = Number((error === null || error === void 0 ? void 0 : error.statusCode) || 0);
-            const responseCode = Number((error === null || error === void 0 ? void 0 : error.responseCode) || 0);
+            const statusCode = Number(error?.statusCode || 0);
+            const responseCode = Number(error?.responseCode || 0);
             if (statusCode === 401 || statusCode === 428 || responseCode === 401 || responseCode === 428) {
                 this.setData({ accountEnhancementState: 'idle', accountEnhancementError: '' });
                 return;
             }
-            const errorType = String((error === null || error === void 0 ? void 0 : error.errorType) || (error instanceof SyntaxError ? 'invalid_response' : 'unexpected'));
+            const errorType = String(error?.errorType || (error instanceof SyntaxError ? 'invalid_response' : 'unexpected'));
             console.error('模板账号权益同步失败', {
                 templateId: Number(this.data.templateId || 0),
                 statusCode,
@@ -1096,15 +1127,16 @@ Page({
             wx.request({
                 url: `${API_BASE_URL}/api/v1/miniprogram/templates/${this.data.templateId}`,
                 method: 'GET',
+                timeout: 15000,
                 header: {},
                 data: {},
                 success: (response) => {
                     const body = response.data;
-                    if (response.statusCode === 200 && (body === null || body === void 0 ? void 0 : body.code) === 0) {
+                    if (response.statusCode === 200 && body?.code === 0) {
                         resolve(body.data);
                         return;
                     }
-                    reject(new Error((body === null || body === void 0 ? void 0 : body.msg) || '获取模板详情失败'));
+                    reject(new Error(body?.msg || '获取模板详情失败'));
                 },
                 fail: reject,
             });
@@ -1122,44 +1154,13 @@ Page({
         const explicitLikeRequestID = this.explicitLikeRequestID;
         try {
             const cacheKey = buildPublicTemplateDetailCacheKey(this.data.templateId);
-            const res = (0, perf_1.getPageCache)(cacheKey) || await this.requestPublicTemplateDetail();
-            (0, perf_1.setPageCache)(cacheKey, res, TEMPLATE_DETAIL_CACHE_TTL);
-            let imageList = [];
-            if (res.images) {
-                try {
-                    const images = typeof res.images === 'string' ? JSON.parse(res.images) : res.images;
-                    if (Array.isArray(images)) {
-                        images.forEach((img) => {
-                            if (typeof img === 'string' && img) {
-                                imageList.push(img);
-                                return;
-                            }
-                            if (img && typeof img === 'object') {
-                                const imageUrl = (0, asset_1.normalizeCosUrl)(img.image || img.url || img.preview_url || '');
-                                if (typeof imageUrl === 'string' && imageUrl) {
-                                    imageList.push(imageUrl);
-                                }
-                            }
-                        });
-                    }
-                }
-                catch (error) {
-                    console.error('解析图片列表失败:', error);
-                }
-            }
-            const publicThumbnail = (0, asset_1.normalizeCosUrl)(res.thumbnail || '');
-            let mainImage = (0, asset_1.normalizeCosUrl)(res.preview_url || '') || publicThumbnail;
-            if (!mainImage && imageList.length > 0) {
-                mainImage = imageList[0];
-            }
-            if (mainImage) {
-                if (!imageList.includes(mainImage)) {
-                    imageList.unshift(mainImage);
-                }
-                else {
-                    imageList = [mainImage, ...imageList.filter((item) => item !== mainImage)];
-                }
-            }
+            const cached = (0, perf_1.getPageCache)(cacheKey);
+            const res = cached || await this.requestPublicTemplateDetail();
+            if (!cached)
+                (0, perf_1.setPageCache)(cacheKey, res, TEMPLATE_DETAIL_CACHE_TTL);
+            const imageList = (0, templateBudget_1.templateGallery)(res);
+            const publicThumbnail = (0, templateBudget_1.templateImageURL)(res.thumbnail);
+            const mainImage = imageList[0] || '';
             const requestedImageRef = String(this.requestedShareImageRef || '').trim();
             const currentSourceUrl = this.getCurrentShareSourceUrl();
             let currentImageIndex = 0;
@@ -1196,8 +1197,10 @@ Page({
             const likeCount = this.favoriteRequestID === favoriteRequestID && !this.data.favoriteLoading
                 ? Number(res.like_count || 0)
                 : this.data.likeCount;
+            this.publicBudgetDetail = Number(res.id) === this.data.templateId ? res : null;
             this.setData({
-                template: Object.assign(Object.assign({}, res), { like_count: likeCount }),
+                budget: this.publicBudgetDetail?.budget_reference ? (0, templateBudget_1.budgetBadge)(res.budget_reference) : null,
+                template: { ...res, like_count: likeCount },
                 contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
                 publicShareImages: Array.from(new Set([...imageList.map(asset_1.normalizeCosUrl), publicThumbnail].filter(Boolean))),
                 unlocked: !!res.unlocked,
@@ -1232,7 +1235,8 @@ Page({
                 enterpriseWechatVerified: !!res.user_phone_verified,
             });
             this.prepareHeroImageHeights(imageList, Number(res.image_width || 0), Number(res.image_height || 0));
-            if (this.data.contentReady) this.loadTemplateRecentViews(Number(res.id));
+            if (this.data.contentReady)
+                this.loadTemplateRecentViews(Number(res.id));
             this.detailLoadedToken = String(token || '').trim();
             void (0, perf_1.prefetchImages)([mainImage, ...imageList], 2);
             void this.loadComments();
@@ -1246,6 +1250,7 @@ Page({
                 void this.loadTemplateAccountEnhancement(token);
         }
         catch (error) {
+            this.publicBudgetDetail = null;
             console.error('加载模板详情失败:', error);
             if (!silent) {
                 wx.showToast({ title: error.message || '加载失败', icon: 'none' });
@@ -1256,6 +1261,7 @@ Page({
                 timelineShareReady: false,
                 publicShareImages: [],
                 template: null,
+                budget: null,
                 templateName: '',
                 mainImage: '',
                 imageList: [],
@@ -1323,7 +1329,7 @@ Page({
                     console.warn('确认模板收藏状态失败:', statusError);
             }
             if (current())
-                wx.showToast({ title: (error === null || error === void 0 ? void 0 : error.message) || '收藏失败', icon: 'none' });
+                wx.showToast({ title: error?.message || '收藏失败', icon: 'none' });
         }
         finally {
             if (this.favoriteRequestID === requestID)
@@ -1364,16 +1370,15 @@ Page({
         });
     },
     initLayoutMetrics() {
-        var _a;
         try {
             const menuRect = wx.getMenuButtonBoundingClientRect();
             const systemInfo = (wx.getWindowInfo ? Object.assign({}, wx.getDeviceInfo && wx.getDeviceInfo(), wx.getWindowInfo(), wx.getAppBaseInfo && wx.getAppBaseInfo()) : wx.getSystemInfoSync());
-            const safeTop = Number(systemInfo.statusBarHeight || ((_a = systemInfo.safeArea) === null || _a === void 0 ? void 0 : _a.top) || 20);
+            const safeTop = Number(systemInfo.statusBarHeight || systemInfo.safeArea?.top || 20);
             // Square gallery inside the existing 24rpx side gutters; keep it stable when swiping.
             const heroHeight = Math.round((systemInfo.windowWidth || 375) * 702 / 750);
             this.setData({
-                navTop: Math.max(safeTop + 4, Number((menuRect === null || menuRect === void 0 ? void 0 : menuRect.top) || safeTop + 8) - 2),
-                navBarHeight: Math.max(64, Number((menuRect === null || menuRect === void 0 ? void 0 : menuRect.height) || 32) + 18),
+                navTop: Math.max(safeTop + 4, Number(menuRect?.top || safeTop + 8) - 2),
+                navBarHeight: Math.max(64, Number(menuRect?.height || 32) + 18),
                 heroHeight,
                 heroDefaultHeight: heroHeight,
             });
@@ -1526,7 +1531,10 @@ Page({
             const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}/unlock`;
             const requestBody = {};
             const params = (0, parameter_1.generateRequestParams)(token, requestBody, apiPath, deviceID);
-            const headers = Object.assign(Object.assign({}, (0, parameter_1.paramsToHeaders)(params)), { 'Content-Type': 'application/json' });
+            const headers = {
+                ...(0, parameter_1.paramsToHeaders)(params),
+                'Content-Type': 'application/json',
+            };
             await new Promise((resolve, reject) => {
                 wx.request({
                     url: `${API_BASE_URL}${apiPath}`,
@@ -1560,7 +1568,7 @@ Page({
         catch (error) {
             wx.hideLoading();
             wx.showToast({
-                title: (error === null || error === void 0 ? void 0 : error.message) || '解锁失败',
+                title: error?.message || '解锁失败',
                 icon: 'none',
             });
             return false;
@@ -1599,11 +1607,42 @@ Page({
         }
     },
     onSwiperChange(e) {
-        var _a, _b;
-        const current = (_b = (_a = e.detail) === null || _a === void 0 ? void 0 : _a.current) !== null && _b !== void 0 ? _b : 0;
+        const current = e.detail?.current ?? 0;
         this.setData({ currentImageIndex: current });
         this.refreshHeroHeightByIndex(current);
         void this.prepareCurrentShareImages();
+    },
+    selectedPublicSource() {
+        const detail = this.publicBudgetDetail;
+        if (!detail || Number(detail.id) !== this.data.templateId)
+            return null;
+        const index = (0, templateBudget_1.templateGallery)(detail).indexOf((0, templateBudget_1.templateImageURL)(this.getCurrentShareSourceUrl()));
+        return index >= 0 ? (0, templateBudget_1.templateSource)(detail, index) : null;
+    },
+    onBudgetTap() {
+        if (!this.data.budget)
+            return;
+        const source = this.selectedPublicSource();
+        if (!source)
+            wx.showToast({ title: '此视角未公开，展示公开封面', icon: 'none' });
+        (0, templateBudget_1.openTemplateReference)(this.data.templateId, source?.imageIndex || 0);
+    },
+    onTemplateConsult() {
+        const source = this.selectedPublicSource();
+        if (source) {
+            (0, templateBudget_1.consultTemplate)(source, (0, templateBudget_1.isTemplateBudgetContext)(source) ? (0, templateBudget_1.savedTemplateEstimate)(source) : undefined);
+            return;
+        }
+        const cover = this.publicBudgetDetail && (0, templateBudget_1.templateSource)(this.publicBudgetDetail, 0);
+        if (!cover) {
+            wx.showToast({ title: '暂无可咨询的公开图片', icon: 'none' });
+            return;
+        }
+        wx.showModal({
+            title: '使用公开封面咨询？', content: '当前图片仅对你可见，可改用该模板的公开封面。',
+            confirmText: '用封面', success: result => { if (result.confirm)
+                (0, templateBudget_1.consultTemplate)(cover); },
+        });
     },
     getCurrentShareSourceUrl() {
         const imageList = Array.isArray(this.data.imageList) ? this.data.imageList : [];
@@ -1691,14 +1730,14 @@ Page({
         return `${month}-${day}`;
     },
     normalizeCommentItem(item) {
-        const userName = String((item === null || item === void 0 ? void 0 : item.author_name) || (item === null || item === void 0 ? void 0 : item.userName) || '用户').trim() || '用户';
-        const createdAt = String((item === null || item === void 0 ? void 0 : item.created_at) || '');
+        const userName = String(item?.author_name || item?.userName || '用户').trim() || '用户';
+        const createdAt = String(item?.created_at || '');
         return {
-            id: String((item === null || item === void 0 ? void 0 : item.id) || Date.now()),
+            id: String(item?.id || Date.now()),
             userName,
-            userAvatar: String((item === null || item === void 0 ? void 0 : item.author_avatar) || (item === null || item === void 0 ? void 0 : item.userAvatar) || '').trim(),
+            userAvatar: String(item?.author_avatar || item?.userAvatar || '').trim(),
             userAvatarText: userName.slice(0, 1) || '用',
-            content: String((item === null || item === void 0 ? void 0 : item.content) || '').trim(),
+            content: String(item?.content || '').trim(),
             // The create response may return Go's zero time until the database row is read back.
             createdAt: createdAt.startsWith('0001-01-01') ? '刚刚' : this.formatDateText(createdAt, '刚刚'),
         };
@@ -1731,8 +1770,8 @@ Page({
                 });
                 return;
             }
-            if (response.statusCode !== 200 || (body === null || body === void 0 ? void 0 : body.code) !== 0) {
-                throw new Error((body === null || body === void 0 ? void 0 : body.msg) || `获取评论失败: ${response.statusCode}`);
+            if (response.statusCode !== 200 || body?.code !== 0) {
+                throw new Error(body?.msg || `获取评论失败: ${response.statusCode}`);
             }
             const result = body.data || {};
             const list = Array.isArray(result.list) ? result.list.map((item) => this.normalizeCommentItem(item)) : [];

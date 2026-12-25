@@ -3,9 +3,11 @@ import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { contentModerationMessage } from '../../utils/content-moderation-message';
 import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
 import { resolveAssetPath, normalizeCosUrl } from '../../utils/asset';
-import { getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
+import { clearPageCache, getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
 import { contentShareFallbackImage, prepareShareCardImage, prepareTimelineShareImage } from '../../utils/shareImage';
 import { fetchFavoriteStatus, toggleFavorite } from '../../utils/favoriteApi';
+
+import { budgetBadge, consultTemplate, isTemplateBudgetContext, openTemplateReference, templateGallery, templateImageURL, savedTemplateEstimate, templateSource } from '../../utils/templateBudget';
 
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
@@ -67,6 +69,7 @@ Page({
   data: {
     templateId: 0,
     template: null as any,
+    budget: null as ReturnType<typeof budgetBadge>,
     contentReady: false,
     timelineShareReady: false,
     publicShareImages: [] as string[],
@@ -162,6 +165,8 @@ Page({
   recentViewsTemplateID: 0,
   recentViewsRequest: null as { templateId: number } | null,
   templateNoteOperation: null as object | null,
+  // Keep the anonymous projection separate from the viewer's unlocked originals.
+  publicBudgetDetail: null as Parameters<typeof templateGallery>[0] | null,
   detailLoadedToken: '',
   detailNeedsRefreshOnShow: false,
   requestedShareImageRef: '',
@@ -171,6 +176,7 @@ Page({
    */
   onLoad(options: any) {
     const token = wx.getStorageSync('token') || '';
+    this.publicBudgetDetail = null;
     this.requestedShareImageRef = String(options.image_ref || '').trim().slice(0, 64);
     this.setData({
       token,
@@ -179,6 +185,7 @@ Page({
       timelineShareReady: false,
       publicShareImages: [],
       template: null,
+      budget: null,
       templateName: '',
       mainImage: '',
       imageList: [],
@@ -283,6 +290,7 @@ Page({
    */
   onPullDownRefresh() {
     if (this.data.templateId > 0) {
+      clearPageCache(buildPublicTemplateDetailCacheKey(this.data.templateId));
       this.loadTemplateDetail().finally(() => wx.stopPullDownRefresh());
       return;
     }
@@ -1100,15 +1108,8 @@ Page({
       });
       if (token !== String(wx.getStorageSync('token') || '').trim() || token !== String(this.data.token || '').trim()) return;
 
-      let imageList: string[] = [];
-      const images = typeof res.images === 'string' ? JSON.parse(res.images || '[]') : res.images;
-      if (Array.isArray(images)) {
-        imageList = images.map((item: any) => normalizeCosUrl(
-          typeof item === 'string' ? item : (item?.image || item?.url || item?.preview_url || ''),
-        )).filter(Boolean);
-      }
-      const mainImage = normalizeCosUrl(res.preview_url || res.thumbnail || '') || imageList[0] || this.data.mainImage || '';
-      if (mainImage) imageList = [mainImage, ...imageList.filter((item) => item !== mainImage)];
+      const imageList = templateGallery(res);
+      const mainImage = imageList[0] || this.data.mainImage || '';
 
       this.setData({
         template: res,
@@ -1172,6 +1173,7 @@ Page({
       wx.request({
         url: `${API_BASE_URL}/api/v1/miniprogram/templates/${this.data.templateId}`,
         method: 'GET',
+        timeout: 15000,
         header: {},
         data: {},
         success: (response) => {
@@ -1199,44 +1201,13 @@ Page({
     const explicitLikeRequestID = this.explicitLikeRequestID;
     try {
       const cacheKey = buildPublicTemplateDetailCacheKey(this.data.templateId);
-      const res = getPageCache<any>(cacheKey) || await this.requestPublicTemplateDetail();
-      setPageCache(cacheKey, res, TEMPLATE_DETAIL_CACHE_TTL);
+      const cached = getPageCache<any>(cacheKey);
+      const res = cached || await this.requestPublicTemplateDetail();
+      if (!cached) setPageCache(cacheKey, res, TEMPLATE_DETAIL_CACHE_TTL);
 
-      let imageList: string[] = [];
-      if (res.images) {
-        try {
-          const images = typeof res.images === 'string' ? JSON.parse(res.images) : res.images;
-          if (Array.isArray(images)) {
-            images.forEach((img: any) => {
-              if (typeof img === 'string' && img) {
-                imageList.push(img);
-                return;
-              }
-              if (img && typeof img === 'object') {
-                const imageUrl = normalizeCosUrl(img.image || img.url || img.preview_url || '');
-                if (typeof imageUrl === 'string' && imageUrl) {
-                  imageList.push(imageUrl);
-                }
-              }
-            });
-          }
-        } catch (error) {
-          console.error('解析图片列表失败:', error);
-        }
-      }
-
-      const publicThumbnail = normalizeCosUrl(res.thumbnail || '');
-      let mainImage = normalizeCosUrl(res.preview_url || '') || publicThumbnail;
-      if (!mainImage && imageList.length > 0) {
-        mainImage = imageList[0];
-      }
-      if (mainImage) {
-        if (!imageList.includes(mainImage)) {
-          imageList.unshift(mainImage);
-        } else {
-          imageList = [mainImage, ...imageList.filter((item) => item !== mainImage)];
-        }
-      }
+      const imageList = templateGallery(res);
+      const publicThumbnail = templateImageURL(res.thumbnail);
+      const mainImage = imageList[0] || '';
 
       const requestedImageRef = String(this.requestedShareImageRef || '').trim();
       const currentSourceUrl = this.getCurrentShareSourceUrl();
@@ -1275,7 +1246,9 @@ Page({
       const likeCount = this.favoriteRequestID === favoriteRequestID && !this.data.favoriteLoading
         ? Number(res.like_count || 0)
         : this.data.likeCount;
+      this.publicBudgetDetail = Number(res.id) === this.data.templateId ? res : null;
       this.setData({
+        budget: this.publicBudgetDetail?.budget_reference ? budgetBadge(res.budget_reference) : null,
         template: { ...res, like_count: likeCount },
         contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
         publicShareImages: Array.from(new Set([...imageList.map(normalizeCosUrl), publicThumbnail].filter(Boolean))),
@@ -1323,6 +1296,7 @@ Page({
       void this.loadLikedState();
       if (token) void this.loadTemplateAccountEnhancement(token);
     } catch (error: any) {
+      this.publicBudgetDetail = null;
       console.error('加载模板详情失败:', error);
       if (!silent) {
         wx.showToast({ title: error.message || '加载失败', icon: 'none' });
@@ -1333,6 +1307,7 @@ Page({
         timelineShareReady: false,
         publicShareImages: [],
         template: null,
+        budget: null,
         templateName: '',
         mainImage: '',
         imageList: [],
@@ -1688,6 +1663,37 @@ Page({
     this.setData({ currentImageIndex: current });
     this.refreshHeroHeightByIndex(current);
     void this.prepareCurrentShareImages();
+  },
+
+  selectedPublicSource() {
+    const detail = this.publicBudgetDetail;
+    if (!detail || Number(detail.id) !== this.data.templateId) return null;
+    const index = templateGallery(detail).indexOf(templateImageURL(this.getCurrentShareSourceUrl()));
+    return index >= 0 ? templateSource(detail, index) : null;
+  },
+
+  onBudgetTap() {
+    if (!this.data.budget) return;
+    const source = this.selectedPublicSource();
+    if (!source) wx.showToast({ title: '此视角未公开，展示公开封面', icon: 'none' });
+    openTemplateReference(this.data.templateId, source?.imageIndex || 0);
+  },
+
+  onTemplateConsult() {
+    const source = this.selectedPublicSource();
+    if (source) {
+      consultTemplate(source, isTemplateBudgetContext(source) ? savedTemplateEstimate(source) : undefined);
+      return;
+    }
+    const cover = this.publicBudgetDetail && templateSource(this.publicBudgetDetail, 0);
+    if (!cover) {
+      wx.showToast({ title: '暂无可咨询的公开图片', icon: 'none' });
+      return;
+    }
+    wx.showModal({
+      title: '使用公开封面咨询？', content: '当前图片仅对你可见，可改用该模板的公开封面。',
+      confirmText: '用封面', success: result => { if (result.confirm) consultTemplate(cover); },
+    });
   },
 
   getCurrentShareSourceUrl(): string {

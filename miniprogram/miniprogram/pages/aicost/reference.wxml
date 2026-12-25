@@ -1,0 +1,61 @@
+<block wx:if="{{__profileAccessMounted}}">
+  <view class="reference-page">
+    <navigation-bar title="建房参考价" background="#e6daca" style="flex-shrink: 0;" />
+    <scroll-view class="reference-scroll" scroll-y enhanced show-scrollbar="{{false}}">
+      <view class="reference-state" wx:if="{{loading}}">正在获取参考价…</view>
+      <view class="reference-state" wx:elif="{{error}}">
+        <text>{{error}}</text>
+        <button wx:if="{{retryable}}" class="reference-button" bindtap="onRetry">重新加载</button>
+      </view>
+      <block wx:elif="{{contentReady}}">
+        <view class="source">
+          <image wx:if="{{image}}" src="{{image}}" mode="aspectFill" class="source-image" />
+          <view class="source-info">
+            <text class="source-title">{{title}}</text>
+            <text class="muted">模板广场 · 价格版本 V{{version}}</text>
+          </view>
+        </view>
+        <view class="section catalog" wx:if="{{catalogPrice}}">
+          <text class="heading">原图册 · 精装交付价</text>
+          <text class="catalog-price">{{catalogPrice}}</text>
+          <text class="muted">请向设计师核实交付范围和价格有效期。下方建房试算单独计价，两笔费用不可直接比较。</text>
+        </view>
+        <view class="section">
+          <text class="heading">主要工程参考价</text>
+          <text class="price">{{price}}</text>
+          <text class="measured">已测算部分合计 {{amount}}</text>
+          <text class="scope">桩基待核，未含室内装修与庭院。</text>
+          <button class="details-trigger" bindtap="onToggleDetails">
+            <text>{{showDetails ? '收起费用明细' : '查看费用明细'}}</text>
+            <view class="arrow {{showDetails ? 'expanded' : ''}}">
+              <mini-icon name="chevron-down" size="30rpx" color="#80532e" aria-hidden="true" />
+            </view>
+          </button>
+          <view wx:if="{{showDetails}}">
+            <view wx:for="{{lines}}" wx:key="name" class="item">
+              <text>{{item.name}}</text>
+              <text class="value {{item.estimable ? '' : 'pending'}}">{{item.amountText}}</text>
+            </view>
+            <text class="muted method">主体、屋顶、外墙和水电按地上建面估算，门窗面积按地上建面的 25% 估算。选配地下室时按占地面积单列，桩基按图纸另核。</text>
+          </view>
+        </view>
+        <view class="section">
+          <text class="heading">这笔费用怎么算</text>
+          <text class="muted">以下为试算条件，实际面积、工程做法和价格需结合图纸与现场确认。</text>
+          <view wx:for="{{conditions}}" wx:key="name" class="item">
+            <text>{{item.name}}</text>
+            <text class="value">{{item.value}}</text>
+          </view>
+        </view>
+      </block>
+    </scroll-view>
+    <view class="reference-footer" wx:if="{{contentReady}}">
+      <text wx:if="{{hasAdjustment}}" class="muted">已保留你的调整，咨询时可核对或移除这份预算。</text>
+      <view class="actions">
+        <button class="reference-button secondary" bindtap="onConsult">咨询设计师</button>
+        <button class="reference-button" bindtap="onAdjust">{{hasAdjustment ? '继续调整我的预算' : '按我家调整预算'}}</button>
+      </view>
+    </view>
+  </view>
+</block>
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

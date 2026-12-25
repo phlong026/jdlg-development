@@ -1,9 +1,11 @@
 // pages/template/template.ts
 
 import { resolveAssetPath, normalizeCosUrl } from '../../utils/asset';
-import { getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
+import { clearPageCache, getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
 import { contentShareFallbackImage } from '../../utils/shareImage';
 const { hasCompleteProfile } = require('../../components/nickname-guard/profile-validation');
+
+import { budgetBadge, openTemplateReference } from '../../utils/templateBudget';
 
 export {};
 
@@ -33,6 +35,7 @@ type TemplateListItem = {
   imageHeight?: number;
   mediaHeightRpx?: number;
   displayTitle: string;
+  budget?: ReturnType<typeof budgetBadge>;
   tags: string[];
   targetType: 'template' | 'inspiration';
   localDemo?: boolean;
@@ -52,6 +55,7 @@ type SubTabItem = {
 };
 
 type TemplateApiListItem = {
+  budget_reference?: unknown;
   id?: number | string;
   name?: string;
   category?: string;
@@ -260,6 +264,7 @@ function requestListApi<T>(path: string, data?: Record<string, unknown>): Promis
     wx.request({
       url: `${API_BASE_URL}${path}`,
       method: 'GET',
+      timeout: 15000,
       data,
       success: (res) => {
         const response = (res.data || {}) as { code?: number; data?: ApiListResponseData<T> };
@@ -446,6 +451,7 @@ function buildTemplateCard(item: TemplateApiListItem, currentMainLabel: string, 
     id,
     image: normalizeImageUrl(String(item?.thumbnail || item?.preview_url || '')),
     displayTitle: truncate(title, 14),
+    budget: item.budget_reference ? budgetBadge(item.budget_reference) : null,
     tags: buildTags(item, currentMainLabel, currentSubLabel),
     targetType: 'template',
     cardKey: `template-${id}-${index}`,
@@ -551,7 +557,7 @@ function splitWaterfallColumns(cards: TemplateListItem[]) {
   let rightWeight = 0;
 
   cards.forEach((item, index) => {
-    const weight = Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18 + item.displayTitle.length * 1.6 + item.tags.length * 4 + (index % 3) * 8;
+    const weight = Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + (item.budget ? 112 : 0) + 18 + item.displayTitle.length * 1.6 + item.tags.length * 4 + (index % 3) * 8;
     if (leftWeight <= rightWeight) {
       leftColumnCards.push(item);
       leftWeight += weight;
@@ -604,11 +610,11 @@ function buildTemplateCacheKey(mainTabValue: string, subTabValue: string, thirdT
 }
 
 function buildDetailCacheKey(targetType: 'template' | 'inspiration', id: number) {
-  return `${targetType}-detail:${Number(id || 0)}`;
+  return targetType === 'template' ? `template-detail:public:${id}` : `inspiration-detail:${id}`;
 }
 
 Page({
-  templateFirstPageCache: {} as Record<string, { cards: TemplateListItem[]; hasMore: boolean; nextPage: number }>,
+  templateFirstPageCache: {} as Record<string, { cards: TemplateListItem[]; hasMore: boolean; nextPage: number; expires: number }>,
   requestSerial: 0,
   imageSizeCache: {} as Record<string, { width: number; height: number }>,
   imageSizeLoadingKeys: new Set<string>(),
@@ -630,6 +636,7 @@ Page({
     searchInputValue: '',
     searchKeyword: '',
     resultSummaryText: buildSummaryText('场景', '乡墅外观', ''),
+    hasBuildingBudget: false,
     displayCards: [] as TemplateListItem[],
     leftColumnCards: [] as TemplateListItem[],
     rightColumnCards: [] as TemplateListItem[],
@@ -681,6 +688,19 @@ Page({
       searchKeyword: '', searchInputValue: '', page: 1, hasMore: true });
     void this.loadTemplates(true);
     return true;
+  },
+
+  async onPullDownRefresh() {
+    try {
+      if (!this.data.mainTabs.length || this.data.loading) return;
+      this.templateFirstPageCache = {};
+      for (const card of this.data.displayCards) {
+        if (card.targetType === 'template') clearPageCache(buildDetailCacheKey('template', card.id));
+      }
+      await this.loadTemplates(true);
+    } finally {
+      wx.stopPullDownRefresh();
+    }
   },
 
   async onReachBottom(): Promise<void> {
@@ -735,6 +755,7 @@ Page({
     const { leftColumnCards, rightColumnCards } = splitWaterfallColumns(nextCards);
     this.setData({
       displayCards: nextCards,
+      hasBuildingBudget: nextCards.some(item => item.budget?.label === '参考价'),
       leftColumnCards,
       rightColumnCards,
     });
@@ -811,6 +832,7 @@ Page({
         ? `${API_BASE_URL}/api/v1/miniprogram/templates/${Number(card.id)}`
         : `${API_BASE_URL}/api/v1/miniprogram/inspirations/${Number(card.id)}`,
       method: 'GET',
+      timeout: 10000,
       success: (res) => {
         const response = (res.data || {}) as { code?: number; data?: any };
         if (res.statusCode !== 200 || response.code !== 0 || !response.data) {
@@ -1053,7 +1075,7 @@ Page({
 
     if (reset) {
       const cachedEntry = this.templateFirstPageCache[currentCacheKey];
-      if (cachedEntry && Array.isArray(cachedEntry.cards) && cachedEntry.cards.length > 0) {
+      if (cachedEntry && cachedEntry.expires > Date.now() && Array.isArray(cachedEntry.cards) && cachedEntry.cards.length > 0) {
         this.syncWaterfallCards(cachedEntry.cards);
         this.warmLeadingCards(cachedEntry.cards, 2);
         this.setData({
@@ -1129,6 +1151,7 @@ Page({
     if (reset) {
       this.templateFirstPageCache[currentCacheKey] = {
         cards: nextCards,
+        expires: Date.now() + 3 * 60 * 1000,
         hasMore: nextHasMore,
         nextPage: requestPage + 1,
       };
@@ -1142,6 +1165,21 @@ Page({
       resultSummaryText: buildSummaryText(currentMainLabel, currentThirdLabel || currentSubLabel, keyword),
       emptyTipText: keyword ? buildSearchEmptyTip(currentMainLabel, keyword) : buildEmptyTip(currentMainLabel, currentSubLabel),
     });
+  },
+
+  showBudgetScope() {
+    wx.showModal({
+      title: '建房参考价包含哪些费用？',
+      content: '按每套方案的默认面积和工艺，估算主体、屋顶、门窗、外墙、水电及选配地下室。桩基须按图纸核算，装修和庭院另计。图册精装交付价单列。点金额可查看明细、按自家需求调整。',
+      showCancel: false, confirmText: '知道了',
+    });
+  },
+
+  onBudgetTap(e: CardTapEvent) {
+    const id = Number(e.currentTarget.dataset.id);
+    if (this.data.displayCards.some(item => item.id === id && item.targetType === 'template' && item.budget)) {
+      openTemplateReference(id);
+    }
   },
 
   onCardTap(e: CardTapEvent) {

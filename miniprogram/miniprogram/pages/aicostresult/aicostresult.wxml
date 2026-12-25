@@ -16,11 +16,27 @@
       </view>
     </view>
     <block wx:else>
+    <view class="report-card template-overview" wx:if="{{templatePreview}}">
+      <view class="template-heading">
+        <image wx:if="{{templateImage}}" src="{{templateImage}}" mode="aspectFill" class="template-thumbnail" />
+        <view class="template-origin">
+          <text class="template-title">{{templateTitle}}</text>
+          <text class="template-hint">已测算部分合计 · V{{templateVersion}}</text>
+          <text class="template-amount">{{templatePreview.amount}}</text>
+        </view>
+      </view>
+      <view class="template-comparison">
+        <text>建房参考 {{templatePreview.original}}</text>
+        <text>{{templatePreview.change}}</text>
+      </view>
+      <text class="template-hint">按地上建面计价，地下室单列，桩基待核。未含室内装修和庭院。</text>
+      <button class="contact-btn" bindtap="onContactService">咨询设计师</button>
+    </view>
     <view class="report-card basic-card">
       <view class="card-title"><view class="title-mark"></view><text>基础信息</text></view>
       <view class="basic-grid">
         <view class="basic-item {{item.fullWidth ? 'full-width' : ''}}" wx:for="{{basicInfo}}" wx:key="label">
-          <text class="basic-label">{{item.label}}</text>
+          <text class="basic-label">{{templatePreview && item.label === '总建筑面积' ? '地上计价建面' : item.label}}</text>
           <text class="basic-value">{{item.value}}</text>
         </view>
       </view>
@@ -42,7 +58,7 @@
         <button class="detail-btn" bindtap="onViewCostDetails">
           <view class="button-content"><text>{{showCostDetails ? '收起费用明细' : '查看费用明细'}}</text><view class="detail-icon {{showCostDetails ? 'is-open' : ''}}"><mini-icon name="chevron-down" size="28rpx" color="#79573b" aria-hidden="true" /></view></view>
         </button>
-        <button class="contact-btn" bindtap="onContactService">
+        <button class="contact-btn" wx:if="{{!templatePreview}}" bindtap="onContactService">
           <view class="button-content"><text>联系设计师优化</text><mini-icon name="chevron-right" size="28rpx" color="#fffaf0" aria-hidden="true" /></view>
         </button>
       </view>

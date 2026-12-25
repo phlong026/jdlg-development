@@ -29,13 +29,14 @@ const anonymousBusinessRoutes = new Set([
   'pages/aitooldetail/aitooldetail',
   'pages/aitoolworkbench/aitoolworkbench',
   'pages/aicost/aicost',
+  'pages/aicost/reference',
   'pages/renovationbudget/index',
   'pages/newminnantool/newminnantool',
   'pages/allrounddesign/allrounddesign',
 ]);
 
 test('every business route hides its content behind the shared profile guard', () => {
-  assert.equal(businessRoutes.length, 85);
+  assert.equal(businessRoutes.length, 86);
   for (const route of businessRoutes) {
     const template = fs.readFileSync(path.join(root, route + '.wxml'), 'utf8');
     const config = JSON.parse(fs.readFileSync(path.join(root, route + '.json'), 'utf8'));
@@ -46,7 +47,7 @@ test('every business route hides its content behind the shared profile guard', (
 });
 
 test('every public route mounts the profile guard outside its protected content', () => {
-  assert.equal(publicRoutes.length, 24);
+  assert.equal(publicRoutes.length, 25);
   for (const route of publicRoutes) {
     const template = fs.readFileSync(path.join(root, route + '.wxml'), 'utf8');
     const config = JSON.parse(fs.readFileSync(path.join(root, route + '.json'), 'utf8'));
@@ -148,7 +149,7 @@ for (const route of anonymousBusinessRoutes) {
   });
 }
 test('only the approved browse and AI input pages run content lifecycle before profile approval', () => {
-  assert.equal(anonymousBusinessRoutes.size, 17);
+  assert.equal(anonymousBusinessRoutes.size, 18);
   for (const route of businessRoutes) {
     const h = harness(route); h.mount({ route });
     if (anonymousBusinessRoutes.has(route)) {

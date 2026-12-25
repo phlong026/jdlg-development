@@ -57,6 +57,7 @@ function runtime({accepted=true,declined=false,enabled=true,account='',deferFirs
   const detail={id:21,name:'公开模板',description:'模板描述',preview_url:'https://static.example/first.jpg',images:['https://static.example/first.jpg','https://static.example/second.jpg'],is_free:true};
   function actual(name,ext='js'){
     const deps=new Proxy({}, {get:(_,key)=>{
+      if(key==='templateGallery'||key==='templateImageURL')return require('../miniprogram/utils/templateBudget')[key];
       if(key==='resolveAssetPath'||key==='normalizeCosUrl')return x=>x;
       if(key==='prepareCloudImage')return async(_url,file)=>'wxfile://usr/'+file;
       if(key==='prepareShareCardImage')return async x=>'friend:'+x;
