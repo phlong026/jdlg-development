@@ -251,6 +251,38 @@ function submit(h) { void h.page.onAssistantSubmit(); return drain(); }
 function pendingEntries(h) { return [...h.storage].filter(([key]) => key.startsWith('jdlg_agent_') && key.includes('pending')); }
 
 for (const extension of ['ts', 'js']) {
+  test(`${extension}: card navigation waits for speech recognition and preserves the draft`, async () => {
+    const recorder = { start() {}, stop() {} };
+    const h = harness({ extension, recorder });
+    await h.mount();
+    try {
+      const markup = fs.readFileSync(path.join(root, 'pages/index/index.wxml'), 'utf8');
+      const links = [...markup.matchAll(/<view class="assistant-(?:orb|shortcut)"[^>]*bindtap="(\w+)"[^>]*data-url="([^"]+)"/g)];
+      assert.equal(links.length, 3);
+      const tap = ([, handler, url]) => h.page[handler]({ currentTarget: { dataset: { url } } });
+      input(h, '两层别墅');
+      await h.page.onAssistantVoiceTap();
+      recorder.onStart();
+      for (const stage of ['recording', 'transcribing']) {
+        if (stage === 'transcribing') await h.page.onAssistantVoiceTap();
+        assert.equal(h.page.data.assistantVoiceStage, stage);
+        for (const link of links) tap(link);
+        h.page.onAssistantHistoryTap();
+        h.page.onAssistantResumeTask();
+        await drain();
+        assert.equal(h.calls.navigation.length, 0);
+        assert.equal(h.calls.gates.length, 0);
+        assert.match(h.calls.toasts.at(-1).title, /语音|转写/);
+      }
+      recorder.onStop({ result: '保留庭院' });
+      assert.equal(h.page.data.assistantPrompt, '两层别墅\n保留庭院');
+      tap(links[1]);
+      assert.equal(h.calls.navigation[0].options.url, '/pages/aigenerate/aigenerate?source=index');
+    } finally {
+      await h.dispose();
+    }
+  });
+
   test(`${extension}: anonymous voice enters the real homepage input and login preserves the editable transcript`, async () => {
     const wxml = fs.readFileSync(path.join(root, 'pages/index/index.wxml'), 'utf8');
     assert.match(wxml, /<textarea[^>]*value="{{assistantPrompt}}"/);

@@ -18,28 +18,16 @@
     </view>
     <image class="daily-checkin" src="{{dailyCheckinImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/checkin/checkin?source=index" role="button" aria-label="每日签到" />
     <image class="invite-friend" src="{{inviteFriendImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/Invitefriends/Invitefriends?source=index" role="button" aria-label="邀请好友" />
-
-    <image class="core-entry" src="{{coreEntryImage}}" mode="scaleToFill" />
-    <view class="hotspot ai-hotspot" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=index" role="button" aria-label="AI设计"></view>
-    <view class="hotspot photo-hotspot" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=index" role="button" aria-label="拍照上传"></view>
-    <view class="hotspot voice-hotspot" bindtap="onOpenPage" data-url="/pages/aitools/aitools" role="button" aria-label="AI生图工具"></view>
-
-    <image class="service-card rural-card" src="{{ruralVillaImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=rural_villa&amp;showSceneTabs=1&amp;tab=exterior" role="button" aria-label="乡村别墅" />
-    <image class="service-card city-card" src="{{cityRenewalImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=urban_renewal&amp;showSceneTabs=0" role="button" aria-label="城市更新" />
-    <view class="service-card parent-card cost-card" bindtap="onOpenPage" data-url="/pages/aicost/aicost" role="button" aria-label="造价测算">
-      <view class="cost-card-art"><mini-icon name="calculator" size="68rpx" color="#897765" aria-hidden="true" /></view>
-      <text class="cost-card-label">造价测算</text>
-    </view>
-    <image class="service-card all-card" src="{{allRoundDesignImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/allrounddesign/allrounddesign" role="button" aria-label="综合设计" />
   </view>
   <view class="assistant-section">
     <view class="assistant-entry" role="region" aria-label="甲第AI助手">
+      <view class="assistant-orb" bindtap="onAssistantShortcutTap" data-url="/pages/aigenerate/aigenerate?source=index" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="AI设计">AI</view>
       <view class="assistant-entry-header">
         <view class="assistant-entry-brand">
           <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
           <text class="assistant-entry-title">甲第AI助手</text>
         </view>
-        <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-label="我的任务和历史记录">
+        <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="我的任务和历史记录">
           <text>我的任务</text>
           <view class="assistant-entry-chevron" aria-hidden="true"></view>
         </view>
@@ -63,14 +51,15 @@
         </scroll-view>
         <view class="assistant-input-wrap">
           <view class="assistant-input-placeholder" wx:if="{{!assistantPrompt}}" aria-hidden="true">
-            <text>问问甲第AI助手，</text>
-            <text>描述你的需求或上传资料…</text>
+            <text>想设计什么？</text>
+            <text>一键生成设计文案</text>
           </view>
           <textarea
             class="assistant-input"
             value="{{assistantPrompt}}"
             aria-label="输入需求"
             auto-height
+            cursor-spacing="56"
             disable-default-padding
             maxlength="2000"
             disabled="{{assistantLocked}}"
@@ -80,10 +69,10 @@
           ></textarea>
         </view>
         <view class="assistant-toolbar">
-          <view class="assistant-add-button {{assistantLocked || assistantVoiceStage !== 'idle' ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件" aria-disabled="{{assistantLocked || assistantVoiceStage !== 'idle'}}">
-            <mini-icon name="plus" size="45rpx" aria-hidden="true" />
-          </view>
-          <view class="assistant-toolbar-right">
+          <view class="assistant-toolbar-left">
+            <view class="assistant-add-button {{assistantLocked || assistantVoiceStage !== 'idle' ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件" aria-disabled="{{assistantLocked || assistantVoiceStage !== 'idle'}}">
+              <mini-icon name="plus" size="50rpx" aria-hidden="true" />
+            </view>
             <picker wx:if="{{assistantModels.length && !assistantLocked}}" mode="selector" range="{{assistantModelLabels}}" value="{{assistantModelIndex}}" bindchange="onAssistantModelChange">
               <view class="assistant-model-button {{assistantLocked ? 'assistant-control-disabled' : ''}}" role="button" aria-label="选择模型">
                 <text>{{assistantModelLabel}}</text>
@@ -91,8 +80,10 @@
               </view>
             </picker>
             <view wx:else class="assistant-model-button {{assistantLocked ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantModelTap" role="button" aria-label="选择模型" aria-disabled="{{assistantLocked}}">
-              <text>{{assistantModelLabel}}</text><view class="assistant-model-chevron" aria-hidden="true"></view>
+              <text>{{assistantModelLabel === '选择模型' ? '模型' : assistantModelLabel}}</text><view class="assistant-model-chevron" aria-hidden="true"></view>
             </view>
+          </view>
+          <view class="assistant-toolbar-right">
             <view class="assistant-mic-button {{assistantVoiceStage === 'recording' ? 'assistant-mic-recording' : ''}} {{assistantLocked || (assistantVoiceStage !== 'idle' && assistantVoiceStage !== 'recording') ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantVoiceTap" role="button" aria-label="{{assistantVoiceStage === 'recording' ? '结束录音' : '语音输入'}}" aria-pressed="{{assistantVoiceStage === 'recording'}}" aria-disabled="{{assistantLocked || (assistantVoiceStage !== 'idle' && assistantVoiceStage !== 'recording')}}">
               <view class="assistant-mic-head"></view>
               <view class="assistant-mic-base"></view>
@@ -117,7 +108,23 @@
         </view>
         <view wx:if="{{assistantPendingState !== 'none'}}" class="assistant-pending-action" bindtap="onAssistantSubmit" role="button" aria-disabled="{{assistantSubmitting}}">{{assistantSubmitting ? '正在确认任务…' : assistantSubmitLabel}}</view>
       </view>
-      <view wx:if="{{assistantRecentTask && assistantPendingState === 'none'}}" class="assistant-recent assistant-recent--{{assistantRecentTask.task_state}}" bindtap="onAssistantResumeTask" role="button" aria-live="polite" aria-label="{{assistantRecentTask.title}}，{{assistantRecentTask.status_label}}，{{assistantRecentTask.progress}}，{{assistantRecentTask.action}}">
+      <view class="assistant-shortcuts">
+        <view class="assistant-shortcut" bindtap="onAssistantShortcutTap" data-url="/pages/aigenerate/aigenerate?source=index" hover-class="assistant-shortcut-pressed" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="拍照出方案">
+          <image class="assistant-camera" src="{{homeAssets.camera}}" mode="aspectFit" aria-hidden="true" />
+          <view class="assistant-shortcut-copy">
+            <text>拍照出方案</text>
+            <text>上传现场或户型图</text>
+          </view>
+        </view>
+        <view class="assistant-shortcut" bindtap="onAssistantShortcutTap" data-url="/pages/aitools/aitools" hover-class="assistant-shortcut-pressed" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="AI生图工具">
+          <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
+          <view class="assistant-shortcut-copy">
+            <text>AI生图工具</text>
+            <text>选择专业设计工具</text>
+          </view>
+        </view>
+      </view>
+      <view wx:if="{{assistantRecentTask && assistantPendingState === 'none'}}" class="assistant-recent assistant-recent--{{assistantRecentTask.task_state}}" bindtap="onAssistantResumeTask" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-live="polite" aria-label="{{assistantRecentTask.title}}，{{assistantRecentTask.status_label}}，{{assistantRecentTask.progress}}，{{assistantRecentTask.action}}">
         <view class="assistant-recent-copy">
           <text class="assistant-recent-title">{{assistantRecentTask.title}}</text>
           <view class="assistant-recent-state">
@@ -129,6 +136,15 @@
         <view class="assistant-recent-action"><text>{{assistantRecentTask.action}}</text><view class="assistant-entry-chevron" aria-hidden="true"></view></view>
       </view>
     </view>
+  </view>
+  <view class="service-cards">
+    <image class="service-card" src="{{ruralVillaImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=rural_villa&amp;showSceneTabs=1&amp;tab=exterior" role="button" aria-label="乡村别墅" />
+    <image class="service-card" src="{{cityRenewalImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=urban_renewal&amp;showSceneTabs=0" role="button" aria-label="城市更新" />
+    <view class="service-card cost-card" bindtap="onOpenPage" data-url="/pages/aicost/aicost" role="button" aria-label="造价测算">
+      <view class="cost-card-art"><mini-icon name="calculator" size="68rpx" color="#897765" aria-hidden="true" /></view>
+      <text class="cost-card-label">造价测算</text>
+    </view>
+    <image class="service-card" src="{{allRoundDesignImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/allrounddesign/allrounddesign" role="button" aria-label="综合设计" />
   </view>
   <view class="cost-estimator" role="region" aria-label="{{quickProjectType === 'renovation' ? '装修造价快速估算' : '建房造价快速估算'}}">
     <view class="cost-panel"></view>

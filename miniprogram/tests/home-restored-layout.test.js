@@ -16,7 +16,8 @@ test('原山水首页保留四大金刚，并把可交互的估算表单放在�
     ['综合设计', '/pages/allrounddesign/allrounddesign'],
   ]);
   assert.match(hero, /src="\{\{heroBgImage\}\}"/);
-  assert.match(hero, /src="\{\{coreEntryImage\}\}"/);
+  assert.match(hero, /class="assistant-orb"[^>]*>AI<\/view>/);
+  assert.match(hero, /class="assistant-shortcuts"[\s\S]*?拍照出方案<\/text>\s*<text>上传现场或户型图<\/text>[\s\S]*?AI生图工具<\/text>\s*<text>选择专业设计工具<\/text>/);
   assert.match(hero, /aria-label="每日签到"/);
   assert.match(hero, /aria-label="邀请好友"/);
   const formStart = markup.indexOf('<view class="cost-estimator"');

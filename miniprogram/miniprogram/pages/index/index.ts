@@ -100,7 +100,6 @@ Page({
     ...initialAgentHomeData(),
     homeAssets: HOME_ASSETS,
     heroBgImage: resolveAssetPath('/assets/home/logo+背景图.png'),
-    coreEntryImage: resolveAssetPath('/assets/home/核心输入区.png'),
     dailyCheckinImage: resolveAssetPath('/assets/home/每日签到.png'),
     inviteFriendImage: resolveAssetPath('/assets/home/邀请好友.png'),
     ruralVillaImage: resolveAssetPath('/assets/home/乡村别墅.png'),
@@ -289,8 +288,19 @@ Page({
   onShareTimeline() { return getTimelineSharePayload.call(this); },
 
   onAssistantPromptInput(e: any) { this._agentHome?.input(e?.detail?.value); },
-  onAssistantHistoryTap() { return this._agentHome?.history(); },
-  onAssistantResumeTask() { return this._agentHome?.resumeTask(); },
+  canLeaveAssistant() {
+    const stage = this.data.assistantVoiceStage;
+    if (stage === 'idle') return true;
+    // 跳页会触发 onHide，结束录音并丢弃尚未返回的转写结果。
+    const title = stage === 'transcribing' ? '请等待语音转写完成' : '请先结束或取消语音输入';
+    wx.showToast({ title, icon: 'none' });
+    return false;
+  },
+  onAssistantShortcutTap(e: any) {
+    if (this.canLeaveAssistant()) this.onOpenPage(e);
+  },
+  onAssistantHistoryTap() { return this.canLeaveAssistant() ? this._agentHome?.history() : undefined; },
+  onAssistantResumeTask() { return this.canLeaveAssistant() ? this._agentHome?.resumeTask() : undefined; },
   onAssistantModelTap() { return this._agentHome?.modelTap(); },
   onAssistantModelChange(e: any) { this._agentHome?.selectModel(e?.detail?.value); },
   onAssistantRetryModels() { return this._agentHome?.retryModels(); },

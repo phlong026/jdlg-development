@@ -53,8 +53,22 @@ assert.equal(api, 'switchTab');
 selected.onOpenPage({ currentTarget: { dataset: { url: '/pages/aitools/aitools' } } });
 assert.equal(api, 'navigateTo');
 const markup = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/index/index.wxml'), 'utf8');
-for (const name of ['乡村别墅', '城市更新', '造价测算', '综合设计', '在线客服', '拍照上传', 'AI生图工具']) {
+for (const name of ['乡村别墅', '城市更新', '造价测算', '综合设计', '在线客服', '拍照出方案', 'AI生图工具']) {
   assert.match(markup, new RegExp(`aria-label="${name}"`));
+}
+for (const [name, target] of [
+  ['AI设计', '/pages/aigenerate/aigenerate?source=index'],
+  ['拍照出方案', '/pages/aigenerate/aigenerate?source=index'],
+  ['AI生图工具', '/pages/aitools/aitools'],
+]) {
+  const button = markup.match(new RegExp('<view\\b[^>]*aria-label="' + name + '"[^>]*>'))?.[0];
+  assert.ok(button, name);
+  const handler = button.match(/bindtap="(\w+)"/)[1];
+  const card = page();
+  card.data.assistantVoiceStage = 'idle';
+  card[handler]({ currentTarget: { dataset: { url: button.match(/data-url="([^"]+)"/)[1] } } });
+  assert.equal(api, 'navigateTo');
+  assert.equal(route, target);
 }
 assert.match(markup, /bindchange="onQuickRegionChange"/);
 assert.match(markup, /bindinput="onQuickAreaInput"/);
