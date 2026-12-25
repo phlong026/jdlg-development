@@ -65,6 +65,7 @@ export const API_ENDPOINTS = {
         FUNNEL: '/api/v1/management/customer-leads/funnel',
         LIST: '/api/v1/management/customer-leads',
         DETAIL: (id: string) => `/api/v1/management/customer-leads/${id}`,
+        TEMPLATE_CONSULTATIONS: (id: string) => `/api/v1/management/customer-leads/${id}/template-consultations`,
         FOLLOWUPS: (id: string) => `/api/v1/management/customer-leads/${id}/followups`,
         STATUS: (id: string) => `/api/v1/management/customer-leads/${id}/status`,
         BATCH: '/api/v1/management/customer-leads/batch',
@@ -162,6 +163,7 @@ export const API_ENDPOINTS = {
             DELETE: (id: string) => `/api/v1/management/templates/categories/${id}`,
         },
         TAB_CONFIG: '/api/v1/management/templates/tab-config',
+        BUDGET_CONFIG: '/api/v1/management/templates/budget-config',
         FEATURED_GROUPS: {
             LIST: '/api/v1/management/templates/featured-groups',
             CREATE: '/api/v1/management/templates/featured-groups',

@@ -684,6 +684,55 @@ a.customer-lead-link {
     }
 }
 
+.customer-lead-consultations {
+    margin-top: 12px;
+    border-top: 1px solid var(--admin-border);
+
+    .customer-lead-link {
+        min-height: var(--admin-control-height);
+        font-size: var(--admin-font-body);
+    }
+
+    > p, article > p {
+        color: var(--admin-text-muted);
+        font-size: var(--admin-font-body);
+        line-height: 1.6;
+        margin: 6px 0;
+        overflow-wrap: anywhere;
+    }
+
+    [role="alert"] { color: #b42318; }
+}
+
+.customer-lead-template {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--admin-border);
+    line-height: 1.6;
+    font-size: var(--admin-font-body);
+    color: var(--admin-text);
+    overflow-wrap: anywhere;
+
+    img {
+        width: min(28%, 220px);
+        max-height: 230px;
+        border-radius: var(--admin-radius-control);
+        object-fit: contain;
+    }
+
+    h4, p { margin: 0 0 6px; }
+    strong { color: var(--admin-accent-hover); font-variant-numeric: tabular-nums; }
+    small { color: var(--admin-text-muted); font-size: var(--admin-font-caption); }
+
+    @media (max-width: 640px) {
+        flex-direction: column;
+        img { width: 100%; }
+    }
+}
+
 .customer-lead-summary {
     display: flex;
     flex-direction: column;

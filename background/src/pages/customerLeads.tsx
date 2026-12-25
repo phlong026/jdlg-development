@@ -8,6 +8,7 @@ import {
     getCustomerLeadDetail,
     getCustomerLeadList,
     getCustomerLeadOverview,
+    getCustomerTemplateConsultations,
     updateCustomerLeadStatus,
     type CustomerLeadActionPayload,
     type CustomerLeadDetailResponse,
@@ -85,6 +86,72 @@ const formatDateTime = (value?: string | null) => {
     if (Number.isNaN(date.getTime())) return value;
     return date.toLocaleString('zh-CN', { hour12: false });
 };
+
+const publicTemplateImage = (value: unknown) => {
+    if (typeof value !== 'string') return '';
+    try {
+        const url = new URL(value);
+        if (url.protocol !== 'https:' || url.username || url.password) return '';
+        return ['static.jiadilingguang.com', 'api.jiadilingguang.com', 'jiadilingguangcos-1393500756.cos.ap-chongqing.myqcloud.com'].includes(url.host)
+            ? url.href : '';
+    } catch { return ''; }
+};
+
+// 老客户可能复用同一条线索。时间线按时间和事件编号正序，只取本次留资，不套用旧图或当前单价。
+function renderTemplateConsultation(lead: CustomerLeadItem, events: CustomerServiceEventItem[]) {
+    if (lead.source !== 'template_budget') return null;
+    const submit = events.slice().reverse().find(event => event.event_type === 'lead_submit');
+    if (!submit || submit.source !== lead.source || submit.lead_id !== lead.id || submit.user_id !== lead.user_id ||
+        (submit.session_no && lead.session_no && submit.session_no !== lead.session_no) ||
+        (submit.demand_summary && lead.demand_summary && submit.demand_summary !== lead.demand_summary)) return null;
+    return renderTemplateSnapshot(submit);
+}
+
+function renderTemplateSnapshot(submit: CustomerServiceEventItem) {
+    const data = submit.payload?.template_budget;
+    const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
+    const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
+    const yuan = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' 元';
+    if (!data || !Number.isSafeInteger(data.template_id) || data.template_id <= 0 ||
+        !Number.isSafeInteger(data.image_index) || data.image_index < 0 || !text(data.title) || !text(data.question)) return null;
+    const image = publicTemplateImage(data.image_url);
+    const preference = Number.isSafeInteger(data.preferred_designer_id) && data.preferred_designer_id > 0 && text(data.preferred_designer_name)
+        ? `${data.preferred_designer_name.trim()}（#${data.preferred_designer_id}） · 待平台协调` : '平台安排';
+    const input = data.input;
+    const priced = Number.isSafeInteger(data.version) && data.version > 0 && text(data.master_name)
+        && positive(data.reference_amount) && positive(data.estimate_amount) && !!input
+        && positive(input.footprintArea) && positive(input.buildingArea) && positive(input.floorCount)
+        && [input.basementType, input.roofType, input.facadeStyle, input.windowStandard].every(text);
+    return <div className="customer-lead-template">
+        {image && <img key={image} src={image} loading="lazy" alt={`${data.title}第 ${data.image_index + 1} 张效果图`}
+            referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true; }} />}
+        <div>
+            <h4>{data.title} · #{data.template_id} · 第 {data.image_index + 1} 张</h4>
+            <p>{data.question}</p>
+            <p>意向设计师 {preference}</p>
+            {priced && <>
+                <p>主要工程参考价 <strong>{yuan(data.reference_amount)}</strong>　客户试算 <strong>{yuan(data.estimate_amount)}</strong>（不含桩基础）</p>
+                {positive(data.catalog_price) && <p>图册精装交付价 <strong>{yuan(data.catalog_price)}</strong>，与主要工程分开计价</p>}
+                <p>{[input.province, input.city].filter(text).join(' ')} 占地 {input.footprintArea} ㎡ · 地上建面 {input.buildingArea} ㎡ · {input.floorCount} 层</p>
+                <p>{input.basementType} · {input.roofType} · {input.facadeStyle} · {input.windowStandard}门窗</p>
+            </>}
+            <small>{formatDateTime(submit.created_at)}{priced && ` · ${data.master_name} · 预算 v${data.version}`}</small>
+        </div>
+    </div>;
+}
+
+type ConsultationHistory = { items: CustomerServiceEventItem[]; cursor?: number; loading: boolean; error: string };
+
+function checkConsultations(lead: CustomerLeadItem, page: Awaited<ReturnType<typeof getCustomerTemplateConsultations>>, before?: number) {
+    const { list, next_before_id: next } = page;
+    const valid = Array.isArray(list) && list.length <= 20 && list.every((item, index) =>
+        item?.lead_id === lead.id && item.user_id === lead.user_id && item.source === 'template_budget' &&
+        item.event_type === 'lead_submit' && Number.isSafeInteger(item.id) && item.id > 0 &&
+        item.id < (index > 0 ? list[index - 1].id : before ?? Infinity));
+    if (!valid || (next !== 0 && (!list.length || next !== list[list.length - 1].id))) {
+        throw Error('看图咨询记录与当前线索或分页不符，请重新读取。');
+    }
+}
 
 const formatDateInputValue = (value?: string | null) => {
     if (!value) return '';
@@ -197,6 +264,12 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
     const [detail, setDetail] = useState<CustomerLeadDetailResponse | null>(null);
     const [detailLoading, setDetailLoading] = useState(false);
+    const [consultations, setConsultations] = useState<ConsultationHistory | null>(null);
+    const consultationRead = useRef<symbol | null>(null);
+    const closeConsultations = () => {
+        consultationRead.current = null;
+        setConsultations(null);
+    };
     const [actionTarget, setActionTarget] = useState<CustomerLeadItem | null>(null);
     const [batchMode, setBatchMode] = useState(false);
     const [actionForm, setActionForm] = useState<ActionForm>(defaultAction);
@@ -218,6 +291,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
     useEffect(() => {
         actionSequence.current++;
         detailRequest.current++;
+        closeConsultations();
         setActionTarget(null);
         setBatchMode(false);
         setActionForm(defaultAction);
@@ -311,6 +385,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
     const handleViewDetail = async (item: CustomerLeadItem) => {
         if (saving.current) return;
         const request = ++detailRequest.current;
+        closeConsultations();
         setDetail(null);
         setDetailLoading(true);
         try {
@@ -320,6 +395,26 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
             if (request === detailRequest.current) reportPageLoadError(error, error instanceof Error ? error.message : '加载客服线索详情失败');
         } finally {
             if (request === detailRequest.current) setDetailLoading(false);
+        }
+    };
+
+    const loadConsultations = async () => {
+        if (!activeLead || consultationRead.current || consultations?.cursor === 0) return;
+        const previous = { items: consultations?.items ?? [], cursor: consultations?.cursor };
+        const request = Symbol();
+        const ticket = getLeadOverviewSession();
+        const current = () => alive.current && consultationRead.current === request && isLeadOverviewSessionCurrent(ticket);
+        consultationRead.current = request;
+        setConsultations({ ...previous, loading: true, error: '' });
+        try {
+            const page = await getCustomerTemplateConsultations(String(activeLead.id), previous.cursor, current);
+            if (!current()) return;
+            checkConsultations(activeLead, page, previous.cursor);
+            setConsultations({ items: [...previous.items, ...page.list], cursor: page.next_before_id, loading: false, error: '' });
+        } catch (error) {
+            if (current()) setConsultations({ ...previous, loading: false, error: error instanceof Error ? error.message : '读取历次看图咨询失败' });
+        } finally {
+            if (consultationRead.current === request) consultationRead.current = null;
         }
     };
 
@@ -360,6 +455,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
     const handleCloseDetail = () => {
         if (saving.current) return;
         detailRequest.current++;
+        closeConsultations();
         setDetailLoading(false);
         setDetail(null);
     };
@@ -567,9 +663,10 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                             <option value="all">全部负责人</option>
                             <option value="unassigned">未分配</option>
                         </select>
-                        <select value={sourceFilter} onChange={(event) => { setSourceFilter(event.target.value); setPage(1); }}>
+                        <select aria-label="线索来源" value={sourceFilter} onChange={(event) => { setSourceFilter(event.target.value); setPage(1); }}>
                             <option value="all">全部来源</option>
                             <option value="share_tracking">分享意向</option>
+                            <option value="template_budget">{sourceLabel('template_budget')}</option>
                         </select>
                         <select aria-label="线索类型" value={leadTypeFilter} onChange={(event) => { setLeadTypeFilter(event.target.value); setPage(1); }}>
                             <option value="all">全部类型</option><option value="sales">销售线索</option><option value="identity_pending">身份待确认</option><option value="partner">合作线索</option>
@@ -745,6 +842,24 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                                             {handedOff
                                                 ? <Link className="customer-lead-btn" to={customerArchiveHref(activeLead)}>去客户档案跟进</Link>
                                                 : <button type="button" className="customer-lead-btn" disabled={!canWrite} title={!canWrite ? writeBlockedText : undefined} onClick={() => openAction(activeLead)}>记录跟进</button>}
+                                        </div>
+                                        {renderTemplateConsultation(activeLead, activeEvents)}
+                                        <div className="customer-lead-consultations">
+                                            <button type="button" className="customer-lead-link" aria-expanded={!!consultations}
+                                                onClick={consultations ? closeConsultations : loadConsultations}>
+                                                {consultations ? '收起历次看图咨询' : '查看历次看图咨询'}
+                                            </button>
+                                            {consultations && <>
+                                                <p>包含本线索的全部看图咨询，最近提交的排在前面。预算按历史版本复算，仅供沟通。</p>
+                                                {consultations.items.map(item => <article key={item.id}>
+                                                    {renderTemplateSnapshot(item) || <p>{formatDateTime(item.created_at)} · {item.demand_summary || '暂无咨询摘要'}</p>}
+                                                </article>)}
+                                                {consultations.loading ? <p role="status">正在读取看图咨询…</p> :
+                                                    consultations.error ? <p role="alert">{consultations.error}
+                                                        <button type="button" className="customer-lead-link" onClick={loadConsultations}>重新读取咨询</button>
+                                                    </p> : consultations.cursor ? <button type="button" className="customer-lead-link" onClick={loadConsultations}>加载更早的咨询</button>
+                                                        : <p>{consultations.items.length ? '已显示全部看图咨询' : '这条线索暂无看图咨询'}</p>}
+                                            </>}
                                         </div>
                                     </section>
 

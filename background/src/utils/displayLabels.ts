@@ -97,6 +97,7 @@ export const humanizeTaskText = (text?: string | null): string =>
 // 线索来源友好名；share_tracking = 分享访问记录的意向转化（管理端一键转化生成）。
 const LEAD_SOURCE_LABELS: Record<string, string> = {
     share_tracking: '分享意向',
+    template_budget: '模板看图咨询',
     structured_requirement: '客服需求表单',
     generate_click: '生成方案',
     handoff_human: '转人工留资',
