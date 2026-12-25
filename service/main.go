@@ -194,6 +194,9 @@ func main() {
 	if err := templateModel.InitTable(); err != nil {
 		log.Fatalf("初始化 templates 表失败: %v", err)
 	}
+	if err := templateModel.InitBudgetTable(); err != nil {
+		log.Fatalf("初始化 template_budget_revisions 表失败: %v", err)
+	}
 	// 10.5.1. 初始化模板分类表
 	templateCategoryModel := model.NewTemplateCategoryModel(db)
 	if err := templateCategoryModel.InitTable(); err != nil {
