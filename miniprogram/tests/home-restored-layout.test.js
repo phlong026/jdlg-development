@@ -8,15 +8,15 @@ const markup = fs.readFileSync(path.join(root, 'pages/index/index.wxml'), 'utf8'
 
 test('原山水首页保留四大金刚，并把可交互的估算表单放在精选案例前', () => {
   const hero = markup.slice(0, markup.indexOf('<view class="cost-estimator"'));
-  const entries = [...hero.matchAll(/class="service-card[^>]+data-url="([^"]+)"[^>]+aria-label="([^"]+)"/g)];
+  const entries = [...hero.matchAll(/class="service-card(?: cost-card)?"[^>]+data-(?:url|topic)="([^"]+)"[^>]+aria-label="([^"]+)"/g)];
   assert.deepEqual(entries.map(match => [match[2], match[1]]), [
-    ['乡村别墅', '/pages/aigenerate/aigenerate?source=rural_villa&amp;showSceneTabs=1&amp;tab=exterior'],
-    ['城市更新', '/pages/aigenerate/aigenerate?source=urban_renewal&amp;showSceneTabs=0'],
+    ['乡村别墅', 'villa'],
+    ['城市更新', 'renovation'],
     ['造价测算', '/pages/aicost/aicost'],
-    ['综合设计', '/pages/allrounddesign/allrounddesign'],
+    ['综合设计', 'design'],
   ]);
   assert.match(hero, /src="\{\{heroBgImage\}\}"/);
-  assert.match(hero, /src="\{\{coreEntryImage\}\}"/);
+  assert.match(hero, /class="assistant-orb"[^>]*>AI<\/view>/);
   assert.match(hero, /aria-label="每日签到"/);
   assert.match(hero, /aria-label="邀请好友"/);
   const formStart = markup.indexOf('<view class="cost-estimator"');
@@ -31,4 +31,15 @@ test('原山水首页保留四大金刚，并把可交互的估算表单放在�
     assert.ok(form.includes(`="${handler}"`), `缺少交互绑定: ${handler}`);
   }
   assert.doesNotMatch(markup, /building-report-entry|先想清楚怎么住|service-grid|brand-backdrop/);
+});
+
+test('助手两个快捷入口只保留图标及居中主标题', () => {
+  const buttons = [...markup.matchAll(/<view class="assistant-shortcut"[^>]*>([\s\S]*?)<\/view>/g)];
+  assert.equal(buttons.length, 2);
+  assert.deepEqual(buttons.map(([, content]) => content.replace(/<[^>]+>/g, '').trim()), ['拍照出方案', 'AI生图工具']);
+  for (const [, content] of buttons) assert.match(content, /<image /);
+  for (const ext of ['scss', 'wxss']) {
+    const styles = fs.readFileSync(path.join(root, 'pages/index/index.' + ext), 'utf8');
+    assert.match(styles, /\.assistant-shortcut\s*\{[^}]*justify-content:\s*center;/);
+  }
 });

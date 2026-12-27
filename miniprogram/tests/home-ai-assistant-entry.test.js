@@ -12,8 +12,11 @@ const js = fs.readFileSync(path.join(pageDir, 'index.js'), 'utf8');
 const scss = fs.readFileSync(path.join(pageDir, 'index.scss'), 'utf8');
 const wxss = fs.readFileSync(path.join(pageDir, 'index.wxss'), 'utf8');
 
-test('the homepage shows the assistant above the estimator without a content-creation module', () => {
-  assert.match(wxml, /class="assistant-entry"/);
+test('the unified assistant replaces the old graphic and sits before the service cards', () => {
+  assert.equal(wxml.split('class="assistant-entry"').length - 1, 1);
+  assert.equal(wxml.split('class="assistant-input"').length - 1, 1);
+  for (const source of [wxml, ts, js]) assert.doesNotMatch(source, /coreEntryImage|核心输入区\.png/);
+  for (const source of [wxml, scss, wxss]) assert.doesNotMatch(source, /core-entry|ai-hotspot|photo-hotspot|voice-hotspot/);
   assert.match(wxml, /aria-label="甲第AI助手"/);
   assert.match(wxml, /class="assistant-entry-title">甲第AI助手</);
   for (const source of [wxml, ts, js]) assert.doesNotMatch(source, /甲地AI助手/);
@@ -22,8 +25,13 @@ test('the homepage shows the assistant above the estimator without a content-cre
   assert.match(wxml, /assistantModelLabel/);
   assert.match(wxml, /onAssistantSubmit/);
   assert.doesNotMatch(wxml, /class="workbench-entry"|source=index_entry/);
-  assert.ok(wxml.indexOf('aria-label="综合设计"') < wxml.indexOf('class="assistant-entry"'));
-  assert.ok(wxml.indexOf('class="assistant-entry"') < wxml.indexOf('class="cost-estimator"'));
+  const order = ['assistant-entry', 'assistant-composer', 'assistant-shortcuts', 'service-cards', 'cost-estimator'];
+  let previous = -1;
+  for (const name of order) {
+    const position = wxml.indexOf('class="' + name + '"');
+    assert.ok(position > previous, 'missing or misplaced ' + name);
+    previous = position;
+  }
 });
 
 test('assistant controls and attachment state are represented in the page markup', () => {
@@ -47,15 +55,17 @@ test('assistant layout styles are present in editable SCSS and runtime WXSS', ()
   }
 });
 
-test('the homepage matches the reference with a two-line prompt and nested composer card', () => {
-  assert.match(wxml, /class="assistant-input-placeholder" wx:if="\{\{!assistantPrompt\}\}" aria-hidden="true">\s*<text>问问甲第AI助手，<\/text>\s*<text>描述你的需求或上传资料…<\/text>/);
+test('the input uses the approved copy and groups add/model on the left, voice/send on the right', () => {
+  assert.match(wxml, /class="assistant-input-placeholder" wx:if="\{\{!assistantPrompt\}\}" aria-hidden="true">\s*<text>想设计什么？<\/text>\s*<text>一键生成设计文案<\/text>/);
+  assert.doesNotMatch(wxml, /[1一]分钟|问问甲第AI助手/);
+  assert.match(wxml, /class="assistant-toolbar-left">\s*<view class="assistant-add-button[\s\S]+?onAssistantModelChange[\s\S]+?class="assistant-toolbar-right">\s*<view class="assistant-mic-button[\s\S]+?class="assistant-send-button/);
   assert.match(wxml, /class="assistant-input"[\s\S]*?disable-default-padding[\s\S]*?bindinput="onAssistantPromptInput"/);
   assert.match(wxml, /onAssistantAttach[^>]*>\s*<mini-icon name="plus"[^>]*\/>\s*<\/view>/);
   const styleBlock = (source, selector) => source.split(selector + ' {')[1]?.split('}')[0];
   for (const source of [scss, wxss]) {
     assert.match(styleBlock(source, '.assistant-section'), /position:\s*relative;[\s\S]*z-index:\s*1;/);
     assert.match(styleBlock(source, '.assistant-entry'), /background:\s*linear-gradient/);
-    assert.match(styleBlock(source, '.assistant-composer'), /background:\s*#fff;/);
+    assert.match(styleBlock(source, '.assistant-composer'), /background:\s*#fffaf5;/);
     assert.match(styleBlock(source, '.assistant-send-icon'), /background:\s*linear-gradient/);
     assert.doesNotMatch(styleBlock(source, '.assistant-toolbar'), /border-top:/);
   }
