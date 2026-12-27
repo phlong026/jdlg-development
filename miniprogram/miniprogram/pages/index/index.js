@@ -332,6 +332,21 @@ Page({
     onAssistantRemoveAttachment(e) { return this._agentHome?.removeAttachment(String(e?.currentTarget?.dataset?.id || '')); },
     onAssistantRetryAttachment(e) { return this._agentHome?.retryAttachment(String(e?.currentTarget?.dataset?.id || '')); },
     onAssistantSubmit() { return this._agentHome?.submit(); },
+    onHomeTemplateTap(e) {
+        // switchTab 只传页面路径，模板广场在进入时读取本次点击的专题。
+        const app = getApp();
+        const entry = { topic: e.currentTarget.dataset.topic };
+        app.globalData.homeTemplateEntry = entry;
+        wx.switchTab({
+            url: '/pages/template/template',
+            fail: () => {
+                if (app.globalData.homeTemplateEntry !== entry)
+                    return;
+                delete app.globalData.homeTemplateEntry;
+                wx.showToast({ title: '模板广场打开失败，请重试', icon: 'none' });
+            },
+        });
+    },
     onOpenPage(e) {
         const { url } = e.currentTarget.dataset;
         if (!url) {

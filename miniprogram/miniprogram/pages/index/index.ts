@@ -316,6 +316,20 @@ Page({
   onAssistantRemoveAttachment(e: any) { return this._agentHome?.removeAttachment(String(e?.currentTarget?.dataset?.id || '')); },
   onAssistantRetryAttachment(e: any) { return this._agentHome?.retryAttachment(String(e?.currentTarget?.dataset?.id || '')); },
   onAssistantSubmit() { return this._agentHome?.submit(); },
+  onHomeTemplateTap(e: { currentTarget: { dataset: { topic: 'villa' | 'renovation' | 'design' } } }) {
+    // switchTab 只传页面路径，模板广场在进入时读取本次点击的专题。
+    const app = getApp<any>();
+    const entry = { topic: e.currentTarget.dataset.topic };
+    app.globalData.homeTemplateEntry = entry;
+    wx.switchTab({
+      url: '/pages/template/template',
+      fail: () => {
+        if (app.globalData.homeTemplateEntry !== entry) return;
+        delete app.globalData.homeTemplateEntry;
+        wx.showToast({ title: '模板广场打开失败，请重试', icon: 'none' });
+      },
+    });
+  },
   onOpenPage(e: any) {
     const { url } = e.currentTarget.dataset;
 

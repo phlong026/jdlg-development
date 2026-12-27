@@ -1359,9 +1359,14 @@ page {
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: 18rpx;
-  min-height: 84rpx;
-  padding: 8rpx 10rpx 8rpx 24rpx;
+  justify-content: center;
+  gap: 14rpx;
+  min-height: 38px;
+  padding: 16rpx 10rpx;
+  color: #462e1d;
+  font-size: 27rpx;
+  line-height: 35rpx;
+  font-weight: 600;
   border: 1rpx solid rgba(255, 255, 255, 0.8);
   border-radius: 20rpx;
   background: linear-gradient(125deg, #f7efe6, #f5eade);
@@ -1370,18 +1375,6 @@ page {
 }
 .assistant-shortcut-pressed {
   background: #efdecb;
-}
-.assistant-shortcut-copy text {
-  display: block;
-  font-size: 20rpx;
-  line-height: 28rpx;
-  color: #654e3a;
-}
-.assistant-shortcut-copy text:first-child {
-  color: #462e1d;
-  font-size: 27rpx;
-  line-height: 35rpx;
-  font-weight: 600;
 }
 .assistant-attachments {
   width: calc(100% - 40rpx);

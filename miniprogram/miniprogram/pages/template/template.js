@@ -88,13 +88,21 @@ function normalizeMainTabs(list) {
 }
 function normalizeSubTabs(list, mainTabs) {
     const mainValues = new Set(mainTabs.map((item) => item.value));
-    return (Array.isArray(list) ? list : [])
+    const tabs = (Array.isArray(list) ? list : [])
         .map((item) => ({
         label: String(item?.label || '').trim(),
         value: String(item?.value || '').trim(),
         parent: String(item?.parent || '').trim(),
     }))
         .filter((item) => item.label && item.value && item.parent && mainValues.has(item.parent));
+    // 运营可调整标签名称和编号。线上 villa_exterior 已表示展板设计，不能当作乡墅入口。
+    const members = ['设计辅助', '文创产品', '展板设计']
+        .map(label => tabs.find(tab => tab.parent === 'scene' && tab.label === label)?.value)
+        .filter((value) => !!value);
+    if (members.length) {
+        tabs.push({ label: '综合设计', value: '__home_design__', parent: 'scene', memberValues: members });
+    }
+    return tabs;
 }
 function truncate(str, maxLen) {
     if (!str || typeof str !== 'string')
@@ -219,6 +227,27 @@ function getSubTabsByMainTab(mainTabValue, allSubTabs) {
         return [];
     }
     return ensureAllTabPrefix(matched, currentParent);
+}
+function isRenovationTab(tab) {
+    return tab.parent === 'scene' && ['改造翻新', '城市更新'].includes(tab.label);
+}
+function homeSelection(topic, mainTabs, allSubTabs) {
+    const villa = topic === 'villa';
+    const villaIndex = villa ? mainTabs.findIndex(tab => ['乡墅', '乡村别墅'].includes(tab.label)) : -1;
+    const index = villaIndex >= 0 ? villaIndex : mainTabs.findIndex(tab => tab.value === 'scene');
+    if (index < 0)
+        return null;
+    const subTabs = getSubTabsByMainTab(mainTabs[index].value, allSubTabs);
+    if (villaIndex >= 0)
+        return { index, subTabs, subIndex: subTabs.length ? 0 : -1 };
+    const subIndex = subTabs.findIndex(tab => {
+        if (villa)
+            return ['乡墅外观', '乡村别墅', '乡墅'].includes(tab.label);
+        if (topic === 'renovation')
+            return isRenovationTab(tab);
+        return topic === 'design' && !!tab.memberValues;
+    });
+    return subIndex >= 0 ? { index, subTabs, subIndex } : null;
 }
 function normalizeThirdTabs(list, subTabs) {
     const subValues = new Set(subTabs.map((item) => item.value));
@@ -363,6 +392,9 @@ function matchesTemplateSelection(item, mainTab, subTab, thirdTab) {
     if (itemMainTab !== String(mainTab.value || '').trim()) {
         return false;
     }
+    if (subTab?.memberValues) {
+        return subTab.memberValues.includes(itemSubTab);
+    }
     if (subTab && String(subTab.value || '').trim() && itemSubTab !== String(subTab.value || '').trim()) {
         return false;
     }
@@ -387,6 +419,34 @@ async function requestTemplateListByMainTab(mainTab, subTab, thirdTab, keyword, 
             list,
             hasMore: filteredList.length > page * pageSize,
         };
+    }
+    // 专题分组按各自的服务端页码交错展示，避免取整个场景库再截断到前 500 条。
+    if (subTab && (subTab.memberValues || isRenovationTab(subTab)) && !thirdTab?.value) {
+        const values = subTab.memberValues || [subTab.value];
+        const size = Math.ceil(pageSize / values.length);
+        const pages = await Promise.all(values.map(async (value) => {
+            const result = await requestListApi('/api/v1/miniprogram/templates', {
+                main_tab: mainTab.value, sub_tab: value, page, page_size: size,
+            });
+            if (!result)
+                return null;
+            // 旧接口还会返回没有二级标签的模板，避免这些模板混入不同专题。
+            const rows = result.list || [];
+            return {
+                list: rows.filter(item => item.main_tab === mainTab.value && item.sub_tab === value),
+                hasMore: result.total === undefined ? rows.length === size : result.total > page * size,
+            };
+        }));
+        if (pages.some(group => !group))
+            return null;
+        const list = [];
+        for (let i = 0; i < size; i++) {
+            for (const group of pages) {
+                if (group?.list[i])
+                    list.push(group.list[i]);
+            }
+        }
+        return { list, hasMore: pages.some(group => group?.hasMore) };
     }
     // Search and category filters still need local matching for untagged records.
     const serverPaged = !isInspirationMainTab(mainTab) && !subTab?.value && !thirdTab?.value;
@@ -483,6 +543,9 @@ function buildDetailCacheKey(targetType, id) {
 Page({
     templateFirstPageCache: {},
     requestSerial: 0,
+    pendingHomeTopic: '',
+    loadingTabConfig: false,
+    hasTopicConfig: false,
     imageSizeCache: {},
     imageSizeLoadingKeys: new Set(),
     data: {
@@ -526,12 +589,42 @@ Page({
     },
     onShow() {
         this.syncTabBar();
-        this.consumeDesignerEntry();
+        const global = getApp().globalData;
+        if (global?.homeTemplateEntry) {
+            this.pendingHomeTopic = global.homeTemplateEntry.topic;
+            delete global.homeTemplateEntry;
+            delete global.designerTemplateEntry;
+        }
+        else if (global?.designerTemplateEntry) {
+            this.pendingHomeTopic = '';
+        }
+        if (this.loadingTabConfig)
+            return;
+        if (this.data.listRetryMode === 'config' || (this.pendingHomeTopic && !this.hasTopicConfig)) {
+            void this.initializePage();
+            return;
+        }
+        if (!this.consumeHomeEntry())
+            this.consumeDesignerEntry();
+    },
+    consumeHomeEntry() {
+        if (!this.pendingHomeTopic || !this.data.mainTabs.length)
+            return false;
+        const target = homeSelection(this.pendingHomeTopic, this.data.mainTabs, this.data.allSubTabs);
+        this.pendingHomeTopic = '';
+        if (!target) {
+            wx.showToast({ title: '该专题暂未配置，已打开模板广场', icon: 'none' });
+        }
+        const { index, subIndex, subTabs } = target || {
+            index: 0, subIndex: 0, subTabs: getSubTabsByMainTab(this.data.mainTabs[0].value, this.data.allSubTabs),
+        };
+        this.openTemplateSelection(index, subTabs, subIndex);
+        return true;
     },
     consumeDesignerEntry() {
         const app = getApp();
         const entry = app.globalData?.designerTemplateEntry;
-        if (!entry || this.data.loading || !this.data.mainTabs.length)
+        if (!entry || this.loadingTabConfig || !this.data.mainTabs.length)
             return false;
         delete app.globalData.designerTemplateEntry;
         const index = this.data.mainTabs.findIndex(tab => tab.value === entry);
@@ -543,13 +636,20 @@ Page({
         const subTabs = getSubTabsByMainTab(tab.value, this.data.allSubTabs || []);
         const preferred = entry === 'inspiration' ? subTabs.findIndex(tab => tab.value === 'selected_cases') : 0;
         const subIndex = preferred < 0 ? 0 : preferred;
-        const subTab = subTabs[subIndex];
-        const thirdTabs = getThirdTabsBySubTab(subTab?.value || '', this.data.allThirdTabs || []);
-        this.setData({ currentMainTabIndex: index, subTabs, currentSubTabIndex: subIndex,
-            thirdTabs, currentThirdTabIndex: thirdTabs.length ? 0 : -1,
-            searchKeyword: '', searchInputValue: '', page: 1, hasMore: true });
-        void this.loadTemplates(true);
+        this.openTemplateSelection(index, subTabs, subIndex);
         return true;
+    },
+    openTemplateSelection(index, subTabs, subIndex) {
+        const thirdTabs = getThirdTabsBySubTab(subTabs[subIndex]?.value || '', this.data.allThirdTabs);
+        // 从其他页进入时替换正在加载的旧列表，loadTemplates 用 requestSerial 丢弃迟到响应。
+        this.setData({
+            currentMainTabIndex: index, subTabs, currentSubTabIndex: subIndex,
+            thirdTabs, currentThirdTabIndex: thirdTabs.length ? 0 : -1,
+            searchKeyword: '', searchInputValue: '', page: 1, hasMore: true, loading: false,
+            displayCards: [], leftColumnCards: [], rightColumnCards: [],
+        });
+        wx.pageScrollTo?.({ scrollTop: 0, duration: 0 });
+        void this.loadTemplates(true);
     },
     async onReachBottom() {
         if (this.data.hasMore && !this.data.loading && !this.data.listRetryMode) {
@@ -557,6 +657,10 @@ Page({
         }
     },
     async retryTemplateList() {
+        if (this.data.listRetryMode === 'config') {
+            await this.initializePage();
+            return;
+        }
         if (this.data.listRetryMode && !this.data.loading) {
             await this.loadTemplates(this.data.listRetryMode === 'first');
         }
@@ -686,7 +790,18 @@ Page({
         nextCards.slice(0, count).forEach((item) => this.prefetchCardDetail(item));
     },
     async initializePage() {
+        if (this.loadingTabConfig)
+            return;
+        this.loadingTabConfig = true;
+        this.requestSerial++;
+        this.setData({ loading: true, listRetryMode: '', displayCards: [], leftColumnCards: [], rightColumnCards: [] });
         const tabConfig = await requestTabConfig();
+        this.loadingTabConfig = false;
+        this.hasTopicConfig = !!(tabConfig?.main_tabs?.length && tabConfig?.sub_tabs?.length);
+        if (!this.hasTopicConfig && this.pendingHomeTopic) {
+            this.setData({ loading: false, hasMore: false, listRetryMode: 'config', resultSummaryText: '模板分类加载失败，请重试' });
+            return;
+        }
         const mainTabs = normalizeMainTabs(tabConfig?.main_tabs);
         if (!mainTabs.length) {
             this.syncWaterfallCards([]);
@@ -725,7 +840,7 @@ Page({
             emptyTipText: buildEmptyTip(firstMain?.label || '模板广场', firstSub?.label || ''),
         });
         this.setData({ loading: false });
-        if (!this.consumeDesignerEntry())
+        if (!this.consumeHomeEntry() && !this.consumeDesignerEntry())
             await this.loadTemplates(true);
     },
     async onMainTabTap(e) {
@@ -880,7 +995,7 @@ Page({
         const currentSubLabel = currentSubTab?.label || currentMainLabel;
         const currentThirdLabel = currentThirdTab && String(currentThirdTab.value || '').trim() ? currentThirdTab.label : '';
         const keyword = String(this.data.searchKeyword || '').trim();
-        const requestPage = reset ? 1 : this.data.page;
+        let requestPage = reset ? 1 : this.data.page;
         const currentCacheKey = buildTemplateCacheKey(currentMainTab?.value || '', currentSubTab?.value || '', currentThirdTab?.value || '', keyword);
         const requestSerial = ++this.requestSerial;
         if (reset) {
@@ -939,9 +1054,16 @@ Page({
             }
         }
         else {
-            const result = await requestTemplateListByMainTab(currentMainTab, currentSubTab, currentThirdTab, keyword, requestPage, this.data.pageSize);
-            if (requestSerial !== this.requestSerial) {
-                return;
+            // 过滤掉无标签模板后整页可能为空。有限地跳过空页，避免用户无内容可滚动。
+            const lastAttempt = requestPage + 2;
+            let result;
+            while (true) {
+                result = await requestTemplateListByMainTab(currentMainTab, currentSubTab, currentThirdTab, keyword, requestPage, this.data.pageSize);
+                if (requestSerial !== this.requestSerial)
+                    return;
+                if (!result || result.list.length || !result.hasMore || requestPage >= lastAttempt)
+                    break;
+                requestPage++;
             }
             if (!result) {
                 this.showTemplateListFailure(reset, '模板加载失败');

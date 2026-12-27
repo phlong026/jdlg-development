@@ -111,17 +111,11 @@
       <view class="assistant-shortcuts">
         <view class="assistant-shortcut" bindtap="onAssistantShortcutTap" data-url="/pages/aigenerate/aigenerate?source=index" hover-class="assistant-shortcut-pressed" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="拍照出方案">
           <image class="assistant-camera" src="{{homeAssets.camera}}" mode="aspectFit" aria-hidden="true" />
-          <view class="assistant-shortcut-copy">
-            <text>拍照出方案</text>
-            <text>上传现场或户型图</text>
-          </view>
+          <text>拍照出方案</text>
         </view>
         <view class="assistant-shortcut" bindtap="onAssistantShortcutTap" data-url="/pages/aitools/aitools" hover-class="assistant-shortcut-pressed" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="AI生图工具">
           <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
-          <view class="assistant-shortcut-copy">
-            <text>AI生图工具</text>
-            <text>选择专业设计工具</text>
-          </view>
+          <text>AI生图工具</text>
         </view>
       </view>
       <view wx:if="{{assistantRecentTask && assistantPendingState === 'none'}}" class="assistant-recent assistant-recent--{{assistantRecentTask.task_state}}" bindtap="onAssistantResumeTask" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-live="polite" aria-label="{{assistantRecentTask.title}}，{{assistantRecentTask.status_label}}，{{assistantRecentTask.progress}}，{{assistantRecentTask.action}}">
@@ -138,13 +132,13 @@
     </view>
   </view>
   <view class="service-cards">
-    <image class="service-card" src="{{ruralVillaImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=rural_villa&amp;showSceneTabs=1&amp;tab=exterior" role="button" aria-label="乡村别墅" />
-    <image class="service-card" src="{{cityRenewalImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=urban_renewal&amp;showSceneTabs=0" role="button" aria-label="城市更新" />
+    <image class="service-card" src="{{ruralVillaImage}}" mode="scaleToFill" bindtap="onHomeTemplateTap" data-topic="villa" role="button" aria-label="乡村别墅" />
+    <image class="service-card" src="{{cityRenewalImage}}" mode="scaleToFill" bindtap="onHomeTemplateTap" data-topic="renovation" role="button" aria-label="城市更新" />
     <view class="service-card cost-card" bindtap="onOpenPage" data-url="/pages/aicost/aicost" role="button" aria-label="造价测算">
       <view class="cost-card-art"><mini-icon name="calculator" size="68rpx" color="#897765" aria-hidden="true" /></view>
       <text class="cost-card-label">造价测算</text>
     </view>
-    <image class="service-card" src="{{allRoundDesignImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/allrounddesign/allrounddesign" role="button" aria-label="综合设计" />
+    <image class="service-card" src="{{allRoundDesignImage}}" mode="scaleToFill" bindtap="onHomeTemplateTap" data-topic="design" role="button" aria-label="综合设计" />
   </view>
   <view class="cost-estimator" role="region" aria-label="{{quickProjectType === 'renovation' ? '装修造价快速估算' : '建房造价快速估算'}}">
     <view class="cost-panel"></view>
