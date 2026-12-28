@@ -2,7 +2,7 @@
 
 ## 本地校验
 
-使用 Node.js 24.14.1、npm 11.15.0 及仓库中的锁文件。在本目录执行以下命令可复现持续集成检查。
+使用 仓库根目录 .nvmrc 指定的 Node.js 24.24.0、npm 11.15.0 及仓库中的锁文件。在本目录执行以下命令可复现持续集成检查。
 
 ```sh
 bash ../../../.github/scripts/standalone-frontend.sh

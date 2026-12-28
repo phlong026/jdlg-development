@@ -35,7 +35,7 @@ service/scripts/build-protected-release.sh \
 
 ## 代码验证
 
-先安装后台锁定依赖，再运行包含开发依赖的安全审计、后台回归与生产构建：
+在仓库根目录用 `nvm install` 和 `nvm use` 切换到 [.nvmrc](.nvmrc) 指定的 Node 版本，再安装锁定依赖、审计并构建后台。
 
 ```sh
 cd background
@@ -51,15 +51,17 @@ npm run build
 
 ```sh
 cd ../miniprogram
+npm ci --ignore-scripts --no-audit --no-fund
+export WXML_COMPILER=/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc
 npm run typecheck
-node --test tests/*.test.js
+npm test
 npm run check:tracking
 npm run check:tracking-routes
 ```
 
 `npm run typecheck` 按小程序现有严格配置执行完整 TypeScript 语义检查，CI同步执行。`npm run build:tracking` 与 `npm run check:tracking` 负责生成和核对 JS；生成产物检查与类型检查分别执行。两者与鉴权签名构建复用后台锁定的编译运行时，无新增依赖。执行前沿用上面的后台锁定安装步骤；上传使用提交中的 JS 产物。修复范围及验证记录见[小程序类型检查修复](docs/miniprogram-typecheck-20261117.md)。
 
-需要本机微信 WXML 编译器的用例在缺少编译器时会明确跳过，可通过 `WXML_COMPILER` 指定编译器后执行。CI 的 `Admin quality` 同时执行全量小程序回归及 `npm audit --audit-level=high`，发现高危或严重依赖告警时失败；原有追踪专项与 Go 检查继续执行。
+[原生全量验证](miniprogram/README.md)使用真实的微信 WXML 编译器，`npm test` 会拒绝缺项、跳过或异常退出。macOS ARM64 作业完整执行此入口。Linux 作业仍运行原有的全部测试文件，环境缺少编译器的条件跳过不能算作原生通过。CI 的 `Admin quality` 同时执行全量小程序回归及 `npm audit --audit-level=high`，发现高危或严重依赖告警时失败；原有追踪专项与 Go 检查继续执行。
 
 客服知识问答同时通过 Go 接口回归验证实际回复、分类、引导动作和命中优先级，随现有 Go 测试及竞态检查执行。
 
