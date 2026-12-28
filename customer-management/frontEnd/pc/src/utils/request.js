@@ -1,9 +1,11 @@
-import axios from 'axios'
+// @ts-check
+import axios, { AxiosError } from 'axios'
 import { ElNotification as Notification, ElMessageBox as MessageBox, ElMessage as Message } from 'element-plus'
 import stores from '@/stores'
-import { getToken, setToken } from '@/utils/auth'
+import { getToken } from '@/utils/auth'
 
 // 创建axios实例
+/** @returns {import('./http').ApiClient} */
 function requestFactory(getway = '') {
   const service = axios.create({
     // axios中请求配置有baseURL选项，表示请求URL公共部分
@@ -20,62 +22,54 @@ function requestFactory(getway = '') {
       }
       return config
     },
-    (error) => {
-      console.log(error)
-      Promise.reject(error)
-    },
+    (error) => Promise.reject(error),
   )
 
-  // 响应拦截器
+  // 已有的无状态码列表与文件下载仍返回原始数据。明确的失败码必须阻断保存成功回调。
   service.interceptors.response.use(
     (res) => {
-      let store = stores()
-      // 未设置状态码则默认成功状态
-      const code = res.data.code || 200
-      if ([200, 301].includes(code)) {
-        if ([301].includes(code)) {
-          $sdk.msgError(res.data?.msg)
-        }
-        return res.data
-      } else if (code === 401) {
+      const data = res.data
+      const code = data != null && typeof data === 'object' && 'code' in data ? data.code : 200
+      if (code === 200 && data != null) return data
+
+      const message = data?.msg || '请求失败'
+      if (code === 401) {
+        const store = stores()
         MessageBox.confirm('登录状态已过期，请重新登录', '系统提示', {
           confirmButtonText: '重新登录',
           cancelButtonText: '取消',
           type: 'warning',
-        }).then(() => {
-          store.LogOut()
+        }).then(() => store.LogOut()).catch((reason) => {
+          if (reason !== 'cancel' && reason !== 'close') Message.error('重新登录失败，请刷新页面')
         })
+      } else if (code === 301) {
+        $sdk.msgError(message)
       } else {
-        Notification.error({
-          title: res.data.msg,
-        })
-        return Promise.reject()
+        Notification.error({ title: message })
       }
+      return Promise.reject(new AxiosError(message, String(code), res.config, res.request, res))
     },
     (error) => {
-      console.log('err: ' + error)
-      let { message: msg, config } = error
-      Message({
-        message: `${msg}:${config?.url}`,
-        type: 'error',
+      Message.error({
+        message: `${error?.message || '请求失败'}:${error?.config?.url || ''}`,
         duration: 5 * 1000,
       })
-      return Promise.reject()
+      return Promise.reject(error)
     },
   )
 
-  service.get = (url, params, config = {}) => {
-    return service({ url, params, ...config })
-  }
+  /**
+   * @template T
+   * @param {string} url
+   * @param {object} [params]
+   * @param {import('axios').AxiosRequestConfig} [config]
+   * @returns {Promise<import('./http').ApiResponse<T> | Blob>}
+   */
+  const get = (url, params, config = {}) => service({ url, params, ...config })
 
-  service.delt = (url, params, config = {}) => {
-    return service.delete(url, { params, ...config })
-  }
-  service.del = (url, params, config = {}) => {
-    return service.delete(url, { params, ...config })
-  }
-
-  return service
+  /** @type {import('./http').ApiClient['del']} */
+  const remove = (url, params, config = {}) => service.delete(url, { params, ...config })
+  return Object.assign(service, { get, del: remove, delt: remove })
 }
 
 export default requestFactory()

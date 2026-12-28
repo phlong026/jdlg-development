@@ -1,34 +1,42 @@
 <script setup lang="ts">
-import { getList, setIYQueComplaintTip, distributeHandle, updateStatus, findIYQueComplaintTips } from './api'
-const handleState = { '1': '未处理', '2': '已处理' }
+import type { Dialog, DialogSubmit } from '@/components/dialog'
+import { getList, setIYQueComplaintTip, distributeHandle, findIYQueComplaintTips, type ComplaintStaff } from './api'
+const dialogRef = ref<Dialog>()
+const dialogRefDetail = ref<Dialog>()
+const handleState: Record<string, string> = { '1': '未处理', '2': '已处理' }
 
-const employees = ref([])
-const form = ref({})
+interface ComplaintAttachment { annexType: number | string }
+const isComplaintEvidence = (item: ComplaintAttachment) => item.annexType == 1
+const isHandlingEvidence = (item: ComplaintAttachment) => item.annexType === 2
+const employees = ref<ComplaintStaff[]>([])
+const selectedEmployeeName = computed(() =>
+  employees.value.map(user => user.userName || user.name).filter(name => name?.trim()).join(', ') || '未设置'
+)
 
-const selectedEmployeeName = computed(() => {
-  console.log(employees.value)
-  if (employees.value && employees.value.trim() !== '') {
-    return employees.value
-  }
-  return '未设置'
-})
 onMounted(async () => {
   try {
     const response = await findIYQueComplaintTips()
-    if (response.data && Array.isArray(response.data)) {
-      const userNames = response.data
-        .filter((item) => item && typeof item.userName === 'string')
-        .map((item) => item.userName)
-        .join(', ')
-      employees.value = userNames
-      form.value.users = response.data
-    } else {
-      // ElMessageBox.warning('获取员工数据格式不正确');
+    if (Array.isArray(response.data)) {
+      employees.value = response.data.filter(user => user?.userId)
     }
   } catch (error) {
     console.error('获取员工数据失败:', error)
   }
 })
+
+async function saveNotification({ form, visible, loading }: DialogSubmit<{ users: ComplaintStaff[] }>) {
+  try {
+    const users = form.value.users
+    if (!users?.length || users.some(user => !user?.userId)) return $sdk.msgError('请选择投诉处理人')
+    const result = await setIYQueComplaintTip(users.map(({ userId }) => ({ userId })))
+    if (result.code !== 200) return
+    employees.value = users
+    visible.value = false
+    $sdk.msgSuccess()
+  } finally {
+    loading.value = false
+  }
+}
 </script>
 
 <template>
@@ -43,7 +51,7 @@ onMounted(async () => {
       </template>
 
       <template #operation="{ selectedIds }">
-        <el-button type="primary" @click="$refs.dialogRef.action()">通知配置</el-button>
+        <el-button type="primary" @click="dialogRef?.action({ users: employees })">通知配置</el-button>
 
         <BaDialog
           ref="dialogRef"
@@ -51,10 +59,8 @@ onMounted(async () => {
           width="500"
           :formProps="{ 'label-width': 'auto' }"
           :rules="{ users: { required: true, message: '必选项', trigger: 'change' } }"
-          @confirm="
-            () => $refs.dialogRef.confirm(() => setIYQueComplaintTip(form.users?.map((e) => ({ userId: e.userId }))))
-          ">
-          <template #form="{}">
+          @confirm="saveNotification">
+          <template #form="{ form }">
             <el-form-item prop="users" class="w100" label="投诉处理人">
               <SelectStaff v-model="form.users"></SelectStaff>
 
@@ -82,8 +88,8 @@ onMounted(async () => {
         <el-table-column prop="handleTime" label="处理时间" align="center"></el-table-column>
         <el-table-column label="操作" align="center" width="280" fixed="right">
           <template #default="{ row }">
-            <TableOperateBtn type="" @click="$refs.dialogRefDetail.action(row)">详情</TableOperateBtn>
-            <TableOperateBtn type="" @click="distributeHandle(row.id).then(() => msgSuccess())">通知</TableOperateBtn>
+            <TableOperateBtn is-text @click="dialogRefDetail?.action(row)">详情</TableOperateBtn>
+            <TableOperateBtn is-text @click="distributeHandle(row.id).then(() => msgSuccess())">通知</TableOperateBtn>
           </template>
         </el-table-column>
       </template>
@@ -126,7 +132,7 @@ onMounted(async () => {
             </template>
             <div class="gap10 gap5" v-if="form.complainAnnexList && form.complainAnnexList.length > 0">
               <el-image
-                v-for="(item, index) in form.complainAnnexList?.filter((e) => e.annexType == 1)"
+                v-for="(item, index) in form.complainAnnexList?.filter(isComplaintEvidence)"
                 :key="index"
                 :src="item.annexUrl"
                 style="width: 80px; height: 80px"
@@ -165,7 +171,7 @@ onMounted(async () => {
             <div class="gap10 gap5" v-if="form.complainAnnexList && form.complainAnnexList.length > 0">
               <!-- 渲染符合条件的图片 -->
               <el-image
-                v-for="(item, index) in form.complainAnnexList.filter((e) => e.annexType === 2)"
+                v-for="(item, index) in form.complainAnnexList.filter(isHandlingEvidence)"
                 :key="index"
                 :src="item.annexUrl"
                 fit="fill"

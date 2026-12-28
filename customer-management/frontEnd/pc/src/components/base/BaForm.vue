@@ -1,4 +1,10 @@
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
+import type { FormInstance } from 'element-plus'
+import type { Params } from '@/utils/http'
+
+type Save = (form: Params | unknown[]) => Promise<unknown>
+
 export default defineComponent({
   props: {
     modelValue: { type: [Object, Array], default: () => ({}) },
@@ -12,8 +18,8 @@ export default defineComponent({
     return {
       loading: false,
       update: false,
-      formRef: {},
-      form: {},
+      formRef: null as FormInstance | null,
+      form: {} as Params | unknown[],
     }
   },
   computed: {
@@ -74,13 +80,14 @@ export default defineComponent({
   },
   methods: {
     async submit() {
-      await this.formRef.validate()
+      if (!(await this.formRef?.validate())) return
       this.$store.loading = true
       this.$emit('submit', { form: this.form, loading: this.loading })
     },
-    submitFn(add, callback, update, idKey = 'id') {
+    submitFn(add: Save, callback?: () => void, update?: Save, idKey = 'id') {
       this.$store.loading = true
-      ;(this.form[idKey] ? update || add : add)(this.form)
+      const save = !Array.isArray(this.form) && this.form[idKey] ? update || add : add
+      return save(this.form)
         .then(() => {
           callback?.()
           $sdk.msgSuccess()
@@ -99,7 +106,7 @@ export default defineComponent({
     scroll-to-error
     :class="isDetail && 'form-detail'"
     :disabled="isDetail"
-    :ref="(v) => (formRef = v)"
+    :ref="(v: FormInstance | null) => (formRef = v)"
     v-loading="$store.loading"
     label-width="auto">
     <!-- v-bind="$attrs" -->

@@ -1,24 +1,39 @@
-<script setup>
+<script setup lang="ts">
+import { ref } from 'vue'
+import type { Dialog } from '@/components/dialog'
+import type { Params } from '@/utils/http'
 import { getList, save, del } from './api'
-function saveFn(form) {
-  form.switchUserIds = form.users.map((e) => e.userId).join(',')
-  form.switchUserNames = form.users.map((e) => e.name).join(',')
-  form.workCycle = form.workCycle.join(',')
-  return save(form)
+
+const dialogRef = ref<Dialog>()
+type Agent = { userId: string; name: string }
+function isAgent(row: unknown): row is Agent {
+  return !!row && typeof row === 'object' && 'userId' in row && typeof row.userId === 'string' &&
+    'name' in row && typeof row.name === 'string'
 }
-function action(form, dialogRef) {
-  form = JSON.parse(JSON.stringify(form))
-  form.switchUserIds = form.switchUserIds.split(',')
-  form.switchUserNames = form.switchUserNames.split(',')
-  form.users = []
-  form.switchUserIds?.forEach((e, index) => {
-    form.users.push({
-      userId: e,
-      name: form.switchUserNames[index],
-    })
+
+function saveFn(form: Params) {
+  const { users, workCycle } = form
+  if (!Array.isArray(users) || !users.length || !users.every(isAgent)) throw new Error('请选择接待员工')
+  if (!Array.isArray(workCycle) || !workCycle.length) throw new Error('请选择工作周期')
+  // 提交时只转换请求副本，失败后保留多选框使用的数组。
+  return save({
+    ...form,
+    switchUserIds: users.map(user => user.userId).join(','),
+    switchUserNames: users.map(user => user.name).join(','),
+    workCycle: workCycle.join(','),
   })
-  form.workCycle = form.workCycle.split(',')
-  dialogRef.action(form)
+}
+
+function action(form: Params & { switchUserIds?: string; switchUserNames?: string; workCycle?: string }) {
+  const ids = form.switchUserIds?.split(',') ?? []
+  const names = form.switchUserNames?.split(',') ?? []
+  dialogRef.value?.action({
+    ...form,
+    switchUserIds: ids,
+    switchUserNames: names,
+    users: ids.map((userId, index) => ({ userId, name: names[index] ?? '' })),
+    workCycle: form.workCycle?.split(',') ?? [],
+  })
 }
 </script>
 <template>
@@ -30,7 +45,7 @@ function action(form, dialogRef) {
 
       <template #operation="{ selectedIds, getList, goRoute, apiConfirm }">
         <div class="mid-action mb0">
-          <el-button type="primary" @click="$refs.dialogRef.action()">新建客服</el-button>
+          <el-button type="primary" @click="dialogRef?.action()">新建客服</el-button>
 
           <el-button type="primary" plain :disabled="!selectedIds?.length" @click="apiConfirm(del)">批量删除</el-button>
         </div>
@@ -40,7 +55,7 @@ function action(form, dialogRef) {
           dynamicTitle="客服"
           width="900"
           :formProps="{ 'label-width': '100px' }"
-          @confirm="({ confirm }) => confirm(saveFn, getList)">
+          @confirm="dialogRef?.confirm(saveFn, getList)">
           <template #form="{ form }">
             <BaInput label="客服名称" prop="kfName" required v-model="form.kfName" maxlength="15"></BaInput>
             <BaFormItem prop="kfPicUrl" label="客服头像" required>
@@ -132,11 +147,11 @@ function action(form, dialogRef) {
         <el-table-column prop="updateTime" label="最近更新时间"></el-table-column>
         <el-table-column label="操作" width="280" fixed="right">
           <template #default="{ row }">
-            <TableOperateBtn type="" @click="action(row, $refs.dialogRef)">编辑</TableOperateBtn>
-            <TableOperateBtn type="" @click="$sdk.downloadBlob(row.kfQrUrl, row.kfName + '.png', 'image')">
+            <TableOperateBtn is-text @click="action(row)">编辑</TableOperateBtn>
+            <TableOperateBtn is-text @click="$sdk.downloadBlob(row.kfQrUrl, row.kfName + '.png', 'image')">
               二维码下载
             </TableOperateBtn>
-            <TableOperateBtn type="" @click="apiConfirm(del, row.id)">删除</TableOperateBtn>
+            <TableOperateBtn is-text @click="apiConfirm(del, row.id)">删除</TableOperateBtn>
           </template>
         </el-table-column>
       </template>

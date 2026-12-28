@@ -1173,6 +1173,7 @@ export default {
   created() {},
   mounted() {},
   methods: {
+    /** @param {string} emoji */
     select(emoji) {
       this.visible = false
       this.$emit('select', emoji)

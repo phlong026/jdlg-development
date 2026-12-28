@@ -1,23 +1,34 @@
-<script setup>
+<script setup lang="ts">
+import { ref } from 'vue'
+import type { DialogSubmit, Dialog } from '@/components/dialog'
 import * as api from './api'
 
-const props = defineProps({
+defineProps({
   type: { type: String, default: '1' },
+  isSelect: { type: Boolean, default: false },
 })
 
-const categoryList = ref({
+type ImportForm = { file: Blob; users: { userId: string; id?: string; name: string }[] }
+const ImportDialogRef = ref<{ $refs: { dialogRef: Dialog } }>()
+const rctRef = ref<{ getList(page: number): void }>()
+async function importCustomers({ form, loading, visible }: DialogSubmit<ImportForm>) {
+  try {
+    await api.importData({
+      allocateUsers: form.value.users.map(user => ({ userId: user.id ?? user.userId, name: user.name })),
+      file: form.value.file,
+    })
+    rctRef.value?.getList(1)
+    visible.value = false
+  } finally {
+    loading.value = false
+  }
+}
+
+const categoryList = ref<Record<string, string>>({
   0: '待添加',
   1: '待通过',
   2: '已通过',
 })
-function findOperateLogTypesFn() {
-  findOperateLogTypes({
-    operateType: props.type,
-  }).then(({ data }) => {
-    categoryList.value = data
-  })
-}
-// findOperateLogTypesFn()
 </script>
 
 <template>
@@ -40,9 +51,9 @@ function findOperateLogTypesFn() {
         </el-form-item>
       </template>
 
-      <template #operation="{ selectedIds }" v-if="!isSelect">
+      <template #operation="{ selectedIds, apiConfirm }" v-if="!isSelect">
         <div class="flex justify-between items-center">
-          <el-button type="primary" @click="$refs.ImportDialogRef?.$refs.dialogRef.action()">导入客户</el-button>
+          <el-button type="primary" @click="ImportDialogRef?.$refs.dialogRef.action()">导入客户</el-button>
           <ImportDialog
             ref="ImportDialogRef"
             title="导入客户"
@@ -54,21 +65,7 @@ function findOperateLogTypesFn() {
                 users: [$sdk.ruleRequiredChange],
               },
             }"
-            @confirm="
-              ({ form, loading, visible }) =>
-                api
-                  .importData({
-                    allocateUsers: form.value.users.map((e) => ({ userId: e.id, name: e.name })),
-                    file: form.value.file,
-                  })
-                  .then(() => {
-                    $refs.rctRef?.getList(1)
-                    visible.value = false
-                  })
-                  .finally(() => {
-                    loading.value = false
-                  })
-            ">
+            @confirm="importCustomers">
             <template #default="{ form }">
               <el-form-item label="选择员工" prop="users">
                 <SelectStaff v-model="form.users" title="选择员工"></SelectStaff>
@@ -82,33 +79,32 @@ function findOperateLogTypesFn() {
               type="primary"
               plain
               :disabled="!selectedIds?.length"
-              @click="$refs.rctRef?.apiConfirm(api.distribute, undefined, '是否确认批量提醒?')">
+              @click="apiConfirm(api.distribute, undefined, '是否确认批量提醒?')">
               批量提醒
             </el-button>
-            <el-button type="primary" plain :disabled="!selectedIds?.length" @click="$refs.rctRef?.apiConfirm(api.del)">
+            <el-button type="primary" plain :disabled="!selectedIds?.length" @click="apiConfirm(api.del)">
               批量删除
             </el-button>
           </div>
         </div>
       </template>
 
-      <template #table="{ data }">
+      <template #table="{ apiConfirm }">
         <el-table-column label="电话号码" prop="phoneNumber"></el-table-column>
         <el-table-column label="客户备注" prop="customerName"></el-table-column>
         <el-table-column label="分配员工" prop="allocateUserName"></el-table-column>
         <el-table-column label="当前状态" prop="operateTypeSub">
           <template #default="{ row }">
             {{ categoryList[row.currentState] }}
-            <!-- {{ categoryList?.find((e) => e.subCode == row.operateTypeSub)?.value }} -->
           </template>
         </el-table-column>
         <el-table-column label="导入时间" prop="createTime"></el-table-column>
         <el-table-column label="操作" fixed="right">
           <template #default="{ row }">
-            <TableOperateBtn @click="$refs.rctRef?.apiConfirm(api.distribute, row.id, '是否确认提醒?')">
+            <TableOperateBtn @click="apiConfirm(api.distribute, row.id, '是否确认提醒?')">
               提醒
             </TableOperateBtn>
-            <TableOperateBtn @click="$refs.rctRef.apiConfirm(api.del, row.id)">删除</TableOperateBtn>
+            <TableOperateBtn @click="apiConfirm(api.del, row.id)">删除</TableOperateBtn>
           </template>
         </el-table-column>
       </template>

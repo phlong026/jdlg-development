@@ -1,38 +1,31 @@
 <script setup lang="ts">
 import { dictMsgType } from '@/utils/index'
 
-const props = defineProps({
-  form: { type: Object, default: () => {} },
-  max: { type: [String, Number], default: 9 },
-  isDetail: { type: Boolean, default: false },
-})
+import { registerEditor, scrollToAttachment, type Attachment, type Editors, type MessageType } from './attachments'
 
-const bottomRef = ref()
-const contentFormRef = ref()
+const props = withDefaults(defineProps<{
+  form?: { annexLists?: Attachment[] }
+  max?: string | number
+  isDetail?: boolean
+}>(), { form: () => ({}), max: 9, isDetail: false })
+
+const bottomRef = ref<HTMLElement | null>(null)
+const contentFormRef = shallowRef<Editors>([])
 const active = ref(0)
 
-function add(msgtype, item, index) {
+function add(msgtype: MessageType) {
   props.form.annexLists ??= []
-  active.value = props.form.annexLists?.push({ msgtype, [msgtype]: {} }) - 1
-  setTimeout(() => {
-    scrollIntoView(bottomRef.value)
-  }, 100)
+  active.value = props.form.annexLists.push({ msgtype, [msgtype]: {} }) - 1
+  setTimeout(() => scrollToAttachment(bottomRef.value), 100)
 }
 
-function remove(nameIndex, item, index) {
+function remove(nameIndex: number) {
   $sdk.confirm().then(() => {
-    props.form.annexLists?.splice(nameIndex, 1)
-    if (nameIndex <= active.value) {
-      active.value = props.form.annexLists?.length - 1
-    }
-    // if (props.form.annexLists?.length == 0) {
-    //   $refs.value.form.clearValidate('weclomeMsg')
-    // }
+    const items = props.form.annexLists
+    if (!items) return
+    items.splice(nameIndex, 1)
+    if (nameIndex <= active.value) active.value = items.length - 1
   })
-}
-
-function scrollIntoView(el) {
-  el.scrollIntoViewIfNeeded ? el.scrollIntoViewIfNeeded(false) : el.scrollIntoView({ behavior: 'smooth', block: 'end' })
 }
 
 defineExpose({
@@ -47,9 +40,9 @@ defineExpose({
       trigger="hover"
       :content="'最多添加' + max + '个'"
       placement="top-start"
-      :disabled="form.annexLists?.length < max">
+      :disabled="(form.annexLists?.length ?? 0) < +max">
       <template #reference>
-        <el-dropdown @command="add" :disabled="form.annexLists?.length >= max">
+        <el-dropdown @command="add" :disabled="(form.annexLists?.length ?? 0) >= +max">
           <el-button type="primary" class="mb10">添加</el-button>
           <template #dropdown>
             <el-dropdown-menu trigger="click">
@@ -77,10 +70,10 @@ defineExpose({
       @tab-remove="remove">
       <el-tab-pane
         v-for="(item, index) in form.annexLists"
-        :key="item.msgtype"
+        :key="index"
         :label="dictMsgType[item.msgtype].name"
         :name="index">
-        <MessageContentForm :type="item.msgtype" ref="contentFormRef" :form="item[item.msgtype]" />
+        <MessageContentForm :type="item.msgtype" :ref="(el: unknown) => registerEditor(contentFormRef, index, el)" :form="item[item.msgtype]" />
       </el-tab-pane>
     </el-tabs>
     <div v-else-if="isDetail">暂无附件</div>

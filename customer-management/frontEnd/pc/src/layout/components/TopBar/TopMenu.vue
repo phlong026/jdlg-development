@@ -6,19 +6,21 @@
       :index="item.path"
       :key="index"
       @mouseenter="mouseenter(item, index)">
-      <svg-icon v-if="item.meta.icon" :icon="item.meta.icon" />
+      <svg-icon v-if="item.meta?.icon" :icon="item.meta?.icon" />
       <div>
-        {{ item.meta.title.split('-')[0] }}
+        {{ item.meta?.title?.split('-')[0] }}
       </div>
     </el-menu-item>
   </el-menu>
   <!-- </el-scrollbar> -->
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
 import { isExternal } from '@/utils/validate'
+import type { MenuRoute } from '@/router/menu'
 import { navRoutes } from '@/router/routes'
-export default {
+export default defineComponent({
   data() {
     return {
       // name: '',
@@ -28,10 +30,10 @@ export default {
   },
   computed: {
     // 顶部显示菜单
-    topbarRouters() {
+    topbarRouters(): MenuRoute[] {
       return navRoutes.filter((menu) => {
         if (!menu.hidden) {
-          menu.isShowChild = menu.children?.some?.((e) => !e.hidden)
+          menu.isShowChild = menu.children?.some((child) => !('hidden' in child && child.hidden))
           return true
         }
       })
@@ -39,7 +41,7 @@ export default {
     // 激活的/高亮的一级菜单路径 eg：/drainageCode
     activeMenu() {
       const path = this.$route.path
-      let activePath = path.match(/\/[^\/]+/)[0] // eg: /a
+      const activePath = path.match(/\/[^\/]+/)?.[0] || path // eg: /a
       this.activeRoutes(activePath)
       return activePath
     },
@@ -47,7 +49,7 @@ export default {
   mounted() {},
   methods: {
     // 菜单选择事件
-    handleSelect(path, keyPath) {
+    handleSelect(path: string, _keyPath: string[]) {
       if (isExternal(path)) {
         // http(s):// 路径新窗口打开
         window.open(path, '_blank')
@@ -65,21 +67,21 @@ export default {
       }
     },
     // 当前激活的侧边栏菜单
-    activeRoutes(path) {
+    activeRoutes(path: string) {
       let activeRoute = this.topbarRouters.find((e) => e.path == path)
       let routes = (activeRoute && activeRoute.children) || []
       this.$store.app.sidebarRouters = routes
       this.$store.app.sidebarRouters.parentRoute = activeRoute
       return routes
     },
-    mouseenter(item, index) {
+    mouseenter(item: MenuRoute, index: number) {
       if (item.isShowChild) {
-        document.getElementById('app-wrapper').classList.add('menuHover')
+        document.getElementById('app-wrapper')?.classList.add('menuHover')
         this.$store.app.showMenuIndex = index
       }
     },
   },
-}
+})
 </script>
 
 <style lang="scss" scoped>

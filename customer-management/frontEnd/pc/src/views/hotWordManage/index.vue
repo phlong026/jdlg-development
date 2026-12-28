@@ -1,59 +1,64 @@
-<script setup>
-import { getList, del, save } from './api'
+<script setup lang="ts">
+import { nextTick, ref, shallowRef } from 'vue'
+import type { Dialog } from '@/components/dialog'
+import type { Id, Params } from '@/utils/http'
+import type RequestChartTable from '@/components/RequestChartTable.vue'
+import { getList, del, save, type HotWord } from './api'
 import * as apiCategory from './apiCategory'
 
 defineProps({
   isSelect: { type: Boolean, default: false },
 })
 
-const query = ref({})
-const categoryList = ref([])
+const emit = defineEmits<{ selectionChange: [rows: HotWord[]] }>()
+const query = ref<{ categoryId?: Id }>({})
+const categoryList = ref<apiCategory.Category[]>([])
+const dialogRef = shallowRef<Dialog>()
+const dialogHotWordRef = shallowRef<Dialog>()
+const rctRef = shallowRef<InstanceType<typeof RequestChartTable>>()
+const loading = ref(false)
 
-function getCategoryList(isFresh) {
-  apiCategory.getList().then(({ data }) => {
-    categoryList.value = data
-    ;(isFresh || !query.value.categoryId) && switchGroup(data[0])
-  })
+async function getCategoryList(isFresh = false) {
+  const { data } = await apiCategory.getList()
+  categoryList.value = data
+  if (isFresh || !query.value.categoryId) switchGroup(data[0])
 }
 getCategoryList(true)
 
-const rctRef = ref()
-function switchGroup(data) {
+function switchGroup(data?: apiCategory.Category) {
   query.value.categoryId = data?.id
-  nextTick(() => {
-    rctRef.value.getList(1)
-  })
+  nextTick(() => rctRef.value?.getList(1))
 }
 
-function delCategory(item) {
-  $sdk.confirm().then(() => {
-    this.loading = true
-    apiCategory
-      .del(item.id)
-      .then(() => {
-        if (item.id == query.value.categoryId) {
-          query.value.categoryId = undefined
-          getCategoryList(true)
-        } else {
-          getCategoryList()
-        }
-        $sdk.msgSuccess()
-      })
-      .finally(() => (this.loading = false))
-  })
+async function delCategory(item: apiCategory.Category) {
+  await $sdk.confirm()
+  loading.value = true
+  try {
+    await apiCategory.del(item.id)
+    const selected = item.id == query.value.categoryId
+    if (selected) query.value.categoryId = undefined
+    await getCategoryList(selected)
+    $sdk.msgSuccess()
+  } finally {
+    loading.value = false
+  }
+}
+
+function loadWords(params: Params) {
+  return getList({ ...params, ...query.value })
 }
 </script>
 
 <template>
   <div>
     <div class="g-left-right">
-      <div class="left g-card">
+      <div class="left g-card" v-loading="loading">
         <div class="title">
           <div class="title-name">热词分类</div>
           <el-icon-plus
             class="hoverColor"
             v-if="!isSelect"
-            @click.stop="$refs.dialogRef.action()"
+            @click.stop="dialogRef?.action()"
             title="新增"></el-icon-plus>
           <!-- <div class="title-btn" @click="addGroup">添加</div> -->
         </div>
@@ -67,7 +72,7 @@ function delCategory(item) {
             <div class="name">{{ item.name }}</div>
 
             <div class="hidden group-hover:flex" v-if="!isSelect && item.id != 0">
-              <el-icon-EditPen class="hoverColor" @click="$refs.dialogRef.action(item)" title="编辑"></el-icon-EditPen>
+              <el-icon-EditPen class="hoverColor" @click="dialogRef?.action(item)" title="编辑"></el-icon-EditPen>
               <el-icon-delete class="hoverColor" @click="delCategory(item)" title="删除"></el-icon-delete>
             </div>
           </div>
@@ -78,7 +83,7 @@ function delCategory(item) {
           width="500"
           :formProps="{ 'label-width': 'auto' }"
           :rules="{ name: [$sdk.ruleRequiredBlur] }"
-          @confirm="({ form }) => $refs.dialogRef.confirm(apiCategory.save, getCategoryList)">
+          @confirm="dialogRef?.confirm(apiCategory.save, getCategoryList)">
           <template #form="{ form }">
             <el-form-item prop="name" class="w100" label="分类名称" show-word-limit maxlength="10">
               <el-input v-model="form.name" placeholder="请输入" clearable />
@@ -92,8 +97,8 @@ function delCategory(item) {
         <RequestChartTable
           ref="rctRef"
           :isCreateRequest="false"
-          :request="(pa) => (Object.assign(pa, query), getList(pa))"
-          @selectionChange="(val) => $emit('selectionChange', val)">
+          :request="loadWords"
+          @selectionChange="(val: HotWord[]) => emit('selectionChange', val)">
           <template #query="{ query }">
             <el-form-item label="热词名称" prop="hotWord">
               <el-input v-model="query.hotWord" placeholder="请输入" clearable />
@@ -103,10 +108,10 @@ function delCategory(item) {
           <template #operation="{ selectedIds }" v-if="!isSelect">
             <div class="mid-action mb0">
               <CommonTopRight>
-                <el-button type="primary" @click="$refs.dialogHotWordRef.action()">新建热词</el-button>
+                <el-button type="primary" @click="dialogHotWordRef?.action()">新建热词</el-button>
               </CommonTopRight>
 
-              <el-button type="primary" plain :disabled="!selectedIds?.length" @click="$refs.rctRef?.apiConfirm(del)">
+              <el-button type="primary" plain :disabled="!selectedIds?.length" @click="rctRef?.apiConfirm(del)">
                 删除
               </el-button>
             </div>
@@ -128,8 +133,8 @@ function delCategory(item) {
             </el-table-column>
             <el-table-column label="操作" v-if="!isSelect" fixed="right" width="220">
               <template #default="{ row }">
-                <TableOperateBtn type="edit" @click="$refs.dialogHotWordRef.action(row)">编辑</TableOperateBtn>
-                <TableOperateBtn type="delete" @click="$refs.rctRef.apiConfirm(del, row.id)">删除</TableOperateBtn>
+                <TableOperateBtn type="edit" @click="dialogHotWordRef?.action(row)">编辑</TableOperateBtn>
+                <TableOperateBtn type="delete" @click="rctRef?.apiConfirm(del, row.id)">删除</TableOperateBtn>
               </template>
             </el-table-column>
           </template>
@@ -141,7 +146,7 @@ function delCategory(item) {
           width="500"
           :formProps="{ 'label-width': 'auto' }"
           :rules="{ categoryId: [$sdk.ruleRequiredChange], hotWord: [$sdk.ruleRequiredBlur] }"
-          @confirm="({ form }) => $refs.dialogHotWordRef.confirm(save, $refs.rctRef.getList)">
+          @confirm="dialogHotWordRef?.confirm(save, rctRef?.getList)">
           <template #form="{ form }">
             <el-form-item label="热词分类" prop="categoryId">
               <el-select v-model="form.categoryId" :popper-append-to-body="false">

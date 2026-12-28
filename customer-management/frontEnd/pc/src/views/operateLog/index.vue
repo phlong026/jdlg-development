@@ -2,7 +2,7 @@
 export default {
   name: '',
   components: {
-    list: defineAsyncComponent(() => import('./list')),
+    list: defineAsyncComponent(() => import('./list.vue')),
   },
   data() {
     return {}

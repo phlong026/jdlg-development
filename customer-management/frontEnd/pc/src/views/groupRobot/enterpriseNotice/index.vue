@@ -1,23 +1,29 @@
-<script>
+<script lang="ts">
+import { defineAsyncComponent, defineComponent, useTemplateRef } from 'vue'
+import type { FormInstance } from 'element-plus'
+import type { Id } from '@/utils/http'
+import type { Message, AgentRow } from '../models'
 import { getList, save, remove, sync, appMsg } from './api'
 
-export default {
+export default defineComponent({
+  setup() {
+    return {
+      formRef: useTemplateRef<FormInstance>('form'),
+      historyRef: useTemplateRef<InstanceType<typeof import('./HistoryMsg.vue').default>>('historyMsg'),
+    }
+  },
   components: {
-    HistoryMsg: defineAsyncComponent(() => import('./HistoryMsg')),
-    MsgForm: defineAsyncComponent(() => import('../MsgForm')),
+    HistoryMsg: defineAsyncComponent(() => import('./HistoryMsg.vue')),
+    MsgForm: defineAsyncComponent(() => import('../MsgForm.vue')),
   },
   props: {},
   data() {
+    const form: Partial<AgentRow> = {}
+    const list: AgentRow[] = []
+    const formMsg: Message = {}
     return {
-      query: {
-        // pageNum: 1,
-        // pageSize: 10,
-        // name: '',
-      },
-      // dateRange: [], // 添加日期
-      // total: 0,
-      form: {},
-      list: [],
+      form,
+      list,
       dialogVisible: false,
       disabled: false,
       loading: false,
@@ -28,7 +34,7 @@ export default {
         logoUrl: [{ required: true, message: '必填项', trigger: 'change' }],
       }),
 
-      formMsg: {},
+      formMsg,
       dialogVisibleHistoryMsg: false,
       dialogVisibleSendMsg: false,
       disabledMsg: false,
@@ -43,62 +49,43 @@ export default {
   },
   mounted() {},
   methods: {
-    getList(page) {
-      // if (this.dateRange) {
-      //   this.query.beginTime = this.dateRange[0]
-      //   this.query.endTime = this.dateRange[1]
-      // } else {
-      //   this.query.beginTime = ''
-      //   this.query.endTime = ''
-      // }
-      // page && (this.query.pageNum = page)
+    getList() {
       this.loading = true
-      getList()
-        .then(({ data, total }) => {
-          data.forEach((element) => {
-            element.allowPartyName = (element.allowPartyName || '').split(',')
-            element.allowUserinfoName = (element.allowUserinfoName || '').split(',')
-          })
-          this.list = data
+      return getList()
+        .then(({ data }) => {
+          this.list = data.map(item => ({
+            ...item,
+            allowPartyName: (item.allowPartyName || '').split(','),
+            allowUserinfoName: (item.allowUserinfoName || '').split(','),
+          }))
         })
         .finally(() => {
           this.loading = false
         })
     },
-    sync(item) {
+    sync(item: AgentRow) {
       sync(item.id).then(({ data }) => {
         Object.assign(item, data)
         this.getList()
         this.msgSuccess('操作成功')
       })
     },
-    edit(data, type) {
+    edit(data?: AgentRow, type?: string) {
       this.form = Object.assign({}, data || {})
       this.dialogVisible = true
       type || !data ? (this.disabled = false) : (this.disabled = true)
       this.$nextTick(() => {
-        this.$refs['form'].clearValidate()
+        this.formRef?.clearValidate()
       })
     },
-    submit() {
-      this.$refs['form'].validate((valid) => {
-        if (valid) {
-          this.form.agentId = Number(this.form.agentId)
-          save(this.form)
-            .then(() => {
-              this.msgSuccess('操作成功')
-              this.dialogVisible = false
-              this.getList()
-              // this.getList(!this.form.id && 1)
-            })
-            .catch(() => {
-              this.dialogVisible = false
-            })
-        }
-      })
+    async submit() {
+      if (!await this.formRef?.validate()) return
+      await save({ ...this.form, agentId: Number(this.form.agentId) })
+      this.msgSuccess('操作成功')
+      this.dialogVisible = false
+      return this.getList()
     },
-    remove(id) {
-      // const operIds = id || this.ids + ''
+    remove(id: Id) {
       this.$confirm('是否确认删除？该操作不可撤销，请谨慎操作。', {
         title: '警告',
         confirmButtonText: '确定',
@@ -120,25 +107,26 @@ export default {
     //   })
     // },
 
-    // 发送消息确认按钮
-    submitSendMsg(form) {
-      if (form) {
-        form.agentSub = [Object.assign({}, form)]
-        appMsg.add(form).then(() => {
-          this.msgSuccess('操作成功')
-          this.dialogVisibleSendMsg = false
-          if (this.dialogVisibleHistoryMsg) {
-            this.$refs.historyMsg.getList()
-          }
-          // this.getList()
-          // this.getList(!this.form.id && 1)
-        })
-      } else {
+    openHistory(data: Message, type: string) {
+      this.disabledMsg = type === 'detail'
+      // 历史行的 agentId 是数据库主键。发送使用当前选中的企业应用 AgentId。
+      this.formMsg = { ...data, agentId: this.formMsg.agentId, agentName: this.formMsg.agentName }
+      this.dialogVisibleSendMsg = true
+    },
+    async submitSendMsg(form?: Message) {
+      if (this.disabledMsg) return
+      if (!form) {
         this.dialogVisibleSendMsg = false
+        return
       }
+      if (!form.msgType) return this.msgError('请选择内容类型')
+      await appMsg.add({ ...form, agentSub: [{ ...form }] })
+      this.msgSuccess('操作成功')
+      this.dialogVisibleSendMsg = false
+      if (this.dialogVisibleHistoryMsg) return this.historyRef?.getList()
     },
   },
-}
+})
 </script>
 
 <template>
@@ -280,14 +268,8 @@ export default {
       <HistoryMsg
         ref="historyMsg"
         :id="formMsg.agentId"
-        v-if="dialogVisibleHistoryMsg"
-        @edit="
-          (data, type) => {
-            dialogVisibleSendMsg = true
-            disabledMsg = type === 'detail'
-            formMsg = Object.assign({ agentId: formMsg.agentId, agentName: formMsg.agentName }, data)
-          }
-        " />
+        v-if="dialogVisibleHistoryMsg && formMsg.agentId != null"
+        @edit="openHistory" />
     </el-drawer>
 
     <!-- 选择素材弹窗 -->

@@ -18,10 +18,10 @@
         <div class="flex justify-between items-center">
           <div>
             <input class="hidden" ref="input" type="file" @change="(event) => changeFile(event, form, formRef)" />
-            <span class="mr15" v-if="form.file?.name" @click="$refs.input.click()">
+            <span class="mr15" v-if="form.file?.name" @click="selectFile">
               {{ form.file?.name }}
             </span>
-            <el-button type="default" plain @click="$refs.input.click()">
+            <el-button type="default" plain @click="selectFile">
               {{ form.file?.name ? '重新上传' : '上传表格' }}
             </el-button>
           </div>
@@ -35,8 +35,13 @@
   </BaDialog>
 </template>
 
-<script>
-export default {
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+import type { FormInstance } from 'element-plus'
+type ImportForm = { file?: File }
+type RefData = { loading: boolean }
+
+export default defineComponent({
   props: {
     // 导入文件格式, eg：xlsx, xls
     format: {
@@ -50,7 +55,7 @@ export default {
     },
     // 下载模板api
     downloadTemplateRequest: {
-      type: Function,
+      type: Function as PropType<() => Promise<Blob>>,
       default: undefined,
     },
     // 导出文件名(需包含后缀名)
@@ -61,13 +66,18 @@ export default {
   },
   data() {
     return {
-      file: {},
+      file: undefined as File | undefined,
     }
   },
   mounted() {},
   methods: {
+    selectFile() {
+      const input = this.$refs.input as HTMLInputElement
+      input.click()
+    },
     // 下载模板
-    downloadTemplate(refData) {
+    downloadTemplate(refData: RefData) {
+      if (!this.downloadTemplateRequest) return
       refData.loading = true
       this.downloadTemplateRequest()
         .then((res) => {
@@ -77,15 +87,16 @@ export default {
           refData.loading = false
         })
     },
-    changeFile(event, form, formRef) {
-      let file = event.target.files[0]
+    changeFile(event: Event, form: ImportForm, formRef: FormInstance) {
+      const file = (event.target as HTMLInputElement).files?.[0]
+      if (!file) return
       const isOk = this.checkFile(file)
       if (!isOk) return
-      form.file = file
+      this.file = form.file = file
       formRef.validateField('file')
     },
     // 文件校验
-    checkFile(file) {
+    checkFile(file: File) {
       const { size, name } = file
       const reg = new RegExp(`\\.(${this.format.join('|')})$`, 'ig') // /\.(xlsx|xls)$/ig
       const isXlsx = reg.test(name)
@@ -100,13 +111,14 @@ export default {
       return isXlsx && isLimit
     },
     // 确认导入事件
-    importFile({ form, refData }) {
-      const isOk = this.checkFile(this.file)
+    importFile({ form, refData }: { form: ImportForm; refData: RefData }) {
+      if (!form.file) return this.msgError('请选择表格')
+      const isOk = this.checkFile(form.file)
       if (!isOk) return
-      this.$emit('confirm', { form, refData, ...this.$data })
+      this.$emit('confirm', { form, refData, ...this.$data, file: form.file })
     },
   },
-}
+})
 </script>
 
 <style lang="scss" scoped></style>

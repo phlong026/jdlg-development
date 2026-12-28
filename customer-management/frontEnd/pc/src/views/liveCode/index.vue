@@ -1,105 +1,82 @@
-<script>
+<script lang="ts">
+import { defineComponent, useTemplateRef } from 'vue'
+import type { Id, Params } from '@/utils/http'
+import type { Option, CountQuery, Totals } from '../liveCode/models'
+import type { CodeRow, CodeQuery, Customer, CustomerQuery, DateRange } from './models'
 import * as api from './api'
 import * as apiLink from './apiLink'
-import { env } from '../../../sys.config'
 import aev from './aev.vue'
 import { getUserList } from '@/api/common'
 
-let {
-  getList,
-  del,
-  distributeUserCode,
-  findIYqueUserCodeKvs,
-  countTotalTab,
-  countTrend,
-  synchShortLink,
-  synchUserCode,
-  synchUserCodeByConfigIds,
-  synchShortLinkByLinkIds,
-  getShortLinkConfigIds,
-  getUserCodeConfigIds,
-  getCustomerList,
-} = {}
+// 缓存的员工活码与获客外链页面可同时存在，按发起请求的实例选择接口。
+function codeApi(isLink: boolean) {
+  return isLink ? apiLink : api
+}
 
-export default {
+export default defineComponent({
+  setup() {
+    return { aevRef: useTemplateRef<InstanceType<typeof aev>>('aev') }
+  },
   data() {
-    let isLink = location.href.includes('customerLink')
-    let _ = ({
-      getList,
-      del,
-      distributeUserCode,
-      findIYqueUserCodeKvs,
-      countTotalTab,
-      countTrend,
-      synchShortLink,
-      synchUserCode,
-      synchUserCodeByConfigIds,
-      synchShortLinkByLinkIds,
-      getShortLinkConfigIds,
-      getUserCodeConfigIds,
-      getCustomerList,
-    } = isLink ? apiLink : api)
+    const isLink = location.href.includes('customerLink')
+
+    const list: CodeRow[] = []
+    const multipleSelection: Id[] = []
+    const form: Partial<CodeRow> = {}
+    const queryParm: CountQuery = { codeId: null, time: null }
+    const options: Option[] = []
+    const xData: string[] = []
+    const series: number[][] = []
+    const tabCount: Partial<Totals> = {}
+    const searchQuery: CodeQuery = { codeName: '', userName: '', dateRange: null }
+    const userCodeSearchQuery: CodeQuery = { ...searchQuery }
+    const userList: Awaited<ReturnType<typeof getUserList>>['data'] = []
+    const customerList: Customer[] = []
+    const customers: { currentLinkInfo: CodeRow | null } = { currentLinkInfo: null }
+    const customerSearchQuery: { customerName: string; followUser: string; dateRange: DateRange } = {
+      customerName: '', followUser: '', dateRange: null,
+    }
+    const prevCursors: string[] = []
+    const syncForm: { syncType: 'full' | 'specific'; specificIds: string | string[] } = {
+      syncType: 'full', specificIds: '',
+    }
+    const configIdOptions: Option[] = []
 
     return {
       activeName: 'first',
       query: { page: 1, size: 10 },
-      list: '',
+      list,
       total: 0,
-      multipleSelection: [], // 多选数据
+      multipleSelection, // 多选数据
       loading: false,
       dialogVisible: false, // 弹窗显示控制
-      form: {},
-      queryParm: {
-        codeId: null,
-        time: null,
-      },
-      options: [],
-      xData: [],
-      series: [],
-      tabCount: {},
+      form,
+      queryParm,
+      options,
+      xData,
+      series,
+      tabCount,
 
-      // 获客外链搜索条件
-      searchQuery: {
-        codeName: '',
-        userName: '',
-        dateRange: null,
-      },
-
-      // 员工活码搜索条件
-      userCodeSearchQuery: {
-        codeName: '',
-        userName: '',
-        dateRange: null,
-      },
-
-      // 员工列表
-      userList: [],
-
-      // 客户列表相关
+      searchQuery,
+      userCodeSearchQuery,
+      userList,
       customerDialogVisible: false,
-      customerList: [],
+      customerList,
       customerLoading: false,
-      currentLinkInfo: null, // 当前查看客户的获客链接信息
-      customerSearchQuery: {
-        customerName: '',
-        followUser: '',
-        dateRange: null,
-      },
+      ...customers,
+      customerSearchQuery,
       customerPagination: {
         cursor: '',
         hasNext: false,
         hasPrev: false,
-        prevCursors: [], // 存储之前页面的游标，用于实现上一页功能
+        prevCursors, // 存储之前页面的游标，用于实现上一页功能
       },
 
       // 同步模态框相关
       syncDialogVisible: false,
-      syncForm: {
-        syncType: 'full', // 'full' 常规同步, 'specific' 指定同步
-        specificIds: '', // 指定同步的ID列表
-      },
+      syncForm,
       syncLoading: false,
-      configIdOptions: [], // 配置ID选项列表
+      configIdOptions, // 配置ID选项列表
       manualIds: '', // 手动输入的ID
       isInput: false, // 是否手动输入ID
 
@@ -118,58 +95,38 @@ export default {
     this.getUserListData()
   },
   methods: {
-    getList(page) {
+    getList(page?: number) {
       page && (this.query.page = page)
       this.$store.loading = true
 
       // 构建查询参数
-      let queryParams = { ...this.query }
-
-      // 根据当前页面类型添加搜索条件
-      if (this.isLink) {
-        // 获客外链搜索条件
-        if (this.searchQuery.codeName) {
-          queryParams.codeName = this.searchQuery.codeName
-        }
-        if (this.searchQuery.userName) {
-          queryParams.userName = this.searchQuery.userName
-        }
-        if (this.searchQuery.dateRange && this.searchQuery.dateRange.length === 2) {
-          queryParams.beginTime = this.formatDate(this.searchQuery.dateRange[0])
-          queryParams.endTime = this.formatDate(this.searchQuery.dateRange[1])
-        }
-      } else {
-        // 员工活码搜索条件
-        if (this.userCodeSearchQuery.codeName) {
-          queryParams.codeName = this.userCodeSearchQuery.codeName
-        }
-        if (this.userCodeSearchQuery.userName) {
-          queryParams.userName = this.userCodeSearchQuery.userName
-        }
-        if (this.userCodeSearchQuery.dateRange && this.userCodeSearchQuery.dateRange.length === 2) {
-          queryParams.beginTime = this.formatDate(this.userCodeSearchQuery.dateRange[0])
-          queryParams.endTime = this.formatDate(this.userCodeSearchQuery.dateRange[1])
-        }
+      const queryParams: Params = { ...this.query }
+      const { codeName, userName, dateRange } = this.isLink ? this.searchQuery : this.userCodeSearchQuery
+      if (codeName) queryParams.codeName = codeName
+      if (userName) queryParams.userName = userName
+      if (dateRange && dateRange.length === 2) {
+        queryParams.beginTime = this.formatDate(dateRange[0])
+        queryParams.endTime = this.formatDate(dateRange[1])
       }
 
-      getList(queryParams)
+      codeApi(this.isLink).getList(queryParams)
         .then(({ data, count }) => {
           this.list = data
-          this.total = +count
+          this.total = Number(count ?? 0)
           this.multipleSelection = []
         })
         .catch((e) => console.error(e))
         .finally(() => (this.$store.loading = false))
     },
     initSelect() {
-      findIYqueUserCodeKvs()
+      codeApi(this.isLink).findIYqueUserCodeKvs()
         .then((data) => {
           this.options = data.data
-          console.log(data)
+
         })
         .catch((e) => console.error(e))
     },
-    del(id) {
+    del(id?: Id) {
       let ids = id || this.multipleSelection?.join?.(',')
       if (!ids) {
         return this.msgError('请选择需要删除的数据')
@@ -177,7 +134,7 @@ export default {
       this.$confirm()
         .then(() => {
           this.$store.loading = true
-          return del(ids).then((res) => {
+          return codeApi(this.isLink).del(ids).then((res) => {
             this.msgSuccess('删除成功')
             this.getList()
           })
@@ -188,14 +145,14 @@ export default {
         .finally(() => (this.$store.loading = false))
     },
 
-    distributeUserCode(id) {
+    distributeUserCode(id: Id) {
       this.$confirm('是否将当前活码下发给员工, 是否继续?', '提示', {
         confirmButtonText: '是',
         cancelButtonText: '否',
         type: 'warning',
       })
         .then(() => {
-          distributeUserCode(id).then((res) => {
+          api.distributeUserCode(id).then((res) => {
             this.msgSuccess('已通知')
           })
         })
@@ -204,10 +161,10 @@ export default {
         })
     },
 
-    downloadBlob(url, fileName) {
+    downloadBlob(url: string, fileName: string) {
       // 检查url是否以http或https开头
       if (!url.startsWith('http') && !url.startsWith('https')) {
-        url = env.BASE_API + '/file/fileView/' + url
+        url = (window.sysConfig.BASE_API ?? '') + '/file/fileView/' + url
       }
 
       // 接下来是原有的downloadBlob方法逻辑
@@ -218,8 +175,9 @@ export default {
     },
 
     submit() {
+      if (!this.aevRef) return
       this.loading = true
-      this.$refs.aev
+      return this.aevRef
         .submit()
         .then(() => {
           this.dialogVisible = false
@@ -246,29 +204,21 @@ export default {
       this.getData()
     },
 
-    selectCount(query) {
-      countTotalTab(query)
+    selectCount(query?: Params) {
+      codeApi(this.isLink).countTotalTab(query)
         .then(({ data }) => {
           this.tabCount = data
         })
         .catch((e) => console.error(e))
 
-      countTrend(query)
+      codeApi(this.isLink).countTrend(query)
         .then(({ data }) => {
           this.xData = data.xdata
 
           this.series = data.series
 
-          console.log(data)
         })
         .catch((e) => console.error(e))
-    },
-
-    formatDate(date) {
-      const year = date.getFullYear()
-      const month = (date.getMonth() + 1).toString().padStart(2, '0')
-      const day = date.getDate().toString().padStart(2, '0')
-      return `${year}-${month}-${day}`
     },
 
     // 同步获客外链
@@ -297,7 +247,7 @@ export default {
 
     // 加载配置ID列表
     loadConfigIds() {
-      const loadFunction = this.isLink ? getShortLinkConfigIds : getUserCodeConfigIds
+      const loadFunction = this.isLink ? apiLink.getShortLinkConfigIds : api.getUserCodeConfigIds
 
       loadFunction()
         .then((res) => {
@@ -314,7 +264,7 @@ export default {
     },
 
     // 处理配置ID选择变化
-    handleConfigIdChange(selectedIds) {
+    handleConfigIdChange() {
       // if (Array.isArray(selectedIds)) {
       //   this.syncForm.specificIds = selectedIds.join(',')
       // } else {
@@ -324,7 +274,7 @@ export default {
     },
 
     // 处理手动输入
-    handleManualInput(value) {
+    handleManualInput() {
       this.isInput = true
       this.syncForm.specificIds = []
       // 清空下拉选择
@@ -349,17 +299,17 @@ export default {
       if (this.syncForm.syncType === 'full') {
         // 常规同步（全量同步）
         if (this.isLink) {
-          syncPromise = synchShortLink()
+          syncPromise = apiLink.synchShortLink()
         } else {
-          syncPromise = synchUserCode()
+          syncPromise = api.synchUserCode()
         }
       } else {
         // 指定同步
         const ids = (this.syncForm.specificIds + '' || this.manualIds).trim()
         if (this.isLink) {
-          syncPromise = synchShortLinkByLinkIds(ids)
+          syncPromise = apiLink.synchShortLinkByLinkIds(ids)
         } else {
-          syncPromise = synchUserCodeByConfigIds(ids)
+          syncPromise = api.synchUserCodeByConfigIds(ids)
         }
       }
 
@@ -427,7 +377,7 @@ export default {
     },
 
     // 查看客户列表
-    viewCustomers(row) {
+    viewCustomers(row: CodeRow) {
       this.currentLinkInfo = row
       this.customerDialogVisible = true
       this.resetCustomerPagination()
@@ -444,7 +394,7 @@ export default {
       this.customerLoading = true
 
       // 构建搜索参数
-      const searchParams = {}
+      const searchParams: CustomerQuery = {}
       if (this.customerSearchQuery.customerName) {
         searchParams.customerName = this.customerSearchQuery.customerName
       }
@@ -471,8 +421,7 @@ export default {
             // 如果有游标且不是第一页，说明有上一页
             this.customerPagination.hasPrev = this.customerPagination.prevCursors.length > 0
 
-            console.log('客户列表数据:', data)
-            console.log('客户列表详细结构:', JSON.stringify(data, null, 2))
+
           } else {
             this.msgError(res.msg || '获取客户列表失败')
             this.customerList = []
@@ -537,8 +486,8 @@ export default {
     },
 
     // 获取会话状态文本
-    getChatStatusText(status) {
-      const statusMap = {
+    getChatStatusText(status: number) {
+      const statusMap: Record<number, string> = {
         0: '未开口',
         1: '已开口',
         2: '已删除',
@@ -547,8 +496,8 @@ export default {
     },
 
     // 获取会话状态标签类型
-    getChatStatusType(status) {
-      const typeMap = {
+    getChatStatusType(status: number) {
+      const typeMap: Record<number, 'info' | 'success' | 'danger'> = {
         0: 'info', // 未开口 - 灰色
         1: 'success', // 已开口 - 绿色
         2: 'danger', // 已删除 - 红色
@@ -557,7 +506,7 @@ export default {
     },
 
     // 格式化日期为 yyyy-MM-dd 格式
-    formatDate(date) {
+    formatDate(date: Date | string | number | null) {
       if (!date) return ''
       const d = new Date(date)
       const year = d.getFullYear()
@@ -566,7 +515,7 @@ export default {
       return `${year}-${month}-${day}`
     },
   },
-}
+})
 </script>
 
 <style scoped>
@@ -654,7 +603,7 @@ export default {
             :data="list"
             tooltip-effect="dark"
             highlight-current-row
-            @selection-change="(selection) => (multipleSelection = selection.map((item) => item.id))">
+            @selection-change="(selection: CodeRow[]) => (multipleSelection = selection.map((item) => item.id))">
             <el-table-column type="selection" width="50" align="center"></el-table-column>
             <el-table-column label="名称" prop="codeName" show-overflow-tooltip />
             <el-table-column label="地址" prop="codeUrl">
@@ -701,8 +650,8 @@ export default {
       </el-tab-pane>
 
       <el-tab-pane label="外链统计" name="second">
-        <el-form class="searchForm" ref="searchForm" :model="query2" label-width="" inline>
-          <el-form-item label="渠道名称:" prop="value3">
+        <el-form class="searchForm" ref="searchForm" :model="queryParm" label-width="" inline>
+          <el-form-item label="渠道名称:" prop="codeId">
             <el-select
               v-model="queryParm.codeId"
               collapse-tags
@@ -840,7 +789,7 @@ export default {
             :data="list"
             tooltip-effect="dark"
             highlight-current-row
-            @selection-change="(selection) => (multipleSelection = selection.map((item) => item.id))">
+            @selection-change="(selection: CodeRow[]) => (multipleSelection = selection.map((item) => item.id))">
             <el-table-column type="selection" width="50" align="center"></el-table-column>
             <el-table-column label="活码名称" prop="codeName" show-overflow-tooltip />
             <el-table-column label="活码地址" prop="codeUrl">
@@ -884,8 +833,8 @@ export default {
       </el-tab-pane>
 
       <el-tab-pane label="员工活码统计" name="second">
-        <el-form class="searchForm" ref="searchForm" :model="query2" label-width="" inline>
-          <el-form-item label="渠道名称:" prop="value3">
+        <el-form class="searchForm" ref="searchForm" :model="queryParm" label-width="" inline>
+          <el-form-item label="渠道名称:" prop="codeId">
             <el-select
               v-model="queryParm.codeId"
               collapse-tags

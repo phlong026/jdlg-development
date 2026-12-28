@@ -1,4 +1,6 @@
-export default {
+import { defineComponent } from 'vue'
+
+export default defineComponent({
   computed: {
     device() {
       return this.$store.app.device
@@ -10,7 +12,7 @@ export default {
   },
   methods: {
     fixBugIniOS() {
-      const $subMenu = this.$refs.subMenu
+      const $subMenu = /** @type {{ handleMouseleave(e: MouseEvent): void } | undefined} */ (this.$refs.subMenu)
       if ($subMenu) {
         const handleMouseleave = $subMenu.handleMouseleave
         $subMenu.handleMouseleave = (e) => {
@@ -22,4 +24,4 @@ export default {
       }
     },
   },
-}
+})

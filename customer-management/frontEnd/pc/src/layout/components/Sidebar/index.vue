@@ -9,10 +9,10 @@
       mode="vertical">
       <div class="top-title-wrap" v-for="(item, uni) in topMenus" :key="uni" v-show="uni == $store.app.showMenuIndex">
         <div class="top-title ac">
-          {{ item.meta.title.split('-')[1] }}
+          {{ item.meta?.title?.split('-')[1] }}
         </div>
         <div class="top-desc ac mt10 toe">
-          {{ item.meta.title.split('-')[2] }}
+          {{ item.meta?.title?.split('-')[2] }}
         </div>
       </div>
       <el-scrollbar wrap-class="scrollbar-wrapper">
@@ -33,21 +33,24 @@
   </div>
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
 import path from 'path-browserify'
 // import { mapState } from 'pinia'
 // import stores from '@/stores'
 import { navRoutes } from '@/router/routes'
 
-import SidebarItem from './SidebarItem'
+import SidebarItem from './SidebarItem.vue'
+import type { MenuRoute } from '@/router/menu'
+import type { MenuInstance } from 'element-plus'
 
 import image from './image.png'
 
-export default {
+export default defineComponent({
   components: { SidebarItem },
   computed: {
     // ...mapState(stores, ['topbarRouters', 'sidebarRouters', 'sidebar']),
-    activeMenu() {
+    activeMenu(): string {
       const route = this.$route
       const { meta, path } = route
       setTimeout(() => {
@@ -56,10 +59,10 @@ export default {
         )
       }, 100)
       // if set path, the sidebar will highlight the path you set
-      if (meta.activeMenu) {
+      if (typeof meta.activeMenu === 'string' && meta.activeMenu) {
         return meta.activeMenu
       } else if (route.meta.hidden) {
-        return route.matched.slice(-2, -1)[0].path
+        return route.matched.slice(-2, -1)[0]?.path || path
       }
       return path
     },
@@ -67,7 +70,7 @@ export default {
       // return !this.sidebar.opened
       return false
     },
-    topMenus() {
+    topMenus(): MenuRoute[] {
       return navRoutes.filter((e) => !e.meta?.hidden)
     },
   },
@@ -80,20 +83,21 @@ export default {
     // })
   },
   methods: {
-    open(v) {
+    open(v: string) {
       setTimeout(() => {
-        this.$refs.menu.open(v)
+        const menu = this.$refs.menu as MenuInstance | null
+        menu?.open(v)
       }, 0)
     },
-    resolvePath(pathStr, parentRoute) {
+    resolvePath(pathStr: string, parentRoute: MenuRoute) {
       return path.resolve(parentRoute.path, pathStr)
     },
   },
-}
+})
 </script>
 
 <style lang="scss" scoped>
-::v-deep.sidebar-container {
+.sidebar-container {
   position: absolute;
   display: inline-flex;
   flex-direction: column;
@@ -107,7 +111,7 @@ export default {
   // overflow-y: auto;
   flex: none;
 
-  .top-title-wrap {
+  :deep(.top-title-wrap) {
     padding: 20px 10px;
     border-bottom: 1px solid var(--border-black-10);
     border-right: 1px solid var(--border-black-10);
@@ -124,11 +128,11 @@ export default {
   }
 
   // reset element-ui css
-  .horizontal-collapse-transition {
+  :deep(.horizontal-collapse-transition) {
     transition: 0s width ease-in-out, 0s padding-left ease-in-out, 0s padding-right ease-in-out;
   }
 
-  .scrollbar-wrapper {
+  :deep(.scrollbar-wrapper) {
     overflow-x: hidden !important;
   }
 
@@ -136,17 +140,17 @@ export default {
   //   right: 0px;
   // }
 
-  .el-scrollbar {
+  :deep(.el-scrollbar) {
     flex: auto;
   }
 
   &.has-logo {
-    .el-scrollbar {
+    :deep(.el-scrollbar) {
       height: calc(100% - 50px);
     }
   }
 
-  .is-horizontal {
+  :deep(.is-horizontal) {
     display: none;
   }
 
@@ -154,20 +158,20 @@ export default {
   //   margin-right: 16px;
   // }
 
-  .el-menu {
+  :deep(.el-menu) {
     border: none;
     height: 100%;
     width: 100% !important;
     display: flex;
     flex-direction: column;
   }
-  .menuItem {
+  :deep(.menuItem) {
     display: none;
   }
 
   // 叶子菜单，目录
-  .el-menu-item,
-  .el-sub-menu > .el-sub-menu__title {
+  :deep(.el-menu-item),
+  :deep(.el-sub-menu > .el-sub-menu__title) {
     padding: 0 !important;
     // margin: 4px auto;
     margin: 4px 10px;
@@ -184,7 +188,7 @@ export default {
     }
   }
   // 叶子菜单
-  .el-menu-item {
+  :deep(.el-menu-item) {
     // margin: 4px 16px;
     min-width: auto;
     // a {
@@ -194,7 +198,7 @@ export default {
     // }
   }
   // 当前激活菜单
-  .el-menu-item.is-active {
+  :deep(.el-menu-item.is-active) {
     // background: linear-gradient(to right, var(--color) 0%, var(--color-sub) 100%);
     // box-shadow: 0px 13px 16px 0px hsl(var(--hsl-dark), 0.2);
     border-radius: 8px;
@@ -203,7 +207,7 @@ export default {
   }
 
   // 当前激活菜单所属上级菜单标题目录
-  .is-active > .el-sub-menu__title {
+  :deep(.is-active > .el-sub-menu__title) {
     color: var(--color) !important;
   }
 }

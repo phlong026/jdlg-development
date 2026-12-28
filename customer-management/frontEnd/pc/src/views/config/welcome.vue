@@ -4,7 +4,8 @@ export default {
 	data() {
 		return {
 			loading: false,
-			form: { weclomeMsg: '' },
+			/** @type {import('./api').WelcomeConfig} */
+			form: { weclomeMsg: '', defaultContent: '' },
 		}
 	},
 	computed: {
@@ -34,9 +35,13 @@ export default {
 				})
 		},
 		async submit() {
-			let form = await this.$refs.WelcomeForm.submit()
+			const editor = this.$refs.WelcomeForm
+			if (!editor || typeof editor !== 'object' || !('submit' in editor) || typeof editor.submit !== 'function') return
+			/** @type {import('./api').WelcomeConfig | false | undefined} */
+			const form = await editor.submit()
+			if (!form || typeof form.weclomeMsg !== 'string') return
 			form.defaultContent = form.weclomeMsg
-			addOrUpdateWel(form).then(() => {
+			return addOrUpdateWel(form).then(() => {
 				this.msgSuccess('操作成功')
 				this.getDetail()
 			})

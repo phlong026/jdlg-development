@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { Dialog, DialogState, Selection, GroupRow } from '@/components/dialog'
 import { getList } from '@/views/groupChat/api.js'
 
 defineProps({
@@ -13,9 +14,9 @@ defineProps({
   },
 })
 
-const dialogRef = ref()
-const selected = ref([])
-const $emit = defineEmits(['confirm'])
+const dialogRef = ref<Dialog>()
+const selected = ref<GroupRow[]>([])
+const $emit = defineEmits<{ confirm: [event: Selection<GroupRow>] }>()
 
 defineExpose({
   dialogRef,
@@ -27,13 +28,13 @@ defineExpose({
     ref="dialogRef"
     width="900"
     :title="title"
-    @confirm="({ visible, loading }) => $emit('confirm', { visible, loading, selected })">
+    @confirm="({ visible, loading }: DialogState) => $emit('confirm', { visible, loading, selected })">
     <RequestChartTable
       :isSigleSelect="isSigleSelect"
       ref="rct"
       :request="getList"
       searchBtnType="icon"
-      @selectionChange="(val) => (selected = val)">
+      @selectionChange="(val: GroupRow[]) => (selected = val)">
       <template #table="{}">
         <el-table-column label="群名称" prop="chatName" show-overflow-tooltip />
         <el-table-column label="群主" prop="ownerName">

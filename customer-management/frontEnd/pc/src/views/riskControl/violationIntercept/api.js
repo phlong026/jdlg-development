@@ -1,7 +1,7 @@
 import request from '@/utils/request'
-
 /**
  * 获取违规拦截规则列表（分页查询）
+ * @param {import('@/utils/http').Params} params
  */
 export const getList = (params) => {
   return request({
@@ -10,9 +10,9 @@ export const getList = (params) => {
     params,
   })
 }
-
 /**
  * 新增/更新违规拦截规则
+ * @param {import('@/utils/http').Params} data
  */
 export const saveOrUpdate = (data) => {
   return request({
@@ -21,9 +21,9 @@ export const saveOrUpdate = (data) => {
     data,
   })
 }
-
 /**
  * 删除违规拦截规则
+ * @param {import('@/utils/http').Id} id
  */
 export const del = (id) => {
   return request({
@@ -31,9 +31,9 @@ export const del = (id) => {
     method: 'delete',
   })
 }
-
 /**
  * 批量删除违规拦截规则
+ * @param {import('@/utils/http').Ids} ids
  */
 export const batchDelete = (ids) => {
   return request({
@@ -41,9 +41,9 @@ export const batchDelete = (ids) => {
     method: 'delete',
   })
 }
-
 /**
  * 根据ID查询违规拦截规则
+ * @param {import('@/utils/http').Id} id
  */
 export const getById = (id) => {
   return request({
@@ -55,16 +55,4 @@ export const getById = (id) => {
 /**
  * 获取管理模块员工列表
  */
-export const getStaffList = () => {
-  return request({
-    url: '/iYqueUser/findIYqueUser',
-    method: 'get'
-  }).then((res) => {
-    if (res.code == 200) {
-      res.data?.forEach((element) => {
-        element.id = element.userId
-      })
-    }
-    return res
-  })
-}
+export { getUserList as getStaffList } from '@/api/common'

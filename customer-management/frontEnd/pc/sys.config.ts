@@ -17,12 +17,20 @@ const envs = {
   },
 }
 
-let mode =
-  process.env.NODE_ENV == 'development' || !globalThis.document
-    ? process.env.VUE_APP_ENV
-    : Object.keys(envs).find((e) => envs[e].DOMAIN === window?.location.origin)
+// Vite 在 Node 中读取模式，浏览器生产包以实际域名选择配置。
+const runtime: object = globalThis
+const isBrowser = 'document' in runtime && runtime.document
+const origin = 'location' in runtime && runtime.location &&
+  typeof runtime.location === 'object' && 'origin' in runtime.location
+  ? runtime.location.origin
+  : undefined
+const entries = Object.entries(envs)
+const mode = process.env.NODE_ENV === 'development' || !isBrowser
+  ? process.env.VUE_APP_ENV
+  : entries.find(([, config]) => config.DOMAIN === origin)?.[0]
 
-export const env = { ...envs[mode], ENV: mode }
+const config: Partial<typeof envs.development> = entries.find(([name]) => name === mode)?.[1] ?? {}
+export const env = { ...config, ENV: mode }
 
 // 系统常量配置
 export const common = {

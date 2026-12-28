@@ -72,19 +72,34 @@
     </CommonTopRight> -->
 </template>
 
-<script>
+<script lang="ts">
 import * as api from './api'
 import * as apiLink from './apiLink'
 import { getUserList, getTagList, getRemarkList } from '@/api/common'
+import { defineComponent, useTemplateRef, type PropType } from 'vue'
+import type { FormInstance } from 'element-plus'
 import { dictMsgType } from '@/utils/index'
+import { authorizationTip, codeForm, type CodeForm, type CodeRow } from '../liveCode/models'
+import type { Id } from '@/utils/http'
+import type WelcomeForm from '@/components/WelcomeForm.vue'
 
-let { findIYqueMsgAnnexByMsgId, findIYqueMsgPeriodAnnexByMsgId, add, update } = {}
-
-export default {
-	props: { data: {} },
+export default defineComponent({
+	props: { data: { type: Object as PropType<Partial<CodeRow>>, default: () => ({}) } },
+	setup() {
+		return {
+			formRef: useTemplateRef<FormInstance>('form'),
+			welcomeRef: useTemplateRef<InstanceType<typeof WelcomeForm>>('WelcomeForm'),
+		}
+	},
 	data() {
-		let isLink = location.href.includes('customerLink')
-		let _ = ({ findIYqueMsgAnnexByMsgId, findIYqueMsgPeriodAnnexByMsgId, add, update } = isLink ? apiLink : api)
+		const isLink = location.href.includes('customerLink')
+		const form: CodeForm = {
+			codeName: '', skipVerify: 1, tags: [], users: [],
+			remarkType: null, logoUrl: null, startPeriodAnnex: true,
+		}
+		const userList: Awaited<ReturnType<typeof getUserList>>['data'] = []
+		const tagList: Awaited<ReturnType<typeof getTagList>>['data'] = []
+		const remarkList: Awaited<ReturnType<typeof getRemarkList>>['data'] = []
 		return {
 			rules: {
 				codeName: [{ required: true, message: '请输入活码名称', trigger: 'blur' }],
@@ -93,7 +108,7 @@ export default {
 						required: true,
 						message: '请选择',
 						trigger: 'change',
-						validator: (rule, value, callback) => {
+						validator: (_rule: unknown, value: unknown[], callback: (error?: Error) => void) => {
 							if (value.length == 0) {
 								callback(new Error('请选择'))
 							} else {
@@ -110,24 +125,15 @@ export default {
 				workCycle: [],
 				weclomeMsg: '您好，很高兴为您服务，请问有什么可以帮您？',
 			},
-			form: {
-				codeName: '',
-				skipVerify: 1, // 自动通过
-				tags: [], // 标签
-				users: [], // 标签
-				remarkType: null, //客户备注
-				logoUrl: null, //活码logo
-				startPeriodAnnex: true,
-			},
-
+			form,
 			selectedUserList: [],
 			selectedTagList: [],
 
-			userList: [],
+			userList,
 			userErrorTip: '',
-			tagList: [],
+			tagList,
 			tagErrorTip: '',
-			remarkList: [],
+			remarkList,
 			annexLists: [],
 			max: 9,
 			active: 0,
@@ -146,36 +152,10 @@ export default {
 		data: {
 			deep: true,
 			immediate: true,
-			handler(val) {
-				let element = JSON.parse(JSON.stringify(val))
-				element.tags = []
-				element.users = []
-
-				if (element.tagId && element.tagName) {
-					element.tagId = element.tagId.split(',')
-					element.tagName = element.tagName.split(',')
-					element.tagId.forEach((unit, index) => {
-						element.tags.push({
-							id: unit,
-							name: element.tagName[index],
-						})
-					})
-				}
-
-				if (element.userId && element.userName) {
-					element.userId = element.userId.split(',')
-					element.userName = element.userName.split(',')
-					element.userId.forEach((unit, index) => {
-						element.users.push({
-							id: unit,
-							name: element.userName[index],
-						})
-					})
-				}
-				this.form = element
-				setTimeout(() => {
-					this.$refs.form.clearValidate()
-				}, 0)
+			handler(val: Partial<CodeRow>) {
+				const row: Partial<CodeRow> = JSON.parse(JSON.stringify(val || {}))
+				this.form = codeForm(row)
+				this.$nextTick(() => this.formRef?.clearValidate())
 			},
 		},
 	},
@@ -193,23 +173,21 @@ export default {
 		}
 	},
 	methods: {
-		getUserList() {
-			getUserList().then((res) => {
-				if (res.code == 301) {
-					this.userErrorTip = res.msg
-					return
-				}
+		async getUserList() {
+			try {
+				const res = await getUserList()
 				this.userList = res.data || []
-			})
+			} catch (error) {
+				this.userErrorTip = authorizationTip(error)
+			}
 		},
-		getTagList() {
-			getTagList().then((res) => {
-				if (res.code == 301) {
-					this.tagErrorTip = res.msg
-					return
-				}
+		async getTagList() {
+			try {
+				const res = await getTagList()
 				this.tagList = res.data || []
-			})
+			} catch (error) {
+				this.tagErrorTip = authorizationTip(error)
+			}
 		},
 
 		getRemarkList() {
@@ -219,40 +197,41 @@ export default {
 		},
 
 		/** 获取详情 */
-		getDetail(id) {
+		handleRemove() {
+			this.form.logoUrl = null
+		},
+		getDetail(id: Id) {
+			const { findIYqueMsgAnnexByMsgId, findIYqueMsgPeriodAnnexByMsgId } = this.isLink ? apiLink : api
 			findIYqueMsgAnnexByMsgId(id).then((res) => {
-				console.log(res.data)
 				this.form.annexLists = res.data
 			})
 			this.form.startPeriodAnnex &&
 				findIYqueMsgPeriodAnnexByMsgId(id).then((res) => {
-					console.log(res.data)
-					this.form.periodAnnexLists = res.data
+						this.form.periodAnnexLists = res.data
 				})
 		},
 
 		async submit() {
-			let valid = await this.$refs.form.validate()
-			if (!valid) return
-			let form = JSON.parse(JSON.stringify(this.form))
-			form.tagId = form.tags.map((e) => e.id) + ''
-			form.tagName = form.tags.map((e) => e.name) + ''
-			form.userId = form.users.map((e) => e.id) + ''
-			form.userName = form.users.map((e) => e.name) + ''
+			if (!await this.formRef?.validate()) throw new Error('请完善活码信息')
+			const form: typeof this.form = JSON.parse(JSON.stringify(this.form))
+			form.tagId = form.tags.map(e => e.id).join(',')
+			form.tagName = form.tags.map(e => e.name).join(',')
+			form.userId = form.users.map(e => e.id).join(',')
+			form.userName = form.users.map(e => e.name).join(',')
 
-			let WelcomeForm = await this.$refs.WelcomeForm.submit()
-			Object.assign(form, WelcomeForm)
+			if (!this.welcomeRef) throw new Error('请填写欢迎语')
+			Object.assign(form, await this.welcomeRef.submit())
+			const { add, update } = this.isLink ? apiLink : api
 			return (form.id ? update : add)(form)
-				.then(({ data }) => {
+				.then(() => {
 					this.msgSuccess('操作成功')
-					// this.$router.back()
 				})
 				.finally(() => {
 					this.$store.loading = false
 				})
 		},
 	},
-}
+})
 </script>
 
 <style lang="scss" scoped></style>

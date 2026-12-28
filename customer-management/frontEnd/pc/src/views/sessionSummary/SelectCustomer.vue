@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { SessionCustomer } from './api'
+import type { Dialog, DialogState, Selection } from '@/components/dialog'
 import { getList, findGroupAll, summaryKfmsgByAi } from './api'
 
 defineProps({
@@ -13,9 +15,9 @@ defineProps({
   },
 })
 
-const dialogRef = ref()
-const selected = ref([])
-const $emit = defineEmits(['confirm'])
+const dialogRef = ref<Dialog>()
+const selected = ref<SessionCustomer[]>([])
+const $emit = defineEmits<{ confirm: [event: Selection<SessionCustomer>] }>()
 
 defineExpose({
   dialogRef,
@@ -28,13 +30,13 @@ defineExpose({
     width="900"
     append-to-body
     :title="title"
-    @confirm="({ visible, loading }) => $emit('confirm', { visible, loading, selected })">
+    @confirm="({ visible, loading }: DialogState) => $emit('confirm', { visible, loading, selected })">
     <RequestChartTable
       :isSigleSelect="isSigleSelect"
       ref="rct"
       :request="findGroupAll"
       searchBtnType="icon"
-      @selectionChange="(val) => (selected = val)">
+      @selectionChange="(val: SessionCustomer[]) => (selected = val)">
       <template #table="{}">
         <el-table-column label="咨询客户" prop="nickname" show-overflow-tooltip>
           <template #default="{ row }">

@@ -1,5 +1,5 @@
 <script setup>
-import MaPage from '@/views/contentCenter/components/MaPage'
+import MaPage from '@/views/contentCenter/components/MaPage.vue'
 </script>
 
 <template>

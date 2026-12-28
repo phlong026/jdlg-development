@@ -7,7 +7,7 @@ export default {
   async beforeRouteEnter(to, from, next) {
     // http://106.13.201.219/?auth_code=xxx#/authWehatCallback
     // console.log('routerbeforeCreate', this.$route);
-    document.getElementById('loader-wrapper').classList.remove('loaded')
+    document.getElementById('loader-wrapper')?.classList.remove('loaded')
     let auth_code = getQueryValue('code')
     try {
       let { data } = await giteeLogin(auth_code)
@@ -19,7 +19,7 @@ export default {
       })
       // location.href = window.sysConfig.BASE_URL
     } catch (error) {
-      document.getElementById('loader-wrapper').classList.add('loaded')
+      document.getElementById('loader-wrapper')?.classList.add('loaded')
       console.log(error)
     }
   },

@@ -1,38 +1,39 @@
-<script>
-import * as api from './api'
-import { env } from '../../../sys.config'
-import TagEllipsis from '@/components/TagEllipsis'
-let { getList,synchIyqueChat, getGroupTags, tagGroups} = {}
+<script lang="ts">
+import { defineComponent } from 'vue'
+import { getList, synchIyqueChat, getGroupTags, tagGroups } from './api'
+import type { Chat, GroupTag } from './model'
+import TagEllipsis from '@/components/TagEllipsis.vue'
 
-export default {
+type Query = { chatName: string | null; page: number; size: number }
+
+export default defineComponent({
+	components: { TagEllipsis },
 	data() {
-		// let isLink = location.href.includes('customerLink')
-		let _ = ({ getList,synchIyqueChat, getGroupTags, tagGroups} = api)
-
+		const list: Chat[] = []
+		const multipleSelection: string[] = []
+		const selectedGroupIds: string[] = []
+		const selectedTags: string[] = []
+		const groupTags: GroupTag[] = []
+		const queryParm: Query = { chatName: null, page: 1, size: 10 }
 		return {
 			activeName: 'first',
-			list: '',
+			list,
 			total: 0,
-			multipleSelection: [], // 多选数据
+			multipleSelection, // 多选数据
 			loading: false,
 			dialogVisible: false, // 弹窗显示控制
 			tagDialogVisible: false, // 标签弹框显示控制
-			groupTags: [], // 标签列表
-			selectedTags: [], // 选中的标签ID
-			selectedGroupIds: [], // 选中的客群ID
+			groupTags, // 标签列表
+			selectedTags, // 选中的标签ID
+			selectedGroupIds, // 选中的客群ID
 			selectedChatId: '', // 选中的客群chatId
 			form: {},
-			queryParm: {
-				chatName: null,
-				page: 1,
-				size: 10
-			},
+			queryParm,
 			options: [],
 			xData: [],
 			series: [],
 			tabCount: {}
 
-			
 		}
 	},
 	watch: {},
@@ -42,48 +43,28 @@ export default {
 	},
 	mounted() {},
 	methods: {
-		getList(page) {
-			if(page == null){
-				page=this.queryParm;
-			}
-			// page && (this.query.page = page)
+		getList(page?: Query) {
 			this.$store.loading = true
-		    console.log(page);
-			
-			getList(page)
+			return getList(page ?? this.queryParm)
 				.then(response => {
 					this.list = response.data
-					this.total = response.count
+					this.total = Number(response.count ?? 0)
 					this.multipleSelection = []
 				})
-				.catch((e) => console.error(e))
+				.catch(e => console.error(e))
 				.finally(() => (this.$store.loading = false))
 		},
 
 		getData() {
-			var queryParm = {
-				chatName: this.queryParm.chatName,
-				page: this.queryParm.page,
-				size: this.queryParm.size
-			}
-
-	
-			 this.getList(queryParm)
+			return this.getList({ ...this.queryParm })
 		},
-
-
 
 		synchIyqueChat() {
-            synchIyqueChat()
-			 .then(response => {
-			
-				this.msgSuccess(response.msg)
-			 })
-			 .catch((e) => console.error(e))
-			.finally(() => (this.$store.loading = false))
+			return synchIyqueChat()
+				.then(response => this.msgSuccess(response.msg))
+				.catch(e => console.error(e))
+				.finally(() => (this.$store.loading = false))
 		},
-
-
 
 		restting() {
 			this.queryParm.chatName = null
@@ -91,8 +72,8 @@ export default {
 		},
 
 		 // 格式化状态值
-		 formatStatus(row) {
-			const statusMap = {
+		 formatStatus(row: {status: number}) {
+			const statusMap: Record<number, string> = {
 				1: '已激活',
 				2: '已禁用',
 				4: '未激活',
@@ -101,9 +82,7 @@ export default {
 			return statusMap[row.status] || '未知状态';
 			},
 
-
-
-		formatDate(date) {
+		formatDate(date: Date) {
 			const year = date.getFullYear()
 			const month = (date.getMonth() + 1).toString().padStart(2, '0')
 			const day = date.getDate().toString().padStart(2, '0')
@@ -112,7 +91,7 @@ export default {
 
 		// 获取客群标签列表
 		loadGroupTags() {
-			getGroupTags({}) 
+			getGroupTags({})
 				.then(res => {
 					if (res.code === 200) {
 						this.groupTags = res.data || []
@@ -122,22 +101,22 @@ export default {
 		},
 
 		// 单个客群打标签按钮点击事件
-		handleTagGroup(row) {
+		handleTagGroup(row: Chat) {
 			// 设置当前要打标签的客群msgId和chatId
 			this.selectedGroupIds = [row.msgId]
 			this.selectedChatId = row.chatId // 保存chatId
-			
+
 			// 加载客群当前已有的标签，将逗号分隔的字符串转换为数组
 			if (row.tagIds) {
 				const tagIdArray = row.tagIds.split(',').map(id => id.trim())
 				// 过滤出存在于标签列表中的标签ID，确保能正确显示标签名
-				this.selectedTags = tagIdArray.filter(tagId => 
+				this.selectedTags = tagIdArray.filter(tagId =>
 					this.groupTags.some(tag => tag.id === tagId)
 				)
 			} else {
 				this.selectedTags = []
 			}
-			
+
 			// 打开标签选择对话框
 			this.tagDialogVisible = true
 		},
@@ -148,8 +127,8 @@ export default {
 				this.msgWarning('请选择标签')
 				return
 			}
-			
-			tagGroups({
+
+			return tagGroups({
 				externalUserid: this.selectedGroupIds[0], // 使用数组第一个元素作为msgId
 				chatId: this.selectedChatId, // 带上群的chatId
 				tagIds: this.selectedTags
@@ -170,20 +149,20 @@ export default {
 		},
 
 		// 消息提示方法
-		msgSuccess(msg) {
+		msgSuccess(msg: string) {
 			this.$message.success(msg)
 		},
-		
-		msgWarning(msg) {
+
+		msgWarning(msg: string) {
 			this.$message.warning(msg)
 		},
-		
-		msgError(msg) {
+
+		msgError(msg: string) {
 			this.$message.error(msg)
 		},
 
 	},
-}
+})
 </script>
 <template>
 	<div>
@@ -208,7 +187,7 @@ export default {
 						<el-button @click="restting">重置</el-button>
 					</el-form-item>
 				</el-form>
-					
+
 					<div class="fxbw">
 						<el-button type="primary" @click="synchIyqueChat()">同步客群</el-button>
 					</div>
@@ -216,7 +195,7 @@ export default {
 					:data="list"
 					tooltip-effect="dark"
 					highlight-current-row
-					@selection-change="(selection) => (multipleSelection = selection.map((item) => item.msgId))">
+					@selection-change="(selection: Chat[]) => (multipleSelection = selection.map((item) => item.msgId))">
 					<el-table-column label="群名称" prop="chatName" />
 					<el-table-column label="群主" prop="ownerName" ></el-table-column>
 					<el-table-column prop="tagNames" label="客群标签" align="center" width="220">
@@ -245,7 +224,7 @@ export default {
 			v-model="tagDialogVisible"
 			title="选择标签"
 			width="500px"
-			@close="() => this.selectedTags = []"
+			@close="selectedTags = []"
 		>
 			<div class="tag-selector">
 				<el-select

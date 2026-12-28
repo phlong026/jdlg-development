@@ -1,16 +1,28 @@
-<script>
+<script lang="ts">
+import { defineAsyncComponent, defineComponent, useTemplateRef } from 'vue'
+import type { FormInstance } from 'element-plus'
+import type { Id } from '@/utils/http'
+import { robotPage, type Message, type Robot } from './models'
 import { getList, save, remove, appMsg } from './api'
 
-export default {
+export default defineComponent({
+  setup() {
+    return {
+      formRef: useTemplateRef<FormInstance>('form'),
+    }
+  },
   components: {
-    HistoryMsg: defineAsyncComponent(() => import('./HistoryMsg')),
-    MsgForm: defineAsyncComponent(() => import('./MsgForm')),
+    HistoryMsg: defineAsyncComponent(() => import('./HistoryMsg.vue')),
+    MsgForm: defineAsyncComponent(() => import('./MsgForm.vue')),
   },
   props: {},
   data() {
+    const form: Partial<Robot> = {}
+    const list: Robot[] = []
+    const formMsg: Message = {}
     return {
-      form: {},
-      list: [],
+      form,
+      list,
       dialogVisible: false,
       disabled: false,
       loading: false,
@@ -19,7 +31,8 @@ export default {
         webHookUrl: [{ required: true, message: '必填项', trigger: 'blur' }],
       }),
 
-      formMsg: {},
+      formMsg,
+      disabledMsg: false,
       dialogVisibleHistoryMsg: false,
       dialogVisibleSendMsg: false,
     }
@@ -33,42 +46,33 @@ export default {
   },
   mounted() {},
   methods: {
-    getList(page) {
+    getList() {
       this.loading = true
-      getList()
-        .then(({ rows, data, total }) => {
-          this.list = rows || data || []
+      return getList()
+        .then(response => {
+          const page = robotPage(response)
+          this.list = page.list
         })
         .finally(() => {
           this.loading = false
         })
     },
-    edit(data, type) {
+    edit(data?: Robot, type?: string) {
       this.form = Object.assign({}, data || {})
       this.dialogVisible = true
       type || !data ? (this.disabled = false) : (this.disabled = true)
       this.$nextTick(() => {
-        this.$refs['form'].clearValidate()
+        this.formRef?.clearValidate()
       })
     },
-    submit() {
-      this.$refs['form'].validate((valid) => {
-        if (valid) {
-          save(this.form)
-            .then(() => {
-              this.msgSuccess('操作成功')
-              this.dialogVisible = false
-              this.getList()
-              // this.getList(!this.form.id && 1)
-            })
-            .catch(() => {
-              this.dialogVisible = false
-            })
-        }
-      })
+    async submit() {
+      if (!await this.formRef?.validate()) return
+      await save(this.form)
+      this.msgSuccess('操作成功')
+      this.dialogVisible = false
+      return this.getList()
     },
-    remove(id) {
-      // const operIds = id || this.ids + ''
+    remove(id: Id) {
       this.$confirm('是否确认删除？该操作不可撤销，请谨慎操作。', {
         title: '警告',
         confirmButtonText: '确定',
@@ -84,40 +88,28 @@ export default {
         })
     },
 
-    // 发送消息确认按钮
-    submitSendMsg(form) {
-      if (form) {
-        form.robotSubList = [{ msgType: form.msgType, [form.msgType]: form[form.msgType] }]
-        delete form[form.msgType]
-        delete form.msgType
-        appMsg
-          .add(form)
-          .then(() => {
-            this.msgSuccess('操作成功')
-            this.dialogVisibleSendMsg = false
-          })
-          .catch(() => {
-            this.dialogVisibleSendMsg = false
-          })
-      } else {
-        this.dialogVisibleSendMsg = false
-      }
+    openHistory(data: Message) {
+      this.disabledMsg = true
+      this.formMsg = data
+      this.dialogVisibleSendMsg = true
     },
-    // goRoute(id, path) {
-    //   this.$router.push({
-    //     path: 'taskAev',
-    //     query: { id },
-    //   })
-    // },
-
-    // 选择素材确认按钮
-    // submitSelectMaterial(text, image, file) {
-    //   this.form.logoMediaid = image.id
-    //   this.form.squareLogoUrl = image.materialUrl
-    //   this.dialogVisibleSelectMaterial = false
-    // },
+    async submitSendMsg(form?: Message) {
+      if (this.disabledMsg) return
+      if (!form) {
+        this.dialogVisibleSendMsg = false
+        return
+      }
+      if (!form.msgType) return this.msgError('请选择内容类型')
+      const msgType = form.msgType
+      const payload = { ...form, robotSubList: [{ msgType, [msgType]: form[msgType] }] }
+      delete payload[msgType]
+      delete payload.msgType
+      await appMsg.add(payload)
+      this.msgSuccess('操作成功')
+      this.dialogVisibleSendMsg = false
+    },
   },
-}
+})
 </script>
 
 <template>
@@ -176,15 +168,9 @@ export default {
     <el-drawer title="历史消息" v-model="dialogVisibleHistoryMsg" :close-on-click-modal="false">
       <HistoryMsg
         :id="formMsg.robotId"
-        v-if="dialogVisibleHistoryMsg"
+        v-if="dialogVisibleHistoryMsg && formMsg.robotId != null"
         ref="historyMsg"
-        @edit="
-          (data, type) => {
-            dialogVisibleSendMsg = true
-            disabledMsg = true
-            formMsg = data
-          }
-        " />
+        @edit="openHistory" />
     </el-drawer>
 
     <!-- 编辑/详情发送消息 弹窗 -->

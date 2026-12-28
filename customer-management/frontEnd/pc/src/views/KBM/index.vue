@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { getList, save, upload, del, getListDetail, getListFragment, delAttach } from './api'
+import type { Dialog, TableActions } from '@/components/dialog'
+
+const dialogRef = ref<Dialog>()
+const dialogRefFile = ref<Dialog>()
+const dialogRefFragments = ref<Dialog>()
+const rctRef = ref<TableActions>()
 let kid = ref('')
-let file = ref()
+const file = ref<File>()
 let docId = ref('')
 let loading = ref(false)
-let rctRefFile = ref()
+const rctRefFile = ref<TableActions>()
 function _upload() {
+  if (!file.value) return $sdk.msgError('请选择上传文件')
   let formData = new FormData()
   formData.append('file', file.value)
   formData.append('kid', kid.value)
@@ -40,7 +47,7 @@ function _upload() {
       </template>
       <template #operation="{ selectedIds }">
         <div class="mid-action mb0">
-          <el-button type="primary" @click="$refs.dialogRef.action()">新建</el-button>
+          <el-button type="primary" @click="dialogRef?.action()">新建</el-button>
 
           <!-- <el-button type="primary" plain :disabled="!selectedIds?.length" @click="$refs.rctRef?.apiConfirm(del)">
             批量删除
@@ -49,7 +56,7 @@ function _upload() {
 
         <BaDialog ref="dialogRef" dynamicTitle="知识库" width="500" :formProps="{ 'label-width': '100px' }"
           :rules="{ users: { required: true, message: '必选项', trigger: 'change' } }"
-          @confirm="() => $refs.dialogRef.confirm(save, $refs.rctRef.getList)">
+          @confirm="() => dialogRef?.confirm(save, rctRef?.getList)">
           <template #form="{ form }">
             <el-form-item prop="kname" label="知识库名称">
               <el-input v-model="form.kname" maxlength="15" placeholder="请输入" show-word-limit clearable></el-input>
@@ -133,8 +140,8 @@ function _upload() {
 
         <el-table-column label="操作" fixed="right" width="130">
           <template #default="{ row }">
-            <TableOperateBtn isText @click="$refs.rctRef.apiConfirm(del, row.id)">删除</TableOperateBtn>
-            <TableOperateBtn isText @click="; ($refs.dialogRefFile.visible = true), (kid = row.id)">
+            <TableOperateBtn isText @click="rctRef?.apiConfirm(del, row.id)">删除</TableOperateBtn>
+            <TableOperateBtn isText @click="; (dialogRefFile?.open()), (kid = row.id)">
               附件
             </TableOperateBtn>
           </template>
@@ -145,7 +152,7 @@ function _upload() {
     <BaDialog ref="dialogRefFile" title="知识库附件" width="1000" :isFooter="false">
       <RequestChartTable ref="rctRefFile" class="pad0" :request="getListDetail" :params="{ kid }" searchBtnType="icon">
         <template #operation="{ query }">
-          <el-upload :http-request="_upload" :limit="1" :before-upload="(val) => (file = val)">
+          <el-upload :http-request="_upload" :limit="1" :before-upload="(val: File) => (file = val)">
             <el-button v-loading="loading" type="primary">文件上传</el-button>
           </el-upload>
           <!--
@@ -178,8 +185,8 @@ function _upload() {
           <el-table-column label="创建时间" min-width="200" prop="createTime"></el-table-column>
           <el-table-column label="操作" fixed="right" width="130">
             <template #default="{ row }">
-              <TableOperateBtn type="" @click="$refs.rctRefFile.apiConfirm(delAttach, row.id)">删除</TableOperateBtn>
-              <TableOperateBtn type="" @click="; ($refs.dialogRefFragments.visible = true), (docId = row.id)">
+              <TableOperateBtn is-text @click="rctRefFile?.apiConfirm(delAttach, row.id)">删除</TableOperateBtn>
+              <TableOperateBtn is-text @click="; (dialogRefFragments?.open()), (docId = row.id)">
                 知识片段
               </TableOperateBtn>
             </template>

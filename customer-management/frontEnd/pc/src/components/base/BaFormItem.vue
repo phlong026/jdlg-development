@@ -1,6 +1,7 @@
 <script>
 export default {
   props: {
+    rules: { type: [Array, Object], default: () => [] },
     required: { type: Boolean, default: false },
     isPhone: { type: Boolean, default: false },
   },
@@ -29,7 +30,7 @@ export default {
 <template>
   <el-form-item
     class="BaFormItem"
-    :rules="[...requiredToRule, ...isPhoneToRule, ...($attrs.rules || [])]"
+    :rules="[...requiredToRule, ...isPhoneToRule, ...(Array.isArray(rules) ? rules : [rules])]"
     v-bind="{ label: $attrs.label, prop: $attrs.prop }">
     <!-- v-bind="({ label, prop, rules } = $attrs)"> -->
     <template

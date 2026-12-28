@@ -2,7 +2,7 @@
   <transition name="sidebarLogoFade">
     <div class="logo-container" :class="{ collapse: collapse }">
       <router-link key="collapse" class="sidebar-logo-link" to="/">
-        <img v-if="sysConfig.LOGO" :src="$store.app.isDark ? sysConfig.LOGO : sysConfig.LOGO" class="sidebar-logo" />
+        <img v-if="sysConfig.LOGO" :src="sysConfig.LOGO" class="sidebar-logo" />
         <div class="sidebar-title">{{ sysConfig.SYSTEM_NAME }}</div>
       </router-link>
     </div>

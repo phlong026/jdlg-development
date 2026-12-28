@@ -11,6 +11,7 @@ export const getRouters = () => {
 }
 
 // 查询用户列表
+/** @param {import('@/utils/http').Params} query */
 export function listUser(query) {
   return request({
     url: service + '/user/list',
@@ -20,6 +21,7 @@ export function listUser(query) {
 }
 
 // 查询用户详细
+/** @param {import('@/utils/http').Id} userId */
 export function getUser(userId) {
   return request({
     url: service + '/user/' + praseStrEmpty(userId),
@@ -28,6 +30,7 @@ export function getUser(userId) {
 }
 
 // 新增用户
+/** @param {import('@/utils/http').Params} data */
 export function addUser(data) {
   return request({
     url: service + '/user',
@@ -37,6 +40,7 @@ export function addUser(data) {
 }
 
 // 修改用户
+/** @param {import('@/utils/http').Params} data */
 export function updateUser(data) {
   return request({
     url: service + '/user',
@@ -46,6 +50,7 @@ export function updateUser(data) {
 }
 
 // 删除用户
+/** @param {import('@/utils/http').Ids} userId */
 export function delUser(userId) {
   return request({
     url: service + '/user/' + userId,
@@ -54,6 +59,7 @@ export function delUser(userId) {
 }
 
 // 导出用户
+/** @param {import('@/utils/http').Params} query */
 export function exportUser(query) {
   return request({
     url: service + '/user/export',
@@ -63,6 +69,10 @@ export function exportUser(query) {
 }
 
 // 用户密码重置
+/**
+ * @param {import('@/utils/http').Id} userId
+ * @param {string} password
+ */
 export function resetUserPwd(userId, password) {
   const data = {
     userId,
@@ -76,6 +86,10 @@ export function resetUserPwd(userId, password) {
 }
 
 // 用户状态修改
+/**
+ * @param {import('@/utils/http').Id} userId
+ * @param {string | number} status
+ */
 export function changeUserStatus(userId, status) {
   const data = {
     userId,
@@ -97,6 +111,7 @@ export function getUserProfile() {
 }
 
 // 修改用户个人信息
+/** @param {import('@/utils/http').Params} data */
 export function updateUserProfile(data) {
   return request({
     url: service + '/user/profile',
@@ -106,6 +121,10 @@ export function updateUserProfile(data) {
 }
 
 // 用户密码重置
+/**
+ * @param {string} oldPassword
+ * @param {string} newPassword
+ */
 export function updateUserPwd(oldPassword, newPassword) {
   const data = {
     oldPassword,
@@ -119,6 +138,7 @@ export function updateUserPwd(oldPassword, newPassword) {
 }
 
 // 用户头像上传
+/** @param {FormData} data */
 export function uploadAvatar(data) {
   return request({
     url: service + '/user/profile/avatar',

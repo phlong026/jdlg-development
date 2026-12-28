@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { Dialog, DialogState } from '@/components/dialog'
 import { getList } from '@/views/groupCode/api.js'
 
 defineProps({
@@ -9,8 +10,9 @@ defineProps({
   },
 })
 
-const dialogRef = ref()
-const selected = ref([])
+type Row = { chatCodeUrl: string }
+const dialogRef = ref<Dialog>()
+const selected = ref<Row | Row[]>([])
 const $emit = defineEmits(['confirm'])
 
 defineExpose({
@@ -23,7 +25,7 @@ defineExpose({
     ref="dialogRef"
     title="选择活码"
     @confirm="
-      ({ visible, loading }) => ((visible.value = false), (loading.value = false), $emit('confirm', { selected }))
+      ({ visible, loading }: DialogState) => ((visible.value = false), (loading.value = false), $emit('confirm', { selected }))
     ">
     <RequestChartTable
       class="pad0"
@@ -31,7 +33,7 @@ defineExpose({
       ref="rct"
       :request="getList"
       searchBtnType="icon"
-      @selectionChange="(val) => (selected = isSigleSelect ? val?.[0] : val)">
+      @selectionChange="(val: Row[]) => (selected = isSigleSelect ? val?.[0] : val)">
       <template #table="{}">
         <el-table-column label="活码名称" prop="chatCodeName" show-overflow-tooltip />
         <el-table-column label="活码地址" prop="chatCodeUrl">

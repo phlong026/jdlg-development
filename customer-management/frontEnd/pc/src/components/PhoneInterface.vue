@@ -109,23 +109,21 @@ export default {
     // transform: translateX(-50%);
     border-radius: 0 0 20px 20px;
     background: var(--bg-black-11);
-    ::v-deep img {
+    :deep(img) {
       max-width: 100%;
     }
   }
 
-  ::v-deep {
-    .el-scrollbar__wrap {
-      overflow-x: hidden;
-    }
-    .el-scrollbar__view {
-      height: 100%;
-      overflow-x: hidden;
-      overflow-y: auto;
-    }
-    .el-scrollbar__bar {
-      transform: scale(1);
-    }
+  :deep(.el-scrollbar__wrap) {
+    overflow-x: hidden;
+  }
+  :deep(.el-scrollbar__view) {
+    height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  :deep(.el-scrollbar__bar) {
+    transform: scale(1);
   }
 }
 </style>

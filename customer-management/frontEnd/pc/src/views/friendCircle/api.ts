@@ -1,8 +1,17 @@
 import request from '@/utils/request'
+import type { Attachment } from '@/components/attachments'
+import type { Params } from '@/utils/http'
+
+export interface FriendCircle {
+  id: string
+  name: string
+  content: string
+  annexLists: Attachment[]
+}
 
 // 朋友圈列表
-export function getFriendCircleList(params: any) {
-  return request({
+export function getFriendCircleList(params: Params) {
+  return request<FriendCircle[]>({
     url: '/iYqueSys/friendCircle/list',
     method: 'get',
     params
@@ -10,7 +19,7 @@ export function getFriendCircleList(params: any) {
 }
 
 // 新增朋友圈
-export function createFriendCircle(data: any) {
+export function createFriendCircle(data: FriendCircle) {
   return request({
     url: '/iYqueSys/friendCircle/create',
     method: 'post',
@@ -20,7 +29,7 @@ export function createFriendCircle(data: any) {
 
 // 获取朋友圈详情
 export function getFriendCircleDetail(id: string) {
-  return request({
+  return request<FriendCircle>({
     url: `/iYqueSys/friendCircle/detail/${id}`,
     method: 'get'
   })
@@ -35,7 +44,7 @@ export function deleteFriendCircle(id: string) {
 }
 
 // 更新朋友圈
-export function updateFriendCircle(data: any) {
+export function updateFriendCircle(data: FriendCircle) {
   return request({
     url: '/iYqueSys/friendCircle/update',
     method: 'put',
@@ -45,7 +54,7 @@ export function updateFriendCircle(data: any) {
 
 // AI生成朋友圈内容
 export function aiGenerateFriendCircle(prompt: string, modelName?: string) {
-  return request({
+  return request<string>({
     url: '/iYqueSys/friendCircle/ai/generate',
     method: 'get',
     params: { prompt, modelName }

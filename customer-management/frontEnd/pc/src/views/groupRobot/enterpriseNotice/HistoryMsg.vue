@@ -1,7 +1,14 @@
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
+import type { Message } from '../models'
 import { appMsg } from './api'
 
-export default {
+import type { Id } from '@/utils/http'
+
+type HistoryAction = 'remove' | 'revoke'
+const historyApi: typeof appMsg & Partial<Record<HistoryAction, (id: Id) => Promise<unknown>>> = appMsg
+
+export default defineComponent({
   name: '',
   components: {},
   props: {
@@ -11,6 +18,16 @@ export default {
     },
   },
   data() {
+    const list: Message[] = []
+    const status: Record<string, string> = { '': '全部状态', 0: '草稿', 1: '待发送', 2: '已发送', 3: '发送失败', 4: '已撤回' }
+    const typeDict: Record<string, string> = {
+        text: '文本',
+        image: '图片',
+        news: '图文',
+        link: '图文',
+        video: '视频',
+        file: '文件',
+    }
     return {
       query: {
         pageNum: 1,
@@ -20,17 +37,10 @@ export default {
         agentId: this.id,
       },
       total: 0,
-      list: [],
+      list,
       loading: false,
-
-      status: { '': '全部状态', 0: '草稿', 1: '待发送', 2: '已发送', 3: '发送失败', 4: '已撤回' },
-      typeDict: {
-        text: '文本',
-        image: '图片',
-        news: '图文',
-        video: '视频',
-        file: '文件',
-      },
+      status,
+      typeDict,
       form: {},
     }
   },
@@ -41,31 +51,26 @@ export default {
   },
   mounted() {},
   methods: {
-    getList(page) {
-      // if (this.dateRange) {
-      //   this.query.beginTime = this.dateRange[0]
-      //   this.query.endTime = this.dateRange[1]
-      // } else {
-      //   this.query.beginTime = ''
-      //   this.query.endTime = ''
-      // }
+    getList(page?: number) {
       page && (this.query.pageNum = page)
       this.loading = true
-      appMsg
+      return appMsg
         .getList(this.query)
         .then(({ data, count }) => {
           this.list = data
-          this.total = +count
+          this.total = Number(count ?? 0)
         })
         .finally(() => {
           this.loading = false
         })
     },
-    edit(data, type) {
+    edit(data: Message, type: string) {
       this.$emit('edit', data, type)
     },
     // 删除和撤销
-    removke(id, action, tip) {
+    removke(id: Id, action: HistoryAction, tip: string) {
+      const execute = historyApi[action]
+      if (!execute) return this.msgError('当前版本不支持' + tip + '应用消息')
       // const operIds = id || this.ids + ''
       this.$confirm('是否确认' + tip + '？该操作不可撤销，请谨慎操作。', {
         title: '警告',
@@ -74,7 +79,7 @@ export default {
         type: 'warning',
       })
         .then(function () {
-          return appMsg[action](id)
+          return execute(id)
         })
         .then(() => {
           this.getList()
@@ -86,7 +91,7 @@ export default {
       this.getList(1)
     },
   },
-}
+})
 </script>
 
 <template>

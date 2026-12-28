@@ -27,7 +27,7 @@ export const echartColors = [
 ]
 /**
  * 获取query请求参数中name对应的值
- * @param string name
+ * @param {string} name
  */
 export function getQueryValue(name) {
   let url = window.location.href
@@ -42,6 +42,7 @@ export function getQueryValue(name) {
 
 // 日期快捷选项
 export const pickerOptions = {
+  /** @param {Date} time */
   disabledDate: (time) => time.getTime() > Date.now(),
   shortcuts: [
     {

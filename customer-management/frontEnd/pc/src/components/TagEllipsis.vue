@@ -1,11 +1,13 @@
-<script>
-export default {
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+type Tag = string | Record<string, unknown>
+export default defineComponent({
   name: 'TagEllipsis',
   components: {},
   props: {
     // 可传入数组，或逗号隔开的数组字符串，示例：['1','2'] 或 [{defaultProps:1}] 或 '1,2'
     list: {
-      type: [Array, String],
+      type: [Array, String] as PropType<string | Tag[]>,
       default: () => [],
     },
     // 限制显示多少个元素后使用省略号，默认：2
@@ -24,7 +26,7 @@ export default {
     },
   },
   data() {
-    return {}
+    return { elTagProps: {} as Record<string, unknown> }
   },
   computed: {
     _list() {
@@ -42,7 +44,7 @@ export default {
   },
   mounted() {},
   methods: {},
-}
+})
 </script>
 
 <template>
@@ -51,7 +53,7 @@ export default {
 
     <div class="tags" v-else-if="_list.length <= +limit">
       <el-tag v-bind="elTagProps" v-for="(item, unique) in _list" :key="unique">
-        {{ item[defaultProps] || item }}
+        {{ typeof item === 'string' ? item : item[defaultProps] || item }}
       </el-tag>
     </div>
 
@@ -59,13 +61,13 @@ export default {
       <!-- 插入到body，这里用css scoped calss无效，需使用style-->
       <div class="tags" style="display: flex; flex-wrap: wrap; gap: 10px">
         <el-tag v-bind="elTagProps" v-for="(item, unique) in _list" :key="unique" style="margin: 0">
-          {{ item[defaultProps] || item }}
+          {{ typeof item === 'string' ? item : item[defaultProps] || item }}
         </el-tag>
       </div>
       <template #reference>
         <div class="tags">
           <el-tag v-bind="elTagProps" v-for="(item, unique) in _list.slice(0, +limit)" :key="unique">
-            {{ item[defaultProps] || item }}
+            {{ typeof item === 'string' ? item : item[defaultProps] || item }}
           </el-tag>
           <el-tag v-bind="elTagProps" key="a" v-if="_list.length > +limit">...</el-tag>
         </div>

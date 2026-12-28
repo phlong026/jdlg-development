@@ -1,21 +1,38 @@
-<script setup>
-import { getList, del, save } from './api'
+<script setup lang="ts">
+import { ref, nextTick, toRaw } from 'vue'
+import type { Id } from '@/utils/http'
+import type { Dialog, DialogState } from '@/components/dialog'
+import type { Material } from '../commonMaterial/api'
+import { useCategoryQuery } from '../material'
+import { getList, del } from './api'
 import aev from './aev.vue'
 
-defineProps({
-  isSelect: { type: Boolean, default: false },
-})
+defineProps({ isSelect: { type: Boolean, default: false } })
+type ScriptRow = { id?: Id; title?: string; categoryId?: Id; scriptSubs?: Material[] }
+const { query, rctRef, changeCategory } = useCategoryQuery()
+const dialogRef = ref<Dialog>()
+const aevRef = ref<InstanceType<typeof aev>>()
+const detail = ref<ScriptRow>()
 
-const query = ref({})
+async function action(data?: ScriptRow) {
+  const draft: ScriptRow = data ? structuredClone(toRaw(data)) : { categoryId: query.value.categoryId }
+  dialogRef.value?.action(draft)
+  await nextTick()
+  if (!aevRef.value) return
+  aevRef.value.form = draft
+  aevRef.value.talkList = draft.scriptSubs ?? []
+}
 
-const dialogRef = ref()
-const aevRef = ref()
-function action(data) {
-  dialogRef.value.action(data)
-  nextTick(() => {
-    aevRef.value.form = data || { categoryId: query.value.categoryId }
-    aevRef.value.talkList = data?.scriptSubs || []
-  })
+async function submit({ visible, loading }: DialogState) {
+  loading.value = true
+  try {
+    if (!aevRef.value) return
+    await aevRef.value.submit()
+    visible.value = false
+    await rctRef.value?.getList(1)
+  } finally {
+    loading.value = false
+  }
 }
 </script>
 
@@ -25,13 +42,13 @@ function action(data) {
     ref="lrPageRef"
     :isDisabledAction="isSelect"
     type="13"
-    @currentChange="(data) => ((query.categoryId = data.id), $refs.rctRef.getList(1))">
+    @currentChange="changeCategory">
     <RequestChartTable
       ref="rctRef"
       :isCreateRequest="false"
       :params="query"
       :request="getList"
-      @selectionChange="(val) => $emit('selectionChange', val)">
+      @selectionChange="(val: ScriptRow[]) => $emit('selectionChange', val)">
       <template #query="{ query }">
         <el-form-item label="话术标题" prop="title">
           <el-input v-model="query.title" placeholder="请输入" clearable />
@@ -46,24 +63,11 @@ function action(data) {
             ref="dialogRef"
             width="1000px"
             dynamicTitle="组合话术"
-            @confirm="
-              ({ visible, loading }) => {
-                loading.value = true
-                $refs.aevRef
-                  .submit()
-                  .then(() => {
-                    visible.value = false
-                    $refs.rctRef.getList(1)
-                  })
-                  .finally(() => {
-                    loading.value = false
-                  })
-              }
-            ">
+            @confirm="submit">
             <aev ref="aevRef" />
           </BaDialog>
 
-          <el-button type="primary" plain :disabled="!selectedIds?.length" @click="$refs.rctRef?.apiConfirm(del)">
+          <el-button type="primary" plain :disabled="!selectedIds?.length" @click="rctRef?.apiConfirm(del)">
             删除
           </el-button>
         </div>
@@ -73,7 +77,7 @@ function action(data) {
         <el-table-column label="话术标题" prop="title" :show-overflow-tooltip="true"></el-table-column>
         <el-table-column label="话术素材数量" prop="scriptNumber">
           <template #default="{ row }">
-            <div class="scriptNum" @click="goDetail(row)">
+            <div class="scriptNum" @click="detail = row">
               {{ row.scriptNumber }}
             </div>
           </template>
@@ -89,11 +93,14 @@ function action(data) {
           <template #default="{ row }">
             <!-- <TableOperateBtn type="detail" @click="$refs.rctRef.goRoute('aev', row.id)">详情</TableOperateBtn> -->
             <TableOperateBtn type="edit" @click="action(row)">编辑</TableOperateBtn>
-            <TableOperateBtn type="delete" @click="$refs.rctRef.apiConfirm(del, row.id)">删除</TableOperateBtn>
+            <TableOperateBtn type="delete" @click="rctRef?.apiConfirm(del, row.id)">删除</TableOperateBtn>
           </template>
         </el-table-column>
       </template>
     </RequestChartTable>
+    <el-dialog :model-value="!!detail" :title="detail?.title || '话术详情'" @close="detail = undefined">
+      <PhoneChatList :list="detail?.scriptSubs ?? []" />
+    </el-dialog>
   </LeftRightGroupListPage>
 </template>
 

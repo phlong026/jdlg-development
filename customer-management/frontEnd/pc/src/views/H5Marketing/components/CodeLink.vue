@@ -15,7 +15,7 @@ const props = defineProps({
     </div>
     <div class="ac">
       <BaImage :src="data.h5QrUrl" style="width: 160px"></BaImage>
-      <el-button text @click="downloadBlob(data.h5QrUrl, data.name + '.png', 'image')">下载</el-button>
+      <el-button text @click="$sdk.downloadBlob(data.h5QrUrl, data.name + '.png', 'image')">下载</el-button>
     </div>
   </div>
   <div class="g-card">

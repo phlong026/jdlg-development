@@ -1,6 +1,6 @@
 <script setup>
-import MaPage from '@/views/contentCenter/components/MaPage'
-import PicTitContent from '@/views/contentCenter/components/PicTitContent'
+import MaPage from '@/views/contentCenter/components/MaPage.vue'
+import PicTitContent from '@/views/contentCenter/components/PicTitContent.vue'
 </script>
 
 <template>

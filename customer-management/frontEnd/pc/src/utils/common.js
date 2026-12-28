@@ -2,16 +2,21 @@
  * 通用js方法封装处理，挂载到 vueApp.config.globalProperties
  */
 
-// 日期格式化
+/**
+ * @typedef {import('vue').ComponentCustomProperties & { $router: import('vue-router').Router }} Client
+ * @typedef {{ dictValue: string | number, dictLabel: string }} DictionaryEntry
+ * @typedef {'excel' | 'zip' | 'image'} FileKind
+ * @typedef {Record<string, unknown>} TreeNode
+ */
+
+/** @param {Date | string | number} dateString */
 export function dateFormat(dateString, fmt = 'YYYY-MM-DD HH:mm:ss') {
   if (!dateString) {
     return
   }
-  var date = dateString
-  if (Object.prototype.toString.call(dateString) !== '[object Date]') {
-    date = new Date(dateString.replace(/-/g, '/'))
-  }
-  var o = {
+  const date = typeof dateString === 'string' ? new Date(dateString.replace(/-/g, '/')) : new Date(dateString)
+  /** @type {Record<string, string | number>} */
+  const o = {
     'M+': date.getMonth() + 1, //月份
     'D+': date.getDate(), //日
     'H+': date.getHours(), //小时
@@ -28,7 +33,7 @@ export function dateFormat(dateString, fmt = 'YYYY-MM-DD HH:mm:ss') {
 
   for (var k in o) {
     if (new RegExp('(' + k + ')').test(fmt)) {
-      fmt = fmt.replace(RegExp.$1, RegExp.$1.length == 1 || String(o[k]).length > 1 ? o[k] : '0' + o[k])
+      fmt = fmt.replace(RegExp.$1, RegExp.$1.length == 1 || String(o[k]).length > 1 ? String(o[k]) : '0' + o[k])
     }
   }
 
@@ -52,57 +57,46 @@ export function uuid(length, before = '', after = '') {
 }
 
 // 表单重置
+/**
+ * @this {{ $refs: Record<string, { resetFields(): void } | undefined> }}
+ * @param {string} refName
+ */
 export function resetForm(refName) {
-  if (this.$refs[refName]) {
-    this.$refs[refName].resetFields()
-  }
+  this.$refs[refName]?.resetFields()
 }
 
-// 添加日期范围
+/**
+ * @template {object} T
+ * @param {T} params
+ * @param {readonly (string | number | Date)[] | '' | null} [dateRange]
+ */
 export function addDateRange(params, dateRange) {
-  var search = params
-  search.beginTime = ''
-  search.endTime = ''
-  if (null != dateRange && '' != dateRange) {
-    search.beginTime = this.dateRange[0]
-    search.endTime = this.dateRange[1]
-  }
-  return search
+  const range = dateRange && dateRange.length === 2 ? dateRange : ['', '']
+  return Object.assign(params, { beginTime: range[0], endTime: range[1] })
 }
 
-// 回显数据字典
+/** @param {DictionaryEntry[] | Record<string, DictionaryEntry>} datas @param {string | number} value */
 export function selectDictLabel(datas, value) {
-  var actions = []
-  Object.keys(datas).some((key) => {
-    if (datas[key].dictValue == '' + value) {
-      actions.push(datas[key].dictLabel)
-      return true
-    }
-  })
-  return actions.join('')
+  return Object.values(datas).find(item => String(item.dictValue) === String(value))?.dictLabel ?? ''
 }
 
-// 回显数据字典（字符串数组）
-export function selectDictLabels(datas, value, separator) {
-  var actions = []
-  var currentSeparator = undefined === separator ? ',' : separator
-  var temp = value.split(currentSeparator)
-  Object.keys(value.split(currentSeparator)).some((val) => {
-    Object.keys(datas).some((key) => {
-      if (datas[key].dictValue == '' + temp[val]) {
-        actions.push(datas[key].dictLabel + currentSeparator)
-      }
-    })
-  })
-  return actions.join('').substring(0, actions.join('').length - 1)
+/** @param {DictionaryEntry[] | Record<string, DictionaryEntry>} datas @param {string} value */
+export function selectDictLabels(datas, value, separator = ',') {
+  const labels = []
+  const entries = Object.values(datas)
+  for (const part of value.split(separator)) {
+    for (const item of entries) if (String(item.dictValue) === part) labels.push(item.dictLabel)
+  }
+  return labels.join(separator)
 }
 
 /**
  * 下载bolb文件
- * @param {*} blob bolo源数据 必需
- * @param {*} downloadName 下载文件名 必需
- * @param {*} type 文件类型 enum: excel,zip,image
- * @param {*} callback 成功回调
+ * @this {Client | void}
+ * @param {Blob | string} blob
+ * @param {string} downloadName
+ * @param {FileKind} [type]
+ * @param {() => void} [callback]
  */
 export function downloadBlob(blob, downloadName, type, callback) {
   if (!blob || !downloadName) {
@@ -119,7 +113,8 @@ export function downloadBlob(blob, downloadName, type, callback) {
     let url = window.URL.createObjectURL(blob)
     const a = document.createElement('a') // 创建a标签
     a.href = url
-    a.download = dateFormat(new Date(), 'YYMMDD-HHmmss-') + downloadName + (typeDict[type].ext || '') // 下载文件名，不能包含英文 : 冒号
+    const ext = type ? typeDict[type].ext : ''
+    a.download = dateFormat(new Date(), 'YYMMDD-HHmmss-') + downloadName + (downloadName.toLowerCase().endsWith(ext) ? '' : ext) // 下载文件名，不能包含英文 : 冒号
     a.click()
     a.remove()
     URL.revokeObjectURL(url) // 释放内存
@@ -134,9 +129,17 @@ export function downloadBlob(blob, downloadName, type, callback) {
       canvas.width = image.width
       canvas.height = image.height
       let ctx = canvas.getContext('2d')
+      if (!ctx) {
+        this?.msgError?.('无法创建下载图片')
+        return
+      }
       ctx.drawImage(image, 0, 0, image.width, image.height)
       canvas.toBlob((blob) => {
-        downloadBlob.call(this, blob, downloadName, callback)
+        if (!blob) {
+          this?.msgError?.('图片转换失败')
+          return
+        }
+        downloadBlob.call(this, blob, downloadName, type, callback)
       })
     }
   } else {
@@ -146,22 +149,25 @@ export function downloadBlob(blob, downloadName, type, callback) {
 }
 
 // 字符串格式化(%s )
-export function sprintf(str) {
-  var args = arguments,
-    flag = true,
-    i = 1
+/**
+ * @param {string} str
+ * @param {...unknown} args
+ */
+export function sprintf(str, ...args) {
+  let flag = true, i = 0
   str = str.replace(/%s/g, function () {
     var arg = args[i++]
     if (typeof arg === 'undefined') {
       flag = false
       return ''
     }
-    return arg
+    return String(arg)
   })
   return flag ? str : ''
 }
 
 // 转换字符串，undefined,null等转化为""
+/** @template T @param {T} str */
 export function praseStrEmpty(str) {
   if (!str || str == 'undefined' || str == 'null') {
     return ''
@@ -170,79 +176,66 @@ export function praseStrEmpty(str) {
 }
 
 /**
- * 数组构造树型结构数据
- * @param {Array} data 数据源
- * @param {*} id id字段 默认 'id'
- * @param {*} parentId 父节点字段 默认 'parentId'
- * @param {*} children 孩子节点字段 默认 'children'
+ * @param {TreeNode[]} data
+ * @param {string} [id]
+ * @param {string} [parentId]
+ * @param {string} [children]
  */
-export function handleTree(data, id, parentId, children) {
-  id = id || 'id'
-  parentId = parentId || 'parentId'
-  children = children || 'children'
-  let result = []
-  data = JSON.parse(JSON.stringify(data))
-  if (!Array.isArray(data)) {
-    return result
+export function handleTree(data, id = 'id', parentId = 'parentId', children = 'children') {
+  if (!Array.isArray(data)) return []
+  id ||= 'id'
+  parentId ||= 'parentId'
+  children ||= 'children'
+  /** @type {TreeNode[]} */
+  const rows = JSON.parse(JSON.stringify(data))
+  /** @type {Map<string, TreeNode>} */
+  const byId = new Map()
+  for (const row of rows) {
+    delete row[children]
+    byId.set(String(row[id]), row)
   }
-  data.forEach((item) => {
-    delete item[children]
-  })
-  let map = {}
-  data.forEach((item) => {
-    map[item[id]] = item
-  })
-  data.forEach((item) => {
-    let parent = map[item[parentId]]
-    if (parent) {
-      parent[children] || (parent[children] = [])
-      parent[children].push(item)
-    } else {
-      result.push(item)
+  const roots = []
+  for (const row of rows) {
+    const parent = byId.get(String(row[parentId]))
+    if (!parent) roots.push(row)
+    else {
+      const items = parent[children]
+      if (Array.isArray(items)) items.push(row)
+      else Object.defineProperty(parent, children, { value: [row], enumerable: true, configurable: true, writable: true })
     }
-  })
-  return result
+  }
+  return roots
 }
 
 /**
- * 树转数组
- * @param {*} tree
- * @param {*} children 孩子节点字段 默认 'children'
- * @param {Function} callback 回调函数
- * @returns {Array}
+ * @param {TreeNode[] | TreeNode} tree
+ * @param {string} [children]
+ * @param {(item: TreeNode, result: TreeNode[], level: number) => void} [callback]
  */
 export function treeToArray(tree = [], children = 'children', callback) {
-  let result = []
-  let level = 0
-  function dg(obj) {
-    callback && callback(obj, result, level)
-    ++level
-    if (obj[children]) {
-      result.push(...obj[children])
-      obj[children].forEach((e) => {
-        dg(e)
-      })
-      // delete obj.children
+  const roots = Array.isArray(tree) ? tree : [tree]
+  const result = roots.slice()
+  /** @param {TreeNode} node @param {number} level */
+  function visit(node, level) {
+    callback?.(node, result, level)
+    const next = node[children]
+    if (Array.isArray(next)) {
+      result.push(...next)
+      next.forEach(item => visit(item, level + 1))
     }
-    --level
   }
-  if (Array.isArray(tree)) {
-    result.push(...tree)
-    tree.forEach((e) => dg(e))
-  } else {
-    result.push(tree)
-    dg(tree)
-  }
+  roots.forEach(item => visit(item, 0))
   return result
 }
 
 /**
  * dataURL转化为File对象
- * @param {*} dataURL 本地数据 base64
+ * @param {string} dataURL 本地数据 base64
  */
 export function dataURLtoFile(dataURL) {
   const arr = dataURL.split(',')
-  const mime = arr[0].match(/:(.*?);/)[1]
+  const mime = arr[0].match(/:(.*?);/)?.[1]
+  if (mime === undefined || arr.length < 2) throw new TypeError('无效的文件数据')
   const bstr = atob(arr[1])
   let n = bstr.length
   const u8arr = new Uint8Array(n)
@@ -254,45 +247,29 @@ export function dataURLtoFile(dataURL) {
 }
 
 // FormData 格式转化
+/**
+ * @param {Record<string, unknown>} val
+ */
 export function toFormData(val) {
-  let formData = new FormData()
-  for (let i in val) {
-    isArray(val[i], i)
-  }
-
-  function isArray(array, key) {
-    if (array == undefined || typeof array == 'function') {
-      return false
-    }
-    if (typeof array != 'object') {
-      formData.append(key, array)
-    } else if (array instanceof Array) {
-      if (array.length !== 0) {
-        for (let i in array) {
-          for (let j in array[i]) {
-            isArray(array[i][j], `${key}[${i}].${j}`)
-          }
-        }
-      }
+  const form = new FormData()
+  /** @param {unknown} value @param {string} key */
+  function append(value, key) {
+    if (value == null || typeof value === 'function') return
+    if (value instanceof Blob) form.append(key, value)
+    else if (typeof value !== 'object' || 'uid' in value) form.append(key, String(value))
+    else if (Array.isArray(value)) {
+      value.forEach((item, i) => append(item, key + '[' + i + ']'))
     } else {
-      let arr = Object.keys(array)
-      if (arr.indexOf('uid') == -1) {
-        for (let j in array) {
-          isArray(array[j], `${key}.${j}`)
-        }
-      } else {
-        formData.append(`${key}`, array)
-      }
+      for (const [name, child] of Object.entries(value)) append(child, key + '.' + name)
     }
   }
-  return formData
+  for (const [name, value] of Object.entries(val)) append(value, name)
+  return form
 }
 
-// 判断ppt,word,excel
+/** @param {string} file */
 export function filType(file) {
-  let filecontent = JSON.parse(JSON.stringify(file))
-  filecontent = filecontent.split('.')
-  let type = filecontent[filecontent.length - 1]
+  const type = file.split('.').pop() || ''
   if (type === 'pdf') {
     return 'pdf'
   } else if (['doc', 'docx'].includes(type)) {
@@ -306,8 +283,9 @@ export function filType(file) {
 
 /**
  * 通用删除
- * @param {*} remove 删除接口
- * @param {*} callback 成功回调
+ * @this {Client}
+ * @param {() => Promise<unknown>} remove
+ * @param {() => void} [callback]
  */
 export function $delConfirm(remove, callback) {
   this.$confirm('是否确认删除?', '警告', {
@@ -330,6 +308,7 @@ export function $delConfirm(remove, callback) {
 
 // 复制文字
 // import ClipboardJS from 'clipboard'
+/** @this {Client} @param {string} txt */
 export function $copyText(txt) {
   if (!txt) {
     this?.msgError?.('内容为空，请联系系统管理员')
@@ -370,60 +349,64 @@ export function $copyText(txt) {
   // }, 0)
 }
 
+let exportNumber = 0
+
 /**
  * 通用导出
- * @param {*} requestExport 导出接口 必需
- * @param {*} exportFileName 导出文件名 需含文件后缀名 必需
- * @param {*} type 文件类型 enum: excel,zip,image
- * @param {*} callback 成功回调
+ * @this {Client}
+ * @param {() => Promise<Blob>} requestExport
+ * @param {string} [exportFileName]
+ * @param {FileKind} [type]
+ * @param {() => void} [callback]
  */
 export function $exportData(requestExport, exportFileName = '导出.xlsx', type, callback) {
-  this.$confirm('是否确认导出吗?', '提示', {
+  let button = ''
+  return this.$confirm('是否确认导出吗?', '提示', {
     confirmButtonText: '确定',
     cancelButtonText: '取消',
     type: 'warning',
   })
     .then(() => {
-      // debugger
-      return new Promise((resolve, reject) => {
-        this.$alert('正在导出，请稍等...', '提示', {
-          confirmButtonText: '取消导出',
-          confirmButtonClass: 'exportData',
-          showClose: false,
-        }).then(() => {
-          reject()
-        })
-        requestExport().then((resBlob) => {
-          resolve(resBlob)
-        })
-      })
+      button = 'exportData-' + ++exportNumber
+      const cancel = this.$alert('正在导出，请稍等...', '提示', {
+        confirmButtonText: '取消导出',
+        confirmButtonClass: button,
+        showClose: false,
+      }).then(() => { button = ''; return null })
+      return Promise.race([requestExport(), cancel])
     })
-    .then((resBlob) => {
-      downloadBlob(resBlob, exportFileName, type, () => {
-        document.querySelector('.el-message-box__btns .exportData').click()
+    .then((file) => {
+      if (!file) return
+      downloadBlob(file, exportFileName, type, () => {
         this.msgSuccess('导出成功，请至浏览器下载栏中查看')
+        callback?.()
       })
     })
     .catch((error) => {
-      console.error(error)
+      if (error !== 'cancel' && error !== 'close') this.msgError('导出失败，请稍后重试')
+    })
+    .finally(() => {
+      if (button) document.querySelector('.el-message-box__btns .' + button)?.closest('button')?.click()
     })
 }
 
-// 文件预览路径处理
+/** @param {string} url */
 export function $previewFile(url) {
   if (!url) return
 
   return window.sysConfig.PRIVIEW_URL ? window.sysConfig.PRIVIEW_URL + encodeURIComponent(base64Encode(url)) : url
 
+  /** @param {string} url */
   function base64Encode(url) {
     return btoa(
       encodeURIComponent(url).replace(/%([0-9A-F]{2})/g, function toSolidBytes(match, p1) {
-        return String.fromCharCode('0x' + p1)
+        return String.fromCharCode(parseInt(p1, 16))
       }),
     )
   }
 }
 
+/** @this {Client} @param {string} path */
 export function $goLink(path) {
   if (path?.includes?.('/redirect')) {
     // /redirect 路径内部打开

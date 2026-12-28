@@ -1,10 +1,11 @@
 <!-- // 带 插入 表情/客户昵称 等扩展工具栏的文本内容框 -->
-<script>
-export default {
+<script lang="ts">
+import { defineComponent } from 'vue'
+export default defineComponent({
   name: '',
   inheritAttrs: false,
   props: {
-    modelValue: '',
+    modelValue: String,
     // ['emoji','insertCustomerNickName']
     toolbar: {
       type: Array,
@@ -16,7 +17,7 @@ export default {
     },
   },
   components: {
-    SelectEmoji: defineAsyncComponent(() => import('@/components/SelectEmoji')),
+    SelectEmoji: defineAsyncComponent(() => import('@/components/SelectEmoji.vue')),
   },
   data() {
     return {}
@@ -26,7 +27,7 @@ export default {
       get() {
         return this.modelValue
       },
-      set(val) {
+      set(val: string) {
         this.$emit('update:modelValue', val)
       },
     },
@@ -36,14 +37,15 @@ export default {
   mounted() {},
   methods: {
     // 插入内容
-    insertContent(value) {
-      const $textarea = this.$refs.textarea.$el.children[0]
+    insertContent(value: string) {
+      const input = this.$refs.textarea as { $el: HTMLElement }
+      const $textarea = input.$el.children[0] as HTMLTextAreaElement
       const content = this.proxyValue || ''
       const textIndex = $textarea.selectionStart
       this.proxyValue = content.slice(0, textIndex) + value + content.slice(textIndex)
     },
   },
-}
+})
 </script>
 
 <template>
