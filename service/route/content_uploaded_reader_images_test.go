@@ -19,6 +19,32 @@ import (
 	"service/tracking"
 )
 
+// Upload returns before either PUT completes. An early reader hit alone can
+// leave the thumbnail using a shared render slot in the next test.
+func waitUploadedProjectRenditions(t *testing.T, svc *tracking.Service, cache *testPrivateObjects, id string) {
+	t.Helper()
+	reader := readerPreviewKey(svc, readerImageSpec, id)
+	thumb := readerPreviewKey(svc, uploadedProjectThumbSpec, id)
+	testReaderPreviewUntil(t, func() bool {
+		deferredContentCoverJobs.Lock()
+		_, producing := deferredContentCoverJobs.running[reader]
+		deferredContentCoverJobs.Unlock()
+		readerPreviewJobs.Lock()
+		rendering := readerPreviewJobs.items[reader] != nil || readerPreviewJobs.items[thumb] != nil
+		readerPreviewJobs.Unlock()
+		if producing || rendering {
+			return false
+		}
+		for _, key := range []string{reader, thumb} {
+			meta, err := cache.Head(t.Context(), svc.Config.Tenant, key)
+			if err != nil || meta.Size == 0 || !mayProbeUploadedImageHint(key, time.Now()) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 func TestProjectImageUploadPreparesPrivateListAndReaderImages(t *testing.T) {
 	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
 	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
@@ -34,13 +60,7 @@ func TestProjectImageUploadPreparesPrivateListAndReaderImages(t *testing.T) {
 	if uploaded.Code != http.StatusOK || media.ID == "" || media.Width != 1600 {
 		t.Fatalf("image upload=%d media=%+v", uploaded.Code, media)
 	}
-	for _, spec := range []readerPreviewSpec{readerImageSpec, uploadedProjectThumbSpec} {
-		key := readerPreviewKey(svc, spec, media.ID)
-		testReaderPreviewUntil(t, func() bool {
-			_, err := cache.Head(context.Background(), svc.Config.Tenant, key)
-			return err == nil && mayProbeUploadedImageHint(key, time.Now())
-		})
-	}
+	waitUploadedProjectRenditions(t, svc, cache, media.ID)
 	before, _ := previewStoreCount(source)
 	thumbnail := projectNoteRequest(t, router, http.MethodGet, path+"/"+media.ID+"?variant=thumb", nil)
 	preview := projectNoteRequest(t, router, http.MethodGet, path+"/"+media.ID+"?variant=preview", nil)
@@ -231,11 +251,7 @@ func TestPreparedProjectPreviewLimitsLargeBytesEvenWhenOriginalDimensionsFit(t *
 	if upload.Code != http.StatusOK || media.ID == "" || media.Width != 1200 || media.Height != 900 {
 		t.Fatalf("fixture upload=%d asset=%+v", upload.Code, media)
 	}
-	cacheKey := readerPreviewKey(svc, readerImageSpec, media.ID)
-	testReaderPreviewUntil(t, func() bool {
-		_, err := cache.Head(t.Context(), svc.Config.Tenant, cacheKey)
-		return err == nil && mayProbeUploadedImageHint(cacheKey, time.Now())
-	})
+	waitUploadedProjectRenditions(t, svc, cache, media.ID)
 	path := projects + "/" + project.ID + "/media/" + media.ID
 	before, _ := previewStoreCount(source)
 	preview := newMediaDeadlineRecorder()
@@ -284,20 +300,13 @@ func TestPreparedProjectImageAndOriginalFallbackShareOneRateAdmission(t *testing
 		t.Fatalf("fixture upload status=%d asset=%+v", upload.Code, media)
 	}
 	key := readerPreviewKey(svc, readerImageSpec, media.ID)
-	testReaderPreviewUntil(t, func() bool {
-		uploaded := readerPreviewKey(svc, uploadedProjectThumbSpec, media.ID)
-		_, err := cache.Head(t.Context(), svc.Config.Tenant, uploaded)
-		deferredContentCoverJobs.Lock()
-		_, producing := deferredContentCoverJobs.running[key]
-		deferredContentCoverJobs.Unlock()
-		return err == nil && !producing && mayProbeUploadedImageHint(key, time.Now())
-	})
+	waitUploadedProjectRenditions(t, svc, cache, media.ID)
 	data, mime, err := cache.Get(t.Context(), svc.Config.Tenant, key, readerImagePreviewBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for n, item := range []struct {
-		name string
+		name               string
 		hint, hit, timeout bool
 	}{
 		{"prepared hit", true, true, false},
@@ -325,6 +334,17 @@ func TestPreparedProjectImageAndOriginalFallbackShareOneRateAdmission(t *testing
 				uploadedImageHints.Unlock()
 			}
 			peer := fmt.Sprintf("192.0.2.%d", 206+n)
+			// A repeat in this process must start with a fresh window for
+			// this fixture peer. Keep other peers and the live limits intact.
+			limiter := contentMediaReadLimiter
+			t.Cleanup(func() {
+				limiter.mu.Lock()
+				defer limiter.mu.Unlock()
+				if slot := limiter.slots[peer]; slot != nil {
+					limiter.order.Remove(slot)
+					delete(limiter.slots, peer)
+				}
+			})
 			for i := 1; i < contentMediaReadLimiter.perMinute; i++ {
 				if !contentMediaReadLimiter.allow(peer) {
 					t.Fatal("fixture failed to reserve exactly one remaining token")
