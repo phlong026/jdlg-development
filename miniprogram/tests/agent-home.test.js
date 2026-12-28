@@ -217,8 +217,8 @@ for (const extension of ['ts', 'js']) {
     const saved = intent(); saved.body.model_code = 'retired'; saved.body.attachment_ids = [id('att', 7)];
     saved.attachments = [{ attachment_id: id('att', 7), file_name: '原始需求.pdf', file_size: 100, file_kind: 'pdf' }];
     const h = harness(extension, { createRun: () => Promise.reject({ outcome: 'unknown' }) }); h.storage.set(key(1), saved); await h.show();
-    assert.equal(h.page.data.assistantModelLabel, 'retired'); assert.equal(h.page.data.assistantLocked, true);
-    h.controller.input('新的内容'); h.controller.selectModel(1); await h.controller.removeAttachment(id('att', 7));
+    assert.equal(h.page.data.assistantLocked, true);
+    h.controller.input('新的内容'); await h.controller.removeAttachment(id('att', 7));
     assert.equal(h.page.data.assistantPrompt, saved.body.prompt); assert.deepEqual(h.calls.remove, []);
     await h.controller.submit(); await h.controller.submit();
     assert.deepEqual(h.calls.create, [saved.body, saved.body]); assert.deepEqual(h.storage.get(key(1)).body, saved.body);
@@ -303,11 +303,11 @@ for (const extension of ['ts', 'js']) {
   });
 
   test(`${extension}: uploaded inputs use returned public IDs and capability filtering preserves original order`, async () => {
-    const h = harness(extension); await h.show(); h.controller.selectModel(1); assert.equal(h.page.data.assistantModelCode, 'text');
+    const h = harness(extension); await h.show(); assert.equal(h.page.data.assistantAvailable, true);
     await h.controller.appendFiles([h.file('requirements.pdf', 120), h.file('note.md', 50)]);
-    assert.deepEqual(h.page.data.assistantModels.map(item => item.model_code), ['design']);
+    assert.equal(h.page.data.assistantAvailable, true);
     h.controller.input('按资料生成方案'); await h.controller.submit();
-    assert.deepEqual(h.calls.create[0].attachment_ids, [id('att', 1), id('att', 2)]); assert.equal(h.calls.create[0].model_code, 'design');
+    assert.deepEqual(h.calls.create[0].attachment_ids, [id('att', 1), id('att', 2)]); assert.equal(Object.hasOwn(h.calls.create[0], 'model_code'), false);
     assert.equal(h.calls.create[0].conversation_id, ''); assert.equal(h.calls.create[0].source_artifact_id, '');
     const saved = h.storage.get(key(1)); assert.equal(JSON.stringify(saved).includes('/fixture/'), false); assert.equal(JSON.stringify(saved).includes('preview_url'), false);
   });

@@ -447,6 +447,8 @@ func runProcessorMessage(code string) string {
 		return "任务资料暂不可读取"
 	case "tool_limit", "model_call_limit":
 		return "本次任务已达到调用次数上限"
+	case "model_capability":
+		return "当前 AI 助手模型不支持本次任务所需能力，请联系管理员。"
 	case "model_unavailable", "tool_runtime_unavailable":
 		return "任务所需的模型或绘图工具暂不可用，请核对任务状态。"
 	case "tool_pending_retry", "tool_result_invalid":

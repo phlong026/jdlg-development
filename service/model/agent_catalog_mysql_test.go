@@ -195,3 +195,45 @@ func TestAgentCatalogMySQLProviderBindingAndRunSnapshot(t *testing.T) {
 		t.Fatalf("plaintext credential binding accepted: %v", err)
 	}
 }
+
+func TestAgentCatalogMySQLHomePolicyAtomicAndStaleEdit(t *testing.T) {
+	db := agentCatalogTestDB(t)
+	ctx := context.Background()
+	m := NewAgentCatalogModel(db)
+	p := agentCatalogProviderFixture(t, db, "provider_a", true)
+	a, b := agentCatalogFixture("home_a", p), agentCatalogFixture("home_b", p)
+	b.IsDefault = false
+	b.ReasoningEffortsJSON = `["low","high"]`
+	for _, entry := range []*AgentModelCatalog{a, b} {
+		if err := m.Save(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := m.Get(ctx, b.ModelCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.SetHome(ctx, *before, "low"); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := m.Get(ctx, b.ModelCode)
+	if err != nil || !selected.IsDefault || selected.ReasoningEffort != "low" {
+		t.Fatal(selected, err)
+	}
+	beforeB := *selected
+	selected.InputPricePerMillion++
+	if err = m.Save(ctx, selected); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.SetHome(ctx, beforeB, "high"); !errors.Is(err, ErrAgentCatalogConflict) {
+		t.Fatalf("stale catalog accepted: %v", err)
+	}
+	got, err := m.Get(ctx, b.ModelCode)
+	if err != nil || got.InputPricePerMillion != beforeB.InputPricePerMillion+1 || got.ReasoningEffort != "low" {
+		t.Fatal(got, err)
+	}
+	old, err := m.Get(ctx, a.ModelCode)
+	if err != nil || old.IsDefault {
+		t.Fatal("two effective defaults", old, err)
+	}
+}

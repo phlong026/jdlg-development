@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getAIOverview, getAIOpsSettings, getAIPricingOpsList, getAIPricingVersions, saveAIOpsSettings, type AIOpsSettings, type AIPricingOpsItem, type AIPricingVersion, type AIOverviewData } from '../api/aiOverview';
 import { getAIAPIConfigList, saveAIAPIConfig, saveAIPricing, testAIAPIConfig, type AIAPIConfig, type AIAPIConfigTestResult } from '../api/ai';
+import AgentHomePolicy from './agentHomePolicy';
 import './aiPricing.scss';
 import PageTitle from '../component/PageTitle';
 
@@ -421,6 +422,7 @@ const AIPricing: React.FC = () => {
                         调整降级顺序需修改服务端配置并发版。协议与模板的完整表单在「AI 配置（旧版）」（⌘K 可达）。
                     </div>
 
+                    <AgentHomePolicy />
                     <section className="section-card aip-card">
                         <div className="aip-card-head"><h3>告警与抽检设置</h3><span className="aip-card-sub">失败率告警自动创建工单；成功结果按比例抽入「内容抽检」队列。改动保存后下个检查周期生效</span></div>
                         {alertSettings ? (

@@ -162,7 +162,7 @@ func TestAgentRunServiceCreatesValidEncryptedSeedAndSafeReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repo.lookupCalls != 1 || repo.createCalls != 1 || catalog.calls != 1 || catalog.code != "design_pro" || !reflect.DeepEqual(catalog.required, []string{"text"}) || tools.calls != 1 {
+	if repo.lookupCalls != 1 || repo.createCalls != 1 || catalog.calls != 1 || catalog.code != "" || !reflect.DeepEqual(catalog.required, []string{"text"}) || tools.calls != 1 {
 		t.Fatal("creation bypassed expected admission path")
 	}
 	if repo.spec.Run.UserID != 41 || !runTaskID.MatchString(repo.spec.Run.TaskNo) || !runConversationID.MatchString(repo.spec.NewConversationNo) || repo.spec.MaxActivePerUser != 2 || repo.spec.MaxRunsPerUserDay != 20 {
@@ -251,7 +251,6 @@ func TestAgentRunServiceRejectsInvalidRequestsBeforeRepository(t *testing.T) {
 		{"short_key", 41, func(in *CreateRunInput) { in.ClientRequestID = "short" }},
 		{"long_key", 41, func(in *CreateRunInput) { in.ClientRequestID = strings.Repeat("a", 65) }},
 		{"unsafe_key", 41, func(in *CreateRunInput) { in.ClientRequestID = "request/invalid" }},
-		{"model_code", 41, func(in *CreateRunInput) { in.ModelCode = "Design Pro" }},
 		{"conversation", 41, func(in *CreateRunInput) { in.ConversationID = "conv_unsafe" }},
 		{"attachment", 41, func(in *CreateRunInput) { in.AttachmentIDs = []string{"att_unsafe"} }},
 		{"duplicate_attachment", 41, func(in *CreateRunInput) { id := "att_" + strings.Repeat("a", 32); in.AttachmentIDs = []string{id, id} }},
@@ -315,7 +314,6 @@ func TestAgentRunServiceReplayPrecedesMutableChecksAndDetectsSemanticChanges(t *
 		change func(*CreateRunInput)
 	}{
 		{"prompt", func(x *CreateRunInput) { x.Prompt = "新的需求" }},
-		{"model", func(x *CreateRunInput) { x.ModelCode = "another_model" }},
 		{"conversation", func(x *CreateRunInput) { x.ConversationID = "conv_" + strings.Repeat("a", 32) }},
 		{"attachments", func(x *CreateRunInput) { x.AttachmentIDs = []string{in.AttachmentIDs[0]} }},
 		{"attachment_order", func(x *CreateRunInput) { x.AttachmentIDs = []string{in.AttachmentIDs[1], in.AttachmentIDs[0]} }},
@@ -504,5 +502,108 @@ func TestAgentRunServiceDependencyFailureRaceReplayAndCancellation(t *testing.T)
 	cancelled, err := s.Cancel(ctx, 41, result.TaskNo)
 	if err != nil || cancelled.Status != model.AgentRunStatusCancelRequested || repo.lastUser != 41 || repo.lastKey != result.TaskNo {
 		t.Fatalf("cancel did not preserve worker disposition: %+v %v", cancelled, err)
+	}
+}
+
+// The historical digest is pinned to the serialized pre-policy request. It is
+// intentionally not computed by production code under test.
+func TestAgentHomePolicyLegacyReceiptAndClientOverrides(t *testing.T) {
+	s, repo, catalog, _, _ := newRunServiceFixture(t)
+	in := runServiceInputFixture()
+	in.ModelCode = "retired-from-client"
+	receipt, err := s.Create(context.Background(), 41, in)
+	if err != nil || catalog.code != "" || repo.record.Run.ModelCode != "design_pro" {
+		t.Fatalf("client selected model: %v", err)
+	}
+	canonical := repo.record.Request.RequestDigest
+	for _, digest := range []string{canonical, "d22135d2e75c0ed72c2afd5b3ff17b4505d96ffb9628bf675f5e9a9b6aae6f65"} {
+		repo.record.Request.RequestDigest = digest
+		for _, code := range []string{"", "design_pro", "invalid reserved !"} {
+			in.ModelCode = code
+			got, err := s.Create(context.Background(), 41, in)
+			if err != nil || !got.Reused || got.TaskNo != receipt.TaskNo || repo.createCalls != 1 || catalog.calls != 1 {
+				t.Fatalf("did not replay original receipt: %+v %v", got, err)
+			}
+		}
+		changed := in
+		changed.Prompt += "changed"
+		if _, err := s.Create(context.Background(), 41, changed); !errors.Is(err, model.ErrAgentRunConflict) {
+			t.Fatalf("changed prompt reused old receipt: %v", err)
+		}
+	}
+}
+
+func TestAgentHomePolicyChangesOnlyNewRunSnapshots(t *testing.T) {
+	s, repo, _, data, cipher := newRunServiceFixture(t)
+	entry := &data.entries[0]
+	entry.ReasoningEffortsJSON = `["low","high"]`
+	entry.ReasoningEffort = "high"
+	in := runServiceInputFixture()
+	in.ModelCode = "" // current mini-program, no model selection on a new run
+	if _, err := s.Create(context.Background(), 41, in); err != nil {
+		t.Fatal(err)
+	}
+	first := *repo.record
+	entry.ReasoningEffort = "low"
+	entry.ModelID = "new-model-id"
+	in.ClientRequestID = "request_fixture_0002"
+	in.ModelCode = "not_the_server_model"
+	if _, err := s.Create(context.Background(), 41, in); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		r          model.AgentRunRecord
+		id, effort string
+	}{{first, "actual-model-id", "high"}, {*repo.record, "new-model-id", "low"}} {
+		state, err := cipher.Open(tc.r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.Selection.Catalog.ModelID != tc.id || state.Selection.ReasoningEffort != tc.effort {
+			t.Fatalf("run %d did not retain its model and effort", i)
+		}
+	}
+}
+
+// Simulates an old instance committing after the first lookup, before the
+// new instance obtains the per-user INSERT lock.
+type legacyInsertWinner struct {
+	*runServiceRepositoryFixture
+	read int
+}
+
+func (r *legacyInsertWinner) ByIdempotency(ctx context.Context, user int64, key string) (*model.AgentRunRecord, error) {
+	r.read++
+	if r.read == 1 {
+		return nil, model.ErrAgentRunNotFound
+	}
+	return r.runServiceRepositoryFixture.ByIdempotency(ctx, user, key)
+}
+
+func TestAgentHomePolicyRollingUpdateReturnsWinningLegacyReceipt(t *testing.T) {
+	s, repo, _, _, _ := newRunServiceFixture(t)
+	in := runServiceInputFixture()
+	receipt, err := s.Create(context.Background(), 41, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.record.Request.RequestDigest = "d22135d2e75c0ed72c2afd5b3ff17b4505d96ffb9628bf675f5e9a9b6aae6f65"
+	repo.createErr = model.ErrAgentRunConflict
+	s.repo = &legacyInsertWinner{runServiceRepositoryFixture: repo}
+	in.ModelCode = ""
+	got, err := s.Create(context.Background(), 41, in)
+	if err != nil || !got.Reused || got.TaskNo != receipt.TaskNo {
+		t.Fatalf("mixed-version duplicate: %+v %v", got, err)
+	}
+}
+
+func TestAgentHomePolicyPlanningAndExecutionUseFrozenSelection(t *testing.T) {
+	x := &runProcessorExecution{state: &RunExecutionContext{Version: 2, Selection: ModelSelection{Catalog: model.AgentModelCatalog{ModelID: "frozen-id"}, ReasoningEffort: "high"}}}
+	for _, purpose := range []string{runPurposePlanning, runPurposeExecution} {
+		x.state.RequestPurpose = purpose
+		req, err := x.request(false)
+		if err != nil || req.ReasoningEffort != "high" || req.ModelID != "frozen-id" {
+			t.Fatalf("lost frozen %s policy: %+v %v", purpose, req, err)
+		}
 	}
 }

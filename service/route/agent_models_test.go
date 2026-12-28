@@ -123,3 +123,38 @@ func TestAgentModelManagementPlatformScopeAndBinding(t *testing.T) {
 		}
 	}
 }
+
+func (f *agentModelAPIFixture) HomePolicy(ctx context.Context) (agent.HomePolicyView, error) {
+	f.mark(ctx)
+	return agent.HomePolicyView{}, f.err
+}
+func (f *agentModelAPIFixture) SetHomePolicy(ctx context.Context, in agent.HomePolicyInput) (agent.HomePolicyView, error) {
+	f.mark(ctx)
+	return agent.HomePolicyView{HomePolicyInput: in}, f.err
+}
+func TestAgentHomePolicyOnlyPlatformAdmin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, scope := range []string{"", "crm_only", "disabled", "platform_admin"} {
+		f := &agentModelAPIFixture{}
+		r := gin.New()
+		g := r.Group("/api/v1/management", func(c *gin.Context) {
+			if scope != "" {
+				c.Set("management.access", managementAccess{Scope: scope, Enabled: scope != "disabled"})
+			}
+		})
+		registerAgentModelManagementRoutes(g, f)
+		for _, method := range []string{"GET", "PUT"} {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(method, "/api/v1/management/ai/agent/home-policy", strings.NewReader(`{"model_code":"design","reasoning_effort":"high"}`))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+			if scope == "platform_admin" {
+				if w.Code != 200 || !f.deadline {
+					t.Fatal(method, w.Code)
+				}
+			} else if w.Code != 403 || f.calls != 0 {
+				t.Fatal("unauthorized policy access", scope, method)
+			}
+		}
+	}
+}

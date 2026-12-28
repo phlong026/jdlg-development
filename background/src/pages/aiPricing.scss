@@ -453,8 +453,10 @@
     color: var(--admin-text-muted);
   }
 
-  input {
-    width: 130px;
+  input { width: 130px; }
+  select { width: min(220px, 100%); min-width: 110px; min-height: 34px; }
+
+  input, select {
     border: 1px solid var(--admin-border);
     border-radius: 8px;
     padding: 6px 10px;

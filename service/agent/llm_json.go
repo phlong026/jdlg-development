@@ -46,7 +46,7 @@ func (c *runModelCaller) JSON(ctx context.Context, call ModelJSONCall) (json.Raw
 	if err != nil {
 		return nil, &ResponsesError{Code: "invalid_input"}
 	}
-	req := ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, Instructions: call.Instructions, InputItems: []json.RawMessage{userMessage},
+	req := ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, ReasoningEffort: x.state.Selection.ReasoningEffort, Instructions: call.Instructions, InputItems: []json.RawMessage{userMessage},
 		MaxOutputTokens: tokens, OutputSchema: call.Schema, SchemaName: call.SchemaName}
 	// Refuse a malformed request before it consumes a request sequence.
 	if _, _, err := buildResponsesParams(req); err != nil {

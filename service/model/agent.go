@@ -137,6 +137,8 @@ type AgentRunEvent struct {
 
 // AgentModelCatalog 是前端可见模型代码到供应商实际模型的服务端映射。
 type AgentModelCatalog struct {
+	ReasoningEffortsJSON       string    `json:"reasoning_efforts_json,omitempty"`
+	ReasoningEffort            string    `json:"reasoning_effort,omitempty"`
 	ID                         int64     `json:"id" db:"id"`
 	ModelCode                  string    `json:"model_code" db:"model_code"`
 	DisplayName                string    `json:"display_name" db:"display_name"`

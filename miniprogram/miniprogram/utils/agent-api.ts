@@ -56,7 +56,7 @@ function plainObject(value) {
 
 function statusMessage(status) {
   const messages = {
-    400: '请检查任务描述、模型和所选资料', 401: '请先登录', 402: '灵石余额不足，尚未开始绘图', 403: '当前账号无权进行此操作',
+    400: '请检查任务描述和所选资料', 401: '请先登录', 402: '灵石余额不足，尚未开始绘图', 403: '当前账号无权进行此操作',
     404: '任务或相关资料不存在', 408: '请求超时，请稍后重试', 409: '任务状态已变化，请刷新后重试',
     413: '文件超过大小限制', 415: '文件格式不受支持', 422: '请检查提交内容',
     428: '请完成此操作所需的账号验证', 429: '操作较多，请稍后重试',
@@ -327,12 +327,12 @@ function getMaterialVersionPDF(conversation, version) {
 
 
 function normalizedCreate(input) {
-  const reject = () => { throw failure('请检查任务描述、模型和所选资料', { statusCode: 400, code: 'AGENT_INVALID_INPUT', outcome: 'rejected' }); };
+  const reject = () => { throw failure('请检查任务描述和所选资料', { statusCode: 400, code: 'AGENT_INVALID_INPUT', outcome: 'rejected' }); };
   if (!plainObject(input)) reject();
   const allowed = new Set(['client_request_id', 'conversation_id', 'prompt', 'attachment_ids', 'model_code', 'source_artifact_id', 'project_id']);
   if (Object.keys(input).some(key => !allowed.has(key))) reject();
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  if (!/^[A-Za-z0-9_-]{8,64}$/.test(input.client_request_id || '') || !MODEL.test(input.model_code || '')
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(input.client_request_id || '') || (input.model_code !== undefined && (typeof input.model_code !== 'string' || !MODEL.test(input.model_code)))
     || !prompt || utf8Size(prompt) > 8192 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(prompt)) reject();
   const attachments = input.attachment_ids == null ? [] : input.attachment_ids;
   if (!Array.isArray(attachments) || attachments.length > 5 || attachments.some(value => typeof value !== 'string' || !ATTACHMENT.test(value)) || new Set(attachments).size !== attachments.length) reject();
@@ -342,7 +342,7 @@ function normalizedCreate(input) {
   if (conversation !== '' && (typeof conversation !== 'string' || !CONVERSATION.test(conversation))) reject();
   if (source !== '' && (typeof source !== 'string' || !ARTIFACT.test(source) || !conversation)) reject();
   if (typeof project !== 'string' || project && !/^[A-Za-z0-9_-]{8,128}$/.test(project)) throw failure('项目参数无效', { statusCode: 400, outcome: 'rejected' });
-  const normalized = { client_request_id: input.client_request_id, conversation_id: conversation, prompt, attachment_ids: attachments.slice(), model_code: input.model_code, source_artifact_id: source };
+  const normalized = { client_request_id: input.client_request_id, conversation_id: conversation, prompt, attachment_ids: attachments.slice(), source_artifact_id: source };
   if (project) normalized.project_id = project;
   return normalized;
 }

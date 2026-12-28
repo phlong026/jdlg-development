@@ -61,7 +61,7 @@ function harness() {
 
 function receipt(status = 'queued') { return { conversation_id: CONV, task_no: RUN, status, title: '别墅方案', reused: false }; }
 function snapshot() { return { ...receipt(), last_event_id: '9007199254740993', user_message: { content_text: '需求' }, assistant_message: { content_text: '' }, attachments: [], steps: [], artifacts: [] }; }
-function createBody() { return { client_request_id: 'request_12345', conversation_id: CONV, prompt: '保留结构，调整屋顶', attachment_ids: [ATT], model_code: 'design', source_artifact_id: ART }; }
+function createBody() { return { client_request_id: 'request_12345', conversation_id: CONV, prompt: '保留结构，调整屋顶', attachment_ids: [ATT], source_artifact_id: ART }; }
 function success(call, data) { call.success({ statusCode: 200, data: { code: 0, data } }); }
 function uploaded(upload) { upload.options.success({ statusCode: 200, data: JSON.stringify({ code: 0, data: { attachment_id: ATT, file_name: '设计需求.pdf', status: 'ready' } }) }); }
 
@@ -85,6 +85,7 @@ test('Agent API accepts the same one-character and 64-character model codes as G
     success(h.calls[0], { models: [{ model_code: modelCode, display_name: '模型', capabilities: ['text'] }], default_model_code: modelCode });
     assert.equal((await models).default_model_code, modelCode);
     const create = h.api.createRun({ ...createBody(), model_code: modelCode });
+    assert.equal(Object.hasOwn(h.calls[1].data, 'model_code'), false, 'legacy drafts never override administrator policy');
     success(h.calls[1], receipt());
     assert.equal((await create).task_no, RUN);
   }

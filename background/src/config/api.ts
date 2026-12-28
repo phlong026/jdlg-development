@@ -104,6 +104,7 @@ export const API_ENDPOINTS = {
     },
     // AI配置
     AI: {
+        HOME_AGENT_POLICY: '/api/v1/management/ai/agent/home-policy',
         PRICING: '/api/v1/management/ai/pricing',
         API_CONFIG: '/api/v1/management/ai/api/config',
         API_CONFIG_TEST: '/api/v1/management/ai/api/config/test',

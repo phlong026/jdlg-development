@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -235,7 +236,7 @@ func resolveRunIntent(plan model.AgentIntentPlan, state *RunExecutionContext) (*
 		return unsupported("当前没有启用完成这项设计所需的图纸、绘图或文档工具。")
 	}
 	if !state.Selection.Supports("function_call") || !hasImageTool {
-		return unsupported("已理解绘图需求，但当前模型或运行环境不具备可用的绘图工具调用能力。请切换支持工具调用的模型后提交。")
+		return unsupported("已理解绘图需求，但当前模型或运行环境不具备可用的绘图工具调用能力。请联系管理员检查 AI 助手的模型配置。")
 	}
 	// The image workflow's record validation always requires a count (its
 	// per-run image ceiling), whether or not the frozen set also carries the
@@ -366,6 +367,9 @@ func (x *runProcessorExecution) acceptResolvedIntent(plan model.AgentIntentPlan)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
 	if err := x.startDesign(ctx, record); err != nil {
+		if errors.Is(err, ErrModelCapability) {
+			return true, x.finish(model.AgentRunStatusFailed, "model_capability", runStandardStep("understand_requirements", "failed"))
+		}
 		return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
 	}
 	if record.Decision == "execute" && record.Plan.Workflow == "image" {

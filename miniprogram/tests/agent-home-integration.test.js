@@ -246,7 +246,6 @@ function harness({ extension = 'ts', token = '', storage: sharedStorage, models 
 
 function input(h, value) { h.page.onAssistantPromptInput({ detail: { value } }); }
 function remove(h, id) { return h.page.onAssistantRemoveAttachment({ currentTarget: { dataset: { id } } }); }
-function model(h, value) { return h.page.onAssistantModelChange({ detail: { value } }); }
 function submit(h) { void h.page.onAssistantSubmit(); return drain(); }
 function pendingEntries(h) { return [...h.storage].filter(([key]) => key.startsWith('jdlg_agent_') && key.includes('pending')); }
 
@@ -325,14 +324,13 @@ for (const extension of ['ts', 'js']) {
     await submit(h); await h.login();
     assert.notEqual(h.page._agentHome, anonymousController, 'real profile wrapper recreated the controller');
     assert.equal(h.page.data.assistantPrompt, '根据设计资料生成两层别墅效果图');
-    assert.equal(h.page.data.assistantModelCode, 'a');
-    assert.equal(h.page.data.assistantModelLabel, '资料与设计');
+    assert.equal(h.page.data.assistantAvailable, true);
     assert.equal(h.createRequests().length, 0, 'logging in does not automatically send a paid mutation');
     assert.equal(h.guard.data.completingProfile, false);
     await submit(h);
     assert.equal(h.createRequests().length, 1);
     const request = h.createRequests()[0];
-    assert.equal(request.options.data.model_code, 'a');
+    assert.equal(Object.hasOwn(request.options.data, 'model_code'), false);
     assert.equal(request.options.data.conversation_id, '');
     assert.equal(request.options.data.source_artifact_id, '');
     h.acceptCreate(request); await drain(); await h.dispose();
@@ -415,28 +413,27 @@ for (const extension of ['ts', 'js']) {
     await over.dispose();
   });
 
-  test(`${extension}: catalog hides incompatible choices and blocks unsupported files while text-only submission stays usable`, async () => {
+  test(`${extension}: server-selected assistant blocks unsupported files without switching to a second catalog entry while text-only submission stays usable`, async () => {
     const h = harness({ extension, token: 'account-a' }); await h.mount();
     await h.pick([h.addFile('资料.pdf')]); h.uploadSuccess(); await drain();
-    assert.deepEqual(clone(h.page.data.assistantModels.map(value => value.model_code)), ['a']);
-    input(h, '请概括需求'); model(h, 1); await submit(h);
+    assert.equal(h.page.data.assistantAvailable, true);
+    input(h, '请概括需求'); await submit(h);
     assert.equal(h.createRequests().length, 1);
-    assert.equal(h.createRequests()[0].options.data.model_code, 'a');
+    assert.equal(Object.hasOwn(h.createRequests()[0].options.data, 'model_code'), false);
     h.acceptCreate(h.createRequests()[0]); await drain(); await h.dispose();
 
-    const text = harness({ extension, token: 'account-a' }); await text.mount();
-    await text.page.onAssistantModelTap(); await drain();
-    input(text, '总结一份建筑需求清单'); model(text, 1); await submit(text);
+    const text = harness({ extension, token: 'account-a', models: { ...MODELS, default_model_code: 'text_only' } }); await text.mount();
+    input(text, '总结一份建筑需求清单'); await submit(text);
     assert.equal(text.createRequests().length, 1);
-    assert.equal(text.createRequests()[0].options.data.model_code, 'text_only');
+    assert.equal(Object.hasOwn(text.createRequests()[0].options.data, 'model_code'), false);
     assert.deepEqual(clone(text.createRequests()[0].options.data.attachment_ids), []);
     text.acceptCreate(text.createRequests()[0]); await drain(); await text.dispose();
 
-    const unsupported = harness({ extension, token: 'account-a', models: { models: [MODELS.models[1]], default_model_code: 'text_only' } });
+    const unsupported = harness({ extension, token: 'account-a', models: { ...MODELS, default_model_code: 'text_only' } });
     await unsupported.mount(); await unsupported.pick([unsupported.addFile('需要视觉的资料.pdf')]);
     unsupported.uploadSuccess(); await drain(); input(unsupported, '请分析PDF'); await submit(unsupported);
     assert.equal(unsupported.createRequests().length, 0);
-    assert.equal(unsupported.page.data.assistantModels.length, 0);
+    assert.equal(unsupported.page.data.assistantAvailable, false);
     assert.ok(unsupported.page.data.assistantModelError || unsupported.page.data.assistantError);
     assert.equal(unsupported.page.data.assistantAttachments.length, 1, 'changing catalog does not discard the uploaded input');
     await unsupported.dispose();
@@ -452,11 +449,11 @@ for (const extension of ['ts', 'js']) {
     const accepted = h.acceptCreate(first, { loseResponse: true }); await drain();
     assert.equal(h.page.data.assistantPendingState, 'unknown');
     assert.equal(h.page.data.assistantLocked, true);
-    input(h, '不应替换已提交的需求'); model(h, 1);
+    input(h, '不应替换已提交的需求');
     void remove(h, h.page.data.assistantAttachments[0].id); await drain();
     assert.equal(h.deleteRequests().length, 0);
     assert.equal(h.page.data.assistantPrompt, frozen.prompt);
-    assert.equal(h.page.data.assistantModelCode, frozen.model_code);
+    assert.equal(Object.hasOwn(frozen, 'model_code'), false);
     const saved = pendingEntries(h); assert.equal(saved.length, 1);
     assert.equal(JSON.stringify(saved).includes('account-a'), false, 'pending storage contains no session token');
     assert.equal(JSON.stringify(saved).includes('/chosen/'), false, 'pending storage contains no temporary file path');

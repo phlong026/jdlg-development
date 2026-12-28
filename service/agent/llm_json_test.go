@@ -146,6 +146,7 @@ func llmJSONTestResponder(f *processorTestFixture) *llmJSONTestTrace {
 func TestAgentRunProcessorMetersToolModelCalls(t *testing.T) {
 	plan := newLLMJSONTestLeaf(1)
 	f := newProcessorTestFixture(t, llmJSONTestRegistry(t, plan))
+	f.editState(t, func(_ *model.AgentRunRecord, state *RunExecutionContext) { state.Selection.ReasoningEffort = "high" })
 	trace := llmJSONTestResponder(f)
 	f.run(t)
 	record, _, _ := f.repo.snapshot()
@@ -153,7 +154,7 @@ func TestAgentRunProcessorMetersToolModelCalls(t *testing.T) {
 		t.Fatalf("metered call did not reach the tool: status=%s code=%s calls=%d errs=%v", record.Run.Status, record.Run.ErrorCode, plan.calls, plan.errs)
 	}
 	internal := trace.internal
-	if len(internal) != 1 || len(internal[0].Tools) != 0 || string(internal[0].OutputSchema) != llmJSONTestSchema || internal[0].Instructions != "识别房间" || internal[0].MaxOutputTokens != 8192 {
+	if len(internal) != 1 || internal[0].ReasoningEffort != "high" || len(internal[0].Tools) != 0 || string(internal[0].OutputSchema) != llmJSONTestSchema || internal[0].Instructions != "识别房间" || internal[0].MaxOutputTokens != 8192 {
 		t.Fatalf("metered call was not built as requested: %+v", internal)
 	}
 	if !strings.Contains(trace.main, `\"rooms\":[\"主卧\",\"次卧\"]`) {

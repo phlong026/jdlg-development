@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -369,5 +370,64 @@ func TestAgentResponsesDropsReasoningWithoutEncryptedState(t *testing.T) {
 		if strings.Contains(string(item), "rs_test") {
 			t.Fatalf("stateless reasoning leaked into replay: %s", item)
 		}
+	}
+}
+
+func TestAgentHomePolicyWireReasoningOnlyWhenConfigured(t *testing.T) {
+	for _, effort := range []string{"", "high"} {
+		req := responsesTestRequest(t)
+		req.ReasoningEffort = effort
+		a := responsesTestAdapter(t, responsesTestTransport(func(r *http.Request) (*http.Response, error) {
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if effort == "" {
+				if _, ok := body["reasoning"]; ok {
+					t.Fatal("old checkpoint changed request")
+				}
+			} else if !bytesJSONEqual(body["reasoning"], []byte(`{"effort":"high"}`)) {
+				t.Fatalf("missing configured effort: %s", body["reasoning"])
+			}
+			return responsesTestReply(io.NopCloser(strings.NewReader(responsesTestTerminal("completed", responsesTestMessage, responsesTestUsage))), 200), nil
+		}))
+		if _, err := a.Respond(context.Background(), req, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Synthetic V1 checkpoint built from b4535617's fixture, original JSON structs,
+// AAD and Seal path in an isolated harness. It was not serialized with the new
+// ModelSelection, and contains no credentials or customer data.
+func TestAgentHomePolicyOldCheckpointExecutesWithoutReasoningOverride(t *testing.T) {
+	data, err := os.ReadFile("testdata/home-policy-b4535617-extracted.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newProcessorTestFixture(t, nil)
+	f.repo.record.Run.ContextCiphertext = strings.TrimSpace(string(data))
+	state := f.state(t)
+	if state.Selection.ReasoningEffort != "" || state.Selection.Catalog.ReasoningEffort != "" || state.Selection.Catalog.ReasoningEffortsJSON != "" {
+		t.Fatal("old fixture acquired settings")
+	}
+	calls := 0
+	f.p.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
+		return responsesTestAdapter(t, responsesTestTransport(func(r *http.Request) (*http.Response, error) {
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := body["reasoning"]; ok || string(body["model"]) != `"fixture-model"` {
+				t.Fatalf("changed legacy wire request: model=%s reasoning=%s", body["model"], body["reasoning"])
+			}
+			calls++
+			return responsesTestReply(io.NopCloser(strings.NewReader(responsesTestTerminal("completed", responsesTestMessage, responsesTestUsage))), 200), nil
+		})), nil
+	}
+	f.run(t)
+	record, _, _ := f.repo.snapshot()
+	if calls != 1 || record.Run.Status != "completed" {
+		t.Fatalf("legacy job did not finish: calls=%d status=%s", calls, record.Run.Status)
 	}
 }

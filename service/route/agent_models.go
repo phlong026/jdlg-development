@@ -12,6 +12,8 @@ import (
 )
 
 type agentModelAPI interface {
+	HomePolicy(context.Context) (agent.HomePolicyView, error)
+	SetHomePolicy(context.Context, agent.HomePolicyInput) (agent.HomePolicyView, error)
 	Models(context.Context) (agent.ModelList, error)
 	Catalog(context.Context) ([]agent.ModelInput, error)
 	SaveModel(context.Context, agent.ModelInput) (agent.ModelInput, error)
@@ -48,6 +50,32 @@ func registerAgentModelManagementRoutes(g *gin.RouterGroup, service agentModelAP
 			return
 		}
 		c.Next()
+	})
+	admin.GET("/home-policy", func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+		defer cancel()
+		view, err := service.HomePolicy(ctx)
+		if err != nil {
+			agentModelFailure(c, err)
+			return
+		}
+		agentHTTPOK(c, view)
+	})
+	admin.PUT("/home-policy", func(c *gin.Context) {
+		var in agent.HomePolicyInput
+		if !workbenchBind(c, &in) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+		defer cancel()
+		view, err := service.SetHomePolicy(ctx, in)
+		if err != nil {
+			agentModelFailure(c, err)
+			return
+		}
+		c.Set("management.audit.target_type", "agent_home_policy")
+		c.Set("management.audit.target_id", in.ModelCode)
+		agentHTTPOK(c, view)
 	})
 	admin.GET("/models", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)

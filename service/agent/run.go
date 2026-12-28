@@ -64,8 +64,11 @@ var runArtifactID = regexp.MustCompile(`^art_[0-9a-f]{32}$`)
 var runProjectID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
 
 func normalizeCreateRun(input CreateRunInput) (CreateRunInput, model.AgentRunRequestMeta, error) {
+	// model_code remains a decode-only compatibility field for installed clients.
+	// It must not influence server selection or the digest of a new request.
+	input.ModelCode = ""
 	input.Prompt = strings.TrimSpace(input.Prompt)
-	if !runClientRequestID.MatchString(input.ClientRequestID) || !modelCodePattern.MatchString(input.ModelCode) || len(input.Prompt) == 0 || len(input.Prompt) > 8<<10 || !utf8.ValidString(input.Prompt) || strings.IndexFunc(input.Prompt, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.AttachmentIDs) > ResponsesMaxAttachments || (input.ConversationID != "" && !runConversationID.MatchString(input.ConversationID)) || (input.SourceArtifactID != "" && (!runArtifactID.MatchString(input.SourceArtifactID) || input.ConversationID == "")) || (input.ProjectID != "" && (!runProjectID.MatchString(input.ProjectID) || input.ConversationID != "")) {
+	if !runClientRequestID.MatchString(input.ClientRequestID) || len(input.Prompt) == 0 || len(input.Prompt) > 8<<10 || !utf8.ValidString(input.Prompt) || strings.IndexFunc(input.Prompt, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.AttachmentIDs) > ResponsesMaxAttachments || (input.ConversationID != "" && !runConversationID.MatchString(input.ConversationID)) || (input.SourceArtifactID != "" && (!runArtifactID.MatchString(input.SourceArtifactID) || input.ConversationID == "")) || (input.ProjectID != "" && (!runProjectID.MatchString(input.ProjectID) || input.ConversationID != "")) {
 		return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
 	}
 	if strings.HasPrefix(strings.ToLower(input.ClientRequestID), autoBatchKeyPrefix) {
@@ -100,6 +103,20 @@ func createRunMeta(input CreateRunInput) model.AgentRunRequestMeta {
 	return model.AgentRunRequestMeta{RequestDigest: hex.EncodeToString(digest[:]), RequestedConversationNo: input.ConversationID, AttachmentIDs: append([]string{}, input.AttachmentIDs...), SourceArtifactID: input.SourceArtifactID}
 }
 
+// Receipts written before model selection moved to the server included the
+// model code in their digest. Restore that code from the stored row only;
+// every other semantic field must still match.
+func matchesRunRequest(record *model.AgentRunRecord, in CreateRunInput, meta model.AgentRunRequestMeta) bool {
+	if record == nil {
+		return false
+	}
+	if record.Request.RequestDigest == meta.RequestDigest {
+		return true
+	}
+	in.ModelCode = record.Run.ModelCode
+	return in.ModelCode != "" && record.Request.RequestDigest == createRunMeta(in).RequestDigest
+}
+
 func runReceipt(record *model.AgentRunRecord, reused bool) RunReceipt {
 	title := strings.Join(strings.Fields(record.Run.UserPrompt), " ")
 	runes := []rune(title)
@@ -122,7 +139,7 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	}
 	existing, err := s.repo.ByIdempotency(ctx, userID, in.ClientRequestID)
 	if err == nil {
-		if existing == nil || existing.Request.RequestDigest != meta.RequestDigest {
+		if !matchesRunRequest(existing, in, meta) {
 			return RunReceipt{}, model.ErrAgentRunConflict
 		}
 		return runReceipt(existing, true), nil
@@ -136,7 +153,7 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	if !s.cipher.Ready() || s.catalog == nil {
 		return RunReceipt{}, ErrRunUnavailable
 	}
-	selection, err := s.catalog.Resolve(ctx, in.ModelCode, []string{"text"})
+	selection, err := s.catalog.Resolve(ctx, "", []string{"text"})
 	if err != nil {
 		return RunReceipt{}, err
 	}
@@ -237,7 +254,10 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 			}
 		}
 		if spec.PrepareDesignBatch != nil {
-			if approved == nil || !selection.Supports("function_call") || !designCapabilities(approved.Plan, state.Tools) {
+			// A prior confirmed room-quality workflow must not silently lose
+			// image inspection when the administrator changes the home model.
+			if approved == nil || !selection.Supports("function_call") || !designCapabilities(approved.Plan, state.Tools) ||
+				batch.RoomChecks && !selection.Supports("image_input") {
 				return "", ErrModelCapability
 			}
 			state.Intent, state.DesignVersion, state.RequestPurpose = approved, batch.Version, runPurposeExecution
@@ -250,6 +270,13 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 		return s.cipher.Seal(seed.Record, state)
 	})
 	if err != nil {
+		// During a rolling update an old instance can win the insert after
+		// our first lookup. Resolve only a genuine replay, never other conflicts.
+		if errors.Is(err, model.ErrAgentRunConflict) {
+			if winner, lookupErr := s.repo.ByIdempotency(ctx, userID, in.ClientRequestID); lookupErr == nil && matchesRunRequest(winner, in, meta) {
+				return runReceipt(winner, true), nil
+			}
+		}
 		return RunReceipt{}, err
 	}
 	return runReceipt(record, record.Run.TaskNo != run.TaskNo), nil

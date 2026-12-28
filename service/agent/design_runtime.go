@@ -242,6 +242,12 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 				s.Style = nil
 			}
 		}
+		// A new turn can use another administrator-selected model, but it
+		// cannot disable the earlier design goal's promised room inspection.
+		// Reject without mutating the goal or starting a new drawing purchase.
+		if g.RoomChecks && !x.state.Selection.Supports("image_input") {
+			return ErrModelCapability
+		}
 		if g.needsStyleName(s) && strings.HasPrefix(strings.TrimSpace(x.state.Prompt), "风格 ") && record.Plan.Style != "" {
 			g.Intent.Style, g.Intent.ReuseStyle, g.Version = record.Plan.Style, false, c.RunID
 		}

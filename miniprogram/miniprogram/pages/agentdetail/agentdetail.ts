@@ -148,10 +148,10 @@ function validPending(value, userID, conversationID) {
   const body = value && value.body;
   return !!body && value.version === 1 && value.userID === userID && body.conversation_id === conversationID
     && /^[A-Za-z0-9_-]{8,64}$/.test(body.client_request_id) && typeof body.prompt === 'string' && body.prompt.trim() && textBytes(body.prompt) <= 8192
-    && typeof body.model_code === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.model_code)
+    && (body.model_code === undefined || typeof body.model_code === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(body.model_code))
     && Array.isArray(body.attachment_ids) && body.attachment_ids.length <= 5 && body.attachment_ids.every(id => ATT.test(id)) && new Set(body.attachment_ids).size === body.attachment_ids.length
     && (body.source_artifact_id === '' || ART.test(body.source_artifact_id))
-    && Object.keys(body).sort().join(',') === 'attachment_ids,client_request_id,conversation_id,model_code,prompt,source_artifact_id'
+    && Object.keys(body).filter(key => key !== 'model_code').sort().join(',') === 'attachment_ids,client_request_id,conversation_id,prompt,source_artifact_id'
     && (!value.receipt || (RUN.test(value.receipt.task_no) && value.receipt.conversation_id === conversationID));
 }
 
@@ -170,7 +170,7 @@ Page({
     showRunReminder: false, reminderBusy: false, reminderSubscribed: false, reminderHint: '',
     compactReply: false, isArchitecture: false, workMark: '',
     canContinue: false, canRetry: false, canCancel: false, cancelling: false, imageQuote: null, approving: false,
-    models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
+    assistantAvailable: false, modelError: '',
     draft: '', draftCount: 0, draftFocus: false, selectedAttachmentIDs: [], intentAttachments: [], selectedSource: null,
     submitting: false, pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, submitError: '',
     materialOpen: false, materialWindowed: false, materialBusy: false, materialCanPreview: false, materialPreviewing: false, materialLoading: false, materialHasMore: false, materialNames: [], materialSlots: [], materialSummary: '', materialNotice: '',
@@ -222,11 +222,11 @@ Page({
   sameAccount(account) { const now = identity(); return !!account && !!now && account.token === now.token && account.userID === now.userID; },
   current(epoch) { return !this._destroyed && this._visible && this.sameAccount(this._identity) && (epoch === undefined || epoch === this._epoch); },
   clearConversation() {
-    this._design = null; this._rejectedBatchToken = ''; this._selectedDesignID = ''; this._addedFiles = []; this._catalog = null;
+    this._design = null; this._rejectedBatchToken = ''; this._selectedDesignID = ''; this._addedFiles = []; this._configured = undefined;
     this.setData({ turns: [], turnWorkOpen: {}, answerPlain: '', answerHtml: '', hasAnswer: false,
       meeting: null, delivery: null, issue: null, promptLong: false, promptExpanded: false, usageText: '',
       rating: '', designView: null, designRows: [], designBatch: null, extraArtifacts: [], taskNo: '', readingTask: '',
-      historyOpen: false, preferencesOpen: false, designListOpen: false, locatorOpen: false, moreOpen: false, reusableFiles: [], models: [], modelLabels: [] });
+      historyOpen: false, preferencesOpen: false, designListOpen: false, locatorOpen: false, moreOpen: false, reusableFiles: [], assistantAvailable: false });
   },
   resetProjectMemory() {
     this._projectMemoryCycle = (this._projectMemoryCycle || 0) + 1;
@@ -279,7 +279,7 @@ Page({
     const epoch = this._epoch;
     this._snapshot = null; this._previewRefreshes = new Set(); this._previewRequests = new Map(); this._previewFailures = new Map(); this._restoredKey = '';
     this._design = null;
-    if (!preserveIntent) { this._modelChosen = false; this._chosenModelCode = ''; this._selectedDesignID = ''; this._addedFiles = []; this._filesTouched = false; }
+    if (!preserveIntent) { this._selectedDesignID = ''; this._addedFiles = []; this._filesTouched = false; }
     if (continuation && this.data.hasSnapshot) {
       this.setData({ taskNo, canContinue: false, canCancel: true, canRetry: false, designBatch: null, designListOpen: false,
         connectionText: '', error: '', taskError: '', submitError: '' });
@@ -319,32 +319,19 @@ Page({
     try {
       const directory = await api.listModels();
       if (!this.current(epoch)) return;
-      const models = (directory.models || []).filter(item => item && /^[A-Za-z0-9_-]{1,64}$/.test(item.model_code) && typeof item.display_name === 'string');
-      this._defaultModel = directory.default_model_code;
-      this._catalog = models;
-      this.chooseModel();
-    } catch (_) { if (this.current(epoch)) { this._catalog = null; this.setData({ modelError: '模型列表暂不可用，请重试', models: [], modelLabels: [] }); this.chooseModel(); } }
+      this._configured = (directory.models || []).find(item => item.model_code === directory.default_model_code && Array.isArray(item.capabilities)) || null;
+      this.refreshAvailability();
+    } catch (_) {
+      if (this.current(epoch)) { this._configured = null; this.setData({ modelError: '助手暂不可用，请重试', assistantAvailable: false }); }
+    }
   },
-  chooseModel() {
-    if (this._catalog) {
-      const selected = this.selectedFiles();
-      const models = this._catalog.filter(model => {
-        const caps = model.capabilities;
-        return !Array.isArray(caps) || (caps.includes('text') && selected.every(file =>
-          file.file_kind === 'text' || (caps.includes('image_input') && (file.file_kind !== 'pdf' || caps.includes('pdf_input')))));
-      });
-      this.setData({ models, modelLabels: models.map(item => item.display_name), modelError: models.length ? '' :
-        this._catalog.length ? '当前模型不支持所选资料，请调整附件' : '暂无可用模型，历史结果仍可查看' });
-    }
-    const models = this.data.models;
-    if (this._pending) {
-      const code = this._pending.body.model_code, index = models.findIndex(item => item.model_code === code);
-      this.setData({ modelIndex: Math.max(0, index), modelLabel: index >= 0 ? models[index].display_name : code }); return;
-    }
-    let code = this._modelChosen ? this._chosenModelCode : this._snapshot && this._snapshot.model_code;
-    if (!models.some(item => item.model_code === code)) code = this._defaultModel;
-    const index = Math.max(0, models.findIndex(item => item.model_code === code));
-    this.setData({ modelIndex: index, modelLabel: models[index] ? models[index].display_name : '模型暂不可用' });
+  refreshAvailability() {
+    if (this._configured === undefined) return; // Initial load is not an outage.
+    if (!this._configured) { this.setData({ assistantAvailable: false, modelError: '助手暂不可用，历史结果仍可查看' }); return; }
+    const caps = this._configured.capabilities;
+    const supported = caps.includes('text') && this.selectedFiles().every(file =>
+      file.file_kind === 'text' || (caps.includes('image_input') && (file.file_kind !== 'pdf' || caps.includes('pdf_input'))));
+    this.setData({ assistantAvailable: supported, modelError: supported ? '' : '暂不支持所选资料，请调整附件后重试' });
   },
   applySnapshot(snapshot) {
     if (this.data.refreshing) this.setData({ refreshing: false });
@@ -654,9 +641,9 @@ Page({
       wx.showToast({ title: '请先处理输入框中的草稿或附件', icon: 'none' });
       return;
     }
-    const model = this.data.models[this.data.modelIndex];
-    if (!model || (Array.isArray(model.capabilities) && !model.capabilities.includes('function_call'))) {
-      this.setData({ designListOpen: false, submitError: model ? '请切换到支持出图的模型，再确认已选房间' : '请先加载可用模型' });
+    const model = this._configured;
+    if (!model || !model.capabilities.includes('function_call')) {
+      this.setData({ designListOpen: false, submitError: model ? '当前助手不支持出图，请联系管理员' : '助手暂不可用，请重试' });
       return;
     }
     const code = full ? ['整套出图', full.token, full.count, full.cost].join(' ') : '按计划出图 ' + batch.token + ' ' + ids.join(' ');
@@ -667,7 +654,7 @@ Page({
       if (!approved || !this.current(epoch)) return;
       if (!this.canArrangeBatch() || this.data.draft.trim() || this.data.selectedSource || this.data.selectedAttachmentIDs.length
         || this._design.batch.token !== batch.token || this._design.batch.unit !== batch.unit
-        || this.data.models[this.data.modelIndex]?.model_code !== model.model_code || this.data.designBatch.whole !== view.whole
+        || this._configured?.model_code !== model.model_code || this.data.designBatch.whole !== view.whole
         || (full && (this._design.batch.full?.token !== full.token || this._design.batch.full.count !== full.count || this._design.batch.full.cost !== full.cost))
         || this.data.designBatch.picks.map(pick => pick.id).join(' ') !== ids.join(' ')) {
         wx.showToast({ title: '计划已更新，请重新确认', icon: 'none' });
@@ -878,7 +865,6 @@ Page({
   },
   onPullDownRefresh() { this.refreshTask(); wx.stopPullDownRefresh(); },
   retryModels() { if (this.current()) this.loadModels(this._epoch); },
-  onModelChange(event) { if (this.data.pendingSubmission || this.data.submitting) return; const index = Number(event.detail.value); if (Number.isInteger(index) && this.data.models[index]) { this._modelChosen = true; this._chosenModelCode = this.data.models[index].model_code; this.setData({ modelIndex: index, modelLabel: this.data.models[index].display_name }); } },
   onDraftInput(event) { if (!this.data.pendingSubmission && !this.data.submitting) { const text = String(event.detail.value || ''); this.setData({ draft: text, draftCount: Array.from(text).length }); } },
   selectedFiles() {
     const files = this.data.attachments.concat(this._addedFiles || []);
@@ -891,7 +877,7 @@ Page({
       reusableFiles: this.data.attachments.map(file => ({ attachment_id: file.attachment_id, file_name: file.file_name,
         selected: this.data.selectedAttachmentIDs.includes(file.attachment_id) })),
     });
-    this.chooseModel();
+    this.refreshAvailability();
   },
   toggleMore() { this.setData({ moreOpen: !this.data.moreOpen }); },
   closeMore() { this.setData({ moreOpen: false }); },
@@ -1013,16 +999,16 @@ Page({
     if (!this.current() || this._submitting || this.data.pendingBlocked || this.data.uploading || this.data.voiceStage !== 'idle') return;
     if (this._pending && this._pending.receipt) { this.openPendingTask(); return; }
     if (!this._pending) {
-      const prompt = batchPrompt || this.data.draft.trim(), model = this.data.models[this.data.modelIndex];
+      const prompt = batchPrompt || this.data.draft.trim();
       if (!batchPrompt && isBatchCommand(prompt)) { this.setData({ submitError: '请在出图清单中选择并确认本批计划' }); return; }
       if (!this.data.canContinue || !this._snapshot) return;
       if (!prompt || Array.from(prompt).length > 2000 || textBytes(prompt) > 8192 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(prompt)) { this.setData({ submitError: '请输入不超过2000字的修改需求' }); return; }
-      if (!model) { this.setData({ submitError: '请先选择支持当前资料的模型' }); return; }
+      if (!this.data.assistantAvailable) { this.setData({ submitError: this.data.modelError || '助手暂不可用，请重试' }); return; }
       const body = { client_request_id: api.newClientRequestID(), conversation_id: this._conversationID, prompt,
-        attachment_ids: batchPrompt ? [] : this.data.selectedAttachmentIDs.slice(), model_code: model.model_code,
+        attachment_ids: batchPrompt ? [] : this.data.selectedAttachmentIDs.slice(),
         source_artifact_id: !batchPrompt && this.data.selectedSource ? this.data.selectedSource.artifact_id : '' };
       const pending = { version: 1, userID: this._identity.userID, body, files: batchPrompt ? [] : this._addedFiles.slice() };
-      try { this.persistPending(pending); } catch (error) { if (error.pendingChanged) { this._restoredKey = ''; this.restorePending(); this.renderIntentAttachments(); this.chooseModel(); } else this.setData({ submitError: '无法保存提交信息，请稍后重试' }); return; }
+      try { this.persistPending(pending); } catch (error) { if (error.pendingChanged) { this._restoredKey = ''; this.restorePending(); this.renderIntentAttachments(); } else this.setData({ submitError: '无法保存提交信息，请稍后重试' }); return; }
       this._pending = pending;
     }
     const pending = this._pending, account = this._identity, epoch = this._epoch, key = this.pendingKey();
@@ -1036,7 +1022,7 @@ Page({
       let stored;
       try { stored = wx.getStorageSync(key); } catch (_) { throw Object.assign(new Error('提交结果待确认'), { outcome: 'unknown' }); }
       if (!stored || !stored.body || stored.body.client_request_id !== pending.body.client_request_id) {
-        if (this.current(epoch)) { this._restoredKey = ''; this.restorePending(); this.chooseModel(); }
+        if (this.current(epoch)) { this._restoredKey = ''; this.restorePending(); this.refreshAvailability(); }
         return;
       }
       pending.receipt = { task_no: receipt.task_no, conversation_id: receipt.conversation_id };
@@ -1483,6 +1469,7 @@ Page({
         const message = messages.find(item => item.task_no === run.task_no && item.role === 'user');
         const intent = intentView(run.intent, run.status);
         return { task_no: run.task_no, title: displayPrompt(run.title), status_label: pendingQuote(run) ? '待确认绘图' : intent.statusLabel || labels[run.status] || '状态待确认', created_at: formatNoteTime(run.created_at),
+          modelCode: typeof run.model_code === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(run.model_code) ? run.model_code : '',
           prompt: Array.from(displayPrompt(message && message.content_text)).slice(0, 120).join(''), selected: run.task_no === this._taskNo };
       });
       const previous = reset ? [] : this.data.historyRuns;

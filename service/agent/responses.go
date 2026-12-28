@@ -53,10 +53,11 @@ type ResponsesConnection struct {
 // ResponsesRequest is an internal request. InputItems must come from the builders
 // below or from an earlier successful ResponsesResult, not an HTTP request body.
 type ResponsesRequest struct {
-	ModelID      string            `json:"-"`
-	Instructions string            `json:"-"`
-	InputItems   []json.RawMessage `json:"-"`
-	Tools        []ToolDefinition  `json:"-"`
+	ReasoningEffort string            `json:"-"` // Frozen server policy. Empty preserves the original provider default.
+	ModelID         string            `json:"-"`
+	Instructions    string            `json:"-"`
+	InputItems      []json.RawMessage `json:"-"`
+	Tools           []ToolDefinition  `json:"-"`
 	// HistorySchemas validate earlier calls after their tools cease to be offered.
 	HistorySchemas  map[string]responsesToolSchema `json:"-"`
 	MaxOutputTokens int64                          `json:"-"`

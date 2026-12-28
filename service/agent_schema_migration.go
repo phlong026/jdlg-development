@@ -12,6 +12,8 @@ import (
 
 const (
 	agentSchemaUpFile             = "agent_assistant_v1_up.sql"
+	agentHomePolicyUpFile         = "agent_home_model_policy_up.sql"
+	agentHomePolicyDownFile       = "agent_home_model_policy_down.sql"
 	agentSchemaDownFile           = "agent_assistant_v1_down.sql"
 	agentDrawUpFile               = "agent_draw_v1_up.sql"
 	agentDrawDownFile             = "agent_draw_v1_down.sql"
@@ -38,6 +40,10 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 	case agentSchemaUpFile:
 	case agentSchemaDownFile:
 		opposite = agentSchemaUpFile
+	case agentHomePolicyUpFile:
+		opposite = agentHomePolicyDownFile
+	case agentHomePolicyDownFile:
+		opposite = agentHomePolicyUpFile
 	case agentDrawUpFile:
 		opposite = agentDrawDownFile
 	case agentDrawDownFile:

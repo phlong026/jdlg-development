@@ -1,4 +1,4 @@
-import { get, post } from '../utils/request';
+import { get, post, put } from '../utils/request';
 import { API_ENDPOINTS } from '../config/api';
 
 // AI计费配置
@@ -75,3 +75,28 @@ export const getAIAPIConfigList = async (): Promise<AIAPIConfig[]> => {
 export const saveAIAPIConfig = async (config: AIAPIConfig): Promise<void> => {
     await post(API_ENDPOINTS.AI.API_CONFIG, config);
 };
+
+
+export interface HomeAgentChoice {
+    model_code: string;
+    reasoning_effort: string;
+}
+export interface HomeAgentPolicy extends HomeAgentChoice {
+    options: { model_code: string; model_id: string; display_name: string; capabilities: string[]; reasoning_efforts: string[] }[];
+}
+
+function readPolicy(data?: HomeAgentPolicy): HomeAgentPolicy {
+    if (!data || typeof data.model_code !== 'string' || typeof data.reasoning_effort !== 'string' ||
+        !Array.isArray(data.options) || !data.options.every(item =>
+            typeof item?.model_code === 'string' && !!item.model_code && typeof item.model_id === 'string' && !!item.model_id && typeof item.display_name === 'string' &&
+            Array.isArray(item.capabilities) && item.capabilities.every(value => typeof value === 'string') &&
+            Array.isArray(item.reasoning_efforts) && item.reasoning_efforts.every(value => typeof value === 'string')
+        )) throw new Error('首页助手配置返回不完整，请刷新核对');
+    return data;
+}
+
+export const getHomeAgentPolicy = async (): Promise<HomeAgentPolicy> =>
+    readPolicy((await get<HomeAgentPolicy>(API_ENDPOINTS.AI.HOME_AGENT_POLICY)).data);
+
+export const saveHomeAgentPolicy = async (choice: HomeAgentChoice): Promise<HomeAgentPolicy> =>
+    readPolicy((await put<HomeAgentPolicy>(API_ENDPOINTS.AI.HOME_AGENT_POLICY, choice)).data);

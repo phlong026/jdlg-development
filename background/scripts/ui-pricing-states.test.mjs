@@ -20,6 +20,7 @@ const checks = [];
 const flush = () => new Promise(resolve => setImmediate(resolve));
 let activeRuntime = null;
 let api = {};
+let routeSearch = '';
 let calls = [];
 let alerts = [];
 let navigations = [];
@@ -57,7 +58,14 @@ const context = vm.createContext({
   module: moduleRef, exports: moduleRef.exports,
   require(name) {
     if (name === 'react') return fakeReact;
-    if (name === 'react-router-dom') return { useNavigate: () => target => navigations.push(target), useSearchParams: () => [new URLSearchParams(), () => {}] };
+    if (name === 'react-router-dom') return { useNavigate: () => target => navigations.push(target), useSearchParams: () => [new URLSearchParams(routeSearch), () => {}] };
+    if (name === './agentHomePolicy') {
+      const panelModule = { exports: {} };
+      const panelPath = path.join(appRoot, 'src/pages/agentHomePolicy.tsx');
+      const panelJs = ts.transpileModule(fs.readFileSync(panelPath, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true, target: ts.ScriptTarget.ES2020 } }).outputText;
+      vm.runInNewContext(panelJs, { module: panelModule, exports: panelModule.exports, require: context.require, console });
+      return panelModule.exports;
+    }
     if (name.includes('useIsMobile')) return {useIsMobile:()=>false};
   if (name.endsWith('.scss')) return {};
     if (name === '../utils/pageLoadError') return { reportPageLoadError: () => {} };
@@ -306,4 +314,59 @@ test('pricing business details remain visible without scene identifiers and adva
   await click(page, '打开高级设置');
   assert.deepEqual(navigations, ['/ai-config']);
   assert.equal(calls.length, 0, 'opening advanced settings must not change a price');
+});
+
+
+test('provider settings page opens the actual home assistant form; server-confirmed model and effort round-trip together', async () => {
+  const options = [
+    {model_code:'first', display_name:'旗舰设计', model_id:'gpt-5.5', capabilities:['text','image_input','pdf_input','function_call'], reasoning_efforts:['low','high']},
+    {model_code:'second', display_name:'旗舰设计', model_id:'o3', capabilities:['text'], reasoning_efforts:['medium']},
+    {model_code:'third', display_name:'example-id', model_id:'example-id', capabilities:['text'], reasoning_efforts:[]},
+    {model_code:'other_provider', display_name:'旗舰设计', model_id:'gpt-5.5', capabilities:['text'], reasoning_efforts:[]},
+  ];
+  let reads = 0, finish;
+  resetApi({getHomeAgentPolicy: async () => { reads++; return { model_code:'first', reasoning_effort:'high', options }; },
+    saveHomeAgentPolicy: pair => { calls.push(JSON.parse(JSON.stringify(pair))); return new Promise(resolve => { finish = resolve; }); }});
+  routeSearch = 'tab=provider';
+  const currentPage = mount(Pricing, {});
+  routeSearch = '';
+  const [entry] = nodes(currentPage.tree, n => n.type?.name === 'AgentHomePolicy');
+  assert.ok(entry, 'not just an orphan widget on the legacy ai-config route');
+  const panel = mount(entry.type, {}); panel.effects(); await flush(); panel.render();
+  assert.equal(reads, 1);
+  assert.deepEqual(nodes(byId(panel,'agent-home-model'),n=>n.type==='option').map(textOf),
+    ['旗舰设计 · gpt-5.5（first）','旗舰设计 · o3','example-id','旗舰设计 · gpt-5.5（other_provider）']);
+  assert.equal(byId(panel,'agent-home-model').props.value,'first');
+  assert.match(textOf(panel.tree),/支持：文字、图片输入、PDF 输入、工具调用/);
+  assert.equal(byId(panel,'agent-home-effort').props.value,'high');
+  assert.equal(button(panel,'保存设置').props.disabled,true);
+  fill(panel,'agent-home-model','second');
+  assert.equal(byId(panel,'agent-home-effort').props.value,'');
+  assert.match(textOf(panel.tree),/支持：文字/); assert.doesNotMatch(textOf(panel.tree),/图片输入|PDF 输入|工具调用/);
+  assert.deepEqual(nodes(byId(panel,'agent-home-effort'), n => n.type === 'option').map(n=>n.props.value),['','medium']);
+  fill(panel,'agent-home-effort','medium');
+  const save = button(panel,'保存设置').props.onClick;
+  const pending = save(); save(); panel.render();
+  assert.equal(byId(panel,'agent-home-model').props.disabled,true);
+  assert.deepEqual(calls,[{model_code:'second',reasoning_effort:'medium'}]);
+  finish({ model_code:'second', reasoning_effort:'medium', options }); await pending; panel.render();
+  assert.equal(button(panel,'保存设置').props.disabled,true);
+  assert.match(textOf(panel.tree),/已保存/);
+  // If another administrator changed the result before the server's read-back, never claim our choice is active.
+  api.saveHomeAgentPolicy=async()=>({model_code:'second',reasoning_effort:'medium',options});
+  fill(panel,'agent-home-model','first');
+  await click(panel,'保存设置'); panel.render();
+  assert.match(textOf(panel.tree),/已显示服务器的最新配置/); assert.doesNotMatch(textOf(panel.tree),/设置已保存/);
+  // New visit reads the server: a retired model must not silently become the first choice.
+  resetApi({getHomeAgentPolicy:async()=>({model_code:'retired',reasoning_effort:'',options})});
+  const retired=mount(entry.type,{}); retired.effects(); await flush(); retired.render();
+  assert.match(textOf(retired.tree), /不可用/); assert.equal(button(retired,'保存设置').props.disabled,true);
+  resetApi({getHomeAgentPolicy:async()=>({model_code:'second',reasoning_effort:'',options:[{...options[1],reasoning_efforts:[]}]})});
+  const fixed=mount(entry.type,{}); fixed.effects(); await flush(); fixed.render();
+  assert.match(textOf(fixed.tree),/未配置可调等级，使用模型默认/);
+  assert.equal(byId(fixed,'agent-home-effort').props.disabled,true);
+  resetApi({getHomeAgentPolicy:async()=>{throw new Error('需要平台管理员权限')}});
+  const denied=mount(entry.type,{}); denied.effects(); await flush(); denied.render();
+  assert.equal(nodes(denied.tree,n=>n.type==='select').length,0);
+  assert.match(textOf(denied.tree),/需要平台管理员权限/);
 });
