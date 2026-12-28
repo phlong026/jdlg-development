@@ -34,6 +34,26 @@ func TestProposalCoverFromPublishedPDF(t *testing.T) {
 	}
 }
 
+func TestProposalCoverUsesFastRuntimeBeforeUnavailablePoppler(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil || exec.Command(python, "-c", "import fitz").Run() != nil {
+		t.Skip("fast PDF cover runtime unavailable")
+	}
+	unavailable, err := exec.LookPath("false")
+	if err != nil {
+		t.Skip("failure command unavailable")
+	}
+	t.Setenv("AGENT_PROPOSAL_PYTHON", python)
+	cover := (&ProposalPublisher{PDFToPPM: unavailable}).firstPage(context.Background(), analysisPDF("Actual first page"))
+	im, err := png.Decode(bytes.NewReader(cover))
+	if err != nil {
+		t.Fatalf("fast runtime returned no PNG: bytes=%d err=%v", len(cover), err)
+	}
+	if im.Bounds().Dx() != 640 || im.Bounds().Dy() < 420 || im.Bounds().Dy() > 430 || bytes.Equal(cover, proposalCoverImage()) {
+		t.Fatalf("fast runtime did not return the actual first page: bytes=%d bounds=%v", len(cover), im.Bounds())
+	}
+}
+
 func TestProposalFallbackCoverDoesNotDisplayBlankTile(t *testing.T) {
 	doc := model.AgentDocument{DocumentNo: "doc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", UserID: 1, ConversationID: 1, RunID: 5, VersionNo: 1, Title: "文档", ObjectKey: "report.pdf", CoverObjectKey: "agent/documents/1/1/5/" + hashOf(proposalCoverImage()) + ".png"}
 	v, err := documentView(context.Background(), &querySignerFixture{}, 1, 1, doc)

@@ -83,6 +83,11 @@ func (s *COSAttachmentStorage) Get(ctx context.Context, key string, maxBytes int
 	if !s.Ready() || !attachmentKeyPattern.MatchString(key) || maxBytes <= 0 || maxBytes > attachmentPDFLimit {
 		return nil, ErrUnavailable
 	}
+	return s.readPrivateObject(ctx, key, maxBytes)
+}
+
+// Callers validate the object namespace and size ceiling before reading.
+func (s *COSAttachmentStorage) readPrivateObject(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	response, err := s.client.Object.Get(ctx, key, nil)

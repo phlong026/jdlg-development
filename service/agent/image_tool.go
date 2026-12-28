@@ -77,6 +77,11 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	if !exists && in.CancelRequested {
 		return ToolOutcome{Status: "cancelled"}, nil
 	}
+	// A missing or stale brief cannot authorize a new repair. A child may
+	// already exist after a lost response and must still be reconciled.
+	if target := in.DesignTarget; !exists && target != nil && target.roomGuidanceRequired && target.roomGuidance == "" {
+		return imageToolFailure("room_plan_unclear"), nil
+	}
 	parseInvocation := in
 	if exists {
 		// A durable child already proves the request was accepted with this
@@ -115,6 +120,7 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	if in.DesignTarget != nil {
 		unit := in.DesignTarget.UnitStones
 		guard.ExpectedUnitStones = &unit
+		guard.ManagedColorPlan = in.DesignTarget.Kind == "color_plan"
 	}
 	scene := "ai_draw_single"
 	// The provider takes at most five images: uploads, the chosen source and
@@ -150,6 +156,9 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	}
 	if in.DesignTarget != nil {
 		prompt = args.promptWithStyle(in.DesignTarget.Style)
+		if guide := in.DesignTarget.roomGuidance; guide != "" && in.DesignTarget.Kind == "room_render" {
+			prompt += "\n" + guide
+		}
 		payload["prompt"] = prompt
 		resultLabel = in.DesignTarget.Label
 		payload["agent_step_name"] = resultLabel
@@ -161,7 +170,8 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		}
 		payload["agent_target_reference_index"] = targetIndex
 		if in.DesignTarget.Kind == "room_render" {
-			payload["agent_crop_box"] = map[string]float64{"x": in.DesignTarget.Box.X, "y": in.DesignTarget.Box.Y, "width": in.DesignTarget.Box.Width, "height": in.DesignTarget.Box.Height}
+			box := model.AgentImageRegion(in.DesignTarget.Box)
+			guard.RoomCrop = &box
 		}
 	}
 	child, err = t.draw.Create(ctx, component.AIDrawCreateInput{UserID: run.UserID, TaskNo: childNo,

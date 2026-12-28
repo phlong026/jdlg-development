@@ -63,6 +63,16 @@ func IsAgentDocumentObjectKey(key string) bool {
 	return len(key) <= 512 && agentDocumentObjectPattern.MatchString(key)
 }
 
+// OwnsPDF verifies the storage binding independently of the row owner.
+// ProposalPublisher uses the producing run ID, not the display version.
+func (d *AgentDocument) OwnsPDF() bool {
+	if d == nil || len(d.ObjectKey) > 512 {
+		return false
+	}
+	parts := agentDocumentObjectPattern.FindStringSubmatch(d.ObjectKey)
+	return parts != nil && parts[1] == strconv.FormatInt(d.UserID, 10) && parts[2] == strconv.FormatInt(d.ConversationID, 10) && parts[3] == strconv.FormatInt(d.RunID, 10) && parts[5] == "pdf"
+}
+
 func validateDocumentObject(object AgentStoredObject, userID int64, wantPDF bool) error {
 	parts := agentDocumentObjectPattern.FindStringSubmatch(object.ObjectKey)
 	if parts == nil || len(object.ObjectKey) > 512 || parts[1] != strconv.FormatInt(userID, 10) ||
@@ -172,6 +182,12 @@ func (m *AgentDocumentModel) Ensure(ctx context.Context, in AgentDocumentInput) 
 // FindByRun returns the immutable publication receipt for one build run.
 // It deliberately accepts old records created before run-unique publishing.
 func (m *AgentDocumentModel) FindByRun(ctx context.Context, userID, conversationID, runID int64) (*AgentDocument, error) {
+	return m.FindAnyByRun(ctx, userID, conversationID, runID)
+}
+
+// FindAnyByRun lets a publishing worker recover the same owned receipt on retry.
+// The lookup stays bound to the account, conversation and producing run.
+func (m *AgentDocumentModel) FindAnyByRun(ctx context.Context, userID, conversationID, runID int64) (*AgentDocument, error) {
 	if m == nil || m.DB == nil || userID <= 0 || conversationID <= 0 || runID <= 0 {
 		return nil, ErrAgentDocumentNotFound
 	}

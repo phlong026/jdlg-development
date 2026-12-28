@@ -23,8 +23,10 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
@@ -34,7 +36,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-from reportlab.pdfgen.canvas import Canvas
+from reportlab.pdfgen.canvas import Canvas as ReportLabCanvas
 
 from layout import Book, H, W, LEFT, WIDTH, END, HAIRLINE, MUTED, BRONZE, REPORT_STYLES
 from preflight import verify_sources, check_layout, verify_file, verify_pixels
@@ -211,10 +213,14 @@ def load_assets(data, asset_root):
     return assets
 
 
-def encode_for_pdf(assets, directory):
+def encode_for_pdf(assets, directory, lossless):
     """Only optimize embedded copies. Keep pixel dimensions and the original files."""
     encoded = {}
     for i, (name, (path, w, h)) in enumerate(assets.items()):
+        # A recompressed digit or dimension tick invalidates the geometry proof.
+        if name in lossless:
+            encoded[name] = (path, w, h)
+            continue
         dest = Path(directory) / f"image-{i}.jpg"
         with Image.open(path) as im:
             if "A" in im.getbands() or "transparency" in im.info:
@@ -267,8 +273,34 @@ def decorate(book):
                    H - 31, book.sans, 9, book.accent)
 
 
+@dataclass(frozen=True)
+class _ImageSource(os.PathLike):
+    # ReportLab names a PDF image using str(source), but opens the real file
+    # through os.fspath. A worker's random directory must never enter the name.
+    path: str
+    number: int
+
+    def __fspath__(self):
+        return self.path
+
+    def __str__(self):
+        return f"picture-{self.number}"
+
+
+class Canvas(ReportLabCanvas):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pictures = {}
+
+    def drawImage(self, image, *args, **kwargs):
+        # First paint defines the slot. Preserve distinct sources and reuse
+        # the same floor image for its overview and all its room locators.
+        number = self._pictures.setdefault(image, len(self._pictures))
+        return super().drawImage(_ImageSource(image, number), *args, **kwargs)
+
+
 def draw(book, path):
-    canvas = Canvas(str(path), pagesize=(W, H), pageCompression=1)
+    canvas = Canvas(str(path), pagesize=(W, H), pageCompression=1, invariant=1)
     canvas.setAuthor("甲第AI助手" if book.report else "甲第灵光")
     canvas.setTitle(book.data["title"])
     for number, sheet in enumerate(book.sheets, 1):
@@ -304,13 +336,16 @@ def render(data, out_path, font_dir, asset_root, pdftoppm=None):
     validate(data)
     fonts = register_fonts(font_dir)
     assets = load_assets(data, asset_root)
+    lossless = {p["plan_image"] for p in data["pages"] if p.get("plan_image")}
+    lossless.update(p["image"] for p in data["pages"]
+                    if p.get("purpose") == "color_plan" and p.get("image"))
     repairs = set()
     # Never replace a known-good document with an unchecked candidate.
     with tempfile.TemporaryDirectory(dir=Path(out_path).parent) as tmp:
         candidate = Path(tmp) / "candidate.pdf"
         # Bound peak memory before ReportLab constructs one large uncompressed book.
         if sum(w * h * 3 for _, w, h in assets.values()) > 2 * MAX_PDF_BYTES:
-            assets = encode_for_pdf(assets, tmp)
+            assets = encode_for_pdf(assets, tmp, lossless)
             repairs.add("image_encoding")
         for attempt in range(1, 4):
             book = Book(data, fonts, assets, repairs)
@@ -328,10 +363,11 @@ def render(data, out_path, font_dir, asset_root, pdftoppm=None):
                 if "image_encoding" in repairs or not assets:
                     raise ValueError("PDF exceeds publication limit")
                 repairs.add("image_encoding")
-                assets = encode_for_pdf(assets, tmp)
+                assets = encode_for_pdf(assets, tmp, lossless)
                 continue
             try:
                 verify_file(candidate, book)
+                verify_pixels(candidate, book, pdftoppm)
             except (ValueError, PdfReadError):
                 # Rebuild once from the immutable input. Never infer missing text,
                 # publish a partial file or loop on a corrupt input.
@@ -339,7 +375,6 @@ def render(data, out_path, font_dir, asset_root, pdftoppm=None):
                     raise
                 repairs.add("rebuild")
                 continue
-            verify_pixels(candidate, book.sheets, pdftoppm)
             digest = hashlib.sha256()
             with candidate.open("rb") as handle:
                 for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -388,9 +423,17 @@ def main():
     print(json.dumps(render(data, args.output, args.font_dir, args.asset_root, args.pdftoppm)))
 
 
-if __name__ == "__main__":
+def run_cli(command):
     try:
-        main()
+        command()
+    except subprocess.TimeoutExpired:
+        # The Go caller discards stderr, which can contain confidential paths.
+        print("error: rasterization timeout", file=sys.stderr)
+        sys.exit(124)
     except Exception as exc:
         print("error: %s" % exc, file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run_cli(main)

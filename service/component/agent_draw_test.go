@@ -607,3 +607,43 @@ func TestAgentDrawCancellationAfterDispatchIsUncertain(t *testing.T) {
 		t.Fatalf("cancel result: %+v", result)
 	}
 }
+
+func TestManagedColorPlanUsesIndexedSourceBeforeStorage(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		p, task, storage := agentDrawFixture(t)
+		line := plateFixture(t, 175)
+		if invalid {
+			line = agentDrawSizedPNG(t, 120, 90, 0)
+		}
+		task.Payload = map[string]any{
+			"agent_reference_objects":      []any{map[string]any{"object_key": "style"}, map[string]any{"object_key": "drawing"}},
+			"agent_target_reference_index": 1, "agent_target_kind": "color_plan", "agent_purpose": "color_plan",
+		}
+		task.privateResolver = agentDrawResolverFunc(func(context.Context, string, int64) ([]PrivateReferenceImage, error) {
+			return []PrivateReferenceImage{{MIMEType: "image/png", Data: plateFixture(t, 240)}, {MIMEType: "image/png", Data: line}}, nil
+		})
+		calls := 0
+		p.AgentHTTPClient = &http.Client{Transport: agentDrawRoundTrip(func(*http.Request) (*http.Response, error) {
+			calls++
+			return agentDrawHTTPResponse(http.StatusOK, agentDrawImageResponse(composeTestPNG(t, 400, 300, func(x, y int) color.RGBA {
+				if x == 310 {
+					return color.RGBA{30, 30, 30, 255}
+				}
+				return color.RGBA{213, 177, 138, 255}
+			}))), nil
+		})}
+		result := p.executeAgentDrawTask(task)
+		if invalid {
+			if calls != 0 || !result.PreDispatchFailure || result.Success {
+				t.Fatal("invalid source reached provider")
+			}
+			continue
+		}
+		if !result.Success || len(storage.objects) == 0 || calls != 1 {
+			t.Fatalf("draw calls=%d code=%s", calls, result.AgentErrorCode)
+		}
+		if _, e := CheckPlanGeometry(storage.objects[0].data, line); e != nil {
+			t.Fatal("stored model distortion", e)
+		}
+	}
+}

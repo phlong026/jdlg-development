@@ -461,6 +461,8 @@ func runProcessorMessage(code string) string {
 		return "灵石余额不足，未创建绘图任务"
 	case "image_limit_exceeded":
 		return "已达到本次确认的绘图张数上限"
+	case "room_plan_unclear":
+		return "无法确认房间布局，未提交本张绘图。请核对房间范围或补充清晰的平面图。"
 	case "image_reference_unavailable":
 		return "参考图片不可用，请重新上传后提交"
 	case "image_arguments_invalid":

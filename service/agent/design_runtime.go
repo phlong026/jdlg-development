@@ -231,7 +231,7 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 			if len(sources) == 0 && len(x.state.Attachments) == 0 {
 				sources = g.Sources
 			}
-			g = designGoal{Version: c.RunID, Intent: record.Plan, Sources: sources}
+			g = designGoal{Version: c.RunID, Intent: record.Plan, Sources: sources, RoomChecks: x.state.RoomChecks}
 			if designPDF(record.Plan) {
 				g.StyleRefs = x.state.designStyleReferences(record.Plan)
 			}
@@ -245,7 +245,7 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 		if g.needsStyleName(s) && strings.HasPrefix(strings.TrimSpace(x.state.Prompt), "风格 ") && record.Plan.Style != "" {
 			g.Intent.Style, g.Intent.ReuseStyle, g.Version = record.Plan.Style, false, c.RunID
 		}
-		if g.Version != c.RunID && len(g.Items) > 0 && designScopeCommand(x.state.Prompt) {
+		if g.PlanRevision == 0 && g.Version != c.RunID && len(g.Items) > 0 && designScopeCommand(x.state.Prompt) {
 			pages, note, err := g.designPages(s)
 			if err != nil {
 				return err
@@ -259,9 +259,11 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 			}
 		}
 		if g.LastRun != c.RunID {
+			g.Spatial = nil
 			g.FullBatch = nil
 		}
 		g.LastRun = c.RunID
+		x.state.RoomChecks = g.RoomChecks
 		x.state.DesignVersion = g.Version
 		return g.store(s)
 	})
@@ -294,7 +296,7 @@ func (x *runProcessorExecution) refreshDesign(ctx context.Context) error {
 	}
 	run := x.lease.claim.Run.ID
 	var note string
-	if x.state.RevisionTarget == "" && (len(g.Items) == 0 || len(g.PageAssets) == 0 || g.SelectionPending || designScopeCommand(x.state.Prompt)) {
+	if x.state.RevisionTarget == "" && (len(g.Items) == 0 || len(g.PageAssets) == 0 || g.SelectionPending || g.PlanRevision == 0 && designScopeCommand(x.state.Prompt)) {
 		note, err = g.refreshSelection(s, x.state.Prompt)
 		if err != nil {
 			return err
@@ -325,6 +327,9 @@ func (x *runProcessorExecution) refreshDesign(ctx context.Context) error {
 			g.refreshQuote(unit, g.StyleHash, run)
 			g.authorize(x.state.Prompt, run, x.state.History)
 		}
+	}
+	if g.imagesReady() && g.Document == "" {
+		g.collectRoomChecks()
 	}
 	original, err := loadDesignGoal(s)
 	if err != nil {
@@ -401,6 +406,11 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 						title = strings.TrimSuffix(title, "说明")
 					}
 					rows = append(rows, fmt.Sprintf("kind=%s title=%s", kind, title))
+					if kind == "room_note" {
+						if guide := g.roomWritingGuide(state, title); guide != "" {
+							rows = append(rows, guide)
+						}
+					}
 				}
 			}
 			return strings.Join(rows, "\n")
@@ -439,6 +449,9 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 }
 
 func (x *runProcessorExecution) canOffer(name string) bool {
+	if name == "review_space" {
+		return false
+	}
 	s := x.state
 	if name == "build_report" || s.reportTask() {
 		return name == "build_report" && s.reportTask() && s.RequestPurpose == runPurposeExecution && s.canBuildReport()
@@ -632,7 +645,17 @@ func (x *runProcessorExecution) settleDesign(ctx context.Context, in ToolInvocat
 				if json.Unmarshal(out.Output, &d) != nil || d.ID == "" {
 					return ErrToolResultInvalid
 				}
+				g.activatePlans(in.Claim.Run.ID, d.ID)
 				g.Document, g.DocumentCall = d.ID, in.ExecutionID
+				// Keep the exact approved cover text for a later page-by-page
+				// edition. Old goals without this optional field still open.
+				if a, e := (&BuildDocumentTool{}).parseArgs(in.Call.Arguments); e == nil {
+					header := &bookHeader{Document: d.ID, Title: a.title, Subtitle: a.subtitle, Date: a.date}
+					g.BookHeader = header
+					if raw, e := json.Marshal(g); e != nil || len(raw) > model.AgentTaskSectionMaxBytes {
+						g.BookHeader = nil
+					}
+				}
 			}
 			return nil
 		}
@@ -655,6 +678,9 @@ func (x *runProcessorExecution) settleDesign(ctx context.Context, in ToolInvocat
 					if err := invalidateEditedSections(s, t); err != nil {
 						return err
 					}
+				}
+				if t.ArtifactID != id {
+					t.Inspection = nil
 				}
 				t.ArtifactID, t.Editing = id, false
 				if previewReady && g.PageAssets[t.pageKey()] == in.DesignTarget.Reference && g.needsPlanPreview(*t) {
@@ -699,7 +725,11 @@ func (x *runProcessorExecution) endDesignTurn() error {
 			if floorComparison(g.Intent) {
 				text += "\n逐层对比 PDF 已生成，每层原图与彩平同页展示。"
 			} else {
-				text += "\n方案册已生成，可在本轮或原轮次的 PDF 卡片打开。"
+				if g.RoomChecks && g.pendingSpatialReview() {
+					text += "\n方案册复核版已生成。空间布局与尺寸仍待核对。"
+				} else {
+					text += "\n方案册已生成，可在本轮或原轮次的 PDF 卡片打开。"
+				}
 			}
 			for _, section := range sections {
 				if len(text)+len(section.Content)+len(section.Title) > 12<<10 {

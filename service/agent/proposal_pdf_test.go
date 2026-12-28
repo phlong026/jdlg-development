@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -138,5 +140,111 @@ func TestProposalPDFRendererRejectsInvalidConfiguredPDFToPPM(t *testing.T) {
 				t.Fatalf("invalid pdftoppm accepted: %v", err)
 			}
 		})
+	}
+}
+
+// Exercise the Python/Go failure boundary even when the outer process still
+// has time left. No timeout may be mistaken for a publishable PDF.
+func TestProposalRasterizerTimeoutIsDistinctFromBadInput(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires python3")
+	}
+	dir := t.TempDir()
+	worker := filepath.Join(dir, "renderer.py")
+	script, err := filepath.Abs("../designproposalpdf/render.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := `import runpy, subprocess, sys
+from pathlib import Path
+path = ` + strconv.Quote(script) + `
+sys.path.insert(0, str(Path(path).parent))
+def timeout(*args, **kwargs):
+    raise subprocess.TimeoutExpired("pdftoppm", 50)
+subprocess.run=timeout
+runpy.run_path(path, run_name="__main__")
+`
+	if err := os.WriteFile(worker, []byte(program), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raster, err := exec.LookPath("pdftoppm")
+	if err != nil {
+		t.Skip("requires pdftoppm")
+	}
+	cfg := ProposalPDFConfig{PythonPath: python, ScriptPath: worker, PDFToPPM: raster, Timeout: time.Minute}
+	if err := CheckProposalPDFRuntime(context.Background(), cfg); !errors.Is(err, ErrProposalPDFTimeout) {
+		t.Fatalf("startup probe returned %v, want rasterizer timeout", err)
+	}
+	renderer, err := NewProposalPDFRenderer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := []byte(`{"title":"方案","sections":[{"kind":"design_note","title":"说明","content":"正文"}],"pages":[],"assets":{}}`)
+	if data, err := renderer.Render(context.Background(), snapshot, proposalRenderMode); !errors.Is(err, ErrProposalPDFTimeout) || len(data) > 0 {
+		t.Fatalf("got %d bytes, %v, want timeout without output", len(data), err)
+	}
+	if _, err := renderer.Render(context.Background(), []byte("{}"), proposalRenderMode); !errors.Is(err, ErrProposalPDFProcess) {
+		t.Fatalf("invalid payload classified as %v", err)
+	}
+}
+
+func TestProposalDirectPopplerAndPageTimeout(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(root, "bin/override/pdftoppm")
+	config := filepath.Join(root, "native/poppler/poppler/etc/fonts/fonts.conf")
+	for _, file := range []string{config, filepath.Join(root, "native/poppler/poppler/bin/pdftoppm"), binary} {
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Capture only these two settings, never the process environment.
+	probe := "#!/bin/sh\nprintf '%s\\n%s' \"$FONTCONFIG_FILE\" \"$FONTCONFIG_PATH\" > \"$TEST_FONT_CAPTURE\"\n"
+	if err := os.WriteFile(binary, []byte(probe), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	capture := filepath.Join(root, "observed")
+	t.Setenv("TEST_FONT_CAPTURE", capture)
+	t.Setenv("AGENT_PROPOSAL_PYTHON", filepath.Join(root, "absent"))
+	for _, name := range []string{"FONTCONFIG_SYSROOT", "FONTCONFIG_PATH", "FONTCONFIG_FILE"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, explicit := range []bool{false, true} {
+		want := config + "\n" + filepath.Dir(config)
+		if explicit {
+			t.Setenv("FONTCONFIG_FILE", "/chosen")
+			want = "/chosen\n"
+		}
+		(&ProposalPublisher{PDFToPPM: binary}).firstPage(context.Background(), analysisPDF("Cover"))
+		data, err := os.ReadFile(capture)
+		if err != nil || string(data) != want {
+			t.Errorf("direct cover process used unexpected font settings, explicit=%v err=%v got=%q want=%q", explicit, err, data, want)
+		}
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "deadline")
+	if err := os.WriteFile(script, []byte("exit 124\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, page := range []int{0, 1} {
+		_, err = pageBookRenderer(ProposalPDFConfig{PythonPath: sh}, script)(context.Background(), root, page, 2)
+		if !errors.Is(err, ErrProposalPDFTimeout) {
+			t.Errorf("page=%d returned %v", page, err)
+		}
 	}
 }

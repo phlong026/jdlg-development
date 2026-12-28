@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,8 +15,43 @@ import (
 	"testing"
 	"time"
 
+	"service/component"
 	"service/model"
 )
+
+func managedPlanGeometryFixture(t *testing.T, divider int) ([]byte, []byte) {
+	t.Helper()
+	compose := func(pixel func(int, int) color.RGBA) []byte {
+		im := image.NewRGBA(image.Rect(0, 0, 400, 300))
+		for y := 0; y < 300; y++ {
+			for x := 0; x < 400; x++ {
+				im.SetRGBA(x, y, pixel(x, y))
+			}
+		}
+		var out bytes.Buffer
+		if err := png.Encode(&out, im); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	source := compose(func(x, y int) color.RGBA {
+		if x >= 40 && x <= 360 && (y == 55 || y == 245) || y >= 55 && y <= 245 && (x == 40 || x == 360 || x == divider) || y >= 261 && y <= 272 && x >= 112 && x < 141 && x%3 == 0 {
+			return color.RGBA{R: 39, G: 39, B: 39, A: 255}
+		}
+		return color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	})
+	candidate := compose(func(x, y int) color.RGBA {
+		if x >= 260 && x <= 276 {
+			return color.RGBA{A: 255}
+		}
+		return color.RGBA{R: 214, G: 180, B: 137, A: 255}
+	})
+	locked, _, err := component.LockPlanGeometry(candidate, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return source, locked
+}
 
 func TestBuildDocumentAdvanceUsesRealPythonRendererWithEmbeddedImage(t *testing.T) {
 	python, err := exec.LookPath("python3")
@@ -247,6 +285,136 @@ func TestBuildDocumentFormalRoomFailsWhenFrozenFloorCannotBeRead(t *testing.T) {
 	out, err := tool.Advance(context.Background(), buildDocInv(t, json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`), &taskStateFake{state: state}))
 	if err != nil || out.ErrorCode != "document_unavailable" {
 		t.Fatalf("out=%+v err=%v", out, err)
+	}
+}
+
+func TestBuildDocumentGeometryGateChecksEveryColorPlanAgainstFrozenSource(t *testing.T) {
+	sourceOne, resultOne := managedPlanGeometryFixture(t, 175)
+	sourceTwo, resultTwo := managedPlanGeometryFixture(t, 210)
+	store := newInternalAssetsFake()
+	refOne, err := store.Put(context.Background(), 41, 50, "image/png", sourceOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refTwo, err := store.Put(context.Background(), 41, 50, "image/png", sourceTwo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"art_" + strings.Repeat("1", 32), "art_" + strings.Repeat("2", 32)}
+	state := proposalTestState()
+	goal := designGoal{Version: 1, Intent: model.AgentIntentPlan{Workflow: "design_document"}, Items: []DesignTarget{
+		{ID: "D1P1", Kind: "color_plan", ArtifactID: ids[0]},
+		{ID: "D2P1", Kind: "color_plan", ArtifactID: ids[1]},
+	}, PageAssets: map[string]model.AgentInternalObject{"D1P1": refOne, "D2P1": refTwo}}
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := filterDesignDocumentState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := NewBuildDocumentTool(nil)
+	tool.VerifyPlanGeometry, tool.InternalAssets = true, store
+	tool.Images = &proposalImageReaderFake{data: map[string][]byte{ids[0]: resultOne, ids[1]: resultTwo}}
+	if err := tool.verifyPlanGeometry(context.Background(), filtered, 41, 50); err != nil {
+		t.Fatal(err)
+	}
+	delete(tool.Images.(*proposalImageReaderFake).data, ids[1])
+	if err := tool.verifyPlanGeometry(context.Background(), filtered, 41, 50); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("missing second color plan accepted: %v", err)
+	}
+}
+
+func TestBuildDocumentGeometryGateRejectsWrongFloorAndPreviewFallback(t *testing.T) {
+	source, result := managedPlanGeometryFixture(t, 175)
+	wrongSource, _ := managedPlanGeometryFixture(t, 210)
+	store := newInternalAssetsFake()
+	ref, err := store.Put(context.Background(), 41, 50, "image/png", wrongSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "art_" + strings.Repeat("3", 32)
+	state := proposalTestState()
+	goal := designGoal{Version: 1, Intent: model.AgentIntentPlan{Workflow: "design_document"}, Items: []DesignTarget{{ID: "D1P1", Kind: "color_plan", ArtifactID: id}}, PageAssets: map[string]model.AgentInternalObject{"D1P1": ref}}
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := filterDesignDocumentState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := NewBuildDocumentTool(nil)
+	tool.VerifyPlanGeometry, tool.InternalAssets = true, store
+	tool.Images = &proposalImageReaderFake{data: map[string][]byte{id: result}}
+	if err := tool.verifyPlanGeometry(context.Background(), filtered, 41, 50); !errors.Is(err, errPlanGeometryReview) {
+		t.Fatalf("wrong floor accepted: %v", err)
+	}
+
+	ref, err = store.Put(context.Background(), 41, 50, "image/png", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal.PageAssets["D1P1"] = ref
+	if err := goal.store(filtered); err != nil {
+		t.Fatal(err)
+	}
+	tool.ImageSource = func(context.Context, int64, int64, string) ([]byte, error) { return result, nil }
+	if err := tool.verifyPlanGeometry(context.Background(), filtered, 41, 50); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("production preview used as raw: %v", err)
+	}
+	tool.RawImageSource = func(context.Context, int64, int64, string) ([]byte, error) { return result, nil }
+	if err := tool.verifyPlanGeometry(context.Background(), filtered, 41, 50); err != nil {
+		t.Fatalf("owned raw rejected: %v", err)
+	}
+}
+
+func TestBuildDocumentGeometryGateIsServerOnlyAndIgnoresRoomRenders(t *testing.T) {
+	state := proposalTestState()
+	state.Plan, _ = json.Marshal(map[string]any{"images": []any{map[string]any{"artifact_id": "art_" + strings.Repeat("4", 32), "purpose": "room_render", "target_id": "D1P1R1", "page_key": "D1P1"}}})
+	tool := NewBuildDocumentTool(nil)
+	if err := tool.verifyPlanGeometry(context.Background(), state, 41, 50); err != nil {
+		t.Fatalf("disabled gate changed ordinary document: %v", err)
+	}
+	tool.VerifyPlanGeometry = true
+	if err := tool.verifyPlanGeometry(context.Background(), state, 41, 50); err != nil {
+		t.Fatalf("room-only document was forced through color-plan gate: %v", err)
+	}
+}
+
+func TestBuildDocumentDraftRejectsHistoricalUnlockedColorPlanWithoutReplacingDocument(t *testing.T) {
+	source, _ := managedPlanGeometryFixture(t, 175)
+	store := newInternalAssetsFake()
+	ref, err := store.Put(context.Background(), 41, 50, "image/png", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "art_" + strings.Repeat("5", 32)
+	state := proposalTestState()
+	oldDocument := "doc_" + strings.Repeat("e", 32)
+	goal := designGoal{Version: 9, Intent: model.AgentIntentPlan{Workflow: "design_document"}, Document: oldDocument,
+		Items:      []DesignTarget{{ID: "D1P1", Kind: "color_plan", Label: "一层彩平", ArtifactID: id}},
+		PageAssets: map[string]model.AgentInternalObject{"D1P1": ref}}
+	if err := goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	bad := thumbnailTestImage(t, 400, 300, "png")
+	renderer := &proposalRenderFake{pdf: []byte("%PDF")}
+	tool := NewBuildDocumentTool(renderer)
+	tool.AssetRoot, tool.InternalAssets, tool.VerifyPlanGeometry = t.TempDir(), store, true
+	tool.Images = &proposalImageReaderFake{data: map[string][]byte{id: bad}}
+	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+		t.Fatal("unlocked historical plan published")
+		return nil, nil
+	}
+	in := buildDocInv(t, json.RawMessage(`{"title":"住宅","subtitle":null,"date":null}`), &taskStateFake{state: state})
+	in.DraftGoalVersion = goal.Version
+	out, err := tool.Advance(context.Background(), in)
+	if err != nil || out.ErrorCode != "document_unavailable" || !strings.Contains(out.ErrorMessage, "需重绘后再出册") || renderer.calls != 0 {
+		t.Fatalf("historical draft gate: %+v err=%v renders=%d", out, err, renderer.calls)
+	}
+	after, err := loadDesignGoal(state)
+	if err != nil || after.Document != oldDocument {
+		t.Fatalf("old document overwritten: document=%q err=%v", after.Document, err)
 	}
 }
 

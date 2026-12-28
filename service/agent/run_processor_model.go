@@ -31,6 +31,9 @@ func (x *runProcessorExecution) prepare() (bool, error) {
 	}
 	if len(x.state.Tools) == 0 && x.p.tools != nil && x.state.Selection.Supports("function_call") {
 		for _, def := range x.p.tools.Definitions() {
+			if def.Name == "review_space" {
+				continue
+			}
 			x.state.Tools = append(x.state.Tools, RunToolDefinition{Name: def.Name, Description: def.Description, Parameters: append(json.RawMessage(nil), def.Parameters...)})
 		}
 		if _, err := x.toolSchemas(); err != nil {

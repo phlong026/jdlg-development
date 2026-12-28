@@ -22,7 +22,14 @@ func registerConfiguredMaterialPreview(group *gin.RouterGroup, service *agent.Ma
 	if users == nil || users.DB == nil || !service.EnablePreview(os.Getenv("REPORT_PDF_PYTHON"), os.Getenv("AGENT_MATERIAL_PDF_SCRIPT"), os.Getenv("REPORT_PDF_FONT"), os.Getenv("AGENT_MATERIAL_PDF_KEY")) {
 		return
 	}
-	registerAgentPreviewRoute(group, service, limit, func(ctx context.Context, uid int64) bool {
+	registerAgentPreviewRoute(group, service, limit, agentDownloadAuthorized(users))
+}
+
+func agentDownloadAuthorized(users *model.UserModel) func(context.Context, int64) bool {
+	return func(ctx context.Context, uid int64) bool {
+		if users == nil || users.DB == nil {
+			return false
+		}
 		// Match original image download eligibility without creating a profile.
 		profile, err := model.GetUserProfileByUserID(ctx, users.DB, uid)
 		if err != nil || profile == nil || !profile.EnterpriseWechatVerified || !hasValidEnterpriseWechatContact(profile.EnterpriseWechatContact) {
@@ -30,7 +37,7 @@ func registerConfiguredMaterialPreview(group *gin.RouterGroup, service *agent.Ma
 		}
 		var active bool
 		return users.DB.QueryRowContext(ctx, "SELECT COALESCE(status, 'active')='active' FROM users WHERE id=?", uid).Scan(&active) == nil && active
-	})
+	}
 }
 
 func registerAgentPreviewRoute(group *gin.RouterGroup, service materialPreviewAPI, limit *agentStreamLimiter, authorized func(context.Context, int64) bool) {
