@@ -30,8 +30,14 @@ func sourceReadContext(ctx context.Context, r Repository) context.Context {
 	case *memoryQuerySnapshot:
 		return sourceReadContext(ctx, repo.Repository)
 	case *sqlRepo:
-		return context.WithValue(ctx, sourceTransactionKey{}, repo.tx)
+		return WithSourceTransaction(ctx, repo.tx)
 	default:
 		return ctx
 	}
+}
+
+// WithSourceTransaction lets offline reconciliation run the existing workbench
+// access checks in the same transaction as the job and receipt checks.
+func WithSourceTransaction(ctx context.Context, tx *sql.Tx) context.Context {
+	return context.WithValue(ctx, sourceTransactionKey{}, tx)
 }

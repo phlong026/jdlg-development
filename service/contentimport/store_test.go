@@ -153,6 +153,7 @@ func TestDownloadingSnapshotCanBeReclaimedWithoutResolving(t *testing.T) {
 	script := &sqlScript{t: t, steps: []sqlStep{
 		{kind: "exec", contains: "status='uncertain'", affected: 0},
 		{kind: "query", contains: "resolution_json IS NOT NULL", rows: [][]driver.Value{jobValues(job, "hash", payload)}},
+		{kind: "query", contains: "kind='content_import_result' AND record_id=? FOR UPDATE"},
 		{kind: "exec", contains: "SET status=?,lease_token=?", affected: 1},
 	}}
 	store, _ := NewSQLStore(scriptDB(script), "tenant-a")

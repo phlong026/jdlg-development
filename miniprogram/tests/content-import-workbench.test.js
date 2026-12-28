@@ -372,6 +372,75 @@ test('uncertain tasks never retry while safe retry and ready draft actions remai
   assert.deepEqual(runtime.navigations, ['/pages/contentedit/contentedit?id=content-one']);
 });
 
+test('historical import review and both closure outcomes are distinct and never suggest replaying old failures', async () => {
+  const items = [
+    { import_id: 'held', status: 'review', error_code: 'legacy_receipt_review' },
+    { import_id: 'closed', status: 'reconciled' },
+    { import_id: 'deleted', status: 'removed', error_code: 'invalid_draft' },
+  ];
+  const hidden = [];
+  const { page, timers } = harness(baseAPI({
+    listImports: async () => ({ items }),
+    deleteImport: async id => hidden.push(id),
+  }));
+  page.onShow(); await tick(); await tick();
+  const [held, closed, deleted] = page.data.imports;
+  assert.match(held.status_text, /待人工核对/);
+  assert.match(held.error_text, /请勿重复提交/);
+  assert.match(closed.status_text, /已有内容.*已核对/);
+  assert.match(deleted.status_text, /原内容已删除.*已核对/);
+  assert.equal(closed.error_text, '');
+  assert.equal(deleted.error_text, '');
+  assert.equal(timers.some(timer => !timer.cleared), false);
+  await page.deleteImportRecord('closed');
+  assert.deepEqual(hidden, ['closed']);
+  assert.deepEqual(Array.from(page.data.imports, item => item.import_id), ['held', 'deleted']);
+});
+
+test('historical import outcomes reject stale retry, editor and reimport actions even with contradictory metadata', async () => {
+  const retries = [];
+  const { page, navigations } = harness(baseAPI({
+    retryImport: async id => { retries.push(id); return { import_id: id, status: 'queued' }; },
+  }));
+  page.onShow(); await tick(); await tick();
+  for (const status of ['review', 'reconciled', 'removed']) {
+    const event = { currentTarget: { dataset: { id: 'old' } } };
+    page.setData({ imports: [{ import_id: 'old', status, owner_id: 'owner-a', source_url: 'https://v.douyin.com/old',
+      error_code: 'media_source_expired', can_retry: true, content_id: 'stale' }] });
+    page.openImport(event);
+    page.manualImport(event);
+    page.prepareReimport(event);
+    await page.retryImport(event);
+    assert.equal(page.data.importURL, '');
+  }
+  assert.deepEqual(navigations, []);
+  assert.deepEqual(retries, []);
+});
+
+test('refresh cancels the last download timer once an import enters review without stranding other pending tasks', async () => {
+  let items = [{ import_id: 'a', status: 'downloading' }];
+  const { page, timers } = harness(baseAPI({ listImports: async () => ({ items }) }));
+  page.onShow(); await tick(); await tick();
+  assert.ok(timers.some(timer => !timer.cleared));
+  items = [{ import_id: 'a', status: 'review' }, { import_id: 'b', status: 'queued' }];
+  await page.refreshImportList();
+  assert.ok(timers.some(timer => !timer.cleared));
+  items = [{ import_id: 'a', status: 'review' }, { import_id: 'b', status: 'reconciled' }];
+  await page.refreshImportList();
+  assert.equal(timers.some(timer => !timer.cleared), false);
+});
+
+test('a delayed manual editor choice cannot reopen an import that closed during selection', async () => {
+  let choose;
+  const { page, navigations } = harness(baseAPI(), { wx: { showActionSheet: options => { choose = options.success; } } });
+  page.onShow(); await tick(); await tick();
+  page.setData({ imports: [{ import_id: 'old', status: 'failed', platform: 'xiaohongshu' }] });
+  page.manualImport({ currentTarget: { dataset: { id: 'old' } } });
+  page.setData({ imports: [{ import_id: 'old', status: 'removed', platform: 'xiaohongshu' }] });
+  choose({ tapIndex: 0 });
+  assert.deepEqual(navigations, []);
+});
+
 test('disabled import capability leaves normal content workbench usable and explains the gate', async () => {
   let listCalls = 0;
   const runtime = harness(baseAPI({

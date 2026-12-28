@@ -1273,6 +1273,23 @@ for (const field of ['tagsText', 'pinned']) {
   });
 }
 
+test('a saved manual import URL cannot open an isolated or reconciled job in the editor', async () => {
+  for (const status of ['review', 'reconciled', 'removed']) {
+    let mediaCalls = 0;
+    const page = pageHarness('contentedit', {
+      workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
+      getImport: async () => ({ status, owner_id: 'owner-a', source_url: 'https://mp.weixin.qq.com/s/example' }),
+      listWorkbenchMedia: async () => { mediaCalls++; return { items: [] }; },
+    });
+    page.onLoad({ kind: 'article', import_id: 'old' });
+    page._token = 'session-token'; page._epoch = 1;
+    await page.load(1);
+    assert.equal(mediaCalls, 0);
+    assert.equal(page.data.denied, true);
+    assert.match(page.data.error, /导入任务已更新/);
+  }
+});
+
 test('manual import confirms its explicit rights outside settings before saving the same owner and source', async () => {
   const source = 'https://mp.weixin.qq.com/s/example';
   for (const [tapIndex, rights] of [[0, 'own'], [1, 'authorized']]) {
