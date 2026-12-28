@@ -10,8 +10,28 @@ import (
 
 const importResultKind = "content_import_result"
 
-func importedDraftResultKey(actor int64, importID string) string {
+// ImportedDraftResultKey identifies the actor-scoped receipt within one tenant.
+func ImportedDraftResultKey(actor int64, importID string) string {
 	return hash("content-import:" + strconv.FormatInt(actor, 10) + ":" + importID)
+}
+
+// ImportedDraftSignature reconstructs the original receipt without reading or
+// rewriting a potentially edited content record.
+func (s *Service) ImportedDraftSignature(scope Scope, in Draft, provenance map[string]string) (string, error) {
+	_, signature, err := s.importedDraftInput(scope, in, provenance)
+	return signature, err
+}
+
+func (s *Service) importedDraftInput(scope Scope, in Draft, provenance map[string]string) (Draft, string, error) {
+	in.ContentOrigin = ContentOriginWorkbench
+	// Only the verified import path may save a complete social draft while the
+	// source provides no title. Editors can open it and supply their own title.
+	allowUntitledImport := provenance["platform"] == "douyin" && in.BodyFormat == "article_v2"
+	normalized, err := s.validateDraftFields(scope, in, allowUntitledImport)
+	if err != nil {
+		return Draft{}, "", err
+	}
+	return normalized, hash(string(marshal(normalized)) + ":" + string(marshal(provenance))), nil
 }
 
 // SaveImportedDraft makes task completion replayable after a worker restart.
@@ -21,16 +41,11 @@ func (s *Service) SaveImportedDraft(ctx context.Context, scope Scope, importID s
 	if !validID(importID) {
 		return out, fail(400, "导入任务标识无效")
 	}
-	in.ContentOrigin = ContentOriginWorkbench
-	// Only the verified import path may save a complete social draft while the
-	// source provides no title. Editors can open it and supply their own title.
-	allowUntitledImport := provenance["platform"] == "douyin" && in.BodyFormat == "article_v2"
-	normalized, err := s.validateDraftFields(scope, in, allowUntitledImport)
+	normalized, signature, err := s.importedDraftInput(scope, in, provenance)
 	if err != nil {
 		return out, err
 	}
-	key := importedDraftResultKey(scope.Actor, importID)
-	signature := hash(string(marshal(normalized)) + ":" + string(marshal(provenance)))
+	key := ImportedDraftResultKey(scope.Actor, importID)
 	err = s.transaction(ctx, func(r Repository) error {
 		old, e := decode[map[string]string](r, importResultKind, key)
 		if e == nil {
@@ -94,7 +109,7 @@ func (s *Service) ImportedDraftTitles(ctx context.Context, scope Scope, refs []I
 		if !validID(ref.ImportID) || !validID(ref.ContentID) || !scope.Allows(ref.Owner) {
 			continue
 		}
-		key := importedDraftResultKey(scope.Actor, ref.ImportID)
+		key := ImportedDraftResultKey(scope.Actor, ref.ImportID)
 		keys = append(keys, key)
 		byKey[key] = ref
 	}

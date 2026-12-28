@@ -29,3 +29,38 @@ func TestImportedDraftIdempotencyDoesNotDuplicateOrOverwrite(t *testing.T) {
 		t.Fatal("auto-published", first)
 	}
 }
+
+func TestLegacyImportInputMatchesOriginalReceipt(t *testing.T) {
+	s, scope := fixture(t)
+	in := Draft{Title: "原始导入", Body: "正文", Rights: "own", Owner: "owner-a"}
+	p := map[string]string{"platform": "wechat_article", "source_id": "article"}
+	const task = "import-receipt-001"
+	if _, err := s.SaveImportedDraft(context.Background(), scope, task, in, p); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := s.transaction(context.Background(), func(r Repository) error {
+		m, err := decode[map[string]string](r, importResultKind, ImportedDraftResultKey(scope.Actor, task))
+		got = m["signature"]
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sign := func() (string, error) { return s.ImportedDraftSignature(scope, in, p) }
+	if digest, err := sign(); err != nil || digest == "" || digest != got {
+		t.Fatal("receipt signature not reproduced", err)
+	}
+	p["source_id"] = "other"
+	if digest, err := sign(); err != nil || digest == got {
+		t.Fatal("provenance was ignored")
+	}
+	p["source_id"] = "article"
+	in.Title = "编辑后的标题"
+	if digest, err := sign(); err != nil || digest == got {
+		t.Fatal("edited draft matched original signature")
+	}
+	scope.Manage = false
+	if _, err := sign(); err == nil {
+		t.Fatal("missing manage permission")
+	}
+}
