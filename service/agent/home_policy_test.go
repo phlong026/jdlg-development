@@ -5,6 +5,7 @@ import (
 	"errors"
 	"service/model"
 	"testing"
+	"time"
 )
 
 func TestAgentHomePolicyUsesConfiguredPairOnly(t *testing.T) {
@@ -147,9 +148,31 @@ func TestAgentHomePolicyCatalogRoundTripPreservesInheritedLevels(t *testing.T) {
 }
 
 func TestAgentHomePolicyMySQLReadModifyWrite(t *testing.T) {
-	f := newAcceptanceFixture(t)
-	s := f.catalog
-	ctx := f.ctx
+	// This test exercises real catalog persistence, not drawing. Use its
+	// own schema without acquiring the process-wide acceptance request pool.
+	db := runProcessorMySQLDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	t.Cleanup(cancel)
+	if err := model.NewAIAPIConfigModel(db, nil).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	providers := model.NewAgentProviderModel(db)
+	provider := &model.AIAPIConfig{TaskType: "ai_agent", ProviderCode: "acceptance", ProviderName: "Acceptance", ProtocolType: "openai_responses", IsActive: true,
+		APIEndpoint: "https://model.acceptance.example.test/v1/responses", Method: "POST", APIKey: "env:AGENT_PROVIDER_KEY_ACCEPTANCE", APIKeyLocation: "header_bearer", APIKeyName: "Authorization", Headers: "{}"}
+	if err := providers.Save(ctx, provider); err != nil {
+		t.Fatal(err)
+	}
+	models := model.NewAgentCatalogModel(db)
+	entry := &model.AgentModelCatalog{ModelCode: "acceptance_design", DisplayName: "验收设计模型", ProviderCode: provider.ProviderCode, APIConfigID: &provider.ID, ModelID: "acceptance-private-model",
+		CapabilityJSON: `["text","image_input","pdf_input","function_call"]`, Currency: "USD", IsEnabled: true, IsDefault: true,
+		InputPricePerMillion: 1000000, CachedInputPricePerMillion: 200000, OutputPricePerMillion: 4000000}
+	if err := models.Save(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	s := NewCatalogService(models, providers)
+	s.lookup = func(name string) (string, bool) {
+		return "acceptance-model-credential", name == "AGENT_PROVIDER_KEY_ACCEPTANCE"
+	}
 	rows, err := s.Catalog(ctx)
 	if err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)

@@ -61,3 +61,10 @@ PR #129 新增了房间原图约束提取、空间校验及方案册恢复。三
 - 新基线隔离 MySQL 8.4.13（无生产业务数据）：第一轮 10 个顶层目标 9 过、1 超时。通过项包含实际迁移、4 项目录 DAL、文本 worker 生命周期与在途恢复；首页目录读改写在 fixture 报 `context deadline exceeded`。第二轮原测试（不改超时阈值）读改写通过（36.31s），但上轮通过的生命周期和在途恢复报错/超时，不能把多轮的单项通过合成“一轮全绿”。
 - #129 的追加真实库回归：旧节点草稿接续通过（3.92s）；跨节点整册在断点恢复、五页 ready 后等待最终合并，报 `merge not started`（61.65s）。当前未改该页面册渲染/合并代码，不能仅据此断言是环境影响；实际与未改主线的同环境对照、最终结果应见 PR 记录，不在此记为通过。未减少检查、延长断言时限或改生产配置。
 - 交付门槛：开独立 PR 跑正式 CI，保持未合并、未部署。实际小程序设备、管理端真实浏览器及供应商额度/能力另行验收。任何批次中的单项通过或源码评审均不能代替 CI、真实用户体验和正式上线。
+
+### PR #131 后续验证
+- 原冻结候选 I2 d212ee5e 与未改主线 c35a5544 的跨节点方案册**匹配条件单用例**均通过。MySQL 8.4.13、同 flush=2、Go 1.27.5、GOMAXPROCS=1、GOMEMLIMIT=530MiB、`go test -p 1 -count=1 -v ./agent -run '^TestPageBookMySQLCrossNodeRecovery$'`；基线 40.50s、候选 37.81s。不能以单样本认定性能提升或原套件超时根因。
+- 首次正式 CI：Agent quality ([52287024807](https://github.com/phlong026/jdlg-development/actions/runs/52287024807)) 迁移检查通过；目录测试误用全局绘图工作池，合并套件失败 `acceptance requires an isolated request pool`；第 6 步后的整册验收未执行。测试目标只是目录读改写，改为真实隔离 SQL 目录夹具，保持全部原断言、真实 DB 和超时，不改生产工作池。
+- Share tracking quality ([52287024920](https://github.com/phlong026/jdlg-development/actions/runs/52287024920)) 小程序 TypeScript 和业务回归通过；确定性 source/build 检查报 `Source/build mismatch: pages/index/index.scss`。用项目锁定编译器生成发布产物并通过精确一致性检查后再提交，不编辑检测器或屏蔽问题。
+- CI 修复候选本地验收：实际 MySQL 中同一个标准 Go 进程依次执行原 `TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery`（含 6 个子用例，40.79s）与新增 `TestAgentHomePolicyMySQLReadModifyWrite`（2.98s），均通过；总包 43.852s。初次临时数据库启动过慢，未进入测试；复跑只延长隔离 DB readiness 等待，不更改测试时限。完整 race 交由 GitHub CI，不声称本轮本地执行。
+- 小程序使用锁定 dart-sass 1.97.2 重新生成，只去掉首页 WXSS 多余一个空行，源码、视觉与业务不变。原 `npm run check:tracking` 真红后通过，`npm run check:tracking-routes` 通过（86 路由），首页相关自动化 86/86。

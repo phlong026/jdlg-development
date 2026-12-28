@@ -1571,7 +1571,6 @@ page {
   width: 80rpx;
 }
 
-
 .assistant-mic-button {
   width: 76rpx;
   flex-direction: column;
