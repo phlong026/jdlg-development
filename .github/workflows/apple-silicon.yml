@@ -1,0 +1,61 @@
+name: Apple Silicon resources
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/apple-silicon.yml'
+      - 'service/go.*'
+      - 'service/component/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/apple-silicon.yml'
+      - 'service/go.*'
+      - 'service/component/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native macOS CPU and pool checks
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: service
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27.2'
+          cache: false
+      - name: Require native CGO and the M5-compatible probe
+        run: |
+          set -euo pipefail
+          test "$(go env GOOS)" = darwin
+          test "$(go env GOARCH)" = arm64
+          test "$(go env CGO_ENABLED)" = 1
+          # Hosted hardware may be older than M5 Pro. Guard the selected
+          # module too, so a downgrade cannot pass on older hardware alone.
+          go list -mod=readonly -m -json github.com/shoenig/go-m1cpu | python3 -c '
+          import json, sys
+          mod = json.load(sys.stdin)
+          version = mod["Version"].removeprefix("v").split(".")
+          if "Replace" in mod or len(version) != 3 or not all(part.isdecimal() for part in version) or tuple(map(int, version)) < (0, 2, 4):
+              sys.exit("require a released go-m1cpu >= v0.2.4")
+          '
+      - name: Exercise the actual CPU, memory and pool path
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          go test -mod=readonly -race -count=3 -v ./component -run '^TestAppleSiliconNativeResources$' | tee "$log"
+          test "$(grep -c '^--- PASS: TestAppleSiliconNativeResources ' "$log")" = 3
+          if grep -q -- '--- SKIP:' "$log"; then exit 1; fi
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
