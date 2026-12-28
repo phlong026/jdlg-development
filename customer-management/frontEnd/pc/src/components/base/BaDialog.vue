@@ -9,7 +9,10 @@
   </template>
 </BaDialog> -->
 <script setup lang="ts">
-import { reactive, ref, useAttrs, toRef } from 'vue'
+import { reactive, ref } from 'vue'
+import type { FormInstance } from 'element-plus'
+import type { SaveForm } from '@/components/dialog'
+import type { Params } from '@/utils/http'
 defineProps({
   idKey: { type: String, default: 'id' },
   dynamicTitle: { type: String, default: '' },
@@ -25,8 +28,8 @@ const refData = reactive({
   visible,
   loading,
 })
-const form = ref({})
-const formRef = ref()
+const form = ref<Params>({})
+const formRef = ref<FormInstance>()
 watch(
   () => visible.value,
   (val) => {
@@ -34,7 +37,7 @@ watch(
   },
 )
 
-function action(data = {}, callback: () => {}) {
+function action(data: Params = {}, callback?: () => void) {
   visible.value = true
   form.value = JSON.parse(JSON.stringify(data))
   callback?.()
@@ -42,20 +45,22 @@ function action(data = {}, callback: () => {}) {
 
 const slots = useSlots()
 async function submit() {
-  slots.form && (await formRef.value.validate())
+  if (slots.form && !(await formRef.value?.validate())) return
   loading.value = true
   $emit('confirm', { form, visible, loading, confirm })
 }
-function confirm(add, callback, update, idKey = 'id') {
+async function confirm(add: SaveForm, callback?: () => void, update?: SaveForm, idKey = 'id') {
   loading.value = true
-  ;(form.value[idKey] ? update || add : add)(form.value)
-    .then(() => {
-      callback?.()
-      // $app.config.globalProperties.msgSuccess()
-      $sdk.msgSuccess()
-      visible.value = false
-    })
-    .finally(() => (loading.value = false))
+  try {
+    const save = form.value[idKey] ? update || add : add
+    const result = await save(form.value)
+    if (result?.code !== 200) throw new Error(result?.msg || '未收到保存成功的确认')
+    callback?.()
+    $sdk.msgSuccess()
+    visible.value = false
+  } finally {
+    loading.value = false
+  }
 }
 
 defineExpose({
@@ -64,6 +69,7 @@ defineExpose({
   action,
   confirm,
   formRef,
+  open() { visible.value = true },
 })
 </script>
 

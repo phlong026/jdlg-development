@@ -1,14 +1,14 @@
 <template>
   <div v-if="!item.meta?.hidden">
-    <app-link v-if="isLeafMeu(item)" :to="resolvePath(onlyOneChild.path, onlyOneChild.query)">
-      <el-menu-item style="justify-content: center" v-if="onlyOneChild.meta" :index="resolvePath(onlyOneChild.path)">
-        <div class="menu-title" :style="{ padding: `0px ${15 * level}px` }">{{ onlyOneChild.meta.title }}</div>
+    <app-link v-if="isLeafMeu(item)" :to="resolvePath('', item.query)">
+      <el-menu-item style="justify-content: center" v-if="item.meta" :index="resolvePath('')">
+        <div class="menu-title" :style="{ padding: `0px ${15 * Number(level)}px` }">{{ item.meta.title }}</div>
       </el-menu-item>
     </app-link>
 
     <el-sub-menu v-else :index="resolvePath(item.path)">
       <template #title>
-        <div class="menu-title" :style="{ padding: `0px ${15 * level}px` }" v-if="item.meta">
+        <div class="menu-title" :style="{ padding: `0px ${15 * Number(level)}px` }" v-if="item.meta">
           {{ item.meta.title }}
         </div>
       </template>
@@ -16,29 +16,40 @@
         v-for="child in item.children"
         :key="child.path"
         :is-nest="true"
-        :level="~~level + 1"
+        :level="~~Number(level) + 1"
         :item="child"
-        :base-path="resolvePath(child.path)"
+        :base-path="menuPath(child.path)"
         class="nest-menu" />
     </el-sub-menu>
   </div>
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+import type { RouteMeta, LocationQueryRaw } from 'vue-router'
 import path from 'path-browserify'
 import { isExternal } from '@/utils/validate'
 // import Item from './Item'
-import AppLink from './Link'
+import AppLink from './Link.vue'
 // import FixiOSBug from './FixiOSBug'
 
-export default {
+type SidebarEntry = {
+  path: string
+  query?: string
+  meta?: RouteMeta
+  children?: SidebarEntry[]
+  alwaysShow?: boolean
+  noShowingChildren?: boolean
+}
+
+export default defineComponent({
   name: 'SidebarItem',
   components: { AppLink },
   // mixins: [FixiOSBug],
   props: {
     // route object
     item: {
-      type: Object,
+      type: Object as PropType<SidebarEntry>,
       required: true,
     },
     level: {
@@ -54,50 +65,20 @@ export default {
       default: '',
     },
   },
-  data() {
-    this.onlyOneChild = null
-    return {}
-  },
   methods: {
-    hasOneShowingChild(children, parent) {
-      // 菜单叶子，无子路由的
-      if (!children) {
-        this.onlyOneChild = { ...parent, path: '' }
-        return true
-      }
-
-      const showingChildren = children.filter((item) => {
-        if (item.meta?.hidden) {
-          return false
-        } else {
-          // Temp set(will be used if only has one showing child)
-          this.onlyOneChild = item
-          return true
-        }
-      })
-
-      // When there is only one child router, the child router is displayed by default
-      // if (showingChildren.length === 1) {
-      //   return true
-      // }
-
-      // 菜单目录，无子路由的 ；或者有子路由的，且子路由全部不显示的，显示父级
-      if (showingChildren.length === 0) {
-        this.onlyOneChild = { ...parent, path: '', noShowingChildren: true }
-        return true
-      }
-
-      return false
+    isLeafMeu(item: SidebarEntry) {
+      // 有可见子项时保留父级子菜单。全部隐藏则直接链接到父级。
+      const leaf = item.children
+        ? !item.children.some(child => !child.meta?.hidden)
+        : !item.alwaysShow || item.noShowingChildren
+      if (!leaf) this.$emit('openeds', this.resolvePath(item.path))
+      return leaf
     },
-    isLeafMeu(item) {
-      let bol =
-        this.hasOneShowingChild(item.children, item) && (!item.alwaysShow || this.onlyOneChild.noShowingChildren)
-      if (!bol) {
-        this.$emit('openeds', this.resolvePath(item.path))
-      }
-      return bol
+    menuPath(routePath: string) {
+      const resolved = this.resolvePath(routePath)
+      return typeof resolved === 'string' ? resolved : resolved.path
     },
-    resolvePath(routePath, routeQuery) {
+    resolvePath(routePath: string, routeQuery?: string) {
       if (isExternal(routePath)) {
         return routePath
       }
@@ -108,11 +89,11 @@ export default {
         return routePath
       }
       if (routeQuery) {
-        let query = JSON.parse(routeQuery)
+        const query: LocationQueryRaw = JSON.parse(routeQuery)
         return { path: path.resolve(this.basePath, routePath), query: query }
       }
       return path.resolve(this.basePath, routePath)
     },
   },
-}
+})
 </script>

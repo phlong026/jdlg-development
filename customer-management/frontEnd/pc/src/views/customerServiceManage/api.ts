@@ -1,5 +1,7 @@
+import type { ChartData, ComplaintTotals } from '../statistics'
+import type { Id, Ids, Params } from '@/utils/http'
 import request from '@/utils/request'
-const { get, post, put, delt: _del } = request
+const { get, post, delt: _del } = request
 
 const service = '/kf'
 
@@ -7,12 +9,12 @@ const service = '/kf'
  * @param {*} params
 kfName,string,false,,,知识库名称
  */
-export const getList = (data) => get(`${service}/findAll`, data)
+export const getList = (data?: Params) => get<{kfName:string}[]>(`${service}/findAll`, data)
 
 /** 删除
  * @param {*} ids
  */
-export const del = (ids) => _del(`${service}/${ids}`)
+export const del = (ids: Ids) => _del(`${service}/${ids}`)
 
 /** 启用或者停用
 {
@@ -24,10 +26,11 @@ export const del = (ids) => _del(`${service}/${ids}`)
 }
  * @returns
  */
-export const save = (data) => post(`${service}/saveOrUpdateKf`, data)
+export const save = (data: Params) => post(`${service}/saveOrUpdateKf`, data)
 
 // 建群统计-头部tab
-export const getStatistic = (svipGroupId) => get(`${service}/countTotalTab`, { svipGroupId })
+export const getStatistic = (svipGroupId?: Id, filters: Params = {}) =>
+  get<Partial<ComplaintTotals>>(`${service}/countTotalTab`, { ...filters, svipGroupId })
 
 // 建群统计-折线图
-export const getDataTrend = (data) => get(`${service}/countTrend`, data)
+export const getDataTrend = (data: Params) => get<ChartData>(`${service}/countTrend`, data)

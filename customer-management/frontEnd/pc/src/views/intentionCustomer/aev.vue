@@ -18,56 +18,11 @@
 	</div>
 </template>
 
-<script>
-import * as api from './api'
-import { dictMsgType } from '@/utils/index'
+<script lang="ts">
+import { saveOrUpdateMsgRule } from './api'
+import { createRuleDialog } from '../conversationDialogs'
 
-let { saveOrUpdateMsgRule} = {}
-
-export default {
-	props: { data: {}, },
-	data() {
-		let _ = ({ saveOrUpdateMsgRule } = api)
-		return {
-			rules: {
-				ruleContent: [{ required: true, message: '请输入规则内容', trigger: 'blur' }],
-			},
-			
-			form: {
-				ruleType: 3,
-				id:null,
-				ruleContent: ''
-			}
-		}
-	},
-	created() {
-	
-		if (this.data != null){
-
-			console.log(this.data.id)
-			console.log(this.data.ruleContent)
-			this.form.ruleContent=this.data.ruleContent
-			this.form.id=this.data.id
-		}
-		
-	},
-
-	methods: {
-
-
-		async submit() {
-			let valid = await this.$refs.form.validate()
-			if (!valid) return
-			let form = JSON.parse(JSON.stringify(this.form))
-			saveOrUpdateMsgRule(form).then(({ data }) => {
-					this.msgSuccess('操作成功')
-				})
-				.finally(() => {
-					this.$store.loading = false
-				})
-		},
-	},
-}
+export default createRuleDialog(3, saveOrUpdateMsgRule)
 </script>
 
 <style lang="scss" scoped></style>

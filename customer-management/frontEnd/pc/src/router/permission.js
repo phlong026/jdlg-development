@@ -7,6 +7,7 @@ NProgress.configure({ showSpinner: true })
 const whiteList = ['/bind', '/test', '/404', '/401'] // 不管有没有token都可直接进入的页面路径
 const noLoginList = ['/authRedirect', '/login', '/register'] // 没有token才能进入的页面
 
+/** @param {import('vue-router').Router} router */
 export default function permission(router) {
   router.beforeEach((to, from, next) => {
     NProgress.start()
@@ -31,6 +32,7 @@ export default function permission(router) {
 
   router.afterEach(() => {
     NProgress.done()
-    document.getElementById('loader-wrapper').className = 'loaded'
+    const loader = document.getElementById('loader-wrapper')
+    if (loader) loader.className = 'loaded'
   })
 }

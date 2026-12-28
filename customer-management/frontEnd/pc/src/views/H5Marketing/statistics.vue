@@ -30,15 +30,16 @@
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
+import { statisticId, type Card } from '../statistics'
 import * as api from './api'
-const $route = useRoute()
+
 
 let query = {
-  h5MarketId: $route.query.id,
+  h5MarketId: statisticId(),
 }
 
-let cardData = ref([])
+const cardData = ref<Card[]>([])
 ;(function () {
   api.getStatistic(query).then(({ data }) => {
     cardData.value = [
@@ -66,10 +67,10 @@ let cardData = ref([])
   })
 })()
 
-function dealDataTrend(data, series, xData) {
+function dealDataTrend(data: api.H5Trend[], series: number[][], xData: string[]) {
   xData.length = 0
   series.length = 0
-  let _data = [[], []]
+  const _data: [number[], number[]] = [[], []]
   data.forEach((element) => {
     xData.push(element.date)
     _data[0].push(element.tdViewTotalNumber)

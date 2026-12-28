@@ -2,60 +2,49 @@
 import { getList, getDetail, save } from './api'
 import SelectCustomer from '@/views/customer/SelectCustomer.vue'
 
-// const props = defineProps({
-//   type: { type: String, default: location.href.includes('customer') ? 'single' : 'group' },
-// })
+import type { Id, Params } from '@/utils/http'
+import type { Dialog, DialogSubmit, GroupRow, Selection, TableActions } from '@/components/dialog'
+import type { Customer } from '@/views/customer/api'
+import { validateAttachments, type Editors, type Attachment } from '@/components/attachments'
 
 const sendType = { '1': '立即发送', '2': '定时发送' }
-let type = ref(location.href.includes('customer') ? 'single' : 'group')
+const type = ref(location.href.includes('customer') ? 'single' : 'group')
 
-// const form = ref({})
-const addAttachmentRef = ref({})
-const rctRef = ref()
+type GroupMessage = Params & { annexLists?: Attachment[] }
+const addAttachmentRef = ref<{ contentFormRef: Editors }>()
+const rctRef = ref<TableActions>()
+const dialogRef = ref<Dialog>()
+const SelectGroupRef = ref<{ dialogRef?: Dialog }>()
+const SelectCustomerRef = ref<InstanceType<typeof SelectCustomer>>()
+const isDetail = computed(() => !!dialogRef.value?.form.id)
 
-async function submit({ form, visible, loading }) {
-  form = JSON.parse(JSON.stringify(form.value))
-  form.chatType = type.value
-  form.periodAnnexLists = []
-  let tasks = form.annexLists?.map(async (e, i) => {
-    let contentForm = await addAttachmentRef.value.contentFormRef[i].submit()
-    if (contentForm) {
-      e[e.msgtype] = Object.assign(e[e.msgtype] || {}, contentForm)
-      return true
-    } else {
-      return false
+async function submit({ form, visible, loading }: DialogSubmit<GroupMessage>) {
+  try {
+    const data: GroupMessage = JSON.parse(JSON.stringify(form.value))
+    data.chatType = type.value
+    data.periodAnnexLists = []
+    if (!(await validateAttachments(data.annexLists, addAttachmentRef.value?.contentFormRef))) {
+      return $sdk.msgError('请检查群发附件')
     }
-  })
-  let validate1 = tasks ? await Promise.all(tasks) : true
-  save(form)
-    .then((res) => {
-      $sdk.msgSuccess()
-      rctRef.value.getList()
-    })
-    .finally((err) => {
-      visible.value = false
-      loading.value = false
-    })
+    const result = await save(data)
+    if (result.code !== 200) return
+    $sdk.msgSuccess()
+    rctRef.value?.getList()
+    visible.value = false
+  } finally {
+    loading.value = false
+  }
 }
 
-const dialogRef = ref()
-const isDetail = computed(() => {
-  return dialogRef.value?.form?.id
-})
-function goDetail(row) {
+function goDetail(row: { id: Id }) {
   getDetail(row.id).then(({ data }) => {
     data.sendType = data.sendType?.toString()
-    row = data
-    dialogRef.value.action(row)
+    dialogRef.value?.action(data)
   })
-  return
-  $router.push({
-    name: 'massMarketingDetail',
-    query: {
-      id: row.id,
-      type: props.type,
-    },
-  })
+}
+
+function disabledDate(time: Date) {
+  return time.getTime() < Date.now()
 }
 </script>
 
@@ -74,7 +63,7 @@ function goDetail(row) {
       </template>
 
       <template #operation="{ selectedIds }">
-        <el-button type="primary" @click="$refs.dialogRef.action()">新建任务</el-button>
+        <el-button type="primary" @click="dialogRef?.action()">新建任务</el-button>
 
         <BaDialog
           ref="dialogRef"
@@ -116,7 +105,7 @@ function goDetail(row) {
                     class="mr10"
                     v-if="!isDetail"
                     type="primary"
-                    @click="$refs.SelectGroupRef.dialogRef.visible = true">
+                    @click="SelectGroupRef?.dialogRef?.open()">
                     选择客群
                   </el-button>
                   <TagEllipsis
@@ -127,7 +116,7 @@ function goDetail(row) {
                   <SelectGroup
                     ref="SelectGroupRef"
                     @confirm="
-                      ({ visible, loading, selected }) => (
+                      ({ visible, loading, selected }: Selection<GroupRow>) => (
                         (form.groupMsgSubList = selected.map((e) => ({
                           acceptId: e.chatId,
                           acceptName: e.chatName,
@@ -154,7 +143,7 @@ function goDetail(row) {
                     class="mr10"
                     v-if="!isDetail"
                     type="primary"
-                    @click="$refs.SelectCustomerRef.dialogRef.visible = true">
+                    @click="SelectCustomerRef?.dialogRef?.open()">
                     选择客户
                   </el-button>
 
@@ -166,7 +155,7 @@ function goDetail(row) {
                   <SelectCustomer
                     ref="SelectCustomerRef"
                     @confirm="
-                      ({ visible, loading, selected }) => (
+                      ({ visible, loading, selected }: Selection<Customer>) => (
                         (form.groupMsgSubList = selected.map((e) => ({
                           acceptId: e.externalUserid,
                           acceptName: e.customerName,
@@ -183,7 +172,7 @@ function goDetail(row) {
 
             <el-form-item label="发送类型" prop="sendType">
               <el-radio-group v-model="form.sendType">
-                <el-radio :label="index" v-for="(item, index) in sendType" :disabled="index == 2" :key="index">
+                <el-radio :label="index" v-for="(item, index) in sendType" :disabled="index === '2'" :key="index">
                   {{ item }}
                 </el-radio>
                 <!-- <el-radio :label="1" disabled>定时发送</el-radio> -->
@@ -195,11 +184,7 @@ function goDetail(row) {
                   v-model="form.complainTime"
                   type="datetime"
                   placeholder="选择日期时间"
-                  :picker-options="{
-                    disabledDate(time) {
-                      return time.getTime() < Date.now()
-                    },
-                  }"
+                  :picker-options="{ disabledDate }"
                   :default-time="['00:00:00', '23:59:59']"
                   format="yyyy-MM-dd HH:mm:ss"
                   value-format="yyyy-MM-dd HH:mm:ss"
@@ -218,7 +203,7 @@ function goDetail(row) {
                 :autofocus="false" />
             </el-form-item>
             <el-form-item label="群发附件" prop="">
-              <addAttachment ref="addAttachmentRef" :isDetail="isDetail" :form="form" @remove="remove" />
+              <addAttachment ref="addAttachmentRef" :isDetail="isDetail" :form="form" />
             </el-form-item>
           </template>
         </BaDialog>
@@ -236,7 +221,7 @@ function goDetail(row) {
         <el-table-column prop="updateTime" label="最近更新时间"></el-table-column>
         <el-table-column label="操作" width="280" fixed="right">
           <template #default="{ row }">
-            <TableOperateBtn type="" @click="goDetail(row)">详情</TableOperateBtn>
+            <TableOperateBtn is-text @click="goDetail(row)">详情</TableOperateBtn>
             <!-- <TableOperateBtn type="" @click="$refs.rct.goRoute('detail', row.id)">统计</TableOperateBtn> -->
             <!-- <TableOperateBtn type="" @click="$refs.dialogRefDetail.action(row)">统计</TableOperateBtn> -->
           </template>

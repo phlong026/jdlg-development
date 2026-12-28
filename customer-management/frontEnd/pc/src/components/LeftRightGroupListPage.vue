@@ -1,7 +1,13 @@
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
 import * as api from '@/api/category'
+import type { FormInstance } from 'element-plus'
+import type { Id } from '@/utils/http'
 
-export default {
+type CategoryForm = { id?: Id; mediaType: string; name: string }
+
+
+export default defineComponent({
   props: {
     // 0:图片；4:文本；7：热词分类；9：图文；13：组合话术
     type: {
@@ -24,12 +30,12 @@ export default {
   },
   data() {
     return {
-      groupList: [],
+      groupList: [] as api.Category[],
       groupVisible: false,
       groupForm: {
         mediaType: this.type,
         name: '',
-      },
+      } as CategoryForm,
       groupRules: {
         name: [
           {
@@ -48,7 +54,7 @@ export default {
       delObj: { updateOrDel: 1, moduleType: +this.moduleType, ids: [] },
 
       loading: true, // 遮罩层
-      activeId: 0,
+      activeId: 0 as Id | undefined,
     }
   },
   watch: {},
@@ -66,13 +72,14 @@ export default {
       }
       this.groupVisible = true
     },
-    switchGroup(index, data) {
+    switchGroup(index: number, data: api.Category) {
       this.activeId = data.id
       this.$emit('currentChange', data)
     },
     // 新增分组
     onAddOrUpdateGroup() {
-      this.$refs.groupForm.validate((validate) => {
+      const form = this.$refs.groupForm as FormInstance
+      form.validate((validate) => {
         if (this.groupForm.id) {
           let obj = {
             id: this.groupForm.id,
@@ -88,18 +95,18 @@ export default {
               name: '',
               mediaType: this.type,
             }
-            this.$refs.groupForm.clearValidate()
+            form.clearValidate()
             // this.getCodeCategoryListFn()
             this.getTree()
           })
         }
       })
     },
-    editGroup(group) {
+    editGroup(group: api.Category) {
       this.groupForm = JSON.parse(JSON.stringify(group))
       this.groupVisible = true
     },
-    removeGroup(id) {
+    removeGroup(id: Id) {
       this.$confirm('是否确认删除当前分组？删除后该分组下内容将移动到默认分组中，该操作不可撤销，请谨慎操作。')
         .then(() => {
           api.del(id).then((res) => {
@@ -114,21 +121,21 @@ export default {
         .catch(() => {})
     },
     // 获取类目树
-    getTree(refresh) {
-      api.getList(this.type).then(({ data }) => {
+    getTree(refresh = false) {
+      return api.getList(this.type).then(({ data }) => {
         // 删除每一项的children属性
         data.forEach((item) => {
           item.children = null
         })
         this.groupList = data
         if (refresh) {
-          this.activeId = data[0].id
-          this.$emit('currentChange', data[0])
+          this.activeId = data[0]?.id
+          if (data.length) this.$emit('currentChange', data[0])
         }
       })
     },
   },
-}
+})
 </script>
 
 <template>

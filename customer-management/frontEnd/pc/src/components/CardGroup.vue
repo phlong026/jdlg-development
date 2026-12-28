@@ -1,12 +1,13 @@
-<script>
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
 import { CountTo } from 'vue3-count-to'
-export default {
+export default defineComponent({
   // 指标卡片组
   components: { CountTo },
   props: {
     // 数据列表
     data: {
-      type: Array,
+      type: Array as PropType<Record<string, unknown>[]>,
       default: () => [],
     },
     isCardWrap: {
@@ -14,7 +15,7 @@ export default {
       default: false,
     },
     defaultProps: {
-      type: Object,
+      type: Object as PropType<{ title: string; value: string; tips: string }>,
       default: () => ({
         title: 'title',
         value: 'value',
@@ -30,7 +31,7 @@ export default {
   created() {},
   mounted() {},
   methods: {},
-}
+})
 </script>
 
 <template>
@@ -48,8 +49,8 @@ export default {
         </div>
       </div>
       <div class="mt10 value">
-        <template v-if="+row[defaultProps.value] == row[defaultProps.value]">
-          <CountTo class="view-item-num" :start-val="0" :end-val="+row[defaultProps.value] || 0"></CountTo>
+        <template v-if="Number(row[defaultProps.value]) == row[defaultProps.value]">
+          <CountTo class="view-item-num" :start-val="0" :end-val="Number(row[defaultProps.value]) || 0"></CountTo>
         </template>
         <template v-else>
           {{ row[defaultProps.value] }}

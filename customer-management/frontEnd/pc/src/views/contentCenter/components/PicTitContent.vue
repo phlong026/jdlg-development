@@ -21,7 +21,7 @@
         </p>
       </el-tooltip>
       <el-tooltip placement="top" :disabled="data.link?.desc ? data.link?.desc.length < contentNum : true">
-        <template #content><p style="white-space: pre-line" v-html="data.link?.desc"></p></template>
+        <template #content><p style="white-space: pre-line">{{ data.link?.desc }}</p></template>
         <p style="color: var(--font-black-7); text-align: left">
           {{ coverContent(data.link?.desc, contentNum) }}
         </p>
@@ -64,6 +64,7 @@ export default {
   mounted() {},
   methods: {
     // 超过num个。。。展示
+    /** @param {string | null | undefined} str @param {number} num */
     coverContent(str, num) {
       if (str && str.length > num) {
         str = str.substr(0, num) + '...'

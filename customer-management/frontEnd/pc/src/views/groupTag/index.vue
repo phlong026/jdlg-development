@@ -1,226 +1,8 @@
-<script>
+<script lang="ts">
 import * as api from './api'
-import AddTag from '@/components/AddTag'
-import { Edit, Delete, MagicStick } from '@element-plus/icons-vue'
+import { tagPage } from '../customerTag/tagPage'
 
-export default {
-  components: { AddTag, Edit, Delete, MagicStick },
-  props: {},
-  data() {
-    return {
-      api,
-      // 遮罩层
-      loading: false,
-      dialogVisible: false,
-      // 标签分组类型(1:客户企业标签;2:客群标签)
-      groupTagType: 2,
-      // 表单参数
-      form: {
-        groupName: '',
-        weTags: [],
-        groupTagType: 2,
-      },
-      // 添加标签输入框
-      newInput: '',
-      // 添加标签显隐
-      newInputVisible: false,
-      // 表单验证规则
-      rules: Object.freeze({
-        groupName: [{ required: true, message: '必填项', trigger: 'blur' }],
-      }),
-      // 非多个禁用
-      multiple: true,
-      // AI生成标签相关
-      aiDialogVisible: false,
-      aiPrompt: '',
-      aiLoading: false,
-      aiResult: [],
-      // AI生成配置
-      aiConfig: {
-        groupCount: 2, // 默认生成2个标签组
-        tagCountPerGroup: 3 // 默认每组3个标签
-      }
-    }
-  },
-  computed: {},
-  created() {},
-  methods: {
-    edit(data, type) {
-      this.form = JSON.parse(JSON.stringify(Object.assign({ groupTagType: this.groupTagType, weTags: [] }, data || {})))
-      this.dialogVisible = true
-    },
-    // AI生成标签相关方法
-    openAiDialog() {
-      this.aiDialogVisible = true
-      this.aiPrompt = ''
-      this.aiResult = []
-    },
-    // 使用示例需求描述
-    useExamplePrompt(example) {
-      this.aiPrompt = example
-      this.msgInfo('已填充示例需求描述，请根据实际情况修改')
-    },
-    // 编辑标签组名称
-    editTagGroupName(groupIndex, currentName) {
-      this.$prompt(
-        '请输入新的标签组名称',
-        '编辑标签组名称',
-        {
-          confirmButtonText: '确定',
-          cancelButtonText: '取消',
-          inputValue: currentName || `标签组${groupIndex + 1}`,
-          inputValidator: (value) => {
-            if (!value) {
-              return '标签组名称不能为空'
-            }
-            return true
-          }
-        }
-      ).then(({ value }) => {
-        if (this.aiResult[groupIndex]) {
-          this.aiResult[groupIndex].groupName = value
-          this.msgSuccess('标签组名称修改成功')
-        }
-      }).catch(() => {
-        // 取消编辑
-      })
-    },
-    // 编辑标签名称
-    editTagName(groupIndex, tagIndex, currentName) {
-      this.$prompt(
-        '请输入新的标签名称',
-        '编辑标签名称',
-        {
-          confirmButtonText: '确定',
-          cancelButtonText: '取消',
-          inputValue: currentName,
-          inputValidator: (value) => {
-            if (!value) {
-              return '标签名称不能为空'
-            }
-            return true
-          }
-        }
-      ).then(({ value }) => {
-        if (this.aiResult[groupIndex] && this.aiResult[groupIndex].tags && this.aiResult[groupIndex].tags[tagIndex]) {
-          this.aiResult[groupIndex].tags[tagIndex].name = value
-          this.msgSuccess('标签名称修改成功')
-        }
-      }).catch(() => {
-        // 取消编辑
-      })
-    },
-    // 删除标签
-    deleteTag(groupIndex, tagIndex) {
-      this.$confirm('确定要删除这个标签吗？', '提示', {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        type: 'warning'
-      }).then(() => {
-        if (this.aiResult[groupIndex] && this.aiResult[groupIndex].tags) {
-          this.aiResult[groupIndex].tags.splice(tagIndex, 1)
-          this.msgSuccess('标签删除成功')
-        }
-      }).catch(() => {
-        // 取消删除
-      })
-    },
-    // 显示添加标签输入框
-    showAddTagInput(groupIndex) {
-      if (this.aiResult[groupIndex]) {
-        this.aiResult[groupIndex].showAddInput = true
-        this.aiResult[groupIndex].newTagName = ''
-      }
-    },
-    // 添加新标签
-    addTag(groupIndex) {
-      if (this.aiResult[groupIndex]) {
-        const tagGroup = this.aiResult[groupIndex]
-        const newTagName = tagGroup.newTagName && tagGroup.newTagName.trim()
-        
-        if (!newTagName) {
-          this.msgError('标签名称不能为空')
-          return
-        }
-        
-        // 检查标签是否已存在
-        if (tagGroup.tags && Array.isArray(tagGroup.tags)) {
-          const isExist = tagGroup.tags.some(tag => tag.name === newTagName)
-          if (isExist) {
-            this.msgError('标签名称已存在')
-            return
-          }
-        } else {
-          tagGroup.tags = []
-        }
-        
-        tagGroup.tags.push({ name: newTagName })
-        tagGroup.showAddInput = false
-        tagGroup.newTagName = ''
-        this.msgSuccess('标签添加成功')
-      }
-    },
-    async generateTagsByAi() {
-      if (!this.aiPrompt) {
-        this.msgError('请输入生成标签的需求描述')
-        return
-      }
-      
-      this.aiLoading = true
-      try {
-        // 调用后端AI生成标签API，传递配置参数
-        const response = await this.api.generateTagsByAi({
-          prompt: this.aiPrompt,
-          groupCount: this.aiConfig.groupCount,
-          tagCountPerGroup: this.aiConfig.tagCountPerGroup
-        })
-        this.aiResult = response.data || []
-        this.msgSuccess('AI生成标签成功')
-      } catch (error) {
-        this.msgError('AI生成标签失败，请重试')
-        console.error('AI生成标签失败:', error)
-      } finally {
-        this.aiLoading = false
-      }
-    },
-    async confirmAiResult() {
-      if (this.aiResult.length === 0) {
-        this.msgError('暂无生成的标签结果')
-        return
-      }
-      
-      this.loading = true
-      try {
-        // 遍历AI生成的标签组，创建每个标签组
-        for (const tagGroup of this.aiResult) {
-          if (tagGroup.tags && Array.isArray(tagGroup.tags)) {
-            const formData = {
-              groupName: tagGroup.groupName || `AI生成标签组_${Date.now()}`,
-              weTags: tagGroup.tags.map(tag => ({ name: tag.name })),
-              groupTagType: this.groupTagType
-            }
-            const response = await this.api.add(formData)
-            // 检查响应状态
-            if (response.code !== 200) {
-              this.msgError(`创建标签组失败: ${response.msg || '未知错误'}`)
-              return // 停止后续操作，保持弹框不消失
-            }
-          }
-        }
-        
-        this.msgSuccess('AI生成标签组创建成功')
-        this.aiDialogVisible = false
-        // 刷新标签组列表
-        this.$refs.rct.getList()
-      } catch (error) {
-        this.msgError(`创建标签组失败: ${error.response?.data?.msg || error.message || '未知错误'}`)
-        console.error('创建标签组失败:', error)
-      } finally {
-        this.loading = false
-      }
-    },
-  },
-}
+export default tagPage(api, 2)
 </script>
 <template>
   <div class="groupTag">
@@ -262,7 +44,7 @@ export default {
         </el-table-column>
         <el-table-column label="操作" align="center">
           <template #default="{ row, index }">
-            <el-button text @click="edit(row, index)">编辑</el-button>
+            <el-button text @click="edit(row)">编辑</el-button>
             <el-button text @click="apiConfirm(api.del, row.groupId)">删除</el-button>
           </template>
         </el-table-column>
@@ -273,8 +55,8 @@ export default {
     <AddTag
       v-model:visible="dialogVisible"
       :form="form"
-      :key="dialogVisible"
-      @success="$refs.rct.getList(!form.groupId && 1)"
+      :key="Number(dialogVisible)"
+      @success="tableRef?.getList(form.groupId ? undefined : 1)"
       module="groupTag" />
 
     <!-- AI生成标签对话框 -->
@@ -353,7 +135,7 @@ export default {
             </el-slider>
           </el-form-item>
         </div>
-        
+
         <el-form-item label="生成结果" v-if="aiResult.length > 0">
           <div class="ai-result-scroll" style="max-height: 400px; overflow-y: auto; padding-right: 8px;">
             <div v-for="(tagGroup, groupIndex) in aiResult" :key="groupIndex" class="ai-tag-group">
@@ -449,7 +231,7 @@ export default {
   padding: 12px;
   background-color: #f5f7fa;
   border-radius: 4px;
-  
+
   h4 {
     margin: 0 0 12px 0;
     font-size: 14px;

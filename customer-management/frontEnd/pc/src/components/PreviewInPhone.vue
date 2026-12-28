@@ -38,8 +38,33 @@
     </div>
   </PhoneInterface>
 </template>
-<script>
-export default {
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+import type { Id } from '@/utils/http'
+
+type Material = {
+  materialId?: Id
+  realType: number
+  title?: string
+  content?: string
+  description?: string
+  picUrl?: string
+  fileUrl?: string
+  linkUrl?: string
+  appId?: string
+}
+
+type Preview = {
+  id?: Id
+  mediaType: string
+  materialUrl?: string
+  materialName?: string
+  coverUrl?: string
+  content?: string
+  digest?: string
+}
+
+export default defineComponent({
   name: 'preview-client',
   components: {},
   props: {
@@ -58,7 +83,7 @@ export default {
       default: null,
     },
     list: {
-      type: Array,
+      type: Array as PropType<Preview[]>,
       default: () => [],
     },
     // 直播链接
@@ -73,7 +98,7 @@ export default {
     },
 
     originList: {
-      type: Array,
+      type: Array as PropType<Material[]>,
       default: () => [],
     },
   },
@@ -90,7 +115,7 @@ export default {
   mounted() {},
   methods: {
     // 处理文件类型
-    filType(file) {
+    filType(file: string) {
       let filecontent = JSON.parse(JSON.stringify(file))
       filecontent = filecontent.split('.')
       let type = filecontent[filecontent.length - 1]
@@ -104,8 +129,8 @@ export default {
         return ''
       }
     },
-    setEditList(list) {
-      let arr = []
+    setEditList(list: Material[]) {
+      const arr: Preview[] = []
       if (list && list.length) {
         list.forEach((dd) => {
           let common = { id: dd.materialId, mediaType: dd.realType + '' }
@@ -142,7 +167,6 @@ export default {
             obj = {
               materialName: dd.title,
               materialUrl: dd.linkUrl,
-              materialName: dd.title,
             }
           } else if (dd.realType === 11) {
             obj = {
@@ -171,7 +195,7 @@ export default {
       return arr
     },
   },
-}
+})
 </script>
 <style lang="scss" scoped>
 .redBox {
@@ -183,7 +207,7 @@ export default {
   .red-box {
     width: 165px;
     height: 68px;
-    background-image: url('../../assets/image/newred.png');
+    background-image: var(--red-box-image, linear-gradient(135deg, #f77d50, #ec5145));
     background-size: 100%;
     background-repeat: no-repeat;
     padding-top: 20px;

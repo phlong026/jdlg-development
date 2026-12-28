@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { getList, findGroupAll, summaryKfmsgByAi } from './api'
+import type { Dialog, TableActions } from '@/components/dialog'
+import { getList, findGroupAll, summaryKfmsgByAi, type SessionCustomer } from './api'
 import SelectCustomer from './SelectCustomer.vue'
 
-const userList = ref([])
+const userList = ref<SessionCustomer[]>([])
+const dialogRef = ref<Dialog>()
+const rctRef = ref<TableActions>()
+const SelectCustomerRef = ref<InstanceType<typeof SelectCustomer>>()
+const isDetail = computed(() => !!dialogRef.value?.form.id)
 
 function findGroupAllFn() {
   findGroupAll().then(({ data }) => {
@@ -25,7 +30,7 @@ function findGroupAllFn() {
       </template>
 
       <template #operation="{ selectedIds }">
-        <el-button type="primary" @click="$refs.dialogRef.action()">圈选客户记录</el-button>
+        <el-button type="primary" @click="dialogRef?.action()">圈选客户记录</el-button>
 
         <BaDialog
           ref="dialogRef"
@@ -34,14 +39,14 @@ function findGroupAllFn() {
           :rules="{
             externalUserIds: [{ type: 'array', ...$sdk.ruleRequiredChange }],
           }"
-          @confirm="({ form }) => $refs.dialogRef.confirm(summaryKfmsgByAi, $refs.rctRef.getList)">
+          @confirm="() => dialogRef?.confirm(summaryKfmsgByAi, rctRef?.getList)">
           <template #form="{ form }">
             <el-form-item label="选择客户" prop="externalUserIds">
               <el-button
                 class="mr10"
                 v-if="!isDetail"
                 type="primary"
-                @click="$refs.SelectCustomerRef.dialogRef.visible = true">
+                @click="SelectCustomerRef?.dialogRef?.open()">
                 选择客户
               </el-button>
 
@@ -55,7 +60,7 @@ function findGroupAllFn() {
                   ({ visible, loading, selected }) => (
                     (userList = selected),
                     (form.externalUserIds = selected.map((e) => e.externalUserId)),
-                    $refs.dialogRef.formRef.validate(),
+                    dialogRef?.formRef?.validate(),
                     // (userList = selected.map((e) => ({
                     //   externalUserId: e.externalUserid,
                     //   nickname: e.nickname,

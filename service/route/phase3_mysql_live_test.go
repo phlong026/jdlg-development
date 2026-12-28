@@ -749,7 +749,7 @@ func exercisePhase3ImportLifecycle(t *testing.T, ctx context.Context, jobs *cont
 		t.Fatalf("import draft replay mismatch: content=%s replay=%s err=%v", content.ID, replayed.ID, err)
 	}
 	if err = jobs.Finish(ctx, claimed.ID, claimed.LeaseToken, contentimport.Ready, content.ID, ""); err != nil {
-		t.Fatal(err)
+		t.Fatalf("finish import after saving draft: %v", err)
 	}
 	ready, err := jobs.Get(ctx, scope.Actor, claimed.ID)
 	if err != nil || ready.Status != contentimport.Ready || ready.ContentID != content.ID {

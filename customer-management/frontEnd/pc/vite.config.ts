@@ -3,7 +3,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
-import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
+import { pathOptions, svgIcons } from './vite.config.svg'
 
 import AutoImport from 'unplugin-auto-import/vite' // 自动导入ref等api
 // import Components from 'unplugin-vue-components/vite'
@@ -48,7 +48,7 @@ export default defineConfig(async ({ command, mode }) => {
         '/api': {
           target: env.BASE_API,
           changeOrigin: true,
-          rewrite: (p) => p.replace(/^\/api/, ''),
+          rewrite: (p: string) => p.replace(/^\/api/, ''),
         },
       },
     },
@@ -68,13 +68,40 @@ export default defineConfig(async ({ command, mode }) => {
         output: {
           assetFileNames: 'assets/[ext]/[name]-[hash][extname]',
           chunkFileNames: 'assets/js/[name]-[hash].js',
-          manualChunks: (id) => {
-            if (id.includes('assets/icons/svg')) {
-              return 'icons-svg'
-            } else if (['quill-image-resize-module', 'Quill'].some((e) => id.includes(e))) {
-              return 'quill-image-resize-module'
-            } else if (id.includes('node_modules')) {
-              return id.split(/node_modules\/(\.store\/)??/)[1]?.split?.('/')[0]
+          manualChunks(id: string) {
+            if (id.includes('/assets/icons/svg/')) return 'icons-svg'
+            if (id.includes('commonjsHelpers.js')) return 'runtime'
+            const path = id.split('/node_modules/').at(-1)
+            if (!path || path === id || path.endsWith('.css')) return
+
+            const [pkg, , group, component] = path.split('/')
+            if (['vue', '@vue', 'vue-router', 'pinia'].includes(pkg)) return 'runtime'
+            if (pkg === '@element-plus') return 'element-icons'
+            if (pkg === 'element-plus') {
+              // 安装入口依赖所有组件，必须留在组件包之外，否则会形成循环加载。
+              if (!group || group.endsWith('.mjs')) return
+              if (group === 'components') {
+                if (['table', 'table-v2', 'tree', 'tree-v2', 'tree-select', 'pagination'].includes(component)) {
+                  return 'element-data'
+                }
+                if ([
+                  'date-picker', 'date-picker-panel', 'time-picker', 'time-select', 'calendar',
+                  'select', 'select-v2', 'cascader', 'cascader-panel', 'color-picker', 'color-picker-panel',
+                ].includes(component)) return 'element-pickers'
+                if ([
+                  'message-box', 'message', 'notification', 'dialog', 'drawer', 'image-viewer',
+                  'image', 'popover', 'popconfirm', 'tour', 'loading',
+                ].includes(component)) return 'element-overlays'
+              }
+              return 'element-plus'
+            }
+
+            // 以 ECharts 实际导出入口划分依赖，保留完整图表、主题和渲染能力。
+            if (pkg === 'zrender') return 'zrender'
+            if (pkg === 'echarts' && group === 'export') {
+              if (component === 'core.js') return 'echarts-core'
+              if (component === 'components.js') return 'echarts-components'
+              if (component === 'charts.js') return 'echarts-series'
             }
           },
         },
@@ -83,11 +110,18 @@ export default defineConfig(async ({ command, mode }) => {
     plugins: [
       tailwindcss(),
       vue({}),
-      createSvgIconsPlugin({
-        iconDirs: [path.resolve(process.cwd(), 'src/assets/icons/svg')],
-        symbolId: 'icon-[dir]-[name]',
-      }),
+      svgIcons(path.resolve(process.cwd(), 'src/assets/icons/svg')),
       ViteImageOptimizer({
+        svg: {
+          multipass: true,
+          plugins: [
+            { name: 'preset-default', params: { overrides: {
+              cleanupNumericValues: false, convertPathData: pathOptions,
+            } } },
+            'sortAttrs',
+            { name: 'addAttributesToSVGElement', params: { attributes: [{ xmlns: 'http://www.w3.org/2000/svg' }] } },
+          ],
+        },
         png: {
           // https://sharp.pixelplumbing.com/api-output#png
           quality: 100,

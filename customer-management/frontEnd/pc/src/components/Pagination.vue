@@ -2,9 +2,9 @@
   <div
     class="pagination-container"
     ref="pagination"
-    v-if="['false'].includes($attrs['hide-on-single-page'] + '') || $attrs.total > limit">
+    v-if="['false'].includes($attrs['hide-on-single-page'] + '') || Number($attrs.total) > limit">
     <el-pagination
-      v-bind="Object.assign({}, this.$attrs, { style: undefined, class: undefined })"
+      v-bind="Object.assign({}, $attrs, { style: undefined, class: undefined })"
       :background="background"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
@@ -15,10 +15,11 @@
   </div>
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
 // import { scrollTo } from '@/utils/scroll-to'
 
-export default {
+export default defineComponent({
   name: 'Pagination',
   props: {
     page: {
@@ -57,7 +58,7 @@ export default {
       get() {
         return this.page
       },
-      set(val) {
+      set(val: number) {
         this.$emit('update:page', val)
       },
     },
@@ -65,19 +66,19 @@ export default {
       get() {
         return this.limit
       },
-      set(val) {
+      set(val: number) {
         this.$emit('update:limit', val)
       },
     },
   },
   methods: {
-    handleSizeChange(val) {
+    handleSizeChange(val: number) {
       this.$emit('pagination', { page: this.currentPage, limit: val })
       if (this.autoScroll) {
         this.scrollTo()
       }
     },
-    handleCurrentChange(val) {
+    handleCurrentChange(val: number) {
       this.$emit('pagination', { page: val, limit: this.pageSize })
       if (this.autoScroll) {
         this.scrollTo()
@@ -85,12 +86,15 @@ export default {
     },
     scrollTo() {
       setTimeout(() => {
-        this.$refs.pagination.parentNode.scrollTop = 0
-        document.querySelector('#page-container').scrollTop = 0
+        const pagination = this.$refs.pagination as HTMLElement | null
+        if (!pagination?.parentElement) return
+        pagination.parentElement.scrollTop = 0
+        const page = document.querySelector('#page-container')
+        if (page) page.scrollTop = 0
       }, 200)
     },
   },
-}
+})
 </script>
 
 <style scoped>

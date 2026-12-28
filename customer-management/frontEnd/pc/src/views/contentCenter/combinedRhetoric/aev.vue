@@ -1,8 +1,12 @@
-<script setup lang="">
+<script setup lang="ts">
 import * as apiCategory from '@/api/category'
 import { save } from './api'
-import AddOrEditMaterialDialog from '../components/AddOrEditMaterialDialog'
-import SelectMaterial from '../commonMaterial/SelectMaterial'
+import type { Id } from '@/utils/http'
+import type { FormInstance } from 'element-plus'
+import type { DialogSubmit, Selection } from '@/components/dialog'
+import type { Material } from '../commonMaterial/api'
+import AddOrEditMaterialDialog from '../components/AddOrEditMaterialDialog.vue'
+import SelectMaterial from '../commonMaterial/SelectMaterial.vue'
 import stores from '@/stores'
 const $store = stores()
 const router = useRouter()
@@ -11,8 +15,10 @@ const route = useRoute()
 const isDetail = route.query.isDetail === 'true' // 是否为详情页面
 
 const maxlength = 9 // 最大素材数量
-const form = ref({})
-const formRef = ref()
+const form = ref<{ title?: string; categoryId?: Id }>({})
+const formRef = ref<FormInstance>()
+const dialogRef = ref<{ action(item?: Material): void; $refs: { form: FormInstance } }>()
+const dialogSelectMaterialRef = ref<InstanceType<typeof SelectMaterial>>()
 const groupProps = {
   expandTrigger: 'hover',
   checkStrictly: true,
@@ -21,10 +27,49 @@ const groupProps = {
   value: 'id',
   emitPath: false,
 }
-const talkList = ref([]) // 话术素材列表
+const talkList = ref<Material[]>([]) // 话术素材列表
 const fontType = ref('素材') // 素材类型
-const type = ref('0') // 素材类型，0:图片；4:文本；9:图文
-const tree = ref([])
+type MaterialType = '0' | '4' | '9'
+const type = ref<MaterialType>('0') // 素材类型，0:图片；4:文本；9:图文
+const tree = ref<apiCategory.Category[]>([])
+
+function newMaterial(value: MaterialType) {
+  type.value = value
+  dialogRef.value?.action()
+}
+
+function editMaterial(row: Material) {
+  const value = $sdk.dictMaterialType[row.msgtype]?.type
+  if (value !== '0' && value !== '4' && value !== '9') return $sdk.msgError('素材类型错误')
+  type.value = value
+  dialogRef.value?.action(row)
+}
+
+async function confirmMaterial({ form, visible, loading }: DialogSubmit<Material>) {
+  try {
+    if (!(await dialogRef.value?.$refs.form.validate())) return
+    const item = form.value
+    if (item._index != null && item._index !== '') {
+      const index = Number(item._index)
+      if (!Number.isInteger(index) || !talkList.value[index]) return $sdk.msgError('请重新选择素材')
+      talkList.value[index] = item
+    } else {
+      if (talkList.value.length >= maxlength) return $sdk.msgError('最多添加9个素材')
+      talkList.value.push(item)
+    }
+    visible.value = false
+  } finally {
+    loading.value = false
+  }
+}
+
+function selectMaterials({ selected, visible, loading }: Selection<Material>) {
+  loading.value = false
+  if (talkList.value.length + selected.length > maxlength) return $sdk.msgError('最多添加9个素材')
+  talkList.value.push(...selected)
+  visible.value = false
+}
+
 // 获取类目树
 function getTree() {
   apiCategory.getList('13').then(({ data }) => {
@@ -37,8 +82,8 @@ function getTree() {
 }
 getTree()
 
-async function submit(data) {
-  await formRef.value.validate()
+async function submit() {
+  if (!(await formRef.value?.validate())) throw new Error('请检查话术表单')
   $store.loading = true
   return save({
     ...form.value,
@@ -103,7 +148,7 @@ defineExpose({
               :disabled="talkList?.length < maxlength">
               <template #reference>
                 <el-dropdown
-                  @command="(e) => ((type = e), $refs.dialogRef.action())"
+                  @command="newMaterial"
                   :disabled="talkList?.length > maxlength || talkList?.length === maxlength">
                   <el-button type="primary">
                     {{ '新建' + fontType }}
@@ -129,16 +174,7 @@ defineExpose({
               ref="dialogRef"
               :type="type"
               :dynamicTitle="$sdk.dictMaterialType[type]?.name"
-              @confirm="
-                ({ form, visible, loading }) =>
-                  $refs.dialogRef.$refs.form
-                    .validate()
-                    .then(() => {
-                      form.value._index ? (talkList[form.value._index] = form.value) : talkList.push(form.value)
-                      visible.value = false
-                    })
-                    .finally(() => (loading.value = false))
-              "></AddOrEditMaterialDialog>
+              @confirm="confirmMaterial"></AddOrEditMaterialDialog>
 
             <el-popover
               trigger="hover"
@@ -148,7 +184,7 @@ defineExpose({
               <template #reference>
                 <div class="ml20">
                   <el-button
-                    @click="$refs.dialogSelectMaterialRef.dialogRef.visible = true"
+                    @click="dialogSelectMaterialRef?.dialogRef?.open()"
                     :disabled="talkList?.length >= maxlength">
                     从素材中心选择
                   </el-button>
@@ -158,13 +194,7 @@ defineExpose({
 
             <SelectMaterial
               ref="dialogSelectMaterialRef"
-              @confirm="
-                ({ visible, loading, selected }) => {
-                  talkList.push(...selected)
-                  visible.value = false
-                  loading.value = false
-                }
-              " />
+              @confirm="selectMaterials" />
           </div>
         </div>
       </div>
@@ -172,7 +202,7 @@ defineExpose({
         <DragTable
           :data="talkList"
           @change="talkList = $event"
-          @edit="(row) => ((type = $sdk.dictMaterialType[row.msgtype].type), $refs.dialogRef.action(row))"
+          @edit="editMaterial"
           :dargAble="true" />
         <!-- :isDetail="isDetail" -->
       </div>

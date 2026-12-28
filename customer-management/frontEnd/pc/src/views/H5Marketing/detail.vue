@@ -1,6 +1,6 @@
 <script setup lang="ts">
-const aev = defineAsyncComponent(() => import('./aev'))
-const statistics = defineAsyncComponent(() => import('./statistics'))
+const aev = defineAsyncComponent(() => import('./aev.vue'))
+const statistics = defineAsyncComponent(() => import('./statistics.vue'))
 </script>
 
 <template>

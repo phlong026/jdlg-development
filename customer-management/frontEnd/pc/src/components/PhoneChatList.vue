@@ -1,38 +1,33 @@
-<script>
+<script setup lang="ts">
+import { computed } from 'vue'
 import { dictMsgType } from '@/utils/index'
-export default {
-  components: {},
-  props: {
-    // 消息列表
-    // 示例：[{ text: form.welcomeMsg || '请输入加群引导语' },{ title: form.linkTitle, desc: form.linkDesc, image: form.linkCoverUrl },]
-    list: {
-      type: Array,
-      default: () => [],
-    },
-  },
-  data() {
-    return { dictMsgType }
-  },
-  watch: {},
-  computed: {},
-  created() {},
-  mounted() {},
-  methods: {
-    transType(fileName) {
-      if (!fileName) return
 
-      const ext = fileName.split('.').pop()
-      if (ext === 'pdf') {
-        return 'pdf'
-      } else if (['doc', 'docx'].includes(ext)) {
-        return 'word'
-      } else if (['ppt', 'pptx', 'pps', 'pptsx'].includes(ext)) {
-        return 'ppt'
-      } else {
-        return ''
-      }
-    },
-  },
+interface MessagePart {
+  title?: string
+  desc?: string
+  picUrl?: string
+  videoUrl?: string
+  fileUrl?: string
+  content?: string
+}
+interface PreviewMessage {
+  text?: string | MessagePart
+  msgtype?: string
+  [key: string]: MessagePart | string | undefined
+}
+
+const props = withDefaults(defineProps<{ list?: PreviewMessage[] }>(), { list: () => [] })
+const rows = computed(() => props.list.map((item) => {
+  const value = item.msgtype && item[item.msgtype]
+  return { item, data: value && typeof value === 'object' ? value : {} }
+}))
+
+function transType(fileName: string) {
+  const ext = fileName.split('.').pop()
+  if (ext === 'pdf') return 'pdf'
+  if (ext === 'doc' || ext === 'docx') return 'word'
+  if (ext && ['ppt', 'pptx', 'pps', 'pptsx'].includes(ext)) return 'ppt'
+  return ''
 }
 </script>
 
@@ -49,8 +44,8 @@ export default {
         </div>
       </li>
 
-      <template v-for="(item, index) in list" :key="index">
-        <li class="flex msg-li" :let="(data = item[item.msgtype] || {})">
+      <template v-for="({ item, data }, index) in rows" :key="index">
+        <li class="flex msg-li">
           <div class="avatar fxnone"><svg-icon icon="user" /></div>
 
           <div class="msg">
@@ -105,7 +100,7 @@ export default {
                 {{ data.fileUrl }}
               </div>
               <div class="fxnone" style="width: 100px">
-                <svg-icon class="" :icon="transType(data.fileUrl)" v-if="data.fileUrl"></svg-icon>
+                <svg-icon :icon="transType(data.fileUrl)" v-if="data.fileUrl"></svg-icon>
               </div>
             </div>
           </div>

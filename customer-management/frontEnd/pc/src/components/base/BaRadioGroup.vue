@@ -28,7 +28,7 @@ export default defineComponent({
 </script>
 
 <template>
-  <component :is="isFormItem ? 'BaFormItem' : 'div'" v-bind="isFormItem && $attrs">
+  <component :is="isFormItem ? 'BaFormItem' : 'div'" v-bind="isFormItem ? $attrs : {}">
     <template #[item] v-for="(item, index) of Object.keys($slots).filter((e) => !['default'].includes(e))" :key="index">
       <slot :name="item"></slot>
     </template>

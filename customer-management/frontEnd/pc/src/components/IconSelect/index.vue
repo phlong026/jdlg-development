@@ -25,7 +25,7 @@ let iconList = []
 for (const key in icons) {
   if (Object.hasOwnProperty.call(icons, key)) {
     let reg = 'svg/'
-    iconList.push(key.slice(key.lastIndexOf(reg) + reg.length, -4).replace('/', '-'))
+    iconList.push(key.slice(key.lastIndexOf(reg) + reg.length, -4).split('/').join('-'))
   }
 }
 export default {
@@ -43,6 +43,7 @@ export default {
         this.iconList = this.iconList.filter((item) => item.includes(this.name))
       }
     },
+    /** @param {string} name */
     selectedIcon(name) {
       this.$emit('selected', name)
       document.body.click()

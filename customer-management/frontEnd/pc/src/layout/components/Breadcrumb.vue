@@ -16,10 +16,12 @@
   </div>
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
+import type { RouteLocationNormalizedLoaded } from 'vue-router'
 // import pathToRegexp from 'path-to-regexp'
 
-export default {
+export default defineComponent({
   data() {
     return {
       levelList: null,
@@ -28,7 +30,7 @@ export default {
     }
   },
   watch: {
-    $route(route, rw) {
+    $route(route: RouteLocationNormalizedLoaded, rw: RouteLocationNormalizedLoaded) {
       // 未知的路由自跳转，临时解决方案
       if (route.path == rw.path) {
         return
@@ -43,11 +45,12 @@ export default {
   computed: {
     busininessDesc() {
       this.$nextTick(() => {
-        if (!this.$refs.desc) {
+        const desc = this.$refs.desc as HTMLElement | undefined
+        if (!desc) {
           return ''
         }
-        let innerText = this.$refs.desc.innerText
-        let index = this.$refs.desc.innerText.indexOf('\n')
+        const innerText = desc.innerText
+        const index = innerText.indexOf('\n')
         this.disabled = index <= 0
         if (index > 0) {
           this.transformDesc = innerText.substring(0, index) + ' ...'
@@ -64,10 +67,10 @@ export default {
       // 对于详情和添加为同一个路由的面包屑处理
       // 匹配菜单标题中带有 {*} 的公用路由
       let reg = /\{(.*)\}/gi
-      let title = this.$route.meta.title
-      let parentRoute = this.$route.matched.slice(-2, -1)?.[0]
+      let title = this.$route.meta.title || ''
+      const parentTitle = this.$route.matched.slice(-2, -1)[0]?.meta.title || ''
       if (reg.test(title)) {
-        let parentRouteTitle = title.length == 4 ? parentRoute?.meta?.title : ''
+        let parentRouteTitle = title.length == 4 ? parentTitle : ''
         let query = this.$route.query
         if (query && query.id) {
           if (query.isDetail) {
@@ -82,14 +85,14 @@ export default {
           title = title.replace(reg, '新建') + parentRouteTitle
         }
       } else if (title == '列表') {
-        title = parentRoute?.meta?.title
+        title = parentTitle
       } else if (['详情', '详情统计'].includes(title)) {
-        title = parentRoute?.meta?.title + title
+        title = parentTitle + title
       }
       return title
     },
   },
-}
+})
 </script>
 
 <style lang="scss" scoped>

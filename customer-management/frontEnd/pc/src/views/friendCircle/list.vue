@@ -2,16 +2,16 @@
 import { ref, onMounted, reactive, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import stores from '@/stores'
-import { getFriendCircleList, deleteFriendCircle } from './api'
-import Pagination from '@/components/Pagination'
-import TableOperateBtn from '@/components/TableOperateBtn'
-import SearchResetButton from '@/components/SearchResetButton'
+import { getFriendCircleList, deleteFriendCircle, type FriendCircle } from './api'
+import Pagination from '@/components/Pagination.vue'
+import TableOperateBtn from '@/components/TableOperateBtn.vue'
+import SearchResetButton from '@/components/SearchResetButton.vue'
 
 const $router = useRouter()
 const $store = stores()
 
 // 表格数据
-const tableData = ref([])
+const tableData = ref<FriendCircle[]>([])
 // 分页信息
 const pagination = reactive({
   currentPage: 1,
@@ -33,7 +33,7 @@ async function loadData() {
       size: pagination.pageSize
     })
     tableData.value = response.data
-    pagination.total = response.count
+    pagination.total = Number(response.count ?? 0)
   } catch (error) {
     console.error('加载朋友圈列表失败:', error)
   } finally {
@@ -59,19 +59,19 @@ function handleAdd() {
 }
 
 // 编辑
-function handleEdit(row: any) {
+function handleEdit(row: FriendCircle) {
   $router.push(`/marketing/marketingTools/friendCircle/aev?id=${row.id}`)
 }
 
 // 删除
-function handleDelete(row: any) {
-  $store.$sdk.confirm(`确定要删除朋友圈 "${row.name}" 吗？`).then(() => {
+function handleDelete(row: FriendCircle) {
+  $sdk.confirm(`确定要删除朋友圈 "${row.name}" 吗？`).then(() => {
     $store.loading = true
     deleteFriendCircle(row.id).then(() => {
-      $store.$sdk.msgSuccess('删除成功')
+      $sdk.msgSuccess('删除成功')
       loadData()
-    }).catch((error: any) => {
-      $store.$sdk.msgError(error.message || '删除失败')
+    }).catch((error: unknown) => {
+      $sdk.msgError(error instanceof Error ? error.message : '删除失败')
     }).finally(() => {
       $store.loading = false
     })
@@ -100,7 +100,7 @@ onMounted(() => {
     <div class="page-header">
       <div class="page-title">朋友圈管理</div>
     </div>
-    
+
     <div class="page-body">
       <div class="g-card">
         <div class="g-card-body">
@@ -114,7 +114,7 @@ onMounted(() => {
           </el-form>
         </div>
       </div>
-      
+
       <div class="g-card mt10">
         <div class="g-card-header flex between items-center">
           <el-button type="primary" @click="handleAdd">新增</el-button>
@@ -141,7 +141,7 @@ onMounted(() => {
               </template>
             </el-table-column>
           </el-table>
-          
+
           <div class="flex justify-end mt10">
             <Pagination
               v-model:currentPage="pagination.currentPage"

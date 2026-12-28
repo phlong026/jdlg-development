@@ -1,22 +1,41 @@
-<script>
+<script lang="ts">
+import { defineComponent, useTemplateRef } from 'vue'
+import type { FormInstance } from 'element-plus'
+import type { TableActions } from '@/components/dialog'
+import type { Id } from '@/utils/http'
 import * as api from './api'
 
-export default {
-  props: {},
+type Rule = {
+  id?: Id
+  ruleName: string
+  sensitiveWords: string
+  staffIds: string[]
+  interceptType: string | number
+  staffNames?: string
+  semantics: number[]
+  delFlag?: number
+}
+type RuleRow = Omit<Rule, 'staffIds' | 'semantics' | 'sensitiveWords'> & {
+  staffIds?: string[] | string
+  semantics?: number[] | string
+  sensitiveWords: string | string[]
+}
+
+export default defineComponent({
+  setup() {
+    return {
+      formRef: useTemplateRef<FormInstance>('form'),
+      tableRef: useTemplateRef<TableActions>('rct'),
+    }
+  },
   data() {
+    const form: Rule = { ruleName: '', sensitiveWords: '', staffIds: [], interceptType: 1, semantics: [] }
+    const staffList: Awaited<ReturnType<typeof api.getStaffList>>['data'] = []
     return {
       api,
-      // 遮罩层
       loading: false,
       drawerVisible: false,
-      // 表单参数
-      form: {
-        ruleName: '',
-        sensitiveWords: '',
-        staffIds: [],
-        interceptType: 1, // 1:警告并拦截, 2:仅警告
-        semantics: [], // 语义类型：1:手机号、2:邮箱地址、3:红包
-      },
+      form,
       // 表单验证规则
       rules: Object.freeze({
         ruleName: [{ required: true, message: '必填项', trigger: 'blur' }],
@@ -25,7 +44,7 @@ export default {
         interceptType: [{ required: true, message: '必填项', trigger: 'change' }],
       }),
       // 员工列表数据
-      staffList: [],
+      staffList,
     }
   },
   computed: {},
@@ -35,20 +54,19 @@ export default {
   methods: {
     // 获取员工列表
     getStaffList() {
-      // 调用员工列表接口，这里需要根据实际情况替换为正确的API
       api.getStaffList().then(res => {
         this.staffList = res.data || []
       })
     },
     // 根据员工ID获取员工名称
-    getStaffName(staffId) {
+    getStaffName(staffId: string) {
       if (!staffId) return ''
       const staff = this.staffList.find(item => item.id === staffId || item.userId === staffId)
       return staff ? staff.name : staffId
     },
     // 根据语义类型ID获取语义类型名称
-    getSemanticName(semanticId) {
-      const semanticMap = {
+    getSemanticName(semanticId: number) {
+      const semanticMap: Record<number, string> = {
         1: '手机号',
         2: '邮箱地址',
         3: '红包'
@@ -68,37 +86,19 @@ export default {
       this.drawerVisible = true
     },
     // 编辑规则
-    edit(data) {
-      this.form = JSON.parse(JSON.stringify(data))
-      
-      // 处理敏感词：如果是数组，转换为逗号分隔的字符串
-      if (Array.isArray(this.form.sensitiveWords)) {
-        this.form.sensitiveWords = this.form.sensitiveWords.join(',')
+    edit(data: RuleRow) {
+      const { sensitiveWords, staffIds, semantics } = data
+      this.form = {
+        ...data,
+        sensitiveWords: Array.isArray(sensitiveWords) ? sensitiveWords.join(',') : sensitiveWords,
+        staffIds: typeof staffIds === 'string' ? staffIds.split(',').filter(Boolean) : [...(staffIds ?? [])],
+        interceptType: String(data.interceptType),
+        semantics: typeof semantics === 'string' ? semantics.split(',').filter(Boolean).map(Number) : [...(semantics ?? [])],
       }
-      
-      // 处理员工ID：如果是字符串，转换为数组
-      if (typeof this.form.staffIds === 'string') {
-        this.form.staffIds = this.form.staffIds.split(',').filter(Boolean)
-      } else if (!Array.isArray(this.form.staffIds)) {
-        this.form.staffIds = []
-      }
-      
-      // 处理拦截方式：确保是字符串类型，与表单label一致
-      if (typeof this.form.interceptType === 'number') {
-        this.form.interceptType = this.form.interceptType.toString()
-      }
-      
-      // 处理语义类型：确保是数组类型
-      if (typeof this.form.semantics === 'string') {
-        this.form.semantics = this.form.semantics.split(',').filter(Boolean).map(Number)
-      } else if (!Array.isArray(this.form.semantics)) {
-        this.form.semantics = []
-      }
-      
       this.drawerVisible = true
     },
     // 删除规则
-    del(data) {
+    del(data: { id: Id }) {
       this.$confirm('确定要删除这条规则吗？', '提示', {
         confirmButtonText: '确定',
         cancelButtonText: '取消',
@@ -106,13 +106,13 @@ export default {
       }).then(() => {
         api.del(data.id).then(() => {
           this.msgSuccess('删除成功')
-          this.$refs.rct.getList()
+          this.tableRef?.getList()
         })
       }).catch(() => {})
     },
 
     // 远程搜索员工
-    handleRemoteSearch(query) {
+    handleRemoteSearch(query: string) {
       if (query) {
         this.loading = true
         // 简单的本地过滤实现
@@ -123,7 +123,7 @@ export default {
     },
     // 提交表单
     submit() {
-      this.$refs['form'].validate((valid) => {
+      this.formRef?.validate((valid) => {
         if (valid) {
           // 格式化敏感词，保持为逗号分隔的字符串
           const sensitiveWords = this.form.sensitiveWords.trim()
@@ -131,26 +131,26 @@ export default {
           const staffIds = Array.isArray(this.form.staffIds) ? this.form.staffIds.join(',') : ''
           // 将语义类型数组转换为逗号分隔的字符串
           const semantics = Array.isArray(this.form.semantics) ? this.form.semantics.join(',') : ''
-          
+
           const formData = {
             ...this.form,
             sensitiveWords,
             staffIds,
             semantics,
-            interceptType: parseInt(this.form.interceptType), // 确保拦截类型是整数
+            interceptType: parseInt(String(this.form.interceptType)), // 确保拦截类型是整数
             delFlag: this.form.delFlag || 0 // 添加删除标记字段
           }
-          
+
           api.saveOrUpdate(formData).then(() => {
             this.msgSuccess('操作成功')
             this.drawerVisible = false
-            this.$refs.rct.getList()
+            this.tableRef?.getList()
           })
         }
       })
     },
   },
-}
+})
 </script>
 
 <template>
@@ -199,7 +199,7 @@ export default {
             <span v-else-if="row.interceptType === 2">仅警告</span>
           </template>
         </el-table-column>
-       
+
         <el-table-column label="最近更新时间" align="center" prop="updateTime" />
         <el-table-column label="操作" align="center">
           <template #default="{ row }">
@@ -309,7 +309,7 @@ export default {
     margin-bottom: 8px;
     color: #666;
   }
-  
+
   // 源雀SCRM广告横幅样式
   .iyque-ad-banner {
     background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
@@ -318,7 +318,7 @@ export default {
     margin-bottom: 20px;
     border-radius: 8px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-    
+
     .ad-content {
       display: flex;
       justify-content: space-between;
@@ -326,12 +326,12 @@ export default {
       max-width: 1200px;
       margin: 0 auto;
       padding: 0 20px;
-      
+
       .ad-text {
         font-size: 14px;
         line-height: 1.5;
       }
-      
+
       .ad-link {
         color: white;
         text-decoration: underline;
@@ -339,7 +339,7 @@ export default {
         padding: 6px 12px;
         border-radius: 4px;
         transition: background-color 0.3s;
-        
+
         &:hover {
           background-color: rgba(255, 255, 255, 0.2);
         }

@@ -11,7 +11,7 @@ export default {
 			default: dict.button,
 			validator(value) {
 				// 这个值必须匹配下列字符串中的一个
-				return Object.values(dict).includes(value)
+				return typeof value === 'string' && Object.values(dict).includes(value)
 			},
 		},
 	},

@@ -16,17 +16,18 @@
   </div>
 </template>
 
-<script>
-import AppMain from './components/AppMain'
-import TopBar from './components/TopBar/index'
+<script lang="ts">
+import { defineComponent } from 'vue'
+import AppMain from './components/AppMain.vue'
+import TopBar from './components/TopBar/index.vue'
 import Sidebar from './components/Sidebar/index.vue'
-import Breadcrumb from './components/Breadcrumb'
+import Breadcrumb from './components/Breadcrumb.vue'
 import AiChat from '@/components/AiChat.vue'
 
 import { mapState } from 'pinia'
 import stores from '@/stores'
 
-export default {
+export default defineComponent({
   name: 'Layout',
   components: {
     Breadcrumb,
@@ -54,7 +55,7 @@ export default {
         openSidebar: this.isSidebar,
         hideSidebar: !this.isSidebar,
         withoutAnimation: this.sidebar.withoutAnimation,
-        mobile: this.device === 'mobile',
+        mobile: this.$store.app.device === 'mobile',
       }
     },
   },
@@ -63,11 +64,11 @@ export default {
       this.$store.closeSideBar({ withoutAnimation: false })
     },
     mouseleave() {
-      document.getElementById('app-wrapper').classList.remove('menuHover')
+      document.getElementById('app-wrapper')?.classList.remove('menuHover')
       this.$store.app.showMenuIndex = this.$store.app.currentMenuIndex
     },
   },
-}
+})
 </script>
 
 <style lang="scss" scoped>

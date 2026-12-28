@@ -1,28 +1,27 @@
-<script>
-let keys = {}
-let dict = {
-  [(keys.edit ??= 'edit')]: {
+<script lang="ts">
+const dict = {
+  edit: {
     icon: 'el-icon-edit',
     content: '编辑',
   },
-  [(keys.delete ??= 'delete')]: {
+  delete: {
     icon: 'el-icon-delete',
     content: '删除',
   },
-  [(keys.detail ??= 'detail')]: {
+  detail: {
     icon: 'el-icon-view',
     content: '详情',
   },
-  [(keys.copy ??= 'copy')]: {
+  copy: {
     icon: 'el-icon-CopyDocument',
     content: '复制',
   },
 }
 </script>
-<script setup>
-import { useSlots, useAttrs } from 'vue'
+<script setup lang="ts">
+import { computed, type PropType } from 'vue'
 
-defineProps({
+const props = defineProps({
   isText: {
     type: Boolean,
     default: false,
@@ -32,11 +31,10 @@ defineProps({
     default: '',
   },
   type: {
-    type: String,
-    // default: keys.edit,
+    type: String as PropType<keyof typeof dict>,
     validator(value) {
       // 这个值必须匹配下列字符串中的一个
-      return Object.keys(dict).includes(value)
+      return typeof value === 'string' && Object.keys(dict).includes(value)
     },
   },
   content: {
@@ -53,25 +51,24 @@ defineProps({
   },
 })
 
-const slots = useSlots()
-const attrs = useAttrs()
+const preset = computed(() => props.type ? dict[props.type] : undefined)
 </script>
 
 <template>
   <div class="TableOperateBtn">
     <el-tooltip
       effect="dark"
-      :content="$slots.default?.()[0].children || dict[type]?.content || $attrs.content"
+      :content="$slots.default?.()[0].children || preset?.content || content"
       placement="top"
       :disabled="disabledTip"
       v-bind="Object.assign({}, $attrs, { class: '', style: '' })">
       <el-button
         text
         :disabled="disabled"
-        :icon="isText ? '' : icon || dict[type]?.icon"
-        :title="$slots.default?.()[0].children || dict[type].content || $attrs.content">
+        :icon="isText ? '' : icon || preset?.icon"
+        :title="$slots.default?.()[0].children || preset?.content || content">
         <template #default v-if="isText">
-          {{ $slots.default?.()[0].children || dict[type].content || $props.content }}
+          {{ $slots.default?.()[0].children || preset?.content || content }}
         </template>
       </el-button>
     </el-tooltip>

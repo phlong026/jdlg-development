@@ -7,62 +7,55 @@
           v-if="opened.includes(index + '')"
           :is="item.component"
           :isSelect="isSelect"
-          ref="maPage"
-          @selectionChange="isSelect && selectionChange($event)"></component>
+          @selectionChange="(rows: MaterialRow[], undo: UndoSelection) => isSelect && selectionChange(rows, undo, index)"></component>
       </el-tab-pane>
     </CacheElTabs>
   </div>
 </template>
 
-<script>
-import Mtext from './text'
-import Mimage from './image'
-import MimageText from './imageText'
-export default {
+<script lang="ts">
+import { defineComponent, markRaw } from 'vue'
+import type { MaterialRow, UndoSelection } from '../material'
+import Mtext from './text.vue'
+import Mimage from './image.vue'
+import MimageText from './imageText.vue'
+export default defineComponent({
   props: {
     isSelect: { type: Boolean, default: false },
   },
-  components: {
-    // Mtext,
-    // Mimage,
-    // MimageText,
-    // Mapplet,
-  },
   data() {
+    const selected: MaterialRow[][] = []
     return {
       activeName: '0',
       list: [
-        { label: '文本', name: 'text', component: Mtext },
-        { label: '图片', name: 'image', component: Mimage },
-        { label: '图文', name: 'imageText', component: MimageText },
+        { label: '文本', name: 'text', component: markRaw(Mtext) },
+        { label: '图片', name: 'image', component: markRaw(Mimage) },
+        { label: '图文', name: 'imageText', component: markRaw(MimageText) },
       ],
-      selected: [],
+      selected,
+      reverting: false,
     }
   },
   methods: {
-    selectionChange(data) {
-      let newSelect = data.filter((item) => {
-        return !this.selected[this.activeName]?.some((e) => e.id === item.id)
-      })
-      let total = this.selected.reduce((total, item) => {
-        return (total += item.length)
-      }, 0)
-      if (total + newSelect.length > 9) {
-        $sdk.msgError('最多只能选择9个素材')
-        newSelect.forEach((item) => {
-          this.$refs.maPage[this.activeName].$refs.page.$refs.rctRef.toggleRowSelection(item, false)
-        })
+    selectionChange(rows: MaterialRow[], undo: UndoSelection, sourceTab?: number) {
+      const tab = sourceTab ?? Number(this.activeName)
+      if (this.reverting) return
+      const previous = this.selected[tab] ?? []
+      const otherCount = this.selected.reduce((count, items, index) => count + (tab === index ? 0 : items.length), 0)
+      if (otherCount + rows.length > 9) {
+        this.$sdk.msgError('最多只能选择9个素材')
+        this.reverting = true
+        try {
+          for (const row of rows) {
+            if (!previous.some(item => item.id === row.id)) undo(row)
+          }
+        } finally {
+          this.reverting = false
+        }
         return
       }
-
-      this.selected[this.activeName] = data
-
-      this.$emit(
-        'selectionChange',
-        this.selected.reduce((total, item) => {
-          return total.concat(item)
-        }, []),
-      )
+      this.selected[tab] = rows
+      this.$emit('selectionChange', this.selected.flat())
     },
   },
   created() {
@@ -72,7 +65,7 @@ export default {
     `,
     )
   },
-}
+})
 </script>
 
 <style></style>

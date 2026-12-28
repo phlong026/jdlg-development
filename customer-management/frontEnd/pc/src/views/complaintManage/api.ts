@@ -1,5 +1,13 @@
+import type { ChartData, ComplaintTotals } from '../statistics'
+import type { Id, Ids, Params } from '@/utils/http'
 import request from '@/utils/request'
-const { get, post, put, delt: _del } = request
+const { get, post, delt: _del } = request
+
+export interface ComplaintStaff {
+  userId: string
+  userName?: string
+  name?: string
+}
 
 const service = '/iYqueComplaint'
 
@@ -8,12 +16,12 @@ const service = '/iYqueComplaint'
 tplName,string,true,,false,模版名称
 status,string,true,,false,状态(1:启用；0:停用)
  */
-export const getList = (data) => get(`${service}/findComplaintByPage`, data)
+export const getList = (data?: Params) => get(`${service}/findComplaintByPage`, data)
 
 /** 通知
  * @param {*} params
  */
-export const distributeHandle = (id) => get(`${service}/distributeHandle/${id}`)
+export const distributeHandle = (id: Id) => get(`${service}/distributeHandle/${id}`)
 
 /** 设置通知人
  * @param {Object} data
@@ -23,7 +31,7 @@ export const distributeHandle = (id) => get(`${service}/distributeHandle/${id}`)
     }
 ]
  */
-export const setIYQueComplaintTip = (data) => {
+export const setIYQueComplaintTip = (data: { userId: string }[]) => {
   return post(`${service}/setIYQueComplaintTip`, data)
 }
 
@@ -31,12 +39,12 @@ export const setIYQueComplaintTip = (data) => {
  * 获取投诉通知人
  * @returns
  */
-export const findIYQueComplaintTips = () => get(`${service}/findIYQueComplaintTips`)
+export const findIYQueComplaintTips = () => get<ComplaintStaff[]>(`${service}/findIYQueComplaintTips`)
 
 /** 删除
  * @param {*} ids
  */
-export const del = (ids) => _del(`${service}/${ids}`)
+export const del = (ids: Ids) => _del(`${service}/${ids}`)
 
 /** 启用或者停用
 {
@@ -48,10 +56,11 @@ export const del = (ids) => _del(`${service}/${ids}`)
 }
  * @returns
  */
-export const updateStatus = (data) => post(`${service}/updateStatus`, data)
+export const updateStatus = (data: Params) => post(`${service}/updateStatus`, data)
 
 // 建群统计-头部tab
-export const getStatistic = (svipGroupId) => get(`${service}/countTotalTab`, { svipGroupId })
+export const getStatistic = (svipGroupId?: Id, filters: Params = {}) =>
+  get<Partial<ComplaintTotals>>(`${service}/countTotalTab`, { ...filters, svipGroupId })
 
 // 建群统计-折线图
-export const getDataTrend = (data) => get(`${service}/countTrend`, data)
+export const getDataTrend = (data: Params) => get<ChartData>(`${service}/countTrend`, data)

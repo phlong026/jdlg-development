@@ -23,56 +23,11 @@
 	</div>
 </template>
 
-<script>
-import * as api from './api'
-import { dictMsgType } from '@/utils/index'
+<script lang="ts">
+import { buildAISessionWarning } from './api'
+import { createRangeDialog } from '../conversationDialogs'
 
-let { saveOrUpdateMsgRule,buildAISessionWarning} = {}
-
-export default {
-	props: { data: {}, },
-	data() {
-		let _ = ({ saveOrUpdateMsgRule,buildAISessionWarning} = api)
-		return {
-			rules: {
-				time: [{ required: true, message: '请输入员工与客户的聊天时间段', trigger: 'blur' }],
-              },
-			  form: {
-				time: null,
-			}
-		}
-	},
-
-	methods: {
-
-		formatDate(date) {
-			const year = date.getFullYear()
-			const month = (date.getMonth() + 1).toString().padStart(2, '0')
-			const day = date.getDate().toString().padStart(2, '0')
-			return `${year}-${month}-${day}`
-		},
-
-
-		async submit() {
-
-			
-			let valid = await this.$refs.form.validate()
-			console.log(valid)
-			if (!valid) return
-			// console.log(this.formatDate(this.query.time?.[0]))
-			buildAISessionWarning({
-				msgAuditType: 4,
-				startTime: this.formatDate(this.form.time?.[0]),
-				endTime: this.formatDate(this.form.time?.[1])
-			}).then(({ data }) => {
-					this.msgSuccess('操作成功')
-				})
-				.finally(() => {
-					this.$store.loading = false
-				})
-		},
-	},
-}
+export default createRangeDialog(4, buildAISessionWarning)
 </script>
 
 <style lang="scss" scoped></style>

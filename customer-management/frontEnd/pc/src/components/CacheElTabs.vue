@@ -1,8 +1,9 @@
 <!-- 扩展<el-tabs></el-tabs> 缓存当前激活索引和组件 -->
-<script>
-export default {
+<script lang="ts">
+import { defineComponent } from 'vue'
+export default defineComponent({
   props: {
-    modelValue: '',
+    modelValue: [String, Number],
   },
   data() {
     return {
@@ -31,13 +32,13 @@ export default {
   },
   mounted() {},
   methods: {
-    tabClick(v) {
+    tabClick(v: { paneName: string | number }) {
       this.active = v.paneName
       this.opened.includes(v.paneName) || this.opened.push(v.paneName)
       this.$router.replace({ path: this.$route.path, query: { ...this.$route.query, index: v.paneName } })
     },
   },
-}
+})
 </script>
 
 <template>
@@ -51,7 +52,7 @@ export default {
   // z-index: 99;
   // position: sticky !important;
   // top: 0;
-  ::v-deep > .el-tabs__header {
+  :deep(> .el-tabs__header) {
     z-index: 99;
     position: sticky !important;
     top: 0;

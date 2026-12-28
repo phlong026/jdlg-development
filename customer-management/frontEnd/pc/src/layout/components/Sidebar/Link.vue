@@ -4,19 +4,21 @@
   </component>
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+import type { RouteLocationRaw } from 'vue-router'
 import { isExternal } from '@/utils/validate'
 
-export default {
+export default defineComponent({
   props: {
     to: {
-      type: String,
+      type: [String, Object] as PropType<RouteLocationRaw>,
       required: true,
     },
   },
   computed: {
     isExternal() {
-      return isExternal(this.to)
+      return typeof this.to === 'string' && isExternal(this.to)
     },
     type() {
       if (this.isExternal) {
@@ -26,7 +28,7 @@ export default {
     },
   },
   methods: {
-    linkProps(to) {
+    linkProps(to: RouteLocationRaw) {
       if (this.isExternal) {
         return {
           href: to,
@@ -39,5 +41,5 @@ export default {
       }
     },
   },
-}
+})
 </script>

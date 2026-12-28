@@ -1,31 +1,46 @@
-<script>
+<script lang="ts">
+import { defineComponent, useTemplateRef } from 'vue'
+import type { Id, Params } from '@/utils/http'
+import type { Option, CountQuery, Totals } from '../liveCode/models'
+import type { ChatCode } from './models'
 import * as api from './api'
 import aev from './aev.vue'
 
-let { getList, del, distributeUserCode, findIYqueUserCodeKvs, countTotalTab, countTrend } = api
+// 群活码接口没有提供员工活码的通知、选项和统计能力，不向其他渠道发送请求。
+type CodeExtras = Partial<Pick<typeof import('../liveCode/api'),
+	'distributeUserCode' | 'findIYqueUserCodeKvs' | 'countTotalTab' | 'countTrend'>>
+const { getList, del, distributeUserCode, findIYqueUserCodeKvs, countTotalTab, countTrend }: typeof api & CodeExtras = api
 
-export default {
+export default defineComponent({
+  setup() {
+    return { aevRef: useTemplateRef<InstanceType<typeof aev>>('aev') }
+  },
 	data() {
 		let isLink = location.href.includes('customerLink')
+
+		const list: ChatCode[] = []
+		const multipleSelection: Id[] = []
+		const form: Partial<ChatCode> = {}
+		const queryParm: CountQuery = { codeId: null, time: null }
+		const options: Option[] = []
+		const xData: string[] = []
+		const series: number[][] = []
+		const tabCount: Partial<Totals> = {}
 
 		return {
 			activeName: 'first',
 			query: { page: 1, size: 10 },
-			list: '',
+			list,
 			total: 0,
-			multipleSelection: [], // 多选数据
+			multipleSelection, // 多选数据
 			loading: false,
 			dialogVisible: false, // 弹窗显示控制
-			form: {},
-			queryParm: {
-				codeId: null,
-				time: null,
-			},
-			options: [],
-			xData: [],
-			series: [],
-			tabCount: {},
-
+			form,
+			queryParm,
+			options,
+			xData,
+			series,
+			tabCount,
 			isLink,
 		}
 	},
@@ -39,19 +54,20 @@ export default {
 	},
 	mounted() {},
 	methods: {
-		getList(page) {
+		getList(page?: number) {
 			page && (this.query.page = page)
 			this.$store.loading = true
 			getList(this.query)
 				.then(({ data, count }) => {
 					this.list = data
-					this.total = +count
+					this.total = Number(count ?? 0)
 					this.multipleSelection = []
 				})
 				.catch((e) => console.error(e))
 				.finally(() => (this.$store.loading = false))
 		},
 		initSelect() {
+			if (!findIYqueUserCodeKvs) return this.msgError('当前版本不支持群活码选项')
 			findIYqueUserCodeKvs()
 				.then((data) => {
 					this.options = data.data
@@ -59,7 +75,7 @@ export default {
 				})
 				.catch((e) => console.error(e))
 		},
-		del(id) {
+		del(id?: Id) {
 			let ids = id || this.multipleSelection?.join?.(',')
 			if (!ids) {
 				return this.msgError('请选择需要删除的数据')
@@ -77,7 +93,8 @@ export default {
 				})
 		},
 
-		distributeUserCode(id) {
+		distributeUserCode(id: Id) {
+			if (!distributeUserCode) return this.msgError('当前版本不支持群活码通知')
 			this.$confirm('是否将当前活码下发给员工, 是否继续?', '提示', {
 				confirmButtonText: '是',
 				cancelButtonText: '否',
@@ -93,10 +110,10 @@ export default {
 				})
 		},
 
-		downloadBlob(url, fileName) {
+		downloadBlob(url: string, fileName: string) {
 			// 检查url是否以http或https开头
 			if (!url.startsWith('http') && !url.startsWith('https')) {
-				url = env.BASE_API + '/file/fileView/' + url
+				url = (window.sysConfig.BASE_API ?? '') + '/file/fileView/' + url
 			}
 
 			// 接下来是原有的downloadBlob方法逻辑
@@ -107,8 +124,9 @@ export default {
 		},
 
 		submit() {
+			if (!this.aevRef) return
 			this.loading = true
-			this.$refs.aev
+			return this.aevRef
 				.submit()
 				.then(() => {
 					this.dialogVisible = false
@@ -135,7 +153,8 @@ export default {
 			this.getData()
 		},
 
-		selectCount(query) {
+		selectCount(query?: Params) {
+			if (!countTotalTab || !countTrend) return this.msgError('当前版本不支持群活码统计')
 			countTotalTab(query)
 				.then(({ data }) => {
 					this.tabCount = data
@@ -153,14 +172,14 @@ export default {
 				.catch((e) => console.error(e))
 		},
 
-		formatDate(date) {
+		formatDate(date: Date) {
 			const year = date.getFullYear()
 			const month = (date.getMonth() + 1).toString().padStart(2, '0')
 			const day = date.getDate().toString().padStart(2, '0')
 			return `${year}-${month}-${day}`
 		},
 	},
-}
+})
 </script>
 <template>
 	<div>
@@ -181,7 +200,7 @@ export default {
 				:data="list"
 				tooltip-effect="dark"
 				highlight-current-row
-				@selection-change="(selection) => (multipleSelection = selection.map((item) => item.id))">
+				@selection-change="(selection: ChatCode[]) => (multipleSelection = selection.map((item) => item.id))">
 				<el-table-column type="selection" width="50" align="center"></el-table-column>
 				<el-table-column label="活码名称" prop="chatCodeName" show-overflow-tooltip />
 				<el-table-column label="二维码" prop="chatCodeUrl">

@@ -1,17 +1,26 @@
 import request from '@/utils/request'
-const { get, post, put, delt } = request
+const { get, post } = request
 const serve = '/iYqueConfig'
 
-export const getDetail = (id) => get(`${serve}/findIYqueConfig`)
+/**
+ * @typedef {{corpId?:string, agentId?:string | number, agentSecert?:string,
+ *   token1?:string, token?:string, encodingAESKey?:string,
+ *   msgAuditLibPath?:string, msgAuditSecret?:string, msgAuditPriKey?:string}} AgentConfig
+ * @typedef {{defaultContent:string, weclomeMsg?:string, annexLists?:import('@/components/attachments').Attachment[]}} WelcomeConfig
+ */
 
+/** @returns {Promise<import('@/utils/http').ApiResponse<AgentConfig>>} */
+export const getDetail = () => get(`${serve}/findIYqueConfig`)
+
+/** @param {AgentConfig} data */
 export const addOrUpdate = (data) => post(`${serve}/saveOrUpdate`, data)
 
 const serveWel = '/iYqueDefaultMsg'
-export const getDetailWel = (id) => get(`${serveWel}/findDefaultMsg`)
+/** @returns {Promise<import('@/utils/http').ApiResponse<WelcomeConfig>>} */
+export const getDetailWel = () => get(`${serveWel}/findDefaultMsg`)
 
 /**
  *
- * @param {*} data
  * {
     "defaultContent": "string",
     "annexLists": [
@@ -43,4 +52,5 @@ export const getDetailWel = (id) => get(`${serveWel}/findDefaultMsg`)
 }
  * @returns
  */
+/** @param {WelcomeConfig} data */
 export const addOrUpdateWel = (data) => post(`${serveWel}/saveOrUpdate`, data)

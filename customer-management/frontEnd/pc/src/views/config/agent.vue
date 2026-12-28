@@ -73,6 +73,7 @@ export default {
       agentSecertEditState: false,
       // contactSecretCopey: '',
       // contactSecretEditState: false,
+      /** @type {import('./api').AgentConfig} */
       form: {},
       rules: {
         corpId: [{ required: true, message: '必填项', trigger: 'blur' }],
@@ -92,21 +93,23 @@ export default {
   props: {
     data: {
       type: Object,
-      default: {},
+      default: () => ({}),
     },
   },
   methods: {
     editagentSecert() {
       this.agentSecertEditState = true
-      this.corpSecretCopy = JSON.parse(JSON.stringify(this.form.agentSecert))
+      this.corpSecretCopy = this.form.agentSecert ?? ''
       this.form.agentSecert = ''
     },
     cancelEditagentSecert() {
       this.agentSecertEditState = false
-      this.form.agentSecert = JSON.parse(JSON.stringify(this.corpSecretCopy))
+      this.form.agentSecert = this.corpSecretCopy
     },
     submit() {
-      this.$refs['form'].validate((validate) => {
+      const form = this.$refs.form
+      if (!form || typeof form !== 'object' || !('validate' in form) || typeof form.validate !== 'function') return
+      form.validate(/** @param {boolean} validate */ (validate) => {
         if (validate) {
           this.$emit('submit', this.form)
         }

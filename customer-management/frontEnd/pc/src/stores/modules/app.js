@@ -1,10 +1,11 @@
 import Cookies from 'js-cookie'
-import { useDark, useToggle } from '@vueuse/core'
-import { constantRoutes } from '@/router/routes'
-
+const savedSidebar = Cookies.get('sidebarStatus')
+/** @type {{ sidebar: { opened: boolean, withoutAnimation: boolean },
+ * topbarRouters: import('@/router/menu').MenuRoute[], sidebarRouters: import('@/router/menu').Sidebar,
+ * device?: string, busininessDesc?: string, showMenuIndex: number, currentMenuIndex: number }} */
 const state = {
 	sidebar: {
-		opened: Cookies.get('sidebarStatus') ? !!+Cookies.get('sidebarStatus') : true,
+		opened: savedSidebar ? !!+savedSidebar : true,
 		withoutAnimation: false,
 	},
 	topbarRouters: [],
@@ -15,6 +16,7 @@ const state = {
 }
 
 const actions = {
+	/** @this {{app: typeof state}} */
 	toggleSideBar() {
 		this.app.sidebar.opened = !this.app.sidebar.opened
 		this.app.sidebar.withoutAnimation = false
@@ -24,11 +26,13 @@ const actions = {
 			Cookies.set('sidebarStatus', 0)
 		}
 	},
+	/** @this {{app: typeof state}} @param {{withoutAnimation: boolean}} options */
 	closeSideBar({ withoutAnimation }) {
 		Cookies.set('sidebarStatus', 0)
 		this.app.sidebar.opened = false
 		this.app.sidebar.withoutAnimation = withoutAnimation
 	},
+	/** @this {{app: typeof state}} @param {string} busininessDesc */
 	setBusininessDesc(busininessDesc) {
 		this.app.busininessDesc = busininessDesc
 	},

@@ -1,7 +1,9 @@
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
+import { robotPage, type Message } from './models'
 import { appMsg } from './api'
 
-export default {
+export default defineComponent({
   name: '',
   components: {},
   props: {
@@ -11,6 +13,15 @@ export default {
     },
   },
   data() {
+    const list: Message[] = []
+    const typeDict: Record<string, string> = {
+        text: '文本',
+        image: '图片',
+        news: '图文',
+        link: '图文',
+        video: '视频',
+        file: '文件',
+    }
     return {
       query: {
         pageNum: 1,
@@ -18,16 +29,11 @@ export default {
         robotId: this.id,
       },
       total: 0,
-      list: [],
+      list,
       loading: false,
+      form: {},
 
-      typeDict: {
-        text: '文本',
-        image: '图片',
-        news: '图文',
-        video: '视频',
-        file: '文件',
-      },
+      typeDict,
     }
   },
   computed: {},
@@ -37,33 +43,26 @@ export default {
   },
   mounted() {},
   methods: {
-    getList(page) {
-      // if (this.dateRange) {
-      //   this.query.beginTime = this.dateRange[0]
-      //   this.query.endTime = this.dateRange[1]
-      // } else {
-      //   this.query.beginTime = ''
-      //   this.query.endTime = ''
-      // }
+    getList(page?: number) {
       page && (this.query.pageNum = page)
       this.loading = true
-      appMsg
+      return appMsg
         .getList(this.query)
-        .then(({ rows, data, total }) => {
-          this.list = rows || data || []
-          this.total = +total
+        .then(response => {
+          const page = robotPage(response)
+          this.list = page.list
+          this.total = page.total
         })
         .finally(() => {
           this.loading = false
         })
     },
-    edit(data) {
+    edit(data: Message) {
       this.form = Object.assign({}, data || {})
-      data.weMessageTemplate || (data.weMessageTemplate = data)
-      this.$emit('edit', data)
+      this.$emit('edit', { ...data, weMessageTemplate: data.weMessageTemplate ?? { ...data } })
     },
   },
-}
+})
 </script>
 
 <template>

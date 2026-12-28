@@ -30,13 +30,14 @@
   </div>
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
 import { isExternal } from '@/utils/validate'
-import Logo from './Logo'
+import Logo from './Logo.vue'
 
-import TopMenu from './TopMenu'
+import TopMenu from './TopMenu.vue'
 
-export default {
+export default defineComponent({
   data() {
     return {
       setting: false,
@@ -59,10 +60,10 @@ export default {
       })
     },
 
-    goto(url) {
+    goto(url: string) {
       window.open(url)
     },
-    goLink(path) {
+    goLink(path: string) {
       if (!isExternal(path)) {
         this.$router.push({ path })
       } else {
@@ -70,7 +71,7 @@ export default {
       }
     },
   },
-}
+})
 </script>
 
 <style lang="scss" scoped>

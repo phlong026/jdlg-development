@@ -1,7 +1,9 @@
 /* Layout */
 import { RouterView } from 'vue-router'
 import { h } from 'vue'
-import Layout from '@/layout/index.vue'
+
+// 访客页不需要工作台、菜单和聊天窗口，进入业务路由时再一起加载。
+const Layout = () => import('@/layout/index.vue')
 const routerView = {
   render: () => h(RouterView),
 }
@@ -23,6 +25,7 @@ const routerView = {
  }
  */
 
+/** @type {import('./menu').MenuRoute[]} */
 export const navRoutes = [
   {
     path: '/customerLink',
@@ -32,22 +35,22 @@ export const navRoutes = [
     children: [
       {
         path: '/customerLink',
-        component: () => import('@/views/liveCode/index'),
+        component: () => import('@/views/liveCode/index.vue'),
         meta: { title: '获客外链' },
       },
       {
         path: '/index',
-        component: () => import('@/views/liveCode/index'),
+        component: () => import('@/views/liveCode/index.vue'),
         meta: { title: '员工活码' },
       },
       {
         path: '/groupCode',
-        component: () => import('@/views/groupCode/index'),
+        component: () => import('@/views/groupCode/index.vue'),
         meta: { title: '客群活码' },
       },
       {
         path: 'customerSea',
-        component: () => import('@/views/customerSea/index'),
+        component: () => import('@/views/customerSea/index.vue'),
         meta: { title: '客户公海' },
       },
     ],
@@ -61,20 +64,20 @@ export const navRoutes = [
     children: [
       {
         path: 'customer',
-        component: () => import('@/views/customer/index'),
+        component: () => import('@/views/customer/index.vue'),
         meta: { title: '客户列表' },
       },
       {
         path: 'user',
-        component: () => import('@/views/user/index'),
+        component: () => import('@/views/user/index.vue'),
         meta: { title: '员工列表' },
       },
       {
         path: 'groupChat',
-        component: () => import('@/views/groupChat/index'),
+        component: () => import('@/views/groupChat/index.vue'),
         meta: { title: '客群列表' },
       },
-      {        path: 'customerTag',        component: () => import('@/views/customerTag/index'),        meta: { title: 'AI客户标签', icon: 'magic-stick' },      },       {        path: 'groupTag',        component: () => import('@/views/groupTag/index'),        meta: { title: 'AI客群标签', icon: 'magic-stick' },      },
+      {        path: 'customerTag',        component: () => import('@/views/customerTag/index.vue'),        meta: { title: 'AI客户标签', icon: 'magic-stick' },      },       {        path: 'groupTag',        component: () => import('@/views/groupTag/index.vue'),        meta: { title: 'AI客群标签', icon: 'magic-stick' },      },
     ],
   },
 
@@ -86,17 +89,17 @@ export const navRoutes = [
     children: [
       {
         path: 'massMarketing',
-        // component: () => import('@/views/massMarketing/index'),
+        // component: () => import('@/views/massMarketing/index.vue'),
         meta: { title: '群发营销' },
         children: [
           {
             path: 'customer',
-            component: () => import('@/views/massMarketing/list'),
+            component: () => import('@/views/massMarketing/list.vue'),
             meta: { title: '客户群发' },
           },
           {
             path: 'group',
-            component: () => import('@/views/massMarketing/list'),
+            component: () => import('@/views/massMarketing/list.vue'),
             meta: { title: '客群群发' },
           },
         ],
@@ -113,17 +116,17 @@ export const navRoutes = [
             children: [
               {
                 path: 'list',
-                component: () => import('@/views/H5Marketing/list'),
+                component: () => import('@/views/H5Marketing/list.vue'),
                 meta: { title: '列表', hidden: true },
               },
               {
                 path: 'aev',
-                component: () => import('@/views/H5Marketing/aev'),
+                component: () => import('@/views/H5Marketing/aev.vue'),
                 meta: { title: '{新建}', hidden: true },
               },
               {
                 path: 'detail',
-                component: () => import('@/views/H5Marketing/detail'),
+                component: () => import('@/views/H5Marketing/detail.vue'),
                 meta: { title: '详情', hidden: true },
               },
             ],
@@ -135,12 +138,12 @@ export const navRoutes = [
             children: [
               {
                 path: 'list',
-                component: () => import('@/views/friendCircle/list'),
+                component: () => import('@/views/friendCircle/list.vue'),
                 meta: { title: '列表', hidden: true },
               },
               {
                 path: 'aev',
-                component: () => import('@/views/friendCircle/aev'),
+                component: () => import('@/views/friendCircle/aev.vue'),
                 meta: { title: '{新建}', hidden: true },
               },
             ],
@@ -159,7 +162,7 @@ export const navRoutes = [
     children: [
       {
         path: 'commonMaterial',
-        component: () => import('@/views/contentCenter/commonMaterial/index'),
+        component: () => import('@/views/contentCenter/commonMaterial/index.vue'),
         meta: { title: '普通素材' },
       },
       {
@@ -169,13 +172,13 @@ export const navRoutes = [
         children: [
           {
             path: 'index',
-            component: () => import('@/views/contentCenter/combinedRhetoric/index'),
+            component: () => import('@/views/contentCenter/combinedRhetoric/index.vue'),
             hidden: true,
             meta: { title: '组合话术', hidden: true },
           },
           {
             path: 'aev',
-            component: () => import('@/views/contentCenter/combinedRhetoric/aev'),
+            component: () => import('@/views/contentCenter/combinedRhetoric/aev.vue'),
             hidden: true,
             meta: { title: '{}组合话术', hidden: true },
           },
@@ -196,27 +199,27 @@ export const navRoutes = [
         children: [
           {
             path: 'customerServiceManage',
-            component: () => import('@/views/customerServiceManage/list'),
+            component: () => import('@/views/customerServiceManage/list.vue'),
             meta: { title: '基础客服' },
           },
           {
             path: 'customerServiceManageScheduled',
-            component: () => import('@/views/customerServiceManageScheduled/list'),
+            component: () => import('@/views/customerServiceManageScheduled/list.vue'),
             meta: { title: '排班客服' },
           },
           {
             path: 'KBM',
-            component: () => import('@/views/KBM/index'),
+            component: () => import('@/views/KBM/index.vue'),
             meta: { title: 'AI知识库管理' },
           },
           {
             path: 'serviceRecord',
-            component: () => import('@/views/serviceRecord/index'),
+            component: () => import('@/views/serviceRecord/index.vue'),
             meta: { title: '服务记录' },
           },
           {
             path: 'sessionSummary',
-            component: () => import('@/views/sessionSummary/index'),
+            component: () => import('@/views/sessionSummary/index.vue'),
             meta: { title: 'AI会话总结' },
           },
         ],
@@ -228,7 +231,7 @@ export const navRoutes = [
         children: [
           {
             path: 'complaintManage',
-            component: () => import('@/views/complaintManage/index'),
+            component: () => import('@/views/complaintManage/index.vue'),
             meta: { title: '投诉管理' },
           },
         ],
@@ -236,22 +239,22 @@ export const navRoutes = [
 
       // {
       //   path: 'customerServiceManage',
-      //   component: () => import('@/views/customerServiceManage/list'),
+      //   component: () => import('@/views/customerServiceManage/list.vue'),
       //   meta: { title: '客服管理' },
       // },
       // {
       //   path: 'serviceRecord',
-      //   component: () => import('@/views/serviceRecord/index'),
+      //   component: () => import('@/views/serviceRecord/index.vue'),
       //   meta: { title: '服务记录' },
       // },
       // {
       //   path: 'KBM',
-      //   component: () => import('@/views/KBM/index'),
+      //   component: () => import('@/views/KBM/index.vue'),
       //   meta: { title: '知识库管理' },
       // },
       // {
       //   path: 'complaintManage',
-      //   component: () => import('@/views/complaintManage/index'),
+      //   component: () => import('@/views/complaintManage/index.vue'),
       //   meta: { title: '投诉管理' },
       // },
     ],
@@ -268,18 +271,18 @@ export const navRoutes = [
         children: [
           {
             path: 'index',
-            component: () => import('@/views/chat/index'),
+            component: () => import('@/views/chat/index.vue'),
             meta: { title: '会话内容' },
           },
           {
             path: 'inquiryCustomer',
-            component: () => import('@/views/inquiryCustomer/index'),
+            component: () => import('@/views/inquiryCustomer/index.vue'),
             meta: { title: 'AI会话预审' },
           },
 
           {
             path: 'intentionCustomer',
-            component: () => import('@/views/intentionCustomer/index'),
+            component: () => import('@/views/intentionCustomer/index.vue'),
             meta: { title: 'AI意向客户' },
           },
         ],
@@ -291,17 +294,17 @@ export const navRoutes = [
         children: [
           {
             path: 'kqchat',
-            component: () => import('@/views/kqchat/index'),
+            component: () => import('@/views/kqchat/index.vue'),
             meta: { title: '会话内容' },
           },
           {
             path: 'inquiryKqChat',
-            component: () => import('@/views/inquiryKqChat/index'),
+            component: () => import('@/views/inquiryKqChat/index.vue'),
             meta: { title: 'AI会话预审' },
           },
           {
             path: 'intentionGroupFriend',
-            component: () => import('@/views/intentionGroupFriend/index'),
+            component: () => import('@/views/intentionGroupFriend/index.vue'),
             meta: { title: 'AI意向群友' },
           },
         ],
@@ -314,12 +317,12 @@ export const navRoutes = [
         children: [
           {
             path: 'hotWordManage',
-            component: () => import('@/views/hotWordManage/index'),
+            component: () => import('@/views/hotWordManage/index.vue'),
             meta: { title: '热词管理' },
           },
           {
             path: 'hotWordAnalysis',
-            component: () => import('@/views/hotWordManage/statistics'),
+            component: () => import('@/views/hotWordManage/statistics.vue'),
             meta: { title: '热词分析' },
           },
         ],
@@ -330,7 +333,7 @@ export const navRoutes = [
         children: [
           {
             path: 'violationIntercept',
-            component: () => import('@/views/riskControl/violationIntercept/index'),
+            component: () => import('@/views/riskControl/violationIntercept/index.vue'),
             meta: { title: '违规拦截' },
           },
         ],
@@ -345,12 +348,12 @@ export const navRoutes = [
   //   children: [
   //     {
   //       path: 'index',
-  //       component: () => import('@/views/chat/index'),
+  //       component: () => import('@/views/chat/index.vue'),
   //       meta: { title: 'AI客户会话' },
   //     },
   //     {
   //       path: 'kqchat',
-  //       component: () => import('@/views/kqchat/index'),
+  //       component: () => import('@/views/kqchat/index.vue'),
   //       meta: { title: 'AI客群会话' },
   //     }
   //   ],
@@ -363,32 +366,32 @@ export const navRoutes = [
     children: [
       {
         path: 'index',
-        component: () => import('@/views/config/index'),
+        component: () => import('@/views/config/index.vue'),
         meta: { title: '系统配置' },
       },
       {
         path: 'operateLog',
-        component: () => import('@/views/operateLog/index'),
+        component: () => import('@/views/operateLog/index.vue'),
         meta: { title: '操作日志' },
       },
       {
         path: 'groupRobot',
-        component: () => import('@/views/groupRobot/index'),
+        component: () => import('@/views/groupRobot/index.vue'),
         meta: { title: '群机器人' },
       },
       {
         path: 'enterpriseNotice',
-        component: () => import('@/views/groupRobot/enterpriseNotice/index'),
+        component: () => import('@/views/groupRobot/enterpriseNotice/index.vue'),
         meta: { title: '企业公告' },
       },
       {
         path: 'fileSecurity',
-        component: () => import('@/views/fileSecurity/index'),
+        component: () => import('@/views/fileSecurity/index.vue'),
         meta: { title: '文件安全' },
       },
       {
         path: 'screenShot',
-        component: () => import('@/views/screenShot/index'),
+        component: () => import('@/views/screenShot/index.vue'),
         meta: { title: '截屏安全' },
       },
     ],
@@ -399,33 +402,33 @@ export const navRoutes = [
 export const constantRoutes = navRoutes.concat([
   {
     path: '/',
-    component: () => import('@/layout/visitor'),
+    component: () => import('@/layout/visitor.vue'),
     redirect: navRoutes[0].path,
     hidden: true,
     children: [
       {
         path: '/login',
-        component: () => import('@/views/system/login'),
+        component: () => import('@/views/system/login/index.vue'),
       },
       {
         path: '/register',
-        component: () => import('@/views/system/register'),
+        component: () => import('@/views/system/register/index.vue'),
       },
     ],
   },
   {
     path: '/authRedirect',
-    component: () => import('@/views/system/login/authRedirect'),
+    component: () => import('@/views/system/login/authRedirect.vue'),
     hidden: true,
   },
   {
     path: '/404',
-    component: () => import('@/views/system/error/404'),
+    component: () => import('@/views/system/error/404.vue'),
     hidden: true,
   },
   {
     path: '/401',
-    component: () => import('@/views/system/error/401'),
+    component: () => import('@/views/system/error/401.vue'),
     hidden: true,
   },
 ])

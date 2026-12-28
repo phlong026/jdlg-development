@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import * as api from './api'
 
-import CodeLink from './components/CodeLink'
+import CodeLink from './components/CodeLink.vue'
+import type { Dialog } from '@/components/dialog'
+const shareDialogRef = ref<Dialog>()
 const share = ref({})
 </script>
 <template>
@@ -39,7 +41,7 @@ const share = ref({})
               <div class="flex justify-between">
                 <TableOperateBtn isText type="detail" @click="goRoute('detail', { id: row.id })"></TableOperateBtn>
                 <TableOperateBtn isText type="edit" @click="goRoute('aev', { id: row.id })"></TableOperateBtn>
-                <TableOperateBtn isText @click=";(share = row), ($refs.shareDialogRef.visible = true)">
+                <TableOperateBtn isText @click=";(share = row), (shareDialogRef?.open())">
                   分享
                 </TableOperateBtn>
                 <TableOperateBtn isText type="delete" @click="apiConfirm(api.del, row.id)"></TableOperateBtn>

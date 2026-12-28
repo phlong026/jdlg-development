@@ -1,12 +1,21 @@
 <script setup lang="ts">
-import { save, getDetail } from './api'
+import type { Dialog, FormControl, SubmitForm } from '@/components/dialog'
+import { save, getDetail, type H5Market } from './api'
 
-const SelectStaffQrCode = defineAsyncComponent(() => import('@/components/SelectStaffQrCode'))
-const SelectQrCode = defineAsyncComponent(() => import('@/components/SelectQrCode'))
-const SelectGetCustomerLink = defineAsyncComponent(() => import('@/components/SelectGetCustomerLink'))
+const SelectStaffQrCode = defineAsyncComponent(() => import('@/components/SelectStaffQrCode.vue'))
+const SelectQrCode = defineAsyncComponent(() => import('@/components/SelectQrCode.vue'))
+const SelectGetCustomerLink = defineAsyncComponent(() => import('@/components/SelectGetCustomerLink.vue'))
 
-import CodeLink from './components/CodeLink'
+import CodeLink from './components/CodeLink.vue'
 const share = ref({})
+const shareDialogRef = ref<Dialog>()
+const formControlRef = ref<FormControl>()
+type Selector = { dialogRef?: Dialog }
+type ServiceSelection = { selected: { kfUrl: string } }
+const SelectCustomerServiceRef = ref<Selector>()
+const SelectStaffQrCodeRef = ref<Selector>()
+const SelectQrCodeRef = ref<Selector>()
+const SelectGetCustomerLinkRef = ref<Selector>()
 
 const $router = useRouter()
 const $route = useRoute()
@@ -15,7 +24,7 @@ import stores from '@/stores'
 const $store = stores()
 
 const active = ref(0)
-const activeControl = ref('img')
+const activeControl = ref<number | 'img'>('img')
 
 const sopSubType = {
   1: {
@@ -31,11 +40,12 @@ const controlType = {
   3: { label: '链接控件', desc: '通过跳转链接实现营销' },
 }
 
-const info = ref({
+const info = ref<H5Market>({
   type: 1,
 })
 // 编辑获取详情
-;(function getDetailFun(id = $route.query?.id) {
+;(function getDetailFun(query = $route.query?.id) {
+  const id = Array.isArray(query) ? query[0] : query
   if (!id) return
   $store.loading = true
   getDetail(id)
@@ -47,10 +57,9 @@ const info = ref({
     })
 })()
 
-function clearFields(form, formControlRef) {
-  ;['controlUrl', 'controlSubType', 'title', 'titleSub', 'guideTip'].forEach((e) => {
-    form[e] = undefined
-  })
+function clearFields(form: H5Market, formControlRef?: FormControl) {
+  form.controlUrl = form.title = form.titleSub = form.guideTip = undefined
+  form.controlSubType = undefined
   setTimeout(() => formControlRef?.formRef.clearValidate())
 }
 
@@ -61,8 +70,8 @@ function remove() {
     clearFields(info.value)
   })
 }
-async function submit(submitFn, formControlRef) {
-  let form = JSON.parse(JSON.stringify(info.value))
+async function submit(submitFn: SubmitForm, formControlRef?: FormControl) {
+  const form: H5Market = JSON.parse(JSON.stringify(info.value))
   if (!form.backgroundUrl) {
     return $sdk.msgError('请上传H5底图')
   }
@@ -71,7 +80,7 @@ async function submit(submitFn, formControlRef) {
   if (!validate) {
     return
   }
-  if (activeControl.value != 'img' && form.controlType) {
+  if (form.controlType) {
     if (!form.controlUrl) {
       return $sdk.msgError('请设置控件链接')
     }
@@ -109,7 +118,7 @@ async function submit(submitFn, formControlRef) {
                 <el-button type="primary" plain @click="$router.push({ path: 'aev', query: { id: form.id } })">
                   编辑
                 </el-button>
-                <el-button type="primary" @click=";(share = info), ($refs.shareDialogRef.visible = true)">
+                <el-button type="primary" @click=";(share = info), (shareDialogRef?.open())">
                   分享
                 </el-button>
                 <!-- H5分享 -->
@@ -151,7 +160,7 @@ async function submit(submitFn, formControlRef) {
                   :class="form.controlType == index && 'active'"
                   v-if="!isDetail || form.controlType == index"
                   @click="
-                    form.controlType == +index || clearFields(form, $refs.formControlRef),
+                    form.controlType == +index || clearFields(form, formControlRef),
                       (form.controlType = activeControl = +index)
                   ">
                   <div class="g-card-title">{{ item.label }}</div>
@@ -190,7 +199,7 @@ async function submit(submitFn, formControlRef) {
                 @click="activeControl = form.controlType">
                 <el-iconCircleCloseFilled
                   class="font18 absolute top-[-9px] right-[-9px] --Color pointer"
-                  v-if="[3, 1].includes(activeControl)"
+                  v-if="[3, 1].includes(+activeControl)"
                   @click="remove()" />
                 <div class="truncate weight5 font16">{{ form.title || '主标题' }}</div>
                 <div class="truncate my-[15px]">{{ form.titleSub || '副标题' }}</div>
@@ -207,7 +216,7 @@ async function submit(submitFn, formControlRef) {
                 @click="activeControl = form.controlType">
                 <el-iconCircleCloseFilled
                   class="font18 absolute top-[-9px] right-[-9px] --Color pointer"
-                  v-if="[2].includes(activeControl)"
+                  v-if="[2].includes(+activeControl)"
                   @click="remove()" />
                 <div class="mr10 flex items-center gap10">
                   <BaImage class="size-[76px] pad5 bgWhite flex-none --RadiusSmall" :src="form.controlUrl" alt="" />
@@ -243,14 +252,14 @@ async function submit(submitFn, formControlRef) {
                         class="!align-bottom"
                         type="primary"
                         :text="!!form.controlUrl"
-                        @click="$refs.SelectCustomerServiceRef.dialogRef.visible = true">
+                        @click="SelectCustomerServiceRef?.dialogRef?.open()">
                         {{ form.controlUrl ? '编辑' : '选择客服' }}
                       </el-button>
                       <SelectCustomerService
                         ref="SelectCustomerServiceRef"
                         isSigleSelect
                         @confirm="
-                          ({ selected }) => ((form.controlUrl = selected.kfUrl), formRef.validateField('controlUrl'))
+                          ({ selected }: ServiceSelection) => ((form.controlUrl = selected.kfUrl), formRef.validateField('controlUrl'))
                         "></SelectCustomerService>
                     </BaFormItem>
                   </div>
@@ -279,9 +288,7 @@ async function submit(submitFn, formControlRef) {
                         type="primary"
                         :text="!!form.controlUrl"
                         @click="
-                          $refs[
-                            form.controlSubType == 1 ? 'SelectStaffQrCodeRef' : 'SelectQrCodeRef'
-                          ].dialogRef.visible = true
+                          (form.controlSubType == 1 ? SelectStaffQrCodeRef : SelectQrCodeRef)?.dialogRef?.open()
                         ">
                         {{ form.controlUrl ? '编辑' : '选择活码' }}
                       </el-button>
@@ -322,7 +329,7 @@ async function submit(submitFn, formControlRef) {
                       <el-button
                         type="primary"
                         :text="!!form.controlUrl"
-                        @click="$refs.SelectGetCustomerLinkRef.dialogRef.visible = true">
+                        @click="SelectGetCustomerLinkRef?.dialogRef?.open()">
                         {{ form.controlUrl ? '编辑' : '选择链接' }}
                       </el-button>
                       <SelectGetCustomerLink
@@ -347,7 +354,7 @@ async function submit(submitFn, formControlRef) {
                     <BaInput label="副标题" prop="titleSub" required v-model="form.titleSub" maxlength="15"></BaInput>
                   </div>
                   <BaInput
-                    v-if="[3, 1].includes(activeControl)"
+                    v-if="[3, 1].includes(+activeControl)"
                     label="按钮引导文案"
                     prop="guideTip"
                     required
@@ -373,7 +380,7 @@ async function submit(submitFn, formControlRef) {
             type="primary"
             v-loading="$store.loading"
             :disabled="$store.loading"
-            @click="submit(submitFn, $refs.formControlRef)">
+            @click="submit(submitFn, formControlRef)">
             确定
           </ElButton>
         </el-form>
