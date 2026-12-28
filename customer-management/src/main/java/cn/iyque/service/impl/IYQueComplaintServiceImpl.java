@@ -17,6 +17,7 @@ import cn.iyque.domain.IYqueUserCodeCountVo;
 import cn.iyque.entity.*;
 import cn.iyque.enums.ComplaintAnnexType;
 import cn.iyque.enums.ComplaintContent;
+import cn.iyque.exception.IYqueException;
 import cn.iyque.service.IYQueComplaintService;
 import cn.iyque.service.IYqueConfigService;
 import cn.iyque.utils.DateUtils;
@@ -31,6 +32,8 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -132,17 +135,68 @@ public class IYQueComplaintServiceImpl implements IYQueComplaintService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void handleComplaint(IYQueComplain iyQueComplain) {
-        iyQueComplain.setHandleState(2);
-        iyQueComplain.setHandleTime(new Date());
-        iyQueComplaintDao.saveAndFlush(iyQueComplain);
-        List<IYqueComplainAnnex> complainAnnexList = iyQueComplain.getComplainAnnexList();
-        if(CollectionUtil.isNotEmpty(complainAnnexList)){
-            complainAnnexList.stream().forEach(k->{
-                k.setAnnexType(ComplaintAnnexType.TWO_TYPE.getCode());
-                k.setComplainId(iyQueComplain.getId());
-            });
-            iyQueComplaintAnnexDao.saveAll(complainAnnexList);
+        if (iyQueComplain.getId() == null) {
+            throw new IYqueException("缺少投诉编号");
+        }
+        if (StringUtils.isBlank(iyQueComplain.getHandleWeUserId())) {
+            throw new IYqueException("缺少处理人");
+        }
+        if (StringUtils.isBlank(iyQueComplain.getHandleContent())) {
+            throw new IYqueException("请填写处理内容");
+        }
+        List<IYqueComplainAnnex> evidence = newHandlingEvidence(iyQueComplain);
+        IYQueComplain complaint = iyQueComplaintDao.findForUpdateById(iyQueComplain.getId())
+                .orElseThrow(() -> new IYqueException("投诉不存在"));
+        if (!Integer.valueOf(1).equals(complaint.getHandleState())) {
+            throw new IYqueException("该投诉已处理，请刷新后查看");
+        }
 
+        complaint.setHandleContent(iyQueComplain.getHandleContent());
+        complaint.setHandleWeUserId(iyQueComplain.getHandleWeUserId());
+        complaint.setHandleState(2);
+        complaint.setHandleTime(new Date());
+        iyQueComplaintDao.saveAndFlush(complaint);
+
+        if (!evidence.isEmpty()) {
+            iyQueComplaintAnnexDao.saveAll(evidence);
+        }
+    }
+
+    private List<IYqueComplainAnnex> newHandlingEvidence(IYQueComplain request) {
+        List<IYqueComplainAnnex> evidence = new ArrayList<>();
+        if (CollectionUtil.isEmpty(request.getComplainAnnexList())) {
+            return evidence;
+        }
+        Integer handlingType = ComplaintAnnexType.TWO_TYPE.getCode();
+        for (IYqueComplainAnnex file : request.getComplainAnnexList()) {
+            // 详情可能回传原附件，只接收新上传的处理证明。
+            if (file != null && (file.getId() != null
+                    || (file.getAnnexType() != null && !handlingType.equals(file.getAnnexType())))) {
+                continue;
+            }
+            if (file == null || !isEvidenceUrl(file.getAnnexUrl())) {
+                throw new IYqueException("处理证明地址无效，请重新上传");
+            }
+            evidence.add(IYqueComplainAnnex.builder().complainId(request.getId())
+                    .annexType(handlingType).annexUrl(file.getAnnexUrl()).build());
+        }
+        return evidence;
+    }
+
+    private boolean isEvidenceUrl(String value) {
+        if (StringUtils.isBlank(value)) {
+            return false;
+        }
+        try {
+            URI uri = new URI(value);
+            // 上传接口可能返回转换后的文件名，也可能返回带域名的预览地址。
+            if (!uri.isAbsolute()) {
+                return uri.getRawAuthority() == null && StringUtils.isNotBlank(uri.getPath());
+            }
+            return uri.getHost() != null && ("https".equalsIgnoreCase(uri.getScheme())
+                    || "http".equalsIgnoreCase(uri.getScheme()));
+        } catch (URISyntaxException e) {
+            return false;
         }
     }
 

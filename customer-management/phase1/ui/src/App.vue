@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ref,reactive,computed,onMounted,onUnmounted,watch} from 'vue'
-import {ElMessage} from 'element-plus'
+import {ElMessage} from 'element-plus/es/components/message/index'
 import {User,Calendar,Refresh,Search,Plus,ArrowRight,SwitchButton,Setting,Connection,EditPen,Download,Check,Clock} from '@element-plus/icons-vue'
 import {api,download,type Account,type Customer,type Employee,type Detail} from './api'
 const user=ref<Account|null>(null),booting=ref(true),demo=ref(false),busy=ref(false),saving=ref(false)

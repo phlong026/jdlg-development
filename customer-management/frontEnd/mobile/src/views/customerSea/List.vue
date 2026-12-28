@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { getList, save } from './api'
-// import * as api from './api'
+import { ref } from 'vue'
+import { getList, save, type SeaCustomer } from './api'
+
+defineOptions({ name: 'CustomerSeaList' })
 
 defineProps({
   type: {
@@ -9,9 +11,14 @@ defineProps({
   },
 })
 
-const $emit = defineEmits(['change', 'refresh'])
-const loadListRef = ref()
-async function add(item) {
+const emit = defineEmits<{ change: [total: number]; refresh: [] }>()
+const loadListRef = ref<{ getList(page: number): void }>()
+
+function reportTotal({ total }: { total: number }) {
+  emit('change', total)
+}
+
+async function add(item: SeaCustomer) {
   if (!item.phoneNumber) {
     return $sdk.msgError('客户手机号不能为空')
   }
@@ -20,16 +27,16 @@ async function add(item) {
   try {
     await save({ id: item.id, currentState: 1 })
     if (item.currentState == 0) {
-      loadListRef.value.getList(1)
-      $emit('refresh')
+      loadListRef.value?.getList(1)
+      emit('refresh')
     }
-  } catch (error) {
+  } catch {
     $sdk.closeMsg()
     return
   }
-  if (navigator.userAgent.includes('Mobile')) {
+  if (navigator.userAgent.includes('Mobile') && window.ww?.navigateToAddCustomer) {
     // 跳转到添加客户页面
-    ww.navigateToAddCustomer()
+    window.ww.navigateToAddCustomer()
   } else {
     $sdk.msgSuccess('复制成功，请前往手机端添加客户')
   }
@@ -42,7 +49,7 @@ defineExpose({ loadListRef })
     ref="loadListRef"
     :request="getList"
     :params="{ currentState: $props.type }"
-    :dealDataFun="({ total }) => $emit('change', total)">
+    :dealDataFun="reportTotal">
     <template #item="{ item }">
       <div class="h-[60px] bgWhite pad20 flex justify-between items-center border-t border-(--BorderBlack10)">
         <div class="w-[40%] flex-none truncate">

@@ -1,15 +1,32 @@
 <!-- 下拉刷新、上拉加载列表 组件 -->
-<script>
-export default {
-  name: '',
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+import type { Query } from '@/utils/http'
+
+type PageQuery = Query & { pageNum: number; pageSize: number; type: string; keywords?: string }
+interface Page {
+  rows?: unknown[]
+  data?: unknown[]
+  total?: number
+  count?: number
+}
+interface PageResult {
+  rows: unknown[]
+  total: number
+  resp: Page
+}
+
+export default defineComponent({
+  name: 'PullRefreshScrollLoadList',
   props: {
     // 加载请求接口
     request: {
-      type: Function,
+      type: Function as PropType<(query: PageQuery) => Promise<Page>>,
+      required: true,
     },
     // 查询参数
     params: {
-      type: Object,
+      type: Object as PropType<Query>,
       default: () => ({}),
     },
     // 是否显示搜索框
@@ -24,12 +41,12 @@ export default {
     },
     // 自定义的查询参数处理方法，可用于添加和修改查询参数
     dealQueryFun: {
-      type: Function,
+      type: Function as PropType<(query: PageQuery) => void>,
       default: null,
     },
     // 自定义的返回数据处理方法，可用于添加和修改查询参数
     dealDataFun: {
-      type: Function,
+      type: Function as PropType<(result: PageResult) => void>,
       default: null,
     },
     finishedText: {
@@ -38,34 +55,15 @@ export default {
     },
   },
   data() {
+    const list: unknown[] = []
+    const query: PageQuery = { pageNum: 1, pageSize: 10, type: '' }
     return {
       loading: false,
-      query: {
-        pageNum: 1,
-        pageSize: 10,
-        type: '',
-      },
+      query,
       refreshing: false,
       finished: false,
       error: false,
-      list: [
-        // {
-        //   state: '跟进',
-        //   content: 'asdfasdf请求失败，点击重新加载d',
-        //   customerName: 'aaa森岛帆高色',
-        //   sendTime: '1010-12-12 32:32:23',
-        // },
-        // {
-        //   title: 'ssdsdssfsdfs',
-        //   content: 'ssdsdssfsdfs',
-        //   notificationTime: 'ssdsdssfsdfs',
-        // },
-        // {
-        //   title: 'ssdsdssfsdfs',
-        //   content: 'ssdsdssfsdfs',
-        //   notificationTime: 'ssdsdssfsdfs',
-        // },
-      ],
+      list,
     }
   },
   computed: {},
@@ -75,24 +73,23 @@ export default {
   },
   mounted() {},
   methods: {
-    getList(page) {
+    getList(page?: number) {
       if (this.query.pageNum != 1 && this.disabled) {
         return
       }
       this.loading = true
       this.finished = false
       this.error = false
-      page && (this.query.pageNum = page)
+      if (page) this.query.pageNum = page
 
       Object.assign(this.query, this.params)
 
-      this.dealQueryFun && this.dealQueryFun(this.query)
+      this.dealQueryFun?.(this.query)
 
-      this.request(this.query)
+      return this.request(this.query)
         .then((resp) => {
-          let { rows, data, total, count } = resp
-          rows ??= data || []
-          total ??= count || 0
+          const rows = resp.rows ?? resp.data ?? []
+          const total = resp.total ?? resp.count ?? 0
           resp.total = total
           if (this.query.pageNum == 1) {
             this.list = []
@@ -120,7 +117,7 @@ export default {
         })
     },
   },
-}
+})
 </script>
 
 <template>

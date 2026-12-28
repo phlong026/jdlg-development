@@ -1,150 +1,13 @@
-<script>
-import useStore from '@/stores/index.js'
-import * as apiCategory from '@/api/category'
+<script setup lang="ts">
 import { getList } from './api'
-import { getMaterialMediaId } from '@/api/common.js'
-import { closeToast, showLoadingToast, showDialog, showToast } from 'vant'
-import { fileUrlBase } from '@/utils/index.js'
-export default {
-  components: {},
-  props: {
-    // mediaType 0 图片（image）、1 语音（voice）、2 视频（video），3 普通文件(file) 4 文本 5 海报
-    mediaType: {
-      type: String,
-      default: null,
-    },
-  },
-  data() {
-    return {
-      getList,
-      // 查询条件
-      query: {
-        // materialName: '',
-        // mediaType: '',
-      },
-      groupList: [], // 分组列表
-      groupIndex: 0,
-    }
-  },
-  watch: {},
-  computed: {},
-  created() {
-    this.getListCategory()
-    this.query.msgtype = $sdk.dictMaterialType[this.mediaType]?.msgtype
-  },
-  mounted() {},
-  methods: {
-    switchGroup(index, data) {
-      this.groupIndex = index
-      this.query.categoryId = data.id
-      this.search(1)
-    },
-    // 获取当前类型下分组列表
-    getListCategory() {
-      apiCategory.getList(this.mediaType).then((res) => {
-        this.groupList = [{ name: '全部' }]
-        res.data && this.groupList.push(...res.data)
-        this.groupIndex = 0
-      })
-    },
-    search(pageNum, keyword) {
-      keyword ? (this.query.title = keyword) : delete this.query.title
-      this.$refs.prsl.getList(pageNum)
-    },
-    send(data) {
-      showLoadingToast({
-        message: '正在发送...',
-        duration: 0,
-        forbidClick: true,
-      })
-      ww.getContext().then(async (res) => {
-        if (res.errMsg == 'getContext:ok') {
-          let entry = res.entry //返回进入H5页面的入口类型，目前 contact_profile、single_chat_tools、group_chat_tools
-          let mes = {}
-          mes.msgtype = data.msgtype
-          try {
-            if (!['single_chat_tools', 'group_chat_tools', 'normal'].includes(entry)) {
-              showToast('入口错误：' + entry)
-              return
-            }
+import { useMaterials } from '../chat/material'
 
-            // mediaType 0 图片（image）、1 语音（voice）、2 视频（video），3 普通文件(file) 4 文本 5 海报
-            // msgtype 文本(“text”)，图片(“image”)，视频(“video”)，文件(“file”)，H5(“news”）和小程序(“miniprogram”)
+defineOptions({ name: 'ChatMaterialList' })
+const props = defineProps({ mediaType: { type: String, required: true } })
+const { prsl, query, groupList, groupIndex, getListCategory, switchGroup, search, send, showPopup }
+  = useMaterials(props.mediaType, false)
 
-            let msgtype = {
-              0: 'image',
-              4: 'text',
-              9: 'news',
-            }
-            mes.msgtype = msgtype[this.mediaType]
-
-            let linkUrl =
-              window.document.location.origin +
-              window.sysConfig.BASE_URL +
-              '#/metrialDetail?materiaId=' +
-              data.id +
-              '&userId=' +
-              sessionStorage.getItem('sysId')
-            switch (this.mediaType) {
-              case '4':
-              default:
-                mes[mes.msgtype] = data[data.msgtype]
-                break
-              case '0':
-                let dataMediaId = {
-                  url: fileUrlBase(data.image?.picUrl),
-                  type: msgtype[this.mediaType],
-                  name: data.title,
-                }
-                try {
-                  let resMaterialId = await getMaterialMediaId(dataMediaId)
-                  if (!resMaterialId.data) {
-                    showToast('获取素材id失败')
-                    return
-                  }
-                  mes[msgtype[this.mediaType]] = {
-                    mediaid: resMaterialId.data.mediaId, //
-                  }
-                } catch (error) {
-                  return
-                }
-                break
-              // 图文
-              case '9':
-                mes.news = {
-                  link: data.link?.url || ' ', //H5消息页面url 必填
-                  title: data.title || ' ', //H5消息标题
-                  desc: data.link?.desc || ' ', //H5消息摘要
-                  imgUrl: fileUrlBase(data.link?.picUrl), //H5消息封面图片URL
-                }
-                break
-            }
-            console.log({ message: 'mes：' + JSON.stringify(mes) })
-          } catch (err) {
-            showDialog({ message: 'err' + JSON.stringify(err) })
-          }
-          ww.sendChatMessage(mes)
-            .then((resSend) => {
-              if (resSend.errMsg == 'sendChatMessage:ok') {
-                //发送成功 sdk会自动弹出成功提示，无需再加
-                // showToast('发送成功')
-              }
-              if ('sendChatMessage:cancel,sendChatMessage:ok'.indexOf(resSend.errMsg) < 0) {
-                //错误处理
-                showDialog({ message: '发送失败：' + JSON.stringify(resSend) })
-              }
-            })
-            .catch((err) => {})
-          closeToast()
-        } else {
-          closeToast()
-          //错误处理
-          showDialog({ message: '进入失败：' + JSON.stringify(res) })
-        }
-      })
-    },
-  },
-}
+defineExpose({ search, getListCategory, send, switchGroup, showPopup, prsl, groupList, groupIndex, query, getList })
 </script>
 
 <template>
@@ -173,7 +36,7 @@ export default {
                 <svg-icon class="icon-style" name="pic"></svg-icon>
               </div>
               <!-- 图文 -->
-              <div class="centerStyle" v-if="mediaType == 9">
+              <div class="centerStyle" v-if="mediaType == '9'">
                 <van-image :src="item.link?.picUrl" v-if="item.link?.picUrl" />
                 <div class="icon-style" v-else>
                   <svg-icon class="icon-style" name="imgText"></svg-icon>

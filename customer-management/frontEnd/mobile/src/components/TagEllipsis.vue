@@ -1,13 +1,15 @@
 <!-- 标签省略 收起展开 组件 -->
-<script>
-export default {
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+type Tag = string | Record<string, unknown>
+export default defineComponent({
   name: 'TagEllipsis',
   components: {},
   props: {
     // tag 列表
     // 示例数据 eg：['tag1',tag2] 或 [{name:'tag1'},{name:'tag1'}]
     list: {
-      type: Array,
+      type: Array as PropType<Tag[]>,
       default: () => []
     },
     // 显示多少个开始折叠
@@ -26,8 +28,9 @@ export default {
       default: ''
     }
   },
-  data() {
+  data(): { showMoreTag: boolean; elTagProps: Record<string, unknown> } {
     return {
+      elTagProps: {},
       showMoreTag: false
     }
   },
@@ -44,7 +47,7 @@ export default {
   },
   mounted() {},
   methods: {}
-}
+})
 </script>
 
 <template>
@@ -58,7 +61,7 @@ export default {
         v-for="(item, index) in _list.slice(0, showMoreTag ? undefined : +limit)"
         :key="index"
       >
-        {{ item[defaultProps] || item }}
+        {{ typeof item === 'string' ? item : item[defaultProps] || item }}
       </van-tag>
       <van-tag
         v-if="_list.length > +limit"

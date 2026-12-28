@@ -12,25 +12,25 @@
   </div>
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
 // @ is an alias to /src
 
-export default {
-  name: 'Home',
+export default defineComponent({
+  name: 'AssistantHome',
   components: {},
   data() {
     return {
-      isShow: process.env.NODE_ENV === 'development',
+      isShow: import.meta.env.DEV,
       tips: '',
     }
   },
   created() {
     if (location.href.includes('redPacketReceive') && !navigator.userAgent.includes('Mobile')) {
       this.tips = '该业务仅支持手机微信用户，请在手机微信端打开'
-    } else {
     }
   },
-}
+})
 </script>
 
 <style scoped>

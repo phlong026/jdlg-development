@@ -1,34 +1,31 @@
-<script>
+<script setup lang="ts">
+import { nextTick, ref } from 'vue'
 import List from './List.vue'
 
-export default {
-  components: { List },
-  props: {},
-  data() {
-    return {
-      keyword: '',
-      active: 0,
-      list: [
-        { type: '4', name: '文本', sort: 1 },
-        { type: '0', name: '图片', sort: 2 },
-        { type: '9', name: '图文', sort: 3 },
-      ],
-    }
-  },
-  watch: {},
-  computed: {},
-  created() {},
-  mounted() {},
-  methods: {
-    search(pageNum) {
-      this.$refs['list' + this.active]?.[0].search(pageNum, this.keyword)
-    },
-    reset() {
-      this.keyword = ''
-      this.$nextTick(() => this.search(1))
-    },
-  },
+defineOptions({ name: 'ChatMaterials' })
+const keyword = ref('')
+const active = ref(0)
+const list = [
+  { type: '4', name: '文本', sort: 1 },
+  { type: '0', name: '图片', sort: 2 },
+  { type: '9', name: '图文', sort: 3 },
+]
+const panels = new Map<number, { search: (page: number, keyword?: string) => void }>()
+function registerPanel(index: number, value: unknown) {
+  if (value && typeof value === 'object' && 'search' in value && typeof value.search === 'function') {
+    const search = value.search
+    panels.set(index, { search: (page, text) => search(page, text) })
+  } else panels.delete(index)
 }
+
+function search(pageNum: number) {
+  panels.get(active.value)?.search(pageNum, keyword.value)
+}
+function reset() {
+  keyword.value = ''
+  nextTick(() => search(1))
+}
+defineExpose({ search, reset })
 </script>
 
 <template>
@@ -42,7 +39,7 @@ export default {
     <div class="tabs">
       <van-tabs v-model:active="active">
         <van-tab :title="item.name" v-for="(item, index) in list" :key="index">
-          <List :ref="'list' + index" :sideId="item.id" :mediaType="item.type + ''"></List>
+          <List :ref="value => registerPanel(index, value)" :mediaType="item.type + ''"></List>
         </van-tab>
       </van-tabs>
     </div>
@@ -67,7 +64,7 @@ export default {
   height: 100vh;
   background: #f6f6f6;
 }
-::deep() .list {
+:deep(.list) {
   padding: 10px;
   background: #fff;
   border-top: 1px solid #eee;

@@ -1,374 +1,170 @@
-<script>
-import { getCosConfig, getVideoPic, upload } from '@/api/common'
-import { dateFormat, uuid } from '@/utils/index'
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+import { showConfirmDialog, showFailToast, showImagePreview, type UploaderFileListItem } from 'vant'
+import { upload as uploadFile, uploadLocation } from '@/api/common'
+import { checkImageSize, getFileType, validateFiles, type UploadKind } from '@/utils/upload'
 
-import { ImagePreview } from 'vant'
-import { showToast, showLoadingToast, showFailToast, showSuccessToast, closeToast } from 'vant'
+type UploadedFile = UploaderFileListItem & { name?: string; memorySize?: number; myType?: UploadKind }
 
-export default {
-  components: {},
+export default defineComponent({
+  name: 'FileUpload',
   props: {
-    // 单文件上传时使用
-    fileUrl: {
-      type: String,
-      default: '',
-    },
-    fileName: {
-      type: String,
-      default: '',
-    },
-    imgSize: {
-      type: String,
-      default: '',
-    },
-
-    // 多文件上传时使用，例如: [{name: 'food.jpg', url: 'https://xxx.cdn.com/xxx.jpg'}]
-    fileList: {
-      type: Array,
-      default: () => [],
-    },
-
+    fileUrl: { type: String, default: '' },
+    fileName: { type: String, default: '' },
+    imgSize: { type: String, default: '' },
+    fileList: { type: Array as PropType<UploadedFile[]>, default: () => [] },
     type: {
-      type: String,
+      type: String as PropType<UploadKind>,
       default: 'image',
-      validator: function (value) {
-        // 这个值必须匹配下列字符串中的一个
-        return ['image', 'video', 'file'].includes(value)
-      },
+      validator: (value: string) => ['image', 'video', 'file'].includes(value),
     },
-    // 上传文件大小不能超过 maxSize MB, 各类型有默认限制 参见: maxSizeDefault
-    maxSize: {
-      type: Number,
-      default: undefined,
-    },
-    // 图片的宽高像素限制 [width(number), height(number)],默认null不限制
-    maxImgPx: {
-      type: Array,
-      default: null, // () => [100, 100]
-    },
-    // 允许上传的文件格式后缀名 eg:["jpg", "png"]，['*']为不限制，各类型有默认限制 参见: formatDefault
-    format: {
-      type: Array,
-      default: undefined,
-    },
-    // 选择上传文件类型, 用于过滤系统选择文件类型, 默认根据类型自动匹配：见 acceptAuto，
-    accept: {
-      type: String,
-      default: '',
-    },
-    // 是否能上传多个
-    multiple: {
-      type: Boolean,
-      default: false,
-    },
-    // multiple为true时有效，最多上传几个,默认不限制，最小为1
-    limit: {
-      type: [Number, String],
-      default: undefined,
-    },
-    // onProgress: {
-    //   type: Function,
-    //   default: null,
-    // },
-    // beforeUpload: {
-    //   type: Function,
-    //   default: function() {
-    //     return function() {}
-    //   },
-    // },
-
-    // 图片操作  目前支持有 view：查看，remove：删除，download：下载
-    // action: {
-    //   type: Array,
-    //   default: () => ["view", "remove"],
-    // },
+    maxSize: Number,
+    maxImgPx: Array as PropType<number[]>,
+    format: Array as PropType<string[]>,
+    accept: { type: String, default: '' },
+    multiple: Boolean,
+    limit: [Number, String],
   },
   data() {
+    const file: { myType?: UploadKind } = {}
     return {
       loading: false,
-
       fileUrlWatch: this.fileUrl,
       fileNameWatch: this.fileName,
-      fileListWatch: this.fileList,
-
-      file: undefined,
-      speed: 0, // 上传网速
-      percentage: 0, //上传进度
+      fileListWatch: [...this.fileList],
+      file,
+      speed: 0,
+      percentage: 0,
     }
   },
   watch: {
-    fileUrl: {
-      handler(value) {
-        this.fileUrlWatch = value
-      },
+    fileUrl(value: string) {
+      this.fileUrlWatch = value
     },
-    fileName: {
-      handler(value) {
-        this.fileNameWatch = value
-      },
+    fileName(value: string) {
+      this.fileNameWatch = value
     },
     fileList: {
-      handler(value) {
-        this.fileListWatch = value
+      handler(value: UploadedFile[]) {
+        this.fileListWatch = [...value]
       },
       deep: true,
     },
-    loading(val) {
-      this.$emit('loadingChange', val)
+    loading(value: boolean) {
+      this.$emit('loadingChange', value)
     },
   },
   computed: {
-    // 识别选择文件类型
     acceptAuto() {
-      return { image: 'image/*', video: 'video/*' }[this.type]
-      // ['png','jpg'.'jpeg'] =>  '.png, .jpg, .jpeg'
-      let accept = this.format.map((e) => '.' + e).join(', ')
-      return accept || ['image/*', 'amr/*', 'video/*'][this.type]
+      if (this.type === 'image') return 'image/*'
+      if (this.type === 'video') return 'video/*'
+      return this.format?.map(ext => '.' + ext).join(', ')
     },
   },
-  created() {},
-  mounted() {},
   methods: {
-    // 上传成功回调
-    uploadSuccess(file, location) {
-      this.loading = false
-      this.$emit('upSuccess', location)
-
-      // 使用本地链接提供预览，避免上传后下载的问题
-      let url = location
-      // window.URL.createObjectURL(file)
-
-      let name = file.name
-      let memorySize = file.size
-      let myType = file.myType
-      if (!this.multiple) {
-        this.fileUrlWatch = url
-        this.$emit('update:fileUrl', location)
-        this.$emit('update:fileName', (this.fileNameWatch = name))
-        this.$emit('update:imgSize', memorySize)
-      } else {
-        this.fileListWatch = this.fileListWatch.concat({ name, url, memorySize, myType })
-        this.$emit(
-          'update:fileList',
-          this.fileList.concat({ name, url: location, memorySize, myType }),
-        )
-      }
-    },
-    upload() {
+    getFileType,
+    async handleBeforeUpload(input: File | File[]) {
+      const files = Array.isArray(input) ? input : [input]
       this.loading = true
-      let file = undefined
-      if (!this.multiple || this.limit == 1) {
-        file = this.file
-      } else {
-        // 多选上传是多次调用单传的
-        file = this.file.shift()
-      }
-
-      let formData = new FormData()
-      formData.append('file', file)
-      upload(formData).then((dd) => {
-        if (dd.code == 200) {
-          let location = dd.msg
-          this.uploadSuccess(file, location)
-        } else {
-          this.loading = false
-          showFailToast('上传失败，请稍后再试')
+      try {
+        validateFiles(files, this.$props, this.fileList.length)
+        if (this.maxImgPx) {
+          for (const file of files) await checkImageSize(file, this.maxImgPx)
         }
-      })
+        return input
+      } catch (error) {
+        this.loading = false
+        showFailToast(error instanceof Error ? error.message : '文件校验失败')
+        throw error
+      }
     },
-    remove(i) {
-      this.$dialog
-        .confirm({
-          title: '提示',
-          message: '确定要删除吗?',
-        })
-        .then(() => {
-          let clone = JSON.parse(JSON.stringify(this.fileList))
-          this.fileListWatch.splice(i, 1)
-          clone.splice(i, 1)
-          this.$emit('update:fileList', clone)
-          this.$emit('getFileListMove', i)
-        })
+    async upload(input: UploaderFileListItem | UploaderFileListItem[]) {
+      const items = Array.isArray(input) ? input : [input]
+      // Vant 已将本地预览写入 v-model。仅把成功取得服务端地址的项回传给表单。
+      const completed = [...this.fileList]
+      this.loading = true
+      try {
+        for (const { file } of items) {
+          if (!file) throw new Error('请选择文件')
+          const form = new FormData()
+          form.append('file', file)
+          const result = await uploadFile(form)
+          this.uploadSuccess(file, uploadLocation(result), completed)
+        }
+      } catch {
+        this.fileListWatch = completed
+        this.onError()
+      } finally {
+        this.loading = false
+      }
     },
-    handleExceed(file, fileList) {
+    uploadSuccess(file: File, url: string, batch?: UploadedFile[]) {
+      const completed = batch ?? [...this.fileList]
+      const myType = getFileType(file.name)
+      const item = { name: file.name, url, memorySize: file.size, myType }
+      this.$emit('upSuccess', url)
+      if (!this.multiple) {
+        this.file = { myType }
+        this.fileNameWatch = file.name
+        this.fileUrlWatch = url
+        this.$emit('update:fileUrl', url)
+        this.$emit('update:fileName', file.name)
+        this.$emit('update:imgSize', file.size)
+      } else {
+        completed.push(item)
+        this.fileListWatch = [...completed]
+        this.$emit('update:fileList', [...completed])
+      }
+    },
+    async remove(index: number) {
+      await showConfirmDialog({ title: '提示', message: '确定要删除吗?' })
+      this.removeFile(index)
+    },
+    removeFile(index: number) {
+      const list = [...this.fileList]
+      list.splice(index, 1)
+      this.fileListWatch = list
+      this.$emit('update:fileList', list)
+      this.$emit('getFileListMove', index)
+    },
+    onDelete(item: UploadedFile, { index }: { index: number }) {
+      if (this.multiple) this.removeFile(index)
+      else if (item.file || item.url) {
+        this.fileUrlWatch = ''
+        this.fileNameWatch = ''
+        this.$emit('update:fileUrl', '')
+        this.$emit('update:fileName', '')
+        this.$emit('update:imgSize', 0)
+      }
+    },
+    handleExceed() {
       showFailToast('最多上传' + this.limit + '张')
       this.loading = false
     },
-    getFileType(name) {
-      let r = 'image'
-      let obj = name.split('.'),
-        name_len = obj.length,
-        suffix = name_len > 1 ? obj[name_len - 1].toLowerCase() : 'unknow'
-      // if (['png', 'jpg', 'jpeg'].includes(suffix)) type = 0
-      if (['mp4'].includes(suffix)) r = 'video'
-      else if (
-        ['xls', 'xlsx', 'doc', 'docx', 'pdf', 'ppt', 'pptx', 'pps', 'pptsx'].includes(suffix)
-      )
-        r = 'file'
-      return r
-    },
-    async handleBeforeUpload(file, filelist) {
-      // debugger
-      this.loading = true
-      let isFormat = true
-      let isSize = true
-
-      // type： 0 图片（image）、1 语音（voice）、2 视频（video），3 普通文件(file)
-      file.myType = this.getFileType(file.name)
-
-      // 统一校验文件后缀名格式
-      // 如果没有显示配置 format 格式限制，则使用默认下面校验
-      let format = this.format
-      let tip = ''
-      if (this.type && (!format || !format.length)) {
-        let formatDefault = {
-          image: { tip: 'png/jpg', value: ['png', 'jpg', 'jpeg'] },
-          video: { value: ['mp4'] },
-          file: {
-            tip: 'word/pdf/ppt',
-            value: ['doc', 'docx', 'pdf', 'ppt', 'pptx', 'pps', 'pptsx'],
-          },
-        }
-        format = formatDefault[this.type].value
-        tip = formatDefault[this.type].tip
-      }
-
-      const reg = new RegExp(`\\.(${format.join('|')})$`, 'ig') // /\.xlsx|.$/
-      isFormat = format[0] === '*' || reg.test(file.name)
-      if (!isFormat) {
-        showFailToast('文件格式错误，仅支持 ' + (tip || format.join('，')) + ' 格式!')
-        this.loading = false
-        return Promise.reject()
-      }
-
-      // 统一校验文件体积
-      // 如果没有显式配置 maxSize 限制大小，则使用下面默认值，单位 MB，
-      let maxSize = this.maxSize
-      if (!maxSize) {
-        let maxSizeDefault = { image: 2, video: 100, file: 50 }
-        maxSize || (maxSize = maxSizeDefault[file.myType])
-      }
-      isSize = file.size / 1024 / 1024 < maxSize
-      if (!isSize) {
-        showFailToast('上传文件大小不能超过 ' + maxSize + 'MB!')
-        this.loading = false
-        return Promise.reject()
-      }
-
-      // 各类型独有的校验
-      let validate = true
-      if (file.myType == 'image') {
-        // 图片
-        let maxImgPx = this.maxImgPx
-        // if (maxImgPx) {
-        //   try {
-        //     await new Promise((resolve) => {
-        //       let width, height
-        //       let image = new Image()
-        //       //加载图片获取图片真实宽度和高度
-        //       image.onload = () => {
-        //         width = image.width
-        //         height = image.height
-        //         if (width > maxImgPx[0]) {
-        //           validate = false
-        //           showFailToast(`图片“宽”度超过${maxImgPx[0]}像素，请重新选择`)
-        //         } else if (height > maxImgPx[1]) {
-        //           showFailToast(`图片“高”度超过${maxImgPx[1]}像素，请重新选择`)
-        //           validate = false
-        //         }
-        //         window.URL && window.URL.revokeObjectURL(image.src)
-        //         resolve()
-        //       }
-        //       if (window.URL) {
-        //         let url = window.URL.createObjectURL(file)
-        //         image.src = url
-        //       } else if (window.FileReader) {
-        //         let reader = new FileReader()
-        //         reader.onload = function (e) {
-        //           let data = e.target.result
-        //           image.src = data
-        //         }
-        //         reader.readAsDataURL(file)
-        //       }
-        //     })
-        //   } catch (e) {
-        //     console.error(e)
-        //   }
-        // }
-      }
-      // else if (file.myType === '1') {
-      //   // 语音
-      //   let amr = new BenzAMRRecorder()
-      //   try {
-      //     await amr.initWithBlob(file)
-      //     validate = amr.getDuration() <= 60
-      //     if (!validate) {
-      //       showFailToast('上传文件时长不能超过 60秒!')
-      //     }
-      //   } catch (error) {
-      //     console.log(error)
-      //     showFailToast('文件已损坏')
-      //   }
-      // }
-      if (!validate) {
-        this.loading = false
-      }
-      // if (beforeUpload) {
-      //   return beforeUpload(file)
-      // }
-      else if (!this.multiple || this.limit == 1) {
-        this.file = file
-      } else {
-        Array.isArray(this.file) || (this.file = []) // 多选
-        this.file.push(file)
-      }
-      return validate ? file : Promise.reject()
-    },
-    onError(err, file, fileList) {
+    onError() {
       this.loading = false
       showFailToast('上传文件失败')
     },
-    checkVideoCode(file) {
-      return new Promise((resolve, reject) => {
-        const mp4boxFile = MP4Box.createFile()
-        const reader = new FileReader()
-        reader.readAsArrayBuffer(file)
-        reader.onload = function (e) {
-          const arrayBuffer = e.target.result
-          arrayBuffer.fileStart = 0
-          mp4boxFile.appendBuffer(arrayBuffer)
-        }
-        mp4boxFile.onReady = function (info) {
-          resolve(info)
-        }
-        mp4boxFile.onError = function (info) {
-          reject(info)
-        }
+    async checkVideoCode(file: File) {
+      const parser = window.MP4Box?.createFile()
+      if (!parser) throw new Error('缺少 MP4 解析器')
+      const buffer = Object.assign(await file.arrayBuffer(), { fileStart: 0 })
+      return new Promise<unknown>((resolve, reject) => {
+        parser.onReady = resolve
+        parser.onError = reject
+        parser.appendBuffer(buffer)
       })
     },
-    showView(index) {
-      ImagePreview({ images: [this.fileUrlWatch], startPosition: index })
-
-      // let imager = index !== undefined ? this.$refs.image[index] : this.$refs.image
-      // imager.$el.firstElementChild.click()
-      // this.$nextTick(() => {
-      //   // 为遮罩层添加关闭事件
-      //   let maskEl = imager.$children[0].$refs['van-image-viewer__wrapper'].firstChild
-      //   maskEl.addEventListener('click', () => {
-      //     event.stopPropagation()
-      //     imager.closeViewer()
-      //   })
-      // })
-      // this.$refs.image.$refs.closeViewer();
+    showView(index: number) {
+      showImagePreview({ images: [this.fileUrlWatch], startPosition: index })
     },
   },
-}
+})
 </script>
 
 <template>
   <div>
     <van-uploader
-      v-if="!multiple || !limit || fileListWatch.length < limit"
       class="uploader"
       :accept="accept || acceptAuto"
       v-model="fileListWatch"
@@ -377,6 +173,7 @@ export default {
       :max-count="limit"
       :before-read="handleBeforeUpload"
       :after-read="upload"
+      @delete="onDelete"
     >
       <!--
       :preview-image="false"
@@ -453,7 +250,7 @@ export default {
                 <van-icon name="edit" />
               </div>
             </template>
-            <template v-else class="al">
+            <template v-else>
               {{ fileNameWatch || fileUrlWatch }}
               <van-icon name="edit" />
               <!-- a链接用本地视频打不开，视频地址使用远程地址 -->
@@ -474,7 +271,7 @@ export default {
 </template>
 
 <style lang="scss" scoped>
-:deep().uploader {
+:deep(.uploader) {
   display: inline-block;
   vertical-align: middle;
   .van-upload {

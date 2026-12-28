@@ -1,45 +1,23 @@
-<script>
+<script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
 import List from './List.vue'
-
 import useStore from '@/stores/index.js'
 
-export default {
-  components: { List },
-  props: {},
-  data() {
-    return {
-      keyword: '',
-      active: 0,
-      loading: false,
-      finished: false,
-      show: false,
-      query: {},
-      type: '', //分组类型
-      // userId: useStore().userId,
-    }
-  },
-  watch: {
-    userId() {
-      this.getList()
-    },
-  },
-  computed: {
-    userId() {
-      return useStore().userId
-    },
-  },
-  created() {},
-  mounted() {},
-  methods: {
-    search(pageNum) {
-      this.$refs['list']?.search(pageNum, this.keyword)
-    },
-    reset() {
-      this.keyword = ''
-      this.$nextTick(() => this.search(1))
-    },
-  },
+defineOptions({ name: 'CombinedRhetoric' })
+const store = useStore()
+const keyword = ref('')
+const list = ref<InstanceType<typeof List>>()
+
+function search(pageNum: number) {
+  list.value?.search(pageNum, keyword.value)
 }
+function reset() {
+  keyword.value = ''
+  nextTick(() => search(1))
+}
+
+watch(() => store.userId, () => search(1))
+defineExpose({ search, reset })
 </script>
 
 <template>
@@ -128,7 +106,7 @@ export default {
   height: 100vh;
   background: #f6f6f6;
 }
-::deep() .list {
+:deep(.list) {
   padding: 10px;
   background: #fff;
   border-top: 1px solid #eee;

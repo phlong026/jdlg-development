@@ -1,25 +1,27 @@
 import './config.js'
 import 'normalize.css/normalize.css'
 
-import VConsole from 'vconsole'
-new VConsole()
+if (window.VConsole) {
+  new window.VConsole()
+} else {
+  console.error('vConsole 未加载，请检查同源静态资源')
+}
 setTimeout(() => {
-  document.getElementById('__vconsole').style.display = 'none'
+  const panel = document.getElementById('__vconsole')
+  if (panel) panel.style.display = 'none'
 }, 50)
-document.addEventListener('touchstart', function (e) {
-  if (e.touches.length == 5) {
-    let style = document.getElementById('__vconsole').style
-    style.display = style.display == 'none' ? 'block' : 'none'
-  }
+function toggleConsole() {
+  const panel = document.getElementById('__vconsole')
+  if (panel) panel.style.display = panel.style.display === 'none' ? 'block' : 'none'
+}
+document.addEventListener('touchstart', (event) => {
+  if (event.touches.length === 5) toggleConsole()
 })
-document.addEventListener('keydown', function (e) {
-  if (e.key === 'F12') {
-    let style = document.getElementById('__vconsole').style
-    style.display = style.display == 'none' ? 'block' : 'none'
-  }
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'F12') toggleConsole()
 })
 
-import { createApp, defineAsyncComponent } from 'vue'
+import { createApp, defineAsyncComponent, type Component } from 'vue'
 import { createPinia } from 'pinia'
 import router from './router'
 import App from './App.vue'
@@ -27,7 +29,7 @@ const app = createApp(App)
 app.use(createPinia())
 app.use(router)
 
-import Vant, { setToastDefaultOptions, setDialogDefaultOptions, showToast, showDialog } from 'vant'
+import Vant, { setToastDefaultOptions, setDialogDefaultOptions } from 'vant'
 import 'vant/lib/index.css'
 app.use(Vant)
 setDialogDefaultOptions({
@@ -46,7 +48,7 @@ import './styles/index.scss'
 import 'tailwindcss/index.css'
 
 // 全局方法挂载
-import { SDK, $sdk } from './utils/sdk'
+import { type SDK, $sdk } from './utils/sdk'
 declare module 'vue' {
   interface ComponentCustomProperties {
     $sdk: SDK
@@ -54,11 +56,13 @@ declare module 'vue' {
 }
 Object.assign(app.config.globalProperties, { $sdk }, { sysConfig: window.sysConfig })
 
-// 全局异步组件挂载，
-const components = import.meta.glob('./components/**/*.vue')
-for (const c in components) {
-  // console.log(c.match(/\/([^\/]+)\.vue$/)[1])
-  app.component(c.match(/\/([^\/]+)\.vue$/)[1], defineAsyncComponent(components[c]))
+// SvgIcon 随入口注册，其余组件保留按需加载。
+const components = import.meta.glob<{ default: Component }>([
+  './components/**/*.vue',
+  '!./components/SvgIcon.vue',
+])
+for (const [path, load] of Object.entries(components)) {
+  app.component(path.slice(path.lastIndexOf('/') + 1, -4), defineAsyncComponent(load))
 }
 
 import { useDark } from '@vueuse/core'

@@ -1,4 +1,5 @@
-<script setup>
+<script setup lang="ts">
+defineOptions({ name: 'ComplaintList' })
 import { getList } from './api'
 defineProps({
   type: { type: String, default: '1' },

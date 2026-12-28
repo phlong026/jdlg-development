@@ -1,0 +1,78 @@
+name: CRM service quality
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/crm-service-quality.yml'
+      - 'customer-management/pom.xml'
+      - 'customer-management/src/**'
+      - 'customer-management/frontEnd/mobile/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/crm-service-quality.yml'
+      - 'customer-management/pom.xml'
+      - 'customer-management/src/**'
+      - 'customer-management/frontEnd/mobile/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crm-service:
+    name: Complaint persistence and material access
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: customer-management
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run CRM service contracts and concurrent writes in isolated MySQL
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:?JDK 17 is required}"
+          mvn -B -ntp test
+          MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24)
+          MYSQL_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$MYSQL_ROOT_PASSWORD"
+          echo "::add-mask::$MYSQL_PASSWORD"
+          export MYSQL_ROOT_PASSWORD MYSQL_PASSWORD
+          db=$(docker run -d -e MYSQL_ROOT_PASSWORD -e MYSQL_PASSWORD -e MYSQL_USER=jdlg_crm_test \
+            -e MYSQL_DATABASE=jdlg_crm_it -p 127.0.0.1::3306 mysql:8.4.7)
+          trap 'docker rm -fv "$db"' EXIT
+          export MYSQL_PWD="$MYSQL_PASSWORD"
+          ready() {
+            docker exec -e MYSQL_PWD "$db" mysql --protocol=TCP -h 127.0.0.1 \
+              -u jdlg_crm_test -D jdlg_crm_it -Nse 'select 1' >/dev/null
+          }
+          for i in {1..60}; do
+            if ready 2>/dev/null; then break; fi
+            sleep 2
+          done
+          ready
+          export JDLG_CRM_TEST_MYSQL_PASSWORD="$MYSQL_PASSWORD"
+          port=$(docker port "$db" 3306/tcp)
+          export JDLG_CRM_TEST_MYSQL_PORT="${port##*:}"
+          unset MYSQL_ROOT_PASSWORD MYSQL_PASSWORD MYSQL_PWD
+          mvn -B -ntp -Dtest=ComplaintPersistenceIT test
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as xml
+          reports = Path('target/surefire-reports')
+          expected = {
+              'IYQueComplaintControllerTest': 15,
+              'IYqueMaterialServiceImplTest': 2,
+              'ComplaintPersistenceIT': 3,
+          }
+          for name, minimum in expected.items():
+              report, = reports.glob('TEST-*.' + name + '.xml')
+              suite = xml.parse(report).getroot()
+              if int(suite.get('tests')) < minimum or any(int(suite.get(key)) for key in ('failures', 'errors', 'skipped')):
+                  raise SystemExit('Incomplete or failing tests for ' + name)
+          PY

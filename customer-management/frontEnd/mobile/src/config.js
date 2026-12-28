@@ -1,10 +1,11 @@
-import { config } from '../sys.config'
+import { resolveConfig } from '../sys.config'
+const config = resolveConfig(import.meta.env.MODE, import.meta.env.DEV ? undefined : window.location.origin)
 const BASE_URL = import.meta.env.BASE_URL
 
 // 系统常量
 window.sysConfig = {
   ...config,
-  ...(globalThis.sysConfig || {}),
+  ...(window.sysConfig || {}),
 
   BASE_URL,
   RUN_ENV: config.RUN_ENV,
@@ -21,14 +22,17 @@ window.sysConfig = {
   _packDateTime: __PACK_DATETIME__, // 打包时间
   _mode: import.meta.env.MODE, // 前端打包模式
 }
-process.env.NODE_ENV === 'development' && window.sysConfig.TOKEN && (sessionStorage.token = window.sysConfig.TOKEN)
+if (import.meta.env.DEV && window.sysConfig.TOKEN) {
+  sessionStorage.token = window.sysConfig.TOKEN
+}
 // 统一为img的src不是绝对地址的拼接接口地址
 document.addEventListener(
   'error',
   function (e) {
-    let target = e.target
-    let src = target.attributes.getNamedItem('src').value
-    if (target.tagName.toUpperCase() === 'IMG' && src && !src.includes('http')) {
+    const target = e.target
+    if (!(target instanceof HTMLImageElement)) return
+    const src = target.getAttribute('src')
+    if (src && !src.includes('http')) {
       target.src = window.sysConfig.BASE_API + '/file/fileView/' + src
       e.stopPropagation()
     }
