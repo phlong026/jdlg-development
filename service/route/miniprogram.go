@@ -1024,19 +1024,83 @@ func pickRepresentativeDesignerWork(worksAny interface{}, mainTab string) gin.H 
 	return works[0]
 }
 
+// Both callers read published works scoped to this one creator. The profile
+// and username are from the same request, never shared across requests.
+func designerWorks(user *model.User, profile *model.UserProfile, works []*model.Template) []gin.H {
+	creator := templateCreatorInfo(user.ID, profile)
+	if name := strings.TrimSpace(user.Username); creator["name"] == "匿名设计师" && name != "" {
+		creator["name"] = publicTemplateCreator(name)
+	}
+	worksOut := make([]gin.H, 0, len(works))
+	for _, item := range works {
+		if item == nil {
+			continue
+		}
+		thumbnail, image := designerWorkImages(item)
+		worksOut = append(worksOut, gin.H{
+			"id":              item.ID,
+			"title":           item.Name,
+			"image":           image,
+			"thumbnail":       thumbnail,
+			"image_width":     item.ImageWidth,
+			"image_height":    item.ImageHeight,
+			"description":     item.Description,
+			"main_tab":        item.MainTab,
+			"sub_tab":         item.SubTab,
+			"third_tab":       item.ThirdTab,
+			"category":        item.Category,
+			"price":           item.Price,
+			"is_free":         item.IsFree,
+			"publish_scope":   item.PublishScope,
+			"source_type":     item.SourceType,
+			"likes":           item.LikeCount,
+			"views":           item.DownloadCount,
+			"created_at":      item.CreatedAt,
+			"updated_at":      item.UpdatedAt,
+			"creator_user_id": item.CreatorUserID,
+			"creator_info":    &creator,
+			"tags":            buildDesignerWorkTags(item),
+		})
+	}
+
+	return worksOut
+}
+
+var errDesignerProfileRead = errors.New("读取设计师资料失败")
+
 func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel, templateModel *model.TemplateModel, userProfileModel *model.UserProfileModel, certificationModel *model.CertificationApplicationModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, designerReviewModel *model.DesignerReviewModel) (gin.H, error) {
+	return buildDesignerPayload(context.Background(), false, targetUserID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
+}
+
+func buildDesignerPayload(ctx context.Context, publicHomepage bool, targetUserID int64, userDBModel *model.UserModel, templateModel *model.TemplateModel, userProfileModel *model.UserProfileModel, certificationModel *model.CertificationApplicationModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, designerReviewModel *model.DesignerReviewModel) (gin.H, error) {
 	if userDBModel == nil {
 		return nil, errors.New("服务不可用")
 	}
 
-	user, err := userDBModel.GetByID(targetUserID)
+	var user *model.User
+	var err error
+	if publicHomepage {
+		user, err = userDBModel.HomepageUser(ctx, targetUserID)
+	} else {
+		user, err = userDBModel.GetByID(targetUserID)
+	}
 	if err != nil || user == nil {
 		return nil, errors.New("用户不存在")
 	}
 
 	var profileData *model.UserProfile
 	if userProfileModel != nil {
-		profileData, _ = userProfileModel.GetByUserID(targetUserID)
+		// A legacy creator may have no profile. A failed read, however, cannot
+		// establish whether the creator opted out of public display.
+		if publicHomepage {
+			profileData, err = userProfileModel.HomepageProfile(ctx, targetUserID)
+		} else {
+			profileData, err = userProfileModel.GetByUserID(targetUserID)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("[designer-profile] operation=load_visibility error_type=%T", err)
+			return nil, errDesignerProfileRead
+		}
 	}
 
 	var latestCert *model.CertificationApplication
@@ -1044,22 +1108,14 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 		latestCert, _ = certificationModel.GetLatestByUser(targetUserID)
 	}
 
-	totalWorks := int64(0)
+	var totalWorks int64
+	var works []*model.Template
 	if templateModel != nil {
-		if count, countErr := templateModel.CountPublishedByCreatorUserID(targetUserID, ""); countErr == nil {
-			totalWorks = count
+		works, totalWorks, err = templateModel.AllPublishedByCreator(ctx, targetUserID)
+		if err != nil {
+			log.Printf("[designer-profile] operation=list_works error_type=%T", err)
+			return nil, errDesignerProfileRead
 		}
-	}
-	worksLimit := 24
-	if totalWorks > 0 {
-		worksLimit = int(totalWorks)
-	}
-	works := make([]*model.Template, 0)
-	if templateModel != nil {
-		works, _ = templateModel.ListPublishedByCreatorUserID(targetUserID, "", worksLimit, 0)
-	}
-	if totalWorks == 0 {
-		totalWorks = int64(len(works))
 	}
 
 	totalOrders, monthOrders := int64(0), int64(0)
@@ -1075,8 +1131,11 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 	positiveCount, negativeCount := int64(0), int64(0)
 	reviewList := make([]*model.DesignerReview, 0)
 	if designerReviewModel != nil {
-		reviewList, _, _ = designerReviewModel.ListByDesignerUserID(targetUserID, 3, 0)
-		positiveCount, negativeCount, _ = designerReviewModel.SummaryByDesignerUserID(targetUserID)
+		var reviewErr error
+		reviewList, positiveCount, negativeCount, reviewErr = designerReviewModel.ReviewHighlights(targetUserID, 3)
+		if reviewErr != nil {
+			log.Printf("[designer-reviews] operation=highlights error_type=%T", reviewErr)
+		}
 	}
 
 	nickname := ""
@@ -1144,38 +1203,6 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 		}
 	}
 
-	worksOut := make([]gin.H, 0, len(works))
-	for _, item := range works {
-		if item == nil {
-			continue
-		}
-		thumbnail, image := designerWorkImages(item)
-		worksOut = append(worksOut, gin.H{
-			"id":              item.ID,
-			"title":           item.Name,
-			"image":           image,
-			"thumbnail":       thumbnail,
-			"image_width":     item.ImageWidth,
-			"image_height":    item.ImageHeight,
-			"description":     item.Description,
-			"main_tab":        item.MainTab,
-			"sub_tab":         item.SubTab,
-			"third_tab":       item.ThirdTab,
-			"category":        item.Category,
-			"price":           item.Price,
-			"is_free":         item.IsFree,
-			"publish_scope":   item.PublishScope,
-			"source_type":     item.SourceType,
-			"likes":           item.LikeCount,
-			"views":           item.DownloadCount,
-			"created_at":      item.CreatedAt,
-			"updated_at":      item.UpdatedAt,
-			"creator_user_id": item.CreatorUserID,
-			"creator_info":    buildTemplateCreatorInfo(item.CreatorUserID, userProfileModel, userDBModel),
-			"tags":            buildDesignerWorkTags(item),
-		})
-	}
-
 	reviewsOut := designerReviews(reviewList, func(orderID int64) *model.UserOrder {
 		if userOrderModel == nil || orderID <= 0 {
 			return nil
@@ -1233,7 +1260,7 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 			"positive_count": positiveCount,
 			"negative_count": negativeCount,
 		},
-		"works":   worksOut,
+		"works":   designerWorks(user, profileData, works),
 		"reviews": reviewsOut,
 	}, nil
 }
@@ -1271,6 +1298,10 @@ func servePublicDesignerHomepage(c *gin.Context, build func(int64) (gin.H, error
 		return
 	}
 	data, err := build(userID)
+	if errors.Is(err, errDesignerProfileRead) {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师资料失败，请稍后重试"})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "设计师不存在"})
 		return
@@ -1698,7 +1729,9 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 		servePublicDesignerHomepage(c, func(userID int64) (gin.H, error) {
-			return buildDesignerCenterPayload(userID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
+			// Public reviews are anonymous and never use order details. The
+			// public profile reads service fields, not private certification notes.
+			return buildDesignerPayload(c.Request.Context(), true, userID, userDBModel, templateModel, userProfileModel, nil, nil, nil, designerReviewModel)
 		})
 	})
 
@@ -2267,6 +2300,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		}
 
 		data, err := buildDesignerCenterPayload(codeSession.UserID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
+		if errors.Is(err, errDesignerProfileRead) {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师资料失败，请稍后重试"})
+			return
+		}
 		if err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "用户不存在或已失效，请重新登录"})
 			return

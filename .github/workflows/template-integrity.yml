@@ -59,6 +59,18 @@ jobs:
             SevenLikeCounterAndRankMySQL SevenLikeFailureMustRollbackMySQL SevenLikeRankRoundTripMySQL
             SevenConcurrentFavoriteReusesReceiptMySQL SevenLikeExplicitAndLegacyRemainIndependentMySQL
             NineReactionCommitBoundary NineReactionDeadlockMySQL NineEightWritersAndRankMySQL PublicRankingTiesAcrossPagesMySQL
+            FavoritePageMySQLBenchmark FavoritePageMySQLQueryBound FavoriteExtremePagesAndReadErrorsMySQL
+            FavoriteLegacyCreatorSchemaMySQL DesignerCenterReadFailuresKeepSessionMySQL
+            FavoriteAndSearchPlanReuseMySQL NineFavoriteAuthorAndLegacySlotsMySQL
+            NineFavoriteInternalNamesMySQL NineFavoriteFailuresDoNotLeakMySQL
+            NineHomePreparedIdentityMySQL NineSearchAlternatingCreatorAndPriceMySQL
+            SevenHomeReadsCurrentWorksAndReviewsMySQL SevenFavoriteReadsCurrentAccountMySQL
+            SevenSearchLiveRankMySQL SevenFavoriteReferenceWindowMySQL SixPublicListPlanMySQL
+            SixPublicTabOrderMySQL SixPublicMediaBoundariesMySQL TemplatePageMySQLOptionalBudgetRecovery
+            TemplatePageMySQLBenchmark TemplatePageMySQLQueryBound TemplatePageMySQLVariants
+            TemplatePageMySQLCreatorFallback TemplatePageMySQLInternalNames
+            TemplatePageMySQLRankedPagination TemplatePageMySQLTabPreparedCreatorContract
+            TemplatePageMySQLInvalidCreatorViewIsNotAMissingTable TemplatePageMySQLConcurrentPlanBindings
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
           log="$RUNNER_TEMP/template-checks.log"

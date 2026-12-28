@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -45,6 +47,13 @@ type Template struct {
 
 	// Raw storage is retained for edit CAS; Description may be normalized for display.
 	storedDescription *string
+}
+
+// RequiresPaidGrant applies only after the caller has checked publication
+// and scope. Ownership is derived from the current row, never a client flag.
+// A transfer cannot carry an implicit entitlement over to the former author.
+func (t *Template) RequiresPaidGrant(viewerID int64) bool {
+	return !t.IsFree && t.Price > 0 && (viewerID <= 0 || viewerID != t.CreatorUserID)
 }
 
 func (t *Template) MakeSamePromptValue() string {
@@ -92,9 +101,38 @@ func normalizeTemplateRecord(template *Template) {
 	}
 }
 
+// IsLegacyCreatorSchema only permits independent lookups for missing
+// creator tables or legacy profile flags. Never retry a broken view,
+// permission error or failure of the template page itself as a guest.
+func IsLegacyCreatorSchema(err error) bool {
+	var dbErr *mysql.MySQLError
+	if !errors.As(err, &dbErr) {
+		return false
+	}
+	switch dbErr.Number {
+	case 1146:
+		return strings.Contains(dbErr.Message, ".user_profiles'") || strings.Contains(dbErr.Message, ".users'")
+	case 1054:
+		for _, col := range []string{"p.nickname", "p.avatar", "p.service_title", "p.has_password", "p.designer_visible", "p.enterprise_wechat_verified", "p.service_enabled", "u.password", "u.username"} {
+			if strings.Contains(dbErr.Message, "'"+col+"'") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Only fixed SQL shapes use this pool. Arguments and results never enter the cache.
 type squareStatements struct {
 	plans sync.Map // SQL text -> *sql.Stmt, scoped to one model and its database
+}
+
+func (s *squareStatements) squareRows(ctx context.Context, db *sql.DB, query string, args ...any) (*sql.Rows, error) {
+	stmt, err := s.squareStmt(ctx, db, query)
+	if err != nil {
+		return nil, err
+	}
+	return stmt.QueryContext(ctx, args...)
 }
 
 // Resolve pool statements before starting a transaction. A connection-limited
@@ -131,6 +169,7 @@ func (s *squareStatements) CloseSquareStatements() error {
 type TemplateModel struct {
 	DB *sql.DB
 	squareStatements
+	budgetTableAbsent atomic.Bool
 }
 
 // NewTemplateModel 创建模板模型
@@ -354,33 +393,55 @@ func (m *TemplateModel) List(category string, status string, limit int, offset i
 	return templates, nil
 }
 
-func (m *TemplateModel) ListPublicByCategory(category string, limit int, offset int) ([]*Template, error) {
-	query := `SELECT id, name, category, main_tab, sub_tab, third_tab, description, thumbnail, preview_url, images, image_width, image_height, price, is_free, is_featured,
-	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at
-	          FROM templates WHERE status = 'published' AND publish_scope = 'square'`
-	args := []interface{}{}
-	if category != "" {
-		query += " AND category = ?"
-		args = append(args, category)
-	}
-	query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
-	args = append(args, limit, offset)
-	rows, err := m.DB.Query(query, args...)
+// All normalized list queries share one column order. Detail and featured
+// queries have different prompt handling and deliberately stay separate.
+const templateListColumns = `id, name, category, COALESCE(main_tab,''), COALESCE(sub_tab,''), COALESCE(third_tab,''),
+              COALESCE(description,''), COALESCE(thumbnail,''), COALESCE(preview_url,''), COALESCE(images,''), image_width, image_height, price, is_free, is_featured,
+	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at`
+
+const templateListSelect = "SELECT " + templateListColumns + " FROM templates"
+
+func (m *TemplateModel) queryTemplateList(query string, args ...any) ([]*Template, error) {
+	return m.queryTemplateListContext(context.Background(), query, args...)
+}
+
+func (m *TemplateModel) queryTemplateListContext(ctx context.Context, query string, args ...any) ([]*Template, error) {
+	rows, err := m.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
+	return scanTemplateList(rows, nil)
+}
+
+func scanTemplateList(rows *sql.Rows, total *int64) ([]*Template, error) {
+	return scanTemplateRows(rows, total, nil)
+}
+
+// A full creator collection includes historical rows the legacy scanner skips.
+// Count before scanning so the public total still includes these rows.
+func scanTemplateRows(rows *sql.Rows, total, rawCount *int64) ([]*Template, error) {
 	defer rows.Close()
 	var templates []*Template
+	var isFreeInt, isFeaturedInt int
+	var creatorUserID sql.NullInt64
 	for rows.Next() {
+		if rawCount != nil {
+			(*rawCount)++
+		}
 		template := &Template{}
-		var isFreeInt, isFeaturedInt int
-		var creatorUserID sql.NullInt64
-		err := rows.Scan(
+		fields := [...]any{
 			&template.ID, &template.Name, &template.Category, &template.MainTab, &template.SubTab, &template.ThirdTab, &template.Description,
 			&template.Thumbnail, &template.PreviewURL, &template.Images, &template.ImageWidth, &template.ImageHeight,
 			&template.Price, &isFreeInt, &isFeaturedInt, &template.DownloadCount, &template.LikeCount,
-			&template.Status, &template.PublishScope, &template.RejectReason, &template.SourceType, &template.Creator, &creatorUserID, &template.CreatedAt, &template.UpdatedAt)
+			&template.Status, &template.PublishScope, &template.RejectReason, &template.SourceType, &template.Creator, &creatorUserID, &template.CreatedAt, &template.UpdatedAt, total}
+		n := len(fields)
+		if total == nil {
+			n--
+		}
+		err := rows.Scan(fields[:n]...)
 		if err != nil {
+			// Preserve the legacy single-row fallback without logging row contents.
+			log.Printf("[template] operation=scan_list_row error_type=%T", err)
 			continue
 		}
 		if creatorUserID.Valid {
@@ -391,7 +452,45 @@ func (m *TemplateModel) ListPublicByCategory(category string, limit int, offset 
 		normalizeTemplateRecord(template)
 		templates = append(templates, template)
 	}
-	return templates, nil
+	return templates, rows.Err()
+}
+
+const (
+	publicTemplateWhere = " WHERE status = 'published' AND publish_scope = 'square'"
+	publicLatestOrder   = " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+	publicHotOrder      = " ORDER BY (download_count + like_count * 2) DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
+)
+
+func publicCategoryPredicate(category string) (string, []any) {
+	if category == "" {
+		return publicTemplateWhere, nil
+	}
+	return publicTemplateWhere + " AND category = ?", []any{category}
+}
+
+func (m *TemplateModel) ListPublicByCategory(category string, limit int, offset int) ([]*Template, error) {
+	where, args := publicCategoryPredicate(category)
+	return m.queryTemplateList(templateListSelect+where+publicLatestOrder, append(args, limit, offset)...)
+}
+
+// PublishedCategoryPage preserves the public route's aliases. An unrecognized
+// category remains a bound value, never an ORDER BY or a statement cache key.
+func (m *TemplateModel) PublishedCategoryPage(ctx context.Context, category string, limit, offset int) ([]*Template, int64, error) {
+	order := publicLatestOrder
+	switch category {
+	case "hot":
+		category, order = "", publicHotOrder
+	case "latest":
+		category = ""
+	}
+	where, args := publicCategoryPredicate(category)
+	head := "SELECT "
+	if category == "" && order == publicLatestOrder {
+		// The rank rebuild can turn a time scan into a table sort. On migrated
+		// schemas the visible range is ordered, even with newer private items.
+		head = publishedLatestSelect
+	}
+	return m.publishedPage(ctx, head, where, order, args, limit, offset)
 }
 
 // SearchPublished returns only templates that are already public in the
@@ -435,14 +534,9 @@ func escapeTemplateSearchLike(value string) string {
 }
 
 func (m *TemplateModel) CountPublicByCategory(category string) (int64, error) {
-	query := "SELECT COUNT(*) FROM templates WHERE status = 'published' AND publish_scope = 'square'"
-	args := []interface{}{}
-	if category != "" {
-		query += " AND category = ?"
-		args = append(args, category)
-	}
+	where, args := publicCategoryPredicate(category)
 	var count int64
-	err := m.DB.QueryRow(query, args...).Scan(&count)
+	err := m.DB.QueryRow("SELECT COUNT(*) FROM templates"+where, args...).Scan(&count)
 	return count, err
 }
 
@@ -541,46 +635,31 @@ func (m *TemplateModel) SummaryByCreatorUserID(creatorUserID int64) (int64, int6
 	return totalPlans, totalViews, totalLikes, nil
 }
 
+func (m *TemplateModel) AllPublishedByCreator(ctx context.Context, uid int64) ([]*Template, int64, error) {
+	rows, err := m.squareRows(ctx, m.DB, templateListSelect+" WHERE creator_user_id = ? AND status = 'published' ORDER BY created_at DESC, id DESC", uid)
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	items, err := scanTemplateRows(rows, nil, &total)
+	return items, total, err
+}
+
 func (m *TemplateModel) ListPublishedByCreatorUserID(creatorUserID int64, category string, limit int, offset int) ([]*Template, error) {
-	query := `SELECT id, name, category, main_tab, sub_tab, third_tab, description, thumbnail, preview_url, images, image_width, image_height, price, is_free, is_featured,
-	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at
-	          FROM templates WHERE creator_user_id = ? AND status = 'published'`
+	return m.ListPublishedByCreatorUserIDContext(context.Background(), creatorUserID, category, limit, offset)
+}
+
+func (m *TemplateModel) ListPublishedByCreatorUserIDContext(ctx context.Context, creatorUserID int64, category string, limit int, offset int) ([]*Template, error) {
+	query := templateListSelect + ` WHERE creator_user_id = ? AND status = 'published'`
 	args := []interface{}{creatorUserID}
 	if category != "" {
 		query += " AND category = ?"
 		args = append(args, category)
 	}
-	query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+	query += " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 
-	rows, err := m.DB.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var templates []*Template
-	for rows.Next() {
-		template := &Template{}
-		var isFreeInt, isFeaturedInt int
-		var cuid sql.NullInt64
-		err := rows.Scan(
-			&template.ID, &template.Name, &template.Category, &template.MainTab, &template.SubTab, &template.ThirdTab, &template.Description,
-			&template.Thumbnail, &template.PreviewURL, &template.Images, &template.ImageWidth, &template.ImageHeight,
-			&template.Price, &isFreeInt, &isFeaturedInt, &template.DownloadCount, &template.LikeCount,
-			&template.Status, &template.PublishScope, &template.RejectReason, &template.SourceType, &template.Creator, &cuid, &template.CreatedAt, &template.UpdatedAt)
-		if err != nil {
-			continue
-		}
-		if cuid.Valid {
-			template.CreatorUserID = cuid.Int64
-		}
-		template.IsFree = isFreeInt == 1
-		template.IsFeatured = isFeaturedInt == 1
-		normalizeTemplateRecord(template)
-		templates = append(templates, template)
-	}
-	return templates, nil
+	return m.queryTemplateListContext(ctx, query, args...)
 }
 
 func (m *TemplateModel) CountPublishedByCreatorUserID(creatorUserID int64, category string) (int64, error) {
@@ -713,100 +792,36 @@ func (m *TemplateModel) DecrementLikeCount(id int64) error {
 }
 
 // SearchPublishedTemplates 按关键字搜索已发布模板（名称或描述包含关键词）
-func (m *TemplateModel) SearchPublishedTemplates(keyword string, limit int, offset int) ([]*Template, int64, error) {
+func (m *TemplateModel) SearchPublishedTemplates(keyword string, limit, offset int) ([]*Template, int64, error) {
+	return m.SearchPublishedTemplatesContext(context.Background(), keyword, limit, offset)
+}
+
+func (m *TemplateModel) SearchPublishedTemplatesContext(ctx context.Context, keyword string, limit, offset int) ([]*Template, int64, error) {
 	kw := strings.TrimSpace(keyword)
 	if kw == "" {
 		return []*Template{}, 0, nil
 	}
-
 	like := "%" + kw + "%"
-
-	query := `SELECT id, name, category, main_tab, sub_tab, third_tab, description, thumbnail, preview_url, images, image_width, image_height, price, is_free, is_featured,
-	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at
-	          FROM templates
-	          WHERE status = 'published' AND publish_scope = 'square' AND (name LIKE ? OR description LIKE ?)
-	          ORDER BY download_count DESC, created_at DESC, id DESC
-	          LIMIT ? OFFSET ?`
-	rows, err := m.DB.Query(query, like, like, limit, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	var templates []*Template
-	for rows.Next() {
-		template := &Template{}
-		var isFreeInt, isFeaturedInt int
-		var creatorUserID sql.NullInt64
-		if err := rows.Scan(
-			&template.ID, &template.Name, &template.Category, &template.MainTab, &template.SubTab, &template.ThirdTab, &template.Description,
-			&template.Thumbnail, &template.PreviewURL, &template.Images, &template.ImageWidth, &template.ImageHeight,
-			&template.Price, &isFreeInt, &isFeaturedInt, &template.DownloadCount, &template.LikeCount,
-			&template.Status, &template.PublishScope, &template.RejectReason, &template.SourceType, &template.Creator, &creatorUserID, &template.CreatedAt, &template.UpdatedAt,
-		); err != nil {
-			continue
-		}
-		if creatorUserID.Valid {
-			template.CreatorUserID = creatorUserID.Int64
-		}
-		template.IsFree = isFreeInt == 1
-		template.IsFeatured = isFeaturedInt == 1
-		normalizeTemplateRecord(template)
-		templates = append(templates, template)
-	}
-
-	countQuery := `SELECT COUNT(*) FROM templates WHERE status = 'published' AND publish_scope = 'square' AND (name LIKE ? OR description LIKE ?)`
-	var total int64
-	if err := m.DB.QueryRow(countQuery, like, like).Scan(&total); err != nil {
-		return templates, 0, err
-	}
-
-	return templates, total, nil
+	const where = " WHERE status = 'published' AND publish_scope = 'square' AND (name LIKE ? OR description LIKE ?)"
+	const order = " ORDER BY download_count DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
+	// Scope equality precedes the download order. This optional MySQL hint
+	// affects only the page, not the independent exact count or older schemas.
+	return m.publishedPage(ctx, "SELECT /*+ INDEX(templates idx_public_download_rank) */ ", where, order, []any{like, like}, limit, offset)
 }
 
 // GetHotTemplates 获取热门模板（按下载量或点赞数）
 func (m *TemplateModel) GetHotTemplates(limit int) ([]*Template, error) {
-	query := `SELECT id, name, category, main_tab, sub_tab, third_tab, description, thumbnail, preview_url, images, image_width, image_height, price, is_free, is_featured,
-	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at
-	          FROM templates WHERE status = 'published' AND publish_scope = 'square'
-	          ORDER BY (download_count + like_count * 2) DESC, created_at DESC
-	          LIMIT ?`
-	rows, err := m.DB.Query(query, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var templates []*Template
-	for rows.Next() {
-		template := &Template{}
-		var isFreeInt, isFeaturedInt int
-		var creatorUserID sql.NullInt64
-		err := rows.Scan(
-			&template.ID, &template.Name, &template.Category, &template.MainTab, &template.SubTab, &template.ThirdTab, &template.Description,
-			&template.Thumbnail, &template.PreviewURL, &template.Images, &template.ImageWidth, &template.ImageHeight,
-			&template.Price, &isFreeInt, &isFeaturedInt, &template.DownloadCount, &template.LikeCount,
-			&template.Status, &template.PublishScope, &template.RejectReason, &template.SourceType, &template.Creator, &creatorUserID, &template.CreatedAt, &template.UpdatedAt)
-		if err != nil {
-			continue
-		}
-		if creatorUserID.Valid {
-			template.CreatorUserID = creatorUserID.Int64
-		}
-		template.IsFree = isFreeInt == 1
-		template.IsFeatured = isFeaturedInt == 1
-		normalizeTemplateRecord(template)
-		templates = append(templates, template)
-	}
-	return templates, nil
+	return m.ListHotTemplates(limit, 0)
 }
 
-// ListByMainTabAndSubTab 根据 main_tab / sub_tab / third_tab 获取模板列表，按点赞数排序
-// 二级、三级标签筛选采用精确匹配，确保列表结果与数据库标签值一致。
-func (m *TemplateModel) ListByMainTabAndSubTab(mainTab string, subTab string, thirdTab string, status string, limit int, offset int) ([]*Template, error) {
-	query := `SELECT id, name, category, main_tab, sub_tab, third_tab, description, thumbnail, preview_url, images, image_width, image_height, price, is_free, is_featured,
-	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at
-	          FROM templates WHERE 1=1`
+func (m *TemplateModel) ListHotTemplates(limit, offset int) ([]*Template, error) {
+	return m.queryTemplateList(templateListSelect+publicTemplateWhere+publicHotOrder, limit, offset)
+}
+
+// A blank legacy sub-tab matches the selected tab. Use exactly the same
+// predicate for the content and the total, including an out-of-range page.
+func templateTabPredicate(mainTab, subTab, thirdTab, status string) (string, []any) {
+	query := ` WHERE 1=1`
 	args := []interface{}{}
 
 	if mainTab != "" {
@@ -827,103 +842,66 @@ func (m *TemplateModel) ListByMainTabAndSubTab(mainTab string, subTab string, th
 	}
 	query += " AND publish_scope = 'square'"
 
-	query += " ORDER BY like_count DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
-	args = append(args, limit, offset)
-
-	rows, err := m.DB.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var templates []*Template
-	for rows.Next() {
-		template := &Template{}
-		var isFreeInt, isFeaturedInt int
-		var creatorUserID sql.NullInt64
-		err := rows.Scan(
-			&template.ID, &template.Name, &template.Category, &template.MainTab, &template.SubTab, &template.ThirdTab, &template.Description,
-			&template.Thumbnail, &template.PreviewURL, &template.Images, &template.ImageWidth, &template.ImageHeight,
-			&template.Price, &isFreeInt, &isFeaturedInt, &template.DownloadCount, &template.LikeCount,
-			&template.Status, &template.PublishScope, &template.RejectReason, &template.SourceType, &template.Creator, &creatorUserID, &template.CreatedAt, &template.UpdatedAt)
-		if err != nil {
-			continue
-		}
-		if creatorUserID.Valid {
-			template.CreatorUserID = creatorUserID.Int64
-		}
-		template.IsFree = isFreeInt == 1
-		template.IsFeatured = isFeaturedInt == 1
-		normalizeTemplateRecord(template)
-		templates = append(templates, template)
-	}
-	return templates, nil
+	return query, args
 }
 
-// CountByMainTabAndSubTab 统计按 main_tab / sub_tab / third_tab 筛选的模板数量
-// 与 ListByMainTabAndSubTab 保持一致的精确匹配逻辑。
-func (m *TemplateModel) CountByMainTabAndSubTab(mainTab string, subTab string, thirdTab string, status string) (int64, error) {
-	query := "SELECT COUNT(*) FROM templates WHERE 1=1"
-	args := []interface{}{}
+const publishedLatestSelect = "SELECT /*+ INDEX(templates idx_public_latest) */ "
+const publishedTabSelect = "SELECT /*+ INDEX(templates idx_public_tab_rank) */ "
+const templateTabOrder = " ORDER BY like_count DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
 
-	if mainTab != "" {
-		query += " AND main_tab = ?"
-		args = append(args, mainTab)
-	}
-	if subTab != "" {
-		query += " AND (sub_tab = ? OR TRIM(COALESCE(sub_tab, '')) = '')"
-		args = append(args, subTab)
-	}
-	if thirdTab != "" {
-		query += " AND (third_tab = ? OR TRIM(COALESCE(third_tab, '')) = '')"
-		args = append(args, thirdTab)
-	}
-	if status != "" {
-		query += " AND status = ?"
-		args = append(args, status)
-	}
-	query += " AND publish_scope = 'square'"
+func (m *TemplateModel) ListByMainTabAndSubTab(main, sub, third, status string, limit, offset int) ([]*Template, error) {
+	where, args := templateTabPredicate(main, sub, third, status)
+	return m.queryTemplateList(templateListSelect+where+templateTabOrder, append(args, limit, offset)...)
+}
 
+func (m *TemplateModel) CountByMainTabAndSubTab(main, sub, third, status string) (int64, error) {
+	where, args := templateTabPredicate(main, sub, third, status)
 	var count int64
-	err := m.DB.QueryRow(query, args...).Scan(&count)
+	err := m.DB.QueryRow("SELECT COUNT(*) FROM templates"+where, args...).Scan(&count)
 	return count, err
+}
+
+func (m *TemplateModel) PublishedTabPage(ctx context.Context, main, sub, third string, limit, offset int) ([]*Template, int64, error) {
+	where, args := templateTabPredicate(main, sub, third, "published")
+	head := "SELECT "
+	if main != "" && sub == "" && third == "" {
+		// The optimizer can still prefer sorting all wide rows for small
+		// tables. Unlike FORCE INDEX this hint is optional on older schemas.
+		head = publishedTabSelect
+	}
+	return m.publishedPage(ctx, head, where, templateTabOrder, args, limit, offset)
+}
+
+// Read the rows and the exact, unpaginated total from the same statement.
+// Only package-owned predicates and sort clauses enter the statement cache.
+func (m *TemplateModel) publishedPage(ctx context.Context, head, where, order string, args []any, limit, offset int) ([]*Template, int64, error) {
+	// A hint on the outer SELECT does not cover a scalar subquery. Let the
+	// tab or latest count read the exact same covering range. Search and
+	// subcategory counts still have their own access plans.
+	countHead := "SELECT "
+	if head == publishedTabSelect || head == publishedLatestSelect {
+		countHead = head
+	}
+	countSQL := countHead + "COUNT(*) FROM templates" + where
+	query := head + templateListColumns + ", (" + countSQL + ") FROM templates" + where + order
+	all := append(append(args, args...), limit, offset)
+	rows, err := m.squareRows(ctx, m.DB, query, all...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	items, err := scanTemplateList(rows, &total)
+	// All rows may have failed the legacy scanner. Report the SQL total
+	// independently of the number of cards that can be displayed.
+	if err == nil && len(items) == 0 {
+		err = m.DB.QueryRowContext(ctx, countSQL, args...).Scan(&total)
+	}
+	return items, total, err
 }
 
 // GetLatestTemplates 获取最新模板
 func (m *TemplateModel) GetLatestTemplates(limit int) ([]*Template, error) {
-	query := `SELECT id, name, category, main_tab, sub_tab, third_tab, description, thumbnail, preview_url, images, image_width, image_height, price, is_free, is_featured,
-	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at
-	          FROM templates WHERE status = 'published' AND publish_scope = 'square'
-	          ORDER BY created_at DESC
-	          LIMIT ?`
-	rows, err := m.DB.Query(query, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var templates []*Template
-	for rows.Next() {
-		template := &Template{}
-		var isFreeInt, isFeaturedInt int
-		var creatorUserID sql.NullInt64
-		err := rows.Scan(
-			&template.ID, &template.Name, &template.Category, &template.MainTab, &template.SubTab, &template.ThirdTab, &template.Description,
-			&template.Thumbnail, &template.PreviewURL, &template.Images, &template.ImageWidth, &template.ImageHeight,
-			&template.Price, &isFreeInt, &isFeaturedInt, &template.DownloadCount, &template.LikeCount,
-			&template.Status, &template.PublishScope, &template.RejectReason, &template.SourceType, &template.Creator, &creatorUserID, &template.CreatedAt, &template.UpdatedAt)
-		if err != nil {
-			continue
-		}
-		if creatorUserID.Valid {
-			template.CreatorUserID = creatorUserID.Int64
-		}
-		template.IsFree = isFreeInt == 1
-		template.IsFeatured = isFeaturedInt == 1
-		normalizeTemplateRecord(template)
-		templates = append(templates, template)
-	}
-	return templates, nil
+	return m.ListPublicByCategory("", limit, 0)
 }
 
 // GetFeaturedTemplates 获取精选案例列表
