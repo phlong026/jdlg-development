@@ -496,7 +496,15 @@ func scopedRecordSelection(tenant, kind string, q RecordQuery, limit int) (strin
 // Include all rows at the boundary so equal timestamps never split arbitrarily.
 func visitOpenFloorQuery(tenant string, q RecordQuery, limit int) (string, []any) {
 	from, args := scopedRecordSelection(tenant, "event", q, limit)
-	return "SELECT DATE_FORMAT(MIN(recent.occurred_at),'%Y-%m-%d %H:%i:%s.%f') FROM (SELECT r.occurred_at" +
+	selectAt := "SELECT r.occurred_at"
+	// With prepared statements MySQL can scan back from the newest event
+	// instead of seeking to BeforeAt. Keep both owner/time indexes eligible.
+	// Other filters may have a more selective index; leave those plans alone.
+	if q.hasBeforeCursor() && q.Shares == nil && q.IDs == nil && q.Sessions == nil && q.VisitorKeys == nil &&
+		q.Content == "" && q.ContentIDs == nil && q.View == "" && q.RecordIDDigest == "" {
+		selectAt = "SELECT /*+ NO_INDEX(r PRIMARY) */ r.occurred_at"
+	}
+	return "SELECT DATE_FORMAT(MIN(recent.occurred_at),'%Y-%m-%d %H:%i:%s.%f') FROM (" + selectAt +
 		from + " ORDER BY r.occurred_at DESC LIMIT ?) recent", args
 }
 

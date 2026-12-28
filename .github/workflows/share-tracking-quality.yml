@@ -69,6 +69,19 @@ jobs:
             grep -Fq -- "--- PASS: TestProfileAvatarReview${test} (" "$log" || exit 1
           done
 
+      - name: Check deep-page reads on one million synthetic events
+        env:
+          JDLG_OPEN_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/visit_open?parseTime=true'
+        run: |
+          set -euo pipefail
+          mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root -e 'CREATE DATABASE visit_open CHARACTER SET utf8mb4'
+          go run -mod=readonly ./tracking/testdata/seed_visit_opens.go
+          log="$RUNNER_TEMP/deep-visit.log"
+          go test -mod=readonly -race -v -count=1 ./tracking -run '^Test(VisitDeepPageMySQLReadBound|VisitOpenHintOnlyForUnfilteredContinuation)$' | tee "$log"
+          grep -F -- '--- PASS: TestVisitDeepPageMySQLReadBound ' "$log"
+          grep -F -- '--- PASS: TestVisitOpenHintOnlyForUnfilteredContinuation ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+
   tracking-backend:
     name: Tracking backend tests and race checks
     runs-on: ubuntu-24.04

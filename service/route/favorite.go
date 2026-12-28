@@ -3,6 +3,7 @@ package route
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -93,34 +94,27 @@ func RegisterFavoriteRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			if !ok {
 				return
 			}
-			if err := validateFavoriteTarget(req.TargetType, req.TargetID, templateModel, inspirationModel, aiToolModel, userProfileModel, userDBModel); err != nil {
-				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": err.Error()})
-				return
-			}
 			var receipt *model.UserFavorite
-			if userFavoriteModel != nil {
-				var err error
-				receipt, err = userFavoriteModel.AddWithReceipt(c.Request.Context(), userID, req.TargetType, req.TargetID)
-				if err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "收藏失败: " + err.Error()})
+			var err error
+			if req.TargetType == model.FavoriteTargetTemplate && templateLikeModel != nil {
+				receipt, err = templateModel.SetTemplateFavorite(c.Request.Context(), templateLikeModel, userFavoriteModel, userID, req.TargetID, true)
+				if err == model.ErrTemplateNotPublic {
+					c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
 					return
+				}
+			} else {
+				if err := validateFavoriteTarget(req.TargetType, req.TargetID, templateModel, inspirationModel, aiToolModel, userProfileModel, userDBModel); err != nil {
+					c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": err.Error()})
+					return
+				}
+				if userFavoriteModel != nil {
+					receipt, err = userFavoriteModel.AddWithReceipt(c.Request.Context(), userID, req.TargetType, req.TargetID)
 				}
 			}
-			if req.TargetType == model.FavoriteTargetTemplate && templateLikeModel != nil {
-				liked, err := templateLikeModel.HasLiked(userID, req.TargetID)
-				if err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "同步模板收藏失败: " + err.Error()})
-					return
-				}
-				if !liked {
-					if err := templateLikeModel.Like(userID, req.TargetID); err != nil {
-						c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "同步模板收藏失败: " + err.Error()})
-						return
-					}
-					if templateModel != nil {
-						_ = templateModel.IncrementLikeCount(req.TargetID)
-					}
-				}
+			if err != nil {
+				log.Printf("[favorite] operation=add error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "收藏失败，请稍后重试"})
+				return
 			}
 			if receipt != nil && len(trackingServices) > 0 && trackingServices[0] != nil && c.GetHeader("X-Tracking-Token") != "" {
 				service, token, account, kind, target := trackingServices[0], c.GetHeader("X-Tracking-Token"), userID, req.TargetType, req.TargetID
@@ -140,27 +134,16 @@ func RegisterFavoriteRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			if !ok {
 				return
 			}
-			if userFavoriteModel != nil {
-				if err := userFavoriteModel.Remove(userID, req.TargetType, req.TargetID); err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "取消收藏失败: " + err.Error()})
-					return
-				}
-			}
+			var err error
 			if req.TargetType == model.FavoriteTargetTemplate && templateLikeModel != nil {
-				liked, err := templateLikeModel.HasLiked(userID, req.TargetID)
-				if err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "同步模板收藏失败: " + err.Error()})
-					return
-				}
-				if liked {
-					if err := templateLikeModel.Unlike(userID, req.TargetID); err != nil {
-						c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "同步模板收藏失败: " + err.Error()})
-						return
-					}
-					if templateModel != nil {
-						_ = templateModel.DecrementLikeCount(req.TargetID)
-					}
-				}
+				_, err = templateModel.SetTemplateFavorite(c.Request.Context(), templateLikeModel, userFavoriteModel, userID, req.TargetID, false)
+			} else if userFavoriteModel != nil {
+				err = userFavoriteModel.Remove(userID, req.TargetType, req.TargetID)
+			}
+			if err != nil {
+				log.Printf("[favorite] operation=remove error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "取消收藏失败，请稍后重试"})
+				return
 			}
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "已取消收藏", "data": gin.H{"favorited": false}})
 		})

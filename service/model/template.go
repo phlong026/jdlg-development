@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -91,9 +92,45 @@ func normalizeTemplateRecord(template *Template) {
 	}
 }
 
+// Only fixed SQL shapes use this pool. Arguments and results never enter the cache.
+type squareStatements struct {
+	plans sync.Map // SQL text -> *sql.Stmt, scoped to one model and its database
+}
+
+// Resolve pool statements before starting a transaction. A connection-limited
+// pool may have no free connection for DB.PrepareContext while a Tx is active.
+func (s *squareStatements) squareStmt(ctx context.Context, db *sql.DB, query string) (*sql.Stmt, error) {
+	if stmt, ok := s.plans.Load(query); ok {
+		return stmt.(*sql.Stmt), nil
+	}
+	candidate, err := db.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	current, loaded := s.plans.LoadOrStore(query, candidate)
+	if loaded {
+		if err := candidate.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return current.(*sql.Stmt), nil
+}
+
+// CloseSquareStatements releases pool-owned plans at shutdown, before DB.Close.
+func (s *squareStatements) CloseSquareStatements() error {
+	var result error
+	s.plans.Range(func(key, value any) bool {
+		s.plans.Delete(key)
+		result = errors.Join(result, value.(*sql.Stmt).Close())
+		return true
+	})
+	return result
+}
+
 // TemplateModel 模板模型
 type TemplateModel struct {
 	DB *sql.DB
+	squareStatements
 }
 
 // NewTemplateModel 创建模板模型
@@ -132,11 +169,11 @@ CREATE TABLE IF NOT EXISTS templates (
 	INDEX idx_status (status),
 	INDEX idx_publish_scope (publish_scope),
 	INDEX idx_main_tab (main_tab),
+	INDEX idx_public_tab_rank (main_tab, status, publish_scope, like_count DESC, created_at DESC, id DESC),
 	INDEX idx_sub_tab (sub_tab),
 	INDEX idx_third_tab (third_tab),
 	INDEX idx_created_at (created_at),
-	INDEX idx_download_count (download_count),
-	INDEX idx_like_count (like_count)
+	INDEX idx_public_download_rank (status, publish_scope, download_count, created_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 `
 	if _, err := m.DB.Exec(schema); err != nil {
@@ -652,18 +689,27 @@ func (m *TemplateModel) BatchDeleteByCreatorUserID(creatorUserID int64, ids []in
 }
 
 func (m *TemplateModel) IncrementDownloadCount(id int64) error {
-	_, err := m.DB.Exec(`UPDATE templates SET download_count = download_count + 1 WHERE id = ?`, id)
+	return m.writeTemplateCounter(id, `UPDATE templates SET download_count = download_count + 1 WHERE id = ?`)
+}
+
+const incrementTemplateLikes = `UPDATE templates SET like_count = like_count + 1 WHERE id = ?`
+const decrementTemplateLikes = `UPDATE templates SET like_count = CASE WHEN like_count > 0 THEN like_count - 1 ELSE 0 END WHERE id = ?`
+
+func (m *TemplateModel) writeTemplateCounter(id int64, query string) error {
+	stmt, err := m.squareStmt(context.Background(), m.DB, query)
+	if err != nil {
+		return err
+	}
+	_, err = stmt.Exec(id)
 	return err
 }
 
 func (m *TemplateModel) IncrementLikeCount(id int64) error {
-	_, err := m.DB.Exec(`UPDATE templates SET like_count = like_count + 1 WHERE id = ?`, id)
-	return err
+	return m.writeTemplateCounter(id, incrementTemplateLikes)
 }
 
 func (m *TemplateModel) DecrementLikeCount(id int64) error {
-	_, err := m.DB.Exec(`UPDATE templates SET like_count = CASE WHEN like_count > 0 THEN like_count - 1 ELSE 0 END WHERE id = ?`, id)
-	return err
+	return m.writeTemplateCounter(id, decrementTemplateLikes)
 }
 
 // SearchPublishedTemplates 按关键字搜索已发布模板（名称或描述包含关键词）
@@ -679,7 +725,7 @@ func (m *TemplateModel) SearchPublishedTemplates(keyword string, limit int, offs
 	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at
 	          FROM templates
 	          WHERE status = 'published' AND publish_scope = 'square' AND (name LIKE ? OR description LIKE ?)
-	          ORDER BY download_count DESC, created_at DESC
+	          ORDER BY download_count DESC, created_at DESC, id DESC
 	          LIMIT ? OFFSET ?`
 	rows, err := m.DB.Query(query, like, like, limit, offset)
 	if err != nil {
@@ -781,7 +827,7 @@ func (m *TemplateModel) ListByMainTabAndSubTab(mainTab string, subTab string, th
 	}
 	query += " AND publish_scope = 'square'"
 
-	query += " ORDER BY like_count DESC, created_at DESC LIMIT ? OFFSET ?"
+	query += " ORDER BY like_count DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 
 	rows, err := m.DB.Query(query, args...)

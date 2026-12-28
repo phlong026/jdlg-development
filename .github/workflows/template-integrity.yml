@@ -1,0 +1,71 @@
+name: Template integrity
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/template-integrity.yml'
+      - 'service/**'
+      - 'miniprogram/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  template-mysql:
+    name: Template transactions and reversible ranking migrations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4.7
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    defaults:
+      run:
+        working-directory: service
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the validated Go version
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27.2'
+          cache: false
+      - name: Require real MySQL checks including concurrent writes
+        env:
+          TEMPLATE_BUDGET_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_template_test?parseTime=true'
+        run: |
+          set -euo pipefail
+          tests=(
+            SevenRankMigrationMySQL EightRankPageMigrationMySQL NineRankPrefixMigrationMySQL
+            SevenLikeCounterAndRankMySQL SevenLikeFailureMustRollbackMySQL SevenLikeRankRoundTripMySQL
+            SevenConcurrentFavoriteReusesReceiptMySQL SevenLikeExplicitAndLegacyRemainIndependentMySQL
+            NineReactionCommitBoundary NineReactionDeadlockMySQL NineEightWritersAndRankMySQL PublicRankingTiesAcrossPagesMySQL
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          log="$RUNNER_TEMP/template-checks.log"
+          go test -race -mod=readonly -count=1 -v . ./model ./route -run "^Test($pattern)$" | tee "$log"
+          for test in "${tests[@]}"; do
+            grep -F -- "--- PASS: Test$test " "$log"
+          done
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+      - name: Check 500 inserts and updates with rollback
+        run: bash scripts/check-template-rank-writes.sh

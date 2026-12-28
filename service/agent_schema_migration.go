@@ -55,7 +55,10 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 	case agentRunSubscriptionsDownFile:
 		opposite = agentRunSubscriptionsUpFile
 	default:
-		return false, fmt.Errorf("unsupported Agent schema migration: %s", name)
+		opposite = oppositeTemplateRank(name)
+		if opposite == "" {
+			return false, fmt.Errorf("unsupported Agent schema migration: %s", name)
+		}
 	}
 	if len(statements) == 0 {
 		return false, fmt.Errorf("empty Agent schema migration: %s", name)
@@ -98,6 +101,21 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM app_data_migrations WHERE name = ?", name).Scan(&applied); err != nil {
 		return false, fmt.Errorf("read Agent migration completion: %w", err)
 	}
+	if oppositeTemplateRank(name) != "" {
+		ready, err := templateRankReady(ctx, conn, name)
+		if err != nil {
+			return false, err
+		}
+		if ready {
+			statements = nil // DDL completed before the marker, or a current fresh install.
+		} else if applied != 0 {
+			// Repair an older runner's prematurely committed marker.
+			if _, err = conn.ExecContext(ctx, "DELETE FROM app_data_migrations WHERE name = ?", name); err != nil {
+				return false, err
+			}
+			applied = 0
+		}
+	}
 	if applied != 0 {
 		return false, nil
 	}
@@ -110,6 +128,15 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 	for i, statement := range statements {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			return false, fmt.Errorf("execute Agent migration %s statement %d: %w", name, i+1, err)
+		}
+	}
+	if oppositeTemplateRank(name) != "" {
+		ready, err := templateRankReady(ctx, conn, name)
+		if err != nil {
+			return false, err
+		}
+		if !ready {
+			return false, fmt.Errorf("template index migration did not reach expected state: %s", name)
 		}
 	}
 	if _, err := conn.ExecContext(ctx, "INSERT INTO app_data_migrations (name) VALUES (?)", name); err != nil {
