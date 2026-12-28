@@ -88,22 +88,30 @@ func (m *UserFavoriteModel) AddWithReceipt(ctx context.Context, userID int64, ta
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx,
+	favorite, err := addFavoriteReceipt(ctx, tx, userID, targetType, targetID)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return favorite, nil
+}
+
+func addFavoriteReceipt(ctx context.Context, tx *sql.Tx, userID int64, targetType string, targetID int64) (*UserFavorite, error) {
+	if _, err := tx.ExecContext(ctx,
 		`INSERT IGNORE INTO user_favorites (user_id, target_type, target_id, created_at) VALUES (?, ?, ?, NOW())`,
 		userID, targetType, targetID); err != nil {
 		return nil, err
 	}
 	favorite := &UserFavorite{}
-	if err = tx.QueryRowContext(ctx,
+	if err := tx.QueryRowContext(ctx,
 		`SELECT id, user_id, target_type, target_id, created_at FROM user_favorites WHERE user_id = ? AND target_type = ? AND target_id = ? LOCK IN SHARE MODE`,
 		userID, targetType, targetID).Scan(&favorite.ID, &favorite.UserID, &favorite.TargetType, &favorite.TargetID, &favorite.CreatedAt); err != nil {
 		return nil, err
 	}
 	if favorite.ID <= 0 || favorite.CreatedAt.IsZero() {
 		return nil, errors.New("invalid favorite receipt")
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
 	}
 	return favorite, nil
 }

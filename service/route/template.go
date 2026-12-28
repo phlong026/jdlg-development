@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	neturl "net/url"
 	"strconv"
@@ -350,7 +351,7 @@ func buildTemplateCreatorInfo(creatorUserID int64, userProfileModel *model.UserP
 }
 
 func isPublicSquareTemplate(template *model.Template) bool {
-	return template != nil && template.Status == "published" && strings.TrimSpace(template.PublishScope) == "square"
+	return template.IsPublicSquare()
 }
 
 // templateToResponse 组装模板详情响应，保证返回 name、description、thumbnail、preview_url、images 等字段；
@@ -1498,7 +1499,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				return
 			}
 			id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-			if err != nil {
+			if err != nil || id <= 0 {
 				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的模板ID"})
 				return
 			}
@@ -1506,40 +1507,21 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "点赞功能未就绪"})
 				return
 			}
-			liked, _ := templateLikeModel.HasLiked(codeSession.UserID, id)
-			if liked {
-				if err := templateLikeModel.Unlike(codeSession.UserID, id); err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "取消点赞失败: " + err.Error()})
-					return
-				}
-				_ = templateModel.DecrementLikeCount(id)
-				template, _ := templateModel.GetByID(id)
-				if !isPublicSquareTemplate(template) {
-					c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
-					return
-				}
-				c.JSON(http.StatusOK, gin.H{
-					"code": 0,
-					"msg":  "已取消点赞",
-					"data": gin.H{"like_count": template.LikeCount, "liked": false},
-				})
-				return
-			}
-			if err := templateLikeModel.Like(codeSession.UserID, id); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "点赞失败: " + err.Error()})
-				return
-			}
-			_ = templateModel.IncrementLikeCount(id)
-			template, _ := templateModel.GetByID(id)
-			if !isPublicSquareTemplate(template) {
+			liked, count, err := templateModel.ToggleLike(c.Request.Context(), templateLikeModel, codeSession.UserID, id)
+			if err == model.ErrTemplateNotPublic {
 				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
 				return
 			}
-			c.JSON(http.StatusOK, gin.H{
-				"code": 0,
-				"msg":  "点赞成功",
-				"data": gin.H{"like_count": template.LikeCount, "liked": true},
-			})
+			if err != nil {
+				log.Printf("[template] operation=toggle_like error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "更新点赞失败，请稍后重试"})
+				return
+			}
+			msg := "已取消点赞"
+			if liked {
+				msg = "点赞成功"
+			}
+			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": msg, "data": gin.H{"like_count": count, "liked": liked}})
 		})
 
 		// 用户提交模板（发布到模板广场，需要审核）

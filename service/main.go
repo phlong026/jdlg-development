@@ -191,6 +191,11 @@ func main() {
 
 	// 10.5. 初始化模板表
 	templateModel := model.NewTemplateModel(db)
+	defer func() {
+		if err := templateModel.CloseSquareStatements(); err != nil {
+			log.Printf("[template] operation=close_statements error_type=%T", err)
+		}
+	}()
 	if err := templateModel.InitTable(); err != nil {
 		log.Fatalf("初始化 templates 表失败: %v", err)
 	}
