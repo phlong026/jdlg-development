@@ -1,6 +1,6 @@
 /**
  * query请求路径参数转为对象
- * @param {*} url
+ * @param {string} [url]
  */
 export function param2Obj(url) {
   try {
@@ -10,8 +10,8 @@ export function param2Obj(url) {
       return
     }
     search = search.filter((e) => e.includes('=')).map((e) => e.split('#')[0])
-    search = search.join('&')
-    return JSON.parse('{"' + search.replace(/"/g, '\\"').replace(/&/g, '","').replace(/=/g, '":"') + '"}')
+    const query = search.join('&')
+    return JSON.parse('{"' + query.replace(/"/g, '\\"').replace(/&/g, '","').replace(/=/g, '":"') + '"}')
   } catch (error) {
     alert(error)
   }
@@ -19,7 +19,7 @@ export function param2Obj(url) {
 
 /**
  * Obj转为路径query请求参数
- * @param {*} obj
+ * @param {Record<string, unknown>} obj
  */
 export function obj2query(obj) {
   if (!obj) return ''
@@ -34,7 +34,8 @@ export function obj2query(obj) {
 
 /**
  * 获取query请求参数中name对应的值
- * @param string name
+ * @param {string} name
+ * @param {string} [str]
  */
 export function getQueryValue(name, str) {
   try {
@@ -55,6 +56,7 @@ export function getQueryValue(name, str) {
   }
 }
 
+/** @param {string} url */
 export function urlReplaceFirstHistory(url) {
   window.history.go(-(window.history.length - 1))
   window.location.replace(url)
@@ -62,17 +64,18 @@ export function urlReplaceFirstHistory(url) {
 
 import { getWechatUserInfo, getWxRedirect, wxLogin } from '@/api/common'
 
-import { showDialog, showLoadingToast, showSuccessToast, showToast } from 'vant'
 // 微信端授权登录
 export async function getWxCode() {
-  process.env.NODE_ENV == 'development' && window.sysConfig.TOKEN && (sessionStorage.token = window.sysConfig.TOKEN)
+  if (import.meta.env.DEV && window.sysConfig.TOKEN) {
+    sessionStorage.token = window.sysConfig.TOKEN
+  }
   let userinfo = sessionStorage.getItem('userinfo')
   //取缓存中的用户信息
   if (userinfo) {
     try {
       userinfo = JSON.parse(userinfo)
-    } catch (error) {
-      // alert(error)
+    } catch {
+      // 历史缓存也可能是直接存储的字符串。
     }
     return userinfo
   }
@@ -82,7 +85,7 @@ export async function getWxCode() {
       if (!code) {
         let url = (await getWxRedirect()).data
         let id = getQueryValue('appid', url)
-        sessionStorage.setItem('weAppId', id)
+        sessionStorage.setItem('weAppId', id || '')
 
         setTimeout(() => {
           history.pushState({}, '') // 解决授权重定向返回问题
@@ -110,22 +113,20 @@ export async function getWxCode() {
       return dataUser
     }
   } catch (error) {
-    return Promise.reject()
+    return Promise.reject(error)
   }
 }
 
 // 日期时间格式化
+/** @param {Date | string} dateString */
 export function dateFormat(dateString, fmt = 'yyyy-MM-dd hh:mm:ss') {
   if (!dateString) {
     return
   }
-  var date = dateString
-  if (Object.prototype.toString.call(dateString) !== '[object Date]') {
-    if (!dateString.includes('T')) {
-      dateString = dateString.replace(/-/g, '/')
-    }
-    date = new Date(dateString)
-  }
+  const date = typeof dateString === 'string'
+    ? new Date(dateString.includes('T') ? dateString : dateString.replace(/-/g, '/'))
+    : dateString
+  /** @type {Record<string, string | number>} */
   var o = {
     'M+': date.getMonth() + 1, //月份
     'd+': date.getDate(), //日
@@ -143,7 +144,7 @@ export function dateFormat(dateString, fmt = 'yyyy-MM-dd hh:mm:ss') {
 
   for (var k in o) {
     if (new RegExp('(' + k + ')').test(fmt)) {
-      fmt = fmt.replace(RegExp.$1, RegExp.$1.length == 1 || String(o[k]).length > 1 ? o[k] : '0' + o[k])
+      fmt = fmt.replace(RegExp.$1, RegExp.$1.length == 1 || String(o[k]).length > 1 ? String(o[k]) : '0' + o[k])
     }
   }
 
@@ -151,11 +152,14 @@ export function dateFormat(dateString, fmt = 'yyyy-MM-dd hh:mm:ss') {
 }
 
 export function stringifyError() {
-  Error.prototype.toJSON = function () {
-    return this.toString()
-  }
+  Object.assign(Error.prototype, {
+    toJSON() {
+      return this.toString()
+    },
+  })
 }
 
+/** @param {number} type */
 export function baiduMapError(type) {
   let arr = [
     { code: 0, value: '检索成功' },
@@ -177,9 +181,10 @@ export function baiduMapError(type) {
   return str
 }
 
+/** @param {string} str */
 export function splitName(str) {
   if (str) {
-    let area = {}
+    const area = { Province: '', City: '', Country: '' }
     let index11 = 0
     let index1 = str.indexOf('省')
     if (index1 == -1) {
@@ -221,14 +226,13 @@ export function splitName(str) {
   }
 }
 
-// stime 开始时间 etime 结束时间  currentTime指定日期
+/**
+ * @param {string} stime 开始时间
+ * @param {string} etime 结束时间
+ * @param {string | number | Date} [currentTime] 指定日期
+ */
 export function compareTime(stime, etime, currentTime) {
-  let thisDate = ''
-  if (currentTime) {
-    thisDate = new Date(currentTime)
-  } else {
-    thisDate = new Date()
-  }
+  const thisDate = currentTime ? new Date(currentTime) : new Date()
   let startTime = tranDate(stime)
   let endTime = tranDate(etime)
   let time =
@@ -250,6 +254,7 @@ export function compareTime(stime, etime, currentTime) {
     return 'middle'
   }
 }
+/** @param {string} time */
 function tranDate(time) {
   return new Date(time.replace(/-/g, '/')).getTime()
 }
@@ -267,8 +272,9 @@ export function uuid(before = '', after = '') {
 
 /**
  * 通用删除
- * @param {*} remove 删除接口
- * @param {*} callback 成功回调
+ * @this {{ $confirm: (text: string, title: string, options: Record<string, string>) => Promise<unknown>, msgSuccess: () => void }}
+ * @param {() => unknown} remove 删除接口
+ * @param {() => void} [callback] 成功回调
  */
 export function $delConfirm(remove, callback) {
   this.$confirm('是否确认删除?', '警告', {
@@ -279,7 +285,7 @@ export function $delConfirm(remove, callback) {
       return remove()
     })
     .then(() => {
-      callback && callback()
+      callback?.()
       // this.getList && this.getList()
       this.msgSuccess()
     })
@@ -289,6 +295,10 @@ export function $delConfirm(remove, callback) {
 }
 
 // 复制文字
+/**
+ * @this {{ msgError: (message: string) => void, msgSuccess: (message: string) => void }}
+ * @param {string} txt
+ */
 export async function copyText(txt) {
   if (!txt) {
     this.msgError('内容为空')
@@ -313,11 +323,12 @@ export async function copyText(txt) {
       return Promise.resolve()
     } catch (error) {
       this.msgError('复制失败')
-      return Promise.reject()
+      return Promise.reject(error)
     }
   }
 }
 
+/** @param {string} [url] */
 export function fileUrlBase(url) {
   if (!url) return ''
   return url.startsWith('http') ? url : window.sysConfig.BASE_API + '/file/fileView/' + url

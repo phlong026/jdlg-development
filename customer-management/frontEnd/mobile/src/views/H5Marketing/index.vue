@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { getDetail } from './api'
-const form = ref({})
+import { ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { getDetail, type H5Market } from './api'
 
-const $route = useRoute()
-// 获取详情
-;(function getDetailFun(id = $route.query?.id) {
-  if (!id) return
+defineOptions({ name: 'H5MarketPage' })
+
+const form = ref<H5Market>({})
+const id = useRoute().query.id
+if (typeof id === 'string' && id) {
   getDetail(id).then(({ data }) => {
     Object.assign(form.value, data)
   })
-})()
+}
 </script>
 
 <template>
@@ -20,7 +22,7 @@ const $route = useRoute()
     <!-- 客服控件,链接控件 -->
     <div
       class="h5Card fixed bottom-[20px] w-[90%] mx-[5%] g-card --BorderBlack9 --RadiusSmall --BgBlack9 !overflow-visible"
-      v-if="[3, 1].includes(form.controlType)">
+      v-if="form.controlType === 3 || form.controlType === 1">
       <div class="truncate weight5 font16">{{ form.title }}</div>
       <div class="truncate my-[15px]">{{ form.titleSub }}</div>
       <a :href="form.controlUrl">

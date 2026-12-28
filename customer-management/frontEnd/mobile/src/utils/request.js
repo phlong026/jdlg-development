@@ -1,3 +1,4 @@
+import { bindApi } from './http'
 import axios from 'axios'
 import qs from 'qs'
 import { showConfirmDialog, showDialog, closeToast } from 'vant'
@@ -7,7 +8,7 @@ import { showConfirmDialog, showDialog, closeToast } from 'vant'
 // )
 function requestFactory(getway = '') {
   const service = axios.create({
-    baseURL: (process.env.NODE_ENV === 'development' ? '/api' : window.sysConfig.BASE_API) + getway,
+    baseURL: (import.meta.env.DEV ? '/api' : window.sysConfig.BASE_API) + getway,
     timeout: 50000,
     paramsSerializer: (params) => qs.stringify(params, { arrayFormat: 'brackets' }),
   })
@@ -15,9 +16,7 @@ function requestFactory(getway = '') {
   // 请求拦截
   service.interceptors.request.use(
     (config) => {
-      config.headers = {
-        Authorization: 'Bearer ' + sessionStorage.token,
-      }
+      config.headers.set('Authorization', 'Bearer ' + sessionStorage.token, true)
       return config
     },
     (error) => {
@@ -54,7 +53,7 @@ function requestFactory(getway = '') {
       // }
       else {
         closeToast()
-        if (process.env.NODE_ENV === 'development' || location.href.includes('show.iyque.cn')) {
+        if (import.meta.env.DEV || location.href.includes('show.iyque.cn')) {
           showDialog({
             title: '接口提示',
             message: `${res.config.url}, ${data.code} @_@: ${data.msg}`,
@@ -71,7 +70,7 @@ function requestFactory(getway = '') {
       }
       return Promise.reject(data)
 
-      // if (process.env.NODE_ENV === 'development') {
+      // if (import.meta.env.DEV) {
       //   return Promise.reject(res) // 这样控制台会显示报错日志
       // } else {
       //   return new Promise(() => {}) // 中断promise
@@ -88,55 +87,19 @@ function requestFactory(getway = '') {
     },
   )
   // 错误日志
+  /** @param {{ request: { responseURL: string; responseText: string } }} errorInfo */
   function addErrorLog(errorInfo) {
     const {
-      data,
-      statusText,
-      status,
       request: { responseText, responseURL },
     } = errorInfo
-    // let info = {
-    //   type: 'ajax',
-    //   code: status,
-    //   mes: statusText,
-    //   url: responseURL
-    // }
-    // if (!responseURL.includes('save_error_logger')) store.dispatch('addErrorLog', info)
-    try {
-      // console.error(`错误: 路径: ${responseURL}, 返回值 : ${responseText}`)
-      // let mes =
-      //   process.env.ENV === 'production'
-      //     ? `错误: 路径: ${responseURL}, 返回值 : ${responseText}`
-      //     : `系统繁忙，请稍后再试`
-      showDialog({
-        title: '接口提示',
-        message: `${responseURL}, @_@: ${responseText}`,
-        theme: 'round-button',
-      })
-    } catch (error) {}
+    showDialog({
+      title: '接口提示',
+      message: `${responseURL}, @_@: ${responseText}`,
+      theme: 'round-button',
+    })
   }
 
-  // 重写方法，统一传参格式
-  service.get = (url, params, config = {}) => {
-    return service({ url, params, ...config })
-  }
-
-  let post = service.post
-  service.post = (url, data, config = {}) => {
-    return post(url, data, config)
-  }
-
-  let put = service.put
-  service.put = (url, data, config = {}) => {
-    return put(url, data, config)
-  }
-
-  let del = service.delete
-  service.del = (url, params, config = {}) => {
-    return del(url, { params, ...config })
-  }
-
-  return service
+  return bindApi(service)
 }
 
 // const httpRequest = requestFactory()

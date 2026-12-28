@@ -1,4 +1,5 @@
-<script setup>
+<script setup lang="ts">
+defineOptions({ name: 'CustomerComplaintPage' })
 import List from './List.vue'
 </script>
 

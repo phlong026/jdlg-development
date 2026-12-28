@@ -4,8 +4,9 @@
   </svg>
 </template>
 
-<script>
-export default {
+<script lang="ts">
+import { defineComponent } from 'vue'
+export default defineComponent({
   name: 'SvgIcon',
   props: {
     name: {
@@ -13,7 +14,7 @@ export default {
       required: true
     }
   }
-}
+})
 </script>
 
 <style scoped>

@@ -6,8 +6,10 @@
   </div>
 </template>
 
-<script>
-export default {
+<script lang="ts">
+import { defineComponent } from 'vue'
+export default defineComponent({
+  name: 'EmptyState',
   props: {
     // 显示的提示文字
     description: {
@@ -15,7 +17,7 @@ export default {
       default: '暂无数据',
     },
   },
-}
+})
 </script>
 
 <style lang="scss" scoped>

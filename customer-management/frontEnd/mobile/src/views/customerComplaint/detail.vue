@@ -1,41 +1,44 @@
-<script setup lang="js">
-import { getDetail, handleComplaint } from './api'
-const route = useRoute()
+<script setup lang="ts">
+import { ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { showToast, showLoadingToast, showSuccessToast, closeToast } from 'vant'
+import { getDetail, handleComplaint, handlingPayload, type Complaint, type HandlingDraft } from './api'
 
-const form = ref({})
-const form2 = ref({})
+defineOptions({ name: 'ComplaintDetail' })
+const route = useRoute()
+const form = ref<Partial<Complaint>>({})
+const form2 = ref<HandlingDraft>({ handleContent: '' })
 const show = ref(false)
 
-// 获取详情
 function getDetailFn() {
-  getDetail(route.query.id).then((res) => {
-    form.value = res.data
+  const id = route.query.id
+  if (typeof id !== 'string' || !id) {
+    showToast('缺少投诉编号')
+    return
+  }
+  getDetail(id).then(({ data }) => {
+    form.value = data
   })
 }
 getDetailFn()
 
-import { showToast, showLoadingToast, showSuccessToast, closeToast } from 'vant'
-
 function onSubmit() {
-  let _form2 = form2.value
-
-  if (!_form2.handleContent) {
+  if (!form2.value.handleContent) {
     showToast('请填写处理内容')
     return
   }
-  _form2.complainAnnexList = _form2.complainAnnexList?.map((item) => {
-    return {
-      annexType: 2,
-      annexUrl: item.url,
-    }
-  })
+  if (form.value.id == null || String(form.value.id) !== route.query.id) {
+    showToast('请刷新投诉详情')
+    return
+  }
+  const payload = handlingPayload(form.value.id, form2.value)
   showLoadingToast({
     // message: '加载中...',
     forbidClick: true,
     loadingType: 'spinner',
   })
-  handleComplaint(_form2)
-    .then((res) => {
+  handleComplaint(payload)
+    .then(() => {
       showSuccessToast('操作成功')
       show.value = false
       getDetailFn()
@@ -53,7 +56,7 @@ function onSubmit() {
       <van-field v-model="form.complainTime" label="投诉时间" placeholder="投诉时间" label-align="top" />
       <van-field v-model="form.complainUserPhone" label="联系方式" placeholder="联系方式" label-align="top" />
       <van-field v-model="form.complainUserContent" label="投诉内容" placeholder="投诉内容" label-align="top" />
-      <van-field v-model="form.value" label="投诉举证" placeholder="投诉举证" label-align="top">
+      <van-field label="投诉举证" placeholder="投诉举证" label-align="top">
         <template #input>
           <div class="flexGap10 gap5">
             <van-image
@@ -70,10 +73,10 @@ function onSubmit() {
     </van-cell-group>
 
     <van-cell-group class="mt15" v-if="form.handleState == 2">
-      <van-field v-model="form.complainUserPhone" label="处理人" placeholder="处理人" label-align="top" />
-      <van-field v-model="form.complainUserContent" label="处理时间" placeholder="处理时间" label-align="top" />
-      <van-field v-model="form.complainUserContent" label="处理内容" placeholder="处理内容" label-align="top" />
-      <van-field v-model="form.value" label="处理证明" placeholder="处理证明" label-align="top">
+      <van-field v-model="form.handleUserName" label="处理人" placeholder="处理人" label-align="top" />
+      <van-field v-model="form.handleTime" label="处理时间" placeholder="处理时间" label-align="top" />
+      <van-field v-model="form.handleContent" label="处理内容" placeholder="处理内容" label-align="top" />
+      <van-field label="处理证明" placeholder="处理证明" label-align="top">
         <template #input>
           <div class="flexGap10 gap5">
             <van-image

@@ -2,7 +2,7 @@ import request from '@/utils/request'
 import { dictMaterialType } from '@/utils/dictionary'
 import { copyText } from '@/utils/index'
 
-import Vant, { setToastDefaultOptions, setDialogDefaultOptions, showToast, showDialog } from 'vant'
+import { showToast, showDialog, closeToast, type DialogOptions, type ToastOptions } from 'vant'
 // $sdk 公共方法，挂在到全局 window 和 vue app.config.globalProperties
 export class SDK {
   ruleRequiredBlur = { required: true, message: '必填项', trigger: 'blur' }
@@ -19,7 +19,7 @@ export class SDK {
   msgError(message = '操作失败') {
     showToast({ message, type: 'fail' })
   }
-  msgInfo(message) {
+  msgInfo(message: string | ToastOptions) {
     showToast(message)
   }
 
@@ -30,7 +30,7 @@ export class SDK {
     closeToast()
   }
 
-  confirm(message = '是否确认删除?', title = '提示', options) {
+  confirm(message = '是否确认删除?', title = '提示', options?: DialogOptions) {
     return showDialog({ title, message, showCancelButton: true, ...options })
   }
 
@@ -38,13 +38,13 @@ export class SDK {
    * @param {*} removeApi 删除接口
    * @param {*} callback 成功回调
    */
-  delConfirm(remove: Function, callback?: Function) {
+  delConfirm(remove: () => unknown, callback?: () => void) {
     this.confirm()
       .then(() => {
         return remove()
       })
       .then(() => {
-        callback && callback()
+        callback?.()
         // this.getList && this.getList()
         this.msgSuccess()
       })
