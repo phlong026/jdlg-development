@@ -1,10 +1,11 @@
 """Check the measured layout, the saved PDF content streams and every rasterized page."""
+import os
 import subprocess
 import shutil
 from collections import defaultdict
 from pathlib import Path
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageStat
 from pypdf import PdfReader
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
@@ -127,15 +128,15 @@ def check_layout(book):
     return issues
 
 
-def verify_picture(obj, path):
-    # A page can contain a different floor at exactly the same resolution.
+def verify_picture(obj, path, page_number):
+    # The wrong room or floor can have exactly the same size and luminance.
     # ReportLab embeds JPEG files directly and losslessly compresses other pixels.
     if "/DCTDecode" in obj.get("/Filter", []):
         expected = Path(path).read_bytes()
     else:
         expected = ImageReader(path).getRGBData()
     if obj.get_data() != expected:
-        raise ValueError("PDF picture content mismatch")
+        raise ValueError(f"PDF picture content mismatch on page {page_number}")
 
 
 def verify_file(path, book):
@@ -146,7 +147,6 @@ def verify_file(path, book):
     if outline != [(title, i) for i, s in enumerate(book.sheets) for title in s.bookmarks]:
         raise ValueError("PDF outline mismatch")
     image_objects = {}
-    plans = {p["plan_image"] for p in book.data["pages"] if p.get("plan_image")}
     for number, (page, sheet) in enumerate(zip(pdf.pages, book.sheets), 1):
         if abs(float(page.mediabox.width) - W) > .1 or abs(float(page.mediabox.height) - H) > .1:
             raise ValueError("unexpected media box")
@@ -183,8 +183,8 @@ def verify_file(path, book):
                        for rect in rectangles):
                 raise ValueError("missing or displaced room marker")
         for (iw, ih, m, obj), (name, x, y, w, h) in zip(draws, sheet.pictures):
-            if name not in image_objects and (book.data.get("comparison") or name in plans):
-                verify_picture(obj, book.assets[name][0])
+            if name not in image_objects:
+                verify_picture(obj, book.assets[name][0], number)
             ref = obj.indirect_reference
             if image_objects.setdefault(name, ref) != ref:
                 raise ValueError("inconsistent floor plan or cover image")
@@ -194,15 +194,52 @@ def verify_file(path, book):
                 raise ValueError("displaced PDF picture")
 
 
-def verify_pixels(path, sheets, pdftoppm=None):
+def picture_signature(path):
+    # Use luminance averaged over cells so subpixel offsets and downsampling
+    # do not flag high-resolution linework or the small vector locator box.
+    with Image.open(path) as image:
+        if "A" in image.getbands() or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), rgba)
+        return image.convert("L").resize((8, 8), Image.Resampling.BOX)
+
+
+def raster_environment(binary):
+    """Use the relocated Poppler bundle's full Fontconfig for this child only."""
+    if any(key in os.environ for key in ("FONTCONFIG_FILE", "FONTCONFIG_PATH", "FONTCONFIG_SYSROOT")):
+        return None
+    # A packaged launcher and the nested native executable can both be selected
+    # as pdftoppm. The compiled-in build prefix no longer exists after relocation.
+    launcher = Path(binary).resolve()
+    if launcher.parent.parts[-2:] == ("bin", "override"):
+        root = launcher.parents[2] / "native/poppler/poppler"
+    elif launcher.parent.parts[-3:] == ("native", "poppler", "bin"):
+        root = launcher.parents[1] / "poppler"
+    elif launcher.parent.parts[-3:] == ("poppler", "poppler", "bin"):
+        root = launcher.parents[1]
+    else:
+        return None
+    config = root / "etc/fonts/fonts.conf"
+    if not config.is_file() or not (root / "bin/pdftoppm").is_file():
+        return None
+    return dict(os.environ, FONTCONFIG_FILE=str(config), FONTCONFIG_PATH=str(config.parent))
+
+
+def verify_pixels(path, book, pdftoppm=None):
+    sheets = book.sheets
+    signatures = {}
     # Use the same local Poppler renderer as reportpdf/review.py. A single
     # bounded process avoids loading every full-resolution page into Python.
     binary = pdftoppm or shutil.which("pdftoppm")
     if not binary or not Path(binary).is_absolute():
         raise ValueError("absolute pdftoppm path required")
     prefix = Path(path).parent / "sheet"
+    # A failed visual pass can leave pages behind before an automatic rebuild.
+    for stale in prefix.parent.glob("sheet-*.pgm"):
+        stale.unlink()
     subprocess.run([binary, "-scale-to", "720", "-gray", str(path), str(prefix)],
-                   check=True, timeout=50, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                   check=True, timeout=50, env=raster_environment(binary),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     files = sorted(prefix.parent.glob("sheet-*.pgm"), key=lambda f: int(f.stem.split("-")[-1]))
     if len(files) != len(sheets):
         raise ValueError("missing rasterized page")
@@ -214,8 +251,25 @@ def verify_pixels(path, sheets, pdftoppm=None):
             ink = ImageChops.invert(body).point(lambda v: 255 if v > 38 else 0).getbbox()
             if not ink or ink[0] < (LEFT - 3) * sx or ink[2] > (W - LEFT + 3) * sx:
                 raise ValueError(f"blank or clipped page {n}")
-            for _, x, y, w, h in sheet.pictures:
+            for text, x, y, font, size, _, source in sheet.words:
+                # Extractable text can be covered or share its background color.
+                # Ignore punctuation-only fragments at this preview resolution.
+                if source is None or not any(c.isalnum() for c in text):
+                    continue
+                right = x + pdfmetrics.stringWidth(text, font, size)
+                line = raster.crop((round(x*sx), round((y-size)*sy), round(right*sx), round((y+1)*sy)))
+                lo, hi = line.getextrema()
+                if hi - lo < 16:
+                    raise ValueError(f"invisible text on page {n}")
+            for name, x, y, w, h in sheet.pictures:
                 box = (round(x*sx), round(y*sy), round((x+w)*sx), round((y+h)*sy))
-                if raster.crop(box).getextrema()[0] >= 250:
+                picture = raster.crop(box)
+                if picture.getextrema()[0] >= 250:
                     raise ValueError(f"blank picture on page {n}")
+                if name not in signatures:
+                    signatures[name] = picture_signature(book.assets[name][0])
+                visible = picture.resize((8, 8), Image.Resampling.BOX)
+                delta = ImageChops.difference(visible, signatures[name])
+                if ImageStat.Stat(delta).mean[0] > 16:
+                    raise ValueError(f"obscured or mismatched picture on page {n}")
         file.unlink()

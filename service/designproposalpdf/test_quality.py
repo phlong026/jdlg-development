@@ -308,6 +308,55 @@ class DeliveryChecks(unittest.TestCase):
         self.assertEqual(len(attempts), 2)
         self.assertIn("rebuild", self.report["adjustments"])
 
+    def test_partly_hidden_picture_triggers_one_visual_rebuild(self):
+        photo = self.root / "scene.png"
+        Image.new("RGB", (320, 240), "sienna").save(photo)
+        original = render.Canvas.drawImage
+        attempts = []
+
+        def cover_part(canvas, path, x, y, w, h, **kwargs):
+            original(canvas, path, x, y, w, h, **kwargs)
+            if not attempts:
+                canvas.setFillColorRGB(1, 1, 1)
+                canvas.rect(x, y, w / 3, h, stroke=0, fill=1)
+            attempts.append(path)
+
+        with patch.object(render.Canvas, "drawImage", cover_part):
+            self.publish(dict(valid_snapshot(photo), sections=[]))
+        self.assertIn("rebuild", self.report["adjustments"])
+        self.assertEqual(self.report["attempts"], 2)
+
+    def test_room_replaced_by_same_size_and_luminance_cannot_pass(self):
+        data = valid_snapshot()
+        self.plan_and_room(1, data)
+        room = data["assets"]["roomD1P1"]["path"]
+        other = self.root / "wrong.png"
+        Image.new("RGB", (240, 160), "red").save(room)
+        Image.new("RGB", (240, 160), "#008200").save(other)
+        original = render.Canvas.drawImage
+
+        def swap(canvas, path, *args, **kwargs):
+            original(canvas, str(other) if Path(path) == Path(room).resolve() else path, *args, **kwargs)
+
+        with patch.object(render.Canvas, "drawImage", swap):
+            with self.assertRaisesRegex(ValueError, "picture content mismatch on page"):
+                self.publish(data)
+        self.assertFalse(self.out.exists())
+
+    def test_invisible_text_is_rejected_even_when_it_can_be_extracted(self):
+        original = render.Canvas.drawString
+
+        def hide_note(canvas, x, y, text):
+            if "中文说明" in text:
+                canvas.setFillColorRGB(1, 1, 1)
+            original(canvas, x, y, text)
+
+        self.out.write_bytes(b"previous")
+        with patch.object(render.Canvas, "drawString", hide_note):
+            with self.assertRaisesRegex(ValueError, "invisible text on page 2"):
+                self.publish(valid_snapshot())
+        self.assertEqual(self.out.read_bytes(), b"previous")
+
     def test_table_parser_cannot_pass_its_own_truncated_output(self):
         from layout import material_parts
         data = valid_snapshot()
