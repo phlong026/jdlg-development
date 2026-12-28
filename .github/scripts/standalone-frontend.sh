@@ -22,22 +22,36 @@ npm ls --all --json | node --input-type=module -e '
 npm audit --include=dev --audit-level=low
 npm audit --omit=dev --audit-level=low
 npm run type-check
-node node_modules/vue-tsc/bin/vue-tsc.js --noEmit --checkJs -p tsconfig.app.json --pretty false
+app=${PWD##*/}
+case "$app" in
+  pc) minimum=180 ;;
+  mobile)
+    minimum=32
+    node node_modules/eslint/bin/eslint.js . --max-warnings=0
+    ;;
+  ui) minimum=5 ;;
+  *) echo 'Run inside pc, mobile or ui' >&2; exit 1 ;;
+esac
+if [[ "$app" == pc || "$app" == mobile ]]; then
+  node node_modules/vue-tsc/bin/vue-tsc.js --noEmit --allowJs --checkJs -p tsconfig.app.json --pretty false
+fi
 
 node --test --test-reporter=tap tests/*.test.mjs | tee "$logs/tests"
 # Node also succeeds when a test is skipped, marked TODO or not discovered.
-node --input-type=module - "$logs/tests" <<'JS'
+node --input-type=module - "$logs/tests" "$minimum" <<'JS'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 const lines = readFileSync(process.argv[2], 'utf8').split('\n')
 const count = key => Number(lines.find(line => line.startsWith('# ' + key + ' '))?.split(' ')[2])
-assert.ok(count('tests') >= 180, 'incomplete regression suite')
+assert.ok(count('tests') >= Number(process.argv[3]), 'incomplete regression suite')
 assert.equal(count('pass'), count('tests'))
 for (const key of ['fail', 'cancelled', 'skipped', 'todo']) assert.equal(count(key), 0, key)
 JS
 
 npm run build 2>&1 | tee "$logs/build"
-npm run build-check 2>&1 | tee "$logs/checked-build"
-if grep -Ei "warning|deprecated|didn't resolve|circular chunk|\\(!\\)" "$logs/build" "$logs/checked-build"; then
+if [[ "$app" == pc ]]; then
+  npm run build-check 2>&1 | tee "$logs/checked-build"
+fi
+if grep -Ei "warning|deprecated|didn't resolve|circular chunk|\\(!\\)" "$logs"/*build; then
   exit 1
 fi
