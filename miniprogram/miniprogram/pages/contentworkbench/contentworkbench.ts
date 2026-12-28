@@ -52,7 +52,12 @@ const SORT_OPTIONS = [
   { key: 'collection', label: '按合集' },
 ];
 const pendingImport = status => status === 'queued' || status === 'resolving' || status === 'downloading';
-const statusText = status => ({ queued: '等待处理', resolving: '正在解析', downloading: '正在保存素材', ready: '草稿已生成', failed: '导入失败', uncertain: '结果待人工核对', blocked: '需要处理后重试' }[status] || '状态未知');
+const correctableImport = status => status === 'failed' || status === 'blocked';
+const statusText = status => ({
+  queued: '等待处理', resolving: '正在解析', downloading: '正在保存素材', ready: '草稿已生成',
+  failed: '导入失败', uncertain: '结果待人工核对', blocked: '需要处理后重试',
+  review: '历史任务待人工核对', reconciled: '已有内容，历史任务已核对', removed: '原内容已删除，历史任务已核对',
+}[status] || '状态未知');
 const platformText = platform => ({ wechat_article: '微信公众号', douyin: '抖音', xiaohongshu: '小红书', kuaishou: '快手', channels: '视频号' }[platform] || platform || '待识别');
 const errorText = code => ({
   browser_required: '公众号文内视频采集服务尚未配置', requires_login: '视频号登录状态已失效', verification_required: '来源平台要求人工验证',
@@ -63,7 +68,13 @@ const errorText = code => ({
   private_storage_required: '素材存储私有访问验证未通过，请联系管理员', invalid_xhs_response: '公开页面未返回完整图文，请更新完整分享链接或手动上传素材', xhs_unknown_source: '该小红书内容类型暂不支持', xhs_gallery_incomplete: '图集中的图片未完整取得，请更新链接或手动上传', xhs_page_fetch_failed: '小红书页面暂时无法读取，请稍后重试',
   source_unavailable: '来源内容已删除或暂不可访问，可更换链接或补充已获授权的素材', download_failed: '素材下载失败，可按任务状态重试', draft_save_failed: '素材已解析，保存草稿失败，请重试', invalid_media: '素材文件格式校验未通过', invalid_document: '导入内容结构无法识别', invalid_draft: '导入草稿未通过校验', missing_video: '未能取得完整视频', media_too_large: '素材超过当前导入大小限制',
 }[code] || '请稍后重试或联系管理员核对');
-const decorateImport = item => Object.assign({}, item, { status_text: statusText(item.status), platform_text: platformText(item.platform), error_text: item.error_code ? errorText(item.error_code) : '' });
+function decorateImport(item) {
+  // 已结案记录可能保留原失败码，不能再提示重试。
+  const closed = item.status === 'reconciled' || item.status === 'removed';
+  let message = !closed && item.error_code ? errorText(item.error_code) : '';
+  if (item.status === 'review') message = '已暂停处理，请勿重复提交';
+  return { ...item, status_text: statusText(item.status), platform_text: platformText(item.platform), error_text: message };
+}
 function contentKind(item) {
   if (item.type === 'note' || item.type === 'project_note') return 'note';
   if (item.type === 'document') return 'document';
@@ -642,7 +653,7 @@ Page({
       const imports = (result.items || []).map(decorateImport);
       const importSwipeID = imports.some(item => item.import_id === this.data.importSwipeID) ? this.data.importSwipeID : '';
       this.setData({ imports, importSwipeID, importError: '', importPolling: false });
-      if (imports.some(item => pendingImport(item.status))) this.scheduleImportPoll(epoch);
+      this.syncImportPoll(epoch);
     } catch (error) {
       if (this.current(epoch) && writeVersion === (this._importWriteVersion || 0)) {
         if (this.handleAuthorizationFailure(error)) return;
@@ -655,6 +666,10 @@ Page({
         if (this.current(epoch) && this.data.importPolling) this.setData({ importPolling: false });
       }
     }
+  },
+  syncImportPoll(epoch) {
+    if (this.data.imports.some(item => pendingImport(item.status))) this.scheduleImportPoll(epoch);
+    else this.stopImportPoll();
   },
   scheduleImportPoll(epoch) {
     this.stopImportPoll();
@@ -719,7 +734,7 @@ Page({
       this._importWriteVersion = (this._importWriteVersion || 0) + 1;
       const decorated = decorateImport(job);
       this.finishImportAction(action, { imports: [decorated].concat(this.data.imports.filter(item => item.import_id !== job.import_id)) });
-      if (pendingImport(job.status)) this.scheduleImportPoll(this._epoch);
+      this.syncImportPoll(this._epoch);
     } catch (error) { if (this.importActionCurrent(action) && !this.handleAuthorizationFailure(error)) this.finishImportAction(action, { importError: error.message || '链接提交失败，请重试' }); }
   },
   openReusedContent() {
@@ -733,14 +748,14 @@ Page({
     if (!this.current(this._epoch)) return;
     const id = String(event.currentTarget.dataset.id || '');
     const current = this.data.imports.find(item => item.import_id === id);
-    if (!current || !current.can_retry || current.status === 'uncertain' || this.data.importBusy) return;
+    if (!current || !current.can_retry || !correctableImport(current.status) || this.data.importBusy) return;
     const action = this.beginImportAction();
     try {
       const job = await api.retryImport(id);
       if (!this.importActionCurrent(action)) return;
       this._importWriteVersion = (this._importWriteVersion || 0) + 1;
       this.finishImportAction(action, { imports: [decorateImport(job)].concat(this.data.imports.filter(item => item.import_id !== job.import_id)) });
-      if (pendingImport(job.status)) this.scheduleImportPoll(this._epoch);
+      this.syncImportPoll(this._epoch);
     }
     catch (error) { if (this.importActionCurrent(action) && !this.handleAuthorizationFailure(error)) this.finishImportAction(action, { importError: error.message || '暂时无法重试' }); }
   },
@@ -749,7 +764,7 @@ Page({
     const id = String(event.currentTarget.dataset.id || '');
     const item = this.data.imports.find(job => job.import_id === id);
     const owners = this.data.context && this.data.context.owners || [];
-    if (!item || (item.status !== 'failed' && item.status !== 'blocked') || item.error_code !== 'media_source_expired' || !item.source_url || !owners.includes(item.owner_id)) return;
+    if (!item || !correctableImport(item.status) || item.error_code !== 'media_source_expired' || !item.source_url || !owners.includes(item.owner_id)) return;
     this.resetImportKey();
     this.setData({
       importURL: item.source_url, importOwner: item.owner_id, importOwnerIndex: owners.indexOf(item.owner_id), importRights: '',
@@ -759,10 +774,11 @@ Page({
   manualImport(event) {
     if (!this.current(this._epoch)) return;
     const item = this.data.imports.find(job => job.import_id === String(event.currentTarget.dataset.id || ''));
-    if (!item || (item.status !== 'failed' && item.status !== 'blocked')) return;
+    if (!item || !correctableImport(item.status)) return;
     const epoch = this._epoch;
     const open = kind => {
-      if (this.current(epoch)) this.navigate('/pages/contentedit/contentedit?kind=' + kind + '&import_id=' + encodeURIComponent(item.import_id));
+      if (!this.current(epoch) || !this.data.imports.some(job => job.import_id === item.import_id && correctableImport(job.status))) return;
+      this.navigate('/pages/contentedit/contentedit?kind=' + kind + '&import_id=' + encodeURIComponent(item.import_id));
     };
     if (item.platform !== 'xiaohongshu') { open(item.platform === 'wechat_article' ? 'article' : 'video'); return; }
     if (['gallery', 'video'].includes(item.manual_kind)) { open(item.manual_kind); return; }
@@ -820,8 +836,7 @@ Page({
       this.finishImportAction(action, { imports, importSwipeID: '', importPolling: false });
       if (this._visible !== false) {
         wx.showToast({ title: '导入记录已删除', icon: 'success' });
-        if (imports.some(item => pendingImport(item.status))) this.scheduleImportPoll(this._epoch);
-        else this.stopImportPoll();
+        this.syncImportPoll(this._epoch);
       }
     } catch (error) {
       if (this.importActionCurrent(action)) this.finishImportAction(action, { importError: error.message || '导入记录删除失败，请重试' });
