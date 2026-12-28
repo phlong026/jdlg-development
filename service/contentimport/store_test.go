@@ -440,3 +440,18 @@ func TestFailedXHSJobsReportKnownManualEditorWithoutMediaURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestReadyRequiresAlphanumericContentIDPrefix(t *testing.T) {
+	for _, prefix := range []string{"-", "_", ":", "/"} {
+		if validTerminal(Ready, prefix+strings.Repeat("A", 31), "") {
+			t.Errorf("accepted invalid content ID prefix %q", prefix)
+		}
+	}
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	for _, prefix := range alphabet {
+		id := string(prefix) + strings.Repeat("A", 29) + "_-"
+		if !validTerminal(Ready, id, "") || validTerminal(Ready, id, "import_failed") {
+			t.Errorf("invalid ready contract for prefix %q", prefix)
+		}
+	}
+}
