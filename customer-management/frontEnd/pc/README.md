@@ -69,7 +69,7 @@ export const common = {
 
 ## 运行与校验
 
-本目录的本地和 CI 校验使用 Node.js 24.14.1 和 npm 11.15.0。保留锁文件，执行全树和生产依赖两种审计。
+本目录的本地和 CI 校验使用 仓库根目录 .nvmrc 指定的 Node.js 24.24.0 和 npm 11.15.0。保留锁文件，执行全树和生产依赖两种审计。
 
 ```sh
 npm ci --engine-strict --strict-peer-deps

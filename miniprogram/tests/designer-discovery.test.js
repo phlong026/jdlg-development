@@ -62,10 +62,10 @@ test('点击代表作品封面打开整图预览，缺图不打开，失败可�
   assert.match(markup, /<view class="work-card"[^>]+bindtap="onWorkTap"/);
 });
 
-test('原生WXML编译后展示双作品、整图封面和独立排序按钮', () => {
+test('原生WXML编译后展示双作品、整图封面和独立排序按钮', (t) => {
   const {execFileSync} = require('node:child_process');
-  const compiler = '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
-  if (!fs.existsSync(compiler)) return;
+  const compiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+  if (!fs.existsSync(compiler)) return t.skip('需要微信 WXML 编译器');
   const source = execFileSync(compiler,['miniprogram/pages/distribution/distribution.wxml'],{cwd:path.join(__dirname,'..'),encoding:'utf8'});
   const context = {window:{},console}; vm.createContext(context);vm.runInContext(source,context);
   const tree = context.$gwx('miniprogram/pages/distribution/distribution.wxml')({__profileAccessMounted:true,tabs:[],traitFilters:[],designerCards:[{designerUserId:7,designerName:'测试设计师',works:[{id:1,title:'作品甲',image:'wide.jpg',likesText:'99'},{id:2,title:'作品乙',image:'portrait.jpg',likesText:'12'}],workSort:'popular'}]});

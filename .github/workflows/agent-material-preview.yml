@@ -3,6 +3,7 @@ name: Private material PDF
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
+      - '.nvmrc'
       - '.github/workflows/agent-material-preview.yml'
       - 'service/agent/material*.go'
       - 'service/component/agent_material_pdf.go'
@@ -21,6 +22,7 @@ name: Private material PDF
   push:
     branches: [main]
     paths:
+      - '.nvmrc'
       - '.github/workflows/agent-material-preview.yml'
       - 'service/agent/material*.go'
       - 'service/component/agent_material_pdf.go'
@@ -52,6 +54,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version: '1.27.2'
