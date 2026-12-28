@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -145,6 +146,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 	var virtualPayCompensator *VirtualPayCompensator
 	stopPhase3 := func() {}
 	stopImports := func() {}
+	var closePublicReaders func()
 	stopStudio := func() {}
 	stopPolish := func() {}
 	stopAgentAttachments := func() {}
@@ -204,6 +206,13 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		registerShareWebRoutes(r, v1, trackingService, newTrackingWechatAPI(miniprogramCredentials()), userDBModel, codeSessionModel)
 		userFavoriteModel := model.NewUserFavoriteModel(component.GetDB())
 		_ = userFavoriteModel.InitTable()
+		// These two pools of prepared statements belong to the models created
+		// here, not the separate account model created by main.
+		closePublicReaders = func() {
+			if err := errors.Join(userDBModel.CloseSquareStatements(), userFavoriteModel.CloseSquareStatements()); err != nil {
+				log.Printf("[public-pages] operation=close_statements error_type=%T", err)
+			}
+		}
 		setSharedTemplateSquareConfigModel(templateSquareConfigModel)
 
 		// 小程序API
@@ -525,6 +534,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		virtualPayCompensator.Stop()
 		stopReports()
 		auditWriter.Stop()
+		closePublicReaders()
 	}
 }
 

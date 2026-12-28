@@ -24,6 +24,7 @@ type UserFavorite struct {
 }
 
 type UserFavoriteModel struct {
+	squareStatements
 	DB *sql.DB
 }
 
@@ -145,10 +146,7 @@ func (m *UserFavoriteModel) Exists(userID int64, targetType string, targetID int
 	return count > 0, err
 }
 
-func (m *UserFavoriteModel) List(userID int64, targetType string, limit int, offset int) ([]*UserFavorite, int64, error) {
-	if userID <= 0 {
-		return nil, 0, nil
-	}
+func favoritePredicate(userID int64, targetType string) (string, []any) {
 	targetType = NormalizeFavoriteTargetType(targetType)
 	where := `WHERE user_id = ?`
 	args := []interface{}{userID}
@@ -156,35 +154,64 @@ func (m *UserFavoriteModel) List(userID int64, targetType string, limit int, off
 		where += ` AND target_type = ?`
 		args = append(args, targetType)
 	}
+	return where, args
+}
+
+func (m *UserFavoriteModel) List(userID int64, targetType string, limit int, offset int) ([]*UserFavorite, int64, error) {
+	if userID <= 0 {
+		return nil, 0, nil
+	}
+	where, args := favoritePredicate(userID, targetType)
 
 	var total int64
 	if err := m.DB.QueryRow(`SELECT COUNT(1) FROM user_favorites `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	list, err := m.readList(context.Background(), where, args, limit, offset)
+	return list, total, err
+}
+
+func (m *UserFavoriteModel) readList(ctx context.Context, where string, args []any, limit, offset int) ([]*UserFavorite, error) {
+	list := make([]*UserFavorite, 0)
+	err := m.visitList(ctx, where, args, limit, offset, func(item UserFavorite) { list = append(list, &item) })
+	if err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+// VisitRecent reads the ordered window without a redundant count. The consumer gets a
+// value and must not borrow another connection while this cursor is open.
+func (m *UserFavoriteModel) VisitRecent(ctx context.Context, userID int64, targetType string, limit int, visit func(UserFavorite)) error {
+	if userID <= 0 {
+		return nil
+	}
+	where, args := favoritePredicate(userID, targetType)
+	return m.visitList(ctx, where, args, limit, 0, visit)
+}
+
+func (m *UserFavoriteModel) visitList(ctx context.Context, where string, args []any, limit, offset int, visit func(UserFavorite)) error {
 	if limit <= 0 {
 		limit = 20
 	}
 	if offset < 0 {
 		offset = 0
 	}
-	queryArgs := append([]interface{}{}, args...)
-	queryArgs = append(queryArgs, limit, offset)
-	rows, err := m.DB.Query(
+	queryArgs := append(args, limit, offset)
+	rows, err := m.squareRows(ctx, m.DB,
 		`SELECT id, user_id, target_type, target_id, created_at FROM user_favorites `+where+` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
 		queryArgs...,
 	)
 	if err != nil {
-		return nil, 0, err
+		return err
 	}
 	defer rows.Close()
-
-	list := make([]*UserFavorite, 0)
+	var item UserFavorite
 	for rows.Next() {
-		item := &UserFavorite{}
 		if err := rows.Scan(&item.ID, &item.UserID, &item.TargetType, &item.TargetID, &item.CreatedAt); err != nil {
-			return nil, 0, err
+			return err
 		}
-		list = append(list, item)
+		visit(item)
 	}
-	return list, total, rows.Err()
+	return rows.Err()
 }

@@ -10,6 +10,7 @@ import (
 	neturl "net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"service/component"
 	"service/config"
@@ -317,37 +318,139 @@ func splitDescriptionPrompt(description string) (descWithoutPrompt, prompt strin
 	return strings.TrimSpace(description[:idx]), strings.TrimSpace(description[idx+len(promptPrefix):])
 }
 
+// Historical imports may also carry the generated account name in creator.
+// Keep real signatures and the anonymous label used by existing clients.
+func publicTemplateCreator(name string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "wx_") {
+		return "匿名设计师"
+	}
+	return name
+}
+
 func buildTemplateCreatorInfo(creatorUserID int64, userProfileModel *model.UserProfileModel, userDBModel *model.UserModel) *gin.H {
 	if creatorUserID <= 0 {
 		return nil
 	}
 
-	creatorInfo := gin.H{
-		"user_id": creatorUserID,
-		"name":    "匿名设计师",
-		"avatar":  "",
-		"title":   "设计师",
-	}
-
+	var profile *model.UserProfile
 	if userProfileModel != nil {
-		if profile, err := userProfileModel.GetByUserID(creatorUserID); err == nil && profile != nil {
-			if strings.TrimSpace(profile.Nickname) != "" {
-				creatorInfo["name"] = strings.TrimSpace(profile.Nickname)
-			}
-			creatorInfo["avatar"] = sanitizePublicImageURL(profile.Avatar)
-			if strings.TrimSpace(profile.ServiceTitle) != "" {
-				creatorInfo["title"] = strings.TrimSpace(profile.ServiceTitle)
-			}
+		var err error
+		profile, err = userProfileModel.GetByUserID(creatorUserID)
+		if err != nil && err != sql.ErrNoRows {
+			log.Printf("[template] operation=creator_profile error_type=%T", err)
 		}
 	}
-
+	creatorInfo := templateCreatorInfo(creatorUserID, profile)
 	if creatorInfo["name"] == "匿名设计师" && userDBModel != nil {
 		if user, err := userDBModel.GetByID(creatorUserID); err == nil && user != nil && strings.TrimSpace(user.Username) != "" {
-			creatorInfo["name"] = strings.TrimSpace(user.Username)
+			creatorInfo["name"] = publicTemplateCreator(strings.TrimSpace(user.Username))
 		}
 	}
 
 	return &creatorInfo
+}
+
+func templateCreatorInfo(creatorUserID int64, profile *model.UserProfile) gin.H {
+	c := projectTemplateCreator(creatorUserID, profile)
+	return gin.H{"user_id": c.UserID, "name": c.Name, "avatar": c.Avatar, "title": c.Title}
+}
+
+// Keep the same JSON order as the legacy map. The same creator can appear
+// hundreds of times on one search page, so avoid sorting its fields per card.
+type pageCreator struct {
+	Avatar string `json:"avatar"`
+	Name   string `json:"name"`
+	Title  string `json:"title"`
+	UserID int64  `json:"user_id"`
+}
+
+func projectTemplateCreator(creatorUserID int64, profile *model.UserProfile) *pageCreator {
+	creatorInfo := &pageCreator{UserID: creatorUserID, Name: "匿名设计师", Title: "设计师"}
+	if profile != nil {
+		if strings.TrimSpace(profile.Nickname) != "" {
+			creatorInfo.Name = publicTemplateCreator(strings.TrimSpace(profile.Nickname))
+		}
+		creatorInfo.Avatar = sanitizePublicImageURL(profile.Avatar)
+		if strings.TrimSpace(profile.ServiceTitle) != "" {
+			creatorInfo.Title = strings.TrimSpace(profile.ServiceTitle)
+		}
+	}
+	return creatorInfo
+}
+
+// This map belongs to one page of one request. Never reuse a creator profile
+// across users, requests or changes to a profile.
+func templatePageCreators(ctx context.Context, items []*model.Template, profiles *model.UserProfileModel, users *model.UserModel) (map[int64]*pageCreator, error) {
+	var readErr error
+	creators := make(map[int64]*pageCreator, len(items))
+	ids := make([]int64, 0, len(items))
+	for _, item := range items {
+		id := item.CreatorUserID
+		if _, seen := creators[id]; id > 0 && !seen {
+			ids = append(ids, id)
+			creators[id] = nil
+		}
+	}
+	if len(ids) == 0 {
+		return creators, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if profiles != nil && users != nil && profiles.DB == users.DB {
+		rows, err := profiles.SquareCreators(ctx, ids)
+		if err == nil {
+			for id, row := range rows {
+				info := projectTemplateCreator(id, &row.Profile)
+				if info.Name == "匿名设计师" && row.Fallback != "" {
+					info.Name = publicTemplateCreator(row.Fallback)
+				}
+				creators[id] = info
+			}
+			return creators, nil
+		}
+		// Older installations may lack a table. Preserve the independent
+		// lookups and their existing errors rather than losing both sources.
+		log.Printf("[template] operation=square_creators error_type=%T", err)
+		if !model.IsLegacyCreatorSchema(err) {
+			return nil, err
+		}
+	}
+	var byID map[int64]*model.UserProfile
+	if profiles != nil {
+		var err error
+		byID, err = profiles.ProfilesByUserID(ctx, ids)
+		if err != nil {
+			readErr = err
+			log.Printf("[template] operation=creator_profiles error_type=%T", err)
+			if !model.IsLegacyCreatorSchema(err) {
+				return nil, err
+			}
+		}
+	}
+	var missing []int64
+	for _, id := range ids {
+		info := projectTemplateCreator(id, byID[id])
+		creators[id] = info
+		if info.Name == "匿名设计师" {
+			missing = append(missing, id)
+		}
+	}
+	if users != nil && len(missing) > 0 {
+		names, err := users.TemplateCreatorNames(ctx, missing)
+		if err != nil {
+			readErr = err
+			log.Printf("[template] operation=creator_names error_type=%T", err)
+			if !model.IsLegacyCreatorSchema(err) {
+				return nil, err
+			}
+		}
+		for id, name := range names {
+			if name != "" {
+				creators[id].Name = publicTemplateCreator(name)
+			}
+		}
+	}
+	return creators, readErr
 }
 
 func isPublicSquareTemplate(template *model.Template) bool {
@@ -368,7 +471,18 @@ func templateHasUsableOriginalTask(template *model.Template, taskLookup original
 	return err == nil && task != nil
 }
 
+// A page can contain hundreds of URLs. Reuse only the configured origin and
+// object root during this projection. Parse and validate every asset separately.
+type templatePreviewPolicy struct {
+	host, prefix string
+}
+
 func publicTemplateDerivedImageURL(rawURL, variant string) string {
+	var policy templatePreviewPolicy
+	return policy.derivedURL(rawURL, variant)
+}
+
+func (p *templatePreviewPolicy) derivedURL(rawURL, variant string) string {
 	if variant != "list_thumb" && variant != "detail_preview" {
 		return ""
 	}
@@ -377,8 +491,15 @@ func publicTemplateDerivedImageURL(rawURL, variant string) string {
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery || parsed.Opaque != "" {
 		return ""
 	}
-	assetOrigin, err := neturl.Parse(normalizeCosImageURL("https://" + cosRawHost + "/"))
-	if err != nil || !strings.EqualFold(parsed.Host, assetOrigin.Host) {
+	if p.host == "" {
+		assetOrigin, err := neturl.Parse(normalizeCosImageURL("https://" + cosRawHost + "/"))
+		if err != nil || assetOrigin.Host == "" {
+			return ""
+		}
+		p.host = assetOrigin.Host
+		p.prefix = "/" + strings.Trim(function.ResolveCOSObjectKey(config.Get(), "derived_images/templates"), "/") + "/"
+	}
+	if !strings.EqualFold(parsed.Host, p.host) {
 		return ""
 	}
 	// Server-generated variants use a literal ASCII path. Reject encoded or
@@ -389,8 +510,7 @@ func publicTemplateDerivedImageURL(rawURL, variant string) string {
 	}
 	// Match the uploader's configured object root while retaining legacy
 	// unprefixed derivatives. Never normalize the caller-supplied URL path.
-	prefix := "/" + strings.Trim(function.ResolveCOSObjectKey(config.Get(), "derived_images/templates"), "/") + "/"
-	relativePath := strings.TrimPrefix(parsed.Path, prefix)
+	relativePath := strings.TrimPrefix(parsed.Path, p.prefix)
 	if relativePath == parsed.Path {
 		relativePath = strings.TrimPrefix(parsed.Path, "/derived_images/templates/")
 	}
@@ -431,17 +551,16 @@ func isTemplateDerivativeFilename(filename, variant string) bool {
 }
 
 func templateMediaFields(template *model.Template, paidLocked bool) (thumbnail, previewURL, images string) {
-	thumbnail = normalizeCosImageURL(template.Thumbnail)
-	previewURL = normalizeCosImageURL(template.PreviewURL)
-	images = normalizeCosImageURL(template.Images)
+	var policy templatePreviewPolicy
+	return policy.fields(template, paidLocked)
+}
+
+func (p *templatePreviewPolicy) fields(template *model.Template, paidLocked bool) (thumbnail, previewURL, images string) {
 	if paidLocked {
-		// Only server-generated derivatives are safe public previews. Historical
-		// caller-supplied URLs fail closed until the backfill creates variants.
-		thumbnail = publicTemplateDerivedImageURL(template.Thumbnail, "list_thumb")
-		previewURL = publicTemplateDerivedImageURL(template.PreviewURL, "detail_preview")
-		images = "[]"
+		// Historical caller-supplied URLs fail closed until derivatives exist.
+		return p.derivedURL(template.Thumbnail, "list_thumb"), p.derivedURL(template.PreviewURL, "detail_preview"), "[]"
 	}
-	return thumbnail, previewURL, images
+	return normalizeCosImageURL(template.Thumbnail), normalizeCosImageURL(template.PreviewURL), normalizeCosImageURL(template.Images)
 }
 
 func publicTemplateMediaFields(template *model.Template) (thumbnail, previewURL, images string) {
@@ -489,7 +608,7 @@ func featuredTemplateResponse(template *model.Template, creatorInfo *gin.H) gin.
 		"is_free":         template.IsFree,
 		"download_count":  template.DownloadCount,
 		"like_count":      template.LikeCount,
-		"creator":         template.Creator,
+		"creator":         publicTemplateCreator(template.Creator),
 		"creator_user_id": template.CreatorUserID,
 		"creator_info":    creatorInfo,
 	}
@@ -518,7 +637,7 @@ func templateToResponse(template *model.Template, paidLocked bool, creatorInfo *
 		"publish_scope":        template.PublishScope,
 		"reject_reason":        template.RejectReason,
 		"source_type":          template.SourceType,
-		"creator":              template.Creator,
+		"creator":              publicTemplateCreator(template.Creator),
 		"creator_user_id":      template.CreatorUserID,
 		"created_at":           template.CreatedAt,
 		"updated_at":           template.UpdatedAt,
@@ -638,105 +757,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 	templates := r.Group("/templates")
 	{
 		// 获取模板列表（公开接口，不需要认证）
-		templates.GET("", func(c *gin.Context) {
-			category := c.Query("category")  // villa, urban, family, culture, hot, latest
-			mainTab := c.Query("main_tab")   // 一级tab value
-			subTab := c.Query("sub_tab")     // 二级tab value
-			thirdTab := c.Query("third_tab") // 三级tab value
-			page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-			pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-
-			if page < 1 {
-				page = 1
-			}
-			if pageSize < 1 || pageSize > maxPublicTemplatePageSize {
-				pageSize = 20
-			}
-
-			var templateList []*model.Template
-			var total int64
-			var err error
-
-			// 如果指定了 main_tab，使用新的查询方法（支持按使用人数排序）
-			if mainTab != "" {
-				offset := (page - 1) * pageSize
-				templateList, err = templateModel.ListByMainTabAndSubTab(mainTab, subTab, thirdTab, "published", pageSize, offset)
-				if err == nil {
-					total, err = templateModel.CountByMainTabAndSubTab(mainTab, subTab, thirdTab, "published")
-				}
-			} else {
-				// 处理特殊分类：hot（最热）和 latest（最新）
-				if category == "hot" {
-					templateList, err = templateModel.GetHotTemplates(pageSize)
-					if err == nil {
-						total, _ = templateModel.CountPublicByCategory("")
-					}
-				} else if category == "latest" {
-					templateList, err = templateModel.GetLatestTemplates(pageSize)
-					if err == nil {
-						total, _ = templateModel.CountPublicByCategory("")
-					}
-				} else {
-					offset := (page - 1) * pageSize
-					templateList, err = templateModel.ListPublicByCategory(category, pageSize, offset)
-					if err == nil {
-						total, err = templateModel.CountPublicByCategory(category)
-					}
-				}
-			}
-
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"code": 500,
-					"msg":  "获取模板列表失败: " + err.Error(),
-				})
-				return
-			}
-
-			// 显式组装列表项，保证返回 name、description、thumbnail、preview_url 等字段
-			list := make([]gin.H, 0, len(templateList))
-			for _, t := range templateList {
-				creatorInfo := buildTemplateCreatorInfo(t.CreatorUserID, userProfileModel, userDBModel)
-				thumbnail, previewURL, images := publicTemplateMediaFields(t)
-				list = append(list, gin.H{
-					"id":              t.ID,
-					"name":            t.Name,
-					"description":     t.Description,
-					"thumbnail":       thumbnail,
-					"preview_url":     previewURL,
-					"images":          images,
-					"image_width":     t.ImageWidth,
-					"image_height":    t.ImageHeight,
-					"category":        t.Category,
-					"main_tab":        t.MainTab,
-					"sub_tab":         t.SubTab,
-					"third_tab":       t.ThirdTab,
-					"price":           t.Price,
-					"is_free":         t.IsFree,
-					"download_count":  t.DownloadCount,
-					"like_count":      t.LikeCount,
-					"status":          t.Status,
-					"publish_scope":   t.PublishScope,
-					"source_type":     t.SourceType,
-					"creator":         t.Creator,
-					"creator_user_id": t.CreatorUserID,
-					"created_at":      t.CreatedAt,
-					"updated_at":      t.UpdatedAt,
-					"creator_info":    creatorInfo,
-				})
-			}
-
-			c.JSON(http.StatusOK, gin.H{
-				"code": 0,
-				"msg":  "success",
-				"data": gin.H{
-					"list":      list,
-					"total":     total,
-					"page":      page,
-					"page_size": pageSize,
-				},
-			})
-		})
+		templates.GET("", templateSquareHandler(templateModel, userProfileModel, userDBModel, false))
 
 		// 获取模板分类列表（公开接口，从 DB 读取）
 		templates.GET("/categories", func(c *gin.Context) {
@@ -865,81 +886,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 		})
 
 		// 模板搜索（公开接口，按名称/描述关键字搜索已发布模板）
-		templates.GET("/search", func(c *gin.Context) {
-			keyword := strings.TrimSpace(c.Query("keyword"))
-			if keyword == "" {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"code": 400,
-					"msg":  "搜索关键词不能为空",
-				})
-				return
-			}
-			page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-			pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-			if page < 1 {
-				page = 1
-			}
-			if pageSize < 1 || pageSize > maxPublicTemplatePageSize {
-				pageSize = 20
-			}
-			offset := (page - 1) * pageSize
-
-			list, total, err := templateModel.SearchPublishedTemplates(keyword, pageSize, offset)
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"code": 500,
-					"msg":  "搜索模板失败: " + err.Error(),
-				})
-				return
-			}
-
-			// 与列表接口保持一致的字段结构
-			respList := make([]gin.H, 0, len(list))
-			for _, t := range list {
-				if !isPublicSquareTemplate(t) {
-					continue
-				}
-				creatorInfo := buildTemplateCreatorInfo(t.CreatorUserID, userProfileModel, userDBModel)
-				thumbnail, previewURL, images := publicTemplateMediaFields(t)
-				respList = append(respList, gin.H{
-					"id":              t.ID,
-					"name":            t.Name,
-					"description":     t.Description,
-					"thumbnail":       thumbnail,
-					"preview_url":     previewURL,
-					"images":          images,
-					"image_width":     t.ImageWidth,
-					"image_height":    t.ImageHeight,
-					"price":           t.Price,
-					"is_free":         t.IsFree,
-					"download_count":  t.DownloadCount,
-					"like_count":      t.LikeCount,
-					"category":        t.Category,
-					"main_tab":        t.MainTab,
-					"sub_tab":         t.SubTab,
-					"third_tab":       t.ThirdTab,
-					"status":          t.Status,
-					"publish_scope":   t.PublishScope,
-					"source_type":     t.SourceType,
-					"creator":         t.Creator,
-					"creator_user_id": t.CreatorUserID,
-					"created_at":      t.CreatedAt,
-					"updated_at":      t.UpdatedAt,
-					"creator_info":    creatorInfo,
-				})
-			}
-
-			c.JSON(http.StatusOK, gin.H{
-				"code": 0,
-				"msg":  "success",
-				"data": gin.H{
-					"list":      respList,
-					"total":     total,
-					"page":      page,
-					"page_size": pageSize,
-				},
-			})
-		})
+		templates.GET("/search", templateSquareHandler(templateModel, userProfileModel, userDBModel, true))
 
 		// 获取当前用户已点赞的模板 ID 列表（用于模板广场展示 liked 状态）
 		templates.GET("/liked-ids", TokenAuthRequired(codeSessionModel), func(c *gin.Context) {
@@ -952,9 +899,10 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"ids": []int64{}}})
 				return
 			}
-			ids, err := templateLikeModel.GetLikedTemplateIDs(codeSession.UserID)
+			ids, err := templateLikeModel.GetLikedTemplateIDsContext(c.Request.Context(), codeSession.UserID)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取失败: " + err.Error()})
+				log.Printf("[template] operation=liked_ids error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取失败，请稍后重试"})
 				return
 			}
 			if ids == nil {
@@ -981,25 +929,14 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "total": 0, "page": page, "page_size": pageSize}})
 				return
 			}
-			ids, err := templateLikeModel.GetLikedTemplateIDs(codeSession.UserID)
+			ids, err := templateLikeModel.GetLikedTemplateIDsContext(c.Request.Context(), codeSession.UserID)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏列表失败: " + err.Error()})
+				log.Printf("[template] operation=legacy_favorites error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏列表失败，请稍后重试"})
 				return
 			}
 			total := len(ids)
-			if total == 0 {
-				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "total": 0, "page": page, "page_size": pageSize}})
-				return
-			}
-			start := (page - 1) * pageSize
-			if start >= total {
-				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "total": total, "page": page, "page_size": pageSize}})
-				return
-			}
-			end := start + pageSize
-			if end > total {
-				end = total
-			}
+			start, end := favoritePageBounds(total, page, pageSize)
 			respList := make([]gin.H, 0, end-start)
 			for _, id := range ids[start:end] {
 				template, err := templateModel.GetByID(id)

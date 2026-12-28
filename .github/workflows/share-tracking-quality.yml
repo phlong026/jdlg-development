@@ -119,6 +119,18 @@ jobs:
       - name: Detect content import, tracking, source model and HTTP route data races
         run: go test -race -count=1 ./aivideostudio ./contentimport ./tracking ./route ./model
 
+      - name: Verify project upload worker and rate window isolation across repeats
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          go test -mod=readonly -race -v -count=3 ./route -run '^TestPreparedProject(PreviewLimitsLargeBytesEvenWhenOriginalDimensionsFit|ImageAndOriginalFallbackShareOneRateAdmission)$' | tee "$log"
+          for test in TestPreparedProjectPreviewLimitsLargeBytesEvenWhenOriginalDimensionsFit TestPreparedProjectImageAndOriginalFallbackShareOneRateAdmission; do
+            test "$(grep -c "^--- PASS: $test " "$log")" -eq 3
+          done
+          test "$(grep -c -- '--- PASS: TestPreparedProjectImageAndOriginalFallbackShareOneRateAdmission/' "$log")" -eq 12
+          ! grep -q -- '--- SKIP:' "$log"
+
   tracking-miniprogram:
     name: Tracking mini-program and route policy checks
     runs-on: ubuntu-24.04

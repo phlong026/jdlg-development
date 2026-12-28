@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -9,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"context"
 	"github.com/gin-gonic/gin"
 	"service/model"
 	"service/tracking"
@@ -47,24 +47,31 @@ func RegisterFavoriteRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				pageSize = 20
 			}
 
-			refs, err := collectFavoriteRefs(userID, targetType, userFavoriteModel, templateLikeModel)
+			pageRefs, total, err := favoriteRefPage(c.Request.Context(), userID, targetType, userFavoriteModel, templateLikeModel, page, pageSize)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏列表失败: " + err.Error()})
+				log.Printf("[favorite] operation=load_references error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏列表失败，请稍后重试"})
 				return
 			}
-			total := len(refs)
-			start := (page - 1) * pageSize
-			if start >= total {
+			if len(pageRefs) == 0 {
 				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "total": total, "page": page, "page_size": pageSize}})
 				return
 			}
-			end := start + pageSize
-			if end > total {
-				end = total
+
+			cards, err := favoriteTemplateCards(c.Request.Context(), pageRefs, templateModel, userProfileModel, userDBModel)
+			if err != nil {
+				log.Printf("[favorite] operation=load_templates error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏列表失败，请稍后重试"})
+				return
 			}
-			list := make([]gin.H, 0, end-start)
-			for _, ref := range refs[start:end] {
-				card := buildFavoriteCard(ref, templateModel, inspirationModel, aiToolModel, userProfileModel, userDBModel)
+			list := make([]gin.H, 0, len(pageRefs))
+			for _, ref := range pageRefs {
+				var card gin.H
+				if ref.TargetType == model.FavoriteTargetTemplate {
+					card = cards[ref.TargetID]
+				} else {
+					card = buildNonTemplateFavoriteCard(ref, templateModel, inspirationModel, aiToolModel, userProfileModel, userDBModel)
+				}
 				if card != nil {
 					list = append(list, card)
 				}
@@ -82,7 +89,8 @@ func RegisterFavoriteRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			}
 			favorited, err := favoriteExists(userID, targetType, targetID, userFavoriteModel, templateLikeModel)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏状态失败: " + err.Error()})
+				log.Printf("[favorite] operation=load_status error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏状态失败，请稍后重试"})
 				return
 			}
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"favorited": favorited}})
@@ -167,43 +175,52 @@ func parseFavoriteRequest(c *gin.Context) (favoriteRequest, bool) {
 	return req, true
 }
 
-func collectFavoriteRefs(userID int64, targetType string, userFavoriteModel *model.UserFavoriteModel, templateLikeModel *model.TemplateLikeModel) ([]favoriteRef, error) {
-	refs := make([]favoriteRef, 0)
-	seen := map[string]bool{}
-	if userFavoriteModel != nil {
-		list, _, err := userFavoriteModel.List(userID, targetType, 1000, 0)
-		if err != nil {
-			return nil, err
+// Count every distinct reference, including invisible cards. Only keep the
+// requested slots. Never fill holes from later pages or reuse data across users.
+func favoriteRefPage(ctx context.Context, userID int64, targetType string, favorites *model.UserFavoriteModel, likes *model.TemplateLikeModel, page, size int) ([]favoriteRef, int, error) {
+	refs := make([]favoriteRef, 0, size)
+	seen := make(map[favoriteRequest]struct{}, size)
+	total := 0
+	add := func(kind string, id int64, at time.Time) {
+		key := favoriteRequest{kind, id}
+		if _, ok := seen[key]; ok {
+			return
 		}
-		for _, item := range list {
-			key := favoriteKey(item.TargetType, item.TargetID)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			refs = append(refs, favoriteRef{TargetType: item.TargetType, TargetID: item.TargetID, CreatedAt: item.CreatedAt})
+		seen[key] = struct{}{}
+		// Compare page numbers before incrementing. No offset multiplication
+		// is needed, even when a caller supplies the largest representable page.
+		if total/size == page-1 {
+			refs = append(refs, favoriteRef{TargetType: kind, TargetID: id, CreatedAt: at})
+		}
+		total++
+	}
+	if favorites != nil {
+		err := favorites.VisitRecent(ctx, userID, targetType, 1000, func(item model.UserFavorite) { add(item.TargetType, item.TargetID, item.CreatedAt) })
+		if err != nil {
+			return nil, 0, err
 		}
 	}
-	// Preserve legacy template_likes data so V1 template collections keep working.
-	if (targetType == "" || targetType == model.FavoriteTargetTemplate) && templateLikeModel != nil {
-		ids, err := templateLikeModel.GetLikedTemplateIDs(userID)
+	// Merge legacy template_likes after the retained favorite window.
+	// Overlap must keep the real favorite timestamp and occupy only one slot.
+	if (targetType == "" || targetType == model.FavoriteTargetTemplate) && likes != nil {
+		ids, err := likes.GetLikedTemplateIDsContext(ctx, userID)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for _, id := range ids {
-			key := favoriteKey(model.FavoriteTargetTemplate, id)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			refs = append(refs, favoriteRef{TargetType: model.FavoriteTargetTemplate, TargetID: id})
+			add(model.FavoriteTargetTemplate, id, time.Time{})
 		}
 	}
-	return refs, nil
+	return refs, total, nil
 }
 
-func favoriteKey(targetType string, targetID int64) string {
-	return fmt.Sprintf("%s:%d", targetType, targetID)
+// Bound before multiplication so a valid, very large page cannot wrap to the first page.
+func favoritePageBounds(total, page, size int) (int, int) {
+	if total == 0 || page-1 > (total-1)/size {
+		return total, total
+	}
+	start := (page - 1) * size
+	return start, start + min(size, total-start)
 }
 
 func favoriteExists(userID int64, targetType string, targetID int64, userFavoriteModel *model.UserFavoriteModel, templateLikeModel *model.TemplateLikeModel) (bool, error) {
@@ -245,7 +262,8 @@ func validateFavoriteTarget(targetType string, targetID int64, templateModel *mo
 			return fmt.Errorf("设计师不存在")
 		}
 		if userProfileModel != nil {
-			if profile, err := userProfileModel.GetByUserID(targetID); err == nil && profile != nil && !profile.DesignerVisible {
+			profile, err := userProfileModel.GetByUserID(targetID)
+			if (err != nil && err != sql.ErrNoRows) || (profile != nil && !profile.DesignerVisible) {
 				return fmt.Errorf("设计师主页不可见")
 			}
 		}
@@ -255,38 +273,79 @@ func validateFavoriteTarget(targetType string, targetID int64, templateModel *mo
 	return nil
 }
 
-func buildFavoriteCard(ref favoriteRef, templateModel *model.TemplateModel, inspirationModel *model.InspirationAssetModel, aiToolModel *model.AIToolModel, userProfileModel *model.UserProfileModel, userDBModel *model.UserModel) gin.H {
+// Resolve only the templates on this already-authorized, deduplicated page.
+// Preserve the reference order and timestamp, including legacy likes.
+func favoriteTemplateCards(ctx context.Context, refs []favoriteRef, templates *model.TemplateModel, profiles *model.UserProfileModel, users *model.UserModel) (map[int64]gin.H, error) {
+	ids := make([]int64, 0, len(refs))
+	byID := make(map[int64]favoriteRef, len(refs))
+	for _, ref := range refs {
+		if ref.TargetType == model.FavoriteTargetTemplate {
+			ids = append(ids, ref.TargetID)
+			byID[ref.TargetID] = ref
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	items, err := templates.FavoriteTemplates(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	visible := items[:0]
+	for _, item := range items {
+		if isPublicSquareTemplate(item) {
+			visible = append(visible, item)
+		}
+	}
+	creators, err := templatePageCreators(ctx, visible, profiles, users)
+	if err != nil && !model.IsLegacyCreatorSchema(err) {
+		return nil, err
+	}
+	cards := make(map[int64]gin.H, len(visible))
+	for _, item := range visible {
+		cards[item.ID] = favoriteTemplateCard(byID[item.ID], item, creators[item.CreatorUserID])
+	}
+	return cards, nil
+}
+
+func favoriteTemplateCard(ref favoriteRef, template *model.Template, creatorInfo *pageCreator) gin.H {
+	author := publicTemplateCreator(strings.TrimSpace(template.Creator))
+	if creatorInfo != nil && strings.TrimSpace(creatorInfo.Name) != "" {
+		author = creatorInfo.Name
+	}
+	priceText := "免费"
+	if !template.IsFree {
+		priceText = fmt.Sprintf("%d 灵石", template.Price)
+	}
+	var image string
+	if template.RequiresPaidGrant(0) {
+		// A favorite is a public card, not a grant. Authorized originals remain
+		// available via the authenticated detail and legacy purchased collection.
+		thumbnail, preview, _ := publicTemplateMediaFields(template)
+		image = firstNonEmpty(thumbnail, preview)
+	} else {
+		image = normalizeCosImageURL(firstNonEmpty(template.Thumbnail, template.PreviewURL, template.Images))
+	}
+	return gin.H{
+		"id":          template.ID,
+		"target_id":   template.ID,
+		"target_type": ref.TargetType,
+		"type_label":  "模板",
+		"title":       template.Name,
+		"subtitle":    template.Description,
+		"author":      author,
+		"image":       image,
+		"tags":        compactStrings([]string{template.MainTab, template.SubTab, template.ThirdTab, template.Category}),
+		"meta":        []string{fmt.Sprintf("%d人收藏", template.LikeCount), fmt.Sprintf("%d次下载", template.DownloadCount)},
+		"badge_text":  priceText,
+		"created_at":  ref.CreatedAt,
+	}
+}
+
+func buildNonTemplateFavoriteCard(ref favoriteRef, templateModel *model.TemplateModel, inspirationModel *model.InspirationAssetModel, aiToolModel *model.AIToolModel, userProfileModel *model.UserProfileModel, userDBModel *model.UserModel) gin.H {
 	switch ref.TargetType {
-	case model.FavoriteTargetTemplate:
-		template, err := templateModel.GetByID(ref.TargetID)
-		if err != nil || !isPublicSquareTemplate(template) {
-			return nil
-		}
-		creatorInfo := buildTemplateCreatorInfo(template.CreatorUserID, userProfileModel, userDBModel)
-		author := strings.TrimSpace(template.Creator)
-		if creatorInfo != nil {
-			if name, ok := (*creatorInfo)["name"].(string); ok && strings.TrimSpace(name) != "" {
-				author = name
-			}
-		}
-		priceText := "免费"
-		if !template.IsFree {
-			priceText = fmt.Sprintf("%d 灵石", template.Price)
-		}
-		return gin.H{
-			"id":          template.ID,
-			"target_id":   template.ID,
-			"target_type": ref.TargetType,
-			"type_label":  "模板",
-			"title":       template.Name,
-			"subtitle":    template.Description,
-			"author":      author,
-			"image":       normalizeCosImageURL(firstNonEmpty(template.Thumbnail, template.PreviewURL, template.Images)),
-			"tags":        compactStrings([]string{template.MainTab, template.SubTab, template.ThirdTab, template.Category}),
-			"meta":        []string{fmt.Sprintf("%d人收藏", template.LikeCount), fmt.Sprintf("%d次下载", template.DownloadCount)},
-			"badge_text":  priceText,
-			"created_at":  ref.CreatedAt,
-		}
 	case model.FavoriteTargetAITool:
 		tool, err := aiToolModel.GetByID(ref.TargetID)
 		if err != nil || tool == nil || !tool.IsPublished {
@@ -318,7 +377,7 @@ func buildFavoriteCard(ref favoriteRef, templateModel *model.TemplateModel, insp
 			"type_label":  "灵感",
 			"title":       asset.Title,
 			"subtitle":    asset.Description,
-			"author":      firstNonEmpty(asset.Creator, "灵感库"),
+			"author":      firstNonEmpty(publicTemplateCreator(asset.Creator), "灵感库"),
 			"image":       normalizeCosImageURL(firstNonEmpty(asset.CoverImage, firstJSONStringArrayValue(asset.Images))),
 			"tags":        compactStrings(append(parseJSONStringArray(asset.Tags), asset.Scene, asset.Style, asset.Topic)),
 			"meta":        []string{fmt.Sprintf("%d次浏览", asset.ViewCount), fmt.Sprintf("%d人喜欢", asset.LikeCount)},
@@ -326,11 +385,14 @@ func buildFavoriteCard(ref favoriteRef, templateModel *model.TemplateModel, insp
 			"created_at":  ref.CreatedAt,
 		}
 	case model.FavoriteTargetDesigner:
-		user, err := userDBModel.GetByID(ref.TargetID)
-		if err != nil || user == nil {
+		if userDBModel == nil {
 			return nil
 		}
-		title := strings.TrimSpace(user.Username)
+		user, err := userDBModel.GetByID(ref.TargetID)
+		if err != nil || user == nil || user.UserType != "miniprogram" {
+			return nil
+		}
+		nickname := ""
 		avatar := ""
 		subtitle := "设计师主页"
 		tags := []string{"设计师"}
@@ -339,9 +401,7 @@ func buildFavoriteCard(ref favoriteRef, templateModel *model.TemplateModel, insp
 				if !profile.DesignerVisible {
 					return nil
 				}
-				if strings.TrimSpace(profile.Nickname) != "" {
-					title = strings.TrimSpace(profile.Nickname)
-				}
+				nickname = profile.Nickname
 				avatar = sanitizePublicImageURL(profile.Avatar)
 				subtitle = firstNonEmpty(profile.ServiceTitle, profile.DesignerBio, subtitle)
 				tags = compactStrings([]string{profile.IdentityType, profile.ServiceTitle})
@@ -358,7 +418,7 @@ func buildFavoriteCard(ref favoriteRef, templateModel *model.TemplateModel, insp
 			"target_id":   ref.TargetID,
 			"target_type": ref.TargetType,
 			"type_label":  "设计师",
-			"title":       firstNonEmpty(title, "设计师主页"),
+			"title":       designerPublicDisplayName(user.Username, nickname),
 			"subtitle":    subtitle,
 			"author":      "设计师主页",
 			"image":       avatar,
