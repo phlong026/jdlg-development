@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"service/component"
 	"service/model"
 )
 
@@ -68,6 +69,7 @@ type documentPageIdentity struct {
 }
 
 var proposalAssetKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var errPlanGeometryReview = errors.New("彩平与冻结原始户型的空间或尺寸不一致，需重绘后再出册")
 
 // proposalSnapshot is the contract shared with designproposalpdf/render.py.
 type proposalSnapshot struct {
@@ -102,16 +104,25 @@ type BuildDocumentTool struct {
 	// assets are read or ReportLab is invoked. It makes a lost tool response a
 	// read-only replay even though PDF bytes can contain varying metadata.
 	FindPublished func(context.Context, int64, int64, int64) (*model.AgentDocument, error)
+	FindParent    func(context.Context, int64, int64, string) (*model.AgentDocument, error)
 	// Images and AssetRoot let the renderer see produced result images. Both
 	// are optional only for documents whose snapshot has no selected image.
 	Images DocumentImageReader
 	// ImageSource is an alternative to Images that binds ownership at call
 	// time; production uses it with the run's user/conversation.
 	ImageSource func(context.Context, int64, int64, string) ([]byte, error)
+	// RawImageSource is a private quality-gate reader. Production binds it to
+	// an owned raw artifact reader; it is never used for PDF layout or exposed
+	// in tool arguments. Tests and isolated replay may instead place original
+	// result bytes in Images.
+	RawImageSource func(context.Context, int64, int64, string) ([]byte, error)
 	// InternalAssets reads the frozen source plan under the same user and
 	// conversation when a room page has no selected color plan.
 	InternalAssets InternalAssetStore
 	AssetRoot      string
+	// VerifyPlanGeometry is enabled only by the server for managed design
+	// workflows. Model/user input cannot switch it on or select source objects.
+	VerifyPlanGeometry bool
 }
 
 func NewBuildDocumentTool(renderer ProposalRenderer) *BuildDocumentTool {
@@ -286,6 +297,70 @@ func (t *BuildDocumentTool) prepareDocumentAssets(ctx context.Context, state *mo
 	return out, missing, nil
 }
 
+func (t *BuildDocumentTool) verifyPlanGeometry(ctx context.Context, state *model.AgentTaskState, userID, conversationID int64) error {
+	return t.inspectPlans(ctx, state, userID, conversationID, nil)
+}
+
+func (t *BuildDocumentTool) inspectPlans(ctx context.Context, state *model.AgentTaskState, userID, conversationID int64, repair planFix) error {
+	if t == nil || !t.VerifyPlanGeometry {
+		return nil
+	}
+	if state == nil || len(state.Plan) == 0 {
+		return nil
+	}
+	var plan struct {
+		Images []documentPlanImage `json:"images"`
+	}
+	if err := json.Unmarshal(state.Plan, &plan); err != nil {
+		return ErrToolResultInvalid
+	}
+	goal, err := loadDesignGoal(state)
+	if err != nil {
+		return err
+	}
+	for _, image := range plan.Images {
+		if image.Purpose != "color_plan" {
+			continue
+		}
+		if t.InternalAssets == nil {
+			return ErrUnavailable
+		}
+		if image.ArtifactID == "" || !runArtifactID.MatchString(image.ArtifactID) || image.PageKey == "" || image.TargetID != image.PageKey || !proposalAssetKey.MatchString(image.PageKey) {
+			return ErrToolResultInvalid
+		}
+		ref, ok := goal.PageAssets[image.PageKey]
+		if !ok {
+			return ErrUnavailable
+		}
+		source, err := t.InternalAssets.GetOwned(ctx, userID, conversationID, ref)
+		if err != nil || len(source) == 0 {
+			return ErrUnavailable
+		}
+		var result []byte
+		if t.RawImageSource != nil {
+			result, err = t.RawImageSource(ctx, userID, conversationID, image.ArtifactID)
+		} else if t.Images != nil && t.ImageSource == nil {
+			// Isolated replay uses an in-memory reader containing the frozen raw
+			// results. Never fall back from a production preview source.
+			result, err = t.Images.Read(ctx, userID, conversationID, image.ArtifactID)
+		} else {
+			return ErrUnavailable
+		}
+		if err != nil || len(result) == 0 {
+			return ErrUnavailable
+		}
+		if _, err := component.CheckPlanGeometry(result, source); err != nil {
+			if repair == nil {
+				return errPlanGeometryReview
+			}
+			if err := repair(image, ref, source, result); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // buildSnapshot projects the task progress into the renderer's contract.
 // Images are filled in by Publish: no private object key is made by the model.
 func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title string, assets map[string]map[string]string) (proposalSnapshot, error) {
@@ -398,7 +473,7 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if t.FindPublished != nil {
 		doc, findErr := t.FindPublished(ctx, run.UserID, run.ConversationID, run.ID)
 		if findErr == nil && doc != nil {
-			return buildDocumentComplete(doc)
+			return completeDocumentFor(in, doc)
 		}
 		if findErr != nil && !errors.Is(findErr, model.ErrAgentDocumentNotFound) {
 			if in.DraftGoalVersion != 0 {
@@ -410,6 +485,18 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	state, err := in.Tasks.Load(ctx, run.UserID, run.ConversationID)
 	if err != nil {
 		return ToolOutcome{}, err
+	}
+	reviewNote := ""
+	if t.VerifyPlanGeometry && in.DraftGoalVersion == 0 {
+		g, loadErr := loadDesignGoal(state)
+		if loadErr != nil {
+			return buildDocumentFailure("document_unavailable"), nil
+		}
+		unmeasured, sourceErr := g.bookletSourceReview(state)
+		if sourceErr != nil {
+			return ToolOutcome{Status: "failed", ErrorCode: "document_unavailable", ErrorMessage: "原图版本、尺寸或房间定位已变化，请重新核对后出册。"}, nil
+		}
+		reviewNote = g.editionReviewNote(unmeasured)
 	}
 	var managedImages int
 	if in.DraftGoalVersion != 0 {
@@ -448,6 +535,13 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err != nil {
 		return buildDocumentFailure("document_unavailable"), nil
 	}
+	edition, err := t.preparePlanEdition(ctx, in, state, assetRoot)
+	if err != nil {
+		if errors.Is(err, errPlanGeometryReview) {
+			return ToolOutcome{Status: "failed", ErrorCode: "document_unavailable", ErrorMessage: err.Error()}, nil
+		}
+		return buildDocumentFailure("document_unavailable"), nil
+	}
 	if managedImages > 0 && documentArtifactAssetCount(assets) != managedImages {
 		return buildDocumentFailure("document_unavailable"), nil
 	}
@@ -462,6 +556,12 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	}
 	snap.Subtitle, snap.Date = args.subtitle, args.date
 	snap.Draft = in.DraftGoalVersion != 0
+	if reviewNote != "" {
+		// Keep the cover's full title and original subtitle. The owner's file
+		// list also labels this version before the document is opened.
+		args.title = markedDocumentTitle(args.title, reviewCopySuffix)
+		markBookReview(&snap, reviewNote)
+	}
 	encoded, err := json.Marshal(snap)
 	if err != nil {
 		return ToolOutcome{}, err
@@ -469,6 +569,11 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	pdf, err := t.renderer.Render(ctx, encoded, proposalRenderMode)
 	if err != nil || len(pdf) == 0 {
 		return buildDocumentFailure("document_unavailable"), nil
+	}
+	if edition != nil {
+		if err := edition.stage(ctx, in, state); err != nil {
+			return ToolOutcome{}, err
+		}
 	}
 	doc, err := t.Publish(ctx, in, pdf, args.title)
 	if (err != nil || doc == nil) && t.FindPublished != nil {
@@ -482,7 +587,7 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err != nil || doc == nil {
 		return buildDocumentFailure("document_unavailable"), nil
 	}
-	return buildDocumentComplete(doc)
+	return completeDocumentFor(in, doc)
 }
 
 func documentArtifactAssetCount(assets map[string]map[string]string) int {
@@ -556,6 +661,19 @@ func managedDocumentImageCount(state *model.AgentTaskState) (int, error) {
 		return 0, ErrToolResultInvalid
 	}
 	return len(goal.Items), nil
+}
+
+const reviewCopySuffix = "（复核版）"
+
+// A retry may recover only the same document purpose, never another parent.
+func completeDocumentFor(in ToolInvocation, doc *model.AgentDocument) (ToolOutcome, error) {
+	run := in.Claim.Run
+	if doc == nil || doc.ParentDocumentNo != "" ||
+		doc.RunID != 0 && doc.RunID != run.ID || doc.UserID != 0 && doc.UserID != run.UserID || doc.ConversationID != 0 && doc.ConversationID != run.ConversationID ||
+		strings.HasSuffix(doc.Title, "（草稿）") != (in.DraftGoalVersion != 0) {
+		return buildDocumentFailure("document_unavailable"), nil
+	}
+	return buildDocumentComplete(doc)
 }
 
 func buildDocumentComplete(doc *model.AgentDocument) (ToolOutcome, error) {

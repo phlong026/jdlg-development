@@ -60,7 +60,10 @@ func canBuildDraft(s *RunExecutionContext) bool {
 }
 
 func draftDocumentTitle(title string) string {
-	const suffix = "（草稿）"
+	return markedDocumentTitle(title, "（草稿）")
+}
+
+func markedDocumentTitle(title, suffix string) string {
 	title = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(title), suffix))
 	if title == "" {
 		title = "设计方案册"

@@ -22,6 +22,8 @@ var (
 // Guard comes only from the authenticated Agent runtime, never client payload.
 // ExecutionID is A04's stable tool_<sha256(run, provider_call)> identity.
 type AIDrawAgentGuard struct {
+	ManagedColorPlan   bool
+	RoomCrop           *AgentImageRegion
 	ExpectedUnitStones *int64
 	RunID              int64
 	ConversationID     int64

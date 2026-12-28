@@ -55,6 +55,16 @@ func TestAgentQueryMySQLDesignProgressFrozenAtRun(t *testing.T) {
 	agentRunFixtureComplete(t, db, run.Run.ID)
 	agentQueryExec(t, db, "UPDATE agent_messages SET content_json=? WHERE run_id=? AND role='assistant'", body, run.Run.ID)
 	check(2)
+	// A superseding review is a complete snapshot. An omitted artifact field
+	// cannot inherit an image from the same index in the frozen receipt.
+	frozen := body
+	partial := fmt.Sprintf(`{"design_version":%d,"last_run":%d,"items":[{"artifact_id":%q},{}]}`, guard.RunID, run.Run.ID, prior[0].Artifact.ArtifactNo)
+	body = fmt.Sprintf(`{"design_version":%d,"last_run":%d,"plan_edited_run":%d,"items":[{},{"artifact_id":%q}]}`, guard.RunID, run.Run.ID, run.Run.ID, prior[1].Artifact.ArtifactNo)
+	agentQueryExec(t, db, "UPDATE agent_messages SET content_json=? WHERE run_id=? AND role='assistant'", partial, run.Run.ID)
+	agentQueryExec(t, db, "UPDATE agent_tasks SET goal_json=? WHERE conversation_id=?", body, guard.ConversationID)
+	check(1)
+	body = frozen
+	agentQueryExec(t, db, "UPDATE agent_messages SET content_json=? WHERE run_id=? AND role='assistant'", body, run.Run.ID)
 	agentQueryExec(t, db, "UPDATE agent_artifacts SET user_id=2 WHERE artifact_no=?", prior[0].Artifact.ArtifactNo)
 	check(1)
 	agentQueryExec(t, db, "UPDATE ai_tasks SET status='failed' WHERE task_no=?", child.TaskNo)

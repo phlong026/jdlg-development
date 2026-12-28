@@ -42,6 +42,9 @@ type RunToolDefinition struct {
 }
 
 type RunToolCall struct {
+	RoomReply    json.RawMessage `json:"room_reply,omitempty"`
+	RoomInput    string          `json:"room_input,omitempty"`
+	RoomPhase    string          `json:"room_phase,omitempty"`
 	CallID       string          `json:"call_id"`
 	Name         string          `json:"name"`
 	OutputItemID string          `json:"output_item_id"`
@@ -65,6 +68,7 @@ type RunResponseCheckpoint struct {
 // Replay holds only model output and tool output items. File input data URLs are
 // rebuilt from immutable owned references and are never persisted in this blob.
 type RunExecutionContext struct {
+	RoomChecks                bool                     `json:"room_checks,omitempty"`
 	PreviousRunID             int64                    `json:"previous_run_id,omitempty"`
 	DesignPolicy              bool                     `json:"design_policy,omitempty"`
 	FullBatch                 bool                     `json:"full_batch,omitempty"`
@@ -106,9 +110,10 @@ type RunExecutionContext struct {
 // the unknown-usage fact, and again with the real fact once it returns. A
 // crash can therefore only backfill one of those two, never a third.
 type RunToolModelCall struct {
-	Purpose string                `json:"purpose"`
-	Fact    model.AgentModelUsage `json:"fact"`
-	Done    bool                  `json:"done"`
+	RoomRetryable bool                  `json:"room_retryable,omitempty"`
+	Purpose       string                `json:"purpose"`
+	Fact          model.AgentModelUsage `json:"fact"`
+	Done          bool                  `json:"done"`
 }
 
 type RunModelCatalog interface {

@@ -80,11 +80,19 @@ func (p *RequestPool) executeAgentDrawTask(task *AITaskContext) (result *AITaskR
 		return fail(err)
 	}
 	var colorPlanLineArt []byte
+	if task.Payload["agent_target_kind"] == "color_plan" && task.Payload["agent_purpose"] != "color_plan" {
+		return fail(&agentDrawError{code: "reference_invalid"})
+	}
 	if purpose, _ := task.Payload["agent_purpose"].(string); purpose == "color_plan" {
 		if targetReferenceIndex < 0 || targetReferenceIndex >= len(task.agentImages) {
 			return fail(&agentDrawError{code: "reference_invalid"})
 		}
 		colorPlanLineArt = append([]byte(nil), task.agentImages[targetReferenceIndex].Data...)
+		if task.Payload["agent_target_kind"] == "color_plan" {
+			if _, _, e := planGeometry(nil, colorPlanLineArt, true); e != nil {
+				return fail(&agentDrawError{code: "reference_invalid"})
+			}
+		}
 	}
 	request, err := p.buildAgentDrawRequest(task)
 	if err != nil {
@@ -190,7 +198,12 @@ func (p *RequestPool) executeAgentDrawSlot(task *AITaskContext, request *agentDr
 			if _, _, err := validateAgentDrawImage(data); err != nil {
 				return &agentDrawError{code: "provider_result_invalid", uncertain: true}
 			}
-			composed, err := ComposeColorPlan(data, colorPlanLineArt, 11)
+			var composed []byte
+			if task.Payload["agent_target_kind"] == "color_plan" {
+				composed, _, err = LockPlanGeometry(data, colorPlanLineArt)
+			} else {
+				composed, err = ComposeColorPlan(data, colorPlanLineArt, 11)
+			}
 			if err != nil {
 				return &agentDrawError{code: "provider_result_invalid", uncertain: true}
 			}

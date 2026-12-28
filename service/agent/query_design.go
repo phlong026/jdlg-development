@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"strings"
 
 	"service/model"
@@ -11,30 +12,35 @@ import (
 // QueryDesignProgress counts only image deliveries. A proposal PDF is a
 // separate deliverable and an unavailable preview is not a failed drawing.
 type QueryDesignProgress struct {
-	BatchToken         string            `json:"batch_token,omitempty"`
-	FullBatchToken     string            `json:"full_batch_token,omitempty"`
-	FullBatchCount     int               `json:"full_batch_count,omitempty"`
-	FullBatchMaxStones int64             `json:"full_batch_max_stones"`
-	FullBatchActive    bool              `json:"full_batch_active,omitempty"`
-	FullBatchPaused    bool              `json:"full_batch_paused,omitempty"`
-	PDFState           string            `json:"pdf_state,omitempty"`
-	UnitStones         int64             `json:"unit_stones"`
-	Items              []QueryDesignItem `json:"items"`
-	Completed          int               `json:"completed"`
-	Total              int               `json:"total"`
-	Plans              map[string]string `json:"plans,omitempty"`
+	PageBookStatus     string                     `json:"page_book_status,omitempty"`
+	PlanConfirmed      bool                       `json:"plan_confirmed,omitempty"`
+	Estimate           *model.AgentDesignEstimate `json:"estimate,omitempty"`
+	BatchToken         string                     `json:"batch_token,omitempty"`
+	FullBatchToken     string                     `json:"full_batch_token,omitempty"`
+	FullBatchCount     int                        `json:"full_batch_count,omitempty"`
+	FullBatchMaxStones int64                      `json:"full_batch_max_stones"`
+	FullBatchActive    bool                       `json:"full_batch_active,omitempty"`
+	FullBatchPaused    bool                       `json:"full_batch_paused,omitempty"`
+	PDFState           string                     `json:"pdf_state,omitempty"`
+	UnitStones         int64                      `json:"unit_stones"`
+	Items              []QueryDesignItem          `json:"items"`
+	Completed          int                        `json:"completed"`
+	Total              int                        `json:"total"`
+	Plans              map[string]string          `json:"plans,omitempty"`
 }
 
 type QueryDesignItem struct {
-	ID       string             `json:"id"`
-	Kind     string             `json:"kind"`
-	Label    string             `json:"label"`
-	Floor    string             `json:"floor"`
-	Room     string             `json:"room,omitempty"`
-	Status   string             `json:"status"`
-	PlanID   string             `json:"plan_id,omitempty"`
-	Box      *analyzePlanBox    `json:"box,omitempty"`
-	Artifact *QueryArtifactView `json:"artifact,omitempty"`
+	RoomCheck string             `json:"room_check,omitempty"`
+	RoomNotes []string           `json:"room_notes,omitempty"`
+	ID        string             `json:"id"`
+	Kind      string             `json:"kind"`
+	Label     string             `json:"label"`
+	Floor     string             `json:"floor"`
+	Room      string             `json:"room,omitempty"`
+	Status    string             `json:"status"`
+	PlanID    string             `json:"plan_id,omitempty"`
+	Box       *analyzePlanBox    `json:"box,omitempty"`
+	Artifact  *QueryArtifactView `json:"artifact,omitempty"`
 }
 
 func designQueryItem(g *designGoal, t DesignTarget) (QueryDesignItem, bool) {
@@ -49,6 +55,10 @@ func designQueryItem(g *designGoal, t DesignTarget) (QueryDesignItem, bool) {
 	case "room_render":
 		item.Floor, item.Room, _ = strings.Cut(t.Label, "·")
 		item.PlanID = t.pageKey()
+		if v := t.currentInspection(); v != nil {
+			item.RoomCheck = v.Verdict
+			item.RoomNotes = append(append([]string{}, v.Conflicts...), v.Unverified...)
+		}
 		if b := validProposalRoomBox(t.RoomBox); b != nil {
 			// Stored geometry is in percent. Clients use fractions of the
 			// uncropped full page, from its top-left corner.
@@ -84,11 +94,31 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 	if run.IsCurrent && model.AgentRunTerminal(run.Status) {
 		p.FullBatchPaused = run.Status == model.AgentRunStatusCompleted && (g.FullBatch != nil || g.FullBatchExpired) &&
 			g.Document == "" && (!g.imagesReady() || designPDF(g.Intent))
+		p.PlanConfirmed = g.PlanRevision > 0
+		if g.PlanEditedRun == run.ID && p.PlanConfirmed {
+			view.AssistantMessage.ContentText = g.statusText()
+			if g.imagesReady() && designPDF(g.Intent) && g.Document == "" {
+				view.AssistantMessage.ContentText += " 回复「更新方案册」可以按保留的图片成册。"
+			}
+		}
+		// Derive both offers from this immutable snapshot.
 		p.BatchToken = g.batchToken()
 		if p.BatchToken != "" {
 			p.UnitStones = g.Quote.Unit
 			if !run.UsageUnknown && run.ErrorCode != "provider_outcome_unknown" {
-				token, ids, cap := g.fullBatchOffer()
+				// Ordinary progress reads do not need the owner’s drawing budget.
+				if repo, ok := s.repo.(interface {
+					DesignEstimate(context.Context, int64, int) (*model.AgentDesignEstimate, error)
+				}); ok && p.PlanConfirmed {
+					_, limit := runAdmissionLimits()
+					estimate, err := repo.DesignEstimate(ctx, run.UserID, limit)
+					if err != nil {
+						log.Printf("[甲第助手] 暂无绘图额度估算 type=%T", err)
+					} else {
+						p.Estimate = estimate
+					}
+				}
+				token, ids, cap := g.fullBatchOfferForRevision(p.BatchToken)
 				p.FullBatchToken, p.FullBatchCount, p.FullBatchMaxStones = token, len(ids), cap
 			}
 		}
@@ -136,6 +166,7 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 	}
 	if designPDF(g.Intent) && p.Completed == p.Total {
 		p.PDFState = "pending"
+		p.PageBookStatus = s.PageBooks.statusFor(ctx, run)
 		if g.Document != "" {
 			p.PDFState = "generated"
 		}

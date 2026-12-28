@@ -30,8 +30,26 @@ func fullBatchTestImage(t *testing.T, ctx context.Context, store *model.AIDrawSt
 		t.Fatalf("submission not idempotent: %v", err)
 	}
 	in.ChildTaskNo = started.ChildTaskNo
-	if _, err = store.BeginDispatch(ctx, in.ChildTaskNo); err != nil {
+	child, err := store.BeginDispatch(ctx, in.ChildTaskNo)
+	if err != nil {
 		t.Fatal(err)
+	}
+	// Check what the executor actually receives after billing strips
+	// untrusted agent_* fields, including on replay of the admission.
+	if target := in.DesignTarget; target != nil && target.Kind == "color_plan" {
+		var frozen struct {
+			Kind    string `json:"agent_target_kind"`
+			Purpose string `json:"agent_purpose"`
+			Index   *int   `json:"agent_target_reference_index"`
+		}
+		want := 0
+		if target.Previous != "" {
+			want = 1
+		}
+		if json.Unmarshal([]byte(child.RequestPayload), &frozen) != nil || frozen.Kind != target.Kind ||
+			frozen.Purpose != target.Kind || frozen.Index == nil || *frozen.Index != want {
+			t.Fatal("dispatch lost the authenticated color-plan binding")
+		}
 	}
 	settlement := model.AIDrawSettlement{TaskNo: in.ChildTaskNo, Status: status}
 	if status == "success" {

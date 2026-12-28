@@ -15,26 +15,29 @@ import (
 // DesignTarget identifies one deliverable independently of model call IDs and
 // the display name. The quoted page and room geometry stay fixed across turns.
 type DesignTarget struct {
-	ID          string                    `json:"id"`
-	Kind        string                    `json:"kind"`
-	Label       string                    `json:"label"`
-	Source      string                    `json:"source,omitempty"`
-	Page        int                       `json:"page"`
-	Room        int                       `json:"room,omitempty"`
-	Revision    int                       `json:"revision,omitempty"`
-	ArtifactID  string                    `json:"artifact_id,omitempty"`
-	Previous    string                    `json:"previous,omitempty"`
-	ExecutionID string                    `json:"execution_id,omitempty"`
-	RunID       int64                     `json:"run_id,omitempty"`
-	InputHash   string                    `json:"input_hash,omitempty"`
-	ClaimUnit   int64                     `json:"claim_unit,omitempty"`
-	Editing     bool                      `json:"editing,omitempty"`
-	RoomBox     *analyzePlanBox           `json:"room_box,omitempty"`
-	Reference   model.AgentInternalObject `json:"-"`
-	previewPage bool                      `json:"-"`
-	Box         analyzePlanBox            `json:"-"`
-	UnitStones  int64                     `json:"-"`
-	Style       json.RawMessage           `json:"-"`
+	roomGuidance         string
+	roomGuidanceRequired bool
+	Inspection           *SpatialReview            `json:"inspection,omitempty"`
+	ID                   string                    `json:"id"`
+	Kind                 string                    `json:"kind"`
+	Label                string                    `json:"label"`
+	Source               string                    `json:"source,omitempty"`
+	Page                 int                       `json:"page"`
+	Room                 int                       `json:"room,omitempty"`
+	Revision             int                       `json:"revision,omitempty"`
+	ArtifactID           string                    `json:"artifact_id,omitempty"`
+	Previous             string                    `json:"previous,omitempty"`
+	ExecutionID          string                    `json:"execution_id,omitempty"`
+	RunID                int64                     `json:"run_id,omitempty"`
+	InputHash            string                    `json:"input_hash,omitempty"`
+	ClaimUnit            int64                     `json:"claim_unit,omitempty"`
+	Editing              bool                      `json:"editing,omitempty"`
+	RoomBox              *analyzePlanBox           `json:"room_box,omitempty"`
+	Reference            model.AgentInternalObject `json:"-"`
+	previewPage          bool                      `json:"-"`
+	Box                  analyzePlanBox            `json:"-"`
+	UnitStones           int64                     `json:"-"`
+	Style                json.RawMessage           `json:"-"`
 }
 
 func (t DesignTarget) pageKey() string {
@@ -64,15 +67,17 @@ func (t DesignTarget) matchesSource(sources []string) bool {
 }
 
 type designPage struct {
-	Source       string                    `json:"attachment_id"`
-	Page         int                       `json:"page"`
-	FloorName    string                    `json:"floor_name"`
-	Title        string                    `json:"title_text"`
-	Reference    model.AgentInternalObject `json:"reference"`
-	Spaces       []analyzePlanRoom         `json:"spaces"`
-	ReviewSpaces []analyzePlanRoom         `json:"review_spaces,omitempty"`
-	NotFloorPlan bool                      `json:"not_floor_plan,omitempty"`
-	sourceIndex  int
+	Source            string                    `json:"attachment_id"`
+	Page              int                       `json:"page"`
+	FloorName         string                    `json:"floor_name"`
+	Title             string                    `json:"title_text"`
+	Reference         model.AgentInternalObject `json:"reference"`
+	Spaces            []analyzePlanRoom         `json:"spaces"`
+	ReviewSpaces      []analyzePlanRoom         `json:"review_spaces,omitempty"`
+	NotFloorPlan      bool                      `json:"not_floor_plan,omitempty"`
+	sourceIndex       int
+	dimensionChains   int
+	dimensionConflict bool // Derived only from the matching server-rendered source.
 }
 
 func (p designPage) key() string { return fmt.Sprintf("D%dP%d", p.sourceIndex+1, p.Page) }
@@ -100,6 +105,13 @@ type designQuote struct {
 	ApprovedRun int64  `json:"approved_run,omitempty"`
 }
 type designGoal struct {
+	RoomChecks       bool                                 `json:"room_checks,omitempty"`
+	BookHeader       *bookHeader                          `json:"book_header,omitempty"`
+	PlanEditedRun    int64                                `json:"plan_edited_run,omitempty"`
+	PlanRevision     int                                  `json:"plan_revision,omitempty"`
+	LastRoomNumber   int                                  `json:"last_room_number,omitempty"`
+	AcceptedSample   string                               `json:"accepted_sample,omitempty"`
+	Spatial          *spatialState                        `json:"spatial_review,omitempty"`
 	Version          int64                                `json:"design_version"`
 	LastRun          int64                                `json:"last_run,omitempty"`
 	Intent           model.AgentIntentPlan                `json:"intent"`
@@ -116,6 +128,8 @@ type designGoal struct {
 	FullBatch        *fullBatchApproval                   `json:"full_batch,omitempty"`
 	FullBatchExpired bool                                 `json:"full_batch_expired,omitempty"` // receipt-only after a price or scope change
 	PageAssets       map[string]model.AgentInternalObject `json:"page_assets,omitempty"`
+	PendingPlans     *planEdition                         `json:"pending_plans,omitempty"`
+	ExportedPlans    *planEdition                         `json:"exported_plans,omitempty"`
 	PlanPreviews     []string                             `json:"plan_previews,omitempty"`
 	sectionsReady    bool
 	Items            []DesignTarget `json:"items,omitempty"`
@@ -232,6 +246,9 @@ func (g *designGoal) selectTargets(pages []designPage) ([]DesignTarget, string) 
 			if !found {
 				return nil, fmt.Sprintf("%s 有多个图纸版本：%s。请回复「采用 %s」并将编号换为要用的版本。", floor, strings.Join(options, "、"), variants[0].key())
 			}
+		}
+		if chosen.dimensionConflict {
+			return nil, fmt.Sprintf("第 %d 份图纸第 %d 页的分段尺寸和总尺寸不符，请核对原图或选择其他版本。", chosen.sourceIndex+1, chosen.Page)
 		}
 		key := chosen.key()
 		fingerprint := func(room int) string {
@@ -457,6 +474,9 @@ func containsDesignID(values []string, id string) bool {
 func (g *designGoal) refreshQuote(unit int64, style string, run int64) {
 	h := sha256.New()
 	fmt.Fprintf(h, "%d/%d/%s/%s", g.Version, unit, style, g.DrawScene)
+	if g.PlanRevision > 0 {
+		fmt.Fprintf(h, "/reviewed/%d", g.PlanRevision)
+	}
 	for _, t := range g.Items {
 		fmt.Fprintf(h, "/%s:%d:%s:%s", t.ID, t.Revision, t.Label, t.InputHash)
 	}
@@ -641,6 +661,9 @@ func (g *designGoal) statusText() string {
 			missing = append(missing, t.Label+"（"+t.ID+"）")
 		}
 	}
+	if g.PlanRevision > 0 && g.samplePending() {
+		return "样图已完成。请先核对这张图和风格，满意后再确认剩余费用。"
+	}
 	if unresolved > 0 || g.OrderedBatch && len(missing) > 0 {
 		text := fmt.Sprintf("已完成 %d/%d 张。", complete, len(g.Items))
 		if g.FullBatch != nil && unresolved == 0 && !g.incompleteBatch(g.LastRun) {
@@ -654,7 +677,7 @@ func (g *designGoal) statusText() string {
 		}
 		return text
 	}
-	if g.Quote.Code != "" && g.Quote.ApprovedRun == 0 {
+	if len(missing) > 0 && g.Quote.Code != "" && g.Quote.ApprovedRun == 0 {
 		var order []string
 		groups := map[string][]string{}
 		for _, t := range g.Items {
@@ -721,9 +744,13 @@ func (g *designGoal) designPages(state *model.AgentTaskState) ([]designPage, str
 				continue
 			}
 			var ref model.AgentInternalObject
+			var conflict bool
+			var chains int
 			for _, rendition := range source.Pages {
 				if rendition.Page == number {
 					ref = rendition.Reference
+					conflict = rendition.DimensionConflict
+					chains = rendition.DimensionChains
 					break
 				}
 			}
@@ -740,6 +767,8 @@ func (g *designGoal) designPages(state *model.AgentTaskState) ([]designPage, str
 			}
 			p := *match
 			p.sourceIndex = docIndex
+			p.dimensionConflict = conflict
+			p.dimensionChains = chains
 			out = append(out, p)
 		}
 	}

@@ -38,7 +38,7 @@ func agentQueryDesign(ctx context.Context, tx *sql.Tx, snapshot *AgentRunSnapsho
 			return err
 		}
 	}
-	var goal struct {
+	type queryGoal struct {
 		Version      int64    `json:"design_version"`
 		LastRun      int64    `json:"last_run"`
 		Sources      []string `json:"sources"`
@@ -47,8 +47,37 @@ func agentQueryDesign(ctx context.Context, tx *sql.Tx, snapshot *AgentRunSnapsho
 			ArtifactID string `json:"artifact_id"`
 		} `json:"items"`
 	}
+	var goal queryGoal
 	if len(raw) == 0 || json.Unmarshal(raw, &goal) != nil || goal.Version <= 0 || goal.Version > run.ID || goal.LastRun != run.ID || len(goal.Items) == 0 || len(goal.Items) > MaxAgentQueryDesignItems {
 		return nil
+	}
+	// A free user edit may supersede an outstanding quote without adding a
+	// paid turn. Only the same current run can see this overlay. Historical
+	// assistant receipts never change, even after further edits.
+	if run.IsCurrent && run.Status == AgentRunStatusCompleted {
+		for _, item := range goal.Items {
+			if item.ArtifactID != "" {
+				continue
+			}
+			var live []byte
+			err := tx.QueryRowContext(ctx, `SELECT goal_json FROM agent_tasks WHERE user_id=? AND conversation_id=? AND OCTET_LENGTH(goal_json) BETWEEN 1 AND ?`, run.UserID, run.ConversationID, AgentTaskSectionMaxBytes).Scan(&live)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) && !agentProjectContextSchemaMissing(err) {
+				return err
+			}
+			var edit struct {
+				Last    int64 `json:"last_run"`
+				Edited  int64 `json:"plan_edited_run"`
+				Version int64 `json:"design_version"`
+			}
+			if json.Unmarshal(live, &edit) == nil && edit.Last == run.ID && edit.Edited == run.ID && edit.Version == goal.Version {
+				raw = live
+				goal = queryGoal{} // Do not reuse artifact fields omitted from the edited list.
+				if err := json.Unmarshal(raw, &goal); err != nil || len(goal.Items) == 0 || len(goal.Items) > MaxAgentQueryDesignItems {
+					return errAgentQueryData
+				}
+			}
+			break
+		}
 	}
 	snapshot.DesignGoal = raw
 	if len(goal.PlanPreviews) > 0 && len(goal.Sources) > 0 && len(goal.Sources) <= 5 {

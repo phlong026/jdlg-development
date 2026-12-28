@@ -100,7 +100,10 @@ func checkPDFRuntime(ctx context.Context, config ProposalPDFConfig, probe string
 		args = append(args, "--font-dir", config.FontDir)
 	}
 	out, err := runProposalCommand(ctx, "", config.PythonPath, args...)
-	if ctx.Err() == context.DeadlineExceeded {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if ctx.Err() == context.DeadlineExceeded || errors.Is(err, ErrProposalPDFTimeout) {
 		return ErrProposalPDFTimeout
 	}
 	if err != nil || string(bytes.TrimSpace(out)) != "ready" {
@@ -109,17 +112,32 @@ func checkPDFRuntime(ctx context.Context, config ProposalPDFConfig, probe string
 	return nil
 }
 
+func newProposalCommand(ctx context.Context, binary string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, binary, args...)
+	isolateProposalProcess(cmd)
+	// Bound pipe draining if a detached child survives its launcher. Never
+	// accept incomplete output as a successful runtime check.
+	cmd.WaitDelay = 200 * time.Millisecond
+	return cmd
+}
+
 func runProposalCommand(ctx context.Context, dir, python string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, python, args...)
+	cmd := newProposalCommand(ctx, python, args...)
 	cmd.Dir = dir
-	// A renderer script may spawn a helper that inherits stdout after the
-	// parent is killed. Close that pipe shortly after cancellation so a timed
-	// out preflight does not wait for the helper's full sleep or render window.
-	cmd.WaitDelay = 100 * time.Millisecond
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard
 	err := cmd.Run()
+	// A killed launcher normally reports an ExitError instead of the reason
+	// for cancellation. Never accept partial output from a canceled command.
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	// render.py reports the inner Poppler deadline separately from PDF validation.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 124 {
+		return nil, ErrProposalPDFTimeout
+	}
 	return out.Bytes(), err
 }
 
@@ -158,12 +176,11 @@ func (r *ProposalPDFRenderer) Render(ctx context.Context, snapshot []byte, mode 
 	}
 	receiptData, err := r.runner(ctx, dir, r.config.PythonPath, args...)
 	switch {
-	case err == nil:
-	case ctx.Err() == context.DeadlineExceeded:
+	case ctx.Err() == context.Canceled || errors.Is(err, context.Canceled):
+		return nil, context.Canceled
+	case ctx.Err() == context.DeadlineExceeded || errors.Is(err, ErrProposalPDFTimeout):
 		return nil, ErrProposalPDFTimeout
-	case errors.Is(err, context.Canceled):
-		return nil, err
-	default:
+	case err != nil:
 		return nil, ErrProposalPDFProcess
 	}
 	data, err := readProposalPDF(output)
@@ -247,4 +264,40 @@ func readProposalPDF(path string) ([]byte, error) {
 		return nil, ErrProposalPDFOutput
 	}
 	return data, nil
+}
+
+// Match designproposalpdf.preflight for direct archived-page and cover renders.
+// A relocated distribution can have launchers at any of these three levels.
+// Never change the parent environment or override an operator's font settings.
+func proposalPoppler(ctx context.Context, binary string, args ...string) *exec.Cmd {
+	cmd := newProposalCommand(ctx, binary, args...)
+	for _, name := range []string{"FONTCONFIG_FILE", "FONTCONFIG_PATH", "FONTCONFIG_SYSROOT"} {
+		if _, ok := os.LookupEnv(name); ok {
+			return cmd
+		}
+	}
+	file, err := filepath.EvalSymlinks(binary)
+	if err != nil {
+		return cmd
+	}
+	directory := filepath.Dir(file)
+	var root string
+	switch {
+	case strings.HasSuffix(directory, "/bin/override"):
+		root = filepath.Join(directory, "../../native/poppler/poppler")
+	case strings.HasSuffix(directory, "/native/poppler/bin"):
+		root = filepath.Join(directory, "../poppler")
+	case strings.HasSuffix(directory, "/poppler/poppler/bin"):
+		root = filepath.Dir(directory)
+	default:
+		return cmd
+	}
+	config := filepath.Join(root, "etc/fonts/fonts.conf")
+	for _, path := range []string{config, filepath.Join(root, "bin/pdftoppm")} {
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			return cmd
+		}
+	}
+	cmd.Env = append(cmd.Environ(), "FONTCONFIG_FILE="+config, "FONTCONFIG_PATH="+filepath.Dir(config))
+	return cmd
 }

@@ -208,6 +208,9 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		return true, x.park("context_invalid", time.Minute, false)
 	}
 	first := !call.Started
+	if first && x.state.RoomChecks && x.state.DesignVersion != 0 && !x.state.DesignDraft && call.Name == "generate_image" && x.state.Selection.Supports("image_input") {
+		call.RoomPhase = "planned"
+	}
 	call.Started = true
 	step := x.toolStep("running")
 	cp := model.AgentRunCheckpoint{Status: model.AgentRunStatusExecutingTool, Stage: step.StepCode, Step: step}
@@ -250,6 +253,9 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if timeout <= 0 {
 		timeout = toolDefaultTimeout
 	}
+	if call.RoomPhase != "" {
+		timeout += 2 * SpatialReviewToolSpec().Timeout
+	}
 	ctx, stop := x.lease.operation(!invocation.CancelRequested, timeout)
 	var outcome ToolOutcome
 	if x.state.DesignVersion != 0 {
@@ -269,7 +275,19 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if err == nil && x.state.DesignPolicy && !replayDocument && !x.canOffer(call.Name) && !(call.Name == "generate_image" && invocation.DesignTarget != nil) {
 		err = errDesignNotAllowed
 	}
-	if err == nil {
+	inline := call.RoomPhase != "" && invocation.DesignTarget != nil && invocation.DesignTarget.Kind == "room_render" && !invocation.CancelRequested
+	var checkFailure string
+	if err == nil && inline {
+		err = bindRoomGuidance(ctx, invocation, call)
+		if code := roomModelFailure(err); code != "" {
+			// The validated extraction failed before a new child was submitted.
+			checkFailure = code
+			err = x.settleDesign(ctx, invocation, ToolOutcome{Status: "failed"})
+		}
+	}
+	if checkFailure != "" {
+		outcome.Status = "failed"
+	} else if err == nil {
 		outcome, err = x.p.tools.Advance(ctx, invocation)
 	}
 	if errors.Is(err, errDesignPrice) {
@@ -278,12 +296,26 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if errors.Is(err, errDesignNotAllowed) {
 		outcome, err = ToolOutcome{Status: "failed", ErrorCode: "image_arguments_invalid"}, nil
 	}
-	if err == nil && x.state.DesignVersion != 0 {
+	if err == nil && x.state.DesignVersion != 0 && checkFailure == "" {
 		err = x.settleDesign(ctx, invocation, outcome)
+		if err == nil && inline && outcome.Status == "completed" && !x.lease.userCancel.Load() {
+			err = x.inspectRoom(ctx, invocation, call)
+			if err == nil {
+				call.roomReady()
+			}
+			if checkFailure = roomModelFailure(err); checkFailure != "" {
+				err = nil
+			}
+		}
 	}
 	stop()
 	if x.lease.lost.Load() {
 		return true, model.ErrAgentRunLeaseLost
+	}
+	if err == nil && checkFailure != "" {
+		step = x.toolStep("failed")
+		step.ErrorCode, step.ErrorMessage = checkFailure, runProcessorMessage(checkFailure)
+		return true, x.toolTerminal(model.AgentRunStatusFailed, checkFailure, step, runToolEvent("tool.completed", step))
 	}
 	if errors.Is(err, ErrToolResultInvalid) {
 		return true, x.park("tool_result_invalid", time.Minute, false)
@@ -354,7 +386,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		// Only our fixed business codes may become public. Upstream/runtime
 		// messages are never copied into a Run or persisted event.
 		switch outcome.ErrorCode {
-		case "image_confirmation_expired", "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "drawing_price_changed", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
+		case "image_confirmation_expired", "insufficient_stones", "image_limit_exceeded", "room_plan_unclear", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "drawing_price_changed", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
 			failure = outcome.ErrorCode
 		}
 	case "cancelled":

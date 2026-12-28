@@ -40,10 +40,16 @@ func taskProgressInput(state *model.AgentTaskState) json.RawMessage {
 		}
 		goal, _ = json.Marshal(map[string]any{"version": g.Version, "workflow": g.Intent.Workflow, "scope": g.Intent.Scope, "sources": g.Sources, "style": g.Intent.Style, "completed": done, "total": len(g.Items), "quote": g.Quote, "next": next, "document_no": g.Document})
 	}
+	counters := state.Counters
+	var public map[string]json.RawMessage
+	if json.Unmarshal(counters, &public) == nil && public["room_briefs"] != nil {
+		delete(public, "room_briefs")
+		counters, _ = json.Marshal(public)
+	}
 	sections := []struct {
 		name  string
 		value json.RawMessage
-	}{{"goal", goal}, {"style", state.Style}, {"counters", state.Counters}, {"plan", state.Plan}, {"document", state.Document}}
+	}{{"goal", goal}, {"style", state.Style}, {"counters", counters}, {"plan", state.Plan}, {"document", state.Document}}
 	rendered, omitted := map[string]json.RawMessage{}, []string{}
 	for _, section := range sections {
 		if len(section.value) == 0 {

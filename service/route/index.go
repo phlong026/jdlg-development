@@ -243,6 +243,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		if err := agentTools.Register(agent.NewImageToolRuntime(agentDraw, agentArtifacts), agent.ImageToolSpec()); err != nil {
 			log.Printf("[甲第助手] 图片工具注册失败，新任务将没有生图能力: %v", err)
 		}
+		var pageBooks *agent.PageBookService
 		agentDocuments := model.NewAgentDocumentModel(userDBModel.DB)
 		agentInternalAssets := agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg)
 		enabledTools := agent.EnabledToolsFromEnvironment()
@@ -288,8 +289,9 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				if err != nil {
 					log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用")
 				} else {
+					agentPDFs := agent.NewCOSProposalStorage(component.GetCOSClient(), cfg)
 					publisher := &agent.ProposalPublisher{
-						Objects: agent.NewCOSProposalStorage(component.GetCOSClient(), cfg), Documents: agentDocuments,
+						Objects: agentPDFs, Documents: agentDocuments,
 						PDFToPPM: proposalConfig.PDFToPPM,
 					}
 					if enabledTools["build_report"] {
@@ -316,6 +318,9 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 						buildTool.Publish = publisher.Publish
 						if err := agentTools.Register(buildTool, agent.BuildDocumentToolSpec()); err != nil {
 							log.Printf("[甲第助手] 汇编文档工具注册失败: %v", err)
+						} else {
+							bookTool := newPageBookTool(buildTool, agentDocuments, artifactModel, artifactStore)
+							pageBooks = registerConfiguredPageBook(reportContext, miniprogramAI.Group("/agent"), userDBModel, bookTool, agentPDFs, proposalConfig)
 						}
 					}
 				}
@@ -356,6 +361,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentQueryRepo := model.NewAgentQueryModel(userDBModel.DB)
 		agentArtifactStorage := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
 		agentQueries := agent.NewQueryService(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage, agentTools)
+		agentQueries.PageBooks = pageBooks
 		agentQueries.SetDocuments(agentDocuments)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
 		materialCheck := agent.NewMaterialChecker(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage)

@@ -229,6 +229,10 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 		}
 		if s.tools != nil && selection.Supports("function_call") {
 			for _, definition := range s.tools.Definitions() {
+				if definition.Name == "review_space" {
+					state.RoomChecks = selection.Supports("image_input")
+					continue
+				}
 				state.Tools = append(state.Tools, RunToolDefinition{definition.Name, definition.Description, definition.Parameters})
 			}
 		}
@@ -238,6 +242,7 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 			}
 			state.Intent, state.DesignVersion, state.RequestPurpose = approved, batch.Version, runPurposeExecution
 			state.FullBatch = batch.FullBatch != nil
+			state.RoomChecks = batch.RoomChecks
 		}
 		if err := validateRunInitialInputBudget(state); err != nil {
 			return "", err

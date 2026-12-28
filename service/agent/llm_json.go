@@ -28,6 +28,13 @@ func (c *runModelCaller) JSON(ctx context.Context, call ModelJSONCall) (json.Raw
 	if x.lease.userCancel.Load() {
 		return nil, context.Canceled
 	}
+	room := x.state.roomTool()
+	if room != nil && len(room.RoomReply) > 0 {
+		if room.RoomInput != roomCallInput(call) {
+			return nil, ErrModelCallInvalid
+		}
+		return room.RoomReply, nil
+	}
 	if x.state.ToolModelCall != nil || int(x.state.RequestSeq) >= x.budget.modelRequests {
 		return nil, ErrModelCallLimit
 	}
@@ -49,6 +56,16 @@ func (c *runModelCaller) JSON(ctx context.Context, call ModelJSONCall) (json.Raw
 	if err != nil {
 		return nil, err
 	}
+	if room != nil {
+		switch call.SchemaName {
+		case "room_brief":
+			room.RoomPhase = "brief"
+		case "spatial_check":
+			room.RoomPhase = "review"
+		default:
+			return nil, ErrModelCallInvalid
+		}
+	}
 	x.state.RequestSeq++
 	x.state.ToolModelCall = &RunToolModelCall{Purpose: call.Purpose, Fact: x.usageRecordFor(&RunResponseCheckpoint{Status: "failed", Usage: ResponsesUsage{State: "missing"}})}
 	if err := x.saveToolModelCall(); err != nil {
@@ -61,17 +78,36 @@ func (c *runModelCaller) JSON(ctx context.Context, call ModelJSONCall) (json.Raw
 	if x.lease.lost.Load() {
 		return nil, model.ErrAgentRunLeaseLost
 	}
-	x.state.ToolModelCall = &RunToolModelCall{Purpose: call.Purpose, Fact: x.usageRecordFor(runResponseCheckpoint(result, responseErr)), Done: true}
+	pending := runResponseCheckpoint(result, responseErr)
+	x.state.ToolModelCall = &RunToolModelCall{Purpose: call.Purpose, Fact: x.usageRecordFor(pending), Done: true}
+	if room != nil {
+		if pending.Error == nil && x.state.ToolModelCall.Fact.RequestStatus == "success" && !result.Refused && len(result.ToolCalls) == 0 {
+			room.cacheRoomReply(call, result.Text)
+		} else if failure := pending.Error; failure != nil && !failure.OutcomeUnknown && failure.Retryable {
+			x.state.ToolModelCall.RoomRetryable = true
+			room.roomReady()
+			if call.SchemaName == "room_brief" {
+				room.RoomPhase = "planned"
+			}
+		}
+	}
 	// The result is durable before it is journaled, so a retry rewrites the same fact.
 	if err := x.saveToolModelCall(); err != nil {
 		return nil, err
 	}
+	unknown := x.state.ToolModelCall.Fact.RequestStatus == "usage_unknown"
 	if done, err := x.recordUsage(x.state.ToolModelCall.Fact); done {
 		return nil, err
 	}
 	x.state.ToolModelCall = nil
 	if err := x.saveToolModelCall(); err != nil {
 		return nil, err
+	}
+	if room != nil && pending.Error != nil && pending.Error.Retryable && !pending.Error.OutcomeUnknown {
+		return nil, pending.Error
+	}
+	if unknown && room != nil {
+		return nil, &ResponsesError{Code: "provider_outcome_unknown", RequestStarted: true, OutcomeUnknown: true}
 	}
 	if responseErr != nil {
 		return nil, responseErr
@@ -95,7 +131,8 @@ func (x *runProcessorExecution) saveToolModelCall() error {
 }
 
 // settleToolModelCall records a recovered request. The journal does not contain
-// the model's result, so reopening the tool could charge for the same work twice.
+// the model's result for legacy tools. A sealed room reply, however, can
+// complete the original request without calling the provider again.
 func (x *runProcessorExecution) settleToolModelCall() (bool, error) {
 	call := x.state.ToolModelCall
 	if call == nil {
@@ -106,6 +143,17 @@ func (x *runProcessorExecution) settleToolModelCall() (bool, error) {
 	}
 	if err := x.lease.fresh(); err != nil {
 		return true, err
+	}
+	if x.state.roomBackoffPending() {
+		x.state.ToolModelCall = nil
+		return true, x.park("tool_pending_retry", x.toolRetryDelay(), true)
+	}
+	if room := x.state.roomTool(); room != nil && call.Done && call.Fact.RequestStatus == "success" && len(room.RoomReply) > 0 {
+		x.state.ToolModelCall = nil
+		if err := x.saveToolModelCall(); err != nil {
+			return true, err
+		}
+		return false, nil
 	}
 	const code = "provider_outcome_unknown"
 	status, stepStatus := model.AgentRunStatusFailed, "failed"
