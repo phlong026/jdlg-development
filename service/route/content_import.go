@@ -334,7 +334,7 @@ func registerContentImports(parent context.Context, v1 *gin.RouterGroup, svc *tr
 			if err != nil {
 				return "", err
 			}
-			provenance := map[string]string{"platform": string(doc.Source.Platform), "source_id": doc.Source.ID, "source_account_id": doc.SourceAccountID, "source_account_name": doc.SourceAccountName, "source_author": doc.Source.Author}
+			provenance := importProvenance(doc)
 			out, err := svc.SaveImportedDraft(ctx, scope, job.ID, draft, provenance)
 			return out.ID, err
 		}}
@@ -342,4 +342,10 @@ func registerContentImports(parent context.Context, v1 *gin.RouterGroup, svc *tr
 		go func() { defer jobs.Done(); worker.Run(ctx) }()
 	}
 	return func() { cancel(); jobs.Wait() }
+}
+
+// The reconciliation path must reproduce precisely the provenance that was
+// included in the original import signature.
+func importProvenance(doc contentimport.Document) map[string]string {
+	return map[string]string{"platform": string(doc.Source.Platform), "source_id": doc.Source.ID, "source_account_id": doc.SourceAccountID, "source_account_name": doc.SourceAccountName, "source_author": doc.Source.Author}
 }

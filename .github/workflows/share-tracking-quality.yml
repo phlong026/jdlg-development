@@ -58,6 +58,34 @@ jobs:
           WORKBENCH_AUTH_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_workbench_test?parseTime=true'
         run: go test -race -count=1 -v ./model -run 'TestWorkbenchAuthorization'
 
+      - name: Verify historical import isolation and reviewed closure under concurrent writes
+        env:
+          JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_import_test?parseTime=true'
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/import-review.log"
+          go test -mod=readonly -count=3 -race -v ./contentimport ./tracking ./route ./cmd/import_reconcile -run '^TestLegacyImport' | tee "$log"
+          if grep -q -- '--- SKIP:' "$log"; then exit 1; fi
+          tests=(
+            TestLegacyImportCLIForwardsOnlyConfirmedDigestAndRedactsFailures
+            TestLegacyImportCLIRequiresDedicatedBoundedDatabase
+            TestLegacyImportCLIRequiresExactlyTwoApplyFlags
+            TestLegacyImportCLIStrictSingleObject
+            TestLegacyImportChangesAfterApproval
+            TestLegacyImportConcurrentClaims
+            TestLegacyImportEvidenceBoundaries
+            TestLegacyImportExpiredReceiptsStopBeforeLease
+            TestLegacyImportHiddenAndReversal
+            TestLegacyImportInputMatchesOriginalReceipt
+            TestLegacyImportSourcePolicies
+            TestLegacyImportReceiptBoundaries
+            TestLegacyImportReconciliation
+            TestLegacyImportWorkerKeepsActiveLeaseAndValidatesReady
+          )
+          for test in "${tests[@]}"; do
+            test "$(grep -Fc -- "--- PASS: ${test} (" "$log")" -eq 3
+          done
+
       - name: Require avatar review MySQL and signed callback regressions
         env:
           JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_avatar_test?parseTime=true'

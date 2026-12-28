@@ -92,7 +92,7 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 	}
 	// Resuming an old photo-note job must not import the watermarked web images
 	// saved before the gallery resolver used the provider.
-	if job.Platform == Xiaohongshu && len(doc.Source.Media) > 0 && doc.Source.Media[0].Kind == "image" && !doc.Source.WatermarkExtraction {
+	if unverifiedGallery(job.Platform, doc.Source) {
 		return true, finish(Failed, "", "xhs_gallery_incomplete")
 	}
 	assets := make([]tracking.Asset, 0, len(doc.Source.Media))
@@ -240,6 +240,10 @@ func failureState(err error) (string, string) {
 	}
 	return Failed, "import_failed"
 }
+func unverifiedGallery(platform Platform, source Source) bool {
+	return platform == Xiaohongshu && len(source.Media) > 0 && source.Media[0].Kind == "image" && !source.WatermarkExtraction
+}
+
 func validateDocument(doc Document) error {
 	if (doc.Source.Title == "" && doc.Source.Platform != Douyin) || doc.Body.Schema != 1 || len(doc.Body.Blocks) == 0 || len(doc.Body.Blocks) > 500 || len(doc.Source.Media) > 50 {
 		return fail("invalid_document")

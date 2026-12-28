@@ -309,13 +309,17 @@ func digestImportedMediaFile(file *os.File, size int64) (string, error) {
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
+func validImportedMedia(old tracking.Asset) bool {
+	validMIME := old.Kind == "video" && old.MIME == "video/mp4" || old.Kind == "image" && (old.MIME == "image/jpeg" || old.MIME == "image/png" || old.MIME == "image/gif" || old.MIME == "image/webp")
+	return validMIME && old.Width > 0 && old.Height > 0 && old.Width <= 20000 && old.Height <= 20000
+}
+
 func existingImportedMediaFile(ctx context.Context, svc *tracking.Service, scope tracking.Scope, id string, max int64) (tracking.Asset, bool, error) {
 	old, err := svc.Media(ctx, &scope, id)
 	if err != nil {
 		return tracking.Asset{}, false, nil
 	}
-	validMIME := old.Kind == "video" && old.MIME == "video/mp4" || old.Kind == "image" && (old.MIME == "image/jpeg" || old.MIME == "image/png" || old.MIME == "image/gif" || old.MIME == "image/webp")
-	if !validMIME || old.Width <= 0 || old.Height <= 0 || old.Width > 20000 || old.Height > 20000 {
+	if !validImportedMedia(old) {
 		return tracking.Asset{}, false, &contentimport.ResolveError{Code: "invalid_stored_media"}
 	}
 	if svc.MediaObjects != nil {
