@@ -35,6 +35,10 @@ public class IYqueMaterialServiceImpl implements IYqueMaterialService {
     public Page<IYqueMaterial> findAll(IYqueMaterial iYqueMaterial, Pageable pageable) {
         Specification<IYqueMaterial> spec = Specification.where(null);
 
+        if (iYqueMaterial.getId() != null) {
+            spec = spec.and((root, query, cb) -> cb.equal(root.get("id"), iYqueMaterial.getId()));
+        }
+
         if(StringUtils.isNotEmpty(iYqueMaterial.getTitle())){
             spec = spec.and((root, query, cb) -> cb.like(cb.lower(root.get("title")), "%" + iYqueMaterial.getTitle().toLowerCase() + "%"));
 

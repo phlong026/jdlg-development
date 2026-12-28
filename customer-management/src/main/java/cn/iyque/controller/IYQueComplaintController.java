@@ -1,11 +1,13 @@
 package cn.iyque.controller;
 
 import cn.hutool.core.collection.CollectionUtil;
+import cn.iyque.constant.HttpStatus;
 import cn.iyque.domain.*;
 import cn.iyque.entity.IYQueComplain;
 import cn.iyque.entity.IYQueComplaintTip;
 import cn.iyque.entity.IYqueUserCode;
 import cn.iyque.enums.ComplaintContent;
+import cn.iyque.exception.IYqueException;
 import cn.iyque.service.IYQueComplaintService;
 import cn.iyque.utils.JwtUtils;
 import cn.iyque.utils.SecurityUtils;
@@ -16,7 +18,6 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.Date;
 import java.util.List;
 
 
@@ -155,20 +156,12 @@ public class IYQueComplaintController {
     @PostMapping("/handleComplaint")
     public ResponseResult handleComplaint(@RequestBody IYQueComplain iyQueComplain){
 
-        iyQueComplain.setHandleWeUserId(
-                SecurityUtils.getCurrentUserName()
-        );
-
-        iyQueComplain.setHandleTime(
-                new Date()
-        );
-
-        iyQueComplain.setHandleState(
-                2
-        );
-
-        queComplaintService.handleComplaint(iyQueComplain);
-
+        iyQueComplain.setHandleWeUserId(SecurityUtils.getCurrentUserName());
+        try {
+            queComplaintService.handleComplaint(iyQueComplain);
+        } catch (IYqueException e) {
+            return new ResponseResult<>(HttpStatus.ERROR, e.getMsg(), null);
+        }
         return new ResponseResult<>();
     }
 
