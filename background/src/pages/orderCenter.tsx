@@ -155,6 +155,20 @@ const canRefundVirtualPayOrder = (order: OrderState & Pick<OrderListItem, 'pay_c
     && !needsFundReview(order)
 );
 
+type RefundOrder = Pick<OrderListItem, 'id' | 'order_no' | 'user_id' | 'amount' | 'amount_fen'>;
+
+// 列表和详情的 amount 是灵石数，amount_fen 是实付分值，历史原单缺失分值会返回 0。
+const matchesRefundPreview = (order: RefundOrder | null, preview: RefundPreview | null) => (
+    !!order && !!preview
+    && Number.isSafeInteger(order.id) && order.id > 0 && preview.order_id === order.id
+    && typeof order.order_no === 'string' && order.order_no.trim() !== '' && preview.order_no === order.order_no
+    && Number.isSafeInteger(order.user_id) && order.user_id > 0 && preview.user_id === order.user_id
+    && Number.isSafeInteger(order.amount) && order.amount > 0 && preview.stones_to_deduct === order.amount
+    && Number.isSafeInteger(order.amount_fen) && order.amount_fen >= 0 && preview.amount_fen === order.amount_fen
+    && Number.isSafeInteger(preview.current_stones) && preview.current_stones >= 0
+    && preview.sufficient === (preview.current_stones >= order.amount)
+);
+
 const emptySummary: OrderSummary = {
     total_count: 0,
     success_amount: 0,
@@ -261,7 +275,7 @@ const OrderCenter: React.FC = () => {
     const [actingOrderId, setActingOrderId] = useState<number | null>(null);
     // 退款确认弹窗（T8）：先取影响预览，确认后才真正发起退款
     const [refundPreviewOpen, setRefundPreviewOpen] = useState(false);
-    const [refundPreviewOrder, setRefundPreviewOrder] = useState<Pick<OrderListItem, 'id' | 'order_no'> | null>(null);
+    const [refundPreviewOrder, setRefundPreviewOrder] = useState<RefundOrder | null>(null);
     const [refundPreview, setRefundPreview] = useState<RefundPreview | null>(null);
     const [refundPreviewLoading, setRefundPreviewLoading] = useState(false);
     const [refundPreviewError, setRefundPreviewError] = useState('');
@@ -508,8 +522,9 @@ const OrderCenter: React.FC = () => {
     };
 
     // 退款（T8）：先取影响预览（扣回灵石/余额/会员回收计划），用户在弹窗中确认后才执行
-    const openRefundPreview = async (order: Pick<OrderListItem, 'id' | 'order_no'>) => {
+    const openRefundPreview = async ({ id, order_no, user_id, amount, amount_fen }: RefundOrder) => {
         if (refundSubmitting.current) return;
+        const order = { id, order_no, user_id, amount, amount_fen };
         const requestId = ++refundPreviewRequestId.current;
         refundPreviewTargetId.current = order.id;
         setRefundPreviewOpen(true);
@@ -520,7 +535,10 @@ const OrderCenter: React.FC = () => {
         try {
             const preview = await getRefundPreview(String(order.id));
             if (requestId !== refundPreviewRequestId.current) return;
-            if (preview?.order_id !== order.id) throw new Error('返回的退款预览与当前订单不一致，请重新加载');
+            if (!matchesRefundPreview(order, preview)) {
+                const warning = preview?.sufficient === false ? '（预览标记为“余额不足，无法发起”）' : '';
+                throw new Error(`返回的退款预览与当前订单不一致${warning}，请重新加载`);
+            }
             setRefundPreview(preview);
         } catch (error: any) {
             if (requestId !== refundPreviewRequestId.current) return;
@@ -531,28 +549,40 @@ const OrderCenter: React.FC = () => {
         }
     };
 
-    const handleConfirmRefund = async () => {
-        if (!refundPreview || refundSubmitting.current) return;
-        // 旧弹窗保存的回调不可提交；当前响应还需在最终提交前再核对订单归属。
-        if (renderedRefundPreviewRequestId !== refundPreviewRequestId.current) return;
-        if (!refundPreviewOrder || refundPreviewOrder.id !== refundPreviewTargetId.current) return;
-        if (refundPreview.order_id !== refundPreviewTargetId.current) {
+    const verifyCurrentRefund = () => {
+        if (!refundPreview || !refundPreviewOrder || refundSubmitting.current) return false;
+        if (renderedRefundPreviewRequestId !== refundPreviewRequestId.current
+            || refundPreviewOrder.id !== refundPreviewTargetId.current) return false;
+        if (!matchesRefundPreview(refundPreviewOrder, refundPreview)) {
+            refundPreviewRequestId.current += 1;
             setRefundPreview(null);
             setRefundPreviewError('退款预览与当前订单不一致，请重新加载');
-            return;
+            return false;
         }
-        const orderId = refundPreview.order_id;
+        return refundPreview.sufficient;
+    };
+
+    const handleConfirmRefund = async () => {
+        if (!refundPreview || !verifyCurrentRefund()) return;
+        const { order_id: orderId, order_no: orderNo, stones_to_deduct: debit } = refundPreview;
         const reason = window.prompt('请填写退款原因（记入审计日志）', '运营后台退款');
-        if (reason === null) return;
+        if (reason === null || !verifyCurrentRefund()) return;
         refundSubmitting.current = true;
         setRefundingOrderId(orderId);
         try {
             const result = await refundVirtualPayOrder(String(orderId), reason);
+            if (result.order_no !== orderNo || result.refund_amount !== debit) {
+                throw Object.assign(new Error('退款回执与订单不一致，请刷新订单核对进度'), { refundOutcomeUnknown: true });
+            }
             alert(`退款已提交：${result.order_no}\n扣回灵石：${result.refund_amount}\n余额：${result.old_stones} → ${result.new_stones}\n微信确认退款后，本单授予的会员将自动回收。`);
             resetRefundPreview();
             await loadOrders(buildOrderQueryParams());
             if (detailTargetId.current === String(orderId)) await loadOrderDetail(String(orderId));
         } catch (error: any) {
+            // The provider might have accepted this request. A second intent needs a new preview.
+            if (error?.refundOutcomeUnknown === true || error?.status >= 500 || error?.name === 'TypeError') {
+                resetRefundPreview();
+            }
             console.error('虚拟支付退款失败:', error);
             alert(error?.message || '虚拟支付退款失败');
         } finally {
@@ -1375,7 +1405,7 @@ const OrderCenter: React.FC = () => {
                                 <button
                                     className="btn-primary"
                                     onClick={() => void handleConfirmRefund()}
-                                    disabled={refundPreviewLoading || !refundPreview || refundPreview.order_id !== refundPreviewOrder?.id || !refundPreview.sufficient || !!refundingOrderId}
+                                    disabled={refundPreviewLoading || !matchesRefundPreview(refundPreviewOrder, refundPreview) || !refundPreview?.sufficient || !!refundingOrderId}
                                 >
                                     {refundingOrderId ? '退款提交中...' : '确认发起退款'}
                                 </button>
