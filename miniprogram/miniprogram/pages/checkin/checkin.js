@@ -53,21 +53,28 @@ Page({
         lastCheckinReward: 0,
         lastCheckinDays: 0,
     },
-    /**
-     * 生命周期函数--监听页面加载
-     */
+    visible: false,
+    statusRevision: 0,
+    submission: null,
     onLoad(options) {
         this.setData({
             returnPage: this.resolveReturnPage(options?.source),
         });
-        this.loadCheckinStatus();
     },
     /**
      * 生命周期函数--监听页面显示
      */
     onShow() {
+        this.visible = true;
+        if (this.submission && this.submission.token === wx.getStorageSync('token'))
+            return;
+        this.submission = null;
+        if (this.data.loading)
+            this.setData({ loading: false });
         this.loadCheckinStatus();
     },
+    onHide() { this.visible = false; this.statusRevision++; },
+    onUnload() { this.visible = false; this.statusRevision++; this.submission = null; },
     resolveReturnPage(source) {
         const pageMap = {
             index: '/pages/index/index',
@@ -80,8 +87,12 @@ Page({
      * 加载签到状态
      */
     async loadCheckinStatus() {
+        if (!this.visible || this.submission)
+            return;
+        const revision = ++this.statusRevision;
+        const token = wx.getStorageSync('token');
+        const current = () => this.visible && revision === this.statusRevision && token === wx.getStorageSync('token');
         try {
-            const token = wx.getStorageSync('token');
             if (!token) {
                 wx.showToast({
                     title: '请先登录',
@@ -118,6 +129,8 @@ Page({
                     },
                 });
             });
+            if (!current())
+                return;
             const consecutiveDays = normalizeConsecutiveDays(res);
             const checkedToday = normalizeCheckedToday(res);
             // 更新进度条状态
@@ -131,10 +144,10 @@ Page({
             });
         }
         catch (error) {
+            if (!current())
+                return;
             console.error('加载签到状态失败:', error);
-            // 如果API不存在，使用默认数据
-            this.updateProgressStatus(0, false);
-            this.updateCheckinOverview(0, false);
+            wx.showToast({ title: '签到状态未刷新，请下拉重试', icon: 'none' });
         }
     },
     /**
@@ -189,20 +202,22 @@ Page({
      * 执行签到
      */
     async onCheckin() {
-        if (!this.data.canCheckin || this.data.loading) {
+        if (!this.visible || this.submission || !this.data.canCheckin || this.data.loading) {
             return;
         }
-        this.setData({ loading: true });
+        const token = wx.getStorageSync('token');
+        if (!token) {
+            wx.showToast({ title: '请先登录', icon: 'none' });
+            return;
+        }
+        // 执行签到后，之前发出的状态读取不能再覆盖本次奖励。
+        const revision = ++this.statusRevision;
+        const submission = { token };
+        this.submission = submission;
+        const current = () => this.visible && this.submission === submission && revision === this.statusRevision
+            && token === wx.getStorageSync('token');
+        this.setData({ loading: true, canCheckin: false });
         try {
-            const token = wx.getStorageSync('token');
-            if (!token) {
-                wx.showToast({
-                    title: '请先登录',
-                    icon: 'none',
-                });
-                this.setData({ loading: false });
-                return;
-            }
             // 调用后端API执行签到
             const res = await new Promise((resolve, reject) => {
                 wx.request({
@@ -232,6 +247,8 @@ Page({
                     },
                 });
             });
+            if (!current())
+                return;
             const consecutiveDays = normalizeConsecutiveDays(res);
             const reward = Number(res?.reward ?? 0);
             // 显示签到成功提示
@@ -254,6 +271,9 @@ Page({
             this.updateCheckinOverview(consecutiveDays, true);
         }
         catch (error) {
+            if (!current())
+                return;
+            this.setData({ canCheckin: true });
             console.error('签到失败:', error);
             wx.showToast({
                 title: error.message || '签到失败',
@@ -262,7 +282,14 @@ Page({
             });
         }
         finally {
-            this.setData({ loading: false });
+            if (this.submission === submission) {
+                this.submission = null;
+                if (this.visible && token === wx.getStorageSync('token')) {
+                    this.setData({ loading: false });
+                    if (revision !== this.statusRevision)
+                        this.loadCheckinStatus();
+                }
+            }
         }
     },
     /**
@@ -270,7 +297,8 @@ Page({
      */
     onPullDownRefresh() {
         this.loadCheckinStatus().finally(() => {
-            wx.stopPullDownRefresh();
+            if (this.visible)
+                wx.stopPullDownRefresh();
         });
     },
     onShareAppMessage() {

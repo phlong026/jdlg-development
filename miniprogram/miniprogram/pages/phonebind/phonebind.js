@@ -1,5 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+// pages/phonebind/phonebind.ts
+const sms_countdown_1 = require("../../utils/sms-countdown");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 Page({
     data: {
@@ -73,17 +75,24 @@ Page({
             wx.showToast({ title: '发送失败', icon: 'none' });
         }
     },
+    smsHidden: false,
+    smsTimer: null,
+    onShow() {
+        this.smsHidden = false;
+        this.smsTimer?.resume();
+    },
+    onHide() {
+        this.smsHidden = true;
+        this.smsTimer?.pause();
+    },
     startCountdown() {
-        this.setData({ smsCountdown: 60 });
-        this._smsTimer = setInterval(() => {
-            if (this.data.smsCountdown <= 1) {
-                clearInterval(this._smsTimer);
-                this.setData({ smsCountdown: 0 });
-            }
-            else {
-                this.setData({ smsCountdown: this.data.smsCountdown - 1 });
-            }
-        }, 1000);
+        this.smsTimer?.pause();
+        this.smsTimer = (0, sms_countdown_1.createSmsCountdown)(seconds => {
+            if (this.data.smsCountdown !== seconds)
+                this.setData({ smsCountdown: seconds });
+        });
+        if (!this.smsHidden)
+            this.smsTimer.resume();
     },
     async handleBind() {
         if (this.data.loading)
@@ -122,8 +131,7 @@ Page({
         }
     },
     onUnload() {
-        if (this._smsTimer) {
-            clearInterval(this._smsTimer);
-        }
+        this.smsHidden = true;
+        this.smsTimer?.pause();
     },
 });

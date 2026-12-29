@@ -6,17 +6,18 @@
 
   <!-- 顶部统计卡片 -->
   <view class="summary-card">
+    <view wx:if="{{summaryError}}" class="summary-label" bindtap="loadSummary">{{summaryError}}</view>
     <view class="summary-top">
       <view class="summary-item">
         <text class="summary-label">总订单数</text>
         <view class="summary-value-row">
-          <text class="summary-value">{{totalOrders}}</text>
+          <text class="summary-value">{{summaryReady && totalOrders !== null ? totalOrders : '—'}}</text>
         </view>
       </view>
       <view class="summary-item">
         <text class="summary-label">总金额（灵石）</text>
         <view class="summary-value-row">
-          <text class="summary-value highlight">{{totalAmount}}</text>
+          <text class="summary-value highlight">{{summaryReady && totalAmount !== null ? totalAmount : '—'}}</text>
         </view>
       </view>
     </view>
@@ -24,13 +25,13 @@
       <view class="summary-item">
         <text class="summary-label">本月订单</text>
         <view class="summary-value-row">
-          <text class="summary-value">{{monthOrders}}</text>
+          <text class="summary-value">{{summaryReady && monthOrders !== null ? monthOrders : '—'}}</text>
         </view>
       </view>
       <view class="summary-item">
         <text class="summary-label">本月金额（灵石）</text>
         <view class="summary-value-row">
-          <text class="summary-value">{{monthAmount}}</text>
+          <text class="summary-value">{{summaryReady && monthAmount !== null ? monthAmount : '—'}}</text>
         </view>
       </view>
     </view>
@@ -83,6 +84,7 @@
       <text class="loading-text">加载中...</text>
     </view>
 
+    <view class="empty" wx:elif="{{listError && !orders.length}}" bindtap="retryList">{{listError}}</view>
     <!-- 空状态 -->
     <view class="empty" wx:elif="{{!loading && orders.length === 0}}">
       <t-icon name="invisible" size="80rpx" color="#8c7553" />
@@ -162,7 +164,8 @@
       </view>
 
       <!-- 加载更多 -->
-      <view class="load-more" wx:if="{{hasMore && !loadingMore}}">
+      <view class="load-more" wx:if="{{listError}}" bindtap="retryList">{{listError}}</view>
+      <view class="load-more" wx:elif="{{hasMore && !loadingMore}}">
         <text class="load-more-text">上滑加载更多</text>
       </view>
       <view class="load-more" wx:if="{{loadingMore}}">

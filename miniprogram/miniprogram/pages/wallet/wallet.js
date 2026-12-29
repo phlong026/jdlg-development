@@ -1,8 +1,5 @@
 "use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
 // pages/wallet/wallet.ts
-const parameter_1 = require("../../utils/parameter");
-const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const EXCHANGE_RATIO = 10; // 10 灵石 = 1 人民币
 function isPositiveStoneRecord(item) {
@@ -10,7 +7,7 @@ function isPositiveStoneRecord(item) {
     if (['recharge', 'checkin', 'invite', 'invite_reward', 'manual_grant'].includes(type)) {
         return true;
     }
-    if (['consume', 'manual_deduct', 'withdraw'].includes(type)) {
+    if (['consume', 'manual_deduct', 'withdraw', 'refund_deduct'].includes(type)) {
         return false;
     }
     const detailText = [item?.title, item?.desc, item?.scene_desc, item?.remark]
@@ -44,41 +41,83 @@ function getSignedStoneAmount(item) {
 function formatStoneAmount(amount) {
     return amount > 0 ? `+${amount}` : `${amount}`;
 }
+const STONES_PATH = '/api/v1/miniprogram/user/stones';
+function requestWallet(token, suffix, data, headers) {
+    return new Promise((resolve, reject) => {
+        wx.request({
+            url: API_BASE_URL + STONES_PATH + suffix,
+            method: suffix === '/details' ? 'POST' : 'GET',
+            data,
+            header: headers || { token, 'Content-Type': 'application/json' },
+            timeout: suffix === '' && data ? 3000 : 8000,
+            success: (res) => {
+                const result = res.data;
+                if ([401, 403, 428].includes(res.statusCode) || [401, 403, 428].includes(Number(result?.code))) {
+                    reject(Object.assign(new Error('暂无访问权限'), { accessDenied: true }));
+                }
+                else if (res.statusCode === 200 && result?.code === 0) {
+                    resolve(result.data);
+                }
+                else {
+                    reject(new Error('钱包请求失败 ' + res.statusCode));
+                }
+            },
+            fail: reject,
+        });
+    });
+}
+function balanceData(data) {
+    const stones = data?.stones;
+    if (!Number.isSafeInteger(stones))
+        return null;
+    return { stones, rmbAmount: (stones / EXCHANGE_RATIO).toFixed(2), balanceReady: true, balanceError: false };
+}
+function summaryData(data) {
+    const recentGain = Number.isSafeInteger(data?.recent_gain) ? data.recent_gain : null;
+    const recentConsume = Number.isSafeInteger(data?.recent_consume) ? data.recent_consume : null;
+    if (recentGain === null && recentConsume === null)
+        return null;
+    return { recentGain, recentConsume, summaryReady: true, summaryError: false };
+}
 Page({
+    _hidden: false, _closed: false, _read: 0,
+    _balanceRead: 0, _summaryRead: 0, _recordsRead: 0,
     data: {
         token: '',
-        deviceId: '',
         loading: true,
+        balanceReady: false, summaryReady: false, recordsReady: false,
+        balanceError: false, summaryError: false, recordsError: false,
         // 余额与统计
         stones: 0,
         rmbAmount: '0.00',
-        recentGain: 0,
-        recentConsume: 0,
+        recentGain: null,
+        recentConsume: null,
         // 最近灵石记录（所有用户可见）
         records: [],
     },
     async onLoad() {
-        await this.initDeviceId();
+        this._hidden = false;
+        this._closed = false;
         this.initToken();
         await this.loadWalletData();
     },
     onShow() {
-        // 返回时可选择刷新
-    },
-    async initDeviceId() {
-        let deviceId = (0, deviceFingerprint_1.getCachedDeviceFingerprint)();
-        if (!deviceId) {
-            try {
-                deviceId = await (0, deviceFingerprint_1.generateDeviceFingerprint)();
-                if (deviceId) {
-                    (0, deviceFingerprint_1.cacheDeviceFingerprint)(deviceId);
-                }
-            }
-            catch (e) {
-                console.error('获取设备ID失败:', e);
-            }
+        if (!this._hidden || this._closed)
+            return;
+        this._hidden = false;
+        const token = String(wx.getStorageSync('token') || '');
+        if (token !== this.data.token) {
+            this.setData({ token, loading: !!token, balanceReady: false, summaryReady: false, recordsReady: false,
+                balanceError: false, summaryError: false, recordsError: false,
+                stones: 0, rmbAmount: '0.00', recentGain: null, recentConsume: null, records: [] });
         }
-        this.setData({ deviceId: deviceId || '' });
+        if (token)
+            void this.loadWalletData();
+    },
+    onHide() { this._hidden = true; },
+    onUnload() { this._closed = true; },
+    currentWallet(token, request) {
+        return !this._closed && !this._hidden && request === this._read && token === this.data.token && token === wx.getStorageSync('token');
     },
     initToken() {
         const token = wx.getStorageSync('token');
@@ -90,167 +129,172 @@ Page({
             });
         }
     },
-    getAuthHeaders(apiPath, body = {}) {
-        const token = this.data.token;
-        if (!token)
-            return null;
-        const params = (0, parameter_1.generateRequestParams)(token, body, apiPath, this.data.deviceId);
-        return {
-            ...(0, parameter_1.paramsToHeaders)(params),
-            'Content-Type': 'application/json',
-        };
-    },
     async loadWalletData() {
         const token = this.data.token;
         if (!token) {
             this.setData({ loading: false });
             return;
         }
-        this.setData({ loading: true });
+        if (!this.currentWallet(token, this._read))
+            return;
+        const request = ++this._read;
+        const balance = this._balanceRead, summary = this._summaryRead, records = this._recordsRead;
+        this.setData({ loading: true, balanceError: false, summaryError: false, recordsError: false });
         try {
-            await Promise.all([this.loadStones(), this.loadRecentRecords()]);
+            let view;
+            try {
+                view = await requestWallet(token, '', { view: 'wallet' });
+            }
+            catch (err) {
+                if (!this.currentWallet(token, request))
+                    return;
+                if (err?.accessDenied) {
+                    this.clearDeniedWallet();
+                    return;
+                }
+                console.warn('钱包首屏请求失败，分区重新加载', err);
+            }
+            if (!this.currentWallet(token, request))
+                return;
+            // 旧服务只返回余额。仅补读缺失的分区，保留单项重试的新结果。
+            const patch = {};
+            const retry = [];
+            if (balance === this._balanceRead) {
+                const data = balanceData(view);
+                if (data)
+                    Object.assign(patch, data);
+                else
+                    retry.push(this.loadStones());
+            }
+            if (summary === this._summaryRead) {
+                const data = summaryData(view);
+                if (data && data.recentGain !== null && data.recentConsume !== null)
+                    Object.assign(patch, data);
+                else
+                    retry.push(this.loadSummary());
+            }
+            if (records === this._recordsRead) {
+                const data = this.recordsData(view);
+                if (data)
+                    Object.assign(patch, data);
+                else
+                    retry.push(this.loadRecentRecords());
+            }
+            if (Object.keys(patch).length)
+                this.setData(patch);
+            await Promise.all(retry);
         }
         finally {
-            this.setData({ loading: false });
+            if (this.currentWallet(token, request))
+                this.setData({ loading: false });
         }
     },
-    // 加载灵石余额与近30天统计
+    clearDeniedWallet() {
+        ++this._read;
+        this.setData({ loading: false, balanceReady: false, summaryReady: false, recordsReady: false,
+            balanceError: true, summaryError: true, recordsError: true,
+            stones: 0, rmbAmount: '0.00', recentGain: null, recentConsume: null, records: [] });
+    },
     async loadStones() {
+        const request = this._read;
         const token = this.data.token;
-        if (!token)
+        if (!token || !this.currentWallet(token, request))
             return;
+        const read = ++this._balanceRead;
+        const active = () => read === this._balanceRead && this.currentWallet(token, request);
         try {
-            // 基础余额（已存在的接口）
-            const stonesData = await new Promise((resolve, reject) => {
-                wx.request({
-                    url: `${API_BASE_URL}/api/v1/miniprogram/user/stones`,
-                    method: 'GET',
-                    header: {
-                        token,
-                        'Content-Type': 'application/json',
-                    },
-                    success: (res) => {
-                        if (res.statusCode === 200 && res.data) {
-                            const data = res.data;
-                            if (data.code === 0) {
-                                resolve(data.data);
-                            }
-                            else {
-                                reject(new Error(data.msg || '获取余额失败'));
-                            }
-                        }
-                        else {
-                            reject(new Error(`请求失败: ${res.statusCode}`));
-                        }
-                    },
-                    fail: reject,
-                });
-            });
-            const stones = stonesData.stones || 0;
-            // 统计接口（若后端暂未实现，则静默失败）
-            let recentGain = 0;
-            let recentConsume = 0;
-            try {
-                const apiPath = '/api/v1/miniprogram/user/stones/summary';
-                const headers = this.getAuthHeaders(apiPath, {});
-                if (headers) {
-                    const stat = await new Promise((resolve, reject) => {
-                        wx.request({
-                            url: `${API_BASE_URL}${apiPath}`,
-                            method: 'GET',
-                            header: headers,
-                            success: (res) => {
-                                if (res.statusCode === 200 && res.data) {
-                                    const d = res.data;
-                                    if (d.code === 0) {
-                                        resolve(d.data);
-                                    }
-                                    else {
-                                        reject(new Error(d.msg || '获取统计失败'));
-                                    }
-                                }
-                                else {
-                                    reject(new Error(`请求失败: ${res.statusCode}`));
-                                }
-                            },
-                            fail: reject,
-                        });
-                    });
-                    recentGain = stat.recent_gain || 0;
-                    recentConsume = stat.recent_consume || 0;
-                }
-            }
-            catch (e) {
-                console.warn('获取灵石统计失败，使用默认值:', e);
-            }
-            const rmbAmount = (stones / EXCHANGE_RATIO).toFixed(2);
-            this.setData({
-                stones,
-                rmbAmount,
-                recentGain,
-                recentConsume,
-            });
+            const data = balanceData(await requestWallet(token, ''));
+            if (!active())
+                return;
+            if (!data)
+                throw new Error('余额不可用');
+            this.setData(data);
         }
         catch (err) {
+            if (!active())
+                return;
+            if (err?.accessDenied)
+                return this.clearDeniedWallet();
+            this.setData({ balanceReady: false, balanceError: true });
             console.error('获取钱包信息失败:', err);
         }
     },
-    // 最近几条灵石明细，用于展示（所有用户可见）
-    async loadRecentRecords() {
+    async loadSummary() {
+        const request = this._read;
         const token = this.data.token;
-        if (!token)
+        if (!token || !this.currentWallet(token, request))
             return;
+        const read = ++this._summaryRead;
+        const active = () => read === this._summaryRead && this.currentWallet(token, request);
         try {
-            const res = await new Promise((resolve, reject) => {
-                wx.request({
-                    url: `${API_BASE_URL}/api/v1/miniprogram/user/stones/details`,
-                    method: 'POST',
-                    header: {
-                        token,
-                        'Content-Type': 'application/json',
-                    },
-                    data: {
-                        page: 1,
-                        page_size: 5,
-                    },
-                    success: (res) => {
-                        if (res.statusCode === 200 && res.data) {
-                            const data = res.data;
-                            if (data.code === 0) {
-                                resolve(data.data);
-                            }
-                            else {
-                                reject(new Error(data.msg || '获取明细失败'));
-                            }
-                        }
-                        else {
-                            reject(new Error(`请求失败: ${res.statusCode}`));
-                        }
-                    },
-                    fail: reject,
-                });
-            });
-            const list = (res.list || []);
-            const records = list.map((item, index) => {
-                return {
-                    id: item.id || index,
-                    type: item.type || 'consume',
-                    title: this.getTitleByType(item),
-                    desc: item.desc || item.scene_desc || '',
-                    amount: getSignedStoneAmount(item),
-                    amountText: formatStoneAmount(getSignedStoneAmount(item)),
-                    amountClass: getSignedStoneAmount(item) > 0 ? 'plus' : 'minus',
-                    time: item.created_at || '',
-                };
-            });
-            this.setData({ records });
+            // The current endpoint uses token auth, so statistics do not wait for a
+            // device fingerprint before the first wallet view can render.
+            const headers = { token, 'Content-Type': 'application/json' };
+            const data = summaryData(await requestWallet(token, '/summary', undefined, headers));
+            if (!active())
+                return;
+            if (!data)
+                throw new Error('灵石统计数据缺失');
+            this.setData(data);
         }
         catch (err) {
+            if (!active())
+                return;
+            if (err?.accessDenied)
+                return this.clearDeniedWallet();
+            this.setData({ summaryReady: false, summaryError: true });
+            console.warn('获取灵石统计失败:', err);
+        }
+    },
+    async loadRecentRecords() {
+        const request = this._read;
+        const token = this.data.token;
+        if (!token || !this.currentWallet(token, request))
+            return;
+        const read = ++this._recordsRead;
+        const active = () => read === this._recordsRead && this.currentWallet(token, request);
+        try {
+            const res = await requestWallet(token, '/details', { page: 1, page_size: 5 });
+            if (!active())
+                return;
+            const data = this.recordsData(res);
+            if (!data)
+                throw new Error('明细数据不完整');
+            this.setData(data);
+        }
+        catch (err) {
+            if (!active())
+                return;
+            if (err?.accessDenied)
+                return this.clearDeniedWallet();
+            this.setData({ recordsError: true });
             console.error('获取最近灵石记录失败:', err);
         }
     },
+    recordsData(res) {
+        const list = res?.list === null && res.total === 0 ? [] : res?.list;
+        if (!Array.isArray(list) || (!list.length && res.total > 0) ||
+            list.some(item => !Number.isSafeInteger(item?.amount)))
+            return null;
+        const records = list.map((item, index) => {
+            const amount = getSignedStoneAmount(item);
+            return {
+                id: item.id || index,
+                type: item.type || 'consume',
+                title: this.getTitleByType(item),
+                desc: item.desc || item.scene_desc || '',
+                amount,
+                amountText: formatStoneAmount(amount),
+                amountClass: amount > 0 ? 'plus' : 'minus',
+                time: item.created_at || '',
+            };
+        });
+        return { records, recordsReady: true, recordsError: false };
+    },
     getTitleByType(item) {
         const type = item.type;
+        if (type === 'refund_deduct')
+            return '退款扣回';
         if (type === 'recharge')
             return '充值获得';
         if (type === 'checkin')
@@ -293,6 +337,9 @@ Page({
         });
     },
     goToStoneDetails() {
+        if (this.data.token) {
+            require('../../utils/wallet-details-prefetch').prefetchStoneDetails(this.data.token);
+        }
         wx.navigateTo({
             url: '/pages/lingshidetails/lingshidetails',
         });

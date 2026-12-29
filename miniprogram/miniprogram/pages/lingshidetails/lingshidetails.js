@@ -4,12 +4,13 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const parameter_1 = require("../../utils/parameter");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
+const walletDetailsPrefetch = require('../../utils/wallet-details-prefetch');
 function isPositiveStoneRecord(item) {
     const type = String(item?.type || '').toLowerCase();
     if (['recharge', 'checkin', 'invite', 'invite_reward', 'manual_grant'].includes(type)) {
         return true;
     }
-    if (['consume', 'manual_deduct', 'withdraw'].includes(type)) {
+    if (['consume', 'manual_deduct', 'withdraw', 'refund_deduct'].includes(type)) {
         return false;
     }
     const detailText = [item?.title, item?.desc, item?.scene_desc, item?.remark]
@@ -44,6 +45,8 @@ function formatStoneAmount(amount) {
     return amount > 0 ? `+${amount}` : `${amount}`;
 }
 Page({
+    // 资料门禁可能在同一个实例重新进入，序号不能随 data 重置。
+    _recordsRead: 0, _summaryRead: 0, _lifetime: 0, _closed: false,
     data: {
         token: '',
         deviceId: '',
@@ -60,15 +63,35 @@ Page({
         records: [],
     },
     async onLoad() {
-        await this.initDeviceId();
+        this._closed = false;
+        this._lifetime++;
         this.initToken();
-        this.loadSummary();
         this.loadRecords(true);
+        this.loadSummary();
+        void this.initDeviceId();
     },
     onShow() {
-        // 返回时可选择刷新
+        const token = String(wx.getStorageSync('token') || '');
+        if (this._closed || token === this.data.token)
+            return;
+        // 同一用户续签时门禁只触发 onShow，原凭证的请求不能继续回填。
+        this.setData({ token, balance: 0, recentConsume: 0, recentGain: 0, checkinTotal: 0,
+            records: [], page: 1, loading: !!token, loadingMore: false, hasMore: true });
+        if (token) {
+            void this.loadRecords(true);
+            void this.loadSummary();
+        }
+    },
+    onUnload() {
+        this._closed = true;
+        this._recordsRead++;
+        this._summaryRead++;
+    },
+    currentAccount(token) {
+        return !this._closed && token === this.data.token && token === wx.getStorageSync('token');
     },
     async initDeviceId() {
+        const lifetime = this._lifetime;
         let deviceId = (0, deviceFingerprint_1.getCachedDeviceFingerprint)();
         if (!deviceId) {
             try {
@@ -81,6 +104,8 @@ Page({
                 console.error('获取设备ID失败:', e);
             }
         }
+        if (this._closed || lifetime !== this._lifetime)
+            return;
         this.setData({ deviceId: deviceId || '' });
     },
     initToken() {
@@ -106,17 +131,18 @@ Page({
     // 顶部统计信息（当前余额 + 近30天统计）
     async loadSummary() {
         const token = this.data.token;
-        if (!token)
+        if (!token || !this.currentAccount(token))
             return;
+        const read = ++this._summaryRead;
+        const current = () => read === this._summaryRead && this.currentAccount(token);
         try {
             const apiPath = '/api/v1/miniprogram/user/stones/summary';
-            const headers = this.getAuthHeaders(apiPath, {});
-            if (!headers)
-                return;
+            const headers = { token, 'Content-Type': 'application/json' };
             const data = await new Promise((resolve, reject) => {
                 wx.request({
                     url: `${API_BASE_URL}${apiPath}`,
                     method: 'GET',
+                    timeout: 15000,
                     header: headers,
                     success: (res) => {
                         if (res.statusCode === 200 && res.data) {
@@ -135,6 +161,8 @@ Page({
                     fail: reject,
                 });
             });
+            if (!current())
+                return;
             this.setData({
                 balance: data.balance || 0,
                 recentConsume: data.recent_consume || 0,
@@ -143,7 +171,8 @@ Page({
             });
         }
         catch (err) {
-            console.error('获取灵石统计失败:', err);
+            if (current())
+                console.error('获取灵石统计失败:', err);
         }
     },
     // 加载明细记录
@@ -153,6 +182,8 @@ Page({
             this.setData({ loading: false });
             return;
         }
+        if (!this.currentAccount(token))
+            return;
         if (reset) {
             this.setData({
                 page: 1,
@@ -161,9 +192,12 @@ Page({
             });
         }
         else {
-            if (!this.data.hasMore || this.data.loadingMore)
+            if (this.data.loading || !this.data.hasMore || this.data.loadingMore)
                 return;
         }
+        const read = ++this._recordsRead;
+        const type = this.data.currentType;
+        const current = () => read === this._recordsRead && type === this.data.currentType && this.currentAccount(token);
         const page = reset ? 1 : this.data.page + 1;
         this.setData({
             loading: reset,
@@ -174,36 +208,58 @@ Page({
             const body = {
                 page,
                 page_size: this.data.pageSize,
+                fast: true,
             };
             if (this.data.currentType !== 'all') {
                 body.type = this.data.currentType;
             }
-            const headers = this.getAuthHeaders(apiPath, body);
-            if (!headers)
+            let resp;
+            const handoff = reset && page === 1 && this.data.currentType === 'all'
+                && typeof walletDetailsPrefetch.takeStoneDetailsPrefetch === 'function'
+                ? walletDetailsPrefetch.takeStoneDetailsPrefetch(token)
+                : null;
+            if (handoff) {
+                try {
+                    resp = await handoff;
+                }
+                catch (_) {
+                    // A failed handoff is only an optimization failure. Retry through
+                    // the normal signed request so the existing error and auth paths win.
+                }
+            }
+            if (!current())
                 return;
-            const resp = await new Promise((resolve, reject) => {
-                wx.request({
-                    url: `${API_BASE_URL}${apiPath}`,
-                    method: 'POST',
-                    header: headers,
-                    data: body,
-                    success: (res) => {
-                        if (res.statusCode === 200 && res.data) {
-                            const d = res.data;
-                            if (d.code === 0) {
-                                resolve(d.data);
+            if (!resp) {
+                const headers = this.getAuthHeaders(apiPath, body);
+                if (!headers)
+                    return;
+                resp = await new Promise((resolve, reject) => {
+                    wx.request({
+                        url: `${API_BASE_URL}${apiPath}`,
+                        method: 'POST',
+                        timeout: 15000,
+                        header: headers,
+                        data: body,
+                        success: (res) => {
+                            if (res.statusCode === 200 && res.data) {
+                                const d = res.data;
+                                if (d.code === 0) {
+                                    resolve(d.data);
+                                }
+                                else {
+                                    reject(new Error(d.msg || '获取明细失败'));
+                                }
                             }
                             else {
-                                reject(new Error(d.msg || '获取明细失败'));
+                                reject(new Error(`请求失败: ${res.statusCode}`));
                             }
-                        }
-                        else {
-                            reject(new Error(`请求失败: ${res.statusCode}`));
-                        }
-                    },
-                    fail: reject,
+                        },
+                        fail: reject,
+                    });
                 });
-            });
+            }
+            if (!current())
+                return;
             const list = (resp.list || []);
             const mapped = list.map((item, index) => {
                 const signedAmount = getSignedStoneAmount(item);
@@ -220,7 +276,9 @@ Page({
                 };
             });
             const newRecords = reset ? mapped : this.data.records.concat(mapped);
-            const hasMore = newRecords.length < (resp.total || 0);
+            const hasMore = resp.has_more !== undefined
+                ? !!resp.has_more
+                : newRecords.length < (resp.total || 0);
             this.setData({
                 records: newRecords,
                 page,
@@ -228,6 +286,8 @@ Page({
             });
         }
         catch (err) {
+            if (!current())
+                return;
             console.error('获取灵石明细失败:', err);
             wx.showToast({
                 title: '加载失败',
@@ -235,15 +295,16 @@ Page({
             });
         }
         finally {
-            this.setData({
-                loading: false,
-                loadingMore: false,
-            });
-            wx.stopPullDownRefresh();
+            if (current()) {
+                this.setData({ loading: false, loadingMore: false });
+                wx.stopPullDownRefresh();
+            }
         }
     },
     getTitleByType(item) {
         const type = item.type;
+        if (type === 'refund_deduct')
+            return '退款扣回';
         if (type === 'recharge')
             return '充值获得';
         if (type === 'checkin')

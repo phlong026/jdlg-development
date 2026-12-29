@@ -6,19 +6,20 @@
 
   <!-- 顶部统计 -->
   <view class="summary-card">
+    <view wx:if="{{summaryError}}" class="summary-label" bindtap="loadSummary">{{summaryError}}</view>
     <view class="summary-row">
       <view class="summary-item">
         <text class="summary-label">已发布方案</text>
         <view class="summary-value-row">
           <t-icon name="image" size="40rpx" color="#b79066" />
-          <text class="summary-value">{{totalPlans}}</text>
+          <text class="summary-value">{{summaryReady && totalPlans !== null ? totalPlans : '—'}}</text>
         </view>
       </view>
       <view class="summary-item">
         <text class="summary-label">总浏览量</text>
         <view class="summary-value-row">
           <t-icon name="browse" size="40rpx" color="#c39a6b" />
-          <text class="summary-value">{{totalViews}}</text>
+          <text class="summary-value">{{summaryReady && totalViews !== null ? totalViews : '—'}}</text>
         </view>
       </view>
     </view>
@@ -52,6 +53,7 @@
       <text class="loading-text">加载中...</text>
     </view>
 
+    <view class="empty" wx:elif="{{listError && !groupedPlans.length}}" bindtap="retryList">{{listError}}</view>
     <!-- 空状态 -->
     <view class="empty" wx:elif="{{!loading && groupedPlans.length === 0}}">
       <t-icon name="invisible" size="80rpx" color="#8c7553" />
@@ -135,7 +137,8 @@
       </view>
 
       <!-- 加载更多 -->
-      <view class="load-more" wx:if="{{hasMore && !loadingMore}}">
+      <view class="load-more" wx:if="{{listError}}" bindtap="retryList">{{listError}}</view>
+      <view class="load-more" wx:elif="{{hasMore && !loadingMore}}">
         <text class="load-more-text">上滑加载更多</text>
       </view>
       <view class="load-more" wx:if="{{loadingMore}}">
