@@ -106,6 +106,16 @@ func normalizeTemplateRecord(template *Template) {
 // creator tables or legacy profile flags. Never retry a broken view,
 // permission error or failure of the template page itself as a guest.
 func IsLegacyCreatorSchema(err error) bool {
+	return creatorSchemaFallback(err, true)
+}
+
+// CanFallbackFavoriteCreator allows an absent legacy table or flag, but not a
+// broken display column on an existing table. A broken view never qualifies.
+func CanFallbackFavoriteCreator(err error) bool {
+	return creatorSchemaFallback(err, false)
+}
+
+func creatorSchemaFallback(err error, allowMissingDisplay bool) bool {
 	var dbErr *mysql.MySQLError
 	if !errors.As(err, &dbErr) {
 		return false
@@ -114,7 +124,11 @@ func IsLegacyCreatorSchema(err error) bool {
 	case 1146:
 		return strings.Contains(dbErr.Message, ".user_profiles'") || strings.Contains(dbErr.Message, ".users'")
 	case 1054:
-		for _, col := range []string{"p.nickname", "p.avatar", "p.service_title", "p.has_password", "p.designer_visible", "p.enterprise_wechat_verified", "p.service_enabled", "u.password", "u.username"} {
+		columns := []string{"p.has_password", "p.designer_visible", "p.enterprise_wechat_verified", "p.service_enabled", "u.password"}
+		if allowMissingDisplay {
+			columns = append(columns, "p.nickname", "p.avatar", "p.service_title", "u.username")
+		}
+		for _, col := range columns {
 			if strings.Contains(dbErr.Message, "'"+col+"'") {
 				return true
 			}
@@ -405,6 +419,26 @@ const templateListColumns = `id, name, category, COALESCE(main_tab,''), COALESCE
 	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at`
 
 const templateListSelect = "SELECT " + templateListColumns + " FROM templates"
+
+// FavoriteTemplates reads just one page, using the list scanner to strip
+// legacy prompts. The caller rechecks square visibility on each returned row.
+func (m *TemplateModel) FavoriteTemplates(ctx context.Context, ids []int64) ([]*Template, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	query := templateListSelect + " WHERE id IN (" + sqlPlaceholders(len(ids)) + ")"
+	args := int64SQLArgs(ids)
+	// The MySQL page route caps a page at 50 references. Other drivers may
+	// implement only direct queries. Never retain unbounded caller-supplied shapes.
+	if _, native := m.DB.Driver().(*mysql.MySQLDriver); native && len(ids) <= 50 {
+		rows, err := m.squareRows(ctx, m.DB, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		return scanTemplateList(rows, nil)
+	}
+	return m.queryTemplateListContext(ctx, query, args...)
+}
 
 func (m *TemplateModel) queryTemplateList(query string, args ...any) ([]*Template, error) {
 	return m.queryTemplateListContext(context.Background(), query, args...)

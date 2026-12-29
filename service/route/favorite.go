@@ -300,7 +300,7 @@ func favoriteTemplateCards(ctx context.Context, refs []favoriteRef, templates *m
 		}
 	}
 	creators, err := templatePageCreators(ctx, visible, profiles, users)
-	if err != nil && !model.IsLegacyCreatorSchema(err) {
+	if err != nil && !model.CanFallbackFavoriteCreator(err) {
 		return nil, err
 	}
 	cards := make(map[int64]gin.H, len(visible))

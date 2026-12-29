@@ -41,6 +41,32 @@ func (m *TemplateUnlockModel) HasUnlocked(userID, templateID int64) (bool, error
 	return hasTemplateGrant(context.Background(), m.DB, userID, templateID)
 }
 
+// GrantsForPage reads the viewer's actual grants in one bounded lookup.
+// Free items and the current author do not depend on the grants table.
+func (m *TemplateUnlockModel) GrantsForPage(ctx context.Context, userID int64, ids []int64) (map[int64]bool, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if m == nil || m.DB == nil {
+		return nil, errors.New("template unlock database unavailable")
+	}
+	args := append([]any{userID}, int64SQLArgs(ids)...)
+	rows, err := m.DB.QueryContext(ctx, "SELECT template_id FROM template_unlocks WHERE user_id=? AND template_id IN ("+sqlPlaceholders(len(ids))+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	unlocked := make(map[int64]bool, len(ids))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		unlocked[id] = true
+	}
+	return unlocked, rows.Err()
+}
+
 func hasTemplateGrant(ctx context.Context, q SQLRowQueryer, userID, templateID int64) (bool, error) {
 	var exists bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM template_unlocks WHERE user_id=? AND template_id=?)`, userID, templateID).Scan(&exists)

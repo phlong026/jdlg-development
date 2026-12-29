@@ -383,18 +383,6 @@ func mergedChildrenOn(ctx context.Context, tx *sql.Tx, parentIDs []int64) ([]int
 	return children, rows.Err()
 }
 
-func sqlPlaceholders(count int) string {
-	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
-}
-
-func int64SQLArgs(values []int64) []interface{} {
-	args := make([]interface{}, len(values))
-	for i, value := range values {
-		args[i] = value
-	}
-	return args
-}
-
 func confirmPhoneIdentityOn(ctx context.Context, tx *sql.Tx, expectedOwnerID int64, phone, deviceID string) (int64, error) {
 	// Lock the merge chain first. Every login converging on the same effective
 	// account then serializes on that account row before touching phone rows.
