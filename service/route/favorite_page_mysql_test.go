@@ -39,7 +39,8 @@ func signedPageRequester(t *testing.T) (*sql.DB, func(string, int) []byte) {
 	t.Helper()
 	db, _, templates := templatePageFixture(t)
 	favorites, likes := model.NewUserFavoriteModel(db), model.NewTemplateLikeModel(db)
-	for _, init := range []func() error{favorites.InitTable, likes.InitTable} {
+	certifications := model.NewCertificationApplicationModel(db)
+	for _, init := range []func() error{favorites.InitTable, likes.InitTable, certifications.InitTable} {
 		if err := init(); err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +74,7 @@ func signedPageRequester(t *testing.T) (*sql.DB, func(string, int) []byte) {
 	r := gin.New()
 	RegisterFavoriteRoutes(r.Group("/api/v1/miniprogram"), sessions, favorites, likes, templates, nil, nil, model.NewUserProfileModel(db), model.NewUserModel(db))
 	RegisterTemplateRoutes(r.Group("/api/v1/miniprogram"), templates, nil, nil, nil, likes, nil, nil, sessions, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	RegisterUserDataRoutes(r.Group("/api/v1/miniprogram"), sessions, nil, nil, nil, nil, nil, nil, nil, model.NewUserModel(db), templates, model.NewUserProfileModel(db), nil, nil, nil, nil, nil, &config.Config{})
+	RegisterUserDataRoutes(r.Group("/api/v1/miniprogram"), sessions, nil, nil, nil, nil, nil, nil, nil, model.NewUserModel(db), templates, model.NewUserProfileModel(db), nil, certifications, nil, nil, nil, &config.Config{})
 	return db, func(path string, status int) []byte {
 		t.Helper()
 		req := signedProfileGateRequest(t, "/api/v1/miniprogram"+path, token, session.DeviceID)

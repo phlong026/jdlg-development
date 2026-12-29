@@ -1026,6 +1026,69 @@ func pickRepresentativeDesignerWork(worksAny interface{}, mainTab string) gin.H 
 
 // Both callers read published works scoped to this one creator. The profile
 // and username are from the same request, never shared across requests.
+func designerProfileFields(user *model.User, profileData *model.UserProfile, latestCert *model.CertificationApplication) gin.H {
+	nickname := ""
+	avatar := ""
+	if profileData != nil {
+		nickname = profileData.Nickname
+		avatar = sanitizePublicImageURL(profileData.Avatar)
+	}
+	displayName := designerPublicDisplayName(user.Username, nickname)
+
+	designerRegion := ""
+	if profileData != nil {
+		designerRegion = profileData.DesignerRegion
+	}
+	designerTitle := "室内设计师"
+	certStatus := ""
+	bioText := "个人信息：室内设计师"
+	specialtiesText := "专业领域：待完善"
+	if latestCert != nil {
+		certStatus = strings.TrimSpace(latestCert.EffectiveStatus())
+		if strings.TrimSpace(latestCert.IdentityType) != "" {
+			designerTitle = strings.TrimSpace(latestCert.IdentityType)
+		}
+		if strings.TrimSpace(latestCert.ExtraDocsRemark) != "" {
+			bioText = "个人信息：" + strings.TrimSpace(latestCert.ExtraDocsRemark)
+		} else {
+			bioText = "个人信息：" + designerTitle
+		}
+	} else {
+		bioText = "个人信息：" + designerTitle
+	}
+	if profileData != nil {
+		if strings.TrimSpace(profileData.ServiceTitle) != "" {
+			designerTitle = strings.TrimSpace(profileData.ServiceTitle)
+		}
+		if strings.TrimSpace(profileData.DesignerBio) != "" {
+			bioText = "个人信息：" + strings.TrimSpace(profileData.DesignerBio)
+		}
+		specialtiesText = buildDesignerSpecialtiesText(profileData.SpecialtyStyles)
+	}
+
+	experienceText := designerExperienceText(0)
+	if profileData != nil {
+		experienceText = designerExperienceText(profileData.DesignerExperienceYears)
+	}
+
+	designerVisible := true
+	if profileData != nil {
+		designerVisible = profileData.DesignerVisible
+	}
+	return gin.H{
+		"user_id":          user.ID,
+		"name":             displayName,
+		"avatar":           avatar,
+		"title":            designerTitle,
+		"experience_text":  experienceText,
+		"bio_text":         bioText,
+		"specialties_text": specialtiesText,
+		"designer_region":  designerRegion,
+		"cert_status":      certStatus,
+		"designer_visible": designerVisible,
+	}
+}
+
 func designerWorks(user *model.User, profile *model.UserProfile, works []*model.Template) []gin.H {
 	creator := templateCreatorInfo(user.ID, profile)
 	if name := strings.TrimSpace(user.Username); creator["name"] == "匿名设计师" && name != "" {
@@ -1105,7 +1168,11 @@ func buildDesignerPayload(ctx context.Context, publicHomepage bool, targetUserID
 
 	var latestCert *model.CertificationApplication
 	if certificationModel != nil {
-		latestCert, _ = certificationModel.GetLatestByUser(targetUserID)
+		latestCert, err = certificationModel.GetLatestByUser(targetUserID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("[designer-profile] operation=load_certification error_type=%T", err)
+			return nil, errDesignerProfileRead
+		}
 	}
 
 	var totalWorks int64
@@ -1156,7 +1223,7 @@ func buildDesignerPayload(ctx context.Context, publicHomepage bool, targetUserID
 	createdAtText := user.CreatedAt.Format("2006年1月2日")
 	specialtiesText := "专业领域：待完善"
 	if latestCert != nil {
-		certStatus = strings.TrimSpace(latestCert.Status)
+		certStatus = strings.TrimSpace(latestCert.EffectiveStatus())
 		if strings.TrimSpace(latestCert.IdentityType) != "" {
 			designerTitle = strings.TrimSpace(latestCert.IdentityType)
 		}
@@ -1669,43 +1736,11 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取筛选选项失败，请稍后重试"})
 			return
 		}
-		list := make([]gin.H, 0, len(ids))
-		for _, designerUserID := range ids {
-			payload, err := buildDesignerCenterPayload(designerUserID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
-			if err != nil {
-				continue
-			}
-			if visible, ok := payload["public_visible"].(bool); ok && !visible {
-				continue
-			}
-			profile, _ := payload["profile"].(gin.H)
-			representativeWork := pickRepresentativeDesignerWork(payload["works"], mainTab)
-			item := gin.H{
-				"designer_user_id": designerUserID,
-				"designer_name":    profile["name"],
-				"designer_avatar":  profile["avatar"],
-				"designer_title":   profile["title"],
-				"experience_text":  profile["experience_text"],
-				"specialties_text": profile["specialties_text"],
-				"designer_region":  profile["designer_region"],
-				"cert_status":      profile["cert_status"],
-				"designer_visible": profile["designer_visible"],
-				"work_previews": gin.H{
-					"popular": designerWorkPreviews(payload["works"], mainTab, false),
-					"latest":  designerWorkPreviews(payload["works"], mainTab, true),
-				},
-			}
-			if representativeWork != nil {
-				item["representative_work"] = representativeWork
-			} else {
-				item["representative_work"] = gin.H{
-					"id":    int64(0),
-					"title": "暂未上传代表作品",
-					"likes": int64(0),
-					"views": int64(0),
-				}
-			}
-			list = append(list, item)
+		list, err := publicDesignerCards(c.Request.Context(), ids, mainTab, userDBModel, templateModel, userProfileModel, certificationModel)
+		if err != nil {
+			log.Printf("[designer-discovery] operation=load_cards error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师列表失败，请稍后重试"})
+			return
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
@@ -2827,6 +2862,8 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				"description":      o.Description,
 				"amount":           o.Amount,
 				"amount_stones":    o.AmountInStones(orderStoneRatio),
+				"amount_fen":       orderAmountFen(o),
+				"pay_channel":      o.PayChannel,
 				"status":           o.Status,
 				"review_status":    o.ReviewStatus,
 				"can_cancel":       canCancel,
@@ -2894,6 +2931,8 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				"description":      order.Description,
 				"amount":           order.Amount,
 				"amount_stones":    order.AmountInStones(orderStoneRatio),
+				"amount_fen":       orderAmountFen(order),
+				"pay_channel":      order.PayChannel,
 				"status":           order.Status,
 				"review_status":    order.ReviewStatus,
 				"can_cancel":       order.Status == "pending" && order.Type == "recharge",

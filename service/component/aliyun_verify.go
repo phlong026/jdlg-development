@@ -1,137 +1,118 @@
 package component
 
 import (
+	"context"
+	"errors"
 	"strings"
 
 	"github.com/alibabacloud-go/darabonba-openapi/v2/client"
 	dytnsapi "github.com/alibabacloud-go/dytnsapi-20200217/v4/client"
+	"github.com/alibabacloud-go/tea/dara"
 	"github.com/alibabacloud-go/tea/tea"
 
 	"service/config"
 )
 
-// VerifyIDCardTwo 二要素核验（姓名 + 身份证号）
-// 调用阿里云号码百科 CertNoTwoElementVerification 接口
-// IsConsistent: 1=一致 0=不一致 2=查无
-func VerifyIDCardTwo(realName, idCardNo string) (passed bool, msg string) {
-	cfg := config.Get()
-	if cfg.AliyunSMS.PersonalAuthCode == "" {
-		return true, "" // 未配置授权码时放行，便于开发测试
+// Authentication material and SDK errors may contain identity data. None of
+// them may escape through a response, a log or an application remark.
+var errVerificationUnavailable = errors.New("实名认证服务暂不可用")
+
+func verifierClient(cfg config.AliyunSMSConfig, authCode string) (*dytnsapi.Client, error) {
+	if strings.TrimSpace(authCode) == "" || strings.TrimSpace(cfg.AccessKeyID) == "" || strings.TrimSpace(cfg.AccessKeySecret) == "" {
+		return nil, errVerificationUnavailable
 	}
-	realName = strings.TrimSpace(realName)
-	idCardNo = strings.TrimSpace(idCardNo)
+	c, err := dytnsapi.NewClient(&client.Config{
+		AccessKeyId: tea.String(cfg.AccessKeyID), AccessKeySecret: tea.String(cfg.AccessKeySecret),
+		Endpoint: tea.String("dytnsapi.aliyuncs.com"),
+	})
+	if err != nil {
+		return nil, errVerificationUnavailable
+	}
+	return c, nil
+}
+
+func verificationOptions() *dara.RuntimeOptions {
+	return &dara.RuntimeOptions{ConnectTimeout: tea.Int(3000), ReadTimeout: tea.Int(7000), Autoretry: tea.Bool(false)}
+}
+
+// VerifyIDCardTwo accepts only an explicit match from the identity service.
+func VerifyIDCardTwo(ctx context.Context, cfg config.AliyunSMSConfig, realName, idCardNo string) (bool, string, error) {
+	realName, idCardNo = strings.TrimSpace(realName), strings.TrimSpace(idCardNo)
 	if realName == "" || idCardNo == "" {
-		return false, "姓名或身份证号不能为空"
+		return false, "姓名或身份证号不能为空", nil
 	}
-
-	openapiConfig := &client.Config{
-		AccessKeyId:     tea.String(cfg.AliyunSMS.AccessKeyID),
-		AccessKeySecret: tea.String(cfg.AliyunSMS.AccessKeySecret),
-		Endpoint:        tea.String("dytnsapi.aliyuncs.com"),
-	}
-	c, err := dytnsapi.NewClient(openapiConfig)
+	c, err := verifierClient(cfg, cfg.PersonalAuthCode)
 	if err != nil {
-		return false, "服务初始化失败"
+		return false, "", err
 	}
-
 	req := &dytnsapi.CertNoTwoElementVerificationRequest{
-		AuthCode: tea.String(cfg.AliyunSMS.PersonalAuthCode),
-		CertName: tea.String(realName),
-		CertNo:   tea.String(idCardNo),
+		AuthCode: tea.String(cfg.PersonalAuthCode), CertName: tea.String(realName), CertNo: tea.String(idCardNo),
 	}
-
-	resp, err := c.CertNoTwoElementVerification(req)
-	if err != nil {
-		return false, "核验请求失败"
+	resp, err := c.CertNoTwoElementVerificationWithContext(ctx, req, verificationOptions())
+	if err != nil || ctx.Err() != nil {
+		return false, "", errVerificationUnavailable
 	}
+	return personalVerificationResult(resp)
+}
 
-	if resp == nil || resp.Body == nil || resp.Body.Data == nil {
-		return false, "核验返回异常"
+func personalVerificationResult(resp *dytnsapi.CertNoTwoElementVerificationResponse) (bool, string, error) {
+	if resp == nil || resp.Body == nil || tea.StringValue(resp.Body.Code) != "OK" || resp.Body.Data == nil {
+		return false, "", errVerificationUnavailable
 	}
-
-	code := tea.StringValue(resp.Body.Code)
-	if code != "OK" {
-		return false, "核验失败"
-	}
-
-	isConsistent := tea.StringValue(resp.Body.Data.IsConsistent)
-	switch isConsistent {
+	switch tea.StringValue(resp.Body.Data.IsConsistent) {
 	case "1":
-		return true, ""
+		return true, "", nil
 	case "0":
-		return false, "姓名与身份证号不一致"
+		return false, "姓名与身份证号不一致", nil
 	case "2":
-		return false, "查无此人"
+		return false, "查无此人", nil
 	default:
-		return false, "核验未通过"
+		return false, "", errVerificationUnavailable
 	}
 }
 
-// VerifyEnterpriseThree 企业三要素核验（企业名称 + 统一社会信用代码 + 法人姓名）
-// 调用阿里云号码百科 CompanyThreeElementsVerification 接口
-func VerifyEnterpriseThree(companyName, creditCode, legalPerson string) (passed bool, msg string) {
-	cfg := config.Get()
-	if cfg.AliyunSMS.EnterpriseAuthCode == "" {
-		return true, "" // 未配置授权码时放行
-	}
-	companyName = strings.TrimSpace(companyName)
-	creditCode = strings.TrimSpace(creditCode)
-	legalPerson = strings.TrimSpace(legalPerson)
+// VerifyEnterpriseThree requires an active enterprise and a matching identity.
+func VerifyEnterpriseThree(ctx context.Context, cfg config.AliyunSMSConfig, companyName, creditCode, legalPerson string) (bool, string, error) {
+	companyName, creditCode, legalPerson = strings.TrimSpace(companyName), strings.TrimSpace(creditCode), strings.TrimSpace(legalPerson)
 	if companyName == "" || creditCode == "" || legalPerson == "" {
-		return false, "企业名称、统一社会信用代码或法人姓名不能为空"
+		return false, "企业名称、统一社会信用代码或法人姓名不能为空", nil
 	}
-
-	openapiConfig := &client.Config{
-		AccessKeyId:     tea.String(cfg.AliyunSMS.AccessKeyID),
-		AccessKeySecret: tea.String(cfg.AliyunSMS.AccessKeySecret),
-		Endpoint:        tea.String("dytnsapi.aliyuncs.com"),
-	}
-	c, err := dytnsapi.NewClient(openapiConfig)
+	c, err := verifierClient(cfg, cfg.EnterpriseAuthCode)
 	if err != nil {
-		return false, "服务初始化失败"
+		return false, "", err
 	}
-
 	req := &dytnsapi.CompanyThreeElementsVerificationRequest{
-		AuthCode:             tea.String(cfg.AliyunSMS.EnterpriseAuthCode),
-		EpCertName:           tea.String(companyName),
-		EpCertNo:             tea.String(creditCode),
-		LegalPersonCertName:  tea.String(legalPerson),
+		AuthCode: tea.String(cfg.EnterpriseAuthCode), EpCertName: tea.String(companyName), EpCertNo: tea.String(creditCode), LegalPersonCertName: tea.String(legalPerson),
 	}
-
-	resp, err := c.CompanyThreeElementsVerification(req)
-	if err != nil {
-		return false, "核验请求失败"
+	resp, err := c.CompanyThreeElementsVerificationWithContext(ctx, req, verificationOptions())
+	if err != nil || ctx.Err() != nil {
+		return false, "", errVerificationUnavailable
 	}
+	return enterpriseVerificationResult(resp)
+}
 
-	if resp == nil || resp.Body == nil || resp.Body.Data == nil {
-		return false, "核验返回异常"
+func enterpriseVerificationResult(resp *dytnsapi.CompanyThreeElementsVerificationResponse) (bool, string, error) {
+	if resp == nil || resp.Body == nil || tea.StringValue(resp.Body.Code) != "OK" || resp.Body.Data == nil || resp.Body.Data.ReasonCode == nil {
+		return false, "", errVerificationUnavailable
 	}
-
-	code := tea.StringValue(resp.Body.Code)
-	if code != "OK" {
-		return false, "核验失败"
-	}
-
-	verifyResult := tea.StringValue(resp.Body.Data.VerifyResult)
-	reasonCode := tea.Int64Value(resp.Body.Data.ReasonCode)
-
-	if strings.EqualFold(verifyResult, "true") && reasonCode == 0 {
-		return true, ""
-	}
-
-	// ReasonCode: 0=一致 1=一致但企业非正常营业 2=人企不一致 3=企业二要素不通过 4=查无企业 5=人在库中不存在
-	switch reasonCode {
+	data := resp.Body.Data
+	switch *data.ReasonCode {
+	case 0:
+		if tea.StringValue(data.VerifyResult) == "true" && len(data.InconsistentData) == 0 {
+			return true, "", nil
+		}
+		return false, "", errVerificationUnavailable
 	case 1:
-		return false, "企业非正常营业"
+		return false, "企业非正常营业", nil
 	case 2:
-		return false, "企业信息与法人不一致"
+		return false, "企业信息与法人不一致", nil
 	case 3:
-		return false, "企业名称或证件号有误"
+		return false, "企业名称或证件号有误", nil
 	case 4:
-		return false, "查无该企业"
+		return false, "查无该企业", nil
 	case 5:
-		return false, "法人信息在库中不存在"
+		return false, "法人信息在库中不存在", nil
 	default:
-		return false, "核验未通过"
+		return false, "", errVerificationUnavailable
 	}
 }

@@ -243,18 +243,34 @@ type WechatCode2SessionResponse struct {
 
 // Code2Session 微信code换取openid
 func Code2Session(appID, appSecret, code string) (*WechatCode2SessionResponse, error) {
-	url := fmt.Sprintf("https://api.weixin.qq.com/sns/jscode2session?appid=%s&secret=%s&js_code=%s&grant_type=authorization_code",
-		appID, appSecret, code)
+	return Code2SessionContext(context.Background(), appID, appSecret, code)
+}
 
-	resp, err := http.Get(url)
+// Code2SessionContext never exposes the query URL, which contains credentials.
+func Code2SessionContext(parent context.Context, appID, appSecret, code string) (*WechatCode2SessionResponse, error) {
+	ctx, cancel := context.WithTimeout(parent, wechatTokenTimeout)
+	defer cancel()
+	query := url.Values{"appid": {appID}, "secret": {appSecret}, "js_code": {code}, "grant_type": {"authorization_code"}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.weixin.qq.com/sns/jscode2session?"+query.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("构建微信身份请求失败")
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("微信身份请求失败")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("微信身份服务响应异常")
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("读取微信身份响应失败")
 	}
 
 	var result WechatCode2SessionResponse
@@ -263,7 +279,7 @@ func Code2Session(appID, appSecret, code string) (*WechatCode2SessionResponse, e
 	}
 
 	if result.ErrCode != 0 {
-		return nil, fmt.Errorf("wechat api error: %d, %s", result.ErrCode, result.ErrMsg)
+		return nil, fmt.Errorf("wechat api error: %d", result.ErrCode)
 	}
 
 	return &result, nil

@@ -18,13 +18,27 @@ import (
 type OrderState string
 
 const (
-	OrderStatePaying  OrderState = "PAYING"
-	OrderStateNotPay  OrderState = "NOTPAY"
-	OrderStatePaid    OrderState = "PAID"
-	OrderStateClosed  OrderState = "CLOSED"
-	OrderStateRevoked OrderState = "REVOKED"
-	OrderStateRefund  OrderState = "REFUND"
+	OrderStatePaying         OrderState = "PAYING"
+	OrderStateNotPay         OrderState = "NOTPAY"
+	OrderStatePaid           OrderState = "PAID"
+	OrderStateClosed         OrderState = "CLOSED"
+	OrderStateRevoked        OrderState = "REVOKED"
+	OrderStateRefund         OrderState = "REFUND" // historical string response
+	OrderStateDelivering     OrderState = "DELIVERING"
+	OrderStateDelivered      OrderState = "DELIVERED"
+	OrderStateRefundRecorded OrderState = "REFUND_RECORDED"
+	OrderStateRefundFailed   OrderState = "REFUND_FAILED"
+	OrderStateUserRefunded   OrderState = "USER_REFUNDED"
+	OrderStateAdRecovered    OrderState = "AD_RECOVERED"
+	OrderStateShareReversed  OrderState = "SHARE_REVERSED"
 )
+
+// Only numeric status 2 authorizes fallback delivery.
+var cashOrderStates = map[int]OrderState{
+	0: OrderStateNotPay, 1: OrderStatePaying, 2: OrderStatePaid, 3: OrderStateDelivering,
+	4: OrderStateDelivered, 5: OrderStateRefundRecorded, 6: OrderStateClosed,
+	7: OrderStateRefundFailed, 8: OrderStateUserRefunded, 9: OrderStateAdRecovered, 10: OrderStateShareReversed,
+}
 
 // QueryOrderRequest /xpay/query_order 请求参数。
 type QueryOrderRequest struct {
@@ -39,9 +53,19 @@ type QueryOrderRequest struct {
 // Raw 保留回包原文：微信订单证据（两方账拉通 R1）依赖原文做实付金额取证，
 // 字段解析在 model.ParseWechatOrderEvidence 中容错兼容两种回包结构。
 type QueryOrderResponse struct {
-	ErrCode int        `json:"errcode"`
-	ErrMsg  string     `json:"errmsg"`
-	State   OrderState `json:"state"`
+	ProviderStatus *int       `json:"-"`
+	OrderType      *int       `json:"-"`
+	EnvType        *int       `json:"-"`
+	PaidFee        *int64     `json:"-"`
+	LeftFee        *int64     `json:"-"`
+	OrderFee       *int64     `json:"-"`
+	CouponFee      *int64     `json:"-"`
+	OrderID        string     `json:"-"`
+	WxOrderID      string     `json:"-"`
+	OpenID         string     `json:"-"`
+	ErrCode        int        `json:"errcode"`
+	ErrMsg         string     `json:"errmsg"`
+	State          OrderState `json:"state"`
 	// PayTime 订单支付完成时间（10 位 unix 秒）。仅 State=PAID 时有值。
 	PayTime int64 `json:"pay_time,omitempty"`
 	// Raw 回包原文。字段随 API 版本漂移，取证与排查以原文为准。
@@ -57,13 +81,74 @@ type QueryOrderResponse struct {
 //
 // errcode 非 0 时返回 (nil, err)，避免上层误用未定义的 state。
 func QueryOrder(ctx context.Context, accessToken string, req QueryOrderRequest) (*QueryOrderResponse, error) {
-	raw, err := Post(ctx, accessToken, "/xpay/query_order", req, "")
+	raw, err := postForEnv(ctx, accessToken, "/xpay/query_order", req, req.Env)
 	if err != nil {
 		return nil, err
 	}
-	var resp QueryOrderResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	return parseQueryOrder(raw)
+}
+
+// QueryCertificationRefundOrder is a read-only exception for authenticated
+// refunds of existing certification orders after new sales are switched off.
+// The URI cannot be supplied by callers. All purchase/write APIs stay gated.
+func QueryCertificationRefundOrder(ctx context.Context, accessToken string, req QueryOrderRequest) (*QueryOrderResponse, error) {
+	if accessToken == "" || req.OpenID == "" || req.OutTradeNo == "" {
+		return nil, fmt.Errorf("virtualpay: missing original payment identity")
+	}
+	key, err := Get().AppKeyForEnv(req.Env)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := postWithAppKey(ctx, accessToken, "/xpay/query_order", req, "", key)
+	if err != nil {
+		return nil, err
+	}
+	return parseQueryOrder(raw)
+}
+
+func parseQueryOrder(raw json.RawMessage) (*QueryOrderResponse, error) {
+	var wire struct {
+		QueryOrderResponse
+		Order *struct {
+			EnvType   *int   `json:"env_type"`
+			Status    *int   `json:"status"`
+			OrderType *int   `json:"order_type"`
+			PaidTime  int64  `json:"paid_time"`
+			PaidFee   *int64 `json:"paid_fee"`
+			LeftFee   *int64 `json:"left_fee"`
+			OrderFee  *int64 `json:"order_fee"`
+			CouponFee *int64 `json:"coupon_fee"`
+			OrderID   string `json:"order_id"`
+			WxOrderID string `json:"wx_order_id"`
+			OpenID    string `json:"openid"`
+		} `json:"order"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, fmt.Errorf("virtualpay: parse query_order: %w", err)
+	}
+	resp := wire.QueryOrderResponse
+	if wire.Order != nil && wire.Order.Status != nil {
+		nested, ok := cashOrderStates[*wire.Order.Status]
+		if !ok {
+			return nil, fmt.Errorf("virtualpay: unsupported order.status %d", *wire.Order.Status)
+		}
+		resp.ProviderStatus, resp.OrderType, resp.EnvType = wire.Order.Status, wire.Order.OrderType, wire.Order.EnvType
+		resp.PaidFee, resp.LeftFee = wire.Order.PaidFee, wire.Order.LeftFee
+		resp.OrderFee, resp.CouponFee = wire.Order.OrderFee, wire.Order.CouponFee
+		resp.OrderID, resp.WxOrderID, resp.OpenID = wire.Order.OrderID, wire.Order.WxOrderID, wire.Order.OpenID
+		if resp.State != "" && resp.State != nested {
+			return nil, fmt.Errorf("virtualpay: conflicting payment states %q and %d", resp.State, *wire.Order.Status)
+		}
+		resp.State = nested
+		if wire.Order.PaidTime > 0 {
+			resp.PayTime = wire.Order.PaidTime
+		}
+	} else {
+		switch resp.State {
+		case OrderStateNotPay, OrderStatePaying, OrderStatePaid, OrderStateRefund, OrderStateClosed, OrderStateRevoked:
+		default:
+			return nil, fmt.Errorf("virtualpay: unsupported query_order state %q", resp.State)
+		}
 	}
 	resp.Raw = raw
 	return &resp, nil
@@ -88,7 +173,7 @@ func RefundOrder(ctx context.Context, accessToken string, req RefundOrderRequest
 	if req.OutRefundNo == "" {
 		return nil, fmt.Errorf("virtualpay: out_refund_no 不能为空")
 	}
-	return Post(ctx, accessToken, "/xpay/refund_order", req, "")
+	return postForEnv(ctx, accessToken, "/xpay/refund_order", req, req.Env)
 }
 
 // NotifyProvideGoodsRequest /xpay/notify_provide_goods 请求参数。
@@ -104,6 +189,6 @@ type NotifyProvideGoodsRequest struct {
 //   - 仅道具模式（pay_mode=short_series_goods）调用，代币模式不需要
 //   - 上报失败不阻塞本地发货；由补偿任务异步重试
 func NotifyProvideGoods(ctx context.Context, accessToken string, req NotifyProvideGoodsRequest) error {
-	_, err := Post(ctx, accessToken, "/xpay/notify_provide_goods", req, "")
+	_, err := postForEnv(ctx, accessToken, "/xpay/notify_provide_goods", req, req.Env)
 	return err
 }

@@ -74,6 +74,8 @@ func leadTodoHint(highTodoLeads int64) string {
 
 func RegisterDashboardManagementRoutes(r *gin.RouterGroup, userDBModel *model.UserModel, customerServiceModel *model.CustomerServiceModel) {
     dashboard := r.Group("/dashboard")
+    // 退款复核及已结案的申请保留原审核状态，均不再进入待审队列。
+    const pendingCertificationWhere = `status = 'pending_review' AND refund_review = 0`
 
     // 今日待办：运营/客服每天上班第一眼要看的东西（B1）。
     // 每项数字都带直达链接所需的路由，前端不做任何二次拼装。
@@ -85,7 +87,14 @@ func RegisterDashboardManagementRoutes(r *gin.RouterGroup, userDBModel *model.Us
         }
         db := userDBModel.DB
 
-        pendingCertifications, err := queryDashboardInt64(db, `SELECT COUNT(*) FROM certification_applications WHERE status = 'pending_review'`)
+        // 在同一份快照中统计待审总数与分类，避免并发审核时提示与总数不符。
+        var pendingCertifications, designerCerts, enterpriseCerts int64
+        err := db.QueryRow(`
+            SELECT COUNT(*),
+                   COUNT(CASE WHEN type = 'designer' THEN 1 END),
+                   COUNT(CASE WHEN type <> 'designer' THEN 1 END)
+            FROM certification_applications
+            WHERE `+pendingCertificationWhere).Scan(&pendingCertifications, &designerCerts, &enterpriseCerts)
         if err != nil {
             c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取待审认证数失败: " + err.Error()})
             return
@@ -108,17 +117,6 @@ func RegisterDashboardManagementRoutes(r *gin.RouterGroup, userDBModel *model.Us
                 overdueLeads = overview.OverdueCount
                 highTodoLeads = overview.HighTodoCount
             }
-        }
-        // 认证分类型：给待办 hint 一句「设计师 X · 企业 Y」，运营不用点进去就知道构成
-        designerCerts, err := queryDashboardInt64(db, `SELECT COUNT(*) FROM certification_applications WHERE status = 'pending_review' AND type = 'designer'`)
-        if err != nil {
-            c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取待审设计师认证数失败: " + err.Error()})
-            return
-        }
-        enterpriseCerts, err := queryDashboardInt64(db, `SELECT COUNT(*) FROM certification_applications WHERE status = 'pending_review' AND type <> 'designer'`)
-        if err != nil {
-            c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取待审企业认证数失败: " + err.Error()})
-            return
         }
         // 工单最老等待时长：hint 里用「最老已等待 N 小时」表达积压程度
         oldestTicketHours, err := queryDashboardInt64(db, `SELECT COALESCE(TIMESTAMPDIFF(HOUR, MIN(created_at), NOW()), 0) FROM support_tickets WHERE status = 'open'`)
@@ -307,7 +305,7 @@ func RegisterDashboardManagementRoutes(r *gin.RouterGroup, userDBModel *model.Us
             c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取昨日失败任务数失败: " + err.Error()})
             return
         }
-        pendingCertifications, err := queryDashboardInt64(db, `SELECT COUNT(*) FROM certification_applications WHERE status = 'pending_review'`)
+        pendingCertifications, err := queryDashboardInt64(db, `SELECT COUNT(*) FROM certification_applications WHERE `+pendingCertificationWhere)
         if err != nil {
             c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取待审核认证数失败: " + err.Error()})
             return

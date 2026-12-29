@@ -36,6 +36,7 @@ func resetCfg(t *testing.T, c Config) {
 //   - access_token / pay_sig / signature 三个 query 参数必须按文档要求出现在 URL 中
 //   - paySig 用 uri+"&"+body 与 AppKey 计算
 //   - signature 用 body 与 sessionKey 计算
+//
 // 这条契约一旦走偏，所有 /xpay/* 调用都会被微信侧拒绝，因此单独锁定。
 func TestPost_AppendsPaySigAndSignature(t *testing.T) {
 	resetCfg(t, Config{Enabled: true, OfferID: "of-1", AppKeyProd: "appkey-prod", MessageToken: "t", MessageEncodingAESKey: "k", CoinRatio: 10})
@@ -126,5 +127,20 @@ func TestPost_DisabledConfigRejects(t *testing.T) {
 	_, err := Post(context.Background(), "atk-x", "/xpay/query_order", map[string]any{}, "")
 	if err == nil || !strings.Contains(err.Error(), "未启用") {
 		t.Fatalf("expected 未启用 error, got %v", err)
+	}
+}
+
+func TestPostTransportErrorDoesNotExposeCredentials(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	oldHost := host
+	host = "http://127.0.0.1:1"
+	t.Cleanup(func() { host = oldHost })
+
+	_, err := Post(context.Background(), "secret-access-token", "/xpay/query_order", map[string]any{"env": 0}, "")
+	if err == nil {
+		t.Fatal("expected transport error")
+	}
+	if strings.Contains(err.Error(), "secret-access-token") || strings.Contains(err.Error(), "pay_sig") {
+		t.Fatalf("credentials leaked in error: %v", err)
 	}
 }

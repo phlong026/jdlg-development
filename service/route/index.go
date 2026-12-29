@@ -144,6 +144,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 	var auditWriter *model.AuditWriter
 	// 虚拟支付补偿任务：随服务关闭先停，避免 tick 与 DB/Redis 关闭赛跑
 	var virtualPayCompensator *VirtualPayCompensator
+	stopWithdrawals := func() {}
 	stopPhase3 := func() {}
 	stopImports := func() {}
 	var closePublicReaders func()
@@ -415,6 +416,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterAIVideoStudioRoutes(miniprogramAI, aiVideoStudioStore, aiVideoStudioMediaStore, trackingService, userDBModel, polishService)
 		// 微信支付：JSAPI 预支付（需 token）、提现（需 token）、支付结果回调（v1 组下无需 token，含认证费回调）
 		RegisterWechatPayRoutes(miniprogramAI, v1, cfg, userOrderModel, stoneRecordModel, userModel, userDBModel, certificationApplicationModel, membershipPlanModel, userMembershipModel)
+		stopWithdrawals = newWithdrawalProcessor(cfg, certificationApplicationModel, userOrderModel, userModel, stoneRecordModel).start(reportContext)
 		// 虚拟支付：小程序端 prepare 下单（需 token），confirm/补偿/推送由后续阶段补齐
 		xpayMessageLogModel := model.NewXPayMessageLogModel(component.GetDB())
 		sessionKeyModel := model.NewSessionKeyRedisModel(component.GetRedis())
@@ -448,7 +450,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		// 微信消息推送统一入口（v1 组下无需 token；验签解密 + 幂等去重 + 业务分发）
 		RegisterWXMsgRoutes(v1, cfg, virtualPayDeps)
 		// 认证申请（个人设计师/企业）：提交时支付认证费，支付成功后工单进入管理员审核
-		RegisterCertificationRoutes(miniprogramAI, codeSessionModel, userDBModel, certificationApplicationModel, cfg, userOrderModel)
+		RegisterCertificationRoutes(miniprogramAI, cfg, virtualPayDeps)
 		// 用户数据接口（简化token认证，不需要签名参数）
 		RegisterUserDataRoutes(miniprogram, codeSessionModel, userModel, pricingModel, taskModel, videoTaskModel, stoneRecordModel, userOrderModel, inviteRelationModel, userDBModel, templateModel, userProfileModel, userInviteCodeModel, certificationApplicationModel, designerReviewModel, designerFollowModel, aiToolModel, cfg)
 		// 模板接口（公开接口，部分需要token验证）
@@ -525,6 +527,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterCustomerLeadManagementRoutes(managementAuth, customerServiceModel)
 		// 认证工单管理：列表、详情、审核（通过/拒绝），通过后更新用户 can_withdraw
 		RegisterCertificationManagementRoutes(managementAuth, certificationApplicationModel, userDBModel, userProfileModel)
+		registerCertificationWechatRefundLookup(managementAuth, cfg, userOrderModel, certificationApplicationModel)
 
 		// 小程序实用工具接口（公开接口）
 		RegisterUtilityToolRoutes(miniprogram, utilityToolModel)
@@ -537,6 +540,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		stopStudio()
 		stopImports()
 		stopPhase3()
+		stopWithdrawals()
 		virtualPayCompensator.Stop()
 		stopReports()
 		auditWriter.Stop()

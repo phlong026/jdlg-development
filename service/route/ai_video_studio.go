@@ -400,7 +400,7 @@ func RegisterAIVideoStudioRoutes(group *gin.RouterGroup, store *model.AIVideoStu
 	g.Use(func(c *gin.Context) {
 		userID := GetTokenUserID(c)
 		var approved int
-		err := store.DB.QueryRowContext(c.Request.Context(), `SELECT COUNT(*) FROM certification_applications WHERE user_id=? AND type='designer' AND status='approved' AND TRIM(identity_type)='设计师'`, userID).Scan(&approved)
+		err := store.DB.QueryRowContext(c.Request.Context(), "SELECT "+model.CertificationDesignerExists, userID).Scan(&approved)
 		if err != nil {
 			studioError(c, 503, "设计师认证状态暂时无法核验")
 			return

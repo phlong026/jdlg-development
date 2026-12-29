@@ -555,16 +555,6 @@ func (m *UserModel) GetUserBanStatus(userID int64) (banned bool, reason string, 
 	return status != "active", reason, nil
 }
 
-// UpdateCanWithdraw 更新用户是否可提现（认证通过后由管理后台调用）
-func (m *UserModel) UpdateCanWithdraw(userID int64, canWithdraw bool) error {
-	v := 0
-	if canWithdraw {
-		v = 1
-	}
-	_, err := m.DB.Exec("UPDATE users SET can_withdraw = ?, updated_at = NOW() WHERE id = ? AND COALESCE(can_withdraw, 0) <> ?", v, userID, v)
-	return err
-}
-
 // InitCanWithdrawColumn 为已有 users 表添加 can_withdraw 列（兼容老库）
 func (m *UserModel) InitCanWithdrawColumn() error {
 	var exists int

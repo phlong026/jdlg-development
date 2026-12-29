@@ -2,11 +2,14 @@ package route
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"service/config"
@@ -134,6 +137,116 @@ func checkDesignerPage(t *testing.T, body []byte, count, total int) {
 	}
 }
 
+// Exercise the real page size, filtered second page, maximum size and both
+// sparse and busy homepages. Verify complete response bytes outside timing.
+func TestDesignerPageMySQLBenchmark(t *testing.T) {
+	db, r := designerPageFixture(t)
+	for _, tc := range []struct {
+		path         string
+		count, total int
+	}{
+		{"?page_size=10", 10, 60},
+		{"?page_size=10&page=2&sort=popular&specialty=庭院", 10, 30},
+		{"?page_size=50&sort=latest", 50, 60},
+		{"/57/homepage", 8, 0},
+		{"/1/homepage", 128, 0},
+	} {
+		ref := designerRequest(t, r, tc.path)
+		checkDesignerPage(t, ref, tc.count, tc.total)
+		if !bytes.Equal(ref, designerRequest(t, r, tc.path)) {
+			t.Fatal("warmup drift")
+		}
+		n := templatePageSelects(t, db)
+		samples := make([]int64, 9)
+		for i := range samples {
+			start := time.Now()
+			body := designerRequest(t, r, tc.path)
+			samples[i] = time.Since(start).Microseconds()
+			if !bytes.Equal(body, ref) {
+				t.Fatal("response drift: " + tc.path)
+			}
+		}
+		reads := templatePageSelects(t, db) - n
+		slices.Sort(samples)
+		t.Logf("page=%s selects=%d/9 median_us=%d samples_us=%v bytes=%d sha256=%x", tc.path, reads, samples[4], samples, len(ref), sha256.Sum256(ref))
+	}
+}
+
+func TestDesignerPageMySQLQueryBound(t *testing.T) {
+	db, r := designerPageFixture(t)
+	for _, tc := range []struct {
+		path string
+		max  int
+	}{{"?page_size=10", 8}, {"?page_size=50", 8}, {"/1/homepage", 16}} {
+		n := templatePageSelects(t, db)
+		designerRequest(t, r, tc.path)
+		if count := templatePageSelects(t, db) - n; count < 1 || count > tc.max {
+			t.Errorf("%s: got %d SELECTs, want 1..%d", tc.path, count, tc.max)
+		}
+	}
+}
+
+func TestCertificationDirectoryHistoryMySQL(t *testing.T) {
+	db, r := designerPageFixture(t)
+	// Independent reference order without any certification bonus.
+	rows, err := db.Query(`SELECT u.id FROM users u LEFT JOIN templates t ON t.creator_user_id=u.id AND t.status='published'
+ WHERE u.id<=60 GROUP BY u.id ORDER BY COUNT(t.id)>0 DESC,COALESCE(SUM(t.like_count),0) DESC,MAX(t.created_at) DESC,u.id DESC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		expected = append(expected, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	for _, change := range []string{"aliyun_passed=0, refund_review=0", "aliyun_passed=1,refund_review=1"} {
+		res, err := db.Exec("UPDATE certification_applications SET " + change + " WHERE status='approved'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 20 {
+			t.Fatalf("history coverage %d %v", n, err)
+		}
+		var actual []int
+		for _, page := range []string{"1", "2"} {
+			before := templatePageSelects(t, db)
+			body := designerRequest(t, r, "?page_size=50&page="+page)
+			reads := templatePageSelects(t, db) - before
+			if reads < 1 || reads > 8 {
+				t.Errorf("unexpected read count %d", reads)
+			}
+			var response struct {
+				Data struct {
+					Total int
+					List  []struct {
+						ID     int    `json:"designer_user_id"`
+						Status string `json:"cert_status"`
+					}
+				}
+			}
+			if err := json.Unmarshal(body, &response); err != nil || response.Data.Total != 60 || bytes.Contains(body, []byte("never-public")) {
+				t.Fatal("unexpected directory scope")
+			}
+			for _, item := range response.Data.List {
+				if item.Status == "approved" {
+					t.Errorf("invalid public badge %d: %s", item.ID, change)
+				}
+				actual = append(actual, item.ID)
+			}
+		}
+		if len(actual) != 60 || !slices.Equal(actual, expected) {
+			t.Errorf("invalid certification ranking %s: %v != %v", change, actual, expected)
+		}
+	}
+}
+
 func TestDesignerCenterReadFailuresKeepSessionMySQL(t *testing.T) {
 	db, get := signedPageRequester(t)
 	const path = "/user/designer-center"
@@ -141,6 +254,7 @@ func TestDesignerCenterReadFailuresKeepSessionMySQL(t *testing.T) {
 	for _, tc := range []struct{ breakRead, restore string }{
 		{"UPDATE user_profiles SET has_password=2 WHERE user_id=3", "UPDATE user_profiles SET has_password=0 WHERE user_id=3"},
 		{"RENAME TABLE templates TO offline_templates", "RENAME TABLE offline_templates TO templates"},
+		{"RENAME TABLE certification_applications TO offline_applications", "RENAME TABLE offline_applications TO certification_applications"},
 	} {
 		if _, err := db.Exec(tc.breakRead); err != nil {
 			t.Fatal(err)
