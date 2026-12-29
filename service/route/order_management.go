@@ -228,7 +228,7 @@ func RegisterOrderManagementRoutes(r *gin.RouterGroup, userOrderModel *model.Use
 			}
 		}
 		// 资金视图（T3）：虚拟支付用户的"微信侧在账 / 本地可用 / 已消费"三数。
-		// 微信侧在账 = 本地镜像（Σ成功充值 − Σ已退款，见 WechatCoinMirrorByUsers）；
+		// 微信侧在账 = 本地镜像（仅累计仍为成功状态的代币充值单，见 WechatCoinMirrorByUsers）；
 		// consumed_net 为两账净差额，含邀请/签到/手工调整等非虚拟支付来源灵石的净影响，
 		// 前端口径说明必须注明。校准字段来自最近一次实测（可能无记录）。
 		fundView := gin.H{}

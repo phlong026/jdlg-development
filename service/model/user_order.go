@@ -968,13 +968,12 @@ func (m *UserOrderModel) LegacyDownloadEntitlementSnapshotReady() (bool, error) 
 	return ready == 1, nil
 }
 
-// WechatCoinMirrorByUsers 批量计算用户"微信侧代币在账"本地镜像。
-//
-// 口径：Σ(虚拟支付代币充值订单) − Σ(已退款)，只统计已结算状态：
-//   - success：已发货到账，微信侧代币已入账
-//   - refunded：退款已完成，微信侧代币已扣回
-//   - refunding（退款流转中）不计入：灵石已本地扣回但微信侧尚在退回途中，
-//     该窗口内镜像略高于微信真值，属可接受的分钟级误差（卡单由补偿任务收敛）
+// 退款在同一笔充值原单上改状态。只累计仍成功的原单，整笔退款净额为零。
+// 保留按用户分组的零值，只有退款记录的用户也能在批量核对中查到。
+const wechatCoinMirrorSum = "COALESCE(SUM(CASE WHEN status = 'success' THEN amount ELSE 0 END), 0)"
+
+// WechatCoinMirrorByUsers 批量计算微信侧代币在账的本地镜像。
+// 退款中、待核及失败订单均不计入。渠道实测以独立的余额回读为准。
 //
 // 消费类订单不参与：AI 消费只扣本地灵石，不动微信代币账本；
 // 道具模式（认证费/报告）走 goodsPrice 直接扣钱，同样不占代币账本。
@@ -990,7 +989,7 @@ func (m *UserOrderModel) WechatCoinMirrorByUsers(userIDs []int64) (map[int64]int
 	for _, id := range userIDs {
 		args = append(args, id)
 	}
-	query := `SELECT user_id, COALESCE(SUM(CASE WHEN status = 'success' THEN amount WHEN status = 'refunded' THEN -amount ELSE 0 END), 0)
+	query := `SELECT user_id, ` + wechatCoinMirrorSum + `
 	          FROM user_orders
 	          WHERE pay_channel = ? AND pay_mode = ? AND type = ? AND user_id IN (` + placeholders + `)
 	          GROUP BY user_id`
@@ -1024,7 +1023,7 @@ type OrderFundStats struct {
 	TodayRechargeFen    int64 `json:"today_recharge_fen"`
 	TodayRechargeCount  int64 `json:"today_recharge_count"`
 	TodayRechargeStones int64 `json:"today_recharge_stones"`
-	// 全站微信侧代币在账合计 = Σ成功充值 − Σ已退款（所有用户，本地镜像口径）
+	// 全站微信侧代币在账合计 = 所有用户仍处于成功状态的虚拟代币充值之和
 	WechatMirrorTotal int64 `json:"wechat_mirror_total"`
 	// 全站本地灵石余额合计（小程序用户）
 	LocalStonesTotal int64 `json:"local_stones_total"`
@@ -1046,7 +1045,7 @@ func (m *UserOrderModel) FundStatsForManagement() (*OrderFundStats, error) {
 		return nil, err
 	}
 	err = m.DB.QueryRow(`
-		SELECT COALESCE(SUM(CASE WHEN status = 'success' THEN amount WHEN status = 'refunded' THEN -amount ELSE 0 END), 0)
+		SELECT ` + wechatCoinMirrorSum + `
 		FROM user_orders
 		WHERE type = 'recharge' AND pay_channel = 'virtualpay' AND pay_mode = 'short_series_coin'
 	`).Scan(&stats.WechatMirrorTotal)

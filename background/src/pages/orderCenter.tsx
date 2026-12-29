@@ -894,7 +894,7 @@ const OrderCenter: React.FC = () => {
                     <div className="stat-item">
                         <details className="finance-help">
                             <summary className="stat-label">微信侧代币在账 · 口径说明</summary>
-                            <p>全站用户的微信虚拟支付代币余额合计 = 累计成功充值 − 已退款（本地镜像口径）</p>
+                            <p>全站用户的微信虚拟支付代币余额合计 = 累计成功充值 − 已退款（本地镜像口径）。整笔退款按原单净计 0，退款中暂不计入。</p>
                         </details>
                         <span className="stat-value">{formatNumber(fundStats?.wechat_mirror_total)}</span>
                         <span className="stat-sub">枚 · 资金押在微信账上</span>
@@ -1062,7 +1062,7 @@ const OrderCenter: React.FC = () => {
                                 <th>
                                     <details className="finance-help">
                                         <summary>微信侧在账</summary>
-                                        <p>该用户当前在微信虚拟支付账本中的代币余额（本地镜像 = 累计成功充值 − 已退款）</p>
+                                        <p>该用户当前在微信虚拟支付账本中的代币余额（本地镜像 = 累计成功充值 − 已退款）。整笔退款按原单净计 0，退款中暂不计入。</p>
                                     </details>
                                 </th>
                                 <th>状态</th>
@@ -1266,7 +1266,7 @@ const OrderCenter: React.FC = () => {
                                         </div>
                                         <details className="finance-help">
                                             <summary>口径说明</summary>
-                                            <p>微信侧在账 = 本地镜像（累计成功充值 − 已退款）；本地可用 = 用户当前灵石余额；已消费 = 两账净差额，含邀请/签到/手工调整等非虚拟支付来源灵石的净影响</p>
+                                            <p>微信侧在账 = 本地镜像（累计成功充值 − 已退款）；本地可用 = 用户当前灵石余额；已消费 = 两账净差额，含邀请/签到/手工调整等非虚拟支付来源灵石的净影响。整笔退款按原单净计 0，退款中暂不计入。</p>
                                         </details>
                                         <div className="fund-view-grid">
                                             <div className="fund-item">

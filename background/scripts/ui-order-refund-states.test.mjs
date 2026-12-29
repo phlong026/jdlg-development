@@ -391,6 +391,11 @@ test('financial explanations are native touch/keyboard disclosures with original
     // 只约束 finance-help 口径说明（必须默认收起）；fund-kpi-wrap 是整段 KPI 的折叠壳，桌面端常开
     const matches = nodes(page.tree, node => node.type === 'details' && String(node.props?.className || '').includes('finance-help') && textOf(node).includes(explanation));
     assert.ok(matches.length > 0, explanation);
+    if (explanation.includes('累计成功充值')) {
+      for (const match of matches) {
+        assert.ok(textOf(match).includes('整笔退款按原单净计 0，退款中暂不计入'), 'Each mirror disclosure must explain the two states');
+      }
+    }
     for (const disclosure of matches) {
       assert.equal(nodes(disclosure, node => node.type === 'summary').length, 1);
       assert.equal(disclosure.props.open, undefined, 'Native disclosure is initially collapsed');

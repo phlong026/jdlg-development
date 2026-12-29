@@ -8,7 +8,7 @@ import (
 // WechatCoinCalibration 微信侧代币余额的实测校准记录（D7 双账差额监控落地）。
 //
 // 背景：微信 /xpay/query_user_balance 需要用户级签名（session_key），无法随时查询
-// 任意用户，因此"微信侧在账"平时用本地镜像（Σ成功充值 − Σ已退款，见
+// 任意用户，因此"微信侧在账"平时用本地镜像（仅累计仍为成功状态的代币充值单，见
 // UserOrderModel.WechatCoinMirrorByUsers）展示；仅当用户近期发起过支付
 // （session_key 未过期）时才实测一次并落本表。
 //
