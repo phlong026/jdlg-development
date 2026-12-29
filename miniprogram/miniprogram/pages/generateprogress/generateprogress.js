@@ -14,6 +14,7 @@ function getTaskStatusPollDelay(attempt) {
     return 5000;
 }
 Page({
+    _missingTaskTimer: undefined,
     data: {
         navSafeTop: 0,
         navBarHeight: 96,
@@ -48,9 +49,7 @@ Page({
                 title: '任务编号缺失',
                 icon: 'none'
             });
-            setTimeout(() => {
-                this.onBack();
-            }, 800);
+            this.scheduleMissingTaskReturn();
             return;
         }
         const sourceQuery = source
@@ -66,9 +65,25 @@ Page({
             }
         });
     },
-    onUnload() {
+    scheduleMissingTaskReturn() {
+        if (this._missingTaskTimer !== undefined)
+            return;
+        this._missingTaskTimer = setTimeout(() => {
+            this._missingTaskTimer = undefined;
+            this.onBack();
+        }, 800);
+    },
+    onShow() {
+        if (!this.data.taskNo)
+            this.scheduleMissingTaskReturn();
+    },
+    onHide() {
+        if (this._missingTaskTimer !== undefined)
+            clearTimeout(this._missingTaskTimer);
+        this._missingTaskTimer = undefined;
         this.stopPolling();
     },
+    onUnload() { this.onHide(); },
     initNavLayout() {
         try {
             const systemInfo = (wx.getWindowInfo ? Object.assign({}, wx.getDeviceInfo && wx.getDeviceInfo(), wx.getWindowInfo(), wx.getAppBaseInfo && wx.getAppBaseInfo()) : wx.getSystemInfoSync());

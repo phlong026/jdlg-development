@@ -123,7 +123,7 @@
     <view class="result-section" wx:if="{{resultStatus || resultUrl}}">
       <text class="section-title">生成结果</text>
       <view wx:if="{{resultUrl}}" class="result-video-wrap">
-        <video class="result-video" src="{{resultUrl}}" controls show-center-play-btn />
+        <video id="aiVideoResult" class="result-video" src="{{resultUrl}}" controls show-center-play-btn />
         <view class="result-actions">
           <view class="result-btn" bindtap="onReset">再生成一个</view>
           <view class="result-btn secondary" bindtap="onOpenGenerateHistory">查看生成记录</view>

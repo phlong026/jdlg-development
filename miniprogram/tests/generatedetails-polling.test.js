@@ -13,7 +13,7 @@ const ok = (status, result = {}) => ({
 });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function harness(extension, context, useProfileGuard = false) {
+function harness(extension, context, useProfileGuard = false, realDownloadConfig = false) {
   context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const requests = [];
   let page;
@@ -65,12 +65,12 @@ function harness(extension, context, useProfileGuard = false) {
         loadTemplateTabConfig() {},
         prepareCurrentShareImage() {},
         prefetchResultShareImages() {},
-        loadEnterpriseWechatConfig() {},
+        ...(realDownloadConfig ? {} : { loadEnterpriseWechatConfig() {} }),
       };
     },
   });
   return {
-    page, requests,
+    page, requests, wx,
     open(options = { task_no: taskNo }) { page.onLoad(options); page.onShow(); page.onReady?.(); },
     sendInitialTask(data) { receiveTask(data); },
   };
@@ -233,3 +233,52 @@ test('only an image result can share the public drawing tool and the private tas
   const wxml = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/generatedetails/generatedetails.wxml'), 'utf8');
   assert.match(wxml, /open-type="{{trackedFriendReady \? 'share' : ''}}" bindtap="retryTrackedSharing" disabled="{{trackedFriendPending}}"/);
 });
+
+test('成果快滑只准备新选中的有效封面，忽略旧回写和重复通知', t => {
+  const {page} = harness('js', t);
+  page.data.taskData.resultImages = images;
+  page.data.currentResultImageIndex = 0;
+  const selected = [];
+  page.prepareCurrentShareImage = url => selected.push(url);
+  for (const [current,source] of [[1,'touch'], [1,'touch'], [0,''], [9,'touch']]) {
+    page.onResultSwiperChange({ detail: { current, source } });
+  }
+  assert.equal(page.data.currentResultImageIndex, 1);
+  assert.deepEqual(selected, [images[1]]);
+});
+
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: 下载复核迟到回包不能跨页或跨账号续传，返回后仅恢复当前一次轮询`, async context => {
+    const { page, wx } = harness(extension, context, false, true);
+    const configs = [], downloads = [];
+    wx.request = options => configs.push(options);
+    page.resumePendingEnterpriseWechatDownload = async () => { downloads.push(true); };
+    page.performAuthorizedImageDownload = async () => { downloads.push(true); };
+    const verified = { statusCode: 200, data: { code: 0, data: {
+      enterprise_wechat_verified: true, enterprise_wechat_contact: '测试'
+    } } };
+    page.data.pendingDownloadType = 'image';
+    page.data.showEnterpriseWechatModal = true;
+    page.startEnterpriseWechatAutoCheck();
+    page.onHide();
+    configs[0].success(verified);
+    await settle();
+    context.mock.timers.tick(5000);
+    assert.equal(configs.length, 1);
+    assert.equal(downloads.length, 0);
+    assert.equal(page.data.enterpriseWechatVerified, false);
+    page.onShow();
+    assert.equal(configs.length, 2);
+    configs[1].success(verified);
+    await settle();
+    assert.equal(downloads.length, 1);
+    context.mock.timers.tick(5000);
+    assert.equal(configs.length, 2);
+    const pending = page.onDownloadVerifiedImage(0);
+    wx.getStorageSync = () => 'new-account';
+    configs[2].success(verified);
+    await pending;
+    assert.equal(downloads.length, 1);
+    page.onUnload();
+  });
+}

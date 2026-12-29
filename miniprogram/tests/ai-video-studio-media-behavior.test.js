@@ -307,6 +307,14 @@ test('reference type menu keeps an in-flight new draft receipt while discarding 
   assert.equal(page.data.quoteReady, false);
   assert.equal(page.data.choosingMedia, true);
   menu.fail({ errMsg: 'showActionSheet:fail cancel' });
+  assert.equal(page.data.choosingMedia, false);
+  assert.ok(page._quoteTimer, 'cancelling should schedule a fresh quote');
+  // Leave the page before afterEach removes wx. Otherwise the unref'd
+  // auto-quote callback can run inside a later test on a slow machine.
+  page.onHide();
+  assert.equal(page._quoteTimer, null);
+  page.onUnload();
+  assert.equal(quotes, 0);
 });
 
 test('unloading the editor cancels an active media upload and ignores its late result', async () => {

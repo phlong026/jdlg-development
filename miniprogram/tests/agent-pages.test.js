@@ -83,7 +83,7 @@ function harness(kind, extension, overrides = {}, store) {
       if (name.endsWith('/note-time')) return { formatNoteTime: value => String(value || '') };
       if (name.endsWith('/agent-markdown')) {
         const md = require(path.join(root, 'utils/agent-markdown.js'));
-        return { ...md, renderMarkdown(value) { overrides.onMarkdown?.(value); return md.renderMarkdown(value); } };
+        return { ...md, markdownToPlain(value, ...args) { overrides.onPlain?.(value); return md.markdownToPlain(value, ...args); }, renderMarkdown(value) { overrides.onMarkdown?.(value); return md.renderMarkdown(value); } };
       }
       if (name.endsWith('/agent-detail-input')) return { createDetailInput(options) { calls.input = options; return { choose(kind) { calls.upload = kind; }, voice() { calls.voice = true; }, destroy() { calls.destroyed = true; } }; } };
       if (name === './design-view' || name === './reply-reader') return require(path.join(root, 'pages/agentdetail', name));
@@ -552,8 +552,22 @@ for (const extension of ['ts', 'js']) {
     append('不应遗留上一次的文字。\n\n');
     replace('');
     rendered = 0;
+    let converted = 0;
+    h.overrides.onPlain = value => { converted += value.length; };
     for (let i = 0; i < 40; i++) append('## 材料\n\n- ' + i + ' 号样品 **木材** 💡\n\n');
     assert.ok(rendered > 0 && rendered <= text.length * 2, 'closed Markdown blocks must not be parsed again on every delta');
+    assert.ok(converted > 0 && converted <= text.length * 2, 'closed copy text should only be converted once');
+    for (const chunks of [
+      ['   开始  \n\n', '\r\n\n1. \n\n  结尾  ', '\n\n', '    续页'],
+      ['材料 **跨\n\n', '段** 后续\n\n', '  清单'],
+      ['**粗体**\n\n', ' **\n\n', '另段**\n\n', '换页'],
+      ['* 列表\n\n', '[跨\n\n', '段](https://example.org)\n\n', '\n\n下一段'],
+      ['前文\n\n', '`跨\n\n', '段`\n\n', '~~删除\n\n', '线~~\n\n'],
+      ['\n\n', '\n\n\n', '**   **\r\n\n', '\r\n\n真实文字𠮷'],
+    ]) {
+      replace('');
+      for (const delta of chunks) append(delta);
+    }
     replace('');
     append('  ```text\r\n未闭合\n\n- 保留格式\r');
     append('  ```\n\n');
@@ -2497,3 +2511,37 @@ for (const ext of ['ts','js']) {
     assert.equal(h.calls.create.length,0);
   });
 }
+
+test('completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml';
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file);
+  for (const workflow of ['floorplan_color', 'design_document']) {
+    const h = harness('agentdetail', 'js');
+    const s = wholeDesign();
+    s.status = 'completed';
+    s.intent = intent({domain: 'architecture', workflow, expected_output: 'pdf'});
+    const items = s.design_progress.items.filter(i => i.status === 'completed' && (workflow === 'design_document' || i.kind === 'color_plan'));
+    s.design_progress = { items, total: items.length, completed: items.length };
+    s.documents = [{ document_no: id('doc', 5), title: '本次交付文件', current_run: true },
+      { document_no: id('doc', 1), title: '过往版本' }];
+    const visible = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
+    await ready(h, s);
+    const text = visible();
+    // The current client keeps earlier versions below the drawing instead of
+    // hiding them in a drawer. Open the historical document by its own ID.
+    assert.ok(text.includes('本次交付文件') && text.includes('过往版本') && text.includes('design-hero'));
+    assert.ok(text.indexOf('本次交付文件') < text.indexOf('design-hero'));
+    assert.ok(text.indexOf('过往版本') > text.indexOf('design-hero'));
+    h.page.openDocument({currentTarget:{dataset:{id:s.documents[1].document_no}}});
+    assert.deepEqual(h.calls.documents.map(doc => doc.document_no), [s.documents[1].document_no]);
+    h.page.openDesignList();
+    assert.equal(h.page.data.designListOpen, true);
+    h.page.chooseDesignItem({currentTarget:{dataset:{id:items[0].id}}});
+    assert.equal(h.page.data.designView.feature.id, items[0].id);
+    assert.ok(visible().indexOf('本次交付文件') < visible().indexOf('design-hero'));
+    h.deliver({ ...s, documents: s.documents.slice(1) });
+    assert.ok(visible().indexOf('过往版本') > visible().indexOf('design-hero'));
+  }
+});

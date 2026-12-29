@@ -331,6 +331,8 @@ Page({
   resultRevealTimer: null as any,
 
   enterpriseWechatAutoCheckTimer: null as any,
+  downloadCheckCycle: 0,
+  downloadCheckPaused: false,
 
   enterpriseWechatAutoResumeInProgress: false,
 
@@ -678,6 +680,7 @@ Page({
       this.consultationAccount.leave();
       return;
     }
+    this.downloadCheckPaused = false;
     this.syncContentSaveAccount();
     const taskNo = String(this.data.taskData?.task_no || '').trim();
     const taskStatus = String(this.data.taskData?.status || '');
@@ -955,7 +958,7 @@ Page({
     this.persistCurrentProgressState();
     this.stopPolling();
     this.stopVisualProgress();
-    this.stopEnterpriseWechatAutoCheck();
+    this.stopEnterpriseWechatAutoCheck(true);
   },
 
   onUnload() {
@@ -965,7 +968,7 @@ Page({
     this.persistCurrentProgressState();
     this.stopPolling();
     this.stopVisualProgress();
-    this.stopEnterpriseWechatAutoCheck();
+    this.stopEnterpriseWechatAutoCheck(true);
     if (this.resultRevealTimer) {
       clearTimeout(this.resultRevealTimer);
       this.resultRevealTimer = null;
@@ -1150,7 +1153,9 @@ Page({
   },
 
   onResultSwiperChange(e: any) {
-    const current = Number(e.detail.current || 0);
+    const current = Number(e.detail.current);
+    if (e.detail.source === '' || !Number.isInteger(current) ||
+        !this.data.taskData.resultImages?.[current] || current === this.data.currentResultImageIndex) return;
     this.setData({
       currentResultImageIndex: current,
       currentResultImageInfo: this.getSafeImageInfo(this.data.resultImageInfos, current),
@@ -1440,8 +1445,15 @@ Page({
     });
   },
 
+  captureDownloadCheck() {
+    const cycle = this.downloadCheckCycle;
+    const token = wx.getStorageSync('token');
+    return () => !this.downloadCheckPaused && cycle === this.downloadCheckCycle
+      && !!token && token === wx.getStorageSync('token') && this.consultationAccount?.current() !== false;
+  },
+
   startEnterpriseWechatAutoCheck() {
-    if (!this.data.showEnterpriseWechatModal || !this.data.pendingDownloadType) {
+    if (this.downloadCheckPaused || !this.data.showEnterpriseWechatModal || !this.data.pendingDownloadType) {
       return;
     }
     if (this.enterpriseWechatAutoCheckTimer) {
@@ -1450,21 +1462,27 @@ Page({
       }
       return;
     }
+    const current = this.captureDownloadCheck();
     const tick = async () => {
+      if (!current()) { this.stopEnterpriseWechatAutoCheck(); return; }
       await this.loadEnterpriseWechatConfig(true);
+      if (!current() || !this.data.showEnterpriseWechatModal || !this.enterpriseWechatAutoCheckTimer) return;
       if (this.hasEnterpriseWechatDownloadAccess()) {
         this.stopEnterpriseWechatAutoCheck();
         await this.resumePendingEnterpriseWechatDownload();
       }
     };
     this.setData({ enterpriseWechatAutoChecking: true });
+    this.enterpriseWechatAutoCheckTimer = setInterval(() => { void tick(); }, 2500);
     void tick();
-    this.enterpriseWechatAutoCheckTimer = setInterval(() => {
-      void tick();
-    }, 2500);
   },
 
-  stopEnterpriseWechatAutoCheck() {
+  stopEnterpriseWechatAutoCheck(leaving = false) {
+    if (leaving) {
+      this.downloadCheckPaused = true;
+      this.downloadCheckCycle++;
+      if (this.data.enterpriseWechatConfigLoading) this.setData({ enterpriseWechatConfigLoading: false });
+    }
     if (this.enterpriseWechatAutoCheckTimer) {
       clearInterval(this.enterpriseWechatAutoCheckTimer);
       this.enterpriseWechatAutoCheckTimer = null;
@@ -1510,6 +1528,7 @@ Page({
       return;
     }
 
+    const current = this.captureDownloadCheck();
     this.setData({ enterpriseWechatConfigLoading: true });
 
     try {
@@ -1536,12 +1555,14 @@ Page({
         });
       });
 
+      if (!current()) return;
       this.applyEnterpriseWechatConfig(res);
       this.setData({
         enterpriseWechatConfigLoaded: true,
         enterpriseWechatConfigLoading: false,
       });
     } catch (error) {
+      if (!current()) return;
       console.error('加载企业微信二维码配置失败:', error);
       this.setData({
         enterpriseWechatConfigLoaded: true,
@@ -1559,7 +1580,9 @@ Page({
 
   async openEnterpriseWechatModal() {
     this.setData({ showEnterpriseWechatModal: true });
+    const current = this.captureDownloadCheck();
     await this.loadEnterpriseWechatConfig();
+    if (!current()) return;
     if (!this.hasEnterpriseWechatDownloadAccess()) {
       this.startEnterpriseWechatAutoCheck();
     }
@@ -1583,7 +1606,9 @@ Page({
   },
 
   async refreshEnterpriseWechatVerification() {
+    const current = this.captureDownloadCheck();
     await this.loadEnterpriseWechatConfig(true);
+    if (!current()) return;
     if (this.hasEnterpriseWechatDownloadAccess()) {
       wx.showToast({ title: '验证已完成，正在继续下载', icon: 'success' });
       await this.resumePendingEnterpriseWechatDownload();
@@ -1597,7 +1622,9 @@ Page({
     if (!this.data.pendingDownloadType) {
       return;
     }
+    const current = this.captureDownloadCheck();
     await this.loadEnterpriseWechatConfig(true);
+    if (!current()) return;
     if (!this.hasEnterpriseWechatDownloadAccess()) {
       this.setData({ showEnterpriseWechatModal: true });
       this.startEnterpriseWechatAutoCheck();
@@ -1815,7 +1842,9 @@ Page({
       ? imageIndex
       : Number(this.data.downloadTargetImageIndex || 0);
     this.queuePendingEnterpriseWechatDownload('image', targetIndex);
+    const current = this.captureDownloadCheck();
     await this.loadEnterpriseWechatConfig(true);
+    if (!current()) return;
     if (!this.hasEnterpriseWechatDownloadAccess()) {
       this.setData({ showEnterpriseWechatModal: true });
       this.startEnterpriseWechatAutoCheck();
@@ -1956,7 +1985,9 @@ Page({
       return;
     }
     this.queuePendingEnterpriseWechatDownload('video');
+    const current = this.captureDownloadCheck();
     this.loadEnterpriseWechatConfig(true).then(() => {
+      if (!current()) return;
       if (!this.hasEnterpriseWechatDownloadAccess()) {
         this.setData({ showEnterpriseWechatModal: true });
         this.startEnterpriseWechatAutoCheck();
