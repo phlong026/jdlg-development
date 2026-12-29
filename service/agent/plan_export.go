@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -139,4 +140,20 @@ func exportedPlan(ctx context.Context, assets InternalAssetStore, owner, convers
 		return nil, ErrUnavailable
 	}
 	return corrected, nil
+}
+
+// A published correction must still match the frozen source after the task
+// moves on. Archive only its independent source digest, never the page handle.
+func (g designGoal) archivedReceipt() ([]byte, error) {
+	live := g.PageAssets
+	g.PageAssets = nil
+	if e := g.ExportedPlans; e != nil && g.Document != "" && e.Document == g.Document {
+		g.PageAssets = make(map[string]model.AgentInternalObject, len(e.Pages))
+		for id := range e.Pages {
+			if ref, ok := live[id]; ok {
+				g.PageAssets[id] = model.AgentInternalObject{SHA256: ref.SHA256}
+			}
+		}
+	}
+	return json.Marshal(g)
 }

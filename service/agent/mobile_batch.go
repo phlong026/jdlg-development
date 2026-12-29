@@ -13,11 +13,17 @@ import (
 const mobileBatchPrefix = "按计划出图 "
 
 func batchCommand(prompt string) bool {
-	return strings.HasPrefix(prompt, mobileBatchPrefix) || strings.HasPrefix(prompt, fullBatchPrefix)
+	return strings.HasPrefix(prompt, spatialPrefix) || strings.HasPrefix(prompt, mobileBatchPrefix) || strings.HasPrefix(prompt, fullBatchPrefix)
 }
 
 // Model context needs the confirmed order, not the UI revision.
 func modelBatchText(text string) string {
+	if token, n, _ := parseSpatial(text); token != "" {
+		if n == 0 {
+			return "核对空间效果图与原始户型，仅检查。"
+		}
+		return "核对空间效果图与原始户型，按已确认的上限修正并复核后重新出册。"
+	}
 	if token, _, _ := parseFullBatch(text); token != "" {
 		return "按已确认清单依次出图。每次只执行服务端分配的本批交付项，全部完成后按确认的目标交付。"
 	}
@@ -144,6 +150,13 @@ func (g *designGoal) prepareMobileBatch(prompt string, previous, run int64, raw 
 // Billing reads the run's count as an image ceiling. The goal keeps the
 // original document count. An approved subset cannot raise an image limit.
 func (g *designGoal) freezeBatchCount(plan *model.AgentIntentPlan) {
+	if g.Spatial != nil {
+		plan.ExpectedCount = nil
+		if n := int64(g.Spatial.Limit - g.Spatial.Attempts); n > 0 {
+			plan.ExpectedCount = &n
+		}
+		return
+	}
 	n := int64(len(g.BatchTargets))
 	if n == 0 {
 		if g.FullBatch != nil { // section-only continuation

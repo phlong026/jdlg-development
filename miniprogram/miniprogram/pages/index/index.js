@@ -338,6 +338,7 @@ Page({
     onAssistantVoiceCancel() { this._agentHome?.cancelVoice(); },
     onAssistantVoiceSettings() { this._agentHome?.openVoiceSettings(); },
     onAssistantAttach() { return this._agentHome?.chooseAttachments(); },
+    onAssistantLeaveProject() { return this._agentHome?.leaveProject(); },
     appendAssistantAttachments(files, fallbackKind = 'file') {
         return this._agentHome?.appendFiles(files, fallbackKind);
     },

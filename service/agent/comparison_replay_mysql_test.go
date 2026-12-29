@@ -16,6 +16,28 @@ import (
 	"service/model"
 )
 
+// Keep private inputs outside the repository. The two workflows have
+// different provider pixels even when they reference the same floor.
+func comparisonArchive(t *testing.T, path string) func(string, string) []byte {
+	t.Helper()
+	if !filepath.IsAbs(path) {
+		t.Fatal("absolute comparison archive path required")
+	}
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { z.Close() })
+	return func(id, label string) []byte {
+		t.Helper()
+		data, err := fs.ReadFile(&z.Reader, fmt.Sprintf("工作流一-逐层对照/%s-%s.png", id, label))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+}
+
 // Opt in with an external input.pdf directory and the original delivery ZIP.
 // Floor labels are replayed. Selection, assembly, rendering and preflight are real.
 // This test uses neither a database nor a live model, storage or drawing provider.
@@ -39,22 +61,14 @@ func TestComparisonReplayFourFloors(t *testing.T) {
 	if _, err := split.PageSizes(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
-	z, err := zip.OpenReader(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer z.Close()
-	var original *zip.ReadCloser
+	approved := comparisonArchive(t, archive)
+	var original func(string, string) []byte
 	if os.Getenv("JDLG_GEOMETRY_REPLAY") == "1" {
 		base := os.Getenv("JDLG_GEOMETRY_ORIGINAL_ZIP")
-		if !filepath.IsAbs(base) || base == archive {
+		if base == archive {
 			t.Fatal("original provider archive required")
 		}
-		original, err = zip.OpenReader(base)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer original.Close()
+		original = comparisonArchive(t, base)
 	}
 
 	plan, request := floorPDFRequest(t)
@@ -85,18 +99,11 @@ func TestComparisonReplayFourFloors(t *testing.T) {
 			t.Fatalf("wrong source for floor %d", i+1)
 		}
 		item.ArtifactID = fmt.Sprintf("art_%032x", page)
-		name := fmt.Sprintf("工作流一-逐层对照/%s-%s.png", item.ID, item.Label)
-		images.data[item.ArtifactID], err = fs.ReadFile(&z.Reader, name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		data := approved(item.ID, item.Label)
 		if original != nil {
-			old, e := fs.ReadFile(&original.Reader, name)
-			if e != nil {
-				t.Fatal(e)
-			}
-			images.data[item.ArtifactID] = replayLockedPlan(t, split.render[page], old, images.data[item.ArtifactID])
+			data = replayLockedPlan(t, split.render[page], original(item.ID, item.Label), data)
 		}
+		images.data[item.ArtifactID] = data
 	}
 	g.Items = items
 	python, err := exec.LookPath("python3")

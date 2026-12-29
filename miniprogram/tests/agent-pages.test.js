@@ -38,6 +38,8 @@ function harness(kind, extension, overrides = {}, store) {
     getConversation(no, query) { calls.conversation.push({ no, query: plain(query) }); return overrides.getConversation ? overrides.getConversation(no, query) : Promise.resolve({ runs: [], messages: [], next_cursor: '', has_more: false }); },
     listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
     createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
+    searchTemplates: overrides.searchTemplates, listPreferences: overrides.listPreferences,
+    savePersonalPreference: overrides.savePersonalPreference, deletePersonalPreference: overrides.deletePersonalPreference,
     getNotificationSettings: overrides.getNotificationSettings,
     subscribeRun: overrides.subscribeRun,
     previewMaterials: (...args) => overrides.previewMaterials(...args),
@@ -61,6 +63,7 @@ function harness(kind, extension, overrides = {}, store) {
   vm.runInNewContext(source, { countBytes: overrides.countBytes, wx, console, setTimeout, clearTimeout, Page: value => { definition = value; },
     getCurrentPages: () => overrides.pages || [],
     require(name) {
+      if (name.endsWith('/agent-references')) return require(path.join(root, 'utils/agent-references.js'));
       if (name.endsWith('/agent-api')) return api;
       if (name.endsWith('/agent-material-version-panel')) {
         const panel = { exports: {} };
@@ -102,7 +105,7 @@ test('detail markup keeps intent as plain text and allows clarification in the e
   const source = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
   assert.match(source, /<text wx:if="\{\{intentSummary\}\}" class="hint">\{\{intentSummary\}\}<\/text>/);
   assert.match(source, /placeholder="给甲第AI助手发消息"/);
-  assert.match(source, /title="甲第AI助手"/);
+  assert.match(source, /slot="center"[^>]*bindtap="openRunHistory">甲第AI助手/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.json'))).navigationBarTitleText, '甲第AI助手');
   assert.doesNotMatch(source, /甲地AI|日常模式|建筑模式/);
   assert.match(source, /打开 PDF 文件/);
@@ -1972,11 +1975,11 @@ test('approved mobile design prioritizes the feature image and keeps reminder ac
   h.page.closeMore();
   h.deliver(snapshot(5, { intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer'),
     attachments: [], artifacts: [], assistant_message: { content_text: '周日下午 2 点\n新城咖啡馆' } }));
-  for (const label of ['meeting-clock', 'meeting-pin', 'mic-head', 'wave', '新城咖啡馆']) assert.ok(screen().includes(label), label);
+  for (const label of ['meeting-clock', 'meeting-pin', 'mic-head', '新城咖啡馆']) assert.ok(screen().includes(label), label);
   assert.doesNotMatch(screen(), /建筑设计方案册|工作流|整套出图|stop-square/);
 });
 
-test('completed architectural PDFs are visible above large renderings and older versions stay below', { skip: !fs.existsSync(wcc) }, async () => {
+test('completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible', { skip: !fs.existsSync(wcc) }, async () => {
   const file = './pages/agentdetail/agentdetail.wxml';
   const context = vm.createContext({ window: {}, console });
   vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
@@ -1993,10 +1996,14 @@ test('completed architectural PDFs are visible above large renderings and older 
     const visible = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
     await ready(h, s);
     const text = visible();
-    assert.ok(text.includes('本次交付文件') && text.includes('design-hero'));
-    assert.ok(text.indexOf('本次交付文件') < text.indexOf('design-hero'), 'current PDF was below the image');
-    assert.ok(text.lastIndexOf('本次交付文件') < text.indexOf('design-hero'), 'duplicated PDF');
-    assert.ok(text.indexOf('过往版本') > text.indexOf('design-hero'), 'previous file presented as current');
+    assert.ok(text.includes('本次交付文件') && text.includes('文档记录'));
+    assert.doesNotMatch(text, /过往版本|design-hero/, 'only the new PDF is featured by default');
+    h.page.openVersions();
+    assert.match(visible(), /过往版本/);
+    h.page.closeVersions();
+    h.page.openDesignList();
+    h.page.chooseDesignItem({currentTarget:{dataset:{id:items[0].id}}});
+    assert.ok(visible().indexOf('本次交付文件') < visible().indexOf('design-hero'));
     h.deliver({ ...s, documents: s.documents.slice(1) });
     assert.ok(visible().indexOf('过往版本') > visible().indexOf('design-hero'));
   }
@@ -2512,36 +2519,417 @@ for (const ext of ['ts','js']) {
   });
 }
 
-test('completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible', { skip: !fs.existsSync(wcc) }, async () => {
-  const file = './pages/agentdetail/agentdetail.wxml';
-  const context = vm.createContext({ window: {}, console });
-  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
-  const render = context.$gwx(file);
-  for (const workflow of ['floorplan_color', 'design_document']) {
-    const h = harness('agentdetail', 'js');
-    const s = wholeDesign();
-    s.status = 'completed';
-    s.intent = intent({domain: 'architecture', workflow, expected_output: 'pdf'});
-    const items = s.design_progress.items.filter(i => i.status === 'completed' && (workflow === 'design_document' || i.kind === 'color_plan'));
-    s.design_progress = { items, total: items.length, completed: items.length };
-    s.documents = [{ document_no: id('doc', 5), title: '本次交付文件', current_run: true },
-      { document_no: id('doc', 1), title: '过往版本' }];
-    const visible = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
-    await ready(h, s);
-    const text = visible();
-    // The current client keeps earlier versions below the drawing instead of
-    // hiding them in a drawer. Open the historical document by its own ID.
-    assert.ok(text.includes('本次交付文件') && text.includes('过往版本') && text.includes('design-hero'));
-    assert.ok(text.indexOf('本次交付文件') < text.indexOf('design-hero'));
-    assert.ok(text.indexOf('过往版本') > text.indexOf('design-hero'));
-    h.page.openDocument({currentTarget:{dataset:{id:s.documents[1].document_no}}});
-    assert.deepEqual(h.calls.documents.map(doc => doc.document_no), [s.documents[1].document_no]);
-    h.page.openDesignList();
-    assert.equal(h.page.data.designListOpen, true);
-    h.page.chooseDesignItem({currentTarget:{dataset:{id:items[0].id}}});
-    assert.equal(h.page.data.designView.feature.id, items[0].id);
-    assert.ok(visible().indexOf('本次交付文件') < visible().indexOf('design-hero'));
-    h.deliver({ ...s, documents: s.documents.slice(1) });
-    assert.ok(visible().indexOf('过往版本') > visible().indexOf('design-hero'));
-  }
+function reviewedBook(patch = {}) {
+  const q = wholeDesign();
+  q.status = 'completed';
+  q.documents = [{ document_no: id('doc', 1), version_no: 1, title: '住宅方案', current_run: true }];
+  const p = q.design_progress;
+  p.items = p.items.slice(0, 6);
+  p.items[5] = { ...p.items[5], status: 'completed', artifact: snapshot(6).artifacts[0] };
+  p.completed = p.total = 6;
+  p.pdf_state = 'generated';
+  p.spatial_review = { status: 'ready', total: 2, checked: 0, attempts: 0, repaired: 0, issues: [],
+    review_token: 'e'.repeat(32), repair_count: 2, unit_stones: 20, max_stones: 40, ...patch };
+  return q;
+}
+const chooseLimit = (page, count) => page.selectRepairLimit({ currentTarget: { dataset: { count } } });
+
+for (const extension of ['ts', 'js']) {
+  test(extension + ': space review bounds automatic redraw, reconfirms the live offer and never displays its token', async () => {
+    const h = harness('agentdetail', extension), modals = [], p = h.page;
+    h.wx.showModal = modal => modals.push(modal);
+    await ready(h, reviewedBook());
+    assert.equal(p.data.spatialReview.canStart, true);
+    assert.equal(p.data.repairLimit, 0);
+    assert.ok(!JSON.stringify(p.data).includes('e'.repeat(32)));
+    p.openSpatialReview();
+    chooseLimit(p, 3); assert.equal(p.data.repairLimit, 0);
+    chooseLimit(p, 1); p.confirmSpatialReview(); p.confirmSpatialReview();
+    assert.equal(modals.length, 1);
+    assert.match(modals[0].content, /1 张.*20 灵石/);
+    assert.match(modals[0].content, /模型用量另计/);
+    assert.equal(h.calls.create.length, 0);
+    h.deliver(reviewedBook({ review_token: 'c'.repeat(32) }));
+    modals[0].success({ confirm: true });
+    assert.equal(h.calls.create.length, 0);
+    assert.equal(p.data.repairLimit, 0);
+    p.openSpatialReview(); chooseLimit(p, 2); p.confirmSpatialReview();
+    modals[1].success({ confirm: true }); modals[1].success({ confirm: true }); await tick();
+    assert.equal(h.calls.create.length, 1);
+    assert.equal(h.calls.create[0].prompt, '空间核验 ' + 'c'.repeat(32) + ' 2 40');
+    assert.deepEqual(h.calls.create[0].attachment_ids, []);
+    const cmd = h.calls.create[0].prompt;
+    h.deliver({ ...reviewedBook({ status: 'checking', checked: 1 }), task_no: run(9), status: 'executing_tool',
+      title: cmd.slice(0, 21), user_message: { content_text: cmd } });
+    assert.doesNotMatch(p.data.title + p.data.userPrompt, /ccccccc/);
+    const summary = require(path.join(root, 'utils/agent-task-state.js')).taskSummary({ ...row(3), title: cmd.slice(0, 20) });
+    assert.doesNotMatch(summary.title, /ccccccc/);
+  });
+
+  test(extension + ': resuming spatial checks can publish existing revisions without authorizing another drawing', async () => {
+    const h = harness('agentdetail', extension), p = h.page, modals = [];
+    h.wx.showModal = modal => modals.push(modal);
+    await ready(h, reviewedBook());
+    for (const status of ['ready', 'needs_review']) {
+      h.deliver(reviewedBook({ status }));
+      p.openSpatialReview(); p.confirmSpatialReview();
+      const check = modals.pop();
+      assert.equal(check.confirmText, '仅检查');
+      assert.match(check.content, /不重绘，不更改现有方案册/);
+      check.success({ confirm: false });
+    }
+    const stopped = reviewedBook({ status: 'stopped', checked: 2, repaired: 1, repair_count: 0, unit_stones: 0, max_stones: 0 });
+    stopped.status = 'failed';
+    h.deliver(reviewedBook({ repair_count: 0, unit_stones: 0, max_stones: 0 }));
+    p.openSpatialReview(); p.confirmSpatialReview();
+    const stale = modals.pop();
+    h.deliver(stopped);
+    stale.success({ confirm: true }); await tick();
+    assert.equal(h.calls.create.length, 0, 'a check-only confirmation cannot be reused to resume publication');
+    p.openSpatialReview(); p.confirmSpatialReview();
+    const resume = modals.pop();
+    assert.match(resume.title, /恢复复核/);
+    assert.equal(resume.confirmText, '恢复复核');
+    assert.match(resume.content, /不重绘.*可能.*通过.*修订.*新版.*旧版.*模型用量另计/);
+    assert.doesNotMatch(resume.content, /仅检查|不更改现有方案册/);
+    assert.equal(h.calls.create.length, 0);
+    resume.success({ confirm: true }); await tick();
+    assert.equal(h.calls.create[0].prompt, '空间核验 ' + 'e'.repeat(32) + ' 0 0');
+  });
+
+  test(extension + ': check only never grants drawing, preserves the original request when the receipt is lost', async () => {
+    const h = harness('agentdetail', extension, { createRun: () => Promise.reject({ outcome: 'unknown' }) }), p = h.page;
+    h.wx.showModal = modal => { assert.match(modal.content, /不重绘/); modal.success({ confirm: true }); };
+    await ready(h, reviewedBook());
+    p.openSpatialReview(); p.confirmSpatialReview(); await tick();
+    assert.equal(h.calls.create[0].prompt, '空间核验 ' + 'e'.repeat(32) + ' 0 0');
+    const next = harness('agentdetail', extension, {}, h.storage);
+    await ready(next, reviewedBook());
+    assert.equal(next.page.data.pendingSubmission, true);
+    assert.doesNotMatch(next.page.data.draft, /eeeeee/);
+    await next.page.submit();
+    assert.deepEqual(next.calls.create[0], h.calls.create[0]);
+  });
+
+  test(extension + ': malformed or stale review offers, unknown charges and typed authorization never start repairs', async () => {
+    const h = harness('agentdetail', extension), p = h.page;
+    h.wx.showModal = () => assert.fail('ineligible review must not ask for approval');
+    await ready(h, reviewedBook());
+    for (const item of [reviewedBook({ max_stones: 39 }), reviewedBook({ review_token: 'bad' }),
+      reviewedBook({ repair_count: 4, max_stones: 80 }), reviewedBook({ unit_stones: -1, max_stones: -2 }),
+      { ...reviewedBook(), documents: [] }, { ...reviewedBook(), usage: { unknown: true } }, wholeDesign(), snapshot()]) {
+      h.deliver(item);
+      assert.ok(!p.data.spatialReview?.canStart);
+      p.openSpatialReview(); p.confirmSpatialReview();
+    }
+    p.onDraftInput({ detail: { value: '空间核验 ' + 'e'.repeat(32) + ' 2 40' } }); await p.submit();
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(extension + ': issue review uses the matching drawing, preserves history and avoids PDF prompts during checks', async () => {
+    const h = harness('agentdetail', extension), q = reviewedBook({ status: 'needs_review', checked: 2,
+      issues: [{ target_id: 'D1P1R1', reason: '全层俯视，缺少房间视角', label: '内部标签', status: 'repair' },
+        { target_id: 'D1P99R3', reason: '其他项目', status: 'uncertain' }] });
+    q.documents[0].current_run = false;
+    await ready(h, q);
+    const p = h.page;
+    assert.equal(p.data.pdfNeedsCheck, false);
+    assert.equal(p.data.documents[0].featured, false);
+    assert.equal(p.data.spatialReview.issues.length, 1);
+    assert.equal(p.data.spatialReview.issues[0].label, '1层 · 接待区');
+    p.openSpatialReview(); p.chooseDesignItem({ currentTarget: { dataset: { id: 'D1P1R1' } } });
+    assert.equal(p.data.spatialOpen, false);
+    assert.equal(p.data.designView.feature.artifact.artifact_id, art(5));
+    h.deliver({ ...q, status: 'executing_tool', design_progress: { ...q.design_progress,
+      spatial_review: { ...q.design_progress.spatial_review, status: 'rechecking' } } });
+    assert.equal(p.data.spatialReview.canStart, false);
+    assert.equal(p.applyEvent({event: 'step.updated', data: { step: 'review_space_2', status: 'running' }}), 'snapshot');
+    h.deliver(snapshot(5, {intent:intent({domain:'general', workflow:'general', expected_output:'text'}, 'answer')}));
+    assert.equal(p.data.spatialReview, null);
+  });
+}
+
+test('native space review has distinct limits, checks, historical and republished files', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml', context = vm.createContext({window:{}, console});
+  vm.runInContext(require('node:child_process').execFileSync(wcc,[file],{cwd:root, encoding:'utf8', timeout:10000}), context);
+  const render=context.$gwx(file), h=harness('agentdetail','js');
+  const screen=()=>JSON.stringify(render({...h.page.data,__profileAccessMounted:true}));
+  await ready(h, reviewedBook());
+  assert.match(screen(), /空间一致性/);
+  h.page.openSpatialReview(); assert.match(screen(),/仅检查/);
+  chooseLimit(h.page,2); assert.match(screen(),/40 灵石/);
+  const stopped = reviewedBook({status:'stopped',checked:2,repair_count:0,unit_stones:0,max_stones:0});
+  stopped.status = 'failed';
+  h.deliver(stopped); h.page.openSpatialReview();
+  assert.match(screen(),/恢复复核/);
+  assert.match(screen(),/不重绘.*可能.*通过.*修订.*新版.*旧版/);
+  assert.doesNotMatch(screen(),/仅检查|不更改现有方案册/);
+  const q=reviewedBook({status:'rechecking',repaired:1,attempts:1,checked:2});
+  q.status='executing_tool';q.documents[0].current_run=false;h.deliver(q);
+  assert.match(screen(),/复核/);assert.doesNotMatch(screen(),/编排 PDF/);
+  q.status='completed';q.design_progress.spatial_review.status='completed';
+  q.documents.unshift({document_no:id('doc',2),version_no:2,current_run:true,title:'新版住宅方案'});
+  h.deliver(q);
+  assert.match(screen(),/新版住宅方案/);assert.match(screen(),/历史版本/);
+});
+
+const refEvent = (key, value) => ({currentTarget:{dataset:{[key]:value}}});
+const refInput = value => ({detail:{value}});
+for (const ext of ['ts','js']) {
+  test(ext + ': selected notes and templates cap at eight, web query is separate, pending replay retains exact body and one-shot selections expire', async () => {
+    const options = {
+      getProjectContext:async()=>({project_id:'project_42',project:{name:'北苑'}, notes:[{note_id:'note_1234',title:'材料标准'},{note_id:'../x',title:'脏数据'}]}),
+      searchTemplates:async keyword=>{assert.equal(keyword,'新中式');return {list:Array.from({length:8},(_,i)=>({id:i+1,name:'模板'+i}))};},
+      createRun:async()=>{throw {outcome:'unknown'};},
+    };
+    const h = harness('agentdetail',ext,options), p = h.page;
+    await ready(h, reviewedBook());
+    p.openReferences();
+    assert.equal(p.data.projectNotes.length,1);
+    p.toggleReference(refEvent('key','project_note:note_1234'));
+    p.onTemplateInput(refInput('新中式')); await p.searchTemplates();
+    for (let i=1;i<=8;i++) p.toggleReference(refEvent('key','template:'+i));
+    assert.equal(p.data.referenceItems.length,8);assert.match(p.data.referenceHint,/8/);
+    h.wx.showModal = params=>{assert.doesNotMatch(JSON.stringify(params), /北苑|材料标准|私宅|pdf/i);params.success({confirm:true,content:'  施工工艺  '});};
+    p.editWebQuery(); p.closeReferences();
+    p.openSpatialReview();p.confirmSpatialReview();assert.equal(h.calls.create.length,0);
+    p.onDraftInput(refInput('给我一份用材建议')); await p.submit();
+    const body = h.calls.create[0];
+    assert.deepEqual(body.template_ids,[1,2,3,4,5,6,7]);assert.deepEqual(body.project_note_ids,['note_1234']);
+    assert.equal(body.web_query,'施工工艺');assert.equal(body.prompt,'给我一份用材建议');
+    const next=harness('agentdetail',ext,{},h.storage);await ready(next, reviewedBook());
+    assert.equal(next.page.data.pendingSubmission,true);await next.page.submit();
+    assert.deepEqual(next.calls.create[0],body);
+    assert.equal(next.page.data.referenceItems.length,0);assert.equal(next.page.data.webQuery,'');
+  });
+
+  test(ext + ': a source card opens only the bound project, exact public template, current attachment or a copyable web reference', async () => {
+    const h=harness('agentdetail',ext,{getProjectContext:async()=>({project_id:'project_42',notes:[{note_id:'note_1234',title:'材料标准'}]})}), p=h.page;
+    const notes='/pages/projectnotes/projectnotes?project_id=project_42&note_id=note_1234', template='/pages/templatesquaredetails/templatesquaredetails?id=3';
+    const sources=[
+      {kind:'project_note',id:'note_1234',title:'材料标准',mini_program_path:notes}, {kind:'template',id:'3',title:'模板',mini_program_path:template},
+      {kind:'attachment',id:att(1),title:'我的附件'}, {kind:'web',title:'材料指南',url:'https://www.public.example/doc',checked_at:'2026-12-19T03:04:05Z'},
+      {kind:'web',title:'无效',url:'javascript:open()'},{kind:'template',id:'3',title:'意外跳转',mini_program_path:'/pages/index/index'},
+      {kind:'project_note',id:'note_1234',title:'越权',mini_program_path:notes.replace('42','43')},
+    ];
+    await ready(h,snapshot(1,{sources,web_status:'ok'}));
+    for(let i=0;i<sources.length;i++) p.openReferenceSource(refEvent('index',i));
+    assert.deepEqual(h.calls.navigation.map(v=>v.url),[notes,template]);assert.equal(h.calls.previews.length,1);
+    assert.deepEqual(h.calls.clipboard,['https://www.public.example/doc']);
+    assert.ok(p.data.referenceSources.some(v=>/2026-12-19/.test(v.detail)));
+    h.deliver(snapshot(1,{web_status:'unavailable'}));assert.match(p.data.webNotice,/暂不可用/);
+    h.deliver(snapshot(1,{web_status:'empty'}));assert.match(p.data.webNotice,/没有|未找到/);
+    h.deliver(snapshot());assert.equal(p.data.referenceSources.length,0);assert.equal(p.data.webNotice,'');
+  });
+
+  test(ext + ': private preference is loaded only on demand, can be corrected or removed, and late replies cannot cross session boundaries', async () => {
+    let saved='回复简洁', reads=0;
+    const h=harness('agentdetail',ext,{
+      listPreferences:async()=>{reads++;return{items:[{key:'personal_preference',value:{text:saved}}]};},
+      savePersonalPreference:async text=>{saved=text;return{key:'personal_preference',value:{text}};},
+      deletePersonalPreference:async()=>{saved='';return{deleted:true};},
+    }), p=h.page;
+    await ready(h);assert.equal(reads,0);
+    await p.openPersonalPreference();assert.equal(p.data.personalDraft,saved);
+    p.onPersonalInput(refInput('用中文，先写结论'));await p.savePersonalPreference();
+    assert.equal(saved,'用中文，先写结论');assert.equal(h.calls.savePreference.length,0);
+    h.wx.showModal = options => options.success({confirm:true});
+    await p.deletePersonalPreference();await tick();assert.equal(saved,'');assert.equal(p.data.personalDraft,'');
+    const slow=deferred();
+    const old=harness('agentdetail',ext,{listPreferences:()=>slow.promise});await ready(old);const reading=old.page.openPersonalPreference();
+    old.page.onHide();slow.resolve({items:[{key:'personal_preference',value:{text:'不应残留'}}]});await reading;
+    assert.equal(old.page.data.personalDraft,'');assert.equal(old.page.data.personalOpen,false);
+  });
+}
+
+test('P1 controls are reachable in native markup and isolated from the default daily composer', () => {
+  const wxml = fs.readFileSync(path.join(root,'pages/agentdetail/agentdetail.wxml'),'utf8');
+  for(const name of ['openReferences','toggleReference','editWebQuery','toggleSources','openReferenceSource',
+    'openPersonalPreference','deletePersonalPreference','savePersonalPreference','leaveProject']) assert.ok(wxml.includes('tap="'+name+'"'),name);
+  assert.match(wxml,/wx:if="{{referenceSources.length}}"/);
+  const home = fs.readFileSync(path.join(root,'pages/index/index.wxml'),'utf8');
+  assert.match(home,/wx:if="{{assistantProjectName}}"/);
+});
+
+for(const ext of ['ts','js']) {
+  test(ext + ': revoked source is explained, leaving a bound project starts a separate conversation only after confirmation', async () => {
+    const h=harness('agentdetail',ext,{getProjectContext:async()=>({project_id:'project_42',project:{name:'北苑'}})});
+    const q=snapshot(1,{source_unavailable_count:2,web_status:'empty'});
+    await ready(h,q);assert.match(h.page.data.webNotice,/2 条资料/);
+    h.wx.showModal=o=>o.success({confirm:false});h.page.leaveProject();assert.equal(h.calls.navigation.length,0);
+    h.wx.showModal=o=>o.success({confirm:true});h.page.leaveProject();
+    assert.equal(h.calls.navigation[0].url,'/pages/index/index');assert.equal(h.calls.create.length,0);
+  });
+}
+
+for(const ext of ['js','ts']) {
+  test(ext + ': renewed repair authorization preserves earlier approvals, never showing an unapproved render as a delivered picture', async () => {
+    const q=reviewedBook({status:'rechecking',checked:2,repaired:1,attempts:0,review_token:'',
+      issues:[{target_id:'D1P1R1',status:'repaired',reason:'已复核'},{target_id:'D1P1R2',status:'repairing',reason:'复核中'}]});
+    q.status='executing_tool';q.documents[0].current_run=false;
+    const candidate=snapshot(87).artifacts[0];q.artifacts=[candidate];
+    const h=harness('agentdetail',ext);await ready(h,q);
+    assert.equal(h.page.data.spatialReview?.repaired,1);
+    assert.equal(h.page.data.spatialReview.canStart,false);
+    assert.deepEqual(plain(h.page.data.extraArtifacts),[]);
+    assert.equal(h.page.findArtifact(candidate.artifact_id),undefined);
+    h.page.archiveTurn();assert.equal(h.page.data.turns[0].artifacts.length,0);
+  });
+  test(ext + ': retry of a failed sourced task restores a draft for reselecting references instead of submitting with missing evidence', async () => {
+    const h=harness('agentdetail',ext);
+    await ready(h,snapshot(1,{status:'failed',retryable:true,web_status:'unavailable',user_message:{content_text:'查证后整理建议'}}));
+    assert.equal(h.page.data.canRetry,true);
+    h.page.retryRun();await tick();
+    assert.equal(h.calls.create.length,0);assert.equal(h.page.data.draft,'查证后整理建议');
+    assert.match(h.page.data.submitError,/重新选择/);
+  });
+}
+
+for (const ext of ['ts', 'js']) {
+  test(ext + ': published drawings are browsable by floor, selecting a room uses its exact plan and preserves the draft on return', async () => {
+    const h = harness('agentdetail', ext), p = h.page, q = reviewedBook();
+    await ready(h, q);
+    p.onDraftInput(refInput('保留这行修改要求'));
+    p.openDesignList();
+    assert.equal(p.data.galleryRows.length, 6);
+    p.chooseFloor(refEvent('floor', '1层'));
+    assert.deepEqual(plain(p.data.galleryRows.map(row => row.id)), ['D1P1','D1P1R1','D1P1R2']);
+    p.chooseFloor(refEvent('floor', '不存在'));
+    assert.equal(p.data.designFloor, '1层');
+    p.chooseDesignItem(refEvent('id', 'D1P1R2'));
+    assert.equal(p.data.designView.feature.planID, art(1));
+    assert.equal(p.data.designListOpen, false);
+    assert.equal(p.data.galleryRows.length, 0);
+    p.onHide(); p.onShow();
+    assert.equal(h.calls.watchers.length, 2);
+    h.deliver(q);
+    assert.equal(p.data.draft, '保留这行修改要求');
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(ext + ': revision comparison requires an actual parent, selection is explicit and stale pairs cannot be used', async () => {
+    const h = harness('agentdetail', ext), p = h.page;
+    const source = snapshot(1).artifacts[0];
+    const next = { ...snapshot(2).artifacts[0], parent_artifact_id: source.artifact_id, version_no: 2 };
+    const q = snapshot(2, { intent: intent({ domain: 'architecture', action: 'revise' }), source_artifact: source, artifacts: [next] });
+    await ready(h, q);
+    p.openRevision(refEvent('id', art(2)));
+    assert.deepEqual(plain(p.data.revisionPair.map(item => item.artifact_id)), [art(1), art(2)]);
+    assert.equal(p.data.selectedSource, null);
+    p.useRevision(refEvent('id', art(1)));
+    assert.equal(p.data.selectedSource.artifact_id, art(1));
+    p.clearSource();
+    h.deliver({ ...q, artifacts: [{ ...next, parent_artifact_id: art(3) }] });
+    p.openRevision(refEvent('id', art(2)));
+    p.useRevision(refEvent('id', art(1)));
+    assert.equal(p.data.revisionPair.length, 0);
+    assert.equal(p.data.selectedSource, null);
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(ext + ': unchanged personal preferences cannot be saved again and a cancelled delete changes nothing', async () => {
+    let writes = 0, deletes = 0;
+    const h = harness('agentdetail', ext, {
+      listPreferences: async () => ({items:[{key:'personal_preference',value:{text:'先说结论'}}]}),
+      savePersonalPreference: async text => { writes++; return {value:{text}}; },
+      deletePersonalPreference: async () => { deletes++; },
+    }), p = h.page;
+    await ready(h);
+    await p.openPersonalPreference();
+    p.onPersonalInput(refInput('  先说结论 ')); await p.savePersonalPreference();
+    assert.equal(writes, 0);
+    h.wx.showModal = options => options.success({confirm:false});
+    await p.deletePersonalPreference();
+    assert.equal(deletes, 0);
+    assert.equal(p.data.personalDraft, '  先说结论 ');
+  });
+}
+
+test('native assistant detail keeps plain answers quiet and publishes the current PDF with verified history', {skip: !fs.existsSync(wcc)}, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml', context = vm.createContext({window:{}, console});
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], {cwd:root, encoding:'utf8', timeout:10000}), context);
+  const render = context.$gwx(file), h = harness('agentdetail', 'js');
+  const screen = () => JSON.stringify(render({...h.page.data, __profileAccessMounted:true}));
+  await ready(h, snapshot(5, { attachments:[], artifacts:[], intent:intent({domain:'general',workflow:'general',expected_output:'text'}, 'answer') }));
+  assert.doesNotMatch(screen(), /核对已选成果|打包下载成果|文档记录/);
+  assert.equal((screen().match(/toggleVoice/g) || []).length, 1);
+  const q = reviewedBook();
+  q.documents[0].current_run = false;
+  q.documents.unshift({document_no:id('doc',2), parent_document_no:id('doc',1), title:'修订方案', version_no:2, current_run:true});
+  h.deliver(q);
+  for (const label of ['修订方案','打开 PDF','全部图纸','文档记录','打包下载成果']) assert.ok(screen().includes(label), label);
+  h.page.openVersions();
+  assert.match(screen(), /对比封面|对比版本/);
+  h.page.compareDocument(refEvent('id', id('doc', 2)));
+  assert.match(screen(), /第 1 版/);
+  assert.match(screen(), /第 2 版/);
+  h.page.openDocument(refEvent('id', id('doc', 1)));
+  assert.equal(h.calls.documents[0].document_no, id('doc',1));
+  h.deliver({...q, documents:[q.documents[0]]});
+  assert.doesNotMatch(screen(), /对比封面|对比版本|第 1 版/);
+});
+
+test('native detail keeps sample and plan review reachable from the quote, shows the live estimate and paginates drawings', {skip: !fs.existsSync(wcc)}, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml', context = vm.createContext({window:{}, console});
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], {cwd:root, encoding:'utf8', timeout:10000}), context);
+  const render = context.$gwx(file), h = harness('agentdetail', 'js'), p = h.page;
+  const screen = () => JSON.stringify(render({...p.data, __profileAccessMounted:true}));
+  const q = quotedDesign(), progress = q.design_progress;
+  progress.can_review_plan = true;
+  progress.estimate = {balance:120, daily_remaining:4, seconds_per_image:90};
+  await ready(h, q);
+  assert.match(screen(), /核对图纸、房间与风格/);
+  assert.ok(screen().includes('./plan-review?task=' + q.task_no));
+  p.openDesignList(); chooseFull(p);
+  assert.match(screen(), /余额不足/);
+  assert.match(screen(), /约 33 分钟/);
+  p.closeDesignList();
+  for (const row of progress.items.slice(1)) {row.status='pending';delete row.artifact;}
+  progress.completed = 1;
+  h.deliver(q);
+  assert.doesNotMatch(screen(), /确认样图与风格/);
+  progress.sample_pending = true;
+  h.deliver(q);
+  assert.match(screen(), /确认样图与风格/);
+  assert.ok(!p.data.designBatch);
+  progress.sample_pending = false;
+  progress.plan_confirmed = true;
+  h.deliver(q);
+  assert.match(screen(), /已核对 · 查看清单与风格/);
+  p.openDesignList();
+  p.chooseFloor(refEvent('floor','3层')); p.tryOneDesign();
+  assert.deepEqual(plain(p.data.designBatch.picks.map(item => item.id)), ['D1P3']);
+  p.closeDesignList();
+  for (const [index,row] of progress.items.entries()) {row.status='completed';row.artifact=snapshot(index + 1).artifacts[0];}
+  progress.completed = progress.total;
+  h.deliver(q);
+  p.openDesignList();
+  assert.equal(p.data.galleryRows.length, 8);
+  assert.equal(p.data.galleryPages, 4);
+  p.pageGallery(refEvent('page', 3));
+  assert.equal(p.data.galleryRows.length, 3);
+  assert.equal(p.data.galleryRows[2].id, 'D1P1R23');
+  assert.doesNotMatch(screen(), /确认样图与风格/);
+  assert.equal(h.calls.create.length, 0);
+});
+
+test('native detail does not fill a missing PDF cover with an empty page or show a duplicate completed banner on a sourced answer', {skip: !fs.existsSync(wcc)}, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml', context = vm.createContext({window:{}, console});
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], {cwd:root, encoding:'utf8', timeout:10000}), context);
+  const render = context.$gwx(file), h = harness('agentdetail', 'js');
+  const screen = () => JSON.stringify(render({...h.page.data, __profileAccessMounted:true}));
+  await ready(h, reviewedBook());
+  assert.match(screen(), /打开 PDF/);
+  assert.doesNotMatch(screen(), /book-cover/);
+  h.deliver(snapshot(5, {attachments:[],artifacts:[],steps:[],intent:undefined,assistant_message:{content_text:'先选地板。'},sources:[{kind:'web',title:'公开材料'}]}));
+  assert.doesNotMatch(screen(), /已完成|核对已选成果/);
+  h.deliver(snapshot(5, {attachments:[],artifacts:[],intent:intent({domain:'general',workflow:'general',expected_output:'text'},'answer'),
+    assistant_message:{content_text:'先选地板。'},steps:[{step_code:'search',step_name:'检索材料',status:'completed',tool_name:'web_search'}],
+    sources:[{kind:'web',title:'公开材料',url:'https://www.public.example/doc',checked_at:'2026-12-19T03:04:05Z'}]}));
+  assert.match(screen(), /参考了 1 条资料/);
+  assert.doesNotMatch(screen(), /work-block|核对已选成果/);
+  h.page.toggleSources();h.page.toggleSteps();
+  assert.match(screen(), /检索材料/);
+  assert.match(screen(), /公开材料/);
+
 });

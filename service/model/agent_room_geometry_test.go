@@ -145,3 +145,32 @@ func TestAgentColorPlanMySQLRejectsUntrustedDispatchGeometry(t *testing.T) {
 		t.Fatalf("replayed a managed plan without its binding: %v, freezes=%d", err, calls)
 	}
 }
+
+func TestAgentRepairBoxBoundToOriginalRendering(t *testing.T) {
+	g := AIDrawAgentGuard{
+		InternalReferences: []AgentInternalObject{{}}, SourceArtifactID: "art_existing",
+		RoomCrop:  &AgentImageRegion{X: 20, Y: 15, Width: 25, Height: 15},
+		RepairBox: &AgentImageRegion{X: 10, Y: 12, Width: 40, Height: 16},
+	}
+	frozen := make(map[string]json.RawMessage)
+	if err := g.freezeDesignGeometry(frozen); err != nil || len(frozen["agent_repair_box"]) == 0 {
+		t.Fatalf("missing repair bounds: %v", err)
+	}
+	if err := g.checkDesignReplay(frozen); err != nil {
+		t.Fatal(err)
+	}
+	g.RepairBox.X++
+	if g.checkDesignReplay(frozen) != ErrAIDrawConflict || g.checkDesignReplay(nil) != ErrAIDrawConflict {
+		t.Fatal("a different or unrecorded repair must not reuse this receipt")
+	}
+	g.RepairBox.X--
+	g.SourceArtifactID = ""
+	if g.freezeDesignGeometry(frozen) != ErrAIDrawInvalid {
+		t.Fatal("a patch requires an existing rendering")
+	}
+	g.SourceArtifactID = "art_existing"
+	g.RoomCrop, g.ManagedColorPlan = nil, true
+	if g.freezeDesignGeometry(frozen) != ErrAIDrawInvalid {
+		t.Fatal("a room patch cannot be used for a color plan")
+	}
+}

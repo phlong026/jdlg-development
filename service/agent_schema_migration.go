@@ -23,6 +23,20 @@ const (
 	agentRunSubscriptionsDownFile = "agent_run_subscriptions_v1_down.sql"
 )
 
+// Only these reviewed, reversible pairs use page-book schema tracking.
+func pageBookMigration(name string) (table, opposite string) {
+	for _, nameBase := range []string{"agent_page_book_editions", "agent_page_book_workspaces"} {
+		up, down := nameBase+"_v1_up.sql", nameBase+"_v1_down.sql"
+		switch name {
+		case up:
+			return nameBase, down
+		case down:
+			return nameBase, up
+		}
+	}
+	return "", ""
+}
+
 func agentSchemaLockName(database string) string {
 	digest := sha256.Sum256([]byte(database))
 	return fmt.Sprintf("jdlg:agent-schema:%x", digest[:16])
@@ -33,6 +47,7 @@ func agentSchemaLockName(database string) string {
 // failed attempt must remain retryable. Existing data migrations keep their
 // transaction semantics in runEmbeddedDataMigration.
 func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, statements []string) (bool, error) {
+	bookTable, bookOpposite := pageBookMigration(name)
 	opposite := agentSchemaDownFile
 	switch name {
 	case agentSchemaUpFile:
@@ -55,7 +70,10 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 	case agentRunSubscriptionsDownFile:
 		opposite = agentRunSubscriptionsUpFile
 	default:
-		opposite = oppositeTemplateRank(name)
+		opposite = bookOpposite
+		if opposite == "" {
+			opposite = oppositeTemplateRank(name)
+		}
 		if opposite == "" {
 			return false, fmt.Errorf("unsupported Agent schema migration: %s", name)
 		}
@@ -100,6 +118,20 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 	var applied int
 	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM app_data_migrations WHERE name = ?", name).Scan(&applied); err != nil {
 		return false, fmt.Errorf("read Agent migration completion: %w", err)
+	}
+	// The old transactional runner could leave both markers after a failed
+	// rollback or a prior up/down cycle. Never skip solely on a stale marker.
+	if bookTable != "" && applied != 0 {
+		var present bool
+		if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?)", bookTable).Scan(&present); err != nil {
+			return false, fmt.Errorf("inspect page-book table: %w", err)
+		}
+		if present != strings.HasSuffix(name, "_up.sql") {
+			if _, err = conn.ExecContext(ctx, "DELETE FROM app_data_migrations WHERE name = ?", name); err != nil {
+				return false, err
+			}
+			applied = 0
+		}
 	}
 	if oppositeTemplateRank(name) != "" {
 		ready, err := templateRankReady(ctx, conn, name)

@@ -24,6 +24,7 @@ var (
 type AIDrawAgentGuard struct {
 	ManagedColorPlan   bool
 	RoomCrop           *AgentImageRegion
+	RepairBox          *AgentImageRegion
 	ExpectedUnitStones *int64
 	RunID              int64
 	ConversationID     int64

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -192,5 +193,128 @@ func TestAgentDocumentMySQLRejectsUnsafeInput(t *testing.T) {
 	db.QueryRow("SELECT COUNT(*) FROM agent_documents").Scan(&count)
 	if count != 0 {
 		t.Fatalf("invalid input created %d documents", count)
+	}
+}
+
+func TestAgentDocumentMySQLSpatialRevisionStaysPrivateUntilTerminalReceipt(t *testing.T) {
+	db := documentTestDB(t)
+	ctx := context.Background()
+	runs := NewAgentRunModel(db)
+	docs := NewAgentDocumentModel(db)
+	guard, parentRunID := documentFixtureRun(t, db)
+	parentInput := documentFixture(t, 'p', 1)
+	parentInput.RunID, parentInput.ConversationID, parentInput.LeaseOwner = parentRunID, guard.ConversationID, guard.LeaseOwner
+	parent, err := docs.Ensure(ctx, parentInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentRunFixtureComplete(t, db, parentRunID)
+
+	var conversationNo string
+	if err := db.QueryRow("SELECT conversation_no FROM agent_conversations WHERE id=?", guard.ConversationID).Scan(&conversationNo); err != nil {
+		t.Fatal(err)
+	}
+	spec := agentRunFixtureSpec(1)
+	spec.Request.RequestedConversationNo = conversationNo
+	record := agentRunFixtureCreate(t, runs, spec)
+	const owner = "spatial-document-revision-owner"
+	prompt := "空间核验 " + strings.Repeat("a", 32) + " 1 20"
+	if _, err := db.Exec("UPDATE agent_runs SET user_prompt=?,status='executing_tool',lease_owner=?,lease_until=CURRENT_TIMESTAMP(3)+INTERVAL 90 SECOND WHERE id=?", prompt, owner, record.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	step := agentDrawFixtureStep(t, db, AIDrawAgentGuard{RunID: record.Run.ID, ConversationID: guard.ConversationID, LeaseOwner: owner}, 1)
+	childInput := documentFixture(t, 'c', 2)
+	childInput.RunID, childInput.ConversationID, childInput.LeaseOwner = step.RunID, step.ConversationID, step.LeaseOwner
+	childInput.ParentDocumentNo = parent.DocumentNo
+	child, err := docs.Ensure(ctx, childInput)
+	if err != nil || child.ParentDocumentNo != parent.DocumentNo {
+		t.Fatalf("create pending child: %+v %v", child, err)
+	}
+
+	// The worker can recover the durable publication by Run, but no user read
+	// surface exposes it before the task receipt confirms the version switch.
+	recovered, err := docs.FindAnyByRun(ctx, 1, guard.ConversationID, step.RunID)
+	if err != nil || recovered.DocumentNo != child.DocumentNo {
+		t.Fatalf("pending receipt unavailable to worker: %+v %v", recovered, err)
+	}
+	if _, err := docs.FindByRun(ctx, 1, guard.ConversationID, step.RunID); !errors.Is(err, ErrAgentDocumentNotFound) {
+		t.Fatalf("pending child visible through public Run lookup: %v", err)
+	}
+	if _, err := docs.GetOwned(ctx, 1, guard.ConversationID, child.DocumentNo); !errors.Is(err, ErrAgentDocumentNotFound) {
+		t.Fatalf("pending child visible by conversation: %v", err)
+	}
+	if _, err := docs.GetOwnedByUser(ctx, 1, child.DocumentNo); !errors.Is(err, ErrAgentDocumentNotFound) {
+		t.Fatalf("pending child downloadable: %v", err)
+	}
+	list, err := docs.ListOwned(ctx, 1, guard.ConversationID)
+	if err != nil || len(list) != 1 || list[0].DocumentNo != parent.DocumentNo {
+		t.Fatalf("pending child displaced old version: %+v %v", list, err)
+	}
+	progress, err := NewAgentQueryModel(db).ListOwnedConversations(ctx, 1, "", 10)
+	if err != nil || len(progress.Items) != 1 || progress.Items[0].HasDocument {
+		t.Fatalf("pending child leaked through task-center progress: %+v %v", progress, err)
+	}
+
+	// Retry bytes may differ, but the immutable parent and purpose may not.
+	retry := documentFixture(t, 'z', 99)
+	retry.RunID, retry.ConversationID, retry.LeaseOwner, retry.ParentDocumentNo = step.RunID, step.ConversationID, step.LeaseOwner, parent.DocumentNo
+	if same, err := docs.Ensure(ctx, retry); err != nil || same.DocumentNo != child.DocumentNo {
+		t.Fatalf("same publication retry did not recover: %+v %v", same, err)
+	}
+	wrongParent := retry
+	wrongParent.ParentDocumentNo = "doc_" + strings.Repeat("0", 32)
+	if _, err := docs.Ensure(ctx, wrongParent); !errors.Is(err, ErrAgentDocumentConflict) {
+		t.Fatalf("same Run reused for another parent: %v", err)
+	}
+	wrongTitle := retry
+	wrongTitle.Title = "其他用途文档"
+	if _, err := docs.Ensure(ctx, wrongTitle); !errors.Is(err, ErrAgentDocumentConflict) {
+		t.Fatalf("same Run reused for another purpose: %v", err)
+	}
+
+	if _, err := runs.Checkpoint(ctx, step.RunID, owner, AgentRunCheckpoint{Status: AgentRunStatusFinalizing, Stage: "finalize_result"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := docs.GetOwned(ctx, 1, guard.ConversationID, child.DocumentNo); !errors.Is(err, ErrAgentDocumentNotFound) {
+		t.Fatalf("nonterminal task exposed child: %v", err)
+	}
+	receipt := json.RawMessage(`{"design_version":` + strconv.FormatInt(parentRunID, 10) + `,"last_run":` + strconv.FormatInt(step.RunID, 10) + `,"document_no":"` + child.DocumentNo + `","spatial_review":{"status":"completed"}}`)
+	if _, err := runs.Checkpoint(ctx, step.RunID, owner, AgentRunCheckpoint{Status: AgentRunStatusCompleted, Stage: "finalize_result", DesignReceipt: receipt}); err != nil {
+		t.Fatal(err)
+	}
+	visible, err := docs.GetOwned(ctx, 1, guard.ConversationID, child.DocumentNo)
+	if err != nil || visible.DocumentNo != child.DocumentNo {
+		t.Fatalf("confirmed child remained private: %+v %v", visible, err)
+	}
+	list, err = docs.ListOwned(ctx, 1, guard.ConversationID)
+	if err != nil || len(list) != 2 || list[0].DocumentNo != child.DocumentNo || list[1].DocumentNo != parent.DocumentNo {
+		t.Fatalf("confirmed revision history: %+v %v", list, err)
+	}
+	progress, err = NewAgentQueryModel(db).ListOwnedConversations(ctx, 1, "", 10)
+	if err != nil || len(progress.Items) != 1 || !progress.Items[0].HasDocument {
+		t.Fatalf("confirmed child missing from task-center progress: %+v %v", progress, err)
+	}
+}
+
+func TestAgentDocumentSpatialRevisionRunContract(t *testing.T) {
+	tests := []struct {
+		name   string
+		prompt string
+		parent sql.NullInt64
+		want   bool
+	}{
+		{"approved review", "空间核验 " + strings.Repeat("a", 32) + " 3 60", sql.NullInt64{}, true},
+		{"continue review", "继续核验空间", sql.NullInt64{Int64: 7, Valid: true}, true},
+		{"republish", "重新编排方案册", sql.NullInt64{Int64: 7, Valid: true}, true},
+		{"typed continuation", "重新编排方案册", sql.NullInt64{}, false},
+		{"malformed token", "空间核验 " + strings.Repeat("g", 32) + " 1 20", sql.NullInt64{}, false},
+		{"ordinary document", "生成方案册", sql.NullInt64{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := agentDocumentSpatialRevisionRun(tt.prompt, tt.parent); got != tt.want {
+				t.Fatalf("agentDocumentSpatialRevisionRun()=%v want %v", got, tt.want)
+			}
+		})
 	}
 }

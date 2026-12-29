@@ -71,6 +71,7 @@ type RunExecutionContext struct {
 	RoomChecks                bool                     `json:"room_checks,omitempty"`
 	PreviousRunID             int64                    `json:"previous_run_id,omitempty"`
 	DesignPolicy              bool                     `json:"design_policy,omitempty"`
+	Spatial                   bool                     `json:"spatial,omitempty"`
 	FullBatch                 bool                     `json:"full_batch,omitempty"`
 	DesignVersion             int64                    `json:"design_version,omitempty"`
 	DesignDraft               bool                     `json:"design_draft,omitempty"`
@@ -136,6 +137,7 @@ type RunResponder interface {
 type RunResponderFactory func(ResponsesConnection) (RunResponder, error)
 
 type ToolInvocation struct {
+	SpatialParent    string // A validated parent document for reflow after review.
 	Claim            model.AgentRunClaim
 	ExecutionID      string
 	Call             ToolCall

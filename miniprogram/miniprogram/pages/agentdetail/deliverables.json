@@ -1,0 +1,9 @@
+{
+  "navigationBarTitleText": "打包下载成果",
+  "navigationStyle": "custom",
+  "usingComponents": {
+    "login-guard": "/components/login-guard/login-guard",
+    "mini-icon": "/components/mini-icon/mini-icon",
+    "navigation-bar": "/components/navigation-bar/navigation-bar"
+  }
+}

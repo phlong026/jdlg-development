@@ -714,6 +714,9 @@ func (x *runProcessorExecution) endDesignTurn() error {
 		return x.park("task_state_unavailable", runTaskStateTimeout, false)
 	}
 	text := g.statusText()
+	if g.PlanRevision > 0 && designScopeCommand(x.state.Prompt) {
+		text = "已保留手工核对的清单。请在「核对设计」中修改房间，切换原始方案请重新上传图纸。\n" + text
+	}
 	sectionCount := 0
 	if !x.state.DesignDraft && len(g.Items) > 0 && g.Note == "" && designPDF(g.Intent) {
 		sections, missing, err := designSections(s, &g)
@@ -726,9 +729,12 @@ func (x *runProcessorExecution) endDesignTurn() error {
 				text += "\n逐层对比 PDF 已生成，每层原图与彩平同页展示。"
 			} else {
 				if g.RoomChecks && g.pendingSpatialReview() {
-					text += "\n方案册复核版已生成。空间布局与尺寸仍待核对。"
+					text += "\n方案册复核版已生成。空间布局与尺寸仍待核对，可在「空间核验」中查看。"
 				} else {
 					text += "\n方案册已生成，可在本轮或原轮次的 PDF 卡片打开。"
+					if g.pendingSpatialReview() {
+						text += "效果图空间和尺寸仍待核对，可在「空间核验」中复核。"
+					}
 				}
 			}
 			for _, section := range sections {
@@ -800,9 +806,8 @@ func (x *runProcessorExecution) endDesignTurn() error {
 		}
 	}
 	// DB appends exactly this delta to the previously published receipt.
-	g.PageAssets = nil // Storage handles belong to live execution, not the archived receipt.
 	g.FullBatchExpired = x.state.FullBatch && g.FullBatch == nil
-	receipt, err := json.Marshal(g)
+	receipt, err := g.archivedReceipt()
 	if err != nil {
 		return err
 	}

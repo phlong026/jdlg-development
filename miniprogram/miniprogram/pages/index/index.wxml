@@ -49,6 +49,14 @@
             </view>
           </view>
         </scroll-view>
+        <view wx:if="{{assistantProjectName}}" class="assistant-feedback">
+          <text>当前项目 · {{assistantProjectName}}</text>
+          <text wx:if="{{!assistantLocked}}" class="assistant-feedback-action" bindtap="onAssistantLeaveProject" role="button">移除关联</text>
+        </view>
+        <view wx:if="{{assistantWebQuery}}" class="assistant-feedback" bindtap="onAssistantAttach" role="button" aria-label="修改或移除本次联网查证">
+          <text>本次联网查证 · {{assistantWebQuery}}</text>
+          <text class="assistant-feedback-action" wx:if="{{!assistantLocked}}">修改 ›</text>
+        </view>
         <view class="assistant-input-wrap">
           <view class="assistant-input-placeholder" wx:if="{{!assistantPrompt}}" aria-hidden="true">
             <text>想设计什么？</text>

@@ -1,0 +1,51 @@
+<block wx:if="{{__profileAccessMounted}}">
+  <view class="package-page">
+    <navigation-bar title="打包下载成果" back="{{false}}" background="#fbf9f5" color="#372619">
+      <view slot="left" class="nav-tools">
+        <button class="nav-action" aria-label="返回上一页" bindtap="goBack"><mini-icon name="chevron-left" size="48rpx" color="#51381b" /></button>
+        <button class="nav-action" aria-label="返回首页" bindtap="goHome"><view class="home-icon"></view></button>
+      </view>
+    </navigation-bar>
+    <view wx:if="{{loading}}" class="center-note">正在读取成果清单…</view>
+    <view wx:elif="{{!floors.length}}" class="center-note">
+      <text>{{error}}</text>
+      <button class="secondary" bindtap="reload">重新读取</button>
+    </view>
+    <block wx:else>
+      <view class="summary">
+        <text class="heading">{{selectedPage ? '单层图纸' : '整套成果'}}</text>
+        <text class="count">{{rows.length}} 张原图{{!selectedPage && documentLabel ? ' · ' + documentLabel : ''}}</text>
+      </view>
+      <scroll-view class="scope" scroll-x enhanced show-scrollbar="{{false}}">
+        <button class="tab {{!selectedPage ? 'active' : ''}}" data-page="" bindtap="selectFloor" disabled="{{busy || authOpen}}" aria-pressed="{{!selectedPage}}">整套</button>
+        <button wx:for="{{floors}}" wx:key="page" class="tab {{selectedPage === item.page ? 'active' : ''}}" data-page="{{item.page}}" bindtap="selectFloor" disabled="{{busy || authOpen}}" aria-pressed="{{selectedPage === item.page}}">{{item.caption}}</button>
+      </scroll-view>
+      <scroll-view class="manifest" scroll-y>
+        <view wx:if="{{!selectedPage && documentLabel}}" class="file">
+          <text class="pdf">PDF</text><text class="label">方案文档</text><text class="version">{{documentLabel}}</text>
+        </view>
+        <view class="file" wx:for="{{rows}}" wx:key="id">
+          <text class="number">{{index + 1}}</text><text class="label">{{item.label}}</text><text class="version">第 {{item.version}} 版</text>
+        </view>
+      </scroll-view>
+      <view class="footer">
+        <text wx:if="{{error}}" class="error" aria-live="polite">{{error}}</text>
+        <text wx:if="{{pendingPDF && !selectedPage}}" class="note">PDF 尚未就绪，请先选择单层下载原图。</text>
+        <text wx:elif="{{ready}}" class="note" aria-live="polite">{{message}}</text>
+        <text wx:else class="note">{{selectedPage ? '单层压缩包仅含本层原图。' : '按原图所在楼层整理为 ZIP 文件。'}}不会重新绘图。</text>
+        <block wx:if="{{authOpen}}">
+          <text class="note">下载原文件前，请授权微信手机号验证身份。</text>
+          <button class="primary" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone" disabled="{{busy}}">授权手机号并下载</button>
+          <button class="secondary" bindtap="dismissAuth" disabled="{{busy}}">暂不下载</button>
+        </block>
+        <block wx:elif="{{ready}}">
+          <button wx:if="{{canShare}}" class="primary" bindtap="sharePackage" disabled="{{busy}}">转发 ZIP 至微信</button>
+          <button wx:if="{{canSave}}" class="secondary" bindtap="savePackage" disabled="{{busy}}">保存 ZIP 到电脑</button>
+          <text wx:if="{{!canSave && !canShare}}" class="note">当前微信版本无法保存或转发文件，请更新微信后重试。</text>
+        </block>
+        <button wx:else class="primary" disabled="{{busy || (pendingPDF && !selectedPage)}}" bindtap="preparePackage">{{busy ? '正在准备文件…' : '下载 ZIP 压缩包'}}</button>
+      </view>
+    </block>
+  </view>
+</block>
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

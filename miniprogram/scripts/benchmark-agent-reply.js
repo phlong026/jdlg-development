@@ -7,12 +7,13 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const vm = require('node:vm');
 const markdown = require('../miniprogram/utils/agent-markdown');
+const references = require('../miniprogram/utils/agent-references');
 const versions = require('../miniprogram/utils/agent-material-version-panel');
 const file = path.resolve(__dirname, '../miniprogram/pages/agentdetail/agentdetail.js');
 let definition;
 vm.compileFunction(fs.readFileSync(file, 'utf8'), ['Page', 'require'], { filename: file })(
   page => { definition = page; },
-  id => id === '../../utils/agent-markdown' ? markdown : id === '../../utils/agent-material-version-panel' ? versions : {}
+  id => id === '../../utils/agent-markdown' ? markdown : id === '../../utils/agent-material-version-panel' ? versions : id === '../../utils/agent-references' ? references : {}
 );
 
 function makePage() {
