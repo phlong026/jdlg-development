@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	neturl "net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"service/component"
 	"service/config"
@@ -129,7 +131,12 @@ func buildTemplateGeneratePayload(template *model.Template, taskModel originalTa
 	scene := ""
 	if template.OriginalTaskID > 0 && taskModel != nil {
 		task, err := taskModel.GetByID(template.OriginalTaskID)
-		if err == nil && task != nil {
+		if err == nil && task != nil && !template.AcceptsOriginalTaskOwner(task.UserID) {
+			if template.MakeSamePromptValue() == "" {
+				return "", nil, model.ErrTemplateDrawNotPublic
+			}
+			// Keep the operator's explicit recipe, never the mismatched task's inputs.
+		} else if err == nil && task != nil {
 			scene = strings.TrimSpace(task.Scene)
 			if strings.TrimSpace(task.RequestPayload) != "" {
 				_ = json.Unmarshal([]byte(task.RequestPayload), &payload)
@@ -177,104 +184,6 @@ func buildTemplateGeneratePayload(template *model.Template, taskModel originalTa
 	return scene, payload, nil
 }
 
-func createTemplateGenerateTask(userID int64, scene string, payload map[string]interface{}, userModel *model.UserRedisModel, pricingModel *model.AIPricingModel, taskModel *model.AITaskModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, aiToolModel *model.AIToolModel) (*model.AITask, int64, error) {
-	pricing, err := pricingModel.GetByScene(scene)
-	if err != nil {
-		return nil, 0, fmt.Errorf("invalid generation scene: %w", err)
-	}
-
-	generateCount := int64(1)
-	if pricingConfig := parsePricingExtraConfig(pricing); pricingConfig != nil {
-		if configGenerateCount, ok := getPricingIntOption(pricingConfig, "generate_count", "default_generate_count"); ok && configGenerateCount > 0 {
-			generateCount = configGenerateCount
-		}
-	}
-	if payloadGenerateCount := getInt64FromPayload(payload, "generate_count"); payloadGenerateCount > 0 {
-		generateCount = payloadGenerateCount
-	}
-	if generateCount > 3 {
-		generateCount = 3
-	}
-	payload["generate_count"] = generateCount
-
-	if strings.HasPrefix(scene, "ai_draw") {
-		payload["prompt"] = component.BuildAIDrawPrompt(payload)
-	}
-
-	payloadJSON, err := json.Marshal(payload)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to marshal generation payload: %w", err)
-	}
-
-	totalStones := pricing.Stones * generateCount
-	currentStones, err := userModel.GetStones(userID)
-	if err != nil {
-		return nil, 0, err
-	}
-	if currentStones < totalStones {
-		return nil, 0, &templateGenerateBalanceError{Required: totalStones, Current: currentStones}
-	}
-	if err := userModel.DeductStones(userID, totalStones); err != nil {
-		return nil, 0, err
-	}
-
-	tx, err := taskModel.DB.Begin()
-	if err != nil {
-		_ = userModel.AddStones(userID, totalStones)
-		return nil, 0, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-
-	consumeTitle := fmt.Sprintf("template-generate-%s-%d", scene, generateCount)
-	if stoneRecordModel != nil {
-		if err := stoneRecordModel.CreateWithTx(tx, userID, "consume", totalStones, consumeTitle, ""); err != nil {
-			_ = userModel.AddStones(userID, totalStones)
-			return nil, 0, err
-		}
-	}
-	if userOrderModel != nil {
-		orderNo := model.GenerateOrderNo("ORD")
-		if err := userOrderModel.CreateWithTx(tx, userID, orderNo, "consume", -totalStones, "success", consumeTitle, ""); err != nil {
-			_ = userModel.AddStones(userID, totalStones)
-			return nil, 0, err
-		}
-	}
-
-	task := &model.AITask{
-		TaskNo:         function.GenerateTaskNo(),
-		UserID:         userID,
-		Scene:          scene,
-		RequestPayload: string(payloadJSON),
-		Status:         "pending",
-		StonesUsed:     totalStones,
-	}
-	if toolID := getInt64FromPayload(payload, "tool_id"); toolID > 0 {
-		task.ToolID = sql.NullInt64{Int64: toolID, Valid: true}
-	}
-	if err := taskModel.CreateWithTx(tx, task); err != nil {
-		_ = userModel.AddStones(userID, totalStones)
-		return nil, 0, err
-	}
-	if task.ToolID.Valid && aiToolModel != nil {
-		if err := aiToolModel.IncrementUsageCountWithTx(tx, task.ToolID.Int64); err != nil {
-			_ = userModel.AddStones(userID, totalStones)
-			return nil, 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		_ = userModel.AddStones(userID, totalStones)
-		return nil, 0, err
-	}
-	committed = true
-
-	return task, totalStones, nil
-}
-
 func defaultTemplateSquareMainTabs() []gin.H {
 	return []gin.H{
 		{"label": "场景", "value": "scene"},
@@ -316,41 +225,143 @@ func splitDescriptionPrompt(description string) (descWithoutPrompt, prompt strin
 	return strings.TrimSpace(description[:idx]), strings.TrimSpace(description[idx+len(promptPrefix):])
 }
 
+// Historical imports may also carry the generated account name in creator.
+// Keep real signatures and the anonymous label used by existing clients.
+func publicTemplateCreator(name string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "wx_") {
+		return "匿名设计师"
+	}
+	return name
+}
+
 func buildTemplateCreatorInfo(creatorUserID int64, userProfileModel *model.UserProfileModel, userDBModel *model.UserModel) *gin.H {
 	if creatorUserID <= 0 {
 		return nil
 	}
 
-	creatorInfo := gin.H{
-		"user_id": creatorUserID,
-		"name":    "匿名设计师",
-		"avatar":  "",
-		"title":   "设计师",
-	}
-
+	var profile *model.UserProfile
 	if userProfileModel != nil {
-		if profile, err := userProfileModel.GetByUserID(creatorUserID); err == nil && profile != nil {
-			if strings.TrimSpace(profile.Nickname) != "" {
-				creatorInfo["name"] = strings.TrimSpace(profile.Nickname)
-			}
-			creatorInfo["avatar"] = sanitizePublicImageURL(profile.Avatar)
-			if strings.TrimSpace(profile.ServiceTitle) != "" {
-				creatorInfo["title"] = strings.TrimSpace(profile.ServiceTitle)
-			}
+		var err error
+		profile, err = userProfileModel.GetByUserID(creatorUserID)
+		if err != nil && err != sql.ErrNoRows {
+			log.Printf("[template] operation=creator_profile error_type=%T", err)
 		}
 	}
-
+	creatorInfo := templateCreatorInfo(creatorUserID, profile)
 	if creatorInfo["name"] == "匿名设计师" && userDBModel != nil {
 		if user, err := userDBModel.GetByID(creatorUserID); err == nil && user != nil && strings.TrimSpace(user.Username) != "" {
-			creatorInfo["name"] = strings.TrimSpace(user.Username)
+			creatorInfo["name"] = publicTemplateCreator(strings.TrimSpace(user.Username))
 		}
 	}
 
 	return &creatorInfo
 }
 
+func templateCreatorInfo(creatorUserID int64, profile *model.UserProfile) gin.H {
+	c := projectTemplateCreator(creatorUserID, profile)
+	return gin.H{"user_id": c.UserID, "name": c.Name, "avatar": c.Avatar, "title": c.Title}
+}
+
+// Keep the same JSON order as the legacy map. The same creator can appear
+// hundreds of times on one search page, so avoid sorting its fields per card.
+type pageCreator struct {
+	Avatar string `json:"avatar"`
+	Name   string `json:"name"`
+	Title  string `json:"title"`
+	UserID int64  `json:"user_id"`
+}
+
+func projectTemplateCreator(creatorUserID int64, profile *model.UserProfile) *pageCreator {
+	creatorInfo := &pageCreator{UserID: creatorUserID, Name: "匿名设计师", Title: "设计师"}
+	if profile != nil {
+		if strings.TrimSpace(profile.Nickname) != "" {
+			creatorInfo.Name = publicTemplateCreator(strings.TrimSpace(profile.Nickname))
+		}
+		creatorInfo.Avatar = sanitizePublicImageURL(profile.Avatar)
+		if strings.TrimSpace(profile.ServiceTitle) != "" {
+			creatorInfo.Title = strings.TrimSpace(profile.ServiceTitle)
+		}
+	}
+	return creatorInfo
+}
+
+// This map belongs to one page of one request. Never reuse a creator profile
+// across users, requests or changes to a profile.
+func templatePageCreators(ctx context.Context, items []*model.Template, profiles *model.UserProfileModel, users *model.UserModel) (map[int64]*pageCreator, error) {
+	var readErr error
+	creators := make(map[int64]*pageCreator, len(items))
+	ids := make([]int64, 0, len(items))
+	for _, item := range items {
+		id := item.CreatorUserID
+		if _, seen := creators[id]; id > 0 && !seen {
+			ids = append(ids, id)
+			creators[id] = nil
+		}
+	}
+	if len(ids) == 0 {
+		return creators, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if profiles != nil && users != nil && profiles.DB == users.DB {
+		rows, err := profiles.SquareCreators(ctx, ids)
+		if err == nil {
+			for id, row := range rows {
+				info := projectTemplateCreator(id, &row.Profile)
+				if info.Name == "匿名设计师" && row.Fallback != "" {
+					info.Name = publicTemplateCreator(row.Fallback)
+				}
+				creators[id] = info
+			}
+			return creators, nil
+		}
+		// Older installations may lack a table. Preserve the independent
+		// lookups and their existing errors rather than losing both sources.
+		log.Printf("[template] operation=square_creators error_type=%T", err)
+		if !model.IsLegacyCreatorSchema(err) {
+			return nil, err
+		}
+	}
+	var byID map[int64]*model.UserProfile
+	if profiles != nil {
+		var err error
+		byID, err = profiles.ProfilesByUserID(ctx, ids)
+		if err != nil {
+			readErr = err
+			log.Printf("[template] operation=creator_profiles error_type=%T", err)
+			if !model.IsLegacyCreatorSchema(err) {
+				return nil, err
+			}
+		}
+	}
+	var missing []int64
+	for _, id := range ids {
+		info := projectTemplateCreator(id, byID[id])
+		creators[id] = info
+		if info.Name == "匿名设计师" {
+			missing = append(missing, id)
+		}
+	}
+	if users != nil && len(missing) > 0 {
+		names, err := users.TemplateCreatorNames(ctx, missing)
+		if err != nil {
+			readErr = err
+			log.Printf("[template] operation=creator_names error_type=%T", err)
+			if !model.IsLegacyCreatorSchema(err) {
+				return nil, err
+			}
+		}
+		for id, name := range names {
+			if name != "" {
+				creators[id].Name = publicTemplateCreator(name)
+			}
+		}
+	}
+	return creators, readErr
+}
+
 func isPublicSquareTemplate(template *model.Template) bool {
-	return template != nil && template.Status == "published" && strings.TrimSpace(template.PublishScope) == "square"
+	return template.IsPublicSquare()
 }
 
 // templateToResponse 组装模板详情响应，保证返回 name、description、thumbnail、preview_url、images 等字段；
@@ -364,10 +375,21 @@ func templateHasUsableOriginalTask(template *model.Template, taskLookup original
 		return false
 	}
 	task, err := taskLookup.GetByID(template.OriginalTaskID)
-	return err == nil && task != nil
+	return err == nil && task != nil && template.AcceptsOriginalTaskOwner(task.UserID)
+}
+
+// A page can contain hundreds of URLs. Reuse only the configured origin and
+// object root during this projection. Parse and validate every asset separately.
+type templatePreviewPolicy struct {
+	host, prefix string
 }
 
 func publicTemplateDerivedImageURL(rawURL, variant string) string {
+	var policy templatePreviewPolicy
+	return policy.derivedURL(rawURL, variant)
+}
+
+func (p *templatePreviewPolicy) derivedURL(rawURL, variant string) string {
 	if variant != "list_thumb" && variant != "detail_preview" {
 		return ""
 	}
@@ -376,8 +398,15 @@ func publicTemplateDerivedImageURL(rawURL, variant string) string {
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery || parsed.Opaque != "" {
 		return ""
 	}
-	assetOrigin, err := neturl.Parse(normalizeCosImageURL("https://" + cosRawHost + "/"))
-	if err != nil || !strings.EqualFold(parsed.Host, assetOrigin.Host) {
+	if p.host == "" {
+		assetOrigin, err := neturl.Parse(normalizeCosImageURL("https://" + cosRawHost + "/"))
+		if err != nil || assetOrigin.Host == "" {
+			return ""
+		}
+		p.host = assetOrigin.Host
+		p.prefix = "/" + strings.Trim(function.ResolveCOSObjectKey(config.Get(), "derived_images/templates"), "/") + "/"
+	}
+	if !strings.EqualFold(parsed.Host, p.host) {
 		return ""
 	}
 	// Server-generated variants use a literal ASCII path. Reject encoded or
@@ -388,8 +417,7 @@ func publicTemplateDerivedImageURL(rawURL, variant string) string {
 	}
 	// Match the uploader's configured object root while retaining legacy
 	// unprefixed derivatives. Never normalize the caller-supplied URL path.
-	prefix := "/" + strings.Trim(function.ResolveCOSObjectKey(config.Get(), "derived_images/templates"), "/") + "/"
-	relativePath := strings.TrimPrefix(parsed.Path, prefix)
+	relativePath := strings.TrimPrefix(parsed.Path, p.prefix)
 	if relativePath == parsed.Path {
 		relativePath = strings.TrimPrefix(parsed.Path, "/derived_images/templates/")
 	}
@@ -430,17 +458,16 @@ func isTemplateDerivativeFilename(filename, variant string) bool {
 }
 
 func templateMediaFields(template *model.Template, paidLocked bool) (thumbnail, previewURL, images string) {
-	thumbnail = normalizeCosImageURL(template.Thumbnail)
-	previewURL = normalizeCosImageURL(template.PreviewURL)
-	images = normalizeCosImageURL(template.Images)
+	var policy templatePreviewPolicy
+	return policy.fields(template, paidLocked)
+}
+
+func (p *templatePreviewPolicy) fields(template *model.Template, paidLocked bool) (thumbnail, previewURL, images string) {
 	if paidLocked {
-		// Only server-generated derivatives are safe public previews. Historical
-		// caller-supplied URLs fail closed until the backfill creates variants.
-		thumbnail = publicTemplateDerivedImageURL(template.Thumbnail, "list_thumb")
-		previewURL = publicTemplateDerivedImageURL(template.PreviewURL, "detail_preview")
-		images = "[]"
+		// Historical caller-supplied URLs fail closed until derivatives exist.
+		return p.derivedURL(template.Thumbnail, "list_thumb"), p.derivedURL(template.PreviewURL, "detail_preview"), "[]"
 	}
-	return thumbnail, previewURL, images
+	return normalizeCosImageURL(template.Thumbnail), normalizeCosImageURL(template.PreviewURL), normalizeCosImageURL(template.Images)
 }
 
 func publicTemplateMediaFields(template *model.Template) (thumbnail, previewURL, images string) {
@@ -488,7 +515,7 @@ func featuredTemplateResponse(template *model.Template, creatorInfo *gin.H) gin.
 		"is_free":         template.IsFree,
 		"download_count":  template.DownloadCount,
 		"like_count":      template.LikeCount,
-		"creator":         template.Creator,
+		"creator":         publicTemplateCreator(template.Creator),
 		"creator_user_id": template.CreatorUserID,
 		"creator_info":    creatorInfo,
 	}
@@ -517,7 +544,7 @@ func templateToResponse(template *model.Template, paidLocked bool, creatorInfo *
 		"publish_scope":        template.PublishScope,
 		"reject_reason":        template.RejectReason,
 		"source_type":          template.SourceType,
-		"creator":              template.Creator,
+		"creator":              publicTemplateCreator(template.Creator),
 		"creator_user_id":      template.CreatorUserID,
 		"created_at":           template.CreatedAt,
 		"updated_at":           template.UpdatedAt,
@@ -546,8 +573,7 @@ func resolveTemplateDownloadAccess(userOrderModel *model.UserOrderModel, userPro
 			phoneVerified = phone != ""
 		}
 	}
-	access, accessErr := resolveUserMembershipAccess(userMembershipModel, userOrderModel, userID)
-	err = accessErr
+	access, err := resolveUserMembershipAccess(userMembershipModel, userOrderModel, userID)
 	if err != nil {
 		return phoneVerified, false, false, nil, false, err
 	}
@@ -638,106 +664,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 	templates := r.Group("/templates")
 	{
 		// 获取模板列表（公开接口，不需要认证）
-		templates.GET("", func(c *gin.Context) {
-			category := c.Query("category")  // villa, urban, family, culture, hot, latest
-			mainTab := c.Query("main_tab")   // 一级tab value
-			subTab := c.Query("sub_tab")     // 二级tab value
-			thirdTab := c.Query("third_tab") // 三级tab value
-			page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-			pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-
-			if page < 1 {
-				page = 1
-			}
-			if pageSize < 1 || pageSize > maxPublicTemplatePageSize {
-				pageSize = 20
-			}
-
-			var templateList []*model.Template
-			var total int64
-			var err error
-
-			// 如果指定了 main_tab，使用新的查询方法（支持按使用人数排序）
-			if mainTab != "" {
-				offset := (page - 1) * pageSize
-				templateList, err = templateModel.ListByMainTabAndSubTab(mainTab, subTab, thirdTab, "published", pageSize, offset)
-				if err == nil {
-					total, err = templateModel.CountByMainTabAndSubTab(mainTab, subTab, thirdTab, "published")
-				}
-			} else {
-				// 处理特殊分类：hot（最热）和 latest（最新）
-				if category == "hot" {
-					templateList, err = templateModel.GetHotTemplates(pageSize)
-					if err == nil {
-						total, _ = templateModel.CountPublicByCategory("")
-					}
-				} else if category == "latest" {
-					templateList, err = templateModel.GetLatestTemplates(pageSize)
-					if err == nil {
-						total, _ = templateModel.CountPublicByCategory("")
-					}
-				} else {
-					offset := (page - 1) * pageSize
-					templateList, err = templateModel.ListPublicByCategory(category, pageSize, offset)
-					if err == nil {
-						total, err = templateModel.CountPublicByCategory(category)
-					}
-				}
-			}
-
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"code": 500,
-					"msg":  "获取模板列表失败: " + err.Error(),
-				})
-				return
-			}
-
-			// 显式组装列表项，保证返回 name、description、thumbnail、preview_url 等字段
-			list := make([]gin.H, 0, len(templateList))
-			for _, t := range templateList {
-				creatorInfo := buildTemplateCreatorInfo(t.CreatorUserID, userProfileModel, userDBModel)
-				thumbnail, previewURL, images := publicTemplateMediaFields(t)
-				list = append(list, gin.H{
-					"id":              t.ID,
-					"name":            t.Name,
-					"description":     t.Description,
-					"thumbnail":       thumbnail,
-					"preview_url":     previewURL,
-					"images":          images,
-					"image_width":     t.ImageWidth,
-					"image_height":    t.ImageHeight,
-					"category":        t.Category,
-					"main_tab":        t.MainTab,
-					"sub_tab":         t.SubTab,
-					"third_tab":       t.ThirdTab,
-					"price":           t.Price,
-					"is_free":         t.IsFree,
-					"download_count":  t.DownloadCount,
-					"like_count":      t.LikeCount,
-					"status":          t.Status,
-					"publish_scope":   t.PublishScope,
-					"source_type":     t.SourceType,
-					"creator":         t.Creator,
-					"creator_user_id": t.CreatorUserID,
-					"created_at":      t.CreatedAt,
-					"updated_at":      t.UpdatedAt,
-					"creator_info":    creatorInfo,
-				})
-			}
-
-			appendTemplateBudgets(c, templateModel, list...)
-			c.JSON(http.StatusOK, gin.H{
-				"code": 0,
-				"msg":  "success",
-				"data": gin.H{
-					"list":      list,
-					"total":     total,
-					"page":      page,
-					"page_size": pageSize,
-				},
-			})
-		})
+		templates.GET("", templateSquareHandler(templateModel, userProfileModel, userDBModel, false))
 
 		// 获取模板分类列表（公开接口，从 DB 读取）
 		templates.GET("/categories", func(c *gin.Context) {
@@ -815,7 +742,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 
 		// 获取模板广场双重 Tab 配置（公开接口）
 		templates.GET("/tab-config", func(c *gin.Context) {
-			parent := c.Query("parent") // 可选：只返回指定父级的二级tab
+			parent, hasParent := c.GetQuery("parent") // 可选：只返回指定父级的二级tab
 			if templateSquareConfigModel == nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "Tab 配置未就绪"})
 				return
@@ -824,6 +751,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 			mainTabs := make([]gin.H, 0)
 			subTabs := make([]gin.H, 0)
 			thirdTabs := make([]gin.H, 0)
+			var firstMain string
 			cfg, err := templateSquareConfigModel.Get()
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取 Tab 配置失败: " + err.Error()})
@@ -837,6 +765,9 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				}
 				for _, t := range mainList {
 					mainTabs = append(mainTabs, gin.H{"label": t.Label, "value": t.Value})
+					if firstMain == "" && strings.TrimSpace(t.Label) != "" {
+						firstMain = strings.TrimSpace(t.Value)
+					}
 				}
 
 				subList, err := templateSquareConfigModel.ParseSubTabs(cfg.SubTabs)
@@ -858,90 +789,15 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 					thirdTabs = append(thirdTabs, gin.H{"label": t.Label, "value": t.Value, "parent": t.Parent})
 				}
 			}
-			c.JSON(http.StatusOK, gin.H{
-				"code": 0,
-				"msg":  "success",
-				"data": gin.H{"main_tabs": mainTabs, "sub_tabs": subTabs, "third_tabs": thirdTabs},
-			})
+			data := gin.H{"main_tabs": mainTabs, "sub_tabs": subTabs, "third_tabs": thirdTabs, "square_exact": true}
+			if !hasParent && firstMain != "" && c.Query("first_cards") == "1" {
+				attachFirstSquareCards(c, templateModel, firstMain, data)
+			}
+			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": data})
 		})
 
 		// 模板搜索（公开接口，按名称/描述关键字搜索已发布模板）
-		templates.GET("/search", func(c *gin.Context) {
-			keyword := strings.TrimSpace(c.Query("keyword"))
-			if keyword == "" {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"code": 400,
-					"msg":  "搜索关键词不能为空",
-				})
-				return
-			}
-			page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-			pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-			if page < 1 {
-				page = 1
-			}
-			if pageSize < 1 || pageSize > maxPublicTemplatePageSize {
-				pageSize = 20
-			}
-			offset := (page - 1) * pageSize
-
-			list, total, err := templateModel.SearchPublishedTemplates(keyword, pageSize, offset)
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"code": 500,
-					"msg":  "搜索模板失败: " + err.Error(),
-				})
-				return
-			}
-
-			// 与列表接口保持一致的字段结构
-			respList := make([]gin.H, 0, len(list))
-			for _, t := range list {
-				if !isPublicSquareTemplate(t) {
-					continue
-				}
-				creatorInfo := buildTemplateCreatorInfo(t.CreatorUserID, userProfileModel, userDBModel)
-				thumbnail, previewURL, images := publicTemplateMediaFields(t)
-				respList = append(respList, gin.H{
-					"id":              t.ID,
-					"name":            t.Name,
-					"description":     t.Description,
-					"thumbnail":       thumbnail,
-					"preview_url":     previewURL,
-					"images":          images,
-					"image_width":     t.ImageWidth,
-					"image_height":    t.ImageHeight,
-					"price":           t.Price,
-					"is_free":         t.IsFree,
-					"download_count":  t.DownloadCount,
-					"like_count":      t.LikeCount,
-					"category":        t.Category,
-					"main_tab":        t.MainTab,
-					"sub_tab":         t.SubTab,
-					"third_tab":       t.ThirdTab,
-					"status":          t.Status,
-					"publish_scope":   t.PublishScope,
-					"source_type":     t.SourceType,
-					"creator":         t.Creator,
-					"creator_user_id": t.CreatorUserID,
-					"created_at":      t.CreatedAt,
-					"updated_at":      t.UpdatedAt,
-					"creator_info":    creatorInfo,
-				})
-			}
-
-			appendTemplateBudgets(c, templateModel, respList...)
-			c.JSON(http.StatusOK, gin.H{
-				"code": 0,
-				"msg":  "success",
-				"data": gin.H{
-					"list":      respList,
-					"total":     total,
-					"page":      page,
-					"page_size": pageSize,
-				},
-			})
-		})
+		templates.GET("/search", templateSquareHandler(templateModel, userProfileModel, userDBModel, true))
 
 		// 获取当前用户已点赞的模板 ID 列表（用于模板广场展示 liked 状态）
 		templates.GET("/liked-ids", TokenAuthRequired(codeSessionModel), func(c *gin.Context) {
@@ -954,9 +810,10 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"ids": []int64{}}})
 				return
 			}
-			ids, err := templateLikeModel.GetLikedTemplateIDs(codeSession.UserID)
+			ids, err := templateLikeModel.GetLikedTemplateIDsContext(c.Request.Context(), codeSession.UserID)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取失败: " + err.Error()})
+				log.Printf("[template] operation=liked_ids error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取失败，请稍后重试"})
 				return
 			}
 			if ids == nil {
@@ -983,33 +840,42 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "total": 0, "page": page, "page_size": pageSize}})
 				return
 			}
-			ids, err := templateLikeModel.GetLikedTemplateIDs(codeSession.UserID)
+			ids, err := templateLikeModel.GetLikedTemplateIDsContext(c.Request.Context(), codeSession.UserID)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏列表失败: " + err.Error()})
+				log.Printf("[template] operation=legacy_favorites error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏列表失败，请稍后重试"})
 				return
 			}
 			total := len(ids)
-			if total == 0 {
-				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "total": 0, "page": page, "page_size": pageSize}})
-				return
-			}
-			start := (page - 1) * pageSize
-			if start >= total {
-				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "total": total, "page": page, "page_size": pageSize}})
-				return
-			}
-			end := start + pageSize
-			if end > total {
-				end = total
-			}
-			respList := make([]gin.H, 0, end-start)
+			start, end := favoritePageBounds(total, page, pageSize)
+			pageTemplates := make([]*model.Template, 0, end-start)
+			var paidIDs []int64
 			for _, id := range ids[start:end] {
-				template, err := templateModel.GetByID(id)
-				if err != nil || !isPublicSquareTemplate(template) {
+				template, err := model.GetTemplateByID(c.Request.Context(), templateModel.DB, id)
+				if err != nil && err != sql.ErrNoRows {
+					log.Printf("[template] operation=favorite_template error_type=%T", err)
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏列表失败，请稍后重试"})
+					return
+				}
+				if err == sql.ErrNoRows || !isPublicSquareTemplate(template) {
 					continue
 				}
+				pageTemplates = append(pageTemplates, template)
+				if template.RequiresPaidGrant(codeSession.UserID) {
+					paidIDs = append(paidIDs, id)
+				}
+			}
+			grants, err := templateUnlockModel.GrantsForPage(c.Request.Context(), codeSession.UserID, paidIDs)
+			if err != nil {
+				log.Printf("[template] operation=favorite_unlock error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板解锁状态失败"})
+				return
+			}
+			respList := make([]gin.H, 0, len(pageTemplates))
+			for _, template := range pageTemplates {
 				creatorInfo := buildTemplateCreatorInfo(template.CreatorUserID, userProfileModel, userDBModel)
-				item := templateToResponse(template, false, creatorInfo, taskModel)
+				locked := template.RequiresPaidGrant(codeSession.UserID) && !grants[template.ID]
+				item := templateToResponse(template, locked, creatorInfo, taskModel)
 				item["main_tab"] = template.MainTab
 				item["sub_tab"] = template.SubTab
 				item["third_tab"] = template.ThirdTab
@@ -1156,7 +1022,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 
 		// 根据模板ID获取原始任务的提示词和参考图（需要token验证）
 		templatesAuth.GET("/:id/original-task", func(c *gin.Context) {
-			handleGetTemplateOriginalTask(c, templateModel, taskModel, codeSessionModel)
+			handleGetTemplateOriginalTask(c, templateModel, taskModel, templateUnlockModel)
 		})
 
 		// 获取模板详情（需登录；返回 unlocked 与完整 prompt）
@@ -1181,8 +1047,13 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				return
 			}
 			paidLocked := false
-			if !template.IsFree && template.Price > 0 {
-				unlocked, _ := templateUnlockModel.HasUnlocked(codeSession.UserID, id)
+			if template.RequiresPaidGrant(codeSession.UserID) {
+				unlocked, err := templateUnlockModel.HasUnlocked(codeSession.UserID, id)
+				if err != nil {
+					log.Printf("[template] operation=detail_unlock error_type=%T", err)
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板解锁状态失败"})
+					return
+				}
 				paidLocked = !unlocked
 			}
 
@@ -1203,47 +1074,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": data})
 		})
 
-		templatesAuth.POST("/:id/generate", func(c *gin.Context) {
-			codeSession := GetTokenCodeSession(c)
-			if codeSession == nil {
-				c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "token validation failed"})
-				return
-			}
-			id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "invalid template id"})
-				return
-			}
-			template, err := templateModel.GetByID(id)
-			if err != nil || !isPublicSquareTemplate(template) {
-				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "template not found"})
-				return
-			}
-			if !template.IsFree && template.Price > 0 {
-				unlocked, _ := templateUnlockModel.HasUnlocked(codeSession.UserID, id)
-				if !unlocked {
-					c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "please unlock template before generating"})
-					return
-				}
-			}
-
-			scene, payload, err := buildTemplateGeneratePayload(template, taskModel)
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
-				return
-			}
-			task, totalStones, err := createTemplateGenerateTask(codeSession.UserID, scene, payload, userModel, pricingModel, taskModel, stoneRecordModel, userOrderModel, aiToolModel)
-			if err != nil {
-				if balanceErr, ok := err.(*templateGenerateBalanceError); ok {
-					c.JSON(http.StatusPaymentRequired, gin.H{"code": 402, "msg": "insufficient balance", "data": gin.H{"required": balanceErr.Required, "current": balanceErr.Current}})
-					return
-				}
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "failed to create template task: " + err.Error()})
-				return
-			}
-			_ = templateModel.IncrementDownloadCount(id)
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "task submitted", "data": gin.H{"task_id": task.ID, "task_no": task.TaskNo, "task_type": "ai_draw", "stones_used": totalStones}})
-		})
+		templatesAuth.POST("/:id/generate", templateGenerateHandler(templateModel))
 
 		var commentWriter templateCommentWriter
 		if templateCommentModel != nil {
@@ -1256,83 +1087,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 		templatesAuth.POST("/:id/comments", commentHandler.add)
 
 		// 解锁模板（付费且未解锁时扣费一次，之后查看提示词/用提示词生成/下载均不再扣费）
-		templatesAuth.POST("/:id/unlock", func(c *gin.Context) {
-			codeSession := GetTokenCodeSession(c)
-			if codeSession == nil {
-				c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
-				return
-			}
-			id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的模板ID"})
-				return
-			}
-			template, err := templateModel.GetByID(id)
-			if err != nil {
-				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
-				return
-			}
-			if !isPublicSquareTemplate(template) {
-				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
-				return
-			}
-			if template.IsFree || template.Price <= 0 {
-				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "免费模板无需解锁", "data": gin.H{"unlocked": true}})
-				return
-			}
-			unlocked, _ := templateUnlockModel.HasUnlocked(codeSession.UserID, id)
-			if unlocked {
-				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "已解锁", "data": gin.H{"unlocked": true}})
-				return
-			}
-			currentStones, err := userModel.GetStones(codeSession.UserID)
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "查询余额失败: " + err.Error()})
-				return
-			}
-			if currentStones < template.Price {
-				c.JSON(http.StatusPaymentRequired, gin.H{
-					"code": 402, "msg": "余额不足",
-					"data": gin.H{"required": template.Price, "current": currentStones},
-				})
-				return
-			}
-			if err := userModel.DeductStones(codeSession.UserID, template.Price); err != nil {
-				c.JSON(http.StatusPaymentRequired, gin.H{"code": 402, "msg": "扣费失败: " + err.Error()})
-				return
-			}
-			if stoneRecordModel != nil {
-				_ = stoneRecordModel.Create(codeSession.UserID, "consume", template.Price, "模板解锁", template.Name)
-			}
-			if userOrderModel != nil {
-				orderNo := model.GenerateOrderNo("ORD")
-				reviewStatus := "not_applicable"
-				if template.CreatorUserID > 0 && template.CreatorUserID != codeSession.UserID {
-					reviewStatus = "pending_review"
-				}
-				_ = userOrderModel.CreateDetailed(&model.UserOrder{
-					UserID:         codeSession.UserID,
-					DesignerUserID: template.CreatorUserID,
-					TemplateID:     &id,
-					OrderNo:        orderNo,
-					Type:           "culture",
-					OrderCategory:  "template",
-					Amount:         -int64(template.Price),
-					Status:         "success",
-					ReviewStatus:   reviewStatus,
-					Title:          "模板解锁",
-					Description:    template.Name,
-				})
-			}
-			_ = templateUnlockModel.Create(codeSession.UserID, id)
-			if template.CreatorUserID > 0 {
-				_ = userModel.AddStones(template.CreatorUserID, template.Price)
-				if stoneRecordModel != nil {
-					_ = stoneRecordModel.CreateWithTemplateID(template.CreatorUserID, "task", template.Price, "模板付费", template.Name, template.ID)
-				}
-			}
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "解锁成功", "data": gin.H{"unlocked": true}})
-		})
+		templatesAuth.POST("/:id/unlock", templateUnlockHandler(templateUnlockModel))
 
 		// 下载模板图片（一期复用版：需登录 + 已完成手机号授权 + 已有成功充值记录）
 		templatesAuth.POST("/:id/download", func(c *gin.Context) {
@@ -1504,7 +1259,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				return
 			}
 			id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-			if err != nil {
+			if err != nil || id <= 0 {
 				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的模板ID"})
 				return
 			}
@@ -1512,40 +1267,21 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "点赞功能未就绪"})
 				return
 			}
-			liked, _ := templateLikeModel.HasLiked(codeSession.UserID, id)
-			if liked {
-				if err := templateLikeModel.Unlike(codeSession.UserID, id); err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "取消点赞失败: " + err.Error()})
-					return
-				}
-				_ = templateModel.DecrementLikeCount(id)
-				template, _ := templateModel.GetByID(id)
-				if !isPublicSquareTemplate(template) {
-					c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
-					return
-				}
-				c.JSON(http.StatusOK, gin.H{
-					"code": 0,
-					"msg":  "已取消点赞",
-					"data": gin.H{"like_count": template.LikeCount, "liked": false},
-				})
-				return
-			}
-			if err := templateLikeModel.Like(codeSession.UserID, id); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "点赞失败: " + err.Error()})
-				return
-			}
-			_ = templateModel.IncrementLikeCount(id)
-			template, _ := templateModel.GetByID(id)
-			if !isPublicSquareTemplate(template) {
+			liked, count, err := templateModel.ToggleLike(c.Request.Context(), templateLikeModel, codeSession.UserID, id)
+			if err == model.ErrTemplateNotPublic {
 				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
 				return
 			}
-			c.JSON(http.StatusOK, gin.H{
-				"code": 0,
-				"msg":  "点赞成功",
-				"data": gin.H{"like_count": template.LikeCount, "liked": true},
-			})
+			if err != nil {
+				log.Printf("[template] operation=toggle_like error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "更新点赞失败，请稍后重试"})
+				return
+			}
+			msg := "已取消点赞"
+			if liked {
+				msg = "点赞成功"
+			}
+			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": msg, "data": gin.H{"like_count": count, "liked": liked}})
 		})
 
 		// 用户提交模板（发布到模板广场，需要审核）
@@ -1594,16 +1330,28 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				price = 0
 			}
 
-			// 模板隐藏提示词以原始任务里用户真实输入为准，不信任前端回传的 prompt
-			//（前端详情接口在用户未填描述时会回传工具默认提示词，原样入库会污染模板配方）
-			internalPrompt := ""
-			if req.OriginalTaskID != nil && *req.OriginalTaskID > 0 {
-				if originalTask, taskErr := taskModel.GetByID(*req.OriginalTaskID); taskErr == nil && originalTask != nil {
-					internalPrompt = parseUserPromptFromPayload(originalTask.RequestPayload)
-				}
-			}
-			if internalPrompt == "" && req.OriginalTaskID == nil {
+			// 仅无关联投稿可直接使用手填提示词。旧版显式传 0 时沿用空配方。
+			var internalPrompt string
+			var originID int64
+			switch {
+			case req.OriginalTaskID == nil:
 				internalPrompt = strings.TrimSpace(req.Prompt)
+			case *req.OriginalTaskID < 0:
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的原始任务ID"})
+				return
+			case *req.OriginalTaskID > 0:
+				payload, err := taskModel.GetOwnedRequestPayload(c.Request.Context(), codeSession.UserID, *req.OriginalTaskID)
+				if err == sql.ErrNoRows {
+					c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "原始任务不存在或无权关联"})
+					return
+				}
+				if err != nil {
+					log.Printf("[template] operation=submission_origin error_type=%T", err)
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "暂时无法核验原始任务，请稍后重试"})
+					return
+				}
+				originID = *req.OriginalTaskID
+				internalPrompt = parseUserPromptFromPayload(payload)
 			}
 
 			// 创建模板为待审核（status=pending），后台审核通过后改为 published 才会在广场展示
@@ -1611,6 +1359,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				Name:           req.Name,
 				Description:    strings.TrimSpace(req.Description),
 				InternalPrompt: internalPrompt,
+				OriginalTaskID: originID,
 				Category:       req.Category,
 				MainTab:        req.MainTab,
 				SubTab:         req.SubTab,
@@ -1631,11 +1380,6 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 					"msg":  err.Error(),
 				})
 				return
-			}
-
-			// 如果提供了原始任务ID，设置关联
-			if req.OriginalTaskID != nil && *req.OriginalTaskID > 0 {
-				template.OriginalTaskID = *req.OriginalTaskID
 			}
 
 			if err := validateTemplatePrimaryImage(template); err != nil {
@@ -1672,7 +1416,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 }
 
 // handleGetTemplateOriginalTask 处理获取模板原始任务信息请求
-func handleGetTemplateOriginalTask(c *gin.Context, templateModel *model.TemplateModel, taskModel *model.AITaskModel, codeSessionModel *model.CodeSessionRedisModel) {
+func handleGetTemplateOriginalTask(c *gin.Context, templateModel *model.TemplateModel, taskModel *model.AITaskModel, unlocks *model.TemplateUnlockModel) {
 	// 验证token
 	codeSession := GetTokenCodeSession(c)
 	if codeSession == nil {
@@ -1693,32 +1437,41 @@ func handleGetTemplateOriginalTask(c *gin.Context, templateModel *model.Template
 		return
 	}
 
-	// 获取模板
-	template, err := templateModel.GetByID(templateID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"code": 404,
-			"msg":  "模板不存在",
-		})
+	// Match the detail and draw gates before fetching private input images.
+	template, err := model.GetTemplateByID(c.Request.Context(), templateModel.DB, templateID)
+	if err != nil && err != sql.ErrNoRows {
+		log.Printf("[template] operation=original_template error_type=%T", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板失败"})
 		return
 	}
-
-	// 检查模板是否有原始任务ID
-	if template.OriginalTaskID == 0 {
-		c.JSON(http.StatusNotFound, gin.H{
-			"code": 404,
-			"msg":  "该模板没有关联的原始任务",
-		})
+	if !isPublicSquareTemplate(template) || template.OriginalTaskID <= 0 {
+		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
 		return
 	}
-
-	// 获取原始任务
+	if template.RequiresPaidGrant(codeSession.UserID) {
+		granted, err := unlocks.HasUnlocked(codeSession.UserID, template.ID)
+		if err != nil {
+			log.Printf("[template] operation=original_unlock error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板解锁状态失败"})
+			return
+		}
+		if !granted {
+			c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "请先解锁模板"})
+			return
+		}
+	}
+	if taskModel == nil || taskModel.DB == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "暂时无法读取原始任务"})
+		return
+	}
 	task, err := taskModel.GetByID(template.OriginalTaskID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"code": 404,
-			"msg":  "原始任务不存在",
-		})
+	if err != nil && err != sql.ErrNoRows {
+		log.Printf("[template] operation=original_task error_type=%T", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "暂时无法读取原始任务"})
+		return
+	}
+	if task == nil || !template.AcceptsOriginalTaskOwner(task.UserID) {
+		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "原始任务不存在"})
 		return
 	}
 
@@ -1731,13 +1484,6 @@ func handleGetTemplateOriginalTask(c *gin.Context, templateModel *model.Template
 		})
 		return
 	}
-
-	// 提取提示词
-	prompt := ""
-	if v, ok := payload["prompt"].(string); ok {
-		prompt = v
-	}
-	_ = prompt
 
 	// 提取参考图URL（支持多种字段名）
 	var imageURLs []string

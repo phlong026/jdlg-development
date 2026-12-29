@@ -130,13 +130,31 @@ func (m *TemplateModel) PublishedTemplateBudgets(ctx context.Context, templateID
 	if len(templateIDs) == 0 {
 		return nil, nil
 	}
+	// Some installations have no budget module. After a confirmed missing
+	// table, check metadata on each read without triggering further errors.
+	// The per-model flag selects the probe, never an old budget or result.
+	if m.budgetTableAbsent.Load() {
+		var exists bool
+		if err := m.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='template_budget_revisions')").Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, nil
+		}
+		m.budgetTableAbsent.Store(false)
+	}
 	var version int64
 	var raw []byte
-	err := m.DB.QueryRowContext(ctx, "SELECT version,config FROM template_budget_revisions WHERE version IS NOT NULL ORDER BY version DESC LIMIT 1").Scan(&version, &raw)
+	err := m.DB.QueryRowContext(ctx, "SELECT version,config FROM template_budget_revisions WHERE version > 0 AND action IN ('publish','rollback') ORDER BY version DESC LIMIT 1").Scan(&version, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
+		var missing *mysql.MySQLError
+		if errors.As(err, &missing) && missing.Number == 1146 && string(missing.SQLState[:]) == "42S02" && strings.Contains(missing.Message, ".template_budget_revisions'") {
+			m.budgetTableAbsent.Store(true)
+			return nil, nil
+		}
 		return nil, err
 	}
 	var cfg TemplateBudgetConfig
@@ -145,9 +163,15 @@ func (m *TemplateModel) PublishedTemplateBudgets(ctx context.Context, templateID
 	}
 	masters := make(map[string]TemplateBudgetMaster, len(cfg.Masters))
 	for _, master := range cfg.Masters {
+		if master.ID == "" || strings.TrimSpace(master.Name) == "" {
+			return nil, errors.New("invalid published template budget master")
+		}
+		if _, duplicate := masters[master.ID]; duplicate {
+			return nil, errors.New("duplicate published template budget master")
+		}
 		masters[master.ID] = master
 	}
-	refs := make(map[int64]TemplateBudgetReference, len(templateIDs))
+	refs := make(map[int64]TemplateBudgetReference, min(len(templateIDs), len(cfg.Bindings)))
 	for _, id := range templateIDs {
 		master, ok := masters[cfg.Bindings[strconv.FormatInt(id, 10)]]
 		if ok {

@@ -500,12 +500,11 @@ Page({
     },
     onPreviewImage(e) {
         const url = String(e.currentTarget.dataset.url || '').trim();
-        if (!url) {
+        if (!url || !this.data.imageUrls.includes(url))
             return;
-        }
         wx.previewImage({
             current: url,
-            urls: this.data.imageUrls || [url],
+            urls: this.data.imageUrls,
             showmenu: false,
         });
     },

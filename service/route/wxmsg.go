@@ -22,6 +22,7 @@ import (
 
 	"service/component/virtualpay"
 	"service/config"
+	"service/function"
 	"service/model"
 )
 
@@ -47,6 +48,7 @@ type xpayInnerFields struct {
 	RefundFee       *int64
 	OrderIDConflict bool
 	RefundProcessed bool
+	verifiedPush    bool // Set only after verifying and decrypting this delivery, never on admin replay.
 	RefundReleased  bool
 }
 
@@ -273,7 +275,11 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 //   - 任意校验失败时 err 非空，但 event/outTradeNo/openID 仍尽力填，便于日志定位
 //   - 幂等命中（重复推送）返回 nil 错误，调用方按"已 ack"对待
 func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *config.Config, deps VirtualPayDeps) (event, outTradeNo, openID string, err error) {
-	if !cfg.VirtualPay.Enabled && deps.ReceiveAvatarReview == nil {
+	canReconcile := deps.UserOrderModel != nil && deps.UserOrderModel.DB != nil &&
+		deps.CertificationModel != nil && deps.CertificationModel.DB == deps.UserOrderModel.DB &&
+		deps.XPayMessageLogModel != nil && deps.XPayMessageLogModel.DB == deps.UserOrderModel.DB &&
+		strings.TrimSpace(cfg.VirtualPay.MessageToken) != "" && strings.TrimSpace(cfg.VirtualPay.MessageEncodingAESKey) != "" && strings.TrimSpace(cfg.Wechat.AppID) != ""
+	if !cfg.VirtualPay.Enabled && !canReconcile && deps.ReceiveAvatarReview == nil {
 		return "", "", "", errors.New("virtualpay not enabled")
 	}
 
@@ -302,6 +308,7 @@ func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *
 	if err != nil {
 		return "", "", "", err
 	}
+	inner.verifiedPush = true
 	event = inner.Event
 	outTradeNo = inner.OutTradeNo
 	openID = inner.OpenID
@@ -316,8 +323,24 @@ func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *
 		defer cancel()
 		return event, "", "", deps.ReceiveAvatarReview(mediaCtx, plain)
 	}
-	if !cfg.VirtualPay.Enabled {
+	// A media-only listener has no evidence that a payment was settled.
+	// Leave payment acknowledgements to the same checks as the full listener.
+	// Turning off new sales must not discard a signed refund for a historical
+	// certification. Keep every other payment event behind the original switch.
+	if !cfg.VirtualPay.Enabled && (!canReconcile || event != "xpay_refund_notify") {
 		return "", "", "", errors.New("virtualpay not enabled")
+	}
+	if event == "xpay_refund_notify" && (inner.OrderIDConflict || outTradeNo == "") {
+		return event, outTradeNo, openID, errors.New("invalid refund order number")
+	}
+	if !cfg.VirtualPay.Enabled {
+		order, err := deps.UserOrderModel.GetByOrderNo(outTradeNo)
+		if err != nil {
+			return event, outTradeNo, openID, err
+		}
+		if order.OrderNo != outTradeNo || order.Type != "certification" || order.PayChannel != "virtualpay" {
+			return event, outTradeNo, openID, model.ErrCertificationPaymentMismatch
+		}
 	}
 
 	// 持久保留已验签的代币通知，到账失败时客户端确认、定时任务均可重试。
@@ -386,6 +409,19 @@ func dispatchXPayEvent(ctx context.Context, receipt *xpayInnerFields, cfg *confi
 		if meta.OpenID != "" && openID != "" && meta.OpenID != openID {
 			return errors.New("notification payer differs from order payer")
 		}
+		if meta.Type == "certification" {
+			if meta.OpenID == "" || (receipt.Env != nil && *receipt.Env != orderXPayEnv(cfg, meta, "")) {
+				return model.ErrCertificationPaymentMismatch
+			}
+			state, err := advanceVirtualPayOrder(ctx, cfg, deps, meta, "")
+			if err != nil {
+				return err
+			}
+			if state != string(virtualpay.OrderStatePaid) {
+				return fmt.Errorf("certification payment not confirmed: %s", state)
+			}
+			return nil
+		}
 		if meta.OpenID == "" {
 			meta.OpenID = openID
 		}
@@ -413,7 +449,7 @@ func dispatchXPayEvent(ctx context.Context, receipt *xpayInnerFields, cfg *confi
 		if outTradeNo == "" {
 			return errors.New("refund_notify missing OutTradeNo")
 		}
-		return settleVerifiedRefundReceipt(ctx, deps, receipt)
+		return settleVerifiedRefundWithConfig(ctx, cfg, deps, receipt)
 	case "xpay_complaint_notify":
 		// 投诉：当前无运营对接，仅落日志由后台告警关注
 		log.Printf("[WXMsg] complaint received: outTradeNo=%s", outTradeNo)
@@ -429,6 +465,10 @@ func dispatchXPayEvent(ctx context.Context, receipt *xpayInnerFields, cfg *confi
 // refund identity. Matching final failures release the debit bound to a new
 // attempt. Older or ambiguous failures are retained for reconciliation.
 func settleVerifiedRefundReceipt(ctx context.Context, deps VirtualPayDeps, receipt *xpayInnerFields) error {
+	return settleVerifiedRefundWithConfig(ctx, nil, deps, receipt)
+}
+
+func settleVerifiedRefundWithConfig(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, receipt *xpayInnerFields) error {
 	if deps.UserOrderModel == nil {
 		return errors.New("UserOrderModel not injected")
 	}
@@ -446,11 +486,52 @@ func settleVerifiedRefundReceipt(ctx context.Context, deps VirtualPayDeps, recei
 		}
 		return fmt.Errorf("read refund order: %w", err)
 	}
+	if order.Type == "certification" {
+		if cfg != nil && (strings.TrimSpace(cfg.VirtualPay.MessageToken) == "" || strings.TrimSpace(cfg.VirtualPay.MessageEncodingAESKey) == "" || strings.TrimSpace(cfg.Wechat.AppID) == "" || deps.XPayMessageLogModel == nil) {
+			return model.ErrCertificationPaymentMismatch
+		}
+		if *receipt.RetCode != 0 {
+			return nil
+		}
+		if err := settleCertificationRefund(ctx, cfg, deps, order, receipt); err != nil {
+			return err
+		}
+		receipt.RefundProcessed = true
+		return nil
+	}
+	if order.PayChannel != "virtualpay" || order.OrderNo != receipt.OutTradeNo || order.Type == "withdraw" {
+		return errors.New("refund channel mismatch")
+	}
+	if len(receipt.Raw) != 0 && !unambiguousRefundEvidence(receipt) {
+		log.Printf("[WXMsg][资金] 退款回执字段冲突，保留人工核对: orderNo=%s", order.OrderNo)
+		return nil
+	}
+	if order.Type == "recharge" && order.SettlementVersion == model.RechargeSettlementVersionManualReview {
+		log.Printf("[WXMsg][资金] 充值处于人工对账，退款保留待核对: orderNo=%s", order.OrderNo)
+		return nil
+	}
+	if order.OpenID != "" && receipt.OpenID != "" && order.OpenID != receipt.OpenID || (order.XPayEnv != nil && receipt.Env != nil && *order.XPayEnv != *receipt.Env) {
+		log.Printf("[WXMsg][资金] 退款付款人或支付环境不符，保留人工核对: orderNo=%s", order.OrderNo)
+		return nil
+	}
 	a, err := deps.UserOrderModel.GetVirtualPayRefundAttempt(ctx, order.ID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read refund attempt: %w", err)
 	}
 	if a != nil {
+		if a.Status == model.VirtualPayRefundStatusReleased && *receipt.RetCode == 0 {
+			req, err := storedRefundRequest(a)
+			if err != nil {
+				return err
+			}
+			if receipt.OpenID != req.OpenID || receipt.OpenID != order.OpenID || a.ProviderOrderID == "" || receipt.WxOrderID != a.ProviderOrderID ||
+				receipt.RefundFee == nil || *receipt.RefundFee != req.RefundFee || (receipt.Env != nil && *receipt.Env != req.Env) {
+				return model.ErrVirtualPayRefundConflict
+			}
+			return deps.UserOrderModel.HoldReleasedRefundForReview(ctx, order, a, model.ReleasedRefundReceipt{
+				MerchantID: receipt.MchRefundID, ProviderID: receipt.WxRefundID, FeeFen: *receipt.RefundFee, Raw: string(receipt.Raw),
+			})
+		}
 		return settleAdminRefundReceipt(ctx, deps.UserOrderModel, a, receipt)
 	}
 	// Older in-flight refunds have no per-attempt debit and cannot be automatically released.
@@ -481,30 +562,16 @@ func settleVerifiedRefundReceipt(ctx context.Context, deps VirtualPayDeps, recei
 		return nil
 	}
 
-	merchantConflict := receipt.MchRefundID != "" && identity.MchRefundID != "" && receipt.MchRefundID != identity.MchRefundID
-	providerConflict := receipt.WxRefundID != "" && identity.WxRefundID != "" && receipt.WxRefundID != identity.WxRefundID
-	merchantMatch := receipt.MchRefundID != "" && identity.MchRefundID != "" && receipt.MchRefundID == identity.MchRefundID
-	providerMatch := receipt.WxRefundID != "" && identity.WxRefundID != "" && receipt.WxRefundID == identity.WxRefundID
-	if merchantConflict || providerConflict || (!merchantMatch && !providerMatch) {
+	if !identity.MatchesRefundIDs(receipt.MchRefundID, receipt.WxRefundID) {
 		log.Printf("[WXMsg][资金] 退款成功回执缺少可核验退款号或退款号冲突，保留人工核对: orderNo=%s", receipt.OutTradeNo)
 		return nil
-	}
-	if receipt.WxRefundID != "" && identity.WxRefundID == "" {
-		stored, err := deps.UserOrderModel.RememberVirtualPayWxRefundID(receipt.OutTradeNo, identity.MchRefundID, receipt.WxRefundID)
-		if err != nil {
-			return fmt.Errorf("persist provider refund identity: %w", err)
-		}
-		if !stored {
-			log.Printf("[WXMsg][资金] 微信退款号与本地记录冲突，保留人工核对: orderNo=%s", receipt.OutTradeNo)
-			return nil
-		}
 	}
 	if deps.XPayMessageLogModel != nil && len(receipt.Raw) > 0 {
 		if err := deps.XPayMessageLogModel.PinVerifiedRefundReceipt(receipt.OutTradeNo, receipt.OpenID, string(receipt.Raw)); err != nil {
 			return err
 		}
 	}
-	if err := markVirtualPayOrderRefunded(deps, receipt.OutTradeNo); err != nil {
+	if err := SettleVirtualPayRefundCompleted(ctx, deps, order, receipt); err != nil {
 		return err
 	}
 	receipt.RefundProcessed = true
@@ -522,12 +589,8 @@ func settleExternalRefundReceipt(ctx context.Context, deps VirtualPayDeps, order
 	}
 	// Only a whole-order refund from the order's payer closes the order:
 	// anything else needs a person.
-	payer := ""
-	if meta, err := deps.UserOrderModel.GetVirtualPayOrderMeta(receipt.OutTradeNo); err == nil {
-		payer = meta.OpenID
-	}
-	if receiptFen <= 0 || (identity.AmountFen > 0 && receiptFen != identity.AmountFen) ||
-		(payer != "" && receipt.OpenID != "" && payer != receipt.OpenID) {
+	if receiptFen <= 0 || identity.AmountFen != receiptFen || order.OpenID == "" || receipt.OpenID != order.OpenID ||
+		(receipt.MchRefundID == "" && receipt.WxRefundID == "") {
 		log.Printf("[WXMsg][资金] 微信侧发起的退款与订单不符，保留人工核对: orderNo=%s receiptFen=%d orderFen=%d",
 			receipt.OutTradeNo, receiptFen, identity.AmountFen)
 		return nil
@@ -537,39 +600,13 @@ func settleExternalRefundReceipt(ctx context.Context, deps VirtualPayDeps, order
 			return err
 		}
 	}
-	settled, err := deps.UserOrderModel.CompleteExternalVirtualPayRefund(ctx, order.ID, receipt.MchRefundID, receipt.WxRefundID)
-	if err != nil {
+	if err := SettleVirtualPayRefundCompleted(ctx, deps, order, receipt); err != nil {
 		return fmt.Errorf("close externally refunded order: %w", err)
-	}
-	if !settled {
-		// A local refund took over meanwhile: let WeChat deliver the receipt again.
-		return fmt.Errorf("order %s is no longer settled, receipt kept retryable", receipt.OutTradeNo)
 	}
 	log.Printf("[WXMsg][资金] 微信侧发起的退款已收尾，灵石未回收: orderNo=%s userID=%d stones=%d refundFen=%d",
 		receipt.OutTradeNo, order.UserID, order.Amount, receiptFen)
-	createExternalRefundTicket(deps, order, receiptFen)
 	receipt.RefundProcessed = true
 	return nil
-}
-
-// createExternalRefundTicket 微信侧退款后灵石仍在用户账上的核对工单（每单一张未关闭）。
-func createExternalRefundTicket(deps VirtualPayDeps, order *model.UserOrder, refundFen int64) {
-	if deps.SupportTicketModel == nil || deps.SupportTicketModel.DB == nil {
-		return
-	}
-	if existingID, err := deps.SupportTicketModel.GetLatestOpenTicketIDBySource("external_refund", order.OrderNo); err == nil {
-		log.Printf("[WXMsg][资金] 订单已有未关闭的微信侧退款工单 #%d: orderNo=%s", existingID, order.OrderNo)
-		return
-	}
-	if _, err := deps.SupportTicketModel.Create(&model.SupportTicketCreateInput{
-		UserID: order.UserID, Type: "external_refund", SourceType: "external_refund", SourceID: order.OrderNo,
-		Title:    "微信侧已退款，灵石未回收：" + order.OrderNo,
-		Content:  fmt.Sprintf("这笔充值已在微信侧整单退款 %d 分，订单已置为已退款，该订单附赠的会员（如有）已回收。入账的 %d 灵石没有自动扣回，请核对用户余额后决定是否扣回。", refundFen, order.Amount),
-		Priority: "high", CreatedBy: "system:external_refund",
-		SourcePayload: map[string]interface{}{"order_no": order.OrderNo, "user_id": order.UserID, "stones": order.Amount, "refund_fee_fen": refundFen},
-	}); err != nil {
-		log.Printf("[WXMsg][资金] 微信侧退款工单创建失败，需人工关注: orderNo=%s err=%v", order.OrderNo, err)
-	}
 }
 
 // The coin notification attests the purchased quantity and unit price.
@@ -635,7 +672,16 @@ func advanceCoinRecharge(cfg *config.Config, deps VirtualPayDeps, meta *model.Vi
 	if deps.XPayMessageLogModel == nil {
 		return string(virtualpay.OrderStatePaying), nil
 	}
-	payload, err := deps.XPayMessageLogModel.VerifiedCoinReceipt(meta.OrderNo)
+	var payload string
+	var err error
+	if meta.Status == "cancelled" {
+		if !validXPayEnv(meta.XPayEnv) || meta.OpenID == "" || deps.UserOrderModel == nil || deps.XPayMessageLogModel.DB != deps.UserOrderModel.DB {
+			return "REVIEW", model.ErrRechargeSettlementRequiresReview
+		}
+		payload, err = deps.XPayMessageLogModel.PendingCoinReceipt(meta.OrderNo, meta.OpenID)
+	} else {
+		payload, err = deps.XPayMessageLogModel.VerifiedCoinReceipt(meta.OrderNo)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return string(virtualpay.OrderStatePaying), nil
 	}
@@ -652,14 +698,135 @@ func advanceCoinRecharge(cfg *config.Config, deps VirtualPayDeps, meta *model.Vi
 	return string(virtualpay.OrderStatePaid), nil
 }
 
-// markVirtualPayOrderRefunded 退款收尾：订单落 refunded 终态 + 会员整单回收。
-//
-// 原"最小处理"（仅改状态）升级为 SettleVirtualPayRefundCompleted：
-// 退款在微信侧确认完成后，该订单授予的会员同步回收（T8 策略：整单回收）；
-// 会员已被后续订单续期时跳过并留日志，由运营人工评估。
-func markVirtualPayOrderRefunded(deps VirtualPayDeps, orderNo string) error {
-	if deps.UserOrderModel == nil {
-		return errors.New("UserOrderModel not injected")
+// A signed refund may be delivered repeatedly with a different RetryTimes.
+// Pin the first matching success before the business transaction. Subsequent
+// deliveries may finish it, but cannot replace its refund identity.
+func settleCertificationRefund(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, order *model.UserOrder, r *xpayInnerFields) error {
+	if deps.CertificationModel == nil || deps.CertificationModel.DB != deps.UserOrderModel.DB ||
+		r.Event != "xpay_refund_notify" || order.OrderNo != r.OutTradeNo || order.PayChannel != "virtualpay" || order.PayMode != "short_series_goods" ||
+		order.OpenID == "" || order.OpenID != r.OpenID || r.RefundFee == nil || *r.RefundFee <= 0 || *r.RefundFee > order.AmountFen ||
+		(r.MchRefundID == "" && r.WxRefundID == "") || len(r.MchRefundID) > 64 || len(r.WxRefundID) > 64 ||
+		r.MchRefundID != strings.TrimSpace(r.MchRefundID) || r.WxRefundID != strings.TrimSpace(r.WxRefundID) {
+		return model.ErrCertificationPaymentMismatch
 	}
-	return SettleVirtualPayRefundCompleted(deps, orderNo)
+	appID := parseCertificationApplicationID(order.Description)
+	if appID <= 0 || order.Description != fmt.Sprintf("certification:%d", appID) {
+		return model.ErrCertificationPaymentMismatch
+	}
+	app, err := deps.CertificationModel.GetByID(appID)
+	if err != nil {
+		return err
+	}
+	if app.UserID != order.UserID || !app.MatchesProduct(order.ProductID) {
+		return model.ErrCertificationPaymentMismatch
+	}
+	meta, err := deps.UserOrderModel.GetVirtualPayOrderMeta(order.OrderNo)
+	if err != nil {
+		return err
+	}
+	if meta.XPayEnv == nil || (*meta.XPayEnv != 0 && *meta.XPayEnv != 1) || (r.Env != nil && *r.Env != *meta.XPayEnv) ||
+		meta.UserID != order.UserID || meta.Type != order.Type || meta.OpenID != order.OpenID || meta.AmountFen != order.AmountFen || meta.ProductID != order.ProductID || meta.PayMode != order.PayMode {
+		return model.ErrCertificationPaymentMismatch
+	}
+	if deps.XPayMessageLogModel != nil {
+		if deps.XPayMessageLogModel.DB != deps.UserOrderModel.DB || !unambiguousRefundEvidence(r) {
+			return model.ErrCertificationPaymentMismatch
+		}
+	}
+	env := *meta.XPayEnv
+	if r.Env == nil || *r.RefundFee != meta.AmountFen {
+		if err := verifyCertificationRefundOrder(ctx, cfg, deps, meta, r); err != nil {
+			return err
+		}
+	}
+	if logs := deps.XPayMessageLogModel; logs != nil {
+		raw, legacy, err := logs.PinCertificationRefundReceipt(ctx, order.OrderNo, r.OpenID, string(r.Raw))
+		if err != nil {
+			return err
+		}
+		pinned, err := extractInnerFields([]byte(raw))
+		if err != nil || !unambiguousRefundEvidence(pinned) || pinned.Event != r.Event || pinned.RetCode == nil || *pinned.RetCode != 0 || pinned.OrderIDConflict ||
+			pinned.OutTradeNo != order.OrderNo || pinned.OpenID != r.OpenID || (pinned.Env != nil && *pinned.Env != env) ||
+			pinned.MchRefundID != r.MchRefundID || pinned.WxRefundID != r.WxRefundID || pinned.WxOrderID != r.WxOrderID ||
+			pinned.RefundFee == nil || *pinned.RefundFee != *r.RefundFee {
+			return model.ErrCertificationPaymentMismatch
+		}
+		if legacy {
+			if !r.verifiedPush || pinned.Env == nil || r.Env == nil {
+				return model.ErrCertificationPaymentReview
+			}
+			if err := logs.ReopenLegacyRefund(ctx, order.OrderNo, r.OpenID, raw); err != nil {
+				return err
+			}
+		}
+	}
+	if *r.RefundFee != meta.AmountFen {
+		return deps.CertificationModel.CompleteDiscountedRefund(order, appID, meta.AmountFen, *r.RefundFee, r.OpenID, env, r.MchRefundID, r.WxRefundID)
+	}
+	return deps.CertificationModel.CompleteRefund(order, appID, *r.RefundFee, r.OpenID, env, r.MchRefundID, r.WxRefundID)
+}
+
+func unambiguousRefundEvidence(r *xpayInnerFields) bool {
+	fields, err := model.DecodeIntentObject(r.Raw)
+	if err != nil {
+		return false
+	}
+	seen := map[string]bool{}
+	for key := range fields {
+		name := strings.ToLower(strings.ReplaceAll(key, "_", ""))
+		if seen[name] || (name == "env" && r.Env == nil) {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
+}
+
+// The documented xpay_refund_notify does not guarantee Env. In that case
+// bind WxOrderId to the original payment queried in the frozen environment.
+// Discounted payments also require proof that the entire actual payment was
+// returned, never just a partial amount that happens to match a notification.
+func verifyCertificationRefundOrder(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, r *xpayInnerFields) error {
+	if cfg == nil || r.WxOrderID == "" || deps.XPayMessageLogModel == nil {
+		return model.ErrCertificationPaymentMismatch
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	get := deps.GetAccessToken
+	if get == nil {
+		get = func(id, secret string) (string, error) { return function.GetAccessTokenContext(ctx, id, secret) }
+	}
+	token, err := get(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
+	if err != nil || token == "" || ctx.Err() != nil {
+		return model.ErrCertificationPaymentReview
+	}
+	query := deps.QueryVirtualPayOrder
+	if query == nil {
+		query = virtualpay.QueryCertificationRefundOrder
+	}
+	env := *meta.XPayEnv
+	p, err := query(ctx, token, virtualpay.QueryOrderRequest{OpenID: meta.OpenID, OutTradeNo: meta.OrderNo, Env: env})
+	if err != nil || p == nil || p.ErrCode != 0 || ctx.Err() != nil {
+		return model.ErrCertificationPaymentReview
+	}
+	switch p.State {
+	case virtualpay.OrderStatePaid, virtualpay.OrderStateDelivering, virtualpay.OrderStateDelivered, virtualpay.OrderStateRefundRecorded, virtualpay.OrderStateUserRefunded:
+	default:
+		return model.ErrCertificationPaymentMismatch
+	}
+	// Compare the exact integer amounts with the authenticated wire payload
+	// as well as the parsed response. A second envelope or a conflicting
+	// representation of a fee must not authorize a discounted refund.
+	fields, err := model.DecodeIntentObject(p.Raw)
+	proof, ok := fields["order"].(map[string]any)
+	if err != nil || !ok || proof["paid_fee"] != json.Number(strconv.FormatInt(*r.RefundFee, 10)) ||
+		proof["order_fee"] != json.Number(strconv.FormatInt(meta.AmountFen, 10)) {
+		return model.ErrCertificationPaymentMismatch
+	}
+	if p.OrderID != meta.OrderNo || p.WxOrderID != r.WxOrderID || p.EnvType == nil || *p.EnvType != env+1 ||
+		p.OrderType == nil || (*p.OrderType != 0 && *p.OrderType != 7) || p.LeftFee == nil || *p.LeftFee != 0 || p.PaidFee == nil || *p.PaidFee != *r.RefundFee ||
+		checkCertificationPaymentEvidence(meta, p, env) != nil {
+		return model.ErrCertificationPaymentMismatch
+	}
+	return nil
 }

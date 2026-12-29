@@ -27,7 +27,7 @@ func supportTicketPriorityByOrderStatus(status string) string {
 }
 
 func orderNeedsFundReview(order *model.UserOrder) bool {
-	return order != nil && order.Type == "recharge" && order.SettlementVersion == 4
+	return order != nil && order.Type == "recharge" && order.SettlementVersion == model.RechargeSettlementVersionManualReview
 }
 
 func RegisterOrderManagementRoutes(r *gin.RouterGroup, userOrderModel *model.UserOrderModel, userDBModel *model.UserModel, certificationModel *model.CertificationApplicationModel, userMembershipModel *model.UserMembershipModel, supportTicketModel *model.SupportTicketModel, wechatCoinCalibrationModel *model.WechatCoinCalibrationModel, wechatOrderEvidenceModel *model.WechatOrderEvidenceModel) {
@@ -198,9 +198,12 @@ func RegisterOrderManagementRoutes(r *gin.RouterGroup, userOrderModel *model.Use
 			user, userErr := userDBModel.GetByID(order.UserID)
 			if userErr == nil && user != nil {
 				if certificationModel != nil {
-					if currentCanWithdraw, syncErr := certificationModel.SyncUserCanWithdraw(userDBModel, user.ID); syncErr == nil {
-						user.CanWithdraw = currentCanWithdraw
+					currentCanWithdraw, syncErr := certificationModel.SyncUserCanWithdraw(userDBModel, user.ID)
+					if syncErr != nil {
+						c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取认证资格失败"})
+						return
 					}
+					user.CanWithdraw = currentCanWithdraw
 				}
 				// 昵称只用于展示，读取失败时降级为用户名，不阻断订单详情
 				nickname, nicknameErr := userDBModel.GetNicknameByID(user.ID)

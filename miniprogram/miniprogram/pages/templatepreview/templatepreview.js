@@ -102,12 +102,13 @@ Page({
             imageHeight: this.computePreviewImageHeight(width, height),
         });
         const imageUrl = (0, asset_1.normalizeCosUrl)(String(url || '').trim());
-        if (!imageUrl) {
+        if (!imageUrl || (normalizePositiveNumber(width) && normalizePositiveNumber(height)))
             return;
-        }
         wx.getImageInfo({
             src: imageUrl,
             success: (res) => {
+                if (this.data.imageUrl !== imageUrl)
+                    return;
                 this.setData({
                     imageHeight: this.computePreviewImageHeight(res?.width, res?.height),
                 });

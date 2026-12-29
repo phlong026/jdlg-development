@@ -1,0 +1,69 @@
+name: Private material history review
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/agent-material-history.yml'
+      - 'service/schema-review/agent_material_history_v1.sql'
+      - 'service/model/agent_material_history*.go'
+      - 'service/agent/material_history*.go'
+      - 'service/route/agent_material_history*.go'
+      - 'service/contentstorage/private_archive*.go'
+      - 'service/contentstorage/cos.go'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  private-history:
+    name: Test saved private versions (real MySQL and renderer, fake COS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4.7
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: 'jdlg_agent_test'
+        ports:
+          - '127.0.0.1:3306:3306'
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.27.2'
+          cache: false
+      - name: Install offline renderer and verification tools
+        run: |
+          test -r /etc/apt/sources.list.d/ubuntu.sources
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${sources[@]}" update -qq
+          sudo apt-get "${sources[@]}" install --no-install-recommends -y ghostscript util-linux poppler-utils python3-reportlab python3-pil fonts-wqy-zenhei
+          /usr/bin/python3 -I -B -c 'import reportlab, PIL'
+      - name: Exercise versions, phantom uploads, privacy and immutable pages
+        working-directory: service
+        shell: bash
+        env:
+          AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
+          AGENT_PREVIEW_TEST_PYTHON: '/usr/bin/python3'
+          GOMAXPROCS: '2'
+        run: |
+          set -euo pipefail
+          export AGENT_PREVIEW_TEST_FONT="$(find /usr/share/fonts -iname 'wqy-zenhei.ttc' -print -quit)"
+          test -f "$AGENT_PREVIEW_TEST_FONT"
+          go test -mod=readonly -race -p 2 -v -count=1 -timeout=3m -run '^TestMaterialHistory' ./agent ./model ./route ./contentstorage | tee "$RUNNER_TEMP/material-history.log"
+          ! grep -F -- '--- SKIP:' "$RUNNER_TEMP/material-history.log"
+          for test in EditsAreSlotScoped ArchivePDFMySQL ArchiveMetadataFingerprint ConcurrentPublishMySQL SourceWithdrawalMySQL PersistentMySQL DefaultsAndConfiguration HTTPBoundary PrivateReadRechecksACL ArchiveKeepsReservedObject; do
+            grep -F -- "--- PASS: TestMaterialHistory${test} " "$RUNNER_TEMP/material-history.log"
+          done

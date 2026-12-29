@@ -23,6 +23,8 @@ export interface RequestVirtualPayOptions {
   amountFen?: number     // recharge 必填
   productId?: string     // certification 必填，cert_designer / cert_enterprise
   applicationId?: number // certification 必填，关联工单 ID
+  orderNo?: string       // 认证服务冻结的订单号
+  expectedToken?: string // 认证确认页的登录态，仅在本机比对
   reportId?: string      // report 必填；金额、商品由服务端决定
   attach?: string
 }
@@ -40,6 +42,7 @@ export interface RequestVirtualPayResult {
  * 任何一步失败都返回 { success:false, errMsg } 而不抛异常，便于业务层用 toast 直接展示。
  */
 export async function requestVirtualPay(opts: RequestVirtualPayOptions): Promise<RequestVirtualPayResult> {
+  const cert = opts.planType === 'certification'
   const guard = ensureVirtualPaySupported()
   if (!guard.ok) {
     return { success: false, errMsg: guard.msg }
@@ -48,6 +51,15 @@ export async function requestVirtualPay(opts: RequestVirtualPayOptions): Promise
   const token = String(wx.getStorageSync('token') || '').trim()
   if (!token) {
     return { success: false, errMsg: '请先登录' }
+  }
+
+  const accountChanged = () => cert && (token !== opts.expectedToken || token !== wx.getStorageSync('token'))
+  const changed = { success: false, errMsg: '登录账号已变化，请重新进入认证页' }
+  if (accountChanged()) return changed
+  if (cert && (!Number.isSafeInteger(opts.amountFen) || !opts.amountFen || opts.amountFen < 0 ||
+      !Number.isSafeInteger(opts.applicationId) || !opts.applicationId || opts.applicationId < 0 ||
+      !['cert_designer', 'cert_enterprise'].includes(opts.productId || '') || !opts.orderNo)) {
+    return { success: false, errMsg: '认证订单信息不完整，请重新获取' }
   }
 
   // wx.login 每次支付前都重新取 code，避免 session_key 过期
@@ -64,6 +76,7 @@ export async function requestVirtualPay(opts: RequestVirtualPayOptions): Promise
     return { success: false, errMsg: '获取登录态失败' }
   }
 
+  if (accountChanged()) return changed
   const platform = detectPlatform()
 
   const prepareBody = {
@@ -72,18 +85,30 @@ export async function requestVirtualPay(opts: RequestVirtualPayOptions): Promise
     amount_fen: opts.amountFen || 0,
     product_id: opts.productId || '',
     application_id: opts.applicationId || 0,
+    ...(cert ? { order_no: opts.orderNo } : {}),
     ...(opts.planType === 'report' ? { report_id: opts.reportId || '' } : {}),
     platform,
     attach: opts.attach || '',
   }
 
-  const prepareRes = await postSigned<any>(PREPARE_PATH, prepareBody, token)
+  const prepareRes = await postSigned<any>(PREPARE_PATH, prepareBody, token, cert)
+  if (accountChanged()) return changed
+  if (cert && prepareRes.data?.state === 'REVIEW') {
+    if (prepareRes.data.reason === 'consent_required') {
+      return { success: false, state: 'CONSENT_REQUIRED', errMsg: '请刷新或升级小程序后重新确认费用' }
+    }
+    return certificationReview()
+  }
   if (!prepareRes.ok) {
     return { success: false, errMsg: prepareRes.errMsg }
   }
   const prepData = prepareRes.data
   if (!prepData || !prepData.signData || !prepData.paySig || !prepData.signature) {
     return { success: false, errMsg: '准备支付失败' }
+  }
+
+  if (cert && !matchesCertificationQuote(prepData, opts, platform)) {
+    return { success: false, errMsg: '认证金额或商品不一致，请刷新后重新确认' }
   }
 
   // 拉起虚拟支付。signData / paySig / signature 必须原样传，不要 JSON.parse 再 stringify。
@@ -100,12 +125,27 @@ export async function requestVirtualPay(opts: RequestVirtualPayOptions): Promise
       })
     })
   } catch (err: any) {
+    if (cert) {
+      const code = Number(err?.errCode)
+      if (code === -15002) return certificationReview()
+      // A lost callback, unknown signing result (-5) or system error is not proof of nonpayment.
+      if (!Number.isInteger(code) || code === -5 || code === -15003) return certificationPending(prepData.order_no)
+    }
     const msg = (err && (err.errMsg || err.msg)) || '支付未完成'
     return { success: false, orderNo: prepData.order_no, errMsg: msg }
   }
 
+  if (accountChanged()) return changed
   // 调用 confirm 主动核对（兜底：即使推送/补偿任务都掉链，这里也能让用户立即拿到发货结果）
-  const confirmRes = await postSigned<any>(CONFIRM_PATH, { order_no: prepData.order_no, platform }, token)
+  const confirmRes = await postSigned<any>(CONFIRM_PATH, { order_no: prepData.order_no, platform }, token, cert)
+  if (accountChanged()) return changed
+  if (cert) {
+    const state = confirmRes.data?.state
+    if (state === 'REVIEW') return certificationReview()
+    if (!confirmRes.ok || state !== 'PAID') {
+      return certificationPending(prepData.order_no)
+    }
+  }
   if (!confirmRes.ok) {
     // confirm 失败不算彻底失败：补偿任务会兜底；只是用户感知会稍慢
     return { success: true, orderNo: prepData.order_no, state: 'PENDING', errMsg: confirmRes.errMsg }
@@ -178,7 +218,7 @@ interface SignedResp<T> {
   errMsg?: string
 }
 
-async function postSigned<T = any>(apiPath: string, body: any, token: string): Promise<SignedResp<T>> {
+async function postSigned<T = any>(apiPath: string, body: any, token: string, certification = false): Promise<SignedResp<T>> {
   try {
     const deviceID = getCachedDeviceFingerprint() || ''
     const params = generateRequestParams(token, body, apiPath, deviceID)
@@ -188,6 +228,7 @@ async function postSigned<T = any>(apiPath: string, body: any, token: string): P
       wx.request({
         url: `${API_BASE_URL}${apiPath}`,
         method: 'POST',
+        ...(certification ? { timeout: 30000 } : {}),
         data: body,
         header: headers,
         success: (r) => resolve(r),
@@ -195,13 +236,137 @@ async function postSigned<T = any>(apiPath: string, body: any, token: string): P
       })
     })
     if (res.statusCode !== 200 || !res.data) {
-      return { ok: false, errMsg: (res.data && res.data.msg) || `HTTP ${res.statusCode}` }
+      return { ok: false, data: res.data?.data, errMsg: (res.data && res.data.msg) || `HTTP ${res.statusCode}` }
     }
     if (res.data.code !== 0) {
-      return { ok: false, errMsg: res.data.msg || '请求失败' }
+      return { ok: false, data: res.data.data, errMsg: res.data.msg || '请求失败' }
     }
     return { ok: true, data: res.data.data as T }
   } catch (err: any) {
     return { ok: false, errMsg: (err && err.errMsg) || '网络错误' }
   }
+}
+
+// Inspect a copy only. The bridge must receive the original signed string.
+function matchesCertificationQuote(data: any, opts: RequestVirtualPayOptions, platform: string): boolean {
+  if (data.mode !== 'short_series_goods' || data.order_no !== opts.orderNo || typeof data.signData !== 'string') return false
+  try {
+    const signed = JSON.parse(data.signData)
+    return signed.outTradeNo === opts.orderNo && signed.productId === opts.productId &&
+      signed.buyQuantity === 1 && signed.currencyType === 'CNY' && signed.goodsPrice === opts.amountFen &&
+      (signed.activitySellingPrice === undefined || signed.activitySellingPrice === opts.amountFen) &&
+      (signed.env === 0 || (platform !== 'ios' && signed.env === 1))
+  } catch {
+    return false
+  }
+}
+
+function certificationPending(orderNo: string): RequestVirtualPayResult {
+  return { success: false, state: 'PENDING', orderNo, errMsg: '支付结果待确认，请勿重复支付' }
+}
+
+export function certificationReview(): RequestVirtualPayResult {
+  return { success: false, state: 'REVIEW', errMsg: '支付待人工核对，请联系客服，勿重复支付' }
+}
+
+export function certificationReviewNotice(data: {
+  status?: string; has_refund_review?: boolean; refund_application_id?: number;
+  refund_cert_type?: string; can_withdraw?: boolean
+}): string {
+  if (data.status === 'refund_resolved') return '退款复核已结案，原资格仍冻结。如需认证，可提交新申请。'
+  if (data.status === 'refund_review' || data.has_refund_review === true) {
+    const type = data.refund_cert_type === 'enterprise' ? '企业' : data.refund_cert_type === 'designer' ? '个人' : ''
+    const id = data.refund_application_id ? ' #' + data.refund_application_id : ''
+    const unaffected = data.can_withdraw === true ? '其他有效资格不受影响。' : ''
+    return type + '认证工单' + id + '已退款，对应资格已冻结，正在人工复核。' + unaffected + '请联系客服，勿重复支付。'
+  }
+  if (data.status === 'verification_required') return '历史认证资料待核验，请联系客服。'
+  return ''
+}
+
+export interface CertificationSelection {
+  applicationId?: number
+  certType?: string
+  amountFen?: number
+  orderId?: number
+  orderNo?: string
+}
+
+export function certificationAmount(amountFen: number): string {
+  return Number.isSafeInteger(amountFen) && amountFen > 0 ? (amountFen / 100).toFixed(2) : ''
+}
+
+export function certificationPaymentMessage(result: RequestVirtualPayResult) {
+  if (result.success && result.state === 'PAID') {
+    wx.showToast({ title: '支付成功，请等待审核', icon: 'success' })
+  } else {
+    wx.showToast({ title: result.errMsg || '支付未完成', icon: 'none' })
+  }
+}
+
+// Every resume starts with the original order or application, never a new
+// application or a locally selected product. Only the server may replace a
+// closed order after confirming its terminal state.
+export async function certificationPayment(
+  token: string, selected: CertificationSelection, submitted?: any,
+): Promise<RequestVirtualPayResult> {
+  const accountChanged = () => !token || token !== wx.getStorageSync('token')
+  const changed = { success: false, errMsg: '登录账号已变化，请重新进入认证页' }
+  const invalid = { success: false, errMsg: '认证订单信息已变化，请刷新核对' }
+  if (accountChanged()) return changed
+  let data = submitted
+  if (!data) {
+    const { applicationId, orderId, orderNo } = selected
+    if (!applicationId && !orderId && !orderNo) return invalid
+    let code = ''
+    try {
+      code = await new Promise<string>((resolve, reject) => wx.login({
+        success: res => resolve(res.code), fail: reject,
+      }))
+    } catch {
+      return { success: false, errMsg: '获取登录态失败' }
+    }
+    if (accountChanged()) return changed
+    if (!code) return { success: false, errMsg: '获取登录态失败' }
+    const response = await postSigned<any>('/api/v1/miniprogram/certification/continue-pay', {
+      code, virtual_only: true,
+      ...(orderId ? { order_id: orderId } : {}),
+      ...(orderNo ? { order_no: orderNo } : {}),
+      ...(applicationId ? { application_id: applicationId } : {}),
+    }, token, true)
+    if (accountChanged()) return changed
+    data = response.data
+    if (data?.state === 'REVIEW') return certificationReview()
+    if (!response.ok) return { success: false, errMsg: response.errMsg || '继续支付失败' }
+  }
+  if (data?.state === 'REVIEW' || data?.pay_channel === 'wechatpay') return certificationReview()
+  if (!data || !Number.isSafeInteger(data.application_id) || data.application_id <= 0 ||
+      (selected.applicationId && data.application_id !== selected.applicationId)) return invalid
+  const replaced = data.replaced_order_no != null || data.replaced_order_id != null
+  if (replaced && (submitted || !data.replaced_order_no || !data.replaced_order_id || !data.order_id ||
+      data.order_id === data.replaced_order_id || data.order_no === data.replaced_order_no)) return invalid
+  if ((selected.orderNo && selected.orderNo !== (replaced ? data.replaced_order_no : data.order_no)) ||
+      (selected.orderId && selected.orderId !== (replaced ? data.replaced_order_id : data.order_id))) return invalid
+  const amount = certificationAmount(data.amount_fen)
+  if (!amount || !data.order_no || data.pay_channel !== 'virtualpay' ||
+      !['designer','enterprise'].includes(data.cert_type) || data.product_id !== 'cert_' + data.cert_type ||
+      (selected.certType && data.cert_type !== selected.certType) ||
+      (selected.amountFen && data.amount_fen !== selected.amountFen)) return invalid
+  if (!submitted && !replaced && data.state === 'PAID' && data.need_payment === false) {
+    return { success: true, state: 'PAID', orderNo: data.order_no }
+  }
+  if (data.state || data.need_payment !== true) return certificationPending(data.order_no)
+  const confirmed = await new Promise<boolean>(resolve => wx.showModal({
+    title: '确认认证费',
+    content: (data.cert_type === 'enterprise' ? '企业认证费 ' : '个人认证费 ') + amount + ' 元，确认支付吗？',
+    confirmText: '确认支付',
+    success: res => resolve(!!res.confirm),
+    fail: () => resolve(false),
+  }))
+  if (accountChanged()) return changed
+  if (!confirmed) return { success: false, errMsg: '已取消支付' }
+  return requestVirtualPay({
+    planType: 'certification', productId: data.product_id, applicationId: data.application_id,
+    amountFen: data.amount_fen, orderNo: data.order_no, expectedToken: token,
+  })
 }

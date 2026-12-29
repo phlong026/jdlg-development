@@ -55,41 +55,62 @@ Page({
     networkOk: true,
   },
 
+  visible: false,
+  viewEpoch: 0,
+  answerEpoch: 0,
+  networkChangeHandler: null as any,
+  currentRequestTask: null as WechatMiniprogram.RequestTask | null,
+  cancelFlush: null as (() => void) | null,
+
   async onLoad() {
+    this.visible = true
     await this.initDeviceId()
-    this.bindNetworkListener()
   },
 
-  // 监听网络状态变化，断网时顶部显示提示
-  bindNetworkListener() {
+  onShow() {
+    this.visible = true
+    if (this.networkChangeHandler) return
+    const epoch = ++this.viewEpoch
     wx.getNetworkType({
-      success: (res) => {
-        this.setData({ networkOk: res.networkType !== 'none' })
+      success: res => {
+        if (epoch === this.viewEpoch) this.setData({ networkOk: res.networkType !== 'none' })
       },
     })
     this.networkChangeHandler = (res: any) => {
-      this.setData({ networkOk: !!res.isConnected })
+      if (epoch === this.viewEpoch) this.setData({ networkOk: !!res.isConnected })
     }
     wx.onNetworkStatusChange(this.networkChangeHandler)
   },
 
-  networkChangeHandler: null as any,
+  onHide() { this.leaveAdvisor(true) },
+  onUnload() { this.leaveAdvisor(false) },
 
-  // 当前正在进行的流式请求任务，用于离开页面时主动中止
-  currentRequestTask: null as any,
-
-  onUnload() {
-    if (this.currentRequestTask) {
-      try {
-        this.currentRequestTask.abort()
-      } catch (e) {
-        // 忽略中止异常
-      }
-      this.currentRequestTask = null
-    }
+  leaveAdvisor(retry: boolean) {
+    this.visible = false
+    this.viewEpoch++
+    this.stopAnswer(retry)
     if (this.networkChangeHandler) {
       wx.offNetworkStatusChange(this.networkChangeHandler)
       this.networkChangeHandler = null
+    }
+  },
+
+  stopAnswer(retry = false) {
+    // 先让迟到的流回调和节流刷新失效，再中止请求。abort 可能同步触发 fail。
+    this.answerEpoch++
+    this.cancelFlush?.()
+    this.cancelFlush = null
+    const task = this.currentRequestTask
+    this.currentRequestTask = null
+    if (!task) return
+    task.abort()
+    if (retry) {
+      const messages = this.data.messages
+      const last = messages[messages.length - 1]
+      if (last?.role === 'ai' && last.id !== 'welcome') {
+        this.markAsErrorMessage(last.id, last.content || '回答已中断', '可点击重试', messages)
+      }
+      this.setData({ loading: false })
     }
   },
 
@@ -105,7 +126,7 @@ Page({
         deviceId = ''
       }
     }
-    this.setData({ deviceId: deviceId || '' })
+    if (this.visible) this.setData({ deviceId: deviceId || '' })
   },
 
   onInput(e: any) {
@@ -125,7 +146,7 @@ Page({
 
   onSend() {
     const text = String(this.data.inputText || '').trim()
-    if (!text || this.data.loading) {
+    if (!this.visible || !text || this.data.loading) {
       return
     }
     const token = wx.getStorageSync('token')
@@ -159,8 +180,11 @@ Page({
       wx.showToast({ title: '正在回答中，稍后再试', icon: 'none' })
       return
     }
+    this.stopAnswer()
     this.setData({
       messages: [WELCOME_MESSAGE],
+      quotesPanelVisible: false,
+      quotesPanelData: [],
       chatStarted: false,
       inputText: '',
       scrollIntoView: '',
@@ -210,12 +234,16 @@ Page({
   },
 
   requestBuildingCodeAnswer(nextMessages: SpecMessage[]) {
+    if (!this.visible) return
+    this.stopAnswer()
+    const epoch = this.answerEpoch
     const token = wx.getStorageSync('token')
     if (!token) {
       this.setData({ loading: false })
       wx.showToast({ title: '请先登录', icon: 'none' })
       return
     }
+    const current = () => this.visible && this.answerEpoch === epoch && token === wx.getStorageSync('token')
     const chatMessages = nextMessages
       .filter((item) => item.role === 'user' || item.role === 'ai')
       .slice(-10)
@@ -230,7 +258,7 @@ Page({
     const params = generateRequestParams(token, requestBody, BUILDING_CODE_CHAT_API_PATH, this.data.deviceId)
 
     // 先插入一条空的 AI 消息占位，sourceText 默认空，只有收到 quotes 或 notice 才显示
-    const aiMsgId = `a-${Date.now()}`
+    const aiMsgId = `a-${Date.now()}-${epoch}`
     const aiMessage: SpecMessage = {
       id: aiMsgId,
       role: 'ai',
@@ -253,6 +281,7 @@ Page({
 
     // setData 节流（80ms 一次），避免长回答时频繁 setData 卡顿
     const flushView = () => {
+      if (!current()) return
       pendingFlush = null
       lastFlushAt = Date.now()
       this.updateAIMessage(aiMsgId, contentBuffer, sourceText)
@@ -272,6 +301,14 @@ Page({
       }
     }
 
+    this.cancelFlush = cancelPendingFlush
+    const finish = () => {
+      this.answerEpoch++
+      cancelPendingFlush()
+      this.cancelFlush = null
+      this.currentRequestTask = null
+      this.setData({ loading: false })
+    }
     const requestTask = wx.request({
       url: `${API_BASE_URL}${BUILDING_CODE_CHAT_API_PATH}`,
       method: 'POST',
@@ -283,24 +320,23 @@ Page({
         'Accept': 'text/event-stream',
       },
       success: () => {
-        cancelPendingFlush()
+        if (!current()) return
         if (!contentBuffer) {
           contentBuffer = '暂时没有检索到明确答案，请换一种问法再试。'
         }
         this.updateAIMessage(aiMsgId, contentBuffer, sourceText)
-        this.setData({ loading: false })
-        this.currentRequestTask = null
+        finish()
       },
       fail: () => {
-        cancelPendingFlush()
+        if (!current()) return
         this.markAsErrorMessage(aiMsgId, '建规快查暂时不可用', '请稍后重试', nextMessages)
-        this.setData({ loading: false })
-        this.currentRequestTask = null
+        finish()
       },
     } as any) as any
     this.currentRequestTask = requestTask
 
     requestTask.onChunkReceived((res: any) => {
+      if (!current()) return
       // 累积字节，按 \n\n 边界切分，确保不会切断 UTF-8 字符
       const incoming = new Uint8Array(res.data)
       const merged = new Uint8Array(byteBuffer.length + incoming.length)
@@ -357,15 +393,13 @@ Page({
               scheduleFlush()
               break
             case 'error':
-              cancelPendingFlush()
               this.markAsErrorMessage(aiMsgId, evt.error || '建规快查暂时不可用', '请稍后重试', nextMessages)
-              this.setData({ loading: false })
-              break
+              finish()
+              return
             case 'done':
-              cancelPendingFlush()
               this.updateAIMessage(aiMsgId, contentBuffer, sourceText)
-              this.setData({ loading: false })
-              break
+              finish()
+              return
           }
         } catch (e) {
           // 解析失败忽略，等下一条

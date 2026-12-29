@@ -11,8 +11,8 @@ let config = {
 window.sysConfig = Object.assign(config, env, common)
 
 // 主题回显
-const [h, s, l] = localStorage.hsl?.split(',')?.map((e) => e.trim()) || []
-if (h) {
+const [h, s, l] = localStorage.getItem('hsl')?.split(',')?.map((e) => e.trim()) || []
+if (h && s && l) {
   const style = document.documentElement.style
   style.setProperty('--h', h)
   style.setProperty('--s', s)
@@ -28,12 +28,15 @@ document.addEventListener('submit', (event) => {
 document.addEventListener(
   'error',
   function (e) {
-    let target = e.target
-    let src = target.attributes.getNamedItem('src').value
-    if (target.tagName.toUpperCase() === 'IMG' && src && !src.includes('http')) {
-      target.src = window.sysConfig.BASE_API + '/file/fileView/' + src
-      e.stopPropagation()
-    }
+    const target = e.target
+    if (!(target instanceof HTMLImageElement)) return
+    const src = target.getAttribute('src')?.trim()
+    const api = window.sysConfig.BASE_API
+    if (!api || !src || src.startsWith('//') || URL.canParse(src)) return
+    const prefix = api + '/file/fileView/'
+    if (src.startsWith(prefix)) return
+    target.src = prefix + src
+    e.stopPropagation()
   },
   true,
 )

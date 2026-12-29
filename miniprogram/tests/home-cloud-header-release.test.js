@@ -35,10 +35,10 @@ assert.doesNotMatch(markup, /src="\/assets\/(?:home-reference|smart-service-icon
 for (const property of ['customerService', 'costStats', 'ruralVilla', 'urbanBuilding', 'location', 'ruler', 'estimateButton']) {
   assert.ok(markup.includes('src="{{homeAssets.' + property + '}}"'));
 }
-for (const route of ['/pages/aicost/aicost', '/pages/allrounddesign/allrounddesign', '/pages/aitools/aitools', '/pages/checkin/checkin', '/pages/Invitefriends/Invitefriends']) {
+for (const route of ['/pages/aicost/aicost', '/pages/aitools/aitools', '/pages/checkin/checkin', '/pages/Invitefriends/Invitefriends']) {
   assert.ok(markup.includes(route));
 }
-for (const binding of ['onMascotTap', 'onOpenPage', 'onQuickProjectChange', 'onQuickRegionChange', 'onQuickAreaInput', 'onQuickEstimate']) {
+for (const binding of ['onMascotTap', 'onOpenPage', 'onHomeTemplateTap', 'onQuickProjectChange', 'onQuickRegionChange', 'onQuickAreaInput', 'onQuickEstimate']) {
   assert.ok(markup.includes('="' + binding + '"'));
 }
 assert.match(styles, /\.cost-estimator \{ position: relative;/);

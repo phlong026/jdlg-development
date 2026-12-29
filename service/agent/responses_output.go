@@ -29,14 +29,14 @@ func responsesCompleted(result *ResponsesResult, resp responses.Response, schema
 		total += len(raw)
 		if _, err := responsesJSONObject([]byte(raw), ResponsesMaxOutputBytes); err != nil ||
 			!responsesSafeID(item.ID) || seenItems[item.ID] {
-			log.Printf("[甲第助手] 输出 item 结构不合法 type=%s id=%q dup=%v", item.Type, item.ID, seenItems[item.ID])
+			log.Printf("[甲第助手] 输出 item 结构不合法 valid_id=%v dup=%v", responsesSafeID(item.ID), seenItems[item.ID])
 			return bad("protocol_error")
 		}
 		seenItems[item.ID] = true
 		switch item.Type {
 		case "message":
 			if item.Role != "assistant" || item.Status != "completed" || len(item.Content) == 0 {
-				log.Printf("[甲第助手] message item 不合法 role=%q status=%q content=%d", item.Role, item.Status, len(item.Content))
+				log.Printf("[甲第助手] message item 不合法 assistant=%v completed=%v content=%d", item.Role == "assistant", item.Status == "completed", len(item.Content))
 				return bad("protocol_error")
 			}
 			for _, content := range item.Content {
@@ -67,7 +67,7 @@ func responsesCompleted(result *ResponsesResult, resp responses.Response, schema
 			// that item only weakens a future replay's reasoning chain, while
 			// failing here would discard a run whose text already streamed.
 			if item.EncryptedContent == "" {
-				log.Printf("[甲第助手] reasoning item 缺少加密内容，跳过该块 id=%q", item.ID)
+				log.Print("[甲第助手] reasoning item 缺少加密内容，跳过该块")
 				continue
 			}
 		case "function_call":
@@ -148,16 +148,4 @@ func responsesUsageCount(value any) (uint64, bool) {
 	}
 	count, err := strconv.ParseUint(string(num), 10, 64)
 	return count, err == nil
-}
-
-// responsesDiagSnippet bounds a raw event for the protocol-rejection log.
-func responsesDiagSnippet(raw []byte) string {
-	if len(raw) == 0 {
-		return `""`
-	}
-	text := string(raw)
-	if len(text) > 300 {
-		text = text[:300]
-	}
-	return strconv.Quote(text)
 }

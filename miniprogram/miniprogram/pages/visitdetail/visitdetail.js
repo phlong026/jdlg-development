@@ -75,7 +75,11 @@ Page({
     this._contextAlive = true;
     wx.hideShareMenu();
     const token = String(wx.getStorageSync('token') || '');
-    if (this._token && this._token !== token) this._entryCoverContext = null;
+    if (this._token !== undefined && this._token !== token) {
+      this._entryCoverContext = null;
+      delete this._entryFilters.share_cursor;
+      delete this._entryFilters.as_of;
+    }
     this._token = token; this._epoch = (this._epoch || 0) + 1; this._morePending = false;
     this.setData({ entries: [], visibleProjectActivities: [], eventsTruncated: false, projectActivitiesTruncated: false, intentTruncated: false, intentWindowDays: 0, intent_level: '', canLinkProject: false, forwarding: null, forwardingExpanded: false, visitor_name: '', canConvertLead: false, leadBusy: false, customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [], leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], projectActivityCount: 0, customerHasPublicViews: false, customerMetricsText: '', items: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, error: '', denied: false, loginRequired: !token, loading: !!token, loadingMore: false });
     if (this._mode === 'customer' && !this._visitor) { this.setData({ loading: false, error: '缺少访客标识' }); return; }
@@ -142,6 +146,8 @@ Page({
       if (!reset) query.cursor = this.data.next_cursor;
       const detail = await api.listMyVisitorEntries(this._visitor, query);
       if (!this.current(epoch)) return;
+      if (detail.share_window?.current_cursor) this._entryFilters.share_cursor = detail.share_window.current_cursor;
+      else if (!detail.share_window) delete this._entryFilters.share_cursor;
       const rows = (detail.items || []).map(entry => ({
         view_id: entry.view_id,
         session_id: entry.session_id,
@@ -259,7 +265,7 @@ Page({
     try {
       const filters = this._entryFilters || {};
       const scope = {};
-      for (const key of ['start', 'end', 'content_id', 'content_version', 'route_key']) {
+      for (const key of ['start', 'end', 'content_id', 'content_version', 'route_key', 'channel']) {
         if (filters[key]) scope[key] = filters[key];
       }
       if (this.data.as_of || filters.as_of) scope.as_of = this.data.as_of || filters.as_of;

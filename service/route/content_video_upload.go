@@ -408,6 +408,16 @@ func startVideoUploadWorker(svc *tracking.Service, scope tracking.Scope, uploadI
 }
 
 func finalizeVideoUpload(ctx context.Context, svc *tracking.Service, scope tracking.Scope, uploadID string) (tracking.Asset, error) {
+	return finalizeVideoUploadWithPoster(ctx, svc, scope, uploadID, prewarmUploadedVideoReaderPoster)
+}
+
+func finalizeVideoUploadWithPoster(ctx context.Context, svc *tracking.Service, scope tracking.Scope, uploadID string, enqueuePoster func(*tracking.Service, tracking.Asset)) (tracking.Asset, error) {
+	var posterAsset *tracking.Asset
+	defer func() {
+		if posterAsset != nil && enqueuePoster != nil {
+			enqueuePoster(svc, *posterAsset)
+		}
+	}()
 	root, err := videoUploadRoot()
 	if err != nil {
 		return tracking.Asset{}, err
@@ -495,6 +505,9 @@ func finalizeVideoUpload(ctx context.Context, svc *tracking.Service, scope track
 		index, _ := strconv.Atoi(part)
 		_ = os.Remove(videoUploadPartPath(dir, index))
 	}
+	// enqueuePoster runs after the finalized session and its lock are released.
+	// The receipt acknowledges the raw video only, not readiness of its poster.
+	posterAsset = &saved
 	return saved, nil
 }
 

@@ -35,6 +35,7 @@ const ACCOUNT_ONLY_ROUTES = new Set([
   'pages/agentdetail/agentdetail',
   'pages/agentdetail/plan-review',
   'pages/agentdetail/deliverables',
+  'pages/agentdetail/page-book',
   'pages/agenthistory/agenthistory',
   'pages/generatedetails/generatedetails',
   'pages/generatehistory/generatehistory',

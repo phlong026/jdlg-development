@@ -15,6 +15,8 @@ import (
 // type: recharge-充值, consume-消费, culture-文创, withdraw-提现
 // amount: 充值为正，消费/文创/提现为负（单位：灵石或元，与业务一致）
 type UserOrder struct {
+	XPayEnv               *int       `json:"xpay_env,omitempty" db:"xpay_env"`
+	SettlementVersion     int        `json:"settlement_version" db:"settlement_version"`
 	ID                    int64      `json:"id" db:"id"`
 	UserID                int64      `json:"user_id" db:"user_id"`
 	DesignerUserID        int64      `json:"designer_user_id" db:"designer_user_id"`
@@ -33,7 +35,6 @@ type UserOrder struct {
 	AmountFen             int64      `json:"amount_fen" db:"amount_fen"`
 	DeliverReported       bool       `json:"deliver_reported" db:"deliver_reported"`
 	DeliverReportAttempts int        `json:"deliver_report_attempts" db:"deliver_report_attempts"`
-	SettlementVersion     int        `json:"settlement_version" db:"settlement_version"`
 	OpenID                string     `json:"openid,omitempty" db:"openid"`
 	CompletedAt           *time.Time `json:"completed_at,omitempty" db:"completed_at"`
 	CreatedAt             time.Time  `json:"created_at" db:"created_at"`
@@ -52,6 +53,7 @@ func (o UserOrder) AmountInStones(coinRatio int64) float64 {
 }
 
 type OrderManagementItem struct {
+	SettlementVersion     int    `json:"settlement_version"`
 	ID                    int64  `json:"id"`
 	UserID                int64  `json:"user_id"`
 	Username              string `json:"username"`
@@ -72,7 +74,6 @@ type OrderManagementItem struct {
 	AmountFen             int64  `json:"amount_fen"`
 	DeliverReported       bool   `json:"deliver_reported"`
 	DeliverReportAttempts int    `json:"deliver_report_attempts"`
-	SettlementVersion     int    `json:"settlement_version"`
 	// WechatCoinMirror 该订单用户的"微信侧代币在账"本地镜像（见 WechatCoinMirrorByUsers）。
 	// 仅列表接口按页批量填充；道具模式/消费类订单该值属于用户维度而非订单维度，前端需按列语义展示。
 	WechatCoinMirror int64 `json:"wechat_coin_mirror"`
@@ -263,19 +264,20 @@ func (m *UserOrderModel) createDetailedWithExecutor(executor userOrderExecutor, 
 // 与旧 JSAPI 通路并存：旧通路仍走 CreateDetailed，pay_channel 默认 'wechatpay'；
 // 新通路通过本方法创建，显式落 pay_channel/pay_mode/product_id/amount_fen 等字段。
 type VirtualPayOrderInput struct {
-	UserID        int64
-	OpenID        string // 微信用户 openid，confirm/推送/补偿/退款分发都依赖
-	OrderNo       string
-	Type          string // recharge / certification
-	OrderCategory string // recharge / enterprise_recharge / certification
-	Amount        int64  // 充值订单为灵石数；认证费订单为 0（金额走 amount_fen）
-	AmountFen     int64  // 原始支付金额（分）；会员匹配/对账使用
-	Title         string
-	Description   string
-	PayMode       string // short_series_coin / short_series_goods
-	ProductID     string // 道具单填 productId；代币单为空
-	XPayAttach    string
-	XPayEnv       *int // 0=正式，1=沙箱；nil 仅用于历史兼容
+	ExpectedOrderNo string // 已向用户展示的认证订单；禁止把旧页面的确认应用到另一单
+	UserID          int64
+	OpenID          string // 微信用户 openid，confirm/推送/补偿/退款分发都依赖
+	OrderNo         string
+	Type            string // recharge / certification
+	OrderCategory   string // recharge / enterprise_recharge / certification
+	Amount          int64  // 充值订单为灵石数；认证费订单为 0（金额走 amount_fen）
+	AmountFen       int64  // 原始支付金额（分）；会员匹配/对账使用
+	Title           string
+	Description     string
+	PayMode         string // short_series_coin / short_series_goods
+	ProductID       string // 道具单填 productId；代币单为空
+	XPayAttach      string
+	XPayEnv         *int // 0=正式，1=沙箱；nil 仅用于历史兼容
 }
 
 // CreateVirtualPayOrder 写入一条 pay_channel='virtualpay' 的待支付订单。
@@ -283,6 +285,13 @@ type VirtualPayOrderInput struct {
 // 与 CreateDetailed 分离，是为了让"哪些字段是虚拟支付特有的"显式可见，避免在 createDetailedWithExecutor
 // 里强行兼容两套语义。订单创建后，前端拿到 order_no 与 signData，调用 wx.requestVirtualPayment 拉起支付。
 func (m *UserOrderModel) CreateVirtualPayOrder(in *VirtualPayOrderInput) error {
+	if in.Type == "certification" {
+		return NewCertificationApplicationModel(m.DB).reserveVirtualOrder(in)
+	}
+	return insertVirtualPayOrder(m.DB, in)
+}
+
+func insertVirtualPayOrder(exec userOrderExecutor, in *VirtualPayOrderInput) error {
 	query := `INSERT INTO user_orders
 		(user_id, order_no, type, order_category, amount, status, review_status, title, description,
 		 pay_channel, pay_mode, product_id, amount_fen, xpay_attach, xpay_env, openid, settlement_version, created_at)
@@ -301,10 +310,13 @@ func (m *UserOrderModel) CreateVirtualPayOrder(in *VirtualPayOrderInput) error {
 		openid = in.OpenID
 	}
 	settlementVersion := RechargeSettlementVersionUnknown
+	if in.Type == "certification" && in.OpenID == "" && in.XPayEnv == nil {
+		settlementVersion = certificationQuoteReserved
+	}
 	if in.Type == "recharge" && in.AmountFen > 0 {
 		settlementVersion = RechargeSettlementVersionAtomicEligible
 	}
-	_, err := m.DB.Exec(query,
+	_, err := exec.Exec(query,
 		in.UserID, in.OrderNo, in.Type, in.OrderCategory, in.Amount, in.Title, in.Description,
 		in.PayMode, productID, in.AmountFen, attach, xpayEnv, openid, settlementVersion,
 	)
@@ -369,27 +381,15 @@ func (m *UserOrderModel) ClaimVirtualPayRefunding(orderID int64, mchRefundID str
 	result, err := m.DB.Exec(
 		`UPDATE user_orders
 		 SET status = 'refunding', xpay_refund_id = ?, xpay_refund_wx_id = NULL
-		 WHERE id = ? AND pay_channel = 'virtualpay' AND type = 'recharge' AND status = 'success'`,
-		mchRefundID, orderID,
+		 WHERE id = ? AND pay_channel = 'virtualpay' AND type = 'recharge' AND status = 'success'
+ AND settlement_version<>4 AND NOT EXISTS (SELECT 1 FROM virtualpay_refund_attempts WHERE order_id=?)`,
+		mchRefundID, orderID, orderID,
 	)
 	if err != nil {
 		return false, err
 	}
 	n, err := result.RowsAffected()
 	return n == 1, err
-}
-
-// RestoreVirtualPayRefunding is used only before a refund request could have
-// reached WeChat. Clearing the IDs prevents a later unrelated callback from
-// being mistaken for this abandoned local attempt.
-func (m *UserOrderModel) RestoreVirtualPayRefunding(orderID int64, mchRefundID string) error {
-	_, err := m.DB.Exec(
-		`UPDATE user_orders
-		 SET status = 'success', xpay_refund_id = NULL, xpay_refund_wx_id = NULL
-		 WHERE id = ? AND status = 'refunding' AND xpay_refund_id = ?`,
-		orderID, mchRefundID,
-	)
-	return err
 }
 
 func (m *UserOrderModel) GetVirtualPayRefundIdentity(orderNo string) (*VirtualPayRefundIdentity, error) {
@@ -405,24 +405,13 @@ func (m *UserOrderModel) GetVirtualPayRefundIdentity(orderNo string) (*VirtualPa
 	return identity, nil
 }
 
-// RememberVirtualPayWxRefundID binds the provider refund ID only after the
-// merchant refund ID matched. A conflicting provider ID is never overwritten.
-func (m *UserOrderModel) RememberVirtualPayWxRefundID(orderNo, mchRefundID, wxRefundID string) (bool, error) {
-	if strings.TrimSpace(wxRefundID) == "" {
-		return true, nil
+// MatchesRefundIDs rejects every conflicting identifier. A legacy row
+// may only have one side of the original merchant/provider pair.
+func (i *VirtualPayRefundIdentity) MatchesRefundIDs(merchantID, providerID string) bool {
+	if i.MchRefundID != "" && merchantID != "" && i.MchRefundID != merchantID || i.WxRefundID != "" && providerID != "" && i.WxRefundID != providerID {
+		return false
 	}
-	result, err := m.DB.Exec(
-		`UPDATE user_orders SET xpay_refund_wx_id = ?
-		 WHERE order_no = ? AND pay_channel = 'virtualpay' AND type = 'recharge'
-		   AND status IN ('refunding', 'refunded') AND xpay_refund_id = ?
-		   AND (xpay_refund_wx_id IS NULL OR xpay_refund_wx_id = '' OR xpay_refund_wx_id = ?)`,
-		wxRefundID, orderNo, mchRefundID, wxRefundID,
-	)
-	if err != nil {
-		return false, err
-	}
-	n, err := result.RowsAffected()
-	return n == 1, err
+	return merchantID != "" && merchantID == i.MchRefundID || providerID != "" && providerID == i.WxRefundID
 }
 
 // MarkDeliverReported 标记一条订单的微信侧 notify_provide_goods 上报状态。
@@ -455,7 +444,7 @@ func (m *UserOrderModel) MarkDeliverReported(orderNo string, success bool) error
 // 后续重试时幂等检查会以为已发货过而跳过。
 func (m *UserOrderModel) ClaimVirtualPayPendingOrder(orderNo string) (bool, error) {
 	res, err := m.DB.Exec(
-		`UPDATE user_orders SET status = 'delivering' WHERE order_no = ? AND status = 'pending'`,
+		`UPDATE user_orders SET status = 'delivering' WHERE order_no = ? AND status = 'pending' AND type NOT IN ('certification','withdraw')`,
 		orderNo,
 	)
 	if err != nil {
@@ -474,7 +463,7 @@ func (m *UserOrderModel) ClaimVirtualPayPendingOrder(orderNo string) (bool, erro
 // 不影响已经走到 success/failed/refunded 的订单。
 func (m *UserOrderModel) ReleasePendingOrder(orderNo string) error {
 	_, err := m.DB.Exec(
-		`UPDATE user_orders SET status = 'pending' WHERE order_no = ? AND status = 'delivering'`,
+		`UPDATE user_orders SET status = 'pending' WHERE order_no = ? AND status = 'delivering' AND type NOT IN ('certification','withdraw')`,
 		orderNo,
 	)
 	return err
@@ -482,8 +471,8 @@ func (m *UserOrderModel) ReleasePendingOrder(orderNo string) error {
 
 // ListVirtualPayPendingForCompensation 列出需要补偿任务关注的虚拟支付订单。
 //
-// 选择标准：pay_channel='virtualpay' AND status='pending' 且创建超过 staleMinutes 分钟。
-// 历史 delivering 可能已经加过余额，自动补发有重复到账风险，必须转人工核对。
+// 选择标准：pay_channel='virtualpay' AND status IN ('pending','delivering') 且创建超过 staleMinutes 分钟。
+// 把 'delivering' 也纳入：避免某次 claim 后业务进程崩溃留下的"半成品"订单永久卡住。
 //
 // staleMinutes 用于避免和 confirm 接口竞争（用户刚下单的订单还在前端 success 路径上）。
 //
@@ -518,10 +507,13 @@ func (m *UserOrderModel) ListVirtualPayPendingForCompensation(staleMinutes, limi
 	rows, err := m.DB.Query(
 		`SELECT order_no FROM user_orders
 		 WHERE pay_channel = 'virtualpay'
+           AND NOT (type='certification' AND status='pending' AND COALESCE(settlement_version,0)=?)
 		   AND ((status = 'pending' AND (type <> 'recharge' OR COALESCE(settlement_version, 0) IN (0, 5)))
 		        OR (type = 'recharge' AND status = 'failed' AND COALESCE(settlement_version, 0) IN (0, 5))
 		        OR (type = 'recharge' AND COALESCE(pay_mode, '') = 'short_series_coin'
 		            AND status IN ('pending', 'failed') AND COALESCE(settlement_version, 0) IN (3, 6))
+		        OR (type = 'recharge' AND status = 'cancelled' AND pay_mode = 'short_series_coin'
+                    AND xpay_env IN (0,1) AND COALESCE(settlement_version,0) IN (0,3,5,6))
 		        OR (type = 'recharge' AND status = 'delivering' AND COALESCE(settlement_version, 0) = 0)
 		        OR (type <> 'recharge' AND status = 'delivering'))
 		   AND (status = 'delivering'
@@ -534,7 +526,7 @@ func (m *UserOrderModel) ListVirtualPayPendingForCompensation(staleMinutes, limi
 		        ))
 		   AND created_at < (NOW() - INTERVAL ? MINUTE)
 		 ORDER BY created_at ASC LIMIT ?`,
-		staleMinutes, limit,
+		certificationQuoteReserved, staleMinutes, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -613,14 +605,14 @@ func isMySQLDuplicateColumn(err error) bool {
 func (m *UserOrderModel) GetByOrderNo(orderNo string) (*UserOrder, error) {
 	query := `SELECT id, user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description,
 	                 COALESCE(pay_channel, 'wechatpay'), COALESCE(pay_mode, ''), COALESCE(product_id, ''), COALESCE(amount_fen, 0),
-	                 COALESCE(deliver_reported, 0), COALESCE(deliver_report_attempts, 0), COALESCE(openid, ''), completed_at, created_at
+	                 COALESCE(deliver_reported, 0), COALESCE(deliver_report_attempts, 0), COALESCE(openid, ''), xpay_env, COALESCE(settlement_version,0), completed_at, created_at
 	          FROM user_orders WHERE order_no = ?`
 	o := &UserOrder{}
 	var templateID sql.NullInt64
 	var completedAt sql.NullTime
 	err := m.DB.QueryRow(query, orderNo).Scan(
 		&o.ID, &o.UserID, &o.DesignerUserID, &templateID, &o.OrderNo, &o.Type, &o.OrderCategory, &o.Amount, &o.Status, &o.ReviewStatus, &o.Title, &o.Description,
-		&o.PayChannel, &o.PayMode, &o.ProductID, &o.AmountFen, &o.DeliverReported, &o.DeliverReportAttempts, &o.OpenID, &completedAt, &o.CreatedAt)
+		&o.PayChannel, &o.PayMode, &o.ProductID, &o.AmountFen, &o.DeliverReported, &o.DeliverReportAttempts, &o.OpenID, &o.XPayEnv, &o.SettlementVersion, &completedAt, &o.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -637,13 +629,13 @@ func (m *UserOrderModel) GetByOrderNo(orderNo string) (*UserOrder, error) {
 func (m *UserOrderModel) GetByID(id int64) (*UserOrder, error) {
 	query := `SELECT id, user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description,
 	                 COALESCE(pay_channel, 'wechatpay'), COALESCE(pay_mode, ''), COALESCE(product_id, ''), COALESCE(amount_fen, 0),
-	                 COALESCE(deliver_reported, 0), COALESCE(deliver_report_attempts, 0), COALESCE(settlement_version, 0), COALESCE(openid, ''), completed_at, created_at
+	                 COALESCE(deliver_reported, 0), COALESCE(deliver_report_attempts, 0), COALESCE(openid, ''), xpay_env, COALESCE(settlement_version,0), completed_at, created_at
 	          FROM user_orders WHERE id = ?`
 	o := &UserOrder{}
 	var templateID sql.NullInt64
 	var completedAt sql.NullTime
 	err := m.DB.QueryRow(query, id).Scan(&o.ID, &o.UserID, &o.DesignerUserID, &templateID, &o.OrderNo, &o.Type, &o.OrderCategory, &o.Amount, &o.Status, &o.ReviewStatus, &o.Title, &o.Description,
-		&o.PayChannel, &o.PayMode, &o.ProductID, &o.AmountFen, &o.DeliverReported, &o.DeliverReportAttempts, &o.SettlementVersion, &o.OpenID, &completedAt, &o.CreatedAt)
+		&o.PayChannel, &o.PayMode, &o.ProductID, &o.AmountFen, &o.DeliverReported, &o.DeliverReportAttempts, &o.OpenID, &o.XPayEnv, &o.SettlementVersion, &completedAt, &o.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -686,19 +678,42 @@ func (m *UserOrderModel) GetPendingCertificationOrderByUserAndApplication(userID
 
 // UpdateStatus 更新订单状态
 func (m *UserOrderModel) UpdateStatus(orderNo, status string) error {
-	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() ELSE completed_at END WHERE order_no = ?`
-	_, err := m.DB.Exec(query, status, status, orderNo)
-	return err
+	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() ELSE completed_at END WHERE order_no = ? AND type NOT IN ('certification','withdraw')`
+	result, err := m.DB.Exec(query, status, status, orderNo)
+	return m.checkStatusWrite(result, err, "SELECT type FROM user_orders WHERE order_no=?", orderNo)
 }
 
 func (m *UserOrderModel) UpdateStatusByID(id int64, status string) error {
-	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() WHEN ? = 'cancelled' THEN NULL ELSE completed_at END WHERE id = ?`
-	_, err := m.DB.Exec(query, status, status, status, id)
-	return err
+	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() WHEN ? = 'cancelled' THEN NULL ELSE completed_at END WHERE id = ? AND type NOT IN ('certification','withdraw')`
+	result, err := m.DB.Exec(query, status, status, status, id)
+	return m.checkStatusWrite(result, err, "SELECT type FROM user_orders WHERE id=?", id)
+}
+
+// MySQL can also return zero for an unchanged, non-certification order.
+// Preserve that idempotent behavior while reporting rejected direct writes.
+func (m *UserOrderModel) checkStatusWrite(result sql.Result, err error, lookup string, key any) error {
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil || affected != 0 {
+		return err
+	}
+	var typ string
+	if err := m.DB.QueryRow(lookup, key).Scan(&typ); err != nil {
+		return err
+	}
+	if typ == "withdraw" {
+		return ErrWithdrawalReview
+	}
+	if typ == "certification" {
+		return ErrCertificationPaymentReview
+	}
+	return nil
 }
 
 func (m *UserOrderModel) CancelPendingByID(userID, id int64) error {
-	query := `UPDATE user_orders SET status = 'cancelled', completed_at = NULL WHERE id = ? AND user_id = ? AND status = 'pending'`
+	query := `UPDATE user_orders SET status = 'cancelled', completed_at = NULL WHERE id = ? AND user_id = ? AND status = 'pending' AND type NOT IN ('certification','withdraw')`
 	result, err := m.DB.Exec(query, id, userID)
 	if err != nil {
 		return err
@@ -756,7 +771,7 @@ func (m *UserOrderModel) List(userID int64, typ string, limit, offset int) ([]*U
 	}
 
 	args = append(args, limit, offset)
-	query := `SELECT id, user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description, COALESCE(amount_fen, 0), completed_at, created_at
+	query := `SELECT id, user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description, COALESCE(amount_fen, 0), COALESCE(pay_channel,'wechatpay'), completed_at, created_at
 	          FROM user_orders WHERE ` + where + `
 	          ORDER BY created_at DESC LIMIT ? OFFSET ?`
 	rows, err := m.DB.Query(query, args...)
@@ -770,7 +785,7 @@ func (m *UserOrderModel) List(userID int64, typ string, limit, offset int) ([]*U
 		o := &UserOrder{}
 		var templateID sql.NullInt64
 		var completedAt sql.NullTime
-		if err := rows.Scan(&o.ID, &o.UserID, &o.DesignerUserID, &templateID, &o.OrderNo, &o.Type, &o.OrderCategory, &o.Amount, &o.Status, &o.ReviewStatus, &o.Title, &o.Description, &o.AmountFen, &completedAt, &o.CreatedAt); err != nil {
+		if err := rows.Scan(&o.ID, &o.UserID, &o.DesignerUserID, &templateID, &o.OrderNo, &o.Type, &o.OrderCategory, &o.Amount, &o.Status, &o.ReviewStatus, &o.Title, &o.Description, &o.AmountFen, &o.PayChannel, &completedAt, &o.CreatedAt); err != nil {
 			return nil, 0, err
 		}
 		if templateID.Valid {
@@ -790,11 +805,13 @@ func (m *UserOrderModel) ListVirtualPayGoodsDeliverReportPending(limit int) ([]*
 		limit = 50
 	}
 	rows, err := m.DB.Query(
-		`SELECT order_no, user_id, COALESCE(openid, ''), status, type, COALESCE(pay_mode, ''), COALESCE(product_id, ''), COALESCE(amount_fen, 0)
+		`SELECT order_no, user_id, COALESCE(openid, ''), status, type, COALESCE(pay_mode, ''), COALESCE(product_id, ''), COALESCE(amount_fen, 0), xpay_env, COALESCE(settlement_version, 0)
 		 FROM user_orders
 		 WHERE pay_channel = 'virtualpay'
 		   AND status = 'success'
 		   AND pay_mode = 'short_series_goods'
+		   AND (type <> 'certification' OR (xpay_env IN (0,1) AND COALESCE(openid,'') <> ''))
+		   AND (type <> 'recharge' OR COALESCE(settlement_version,0) <> 4)
 		   AND COALESCE(deliver_reported, 0) = 0
 		   AND COALESCE(deliver_report_attempts, 0) < 10
 		 ORDER BY completed_at ASC, created_at ASC
@@ -808,7 +825,7 @@ func (m *UserOrderModel) ListVirtualPayGoodsDeliverReportPending(limit int) ([]*
 	list := make([]*VirtualPayOrderMeta, 0)
 	for rows.Next() {
 		meta := &VirtualPayOrderMeta{}
-		if err := rows.Scan(&meta.OrderNo, &meta.UserID, &meta.OpenID, &meta.Status, &meta.Type, &meta.PayMode, &meta.ProductID, &meta.AmountFen); err != nil {
+		if err := rows.Scan(&meta.OrderNo, &meta.UserID, &meta.OpenID, &meta.Status, &meta.Type, &meta.PayMode, &meta.ProductID, &meta.AmountFen, &meta.XPayEnv, &meta.SettlementVersion); err != nil {
 			return nil, err
 		}
 		list = append(list, meta)
@@ -1133,6 +1150,7 @@ func (m *UserOrderModel) buildManagementWhere(keyword, orderType, orderCategory,
 		// 只有限时超过阈值（卡单）才计入异常，避免把正在支付/退款的单全部标红。
 		where = append(where, "((o.type = 'recharge' AND COALESCE(o.settlement_version, 0) = 4)"+
 			" OR o.status IN ('failed', 'pending')"+
+			" OR (o.type = 'certification' AND o.status = 'payment_review')"+
 			" OR (o.status = 'delivering' AND o.created_at < (NOW() - INTERVAL "+strconv.Itoa(orderStuckDeliveringMinutes)+" MINUTE))"+
 			" OR (o.status = 'refunding' AND o.updated_at < (NOW() - INTERVAL "+strconv.Itoa(orderStuckRefundingMinutes)+" MINUTE)))")
 	case status != "" && status != "all":

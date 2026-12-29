@@ -141,7 +141,7 @@
       </view>
       <view class="management-tools">
         <view class="collection-search"><text>⌕</text><input value="{{managementSearch}}" bindinput="setManagementSearch" placeholder="搜索本合集笔记" maxlength="30" /><button wx:if="{{managementSearch}}" bindtap="clearManagementSearch">×</button></view>
-        <picker wx:if="{{managementChildren.length}}" range="{{managementScopes}}" range-key="label" value="{{managementScopeIndex}}" bindchange="pickManagementScope" disabled="{{busy}}" aria-label="筛选笔记范围"><view class="scope-button">{{managementScopes[managementScopeIndex].label}} ﹀</view></picker>
+        <picker wx:if="{{managementChildren.length}}" range="{{managementScopes}}" range-key="label" value="{{managementScopeIndex}}" bindchange="pickManagementScope" disabled="{{busy && !scopeLoading}}" aria-label="筛选笔记范围"><view class="scope-button">{{scopeLoading ? '切换中…' : managementScopes[managementScopeIndex].label}} ﹀</view></picker>
       </view>
       <view wx:if="{{managementFolderRows.length || canCreateChild}}" class="work-folders">
         <button wx:for="{{managementFolderRows}}" wx:key="collection_id" class="work-folder work-drop {{workTargetID === item.collection_id ? 'drop-inside' : ''}}" data-id="{{item.collection_id}}" bindtap="openChildFolder">

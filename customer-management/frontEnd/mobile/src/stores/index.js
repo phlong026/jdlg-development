@@ -1,9 +1,7 @@
-import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
-import router from '@/router/index'
-import { getUserInfo, login, getWcRedirect } from '@/api/common'
-import { param2Obj, getQueryValue } from '@/utils/index'
-import { useDark, useToggle } from '@vueuse/core'
+import { getUserInfo, login, weComAuthorizationUrl } from '@/api/common'
+import { getQueryValue } from '@/utils/index'
+import { useDark } from '@vueuse/core'
 
 let count = 0
 export default defineStore('app', {
@@ -22,7 +20,7 @@ export default defineStore('app', {
         let code = getQueryValue('code') //是否存在code
         if (!code) {
           count++
-          let url = (await getWcRedirect()).msg
+          const url = await weComAuthorizationUrl()
 
           let t = setInterval(() => {
             if (sessionStorage.token) {
@@ -42,7 +40,7 @@ export default defineStore('app', {
         if (code) {
           let dataLogin = await login(code)
           // 存入sessionStorage，解决刷新重复code获取用户问题
-          dataLogin.data && sessionStorage.setItem('token', dataLogin.data.token)
+          if (dataLogin.data) sessionStorage.setItem('token', dataLogin.data.token)
           // 解决授权重定向返回问题
           window.history.go(-window.history.length + 1)
           // window.location.reload()
@@ -56,5 +54,4 @@ export default defineStore('app', {
       }
     },
   },
-  modules: {},
 })

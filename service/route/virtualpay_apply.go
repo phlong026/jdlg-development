@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strconv"
 	"strings"
 	"time"
 
 	"service/component/virtualpay"
+	"service/function"
 	"service/model"
 	"service/report"
 )
@@ -40,9 +40,12 @@ type VirtualPayDeps struct {
 	WechatOrderEvidenceModel *model.WechatOrderEvidenceModel
 	// Query adapters default to the production WeChat implementations. Tests
 	// inject deterministic fakes without replacing package globals.
+	GetAccessToken      func(appID, appSecret string) (string, error)
+	ReceiveAvatarReview func(context.Context, []byte) error
+	Code2Session        func(context.Context, string, string, string) (*function.WechatCode2SessionResponse, error)
+
 	SubmitVirtualPayRefund func(context.Context, string, virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error)
-	GetAccessToken         func(appID, appSecret string) (string, error)
-	ReceiveAvatarReview    func(context.Context, []byte) error
+	NotifyProvideGoods     func(context.Context, string, virtualpay.NotifyProvideGoodsRequest) error
 	QueryVirtualPayOrder   func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error)
 }
 
@@ -52,7 +55,7 @@ var ErrOrderNotFound = errors.New("virtualpay: 订单不存在")
 // applyVirtualPayOrderSuccess 在订单"已支付确认"后执行业务发货。
 //
 // 调用约束：
-//   - 必须保证幂等：充值使用订单行锁和结算事务，其它类型使用 ClaimVirtualPayPendingOrder
+//   - 必须保证幂等：充值使用订单行锁和结算事务，报告使用 ClaimVirtualPayPendingOrder，认证仅允许独立的已核验入口
 //   - confirm（阶段 2.2）/ 推送（阶段 3）/ 补偿任务（阶段 2.3）共用此入口
 //   - notify_provide_goods 上报由调用方在本函数返回 nil 后异步处理（见 D5）
 //
@@ -64,7 +67,7 @@ var ErrOrderNotFound = errors.New("virtualpay: 订单不存在")
 //
 // 处理分支：
 //   - recharge 代币模式：加灵石 + 写流水 + 按 amount_fen 匹配会员
-//   - certification 道具模式：解析 description 拿 application_id，推进认证工单
+//   - certification 道具模式必须走 settleVirtualCertification，避免按订单号直接发货
 //
 // 返回值：
 //   - 已经处于 success 状态时返回 nil（幂等成功）
@@ -91,6 +94,9 @@ func applyVirtualPayOrderSuccess(deps VirtualPayDeps, orderNo string) error {
 		}, time.Now())
 		return err
 	}
+	if order.Type == "certification" {
+		return errors.New("certification settlement requires verified order evidence")
+	}
 	if order.Status == "success" {
 		return nil
 	}
@@ -115,11 +121,6 @@ func applyVirtualPayOrderSuccess(deps VirtualPayDeps, orderNo string) error {
 	}
 
 	switch order.Type {
-	case "certification":
-		if err := deliverCertification(deps, order); err != nil {
-			_ = deps.UserOrderModel.ReleasePendingOrder(orderNo)
-			return err
-		}
 	case reportPlanType:
 		if err := deliverPaidReport(deps, order); err != nil {
 			_ = deps.UserOrderModel.ReleasePendingOrder(orderNo)
@@ -141,21 +142,22 @@ func applyVirtualPayOrderSuccess(deps VirtualPayDeps, orderNo string) error {
 	return nil
 }
 
-// deliverCertification 认证费订单发货：从 description 解析 application_id，推进工单。
-//
-// 与旧 JSAPI 通路完全一致：description 形如 "certification:<appID>"。
-func deliverCertification(deps VirtualPayDeps, order *model.UserOrder) error {
-	if deps.CertificationModel == nil {
-		return errors.New("virtualpay: certification 缺少 CertificationModel")
+// settleVirtualCertification is called only after fresh provider confirmation.
+func settleVirtualCertification(deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, verified bool) error {
+	if deps.CertificationModel == nil || deps.UserOrderModel == nil || deps.CertificationModel.DB != deps.UserOrderModel.DB {
+		return errors.New("virtualpay: certification store unavailable")
 	}
-	appID := parseAppIDFromDescription(order.Description)
-	if appID <= 0 {
-		return fmt.Errorf("virtualpay: certification 订单缺少 application_id, description=%q", order.Description)
+	order, err := deps.UserOrderModel.GetByOrderNo(meta.OrderNo)
+	if err != nil {
+		return err
 	}
-	if err := deps.CertificationModel.PromoteToPendingReviewIfConsistent(appID); err != nil {
-		return fmt.Errorf("promote certification: %w", err)
+	if order.UserID != meta.UserID || order.OpenID != meta.OpenID || order.ProductID != meta.ProductID || order.PayMode != meta.PayMode || (meta.Status == "success" && order.Status != "success") {
+		return model.ErrCertificationPaymentMismatch
 	}
-	return nil
+	if !verified {
+		return deps.CertificationModel.CheckRecordedPayment(order, parseAppIDFromDescription(order.Description), meta.AmountFen)
+	}
+	return deps.CertificationModel.SettlePayment(order, parseAppIDFromDescription(order.Description), "virtualpay", meta.AmountFen)
 }
 
 // parseAppIDFromDescription 从 "certification:<id>" 形式的 description 中解析认证工单 ID。
@@ -174,31 +176,25 @@ func parseAppIDFromDescription(desc string) int64 {
 	return id
 }
 
-// SettleVirtualPayRefundCompleted 退款在微信侧确认完成后的本地收尾（推送与补偿任务共用）。
-//
-//  1. 订单落 refunded 终态；
-//  2. 整单回收该订单授予的会员（T8 策略：整单回收——首次授予撤销、续期回滚到快照、
-//     已被后续订单续期则跳过转人工）。
-//
-// 收尾放在"退款确认完成"而非"发起退款"时点：若退款中途失败回滚（灵石已退还、
-// 状态回 success），会员未被回收，无需补偿；反之在确认完成时回收，不会冤枉用户。
-func SettleVirtualPayRefundCompleted(deps VirtualPayDeps, orderNo string) error {
-	if deps.UserOrderModel == nil {
-		return errors.New("virtualpay: UserOrderModel 未注入")
+// SettleVirtualPayRefundCompleted is the legacy receipt path only.
+// A payment query or an order number alone cannot prove a refund.
+func SettleVirtualPayRefundCompleted(ctx context.Context, deps VirtualPayDeps, order *model.UserOrder, receipt *xpayInnerFields) error {
+	if deps.UserOrderModel == nil || order == nil {
+		return errors.New("virtualpay: missing refund order")
 	}
-	// Reclaim the exact entitlement before publishing the refunded terminal
-	// state. If this write fails, the verified callback must remain retryable;
-	// otherwise an order could say refunded while its membership stays active.
-	if deps.UserMembershipModel != nil {
-		action, err := deps.UserMembershipModel.RevokeMembershipBySourceOrderNo(orderNo)
-		if err != nil {
-			log.Printf("[VirtualPay][资金] 退款收尾-会员回收失败，需人工核对: orderNo=%s action=%s err=%v", orderNo, action, err)
-			return fmt.Errorf("revoke refund membership: %w", err)
-		}
-		log.Printf("[VirtualPay][资金] 退款收尾-会员回收: orderNo=%s action=%s", orderNo, action)
+	switch order.Type {
+	case "certification":
+		return model.ErrCertificationPaymentReview
+	case "withdraw":
+		return model.ErrWithdrawalReview
 	}
-	if err := deps.UserOrderModel.UpdateStatus(orderNo, "refunded"); err != nil {
-		return err
+	if receipt == nil || receipt.Event != "xpay_refund_notify" || receipt.OrderIDConflict ||
+		receipt.RetCode == nil || *receipt.RetCode != 0 || order.OrderNo != receipt.OutTradeNo ||
+		receipt.RefundFee == nil || *receipt.RefundFee != order.AmountFen ||
+		(receipt.OpenID != "" && order.OpenID != "" && receipt.OpenID != order.OpenID) ||
+		(order.Status == "success" && (order.OpenID == "" || receipt.OpenID != order.OpenID)) ||
+		(order.XPayEnv != nil && receipt.Env != nil && *order.XPayEnv != *receipt.Env) {
+		return model.ErrVirtualPayRefundConflict
 	}
-	return nil
+	return deps.UserOrderModel.CompleteLegacyVirtualPayRefund(ctx, order, receipt.MchRefundID, receipt.WxRefundID)
 }

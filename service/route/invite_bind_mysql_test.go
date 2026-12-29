@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/gin-contrib/sessions"
+	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 
@@ -18,6 +21,7 @@ import (
 	"service/function"
 	"service/internal/testmysql"
 	"service/model"
+	"service/processor"
 )
 
 // An invite code can outlive the account that created it. Binding must then
@@ -28,6 +32,8 @@ func TestInviteBindTreatsACodeWithoutAnAccountAsInvalid(t *testing.T) {
 		id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
 		stones BIGINT UNSIGNED NOT NULL DEFAULT 0,
 		user_type VARCHAR(32) NOT NULL DEFAULT 'miniprogram',
+		status VARCHAR(32) NOT NULL DEFAULT 'active',
+		banned_reason VARCHAR(255) NOT NULL DEFAULT '',
 		merge_status VARCHAR(32) NOT NULL DEFAULT 'normal',
 		merged_to_user_id BIGINT UNSIGNED NULL
 	) ENGINE=InnoDB`); err != nil {
@@ -87,10 +93,12 @@ func TestInviteBindTreatsACodeWithoutAnAccountAsInvalid(t *testing.T) {
 		var reply struct {
 			Msg string `json:"msg"`
 		}
-		_ = json.Unmarshal(out.Body.Bytes(), &reply)
+		if err := json.Unmarshal(out.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
 		return out.Code, reply.Msg
 	}
-	settlement := func() string {
+	inviteState := func() string {
 		t.Helper()
 		var newcomerStones, inviterStones, written, records int64
 		for _, row := range []struct {
@@ -113,14 +121,70 @@ func TestInviteBindTreatsACodeWithoutAnAccountAsInvalid(t *testing.T) {
 	if status, msg := bind("GONE82"); status != http.StatusBadRequest || msg != "邀请码无效" {
 		t.Fatalf("code without an account: status=%d msg=%q", status, msg)
 	}
-	if got := settlement(); got != "balances=[0 0] relations=0 records=0" {
+	if got := inviteState(); got != "balances=[0 0] relations=0 records=0" {
 		t.Fatalf("unusable code changed something: %s", got)
 	}
 
 	if status, msg := bind("LIVE83"); status != http.StatusOK || !strings.Contains(msg, "绑定成功") {
 		t.Fatalf("live code: status=%d msg=%q", status, msg)
 	}
-	if got := settlement(); got != "balances=[50 50] relations=1 records=2" {
+	if got := inviteState(); got != "balances=[50 50] relations=1 records=2" {
 		t.Fatalf("live code settled wrong: %s", got)
+	}
+
+	if status, msg := bind("LIVE83"); status != http.StatusOK || !strings.Contains(msg, "已绑定") {
+		t.Fatalf("repeat request: status=%d", status)
+	}
+	if got := inviteState(); got != "balances=[50 50] relations=1 records=2" {
+		t.Fatalf("retry paid again: %s", got)
+	}
+}
+
+type inviteLoginFixture struct{}
+
+func (inviteLoginFixture) GetStrategyName() string { return "wechat" }
+func (inviteLoginFixture) Login(context.Context, interface{}) (*processor.AuthResult, error) {
+	return &processor.AuthResult{
+		User:        &model.User{ID: 81, UserType: "miniprogram"},
+		CodeSession: &model.CodeSession{SessionID: "invite-login-fixture"},
+	}, nil
+}
+
+func TestInviteLoginDoesNotAcknowledgeStorageFailure(t *testing.T) {
+	if err := function.InitCrypto("", "", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))); err != nil {
+		t.Fatal(err)
+	}
+	// A failed lookup is different from an unrecognized code. A legacy request
+	// without an invitation must still be able to sign in during this outage.
+	db := sql.OpenDB(profileGateAuthConnector{})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	auth := processor.NewAuthProcessor()
+	auth.RegisterStrategy(inviteLoginFixture{})
+	router := gin.New()
+	router.Use(sessions.Sessions("test", cookie.NewStore([]byte("test-only-cookie-signing-key-32-bytes"))))
+	RegisterMiniprogramRoutes(router.Group("/mini"), auth, nil, nil, nil, model.NewInviteRelationModel(db), nil, model.NewUserInviteCodeModel(db), nil, nil, nil)
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status int
+	}{
+		{"old client", `{"code":"login-test"}`, http.StatusOK},
+		{"blank invitation", `{"code":"login-test","invite_code":"  "}`, http.StatusOK},
+		{"retry needed", `{"code":"login-test","invite_code":"AB23CD"}`, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mini/login", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			out := httptest.NewRecorder()
+			router.ServeHTTP(out, req)
+			if out.Code != tc.status {
+				t.Fatalf("login HTTP %d, want %d", out.Code, tc.status)
+			}
+			if tc.status != http.StatusOK && (!strings.Contains(out.Body.String(), "重试") || strings.Contains(out.Body.String(), "token")) {
+				t.Fatal("a transient error must invite retry without issuing credentials")
+			}
+		})
 	}
 }

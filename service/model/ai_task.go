@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -258,6 +259,19 @@ func (m *AITaskModel) Create(task *AITask) error {
 
 func (m *AITaskModel) CreateWithTx(tx *sql.Tx, task *AITask) error {
 	return m.createWithExecutor(tx, task)
+}
+
+// GetOwnedRequestPayload 仅允许投稿人从自己的原始任务中提取用户输入。
+func (m *AITaskModel) GetOwnedRequestPayload(ctx context.Context, userID, taskID int64) (string, error) {
+	if userID <= 0 || taskID <= 0 {
+		return "", sql.ErrNoRows
+	}
+	if m == nil || m.DB == nil {
+		return "", sql.ErrConnDone
+	}
+	var payload string
+	err := m.DB.QueryRowContext(ctx, "SELECT request_payload FROM ai_tasks WHERE id=? AND user_id=?", taskID, userID).Scan(&payload)
+	return payload, err
 }
 
 // GetByID 根据ID获取任务

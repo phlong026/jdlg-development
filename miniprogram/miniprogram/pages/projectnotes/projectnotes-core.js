@@ -4,7 +4,7 @@ const api = require('../../utils/phase3-api');
 const { renderArticleDocument } = require('../../utils/article-document');
 const { textBlock, editableBlocks, articleBody, meaningfulBlocks, canonicalNotesEqual, canonicalNoteSignature } = require('../../utils/article-editor');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata, portraitVideo } = require('../../utils/project-note-media');
-const { buildContentPresentation } = require('../../utils/content-presentation');
+const { buildContentPresentation, galleryChangePatch } = require('../../utils/content-presentation');
 const { buildProjectNoteMenu, noteReadableText } = require('../../utils/project-note-actions');
 const { pickProjectNoteUpload } = require('../../utils/project-note-upload-picker');
 const { noteLayoutOf, layoutDocument, noteDescription, layoutSendBlocked, layoutMediaIds, layoutCoverId, layoutMedia, galleryImages, layoutVideo } = require('../../utils/project-note-layout');
@@ -1561,12 +1561,8 @@ Page({
     this.setData({ galleryPositions: Object.assign({}, this.data.galleryPositions, { [event.currentTarget.dataset.key]: Number(event.detail.current) || 0 }) });
   },
   onContentGalleryChange(event) {
-    const view = this.data.previewPresentation;
-    if (!view) return;
-    const galleryIndex = Number(event.detail.current) || 0;
-    if (galleryIndex === view.galleryIndex) return;
-    const sourceMedia = (view.media || []).map(item => ({ ...item, width: Number(item.intrinsicWidth) || Number(item.width) || 0, height: Number(item.intrinsicHeight) || Number(item.height) || 0 }));
-    this.rebuildContentPreview(sourceMedia, galleryIndex);
+    const patch = galleryChangePatch(this.data.previewPresentation, event.detail, 'previewPresentation');
+    if (patch) this.setData(patch);
   },
   playContentVideo(event) {
     const key = String(event.currentTarget.dataset.playerKey || '');
@@ -1601,6 +1597,17 @@ Page({
     const width = Number(detail.width || detail.videoWidth || 0), height = Number(detail.height || detail.videoHeight || 0);
     const id = String(event && event.currentTarget && event.currentTarget.dataset.mediaId || '');
     if (!view || !id || width <= 0 || height <= 0) return;
+    if (view.kind === 'gallery') {
+      // 保留真实像素尺寸供本地预览使用，画框沿用首屏尺寸。
+      const patch = {};
+      view.media.forEach((item, index) => {
+        if (item.media_id !== id || item.intrinsicWidth === width && item.intrinsicHeight === height) return;
+        patch['previewPresentation.media[' + index + '].intrinsicWidth'] = width;
+        patch['previewPresentation.media[' + index + '].intrinsicHeight'] = height;
+      });
+      if (Object.keys(patch).length) this.setData(patch);
+      return;
+    }
     const seen = new Set();
     const sourceMedia = (view.media || []).concat(view.blocks || []).filter(item => item && ['image', 'video'].includes(item.kind) && !seen.has(item.media_id) && seen.add(item.media_id)).map(item => ({
       ...item,
@@ -1958,7 +1965,7 @@ Page({
     return this.updateProjectDetails({ name: form.name.trim(), location: String(form.location || '').trim(), building_area: area, floors, style: String(form.style || '').trim() });
   },
   async markProjectRevising() {
-    if (this.data.busy || !this.data.selectedProject) return;
+    if (this.data.busy || !this.data.selectedProject || this.data.selectedProject.status === 'confirmed') return;
     const epoch = this._epoch, project = this.data.selectedProject, view = this.data.pageView;
     const projectChanged = this._projectFormBaseline != null && this._projectFormBaseline !== this.projectFormSignature();
     if (!await this.confirmDiscardChanges(projectChanged) || !this.current(epoch) || this.data.selectedProject !== project || this.data.pageView !== view || this.data.busy) return;
@@ -3847,7 +3854,20 @@ Page({
       const shareUsable = item => shareActive(item) && !!item.share_token;
       if (shareActive(share) && !share.share_token) throw new Error('分享已创建，但本机入口凭证已丢失。请到版本管理中明确恢复，系统不会自动新建或撤回分享。');
       if (share && !shareUsable(share)) share = null;
-      if (!share) share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.shareKey, 'live');
+      if (!share) {
+        try {
+          share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.shareKey, 'live');
+        } catch (error) {
+          // The live-only feature gate is not a loss of workbench entitlement.
+          // Never auto-create a fixed link, or downgrade any other 401/403.
+          if (error && error.statusCode === 403 && error.message === '实时分享未开放' && !error.authorization) {
+            if (!this.sendOperationCurrent(launch, true)) { this.stopStaleSend(launch); return null; }
+            this.setData({ busy: false, notice: '', error: '实时分享未开放，可继续编辑，或在版本管理中分享固定版本。' });
+            return null;
+          }
+          throw error;
+        }
+      }
       if (!this.sendOperationCurrent(launch, true)) { this.stopStaleSend(launch); return; }
       attempt.share = share;
       if (!share || !share.share_token) throw new Error('分享已创建，但本机没有入口凭证。请从版本管理中确认后再恢复发送。');

@@ -11,6 +11,7 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/math/f64"
+	"service/config"
 	"service/model"
 )
 
@@ -43,7 +44,8 @@ func setRepairCanvas(clean *AITaskContext) (string, error) {
 	var requested drawCanvasSize
 	var ratio, pixels string
 	cfg := clean.APIConfig
-	if isLaoZhangGPTImageConfig(cfg) && acceptsDrawPixelSize(cfg) {
+	name := resolveConfiguredModel(cfg)
+	if isGPTImage2VipConfig(cfg) && (name == agentWebImageModel || name == config.LaoZhangConfiguredWebImageModel || name == config.LaoZhangVIPFallbackImageModel || name == "gpt-image-2.5-flare-vip") {
 		_, edge := drawSourceQuality(imageSizePayload(clean))
 		requested = drawSourceProviderSize(source.aspect(), edge)
 		pixels = fmt.Sprintf("%dx%d", requested.width, requested.height)
@@ -51,7 +53,7 @@ func setRepairCanvas(clean *AITaskContext) (string, error) {
 		ratio = fmt.Sprintf("%d:%d", aspect.width, aspect.height)
 	} else {
 		presets := drawSourceFallbackAspects
-		if isLaoZhangGPTImageConfig(cfg) {
+		if isGPTImage2VipConfig(cfg) {
 			presets = drawSourceLegacyGPTAspects
 		} else if isNanoBananaConfig(cfg) {
 			presets = nanoBananaAspects

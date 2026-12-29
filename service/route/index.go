@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -143,8 +144,10 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 	var auditWriter *model.AuditWriter
 	// 虚拟支付补偿任务：随服务关闭先停，避免 tick 与 DB/Redis 关闭赛跑
 	var virtualPayCompensator *VirtualPayCompensator
+	stopWithdrawals := func() {}
 	stopPhase3 := func() {}
 	stopImports := func() {}
+	var closePublicReaders func()
 	stopStudio := func() {}
 	stopPolish := func() {}
 	stopAgentAttachments := func() {}
@@ -204,6 +207,13 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		registerShareWebRoutes(r, v1, trackingService, newTrackingWechatAPI(miniprogramCredentials()), userDBModel, codeSessionModel)
 		userFavoriteModel := model.NewUserFavoriteModel(component.GetDB())
 		_ = userFavoriteModel.InitTable()
+		// These two pools of prepared statements belong to the models created
+		// here, not the separate account model created by main.
+		closePublicReaders = func() {
+			if err := errors.Join(userDBModel.CloseSquareStatements(), userFavoriteModel.CloseSquareStatements()); err != nil {
+				log.Printf("[public-pages] operation=close_statements error_type=%T", err)
+			}
+		}
 		setSharedTemplateSquareConfigModel(templateSquareConfigModel)
 
 		// 小程序API
@@ -234,6 +244,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		if err := agentTools.Register(agent.NewImageToolRuntime(agentDraw, agentArtifacts), agent.ImageToolSpec()); err != nil {
 			log.Printf("[甲第助手] 图片工具注册失败，新任务将没有生图能力: %v", err)
 		}
+		var pageBooks *agent.PageBookService
 		agentDocuments := model.NewAgentDocumentModel(userDBModel.DB)
 		agentPDFs := agent.NewCOSProposalStorage(component.GetCOSClient(), cfg)
 		agentInternalAssets := agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg)
@@ -297,6 +308,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 						buildTool := agent.NewBuildDocumentTool(renderer)
 						buildTool.AssetRoot = proposalConfig.AssetRoot
 						buildTool.InternalAssets = agentInternalAssets
+						buildTool.VerifyPlanGeometry = true
 						artifactModel := model.NewAgentArtifactModel(userDBModel.DB)
 						artifactStore := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
 						// The image reader is per-request; the tool resolves ownership at
@@ -304,16 +316,22 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 						buildTool.ImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
 							return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).Read(ctx, userID, conversationID, artifactID)
 						}
+						buildTool.RawImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
+							return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).ReadRaw(ctx, userID, conversationID, artifactID)
+						}
 						if err := agentTools.Register(agent.NewSpatialReviewTool(buildTool.ImageSource), agent.SpatialReviewToolSpec()); err != nil {
 							log.Printf("[甲第助手] 空间核验工具注册失败 %v", err)
 						} else {
 							enabledTools["review_space"] = true
 						}
-						buildTool.FindPublished = agentDocuments.FindByRun
+						buildTool.FindPublished = agentDocuments.FindAnyByRun
 						buildTool.FindParent = agentDocuments.GetOwned
 						buildTool.Publish = publisher.Publish
 						if err := agentTools.Register(buildTool, agent.BuildDocumentToolSpec()); err != nil {
 							log.Printf("[甲第助手] 汇编文档工具注册失败: %v", err)
+						} else {
+							bookTool := newPageBookTool(buildTool, agentDocuments, artifactModel, artifactStore)
+							pageBooks = registerConfiguredPageBook(reportContext, miniprogramAI.Group("/agent"), userDBModel, bookTool, agentPDFs, proposalConfig)
 						}
 					}
 				}
@@ -364,14 +382,17 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentArtifactStorage := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
 		agentQueries := agent.NewQueryService(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage, agentTools)
 		agentQueries.Sources = runSources
+		agentQueries.PageBooks = pageBooks
 		agentQueries.SetDocuments(agentDocuments)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
 		registerAgentPlanRoutes(miniprogramAI.Group("/agent"), agent.PlanReviewService{Repo: agentQueryRepo, Assets: agentInternalAssets},
-			agent.DeliverableService{Queries: agentQueries, Images: agentArtifactStorage, PDF: agentPDFs, Docs: agentDocuments}, agentDownloadAuthorized(userDBModel))
+			agent.DeliverableService{Queries: agentQueries, Assets: agentInternalAssets, Images: agentArtifactStorage, PDF: agentPDFs, Docs: agentDocuments}, agentDownloadAuthorized(userDBModel))
+		agentQueries.PlanReviewEnabled = true
 		materialCheck := agent.NewMaterialChecker(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage)
 		materialLimit := newAgentStreamLimiter(2, 1)
 		registerAgentMaterialRoute(miniprogramAI.Group("/agent"), materialCheck, materialLimit)
 		registerConfiguredMaterialPreview(miniprogramAI.Group("/agent"), materialCheck, materialLimit, userDBModel)
+		registerConfiguredMaterialHistory(miniprogramAI.Group("/agent"), materialCheck, userDBModel, cfg)
 		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentPDFs)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
 		agentWorker.Sources = runSources
@@ -423,6 +444,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterAIVideoStudioRoutes(miniprogramAI, aiVideoStudioStore, aiVideoStudioMediaStore, trackingService, userDBModel, polishService)
 		// 微信支付：JSAPI 预支付（需 token）、提现（需 token）、支付结果回调（v1 组下无需 token，含认证费回调）
 		RegisterWechatPayRoutes(miniprogramAI, v1, cfg, userOrderModel, stoneRecordModel, userModel, userDBModel, certificationApplicationModel, membershipPlanModel, userMembershipModel)
+		stopWithdrawals = newWithdrawalProcessor(cfg, certificationApplicationModel, userOrderModel, userModel, stoneRecordModel).start(reportContext)
 		// 虚拟支付：小程序端 prepare 下单（需 token），confirm/补偿/推送由后续阶段补齐
 		xpayMessageLogModel := model.NewXPayMessageLogModel(component.GetDB())
 		sessionKeyModel := model.NewSessionKeyRedisModel(component.GetRedis())
@@ -456,7 +478,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		// 微信消息推送统一入口（v1 组下无需 token；验签解密 + 幂等去重 + 业务分发）
 		RegisterWXMsgRoutes(v1, cfg, virtualPayDeps)
 		// 认证申请（个人设计师/企业）：提交时支付认证费，支付成功后工单进入管理员审核
-		RegisterCertificationRoutes(miniprogramAI, codeSessionModel, userDBModel, certificationApplicationModel, cfg, userOrderModel)
+		RegisterCertificationRoutes(miniprogramAI, cfg, virtualPayDeps)
 		// 用户数据接口（简化token认证，不需要签名参数）
 		RegisterUserDataRoutes(miniprogram, codeSessionModel, userModel, pricingModel, taskModel, videoTaskModel, stoneRecordModel, userOrderModel, inviteRelationModel, userDBModel, templateModel, userProfileModel, userInviteCodeModel, certificationApplicationModel, designerReviewModel, designerFollowModel, aiToolModel, cfg)
 		// 模板接口（公开接口，部分需要token验证）
@@ -492,10 +514,10 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterWorkbenchOrganizationRoutes(managementAuth, model.NewWorkbenchOrganizationModel(userDBModel.DB))
 		RegisterCRMManagementRoutes(managementAuth, userDBModel)
 		RegisterDashboardManagementRoutes(managementAuth, userDBModel, customerServiceModel)
-		// AI 定价版本表（调价留痕）：建表 fail-soft，失败只影响留痕不影响调价主流程
+		// AI 定价版本表（调价留痕）：历史不可用时拒绝调价
 		pricingVersionModel := model.NewAIPricingVersionModel(userDBModel.DB)
 		if err := pricingVersionModel.InitTable(); err != nil {
-			log.Printf("[AI运营] 初始化定价版本表失败（调价将不留痕，请人工核查）: %v", err)
+			log.Printf("[AI运营] 初始化定价版本表失败（未能记录历史时将拒绝调价，请人工核查）: %v", err)
 		}
 		// AI 告警设置表：建表 fail-soft，失败则告警用默认阈值
 		aiOpsSettingsModel := model.NewAIOpsSettingsModel(userDBModel.DB)
@@ -533,6 +555,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterCustomerLeadManagementRoutes(managementAuth, customerServiceModel)
 		// 认证工单管理：列表、详情、审核（通过/拒绝），通过后更新用户 can_withdraw
 		RegisterCertificationManagementRoutes(managementAuth, certificationApplicationModel, userDBModel, userProfileModel)
+		registerCertificationWechatRefundLookup(managementAuth, cfg, userOrderModel, certificationApplicationModel)
 
 		// 小程序实用工具接口（公开接口）
 		RegisterUtilityToolRoutes(miniprogram, utilityToolModel)
@@ -545,9 +568,11 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		stopStudio()
 		stopImports()
 		stopPhase3()
+		stopWithdrawals()
 		virtualPayCompensator.Stop()
 		stopReports()
 		auditWriter.Stop()
+		closePublicReaders()
 	}
 }
 

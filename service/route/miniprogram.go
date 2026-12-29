@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"path"
 	"regexp"
@@ -30,6 +31,29 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
+
+// 旧客户端不带邀请码也可登录。无效、本人或互邀的码不发奖，存储失败则留给客户端重试。
+func bindInviteCodeWithReward(inviteCode string, inviteeID int64, codeModel *model.UserInviteCodeModel, relationModel *model.InviteRelationModel) (bool, error) {
+	inviteCode = strings.TrimSpace(inviteCode)
+	if inviteCode == "" {
+		return false, nil
+	}
+	if codeModel == nil || codeModel.DB == nil || relationModel == nil {
+		return false, errors.New("invite service unavailable")
+	}
+	inviterID, ok, err := codeModel.GetUserIDByCode(inviteCode)
+	if err != nil {
+		return false, err
+	}
+	if !ok || inviterID <= 0 || inviterID == inviteeID {
+		return false, nil
+	}
+	created, err := relationModel.BindWithRewards(inviterID, inviteeID, 50)
+	if errors.Is(err, model.ErrReciprocalInvitation) || errors.Is(err, model.ErrInviteAccountMissing) {
+		return false, nil
+	}
+	return created, err
+}
 
 // RegisterMiniprogramRoutes 注册小程序路由
 func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.AuthProcessor, codeSessionModel *model.CodeSessionRedisModel, userModel *model.UserRedisModel, stoneRecordModel *model.StoneRecordModel, inviteRelationModel *model.InviteRelationModel, userDBModel *model.UserModel, userInviteCodeModel *model.UserInviteCodeModel, userProfileModel *model.UserProfileModel, aiToolModel *model.AIToolModel, templateSquareConfigModel *model.TemplateSquareConfigModel) {
@@ -85,17 +109,10 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			return
 		}
 
-		// 邀请关系、双方余额和明细必须一起成功；失败时让登录重试。
-		if req.InviteCode != "" {
-			_, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel)
-			if err != nil && !errors.Is(err, model.ErrReciprocalInvitation) {
-				log.Printf("[Invite] WeChat registration reward not settled: invitee=%d code=%q err=%v", result.User.ID, req.InviteCode, err)
-				// 邀请码背后的账号已不存在：邀请码作废，但新用户照常登录。
-				if !errors.Is(err, model.ErrInviteAccountMissing) {
-					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励发放失败，请重试登录"})
-					return
-				}
-			}
+		if _, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel); err != nil {
+			log.Printf("[Invite] operation=wechat_login error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励发放失败，请重试登录"})
+			return
 		}
 
 		codeSession := result.CodeSession
@@ -324,17 +341,12 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			return
 		}
 
-		if req.InviteCode != "" {
-			_, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel)
-			if err != nil && !errors.Is(err, model.ErrReciprocalInvitation) {
-				log.Printf("[Invite] phone registration reward not settled: invitee=%d code=%q err=%v", result.User.ID, req.InviteCode, err)
-				// 邀请码背后的账号已不存在：邀请码作废，但新用户照常登录。
-				if !errors.Is(err, model.ErrInviteAccountMissing) {
-					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励暂未到账，请重新获取短信验证码后登录"})
-					return
-				}
-			}
+		if _, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel); err != nil {
+			log.Printf("[Invite] operation=phone_login error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励暂未到账，请重新获取短信验证码后登录"})
+			return
 		}
+
 		codeSession := result.CodeSession
 		if codeSession == nil || codeSession.SessionID == "" {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "登录会话创建失败"})
@@ -1013,42 +1025,165 @@ func pickRepresentativeDesignerWork(worksAny interface{}, mainTab string) gin.H 
 	return works[0]
 }
 
+// Both callers read published works scoped to this one creator. The profile
+// and username are from the same request, never shared across requests.
+func designerProfileFields(user *model.User, profileData *model.UserProfile, latestCert *model.CertificationApplication) gin.H {
+	nickname := ""
+	avatar := ""
+	if profileData != nil {
+		nickname = profileData.Nickname
+		avatar = sanitizePublicImageURL(profileData.Avatar)
+	}
+	displayName := designerPublicDisplayName(user.Username, nickname)
+
+	designerRegion := ""
+	if profileData != nil {
+		designerRegion = profileData.DesignerRegion
+	}
+	designerTitle := "室内设计师"
+	certStatus := ""
+	bioText := "个人信息：室内设计师"
+	specialtiesText := "专业领域：待完善"
+	if latestCert != nil {
+		certStatus = strings.TrimSpace(latestCert.EffectiveStatus())
+		if strings.TrimSpace(latestCert.IdentityType) != "" {
+			designerTitle = strings.TrimSpace(latestCert.IdentityType)
+		}
+		if strings.TrimSpace(latestCert.ExtraDocsRemark) != "" {
+			bioText = "个人信息：" + strings.TrimSpace(latestCert.ExtraDocsRemark)
+		} else {
+			bioText = "个人信息：" + designerTitle
+		}
+	} else {
+		bioText = "个人信息：" + designerTitle
+	}
+	if profileData != nil {
+		if strings.TrimSpace(profileData.ServiceTitle) != "" {
+			designerTitle = strings.TrimSpace(profileData.ServiceTitle)
+		}
+		if strings.TrimSpace(profileData.DesignerBio) != "" {
+			bioText = "个人信息：" + strings.TrimSpace(profileData.DesignerBio)
+		}
+		specialtiesText = buildDesignerSpecialtiesText(profileData.SpecialtyStyles)
+	}
+
+	experienceText := designerExperienceText(0)
+	if profileData != nil {
+		experienceText = designerExperienceText(profileData.DesignerExperienceYears)
+	}
+
+	designerVisible := true
+	if profileData != nil {
+		designerVisible = profileData.DesignerVisible
+	}
+	return gin.H{
+		"user_id":          user.ID,
+		"name":             displayName,
+		"avatar":           avatar,
+		"title":            designerTitle,
+		"experience_text":  experienceText,
+		"bio_text":         bioText,
+		"specialties_text": specialtiesText,
+		"designer_region":  designerRegion,
+		"cert_status":      certStatus,
+		"designer_visible": designerVisible,
+	}
+}
+
+func designerWorks(user *model.User, profile *model.UserProfile, works []*model.Template) []gin.H {
+	creator := templateCreatorInfo(user.ID, profile)
+	if name := strings.TrimSpace(user.Username); creator["name"] == "匿名设计师" && name != "" {
+		creator["name"] = publicTemplateCreator(name)
+	}
+	worksOut := make([]gin.H, 0, len(works))
+	for _, item := range works {
+		if item == nil {
+			continue
+		}
+		thumbnail, image := designerWorkImages(item)
+		worksOut = append(worksOut, gin.H{
+			"id":              item.ID,
+			"title":           item.Name,
+			"image":           image,
+			"thumbnail":       thumbnail,
+			"image_width":     item.ImageWidth,
+			"image_height":    item.ImageHeight,
+			"description":     item.Description,
+			"main_tab":        item.MainTab,
+			"sub_tab":         item.SubTab,
+			"third_tab":       item.ThirdTab,
+			"category":        item.Category,
+			"price":           item.Price,
+			"is_free":         item.IsFree,
+			"publish_scope":   item.PublishScope,
+			"source_type":     item.SourceType,
+			"likes":           item.LikeCount,
+			"views":           item.DownloadCount,
+			"created_at":      item.CreatedAt,
+			"updated_at":      item.UpdatedAt,
+			"creator_user_id": item.CreatorUserID,
+			"creator_info":    &creator,
+			"tags":            buildDesignerWorkTags(item),
+		})
+	}
+
+	return worksOut
+}
+
+var errDesignerProfileRead = errors.New("读取设计师资料失败")
+
 func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel, templateModel *model.TemplateModel, userProfileModel *model.UserProfileModel, certificationModel *model.CertificationApplicationModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, designerReviewModel *model.DesignerReviewModel) (gin.H, error) {
+	return buildDesignerPayload(context.Background(), false, targetUserID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
+}
+
+func buildDesignerPayload(ctx context.Context, publicHomepage bool, targetUserID int64, userDBModel *model.UserModel, templateModel *model.TemplateModel, userProfileModel *model.UserProfileModel, certificationModel *model.CertificationApplicationModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, designerReviewModel *model.DesignerReviewModel) (gin.H, error) {
 	if userDBModel == nil {
 		return nil, errors.New("服务不可用")
 	}
 
-	user, err := userDBModel.GetByID(targetUserID)
+	var user *model.User
+	var err error
+	if publicHomepage {
+		user, err = userDBModel.HomepageUser(ctx, targetUserID)
+	} else {
+		user, err = userDBModel.GetByID(targetUserID)
+	}
 	if err != nil || user == nil {
 		return nil, errors.New("用户不存在")
 	}
 
 	var profileData *model.UserProfile
 	if userProfileModel != nil {
-		profileData, _ = userProfileModel.GetByUserID(targetUserID)
+		// A legacy creator may have no profile. A failed read, however, cannot
+		// establish whether the creator opted out of public display.
+		if publicHomepage {
+			profileData, err = userProfileModel.HomepageProfile(ctx, targetUserID)
+		} else {
+			profileData, err = userProfileModel.GetByUserID(targetUserID)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("[designer-profile] operation=load_visibility error_type=%T", err)
+			return nil, errDesignerProfileRead
+		}
 	}
 
 	var latestCert *model.CertificationApplication
 	if certificationModel != nil {
-		latestCert, _ = certificationModel.GetLatestByUser(targetUserID)
-	}
-
-	totalWorks := int64(0)
-	if templateModel != nil {
-		if count, countErr := templateModel.CountPublishedByCreatorUserID(targetUserID, ""); countErr == nil {
-			totalWorks = count
+		latestCert, err = certificationModel.GetLatestByUser(targetUserID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("[designer-profile] operation=load_certification error_type=%T", err)
+			return nil, errDesignerProfileRead
 		}
 	}
-	worksLimit := 24
-	if totalWorks > 0 {
-		worksLimit = int(totalWorks)
-	}
-	works := make([]*model.Template, 0)
+
+	var totalWorks int64
+	var works []*model.Template
 	if templateModel != nil {
-		works, _ = templateModel.ListPublishedByCreatorUserID(targetUserID, "", worksLimit, 0)
-	}
-	if totalWorks == 0 {
-		totalWorks = int64(len(works))
+		works, totalWorks, err = templateModel.AllPublishedByCreator(ctx, targetUserID)
+		if err != nil {
+			log.Printf("[designer-profile] operation=list_works error_type=%T", err)
+			return nil, errDesignerProfileRead
+		}
 	}
 
 	totalOrders, monthOrders := int64(0), int64(0)
@@ -1064,8 +1199,11 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 	positiveCount, negativeCount := int64(0), int64(0)
 	reviewList := make([]*model.DesignerReview, 0)
 	if designerReviewModel != nil {
-		reviewList, _, _ = designerReviewModel.ListByDesignerUserID(targetUserID, 3, 0)
-		positiveCount, negativeCount, _ = designerReviewModel.SummaryByDesignerUserID(targetUserID)
+		var reviewErr error
+		reviewList, positiveCount, negativeCount, reviewErr = designerReviewModel.ReviewHighlights(targetUserID, 3)
+		if reviewErr != nil {
+			log.Printf("[designer-reviews] operation=highlights error_type=%T", reviewErr)
+		}
 	}
 
 	nickname := ""
@@ -1086,7 +1224,7 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 	createdAtText := user.CreatedAt.Format("2006年1月2日")
 	specialtiesText := "专业领域：待完善"
 	if latestCert != nil {
-		certStatus = strings.TrimSpace(latestCert.Status)
+		certStatus = strings.TrimSpace(latestCert.EffectiveStatus())
 		if strings.TrimSpace(latestCert.IdentityType) != "" {
 			designerTitle = strings.TrimSpace(latestCert.IdentityType)
 		}
@@ -1131,38 +1269,6 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 				break
 			}
 		}
-	}
-
-	worksOut := make([]gin.H, 0, len(works))
-	for _, item := range works {
-		if item == nil {
-			continue
-		}
-		thumbnail, image := designerWorkImages(item)
-		worksOut = append(worksOut, gin.H{
-			"id":              item.ID,
-			"title":           item.Name,
-			"image":           image,
-			"thumbnail":       thumbnail,
-			"image_width":     item.ImageWidth,
-			"image_height":    item.ImageHeight,
-			"description":     item.Description,
-			"main_tab":        item.MainTab,
-			"sub_tab":         item.SubTab,
-			"third_tab":       item.ThirdTab,
-			"category":        item.Category,
-			"price":           item.Price,
-			"is_free":         item.IsFree,
-			"publish_scope":   item.PublishScope,
-			"source_type":     item.SourceType,
-			"likes":           item.LikeCount,
-			"views":           item.DownloadCount,
-			"created_at":      item.CreatedAt,
-			"updated_at":      item.UpdatedAt,
-			"creator_user_id": item.CreatorUserID,
-			"creator_info":    buildTemplateCreatorInfo(item.CreatorUserID, userProfileModel, userDBModel),
-			"tags":            buildDesignerWorkTags(item),
-		})
 	}
 
 	reviewsOut := designerReviews(reviewList, func(orderID int64) *model.UserOrder {
@@ -1222,7 +1328,7 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 			"positive_count": positiveCount,
 			"negative_count": negativeCount,
 		},
-		"works":   worksOut,
+		"works":   designerWorks(user, profileData, works),
 		"reviews": reviewsOut,
 	}, nil
 }
@@ -1260,6 +1366,10 @@ func servePublicDesignerHomepage(c *gin.Context, build func(int64) (gin.H, error
 		return
 	}
 	data, err := build(userID)
+	if errors.Is(err, errDesignerProfileRead) {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师资料失败，请稍后重试"})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "设计师不存在"})
 		return
@@ -1411,6 +1521,22 @@ func verifyEnterpriseWechatCallbackRequest(secret, timestamp, signature string, 
 		return errors.New("回调签名验证失败")
 	}
 	return nil
+}
+
+// Keep each endpoint's page-size limits. Validate the offset only after
+// normalization, before an overflowing product can alias an earlier page.
+func userListPage(c *gin.Context, page, size, maxSize int) (int, int, int, bool) {
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 || size > maxSize {
+		size = 20
+	}
+	if page-1 > math.MaxInt/size {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "页码无效"})
+		return 0, 0, 0, false
+	}
+	return page, size, (page - 1) * size, true
 }
 
 // RegisterUserDataRoutes 注册用户数据相关路由（需要token认证）
@@ -1609,61 +1735,43 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		}
 		mainTab := strings.TrimSpace(c.Query("main_tab"))
 		keyword := strings.TrimSpace(c.Query("keyword"))
-		offset := (page - 1) * pageSize
+		offset := designerPageOffset(page, pageSize)
 		filters := publicDesignerFilters{
 			Keyword: keyword, MainTab: mainTab,
 			Specialty: strings.TrimSpace(c.Query("specialty")), Region: c.Query("region"),
 			Sort: c.Query("sort"),
 		}
-		ids, total, err := listPublicDesignerUserIDsWithFilters(userDBModel, filters, pageSize, offset)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+		defer cancel()
+		selection := selectDesignerIDs(filters, true)
+		tx, err := selection.begin(ctx, userDBModel, templateModel, userProfileModel, certificationModel, pageSize)
 		if err != nil {
-			log.Printf("[designer-discovery] error operation=list_public_designers err=%v", err)
+			log.Printf("[designer-discovery] operation=begin_snapshot error_type=%T", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师列表失败，请稍后重试"})
 			return
 		}
-		specialties, err := listPublicDesignerSpecialties(userDBModel)
+		defer tx.Rollback()
+		ids, total, err := selection.read(ctx, tx, pageSize, offset)
 		if err != nil {
-			log.Printf("[designer-discovery] error operation=list_specialty_options err=%v", err)
+			log.Printf("[designer-discovery] error operation=list_public_designers error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师列表失败，请稍后重试"})
+			return
+		}
+		specialties, err := queryDesignerSpecialties(ctx, tx)
+		if err != nil {
+			log.Printf("[designer-discovery] error operation=list_specialty_options error_type=%T", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取筛选选项失败，请稍后重试"})
 			return
 		}
-		list := make([]gin.H, 0, len(ids))
-		for _, designerUserID := range ids {
-			payload, err := buildDesignerCenterPayload(designerUserID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
-			if err != nil {
-				continue
-			}
-			if visible, ok := payload["public_visible"].(bool); ok && !visible {
-				continue
-			}
-			profile, _ := payload["profile"].(gin.H)
-			representativeWork := pickRepresentativeDesignerWork(payload["works"], mainTab)
-			item := gin.H{
-				"designer_user_id": designerUserID,
-				"designer_name":    profile["name"],
-				"designer_avatar":  profile["avatar"],
-				"designer_title":   profile["title"],
-				"experience_text":  profile["experience_text"],
-				"specialties_text": profile["specialties_text"],
-				"designer_region":  profile["designer_region"],
-				"cert_status":      profile["cert_status"],
-				"designer_visible": profile["designer_visible"],
-				"work_previews": gin.H{
-					"popular": designerWorkPreviews(payload["works"], mainTab, false),
-					"latest":  designerWorkPreviews(payload["works"], mainTab, true),
-				},
-			}
-			if representativeWork != nil {
-				item["representative_work"] = representativeWork
-			} else {
-				item["representative_work"] = gin.H{
-					"id":    int64(0),
-					"title": "暂未上传代表作品",
-					"likes": int64(0),
-					"views": int64(0),
-				}
-			}
-			list = append(list, item)
+		sources := designerSources(tx, userDBModel, templateModel, userProfileModel, certificationModel)
+		list, err := readDesignerCards(ctx, ids, mainTab, sources)
+		if err == nil {
+			err = tx.Commit()
+		}
+		if err != nil {
+			log.Printf("[designer-discovery] operation=load_cards error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师列表失败，请稍后重试"})
+			return
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
@@ -1687,7 +1795,9 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 		servePublicDesignerHomepage(c, func(userID int64) (gin.H, error) {
-			return buildDesignerCenterPayload(userID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
+			// Public reviews are anonymous and never use order details. The
+			// public profile reads service fields, not private certification notes.
+			return buildDesignerPayload(c.Request.Context(), true, userID, userDBModel, templateModel, userProfileModel, nil, nil, nil, designerReviewModel)
 		})
 	})
 
@@ -1774,6 +1884,25 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 
+		if c.Query("view") == "wallet" {
+			c.Header("Cache-Control", "private, no-store")
+			if userModel != nil && stoneRecordModel != nil && userModel.DB == stoneRecordModel.DB {
+				// 流水被锁或聚合耗时异常时，尽快恢复原有余额读取。
+				ctx, cancel := context.WithTimeout(c.Request.Context(), 250*time.Millisecond)
+				view, err := userModel.WalletFirstView(ctx, codeSession.UserID)
+				cancel()
+				if err == nil {
+					c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": view})
+					return
+				}
+				if c.Request.Context().Err() != nil {
+					return
+				}
+				// 保留独立余额，客户端只补读失败的统计和明细。
+				log.Printf("[wallet] 首屏查询失败，回退余额读取: %v", err)
+			}
+		}
+
 		// 获取用户灵石余额
 		stones, err := userModel.GetStones(codeSession.UserID)
 		if err != nil {
@@ -1848,6 +1977,7 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			Page     int    `json:"page"`
 			PageSize int    `json:"page_size"`
 			Type     string `json:"type"` // all/consume/recharge/checkin/task
+			Fast     bool   `json:"fast"` // bounded page for the wallet detail screen
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -1856,38 +1986,57 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		page, pageSize := req.Page, req.PageSize
-		if page < 1 {
-			page = 1
+		page, pageSize, offset, ok := userListPage(c, req.Page, req.PageSize, 100)
+		if !ok {
+			return
 		}
-		if pageSize < 1 || pageSize > 100 {
-			pageSize = 20
-		}
-		offset := (page - 1) * pageSize
 		typ := req.Type
 		if typ == "" {
 			typ = "all"
 		}
 		if stoneRecordModel == nil {
+			data := gin.H{
+				"list":      []interface{}{},
+				"page":      page,
+				"page_size": pageSize,
+			}
+			if req.Fast {
+				data["has_more"] = false
+			} else {
+				data["total"] = 0
+			}
 			c.JSON(http.StatusOK, gin.H{
 				"code": 0,
 				"msg":  "success",
-				"data": gin.H{
-					"list":      []interface{}{},
-					"total":     0,
-					"page":      page,
-					"page_size": pageSize,
-				},
+				"data": data,
 			})
 			return
 		}
-		list, total, err := stoneRecordModel.List(codeSession.UserID, typ, pageSize, offset)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "获取明细失败: " + err.Error(),
-			})
-			return
+		var list []*model.StoneRecord
+		var total int64
+		var hasMore bool
+		if req.Fast {
+			// The detail page does not display a total. Fetch one extra row so
+			// it can keep exact pagination semantics without COUNT(*).
+			window, listErr := stoneRecordModel.ListPage(codeSession.UserID, typ, pageSize, offset)
+			if listErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"code": 500,
+					"msg":  "获取明细失败: " + listErr.Error(),
+				})
+				return
+			}
+			list, hasMore = window.Records, window.HasMore
+		} else {
+			var listErr error
+			list, total, listErr = stoneRecordModel.List(codeSession.UserID, typ, pageSize, offset)
+			if listErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"code": 500,
+					"msg":  "获取明细失败: " + listErr.Error(),
+				})
+				return
+			}
 		}
 		var out []gin.H
 		for _, r := range list {
@@ -1901,15 +2050,21 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				"created_at": r.CreatedAt,
 			})
 		}
+		data := gin.H{
+			"list":      out,
+			"page":      page,
+			"page_size": pageSize,
+		}
+		if req.Fast {
+			data["has_more"] = hasMore
+		} else {
+			// Keep the exact-total contract for existing callers.
+			data["total"] = total
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
 			"msg":  "success",
-			"data": gin.H{
-				"list":      out,
-				"total":     total,
-				"page":      page,
-				"page_size": pageSize,
-			},
+			"data": data,
 		})
 	})
 
@@ -1995,14 +2150,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		page, pageSize := req.Page, req.PageSize
-		if page < 1 {
-			page = 1
+		page, pageSize, offset, ok := userListPage(c, req.Page, req.PageSize, 50)
+		if !ok {
+			return
 		}
-		if pageSize < 1 || pageSize > 50 {
-			pageSize = 20
-		}
-		offset := (page - 1) * pageSize
 		if templateModel == nil {
 			c.JSON(http.StatusOK, gin.H{
 				"code": 0,
@@ -2091,14 +2242,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误"})
 			return
 		}
-		page, pageSize := req.Page, req.PageSize
-		if page < 1 {
-			page = 1
+		page, pageSize, offset, ok := userListPage(c, req.Page, req.PageSize, 50)
+		if !ok {
+			return
 		}
-		if pageSize < 1 || pageSize > 50 {
-			pageSize = 20
-		}
-		offset := (page - 1) * pageSize
 		if stoneRecordModel == nil {
 			c.JSON(http.StatusOK, gin.H{
 				"code": 0, "msg": "success",
@@ -2256,6 +2403,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		}
 
 		data, err := buildDesignerCenterPayload(codeSession.UserID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
+		if errors.Is(err, errDesignerProfileRead) {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师资料失败，请稍后重试"})
+			return
+		}
 		if err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "用户不存在或已失效，请重新登录"})
 			return
@@ -2726,14 +2877,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		page, pageSize := req.Page, req.PageSize
-		if page < 1 {
-			page = 1
+		page, pageSize, offset, ok := userListPage(c, req.Page, req.PageSize, 100)
+		if !ok {
+			return
 		}
-		if pageSize < 1 || pageSize > 100 {
-			pageSize = 20
-		}
-		offset := (page - 1) * pageSize
 		typ := req.Type
 		if typ == "" {
 			typ = "all"
@@ -2779,6 +2926,8 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				"description":      o.Description,
 				"amount":           o.Amount,
 				"amount_stones":    o.AmountInStones(orderStoneRatio),
+				"amount_fen":       orderAmountFen(o),
+				"pay_channel":      o.PayChannel,
 				"status":           o.Status,
 				"review_status":    o.ReviewStatus,
 				"can_cancel":       canCancel,
@@ -2846,6 +2995,8 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				"description":      order.Description,
 				"amount":           order.Amount,
 				"amount_stones":    order.AmountInStones(orderStoneRatio),
+				"amount_fen":       orderAmountFen(order),
+				"pay_channel":      order.PayChannel,
 				"status":           order.Status,
 				"review_status":    order.ReviewStatus,
 				"can_cancel":       order.Status == "pending" && order.Type == "recharge",
@@ -3108,12 +3259,13 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 		inviteeID := codeSession.UserID
-		if userInviteCodeModel == nil || inviteRelationModel == nil {
+		if userInviteCodeModel == nil || userInviteCodeModel.DB == nil || inviteRelationModel == nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "服务暂不可用"})
 			return
 		}
 		inviterID, ok, err := userInviteCodeModel.GetUserIDByCode(inviteCode)
 		if err != nil {
+			log.Printf("[Invite] operation=lookup error_type=%T", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取邀请码失败"})
 			return
 		}
@@ -3131,12 +3283,11 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 		if errors.Is(err, model.ErrInviteAccountMissing) {
-			log.Printf("[Invite] invite code has no account: inviter=%d invitee=%d", inviterID, inviteeID)
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "邀请码无效"})
 			return
 		}
 		if err != nil {
-			log.Printf("[Invite] registration reward not settled: inviter=%d invitee=%d err=%v", inviterID, inviteeID, err)
+			log.Printf("[Invite] operation=bind error_type=%T", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "绑定失败，请稍后重试"})
 			return
 		}
@@ -3262,15 +3413,16 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
 			return
 		}
-		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-		pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-		if page < 1 {
-			page = 1
+		page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+		if errors.Is(err, strconv.ErrRange) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "页码无效"})
+			return
 		}
-		if pageSize < 1 || pageSize > 100 {
-			pageSize = 20
+		size, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+		_, pageSize, offset, ok := userListPage(c, page, size, 100)
+		if !ok {
+			return
 		}
-		offset := (page - 1) * pageSize
 		if inviteRelationModel == nil || userDBModel == nil {
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "total": 0}})
 			return
@@ -4118,20 +4270,6 @@ func RegisterCheckinRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessi
 			},
 		})
 	})
-}
-
-func bindInviteCodeWithReward(inviteCode string, inviteeID int64, codeModel *model.UserInviteCodeModel, relationModel *model.InviteRelationModel) (bool, error) {
-	if codeModel == nil || relationModel == nil {
-		return false, errors.New("invite service unavailable")
-	}
-	inviterID, ok, err := codeModel.GetUserIDByCode(strings.TrimSpace(inviteCode))
-	if err != nil {
-		return false, err
-	}
-	if !ok || inviterID <= 0 || inviterID == inviteeID {
-		return false, nil
-	}
-	return relationModel.BindWithRewards(inviterID, inviteeID, 50)
 }
 
 // phoneRegex 手机号正则：11位数字，以1开头

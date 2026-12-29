@@ -191,6 +191,12 @@ func main() {
 
 	// 10.5. 初始化模板表
 	templateModel := model.NewTemplateModel(db)
+	templateModel.SquareSnapshots = rdb
+	defer func() {
+		if err := templateModel.CloseSquareStatements(); err != nil {
+			log.Printf("[template] operation=close_statements error_type=%T", err)
+		}
+	}()
 	if err := templateModel.InitTable(); err != nil {
 		log.Fatalf("初始化 templates 表失败: %v", err)
 	}
@@ -241,6 +247,10 @@ func main() {
 	userOrderModel := model.NewUserOrderModel(db)
 	if err := userOrderModel.InitTable(); err != nil {
 		log.Fatalf("初始化 user_orders 表失败: %v", err)
+	}
+
+	if err := userOrderModel.InitWithdrawalTransfers(); err != nil {
+		log.Fatalf("初始化 withdrawal_transfers 表失败: %v", err)
 	}
 
 	// 10.8.1. 初始化虚拟支付消息推送日志表（推送幂等去重 + 道具发货异步重试追踪）
@@ -351,6 +361,15 @@ func main() {
 		log.Fatalf("初始化 certification_applications 表失败: %v", err)
 	}
 	designerReviewModel := model.NewDesignerReviewModel(db)
+	defer func() {
+		if err := errors.Join(
+			userDBModel.CloseSquareStatements(), userProfileModel.CloseSquareStatements(),
+			templateLikeModel.CloseSquareStatements(), codeSessionModel.CloseSquareStatements(),
+			designerReviewModel.CloseSquareStatements(),
+		); err != nil {
+			log.Printf("[public-pages] operation=close_statements error_type=%T", err)
+		}
+	}()
 	if err := designerReviewModel.InitTable(); err != nil {
 		log.Fatalf("初始化 designer_reviews 表失败: %v", err)
 	}

@@ -5,11 +5,18 @@ name: Share tracking quality
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     paths:
+      - '.nvmrc'
       - '.github/workflows/share-tracking-quality.yml'
       - 'service/**'
       - 'miniprogram/**'
       - 'third_party/eventsource-parser/**'
       - 'docs/share-tracking/**'
+      - '.github/scripts/test-p2-gate.py'
+      - '.github/scripts/check-p2.py'
+      - '.github/scripts/p2-cases.txt'
+      - 'ops/**'
+      - 'docs/*.tsv'
+      - 'customer-management/phase1/**'
   workflow_dispatch:
 
 permissions:
@@ -57,6 +64,34 @@ jobs:
           WORKBENCH_AUTH_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_workbench_test?parseTime=true'
         run: go test -race -count=1 -v ./model -run 'TestWorkbenchAuthorization'
 
+      - name: Verify historical import isolation and reviewed closure under concurrent writes
+        env:
+          JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_import_test?parseTime=true'
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/import-review.log"
+          go test -mod=readonly -count=3 -race -v ./contentimport ./tracking ./route ./cmd/import_reconcile -run '^TestLegacyImport' | tee "$log"
+          if grep -q -- '--- SKIP:' "$log"; then exit 1; fi
+          tests=(
+            TestLegacyImportCLIForwardsOnlyConfirmedDigestAndRedactsFailures
+            TestLegacyImportCLIRequiresDedicatedBoundedDatabase
+            TestLegacyImportCLIRequiresExactlyTwoApplyFlags
+            TestLegacyImportCLIStrictSingleObject
+            TestLegacyImportChangesAfterApproval
+            TestLegacyImportConcurrentClaims
+            TestLegacyImportEvidenceBoundaries
+            TestLegacyImportExpiredReceiptsStopBeforeLease
+            TestLegacyImportHiddenAndReversal
+            TestLegacyImportInputMatchesOriginalReceipt
+            TestLegacyImportSourcePolicies
+            TestLegacyImportReceiptBoundaries
+            TestLegacyImportReconciliation
+            TestLegacyImportWorkerKeepsActiveLeaseAndValidatesReady
+          )
+          for test in "${tests[@]}"; do
+            test "$(grep -Fc -- "--- PASS: ${test} (" "$log")" -eq 3
+          done
+
       - name: Require avatar review MySQL and signed callback regressions
         env:
           JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_avatar_test?parseTime=true'
@@ -68,6 +103,139 @@ jobs:
           for test in OnlyLatestApprovalChangesAvatar AdminReplacementKeepsNewAvatar RejectTimeoutAndRetry ConcurrentIdenticalSubmissionHasOneOwner ApprovalRollsBackWhenProfileWriteFails ProviderRoundTripWithEarlyCallback SignedCallbackWithPaymentsDisabled CallbackDoesNotChangePaymentAcknowledgements; do
             grep -Fq -- "--- PASS: TestProfileAvatarReview${test} (" "$log" || exit 1
           done
+
+      - name: Require wallet, template, certification and payment recovery checks
+        env:
+          JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_transactions_test?parseTime=true'
+        run: bash scripts/check-p0-transactions.sh
+
+      - name: Check deep-page reads on one million synthetic events
+        env:
+          JDLG_OPEN_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/visit_open?parseTime=true'
+        run: |
+          set -euo pipefail
+          mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root -e 'CREATE DATABASE visit_open CHARACTER SET utf8mb4'
+          go run -mod=readonly ./tracking/testdata/seed_visit_opens.go
+          log="$RUNNER_TEMP/deep-visit.log"
+          go test -mod=readonly -race -v -count=1 ./tracking -run '^Test(VisitDeepPageMySQLReadBound|VisitOpenHintOnlyForUnfilteredContinuation)$' | tee "$log"
+          grep -F -- '--- PASS: TestVisitDeepPageMySQLReadBound ' "$log"
+          grep -F -- '--- PASS: TestVisitOpenHintOnlyForUnfilteredContinuation ' "$log"
+          if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
+
+      - name: Require every hosted P2 Go case and subtest with the race detector
+        env:
+          # Reuse the million-event fixture, with a separate schema for tracking writes.
+          JDLG_OPEN_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/visit_open?parseTime=true'
+          JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_p2_test?parseTime=true'
+          JDLG_TEMPLATE_VIEWS_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_p2_test?parseTime=true'
+          TEMPLATE_BUDGET_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_template_test?parseTime=true'
+          JDLG_TEMPLATE_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_template_test?parseTime=true'
+          JDLG_WALLET_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_wallet_test?parseTime=true'
+          JDLG_PAYMENT_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_payment_test?parseTime=true'
+        run: |
+          set -euo pipefail
+          client=(mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root)
+          "${client[@]}" -e 'CREATE DATABASE jdlg_p2_test CHARACTER SET utf8mb4'
+          "${client[@]}" jdlg_p2_test < sql/share_tracking_up.sql
+          python3 -B ../.github/scripts/test-p2-gate.py
+          python3 -B ../.github/scripts/check-p2.py go
+
+  recovery-consistency-mysql:
+    name: Recovery, pricing and consent checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4.7
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    defaults:
+      run:
+        working-directory: service
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the validated Go version
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27.2'
+          cache: false
+      - name: Require reversible visit index and unchanged tracking records
+        run: bash scripts/check-visit-index.sh
+
+      - name: Exercise lead consent, merge and rollback on disposable records
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          set -euo pipefail
+          dst=/tmp/leadcheck/service
+          docker exec "$MYSQL_CONTAINER" mkdir -p "$dst"/{scripts,model,sql}
+          for file in scripts/check-lead-maintenance.sh model/{customer_service,user_identity}.go sql/{backfill_customer_leads_phone,merge_duplicate_customer_leads,share_tracking_up,customer_lead_crm_delivery_up}.sql; do
+            docker cp "$file" "$MYSQL_CONTAINER:$dst/$file"
+          done
+          docker exec "$MYSQL_CONTAINER" bash "$dst/scripts/check-lead-maintenance.sh"
+
+      - name: Check local-only audit entry
+        run: (cd ../ops && python3 -B -m unittest -v test_admin_audit_origin)
+
+      - name: Prepare the isolated page book renderer and verify image identity
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y python3-venv poppler-utils poppler-data fonts-wqy-zenhei ffmpeg libjpeg-turbo-progs
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/page-book"
+          source "$RUNNER_TEMP/page-book/bin/activate"
+          # Match the existing page_book.py dependencies used in the local replay.
+          python3 -m pip install --only-binary=:all: Pillow==11.3.0 pypdf==6.13.2 reportlab==5.0.0
+          command -v pdftoppm
+          cd designproposalpdf
+          python3 -B -m unittest -v test_page_book_identity
+
+      - name: Require P1 recovery, authorization and privacy regressions
+        env:
+          JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_transactions_test?parseTime=true'
+          AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
+          AI_VIDEO_STUDIO_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_studio_test?parseTime=true'
+        run: |
+          source "$RUNNER_TEMP/page-book/bin/activate"
+          bash scripts/check-p1-recovery.sh
+
+      - name: Verify historical mappings and lossless image processing
+        run: |
+          set -euo pipefail
+          ffmpeg -version
+          jpegtran -version
+          python3 -B ../.github/scripts/check-p2.py python
+
+      - name: Require all dashboard cases on disposable MySQL and verify 30 paired samples
+        working-directory: customer-management/phase1
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:?JDK 17 is required}"
+          test -x "$JAVA_HOME/bin/java"
+          DASHBOARD_MYSQL_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$DASHBOARD_MYSQL_PASSWORD"
+          export DASHBOARD_MYSQL_PASSWORD DASHBOARD_MYSQL_PORT=3306
+          mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root <<SQL
+          CREATE DATABASE dashboard_test CHARACTER SET utf8mb4;
+          CREATE USER 'fixture'@'%' IDENTIFIED BY '$DASHBOARD_MYSQL_PASSWORD';
+          GRANT ALL ON dashboard_test.* TO 'fixture'@'%';
+          SQL
+          log="$RUNNER_TEMP/p2-dashboard.log"
+          mvn -B -ntp -Dtest=DashboardQueryTest -Ddashboard.pairs=30 test | tee "$log"
+          python3 -B ../../.github/scripts/check-p2.py crm "$log"
+          test "$(grep -c '^DASHBOARD,' "$log")" -eq 480
+          bash scripts/dashboard-mysql.sh report "$log"
 
   tracking-backend:
     name: Tracking backend tests and race checks
@@ -92,7 +260,7 @@ jobs:
       - name: Set up Node.js for the client-to-server signature contract
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24.19.0'
+          node-version-file: '.nvmrc'
           package-manager-cache: false
 
       - name: Verify the protected release builder policy
@@ -105,6 +273,18 @@ jobs:
 
       - name: Detect content import, tracking, source model and HTTP route data races
         run: go test -race -count=1 ./aivideostudio ./contentimport ./tracking ./route ./model
+
+      - name: Verify project upload worker and rate window isolation across repeats
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          go test -mod=readonly -race -v -count=3 ./route -run '^TestPreparedProject(PreviewLimitsLargeBytesEvenWhenOriginalDimensionsFit|ImageAndOriginalFallbackShareOneRateAdmission)$' | tee "$log"
+          for test in TestPreparedProjectPreviewLimitsLargeBytesEvenWhenOriginalDimensionsFit TestPreparedProjectImageAndOriginalFallbackShareOneRateAdmission; do
+            test "$(grep -c "^--- PASS: $test " "$log")" -eq 3
+          done
+          test "$(grep -c -- '--- PASS: TestPreparedProjectImageAndOriginalFallbackShareOneRateAdmission/' "$log")" -eq 12
+          ! grep -q -- '--- SKIP:' "$log"
 
   tracking-miniprogram:
     name: Tracking mini-program and route policy checks
@@ -123,7 +303,7 @@ jobs:
       - name: Set up the validated Node.js version
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24.19.0'
+          node-version-file: '.nvmrc'
           package-manager-cache: false
 
       # SDK integration tests execute both TS and JS business pages. Reuse the
@@ -138,6 +318,9 @@ jobs:
 
       - name: Run project notes and delivery regression tests
         run: node --test tests/private-project-*.test.js tests/project-*.test.js tests/note-*.test.js
+
+      - name: Check historical reader bugs and template pagination
+        run: node --test tests/p1-history-reader.test.js tests/p1-history-views.test.js tests/public-browse-prefetch.test.js
 
       - name: Run focused tracking regression tests
         run: npm run test:tracking

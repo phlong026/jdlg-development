@@ -85,7 +85,7 @@ func TestBuildTrackingLeadSummary(t *testing.T) {
 	visitor.Intent.Reasons = []string{"30天内5次会话", "已收藏素材"}
 	got := buildTrackingLeadSummary(visitor, []tracking.VisitorContent{
 		{Title: "三层宅基地方案"}, {Title: "造价测算说明"}, {Title: "施工流程"},
-	})
+	}, trackingLeadSource)
 	for _, want := range []string{"到访 5 次", "浏览 23 个页面", "约 43 分钟", "《三层宅基地方案》", "等 3 份素材", "意向：high", "30天内5次会话"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("summary %q missing %q", got, want)
@@ -93,13 +93,13 @@ func TestBuildTrackingLeadSummary(t *testing.T) {
 	}
 	// Sub-minute visibility still reports one readable minute, not zero.
 	visitor.Visible = 1200
-	short := buildTrackingLeadSummary(visitor, nil)
+	short := buildTrackingLeadSummary(visitor, nil, trackingLeadSource)
 	if !strings.Contains(short, "约 1 分钟") || !strings.Contains(short, "暂无素材浏览记录") {
 		t.Fatal(short)
 	}
 	// A reason is optional punctuation, never a fabricated motive.
 	visitor.Intent.Reasons = nil
-	if plain := buildTrackingLeadSummary(visitor, nil); strings.Contains(plain, "（）") {
+	if plain := buildTrackingLeadSummary(visitor, nil, trackingLeadSource); strings.Contains(plain, "（）") {
 		t.Fatal(plain)
 	}
 }
@@ -425,5 +425,25 @@ func TestMyTrackingLeadFilterKeepsDetailWindowWithoutDelegatingOwnership(t *test
 	f, err = myTrackingLeadFilter(c, "u:77")
 	if err != nil || f.Channel != "" || !f.AsOf.IsZero() || f.Visitor != "u:77" {
 		t.Fatalf("legacy caller changed: %+v %v", f, err)
+	}
+}
+
+type scopedLeadSummaryFixture struct{ summary string }
+
+func (f *scopedLeadSummaryFixture) ConvertTrackingLead(_ *model.CustomerLeadCreateInput, event *model.CustomerServiceEventCreateInput, _ bool) (model.TrackingLeadConversionResult, error) {
+	f.summary = event.DemandSummary
+	return model.TrackingLeadConversionResult{LeadID: 91}, nil
+}
+
+func TestTrackingLeadSummaryUsesDisplayedWindow(t *testing.T) {
+	v := tracking.Visitor{Key: "u:42", State: "identified", IdentityType: "乡墅业主", Sessions: 2, Views: 3}
+	for _, tc := range []struct{ source, prefix string }{{trackingMyLeadSource, "筛选范围内到访 2 次"}, {trackingLeadSource, "近30天到访 2 次"}} {
+		f := &scopedLeadSummaryFixture{}
+		if _, err := convertVisitorSnapshotToLead(f, nil, 11, v, nil, tc.source, tc.source == trackingMyLeadSource); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(f.summary, tc.prefix) {
+			t.Errorf("source %s: got %q", tc.source, f.summary)
+		}
 	}
 }

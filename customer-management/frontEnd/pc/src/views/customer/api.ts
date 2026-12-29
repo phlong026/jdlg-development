@@ -1,55 +1,40 @@
-// 导入request模块（已在request.d.ts中定义类型）
 import request from '@/utils/request'
+import type { Params } from '@/utils/http'
 
-// 解构request方法
-const { get, post, put, delt: _del } = request
+const { get, post } = request
 
 const service = '/customerInfo'
 const tagService = '/iYqueTag'
 
-// 定义API响应类型
-interface ApiResponse<T = any> {
-  code: number
-  msg: string
-  data: T
-  rows?: T[]
-  total?: number
-  count?: number
-}
-
-// 定义标签类型
-interface CustomerTag {
+export interface CustomerTag {
   id: string
   name: string
-  createTime?: any
-  order?: any
-  deleted?: any
-  [key: string]: any
 }
 
-// 定义客户类型
-interface Customer {
+export interface Customer {
   customerId: string
   customerName: string
+  externalUserid: string
+  userId?: string
+  tagIds?: string
   tagNames?: string[]
-  [key: string]: any
 }
 
 /** 列表
  * @param {*} params
 customerName,string,false,客户名
  */
-export const getList = (data?: any): Promise<ApiResponse<Customer[]>> => get(`${service}/findAll`, data)
+export const getList = (data?: Params) => get<Customer[]>(`${service}/findAll`, data)
 
 /** synchCustomer
  * @returns
  */
-export const synchCustomer = (data?: any): Promise<ApiResponse> => post(`${service}/synchCustomer`, data)
+export const synchCustomer = (data?: Params) => post(`${service}/synchCustomer`, data)
 
 /** 获取客户标签列表
  * @returns
  */
-export const getCustomerTags = (data?: any): Promise<ApiResponse<CustomerTag[]>> => get(`${tagService}/findIYqueTag`, data)
+export const getCustomerTags = (data?: Params) => get<CustomerTag[]>(`${tagService}/findIYqueTag`, data)
 
 /** 为客户打标签
  * @param {*} params
@@ -57,4 +42,4 @@ export const getCustomerTags = (data?: any): Promise<ApiResponse<CustomerTag[]>>
  * tagIds: 标签ID数组
  * userId: 用户ID
  */
-export const tagCustomers = (data: { externalUserid: string; tagIds: string[]; userId: string }): Promise<ApiResponse> => post(`${service}/tagCustomers`, data)
+export const tagCustomers = (data: { externalUserid: string; tagIds: string[]; userId: string }) => post(`${service}/tagCustomers`, data)

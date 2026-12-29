@@ -9,9 +9,9 @@
    <view wx:if="{{visitEnvironmentNote}}" class="feed-window-note">{{visitEnvironmentNote}}</view>
   <view class="workbench-authorization-line">{{authorization.organization_name}} · 有效期至 {{authorization.expires_text}}</view>
   <view wx:if="{{!collectionID && !(activeTab === 'customers' && contentFilter)}}" class="top-tabs" role="tablist">
-   <view class="top-tab {{activeTab === 'customers' ? 'active' : ''}}" data-tab="customers" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'customers'}}">客户查看<view class="customer-view-menu" catchtap="chooseCustomerView" role="button" aria-label="切换客户查看方式"><view class="down-icon"><mini-icon name="chevron-left" size="26rpx" color="#a87943" /></view></view></view>
-   <view class="top-tab {{activeTab === 'materials' ? 'active' : ''}}" data-tab="materials" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'materials'}}">素材跟踪</view>
-   <view class="top-tab {{activeTab === 'shares' ? 'active' : ''}}" data-tab="shares" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'shares'}}">分享记录</view>
+   <view class="top-tab {{activeTab === 'customers' ? 'active' : ''}}" data-tab="customers" bindtouchstart="prefetchDashboardTab" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'customers'}}">客户查看<view class="customer-view-menu" catchtap="chooseCustomerView" role="button" aria-label="切换客户查看方式"><view class="down-icon"><mini-icon name="chevron-left" size="26rpx" color="#a87943" /></view></view></view>
+   <view class="top-tab {{activeTab === 'materials' ? 'active' : ''}}" data-tab="materials" bindtouchstart="prefetchDashboardTab" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'materials'}}">素材跟踪</view>
+   <view class="top-tab {{activeTab === 'shares' ? 'active' : ''}}" data-tab="shares" bindtouchstart="prefetchDashboardTab" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'shares'}}">分享记录</view>
   </view>
 
   <block wx:if="{{activeTab === 'customers'}}">
@@ -48,7 +48,8 @@
     <view wx:if="{{forwardingExpanded && forwardingCustomers > forwardingToday.length}}" class="daily-time">仅显示最近 {{forwardingToday.length}} 位，其他客户可在详情查看。</view>
    </view>
    <block wx:if="{{customerViewMode === 'visits'}}">
-    <view class="state" wx:if="{{customerVisitLoading}}" role="status">正在加载查看记录…</view><view class="state" wx:elif="{{customerVisitError}}"><text>{{customerVisitError}}</text><button class="primary" bindtap="reloadCustomerVisits">重试</button></view><view class="state" wx:elif="{{!customerVisits.length && !customerVisitsCursor}}">{{summaryPending ? '正在核对查看记录…' : eventsTruncated || projectActivitiesTruncated ? '当前部分记录中未找到查看记录' : '所选时间内尚无可核实的打开记录'}}</view>
+    <view class="partial-results" wx:if="{{customerVisitError && customerVisits.length}}">更新失败，仍显示上次结果。<button bindtap="reloadCustomerVisits">重试</button></view>
+   <view class="state" wx:if="{{customerVisitLoading && !customerVisits.length}}" role="status">正在加载查看记录…</view><view class="state" wx:elif="{{customerVisitError && !customerVisits.length}}"><text>{{customerVisitError}}</text><button class="primary" bindtap="reloadCustomerVisits">重试</button></view><view class="state" wx:elif="{{!customerVisits.length && !customerVisitsCursor}}">{{summaryPending ? '正在核对查看记录…' : eventsTruncated || projectActivitiesTruncated ? '当前部分记录中未找到查看记录' : '所选时间内尚无可核实的打开记录'}}</view>
     <block wx:else>
      <view wx:if="{{!customerVisits.length && customerVisitsCursor}}" class="list-caption">当前页没有可显示的记录，可继续查看更早的记录。</view>
      <view wx:for="{{customerVisits}}" wx:key="visit_key" class="visit-card" data-index="{{index}}" bindtap="openVisitCustomer" role="button" aria-label="{{'查看客户 ' + item.nickname}}">
@@ -60,7 +61,8 @@
     </block>
    </block>
    <block wx:else>
-    <view class="state" wx:if="{{customerLoading}}" role="status">正在加载客户…</view><view class="state" wx:elif="{{customerError}}"><text>{{customerError}}</text><button class="primary" bindtap="reloadCustomers">重试</button></view><view class="state" wx:elif="{{!customers.length}}">{{eventsTruncated || projectActivitiesTruncated ? '当前部分记录中未找到客户' : '所选时间内尚无可核实的打开记录'}}</view>
+    <view class="partial-results" wx:if="{{customerError && customers.length}}">更新失败，仍显示上次结果。<button bindtap="reloadCustomers">重试</button></view>
+   <view class="state" wx:if="{{customerLoading && !customers.length}}" role="status">正在加载客户…</view><view class="state" wx:elif="{{customerError && !customers.length}}"><text>{{customerError}}</text><button class="primary" bindtap="reloadCustomers">重试</button></view><view class="state" wx:elif="{{!customers.length}}">{{eventsTruncated || projectActivitiesTruncated ? '当前部分记录中未找到客户' : '所选时间内尚无可核实的打开记录'}}</view>
     <block wx:else>
      <view wx:for="{{customers}}" wx:key="visitor_key" class="list-card customer-card {{contentFilter ? 'material-viewer-row' : ''}}" data-index="{{index}}" bindtap="openCustomer" role="button" aria-label="{{'查看客户 ' + item.nickname}}"><image wx:if="{{item.avatar}}" class="customer-avatar" src="{{item.avatar}}" mode="aspectFill" data-visitor="{{item.visitor_key}}" data-avatar="{{item.avatar}}" binderror="avatarLoadError" /><view wx:else class="customer-avatar avatar-fallback"><mini-icon name="user" size="60rpx" color="#8b735a" /></view><view class="card-copy"><text class="customer-name">{{item.nickname || item.visitor_label}}</text><text class="meta">{{item.can_copy_name ? '已登录 · ' : ''}}最近 {{item.last_visit_short_text}}</text><text class="meta">{{item.activity_summary_text}}</text></view><text class="chevron">›</text></view>
      <button wx:if="{{customers_cursor}}" class="load-more" bindtap="loadMoreCustomers" loading="{{customerLoadingMore}}" disabled="{{customerLoadingMore}}">加载更多</button>
@@ -83,9 +85,10 @@
    <view wx:if="{{customRangeOpen}}" class="custom-range"><picker mode="date" value="{{customStartDate}}" bindchange="setCustomStart"><view>{{customStartDate || '开始日期'}}</view></picker><text>至</text><picker mode="date" value="{{customEndDate}}" bindchange="setCustomEnd"><view>{{customEndDate || '结束日期'}}</view></picker><button bindtap="applyCustomRange">应用</button></view>
    <text class="list-caption">按查看人数排序{{customerChannel === 'project' ? ' · 仅统计公开素材' : customerChannel ? ' · ' + sourceOptions[sourceIndex] : ''}}</text>
    <view wx:if="{{materialEventsTruncated}}" class="partial-results">素材访问仅统计了部分数据。<button bindtap="narrowDates">缩短日期核对</button></view>
-   <view class="state" wx:if="{{materialLoading}}" role="status">正在加载访问数据…</view>
+   <view class="partial-results" wx:if="{{materialError && materials.length}}">更新失败，仍显示上次结果。<button bindtap="reloadMaterials">重试</button></view>
+   <view class="state" wx:if="{{materialLoading && !materials.length}}" role="status">正在加载访问数据…</view>
    <view class="state" wx:elif="{{loginRequired}}"><text>登录后查看访问数据</text><button class="primary" bindtap="goLogin">登录</button></view>
-   <view class="state" wx:elif="{{materialError}}"><text>{{materialError}}</text><button class="primary" bindtap="reloadMaterials">重试</button></view>
+   <view class="state" wx:elif="{{materialError && !materials.length}}"><text>{{materialError}}</text><button class="primary" bindtap="reloadMaterials">重试</button></view>
    <view class="state" wx:elif="{{!materials.length}}">{{materialEventsTruncated ? '当前部分记录中未找到素材访问' : materialKind === 'collection' ? '所选范围内暂无本人分享的合集访问记录' : '还没有素材访问记录'}}</view>
    <block wx:else>
     <view wx:for="{{materials}}" wx:key="content_key" class="list-card material-card {{materialKind === 'collection' ? 'collection-stat-card' : ''}}" data-index="{{index}}" bindtap="openMaterial" role="button" aria-label="{{(materialKind === 'collection' ? '查看合集访问 ' : '查看素材访客 ') + item.title}}">
@@ -109,7 +112,8 @@
   <block wx:else>
    <view class="filter-row"><picker range="{{rangeOptions}}" value="{{rangeIndex}}" bindchange="selectRange"><view class="range-select"><text>{{rangeOptions[rangeIndex]}}</text><view class="down-icon"><mini-icon name="chevron-left" size="24rpx" color="#8d8175" /></view></view></picker><view class="search-box"><mini-icon name="search" size="30rpx" color="#91877d" /><input value="{{shareQuery}}" bindinput="setShareQuery" bindconfirm="reloadShares" confirm-type="search" placeholder="搜索分享标题" aria-label="搜索分享标题" /></view></view>
    <view wx:if="{{contentFilter}}" class="content-filter"><text>{{contentTitle || '已筛选指定素材'}}{{contentVersion ? ' · V' + contentVersion : ''}}</text><button bindtap="clearContentFilter">清除</button></view>
-   <view class="state" wx:if="{{loading}}" role="status">正在加载分享记录…</view><view class="state" wx:elif="{{loginRequired}}"><text>登录后查看分享记录</text><button class="primary" bindtap="goLogin">登录</button></view><view class="state" wx:elif="{{denied}}"><text>当前账号无法查看分享记录</text><button bindtap="retry">重新检查</button></view><view class="state" wx:elif="{{error}}"><text>{{error}}</text><button bindtap="retry">重试</button></view><view class="state" wx:elif="{{!items.length}}">暂时没有分享记录</view>
+   <view class="partial-results" wx:if="{{error && items.length}}">更新失败，仍显示上次结果。<button bindtap="retry">重试</button></view>
+   <view class="state" wx:if="{{loading && !items.length}}" role="status">正在加载分享记录…</view><view class="state" wx:elif="{{loginRequired}}"><text>登录后查看分享记录</text><button class="primary" bindtap="goLogin">登录</button></view><view class="state" wx:elif="{{denied}}"><text>当前账号无法查看分享记录</text><button bindtap="retry">重新检查</button></view><view class="state" wx:elif="{{error && !items.length}}"><text>{{error}}</text><button bindtap="retry">重试</button></view><view class="state" wx:elif="{{!items.length}}">暂时没有分享记录</view>
    <block wx:else>
     <view wx:for="{{items}}" wx:key="share_id" class="share-row">
      <button class="share-delete" wx:if="{{shareSwipeID === item.share_id}}" data-id="{{item.share_id}}" catchtap="confirmShareDelete" disabled="{{!!deletingShareID}}" aria-label="删除分享记录">删除</button>

@@ -85,3 +85,14 @@ func TestQueueConditionForManagement(t *testing.T) {
 		}
 	}
 }
+
+func TestAssistantModelCostsUseCurrentEstimates(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		count, want int64
+	}{{"gpt-image-2.5-web", 1, 20}, {"gpt-image-2.5-web", 3, 60}, {"gemini-nano-banana-3", 1, 23}} {
+		if got := AIModelUnitCostFen(tc.name, tc.count); got != tc.want {
+			t.Errorf("%s × %d cost = %d, want %d", tc.name, tc.count, got, tc.want)
+		}
+	}
+}

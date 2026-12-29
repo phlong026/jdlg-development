@@ -1,16 +1,21 @@
 <!-- 由透传属性，可直接使用 el-dialog 的所有props，
 用法示例：<AddOrEditMaterialDialog ref="dialogRef" title="title"/> -->
-<script>
+<script lang="ts">
+import { defineComponent, ref } from 'vue'
+import type { FormItemRule } from 'element-plus'
+import type { Params } from '@/utils/http'
+import type { Dialog } from '@/components/dialog'
+import { materialType } from '../material'
 import * as apiCategory from '@/api/category'
 
-const validateHtml = (rule, value, callback) => {
+const validateHtml: FormItemRule['validator'] = (rule, value, callback) => {
   if (/\.html$/gi.test(value)) {
     callback()
   } else {
     callback(new Error('必须以 .html 作为后缀'))
   }
 }
-const validateHttp = (rule, value, callback) => {
+const validateHttp: FormItemRule['validator'] = (rule, value, callback) => {
   if (/^https?:\/\//gi.test(value)) {
     callback()
   } else {
@@ -18,8 +23,10 @@ const validateHttp = (rule, value, callback) => {
   }
 }
 
-export default {
-  components: {},
+export default defineComponent({
+  setup() {
+    return { dialogRef: ref<Dialog>() }
+  },
   props: {
     // 0:图片；4:文本；7：热词分类；9：图文
     type: {
@@ -50,10 +57,10 @@ export default {
         coverUrl: [$sdk.ruleRequiredBlur],
         'link.url': [
           $sdk.ruleRequiredBlur,
-          { validator: this.type == 11 ? validateHtml : validateHttp, trigger: 'blur' },
+          { validator: this.type === '11' ? validateHtml : validateHttp, trigger: 'blur' },
         ],
       }),
-      treeData: [{}], // 树
+      categories: new Array<apiCategory.Category>(),
       // 分组props
       groupProps: {
         expandTrigger: 'hover',
@@ -75,34 +82,24 @@ export default {
     // 获取类目树
     getTree() {
       apiCategory.getList(this.type).then(({ data }) => {
-        // 删除每一项的children属性
-        data.forEach((item) => {
-          item.children = null
-        })
-        this.treeData = [
-          {
-            id: '',
-            name: '全部',
-            parentId: '0',
-            hasParent: false,
-            hasChildren: true,
-            children: data || [],
-          },
-        ]
+        this.categories = data.map(item => ({ ...item, children: null }))
       })
     },
-    action(data = {}, callback) {
+    async validate() {
+      const form = this.$refs.form
+      if (!form || typeof form !== 'object' || !('validate' in form) || typeof form.validate !== 'function') return false
+      return (await form.validate()) === true
+    },
+    action(data: Params = {}, callback?: () => void) {
       this.$nextTick(() => {
         this.getTree()
-        data.msgtype = $sdk.dictMaterialType[this.type].msgtype
-        data[$sdk.dictMaterialType[this.type].msgtype] ??= {}
-        this.$refs.dialogRef.action(data)
-
+        const { msgtype } = materialType(this.type)
+        this.dialogRef?.action({ ...data, msgtype, [msgtype]: data[msgtype] ?? {} })
         callback?.()
       })
     },
   },
-}
+})
 </script>
 
 <template>
@@ -113,7 +110,7 @@ export default {
         <div class="flex-auto">
           <el-form ref="form" :model="form" :rules="rules" label-width="100px">
             <el-form-item label="选择分组" prop="categoryId" v-if="isGroup">
-              <el-cascader v-model="form.categoryId" :options="treeData[0].children" :props="groupProps"></el-cascader>
+              <el-cascader v-model="form.categoryId" :options="categories" :props="groupProps"></el-cascader>
             </el-form-item>
 
             <!-- 文本 -->

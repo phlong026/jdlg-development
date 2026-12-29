@@ -34,11 +34,34 @@ func (m *AITaskModel) ReserveImageAttempt(ctx context.Context, a ImageAttempt) e
 	if a.Slot < 1 || a.Slot > 3 || a.Attempt < 1 || a.Attempt > 2 || (a.Agent && a.Attempt != 1) {
 		return ErrAIDrawInvalid
 	}
+	return m.reserveImageAttempt(ctx, a)
+}
+
+// The configured ordinary image chain has up to four routes. Beyond the
+// primary and first backup, require a running task and proof for every prior
+// slot assignment. The single-attempt Agent contract does not change.
+func (m *AITaskModel) ReserveLaterImageFallback(ctx context.Context, a ImageAttempt) error {
+	if a.Agent || a.Slot < 1 || a.Slot > 3 || a.Attempt < 3 || a.Attempt > 4 || a.Model == "" {
+		return ErrAIDrawInvalid
+	}
+	return m.reserveImageAttempt(ctx, a)
+}
+
+func (m *AITaskModel) reserveImageAttempt(ctx context.Context, a ImageAttempt) error {
 	q := `INSERT INTO ai_image_attempts (task_no,slot,attempt,model,quality,agent,estimated_usd,requested_size) SELECT ?,?,?,?,?,?,?,?`
 	args := []any{a.TaskNo, a.Slot, a.Attempt, a.Model, a.Quality, a.Agent, a.EstimatedUSD, a.RequestedSize}
-	if a.Attempt == 2 {
-		q += ` FROM ai_image_attempts WHERE task_no=? AND slot=? AND attempt=1 AND state='unbilled' AND (actual_usd IS NULL OR actual_usd=0) AND http_status IN (429,503) AND agent=0 AND model<>?`
-		args = append(args, a.TaskNo, a.Slot, a.Model)
+	if a.Attempt > 1 {
+		previous := a.Attempt - 1
+		// The composite primary key plus count/min/max proves no assignment
+		// was skipped. A later bill on ANY predecessor vetoes another POST.
+		q += ` FROM ai_image_attempts
+            WHERE task_no=? AND slot=? AND EXISTS (SELECT 1 FROM ai_tasks WHERE task_no=? AND status='running')
+            GROUP BY task_no,slot
+            HAVING COUNT(*)=? AND MIN(attempt)=1 AND MAX(attempt)=?
+            AND SUM(IF(state='unbilled' AND finished_at IS NOT NULL AND delivered=0
+                       AND (actual_usd IS NULL OR actual_usd=0) AND http_status IN (429,503)
+                       AND agent=0 AND model<>?,1,0))=?`
+		args = append(args, a.TaskNo, a.Slot, a.TaskNo, previous, previous, a.Model, previous)
 	}
 	result, err := m.DB.ExecContext(ctx, q, args...)
 	if err != nil {
@@ -63,8 +86,13 @@ func (m *AITaskModel) FinishImageAttempt(ctx context.Context, a ImageAttempt) er
 	return nil
 }
 
+const imageAttemptsQuery = `SELECT task_no,slot,attempt,model,quality,agent,requested_size,COALESCE(request_id,''),COALESCE(http_status,0),state,delivered,estimated_usd,actual_usd,dispatched_at FROM ai_image_attempts WHERE task_no=? ORDER BY slot,attempt`
+
 func (m *AITaskModel) ImageAttempts(ctx context.Context, no string) ([]ImageAttempt, error) {
-	rows, err := m.DB.QueryContext(ctx, `SELECT task_no,slot,attempt,model,quality,agent,requested_size,COALESCE(request_id,''),COALESCE(http_status,0),state,delivered,estimated_usd,actual_usd,dispatched_at FROM ai_image_attempts WHERE task_no=? ORDER BY slot,attempt LIMIT 6`, no)
+	return scanImageAttempts(m.DB.QueryContext(ctx, imageAttemptsQuery+" LIMIT 12", no))
+}
+
+func scanImageAttempts(rows *sql.Rows, err error) ([]ImageAttempt, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read image attempts: %w", err)
 	}
@@ -170,23 +198,56 @@ func ImageRetryBlocked(rows []ImageAttempt) bool {
 // and concurrent compensation requests. A second deliberate retry must refer
 // to the failed replacement, not replay the original request.
 func (m *AITaskModel) CreateImageCompensation(original *AITask) (*AITask, error) {
-	if original == nil || original.Status != "failed" || original.TaskNo == "" || strings.HasPrefix(original.TaskNo, "agt_") {
+	return m.CreateImageCompensationContext(context.Background(), original)
+}
+
+func (m *AITaskModel) CreateImageCompensationContext(ctx context.Context, original *AITask) (*AITask, error) {
+	if original == nil || original.Status != "failed" || original.TaskNo == "" || strings.HasPrefix(original.TaskNo, "agt_") || original.Scene == "ai_cost_doc" {
 		return nil, ErrAIDrawInvalid
 	}
-	digest := sha256.Sum256([]byte("image-compensation:" + original.TaskNo))
-	task := &AITask{TaskNo: fmt.Sprintf("%x", digest[:16]), UserID: original.UserID, ToolID: original.ToolID, Scene: original.Scene, RequestPayload: original.RequestPayload, Status: "pending"}
-	if err := m.Create(task); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tx, err := m.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// A payment reconciliation, a late completion or another administrator
+	// can change the evidence between opening the ticket and confirming it.
+	// Lock the task and all its receipts until the compensation is enqueued.
+	current, err := aiDrawReadTask(ctx, tx, original.TaskNo, true)
+	if err != nil {
+		return nil, err
+	}
+	if current.ID != original.ID || current.Status != "failed" || current.AgentRunID != nil || current.UserID != original.UserID || current.ToolID != original.ToolID || current.Scene != original.Scene || current.RequestPayload != original.RequestPayload {
+		return nil, ErrAIDrawConflict
+	}
+	rows, err := scanImageAttempts(tx.QueryContext(ctx, imageAttemptsQuery+" FOR UPDATE", current.TaskNo))
+	if err != nil {
+		return nil, err
+	}
+	if ImageRetryBlocked(rows) {
+		return nil, ErrAIDrawConflict
+	}
+
+	digest := sha256.Sum256([]byte("image-compensation:" + current.TaskNo))
+	task := &AITask{TaskNo: fmt.Sprintf("%x", digest[:16]), UserID: current.UserID, ToolID: current.ToolID, Scene: current.Scene, RequestPayload: current.RequestPayload, Status: "pending"}
+	if err := m.CreateWithTx(tx, task); err != nil {
 		if !errors.Is(aiDrawWriteError(err), ErrAIDrawConflict) {
 			return nil, err
 		}
-		existing, lookupErr := m.GetByTaskNo(task.TaskNo)
+		existing, lookupErr := aiDrawReadTask(ctx, tx, task.TaskNo, true)
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
-		if existing.UserID != task.UserID || existing.Scene != task.Scene || existing.RequestPayload != task.RequestPayload {
+		if existing.AgentRunID != nil || existing.UserID != task.UserID || existing.ToolID != task.ToolID || existing.Scene != task.Scene || existing.RequestPayload != task.RequestPayload || existing.StonesUsed != 0 {
 			return nil, ErrAIDrawConflict
 		}
-		return existing, nil
+		task = &existing.AITask
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return task, nil
 }

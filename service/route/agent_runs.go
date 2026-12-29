@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -20,27 +19,7 @@ type agentRunAPI interface {
 	Cancel(context.Context, int64, string) (agent.RunReceipt, error)
 }
 
-// WeChat sets the Referer itself. It is a compatibility hint only on a
-// signed, authenticated create, never a substitute for auth or a quote.
-// A project or signed query is not part of the 8.0.125 create protocol.
-func agentDirectImageRelease(c *gin.Context, appID string, input agent.CreateRunInput) string {
-	const release = model.AgentDirectImageRelease125
-	const referer = "https://servicewechat.com/" + release + "/page-frame.html"
-	r := c.Request
-	if c.GetString("session_id") == "" || input.ProjectID != "" || input.HasSources() || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-		len(r.Header.Values("Referer")) != 1 || r.Referer() != referer ||
-		len(r.Header.Values("User-Agent")) != 1 || !strings.Contains(r.UserAgent(), "MicroMessenger/") ||
-		!strings.HasPrefix(release, appID+"/") {
-		return ""
-	}
-	return release
-}
-
 func registerAgentRunRoutes(group *gin.RouterGroup, service agentRunAPI) {
-	registerAgentRunRoutesForApp(group, service, miniprogramCredentials().AppID)
-}
-
-func registerAgentRunRoutesForApp(group *gin.RouterGroup, service agentRunAPI, appID string) {
 	group.POST("/runs", func(c *gin.Context) {
 		userID := agentAuthenticatedUser(c)
 		if userID == 0 {
@@ -52,7 +31,6 @@ func registerAgentRunRoutesForApp(group *gin.RouterGroup, service agentRunAPI, a
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 		defer cancel()
-		input.DirectImageRelease = agentDirectImageRelease(c, appID, input)
 		result, err := service.Create(ctx, userID, input)
 		// Legacy home treats HTTP 402 as an unknown submission and locks
 		// the composer. The dedicated confirmation endpoint still uses 402.

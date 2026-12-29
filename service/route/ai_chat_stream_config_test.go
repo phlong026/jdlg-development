@@ -80,3 +80,15 @@ func TestChatStreamOfficialBackupDomain(t *testing.T) {
 		t.Fatal("explicit original domain remains supported")
 	}
 }
+
+func TestChatStreamLaoZhangCredentialRequiresOfficialHTTPS(t *testing.T) {
+	for _, endpoint := range []string{"https://proxy.example/v1/chat/completions", "https://api.laozhang.ai.example/v1/chat/completions", "https://api2.laozhang.ai:8443/v1/chat/completions", "http://api2.laozhang.ai/v1/chat/completions", "https://user@api2.laozhang.ai/v1/chat/completions"} {
+		for _, stored := range []string{"", "custom-key"} {
+			c := &model.AIAPIConfig{ProviderCode: "laozhang", APIEndpoint: endpoint, APIKey: stored}
+			got, err := resolveChatStreamProvider(c, "deployment-only", "ark-test")
+			if err != nil || got.usesEnvKey || got.apiKey != stored || got.endpoint != endpoint || got.provider != "laozhang" {
+				t.Errorf("unexpected credential source or endpoint for %s (has stored key=%t)", endpoint, stored != "")
+			}
+		}
+	}
+}

@@ -402,4 +402,117 @@ class CustomerIntegrationTest {
   Customer mini=workflow.ingest(input);main=workflow.merge(admin(),mini.getId(),new CustomerWorkflow.Merge(mini.getVersion(),main.getId(),fresh(main).getVersion(),"同一客户"));workflow.ingest(input);
   @SuppressWarnings("unchecked") List<Followup> rows=(List<Followup>)customerService.detail(staff(1),main.getId()).get("followups");assertThat(rows.stream().filter(f->"source_history".equals(f.getKind())).toList()).hasSize(1);assertThat(rows.stream().filter(f->"source_history".equals(f.getKind())).findFirst().orElseThrow().isEffective()).isFalse();assertThat(fresh(main).getProtectionExpiresAt()).isEqualTo(deadline);
  }
+
+ private CustomerWorkflow.Ingest miniDelivery(String id,long revision,String phone,String intent,String unionid,String identity){
+  return json.convertValue(Map.of("externalId",id,"sourceRevision",revision,"name","来源客户","phone",phone,
+    "intent",intent,"unionid",unionid,"identityType",identity,"history",List.of(Map.of("externalId","70","content","历史跟进"))),
+    CustomerWorkflow.Ingest.class);
+ }
+ private Source miniSource(String id){
+  return workflow.sources().findById(workflow.sourceKey("miniprogram",id)).orElseThrow();
+ }
+ @Test void newerSourceRevokesImportedPhoneAndBlocksStaleOrConflictingReplays(){
+  var first=miniDelivery("701",1,"13800007001","high","union-first","乡墅业主");
+  Customer c=workflow.ingest(first);
+  var next=miniDelivery("701",2,"","low","","设计师");
+  workflow.ingest(next);
+  assertThat(fresh(c).getPhone()).isEmpty();
+  assertThat(fresh(c).getIntent()).isEqualTo("low");
+  assertThat(fresh(c).getCategory()).isEqualTo("合作咨询");
+  Source source=miniSource("701");
+  assertThat(source.getPhone()).isEmpty();
+  assertThat(source.getUnionid()).isNullOrEmpty();
+  assertThat(json.valueToTree(source).path("intent").asText()).isEqualTo("low");
+  Long version=fresh(c).getVersion();
+  assertThat(workflow.ingest(next).getId()).isEqualTo(c.getId());
+  assertThat(fresh(c).getVersion()).isEqualTo(version);
+  assertThat(followups.findByCustomerIdOrderByCreatedAtDescIdDesc(c.getId()).stream().filter(f->"source_history".equals(f.getKind())).count()).isEqualTo(1);
+  assertThatThrownBy(()->workflow.ingest(first)).isInstanceOf(ApiException.class);
+  assertThatThrownBy(()->workflow.ingest(miniDelivery("701",2,"13800007001","low","","设计师"))).isInstanceOf(ApiException.class);
+  assertThatThrownBy(()->workflow.ingest(new CustomerWorkflow.Ingest("701","旧版","13800007001","",""))).isInstanceOf(ApiException.class);
+  assertThat(miniSource("701").getPhone()).isEmpty();
+  assertThat(fresh(c).getPhone()).isEmpty();
+ }
+ @Test void sourceRevocationPreservesAnExplicitReportEvenWhenTheNumberMatches(){
+  Customer c=workflow.ingest(miniDelivery("702",1,"13800007002","high","u1","乡墅业主"));
+  c=workflow.transfer(admin(),c.getId(),new CustomerWorkflow.Transfer(c.getVersion(),"staff1","分配接待",false));
+  c=customerService.editReport(admin(),c.getId(),c.getVersion(),reportInput("13800007002"));
+  Instant deadline=fresh(c).getProtectionExpiresAt();
+  workflow.ingest(miniDelivery("702",2,"","low","","设计师"));
+  Customer copy=fresh(c);
+  assertThat(copy.getPhone()).isEqualTo("13800007002");
+  assertThat(copy.getPhoneKey()).isEqualTo("13800007002");
+  assertThat(copy.getName()).isEqualTo("报备测试客户");
+  assertThat(copy.getOwnerUsername()).isEqualTo("staff1");
+  assertThat(copy.getProtectionExpiresAt()).isEqualTo(deadline);
+  assertThat(miniSource("702").getPhone()).isEmpty();
+  assertThat(miniSource("702").getUnionid()).isNullOrEmpty();
+ }
+ @Test void mergedSourceCannotReclassifyTargetOrRestoreWithdrawnPhoneAfterUnlink(){
+  Customer main=workflow.ingest(miniDelivery("703",1,"13800007003","high","u1","乡墅业主"));
+  Customer incoming=workflow.ingest(miniDelivery("704",1,"13800007004","low","u2","乡墅业主"));
+  workflow.merge(admin(),incoming.getId(),new CustomerWorkflow.Merge(incoming.getVersion(),main.getId(),main.getVersion(),"同一项目咨询"));
+  Customer linked=workflow.ingest(miniDelivery("704",2,"","medium","","设计师"));
+  assertThat(linked.getId()).isEqualTo(main.getId());
+  assertThat(fresh(main).getCategory()).isEqualTo("待确认");
+  assertThat(fresh(main).getPhone()).isEqualTo("13800007003");
+  assertThat(fresh(incoming).getPhone()).isEmpty();
+  assertThat(workflow.sources().findById(workflow.sourceKey("archive",incoming.getId())).orElseThrow().getPhone()).isEmpty();
+  workflow.unlink(admin(),main.getId(),miniSource("704").getId(),fresh(main).getVersion(),"发现是两个客户");
+  assertThat(fresh(incoming).getPhone()).isEmpty();
+  assertThat(fresh(incoming).getMergedInto()).isNull();
+ }
+
+ private CustomerWorkflow.Ingest profileDelivery(String id,long revision,String name,String phone,String wechat,String summary,String intent){
+  return new CustomerWorkflow.Ingest(id,name,phone,wechat,summary,"7","mini",Instant.parse("2026-02-03T01:00:00Z"),
+    List.of(),intent,"union-"+id,revision>1?"设计师":"乡墅业主",revision);
+ }
+ @Test void sameSourceFillsBlankAndRefreshesOwnedFieldsWithoutChangingAssignment(){
+  Customer c=workflow.ingest(profileDelivery("705",1,"","","","",""));
+  c=workflow.transfer(admin(),c.getId(),new CustomerWorkflow.Transfer(c.getVersion(),"staff1","分配接待",false));
+  workflow.ingest(profileDelivery("705",2,"新昵称","13800007005","wx1","新房","medium"));
+  Customer next=fresh(c);
+  assertThat(next.getName()).isEqualTo("新昵称");assertThat(next.getPhone()).isEqualTo("13800007005");
+  assertThat(next.getWechat()).isEqualTo("wx1");assertThat(next.getDemand()).isEqualTo("新房");
+  assertThat(next.getIntent()).isEqualTo("medium");assertThat(next.getCategory()).isEqualTo("待确认");
+  workflow.ingest(profileDelivery("705",3,"正式姓名","13800007006","wx2","新预算","high"));
+  next=fresh(c);
+  assertThat(next.getOwnerUsername()).isEqualTo("staff1");assertThat(next.getLifecycle()).isEqualTo("pending");
+  assertThat(next.getName()).isEqualTo("正式姓名");assertThat(next.getPhone()).isEqualTo("13800007006");
+  assertThat(next.getWechat()).isEqualTo("wx2");assertThat(next.getDemand()).isEqualTo("新预算");assertThat(next.getIntent()).isEqualTo("high");
+  assertThat(miniSource("705").getIdentityType()).isEqualTo("设计师");
+ }
+ @Test void manualProfileSaveClaimsEvenEqualOrEmptyInputButNotOtherSourceFields(){
+  Customer c=workflow.ingest(profileDelivery("706",1,"小程序姓名","13800007007","wx1","","high"));
+  c=customerService.edit(admin(),c.getId(),new CustomerService.Edit(c.getVersion(),null,c.getStage(),
+    c.getCategory(),c.getIntent(),c.getPhone(),c.getDemand(),c.getNextFollowupAt()));
+  workflow.ingest(profileDelivery("706",2,"新昵称","","wx2","自动补空尝试","medium"));
+  Customer saved=fresh(c);
+  assertThat(saved.getCategory()).isEqualTo("待确认");assertThat(saved.getIntent()).isEqualTo("high");
+  assertThat(saved.getDemand()).isEmpty();assertThat(saved.getPhone()).isEmpty();
+  assertThat(saved.getName()).isEqualTo("新昵称");assertThat(saved.getWechat()).isEqualTo("wx2");
+  assertThat(miniSource("706").getIntent()).isEqualTo("medium");
+  assertThat(miniSource("706").getSummary()).isEqualTo("自动补空尝试");
+ }
+ @Test void failedHistoryValidationRollsBackAllSourceAndMasterChanges(){
+  Customer c=workflow.ingest(profileDelivery("707",1,"旧昵称","13800007008","wx1","旧摘要","high"));
+  var invalid=new CustomerWorkflow.Ingest("707","错误内容","","wx2","","7","mini",null,
+    List.of(new CustomerWorkflow.SourceHistory("invalid","legacy","无效",null)),"medium","","设计师",2L);
+  assertThatThrownBy(()->workflow.ingest(invalid)).isInstanceOf(ApiException.class);
+  assertThat(fresh(c).getPhone()).isEqualTo("13800007008");
+  assertThat(miniSource("707").getName()).isEqualTo("旧昵称");
+  workflow.ingest(profileDelivery("707",2,"新昵称","","wx2","新摘要","medium"));
+  assertThat(fresh(c).getPhone()).isEmpty();assertThat(fresh(c).getName()).isEqualTo("新昵称");
+ }
+
+ @Test void aLegacyReplayCannotRefillThePhoneAfterWithdrawal(){
+  var legacy=new CustomerWorkflow.Ingest("708","旧来源","13800007008","","");
+  Customer c=workflow.ingest(legacy);
+  workflow.ingest(new CustomerWorkflow.Ingest("708","旧来源","","",""));
+  assertThatThrownBy(()->workflow.ingest(legacy)).isInstanceOf(ApiException.class);
+  assertThat(miniSource("708").getPhone()).isEmpty();
+  assertThat(fresh(c).getPhone()).isEmpty();
+  workflow.ingest(profileDelivery("708",1,"新授权","13800007009","","","medium"));
+  assertThat(fresh(c).getPhone()).isEqualTo("13800007009");
+ }
 }

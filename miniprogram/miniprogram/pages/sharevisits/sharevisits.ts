@@ -166,11 +166,16 @@ Page({
     const contextAccount = String(wx.getStorageSync('token') || '');
     const channel = this.getOpenerEventChannel && this.getOpenerEventChannel();
     if (channel && channel.on) channel.on('materialContext', summary => {
-      if (this._visible === false || !contextAccount || contextAccount !== String(wx.getStorageSync('token') || '') || !this.matchesMaterialSummary(summary)) return;
+      if (this._materialContextClosed || this._visible === false || !contextAccount || contextAccount !== String(wx.getStorageSync('token') || '') || !this.matchesMaterialSummary(summary)) return;
       this._materialSummaryCoverRequest = null;
       this.setData({ materialSummary: { ...summary, countsCurrent: true } });
       void this.loadMaterialSummaryCover(contextAccount);
     });
+  },
+  closeMaterialContext() {
+    this._materialContextClosed = true;
+    this._materialSummaryCoverRequest = null;
+    if (this.data.materialSummary || this.data.contentTitle) this.setData({ materialSummary: null, contentTitle: '' });
   },
   matchesMaterialSummary(summary) {
     return summary && summary.content_id === this.data.contentFilter
@@ -215,8 +220,11 @@ Page({
     return true;
   },
   filterQuery(includeContent = true) {
+    return this.filterQueryForTab(this.data.activeTab, includeContent);
+  },
+  filterQueryForTab(tab, includeContent = true) {
     const query = {};
-    if (this.data.shareWindowCursor && this.data.activeTab !== 'shares') query.share_cursor = this.data.shareWindowCursor;
+    if (this.data.shareWindowCursor && tab !== 'shares') query.share_cursor = this.data.shareWindowCursor;
     if (this.data.filterStart) query.start = this.data.filterStart;
     if (this.data.filterEnd) query.end = this.data.filterEnd;
     if (includeContent && this.data.contentFilter) {
@@ -225,6 +233,89 @@ Page({
     }
     if (includeContent && this.data.contentRoute) query.route_key = this.data.contentRoute;
     return query;
+  },
+  dashboardPrefetchQuery(tab) {
+    if (tab === 'customers-people' || tab === 'customers-visits') {
+      const query = { limit: 20, ...this.filterQueryForTab('customers'), as_of: this._windowAsOf || undefined };
+      if (tab === 'customers-people') query.sort = ['last_visit', 'page_views', 'visible_ms'][this.data.sortIndex || 0];
+      if (this.data.customerChannel) query.channel = this.data.customerChannel;
+      if (this.data.customerIntent) query.intent = this.data.customerIntent;
+      if (this.data.customerQuery) query.q = this.data.customerQuery;
+      if (tab === 'customers-visits' && !query.q && !query.intent && !query.channel && !query.content_id && !query.route_key && !query.share_cursor) {
+        query.preview = 1;
+        query.read_page = 1;
+      }
+      return query;
+    }
+    if (tab === 'materials') {
+      const { materialKind, collectionID, collectionVersion } = this.data;
+      const query = { limit: 20, ...this.filterQueryForTab(tab, false), sort: 'visitor_count', material_kind: materialKind, as_of: this._windowAsOf || undefined };
+      if (collectionID) {
+        query.content_id = collectionID;
+        if (collectionVersion) query.content_version = collectionVersion;
+      }
+      if (this.data.customerChannel && this.data.customerChannel !== 'project') query.channel = this.data.customerChannel;
+      if (this.data.materialQuery) query.q = this.data.materialQuery;
+      return query;
+    }
+    if (tab === 'shares') {
+      const query = { limit: 20, ...this.filterQueryForTab(tab) };
+      if (this._drillAsOf || this._windowAsOf) query.as_of = this._drillAsOf || this._windowAsOf;
+      if (this.data.shareQuery) query.q = this.data.shareQuery;
+      return query;
+    }
+    return null;
+  },
+  clearDashboardPrefetch() {
+    this._dashboardPrefetch = new Map();
+  },
+  dashboardPrefetchKey(tab, query) {
+    return JSON.stringify({ token: this._token, scope: this._authorizedScope || '', tab, query });
+  },
+  prefetchDashboardTab(event) {
+    const tab = event?.currentTarget?.dataset?.tab;
+    if (tab && tab !== this.data.activeTab && ['customers', 'materials', 'shares'].includes(tab)) {
+      const target = tab === 'customers'
+        ? (this.data.customerViewMode === 'people' ? 'customers-people' : 'customers-visits')
+        : tab;
+      this.startDashboardPrefetch(target);
+    }
+  },
+  startDashboardPrefetch(tab) {
+    if (!this._token || this._visible === false || !['customers-people', 'customers-visits', 'materials', 'shares'].includes(tab)) return;
+    if (tab === 'materials' && this.data.contentFilter) return;
+    const query = this.dashboardPrefetchQuery(tab);
+    if (!query) return;
+    const key = this.dashboardPrefetchKey(tab, query);
+    this._dashboardPrefetch = this._dashboardPrefetch || new Map();
+    const existing = this._dashboardPrefetch.get(key);
+    if (existing && Date.now() - existing.startedAt < 5000) return existing.promise;
+    const loader = tab === 'materials' ? api.listMyContentStats : tab === 'shares' ? api.listMyShares : tab === 'customers-people' ? api.listMyVisitors : api.listMyVisits;
+    const request = api.presentWorkbenchAuthorization ? { ...query, with_authorization: 1 } : query;
+    const token = this._token;
+    const promise = Promise.resolve(loader(request)).then(page => {
+      if (this._visible === false || token !== this._token || token !== String(wx.getStorageSync('token') || '')) return null;
+      let grant = {};
+      if (page?.workbench_authorization && api.presentWorkbenchAuthorization) {
+        const authorization = api.presentWorkbenchAuthorization(page.workbench_authorization);
+        if (!authorization.allowed) return null;
+        const scope = JSON.stringify(authorization);
+        if (this._authorizedScope && this._authorizedScope !== scope) return null;
+        grant = { authorization, authorizationLoading: false };
+      }
+      return { page, grant };
+    }).catch(() => null);
+    this._dashboardPrefetch.set(key, { startedAt: Date.now(), tab, query, promise });
+    return promise;
+  },
+  takeDashboardPrefetch(tab) {
+    const query = this.dashboardPrefetchQuery(tab);
+    if (!query || !this._dashboardPrefetch) return null;
+    const key = this.dashboardPrefetchKey(tab, query);
+    const entry = this._dashboardPrefetch.get(key);
+    this._dashboardPrefetch.delete(key);
+    if (!entry || Date.now() - entry.startedAt >= 5000) return null;
+    return entry.promise;
   },
   narrowDates() { return this.selectRange({ detail: { value: 4 } }); },
   selectRange(event) {
@@ -306,10 +397,13 @@ Page({
   },
   openMaterialShares(event) { const item = this.data.materials[Number(event.currentTarget.dataset.index)]; if (item && item.content_id) wx.navigateTo({ url: this.materialDrillURL(item, 'shares') }); },
   materialDrillURL(item, tab) { return '/pages/sharevisits/sharevisits?tab=' + tab + '&view_mode=people&content_id=' + encodeURIComponent(item.content_id) + '&content_version=' + encodeURIComponent(String(item.content_version || 1)) + '&route_key=' + encodeURIComponent(item.route_key || '') + '&title=' + encodeURIComponent(item.title) + this.materialWindowQuery(); },
+  shareWindowQuery() {
+    return this.data.shareWindowCursor ? '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor) : '';
+  },
   materialWindowQuery() {
     const channel = this.data.customerChannel;
     const source = channel && channel !== 'project' ? '&channel=' + encodeURIComponent(channel) : '';
-    return source + '&range_index=' + this.data.rangeIndex + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '') + '&as_of=' + encodeURIComponent(this.data.materials_as_of || this._windowAsOf || '') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || ''); },
+    return source + '&range_index=' + this.data.rangeIndex + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '') + '&as_of=' + encodeURIComponent(this.data.materials_as_of || this._windowAsOf || '') + this.shareWindowQuery(); },
   // 每个 Tab 独立 epoch：慢响应不会覆盖其它 Tab 的新响应，Tab 间互不作废。
   bumpEpoch(which) {
     if (which === 'customers') {
@@ -323,10 +417,14 @@ Page({
   async onShow() {
     wx.hideShareMenu();
     this._visible = true;
+    this.clearDashboardPrefetch();
     const requestId = this._authorizationRequest = (this._authorizationRequest || 0) + 1;
     this.setData({ authorization: null, authorizationLoading: true, authorizationError: '' });
     const token = String(wx.getStorageSync('token') || '');
     const tokenChanged = this._tokenInitialized === true && this._token !== token;
+    // The opener's material summary is valid only on the first entry.
+    // Even the same organization may have withdrawn a material grant since.
+    if (this._tokenInitialized) this.closeMaterialContext();
     if (tokenChanged) {
       this.setData({ materialSummary: null, collectionTitle: '' });
       this.setCollectionVersions([], 0);
@@ -339,9 +437,19 @@ Page({
     ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
     this.setData({ loginRequired: !this._token });
     if (!this._token) { this.clearAuthorizedData(); this.setData({ authorizationLoading: false }); return; }
+    // A current API can verify the workbench grant in the list response.
+    // Until both are available, keep the entire private view behind the gate.
+    if (api.presentWorkbenchAuthorization) return this.loadActiveDashboard();
     try {
       const authorization = await api.workbenchAuthorization();
       if (requestId !== this._authorizationRequest || token !== String(wx.getStorageSync('token') || '') || this._visible === false) return;
+      // Keep the old list behind the authorization gate until the same grant is confirmed.
+      const scope = JSON.stringify(authorization);
+      if (this._authorizedScope && this._authorizedScope !== scope) {
+        this.clearAuthorizedData();
+        this.clearShareWindow();
+      }
+      this._authorizedScope = scope;
       this.setData({ authorization, authorizationLoading: false });
       if (!authorization.allowed) { this.clearAuthorizedData(); return; }
     } catch (error) {
@@ -351,24 +459,91 @@ Page({
       return;
     }
     void this.loadMaterialSummaryCover(token);
+    void this.loadActiveDashboard();
+  },
+  loadActiveDashboard() {
     // 每次 onShow 刷新当前激活 Tab（旧页语义：onShow 必重拉）；其余 Tab 待切换时再拉。
     this._loadedTabs = {};
     if (this.data.activeTab === 'customers') {
       this.refreshCurrentCustomerWindow();
-      this.reloadCustomerView(this._epochCustomers);
-    } else if (this.data.activeTab === 'shares') this.loadShares(true, this._epochShares);
-    else if (this.data.activeTab === 'materials') this.loadMaterials(true, this._epochMaterials);
+      return this.reloadCustomerView(this._epochCustomers);
+    } else if (this.data.activeTab === 'shares') return this.loadShares(true, this._epochShares);
+    else if (this.data.activeTab === 'materials') return this.loadMaterials(true, this._epochMaterials);
+  },
+  async readDashboard(load, query, epoch, tab) {
+    if (!api.presentWorkbenchAuthorization) return { page: await load(query) };
+    const entering = this.data.authorizationLoading;
+    let page, authorization, listError;
+    try {
+      page = await load({ ...query, with_authorization: 1 });
+    } catch (error) {
+      // A deployment can disable the optional customer endpoints and still
+      // allow the independent share list. Recheck access before showing tabs.
+      if (!entering || [401, 403, 428].includes(error.statusCode)) throw error;
+      listError = error;
+    }
+    if (!this.tokenAlive(epoch, tab)) return {};
+    if (page?.workbench_authorization) {
+      authorization = api.presentWorkbenchAuthorization(page.workbench_authorization);
+    } else if (entering) {
+      // A previous server verifies the list but does not identify its grant.
+      // Re-read after authorization so a switch cannot expose the first result.
+      authorization = await api.workbenchAuthorization();
+      if (!this.tokenAlive(epoch, tab)) return {};
+      if (authorization.allowed && !listError) page = await load(query);
+      if (!this.tokenAlive(epoch, tab)) return {};
+    } else return { page };
+    if (!authorization.allowed) throw Object.assign(new Error(authorization.message || '工作台授权不可用'), { statusCode: 403 });
+    const scope = JSON.stringify(authorization);
+    if (this._authorizedScope && this._authorizedScope !== scope) {
+      this.clearShareWindow();
+      this.setData({ contentTitle: '', collectionTitle: '', materialSummary: null });
+      this.setCollectionVersions([], 0);
+      if (!entering) throw Object.assign(new Error('授权范围已变化，请刷新。'), { statusCode: 403 });
+    }
+    if (this.data.contentFilter && !query.cursor && !query.read_summary && !page?.items?.length) this.closeMaterialContext();
+    if (entering) {
+      // A revoked material grant can narrow the visible rows even when the
+      // organization is unchanged. Do not reopen other tabs with stale rows.
+      this.clearDashboardRows();
+      void this.loadMaterialSummaryCover(this._token);
+    }
+    this._authorizedScope = scope;
+    const grant = { authorization, authorizationLoading: false };
+    if (listError) {
+      this.setData(grant);
+      throw listError;
+    }
+    return { page, grant };
   },
   current(epoch) { return this.tokenAlive(epoch, 'customers'); },
+  // A refresh can keep the current rows and their detail links. Never reuse them
+  // across a new filter, explicit snapshot, window, account or authorization.
+  refreshRows(field, snapshot, query) {
+    const key = JSON.stringify({ ...query, as_of: this._drillAsOf || '', window: this.data.shareWindowIndex });
+    this._listQueries = this._listQueries || {};
+    const same = this._listQueries[field] === key;
+    this._listQueries[field] = key;
+    return same ? {} : { [field]: [], [snapshot]: '' };
+  },
   clearAuthorizedData() {
+    this.clearDashboardPrefetch();
+    this._listQueries = {};
     ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
-    this.setData({ customerSummary: '', customerBreakdown: '', ...emptyForwarding, ...emptyStatus, materialEventsTruncated: false, customerVisits: [], customers: [], materials: [], items: [], materialSummary: null,
+    this.closeMaterialContext();
+    this.setData({ collectionTitle: '' });
+    this.setCollectionVersions([], 0);
+    this.clearDashboardRows();
+  },
+  clearDashboardRows(next = {}) {
+    this.setData({ customerSummary: '', customerBreakdown: '', ...emptyForwarding, ...emptyStatus, materialEventsTruncated: false, customerVisits: [], customers: [], materials: [], items: [],
       customerVisitsCursor: '', customers_cursor: '', materials_cursor: '', next_cursor: '',
+      customerVisitsAsOf: '', customers_as_of: '', materials_as_of: '', as_of: '', metric_version: '',
       customerVisitLoading: false, customerLoading: false, materialLoading: false, loading: false,
-      customerVisitLoadingMore: false, customerLoadingMore: false, materialLoadingMore: false, loadingMore: false });
+      customerVisitLoadingMore: false, customerLoadingMore: false, materialLoadingMore: false, loadingMore: false, ...next });
   },
   authorizationFailure(error) {
-    if (error.statusCode !== 401 && error.statusCode !== 403) return false;
+    if (!this.data.authorizationLoading && ![401, 403, 428].includes(error.statusCode)) return false;
     this._authorizationRequest = (this._authorizationRequest || 0) + 1;
     this.clearAuthorizedData();
     this.setData({ authorization: null, authorizationLoading: false, authorizationError: error.message || '请联系管理员重新授权。', loginRequired: error.statusCode === 401 });
@@ -377,10 +552,11 @@ Page({
   retryAuthorization() { return this.onShow(); },
   onHide() {
     this._visible = false;
+    this.clearDashboardPrefetch();
     this._authorizationRequest = (this._authorizationRequest || 0) + 1;
     ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
     this.setData({ authorizationLoading: true, ...emptyForwarding });
-    this._materialSummaryCoverRequest = null;
+    this.closeMaterialContext();
     this.cancelShareSwipe();
     this._shareDeleteDialog = null;
     this._suppressShareTap = null;
@@ -407,20 +583,44 @@ Page({
       return this.reloadActive();
     }
     if (!['customers', 'materials', 'shares'].includes(tab)) return;
+    const prefetchTab = tab === 'customers'
+      ? (this.data.customerViewMode === 'people' ? 'customers-people' : 'customers-visits')
+      : tab;
+    const prefetched = this.takeDashboardPrefetch(prefetchTab);
     this._loadedTabs = this._loadedTabs || {};
     this.cancelShareSwipe();
     if (tab === 'materials' && this.data.contentFilter) {
       this.clearShareWindow();
       this._loadedTabs.materials = false;
     }
+    if (api.presentWorkbenchAuthorization) {
+      // Returning to a previously loaded tab must still check current access.
+      // Clear rows before changing the visible tab, including same-org revocations.
+      this.resetDashboardSelection(tab);
+      if (tab === 'materials') return this.loadMaterials(true, this._epochMaterials, prefetched);
+      if (tab === 'shares') return this.loadShares(true, this._epochShares, prefetched);
+      return this.reloadCustomerView(undefined, prefetched);
+    }
     this.setData({ activeTab: tab, navigationTitle: this.tabTitle(tab), shareSwipeID: '' });
     if (!this._token) return;
-    if (tab === 'customers' && (this.refreshCurrentCustomerWindow() || (this.data.readPage && !this._readQuery) || (!this.data.customerVisits.length && !this.data.customers.length && !this.data.customerVisitError && !this.data.customerError))) this.reloadCustomerView();
-    if (tab === 'materials' && !this._loadedTabs.materials) { this._loadedTabs.materials = true; this.loadMaterials(true); }
-    if (tab === 'shares' && !this._loadedTabs.shares) { this._loadedTabs.shares = true; this.loadShares(true); }
+    if (tab === 'customers' && (this.refreshCurrentCustomerWindow() || (this.data.readPage && !this._readQuery) || (!this.data.customerVisits.length && !this.data.customers.length && !this.data.customerVisitError && !this.data.customerError))) return this.reloadCustomerView(undefined, prefetched);
+    if (tab === 'materials' && !this._loadedTabs.materials) { this._loadedTabs.materials = true; return this.loadMaterials(true, undefined, prefetched); }
+    if (tab === 'shares' && !this._loadedTabs.shares) { this._loadedTabs.shares = true; return this.loadShares(true, undefined, prefetched); }
   },
-  clearShareWindow() {
-    this._shareWindows = ['']; this._windowAsOf = '';
+  resetDashboardSelection(tab, mode = this.data.customerViewMode) {
+    ['customers', 'shares', 'materials'].forEach(name => this.bumpEpoch(name));
+    this.clearDashboardPrefetch();
+    this.clearDashboardRows({
+      activeTab: tab, customerViewMode: mode, navigationTitle: this.tabTitle(tab), shareSwipeID: '',
+      customerVisitLoading: tab === 'customers' && mode === 'visits',
+      customerLoading: tab === 'customers' && mode === 'people',
+      materialLoading: tab === 'materials', loading: tab === 'shares',
+    });
+    this._loadedTabs = {};
+  },
+  clearShareWindow(asOf = '') {
+    this.clearDashboardPrefetch();
+    this._shareWindows = ['']; this._windowAsOf = asOf;
     this.setData({ shareWindowCursor: '', shareWindowIndex: 0, shareWindowNext: '' });
   },
   acceptShareWindow(page, material = false) {
@@ -441,12 +641,14 @@ Page({
         projectActivitiesTruncated: page.project_activities_truncated === true });
     }
     this._windowAsOf = page.as_of || this._windowAsOf;
-    const rebound = page.share_window && page.share_window.current_cursor || '';
+    // 新接口按阅读记录分页。仅旧接口返回的分享窗口可继续传给详情。
+    if (!page.share_window) return this.clearShareWindow(this._windowAsOf);
+    const rebound = page.share_window.current_cursor || '';
     if (rebound) {
       this._shareWindows = this._shareWindows || [''];
       this._shareWindows[this.data.shareWindowIndex] = rebound;
     }
-    this.setData({ shareWindowCursor: rebound || this.data.shareWindowCursor, shareWindowNext: page.share_window && page.share_window.next_cursor || '' });
+    this.setData({ shareWindowCursor: rebound || this.data.shareWindowCursor, shareWindowNext: page.share_window.next_cursor || '' });
   },
   nextShareWindow() {
     if (!this.data.shareWindowNext) return;
@@ -472,40 +674,50 @@ Page({
 
   // ===== 客户 Tab（my-visitors 意向榜） =====
   chooseCustomerView() {
+    if (this.data.activeTab !== 'customers') this.refreshCurrentCustomerWindow();
+    // The action sheet is the user's decision time. Warm the mode they are
+    // most likely to switch to while the sheet is visible, then hand that
+    // exact request to the selected loader if it is chosen.
+    const warmMode = this.data.customerViewMode === 'people' ? 'customers-visits' : 'customers-people';
+    const prefetched = this.startDashboardPrefetch(warmMode);
     wx.showActionSheet({
       itemList: ['查看记录', '按客户汇总'],
       success: result => {
         const mode = ['visits', 'people'][Number(result.tapIndex)];
         if (!mode) return;
-        if (this.data.activeTab !== 'customers') this.refreshCurrentCustomerWindow();
-        this.setData({ activeTab: 'customers', customerViewMode: mode });
-        this.reloadCustomerView();
+        const prefetchTab = mode === 'people' ? 'customers-people' : 'customers-visits';
+        const handoff = mode !== this.data.customerViewMode && prefetchTab === warmMode ? prefetched : null;
+        if (api.presentWorkbenchAuthorization && (this.data.activeTab !== 'customers' || mode !== this.data.customerViewMode)) this.resetDashboardSelection('customers', mode);
+        else this.setData({ activeTab: 'customers', customerViewMode: mode });
+        this.reloadCustomerView(undefined, handoff);
       },
     });
   },
-  reloadCustomerView(suppliedEpoch) {
+  reloadCustomerView(suppliedEpoch, prefetched) {
     const epoch = typeof suppliedEpoch === 'number' ? suppliedEpoch : undefined;
-    return this.data.customerViewMode === 'people' ? this.loadCustomers(true, epoch) : this.loadCustomerVisits(true, epoch);
+    return this.data.customerViewMode === 'people' ? this.loadCustomers(true, epoch, prefetched) : this.loadCustomerVisits(true, epoch, prefetched);
   },
   // 操作入口不推进 epoch：loader 在通过锁检查后才自动分配（codex 复审 P1：先 bump 再被锁挡会作废在途请求）。
   setCustomerQuery(e) { this.setData({ customerQuery: e.detail.value }); },
   toggleIntent() { this.setData({ customerIntent: this.data.customerIntent === 'high' ? '' : 'high' }); this.loadCustomers(true); },
   reloadCustomers() { return this.loadCustomers(true); },
   loadMoreCustomers() { return this.loadCustomers(false); },
-  async loadCustomers(reset, suppliedEpoch) {
+  async loadCustomers(reset, suppliedEpoch, prefetched) {
     if (!this._token) return;
     if (!reset && (this._customerMorePending || !this.data.customers_cursor)) return;
     const epoch = suppliedEpoch || this.bumpEpoch('customers');
     if (reset && this._customerMorePending && !this.tokenAlive(this._customerMorePending, 'customers')) this._customerMorePending = false;
-    if (reset) this.setData({ customerSummary: '', customerBreakdown: '', ...emptyForwarding, ...emptyStatus, customerLoading: true, customerError: '', customers_cursor: '', customers_as_of: '' });
+    const query = { limit: 20, ...this.filterQuery(), sort: ['last_visit', 'page_views', 'visible_ms'][this.data.sortIndex || 0], as_of: (!reset && this.data.customers_as_of) || this._windowAsOf || undefined };
+    if (this.data.customerChannel) query.channel = this.data.customerChannel;
+    if (this.data.customerIntent) query.intent = this.data.customerIntent;
+    if (this.data.customerQuery) query.q = this.data.customerQuery;
+    if (!reset) query.cursor = this.data.customers_cursor;
+    if (reset) this.setData({ customerSummary: '', customerBreakdown: '', ...emptyForwarding, ...emptyStatus, customerLoading: true, customerError: '', customers_cursor: '', ...this.refreshRows('customers', 'customers_as_of', query) });
     else { this._customerMorePending = epoch; this.setData({ customerLoadingMore: true }); }
     try {
-      const query = { limit: 20, ...this.filterQuery(), sort: ['last_visit', 'page_views', 'visible_ms'][this.data.sortIndex || 0], as_of: this.data.customers_as_of || this._windowAsOf || undefined };
-      if (this.data.customerChannel) query.channel = this.data.customerChannel;
-      if (this.data.customerIntent) query.intent = this.data.customerIntent;
-      if (this.data.customerQuery) query.q = this.data.customerQuery;
-      if (!reset) query.cursor = this.data.customers_cursor;
-      const page = await api.listMyVisitors(query);
+      let result = prefetched ? await prefetched : null;
+      if (!result) result = await this.readDashboard(api.listMyVisitors, query, epoch, 'customers');
+      const { page, grant } = result;
       if (!this.tokenAlive(epoch, 'customers')) return;
       this.acceptShareWindow(page);
       const rows = (page.items || []).map(item => {
@@ -525,9 +737,9 @@ Page({
         };
       });
       this.setData({
-        customers: reset ? rows : this.data.customers.concat(rows),
+        ...grant, customers: reset ? rows : this.data.customers.concat(rows),
         customers_cursor: page.next_cursor || '',
-        customers_as_of: page.as_of || this.data.customers_as_of,
+        customers_as_of: page.as_of || (reset ? '' : this.data.customers_as_of),
         customerLoading: false, customerLoadingMore: false, customerError: '',
       });
     } catch (error) {
@@ -537,9 +749,8 @@ Page({
   },
   openCustomer(event) {
     const item = this.data.customers[Number(event.currentTarget.dataset.index)];
-    if (!item) return;
-    const level = item.intent_level ? '&intent=' + encodeURIComponent(item.intent_level) : '';
-    wx.navigateTo({ url: '/pages/visitdetail/visitdetail?visitor=' + encodeURIComponent(item.visitor_key) + '&name=' + encodeURIComponent(item.nickname || '客户') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || '') + level + this.customerContextQuery() + this.materialContextQuery() + '&as_of=' + encodeURIComponent(this.data.customers_as_of || '') + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '') });
+    const url = this.visitDetailURL(item, this.data.customers_as_of);
+    if (url) wx.navigateTo({ url });
   },
   reloadCustomerVisits() { return this.loadCustomerVisits(true); },
   loadMoreCustomerVisits() { return this.loadCustomerVisits(false); },
@@ -551,12 +762,13 @@ Page({
     const entry = this._readSummary?.get(key);
     if (entry && (!entry.visitor || entry.visitor === visitor)) return entry.fields;
   },
-  async loadReadSummary(epoch) {
+  async loadReadSummary(epoch, initial) {
     const query = this._readQuery;
     if (!query || !this.current(epoch)) return;
     this.setData({ summaryPending: true, summaryError: '' });
     try {
-      const summary = await api.listMyVisits({ ...query, read_summary: 1 });
+      const summary = initial?.read_summary === true && initial.as_of === query.as_of
+        ? initial : (await this.readDashboard(api.listMyVisits, { ...query, read_summary: 1 }, epoch, 'customers')).page;
       if (!this.current(epoch)) return;
       if (!summary.read_summary || summary.as_of !== query.as_of) throw new Error('汇总快照不一致');
       // The summary can finish after more pages. Keep the live row order, covers and cursor.
@@ -571,29 +783,31 @@ Page({
       this.setData({ summaryPending: false, summaryError: '汇总暂时不可用，仍可查看明细。' });
     }
   },
-  async loadCustomerVisits(reset, suppliedEpoch) {
+  async loadCustomerVisits(reset, suppliedEpoch, prefetched) {
     if (!this._token) return;
     if (!reset && (this._customerVisitMorePending || !this.data.customerVisitsCursor)) return;
     const epoch = typeof suppliedEpoch === 'number' ? suppliedEpoch : (reset ? this.bumpEpoch('customers') : this._epochCustomers);
     if (!epoch || !this.current(epoch)) return;
     const continuing = !reset && this.data.readPage;
+    const query = { limit: 20, ...this.filterQuery(), as_of: (!reset && this.data.customerVisitsAsOf) || this._windowAsOf || undefined };
+    if (this.data.customerIntent) query.intent = this.data.customerIntent;
+    if (this.data.customerChannel) query.channel = this.data.customerChannel;
+    if (this.data.customerQuery) query.q = this.data.customerQuery;
+    if (!reset) query.cursor = this.data.customerVisitsCursor;
     if (reset) {
       this._customerVisitMorePending = false;
-      this.setData({ customerSummary: '', customerBreakdown: '', ...emptyForwarding, ...emptyStatus, customerVisitLoading: true, customerVisitLoadingMore: false, customerVisitError: '', customerVisitsCursor: '', customerVisitsAsOf: '' });
+      this.setData({ customerSummary: '', customerBreakdown: '', ...emptyForwarding, ...emptyStatus, customerVisitLoading: true, customerVisitLoadingMore: false, customerVisitError: '', customerVisitsCursor: '', ...this.refreshRows('customerVisits', 'customerVisitsAsOf', query) });
     } else {
       this._customerVisitMorePending = epoch;
       this.setData({ customerVisitLoadingMore: true, customerVisitMoreError: '' });
     }
     try {
-      const query = { limit: 20, ...this.filterQuery(), as_of: this.data.customerVisitsAsOf || this._windowAsOf || undefined };
-      if (this.data.customerIntent) query.intent = this.data.customerIntent;
-      if (this.data.customerChannel) query.channel = this.data.customerChannel;
-      if (this.data.customerQuery) query.q = this.data.customerQuery;
-      if (!reset) query.cursor = this.data.customerVisitsCursor;
       const preview = reset && !query.q && !query.intent && !query.channel && !query.content_id && !query.route_key && !query.share_cursor;
       const request = continuing ? { ...this._readQuery, cursor: query.cursor, read_page: 1 }
         : preview ? { ...query, preview: 1, read_page: 1 } : query;
-      const page = await api.listMyVisits(request);
+      let result = prefetched ? await prefetched : null;
+      if (!result) result = await this.readDashboard(api.listMyVisits, request, epoch, 'customers');
+      const { page, grant } = result;
       if (!this.current(epoch)) return;
       if (continuing && (!page.read_page || page.as_of !== request.as_of || page.next_cursor === request.cursor)) {
         throw Object.assign(new Error('明细游标无效'), { statusCode: 409 });
@@ -602,9 +816,9 @@ Page({
         if (!page.as_of) throw new Error('缺少明细截止时间，请刷新。');
         this._readQuery = { ...query, as_of: page.as_of };
       }
-      this.presentCustomerVisits(page, reset, epoch);
+      this.presentCustomerVisits(page, reset, epoch, grant);
       if (preview && page.summary_pending && page.as_of) {
-        if (page.read_page) return this.loadReadSummary(epoch);
+        if (page.read_page) return this.loadReadSummary(epoch, page.initial_summary);
         const complete = await api.listMyVisits({ ...query, as_of: page.as_of });
         if (this.current(epoch)) this.presentCustomerVisits(complete, true, epoch);
       }
@@ -626,7 +840,7 @@ Page({
       if (this.current(epoch)) this.setData(reset ? { customerVisitLoading: false } : { customerVisitLoadingMore: false });
     }
   },
-  presentCustomerVisits(page, reset, epoch) {
+  presentCustomerVisits(page, reset, epoch, grant) {
     const reading = page.read_page === true;
     if (reset || !reading) this.acceptShareWindow(page);
     const rows = (page.items || []).map(item => {
@@ -656,8 +870,8 @@ Page({
     });
     const seen = new Set(reset ? [] : this.data.customerVisits.map(row => row.visit_key));
     const added = rows.filter(row => row.visit_key && !seen.has(row.visit_key) && seen.add(row.visit_key));
-    const patch = { readPage: reading, customerVisitsCursor: !reading && page.summary_pending ? '' : page.next_cursor || '',
-      customerVisitsAsOf: page.as_of || this.data.customerVisitsAsOf, customerVisitLoading: false, customerVisitLoadingMore: false, customerVisitError: '' };
+    const patch = { ...grant, readPage: reading, customerVisitsCursor: !reading && page.summary_pending ? '' : page.next_cursor || '',
+      customerVisitsAsOf: page.as_of || (reset ? '' : this.data.customerVisitsAsOf), customerVisitLoading: false, customerVisitLoadingMore: false, customerVisitError: '' };
     // Re-sending the entire list on every append can exceed the setData size limit.
     if (reset) patch.customerVisits = added;
     else added.forEach((row, i) => { patch['customerVisits[' + (this.data.customerVisits.length + i) + ']'] = row; });
@@ -730,7 +944,7 @@ Page({
   visitDetailURL(item, asOf = this.data.customerVisitsAsOf) {
     if (!item || !item.visitor_key) return '';
     const level = item.intent_level ? '&intent=' + encodeURIComponent(item.intent_level) : '';
-    return '/pages/visitdetail/visitdetail?visitor=' + encodeURIComponent(item.visitor_key) + '&name=' + encodeURIComponent(item.nickname || '客户') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || '') + level + this.customerContextQuery() + this.materialContextQuery() + '&as_of=' + encodeURIComponent(asOf || '') + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '');
+    return '/pages/visitdetail/visitdetail?visitor=' + encodeURIComponent(item.visitor_key) + '&name=' + encodeURIComponent(item.nickname || '客户') + this.shareWindowQuery() + level + this.customerContextQuery() + this.materialContextQuery() + '&as_of=' + encodeURIComponent(asOf || '') + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '');
   },
   explainVisit(event) {
     const epoch = this._epochCustomers;
@@ -768,25 +982,27 @@ Page({
   // ===== 素材 Tab（my-content-stats 热度榜） =====
   reloadMaterials() { return this.loadMaterials(true); },
   loadMoreMaterials() { return this.loadMaterials(false); },
-  async loadMaterials(reset, suppliedEpoch) {
+  async loadMaterials(reset, suppliedEpoch, prefetched) {
     if (!this._token) return;
     if (!reset && (this._materialMorePending || !this.data.materials_cursor)) return;
     const epoch = typeof suppliedEpoch === 'number' ? suppliedEpoch : (reset ? this.bumpEpoch('materials') : this._epochMaterials);
     if (!epoch) return;
     if (reset && this._materialMorePending && !this.tokenAlive(this._materialMorePending, 'materials')) this._materialMorePending = false;
-    if (reset) this.setData({ materialEventsTruncated: false, materialLoading: true, materialError: '', materials_cursor: '', materials_as_of: '' });
+    const { materialKind, collectionID, collectionVersion } = this.data;
+    const query = { limit: 20, ...this.filterQuery(false), sort: 'visitor_count', material_kind: materialKind, as_of: (!reset && this.data.materials_as_of) || this._windowAsOf || undefined };
+    if (collectionID) {
+      query.content_id = collectionID;
+      if (collectionVersion) query.content_version = collectionVersion;
+    }
+    if (this.data.customerChannel && this.data.customerChannel !== 'project') query.channel = this.data.customerChannel;
+    if (this.data.materialQuery) query.q = this.data.materialQuery;
+    if (!reset) query.cursor = this.data.materials_cursor;
+    if (reset) this.setData({ materialEventsTruncated: false, materialLoading: true, materialError: '', materials_cursor: '', ...this.refreshRows('materials', 'materials_as_of', query) });
     else { this._materialMorePending = epoch; this.setData({ materialLoadingMore: true }); }
     try {
-      const { materialKind, collectionID, collectionVersion } = this.data;
-      const query = { limit: 20, ...this.filterQuery(false), sort: 'visitor_count', material_kind: materialKind, as_of: this.data.materials_as_of || this._windowAsOf || undefined };
-      if (collectionID) {
-        query.content_id = collectionID;
-        if (collectionVersion) query.content_version = collectionVersion;
-      }
-      if (this.data.customerChannel && this.data.customerChannel !== 'project') query.channel = this.data.customerChannel;
-      if (this.data.materialQuery) query.q = this.data.materialQuery;
-      if (!reset) query.cursor = this.data.materials_cursor;
-      const page = await api.listMyContentStats(query);
+      let result = prefetched ? await prefetched : null;
+      if (!result) result = await this.readDashboard(api.listMyContentStats, query, epoch, 'materials');
+      const { page, grant } = result;
       if (!this.tokenAlive(epoch, 'materials')) return;
       this.acceptShareWindow(page, true);
       const rows = (page.items || []).filter(item => {
@@ -806,9 +1022,9 @@ Page({
       }));
       if (collectionID) this.setCollectionVersions(Array.isArray(page.collection_versions) ? page.collection_versions : rows.map(item => item.content_version));
       this.setData({
-        materials: reset ? rows : this.data.materials.concat(rows),
+        ...grant, materials: reset ? rows : this.data.materials.concat(rows),
         materials_cursor: page.next_cursor || '',
-        materials_as_of: page.as_of || this.data.materials_as_of,
+        materials_as_of: page.as_of || (reset ? '' : this.data.materials_as_of),
         materialLoading: false, materialLoadingMore: false, materialError: '',
       });
       this.loadListCovers(rows, epoch, 'materials');
@@ -844,21 +1060,23 @@ Page({
   },
   setShareQuery(e) { this.setData({ shareQuery: e.detail.value }); this._shareQueryTimer && clearTimeout(this._shareQueryTimer); this._shareQueryTimer = setTimeout(() => this.reloadShares(), 400); },
   reloadShares() { return this.loadShares(true); },
-  async loadShares(reset, suppliedEpoch) {
+  async loadShares(reset, suppliedEpoch, prefetched) {
     if (!this._token) this._token = String(wx.getStorageSync('token') || '');
     if (!this._token) return;
     if (!reset && (this._shareMorePending || !this.data.next_cursor)) return;
     const epoch = typeof suppliedEpoch === 'number' ? suppliedEpoch : (reset ? this.bumpEpoch('shares') : this._epochShares);
     if (!reset) this._shareMorePending = epoch;
     if (reset && this._shareMorePending && !this.tokenAlive(this._shareMorePending, 'shares')) this._shareMorePending = false;
-    if (reset) this.setData({ loading: true, error: '', denied: false, items: [], next_cursor: '', as_of: '', metric_version: '', shareSwipeID: '' });
+    const query = { limit: 20, ...this.filterQuery() };
+    if (reset && (this._drillAsOf || this._windowAsOf)) query.as_of = this._drillAsOf || this._windowAsOf;
+    if (this.data.shareQuery) query.q = this.data.shareQuery;
+    if (!reset) Object.assign(query, { cursor: this.data.next_cursor, as_of: this.data.as_of, metric_version: this.data.metric_version });
+    if (reset) this.setData({ loading: true, error: '', denied: false, next_cursor: '', metric_version: '', shareSwipeID: '', ...this.refreshRows('items', 'as_of', query) });
     else this.setData({ loadingMore: true, error: '' });
     try {
-      const query = { limit: 20, ...this.filterQuery() };
-      if (reset && this._drillAsOf) query.as_of = this._drillAsOf;
-      if (this.data.shareQuery) query.q = this.data.shareQuery;
-      if (!reset) Object.assign(query, { cursor: this.data.next_cursor, as_of: this.data.as_of, metric_version: this.data.metric_version });
-      const page = await api.listMyShares(query);
+      let result = prefetched ? await prefetched : null;
+      if (!result) result = await this.readDashboard(api.listMyShares, query, epoch, 'shares');
+      const { page, grant } = result;
       if (!this.tokenAlive(epoch, 'shares')) return;
       const rows = (page.items || []).map(item => {
         const visitorCount = Number(item.visitor_count || 0);
@@ -884,7 +1102,7 @@ Page({
       });
       this._loadedTabs = this._loadedTabs || {};
       this._loadedTabs.shares = true;
-      this.setData({ items: reset ? rows : this.data.items.concat(rows), next_cursor: page.next_cursor || '', as_of: page.as_of || this.data.as_of, metric_version: page.metric_version || this.data.metric_version, loading: false, loadingMore: false });
+      this.setData({ ...grant, items: reset ? rows : this.data.items.concat(rows), next_cursor: page.next_cursor || '', as_of: page.as_of || (reset ? '' : this.data.as_of), metric_version: page.metric_version || this.data.metric_version, loading: false, loadingMore: false });
       this.loadListCovers(rows, epoch, 'shares');
     } catch (error) { if (this.tokenAlive(epoch, 'shares') && !this.authorizationFailure(error)) this.setData({ error: error.message || '本人分享记录加载失败', denied: error.statusCode === 403, loginRequired: error.statusCode === 401, loading: false, loadingMore: false }); }
     // 锁只由持有者释放；loading UI 态仅在请求仍存活时重置。

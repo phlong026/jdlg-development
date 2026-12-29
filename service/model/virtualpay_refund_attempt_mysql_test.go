@@ -44,7 +44,8 @@ func resetVirtualPayRefundAttemptTables(t *testing.T) *UserOrderModel {
 			status VARCHAR(32) NOT NULL,
 			pay_channel VARCHAR(16) NOT NULL,
 			pay_mode VARCHAR(32) NOT NULL DEFAULT '',
-			settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
+			openid VARCHAR(64) NULL,amount_fen BIGINT NULL,xpay_env TINYINT UNSIGNED NULL,
+settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
 			xpay_refund_id VARCHAR(64) NULL,
 			xpay_refund_wx_id VARCHAR(128) NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -235,7 +236,8 @@ func TestVirtualPayRefundRetryRequiresExplicitClaimAndSerializesWorkers(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := m.ClaimVirtualPayRefundRetry(context.Background(), orderID, attempt.RefundID)
+	expected := &UserOrder{ID: orderID, OrderNo: "refund-retry", UserID: 45, Type: "recharge", OrderCategory: "recharge", Amount: 100, PayChannel: "virtualpay", PayMode: "short_series_coin", Status: "refunding", SettlementVersion: RechargeSettlementVersionAtomic}
+	claimed, err := m.ClaimVirtualPayRefundRetry(context.Background(), expected, attempt.RefundID)
 	if err != nil || claimed {
 		t.Fatalf("reserved attempt must not be resent without explicit retryable state: claimed=%v err=%v", claimed, err)
 	}
@@ -250,7 +252,7 @@ func TestVirtualPayRefundRetryRequiresExplicitClaimAndSerializesWorkers(t *testi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok, claimErr := m.ClaimVirtualPayRefundRetry(context.Background(), orderID, attempt.RefundID)
+			ok, claimErr := m.ClaimVirtualPayRefundRetry(context.Background(), expected, attempt.RefundID)
 			claims <- ok
 			errs <- claimErr
 		}()
@@ -703,5 +705,39 @@ func TestReserveVirtualPayRefundRequiresProviderPaymentEvidenceBeforeDebit(t *te
 	_ = m.DB.QueryRow(`SELECT COUNT(*) FROM stone_records`).Scan(&ledgers)
 	if stones != 250 || attempts != 0 || ledgers != 0 {
 		t.Fatalf("missing payment evidence changed funds: stones=%d attempts=%d ledgers=%d", stones, attempts, ledgers)
+	}
+}
+
+func TestRefundCannotCompleteOrReleaseMismatchedDebitProof(t *testing.T) {
+	for _, tc := range []struct{ name, change string }{
+		{"wrong debit identity", "UPDATE stone_records SET remark=LOWER(remark) WHERE type='refund_deduct'"},
+		{"wrong amount", "UPDATE user_orders SET amount=99"},
+		{"manual review", "UPDATE user_orders SET settlement_version=4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := resetVirtualPayRefundAttemptTables(t)
+			if err := NewUserMembershipModel(m.DB).InitTable(); err != nil {
+				t.Fatal(err)
+			}
+			id := insertRefundableVirtualPayOrder(t, m, "review-refund", 41, 250, 100)
+			const refundID = "RF-proof"
+			if _, err := m.ReserveVirtualPayRefund(t.Context(), id, refundID, virtualPayRefundRequest("review-refund", refundID, 1000), virtualPayRefundReserveOptions("wx-pay")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.DB.Exec(tc.change); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.CompleteVirtualPayRefund(t.Context(), id, refundID, "wx-refund"); !errors.Is(err, ErrVirtualPayRefundConflict) {
+				t.Errorf("settled without matching original debit: %v", err)
+			}
+			if err := m.ReleaseVirtualPayRefund(t.Context(), id, refundID, "provider rejected"); !errors.Is(err, ErrVirtualPayRefundConflict) {
+				t.Errorf("released without matching original debit: %v", err)
+			}
+			var status string
+			var balance int
+			if err := m.DB.QueryRow("SELECT status,stones FROM user_orders o JOIN users u ON o.user_id=u.id WHERE o.id=?", id).Scan(&status, &balance); err != nil || status != "refunding" || balance != 150 {
+				t.Fatalf("conflict changed order or funds: %s %d %v", status, balance, err)
+			}
+		})
 	}
 }

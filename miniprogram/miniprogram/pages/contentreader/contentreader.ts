@@ -3,7 +3,7 @@ const tracking=require('../../utils/tracking/index');
 const trackingApi=require('../../utils/tracking/api');
 const workbenchApi=require('../../utils/phase3-api');
 const {createVideoTracker}=require('../../utils/tracking/video');
-const {buildContentPresentation,inferContentPresentation}=require('../../utils/content-presentation');
+const {buildContentPresentation,inferContentPresentation,galleryChangePatch}=require('../../utils/content-presentation');
 const {resolveProtectedMediaURL:resolveReaderMediaURL}=require('../../utils/protected-media');
 const noteActions=require('../../utils/note-reader-actions');
 const noteInteractions=require('../../utils/note-interactions');
@@ -88,17 +88,17 @@ type ReaderStartupWork = { sequence: number; account: string; kind: 'image' | 'v
 type ReaderGalleryImage = { id: string; preview?: string; original?: string };
 type ReaderGallerySession = { images: ReaderGalleryImage[]; currentID: string; startOriginal: boolean; originalOnZoom?: boolean; load: (id: string, variant: ReaderGalleryVariant) => Promise<string>; isCurrent: () => boolean; onClose?: () => void };
 type ReaderImageGallery = { open: (options: ReaderGallerySession) => void; close: () => void };
-type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: ReaderMediaAsset[]; reader_preview_media_id?: string; reader_poster_video_id?: string; owner?: string; owner_id?: string; requires_login?: boolean; source_url?: string; title?: string; type?: string; version?: number; content_id?: string };
+type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: ReaderMediaAsset[]; reader_preview_media_id?: string; reader_poster_video_id?: string; reader_poster_prebuilt?: boolean; collection_video_playback?: boolean; owner?: string; owner_id?: string; requires_login?: boolean; source_url?: string; title?: string; type?: string; version?: number; content_id?: string };
 type ReaderPresentation = { author?: { designerID?: string }; blocks?: unknown[]; bodyText?: string; descriptionExpanded?: boolean; galleryIndex?: number; kind: string; media: ReaderRenderedMedia[]; momentsCopy?: string; shareCopy?: string; title?: string };
 type ReaderWindow = { windowWidth?: number; safeArea?: { bottom: number }; screenHeight?: number; statusBarHeight?: number; windowHeight?: number };
 type ReaderObserver = { disconnect(): void };
 type ReaderVideoPlayer = { play: () => void; pause: () => void };
 type ReaderShareImages = { key: string; chatPending: Promise<string>; chat?: string; timeline?: string };
-type ReaderDocumentPage = { page: number; local_path: string; error: string };
+type ReaderDocumentPage = { width?: number; height?: number; page: number; local_path: string; error: string };
 type ReaderTrackingConfiguration = { enabled?: boolean; consent_version?: string; privacy_notice?: string; configError?: boolean };
 function readerErrorFields(error: unknown): ReaderErrorFields {return error!==null&&(typeof error==='object'||typeof error==='function')?error as ReaderErrorFields:{};}
 function readerRequiresLogin(error: unknown){const details=readerErrorFields(error),status=Number(details.statusCode),code=Number(details.code),operation=String(details.operation||'');const readerGET=/^\/contents\/[A-Za-z0-9_-]+\/versions\/[1-9]\d*$/.test(operation)||/^\/project-collections\/[A-Za-z0-9_-]+\/versions\/[1-9]\d*\/items\/\d+\/content$/.test(operation);return details.requiresLogin===true||status===428||code===428||readerGET&&(status===401||code===401);}
-function gateReaderContent(page: any,key: string){page.setData({loading:false,error:'',content:null,media:[],articleBlocks:[],presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',contentReady:false});page.requestContentReaderLogin?.(key);}
+function gateReaderContent(page: any,key: string){page.releaseDirectReaderPoster?.();page.setData({loading:false,error:'',content:null,media:[],articleBlocks:[],presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',contentReady:false});page.requestContentReaderLogin?.(key);}
 function readerErrorMessage(error: unknown,fallback: string){const message=readerErrorFields(error).message;return typeof message==='string'&&message.length>0?message:fallback;}
 function clearsVerifiedContent(error: unknown){const details=readerErrorFields(error),status=Number(details.statusCode);return [401,403,404,410].includes(status)||[401,403,404,410].includes(Number(details.code))||details.code==='MEDIA_IDENTITY_CHANGED'||INVALID_ENTRY_ERRORS.has(String(details.message||''));}
 function readerMediaRequiresLogin(error: unknown){
@@ -106,6 +106,7 @@ function readerMediaRequiresLogin(error: unknown){
  return [401,428].includes(Number(details.statusCode))||[401,428].includes(Number(details.code));
 }
 function clearReaderMediaAccess(page: any,error='内容暂不可访问，可能已撤回或无权限。请重试。'){
+ page.releaseDirectReaderPoster?.();
  if(page.teamEntry){page.pausePlayers();page.clearTeamDownloads();}
  page.setData({loading:false,content:null,media:[],articleBlocks:[],presentationView:null,contentReady:false,error,
   isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',
@@ -207,6 +208,19 @@ function downloadNoteShareCover(id: string,version: number,timeline: boolean,vid
   fail:()=>resolve(''),
  })).catch(()=> '');
 }
+function downloadDirectReaderPoster(url: string): Promise<{path?:string; confirmedEmpty?:boolean}>{
+ if(!url||typeof wx.downloadFile!=='function')return Promise.resolve({});
+ return new Promise((resolve,reject)=>wx.downloadFile({url:url+(url.includes('?')?'&':'?')+'prebuilt=1',timeout:SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
+  success:result=>{
+   if(result.statusCode===200){resolve({path:result.tempFilePath});return;}
+   forgetDirectReaderPoster(result.tempFilePath);
+   // Only the new route produces 204 after successful media authorization.
+   if(result.statusCode===204){resolve({confirmedEmpty:true});return;}
+   if([401,403,404,410,428].includes(result.statusCode)){reject(Object.assign(new Error('封面访问已失效'),{statusCode:result.statusCode}));return;}
+   resolve({});
+  },fail:()=>{resolve({});}}));
+}
+function forgetDirectReaderPoster(filePath?: string){if(filePath)wx.getFileSystemManager?.()?.unlink({filePath,fail:()=>{}});}
 function prepareNoteShareCover(server: Promise<string>, render: ()=>Promise<string>, deferLocal: boolean): Promise<string>{
  if(deferLocal||typeof wx.createOffscreenCanvas!=='function')return server.then(image=>image||render());
  return new Promise(resolve=>{
@@ -239,21 +253,37 @@ Page({
   if(this.hasShown)this.loadContent();
   this.hasShown=true;this.syncPlayerVisibility();
  },
- onHide(){this.cancelReaderStartup();this.closeSharedGallery();if(this.pendingReaderAction?.account)this.pendingReaderAction=null;this.pendingGalleryShare=null;this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;this.pageVisible=false;this._noteOrganizationProof=null;this.setData({webLinkBusy:false,noteMenuOpen:false,noteActionBusy:false,noteOrganizationOpen:false,noteOrganizationItems:[]});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();this.syncPlayerVisibility();this.pausePlayers();if(this.teamEntry){this.loadSequence+=1;this.clearTeamDownloads();this.setData({content:null,media:[],articleBlocks:[],presentationView:null,contentReady:false});}},
- onUnload(){this.cancelReaderStartup();this.closeSharedGallery();this.clearTeamDownloads();this.closeReaderConsultation?.();this.pendingReaderAction=null;this.pendingGalleryShare=null;if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();if(this.stopObservingTracking)this.stopObservingTracking();this.loadSequence=(this.loadSequence||0)+1;this.posterCapabilitySequence=(this.posterCapabilitySequence||0)+1;this.posterOperation=(this.posterOperation||0)+1;this.posterCapability=null;this.pageVisible=false;this.pausePlayers();this.observers.forEach((observer: ReaderObserver)=>observer.disconnect());this.observers=[];},
+ suspendDocument(){
+  if(!this.data.isDocument||!this.data.contentReady)return;
+  const content=this.data.content;
+  this.documentResume=content?.content_id&&content.version&&this.data.documentPages.length
+   ? {key:readerGateKey(this.options),account:this.readerRenderedAccount,id:content.content_id,version:content.version,
+      pages:this.data.documentPages.slice(),scrollTop:this.documentScrollTop||0}
+   : null;
+  this.noteShareImages=null;
+  this.loadSequence+=1;
+  this.setData({content:null,contentReady:false,presentationView:null,isDocument:false,documentPages:[],documentTitle:'',
+   documentTotalPages:0,documentHasMore:false,documentLoadingPage:false,documentPageError:'',loading:true});
+ },
+ onHide(){this.suspendDocument();this.cancelReaderStartup();this.closeSharedGallery();if(this.pendingReaderAction?.account)this.pendingReaderAction=null;this.pendingGalleryShare=null;this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;this.pageVisible=false;this._noteOrganizationProof=null;this.setData({webLinkBusy:false,noteMenuOpen:false,noteActionBusy:false,noteOrganizationOpen:false,noteOrganizationItems:[]});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();this.syncPlayerVisibility();this.pausePlayers();if(this.teamEntry){this.loadSequence+=1;this.clearTeamDownloads();this.setData({content:null,media:[],articleBlocks:[],presentationView:null,contentReady:false});}},
+ onUnload(){this.documentResume=null;this.releaseDirectReaderPoster();this.cancelReaderStartup();this.closeSharedGallery();this.clearTeamDownloads();this.closeReaderConsultation?.();this.pendingReaderAction=null;this.pendingGalleryShare=null;if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();if(this.stopObservingTracking)this.stopObservingTracking();this.loadSequence=(this.loadSequence||0)+1;this.posterCapabilitySequence=(this.posterCapabilitySequence||0)+1;this.posterOperation=(this.posterOperation||0)+1;this.posterCapability=null;this.pageVisible=false;this.pausePlayers();this.observers.forEach((observer: ReaderObserver)=>observer.disconnect());this.observers=[];},
  acceptExternalEntry(options: Record<string, string | undefined>){
   this.closeSharedGallery();
   this.closeReaderConsultation?.();
+  this.documentResume=null;
+  this.documentScrollTop=0;
   this.namedViewOpen=null;
   this.pendingReaderAction=null;
   this.pausePlayers();
   this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=true;this.options=options||{};this.galleryLoaded=new Set<string>();this.galleryVisible=false;this.invalidatePosterAvailability();this.setData({content:null,contentReady:false,loading:true,presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,videoStarted:{}});this.loadContent();
  },
- async loadContent(){
+ async loadContent(trigger?: unknown){
   this.cancelReaderStartup();
   this.closeSharedGallery();
   this.clearTeamDownloads();
   const sequence=(this.loadSequence||0)+1;this.loadSequence=sequence;
+  const savedDocument=this.documentResume;
+  this.documentResume=null;
   const accountAtLoad=String(wx.getStorageSync?.('token')||'');
   let accountAtRead=accountAtLoad;
   this.pendingGalleryShare=null;
@@ -261,10 +291,14 @@ Page({
   this._noteOrganizationProof=null;this.setData({noteMenuOpen:false,noteActionBusy:false,noteOrganizationOpen:false,noteOrganizationItems:[]});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();
   const entryGeneration=this.entryGeneration,entryValid=tracking.captureEntryValidity?tracking.captureEntryValidity():()=>true;
   const quiet=this.data.contentReady===true&&!!this.data.content&&accountAtLoad===this.readerRenderedAccount;
+  // A cover retry after a failed refresh must keep sharing blocked until
+  // the fixed version is readable again for this account.
+  const retryCover=trigger==='retry-video-cover'&&quiet;
   this.pausePlayers();
   this.fullscreenMedia='';
-  const playback={videoCommentsOpen:false,commentComposerOpen:false,commentReplyId:'',commentReplyName:'',commentAvatar:'',videoStarted:{},videoLoading:{},videoCanFollow:false,videoFollowed:false,videoFollowBusy:false};
-  this.setData(quiet?{error:'',...playback}:{loading:true,error:'',content:null,media:[],articleBlocks:[],presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,...playback,contentReady:false});
+  this.playingVideoSource='';
+  const playback={videoFrameReady:false,videoCommentsOpen:false,commentComposerOpen:false,commentReplyId:'',commentReplyName:'',commentAvatar:'',videoStarted:{},videoLoading:{},videoCanFollow:false,videoFollowed:false,videoFollowBusy:false};
+  this.setData(quiet?{error:retryCover?this.data.error:'',...playback}:{loading:true,error:'',content:null,media:[],articleBlocks:[],presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,...playback,contentReady:false});
   try{
    const workbenchPreview=String(this.options.workbench_preview||'')==='1';
    const preview=this.managementPreview||workbenchPreview;
@@ -323,15 +357,16 @@ Page({
    const teamArticle=!!team&&kind==='article';
    const readerLightID=!preview&&!inCollection&&!team&&content.requires_login===true ? content.reader_preview_media_id : '';
    const readerArticle=kind==='article'&&!!readerLightID&&content.body_format!=='document_v1';
-   const deferMedia=teamArticle||readerArticle||!gallery&&sourceMedia.some(asset=>asset.kind==='video');
-   if(!gallery&&!deferMedia){
+   const isDocument=content.type==='document'&&content.body_format==='document_v1';
+   const deferMedia=teamArticle||readerArticle||!gallery&&!isDocument&&sourceMedia.length>0;
+   if(!gallery&&!deferMedia&&!isDocument){
     const configuration=await configurationPromise;
     if(!this.isCurrentReaderLoad(sequence,accountAtRead))return;
     this.applyReaderConfiguration(configuration,sequence);
    }
    const authorizedImage=!preview&&content.requires_login===true;
    const contextualImage=inCollection&&authorizedImage;
-   const imageURL=async (mediaID: string, source: string, small=false)=>{
+   const resolveImage=async (mediaID: string, source: string, small=false)=>{
     if(team)return this.downloadTeamReaderFile(mediaID,'preview');
     if(contextualImage||preview&&small&&workbenchGallerySource(source,mediaID)!==source){
      const scoped=preview?workbenchGallerySource(source,mediaID):source;
@@ -342,6 +377,18 @@ Page({
      return small?(mediaID===readerLightID?signedReaderVariant(signed,'image')||galleryPreviewURL(signed):galleryPreviewURL(signed)):signed;
     }
     return source?await resolveReaderMediaURL(small?galleryPreviewURL(source):source):'';
+   };
+   // The same image can be both the cover and a body block. Never retain an
+   // authorization across a new read, a media source change or a different size.
+   const previewReads=new Map<string,Promise<string>>();
+   const imageURL=(mediaID: string,source: string,small=false)=>{
+    if(!small||!mediaID)return resolveImage(mediaID,source,small);
+    const key=JSON.stringify([mediaID,source]);
+    const current=previewReads.get(key);
+    if(current)return current;
+    const pending=resolveImage(mediaID,source,true);
+    previewReads.set(key,pending);
+    return pending;
    };
    const cover=content.cover;
    const coverSource=cover?.url?trackingApi.mediaURL(cover.url):'';
@@ -358,7 +405,7 @@ Page({
      return {...cover,url:url||''};
     }catch(error){if(readerErrorFields(error).code==='MEDIA_IDENTITY_CHANGED'||authorizedImage&&(clearsVerifiedContent(error)||readerMediaRequiresLogin(error)))throw error;return {...cover,url:''};}
    };
-   if(cover)content.cover=deferMedia?{...cover,url:''}:await resolveCover();
+   if(cover)content.cover=deferMedia||isDocument?{...cover,url:''}:await resolveCover();
    if(!this.isCurrentReaderLoad(sequence,accountAtRead))return;
    const resolveAsset=async (asset: ReaderMediaAsset): Promise<ReaderMediaAsset>=>{
     const source=trackingApi.mediaURL(asset.url);
@@ -380,24 +427,32 @@ Page({
     }
     catch(error){if(readerErrorFields(error).code==='MEDIA_IDENTITY_CHANGED'||authorizedImage&&(readerMediaRequiresLogin(error)||clearsVerifiedContent(error))||team&&(readerMediaRequiresLogin(error)||Number(readerErrorFields(error).statusCode)===403))throw error;return {...asset,url:'',preview_error:'素材加载失败'};}
    };
+   const directProtectedVideo=!preview&&!team&&!inCollection&&content.requires_login===true&&kind==='video';
    const media=deferMedia?sourceMedia.map(asset=>asset.kind==='video'
-    ? {...asset,url:'',playback_source:team?asset.url:trackingApi.mediaURL(asset.url)}
+    ? {...asset,url:'',playback_source:directProtectedVideo?'tap-to-play':team?asset.url:trackingApi.mediaURL(asset.url)}
     : {...asset,url:'',deferred_image:true,reader_light_preview:asset.media_id===readerLightID}):await Promise.all(sourceMedia.map(resolveAsset));
    if(!this.isCurrentReaderLoad(sequence,accountAtRead))return;
-   const isDocument=content.type==='document'&&content.body_format==='document_v1';
-   let documentTitle='',documentTotalPages=0,documentPages: ReaderDocumentPage[]=[];
+   let documentTitle='',documentTotalPages=0,documentPages: ReaderDocumentPage[]=[],restoreTop=0;
    if(isDocument){
-    const metadata=await trackingApi.getDocumentPreview(id,version);
+    if(content.content_id!==id||content.version!==version)throw Object.assign(invalidContent('文档版本已失效'),{statusCode:404});
+    const returning=savedDocument&&savedDocument.key===gateKey&&savedDocument.id===id&&savedDocument.version===version&&
+     savedDocument.account===accountAtLoad&&accountAtLoad===accountAtRead;
+    const resume=returning||quiet&&this.data.isDocument&&this.data.content?.content_id===id&&this.data.content?.version===version&&this.data.documentPages.length;
+    const first=!resume&&trackingApi.getDocumentFirstPage?await trackingApi.getDocumentFirstPage(id,version):null;
+    if(!this.isCurrentReaderLoad(sequence,accountAtRead))return;
+    const metadata=first?.metadata||await trackingApi.getDocumentPreview(id,version);
     if(!this.isCurrentReaderLoad(sequence,accountAtRead))return;
     documentTitle=String(metadata?.title||content.title||'文档');
     documentTotalPages=Math.max(0,Number(metadata?.total_pages||0));
     if(!Number.isSafeInteger(documentTotalPages)||documentTotalPages<1)throw invalidContent('该文档暂时没有可阅读的页面。');
-    if(quiet&&this.data.isDocument&&this.data.content?.content_id===id&&this.data.content?.version===version&&this.data.documentPages.length){
-     documentPages=this.data.documentPages.slice(0,documentTotalPages);
+    if(resume){
+     documentPages=(returning?savedDocument.pages:this.data.documentPages).slice(0,documentTotalPages);
+     if(returning)restoreTop=savedDocument.scrollTop;
     }else{
-     const localPath=await trackingApi.downloadDocumentPreviewPage(id,version,1);
+     this.documentScrollTop=0;
+     const localPath=first?.localPath||await trackingApi.downloadDocumentPreviewPage(id,version,1);
      if(!this.isCurrentReaderLoad(sequence,accountAtRead))return;
-     documentPages=[{page:1,local_path:localPath,error:''}];
+     documentPages=[{page:1,local_path:localPath,error:'',width:metadata?.width,height:metadata?.height}];
     }
    }
    const presentationView=isDocument?{kind:'document',title:documentTitle,media:[]} as ReaderPresentation:buildContentPresentation(content,media,window,presentationOptions(window,this.data.presentationView&&this.data.presentationView.galleryIndex,false));
@@ -416,11 +471,19 @@ Page({
    const primaryVideo: ReaderRenderedMedia | undefined=presentationView.kind==='video'?presentationView.media[0]:undefined;
    const frameKey=!this.managementPreview&&primaryVideo&&!coverSource&&!noteShareSources(content,media).length
     ? this.videoShareFrameKey(primaryVideo) : '';
-   const videoSharePreparing=Boolean(frameKey&&this.videoShareFrame?.key!==frameKey);
-   const autoStart=!preview&&!quiet&&primaryVideo?.playback_source&&!contextualImage;
+   // Direct protected video shares show a lightweight poster or a play
+   // placeholder. An untouched card must not assign a playable MP4 URL.
+   const posterFirst=!preview&&!team&&!inCollection&&content.requires_login===true&&!!primaryVideo;
+   const preparedVideoPoster=!!(posterFirst&&primaryVideo&&!coverSource&&content.reader_poster_prebuilt===true&&content.reader_poster_video_id===primaryVideo.media_id);
+   const videoSharePreparing=Boolean(frameKey&&(preparedVideoPoster||!posterFirst&&this.videoShareFrame?.key!==frameKey));
+   const autoStart=!posterFirst&&!preview&&!quiet&&primaryVideo?.playback_source&&!contextualImage;
    const prioritizeIncoming=!preview&&!quiet&&!inCollection&&content.requires_login===true&&isIncomingNativeNote(resolvedOptions,id,version);
    if(!this.isCurrentReaderLoad(sequence,accountAtRead)||namedView&&namedView!==this.namedViewOpen)return;
    this.readerRenderedAccount=accountAtRead;
+   if(gallery){
+    this.galleryRequests=new Set<string>();
+    if(!quiet)this.galleryLoaded=new Set<string>();
+   }
    const recordNamedView=()=>{
     if(namedView&&namedView===this.namedViewOpen&&namedView.renderedSequence===sequence&&this.isCurrentReaderLoad(sequence,accountAtRead)){
      tracking.recordRequiredView?.(this,namedView.options,namedView.generation);
@@ -428,14 +491,18 @@ Page({
    };
    if(team)Object.assign(presentationView,{teamVideoProgress:{}});
    this.setNoteNavigationTone(presentationView.kind==='video');
-   this.setData({noteNav:noteNavigation(window),commentAvatar:noteViewerAvatar(),content,media,articleBlocks,presentationView,isDocument,teamReader:!!team,documentTitle,documentTotalPages,documentPages,documentHasMore:isDocument&&documentPages.length<documentTotalPages,documentLoadingPage:false,documentPageError:'',mediaErrors,videoSharePreparing,videoShareUnavailable:false,workbenchPreview,loading:false,contentReady:true},()=>{
+   this.setData({noteNav:noteNavigation(window),commentAvatar:noteViewerAvatar(),content,media,articleBlocks,presentationView,isDocument,teamReader:!!team,documentTitle,documentTotalPages,documentPages,documentHasMore:isDocument&&documentPages.length<documentTotalPages,documentLoadingPage:false,documentPageError:'',mediaErrors,videoSharePreparing,videoShareUnavailable:false,workbenchPreview,loading:false,error:'',contentReady:true},()=>{
     if(!this.isCurrentReaderLoad(sequence,accountAtRead))return;
+    if(isDocument&&restoreTop)wx.pageScrollTo?.({scrollTop:restoreTop,duration:0});
     if(prioritizeIncoming&&firstGalleryImage)this.beginReaderStartup(sequence,accountAtRead,'image',firstGalleryImage.media_id);
+    else if(prioritizeIncoming&&preparedVideoPoster&&primaryVideo)
+     this.beginReaderStartup(sequence,accountAtRead,'image',primaryVideo.media_id);
     else if(prioritizeIncoming&&autoStart&&primaryVideo)this.beginReaderStartup(sequence,accountAtRead,'video',primaryVideo.media_id);
     if(firstGalleryImage&&protectedGalleryImage(firstGalleryImage))void this.loadProtectedGalleryImage(firstGalleryImage,sequence);
+    if(preparedVideoPoster&&primaryVideo)void this.loadDirectReaderPoster(primaryVideo,sequence,accountAtRead,frameKey);
     if(autoStart&&primaryVideo)void this.loadReaderVideo(primaryVideo);
     if(deferMedia)void this.hydrateReaderImages(sourceMedia,resolveCover,resolveAsset,sequence,accountAtRead,inCollection,!!frameKey,teamArticle);
-    if(gallery||deferMedia){
+    if(gallery||deferMedia||isDocument){
      const applyConfiguration=(configuration: ReaderTrackingConfiguration)=>{
       if(this.isCurrentReaderLoad(sequence,accountAtRead))this.applyReaderConfiguration(configuration,sequence);
      };
@@ -446,11 +513,11 @@ Page({
     if(namedView){
      if(namedView!==this.namedViewOpen||accountAtLoad!==String(wx.getStorageSync?.('token')||''))return;
      namedView.renderedSequence=sequence;
-     if(!gallery&&!deferMedia)recordNamedView();
+     if(!gallery&&!deferMedia&&!isDocument)recordNamedView();
     }
     this.observePlayers();
     this.afterReaderStartup(sequence,()=>{
-     if(frameKey&&primaryVideo)void this.prepareVideoShareFrame(frameKey,primaryVideo,sequence,inCollection,false);
+     if(frameKey&&primaryVideo&&!posterFirst)void this.prepareVideoShareFrame(frameKey,primaryVideo,sequence,inCollection,retryCover);
      else if(firstGalleryImage){if(!firstGalleryImage.reader_url&&!protectedGalleryImage(firstGalleryImage))this.startGalleryShare();}
      else if(!deferMedia&&(typeof wx.downloadFile==='function'||typeof wx.createOffscreenCanvas==='function'))void this.prepareNoteShareImages(content,presentationView.media,sequence,inCollection);
      void this.refreshPosterAvailability(content,sequence,posterCapabilitySequence);
@@ -502,6 +569,11 @@ Page({
    this.invalidateNoteInteractions?.();
    this.setData({...noteActions.data,...noteInteractions.data,sourceOpen:false,webLinkBusy:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false});
    clearReaderMediaAccess(this,error);
+  }else if(this.data.contentReady&&this.data.videoSharePreparing&&this.readerRenderedAccount===account){
+   // A public note may stay visible, but its pending cover belongs to the old account.
+   this.noteShareImages=null;
+   this.videoShareFrame=null;
+   this.setData({videoSharePreparing:false,videoShareUnavailable:true,error});
   }else if(this.data.loading&&!this.data.contentReady)this.setData({loading:false,error});
   return false;
  },
@@ -535,7 +607,7 @@ Page({
   else task();
  },
  async hydrateReaderImages(sourceMedia: ReaderMediaAsset[],resolveCover: ()=>Promise<ReaderContent['cover']>,resolveAsset: (asset: ReaderMediaAsset)=>Promise<ReaderMediaAsset>,sequence: number,account: string,inCollection: boolean,videoFrame: boolean,teamArticle=false){
-  const current=()=>sequence===this.loadSequence&&this.pageVisible!==false&&this.data.contentReady&&account===String(wx.getStorageSync?.('token')||'');
+  const current=()=>this.data.contentReady&&this.isCurrentReaderLoad(sequence,account);
   const fail=(error: unknown)=>{
    if(!current())return;
    if(this.teamEntry)void this.handleGalleryMediaError(error,current);
@@ -544,9 +616,17 @@ Page({
   };
   const redraw=()=>{if(current())this.rebuildPresentation(0);};
   const images=sourceMedia.filter(asset=>asset.kind==='image');
-  const firstTeamImage=teamArticle?this.renderedMedia().find((asset: ReaderRenderedMedia)=>asset.kind==='image')?.media_id:this.data.content?.reader_preview_media_id;
-  const firstTeamIndex=firstTeamImage?images.findIndex(asset=>asset.media_id===firstTeamImage):-1;
-  if(firstTeamIndex>0)images.unshift(...images.splice(firstTeamIndex,1));
+  const article=this.data.presentationView?.kind==='article';
+  const plainBlocks=article&&!this.data.articleBlocks.some((block: {kind:string;inlineLayout?:boolean})=>block.kind==='layout'||block.inlineLayout);
+  // Imported asset order is not necessarily the order in which the reader sees the photos.
+  if(article){
+   const order=new Map<string,number>();
+   for(const asset of this.renderedMedia())if(asset.kind==='image'&&!order.has(asset.media_id))order.set(asset.media_id,order.size);
+   images.sort((a,b)=>(order.get(a.media_id)??order.size)-(order.get(b.media_id)??order.size));
+  }
+  const lightID=!teamArticle&&this.data.content?.reader_preview_media_id;
+  const lightIndex=lightID?images.findIndex(asset=>asset.media_id===lightID):-1;
+  if(lightIndex>0)images.unshift(...images.splice(lightIndex,1));
   const firstImage=images[0]?.media_id;
   let firstImageSettled=!firstImage,coverSettled=false,shareStarted=false;
   const share=()=>{
@@ -557,7 +637,10 @@ Page({
   };
   const cover=resolveCover().then(cover=>{
    coverSettled=true;
-   if(cover&&current())this.setData({content:{...this.data.content,cover}},redraw);
+   if(cover&&current()){
+    if(article)this.setData({'content.cover':cover,'presentationView.poster':cover.url||'','presentationView.nativePoster':cover.url?.startsWith('https://')?cover.url:''});
+    else this.setData({content:{...this.data.content,cover}},redraw);
+   }
    share();
   },fail);
   const next=async (limit=images.length)=>{
@@ -567,11 +650,14 @@ Page({
     try{
      const ready=await resolveAsset(asset);
      if(!current())return;
-     const media=this.data.media.map((item: ReaderMediaAsset)=>item.media_id===ready.media_id?ready:item);
-     const mediaErrors={...this.data.mediaErrors};
-     const visible=this.renderedMedia().find((item: ReaderRenderedMedia)=>item.media_id===ready.media_id);
-     if(visible&&ready.preview_error)mediaErrors[visible.errorKey]=ready.preview_error;
-     this.setData({media,mediaErrors},redraw);
+     if(plainBlocks&&ready.url&&!ready.preview_error)this.patchArticleImage(ready);
+     else{
+      const media=this.data.media.map((item: ReaderMediaAsset)=>item.media_id===ready.media_id?ready:item);
+      const mediaErrors={...this.data.mediaErrors};
+      const visible=this.renderedMedia().find((item: ReaderRenderedMedia)=>item.media_id===ready.media_id);
+      if(visible&&ready.preview_error)mediaErrors[visible.errorKey]=ready.preview_error;
+      this.setData({media,mediaErrors},redraw);
+     }
      if(ready.media_id===firstImage){firstImageSettled=true;share();}
     }catch(error){fail(error);}
    }
@@ -598,21 +684,46 @@ Page({
    await Promise.all([cover,next(),next()]);
   }
  },
+ patchArticleImage(ready: ReaderMediaAsset){
+  // Simple article blocks already carry their own display size, caption and
+  // interaction keys. A layout background instead needs a full layout render.
+  const patch: Record<string,unknown>={};
+  const update=(items: ReaderMediaAsset[],path: string)=>{
+   items.forEach((item,i)=>{
+    if(item.kind!=='image'||item.media_id!==ready.media_id)return;
+    const target=path+'['+i+']';
+    if(path==='media'){patch[target]=ready;return;}
+    for(const field of ['url','original_url','local_path','contextual_image','signed_gallery_image','reader_light_preview','deferred_image'] as const){
+     if(ready[field]!==undefined&&ready[field]!==item[field])patch[target+'.'+field]=ready[field];
+    }
+   });
+  };
+  update(this.data.media,'media');
+  update(this.renderedMedia(),'presentationView.media');
+  update(this.data.articleBlocks,'presentationView.blocks');
+  update(this.data.articleBlocks,'articleBlocks');
+  this.setData(patch);
+ },
+ handleDocumentAccessFailure(error: unknown){
+  const login=readerRequiresLogin(error)||readerMediaRequiresLogin(error);
+  if(!login&&!clearsVerifiedContent(error))return false;
+  this.noteShareImages=null;
+  if(login&&!this.managementPreview)gateReaderContent(this,readerGateKey(this.options));
+  else clearReaderMediaAccess(this);
+  return true;
+ },
  async loadNextDocumentPage(){
-  if(!this.data.isDocument||!this.data.contentReady||this.data.documentLoadingPage||!this.data.documentHasMore)return;
-  const sequence=this.loadSequence,id=String(this.options.content_id||''),version=Number(this.options.content_version),page=this.data.documentPages.length+1;
+  if(this.pageVisible===false||!this.data.isDocument||!this.data.contentReady||this.data.documentLoadingPage||!this.data.documentHasMore)return;
+  const sequence=this.loadSequence,account=this.readerRenderedAccount,id=String(this.options.content_id||''),version=Number(this.options.content_version),page=this.data.documentPages.length+1;
   this.setData({documentLoadingPage:true,documentPageError:''});
   try{
    const localPath=await trackingApi.downloadDocumentPreviewPage(id,version,page);
-   if(sequence!==this.loadSequence||!this.data.isDocument)return;
+   if(!this.isCurrentReaderLoad(sequence,account)||!this.data.isDocument)return;
    const index=this.data.documentPages.length;
    this.setData({['documentPages['+index+']']:{page,local_path:localPath,error:''},documentHasMore:index+1<this.data.documentTotalPages,documentLoadingPage:false});
   }catch(error){
-   if(sequence!==this.loadSequence||!this.data.isDocument)return;
-   if(clearsVerifiedContent(error)){
-    this.setData({loading:false,content:null,contentReady:false,presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',error:'内容暂不可访问，可能已撤回或无权限。请重试。'});
-    return;
-   }
+   if(!this.isCurrentReaderLoad(sequence,account)||!this.data.isDocument)return;
+   if(this.handleDocumentAccessFailure(error))return;
    this.setData({documentLoadingPage:false,documentPageError:readerErrorMessage(error,'下一页加载失败，请重试。')});
   }
  },
@@ -622,6 +733,32 @@ Page({
   const urls=this.data.documentPages.map((item: ReaderDocumentPage)=>item.local_path);
   const current=Number.isSafeInteger(page)&&urls[page-1];
   if(current)wx.previewImage({current,urls,showmenu:false});
+ },
+ documentImageLoaded(event: WechatMiniprogram.ImageLoad){
+  const index=Number(event.currentTarget.dataset.page)-1;
+  const page=this.data.documentPages[index];
+  if(!page||page.width||page.local_path!==event.currentTarget.dataset.src||!this.isCurrentReaderLoad(this.loadSequence,this.readerRenderedAccount))return;
+  this.setData({['documentPages['+index+'].width']:event.detail.width,['documentPages['+index+'].height']:event.detail.height});
+ },
+ documentImageError(event: Pick<ReaderEvent,'currentTarget'>){
+  const index=Number(event.currentTarget.dataset.page)-1;
+  if(this.pageVisible&&this.data.documentPages[index]?.local_path===event.currentTarget.dataset.src){
+   this.setData({['documentPages['+index+'].error']:'图片加载失败'});
+  }
+ },
+ async retryDocumentImage(event: Pick<ReaderEvent,'currentTarget'>){
+  const index=Number(event.currentTarget.dataset.page)-1;
+  const sequence=this.loadSequence,account=this.readerRenderedAccount;
+  if(!this.data.documentPages[index]?.error||this.data.documentLoadingPage||!this.isCurrentReaderLoad(sequence,account))return;
+  this.setData({documentLoadingPage:true});
+  try{
+   const path=await trackingApi.downloadDocumentPreviewPage(this.options.content_id,Number(this.options.content_version),index+1);
+   if(this.isCurrentReaderLoad(sequence,account))this.setData({['documentPages['+index+']']:{...this.data.documentPages[index],local_path:path,error:''}});
+  }catch(error){
+   if(!this.isCurrentReaderLoad(sequence,account))return;
+   if(this.handleDocumentAccessFailure(error))return;
+   wx.showToast({title:'该页加载失败，请重试',icon:'none'});
+  }finally{if(this.isCurrentReaderLoad(sequence,account))this.setData({documentLoadingPage:false});}
  },
  retryDocumentPage(){return this.loadNextDocumentPage();},
  onReachBottom(){if(this.data.isDocument)return this.loadNextDocumentPage();},
@@ -683,30 +820,70 @@ Page({
    void this.prepareNoteShareImages(pending.content,this.renderedMedia(),pending.sequence,pending.inCollection);
   }
  },
- rebuildPresentation(galleryIndex: number | undefined){if(!this.data.content||this.data.isDocument)return;const window=wx.getWindowInfo?wx.getWindowInfo():wx.getSystemInfoSync();const presentationView=buildContentPresentation(this.data.content,this.data.media,window,presentationOptions(window,galleryIndex,this.data.presentationView&&this.data.presentationView.descriptionExpanded));if(this.teamEntry)presentationView.teamVideoProgress=this.data.presentationView?.teamVideoProgress;
-  this.setData({presentationView,articleBlocks:presentationView.blocks});},
+ readerPresentationPatch(media: ReaderMediaAsset[],galleryIndex: number | undefined){
+  const window=wx.getWindowInfo?wx.getWindowInfo():wx.getSystemInfoSync();
+  const presentationView=buildContentPresentation(this.data.content,media,window,presentationOptions(window,galleryIndex,this.data.presentationView?.descriptionExpanded));
+  if(this.teamEntry)presentationView.teamVideoProgress=this.data.presentationView?.teamVideoProgress;
+  return {presentationView,articleBlocks:presentationView.blocks};
+ },
+ rebuildPresentation(galleryIndex: number | undefined){
+  if(!this.data.content||this.data.isDocument)return;
+  this.setData(this.readerPresentationPatch(this.data.media,galleryIndex));
+ },
  toggleContentDescription(){if(!this.data.presentationView||this.data.presentationView.kind!=='video')return;this.setData({'presentationView.descriptionExpanded':!this.data.presentationView.descriptionExpanded});},
+ galleryImagePatch(id: string,url: string){
+  // 正文可能重复引用同一素材，视图顺序也可能与源列表不同。
+  const patch: Record<string,string>={};
+  const update=(item: ReaderMediaAsset,path: string)=>{
+   if(item.media_id!==id)return;
+   if(item.url!==url)patch[path+'.url']=url;
+   if(item.reader_url!==url)patch[path+'.reader_url']=url;
+  };
+  this.data.media.forEach((item: ReaderMediaAsset,i: number)=>update(item,'media['+i+']'));
+  this.renderedMedia().forEach((item: ReaderRenderedMedia,i: number)=>update(item,'presentationView.media['+i+']'));
+  return patch;
+ },
+ prepareGalleryNeighbors(index: number){
+  const view=this.data.presentationView,sequence=this.loadSequence;
+  if(this.pageVisible===false||this.sharedGallerySession||!this.data.contentReady||!wx.getNetworkType||
+    this.managementPreview||this.data.workbenchPreview||this.data.content?.requires_login||view?.kind!=='gallery')return;
+  const patch: Record<string,string>={};
+  for(const i of [index-1,index+1]){
+   const photo=view.media[i];
+   // 仅允许服务端明确区分了预览的公开图。未知外链可能就是原图。
+   if(!photo||photo.reader_url||protectedGalleryImage(photo)||!photo.original_url||!photo.url||
+     photo.original_url===photo.url||galleryPreviewURL(photo.original_url)!==photo.url)continue;
+   Object.assign(patch,this.galleryImagePatch(photo.media_id,photo.url));
+  }
+  if(!Object.keys(patch).length)return;
+  wx.getNetworkType({success:(network)=>{
+   if(network.networkType!=='wifi'||(network as {weakNet?:boolean}).weakNet||this.sharedGallerySession||
+     !this.data.contentReady||this.data.presentationView!==view||view.galleryIndex!==index||
+     !this.isCurrentReaderLoad(sequence,this.readerRenderedAccount))return;
+   this.setData(patch);
+  }});
+ },
  onContentGalleryChange(event: ReaderEvent){
-  const index=Math.max(0,Number(event.detail&&event.detail.current)||0);
   const view=this.data.presentationView;
-  if(!view||index===view.galleryIndex)return;
-  const sequence=this.loadSequence;
-  const selected=view.media?.[index];
-  if(selected&&this.readerStartup?.kind==='image'){
+  const patch=galleryChangePatch(view,event.detail);
+  if(!patch||this.pageVisible===false||!this.data.contentReady)return;
+  const index=Number(event.detail.current),sequence=this.loadSequence;
+  const selected=view.media[index];
+  if(this.readerStartup?.kind==='image'){
    this.readerStartup.mediaID=selected.media_id;
    if(this.galleryLoaded?.has(selected.media_id))this.finishReaderStartup('image',selected.media_id);
   }
-  const media=this.data.media.map((item: ReaderMediaAsset)=>selected&&item.media_id===selected.media_id&&item.kind==='image'&&!item.reader_url?{...item,reader_url:item.url}:item);
-  this.setData({media},()=>{
-   if(sequence!==this.loadSequence)return;
-   this.rebuildPresentation(index);
-   if(selected&&protectedGalleryImage(selected)&&!selected.reader_url)void this.loadProtectedGalleryImage(selected,sequence);
-   if(eventTracks(event))this.recordGalleryView();
-  });
+  if(!selected.reader_url&&selected.url)Object.assign(patch,this.galleryImagePatch(selected.media_id,selected.url));
+  this.setData(patch);
+  if(protectedGalleryImage(selected)&&!selected.reader_url)void this.loadProtectedGalleryImage(selected,sequence);
+  if(eventTracks(event))this.recordGalleryView();
+  if(this.galleryLoaded?.has(selected.media_id))this.prepareGalleryNeighbors(index);
  },
  async loadProtectedGalleryImage(selected: ReaderRenderedMedia,sequence: number){
-  const account=String(wx.getStorageSync?.('token')||'');
-  const current=()=>sequence===this.loadSequence&&this.pageVisible!==false&&this.data.contentReady&&account===String(wx.getStorageSync?.('token')||'');
+  const account=this.readerRenderedAccount,requests=this.galleryRequests;
+  const current=()=>this.data.contentReady&&this.isCurrentReaderLoad(sequence,account);
+  if(!current()||requests.has(selected.media_id))return;
+  requests.add(selected.media_id);
   try{
    let url='';
    if(this.teamEntry)url=await this.downloadTeamReaderFile(selected.media_id,'preview');
@@ -718,24 +895,32 @@ Page({
     url=selected.contextual_image?await resolveReaderMediaURL(display,true):display;
    }
    if(!current())return;
-   const media=this.data.media.map((item: ReaderMediaAsset)=>item.media_id===selected.media_id?{...item,url,reader_url:url}:item);
-   this.setData({media},()=>{if(current())this.rebuildPresentation(this.data.presentationView.galleryIndex);});
+   if(!url)throw new Error('图片加载失败');
+   this.setData(this.galleryImagePatch(selected.media_id,url));
   }catch(error){
    if(!current())return;
    if(await this.handleGalleryMediaError(error,current)||!current())return;
    this.setData({['mediaErrors.'+selected.errorKey]:'图片加载失败，请重试。'});
-   this.finishReaderStartup('image',selected.media_id);
-   this.startGalleryShare();
+   if(this.renderedMedia()[this.data.presentationView.galleryIndex]?.media_id===selected.media_id){
+    this.finishReaderStartup('image',selected.media_id);
+    this.startGalleryShare();
+   }
+  }finally{
+   requests.delete(selected.media_id);
   }
  },
  onContentVideoMetadata(event: ReaderEvent){
-  if(event.type==='load'&&this.data.presentationView?.kind==='gallery'&&eventTracks(event)){
-   this.galleryLoaded?.add(String(event.currentTarget.dataset.mediaId||''));
-   this.recordGalleryView();
-  }
   if(event.type==='load'&&this.data.presentationView?.kind==='gallery'){
-   this.finishReaderStartup('image',String(event.currentTarget.dataset.mediaId||''));
+   const id=String(event.currentTarget.dataset.mediaId||''),view=this.data.presentationView;
+   if(!id||this.pageVisible===false||!this.data.contentReady)return;
+   this.galleryLoaded?.add(id);
+   // 相邻图只登记加载状态。切到该图时再记录阅读，不递归预取。
+   if(view.media[view.galleryIndex]?.media_id!==id)return;
+   if(eventTracks(event))this.recordGalleryView();
+   this.finishReaderStartup('image',id);
    if(this.pendingGalleryShare)this.startGalleryShare();
+   this.prepareGalleryNeighbors(view.galleryIndex);
+   return;
   }
   const width=Number(event.detail&&event.detail.width),height=Number(event.detail&&event.detail.height),id=event.currentTarget.dataset.mediaId;if(!(width>0&&height>0&&id))return;let changed=false;const media=this.data.media.map((item: { media_id: string; width?: number; height?: number })=>{if(item.media_id!==id||item.width===width&&item.height===height)return item;changed=true;return {...item,width,height};});if(!changed)return;this.setData({media},()=>this.rebuildPresentation(this.data.presentationView&&this.data.presentationView.galleryIndex));},
  onResize(){this.setData({noteNav:noteNavigation(wx.getWindowInfo?wx.getWindowInfo():wx.getSystemInfoSync())});this.rebuildPresentation(this.data.presentationView&&this.data.presentationView.galleryIndex);},
@@ -803,8 +988,11 @@ Page({
   if(media?.playback_source&&!media.url)return this.loadReaderVideo(media);
   this.startReaderPlayer(String(domId),String(playerKey));
  },
- startReaderPlayer(domId: string,playerKey: string){
-  this.setData({videoStarted:{...this.data.videoStarted,[String(playerKey)]:true}},()=>{
+ startReaderPlayer(domId: string,playerKey: string,ready: Record<string,unknown>={}){
+  const sequence=this.loadSequence;
+  this.setData({...ready,videoStarted:{...this.data.videoStarted,[String(playerKey)]:true}},()=>{
+   if(sequence!==this.loadSequence||this.pageVisible===false)return;
+   if(this.data.content?.requires_login===true&&!this.isCurrentReaderLoad(sequence,this.readerRenderedAccount))return;
    const player=this.selectComponent?.('#'+domId) as ReaderVideoPlayer | null;
    player?.play();
   });
@@ -852,6 +1040,23 @@ Page({
   return pending;
  },
  async readerVideoURL(video: ReaderRenderedMedia): Promise<string>{
+  // Older servers do not advertise scoped playback. A denial from a capable
+  // server must never fall through to a raw file or a standalone note ticket.
+  if(this.data.content?.collection_video_playback===true&&this.data.content?.requires_login===true){
+   const entry=readerContentEntry(this.options,!!this.managementPreview);
+   let playback;
+   if(entry.team){
+    const {root,folder,id,version}=entry.team;
+    playback=await require('../../utils/project-collections-api').getTeamCollectionVideoPlayback(root,folder,id,version,video.media_id);
+   }else if(entry.inCollection){
+    const path=entry.readPath.slice(0,-'/content'.length)+'/media/'+encodeURIComponent(video.media_id)+'/playback';
+    playback=await trackingApi.request(path,'POST',{},undefined,true);
+   }else throw new Error('合集入口不完整');
+   const url=String(playback?.url||'');
+   const ticket=url.startsWith('/')?String(trackingApi.ORIGIN||'')+url:url;
+   if(!signedReaderVariant(ticket,'video'))throw new Error('视频凭证无效');
+   return ticket;
+  }
   if(this.teamEntry)return this.downloadTeamReaderFile(video.media_id,'original',video.playerKey||video.media_id);
   if(this.managementPreview||this.data.workbenchPreview)return (await workbenchApi.workbenchVideoPlayback(video.media_id)).url;
   const source=video.playback_source||'';
@@ -865,11 +1070,47 @@ Page({
   }
   return resolveReaderMediaURL(source);
  },
+ releaseDirectReaderPoster(){forgetDirectReaderPoster(this.directVideoPoster?.path);this.directVideoPoster=null;},
+ directReaderPosterPath(video: ReaderRenderedMedia,sequence: number,account: string){
+  const value=this.directVideoPoster;
+  return value&&value.sequence===sequence&&value.account===account&&value.mediaID===video.media_id?value.path:'';
+ },
+ async loadDirectReaderPoster(video: ReaderRenderedMedia,sequence: number,account: string,frameKey=''){
+  const current=()=>this.isCurrentReaderLoad(sequence,account)&&this.data.contentReady&&this.data.content?.reader_poster_prebuilt===true&&this.data.content?.reader_poster_video_id===video.media_id;
+  if(!current())return;
+  try{
+   const ticket=await trackingApi.signedMediaURL(video.media_id);
+   if(!current())return;
+   // Download only the authorized derivative; card crops reuse its ephemeral path.
+   const {path:poster,confirmedEmpty}=await downloadDirectReaderPoster(signedReaderVariant(ticket||'','video'));
+   if(!current()){forgetDirectReaderPoster(poster);return;}
+   this.setData({videoSharePreparing:false,videoShareUnavailable:!poster&&!confirmedEmpty});
+   if(poster){
+    this.releaseDirectReaderPoster();this.directVideoPoster={path:poster,sequence,account,mediaID:video.media_id};
+    const media=this.data.media.map((item: ReaderMediaAsset)=>item.media_id===video.media_id?{...item,reader_poster:poster}:item);
+    this.setData({media},()=>{
+     if(!current())return;
+     this.rebuildPresentation(0);
+     this.finishReaderStartup('image',video.media_id);
+     const share=()=>{if(current()&&frameKey)void this.prepareVideoShareFrame(frameKey,video,sequence,false,false);};
+     if(wx.nextTick)wx.nextTick(share);else share();
+    });
+    return;
+   }
+  }catch(error){
+   if(!current())return;
+   if(readerMediaRequiresLogin(error)){this.cancelReaderStartup();gateReaderContent(this,readerGateKey(this.options));return;}
+   if(clearsVerifiedContent(error)){this.cancelReaderStartup();clearReaderMediaAccess(this);return;}
+   this.setData({videoSharePreparing:false,videoShareUnavailable:true});
+  }
+  if(current())this.finishReaderStartup('image',video.media_id);
+ },
  async loadReaderVideo(video: ReaderRenderedMedia){
   const key=video.playerKey||video.media_id;
   if(this.data.videoLoading[key]||!this.data.contentReady||this.pageVisible===false)return;
   const sequence=this.loadSequence,account=String(wx.getStorageSync?.('token')||'');
-  const current=()=>sequence===this.loadSequence&&this.pageVisible!==false&&this.data.contentReady&&account===String(wx.getStorageSync?.('token')||'');
+  if(this.data.content?.requires_login===true&&!this.isCurrentReaderLoad(sequence,this.readerRenderedAccount))return;
+  const current=()=>this.data.contentReady&&this.isCurrentReaderLoad(sequence,account);
   this.setData({videoLoading:{...this.data.videoLoading,[key]:true},mediaErrors:{...this.data.mediaErrors,[video.errorKey]:''}});
   try{
    const url=await this.readerVideoURL(video);
@@ -879,12 +1120,11 @@ Page({
    // This is distinct from preparing an image for a new forward/share.
    const readerPoster=!this.teamEntry&&!this.managementPreview&&!this.data.workbenchPreview&&
     this.data.content?.requires_login===true&&this.data.content?.reader_poster_video_id===video.media_id?signedReaderVariant(url,'video'):'';
-   const media=this.data.media.map((item: ReaderMediaAsset)=>item.media_id===video.media_id?{...item,url,reader_poster:readerPoster,local_path:/^https:\/\//.test(url)?undefined:url}:item);
-   this.setData({media},()=>{
-    if(!current())return;
-    this.rebuildPresentation(0);
-    this.startReaderPlayer(video.domId,key);
-   });
+   const media=this.data.media.map((item: ReaderMediaAsset)=>item.media_id===video.media_id?{...item,url,reader_poster:item.reader_poster||(item.playback_source==='tap-to-play'?'':readerPoster),local_path:/^https:\/\//.test(url)?undefined:url}:item);
+   // Commit the new URL, visible player and autoplay state together. A separate
+   // render callback here would add a full bridge round trip before playback.
+   this.startReaderPlayer(video.domId,key,{media,...this.readerPresentationPatch(media,0),
+    videoLoading:{...this.data.videoLoading,[key]:false}});
   }catch(error){
    if(!current())return;
    if(this.teamEntry&&await this.handleGalleryMediaError(error,current))return;
@@ -894,7 +1134,7 @@ Page({
    this.setData({mediaErrors:{...this.data.mediaErrors,[video.errorKey]:'视频加载失败，请重试。'}});
    this.finishReaderStartup('video',video.media_id);
   }finally{
-   if(current())this.setData({videoLoading:{...this.data.videoLoading,[key]:false}});
+   if(current()&&this.data.videoLoading[key])this.setData({videoLoading:{...this.data.videoLoading,[key]:false}});
   }
  },
  mainVideo(): ReaderRenderedMedia | undefined {
@@ -938,7 +1178,9 @@ Page({
   const primary=this.mainVideo();
   if(primary&&primary.playerKey===key){
    if(data.source&&primary.url!==data.source)return;
-   if(event.type==='play'&&this.pageVisible===false)this.pauseRenderedVideo(primary);
+   if(event.type==='play'&&this.pageVisible===false){this.pauseRenderedVideo(primary);return;}
+   if(event.type==='play')this.playingVideoSource=primary.url;
+   else if(event.type==='pause'||event.type==='error'||event.type==='ended')this.playingVideoSource='';
   }
   if(event.type==='play'&&key&&!this.data.videoStarted[key])this.setData({videoStarted:{...this.data.videoStarted,[key]:true}});
   if(event.type==='error'){
@@ -951,7 +1193,7 @@ Page({
     require('../../utils/project-collections-api').removeTempFile(failed.local_path);
    }
    const media=this.data.media.map((item: ReaderMediaAsset)=>item.playback_source&&item.media_id===mediaID?{...item,url:'',local_path:undefined}:item);
-   this.setData({media,videoStarted,['mediaErrors.'+data.errorKey]:'视频源不可播放，请稍后重试。'},()=>this.rebuildPresentation(0));
+   this.setData({media,videoStarted,videoFrameReady:false,['mediaErrors.'+data.errorKey]:'视频源不可播放，请稍后重试。'},()=>this.rebuildPresentation(0));
    if(mediaID)this.finishReaderStartup('video',String(mediaID));
   }
   if(!eventTracks(event))return;
@@ -967,9 +1209,15 @@ Page({
  },
  videoProgress(event: ReaderEvent){
   const {playerKey,mediaId,source}=event.currentTarget.dataset,key=String(playerKey||mediaId||'');
-  const primary=this.readerStartup?.kind==='video'?this.mainVideo():undefined;
-  if(primary?.playerKey===key&&primary.url&&(!source||source===primary.url)&&Number(event.detail.currentTime)>0){
-   this.finishReaderStartup('video',primary.media_id);
+  const primary=this.mainVideo();
+  if(primary?.playerKey===key){
+   if(!primary.url||this.pageVisible===false||source&&source!==primary.url)return;
+   if(Number(event.detail.currentTime)>0){
+    // Native play and metadata can precede decoding. Keep the existing poster
+    // until this same player has started making progress, even when untracked.
+    if(!this.data.videoFrameReady&&this.playingVideoSource===primary.url)this.setData({videoFrameReady:true});
+    this.finishReaderStartup('video',primary.media_id);
+   }
   }
   if(!eventTracks(event))return;
   const p=this.players?.[key];if(p)p.progress(event.detail.currentTime,event.detail.duration);
@@ -1216,7 +1464,9 @@ Page({
   }catch(error){if(current())wx.showToast({title:readerErrorMessage(error,'分享链接暂不可用'),icon:'none'});}
   finally{if(currentContent())this.setData({webLinkBusy:false});}
  },
- onPageScroll(event: WechatMiniprogram.Page.IPageScrollOption){if(this.teamEntry&&event.scrollTop>8)this.resumeTeamArticle?.();if(this.managementPreview||this.data?.workbenchPreview)return;const now=Date.now();if(now-(this.lastScroll||0)<2000)return;this.lastScroll=now;
+ onPageScroll(event: WechatMiniprogram.Page.IPageScrollOption){
+  if(this.pageVisible&&this.data.isDocument)this.documentScrollTop=Math.max(0,event.scrollTop);
+  if(this.teamEntry&&event.scrollTop>8)this.resumeTeamArticle?.();if(this.managementPreview||this.data?.workbenchPreview)return;const now=Date.now();if(now-(this.lastScroll||0)<2000)return;this.lastScroll=now;
   wx.createSelectorQuery().in(this).select('.reader').boundingClientRect(rect=>{if(!rect)return;const window=wx.getWindowInfo?wx.getWindowInfo():wx.getSystemInfoSync();tracking.emit(this,'scroll_depth',{scroll_depth:Math.min(100,Math.max(0,100*(event.scrollTop+window.windowHeight)/Math.max(1,rect.height)))});}).exec();
  },
  goBack(){wx.navigateBack({delta:1,fail:()=>wx.switchTab({url:'/pages/index/index'})});},
@@ -1303,25 +1553,32 @@ Page({
   return JSON.stringify([options.content_id,options.content_version,options.collection_id,options.collection_version,options.item_position,video.media_id,wx.getStorageSync('token')||'']);
  },
  retryVideoShareCover(){
-  if(!this.data.videoShareUnavailable||!this.data.contentReady||this.managementPreview)return;
+  if(!this.data.videoShareUnavailable||!this.data.contentReady||this.managementPreview||this.pageVisible===false)return;
   const video=this.data.presentationView?.media[0];
   if(!video)return;
   this.setData({videoSharePreparing:true,videoShareUnavailable:false});
+  if(this.data.error||this.readerRenderedAccount!==String(wx.getStorageSync('token')||''))return this.loadContent('retry-video-cover');
   this.pausePlayers();
-  return this.prepareVideoShareFrame(this.videoShareFrameKey(video),video,this.loadSequence,this.options.collection_id!==undefined,true);
+  const frameKey=this.videoShareFrameKey(video);
+  if(video.playback_source==='tap-to-play'&&this.data.content?.reader_poster_prebuilt===true)
+   return this.loadDirectReaderPoster(video,this.loadSequence,String(wx.getStorageSync('token')||''),frameKey);
+  return this.prepareVideoShareFrame(frameKey,video,this.loadSequence,this.options.collection_id!==undefined,true);
  },
  async prepareVideoShareFrame(frameKey: string, video: ReaderRenderedMedia, sequence: number, inCollection: boolean, allowLocal=false){
-  const account=wx.getStorageSync('token');
-  const current=()=>sequence===this.loadSequence&&this.pageVisible!==false&&this.data.contentReady&&!this.managementPreview&&account===wx.getStorageSync('token');
+  const account=String(wx.getStorageSync('token')||'');
+  const current=()=>this.data.contentReady&&!this.managementPreview&&this.isCurrentReaderLoad(sequence,account);
   if(!current())return;
   const cached=this.videoShareFrame?.key===frameKey?this.videoShareFrame:null;
   const id=String(this.options.content_id||''),version=Number(this.options.content_version);
-  const serverFrame=cached||inCollection||!trackingApi.ORIGIN?'':await downloadNoteShareCover(id,version,false,true,current);
+  const posterFirst=video.playback_source==='tap-to-play';
+  const serverFrame=cached||posterFirst||inCollection||!trackingApi.ORIGIN?'':await downloadNoteShareCover(id,version,false,true,current);
   if(!current())return;
   const shareImages=require('../../utils/shareImage');
   let chat=cached?.chat||serverFrame;
   let localFrame='';
-  if(!chat&&allowLocal&&typeof wx.createVideoDecoder==='function'&&typeof wx.createOffscreenCanvas==='function'){
+  // WeChat crops this authorized temp thumbnail without a persistent second copy.
+  if(!chat&&posterFirst)chat=this.directReaderPosterPath(video,sequence,String(account||''));
+  if(!chat&&allowLocal&&!posterFirst&&typeof wx.createVideoDecoder==='function'&&typeof wx.createOffscreenCanvas==='function'){
    try{
     const url=video.url||(video.playback_source?await this.readerVideoURL(video):'');
     if(!current())return;
@@ -1334,7 +1591,7 @@ Page({
   if(!current())return;
   chat=chat||localFrame;
   if(!chat){
-   this.setData({videoSharePreparing:false,videoShareUnavailable:true});
+   this.setData({videoSharePreparing:false,videoShareUnavailable:!posterFirst});
    return;
   }
   const frame=this.videoShareFrame={key:frameKey,chat,timeline:cached?.timeline||chat};
@@ -1426,11 +1683,18 @@ Page({
   const title='团队笔记',imageUrl=timeline?'/assets/team-share/note-timeline.jpg':'/assets/team-share/note-chat.jpg';
   return timeline?{title,query,imageUrl}:{title,path:query?'/'+ROUTE+'?'+query:'/pages/index/index',imageUrl};
  },
+ directVideoShareAuthorized(){
+  if(this.mainVideo()?.playback_source!=='tap-to-play')return true;
+  const account=String(wx.getStorageSync('token')||''),options=this.options||{},content=this.data.content;
+  return this.pageVisible===true&&!!account&&account===this.readerRenderedAccount&&
+   content?.content_id===options.content_id&&content?.version===Number(options.content_version)&&
+   this.hasConfirmedContentReaderAccess?.(readerGateKey(options))===true;
+ },
  getFriendSharePayload(){
   if(this.options?.team_root_id!==undefined)return this.getTeamSharePayload(false);
   if(this.managementPreview)return {};
   const content=this.data.content,view=this.data.presentationView;
-  if(!this.data.contentReady||!content||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
+  if(!this.data.contentReady||!content||!this.directVideoShareAuthorized()||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
   const imageUrl=this.noteShareImage(false);
   if(!imageUrl)return {};
   return {title:nativeShareTitle(view&&view.shareCopy,content.title),path:readerFriendPath(this.options),imageUrl};
@@ -1439,7 +1703,7 @@ Page({
  getTimelineSharePayload(){
   if(this.options?.team_root_id!==undefined)return this.getTeamSharePayload(true);
   const content=this.data.content,view=this.data.presentationView;
-  if(this.managementPreview||!this.data.contentReady||!content||this.data.isDocument||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
+  if(this.managementPreview||!this.data.contentReady||!content||!this.directVideoShareAuthorized()||this.data.isDocument||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
   return {title:nativeShareTitle(view&&view.momentsCopy,content.title),query:'content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||''),imageUrl:this.noteShareImage(true)};
  },
  // B14: 生成分享海报——封面+标题+小程序码 canvas 合成保存相册

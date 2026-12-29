@@ -15,7 +15,12 @@ import (
 func (g *designGoal) spatialCall() (string, json.RawMessage, error) {
 	s := g.Spatial
 	if s.Status == "publishing" {
-		return "build_document", json.RawMessage(`{"title":"住宅设计方案册","subtitle":"空间复核版","date":null}`), nil
+		args := map[string]any{"title": "住宅设计方案册", "subtitle": "空间复核版", "date": nil}
+		if h := g.BookHeader; h != nil && h.Document == g.Document && h.Title != "" {
+			args["title"], args["subtitle"], args["date"] = h.Title, h.Subtitle, h.Date
+		}
+		raw, err := json.Marshal(args)
+		return "build_document", raw, err
 	}
 	t, i := g.spatialTarget()
 	if t.ID == "" || t.Kind != "room_render" || validProposalRoomBox(t.RoomBox) == nil {
@@ -57,8 +62,8 @@ func (x *runProcessorExecution) planSpatial() (bool, error) {
 	if s == nil || g.LastRun != x.lease.claim.Run.ID || !model.IsAgentDocumentNo(g.Document) || x.state.Intent == nil || !x.state.Selection.Supports("image_input") {
 		return true, x.finish(model.AgentRunStatusFailed, "design_incomplete", nil)
 	}
-	if s.Status == "completed" || s.Status == "needs_review" {
-		return true, x.finishSpatial(g, nil)
+	if s.PendingDocument != "" || s.Status == "completed" || s.Status == "needs_review" {
+		return true, x.finishSpatial(g, nil, state.Version)
 	}
 	if int(x.state.ToolCount) >= x.budget.toolCalls || (s.Status == "checking" || s.Status == "rechecking") && int(x.state.RequestSeq) >= x.budget.modelRequests {
 		prompt := "继续核验空间"
@@ -69,7 +74,7 @@ func (x *runProcessorExecution) planSpatial() (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		return true, x.finishSpatial(g, next)
+		return true, x.finishSpatial(g, next, state.Version)
 	}
 	if x.state.ToolCount == 0 {
 		if !x.sameBatchModel(ctx) {
@@ -94,8 +99,26 @@ func (x *runProcessorExecution) planSpatial() (bool, error) {
 	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusWaitingTool, Stage: step.StepCode, Step: step}, true)
 }
 
-func (x *runProcessorExecution) finishSpatial(g designGoal, next *model.AgentNextBatch) error {
+func (x *runProcessorExecution) finishSpatial(g designGoal, next *model.AgentNextBatch, version uint64) error {
 	s := g.Spatial
+	var publication *model.AgentSpatialPublication
+	if doc := s.PendingDocument; doc != "" {
+		if next != nil || !model.IsAgentDocumentNo(doc) || g.Document == doc || s.LastExecution == "" || g.applySpatialCandidates() != nil {
+			return errDesignNotAllowed
+		}
+		if g.BookHeader != nil && g.BookHeader.Document == g.Document {
+			header := *g.BookHeader
+			header.Document = doc
+			g.BookHeader = &header
+		}
+		g.activatePlans(g.LastRun, doc)
+		g.Document, g.DocumentCall, s.Status, s.PendingDocument = doc, s.LastExecution, "completed", ""
+		goal, err := json.Marshal(g)
+		if err != nil {
+			return err
+		}
+		publication = &model.AgentSpatialPublication{TaskVersion: version, Goal: goal}
+	}
 	text := fmt.Sprintf("已核对 %d/%d 个空间。", s.Checked, s.Total)
 	switch {
 	case next != nil:
@@ -112,12 +135,11 @@ func (x *runProcessorExecution) finishSpatial(g designGoal, next *model.AgentNex
 			return err
 		}
 	}
-	g.PageAssets = nil
-	receipt, err := json.Marshal(g)
+	receipt, err := g.archivedReceipt()
 	if err != nil {
 		return err
 	}
-	return x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusCompleted, Stage: "finalize_result", MessageDelta: text, DesignReceipt: receipt, NextBatch: next, Step: runStandardStep("finalize_result", "completed")}, false)
+	return x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusCompleted, Stage: "finalize_result", MessageDelta: text, DesignReceipt: receipt, SpatialPublication: publication, NextBatch: next, Step: runStandardStep("finalize_result", "completed")}, false)
 }
 
 func (x *runProcessorExecution) bindSpatial(ctx context.Context, in *ToolInvocation) (bool, error) {
@@ -147,6 +169,10 @@ func (x *runProcessorExecution) bindSpatial(ctx context.Context, in *ToolInvocat
 		}
 		in.SpatialParent = g.Document
 		t.Reference, t.Box, t.Previous, t.UnitStones, t.Style = g.PageAssets[t.pageKey()], *t.RoomBox, t.ArtifactID, s.Unit, state.Style
+		t.roomGuidanceRequired = g.RoomChecks
+		if brief := savedRoomBrief(state, t, t.Reference); brief != nil {
+			t.roomGuidance = brief.guidance()
+		}
 		if issue.Box != nil {
 			b := model.AgentImageRegion(*issue.Box)
 			t.RepairBox = &b
@@ -188,10 +214,10 @@ func (x *runProcessorExecution) settleSpatial(ctx context.Context, in ToolInvoca
 			var doc struct {
 				ID string `json:"document_no"`
 			}
-			if json.Unmarshal(out.Output, &doc) != nil || !model.IsAgentDocumentNo(doc.ID) || doc.ID == g.Document || g.Document != in.SpatialParent || g.applySpatialCandidates() != nil {
+			if json.Unmarshal(out.Output, &doc) != nil || !model.IsAgentDocumentNo(doc.ID) || doc.ID == g.Document || g.Document != in.SpatialParent || s.Status != "publishing" || s.PendingDocument != "" {
 				return errDesignNotAllowed
 			}
-			g.Document, g.DocumentCall, s.Status = doc.ID, in.ExecutionID, "completed"
+			s.PendingDocument = doc.ID
 		default:
 			return errDesignNotAllowed
 		}

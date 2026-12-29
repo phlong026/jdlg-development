@@ -346,6 +346,8 @@ type Result struct {
 	Reason string `json:"reason,omitempty"`
 }
 type Filter struct {
+	WorkbenchCards                                   bool `json:"-"` // Internal projection hint, never part of cursor identity.
+	WorkbenchPages                                   int  `json:"-"` // Batch output only. Keep it out of the normal cursor identity.
 	ReadPage                                         bool `json:",omitempty"`
 	ReadSummary                                      bool `json:",omitempty"`
 	RecentOnly                                       bool `json:",omitempty"` // First page of my-visits only, followed by a full request at the same snapshot.

@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Database suites use internal/testmysql.Open with temporary loopback schemas.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${JDLG_TEST_MYSQL_DSN:?set JDLG_TEST_MYSQL_DSN to a disposable loopback MySQL 8.4 server}"
+export JDLG_PAYMENT_TEST_MYSQL_DSN="${JDLG_PAYMENT_TEST_MYSQL_DSN:-$JDLG_TEST_MYSQL_DSN}"
+export TEMPLATE_BUDGET_MYSQL_TEST_DSN="${TEMPLATE_BUDGET_MYSQL_TEST_DSN:-$JDLG_TEST_MYSQL_DSN}"
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+required=(
+  WalletChangesShareCallerTransactionMySQL
+  TemplateUnlockAtomicWritesMySQL
+  TemplateUnlockConcurrentMySQL
+  TemplateUnlockCommitRecoveryMySQL
+  TemplateUnlockAuthorDoesNotBuyOwnTemplateMySQL
+  TemplateUnlockBlockedBuyerMySQL
+  TemplateGenerateAtomicMySQL
+  TemplateGenerateConcurrentReplayMySQL
+  TemplateGenerateCommitOutcomeMySQL
+  TemplateDrawConcurrentReplayMySQL
+  TemplateDrawFreshAuthorizationMySQL
+  TemplateDrawFaultAndCommitMySQL
+  TemplateDrawRefundAndIndependentRequestMySQL
+  TemplateDrawReplayOnlyMySQL
+  CertificationConcurrentReviewMySQL
+  CertificationReviewAtomicMySQL
+  CertificationPaymentAtomicMySQL
+  CertificationConcurrentPaidOrdersMySQL
+  CertificationPrepareReplayMySQL
+  CertificationFrozenQuoteMySQL
+  CertificationProviderResponses
+  CertificationVerifierUnavailable
+  CertificationSessionCancellation
+  CertificationMissingVerifierMySQL
+  CertificationVerifiedReceiptWithFailedIdentityMySQL
+  CertificationEligibilityGuardMySQL
+  CertificationStaleConfirmationMySQL
+  CertificationPublicAndVideoAccessMySQL
+  CertificationUnsignedOrderCompensationMySQL
+  CertificationUnboundPayerMySQL
+  CertificationRefundResolutionMySQL
+  CertificationHistoricalReverificationMySQL
+  CertificationHistoricalRefundMySQL
+  CertificationResolvedDirectoryMySQL
+  CertificationRefundBeforeWithdrawalMySQL
+  CertificationDirectoryHistoryMySQL
+  WithdrawalAmountMySQL
+  WithdrawalHourlyLimitMySQL
+  WithdrawalNoFrozenEvidenceMySQL
+  WithdrawalProtectedStateMySQL
+  CertificationReverifyRaceMySQL
+  CertificationResolvedHistoryOrderMySQL
+  CertificationWechatRefundRouteMySQL
+  CertificationWechatRefundEvidenceMySQL
+  WithdrawalConfirmationMySQL
+  WithdrawalReplayMySQL
+  WithdrawalReceiptAtomicMySQL
+  WithdrawalWorkerRecoveryMySQL
+  WithdrawalBillResponse
+  CertificationMaintenanceSyncMySQL
+  CertificationRefundMigrationMySQL
+  CertificationRefundStartupMySQL
+  WithdrawalAccountAndReadinessMySQL
+  WithdrawalConfirmationRecoveryMySQL
+  WithdrawalCompensationMySQL
+  CertificationManagementSnapshotMySQL
+  CertificationDashboardRefundMySQL
+  CertificationDesignerAccessMySQL
+  CertificationRejectedRefundBlocksNewChargeMySQL
+  CertificationRefundFirstMySQL
+  CertificationDiscountedRefundMySQL
+  CertificationEncryptedRefundHistoryMySQL
+  CertificationEncryptedRefundIdentityMySQL
+  CertificationEncryptedRefundEnvironmentMySQL
+  CertificationEncryptedRefundDiscountMySQL
+  QueryCertificationRefundOrderWhileDisabled
+  HandleXPayPush_DisabledRejects
+  CertificationRefundHoldMySQL
+  CertificationRefundAtomicMySQL
+  CertificationConcurrentRefundMySQL
+  CompensationSelectionPreservesNonRechargeAndSkipsAuditedRecharge
+  CompensationRequiresVerifiedCoinPushForPendingAndFailed
+  TemplateOriginAccessMySQL
+  TemplateOriginMismatchMySQL
+  TemplateOriginOverrideMySQL
+  TemplateOriginOwnershipMySQL
+  TemplateUnlockRequiresConfirmedPriceOnFirstPurchaseMySQL
+  TemplateGenerateConfirmationMySQL
+  TemplateGenerateRejectAmbiguousIntent
+  TA2CertificationRefundWithPendingWithdrawalMySQL
+  CertificationGenericRefundCannotRevokeMembershipMySQL
+  CertificationEvidenceMigrationMySQL
+  CertificationLegacyReadinessMySQL
+  CertificationEncryptedLegacyRefundMySQL
+  CancelledCoinReceiptCompensationMySQL
+  RechargeRefundManualReviewMySQL
+  RechargeRefundConcurrentReviewMySQL
+  RefundAndDeliveryUseOriginalEnvironmentKey
+  VirtualPayGoodsDeliveryOriginalEnvironmentMySQL
+  RechargeRefundOriginalEnvironmentMySQL
+  RechargeRefundWalletRollbackMySQL
+  EnsureReportVirtualPayOrderRecoversDuplicateInsert
+  PostTransportErrorDoesNotExposeCredentials
+  QueryOrderUsesOriginalEnvironmentKeyAndExposesRefundEvidence
+  QueryOrderPreservesOptionalCashAmountEvidence
+  QueryOrderRejectsMalformedOrAmbiguousResponse
+  QueryOrderReadsCashOrderEnvelope
+  DesignerPageMySQLQueryBound
+  SettleRechargeOrderCommitsWalletLedgerMembershipAndStatusOnce
+  SettleRechargeOrderSerializesConcurrentDuplicates
+  SettleRechargeOrderRollsBackEveryWriteOnIntermediateFailure
+  SettleRechargeOrderRollsBackWhenFinalStatusWriteFails
+  SettleRechargeOrderRollsBackWhenMembershipWriteFails
+  SettleRechargeOrderRollsBackWhenLedgerWriteFails
+  SettleRechargeOrderSeparatesEnterpriseAndAmbiguousHistory
+  SettleRechargeOrderLetsSignedLegacySuccessRecoverFailedOrder
+  SettleRechargeOrderAcknowledgesOnlyCompleteLegacyEvidence
+  SettleRechargeOrderPreservesExistingLifetimeMembership
+  SettleRechargeOrderPersistsManualReviewForPartialLegacyEvidence
+  CreateDetailedLeavesAbsentAmountFenNullWithoutChangingSummaries
+  RechargeOrderCreationMarksAtomicEligibleSource
+  VirtualPayOrderPersistsAndReadsFrozenEnvironmentAndAmount
+  DuplicateColumnDetectionIsNarrow
+  UserOrderInitTableCreatesSettlementVersionAndNullableXPayEnvOnFreshSchema
+  SettleRechargeOrderRejectsPaidAmountMismatchBeforeWriting
+  SettleRechargeOrderNeverRevivesRefundTerminalEvenWithCompleteEvidence
+  SettleRechargeOrderRequiresSourceMarkerForEmptyHistoricalRows
+  SettleRechargeOrderTreatsWrongLedgerAsAmbiguousEvidence
+  SettleRechargeOrderHonoursAttestedPaymentForACancelledOrder
+  SettleRechargeOrderSendsACancelledLegacyOrderToReview
+  MarkRechargeSettlementReviewFlagsACancelledOrder
+  MarkVerifiedRefundProcessedAtomicallyFreezesFirstSuccessEvidence
+  MarkVerifiedRefundProcessedCreatesStableEvidenceWithoutPriorSave
+  PinVerifiedRefundReceiptBlocksLateFailureOverwrite
+  AdvanceVirtualPayPaidRetriesAfterMembershipFailure
+  CompensatorQueriesPaidOrderBeforeAgeBasedExpiry
+  CompensatorPersistsHistoricalDeliveringForManualReview
+  ProviderClosedCannotOverwriteConcurrentSuccessfulSettlement
+  NotPayPreservesHistoricalSourceAndLatePaidPushRequiresReview
+  NotPayPreservesAtomicSourceForLateSignedPush
+  SignedLegacyAdapterSettlesFailedOrderExactlyOnce
+  CoinPayPushRecoversCleanFailedRecharge
+  AdvanceVirtualPayRejectsExplicitAmountMismatchAndPushCannotBypass
+  AdvanceVirtualPayAcceptsDocumentedCouponArithmetic
+  AdvanceVirtualPaySuccessWithReviewMarkerDoesNotReturnPaid
+  IncompleteMismatchRemainsVisibleWithoutCreditingWallet
+  PaymentPushFirstChecksProviderBeforeDelivery
+  EncryptedRechargePushAcknowledgesOnlyCommittedDelivery
+  CoinRechargeUsesSignedQuantityAndFrozenEnvironment
+  CoinRechargeAcceptsActualTotalEqualToUnitPriceTimesQuantity
+  CashRechargeOnlyPendingDeliveryMayCreditWallet
+  RechargeRefundUnavailableChannelMySQL
+  RechargeRefundUnknownKeepsSingleDebitUntilVerifiedMySQL
+  WechatNotifyUnavailableNeverAcknowledgesDelivery
+  VerifiedWechatPaymentAcknowledgesOnlyCommittedRecharge
+  ParseWechatOrderEvidence_FlatShape
+  ParseWechatOrderEvidence_NestedShape
+  ParseWechatOrderEvidence_NoMoneyFields
+  ComparePaidAmount_NilSafe
+  ParseWechatOrderEvidence_NestedShapeWithVerifiedCoupon
+  ComparePaidAmountRequiresExplicitValidDiscountArithmetic
+)
+pattern=$(IFS="|"; echo "${required[*]}")
+go test -race -count=1 -timeout=6m -v ./model ./component ./component/wechatpay ./component/virtualpay ./function ./route \
+  -run "^Test(QueryCertificationRefundOrderWhileDisabled|HandleXPayPush_DisabledRejects|TemplateDraw|TemplateUnlock|TemplateGenerate|WalletChangesShareCallerTransaction|Certification|Withdrawal|CompensationSelection|CompensationRequiresVerified|TemplateOrigin|${pattern})" | tee "$log"
+
+# A skipped database test or a renamed critical scenario must fail this job.
+if grep -q -- '--- SKIP:' "$log"; then
+  echo 'A required transaction test was skipped.' >&2
+  exit 1
+fi
+for name in "${required[@]}"; do
+  if ! grep -Fq -- "--- PASS: Test$name (" "$log"; then
+    echo "Missing successful Test$name" >&2
+    exit 1
+  fi
+done

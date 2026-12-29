@@ -86,7 +86,7 @@ test('sort requests keep the active filters and discard a late response from the
   const previousPage = page.load(false, page._epoch);
   await tick();
   await page.selectSort({ currentTarget: { dataset: { key: 'page_views' } } });
-  assert.deepEqual(calls.at(-1), { limit: 20, sort: 'page_views', type: 'video', content_q: '庭院', owner: 'owner-a' });
+  assert.deepEqual(calls.at(-1), { limit: 20, cards: 1, sort: 'page_views', type: 'video', content_q: '庭院', owner: 'owner-a' });
   finishPreviousPage({ items: [{ content_id: 'stale', type: 'video' }] });
   await previousPage;
   assert.deepEqual(page.data.visibleItems.map(item => [item.content_id, item.view_count]), [['most-viewed', 51], ['less-viewed', 10]]);
@@ -135,7 +135,7 @@ test('collection grouping shows one heading per collection spanning pages, then 
   }});
   await page.selectSort({ currentTarget: { dataset: { key: 'collection' } } });
   await page.load(false, page._epoch);
-  assert.deepEqual(calls.at(-1), { limit: 20, sort: 'collection', cursor: 'collections-2', as_of: at, metric_version: 'v1' });
+  assert.deepEqual(calls.at(-1), { limit: 20, cards: 1, sort: 'collection', cursor: 'collections-2', as_of: at, metric_version: 'v1' });
   assert.deepEqual(page.data.visibleItems.map(item => [item.content_id, item.collection_heading]), [
     ['a-1', '庭院精选'], ['a-2', ''], ['b-1', '庭院精选'], ['plain', '未归入合集'],
   ]);
@@ -508,6 +508,17 @@ test('document rows open the private inline preview and label the action truthfu
   assert.equal(harness.navigations.at(-1), '/pages/documentpreview/documentpreview?id=document-a');
   const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/contentworkbench.wxml'), 'utf8');
   assert.match(template, /data-kind="\{\{item\.kind\}\}"/);
+});
+
+test('opening a document starts its protected first-page prefetch before navigation', () => {
+  const calls = [];
+  const harness = runtime({
+    getDocumentFirstPage: async () => ({ localPath: '/tmp/document-first-page.jpg' }),
+    start: (id, loader) => calls.push([id, typeof loader]),
+  });
+  harness.page.openContent({ currentTarget: { dataset: { id: 'document-a', kind: 'document' } } });
+  assert.deepEqual(calls, [['document-a', 'function']]);
+  assert.equal(harness.navigations.at(-1), '/pages/documentpreview/documentpreview?id=document-a');
 });
 
 test('published content keeps its more-menu edit action and scopes the direct action to video', () => {
@@ -1139,3 +1150,27 @@ for (const statusCode of [401, 403]) {
     assert.equal(handled, undefined);
   });
 }
+
+test('read-only HTTPS snapshot covers reject foreign hosts without requesting original files', async () => {
+  const downloads = [];
+  const snapshot = (id, url) => ({
+    content_id: id, read_only: true, cover: { kind: 'image', media_id: 'legacy:' + id, url },
+  });
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      snapshot('trusted', 'https://static.jiadilingguang.com/tool.jpg'),
+      snapshot('unknown', 'https://untrusted.invalid/full.jpg'),
+      snapshot('lookalike', 'https://static.jiadilingguang.com.invalid/full.jpg'),
+      { content_id: 'doc', type: 'document', media: [{ kind: 'document', media_id: 'file', mime: 'application/pdf' }] },
+    ] }),
+    downloadWorkbenchCover: async id => { downloads.push(['cover', id]); },
+    downloadWorkbenchMedia: async id => { downloads.push(['original', id]); },
+    downloadDocumentPreviewPage: async (...args) => { downloads.push(args); return '/tmp/first-page'; },
+  });
+  await page.load(true);
+  await tick();
+  assert.deepEqual(downloads, [['doc', 1, 'thumb']]);
+  assert.deepEqual(Array.from(page.data.items, item => item.cover_path), [
+    'https://static.jiadilingguang.com/tool.jpg?imageView2/2/w/480/format/jpg/q/74', '', '', '/tmp/first-page',
+  ]);
+});

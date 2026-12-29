@@ -99,9 +99,13 @@ func trackingVisibleMinutes(visibleMS int64) int64 {
 
 // buildTrackingLeadSummary renders the human-readable demand digest stored on
 // the lead row. It must stay factual: metrics and content titles only.
-func buildTrackingLeadSummary(v tracking.Visitor, contents []tracking.VisitorContent) string {
+func buildTrackingLeadSummary(v tracking.Visitor, contents []tracking.VisitorContent, source string) string {
 	var b strings.Builder
-	b.WriteString("近30天到访 ")
+	if source == trackingMyLeadSource {
+		b.WriteString("筛选范围内到访 ")
+	} else {
+		b.WriteString("近30天到访 ")
+	}
 	b.WriteString(strconv.Itoa(v.Sessions))
 	b.WriteString(" 次，累计浏览 ")
 	b.WriteString(strconv.Itoa(v.Views))
@@ -299,7 +303,7 @@ func convertVisitorSnapshotToLead(leads trackingLeadAtomicStore, _ *model.UserId
 	}
 	unlock := lockTrackingLeadConversion(userID)
 	defer unlock()
-	summary := buildTrackingLeadSummary(visitor, contents)
+	summary := buildTrackingLeadSummary(visitor, contents, source)
 	intentLevel := strings.TrimSpace(visitor.Intent.Level)
 	event := &model.CustomerServiceEventCreateInput{
 		UserID:        userID,

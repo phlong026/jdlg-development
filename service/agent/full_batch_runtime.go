@@ -87,7 +87,7 @@ func (x *runProcessorExecution) continueBatch(g designGoal, goalJSON []byte, pro
 		}
 		// Carry the original compact history, not the previous model's raw tool
 		// replies. Current deliverables and required chapters come from agent_tasks.
-		state := &RunExecutionContext{Version: 2, DesignPolicy: true, Spatial: s.Spatial, FullBatch: s.FullBatch, DesignVersion: g.Version, PreviousRunID: p.ID,
+		state := &RunExecutionContext{Version: 2, DesignPolicy: true, RoomChecks: g.RoomChecks, Spatial: s.Spatial, FullBatch: s.FullBatch, DesignVersion: g.Version, PreviousRunID: p.ID,
 			RequestPurpose: runPurposeExecution, Phase: RunPhaseReady, Selection: s.Selection, Prompt: prompt, Intent: approved, Tools: s.Tools, History: s.History, SummaryJSON: s.SummaryJSON}
 		if err := validateRunInitialInputBudget(state); err != nil {
 			return "", model.ErrAgentRunConflict

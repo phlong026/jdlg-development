@@ -56,7 +56,8 @@ func resolveChatStreamProvider(config *model.AIAPIConfig, laozhangKey, arkKey st
 	// 自定义主机无法推断供应商，保留显式供应商或原环境默认；路径仅决定协议。
 	selected.completions = selected.provider == "laozhang"
 	if selected.provider == "laozhang" {
-		selected.apiKey, selected.model = laozhangKey, laozhangChatModel
+		// Resolve the deployment credential only after validating the final URL.
+		selected.model = laozhangChatModel
 	} else {
 		selected.apiKey, selected.model = arkKey, arkModel
 	}

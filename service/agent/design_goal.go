@@ -15,27 +15,30 @@ import (
 // DesignTarget identifies one deliverable independently of model call IDs and
 // the display name. The quoted page and room geometry stay fixed across turns.
 type DesignTarget struct {
-	RepairBox   *model.AgentImageRegion   `json:"-"`
-	ID          string                    `json:"id"`
-	Kind        string                    `json:"kind"`
-	Label       string                    `json:"label"`
-	Source      string                    `json:"source,omitempty"`
-	Page        int                       `json:"page"`
-	Room        int                       `json:"room,omitempty"`
-	Revision    int                       `json:"revision,omitempty"`
-	ArtifactID  string                    `json:"artifact_id,omitempty"`
-	Previous    string                    `json:"previous,omitempty"`
-	ExecutionID string                    `json:"execution_id,omitempty"`
-	RunID       int64                     `json:"run_id,omitempty"`
-	InputHash   string                    `json:"input_hash,omitempty"`
-	ClaimUnit   int64                     `json:"claim_unit,omitempty"`
-	Editing     bool                      `json:"editing,omitempty"`
-	RoomBox     *analyzePlanBox           `json:"room_box,omitempty"`
-	Reference   model.AgentInternalObject `json:"-"`
-	previewPage bool                      `json:"-"`
-	Box         analyzePlanBox            `json:"-"`
-	UnitStones  int64                     `json:"-"`
-	Style       json.RawMessage           `json:"-"`
+	roomGuidance         string
+	roomGuidanceRequired bool
+	Inspection           *SpatialReview            `json:"inspection,omitempty"`
+	RepairBox            *model.AgentImageRegion   `json:"-"`
+	ID                   string                    `json:"id"`
+	Kind                 string                    `json:"kind"`
+	Label                string                    `json:"label"`
+	Source               string                    `json:"source,omitempty"`
+	Page                 int                       `json:"page"`
+	Room                 int                       `json:"room,omitempty"`
+	Revision             int                       `json:"revision,omitempty"`
+	ArtifactID           string                    `json:"artifact_id,omitempty"`
+	Previous             string                    `json:"previous,omitempty"`
+	ExecutionID          string                    `json:"execution_id,omitempty"`
+	RunID                int64                     `json:"run_id,omitempty"`
+	InputHash            string                    `json:"input_hash,omitempty"`
+	ClaimUnit            int64                     `json:"claim_unit,omitempty"`
+	Editing              bool                      `json:"editing,omitempty"`
+	RoomBox              *analyzePlanBox           `json:"room_box,omitempty"`
+	Reference            model.AgentInternalObject `json:"-"`
+	previewPage          bool                      `json:"-"`
+	Box                  analyzePlanBox            `json:"-"`
+	UnitStones           int64                     `json:"-"`
+	Style                json.RawMessage           `json:"-"`
 }
 
 func (t DesignTarget) pageKey() string {
@@ -53,27 +56,33 @@ func (t DesignTarget) matchesSource(sources []string) bool {
 		if id != t.Source {
 			continue
 		}
-		key := fmt.Sprintf("D%dP%d", i+1, t.Page)
+		// Compare the canonical ID without allocating intermediate strings.
+		var buf [48]byte
+		key := strconv.AppendInt(append(buf[:0], 'D'), int64(i+1), 10)
+		key = strconv.AppendInt(append(key, 'P'), int64(t.Page), 10)
 		switch t.Kind {
 		case "color_plan":
-			return t.Room == 0 && t.ID == key
+			return t.Room == 0 && t.ID == string(key)
 		case "room_render":
-			return t.Room > 0 && t.ID == fmt.Sprintf("%sR%d", key, t.Room)
+			key = strconv.AppendInt(append(key, 'R'), int64(t.Room), 10)
+			return t.Room > 0 && t.ID == string(key)
 		}
 	}
 	return false
 }
 
 type designPage struct {
-	Source       string                    `json:"attachment_id"`
-	Page         int                       `json:"page"`
-	FloorName    string                    `json:"floor_name"`
-	Title        string                    `json:"title_text"`
-	Reference    model.AgentInternalObject `json:"reference"`
-	Spaces       []analyzePlanRoom         `json:"spaces"`
-	ReviewSpaces []analyzePlanRoom         `json:"review_spaces,omitempty"`
-	NotFloorPlan bool                      `json:"not_floor_plan,omitempty"`
-	sourceIndex  int
+	Source            string                    `json:"attachment_id"`
+	Page              int                       `json:"page"`
+	FloorName         string                    `json:"floor_name"`
+	Title             string                    `json:"title_text"`
+	Reference         model.AgentInternalObject `json:"reference"`
+	Spaces            []analyzePlanRoom         `json:"spaces"`
+	ReviewSpaces      []analyzePlanRoom         `json:"review_spaces,omitempty"`
+	NotFloorPlan      bool                      `json:"not_floor_plan,omitempty"`
+	sourceIndex       int
+	dimensionChains   int
+	dimensionConflict bool // Derived only from the matching server-rendered source.
 }
 
 func (p designPage) key() string { return fmt.Sprintf("D%dP%d", p.sourceIndex+1, p.Page) }
@@ -101,6 +110,8 @@ type designQuote struct {
 	ApprovedRun int64  `json:"approved_run,omitempty"`
 }
 type designGoal struct {
+	RoomChecks       bool                                 `json:"room_checks,omitempty"`
+	BookHeader       *bookHeader                          `json:"book_header,omitempty"`
 	PlanEditedRun    int64                                `json:"plan_edited_run,omitempty"`
 	PlanRevision     int                                  `json:"plan_revision,omitempty"`
 	LastRoomNumber   int                                  `json:"last_room_number,omitempty"`
@@ -122,6 +133,8 @@ type designGoal struct {
 	FullBatch        *fullBatchApproval                   `json:"full_batch,omitempty"`
 	FullBatchExpired bool                                 `json:"full_batch_expired,omitempty"` // receipt-only after a price or scope change
 	PageAssets       map[string]model.AgentInternalObject `json:"page_assets,omitempty"`
+	PendingPlans     *planEdition                         `json:"pending_plans,omitempty"`
+	ExportedPlans    *planEdition                         `json:"exported_plans,omitempty"`
 	PlanPreviews     []string                             `json:"plan_previews,omitempty"`
 	sectionsReady    bool
 	Items            []DesignTarget `json:"items,omitempty"`
@@ -238,6 +251,9 @@ func (g *designGoal) selectTargets(pages []designPage) ([]DesignTarget, string) 
 			if !found {
 				return nil, fmt.Sprintf("%s 有多个图纸版本：%s。请回复「采用 %s」并将编号换为要用的版本。", floor, strings.Join(options, "、"), variants[0].key())
 			}
+		}
+		if chosen.dimensionConflict {
+			return nil, fmt.Sprintf("第 %d 份图纸第 %d 页的分段尺寸和总尺寸不符，请核对原图或选择其他版本。", chosen.sourceIndex+1, chosen.Page)
 		}
 		key := chosen.key()
 		fingerprint := func(room int) string {
@@ -733,9 +749,13 @@ func (g *designGoal) designPages(state *model.AgentTaskState) ([]designPage, str
 				continue
 			}
 			var ref model.AgentInternalObject
+			var conflict bool
+			var chains int
 			for _, rendition := range source.Pages {
 				if rendition.Page == number {
 					ref = rendition.Reference
+					conflict = rendition.DimensionConflict
+					chains = rendition.DimensionChains
 					break
 				}
 			}
@@ -752,6 +772,8 @@ func (g *designGoal) designPages(state *model.AgentTaskState) ([]designPage, str
 			}
 			p := *match
 			p.sourceIndex = docIndex
+			p.dimensionConflict = conflict
+			p.dimensionChains = chains
 			out = append(out, p)
 		}
 	}

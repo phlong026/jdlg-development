@@ -173,3 +173,39 @@ func TestReadSessionBatchMySQL(t *testing.T) {
 		}
 	}
 }
+
+// Selective content/share filters can benefit from their own indexes. The
+// general visit cursor should seek by time instead of walking from the head.
+func TestVisitOpenHintOnlyForUnfilteredContinuation(t *testing.T) {
+	at := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
+	q := RecordQuery{Owners: []string{"one"}, Types: []string{"page_view"}, Descending: true, Limit: 65, AtThrough: at}
+	const hint = "NO_INDEX(r PRIMARY)"
+	first, _ := visitOpenFloorQuery("tenant", q, 200)
+	if strings.Contains(first, hint) {
+		t.Fatal("first-page plan changed")
+	}
+	q.BeforeAt = at.Add(-time.Hour)
+	q.BeforeID = "cursor"
+	floor, args := visitOpenFloorQuery("tenant", q, 200)
+	if !strings.Contains(floor, hint) || !strings.Contains(floor, "BINARY r.record_id<BINARY ?") || !slices.Contains(args, any("cursor")) || !slices.Contains(args, any("2026-10-11 12:00:00")) {
+		t.Fatal("cursor, snapshot or range plan lost")
+	}
+	page, _ := buildScopedQuery("tenant", "event", q, 200)
+	if strings.Contains(page, hint) {
+		t.Fatal("definitive binary sort should keep its original plan")
+	}
+	for _, change := range []func(*RecordQuery){
+		func(r *RecordQuery) { r.Shares = []string{"s"} },
+		func(r *RecordQuery) { r.Content = "work" },
+		func(r *RecordQuery) { r.Sessions = []string{"session"} },
+		func(r *RecordQuery) { r.VisitorKeys = []string{"u:2"} },
+		func(r *RecordQuery) { r.IDs = []string{"id"} },
+	} {
+		filtered := q
+		change(&filtered)
+		query, _ := visitOpenFloorQuery("tenant", filtered, 200)
+		if strings.Contains(query, hint) {
+			t.Fatal("selective filter forced onto owner/time plan")
+		}
+	}
+}

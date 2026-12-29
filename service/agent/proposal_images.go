@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 
 	"service/model"
@@ -18,21 +20,41 @@ type ArtifactImageReader struct {
 }
 
 func (a *ArtifactImageReader) Read(ctx context.Context, _ int64, _ int64, artifactID string) ([]byte, error) {
-	userID, conversationID := a.UserID, a.ConversationID
-	if a == nil || a.Artifacts == nil || a.Storage == nil || userID <= 0 || conversationID <= 0 || !runArtifactID.MatchString(artifactID) {
+	return a.read(ctx, artifactID, false)
+}
+
+// ReadRaw is reserved for server-side quality gates. Unlike Read, it never
+// supplies document layout or a public response: callers use it only to
+// compare a generated plan with the frozen source before publication.
+func (a *ArtifactImageReader) ReadRaw(ctx context.Context, _ int64, _ int64, artifactID string) ([]byte, error) {
+	return a.read(ctx, artifactID, true)
+}
+
+func (a *ArtifactImageReader) read(ctx context.Context, artifactID string, raw bool) ([]byte, error) {
+	if a == nil || a.Artifacts == nil || a.Storage == nil || a.UserID <= 0 || a.ConversationID <= 0 || !runArtifactID.MatchString(artifactID) {
 		return nil, ErrImageToolInvalid
 	}
+	userID, conversationID := a.UserID, a.ConversationID
 	record, err := a.Artifacts.GetOwned(ctx, userID, conversationID, artifactID)
-	if err != nil || record == nil || record.Artifact.ArtifactType != "image" || record.Artifact.UserID != userID || record.Artifact.ConversationID != conversationID {
+	if err != nil || record == nil || record.Artifact.ArtifactNo != artifactID || record.Artifact.ArtifactType != "image" || record.Artifact.UserID != userID || record.Artifact.ConversationID != conversationID {
 		return nil, ErrUnavailable
 	}
-	preview := record.Metadata.Preview
-	if preview.ObjectKey == "" || preview.Size <= 0 || preview.Size > model.AgentArtifactMaxImageBytes {
+	object := record.Metadata.Preview
+	kind := "preview"
+	if raw {
+		object = record.Metadata.Raw
+		kind = "raw"
+	}
+	if model.ValidateAgentStoredObject(object, userID, record.Artifact.ChildAITaskNo, kind) != nil {
 		return nil, ErrUnavailable
 	}
-	data, err := a.Storage.Get(ctx, preview.ObjectKey, preview.Size)
-	if err != nil || len(data) == 0 {
-		return nil, errors.New("preview unreadable")
+	data, err := a.Storage.Get(ctx, object.ObjectKey, object.Size)
+	if err != nil || int64(len(data)) != object.Size {
+		return nil, errors.New(kind + " unreadable")
+	}
+	digest := sha256.Sum256(data)
+	if hex.EncodeToString(digest[:]) != object.SHA256 {
+		return nil, errors.New(kind + " checksum mismatch")
 	}
 	return data, nil
 }

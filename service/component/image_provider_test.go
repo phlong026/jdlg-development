@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"net/http"
@@ -330,5 +331,52 @@ func TestImageProviderRefusesPrivateResultURL(t *testing.T) {
 	_, _, err := pool.saveResultToOSS(task, nil, map[string]interface{}{"data": []interface{}{map[string]interface{}{"url": s.URL + "/image.png"}}})
 	if err == nil || fetches.Load() != 0 {
 		t.Fatal("private network result URL must be rejected before download")
+	}
+}
+
+func isImageCapacityRejection(err error) bool {
+	var capacity imageCapacityError
+	return errors.As(err, &capacity) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
+}
+
+func TestImageProviderWebEditReceiptSurvivesReferenceDownload(t *testing.T) {
+	source := agentDrawPNG(t, 42)
+	var posts, downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/images/edits" || r.Method != http.MethodPost {
+			t.Errorf("unexpected generation %s %s", r.Method, r.URL.Path)
+		}
+		posts.Add(1)
+		w.Header().Set("X-Request-Id", "edit-refusal")
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"error":{"code":"rate_limit_exceeded"}}`)
+	}))
+	defer server.Close()
+	for _, count := range []int{1, 3} {
+		var receipt *imageReceipt
+		pool := &RequestPool{AgentHTTPClient: &http.Client{Transport: agentDrawRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" {
+				t.Error("unexpected credentials or method")
+			}
+			downloads.Add(1)
+			if count == 1 {
+				receipt = currentImageReceipt(r.Context())
+				if receipt == nil || receipt.sent {
+					t.Error("single-slot reference must carry an unsent receipt")
+				}
+			}
+			return agentDrawHTTPResponse(http.StatusOK, source), nil
+		})}}
+		cfg := drawTestConfig(server.URL, "v1/images/generations")
+		cfg.BodyTemplate = getLaoZhangGPTImageDrawBodyTemplate("gpt-image-2.5-web", "", true)
+		task := CreateAITaskContext("tracked-reference", 1, "ai_draw", cfg, nil, map[string]any{"quality": "hd", "canvas": "4:3", "generate_count": count}, "fixture", "https://reference.example.test/source.png", nil)
+		result := pool.executeAITask(task)
+		task.Cancel()
+		if result.Success || result.ImagePending || downloads.Swap(0) != 1 || posts.Swap(0) != int32(count) {
+			t.Errorf("expected one download and %d rejected submissions", count)
+		}
+		if count == 1 && (receipt == nil || !receipt.sent || receipt.row.State != "unbilled" || receipt.row.RequestID != "edit-refusal") {
+			t.Error("missing single-slot refusal receipt")
+		}
 	}
 }

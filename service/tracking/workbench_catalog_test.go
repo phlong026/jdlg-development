@@ -2,6 +2,7 @@ package tracking
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -369,5 +370,41 @@ func TestWorkbenchUnassignedPagesActualMatchesAcrossAllFolders(t *testing.T) {
 		_, err = s.WorkbenchContents(ctx, scope, f)
 		requireQueryError(t, err, 409)
 		rows.Remove(projectCollectionKind, "changed-membership")
+	}
+}
+
+func TestWorkbenchWindowKeepsTwentyCardCursorAndScope(t *testing.T) {
+	s, rows, scope, at := reviewFixture()
+	for i := 0; i < 110; i++ {
+		catalogSeed(rows, fmt.Sprintf("window-card-%03d", i), "本地示例", "one", 1, at.Add(-time.Duration(i+1)*time.Minute))
+	}
+	catalogSeed(rows, "other-tenant-card", "不可见", "another", 1, at.Add(-time.Second))
+	for _, order := range []string{"created_at", "page_views", "collection"} {
+		f := Filter{AsOf: at, Limit: 20, Sort: order, WorkbenchPages: 4}
+		first, err := s.WorkbenchContents(context.Background(), scope, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		firstRows := first.Items.([]Content)
+		if len(firstRows) != 80 || first.Cursor == "" {
+			t.Fatalf("bad %s window length %d", order, len(firstRows))
+		}
+		f.Cursor = first.Cursor
+		f.WorkbenchPages = 0
+		next, err := s.WorkbenchContents(context.Background(), scope, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cards := append(firstRows, next.Items.([]Content)...)
+		seen := map[string]bool{}
+		for _, card := range cards {
+			if card.Owner != "one" || seen[card.ID] {
+				t.Fatalf("unexpected identity %q", card.ID)
+			}
+			seen[card.ID] = true
+		}
+		if len(seen) != 100 {
+			t.Fatal(len(seen))
+		}
 	}
 }

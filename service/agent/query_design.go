@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log"
@@ -12,6 +13,7 @@ import (
 // QueryDesignProgress counts only image deliveries. A proposal PDF is a
 // separate deliverable and an unavailable preview is not a failed drawing.
 type QueryDesignProgress struct {
+	PageBookStatus     string                     `json:"page_book_status,omitempty"`
 	SamplePending      bool                       `json:"sample_pending,omitempty"`
 	CanReviewPlan      bool                       `json:"can_review_plan,omitempty"`
 	PlanConfirmed      bool                       `json:"plan_confirmed,omitempty"`
@@ -32,15 +34,17 @@ type QueryDesignProgress struct {
 }
 
 type QueryDesignItem struct {
-	ID       string             `json:"id"`
-	Kind     string             `json:"kind"`
-	Label    string             `json:"label"`
-	Floor    string             `json:"floor"`
-	Room     string             `json:"room,omitempty"`
-	Status   string             `json:"status"`
-	PlanID   string             `json:"plan_id,omitempty"`
-	Box      *analyzePlanBox    `json:"box,omitempty"`
-	Artifact *QueryArtifactView `json:"artifact,omitempty"`
+	RoomCheck string             `json:"room_check,omitempty"`
+	RoomNotes []string           `json:"room_notes,omitempty"`
+	ID        string             `json:"id"`
+	Kind      string             `json:"kind"`
+	Label     string             `json:"label"`
+	Floor     string             `json:"floor"`
+	Room      string             `json:"room,omitempty"`
+	Status    string             `json:"status"`
+	PlanID    string             `json:"plan_id,omitempty"`
+	Box       *analyzePlanBox    `json:"box,omitempty"`
+	Artifact  *QueryArtifactView `json:"artifact,omitempty"`
 }
 
 func designQueryItem(g *designGoal, t DesignTarget) (QueryDesignItem, bool) {
@@ -55,6 +59,10 @@ func designQueryItem(g *designGoal, t DesignTarget) (QueryDesignItem, bool) {
 	case "room_render":
 		item.Floor, item.Room, _ = strings.Cut(t.Label, "·")
 		item.PlanID = t.pageKey()
+		if v := t.currentInspection(); v != nil {
+			item.RoomCheck = v.Verdict
+			item.RoomNotes = append(append([]string{}, v.Conflicts...), v.Unverified...)
+		}
 		if b := validProposalRoomBox(t.RoomBox); b != nil {
 			// Stored geometry is in percent. Clients use fractions of the
 			// uncropped full page, from its top-left corner.
@@ -67,15 +75,20 @@ func designQueryItem(g *designGoal, t DesignTarget) (QueryDesignItem, bool) {
 
 func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRunSnapshotRecord, view *RunSnapshotView) *QueryDesignProgress {
 	run := record.Run
-	var g designGoal
-	if !view.Intent.MayHaveDesignProgress() || len(record.DesignGoal) == 0 || len(record.DesignGoal) > model.AgentTaskSectionMaxBytes ||
-		json.Unmarshal(record.DesignGoal, &g) != nil || g.Version < 1 || g.Version > run.ID || g.LastRun != run.ID || !designWorkflow(g.Intent.Workflow) ||
+	if !view.Intent.MayHaveDesignProgress() || len(record.DesignGoal) == 0 || len(record.DesignGoal) > model.AgentTaskSectionMaxBytes {
+		return nil
+	}
+	// Only an allocation hint. Escaped or nested keys may make it inexact.
+	// Always decode and validate the entire record, including every target.
+	hint := min(bytes.Count(record.DesignGoal, []byte(`"id":`)), model.MaxAgentQueryDesignItems)
+	g := designGoal{Items: make([]DesignTarget, 0, hint)}
+	if json.Unmarshal(record.DesignGoal, &g) != nil || g.Version < 1 || g.Version > run.ID || g.LastRun != run.ID || !designWorkflow(g.Intent.Workflow) ||
 		g.SelectionPending || g.Intent.Domain == "general" || (view.Intent.Plan.Workflow != "image" && g.Intent.Workflow != view.Intent.Plan.Workflow) ||
 		len(g.Sources) > ResponsesMaxAttachments || len(g.Items) == 0 || len(g.Items) > model.MaxAgentQueryDesignItems {
 		return nil
 	}
 	p := &QueryDesignProgress{Total: len(g.Items), Items: make([]QueryDesignItem, len(g.Items))}
-	seen, used := map[string]bool{}, map[string]bool{}
+	seen, used := make(map[string]bool, len(g.Items)), map[string]bool{}
 	for i, t := range g.Items {
 		item, ok := designQueryItem(&g, t)
 		if !ok || seen[t.ID] || t.ArtifactID != "" && (used[t.ArtifactID] || !runArtifactID.MatchString(t.ArtifactID)) {
@@ -97,15 +110,16 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 				view.AssistantMessage.ContentText += " 回复「更新方案册」可以按保留的图片成册。"
 			}
 		}
+		// All three offers describe this immutable snapshot. Serialize the goal once.
 		p.BatchToken = g.batchToken()
 		if p.BatchToken != "" {
 			p.UnitStones = g.Quote.Unit
 			if !run.UsageUnknown && run.ErrorCode != "provider_outcome_unknown" {
-				p.CanReviewPlan = run.Status == model.AgentRunStatusCompleted && g.canReviewPlan()
+				p.CanReviewPlan = s.PlanReviewEnabled && run.Status == model.AgentRunStatusCompleted && g.canReviewPlanForRevision(p.BatchToken)
 				p.SamplePending = p.CanReviewPlan && g.samplePending()
 				if repo, ok := s.repo.(interface {
 					DesignEstimate(context.Context, int64, int) (*model.AgentDesignEstimate, error)
-				}); ok {
+				}); ok && (p.PlanConfirmed || p.CanReviewPlan && !p.SamplePending) {
 					_, limit := runAdmissionLimits()
 					estimate, err := repo.DesignEstimate(ctx, run.UserID, limit)
 					if err != nil {
@@ -114,7 +128,7 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 						p.Estimate = estimate
 					}
 				}
-				token, ids, cap := g.fullBatchOffer()
+				token, ids, cap := g.fullBatchOfferForRevision(p.BatchToken)
 				p.FullBatchToken, p.FullBatchCount, p.FullBatchMaxStones = token, len(ids), cap
 			}
 		}
@@ -163,6 +177,7 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 	}
 	if designPDF(g.Intent) && p.Completed == p.Total {
 		p.PDFState = "pending"
+		p.PageBookStatus = s.PageBooks.statusFor(ctx, run)
 		if g.Document != "" {
 			p.PDFState = "generated"
 		}

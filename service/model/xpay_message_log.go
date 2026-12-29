@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -124,6 +125,7 @@ func pinVerifiedRefundReceipt(executor xpayMessageLogExecutor, orderNo, openID, 
 		VALUES ('xpay_refund_notify',?,?,?,0,1)
 		ON DUPLICATE KEY UPDATE raw_payload=IF(processed=0 AND pinned_success=0,VALUES(raw_payload),raw_payload),
 		                        openid=IF(processed=0 AND pinned_success=0,VALUES(openid),openid),
+		                        out_trade_no=IF(processed=0 AND pinned_success=0,VALUES(out_trade_no),out_trade_no),
 		                        pinned_success=IF(processed=0,1,pinned_success)`, openID, orderNo, raw)
 	return err
 }
@@ -136,22 +138,35 @@ func archiveVerifiedRefundFailure(executor xpayMessageLogExecutor, orderNo, raw 
 	return err
 }
 
-func resetVerifiedRefundLogForNextAttempt(tx *sql.Tx, orderNo string) error {
-	var pinned bool
-	err := tx.QueryRow(`SELECT pinned_success FROM xpay_message_logs
-		WHERE event='xpay_refund_notify' AND out_trade_no=? FOR UPDATE`, orderNo).Scan(&pinned)
+// HasPendingRefundSuccess is an early guard for the preview. The reservation
+// transaction repeats this check under lock to protect an already open form.
+func (m *UserOrderModel) HasPendingRefundSuccess(ctx context.Context, orderNo string) (bool, error) {
+	var pending bool
+	err := m.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM xpay_message_logs
+        WHERE event='xpay_refund_notify' AND out_trade_no=? AND pinned_success=1 AND processed=0)`, orderNo).Scan(&pending)
+	return pending, err
+}
+
+func resetVerifiedRefundLogForNextAttempt(ctx context.Context, tx *sql.Tx, orderNo string, archived []byte) error {
+	var pinned, processed bool
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT pinned_success,processed,COALESCE(raw_payload,'') FROM xpay_message_logs
+        WHERE event='xpay_refund_notify' AND out_trade_no=? FOR UPDATE`, orderNo).Scan(&pinned, &processed, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if pinned {
+	if !pinned && !processed && raw == "" && len(archived) == 0 {
+		return nil // An intervening synchronous rejection left this slot empty.
+	}
+	if pinned || !processed || raw == "" || raw != string(archived) {
 		return ErrVirtualPayRefundConflict
 	}
-	_, err = tx.Exec(`UPDATE xpay_message_logs
-		SET raw_payload=NULL,openid='',processed=0,pinned_success=0
-		WHERE event='xpay_refund_notify' AND out_trade_no=? AND pinned_success=0`, orderNo)
+	_, err = tx.ExecContext(ctx, `UPDATE xpay_message_logs
+        SET raw_payload=NULL,openid='',processed=0,pinned_success=0
+        WHERE event='xpay_refund_notify' AND out_trade_no=? AND pinned_success=0`, orderNo)
 	return err
 }
 
@@ -169,8 +184,17 @@ func (m *XPayMessageLogModel) MarkVerifiedRefundProcessed(orderNo, openID, raw s
 		VALUES ('xpay_refund_notify',?,?,?,1,1)
 		ON DUPLICATE KEY UPDATE raw_payload=IF(processed=0 AND pinned_success=0,VALUES(raw_payload),raw_payload),
 		                        openid=IF(processed=0 AND pinned_success=0,VALUES(openid),openid),
-		                        pinned_success=1,processed=1`, openID, orderNo, raw)
+		                        pinned_success=IF(processed=0,1,pinned_success),processed=1`, openID, orderNo, raw)
 	return err
+}
+
+// PendingCoinReceipt is the only authority for recovering a cancelled order.
+// A processed historical notification cannot authorize another delivery.
+func (m *XPayMessageLogModel) PendingCoinReceipt(orderNo, openID string) (string, error) {
+	var payload string
+	err := m.DB.QueryRow(`SELECT raw_payload FROM xpay_message_logs
+		WHERE out_trade_no=? AND event='xpay_coin_pay_notify' AND processed=0 AND BINARY openid=?`, orderNo, openID).Scan(&payload)
+	return payload, err
 }
 
 func (m *XPayMessageLogModel) VerifiedCoinReceipt(orderNo string) (string, error) {
@@ -268,4 +292,40 @@ func (m *XPayMessageLogModel) Summary() (*XPayMessageLogSummary, error) {
 func isDuplicateEntry(err error) bool {
 	var mysqlErr *mysqlDriver.MySQLError
 	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
+}
+
+// PinCertificationRefundReceipt preserves the first success even across
+// workers. Old processed rows predate success validation. Return their exact
+// evidence for comparison, never silently replace it with a new callback.
+func (m *XPayMessageLogModel) PinCertificationRefundReceipt(ctx context.Context, orderNo, openID, raw string) (string, bool, error) {
+	if err := m.PinVerifiedRefundReceipt(orderNo, openID, raw); err != nil {
+		return "", false, err
+	}
+	var original string
+	var pinned bool
+	err := m.DB.QueryRowContext(ctx, `SELECT raw_payload,pinned_success FROM xpay_message_logs
+		WHERE event='xpay_refund_notify' AND out_trade_no=? AND BINARY out_trade_no=?
+		  AND BINARY openid=? AND (pinned_success=1 OR processed=1)`, orderNo, orderNo, openID).Scan(&original, &pinned)
+	return original, !pinned, err
+}
+
+// ReopenLegacyRefund is called only after a fresh authenticated successful
+// notification has independently matched all immutable fields of the old
+// receipt. Re-open it for durable replay before applying the idempotent refund.
+func (m *XPayMessageLogModel) ReopenLegacyRefund(ctx context.Context, orderNo, openID, original string) error {
+	result, err := m.DB.ExecContext(ctx, `UPDATE xpay_message_logs SET pinned_success=1,processed=0
+		WHERE event='xpay_refund_notify' AND out_trade_no=? AND BINARY out_trade_no=?
+		  AND BINARY openid=? AND BINARY raw_payload=? AND processed=1 AND pinned_success=0`,
+		orderNo, orderNo, openID, original)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return ErrCertificationPaymentMismatch
+	}
+	return nil
 }

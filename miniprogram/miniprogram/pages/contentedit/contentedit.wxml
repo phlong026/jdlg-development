@@ -360,12 +360,12 @@
     <view wx:if="{{!readerStage}}" class="presentation-video-brand"><text class="presentation-video-brand-mark">甲</text><text>甲第灵光</text><text class="presentation-video-brand-type">{{view.videoLayout === 'douyin' ? '沉浸视频' : '视频号作品'}}</text></view>
     <image wx:if="{{readerStage && view.poster && (view.landscape || compact)}}" class="stage-backdrop" src="{{view.poster}}" mode="aspectFill" aria-hidden="{{true}}" />
     <view wx:if="{{view.media[0]}}" class="presentation-media presentation-video-shell" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px">
-     <view wx:if="{{(view.poster || view.media[0].playback_source && !view.media[0].url) && !videoStarted[view.media[0].playerKey]}}" class="presentation-video-poster" data-dom-id="{{view.media[0].domId}}" data-player-key="{{view.media[0].playerKey}}" bindtap="playContentVideo">
+     <view wx:if="{{(view.poster || view.media[0].playback_source && !view.media[0].url) && (!videoStarted[view.media[0].playerKey] || readerStage && !videoFrameReady)}}" class="presentation-video-poster" style="{{videoStarted[view.media[0].playerKey] ? 'pointer-events:none' : ''}}" data-dom-id="{{view.media[0].domId}}" data-player-key="{{view.media[0].playerKey}}" bindtap="playContentVideo">
       <image wx:if="{{readerStage && (view.landscape || compact) && view.poster}}" class="stage-poster" src="{{view.poster}}" mode="aspectFit" style="{{compact ? '' : 'height:' + view.media[0].height + 'px'}}" />
       <image wx:elif="{{view.poster}}" src="{{view.poster}}" mode="aspectFill" />
-      <text class="presentation-video-play" aria-label="{{videoLoading && videoLoading[view.media[0].playerKey] ? '视频加载中' : '播放视频'}}">{{videoLoading && videoLoading[view.media[0].playerKey] ? (view.teamVideoProgress && view.teamVideoProgress[view.media[0].playerKey] || '…') : '▶'}}</text>
+      <text wx:if="{{!videoStarted[view.media[0].playerKey]}}" class="presentation-video-play" aria-label="{{videoLoading && videoLoading[view.media[0].playerKey] ? '视频加载中' : '播放视频'}}">{{videoLoading && videoLoading[view.media[0].playerKey] ? (view.teamVideoProgress && view.teamVideoProgress[view.media[0].playerKey] || '…') : '▶'}}</text>
      </view>
-     <article-video-player wx:else id="{{view.media[0].domId}}" class="presentation-video"
+     <article-video-player wx:if="{{videoStarted[view.media[0].playerKey] || !view.poster && (!view.media[0].playback_source || view.media[0].url)}}" id="{{view.media[0].domId}}" class="presentation-video"
       asset="{{view.media[0]}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}"
       note-stage="{{!!readerStage}}" note-compact="{{!!compact}}" note-landscape="{{!!view.landscape}}" note-landscape-height="{{view.media[0].height}}"
       tap-to-toggle="{{true}}" show-mute-button="{{readerStage || view.immersiveVideo}}" object-fit="{{compact ? 'contain' : view.media[0].fitMode || 'contain'}}"

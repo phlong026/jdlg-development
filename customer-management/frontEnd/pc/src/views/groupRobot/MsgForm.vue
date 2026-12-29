@@ -1,17 +1,52 @@
-<script>
-var validateHttp = (rule, value, callback) => {
+<script lang="ts">
+import { defineComponent, useTemplateRef, type PropType } from 'vue'
+import type { FormInstance } from 'element-plus'
+import { messageForm, type Message, type MessageForm, type MessageKind, type Recipient } from './models'
+
+type Promotion = {
+  promotionEntity?: unknown
+  materialType: string
+  linkQrUrl?: string
+  linkUrl?: string
+  linkImgUrl?: string
+  linkTitle?: string
+  linkDesc?: string
+  marketTimeType?: number | string
+  marketEndTime?: string
+}
+function readPromotion(): Promotion | undefined {
+  try {
+    const value: unknown = JSON.parse(sessionStorage.promotion)
+    if (!value || typeof value !== 'object' || !('materialType' in value) || typeof value.materialType !== 'string') return
+    for (const [key, field] of Object.entries(value)) {
+      if (['marketEndTime', 'linkQrUrl', 'linkUrl', 'linkImgUrl', 'linkTitle', 'linkDesc'].includes(key) &&
+          field != null && typeof field !== 'string') return
+    }
+    return { ...value, materialType: value.materialType }
+  } catch {
+    return undefined
+  }
+}
+
+const validateHttp = (_rule: unknown, value: string, callback: (error?: Error) => void) => {
   if (/^https?:\/\//gi.test(value)) {
     callback()
   } else {
     callback(new Error('必须以 http://或 https://开头'))
   }
 }
-export default {
+export default defineComponent({
+  setup() {
+    return {
+      formRef: useTemplateRef<FormInstance>('form'),
+      contentRef: useTemplateRef<FormInstance>('formCon'),
+    }
+  },
   name: '',
   components: {},
   props: {
     data: {
-      type: Object,
+      type: Object as PropType<Message>,
       default: () => ({}),
     },
     disabled: {
@@ -22,8 +57,9 @@ export default {
   data() {
     return {
       // 表单校验
-      form: Object.assign({ scopeType: 1, sendType: 1, weMessageTemplate: { msgType: 'text' } }, this.data),
+      form: messageForm(this.data),
       rules: Object.freeze({
+        msgType: [$sdk.ruleRequiredChange],
         'text.content': [$sdk.ruleRequiredBlur],
         content: [$sdk.ruleRequiredBlur],
         fileUrl: [$sdk.ruleRequiredChange],
@@ -48,91 +84,60 @@ export default {
   computed: {},
   watch: {
     data: {
-      handler(val) {
-        val = Object.assign({}, val.robotSubList?.[0], val)
-        this.form = val
+      handler(val: Message) {
+        this.form = messageForm(val)
       },
-      // deep: true,
     },
-    'form.msgType'(val, oldVal) {
-      if (!this.disabled) {
-        this.form[this.form.msgType] = {}
-        if (this.$route.query.posterId && val == 'image') {
-          this.form.weMessageTemplate.picUrl = this.$route.query.posterId
-        }
-
-        // 抽奖推广
-        if (this.$route.query.isPromotion == 'true') {
-          let promotion = JSON.parse(sessionStorage.promotion)
-          this.form.promotionEntity = promotion.promotionEntity
-          if (promotion.materialType == 'code') {
-            this.form.weMessageTemplate.picUrl = promotion.linkQrUrl
-          } else if (promotion.materialType == 'text') {
-            this.form.weMessageTemplate.content = promotion.linkUrl
-          } else if (promotion.materialType == 'link') {
-            this.form.weMessageTemplate.picUrl = promotion.linkImgUrl // 图文封面
-            this.form.weMessageTemplate.title = promotion.linkTitle // 图文标题
-            this.form.weMessageTemplate.desc = promotion.linkDesc // 图文描述
-            this.form.weMessageTemplate.linkUrl = promotion.linkUrl // 图文地址
-          }
-        }
+    'form.msgType'(val?: MessageKind) {
+      if (!this.disabled && val) {
+        this.form[val] = {}
+        const posterId = this.$route.query.posterId
+        if (typeof posterId === 'string' && val === 'image') this.form.weMessageTemplate.picUrl = posterId
+        this.applyPromotion()
       }
     },
   },
   created() {
-    if (!this.form.toParty) {
-      this.form.toParty = []
-      this.form.toPartyName = []
-    } else if (typeof this.form.toParty === 'string') {
-      this.form.toParty = this.form.toParty.split(',')
-      this.form.toPartyName = this.form.toPartyName.split(',')
-    }
-    if (!this.form.toUser) {
-      this.form.toUser = []
-      this.form.toUserName = []
-    } else if (typeof this.form.toUser === 'string') {
-      this.form.toUser = this.form.toUser.split(',')
-      this.form.toUserName = this.form.toUserName.split(',')
-    }
-    if (this.form.robotId) {
-      // 机器人消息没有视频类型
-      delete this.typeDict.video
-    }
-    if (this.$route.query.posterId) {
+    const posterId = this.$route.query.posterId
+    if (typeof posterId === 'string' && posterId) {
       this.form.weMessageTemplate.msgType = 'image'
-      this.form.weMessageTemplate.picUrl = this.$route.query.posterId
+      this.form.weMessageTemplate.picUrl = posterId
     }
-
-    // 抽奖推广
-    if (this.$route.query.isPromotion == 'true') {
-      let promotion = JSON.parse(sessionStorage.promotion)
-      this.form.promotionEntity = promotion.promotionEntity
-      if (promotion.materialType == 'code') {
-        this.form.weMessageTemplate.picUrl = promotion.linkQrUrl
-      } else if (promotion.materialType == 'text') {
-        this.form.weMessageTemplate.content = promotion.linkUrl
-      } else if (promotion.materialType == 'link') {
-        this.form.weMessageTemplate.picUrl = promotion.linkImgUrl // 图文封面
-        this.form.weMessageTemplate.title = promotion.linkTitle // 图文标题
-        this.form.weMessageTemplate.desc = promotion.linkDesc // 图文描述
-        this.form.weMessageTemplate.linkUrl = promotion.linkUrl // 图文地址
-      }
-    }
+    this.applyPromotion()
   },
-  mounted() {},
   methods: {
-    selectedUser(value) {
+    applyPromotion() {
+      if (this.$route.query.isPromotion !== 'true') return
+      const promotion = readPromotion()
+      if (!promotion) {
+        this.msgError('推广资料失效，请重新打开活动')
+        return
+      }
+      const template = this.form.weMessageTemplate
+      this.form.promotionEntity = promotion.promotionEntity
+      if (promotion.materialType === 'code') {
+        template.picUrl = promotion.linkQrUrl
+      } else if (promotion.materialType === 'text') {
+        template.content = promotion.linkUrl
+      } else if (promotion.materialType === 'link') {
+        template.picUrl = promotion.linkImgUrl
+        template.title = promotion.linkTitle
+        template.desc = promotion.linkDesc
+        template.linkUrl = promotion.linkUrl
+      }
+    },
+    selectedUser(value: Recipient[]) {
       this.form.toParty = []
       this.form.toPartyName = []
       this.form.toUser = []
       this.form.toUserName = []
-      value.map((item) => {
+      value.forEach((item) => {
         if (item.isParty) {
           // 部门
           this.form.toParty.push(item.userId)
           this.form.toPartyName.push(item.name)
         } else {
-          let isInSelectDepart = item.userDepts.some((e) => value.some((e2) => e2.userId === e.deptId))
+          let isInSelectDepart = item.userDepts?.some((e) => value.some((e2) => e2.userId === e.deptId))
           // 人员
           if (!isInSelectDepart) {
             this.form.toUser.push(item.userId)
@@ -141,38 +146,53 @@ export default {
         }
       })
     },
-    async submit(status) {
-      let form = JSON.parse(JSON.stringify(this.form))
-      let valid = await this.$refs['form'].validate()
-      valid = await this.$refs['formCon'].validate()
-      if (valid) {
-        form.users?.forEach((item) => {
-          if (item.userId) {
-            form.toUserName.push(item.name)
-            form.toUser.push(item.userId)
+    async submit(status: number) {
+      if (this.disabled) return
+      const valid = await this.formRef?.validate()
+      const contentValid = await this.contentRef?.validate()
+      if (!valid || !contentValid) return
+      const form: MessageForm = JSON.parse(JSON.stringify(this.form))
+      form.users?.forEach(item => {
+        if (item.userId) {
+          form.toUserName.push(item.name)
+          form.toUser.push(item.userId)
+        }
+      })
+      if (form.scopeType == 2 && !form.toParty.concat(form.toUser).length) {
+        this.msgError('发送范围不能为空')
+        return
+      }
+      const promoting = this.$route.query.isPromotion === 'true'
+      const promotion = promoting ? readPromotion() : undefined
+      if (promoting && !promotion) {
+        this.msgError('推广资料失效，请重新打开活动')
+        return
+      }
+      if (form.sendType == 2) {
+        const sendAt = Date.parse(form.sendTime ?? '')
+        if (!Number.isFinite(sendAt) || sendAt <= Date.now()) {
+          this.msgError('定时发送时间必须晚于当前时间')
+          return
+        }
+        if (promotion) {
+          const mode = promotion.marketTimeType
+          const end = Date.parse(promotion.marketEndTime ?? '')
+          if (mode == null || !String(mode).trim() || !Number.isFinite(Number(mode)) ||
+              (Number(mode) === 0 && !Number.isFinite(end))) {
+            this.msgError('无法确认推广有效期，请重新打开活动')
+            return
           }
-        })
-        if (form.scopeType == 2 && !form.toParty.concat(form.toUser).length) {
-          this.msgError('发送范围不能为空')
-        } else if (form.sendType == 2 && new Date(form.sendTime).getTime() <= Date.now()) {
-          this.msgError('定时发送时间不能小于当前时间')
-
-          // 抽奖推广
-          if (this.$route.query.isPromotion == 'true') {
-            let promotion = JSON.parse(sessionStorage.promotion)
-            if (promotion.marketTimeType == 0 && +new Date(form.sendTime) > +new Date(promotion.marketEndTime)) {
-              this.msgError('定时发送时间不得晚于活动结束时间:' + promotion.marketEndTime)
-              return
-            }
+          if (Number(mode) === 0 && sendAt > end) {
+            this.msgError('定时发送时间不得晚于活动结束时间 ' + promotion.marketEndTime)
+            return
           }
-        } else {
-          form.status = status
-          this.$emit('submit', form)
         }
       }
+      form.status = status
+      this.$emit('submit', form)
     },
   },
-}
+})
 </script>
 
 <template>
@@ -254,7 +274,7 @@ export default {
         </el-radio-group>
       </el-form-item>
 
-      <el-form-item label="文本内容" prop="text.content" v-if="form.msgType === 'text'">
+      <el-form-item label="文本内容" prop="text.content" v-if="form.msgType === 'text' && form.text">
         <el-input
           v-model="form.text.content"
           type="textarea"
@@ -265,21 +285,21 @@ export default {
       </el-form-item>
 
       <!-- 图片 -->
-      <el-form-item label="图片" prop="image.picUrl" v-else-if="form.msgType === 'image'">
+      <el-form-item label="图片" prop="image.picUrl" v-else-if="form.msgType === 'image' && form.image">
         <Upload v-model:fileUrl="form.image.picUrl" :maxSize="2" type="image">
           <template #tip><div>支持jpg/jpeg/png格式，图片大小不超过2M</div></template>
         </Upload>
       </el-form-item>
 
       <!-- 图文 -->
-      <template v-else-if="form.msgType === 'link'">
+      <template v-else-if="form.msgType === 'link' && form.link">
         <el-form-item label="图文地址" prop="link.url">
           <el-input
             v-model="form.link.url"
             type="text"
             placeholder="请输入图文地址，以http://或https://开头"></el-input>
         </el-form-item>
-        <el-form-item label="图文标题" prop="title">
+        <el-form-item label="图文标题" prop="link.title">
           <el-input
             v-model="form.link.title"
             type="text"
@@ -327,9 +347,9 @@ export default {
 .theme {
   color: var(--color);
 }
-::v-deep.detail-form {
-  .el-input.is-disabled .el-input__inner,
-  .el-textarea.is-disabled .el-textarea__inner {
+.detail-form {
+  :deep(.el-input.is-disabled .el-input__inner),
+  :deep(.el-textarea.is-disabled .el-textarea__inner) {
     background-color: transparent;
     // border-color: transparent;
     color: inherit;
@@ -338,7 +358,7 @@ export default {
     //   border-color: transparent;
     // }
   }
-  .el-radio__input.is-disabled {
+  :deep(.el-radio__input.is-disabled) {
     .el-radio__inner {
       background: var(--bg-white);
       border-color: var(--border-black-9);

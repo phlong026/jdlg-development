@@ -25,6 +25,7 @@ type deliverableReader interface {
 type DeliverableService struct {
 	Queries     *QueryService
 	Images, PDF deliverableReader
+	Assets      InternalAssetStore
 	Docs        interface {
 		GetOwned(context.Context, int64, int64, string) (*model.AgentDocument, error)
 	}
@@ -101,7 +102,7 @@ func (s DeliverableService) Write(ctx context.Context, out io.Writer, owner int6
 			continue
 		}
 		a, ok := sources[t.ArtifactID]
-		if !ok || a.Record.Artifact.RunID > r.Run.ID || !visibility.permits(a, false) {
+		if !ok || a.Record.Artifact.RunID > r.Run.ID || t.RunID != 0 && a.Record.Artifact.RunID != t.RunID || !visibility.permits(a, false) {
 			return model.ErrAgentArtifactNotFound
 		}
 		if _, err = s.Queries.artifact(ctx, owner, r.Run.ConversationID, 0, a); err != nil {
@@ -119,6 +120,14 @@ func (s DeliverableService) Write(ctx context.Context, out io.Writer, owner int6
 			return ErrUnavailable
 		}
 		name := fmt.Sprintf("%s/%s-%s-v%d%s", t.pageKey(), t.ID, packageLabel(t.Label), a.Record.Artifact.VersionNo, path.Ext(obj.ObjectKey))
+		corrected, err := exportedPlan(ctx, s.Assets, owner, r.Run.ConversationID, &g, t, obj.SHA256)
+		if err != nil {
+			return err
+		}
+		if corrected != nil {
+			name = strings.TrimSuffix(name, path.Ext(name)) + "-校正.png"
+			raw = corrected
+		}
 		if err = write(name, raw); err != nil {
 			return err
 		}
@@ -133,6 +142,9 @@ func (s DeliverableService) Write(ctx context.Context, out io.Writer, owner int6
 		}
 		doc, err := s.Docs.GetOwned(ctx, owner, r.Run.ConversationID, g.Document)
 		if err != nil || doc == nil || doc.DocumentNo != g.Document || doc.UserID != owner || doc.ConversationID != r.Run.ConversationID || doc.RunID <= 0 || doc.RunID > r.Run.ID || doc.VersionNo < 1 || !doc.OwnsPDF() {
+			return model.ErrAgentRunConflict
+		}
+		if g.ExportedPlans != nil && doc.RunID != g.ExportedPlans.RunID {
 			return model.ErrAgentRunConflict
 		}
 		pdf, err := s.PDF.Get(ctx, doc.ObjectKey, model.AgentDocumentMaxPDFBytes)

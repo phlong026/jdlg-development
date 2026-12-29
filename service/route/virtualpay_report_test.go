@@ -122,6 +122,17 @@ func TestEnsureReportVirtualPayOrderRecoversDuplicateInsert(t *testing.T) {
 	if store.getCalls != 2 || store.createCalls != 1 {
 		t.Fatalf("unexpected database calls: get=%d create=%d", store.getCalls, store.createCalls)
 	}
+	original, other := 0, 1
+	store.order.XPayEnv = &original
+	input.XPayEnv = &other
+	if err := ensureReportVirtualPayOrder(store, input, "report-1", reservation); err == nil {
+		t.Fatal("reissued a pending report in another environment")
+	}
+	input.XPayEnv = &original
+	if err := ensureReportVirtualPayOrder(store, input, "report-1", reservation); err != nil {
+		t.Fatalf("matching original environment rejected: %v", err)
+	}
+
 }
 
 type duplicateReportOrderStore struct {

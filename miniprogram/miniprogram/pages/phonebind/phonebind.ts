@@ -1,5 +1,5 @@
 // pages/phonebind/phonebind.ts
-export {};
+import { createSmsCountdown } from '../../utils/sms-countdown';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 
@@ -78,16 +78,25 @@ Page({
     }
   },
 
+  smsHidden: false,
+  smsTimer: null as ReturnType<typeof createSmsCountdown> | null,
+
+  onShow() {
+    this.smsHidden = false;
+    this.smsTimer?.resume();
+  },
+
+  onHide() {
+    this.smsHidden = true;
+    this.smsTimer?.pause();
+  },
+
   startCountdown() {
-    this.setData({ smsCountdown: 60 });
-    (this as any)._smsTimer = setInterval(() => {
-      if (this.data.smsCountdown <= 1) {
-        clearInterval((this as any)._smsTimer);
-        this.setData({ smsCountdown: 0 });
-      } else {
-        this.setData({ smsCountdown: this.data.smsCountdown - 1 });
-      }
-    }, 1000);
+    this.smsTimer?.pause();
+    this.smsTimer = createSmsCountdown(seconds => {
+      if (this.data.smsCountdown !== seconds) this.setData({ smsCountdown: seconds });
+    });
+    if (!this.smsHidden) this.smsTimer.resume();
   },
 
   async handleBind() {
@@ -124,8 +133,7 @@ Page({
   },
 
   onUnload() {
-    if ((this as any)._smsTimer) {
-      clearInterval((this as any)._smsTimer);
-    }
+    this.smsHidden = true;
+    this.smsTimer?.pause();
   },
 });

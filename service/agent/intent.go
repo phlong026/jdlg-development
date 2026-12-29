@@ -298,25 +298,14 @@ func reportTextOnly(prompt string) bool {
 	return text == "只要文字"
 }
 
-// logIntentRejection records why a planner result was refused. The planner
-// JSON is the model's structured reading of the request, never attachment
-// bytes, so a bounded prefix is safe to keep for diagnosis.
-func logIntentRejection(stage string, pending *RunResponseCheckpoint, plan *model.AgentIntentPlan, state *RunExecutionContext) {
-	text, toolCalls, refused := "", 0, false
-	if pending != nil {
-		text, toolCalls, refused = pending.Text, len(pending.ToolCalls), pending.Refused
+// Planner output can repeat private instructions or attachment contents.
+func logIntentRejection(stage string, state *RunExecutionContext) {
+	textBytes, toolCalls, refused := 0, 0, false
+	if pending := state.Pending; pending != nil {
+		textBytes, toolCalls, refused = len(pending.Text), len(pending.ToolCalls), pending.Refused
 	}
-	if len(text) > 400 {
-		text = text[:400]
-	}
-	planJSON := ""
-	if plan != nil {
-		if raw, err := json.Marshal(plan); err == nil && len(raw) <= 600 {
-			planJSON = string(raw)
-		}
-	}
-	log.Printf("[甲第助手] 意图拒绝 stage=%s refused=%v tool_calls=%d text_len=%d attachments=%d source=%q plan=%s text=%q",
-		stage, refused, toolCalls, len(text), len(state.Attachments), state.SourceArtifactID, planJSON, text)
+	log.Printf("[甲第助手] 意图拒绝 stage=%s refused=%v tool_calls=%d text_len=%d attachments=%d has_source=%v",
+		stage, refused, toolCalls, textBytes, len(state.Attachments), state.SourceArtifactID != "")
 }
 
 func (s *RunExecutionContext) permitsTools() bool {
@@ -339,12 +328,12 @@ func explicitlyReadOnly(prompt string) bool {
 func (x *runProcessorExecution) acceptIntent() (bool, error) {
 	pending := x.state.Pending
 	if pending.Refused || len(pending.ToolCalls) != 0 {
-		logIntentRejection("refused_or_tools", pending, nil, x.state)
+		logIntentRejection("refused_or_tools", x.state)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
 	plan, err := parseRunIntent(pending.Text)
 	if err != nil {
-		logIntentRejection("parse", pending, nil, x.state)
+		logIntentRejection("parse", x.state)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
 	ctx, stop := x.lease.operation(true, runTaskStateTimeout)
@@ -373,7 +362,7 @@ func (x *runProcessorExecution) acceptResolvedIntent(plan model.AgentIntentPlan)
 	defer stop()
 	record, err := resolveRunIntent(plan, x.state)
 	if err != nil {
-		logIntentRejection("resolve", x.state.Pending, &plan, x.state)
+		logIntentRejection("resolve", x.state)
 		return true, x.finish(model.AgentRunStatusFailed, "intent_invalid", runStandardStep("understand_requirements", "failed"))
 	}
 	if err := x.startDesign(ctx, record); err != nil {

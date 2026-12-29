@@ -1,7 +1,6 @@
 package route
 
 import (
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -9,18 +8,15 @@ import (
 	"service/model"
 )
 
-// buildManagedMembershipManagementPayload keeps the existing management API
+// buildUserWorkbenchMembershipPayload keeps the existing management API
 // fields while deriving access from current time. Stored status remains useful
 // history, but an active row past expired_at is no longer active permission.
-func buildManagedMembershipManagementPayload(membership *model.UserMembership, now time.Time) gin.H {
+func buildUserWorkbenchMembershipPayload(membership *model.UserMembership, now time.Time) gin.H {
 	if membership == nil {
 		return nil
 	}
-	status := strings.TrimSpace(membership.Status)
-	active := status == "active" && membership.ExpiredAt.After(now)
-	if status == "active" && !active {
-		status = "expired"
-	}
+	status := effectiveMembershipStatus(membership, now)
+	active := status == "active"
 	return gin.H{
 		"plan_code":                 membership.PlanCode,
 		"plan_title":                membership.PlanTitle,
@@ -34,10 +30,6 @@ func buildManagedMembershipManagementPayload(membership *model.UserMembership, n
 	}
 }
 
-func buildUserWorkbenchMembershipPayload(membership *model.UserMembership, now time.Time) gin.H {
-	return buildManagedMembershipManagementPayload(membership, now)
-}
-
 func buildOrderDetailMembershipPayload(membership *model.UserMembership, now time.Time) gin.H {
-	return buildManagedMembershipManagementPayload(membership, now)
+	return buildUserWorkbenchMembershipPayload(membership, now)
 }

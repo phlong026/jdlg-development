@@ -59,9 +59,18 @@ func ensureReportVirtualPayOrder(orderModel reportVirtualPayOrderStore, input *m
 	if orderModel == nil || input == nil {
 		return errors.New("report payment: order model unavailable")
 	}
+	validate := func(existing *model.UserOrder) error {
+		if err := validateExistingReportOrder(existing, input.UserID, input.OpenID, reportID, reservation); err != nil {
+			return err
+		}
+		if input.XPayEnv != nil && existing.XPayEnv != nil && *existing.XPayEnv != *input.XPayEnv {
+			return errors.New("report payment: pending order environment mismatch")
+		}
+		return nil
+	}
 	existing, err := orderModel.GetByOrderNo(input.OrderNo)
 	if err == nil {
-		return validateExistingReportOrder(existing, input.UserID, input.OpenID, reportID, reservation)
+		return validate(existing)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("report payment: read pending order: %w", err)
@@ -75,7 +84,7 @@ func ensureReportVirtualPayOrder(orderModel reportVirtualPayOrderStore, input *m
 	if err != nil {
 		return fmt.Errorf("report payment: read duplicate order: %w", err)
 	}
-	return validateExistingReportOrder(existing, input.UserID, input.OpenID, reportID, reservation)
+	return validate(existing)
 }
 
 func validateExistingReportOrder(order *model.UserOrder, userID int64, openID, reportID string, reservation report.PaymentReservation) error {

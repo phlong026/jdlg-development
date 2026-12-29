@@ -6,7 +6,7 @@
           class="h-[35px]"
           style="vertical-align: middle"
           v-if="sysConfig.LOGO"
-          :src="$store.app.isDark ? sysConfig.LOGO : sysConfig.LOGO"
+          :src="sysConfig.LOGO"
           alt="" />
         <span class="text-[29px] blod ml5" style="vertical-align: middle">{{ sysConfig.SYSTEM_NAME }}</span>
         <el-tag class="bold" type="primary" size="large" effect="dark">AI开源版</el-tag>
@@ -120,7 +120,7 @@ export default {
       redirect: undefined,
       dialogVisible: true,
       isDemonstrationLogin: false,
-      threeLoginInfo: {},
+      threeLoginInfo: { startThreeLogin: false, threeLoginUrl: '' },
     }
   },
   watch: {
@@ -146,14 +146,16 @@ export default {
       const username = Cookies.get('username')
       const password = Cookies.get('password')
       const rememberMe = Cookies.get('rememberMe')
-      this.loginForm = {
+      Object.assign(this.loginForm, {
         username: username === undefined ? this.loginForm.username : username,
         password: password === undefined ? this.loginForm.password : password,
         rememberMe: rememberMe === undefined ? false : Boolean(rememberMe),
-      }
+      })
     },
     login() {
-      this.$refs.loginForm.validate((valid) => {
+      const form = this.$refs.loginForm
+      if (!form || typeof form !== 'object' || !('validate' in form) || typeof form.validate !== 'function') return
+      form.validate(/** @param {boolean} valid */ (valid) => {
         if (valid) {
           this.loading = true
           if (this.loginForm.rememberMe) {
@@ -161,7 +163,7 @@ export default {
             Cookies.set('password', this.loginForm.password, {
               expires: 30,
             })
-            Cookies.set('rememberMe', this.loginForm.rememberMe, {
+            Cookies.set('rememberMe', String(this.loginForm.rememberMe), {
               expires: 30,
             })
           } else {
@@ -169,8 +171,7 @@ export default {
             Cookies.remove('password')
             Cookies.remove('rememberMe')
           }
-          let loginForm = JSON.parse(JSON.stringify(this.loginForm))
-          loginForm.password = this.loginForm.password
+          const loginForm = { ...this.loginForm }
           login(loginForm)
             .then(({ data }) => {
               setToken(data.token)

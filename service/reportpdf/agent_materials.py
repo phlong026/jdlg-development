@@ -2,6 +2,7 @@
 import argparse
 import io
 import json
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -38,6 +39,13 @@ def render(args):
         raise ValueError("invalid selection")
     font = TTFont("Body", str(args.font))
     pdfmetrics.registerFont(font)
+    # Codes 80..103 are the fixed protocol shared with agent_material_pdf.go.
+    # The report process must never print the offending character or input.
+    for i, page in enumerate(pages):
+        if any(not font.face.charToGlyph.get(ord(ch)) for ch in page["title"]):
+            sys.exit(80 + i * 2)
+        if any(not font.face.charToGlyph.get(ord(ch)) for ch in page.get("note", "")):
+            sys.exit(81 + i * 2)
     pdf = Canvas(str(args.output), pagesize=A4, pageCompression=1, invariant=1)
     pdf.setTitle("甲第灵光 · 方案图册")
     pdf.setAuthor("甲第灵光")

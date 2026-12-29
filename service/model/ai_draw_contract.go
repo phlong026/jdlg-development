@@ -22,15 +22,17 @@ var (
 // Guard comes only from the authenticated Agent runtime, never client payload.
 // ExecutionID is A04's stable tool_<sha256(run, provider_call)> identity.
 type AIDrawAgentGuard struct {
-	RoomCrop, RepairBox *AgentImageRegion
-	ExpectedUnitStones  *int64
-	RunID               int64
-	ConversationID      int64
-	LeaseOwner          string
-	ExecutionID         string
-	RequestDigest       string
-	AttachmentIDs       []string
-	SourceArtifactID    string
+	ManagedColorPlan   bool
+	RoomCrop           *AgentImageRegion
+	RepairBox          *AgentImageRegion
+	ExpectedUnitStones *int64
+	RunID              int64
+	ConversationID     int64
+	LeaseOwner         string
+	ExecutionID        string
+	RequestDigest      string
+	AttachmentIDs      []string
+	SourceArtifactID   string
 	// InternalReferences are files tools stored for the same conversation: a
 	// split page, a room crop. They are read back from the internal store at
 	// dispatch, never from a client URL.
@@ -38,11 +40,14 @@ type AIDrawAgentGuard struct {
 }
 
 type AIDrawCreateInput struct {
-	UserID int64
-	TaskNo string // legacy: random 32 hex; Agent: empty or AgentDrawTaskNo(ExecutionID)
-	Scene  string
-	ToolID int64
-	Agent  *AIDrawAgentGuard
+	UserID   int64
+	TaskNo   string // legacy: random 32 hex; Agent: empty or AgentDrawTaskNo(ExecutionID)
+	Scene    string
+	ToolID   int64
+	Agent    *AIDrawAgentGuard
+	Template *TemplateDrawIntent
+	// BindTemplate applies the verified locked template to the private payload copy.
+	BindTemplate func(*Template)
 }
 
 // Freeze is pure local work. The store supplies the locked current price and
@@ -72,7 +77,9 @@ type AIDrawTask struct {
 // it never means that an upstream job definitely failed.
 type AIDrawSettlement struct {
 	TaskNo string
-	Status string // success/failed/uncertain
+	Status string // success/failed/uncertain, empty for a receipt
+	// ReceiptOnly records provider job IDs while polling, without settlement.
+	ReceiptOnly bool
 	// A local failure prepared before dispatch is stale once another worker
 	// wins the dispatch CAS. It can only settle a still-unsent task.
 	PreDispatchFailure bool

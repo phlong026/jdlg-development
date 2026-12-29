@@ -23,9 +23,9 @@
       </view>
       <view wx:if="{{matchingCount}}" class="waterfall">
         <view wx:for="{{columns}}" wx:for-item="column" wx:key="index" class="waterfall-column">
-          <view wx:for="{{column}}" wx:for-item="item" wx:key="index" class="item-card {{item.available ? '' : 'unavailable'}}" data-index="{{item.index}}" bindtap="openItem">
+          <view wx:for="{{column}}" wx:for-item="item" wx:key="index" id="collection-card-{{item.index}}" class="item-card {{item.available ? '' : 'unavailable'}}" data-index="{{item.index}}" bindtap="openItem">
             <view class="item-media" style="height: {{item.cover_height}}rpx">
-              <image wx:if="{{item.available && item.cover_url}}" class="item-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load="{{true}}" data-index="{{item.index}}" data-src="{{item.cover_url}}" binderror="coverFailed" />
+              <image wx:if="{{item.available && item.cover_url}}" class="item-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load="{{!item.eagerCover}}" data-index="{{item.index}}" data-src="{{item.cover_url}}" binderror="coverFailed" />
               <view wx:else class="placeholder">{{item.available ? item.format_label : '暂不可访问'}}</view>
               <text wx:if="{{item.available}}" class="format-badge">{{opening === item.index ? '正在打开…' : item.format_label}}</text>
             </view>

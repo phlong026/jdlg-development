@@ -14,7 +14,7 @@ const React = require(path.join(appRoot, 'node_modules/react'));
 const sourcePath = process.argv[2] || path.join(appRoot, 'src/pages/aiPricing.tsx');
 const source = fs.readFileSync(sourcePath, 'utf8') + '\nexport { AdjustPricingModal, PricingHistoryModal };\n';
 const sourceJs = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020, esModuleInterop: true } }).outputText;
-const baseItem = { scene: 'ai_draw_single', label: '单张绘画', stones: 10, usage_7d: 20, success_7d: 20, failed_rate_7d: 0, stones_revenue_7d: 200, cost_yuan_est: 0.2, margin_rate: 0.8, updated_at: '2026-10-01T00:00:00Z' };
+const baseItem = { scene: 'ai_draw_single', revision: '9007199254740993', label: '单张绘画', stones: 10, usage_7d: 20, success_7d: 20, failed_rate_7d: 0, stones_revenue_7d: 200, cost_yuan_est: 0.2, margin_rate: 0.8, updated_at: '2026-10-01T00:00:00Z' };
 const version = { id: 1, scene: baseItem.scene, old_stones: 5, new_stones: 10, operator: '测试管理员', note: '测试调价', created_at: '2026-10-01T00:00:00Z' };
 const checks = [];
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -154,7 +154,7 @@ test('AI pricing keeps confirmation, version and retry states consistent', async
   click(modal, '下一步（确认调价）');
   click(modal, '二次确认：改为 15 灵石');
   await flush(); modal.render();
-  assert.deepEqual(calls, [{ scene: baseItem.scene, stones: 15, note: '更新备注' }]);
+  assert.deepEqual(calls, [{ expected_revision: baseItem.revision, scene: baseItem.scene, stones: 15, note: '更新备注' }]);
   assert.match(saved, /10 → 15 灵石，并写入版本记录/);
   check('changed pricing retains two-step confirmation; later value or note edits reset it; payload stays unchanged');
 
@@ -165,7 +165,7 @@ test('AI pricing keeps confirmation, version and retry states consistent', async
   assert.equal(nodes(modal.tree, node => node.type === 'button' && /下一步|二次确认/.test(textOf(node))).length, 0);
   button(modal, '关闭'); assert.equal(calls.length, 0);
   fill(modal, 'aip-new-stones', '0'); click(modal, '下一步（确认调价）'); click(modal, '二次确认：改为 0 灵石'); await flush();
-  assert.deepEqual(calls, [{ scene: baseItem.scene, stones: 0 }]);
+  assert.deepEqual(calls, [{ expected_revision: baseItem.revision, scene: baseItem.scene, stones: 0 }]);
   check('returning to original price removes confirmation; zero remains a valid new price');
 
   resetApi();
@@ -182,7 +182,7 @@ test('AI pricing keeps confirmation, version and retry states consistent', async
   assert.equal(calls.length, 0);
   click(modal, '下一步（确认调价）'); assert.equal(calls.length, 0);
   click(modal, '二次确认：改为 5 灵石'); await flush(); parent.render();
-  assert.deepEqual(calls, [{ scene: baseItem.scene, stones: 5 }]);
+  assert.deepEqual(calls, [{ expected_revision: baseItem.revision, scene: baseItem.scene, stones: 5 }]);
   assert.match(textOf(parent.tree), /10 → 5 灵石，并写入版本记录/);
   check('history rollback separates actual current price 10 from target 5 and submits only after second confirmation');
 
@@ -246,9 +246,41 @@ test('AI pricing keeps confirmation, version and retry states consistent', async
   button(modal, '关闭');
   fill(modal, 'aip-new-stones', '25'); click(modal, '下一步（确认调价）');
   click(modal, '二次确认：改为 25 灵石'); await flush();
-  assert.deepEqual(calls, [{ scene: 'scene_b', stones: 25 }]);
-  assert.ok(source.includes('key={`${adjusting.item.scene}:${adjusting.item.stones}:${adjusting.initialStones ?? adjusting.item.stones}`}'));
+  assert.deepEqual(calls, [{ expected_revision: baseItem.revision, scene: 'scene_b', stones: 25 }]);
+  assert.ok(source.includes('key={`${adjusting.item.scene}:${adjusting.item.stones}:${adjusting.item.revision}:${adjusting.initialStones ?? adjusting.item.stones}`}'));
   check('A confirmation cannot submit B after props change; target-specific key/reset and fresh B confirmation are required');
+
+  resetApi();
+  const samePrice = { item: baseItem, onClose() {}, onSaved() {} };
+  modal = mount(Adjust, samePrice); modal.effects(); modal.render();
+  fill(modal, 'aip-new-stones', '15'); click(modal, '下一步（确认调价）');
+  const beforeRollback = button(modal, '二次确认：改为 15 灵石');
+  samePrice.item = { ...baseItem, revision: '9007199254740995' };
+  modal.render();
+  assert.equal(nodes(modal.tree, node => node.type === 'button' && /二次确认/.test(textOf(node))).length, 0);
+  beforeRollback.props.onClick(); await flush();
+  assert.equal(calls.length, 0);
+  check('a later version at the same price invalidates the previous confirmation');
+
+  resetApi();
+  modal = mount(Adjust, { item: { ...baseItem, revision: undefined }, onClose() {}, onSaved() {} });
+  fill(modal, 'aip-new-stones', '15');
+  assert.equal(button(modal, '下一步（确认调价）').props.disabled, true);
+  assert.match(textOf(modal.tree), /刷新/);
+  assert.equal(calls.length, 0);
+  check('a legacy response with no revision cannot be submitted as initial version zero');
+
+  resetApi({ saveAIPricing: async payload => {
+    calls.push(payload);
+    throw Object.assign(new Error('定价已更新，请刷新后重新确认'), { status: 409 });
+  } });
+  modal = mount(Adjust, { item: baseItem, onClose() {}, onSaved() { assert.fail('stale price saved'); } });
+  fill(modal, 'aip-new-stones', '15'); click(modal, '下一步（确认调价）');
+  click(modal, '二次确认：改为 15 灵石'); await flush(); modal.render();
+  assert.equal(calls.length, 1);
+  assert.equal(button(modal, '下一步（确认调价）').props.disabled, true);
+  assert.match(alerts[0], /刷新/);
+  check('conflict never retries automatically or promotes the pending change to a new revision');
 
   let finishPrice;
   resetApi({ saveAIPricing: payload => { calls.push(JSON.parse(JSON.stringify(payload))); return new Promise(resolve => { finishPrice = resolve; }); } });
@@ -307,6 +339,34 @@ test('pricing business details remain visible without scene identifiers and adva
   await click(page, '打开高级设置');
   assert.deepEqual(navigations, ['/ai-config']);
   assert.equal(calls.length, 0, 'opening advanced settings must not change a price');
+});
+
+test('高级计费配置仅提交改动的原文，大整数不经过浮点转换', () => {
+  const filename = path.join(appRoot, 'src/pages/ai-config.tsx');
+  const src = fs.readFileSync(filename, 'utf8') + '\nexport { PricingModal };';
+  const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020, esModuleInterop: true } }).outputText;
+  const exports = {};
+  vm.runInNewContext(js, { exports, require(name) {
+    if (name === 'react') return fakeReact;
+    if (name === 'react-icons/fi') return require(name);
+    return {};
+  }, alert: msg => { throw new Error(msg); } }, { filename });
+  const initial = '{"reference":9007199254740993}';
+  const writes = [];
+  const m = mount(exports.PricingModal, { pricing: { ...baseItem, extra_config: initial }, onSave: data => writes.push(data) });
+  const field = () => nodes(m.tree, n => n.type === 'textarea')[0];
+  const submit = () => nodes(m.tree, n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} });
+  assert.equal(field().props.value, initial);
+  submit();
+  assert.equal(writes[0].extra_config, undefined);
+  assert.equal(writes[0].extra_config_json, undefined);
+  for (const value of ['{"reference":9007199254740993,"x":2}', '', '{}']) {
+    field().props.onChange({ target: { value } });
+    m.render(); submit();
+    assert.equal(writes.at(-1).extra_config_json, value || undefined);
+    assert.equal(writes.at(-1).extra_config, undefined);
+    assert.equal(writes.at(-1).expected_revision, baseItem.revision);
+  }
 });
 
 test('供应商管理按固定分辨率显示模型，旧配置入口不冒充 VIP 线路', async () => {

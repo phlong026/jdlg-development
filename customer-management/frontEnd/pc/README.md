@@ -67,23 +67,26 @@ export const common = {
 }
 ```
 
-## 运行与部署
+## 运行与校验
 
-**Node 推荐 16.x 及以上版本**
+本目录的本地和 CI 校验使用 仓库根目录 .nvmrc 指定的 Node.js 24.24.0 和 npm 11.15.0。保留锁文件，执行全树和生产依赖两种审计。
 
 ```sh
-# 进入项目目录
-cd you-project-name
-
-# 安装依赖
-npm i
-# 或者使用cnpm
-npm install -g cnpm --registry=https://registry.npmmirror.com
-cnpm i
-
-# 启动开发服务
+npm ci --engine-strict --strict-peer-deps
+npm ls --all
+npm audit --include=dev --audit-level=low
+npm audit --omit=dev --audit-level=low
+node --test --test-reporter=tap tests/*.test.mjs
+npm run build-check
 npm run dev
-
-# 构建生产环境
-npm run build
 ```
+
+`npm run build-check` 会先强制检查应用和构建配置，再执行 Vite 构建。应用的 JavaScript 文件默认参与类型检查。只需类型检查时执行 `npm run type-check`。
+
+可在本目录运行 `bash ../../../.github/scripts/standalone-frontend.sh` 复现 CI。依赖安装会检查引擎和对等依赖，类型回归会在临时目录植入错误并验证编译器能逐个检出。`npm test` 仍用于启动测试环境开发服务。
+
+## SVG 图标
+
+图标目录为 `src/assets/icons/svg`。例如 `order/detail.svg` 在页面用 `<svg-icon icon="order-detail" />`。目录按短横线拼接，重复 ID 会使构建失败。新增、修改、移除后开发服务器刷新图标列表。独立 SVG 资源继续由图片插件处理。
+
+[本地图标插件](./vite.config.svg.ts) 保留 `virtual:svg-icons-register` 和 `virtual:svg-icons-names`。SVGO 是开发依赖。升级时一并检查它下面的 CSS 选择器依赖，并运行 [图标回归](./tests/j28-svg.test.mjs)。原有曲线、弧线和细小路径的处理选项关系到小尺寸显示，修改后要对照两版生产构建的实际图标。

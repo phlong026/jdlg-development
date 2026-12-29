@@ -2,6 +2,7 @@
 import { showImagePreview } from 'vant'
 
 defineProps({
+  src: String,
   isPreview: { type: Boolean, default: true },
 })
 </script>
@@ -9,7 +10,8 @@ defineProps({
 <template>
   <van-image
     class="BaImage"
-    @click="isPreview && showImagePreview({ images: [$attrs.src], closeable: true })"></van-image>
+    :src="src"
+    @click="src && isPreview && showImagePreview({ images: [src], closeable: true })"></van-image>
 </template>
 
 <style lang="scss" scoped></style>

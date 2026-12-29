@@ -20,24 +20,29 @@ type deferredContentCoverJob struct {
 
 // startDeferredContentCover keeps interactive cold misses off the request path.
 // Duplicate requests share one job and overload never grows a waiting queue.
-func startDeferredContentCover(key string, build func(context.Context)) {
+func startDeferredContentCover(key string, build func(context.Context)) bool {
 	deferredContentCoverJobs.workers.Do(func() {
 		for range 2 {
 			go runDeferredContentCoverJobs()
 		}
 	})
 	deferredContentCoverJobs.Lock()
-	if _, ok := deferredContentCoverJobs.running[key]; ok {
-		deferredContentCoverJobs.Unlock()
-		return
+	defer deferredContentCoverJobs.Unlock()
+	return offerDeferredContentCover(deferredContentCoverJobs.queue, deferredContentCoverJobs.running, deferredContentCoverJob{key: key, build: build})
+}
+
+// Caller holds the mutex shared with the workers. A rejected key is not marked
+// running, allowing a subsequent authorized publisher to try again.
+func offerDeferredContentCover(queue chan<- deferredContentCoverJob, running map[string]struct{}, job deferredContentCoverJob) bool {
+	if _, ok := running[job.key]; ok {
+		return true
 	}
-	deferredContentCoverJobs.running[key] = struct{}{}
 	select {
-	case deferredContentCoverJobs.queue <- deferredContentCoverJob{key: key, build: build}:
-		deferredContentCoverJobs.Unlock()
+	case queue <- job:
+		running[job.key] = struct{}{}
+		return true
 	default:
-		delete(deferredContentCoverJobs.running, key)
-		deferredContentCoverJobs.Unlock()
+		return false
 	}
 }
 

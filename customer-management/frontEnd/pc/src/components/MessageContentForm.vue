@@ -71,23 +71,28 @@
   </el-form>
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+import type { FormInstance } from 'element-plus'
+import type { MessageType } from './attachments'
+
 import { dictMsgType } from '@/utils/index'
-var validateHtml = (rule, value, callback) => {
+type ValidateString = (rule: unknown, value: string, callback: (error?: Error) => void) => void
+const validateHtml: ValidateString = (rule, value, callback) => {
   if (/\.html$/gi.test(value)) {
     callback()
   } else {
     callback(new Error('必须以 .html 作为后缀'))
   }
 }
-var validateHttp = (rule, value, callback) => {
+const validateHttp: ValidateString = (rule, value, callback) => {
   if (/^https?:\/\//gi.test(value)) {
     callback()
   } else {
     callback(new Error('必须以 http://或 https://开头'))
   }
 }
-export default {
+export default defineComponent({
   components: {},
   props: {
     form: {
@@ -95,7 +100,7 @@ export default {
       default: () => ({}),
     },
     type: {
-      type: String,
+      type: String as PropType<MessageType | null>,
       default: null,
     },
   },
@@ -129,18 +134,20 @@ export default {
   },
   methods: {
     submit() {
-      return this.$refs['form']
-        .validate()
-        .then(() => {
+      const form = this.$refs.form as FormInstance
+      return form.validate()
+        .then((valid) => {
+          if (!valid) throw new Error('附件表单校验失败')
           return JSON.parse(JSON.stringify(this.form))
         })
-        .catch((err) => {
-          this.msgError(dictMsgType[this.type].name + '表单信息填写不完整')
+        .catch((err: unknown) => {
+          const name = this.type && dictMsgType[this.type]?.name
+          this.msgError((name || '附件') + '表单信息填写不完整')
           return Promise.reject(err)
         })
     },
   },
-}
+})
 </script>
 
 <style lang="scss" scoped></style>

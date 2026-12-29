@@ -71,12 +71,12 @@ func buildMembershipOperationsWhere(filters membershipOperationsFilters, legacyE
 	case "active":
 		where += ` AND ((um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW()) OR (um.user_id IS NULL AND ` + legacyExists + `))`
 	case "expiring":
-		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW() AND um.plan_code <> ? AND um.expired_at <= DATE_ADD(NOW(), INTERVAL 7 DAY)`
+		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW() AND um.plan_code <> ? AND YEAR(um.expired_at) < 2099 AND um.expired_at <= DATE_ADD(NOW(), INTERVAL 7 DAY)`
 		args = append(args, model.DefaultRechargePermanentPlanCode)
 	case "expired":
 		where += ` AND um.user_id IS NOT NULL AND (um.status <> 'active' OR um.expired_at <= NOW())`
 	case "lifetime":
-		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.plan_code = ?`
+		where += ` AND um.user_id IS NOT NULL AND um.status = 'active' AND um.expired_at > NOW() AND (um.plan_code = ? OR YEAR(um.expired_at) >= 2099)`
 		args = append(args, model.DefaultRechargePermanentPlanCode)
 	case "legacy":
 		where += ` AND um.user_id IS NULL AND ` + legacyExists

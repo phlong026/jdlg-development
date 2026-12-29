@@ -6,7 +6,7 @@
       :isSigleSelect
       :request="getList"
       searchBtnType="icon"
-      @selectionChange="(val) => $emit('selectionChange', isSigleSelect ? val?.[0] : val)">
+      @selectionChange="(val: Params[]) => $emit('selectionChange', isSigleSelect ? val?.[0] : val)">
       <template #query="{ query }">
         <el-form-item label="客服名称" prop="kfName">
           <el-input v-model="query.kfName" placeholder="请输入" clearable />
@@ -15,7 +15,7 @@
 
       <template #operation="{ apiConfirm }" v-if="!isSelect">
         <div class="mid-action mb0">
-          <el-button type="primary" @click="$refs.dialogRef.action()">新建客服</el-button>
+          <el-button type="primary" @click="dialogRef?.action()">新建客服</el-button>
 
           <el-button type="primary" plain @click="apiConfirm(del)">批量删除</el-button>
         </div>
@@ -35,7 +35,7 @@
             switchUserIds: $sdk.ruleRequiredChange,
             swichQrUrl: $sdk.ruleRequiredChange,
           }"
-          @confirm="() => $refs.dialogRef.confirm(save, $refs.rctRef.getList)">
+          @confirm="() => dialogRef?.confirm(save, () => rctRef?.getList())">
           <template #form="{ form }">
             <el-form-item prop="kfName" label="客服名称">
               <el-input v-model="form.kfName" placeholder="请输入" maxlength="15" show-word-limit clearable></el-input>
@@ -81,12 +81,12 @@
                   <SelectStaff
                     :modelValue="form.switchUserIds && { userId: form.switchUserIds }"
                     :multiple="false"
-                    @update:modelValue="(val) => ((form.switchUserIds = val.userId), (form.switchUserNames = val.name))"
+                    @update:modelValue="(val?: Staff) => setAgent(form, val)"
                     title="选择员工"></SelectStaff>
                 </el-form-item>
                 <el-form-item label="" required prop="swichQrUrl" v-if="form.switchType == 3">
                   <div>
-                    <el-button type="primary" plain @click="$refs.SelectStaffQrCodeRef.dialogRef.visible = true">
+                    <el-button type="primary" plain @click="SelectStaffQrCodeRef?.dialogRef?.open()">
                       选择活码
                     </el-button>
                     <br />
@@ -98,11 +98,7 @@
                       width="800"
                       ref="SelectStaffQrCodeRef"
                       title="选择活码"
-                      @confirm="
-                        ({ visible, loading, selected }) => (
-                          (form.swichQrUrl = selected[0].codeUrl), (visible.value = false), (loading.value = false)
-                        )
-                      "></SelectStaffQrCode>
+                      @confirm="setCode(form, $event)"></SelectStaffQrCode>
                   </div>
                 </el-form-item>
               </div>
@@ -126,18 +122,21 @@
         <el-table-column prop="updateTime" label="最近更新时间"></el-table-column>
         <el-table-column v-if="!isSelect" label="操作" width="280" fixed="right">
           <template #default="{ row }">
-            <TableOperateBtn type="" @click="$refs.dialogRef.action(row)">编辑</TableOperateBtn>
-            <TableOperateBtn type="" @click="$sdk.downloadBlob(row.kfQrUrl, row.kfName + '.png', 'image')">
+            <TableOperateBtn is-text @click="dialogRef?.action(row)">编辑</TableOperateBtn>
+            <TableOperateBtn is-text @click="$sdk.downloadBlob(row.kfQrUrl, row.kfName + '.png', 'image')">
               二维码下载
             </TableOperateBtn>
-            <TableOperateBtn type="" @click="$refs.rctRef.apiConfirm(del, row.id)">删除</TableOperateBtn>
+            <TableOperateBtn is-text @click="rctRef?.apiConfirm(del, row.id)">删除</TableOperateBtn>
           </template>
         </el-table-column>
       </template>
     </RequestChartTable>
   </div>
 </template>
-<script setup>
+<script setup lang="ts">
+import { ref } from 'vue'
+import type { Dialog, TableActions } from '@/components/dialog'
+import type { Params } from '@/utils/http'
 import { getList, save, del } from './api'
 import * as knowApi from '../KBM/api'
 
@@ -146,16 +145,23 @@ defineProps({
   isSigleSelect: { type: Boolean, default: false },
 })
 
-const knowledges = ref([]) // 知识库列表
-// 获取指标数据
-;(function getKnowledgeAll() {
-  knowApi
-    .getKnowledgeAll()
-    .then(({ data }) => {
-      knowledges.value = data
-      console.log(data)
-    })
-    .finally(() => {})
-})()
+type Staff = { userId: string; name: string }
+type StaffCode = { codeUrl: string }
+const dialogRef = ref<Dialog>()
+const rctRef = ref<TableActions>()
+const SelectStaffQrCodeRef = ref<{ dialogRef?: Dialog }>()
+const knowledges = ref<Awaited<ReturnType<typeof knowApi.getKnowledgeAll>>['data']>([])
+
+function setAgent(form: Params, staff?: Staff) {
+  form.switchUserIds = staff?.userId
+  form.switchUserNames = staff?.name
+}
+
+function setCode(form: Params, { selected }: { selected?: StaffCode | StaffCode[] }) {
+  const code = Array.isArray(selected) ? selected[0] : selected
+  if (code?.codeUrl) form.swichQrUrl = code.codeUrl
+}
+
+knowApi.getKnowledgeAll().then(({ data }) => { knowledges.value = data })
 </script>
 <style scoped lang="scss"></style>

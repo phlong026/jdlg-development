@@ -126,10 +126,17 @@ func (r *ToolRegistry) Serves(frozen []RunToolDefinition) bool {
 	defer r.mu.RUnlock()
 	for _, old := range frozen {
 		tool := r.lookup(old.Name)
-		if tool == nil || !sameToolSchema(tool.definition.Parameters, old.Parameters) {
+		if tool == nil {
 			return false
 		}
-		if image, ok := tool.runtime.(*ImageToolRuntime); ok && (image == nil || image.draw == nil || image.artifacts == nil) {
+		image, isImage := tool.runtime.(*ImageToolRuntime)
+		if isImage && (image == nil || image.draw == nil || image.artifacts == nil) {
+			return false
+		}
+		// The image runtime still parses the original arguments. Keep the
+		// frozen schema for validation and never add tools to a run.
+		if !sameToolSchema(tool.definition.Parameters, old.Parameters) &&
+			(!isImage || !sameToolSchema(old.Parameters, json.RawMessage(originalImageToolParameters))) {
 			return false
 		}
 	}
@@ -227,7 +234,7 @@ func sameToolSchema(a, b json.RawMessage) bool {
 // name and call sequence. Fixed step codes never end in a number.
 func parseRunToolStep(code string) (string, int, bool) {
 	i := strings.LastIndexByte(code, '_')
-	if i <= 0 || i+1 >= len(code) || len(code)-i-1 > 2 || code[i+1] == '0' {
+	if i <= 0 || i+1 >= len(code) || len(code)-i-1 > 2 || code[i+1] < '1' || code[i+1] > '9' {
 		return "", 0, false
 	}
 	n, err := strconv.Atoi(code[i+1:])

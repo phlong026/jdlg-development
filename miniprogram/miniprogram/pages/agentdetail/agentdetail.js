@@ -2,6 +2,10 @@
 const api = require('../../utils/agent-api');
 const { validReferences, validWebQuery, referenceList, referenceBody, referenceState, sourceList, sourceTarget } = require('../../utils/agent-references');
 const previewFiles = require('../../utils/agent-preview-files');
+const reviewedVersions = require('../../utils/agent-material-version-panel');
+const versionPanel = reviewedVersions.materialVersionPanel(api, previewFiles, options => new Promise(resolve => {
+  wx.showModal({...options, success: result => resolve(result.confirm === true), fail: () => resolve(false)});
+}));
 const { watchRun } = require('../../utils/agent-stream');
 const { createAgentDownload } = require('../../utils/agent-download');
 const { createAgentDocumentViewer } = require('../../utils/agent-document');
@@ -13,6 +17,7 @@ const { createReplyReader } = require('./reply-reader');
 // Read-only display window; does not change the per-request image limit.
 const ARTIFACT_WINDOW = 9;
 const RUN = /^run_[0-9a-f]{32}$/, CONV = /^conv_[0-9a-f]{32}$/, ART = /^art_[0-9a-f]{32}$/, ATT = /^att_[0-9a-f]{32}$/, DOC = /^doc_[0-9a-f]{32}$/;
+const PAGE_BOOK = new Set(['outline', 'running', 'paused', 'failed', 'ready', 'merging', 'completed']);
 const labels = { queued: '等待执行', validating: '正在校验资料', preparing_files: '正在读取资料', understanding: '正在理解需求', waiting_tool: '正在准备工具', executing_tool: '正在使用工具', waiting_child_task: '正在等待处理结果', finalizing: '正在整理结果', retry_waiting: '稍后继续处理', cancel_requested: '正在取消', completed: '已完成', failed: '任务未完成', cancelled: '已取消' };
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
 function runLabel(status, stage) {
@@ -26,7 +31,18 @@ function workMark(status, intent) {
 }
 const validURL = value => typeof value === 'string' && /^https:\/\//.test(value) && value.length <= 8192;
 const copy = value => JSON.parse(JSON.stringify(value));
-function textBytes(value) { try { return encodeURIComponent(value).replace(/%[A-F0-9]{2}|./g, 'x').length; } catch (_) { return Infinity; } }
+// Count UTF-8 bytes without allocating a percent-encoded copy of every reply.
+// Lone surrogates must still fail validation, just as with encodeURIComponent.
+function textBytes(value) {
+  let size = 0;
+  for (let i = 0; i < value.length; i++) {
+    const point = value.codePointAt(i);
+    if (point >= 0xd800 && point <= 0xdfff) return Infinity;
+    if (point > 0xffff) i++;
+    size += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+  }
+  return size;
+}
 function intentView(value, status) {
   const empty = { summary: '', notice: '', statusLabel: '', isArchitecture: false, textReply: false };
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1
@@ -87,6 +103,17 @@ function answerText(snapshot) {
     return text.slice(opening.length).trimStart();
   }
   return text;
+}
+
+// Match renderMarkdown's line-start fences. CR and LF are both boundaries;
+// counting an extra empty line for CRLF cannot change fence parity.
+function endsOutsideFence(block) {
+  if (!block.includes('```')) return true;
+  let inside = false;
+  for (const line of block.split('\r').join('\n').split('\n')) {
+    if (line.trimStart().startsWith('```')) inside = !inside;
+  }
+  return !inside;
 }
 
 // Only decorate a compact, standalone pair. Keep ordinary prose, formatted
@@ -158,14 +185,16 @@ const closedPersonal = { personalDirty: false, personalOpen: false, personalBusy
 const closedReferences = { referencesOpen: false, templateKeyword: '', templateHits: [], searchingTemplates: false, referenceHint: '' };
 
 Page({
+  ...versionPanel,
   data: {
+    ...reviewedVersions.initial,
     loading: true, error: '', hasSnapshot: false, title: '', status: '', statusLabel: '', connection: 'loading', connectionText: '',
     meeting: null, delivery: null, issue: null, promptLong: false, promptExpanded: false,
     createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], artifactsTruncated: false, documents: [], sourceArtifact: null, intentSummary: '', intentNotice: '',
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, answerHtml: '', answerPlain: '', usageText: '', taskError: '',
     turns: [], turnWorkOpen: {}, stepsOpen: false, expandedSteps: {}, stepsDone: 0, progressPercent: 0, currentStepLabel: '',
     taskNo: '', scrollAnchor: '', rating: '', readingTask: '', moreOpen: false, preferencesOpen: false, refreshing: false, reusableFiles: [],
-    spatialReview: null, spatialOpen: false, repairLimit: 0, designView: null, designRows: [], designBatch: null, designListOpen: false, locatorOpen: false, planWidth: 200, extraArtifacts: [],
+    spatialReview: null, spatialOpen: false, repairLimit: 0, designView: null, designRows: [], designBatch: null, pageBookStatus: '', designListOpen: false, locatorOpen: false, planWidth: 200, extraArtifacts: [],
     voiceStage: 'idle', voiceNeedsSettings: false, uploading: false, inputError: '',
     showRunReminder: false, reminderBusy: false, reminderSubscribed: false, reminderHint: '',
     compactReply: false, isArchitecture: false, workMark: '',
@@ -192,7 +221,7 @@ Page({
     }
     this._identity = next; this._taskNo = String(options && options.task_no || '');
     this._conversationID = String(options && options.conversation_id || '');
-    this._restoredKey = ''; this._pending = null; this._snapshot = null;
+    this._restoredKey = ''; this._pending = null; this._snapshot = null; this._renderedBlocks = null;
     this.resetProjectMemory();
     this.openInitial();
   },
@@ -207,7 +236,7 @@ Page({
     if (!this._visible || changed) this.releasePreview();
     if (changed || !this._visible) void previewFiles.sweep();
     if (!this._identity || !account || account.token !== this._identity.token || account.userID !== this._identity.userID) {
-      this.stopWork(); this._identity = account; this._pending = null; this._restoredKey = ''; this._snapshot = null; this._intentTaskNo = '';
+      this.stopWork(); this._identity = account; this._pending = null; this._restoredKey = ''; this._snapshot = null; this._renderedBlocks = null; this._intentTaskNo = '';
       this.clearConversation();
       this.setData({ hasSnapshot: false, title: '', artifacts: [], artifactsTruncated: false, documents: [], attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
         historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', projectMemoryError: '' });
@@ -228,7 +257,7 @@ Page({
     this.setData({ ...closedPersonal, ...closedReferences, ...referenceState([], ''), referenceSources: [], webNotice: '', projectNotes: [],
       turns: [], turnWorkOpen: {}, answerPlain: '', answerHtml: '', hasAnswer: false,
       meeting: null, delivery: null, issue: null, promptLong: false, promptExpanded: false, usageText: '',
-      rating: '', spatialReview: null, spatialOpen: false, repairLimit: 0, designView: null, designRows: [], designBatch: null, extraArtifacts: [], taskNo: '', readingTask: '',
+      rating: '', spatialReview: null, spatialOpen: false, repairLimit: 0, designView: null, designRows: [], designBatch: null, pageBookStatus: '', extraArtifacts: [], taskNo: '', readingTask: '',
       historyOpen: false, preferencesOpen: false, designListOpen: false, locatorOpen: false, moreOpen: false, reusableFiles: [], models: [], modelLabels: [] });
   },
   resetProjectMemory() {
@@ -248,6 +277,7 @@ Page({
   },
   stopWork(continuation = false) {
     this.closeMaterials();
+    this.resetMaterialVersions();
     this._epoch = (this._epoch || 0) + 1; this._historyEpoch = (this._historyEpoch || 0) + 1;
     if (this._watch) this._watch.stop(); this._watch = null;
     if (this._input) this._input.destroy(); this._input = null;
@@ -255,7 +285,7 @@ Page({
     if (this._download) this._download.close(); this._download = null; if (this._document) this._document.close(); this._document = null;
     this._submitting = false; this._confirmingBatch = null; this._reminderChecked = false;
     if (!continuation) this._reminderTemplate = '';
-    this.setData({ ...closedGallery, ...closedVersions, revised: [], designFloors: [], selectedDrawing: false, canCheckMaterials: false, canExportDesign: false,
+    this.setData({ ...closedGallery, ...closedVersions, revised: [], designFloors: [], selectedDrawing: false, canCheckMaterials: false, canExportDesign: false, pageBookStatus: '',
       ...closedPersonal, ...closedReferences, referenceSources: [], sourcesOpen: false, webNotice: '',
       showRunReminder: false, reminderBusy: continuation && this.data.reminderBusy, reminderSubscribed: false, reminderHint: '',
       documentAuthOpen: false, documentBusy: false, documentError: '',
@@ -285,7 +315,7 @@ Page({
     this._intentTaskNo = taskNo; this._preserveIntent = preserveIntent;
     this.stopWork(continuation); this._visible = true; this._taskNo = taskNo;
     const epoch = this._epoch;
-    this._snapshot = null; this._previewRefreshes = new Set(); this._previewRequests = new Map(); this._previewFailures = new Map(); this._restoredKey = '';
+    this._snapshot = null; this._renderedBlocks = null; this._previewRefreshes = new Set(); this._previewRequests = new Map(); this._previewFailures = new Map(); this._restoredKey = '';
     this._design = null;
     if (!preserveIntent) { this._modelChosen = false; this._chosenModelCode = ''; this._selectedDesignID = ''; this._addedFiles = []; this._filesTouched = false; }
     if (continuation && this.data.hasSnapshot) {
@@ -373,6 +403,7 @@ Page({
       this.startRun(next, true);
       return;
     }
+    void this.probeMaterialVersions();
     const attachments = (snapshot.attachments || []).map(item => ({ attachment_id: item.attachment_id, file_name: item.file_name, file_kind: item.file_kind, file_size: item.file_size,
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
     const intent = intentView(snapshot.intent, snapshot.status);
@@ -419,7 +450,12 @@ Page({
     const offer = review?.offer;
     const canStart = !!(offer && offer.token !== this._rejectedBatchToken && documents.length && snapshot.error_code !== 'design_plan_changed');
     const spatialReview = review && (canStart || review.view.status !== 'ready') ? {
-      ...review.view, counts: ['未通过', '待修正', '待核实'].map(label => ({
+      ...review.view,
+      zeroAction: review.view.status === 'stopped' ? '恢复复核' : '仅检查',
+      zeroHint: review.view.status === 'stopped'
+        ? '恢复复核时不重绘。系统可能将通过复核的修订图编入新版方案册，旧版会保留。'
+        : '对照原始户型检查效果图，不重绘，不更改现有方案册。',
+      counts: ['未通过', '待修正', '待核实'].map(label => ({
         label: label === '待核实' ? '证据不足' : label, count: review.view.issues.filter(item => item.state === label).length,
       })), canStart, unit: canStart ? offer.unit : 0, limits: canStart ? [0, 1, 2, 3].slice(0, offer.count + 1) : [],
       published: documents.some(doc => doc.featured) && review.view.status === 'completed' && review.view.repaired > 0,
@@ -436,6 +472,7 @@ Page({
     const unknown = snapshot.usage?.unknown || snapshot.error_code === 'provider_outcome_unknown';
     const missingDelivery = !review && !!intent.delivery && snapshot.status === 'completed' && !!designView && designView.completed === designView.total
       && !documents.some(doc => doc.featured) && !unknown;
+    const pageBookStatus = PAGE_BOOK.has(snapshot.design_progress?.page_book_status) ? snapshot.design_progress.page_book_status : '';
     const plainLegacy = !snapshot.intent && snapshot.status === 'completed' && !!answerText(snapshot).trim() && !snapshot.design_progress;
     const textOnly = (awaitingIntent || intent.textReply || plainLegacy) && !artifacts.length && !documents.length
       && !snapshot.error_message && snapshot.status !== 'failed' && snapshot.status !== 'cancelled';
@@ -453,7 +490,7 @@ Page({
     const compared = revised.find(art => art.artifact_id === revision);
     this.setData({ loading: false, error: '', hasSnapshot: true, title: displayPrompt(snapshot.title), status: snapshot.status, imageQuote, statusLabel: imageQuote ? '待确认绘图' : missingReport ? '文件暂不可用' : intent.statusLabel || runLabel(snapshot.status, snapshot.current_stage), createdAt: formatNoteTime(snapshot.created_at),
       ...sourceList(snapshot, {attachments, projectMemory:this.data.projectMemory, projectNotes:this.data.projectNotes}, formatNoteTime),
-      designView, extraArtifacts, ...selection, spatialReview, designFloors, designFloor, galleryOpen,
+      designView, extraArtifacts, ...selection, spatialReview, designFloors, designFloor, pageBookStatus, galleryOpen,
       ...this.galleryWindow(galleryOpen, designFloor, this.data.galleryPage),
       selectedDrawing: !!(after && after.id === this._selectedDesignID),
       versionsOpen: !!documents.length && this.data.versionsOpen, compareNo: compare?.document_no || '', compareParent: compare?.parentNo || '',
@@ -465,8 +502,8 @@ Page({
         + (activeDrawing.room ? activeDrawing.floor + activeDrawing.room : activeDrawing.label) : designView?.summary || '',
       designPercent: designView ? Math.floor(designView.completed * 100 / designView.total) : 0,
       spatialOpen: !!spatialReview && this.data.spatialOpen, repairLimit: sameReview ? this.data.repairLimit : 0,
-      pdfPending: missingDelivery && snapshot.design_progress.pdf_state === 'pending',
-      pdfNeedsCheck: missingDelivery && snapshot.design_progress.pdf_state !== 'pending',
+      pdfPending: !pageBookStatus && missingDelivery && snapshot.design_progress.pdf_state === 'pending',
+      pdfNeedsCheck: !pageBookStatus && missingDelivery && snapshot.design_progress.pdf_state !== 'pending',
       designListOpen: !!designView && this.data.designListOpen, planWidth: sameFeature ? this.data.planWidth : 200,
       locatorOpen: sameFeature && !!after.planURL && this.data.locatorOpen,
       intentSummary: intent.summary, intentNotice: intent.notice, compactReply, sourceReply, isArchitecture: intent.isArchitecture, workMark: missingReport ? '!' : workMark(snapshot.status, snapshot.intent),
@@ -692,13 +729,14 @@ Page({
     if (!model || (Array.isArray(model.capabilities) && !['function_call', 'image_input'].every(cap => model.capabilities.includes(cap)))) {
       wx.showToast({ title: '请先选择支持识图和工具调用的模型', icon: 'none' }); return;
     }
+    const { status, zeroAction, zeroHint } = this.data.spatialReview;
     const cost = count * offer.unit, modal = this._confirmingBatch = {};
     const finish = approved => {
       if (this._confirmingBatch !== modal) return;
       this._confirmingBatch = null;
       if (!approved || !this.current(epoch)) return;
       const latest = this._design?.review?.offer;
-      if (!this.canReview() || this.hasDraftInputs() || latest.token !== offer.token || latest.count !== offer.count || latest.unit !== offer.unit
+      if (!this.canReview() || this.data.spatialReview.status !== status || this.hasDraftInputs() || latest.token !== offer.token || latest.count !== offer.count || latest.unit !== offer.unit
         || count !== this.data.repairLimit || this.data.models[this.data.modelIndex]?.model_code !== model.model_code) {
         wx.showToast({ title: '核验计划已变更，请重新确认', icon: 'none' }); return;
       }
@@ -706,10 +744,10 @@ Page({
       this.submitRun(['空间核验', offer.token, count, cost].join(' '));
     };
     try {
-      wx.showModal({ title: count ? '确认核验和自动修复' : '确认仅检查',
+      wx.showModal({ title: count ? '确认核验和自动修复' : '确认' + zeroAction,
         content: (count ? '只重绘问题图，最多 ' + count + ' 张，每张 ' + offer.unit + ' 灵石，重绘上限 ' + cost
-          + ' 灵石。修复后全部通过复核再生成新版 PDF，保留旧版。' : '对照原始户型检查效果图，不重绘，不更改现有方案册。') + '模型用量另计。',
-        confirmText: count ? '确认授权' : '仅检查', confirmColor: '#724925', cancelText: '取消',
+          + ' 灵石。修复后全部通过复核再生成新版 PDF，保留旧版。' : zeroHint) + '模型用量另计。',
+        confirmText: count ? '确认授权' : zeroAction, confirmColor: '#724925', cancelText: '取消',
         success: result => finish(result.confirm === true), fail: () => finish(false) });
     } catch (_) { finish(false); wx.showToast({ title: '无法打开确认框，请稍后重试', icon: 'none' }); }
   },
@@ -817,6 +855,8 @@ Page({
       return;
     }
     const code = full ? ['整套出图', full.token, full.count, full.cost].join(' ') : '按计划出图 ' + batch.token + ' ' + ids.join(' ');
+    const hasRooms = batch.eligible.some(row => row.kind === 'room_render' && (full || ids.includes(row.id)));
+    const reviewNote = hasRooms ? '\n如需逐间识图和空间核对，模型用量另计。问题图重绘需另行确认。' : '';
     const modal = this._confirmingBatch = {};
     const finish = approved => {
       if (this._confirmingBatch !== modal) return;
@@ -836,10 +876,10 @@ Page({
     try {
       wx.showModal({
         title: full ? '确认整套出图' : '确认本批出图',
-        content: full ? '剩余 ' + full.count + ' 张，每张 ' + batch.unit + ' 灵石，出图费用上限 ' + full.cost
+        content: (full ? '剩余 ' + full.count + ' 张，每张 ' + batch.unit + ' 灵石，出图费用上限 ' + full.cost
           + ' 灵石。\n按清单自动分批，每批最多 3 张。价格或范围变化时暂停。'
           : view.picks.map((pick, i) => (i + 1) + '. ' + pick.label).join('\n')
-          + '\n共 ' + ids.length + ' 张，预计 ' + view.cost + ' 灵石。仅执行本批，下一批等待确认。',
+          + '\n共 ' + ids.length + ' 张，预计 ' + view.cost + ' 灵石。仅执行本批，下一批等待确认。') + reviewNote,
         confirmText: full ? '确认整套' : '确认出图', confirmColor: '#724925', cancelText: '再调整',
         success: result => finish(result.confirm === true), fail: () => finish(false),
       });
@@ -931,20 +971,49 @@ Page({
     };
     const turns = this.data.turns.filter(value => value.taskNo !== turn.taskNo).concat([turn]).slice(-4);
     // Keep the bridge below WeChat's single-update limit for long reports.
-    while (turns.length && textBytes(JSON.stringify(turns)) > 760 * 1024) turns.shift();
+    // The JSON array costs two brackets plus one comma per additional turn.
+    // Measure each candidate once, starting with the suffix we must preserve.
+    let bytes = 2;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      bytes += textBytes(JSON.stringify(turns[i])) + (i === turns.length - 1 ? 0 : 1);
+      if (bytes > 760 * 1024) { turns.splice(0, i + 1); break; }
+    }
     this.setData({ turns, turnWorkOpen: {} });
   },
   artifactView(item, generalImage) { return { artifact_id: item.artifact_id, parent_artifact_id: item.parent_artifact_id || '', task_no: item.task_no, child_task_no: item.child_task_no,
     download_image_index: item.download_image_index, version_no: item.version_no,
     title: generalImage && item.title === '设计效果图' ? '生成图片' : item.title, description: item.description || '',
     preview_url: validURL(item.preview_url) ? item.preview_url : '', thumbnail_url: validURL(item.thumbnail_url) ? item.thumbnail_url : '', preview_unavailable: item.preview_unavailable }; },
-  renderAnswer() {
+  renderAnswer(validatedBytes) {
     const text = this._snapshot ? answerText(this._snapshot) : '';
-    // Markdown is rendered whole: splitting it into chunks would break tables
-    // and lists that span a chunk boundary. Collapsing happens in CSS.
     const meeting = this.data.compactReply && !this.data.isArchitecture && this.data.status === 'completed' ? meetingView(text) : null;
-    this.setData({ meeting, answerHtml: meeting ? '' : renderMarkdown(text), answerPlain: markdownToPlain(text),
-      answerHasMore: !this.data.answerExpanded && Array.from(text).length > 420, hasAnswer: !!text.trim() });
+    // Only a blank line outside a code fence closes all supported HTML blocks.
+    // Never reuse a prefix across snapshots or after stripping the legacy opening.
+    const append = typeof validatedBytes === 'number';
+    const previous = append && this._renderedBlocks;
+    let prefix = previous && text.startsWith(previous.text) ? previous : { text: '', html: '', plain: '' };
+    let tail = text.slice(prefix.text.length);
+    if (append) {
+      const end = tail.lastIndexOf('\n\n');
+      const closed = end >= 0 ? tail.slice(0, end + 2) : '';
+      if (closed && endsOutsideFence(closed)) {
+        // A link, strike, code span or unpaired bold marker can absorb a later
+        // paragraph. Keep converting the full text if the cut is ambiguous.
+        let plain;
+        if (prefix.plain !== undefined && !closed.includes('[') && !closed.includes('~') && !closed.includes('`')) {
+          const part = markdownToPlain(closed, true);
+          if (!part.includes('**')) plain = prefix.plain ? prefix.plain + part.replace(/^\n+/, '') : part;
+        }
+        prefix = { text: prefix.text + closed, html: prefix.html + renderMarkdown(closed), plain };
+        tail = tail.slice(end + 2);
+      }
+    }
+    this._renderedBlocks = append ? { ...prefix, raw: this._snapshot.assistant_message.content_text, bytes: validatedBytes } : null;
+    // A closed prefix ends with exactly two newlines. Preserve edge spaces
+    // through the join and trim only once, just as for a complete snapshot.
+    const answerPlain = prefix.plain ? (prefix.plain + (tail ? markdownToPlain(tail, true).replace(/^\n+/, '') : '')).trim() : markdownToPlain(text);
+    this.setData({ meeting, answerHtml: meeting ? '' : prefix.html + renderMarkdown(tail), answerPlain,
+      answerHasMore: !this.data.answerExpanded && (text.length > 840 || Array.from(text).length > 420), hasAnswer: !!text.trim() });
   },
   expandAnswer() { this.setData({ answerExpanded: true }); this.renderAnswer(); },
   replyFor(event) {
@@ -1003,9 +1072,14 @@ Page({
     if (data.task_no !== undefined && data.task_no !== this._taskNo) return false;
     if (frame.event === 'message.delta') {
       if (data.task_no !== this._taskNo || typeof data.delta !== 'string') return false;
-      const text = this._snapshot.assistant_message.content_text + data.delta;
-      if (textBytes(text) > 256 * 1024) return false;
-      this._snapshot.assistant_message.content_text = text; this.renderAnswer(); return true;
+      const current = this._snapshot.assistant_message.content_text;
+      const text = current + data.delta;
+      // A successfully validated immutable prefix ends on a complete code point.
+      // After a replaced snapshot, validate the entire joined string again.
+      const prior = this._renderedBlocks;
+      const bytes = prior && prior.raw === current ? prior.bytes + textBytes(data.delta) : textBytes(text);
+      if (bytes > 256 * 1024) return false;
+      this._snapshot.assistant_message.content_text = text; this.renderAnswer(bytes); return true;
     }
     if (frame.event === 'run.status') {
       if (data.task_no !== this._taskNo || typeof labels[data.status] !== 'string') return false;
@@ -1692,8 +1766,19 @@ Page({
   addRoomMaterial() { this.addMaterial('room'); },
   removeMaterial(e) { this.setMaterials(this.data.materialSlots.filter(item => item.id !== e.currentTarget.dataset.id)); },
   materialLabel(e) {
-    const name = String(e.detail.value || '').slice(0, 24);
-    this.setMaterials(this.data.materialSlots.map(row => row.id === e.currentTarget.dataset.id ? { ...row, name } : row));
+    const name = Array.from(String(e.detail.value || '')).slice(0, 24).join('');
+    const id = e.currentTarget.dataset.id, review = this._materialReview;
+    const index = review ? review.slots.findIndex(row => row.slot_id === id) : -1;
+    const rows = this.data.materialSlots.map(row => row.id === id ? { ...row, name } : row);
+    // The ticket binds image slots, not user labels. A label correction can
+    // keep the verified evidence and all explicit note selections intact.
+    if (review && index >= 0 && this.current() && this.data.materialOpen && !this.data.materialBusy) {
+      const names = review.names.slice(); names[index] = name;
+      this._materialReview = { ...review, names };
+      this.setData({ materialSlots: rows, materialNotice: '' });
+      return;
+    }
+    this.setMaterials(rows);
   },
   materialSelect(e) {
     const selected = Number(e.detail.value);
@@ -1703,7 +1788,7 @@ Page({
   changeMaterialNotes(e) {
     if (!this.current() || !this._materialReview || this.data.materialBusy) return;
     const id = e.currentTarget.dataset.id;
-    this.setData({ materialSlots: this.data.materialSlots.map(row => row.id === id && row.note ? { ...row, includeNote: e.detail.value === true } : row) });
+    this.setData({ materialSlots: this.data.materialSlots.map(row => row.id === id && row.note ? { ...row, includeNote: e.detail.value === true } : row), materialNotice: '' });
   },
   async previewMaterials() {
     const selection = this._materialReview;
@@ -1727,7 +1812,11 @@ Page({
       void previewFiles.sweep();
       if (!valid()) return;
       const code = err && err.statusCode;
-      const message = code === 403 ? '请确认账号状态，并先在保存原图时完成手机号验证。'
+      const issue = code === 422 && err.previewText;
+      const correctable = issue && Number.isInteger(issue.slot) && issue.slot >= 1 && issue.slot <= selection.slots.length;
+      const message = correctable && issue.field === 'title' ? '第 ' + issue.slot + ' 项名称含当前字体不支持的字符，修改名称后可直接再预览。'
+        : correctable && issue.field === 'note' ? '第 ' + issue.slot + ' 项原文含当前字体不支持的字符，请取消该项附带原文后再预览。'
+        : code === 403 ? '请确认账号状态，并先在保存原图时完成手机号验证。'
         : code === 409 || code === 400 ? '请重新核对所选图片和名称，名称中不要使用斜杠。'
         : code === 429 ? '预览忙，请稍后再试。' : '暂时无法预览，请稍后重试或取消附带文字。';
       this.setData({ materialNotice: message });

@@ -1,5 +1,5 @@
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
-import { requestVirtualPay } from '../../utils/virtualpay';
+import { certificationAmount, certificationPayment, certificationPaymentMessage } from '../../utils/virtualpay';
 import {
   generateDeviceFingerprint,
   getCachedDeviceFingerprint,
@@ -23,6 +23,8 @@ interface OrderDetail {
   description: string;
   amount: number;
   amountText: string;
+  amountFen?: number;
+  certificationFee?: string;
   status: string;
   statusText: string;
   reviewStatus: string;
@@ -57,7 +59,7 @@ Page({
     eventChannel.on('orderData', (orderData: any) => {
       this.applyFallbackOrder(orderData);
     });
-    const orderId = Number(options?.id || 0);
+    let orderId = Number(options?.id || 0);
     const orderNo = String(options?.order_no || '').trim();
     if (!orderId && !orderNo) {
       wx.showToast({ title: '订单信息异常', icon: 'none' });
@@ -67,14 +69,26 @@ Page({
     this.setData({ orderId, orderNo });
     const snapshotOrder = this.getStoredOrderSnapshot(orderId, orderNo);
     if (snapshotOrder) {
-      this.applyFallbackOrder(snapshotOrder);
-      return;
+      if (snapshotOrder.type === 'certification' || snapshotOrder.orderCategory === 'certification' || snapshotOrder.order_category === 'certification') {
+        orderId = orderId || Number(snapshotOrder.id || 0);
+        this.setData({ orderId });
+      } else {
+        this.applyFallbackOrder(snapshotOrder);
+        return;
+      }
     }
     if (orderId) {
       await this.loadOrderDetail(orderId);
       return;
     }
     this.setData({ loading: false });
+  },
+
+  onShow() {
+    if (!this.data.token || this.data.token === wx.getStorageSync('token')) return;
+    this.initToken();
+    // An order number belongs to the previous account. A fresh selection is required.
+    this.setData({ order: null, orderNo: '', orderId: 0, payLoading: false, loading: false });
   },
 
   async initDeviceId() {
@@ -127,6 +141,11 @@ Page({
     const map: Record<string, string> = {
       success: '已完成',
       pending: '处理中',
+      delivering: '支付结果待确认',
+      payment_review: '支付待人工核对',
+      payment_closed: '支付已关闭',
+      refunding: '退款中',
+      refunded: '已退款',
       failed: '失败',
       cancelled: '已取消',
     };
@@ -221,6 +240,7 @@ Page({
   normalizeOrderDetail(detail: any): OrderDetail {
     const orderCategory = String(detail.order_category || detail.orderCategory || '').trim();
     const type = String(detail.type || 'consume');
+    const cert = type === 'certification' || orderCategory === 'certification';
     const status = String(detail.status || 'success');
     const reviewStatus = String(detail.review_status || detail.reviewStatus || 'not_applicable');
     const amount = Number(detail.amount_stones ?? detail.amount) || 0;
@@ -236,13 +256,15 @@ Page({
       description: this.formatOrderDescription(String(detail.description || detail.desc || ''), orderCategory),
       amount,
       amountText: formatOrderStones(amount),
+      amountFen: Number(detail.amount_fen ?? detail.amountFen ?? 0),
+      certificationFee: cert ? certificationAmount(Number(detail.amount_fen ?? detail.amountFen ?? 0)) : '',
       status,
       statusText: this.getStatusText(status),
       reviewStatus,
       reviewStatusText: this.getReviewStatusText(reviewStatus),
       completedAt: this.formatOrderTime(String(detail.completed_at || detail.completedAt || '')),
       createdAt: this.formatOrderTime(String(detail.created_at || detail.createdAt || detail.time || '')),
-      canContinuePay: detail.can_continue_pay === true || (orderCategory === 'certification' && (status === 'pending' || status === 'failed')),
+      canContinuePay: cert && detail.can_continue_pay === true && (status === 'pending' || status === 'failed'),
     };
   },
 
@@ -250,6 +272,8 @@ Page({
     if (!orderData) {
       return;
     }
+    // A cached row is for display only. Never derive payment permission from it.
+    if (orderData.type === 'certification' || orderData.orderCategory === 'certification' || orderData.order_category === 'certification') return;
     const order = this.normalizeOrderDetail(orderData);
     this.setData({
       order,
@@ -294,10 +318,12 @@ Page({
         });
       });
 
+      if (token !== this.data.token || (detail.type === 'certification' && token !== wx.getStorageSync('token'))) return;
       const order = this.normalizeOrderDetail(detail);
 
       this.setData({ order, loading: false, orderNo: order.orderNo || this.data.orderNo });
     } catch (error: any) {
+      if (token !== this.data.token) return;
       this.setData({ loading: false });
       if (this.data.order) {
         return;
@@ -310,95 +336,30 @@ Page({
     }
   },
 
-  continuePay() {
-    const { token, orderId, orderNo, order, payLoading } = this.data;
-    if (!token) {
-      wx.showToast({ title: '请先登录', icon: 'none' });
+  async continuePay() {
+    const { token, order, payLoading } = this.data;
+    if (!token || token !== wx.getStorageSync('token')) {
+      wx.showToast({ title: '请重新登录后查看订单', icon: 'none' });
       return;
     }
-    if (payLoading) {
-      return;
-    }
-    if (!order || !order.canContinuePay) {
-      wx.showToast({ title: '当前订单不可继续支付', icon: 'none' });
-      return;
-    }
+    if (payLoading || !order?.canContinuePay) return;
     this.setData({ payLoading: true });
-    wx.showLoading({ title: '拉起支付中', mask: true });
-    wx.login({
-      success: (loginRes) => {
-        const code = (loginRes as any).code || '';
-        const apiPath = '/api/v1/miniprogram/certification/continue-pay';
-        const body: Record<string, any> = { code };
-        if (orderId > 0) {
-          body.order_id = orderId;
-        } else if (orderNo) {
-          body.order_no = orderNo;
-        }
-        const headers = this.getAuthHeaders(apiPath, body);
-        if (!headers) {
-          wx.hideLoading();
-          this.setData({ payLoading: false });
-          wx.showToast({ title: '登录态已失效，请重新登录', icon: 'none' });
-          return;
-        }
-        wx.request({
-          url: `${API_BASE_URL}${apiPath}`,
-          method: 'POST',
-          header: headers,
-          data: body,
-          success: async (res) => {
-            const d = res.data as any;
-            wx.hideLoading();
-            if (res.statusCode !== 200 || !d || d.code !== 0 || !d.data) {
-              this.setData({ payLoading: false });
-              wx.showToast({ title: (d && d.msg) || '继续支付失败', icon: 'none' });
-              return;
-            }
-            // 阶段 5.2：后端在 VirtualPay 启用时返回 pay_channel='virtualpay'，前端走虚拟支付。
-            if (d.data.pay_channel === 'virtualpay') {
-              const applicationId = Number(d.data.application_id || 0);
-              const productId = String(d.data.product_id || '');
-              if (!applicationId || !productId) {
-                this.setData({ payLoading: false });
-                wx.showToast({ title: '订单缺少认证工单信息', icon: 'none' });
-                return;
-              }
-              const result = await requestVirtualPay({
-                planType: 'certification',
-                productId,
-                applicationId,
-              });
-              this.setData({ payLoading: false });
-              if (!result.success) {
-                wx.showToast({ title: result.errMsg || '支付未完成', icon: 'none' });
-                if (this.data.orderId > 0) {
-                  await this.loadOrderDetail(this.data.orderId);
-                }
-                return;
-              }
-              wx.showToast({ title: '支付成功，请等待审核', icon: 'success' });
-              if (this.data.orderId > 0) {
-                await this.loadOrderDetail(this.data.orderId);
-              }
-              return;
-            }
-            this.setData({ payLoading: false });
-            wx.showToast({ title: '认证支付未启用虚拟支付，请联系管理员', icon: 'none' });
-          },
-          fail: () => {
-            wx.hideLoading();
-            this.setData({ payLoading: false });
-            wx.showToast({ title: '网络错误', icon: 'none' });
-          },
-        });
-      },
-      fail: () => {
-        wx.hideLoading();
-        this.setData({ payLoading: false });
-        wx.showToast({ title: '获取登录态失败', icon: 'none' });
-      },
-    });
+    try {
+      const result = await certificationPayment(token, {
+        orderId: order.id, orderNo: order.orderNo, amountFen: order.amountFen,
+      });
+      if (token !== wx.getStorageSync('token') || this.data.order?.id !== order.id || this.data.order.orderNo !== order.orderNo) return;
+      certificationPaymentMessage(result);
+      if (result.state === 'REVIEW' || result.state === 'PENDING') {
+        const status = result.state === 'REVIEW' ? 'payment_review' : 'delivering';
+        this.setData({order: { ...order, status, statusText: this.getStatusText(status), canContinuePay: false }});
+        return;
+      }
+      this.setData({order: { ...order, canContinuePay: false }});
+      if (order.id > 0) await this.loadOrderDetail(order.id);
+    } finally {
+      if (this.data.token === token) this.setData({ payLoading: false });
+    }
   },
 
   copyOrderNo() {

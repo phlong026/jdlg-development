@@ -33,6 +33,7 @@ var virtualpayCertProducts = map[string]struct{}{
 //
 // 抽成命名类型供 buildVirtualPayOrder 单测复用，避免内联匿名结构体两份声明漂移。
 type prepareRequest struct {
+	OrderNo       string `json:"order_no"`
 	Code          string `json:"code" binding:"required"`
 	PlanType      string `json:"plan_type" binding:"required"` // recharge / certification / report
 	ReportID      string `json:"report_id"`
@@ -68,7 +69,7 @@ func RegisterVirtualPayRoutes(
 		}
 
 		var req prepareRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
+		if err := bindPaymentJSON(c, &req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
 			return
 		}
@@ -77,28 +78,57 @@ func RegisterVirtualPayRoutes(
 		// 身份核验后，再由 ReportService 冻结价格、商品和素材包。
 		var input *model.VirtualPayOrderInput
 		var err error
-		if req.PlanType != reportPlanType {
-			// 认证道具价格优先取后台定价配置（30 秒缓存），未配置回退环境变量
+		if req.PlanType == "certification" {
+			if deps.CertificationModel == nil || userOrderModel == nil || deps.CertificationModel.DB != userOrderModel.DB {
+				c.JSON(503, gin.H{"code": 503, "msg": "认证服务暂不可用"})
+				return
+			}
+			app, readErr := deps.CertificationModel.GetByID(req.ApplicationID)
+			if readErr != nil || app.UserID != codeSession.UserID || app.Status != model.CertificationStatusPendingPayment || !app.MatchesProduct(req.ProductID) {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "认证申请与当前账号、状态或商品不匹配"})
+				return
+			}
+			prior, payErr := deps.CertificationModel.PendingPayment(app.UserID, app.ID, nil, "")
+			if payErr != nil {
+				certificationPaymentError(c, payErr)
+				return
+			}
+			if prior == nil || req.OrderNo == "" || req.AmountFen <= 0 || prior.OrderNo != req.OrderNo || prior.AmountFen != req.AmountFen {
+				certificationConsentRequired(c)
+				return
+			}
+			if prior.PayChannel != "virtualpay" || prior.OpenID != "" {
+				certificationPaymentError(c, model.ErrCertificationPaymentReview)
+				return
+			}
+			input, err = buildVirtualPayOrder(cfg, codeSession.UserID, &req, map[string]int64{prior.ProductID: prior.AmountFen})
+			if err == nil {
+				input.ExpectedOrderNo = prior.OrderNo
+			}
+		} else if req.PlanType != reportPlanType {
 			certOverrides, priceErr := resolveCertPriceOverrides(deps.PricingConfigModel)
 			if priceErr != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取定价配置失败: " + priceErr.Error()})
 				return
 			}
 			input, err = buildVirtualPayOrder(cfg, codeSession.UserID, &req, certOverrides)
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
-				return
-			}
+		}
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
+			return
 		}
 
-		// 2. 取 openid + session_key，并写入 Redis 以便后续接口签名复用
-		session, err := function.Code2Session(cfg.Wechat.AppID, cfg.Wechat.AppSecret, req.Code)
+		code2Session := deps.Code2Session
+		if code2Session == nil {
+			code2Session = function.Code2SessionContext
+		}
+		session, err := code2Session(c.Request.Context(), cfg.Wechat.AppID, cfg.Wechat.AppSecret, req.Code)
 		if err != nil || session == nil || session.OpenID == "" || session.SessionKey == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "获取 openid/session_key 失败"})
 			return
 		}
 		if err := sessionKeyModel.SetSessionKey(session.OpenID, session.SessionKey, virtualpaySessionKeyTTL); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "缓存 session_key 失败: " + err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "缓存微信身份失败"})
 			return
 		}
 
@@ -127,6 +157,7 @@ func RegisterVirtualPayRoutes(
 				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "报告支付参数无效"})
 				return
 			}
+			input.XPayEnv = &env
 			if err := ensureReportVirtualPayOrder(userOrderModel, input, req.ReportID, reservation); err != nil {
 				c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "报告支付订单冲突，请联系客服核对"})
 				return
@@ -136,6 +167,10 @@ func RegisterVirtualPayRoutes(
 			input.XPayEnv = &env
 			input.OrderNo = model.GenerateOrderNo("VP")
 			if err := userOrderModel.CreateVirtualPayOrder(input); err != nil {
+				if req.PlanType == "certification" {
+					certificationPaymentError(c, err)
+					return
+				}
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "创建订单失败: " + err.Error()})
 				return
 			}
@@ -180,12 +215,16 @@ func RegisterVirtualPayRoutes(
 			OrderNo  string `json:"order_no" binding:"required"`
 			Platform string `json:"platform"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil {
+		if err := bindPaymentJSON(c, &req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
 			return
 		}
 
 		state, err := confirmVirtualPayOrder(c.Request.Context(), cfg, deps, codeSession.UserID, req.OrderNo, req.Platform)
+		if errors.Is(err, model.ErrCertificationPaymentReview) || errors.Is(err, model.ErrCertificationPaymentMismatch) {
+			c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": model.ErrCertificationPaymentReview.Error(), "data": gin.H{"state": "REVIEW"}})
+			return
+		}
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
 			return
@@ -228,7 +267,36 @@ func confirmVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 //   - confirmVirtualPayOrder 在身份校验通过后调用
 //   - 补偿任务直接调用（补偿在服务端发起，无 userID 概念）
 func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, platform string) (string, error) {
-	if meta.Status == "success" {
+	if meta.Type == "certification" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if meta.OpenID == "" || !validXPayEnv(meta.XPayEnv) {
+			if deps.UserOrderModel != nil {
+				if err := deps.UserOrderModel.HoldUnboundCertification(ctx, meta.OrderNo); err != nil {
+					return "REVIEW", err
+				}
+			}
+			return "REVIEW", model.ErrCertificationPaymentMismatch
+		}
+		if meta.Status == "success" {
+			err := settleVirtualCertification(deps, meta, false)
+			if err == nil {
+				return string(virtualpay.OrderStatePaid), nil
+			}
+			if !errors.Is(err, model.ErrCertificationReceiptRequired) {
+				return "REVIEW", err
+			}
+		}
+		if meta.Status == "delivering" || meta.Status == model.CertificationPaymentReview {
+			return "REVIEW", model.ErrCertificationPaymentReview
+		}
+	}
+	recoverCertification := meta.Type == "certification" && meta.Status == "success"
+	if meta.Status == "success" && !recoverCertification {
 		if meta.Type == "recharge" && meta.SettlementVersion != model.RechargeSettlementVersionAtomic && meta.SettlementVersion != model.RechargeSettlementVersionLegacyVerified {
 			if err := applyVirtualPayOrderSuccess(deps, meta.OrderNo); err != nil {
 				return "REVIEW", fmt.Errorf("verify recharge order success: %w", err)
@@ -246,7 +314,11 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 		// 另一路调用方正在执行发货，让前端继续轮询而不是误判失败
 		return string(virtualpay.OrderStatePaying), nil
 	}
-	if meta.Status != "pending" && !(meta.Type == "recharge" && (meta.Status == "failed" || meta.Status == "delivering")) {
+	lateCertification := meta.Type == "certification" && (meta.Status == "failed" || meta.Status == "cancelled" || meta.Status == model.CertificationPaymentClosed || recoverCertification)
+	// A locally cancelled coin purchase can still have a paid receipt. Its
+	// only recovery path is the unprocessed, authenticated original receipt.
+	lateCoin := meta.Type == "recharge" && meta.Status == "cancelled" && meta.PayMode == "short_series_coin" && validXPayEnv(meta.XPayEnv)
+	if meta.Status != "pending" && !lateCoin && !lateCertification && !(meta.Type == "recharge" && (meta.Status == "failed" || meta.Status == "delivering")) {
 		return strings.ToUpper(meta.Status), errBadParam("订单已结束: " + meta.Status)
 	}
 
@@ -257,11 +329,20 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 		return advanceCoinRecharge(cfg, deps, meta)
 	}
 	getAccessToken := deps.GetAccessToken
+	if getAccessToken == nil && meta.Type == "certification" {
+		getAccessToken = func(appID, secret string) (string, error) { return function.GetAccessTokenContext(ctx, appID, secret) }
+	}
 	if getAccessToken == nil {
 		getAccessToken = function.GetAccessToken
 	}
 	accessToken, err := getAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
 	if err != nil {
+		if recoverCertification {
+			return "REVIEW", model.ErrCertificationPaymentReview
+		}
+		if meta.Type == "certification" {
+			return "", errors.New("认证查单服务暂不可用")
+		}
 		return "", fmt.Errorf("get access_token: %w", err)
 	}
 
@@ -275,12 +356,45 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 		Env:        orderXPayEnv(cfg, meta, platform),
 	})
 	if err != nil {
+		if recoverCertification {
+			return "REVIEW", model.ErrCertificationPaymentReview
+		}
+		if meta.Type == "certification" {
+			return "", errors.New("认证支付查询失败")
+		}
 		return "", fmt.Errorf("query_order: %w", err)
+	}
+	if meta.Type == "certification" {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if resp == nil || resp.ErrCode != 0 {
+			return "REVIEW", model.ErrCertificationPaymentReview
+		}
+		if recoverCertification && (resp.OrderID != meta.OrderNo || (resp.State != virtualpay.OrderStatePaid && resp.State != virtualpay.OrderStateDelivered)) {
+			return "REVIEW", model.ErrCertificationPaymentReview
+		}
+		if resp.State == virtualpay.OrderStateClosed || resp.State == virtualpay.OrderStateRevoked {
+			if resp.OrderID != meta.OrderNo || (resp.OpenID != "" && resp.OpenID != meta.OpenID) || (resp.EnvType != nil && *resp.EnvType != orderXPayEnv(cfg, meta, platform)+1) {
+				return "REVIEW", model.ErrCertificationPaymentMismatch
+			}
+		}
 	}
 	// 顺路存证（R2）：query_order 回包落 wechat_order_evidence 并比对实付 vs 应付；
 	// confirm/补偿/管理端推进三路共用本函数，天然全覆盖。旁路失败不影响主链路。
 	captureWechatOrderEvidence(deps, meta, meta.OrderNo, resp)
 
+	if recoverCertification && resp.State == virtualpay.OrderStateDelivered {
+		// Provider already acknowledged delivery. Repair only the missing
+		// local application transition, without sending another receipt.
+		if err := checkCertificationPaymentEvidence(meta, resp, orderXPayEnv(cfg, meta, platform)); err != nil {
+			return "REVIEW", err
+		}
+		if err := settleVirtualCertification(deps, meta, true); err != nil {
+			return "REVIEW", err
+		}
+		return string(virtualpay.OrderStatePaid), nil
+	}
 	switch resp.State {
 	case virtualpay.OrderStatePaid:
 		if meta.Type != "recharge" && resp.OrderType != nil && *resp.OrderType != 0 && *resp.OrderType != 7 {
@@ -289,7 +403,14 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 		if amountErr := validateVirtualPayPaidAmount(deps, meta, resp); amountErr != nil {
 			return "REVIEW", amountErr
 		}
-		if applyErr := applyVirtualPayOrderSuccess(deps, meta.OrderNo); applyErr != nil {
+		if meta.Type == "certification" {
+			if err := checkCertificationPaymentEvidence(meta, resp, orderXPayEnv(cfg, meta, platform)); err != nil {
+				return "REVIEW", err
+			}
+			if err := settleVirtualCertification(deps, meta, true); err != nil {
+				return "REVIEW", err
+			}
+		} else if applyErr := applyVirtualPayOrderSuccess(deps, meta.OrderNo); applyErr != nil {
 			return string(resp.State), fmt.Errorf("apply order success: %w", applyErr)
 		}
 		if reportErr := reportVirtualPayGoodsDelivered(ctx, cfg, deps, meta, platform); reportErr != nil {
@@ -334,6 +455,45 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 	}
 }
 
+// The audit parser tolerates legacy numeric formats. Fulfillment must never
+// round a fraction of a fen or let one envelope mask contradictory evidence.
+func checkCertificationPaymentEvidence(meta *model.VirtualPayOrderMeta, resp *virtualpay.QueryOrderResponse, env int) error {
+	if meta.OpenID == "" || (resp.OpenID != "" && resp.OpenID != meta.OpenID) || (resp.OrderID != "" && resp.OrderID != meta.OrderNo) || (resp.EnvType != nil && *resp.EnvType != env+1) {
+		return model.ErrCertificationPaymentMismatch
+	}
+	type paymentEvidence struct {
+		OpenID    string `json:"openid"`
+		OrderID   string `json:"order_id"`
+		Env       *int   `json:"env_type"`
+		OrderType *int64 `json:"order_type"`
+		OrderFee  *int64 `json:"order_fee"`
+		PaidFee   *int64 `json:"paid_fee"`
+		CouponFee *int64 `json:"coupon_fee"`
+	}
+	var evidence struct {
+		paymentEvidence
+		Order *paymentEvidence `json:"order"`
+	}
+	if err := json.Unmarshal(resp.Raw, &evidence); err != nil {
+		return model.ErrCertificationPaymentMismatch
+	}
+	check := func(v paymentEvidence) bool {
+		if (v.OpenID != "" && v.OpenID != meta.OpenID) || (v.OrderID != "" && v.OrderID != meta.OrderNo) || (v.Env != nil && *v.Env != env+1) {
+			return false
+		}
+		ev := &model.WechatOrderEvidence{OrderType: v.OrderType, OrderFeeFen: v.OrderFee, PaidFeeFen: v.PaidFee, CouponFeeFen: v.CouponFee}
+		return model.ComparePaidAmount(meta.AmountFen, ev) == model.AmountMatchMatch
+	}
+	if evidence.Order != nil {
+		if evidence.OrderFee != nil || evidence.PaidFee != nil || evidence.CouponFee != nil || evidence.OrderType != nil || evidence.Env != nil || evidence.OrderID != "" || evidence.OpenID != "" || !check(*evidence.Order) {
+			return model.ErrCertificationPaymentMismatch
+		}
+	} else if !check(evidence.paymentEvidence) {
+		return model.ErrCertificationPaymentMismatch
+	}
+	return nil
+}
+
 func reportVirtualPayGoodsDelivered(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, platform string) error {
 	if meta == nil || meta.PayMode != "short_series_goods" {
 		return nil
@@ -346,12 +506,26 @@ func reportVirtualPayGoodsDelivered(ctx context.Context, cfg *config.Config, dep
 			return err
 		}
 	}
-	accessToken, err := function.GetAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
+	if meta.Type == "certification" && (meta.OpenID == "" || !validXPayEnv(meta.XPayEnv)) {
+		return model.ErrCertificationPaymentReview
+	}
+	if meta.Type == "recharge" && meta.SettlementVersion == model.RechargeSettlementVersionManualReview {
+		return model.ErrRechargeSettlementRequiresReview
+	}
+	getAccessToken := deps.GetAccessToken
+	if getAccessToken == nil {
+		getAccessToken = func(appID, secret string) (string, error) { return function.GetAccessTokenContext(ctx, appID, secret) }
+	}
+	accessToken, err := getAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
 	if err != nil {
 		_ = deps.UserOrderModel.MarkDeliverReported(meta.OrderNo, false)
 		return fmt.Errorf("get access_token: %w", err)
 	}
-	if err := virtualpay.NotifyProvideGoods(ctx, accessToken, virtualpay.NotifyProvideGoodsRequest{
+	notify := deps.NotifyProvideGoods
+	if notify == nil {
+		notify = virtualpay.NotifyProvideGoods
+	}
+	if err := notify(ctx, accessToken, virtualpay.NotifyProvideGoodsRequest{
 		OpenID:     meta.OpenID,
 		OutTradeNo: meta.OrderNo,
 		Env:        orderXPayEnv(cfg, meta, platform),
@@ -487,6 +661,10 @@ func buildVirtualPaySignData(cfg *config.Config, env int, in *model.VirtualPayOr
 	default:
 		return "", errBadParam("未知的 pay_mode")
 	}
+}
+
+func validXPayEnv(env *int) bool {
+	return env != nil && (*env == 0 || *env == 1)
 }
 
 func orderXPayEnv(cfg *config.Config, meta *model.VirtualPayOrderMeta, platform string) int {

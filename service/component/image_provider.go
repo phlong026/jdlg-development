@@ -44,14 +44,20 @@ func validateNanoBanana4K(task *AITaskContext, data []byte) error {
 
 // Keep provider dimensions and the final canvas on the same tier as routing.
 func imageSizePayload(task *AITaskContext) map[string]interface{} {
-	if !isLaoZhangImageRoute(task.APIConfig) {
+	if !isLaoZhangImageRoute(task.APIConfig) || (task.agentTask == nil && task.APIConfig.ProviderCode != "gpt-image-2-web" && !isNanoBananaConfig(task.APIConfig)) {
 		return task.Payload
 	}
 	return map[string]interface{}{"image_size": imageTaskQuality(task.Payload), "aspect_ratio": GetAspectRatioFromPayload(task.Payload)}
 }
 
-func acceptsDrawPixelSize(cfg *AIAPIConfigData) bool {
-	switch resolveConfiguredModel(cfg) {
+func acceptsDrawPixelSize(task *AITaskContext, body map[string]interface{}) bool {
+	name := resolveConfiguredModel(task.APIConfig)
+	// Explicitly configured legacy templates encode their own quality and
+	// dimension contract. Fixed Web never sends a quality field.
+	if name == config.LaoZhangWebImageModel && task.agentTask == nil && task.APIConfig.ProviderCode == "gpt-image-2-vip" && body["quality"] != nil {
+		return false
+	}
+	switch name {
 	case config.LaoZhangWebImageModel, config.LaoZhangVIPFallbackImageModel, "gpt-image-2.5-flare-vip",
 		sunburst26, "gpt-image-2.6-sunburst-vip", "gpt-image-2.6-flare", "gpt-image-2.6-flare-vip":
 		return true

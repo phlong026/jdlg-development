@@ -92,6 +92,9 @@ const (
 	Failed      = "failed"
 	Uncertain   = "uncertain"
 	Blocked     = "blocked"
+	Review      = "review"
+	Reconciled  = "reconciled"
+	Removed     = "removed"
 )
 
 type Request struct {

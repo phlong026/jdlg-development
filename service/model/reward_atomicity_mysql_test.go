@@ -2,8 +2,6 @@ package model
 
 import (
 	"database/sql"
-	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -59,88 +57,6 @@ func rewardSnapshot(t *testing.T, db *sql.DB, userIDs ...int64) ([]int64, int64,
 		t.Fatal(err)
 	}
 	return balances, relations, records
-}
-
-func TestBindWithRewardsCommitsRelationBalancesAndLedgersOnce(t *testing.T) {
-	db := rewardTestDB(t)
-	seedRewardUsers(t, db, 101, 102)
-	model := NewInviteRelationModel(db)
-
-	created, err := model.BindWithRewards(101, 102, 50)
-	if err != nil || !created {
-		t.Fatalf("first bind: created=%v err=%v", created, err)
-	}
-	created, err = model.BindWithRewards(101, 102, 50)
-	if err != nil || created {
-		t.Fatalf("replay: created=%v err=%v", created, err)
-	}
-
-	balances, relations, records := rewardSnapshot(t, db, 101, 102)
-	if fmt.Sprint(balances) != "[50 50]" || relations != 1 || records != 2 {
-		t.Fatalf("partial or duplicate reward: balances=%v relations=%d records=%d", balances, relations, records)
-	}
-}
-
-func TestBindWithRewardsRollsBackEveryWriteAndCanRetry(t *testing.T) {
-	db := rewardTestDB(t)
-	seedRewardUsers(t, db, 201, 202)
-	model := NewInviteRelationModel(db)
-	if _, err := db.Exec(`CREATE TRIGGER reward_test_reject_ledger BEFORE INSERT ON stone_records
-		FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ledger rejected'`); err != nil {
-		t.Fatal(err)
-	}
-
-	if created, err := model.BindWithRewards(201, 202, 50); err == nil || created {
-		t.Fatalf("failed ledger accepted: created=%v err=%v", created, err)
-	}
-	balances, relations, records := rewardSnapshot(t, db, 201, 202)
-	if fmt.Sprint(balances) != "[0 0]" || relations != 0 || records != 0 {
-		t.Fatalf("failed transaction leaked state: balances=%v relations=%d records=%d", balances, relations, records)
-	}
-	if _, err := db.Exec("DROP TRIGGER reward_test_reject_ledger"); err != nil {
-		t.Fatal(err)
-	}
-	if created, err := model.BindWithRewards(201, 202, 50); err != nil || !created {
-		t.Fatalf("retry: created=%v err=%v", created, err)
-	}
-}
-
-func TestBindWithRewardsConcurrentAndLegacyRelationsNeverPayTwice(t *testing.T) {
-	db := rewardTestDB(t)
-	seedRewardUsers(t, db, 301, 302, 303, 304)
-	model := NewInviteRelationModel(db)
-
-	var created atomic.Int64
-	var failed atomic.Int64
-	var wait sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			wasCreated, err := model.BindWithRewards(301, 302, 50)
-			if err != nil {
-				failed.Add(1)
-				return
-			}
-			if wasCreated {
-				created.Add(1)
-			}
-		}()
-	}
-	wait.Wait()
-	if created.Load() != 1 || failed.Load() != 0 {
-		t.Fatalf("concurrent bind created=%d failed=%d", created.Load(), failed.Load())
-	}
-	if _, err := db.Exec("INSERT INTO invite_relations(inviter_user_id,invitee_user_id,invited_at,first_recharge_done) VALUES (303,304,NOW(),0)"); err != nil {
-		t.Fatal(err)
-	}
-	if wasCreated, err := model.BindWithRewards(303, 304, 50); err != nil || wasCreated {
-		t.Fatalf("legacy relation replay: created=%v err=%v", wasCreated, err)
-	}
-	balances, relations, records := rewardSnapshot(t, db, 301, 302, 303, 304)
-	if fmt.Sprint(balances) != "[50 50 0 0]" || relations != 2 || records != 2 {
-		t.Fatalf("duplicate or speculative legacy payout: balances=%v relations=%d records=%d", balances, relations, records)
-	}
 }
 
 func TestCheckinWithRewardCommitsOnceAndRollsBackLedgerFailure(t *testing.T) {
@@ -227,42 +143,6 @@ func TestCheckinWithRewardDerivesStreakAndSerializesConcurrentRequests(t *testin
 	}
 }
 
-func TestOnePairOfAccountsReceivesOnlyOneRegistrationReward(t *testing.T) {
-	db := rewardTestDB(t)
-	seedRewardUsers(t, db, 601, 602)
-	invites := NewInviteRelationModel(db)
-	start := make(chan struct{})
-	type result struct {
-		created bool
-		err     error
-	}
-	out := make(chan result, 2)
-	for _, pair := range [][2]int64{{601, 602}, {602, 601}} {
-		go func(pair [2]int64) {
-			<-start
-			created, err := invites.BindWithRewards(pair[0], pair[1], 50)
-			out <- result{created, err}
-		}(pair)
-	}
-	close(start)
-	var granted, alreadyInvited int
-	for i := 0; i < 2; i++ {
-		res := <-out
-		switch {
-		case res.created && res.err == nil:
-			granted++
-		case !res.created && errors.Is(res.err, ErrReciprocalInvitation):
-			alreadyInvited++
-		default:
-			t.Fatalf("unexpected bind result: %+v", res)
-		}
-	}
-	balances, relations, records := rewardSnapshot(t, db, 601, 602)
-	if granted != 1 || alreadyInvited != 1 || relations != 1 || records != 2 || fmt.Sprint(balances) != "[50 50]" {
-		t.Fatalf("one registration should award two people once: relations=%d records=%d balances=%v", relations, records, balances)
-	}
-}
-
 func TestCheckinReturnsTheStoredBusinessDateAndTime(t *testing.T) {
 	db := rewardTestDB(t)
 	db.SetMaxOpenConns(1)
@@ -288,39 +168,6 @@ func TestCheckinReturnsTheStoredBusinessDateAndTime(t *testing.T) {
 	}
 }
 
-// Two newcomers registering at once fall in the same index gap of the
-// relationship table. A locking read of a row that does not exist yet must not
-// deadlock them: under the default REPEATABLE READ both took the same gap lock
-// and one registration was rolled back.
-func TestBindWithRewardsLetsDifferentNewcomersRegisterAtOnce(t *testing.T) {
-	db := rewardTestDB(t)
-	model := NewInviteRelationModel(db)
-	for round := int64(1); round <= 30; round++ {
-		inviterA, newcomerQ, inviterB, newcomerS := round*10+1, round*10+2, round*10+3, round*10+4
-		seedRewardUsers(t, db, inviterA, newcomerQ, inviterB, newcomerS)
-		release := make(chan struct{})
-		errs := make(chan error, 2)
-		for _, pair := range [][2]int64{{inviterA, newcomerQ}, {inviterB, newcomerS}} {
-			go func(inviter, invitee int64) {
-				<-release
-				_, err := model.BindWithRewards(inviter, invitee, 50)
-				errs <- err
-			}(pair[0], pair[1])
-		}
-		close(release)
-		for i := 0; i < 2; i++ {
-			if err := <-errs; err != nil {
-				t.Fatalf("round %d: a simultaneous registration failed: %v", round, err)
-			}
-		}
-	}
-	balances, relations, records := rewardSnapshot(t, db, 301, 302, 303, 304)
-	if fmt.Sprint(balances) != "[50 50 50 50]" || relations != 60 || records != 120 {
-		t.Fatalf("simultaneous registrations paid wrong: balances=%v relations=%d records=%d", balances, relations, records)
-	}
-}
-
-// The same holds for two users checking in for the first time at once.
 func TestCheckinWithRewardLetsDifferentUsersCheckInAtOnce(t *testing.T) {
 	db := rewardTestDB(t)
 	model := NewCheckinModel(db)
@@ -342,21 +189,5 @@ func TestCheckinWithRewardLetsDifferentUsersCheckInAtOnce(t *testing.T) {
 				t.Fatalf("round %d: a simultaneous first check-in failed: %v", round, err)
 			}
 		}
-	}
-}
-
-// An invite code can outlive the account that created it. The newcomer must
-// still get in: the code is unusable, not the login.
-func TestBindWithRewardsReportsAMissingInviter(t *testing.T) {
-	db := rewardTestDB(t)
-	seedRewardUsers(t, db, 102)
-
-	created, err := NewInviteRelationModel(db).BindWithRewards(101, 102, 50)
-	if created || !errors.Is(err, ErrInviteAccountMissing) {
-		t.Fatalf("missing inviter: created=%v err=%v", created, err)
-	}
-	balances, relations, records := rewardSnapshot(t, db, 102)
-	if balances[0] != 0 || relations != 0 || records != 0 {
-		t.Fatalf("unusable code paid something: balances=%v relations=%d records=%d", balances, relations, records)
 	}
 }

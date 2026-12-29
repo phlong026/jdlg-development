@@ -1,5 +1,4 @@
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox, type ElMessageBoxOptions } from 'element-plus'
 import request from '@/utils/request'
 import { dateFormat } from '@/utils/common'
 import { dictMaterialType } from '@/utils/dictionary'
@@ -18,11 +17,14 @@ export class SDK {
   msgError(msg = '操作失败') {
     ElMessage({ showClose: true, message: msg, type: 'error', grouping: true })
   }
+  msgWarning(msg: string) {
+    ElMessage.warning(msg)
+  }
   msgInfo(msg: string) {
     ElMessage.info(msg)
   }
-  confirm(message = '确认删除吗？', title?: string, options?: {}) {
-    let defaultConfig = {
+  confirm(message = '确认删除吗？', title?: string, options?: ElMessageBoxOptions) {
+    const defaultConfig: ElMessageBoxOptions = {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       type: 'warning',
@@ -41,7 +43,7 @@ export class SDK {
    * @param {*} removeApi 删除接口
    * @param {*} callback 成功回调
    */
-  delConfirm(remove: Function, callback?: Function) {
+  delConfirm(remove: () => Promise<unknown>, callback?: () => void) {
     this.confirm()
       .then(() => {
         return remove()
@@ -62,7 +64,7 @@ export class SDK {
    * @param {*} type 文件类型 enum: excel,zip,image
    * @param {*} callback 成功回调
    */
-  downloadBlob(blob: BlobPart, downloadName: string, type?: 'excel' | 'zip' | 'image', callback?: Function) {
+  downloadBlob(blob: BlobPart, downloadName: string, type?: 'excel' | 'zip' | 'image', callback?: () => void) {
     if (!blob || !downloadName) {
       this?.msgError?.('文件或文件名不存在，请联系系统管理员')
       throw '文件或文件名不存在，请联系系统管理员'
@@ -83,7 +85,7 @@ export class SDK {
       URL.revokeObjectURL(url) // 释放内存
       callback && callback()
       this?.msgSuccess?.('正在下载，请稍后至浏览器下载栏查看')
-    } else if (/^(http|data:image)/.test(blob) && type === 'image') {
+    } else if (typeof blob === 'string' && /^(http|data:image)/.test(blob) && type === 'image') {
       let image = new Image()
       image.setAttribute('crossOrigin', 'anonymous')
       image.src = blob
@@ -92,9 +94,11 @@ export class SDK {
         canvas.width = image.width
         canvas.height = image.height
         let ctx = canvas.getContext('2d')
+        if (!ctx) return this.msgError('无法创建画布，图片下载失败')
         ctx.drawImage(image, 0, 0, image.width, image.height)
         canvas.toBlob((blob) => {
-          this.downloadBlob(blob, downloadName, callback)
+          if (!blob) return this.msgError('图片编码失败')
+          this.downloadBlob(blob, downloadName, undefined, callback)
         })
       }
     } else {
@@ -109,7 +113,7 @@ export class SDK {
    * @param {*} type 文件类型 enum: 'excel'|'zip'|'image'
    * @param {*} callback 成功回调
    */
-  exportData(exportApi: Function, exportFileName = '导出.xlsx', type?: 'excel' | 'zip' | 'image') {
+  exportData(exportApi: () => Promise<BlobPart>, exportFileName = '导出.xlsx', type?: 'excel' | 'zip' | 'image') {
     this.confirm('是否确认导出吗?', '提示', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
@@ -117,7 +121,7 @@ export class SDK {
     })
       .then(() => {
         // debugger
-        return new Promise((resolve, reject) => {
+        return new Promise<BlobPart>((resolve, reject) => {
           ElMessageBox.alert('正在导出，请稍等...', '提示', {
             confirmButtonText: '取消导出',
             confirmButtonClass: 'exportData',
@@ -125,14 +129,12 @@ export class SDK {
           }).then(() => {
             reject()
           })
-          exportApi().then((resBlob: BlobPart) => {
-            resolve(resBlob)
-          })
+          exportApi().then(resolve, reject)
         })
       })
       .then((resBlob: BlobPart) => {
         this.downloadBlob(resBlob, exportFileName, type, () => {
-          document.querySelector('.el-message-box__btns .exportData')?.click?.()
+          document.querySelector<HTMLButtonElement>('.el-message-box__btns .exportData')?.click?.()
           this.msgSuccess('导出成功，请至浏览器下载栏中查看')
         })
       })

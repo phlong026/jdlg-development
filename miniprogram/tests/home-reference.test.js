@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/index/index.js'), 'utf8');
-let config, route, toast, api;
+let config, route, toast, api, tabRequest;
+const app = { globalData: {} };
 vm.runInNewContext(source, {
   exports: {},
   require: name => {
@@ -13,11 +14,16 @@ vm.runInNewContext(source, {
     return { resolveAssetPath: p => p };
   },
   Page: value => { config = value; },
-  wx: { navigateTo: options => { api = 'navigateTo'; route = options.url; }, switchTab: options => { api = 'switchTab'; route = options.url; }, showToast: options => { toast = options.title; } },
+  getApp: () => app,
+  wx: {
+    navigateTo: options => { api = 'navigateTo'; route = options.url; },
+    switchTab: options => { api = 'switchTab'; route = options.url; tabRequest = options; },
+    showToast: options => { toast = options.title; },
+  },
   console,
 });
 function page() {
-  route = toast = api = undefined;
+  route = toast = api = tabRequest = undefined;
   return { ...config, data: { ...config.data }, setData(values) { Object.assign(this.data, values); } };
 }
 const blank = page();
@@ -53,8 +59,45 @@ assert.equal(api, 'switchTab');
 selected.onOpenPage({ currentTarget: { dataset: { url: '/pages/aitools/aitools' } } });
 assert.equal(api, 'navigateTo');
 const markup = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/index/index.wxml'), 'utf8');
-for (const name of ['乡村别墅', '城市更新', '造价测算', '综合设计', '在线客服', '拍照上传', 'AI生图工具']) {
+for (const name of ['乡村别墅', '城市更新', '造价测算', '综合设计', '在线客服', '拍照出方案', 'AI生图工具']) {
   assert.match(markup, new RegExp(`aria-label="${name}"`));
+}
+function tapEntry(name) {
+  const button = markup.match(new RegExp('<(?:view|image)\\b[^>]*aria-label="' + name + '"[^>]*>'))?.[0];
+  assert.ok(button, name);
+  const handler = button.match(/bindtap="(\w+)"/)[1];
+  const dataset = Object.fromEntries([...button.matchAll(/data-(\w+)="([^"]+)"/g)].map(([, key, value]) => [key, value]));
+  const card = page();
+  card.data.assistantVoiceStage = 'idle';
+  card[handler]({ currentTarget: { dataset } });
+}
+for (const [name, topic] of [['乡村别墅', 'villa'], ['城市更新', 'renovation'], ['综合设计', 'design']]) {
+  tapEntry(name);
+  assert.equal(api, 'switchTab', name);
+  assert.equal(route, '/pages/template/template');
+  assert.equal(app.globalData.homeTemplateEntry.topic, topic);
+}
+const stale = tabRequest;
+const previousEntry = app.globalData.homeTemplateEntry;
+tapEntry('综合设计');
+const currentEntry = app.globalData.homeTemplateEntry;
+assert.notEqual(currentEntry, previousEntry);
+stale.fail();
+assert.equal(app.globalData.homeTemplateEntry, currentEntry, '旧跳转的失败回调不能清除新选择');
+assert.equal(toast, undefined);
+tabRequest.fail();
+assert.equal(app.globalData.homeTemplateEntry, undefined);
+assert.match(toast, /失败/);
+for (const [name, target] of [
+  ['造价测算', '/pages/aicost/aicost'],
+  ['AI设计', '/pages/aigenerate/aigenerate?source=index'],
+  ['拍照出方案', '/pages/aigenerate/aigenerate?source=index'],
+  ['AI生图工具', '/pages/aitools/aitools'],
+]) {
+  tapEntry(name);
+  assert.equal(api, 'navigateTo');
+  assert.equal(route, target);
+  assert.equal(app.globalData.homeTemplateEntry, undefined);
 }
 assert.match(markup, /bindchange="onQuickRegionChange"/);
 assert.match(markup, /bindinput="onQuickAreaInput"/);

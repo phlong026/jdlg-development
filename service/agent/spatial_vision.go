@@ -29,6 +29,8 @@ type SpatialReview struct {
 	Verdict     string          `json:"verdict"`
 	Issue       string          `json:"issue"`
 	Evidence    string          `json:"evidence"`
+	Unverified  []string        `json:"unverified,omitempty"`
+	Conflicts   []string        `json:"conflicts,omitempty"`
 	Confidence  float64         `json:"confidence"`
 	Box         *analyzePlanBox `json:"box,omitempty"`
 	Correction  string          `json:"correction,omitempty"`
@@ -115,6 +117,12 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if model.ValidateAgentInternalObject(ref, run.UserID, run.ConversationID) != nil || !spatialSourceMatches(&g, state, target, ref) {
 		return failClosed("原图页或空间位置无法核实，请确认图纸版本和定位。")
 	}
+	constraints := ""
+	if brief := savedRoomBrief(state, target, ref); brief != nil {
+		constraints = brief.guidance()
+	} else if g.RoomChecks && target.Kind == "room_render" {
+		return failClosed("房间与原图的布局依据已失效，请先核对图纸版本和房间范围。")
+	}
 	plan, err := in.Assets.GetOwned(ctx, run.UserID, run.ConversationID, ref)
 	if err != nil || int64(len(plan)) != ref.Size || fmt.Sprintf("%x", sha256.Sum256(plan)) != ref.SHA256 {
 		return failClosed("暂时无法读取原图，请稍后再核对。")
@@ -141,7 +149,7 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 			return failClosed("候选图比例与原图不一致，已保留原图，请人工核对。")
 		}
 	}
-	meta, err := json.Marshal(map[string]any{"target_id": id, "kind": target.Kind, "page": target.Page, "label": target.Label, "room_box": target.RoomBox, "style_card": style})
+	meta, err := json.Marshal(map[string]any{"target_id": id, "kind": target.Kind, "page": target.Page, "label": target.Label, "room_box": target.RoomBox, "style_card": style, "room_constraints": constraints})
 	if err != nil {
 		return ToolOutcome{}, err
 	}
@@ -198,21 +206,59 @@ func spatialSourceMatches(g *designGoal, s *model.AgentTaskState, t DesignTarget
 		return false
 	}
 	for _, p := range pages {
-		if p.key() != t.pageKey() || p.NotFloorPlan || p.Reference != ref {
-			continue
+		if p.key() == t.pageKey() {
+			return g.matchesFrozenPage(p, t, ref)
 		}
-		if t.Kind == "color_plan" {
-			return true
-		}
-		// An owner may correct a crop or add a room after recognition.
-		// Accept only the sealed edit, never a later reanalysis of the page.
-		if g.PlanRevision > 0 && t.Revision > 0 && t.InputHash == reviewedRoomHash(t, ref) {
-			return true
-		}
-		room, ok := p.room(t.Room)
-		return ok && room.BBox == *t.RoomBox
 	}
 	return false
+}
+
+func (g *designGoal) matchesFrozenPage(p designPage, t DesignTarget, ref model.AgentInternalObject) bool {
+	if p.NotFloorPlan || p.Reference != ref || p.Source != t.Source || p.Page != t.Page || p.dimensionConflict {
+		return false
+	}
+	if t.Kind == "color_plan" {
+		return t.RoomBox == nil
+	}
+	if t.Kind != "room_render" || validProposalRoomBox(t.RoomBox) == nil {
+		return false
+	}
+	if g.PlanRevision > 0 && t.Revision > 0 && t.InputHash == reviewedRoomHash(t, ref) {
+		return true
+	}
+	room, ok := p.room(t.Room)
+	return ok && room.BBox == *t.RoomBox
+}
+
+// Check the unfiltered task before the renderer projects it to its list of
+// pictures. Missing measurements admit only a private review copy.
+func (g *designGoal) bookletSourceReview(s *model.AgentTaskState) (bool, error) {
+	if len(g.Items) == 0 || !floorComparison(g.Intent) && g.Intent.Workflow != "design_document" {
+		return false, nil
+	}
+	if len(s.Plan) == 0 || len(g.Sources) == 0 {
+		if g.PlanRevision != 0 {
+			return true, ErrToolResultInvalid
+		}
+		return true, nil
+	}
+	pages, note, err := g.designPages(s)
+	if err != nil || note != "" {
+		return true, ErrToolResultInvalid
+	}
+	index := make(map[string]designPage, len(pages))
+	for _, p := range pages {
+		index[p.key()] = p
+	}
+	pending := false
+	for _, item := range g.Items {
+		page, ok := index[item.pageKey()]
+		if !ok || !item.matchesSource(g.Sources) || !g.matchesFrozenPage(page, item, g.PageAssets[item.pageKey()]) {
+			return true, ErrToolResultInvalid
+		}
+		pending = pending || page.dimensionChains == 0
+	}
+	return pending, nil
 }
 
 // Limit both decoded and transmitted size before involving a paid model.

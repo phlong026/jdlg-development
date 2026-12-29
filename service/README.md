@@ -4,6 +4,14 @@
 
 依赖要求 Go 1.26.0 或更高版本，当前 CI 使用已验证的 Go 1.27.2。生产构建应使用已修复安全问题的工具链；既往验证记录见 [Go 发布安全验证](../docs/customer-management/Go发布安全验证-20260916.md)。
 
+## 模板交易和认证计费
+
+首次付费解锁需确认灵石价格，付费同款出图还需要重试标识。免费、已购查询和能核实的重试仍可用。认证申请的费用随订单保存，核实退款后保留审核历史，冻结对应资格并转人工。提现入口仍处于维护状态。
+
+- [模板解锁、分账和历史核对](docs/模板解锁与分账-20261227.md)
+- [同款出图和重试规则](docs/模板同款生成交易-20261227.md)
+- [认证、退款与提现的接口、迁移和回退](docs/认证审核与支付一致性-20261227.md)
+
 ## 灵光助手附件
 
 Agent 表通过 `./service migrate agent_assistant_v1_up.sql` 手动建立。附件接口不会自动建表；表结构或 COS 配置未就绪时返回 503。当前 CI 使用 Go 1.27.2、MySQL 8.4.7 验证。
@@ -191,6 +199,12 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
+### 助手与主线绘图的兼容约定
+
+- 普通绘图默认使用生产的固定模型。仅普通绘图可由服务端显式启用已配置的备用线路，助手任务始终按冻结请求的规格单发。所有新任务先确认报价，8.0.125 可在原任务使用文字确认单。历史任务按已存回执恢复。见[价格确认与旧版兼容](../docs/agent/image-confirmation-20261217.md)。
+- 用户灵石按确认的报价结算。后台模型成本为估算值，出图回执表 `ai_image_attempts` 由原有任务表初始化程序创建。旧客户端新发的绘图需求也必须确认。已入队的历史任务沿用冻结的数据。
+- 接入顺序、可选开关与回退见 [8.0.134 主线合入清单](../docs/miniprogram-8.0.134-main.md)。
+
 ## 项目结构
 
 ```
@@ -322,7 +336,7 @@ service/
 - 其中 `售后 / 异常工单中心` 当前会优先调用 `/api/v1/management/support-tickets/overview`、`/support-tickets`、`/:id`、`/:id/assign`、`/:id/status`、`/sync-system-exceptions` 做工单收口、分配和关闭
 - 其中 `报表导出中心` 当前会优先调用 `/api/v1/management/report-center/overview`、`/reports`、`/export` 做报表预览与 CSV 导出
 - 其中 `用户会员运营` 当前会优先调用 `/api/v1/management/membership-operations/overview`、`/users` 做会员用户总览、快到期/已过期筛选和来源订单排查
-- 历史模板下载会员上线前须按 [历史模板下载权益冻结](docs/LEGACY_DOWNLOAD_ENTITLEMENTS.md) 先建表并冻结真实旧订单；受管会员到期、停用或退款后不会回退到任意充值记录
+- 历史模板下载按[冻结和切换步骤](docs/LEGACY_DOWNLOAD_ENTITLEMENTS.md)准备表与水位。全部写入入口接管并核实在途订单后再单独冻结。受管会员到期、停用或退款不会回退到任意充值记录。
 - 其中 `AI任务中心` 当前会优先调用 `/api/v1/management/ai/tasks`、`/ai/tasks/:id`、`/ai/video-tasks`、`/ai/video-tasks/:id` 做任务列表、详情和异常排查
 - 其中 `用户360工作台` 当前会优先调用 `/api/v1/management/users/:id/workbench` 做单用户聚合展示，避免前端分别拼多段接口；本轮已补充设备风险信息、同设备账号识别和风险标签返回
 
@@ -375,18 +389,18 @@ AI_VIDEO_MODEL=veo-3.1-landscape-fast-fl
 
 在生产服务的 `service/bin/.env` 维护一份 `LAOZHANG_API_KEY`，启动时通过 `export AGENT_PROVIDER_KEY_LAOZHANG="$LAOZHANG_API_KEY"` 供智能体使用。智能体保存 `env:AGENT_PROVIDER_KEY_LAOZHANG` 引用，生图和聊天配置的 `api_key` 留空。修改后重新加载环境并重启 API。仅向老张官方 HTTPS 网关派发。
 
-普通生图和甲第 AI 助手共用下表。后台按入口分别返回两档模型，覆盖比例均为 100%，次模型、手工备选和旧模型字段为空。
+默认 `LAOZHANG_IMAGE_ROUTE_POLICY=fixed`。未配置、值不支持或带额外空格时均保持固定策略。普通生图和甲第 AI 助手使用下表。
 
 | 分辨率 | 生图模型 | 参考图传输 |
 | --- | --- | --- |
 | 1K、2K、未指定 | `gpt-image-2.5-web` | 编辑接口按顺序上传图片文件 |
 | 4K | `gemini-nano-banana-3` | Gemini 原生接口内嵌图片，指定 4K |
 
-`LAOZHANG_IMAGE_MODEL` 供部署核对。旧版按档位设置的 `_PERCENT`、`_MODEL`、`_SECONDARY` 和 `LAOZHANG_IMAGE_QUALITY` 均不再控制派发。已有 `gpt-image-2-vip` 配置行按兼容编号读取，避免新增重复启用的配置。任务详情按本次实际使用的模型和协议记录，历史账单保持原值。
+固定策略下不读取旧比例、次模型和手工备用配置。已有 `gpt-image-2-vip` 行按兼容编号读取，不重复启用。仅服务端明确填写 `LAOZHANG_IMAGE_ROUTE_POLICY=configured` 时，普通生图才可使用主线的模型配置与备用链，可能新增供应商请求。助手仍按规格单发。任务详情记录实际使用的模型和协议，历史账单保持原值。
 
 Nano Banana 的 4K 原始回图须满足长边至少 3840 像素且总像素至少 8294400，调整画布前检查。像素达标不能代替画质验收。智能体工具参数不能指定供应商，私有参考图按文件或内嵌字节上传。新闽南 RunningHub 与 ToAPIs 继续使用各自接口，不跨供应商补发。
 
-- 每张图派发前写入 `ai_image_attempts`，按任务号、图序号和尝试次数去重。每个图位只发起一次请求。遇到 429、503、超时、断线、空图或存储失败均停止自动补发。临时存储错误可重存同一文件。已交付的图保留，灵石按未交付张数结算。
+- 派发前写入 `ai_image_attempts`。只有明确的容量拒绝才允许按已配置的普通生图链路切换该图。空响应、受理不明、断线、超时、回执写入失败或存储结果不明时保留待核，不重发已成功的图，不整单重试。仅在确认未交付且结算证据充分后退还相应灵石。
 - 常规请求上限 300 秒，4K 或多参考图上限 540 秒，总任务上限 600 秒。剩余时间不足 330 秒时不再派发，留出保存时间。上游可能已对断线或无图响应收费，参见[老张计费与失败说明](https://docs.laozhang.ai/api-capabilities/image-billing-and-failures)。
 - `GET /api/v1/management/ai/overview` 返回 `image_routes` 和 `image_spend_7d`。仅当该窗口已全部对账且存在交付时，才显示每张交付实扣。内部估值、上游实扣与灵石退款分别统计。
 - `GET /api/v1/management/ai/tasks/:id` 增加 `image_attempts` 和 `image_retry_blocked`。有交付、实扣或费用未明的记录时，`POST /api/v1/management/ai/tasks/:id/retry` 拒绝整单补偿。明确未扣费的失败单可补偿一次。智能体子任务须回所属会话处理。没有记录的历史任务先人工核账。
@@ -403,7 +417,7 @@ Nano Banana 的 4K 原始回图须满足长边至少 3840 像素且总像素至�
 
 服务端优先请求合法的同比例尺寸。上游只能接近目标比例时，结果在存储前等比缩放并居中补白，原图下载和水印预览都使用修正后的画布。超高清档放不下同比例尺寸时按比例缩短长边，不压缩短边，避免成图被大面积补白。来源尺寸单边上限为 16384 像素。约分后的最小同比例画布超过 16777216 像素时（像素多且宽高没有公约数的大图，例如 7777×6008），逐级缩小取偏差 0.5% 以内的近似比例，接口不再要求手动选择比例。上游成图另按 33554432 像素（8192×4096）设上限，只拦截失控的图：gemini 的 4K 成图约 1690 万像素，高于画布上限，不能沿用画布上限校验。
 
-流式聊天的老张默认接口为 `https://api2.laozhang.ai/v1/chat/completions`（[官方备用域名公告](https://www.laozhang.ai/zh-cn)），模型仍为 `gpt-5.5`。`ai_api_config` 中启用的 `ai_chat` 配置可覆盖接口和密钥；修改数据库后需失效 Redis 的 `ai_api_config:task_type:ai_chat` 缓存。供应商决定模型及环境密钥，接口路径决定 Completions 或 Responses 协议；二者独立，不能根据 Completions 路径推断为老张。显式供应商与已知接口主机冲突时会拒绝请求。未配置老张密钥时继续沿用方舟默认；后台明确配置的原域名不会被强制替换。
+流式聊天的老张默认接口为 `https://api2.laozhang.ai/v1/chat/completions`（[官方备用域名公告](https://www.laozhang.ai/zh-cn)），模型仍为 `gpt-5.5`。`ai_api_config` 中启用的 `ai_chat` 配置可覆盖接口和密钥。付费任务以当前数据库的启用状态为准。无任何配置记录才沿用内置默认，全部停用或读取失败时不发单。旧缓存不能授予调度权限。供应商决定模型及环境密钥，接口路径决定 Completions 或 Responses 协议；二者独立，不能根据 Completions 路径推断为老张。显式供应商与已知接口主机冲突时会拒绝请求。未配置老张密钥时继续沿用方舟默认；后台明确配置的原域名不会被强制替换。
 
 ## 数据库表结构
 
@@ -494,7 +508,7 @@ go build -o service.exe .
 ```
 
 - 迁移记录会写入数据库表 `app_data_migrations`
-- 同一个迁移文件名只会成功执行一次，重复执行会自动跳过
+- 普通数据迁移按文件名登记。模板排序和逐页方案册由结构迁移器核对现场状态。表结构变更不能依赖事务回滚，执行前要备份，并按[模板索引顺序](../docs/模板公开排序与计数迁移-20261228.md)演练正向与逆向操作。
 - 适合这种“上线时顺手清理一批线上配置数据”的场景
 
 ## 扩展新的登录策略

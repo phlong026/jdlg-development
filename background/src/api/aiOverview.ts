@@ -142,6 +142,7 @@ export const getAIOverview = async (): Promise<AIOverviewData> => {
 
 // ── 定价运营视角 ──
 export interface AIPricingOpsItem {
+    revision: string;
     scene: string;
     label: string;
     stones: number;

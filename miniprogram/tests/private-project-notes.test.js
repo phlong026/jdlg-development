@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const applyPageData = require('./apply-page-data');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -70,7 +71,7 @@ function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
     throw new Error(`unexpected require ${id}`);
   }, console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout, setInterval, clearInterval };
   vm.runInNewContext(source, context);
-  const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, done) { Object.assign(this.data, values); if (done) done(); } }, definition);
+  const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, done) { applyPageData(this.data, values); if (done) done(); } }, definition);
   return page;
 }
 
@@ -1500,7 +1501,10 @@ test('project note gallery swipe keeps the original frame height', async () => {
   });
   await page.previewNote();
   const firstHeight = page.data.previewPresentation.galleryHeight;
+  const media = page.data.previewPresentation.media;
   page.onContentGalleryChange({ detail: { current: 1 } });
+  page.onContentGalleryChange({ detail: { current: 0, source: '' } });
+  assert.equal(page.data.previewPresentation.media, media);
   assert.equal(page.data.previewPresentation.galleryIndex, 1);
   assert.equal(page.data.previewPresentation.galleryHeight, firstHeight);
 });
@@ -9744,4 +9748,87 @@ test('a tap right after a gallery long press does not open the image viewer', as
   await page.openImage({ currentTarget: { dataset: { id: 'img' } } });
   assert.equal(previews.length, 1);
   assert.equal(previews[0].current, '/tmp/img.jpg');
+});
+
+test('live share switch off keeps editing and retry checkpoint, actual access failures still lock', async () => {
+  for (const [statusCode, message] of [[403, '实时分享未开放'], [403, '机构授权过期'], [401, '请登录']]) {
+    let shares = 0, freezes = 0;
+    const page = pageHarness('projectnotes', {
+      createProjectNote: async (_id, draft) => ({ project_id: 'p', note_id: 'n', revision: 1, ...draft }),
+      freezeProjectNoteVersion: async () => {
+        freezes++;
+        return { project_id: 'p', note_id: 'n', version_id: 'v1', revision: 1, title: '首版', body: '方案正文', body_format: 'plain', media: [], project_snapshot: { name: '', location: '', building_area: 0, floors: 0, style: '' } };
+      },
+      createProjectNoteShare: async (_id, _expires, _key, mode) => {
+        assert.equal(mode, 'live');
+        if (!shares++) throw Object.assign(new Error(message), { statusCode, code: statusCode });
+        return { share_id: 's1', version_id: 'v1', share_token: 'private-token', is_live: true };
+      },
+      mutationKey: () => 'send-key',
+    });
+    page._visible = true; page._token = 'session-token'; page._epoch = 1; page._newNote = true; page.ensureDraftInstance(true);
+    page.setData({ pageView: 'editor', selectedProject: { project_id: 'p' }, noteTitle: '首版', noteBody: '方案正文', noteMedia: [] });
+    await page.prepareProjectNoteSend();
+    assert.equal(page.data.busy, false);
+    assert.equal(shares, 1);
+    if (message === '实时分享未开放') {
+      assert.equal(!!page.data.authorizationDenied, false);
+      assert.equal(page.data.noteBody, '方案正文');
+      assert.match(page.data.error, /实时分享未开放.*固定版本/);
+      assert.ok(!page.data.noteSendReady);
+      await page.prepareProjectNoteSend();
+      assert.equal(page.data.activeShare.share_id, 's1');
+      assert.equal(freezes, 1);
+    } else {
+      assert.ok(statusCode === 401 ? page.data.loginRequired : page.data.authorizationDenied);
+    }
+  }
+});
+
+test('the designer cannot reset an owner-confirmed project, including a stale status tap', async () => {
+  let requests = 0;
+  const page = pageHarness('projectnotes', {updateProjectNoteProject: async () => { requests++; return {}; }});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({project: {project_id:'project-one',revision:4,name:'原项目',status:'confirmed'},notes:[],versions:[]});
+  await page.markProjectRevising();
+  assert.equal(requests, 0);
+  assert.equal(page.data.selectedProject.status, 'confirmed');
+});
+
+
+test('fixed share retry survives a hidden response without releasing a newer request or opening a stale preview', async () => {
+  const requests = [], previews = [];
+  const project = { project_id: 'project-one' };
+  const version = { version_id: 'version-one', note_id: 'note-one', media: [] };
+  const page = pageHarness('projectnotes', {
+    getProjectNoteProject: async () => ({ project, notes: [], versions: [version] }),
+    listProjectJoinRequests: async () => ({ items: [] }),
+    mutationKey: () => 'share-' + requests.length,
+    createProjectNoteShare: (...args) => new Promise(resolve => requests.push({ args, resolve })),
+  }, { navigateTo: ({ url }) => previews.push(url) });
+  Object.assign(page, { _visible: true, _loaded: true, _epoch: 1, _token: 'session-token' });
+  page.setData({ pageView: 'version', selectedProject: project, frozenVersion: version, loading: false });
+  const first = page.createProjectNoteShare();
+  assert.equal(requests.length, 1);
+  page.onHide();
+  await page.onShow();
+  assert.equal(page.data.authorization.allowed, true);
+  assert.equal(page.data.busy, false);
+  const retry = page.createProjectNoteShare();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].args, requests[0].args);
+  assert.equal(requests[1].args[0], version.version_id);
+  assert.equal(requests[1].args[3], 'fixed');
+  requests[0].resolve({ share_id: 'obsolete', version_id: version.version_id, share_token: '' });
+  await first;
+  assert.equal(page.data.busy, true);
+  assert.equal(page.data.activeShare, null);
+  assert.equal(page.data.error, '');
+  assert.deepEqual(previews, []);
+  requests[1].resolve({ share_id: 'fresh', version_id: version.version_id, share_token: 'fresh-link' });
+  await retry;
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.activeShare.share_id, 'fresh');
+  assert.equal(page.data.activeShare.share_token, 'fresh-link');
+  assert.deepEqual(previews, ['/pages/projectnoteview/projectnoteview?pns=fresh-link']);
 });

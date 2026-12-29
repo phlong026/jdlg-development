@@ -1,10 +1,19 @@
 <!-- 查询数据表格或图表展示 -->
-<script>
+<script lang="ts">
+import { defineComponent, defineAsyncComponent, type PropType } from 'vue'
+import type { FormInstance, TableInstance } from 'element-plus'
+import type { LocationQueryRaw } from 'vue-router'
+import type { Id, Params } from '@/utils/http'
+
+type Query = Params & { pageNum: number; pageSize: number; dateRange?: (Date | string)[] }
+type ListResponse = { rows?: unknown[]; total?: Id; count?: Id; data?: unknown }
+type Action = (id: Id) => Promise<unknown>
+
 export default defineComponent({
   components: {
-    ChartLine: defineAsyncComponent(() => import('@/components/ChartLine')),
-    ChartBar: defineAsyncComponent(() => import('@/components/ChartBar')),
-    TimeButtonGroup: defineAsyncComponent(() => import('@/components/TimeButtonGroup')),
+    ChartLine: defineAsyncComponent(() => import('@/components/ChartLine.vue')),
+    ChartBar: defineAsyncComponent(() => import('@/components/ChartBar.vue')),
+    TimeButtonGroup: defineAsyncComponent(() => import('@/components/TimeButtonGroup.vue')),
   },
   props: {
     // 标题
@@ -21,7 +30,7 @@ export default defineComponent({
     },
     // 接口请求
     request: {
-      type: Function,
+      type: Function as PropType<(query: Query) => Promise<ListResponse>>,
     },
     // 是否在创建的时候自动调用request接口请求
     isCreateRequest: {
@@ -35,12 +44,12 @@ export default defineComponent({
 
     // 自定义的查询参数处理方法，可用于添加和修改查询参数
     dealQueryFun: {
-      type: Function,
+      type: Function as PropType<(query: Query) => void>,
       default: null,
     },
     // 自定义的返回数据处理方法
     dealDataFun: {
-      type: Function,
+      type: Function as PropType<(result: unknown, target: ListResponse | unknown[], labels?: unknown[], response?: ListResponse) => void>,
       default: null,
     },
     // 数据主键
@@ -51,7 +60,7 @@ export default defineComponent({
 
     // 导出接口请求
     requestExport: {
-      type: Function,
+      type: Function as PropType<(query: Query) => Promise<Blob>>,
       default: null,
     },
     // 导出文件名(需包含后缀名)
@@ -86,16 +95,16 @@ export default defineComponent({
   data() {
     return {
       loading: false,
-      query: { pageNum: 1, pageSize: 10 },
+      query: { pageNum: 1, pageSize: 10 } as Query,
       // 列表接口返回数据
-      response: {},
+      response: {} as ListResponse,
       // 表格列表数据，或图表的series数据
-      data: [],
-      xData: [],
+      data: [] as unknown[],
+      xData: [] as unknown[],
 
       total: 0,
 
-      selectedIds: [], // 多选数据
+      selectedIds: [] as unknown[], // 多选数据
     }
   },
   computed: {},
@@ -113,7 +122,19 @@ export default defineComponent({
   },
   mounted() {},
   methods: {
-    getList(page) {
+    toggleRowSelection(row: object, selected: boolean) {
+      const table = this.$refs.table as TableInstance
+      table.toggleRowSelection(row, selected)
+    },
+    selectionChanged(rows: Params[]) {
+      this.selectedIds = rows.map(row => row[this.dataKey])
+      this.$emit('selectionChange', rows)
+    },
+    selectable(row: Params) {
+      return this.selectedIds.includes(row[this.dataKey]) || !(this.isSigleSelect && this.selectedIds.length)
+    },
+    getList(page?: number) {
+      if (!this.request) throw new Error('未配置查询接口')
       this.loading = true
       if (this.type == 'table') {
         page && (this.query.pageNum = page)
@@ -121,7 +142,7 @@ export default defineComponent({
 
       this.dealQueryFun && this.dealQueryFun(this.query)
 
-      let query = JSON.parse(JSON.stringify(this.query))
+      const query: Query = JSON.parse(JSON.stringify(this.query))
       if (query.dateRange) {
         query.startTime = query.dateRange?.[0]
         query.beginTime = query.dateRange[0]
@@ -142,10 +163,11 @@ export default defineComponent({
           // if (!data) return
           if (this.type == 'table') {
             // 表格
+            if (!Array.isArray(res)) throw new Error('列表返回格式错误')
             this.dealDataFun && this.dealDataFun(res, resp)
             this.response = resp
             this.data = res
-            this.total = +total || +count
+            this.total = Number(total) || Number(count ?? 0)
           } else {
             // 自定义echarts图表数据处理
             // this.data = data
@@ -160,8 +182,9 @@ export default defineComponent({
           this.loading = false
         })
     },
-    reset(form) {
-      this.$refs[form].resetFields()
+    reset(form: string) {
+      const fields = this.$refs[form] as FormInstance
+      fields.resetFields()
       this.$emit('reset')
       setTimeout(() => {
         this.getList(1)
@@ -173,7 +196,7 @@ export default defineComponent({
      * @param {*} removeApi 删除接口
      * @param {*} id 字符串id
      */
-    remove(removeApi, id) {
+    remove(removeApi: Action, id?: Id) {
       return this.apiConfirm(removeApi, id, '是否确认删除当前数据？')
     },
 
@@ -184,7 +207,7 @@ export default defineComponent({
      * @param {*} tips 弹窗提示语
      * @param {*} type 文件类型 enum: excel,zip,image
      */
-    download(download, filename, tips = '是否确认下载', type = 'zip') {
+    download(download: ((ids: string) => Promise<Blob | string>) | undefined, filename: string, tips = '是否确认下载', type: 'zip' | 'excel' | 'image' = 'zip') {
       if (!(download && filename)) {
         return
       }
@@ -203,7 +226,7 @@ export default defineComponent({
      * @param {*} path 路径
      * @param {*} idOrQuery 字符串id或路由query对象
      */
-    goRoute(path = 'aev', idOrQuery) {
+    goRoute(path = 'aev', idOrQuery?: string | LocationQueryRaw) {
       this.$router.push({
         path,
         query: typeof idOrQuery === 'string' ? { id: idOrQuery } : idOrQuery,
@@ -212,24 +235,24 @@ export default defineComponent({
 
     /**
      * 通用确认接口操作 供父组件调用
-     * @param {*} removeApi 功能接口
+     * @param apiRequest 功能接口
      * @param {*} params 接口参数
      * @param {*} tips 弹窗提示语
      */
-    apiConfirm(apiRequest, params, tips = '是否确认删除当前数据？') {
-      return new Promise((resolve, reject) => {
+    apiConfirm(apiRequest: Action, params?: Id, tips = '是否确认删除当前数据？') {
+      return new Promise<void>((resolve, reject) => {
         if (!apiRequest) {
           return reject(this.msgError('无可用接口服务'))
         }
-        params ??= this.selectedIds?.join?.(',')
-        if (!params) {
+        const selected = params ?? this.selectedIds.join(',')
+        if (!selected) {
           return reject(this.msgError('请先选择需要操作的数据'))
         }
         tips && !tips.includes('该操作不可撤销，请谨慎操作') && (tips += '该操作不可撤销，请谨慎操作。')
         this.$confirm(tips)
           .then(() => {
             this.loading = true
-            return apiRequest(params).then((res) => {
+            return apiRequest(selected).then(() => {
               this.msgSuccess()
               this.getList()
             })
@@ -269,7 +292,7 @@ export default defineComponent({
             style="display: inline-flex"
             v-if="isTimeQuery"
             isDiy
-            @search="(data) => (Object.assign(query, data), getList(1))"></TimeButtonGroup>
+            @search="(data: { beginTime: string; endTime: string }) => (Object.assign(query, data), getList(1))"></TimeButtonGroup>
         </div>
       </slot>
 
@@ -303,7 +326,7 @@ export default defineComponent({
         :legend="legend"
         :series="data"
         :option="option"
-        :bgLinearGradient="$attrs.bgLinearGradient"></ChartLine>
+        :bgLinearGradient="$attrs.bgLinearGradient === '' || Boolean($attrs.bgLinearGradient)"></ChartLine>
 
       <!-- 柱状图 -->
       <ChartBar v-else-if="'barChart'.includes(type)" :xData="xData" :series="data" :option="option"></ChartBar>
@@ -314,15 +337,14 @@ export default defineComponent({
         <BaEmpty v-if="$slots.default && !data?.length"></BaEmpty>
 
         <el-table
+          ref="table"
           v-if="$slots.table"
           :data="data"
-          @selection-change="(val) => ((selectedIds = val.map((e) => e[dataKey])), $emit('selectionChange', val))">
+          @selection-change="selectionChanged">
           <el-table-column
             type="selection"
             width="50"
-            :selectable="
-              (row) => selectedIds.includes(row[dataKey]) || !(isSigleSelect && selectedIds?.length)
-            "></el-table-column>
+            :selectable="selectable"></el-table-column>
           <slot name="table" v-bind="{ query, getList, apiConfirm, goRoute }"></slot>
         </el-table>
 
@@ -353,24 +375,24 @@ export default defineComponent({
   // align-items: center;
   margin-bottom: var(--card-margin, 16px);
 }
-::v-deep.query-wrap {
+.query-wrap {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 18px;
-  .tag-input,
-  .el-input,
-  .el-select,
-  .el-date-editor--daterange {
+  :deep(.tag-input),
+  :deep(.el-input),
+  :deep(.el-select),
+  :deep(.el-date-editor--daterange) {
     width: 210px;
   }
-  .el-form-item {
+  :deep(.el-form-item) {
     margin: 0 !important;
     transition: all 0.2s;
   }
 }
 
 // 该组件下的表格默认居中
-::v-deep .el-table {
+:deep(.el-table) {
   .el-table__cell:not(.is-left, .is-right) {
     text-align: center;
     // .cell {

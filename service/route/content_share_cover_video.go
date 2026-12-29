@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"errors"
+	"log"
 
 	"service/contentstorage"
 	"service/tracking"
@@ -81,20 +82,61 @@ func loadCachedVideoShareFrame(ctx context.Context, svc *tracking.Service, key s
 	return frame, svc.CoverObjects.Put(ctx, svc.Config.Tenant, key, frame, "image/jpeg")
 }
 
-func loadLegacyVideoShareFrame(ctx context.Context, store *contentstorage.COSStore, tenant, id string) ([]byte, error) {
-	ciCtx, cancelCI := context.WithTimeout(ctx, videoCoverCIBudget)
-	source, err := store.VideoFrameSource(ciCtx, tenant, id)
-	if err == nil {
-		var frame []byte
-		frame, err = captureLegacyVideoShareFrame(source.DurationMS, func(timeMS int64) ([]byte, error) {
-			return store.VideoFrameJPEG(ciCtx, tenant, id, timeMS, source.Portrait)
-		})
-		if err == nil {
-			cancelCI()
-			return frame, nil
-		}
+// Warm only the already-authorized immutable media finalized by its uploader.
+// Do not block its receipt, request player MP4 bytes, or write a new attachment.
+func prewarmUploadedVideoReaderPoster(svc *tracking.Service, video tracking.Asset) {
+	if svc == nil || svc.CoverObjects == nil || !storedShareCoverAsset(video) || requireSharedVideo(video) != nil {
+		return
 	}
-	cancelCI()
+	store := workbenchVideoFrameStore(svc)
+	if store == nil {
+		return
+	}
+	key := readerPreviewKey(svc, readerPosterSpec, video.ID)
+	if !startDeferredContentCover(key, func(ctx context.Context) {
+		err := prepareUploadedVideoReaderPoster(ctx, svc, video, func() ([]byte, error) {
+			// This proactive path never downloads an original on a failed COS
+			// snapshot; the existing, explicit manual editor path is unchanged.
+			return captureCloudVideoShareFrame(ctx, store, svc.Config.Tenant, video.ID)
+		})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("[content-media] warn asset=%s operation=upload_reader_poster error_type=%T", video.ID, err)
+		}
+	}) {
+		log.Print("[content-media] warn operation=upload_reader_poster_queue_full")
+	}
+}
+
+func prepareUploadedVideoReaderPoster(ctx context.Context, svc *tracking.Service, video tracking.Asset, capture func() ([]byte, error)) error {
+	if svc == nil || svc.CoverObjects == nil || !storedShareCoverAsset(video) || requireSharedVideo(video) != nil || capture == nil {
+		return contentstorage.ErrNotFound
+	}
+	frame, err := loadCachedVideoShareFrame(ctx, svc, persistedVideoCoverFrameKey(svc, video), capture)
+	if err != nil {
+		return err
+	}
+	_, err = getReaderPreview(ctx, svc, video, readerPosterSpec, func(context.Context) ([]byte, error) {
+		return frame, nil
+	}, nil)
+	return err
+}
+
+func captureCloudVideoShareFrame(ctx context.Context, store *contentstorage.COSStore, tenant, id string) ([]byte, error) {
+	ciCtx, cancel := context.WithTimeout(ctx, videoCoverCIBudget)
+	defer cancel()
+	source, err := store.VideoFrameSource(ciCtx, tenant, id)
+	if err != nil {
+		return nil, err
+	}
+	return captureLegacyVideoShareFrame(source.DurationMS, func(timeMS int64) ([]byte, error) {
+		return store.VideoFrameJPEG(ciCtx, tenant, id, timeMS, source.Portrait)
+	})
+}
+
+func loadLegacyVideoShareFrame(ctx context.Context, store *contentstorage.COSStore, tenant, id string) ([]byte, error) {
+	if frame, err := captureCloudVideoShareFrame(ctx, store, tenant, id); err == nil {
+		return frame, nil
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

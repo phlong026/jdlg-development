@@ -1,5 +1,24 @@
 # 微信小程序
 
+## 测试运行环境
+
+在仓库根目录运行 `nvm install` 和 `nvm use`，也可用其他版本管理器安装 [.nvmrc](../.nvmrc) 固定的官方 Node.js。CI 与本地使用同一版本。这个版本用于开发和测试，不改变微信客户端的运行环境。
+
+从仓库根目录运行下列命令。页面集成测试使用管理端锁文件中的 TypeScript 和 Sass。完整本机验证还需要微信开发者工具的 WXML 编译器，并按已有测试约定设置 `WXML_COMPILER`。
+
+```sh
+npm ci --prefix background --ignore-scripts --no-audit --no-fund
+cd miniprogram
+export WXML_COMPILER=/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
+npm run test:stream-runtime
+```
+
+`npm test` 使用默认并发跑全部文件，少于 4147 项或任何跳过均失败。macOS ARM64 CI 从微信官方安装包单独提取 WXML 编译器。[准备脚本](../.github/scripts/prepare-wxml.sh)校验安装包和编译器两层 SHA-256。更新安装包时请对照微信开发者工具实测后同步两项摘要。Linux CI 保留原测试入口和编译器条件，原生覆盖由 macOS 作业保证。
+
+Node 24.14.1 在 macOS ARM64 上曾在执行流式测试时发生原生崩溃。[上游修复](https://github.com/nodejs/node/pull/65753) 从 [24.22.0](https://nodejs.org/en/blog/release/v24.22.0) 开始进入 24.x。修复前后的 V8 基础版本相同，Node 构建后缀不同，测试会核对实际运行时和仓库版本。升级时应对照发行记录核实补丁仍在，并执行完整测试和 30 轮独立进程回归。每轮必须通过全部流式用例，遇到进程信号、失败或跳过即终止。
+
 ## 工程入口与云端图片
 
 在微信开发者工具导入当前 `JDLG/miniprogram`（本 README 所在目录），AppID 为 `wx94fdc48861913ede`，项目显示名为“甲第灵光-新版首页-云端图片”。不要再使用过时的 `JDLG-home-restore/miniprogram` 路径作为上传来源。

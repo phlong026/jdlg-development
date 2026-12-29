@@ -217,7 +217,6 @@ function loadTemplate() {
     templateFirstPageCache: {},
     requestSerial: 0,
     imageSizeCache: {},
-    imageSizeLoadingKeys: new Set(),
     setData(values) { Object.assign(this.data, values); },
   };
   return { instance, imageRequests };
@@ -251,6 +250,47 @@ test('模板请求期间忽略分类和搜索提交，旧响应不会覆盖未�
   assert.equal(instance.data.searchKeyword, '');
 });
 
+test('模板列表用接口尺寸占位，仅为缺尺寸的可见卡片局部补高，翻页不重排', () => {
+  const { instance, imageRequests } = loadTemplate();
+  const cards = Array.from({ length: 24 }, (_, i) => ({
+    id: i + 1, cardKey: `template-${i}`, image: `https://cdn.example/${i}.jpg`,
+    displayTitle: `模板${i}`, tags: [], ...(i === 1 ? { imageWidth: 100, imageHeight: 200 } : {}),
+  }));
+  const changes = [];
+  instance.setData = patch => {
+    changes.push(patch);
+    for (const [key, value] of Object.entries(patch)) {
+      const [field, index, prop] = key.replace(']', '').split(/[.[]/);
+      if (prop) instance.data[field][index][prop] = value;
+      else if (index) instance.data[field][index] = value;
+      else instance.data[field] = value;
+    }
+  };
+  instance.syncWaterfallCards(cards.slice(0, 12));
+  assert.equal(imageRequests.length, 0);
+  assert.equal(instance.data.rightColumnCards[0].mediaHeightRpx, 694);
+  const beforeLeft = instance.data.leftColumnCards.map(item => item.cardKey);
+  const beforeRight = instance.data.rightColumnCards.map(item => item.cardKey);
+  const load = (column, index, key) => instance.onCardImageLoad({
+    currentTarget: { dataset: { column, index, key, src: instance.data[column][index].image } },
+    detail: { width: 100, height: 500 },
+  });
+  load('rightColumnCards', 0, beforeRight[0]);
+  load('leftColumnCards', 0, 'stale-key');
+  assert.equal(changes.length, 1);
+  load('leftColumnCards', 0, beforeLeft[0]);
+  assert.equal(instance.data.leftColumnCards[0].mediaHeightRpx, 1735);
+  assert.equal(changes.length, 2);
+  instance.syncWaterfallCards(cards.slice(12), true);
+  assert.deepEqual(instance.data.leftColumnCards.slice(0, beforeLeft.length).map(item => item.cardKey), beforeLeft);
+  assert.deepEqual(instance.data.rightColumnCards.slice(0, beforeRight.length).map(item => item.cardKey), beforeRight);
+  assert.equal(instance.data.displayCards.length, 24);
+  assert.equal(instance.data.leftColumnCards[0].mediaHeightRpx, 1735);
+  assert.equal(changes.filter(p => p.displayCards || p.leftColumnCards || p.rightColumnCards).length, 1);
+  assert.equal(imageRequests.length, 0);
+  assert.equal((read('miniprogram/pages/template/template.wxml').match(/lazy-load[^>]+bindload="onCardImageLoad"/g) || []).length, 2);
+});
+
 test('模板图片尺寸陆续返回时不跨列移动卡片', () => {
   const { instance, imageRequests } = loadTemplate();
   const cards = [1, 2, 3, 4].map(id => ({
@@ -260,16 +300,26 @@ test('模板图片尺寸陆续返回时不跨列移动卡片', () => {
     displayTitle: `模板${id}`,
     tags: [],
   }));
+  instance.setData = patch => require('./apply-page-data')(instance.data, patch);
   instance.syncWaterfallCards(cards);
   const beforeLeft = instance.data.leftColumnCards.map(item => item.cardKey);
   const beforeRight = instance.data.rightColumnCards.map(item => item.cardKey);
-
   const dimensions = [[100, 500], [500, 100], [100, 500], [500, 100]];
-  imageRequests.forEach((request, index) => {
-    request.success({ width: dimensions[index][0], height: dimensions[index][1] });
-    request.complete();
-  });
-
-  assert.deepEqual(instance.data.leftColumnCards.map(item => item.cardKey), beforeLeft);
-  assert.deepEqual(instance.data.rightColumnCards.map(item => item.cardKey), beforeRight);
+  // Trigger all four native image-load callbacks, including out-of-order
+  // results. Earlier clients used wx.getImageInfo for these dimensions.
+  for (const n of [2, 1, 3, 0]) {
+    const card = cards[n];
+    const column = beforeLeft.includes(card.cardKey) ? 'leftColumnCards' : 'rightColumnCards';
+    const index = instance.data[column].findIndex(item => item.cardKey === card.cardKey);
+    assert.ok(index >= 0);
+    const [width, height] = dimensions[n];
+    instance.onCardImageLoad({
+      currentTarget: { dataset: { column, index, key: card.cardKey, src: card.image } },
+      detail: { width, height },
+    });
+    assert.equal(instance.data[column][index].mediaHeightRpx, Math.round(347 * height / width));
+    assert.deepEqual(instance.data.leftColumnCards.map(item => item.cardKey), beforeLeft);
+    assert.deepEqual(instance.data.rightColumnCards.map(item => item.cardKey), beforeRight);
+  }
+  assert.equal(imageRequests.length, 0);
 });

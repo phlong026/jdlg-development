@@ -151,7 +151,7 @@ func (s *fakeDurableStore) ClaimDelivery(_ context.Context, channel string, now 
 	return nil, ErrNoJob
 }
 
-func (s *fakeDurableStore) CompleteDelivery(_ context.Context, id, token, status, providerID string) error {
+func (s *fakeDurableStore) CompleteDelivery(_ context.Context, id, token, status, providerID string, _ ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delivery, ok := s.deliveries[id]
@@ -536,4 +536,16 @@ func TestInboxCursorRoundTripAndRejectsMalformedValue(t *testing.T) {
 	if _, _, err := decodeCursor("not-a-cursor"); err == nil {
 		t.Fatal("malformed cursor accepted")
 	}
+}
+
+func (s *fakeDurableStore) BeginDelivery(_ context.Context, id, token string, now time.Time) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.deliveries[id]
+	if !ok || d.LeaseToken != token || d.Status != DeliveryProcessing || d.LeaseUntil == nil || !d.LeaseUntil.After(now) {
+		return "", ErrConflict
+	}
+	d.LeaseToken = "sent:" + token
+	s.deliveries[id] = d
+	return d.LeaseToken, nil
 }

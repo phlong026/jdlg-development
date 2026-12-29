@@ -1,46 +1,33 @@
-<script>
+<script setup lang="ts">
+import { ref } from 'vue'
+import type { Dialog, DialogState } from '@/components/dialog'
+import type { Id, Params } from '@/utils/http'
 import { getList, del, save } from '../commonMaterial/api'
-import AddOrEditMaterialDialog from './AddOrEditMaterialDialog'
+import { materialType, useCategoryQuery, type MaterialRow, type UndoSelection } from '../material'
+import AddOrEditMaterialDialog from './AddOrEditMaterialDialog.vue'
 
-export default {
-  components: {
-    AddOrEditMaterialDialog,
-    // AddOrEditMaterialDialog: defineAsyncComponent(() => import('./AddOrEditMaterialDialog')),
-  },
-  props: {
-    // 0:图片；4:文本；7：热词分类；9：图文
-    type: {
-      type: String,
-      default: '0',
-    },
-    // 选中的素材ids
-    selected: {
-      type: [Array, String],
-      default: '',
-    },
-    isSelect: { type: Boolean, default: false },
-  },
-  data() {
-    return {
-      getList,
-      del,
-      save,
-      // 查询条件
-      query: {},
-    }
-  },
-  watch: {},
-  computed: {},
-  created() {
-    this.query.msgtype = $sdk.dictMaterialType[this.type]?.msgtype
-  },
-  mounted() {},
-  methods: {
-    // 素材添加/编辑
-    edit(data) {
-      this.$refs.dialogRef.action(Object.assign({}, data || { categoryId: this.query.categoryId }))
-    },
-  },
+const props = withDefaults(defineProps<{ type?: string; selected?: Id[] | string; isSelect?: boolean }>(), {
+  type: '0', selected: '', isSelect: false,
+})
+const emit = defineEmits<{ selectionChange: [rows: MaterialRow[], undo: UndoSelection] }>()
+const material = materialType(props.type)
+const { query, rctRef, changeCategory } = useCategoryQuery(material.msgtype)
+const dialogRef = ref<InstanceType<typeof AddOrEditMaterialDialog>>()
+
+function selectionChange(rows: MaterialRow[]) {
+  emit('selectionChange', rows, row => rctRef.value?.toggleRowSelection(row, false))
+}
+function edit(data?: Params) {
+  dialogRef.value?.action(data ?? { categoryId: query.value.categoryId })
+}
+async function confirmMaterial({ loading, confirm }: DialogState & Pick<Dialog, 'confirm'>) {
+  try {
+    if (!await dialogRef.value?.validate()) return
+    // BaDialog 将正在编辑的表单传给 save，校验通过后才提交。
+    await confirm(save, () => rctRef.value?.getList(1))
+  } finally {
+    loading.value = false
+  }
 }
 </script>
 
@@ -50,24 +37,24 @@ export default {
     :isDisabledAction="isSelect"
     :type="type"
     moduleType="4"
-    @currentChange="(data) => $nextTick(() => ((query.categoryId = data.id), $refs.rctRef.getList(1)))">
+    @currentChange="changeCategory">
     <RequestChartTable
       ref="rctRef"
       :isCreateRequest="false"
       :params="query"
       :request="getList"
       searchBtnType="icon"
-      @selectionChange="(val) => $emit('selectionChange', val)">
+      @selectionChange="selectionChange">
       <template #query="{ query }">
         <el-form-item label="素材标题" prop="title">
-          <el-input v-model="query.title" :placeholder="'请输入素材标题'" clearable @keyup.enter="getList(1)" />
+          <el-input v-model="query.title" :placeholder="'请输入素材标题'" clearable @keyup.enter="rctRef?.getList(1)" />
         </el-form-item>
       </template>
 
       <template #operation="{ selectedIds }" v-if="!isSelect">
         <div class="flex justify-between items-center">
-          <el-button type="primary" @click="edit()">新建{{ $sdk.dictMaterialType[type]?.name }}</el-button>
-          <el-button type="primary" plain :disabled="!selectedIds?.length" @click="$refs.rctRef?.apiConfirm(del)">
+          <el-button type="primary" @click="edit()">新建{{ material.name }}</el-button>
+          <el-button type="primary" plain :disabled="!selectedIds?.length" @click="rctRef?.apiConfirm(del)">
             批量删除
           </el-button>
         </div>
@@ -85,7 +72,7 @@ export default {
         <el-table-column label="操作" v-if="!isSelect" fixed="right">
           <template #default="{ row }">
             <TableOperateBtn type="edit" @click="edit(row)">编辑</TableOperateBtn>
-            <TableOperateBtn type="delete" @click="$refs.rctRef.apiConfirm(del, row.id)">删除</TableOperateBtn>
+            <TableOperateBtn type="delete" @click="rctRef?.apiConfirm(del, row.id)">删除</TableOperateBtn>
           </template>
         </el-table-column>
       </template>
@@ -96,19 +83,8 @@ export default {
       ref="dialogRef"
       :type="type"
       isGroup
-      :dynamicTitle="$sdk.dictMaterialType[type]?.name"
-      @confirm="
-        ({ visible, loading }) =>
-          $refs.dialogRef.$refs.form
-            .validate()
-            .then(() =>
-              $refs.dialogRef.$refs.dialogRef.confirm(
-                () => save($refs.dialogRef.form),
-                () => $refs.rctRef.getList(1),
-              ),
-            )
-            .finally(() => (loading.value = false))
-      "></AddOrEditMaterialDialog>
+      :dynamicTitle="material.name"
+      @confirm="confirmMaterial" />
   </LeftRightGroupListPage>
 </template>
 

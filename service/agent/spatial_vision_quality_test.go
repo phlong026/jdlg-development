@@ -92,7 +92,7 @@ func TestSpatialVisionDefectsAndUncertaintyExplainWhyNoCharge(t *testing.T) {
 		{"visual_quality", "clear", "artifacts", "破损"},
 		{"visual_quality", "clear", "exposure", "曝光"},
 		{"visual_quality", "clear", "uncertain", "画质"},
-		{"openings", "not_visible", "uncertain", "门窗"},
+		{"openings", "match", "uncertain", "门窗"},
 		{"layout", "match", "uncertain", "布局"},
 		{"proportions", "match", "uncertain", "比例"},
 		{"layout", "match", "not_visible", "布局"},
@@ -120,7 +120,7 @@ func TestSpatialVisionOpeningRepairMustBeSpecificAndContained(t *testing.T) {
 	} {
 		t.Run(tc.issue, func(t *testing.T) {
 			f := newSpatialVisionFixture(t)
-			f.model.answer = strings.NewReplacer(`"openings":"not_visible"`, `"openings":"conflict"`, `"opening_issue":"none"`, `"opening_issue":"`+tc.issue+`"`, `"x":0,"y":0,"width":0,"height":0`, `"x":12,"y":24,"width":20,"height":30`).Replace(f.model.answer)
+			f.model.answer = strings.NewReplacer(`"openings":"match"`, `"openings":"conflict"`, `"opening_issue":"none"`, `"opening_issue":"`+tc.issue+`"`, `"x":0,"y":0,"width":0,"height":0`, `"x":12,"y":24,"width":20,"height":30`).Replace(f.model.answer)
 			v := f.check(t, tc.want)
 			if !strings.Contains(v.Evidence+v.Correction, tc.reason) || strings.Contains(v.Correction, "洗手盆") {
 				t.Fatalf("missing safe, specific decision: %+v", v)

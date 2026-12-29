@@ -8,17 +8,22 @@ const fs=require('node:fs'),path=require('node:path');
 const root=path.join(__dirname,'../miniprogram');
 const {compileReader}=require('./compile-content-reader');
 const consultationSources=[
- 'pages/template/template.ts', 'pages/templatesquaredetails/templatesquaredetails.ts',
  'pages/aicost/reference.ts', 'pages/aicost/aicost.ts', 'pages/aicostresult/aicostresult.ts',
  'utils/buildingEstimate.ts', 'utils/templateBudget.ts',
  'pages/customerservice/customerservice.ts', 'pages/aigenerate/aigenerate.ts',
  'pages/generatedetails/generatedetails.ts', 'utils/consultation-navigation.ts',
 ];
+const commonJSSources = new Set([
+ 'pages/documentpreview/documentpreview.ts', 'pages/agentdetail/page-book.ts',
+ 'utils/document-first-page.ts', 'utils/document-preview-prefetch.ts',
+]);
 const typedSources = new Set([
+ ...commonJSSources,
+ 'pages/template/template.ts', 'pages/templatesquaredetails/templatesquaredetails.ts',
  ...consultationSources,
  'pages/my/my.ts', 'pages/chat/chat.ts',
  'utils/renovation-quota.ts', 'utils/renovation-itemized.ts', 'utils/renovation-v3.ts',
-  'pages/index/index.ts', 'pages/contentreader/contentreader.ts', 'pages/documentpreview/documentpreview.ts',
+  'pages/index/index.ts', 'pages/contentreader/contentreader.ts',
   'utils/document-customer-share.ts', 'utils/costEstimateShare.ts',
   'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts',
 ]);
@@ -37,9 +42,17 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/protected-media.ts',
  'utils/profile-request-guard.ts',
  'utils/phase3-api.ts',
+ 'utils/document-first-page.ts',
+ 'utils/document-preview-prefetch.ts',
+ 'pages/template/template.ts',
+ 'pages/templatesquaredetails/templatesquaredetails.ts',
  'utils/document-customer-share.ts',
  'pages/documentpreview/documentpreview.ts',
  'utils/agent-api.ts',
+ 'utils/agent-references.ts',
+ 'utils/agent-document.ts',
+ 'utils/agent-material-version-panel.ts',
+ 'utils/agent-preview-files.ts',
  'utils/agent-markdown.ts',
  'utils/agent-stream.ts',
  'utils/agent-download.ts',
@@ -52,6 +65,7 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'pages/agentdetail/design-view.ts',
  'pages/agentdetail/plan-review.ts',
  'pages/agentdetail/deliverables.ts',
+ 'pages/agentdetail/page-book.ts',
  'pages/agentdetail/reply-reader.ts',
  'pages/agenthistory/agenthistory.ts',
  'utils/ai-stream.ts',
@@ -97,7 +111,7 @@ for (const source of sources) {
   // Native document preview is loaded as a page script without module exports.
   const pageScript = sourceText.replace(/\nexport \{\};\n?$/, '\n');
   const output = typedSources.has(source)
-    ? compileReader(source === 'pages/documentpreview/documentpreview.ts' ? pageScript : sourceText, file)
+    ? compileReader(commonJSSources.has(source) ? pageScript : sourceText, file)
     : pageScript.replace(/^\/\/ @ts-nocheck\n/, '');
   if (!process.argv.includes('--check')) {
     fs.writeFileSync(js, output);
@@ -108,7 +122,7 @@ for (const source of sources) {
 }
 // These native Agent styles intentionally use standard CSS in editable SCSS.
 // Keep checked-in WXSS deterministic without depending on an IDE compiler.
-for (const page of ['agentdetail/agentdetail', 'agentdetail/plan-review', 'agentdetail/deliverables', 'agenthistory/agenthistory']) {
+for (const page of ['agentdetail/agentdetail', 'agentdetail/plan-review', 'agentdetail/deliverables', 'agentdetail/page-book', 'agenthistory/agenthistory']) {
   const source = path.join(root, 'pages', page + '.scss');
   const output = source.replace(/\.scss$/, '.wxss');
   const content = fs.readFileSync(source, 'utf8');

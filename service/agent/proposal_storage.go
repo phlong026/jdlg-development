@@ -25,8 +25,10 @@ func NewCOSProposalStorage(client *cos.Client, cfg *config.Config) *COSProposalS
 	return &COSProposalStorage{base: NewCOSAttachmentStorage(client, cfg)}
 }
 
+func (s *COSProposalStorage) Ready() bool { return s != nil && s.base.Ready() }
+
 func (s *COSProposalStorage) Put(ctx context.Context, key, mime string, data []byte) error {
-	if s == nil || !s.base.Ready() || len(data) == 0 || len(data) > 64<<20 ||
+	if !s.Ready() || len(data) == 0 || len(data) > 64<<20 ||
 		(mime != "application/pdf" && mime != "image/png") {
 		return ErrUnavailable
 	}
@@ -61,7 +63,7 @@ func (s *COSProposalStorage) Put(ctx context.Context, key, mime string, data []b
 // Get reads a published PDF by its exact private key. Upload attachments
 // and document covers must never pass through this endpoint.
 func (s *COSProposalStorage) Get(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
-	if s == nil || !s.base.Ready() || !model.IsAgentDocumentObjectKey(key) || !strings.HasSuffix(key, ".pdf") || maxBytes <= 0 || maxBytes > model.AgentDocumentMaxPDFBytes {
+	if !s.Ready() || !model.IsAgentDocumentObjectKey(key) || !strings.HasSuffix(key, ".pdf") || maxBytes <= 0 || maxBytes > model.AgentDocumentMaxPDFBytes {
 		return nil, ErrUnavailable
 	}
 	data, err := s.base.readPrivateObject(ctx, key, maxBytes)

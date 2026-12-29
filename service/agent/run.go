@@ -18,7 +18,7 @@ import (
 var ErrRunUnavailable = errors.New("agent run service unavailable")
 
 type CreateRunInput struct {
-	DirectImageRelease string   `json:"-"` // Set only by the authenticated WeChat route.
+	DirectImageRelease string   `json:"-"` // Ignored on creation. Kept for older in-process callers.
 	ClientRequestID    string   `json:"client_request_id"`
 	ConversationID     string   `json:"conversation_id"`
 	Prompt             string   `json:"prompt"`
@@ -192,9 +192,8 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	}
 	run := model.AgentRun{TaskNo: "run_" + strings.ReplaceAll(uid.String(), "-", ""), UserID: userID, ModelCode: selection.Catalog.ModelCode, ProviderCode: selection.Catalog.ProviderCode, ModelID: selection.Catalog.ModelID, Status: model.AgentRunStatusQueued, CurrentStage: "queued", UserPrompt: in.Prompt, IdempotencyKey: in.ClientRequestID}
 	active, daily := runAdmissionLimits()
-	// Persist only for a fresh run. A retry from another client must return
-	// the original task without changing either its digest or billing policy.
-	meta.DirectImageRelease = in.DirectImageRelease
+	// Only records persisted by a previous release may carry the original
+	// direct-draw policy. New submissions never copy a caller's version hint.
 	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, ProjectContext: projectContext, MaxActivePerUser: active, MaxRunsPerUserDay: daily}
 	var batch designGoal
 	var approved *model.AgentIntentRecord
@@ -273,6 +272,7 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 					continue
 				}
 				if definition.Name == "review_space" {
+					state.RoomChecks = selection.Supports("image_input")
 					if spatialToken == "" {
 						continue
 					}
@@ -287,6 +287,7 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 			}
 			state.Intent, state.DesignVersion, state.RequestPurpose = approved, batch.Version, runPurposeExecution
 			state.FullBatch = batch.FullBatch != nil
+			state.RoomChecks = batch.RoomChecks
 		}
 		if err := validateRunInitialInputBudget(state); err != nil {
 			return "", err

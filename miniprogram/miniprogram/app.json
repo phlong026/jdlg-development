@@ -20,7 +20,8 @@
       "pages": [
         "agentdetail",
         "plan-review",
-        "deliverables"
+        "deliverables",
+        "page-book"
       ]
     },
     {
@@ -468,43 +469,31 @@
   },
   "preloadRule": {
     "pages/index/index": {
-      "network": "all",
+      "network": "wifi",
       "packages": [
-        "pages/chat",
-        "pages/topupcenter",
-        "pages/Invitefriends",
+        "pages/aigenerate",
         "pages/checkin",
-        "pages/contentworkbench"
+        "pages/messagecenter"
       ]
     },
     "pages/template/template": {
-      "network": "all",
+      "network": "wifi",
       "packages": [
-        "pages/templatesquaredetails",
-        "pages/release"
+        "pages/templatesquaredetails"
       ]
     },
     "pages/distribution/distribution": {
-      "network": "all",
+      "network": "wifi",
       "packages": [
         "pages/designerhome"
       ]
     },
     "pages/my/my": {
-      "network": "all",
+      "network": "wifi",
       "packages": [
         "pages/wallet",
         "pages/ordermanagement",
-        "pages/myInformationmodification",
-        "pages/Identityauthen",
-        "pages/lingshidetails",
-        "pages/myplan",
-        "pages/myfavorites",
-        "pages/messagecenter",
-        "pages/adminlogin",
-        "pages/adminhome",
-        "pages/withdrawcenter",
-        "pages/Invitefriends"
+        "pages/myplan"
       ]
     },
     "pages/aigenerate/aigenerate": {

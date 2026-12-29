@@ -27,7 +27,7 @@ func TestManualReviewOrderUsesOneTraceableTicketWithoutMovingFunds(t *testing.T)
 			order_no VARCHAR(64) NOT NULL UNIQUE,type VARCHAR(32) NOT NULL,order_category VARCHAR(32) NOT NULL DEFAULT '',amount BIGINT NOT NULL DEFAULT 0,status VARCHAR(32) NOT NULL,
 			review_status VARCHAR(32) NOT NULL DEFAULT 'not_applicable',title VARCHAR(255) NOT NULL DEFAULT '',description VARCHAR(512) NOT NULL DEFAULT '',pay_channel VARCHAR(16) NOT NULL DEFAULT 'wechatpay',
 			pay_mode VARCHAR(32) NULL,product_id VARCHAR(64) NULL,amount_fen BIGINT NULL,deliver_reported TINYINT(1) NOT NULL DEFAULT 0,deliver_report_attempts INT NOT NULL DEFAULT 0,
-			openid VARCHAR(64) NULL,settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,completed_at DATETIME NULL,created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+			openid VARCHAR(64) NULL,xpay_env TINYINT UNSIGNED NULL,settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,completed_at DATETIME NULL,created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 		) ENGINE=InnoDB`,
 		`INSERT INTO users(id,username,user_type,stones) VALUES(41,'review-user','miniprogram',100)`,
 		`INSERT INTO user_profiles VALUES(41,'资金核对客户')`,

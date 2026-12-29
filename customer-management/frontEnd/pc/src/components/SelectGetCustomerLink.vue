@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import type { Dialog, DialogState } from '@/components/dialog'
 import { getList } from '@/views/liveCode/apiLink.js'
 
 defineProps({
   isSigleSelect: { type: Boolean, default: false },
 })
 
-const dialogRef = ref()
-const selected = ref(undefined)
+type Row = { codeUrl: string }
+const dialogRef = ref<Dialog>()
+const selected = ref<Row | Row[]>()
 const $emit = defineEmits(['confirm'])
 
 defineExpose({
@@ -21,14 +23,14 @@ defineExpose({
     title="选择获客链接"
     size="1000"
     @confirm="
-      ({ visible, loading }) => ((visible.value = false), (loading.value = false), $emit('confirm', { selected }))
+      ({ visible, loading }: DialogState) => ((visible.value = false), (loading.value = false), $emit('confirm', { selected }))
     ">
     <div class="g-card h100 !bg-(--bg-black-11)">
       <RequestChartTable
         ref="rctRef"
         :isSigleSelect
         :request="getList"
-        @selectionChange="(val) => (selected = isSigleSelect ? val?.[0] : val)">
+        @selectionChange="(val: Row[]) => (selected = isSigleSelect ? val?.[0] : val)">
         <template #query="{ query }">
           <el-form-item label="链接名称" prop="codeName">
             <el-input v-model="query.codeName" placeholder="请输入" clearable />

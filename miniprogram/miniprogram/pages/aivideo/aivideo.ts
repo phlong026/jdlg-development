@@ -13,6 +13,7 @@ const POLL_TIMEOUT_MS = 5 * 60 * 1000;
 const GENERATE_HISTORY_URL = '/pages/generatehistory/generatehistory';
 const ACTIVE_VIDEO_TASK_STORAGE_KEY = 'active_video_generation_task';
 
+type VideoSubmission = { loading: boolean; taskId?: number; error?: string };
 type Orientation = 'portrait' | 'landscape';
 
 type Ratio = '16:9' | '4:3' | '1:1' | '3:4' | '9:16' | '21:9' | 'adaptive';
@@ -67,8 +68,14 @@ Page({
   videoPriceMap: {} as Record<string, number>,
   videoConfigMap: {} as Record<string, Record<string, any>>,
   pollStartedAt: 0,
+  watchEpoch: 0,
+  videoVisible: false,
+  videoToken: '',
+  submission: null as VideoSubmission | null,
 
   onLoad(options: any) {
+    this.videoVisible = true;
+    this.videoToken = String(wx.getStorageSync('token') || '');
     this.initNavLayout();
     this.loadVideoPricing();
     if (options.prompt) {
@@ -82,18 +89,42 @@ Page({
       const taskId = parseInt(options.taskId, 10);
       if (taskId) {
         this.setData({ taskId });
+        // onShow 统一恢复任务，避免直达入口同时查询两次。
         this.saveActiveTask(taskId);
-        this.loadTaskResult(taskId);
       }
     }
   },
 
   onShow() {
-    this.restoreActiveTask();
+    const token = String(wx.getStorageSync('token') || '');
+    if (this.videoToken && this.videoToken !== token) {
+      this.stopPoll();
+      this.submission = null;
+      this.updateSubmitState({ taskId: 0, resultUrl: '', resultStatus: '', resultStatusDetail: '', generating: false,
+        prompt: '', startFramePreview: '', endFramePreview: '', startFrameUrl: '', endFrameUrl: '' });
+    }
+    this.videoToken = token;
+    this.videoVisible = true;
+    if (this.submission) this.finishSubmission();
+    else this.restoreActiveTask();
   },
 
-  onHide() {
+  onHide() { this.pauseVideoTask(); },
+
+  pauseVideoTask() {
+    if (!this.videoVisible) return;
+    this.videoVisible = false;
     this.stopPoll();
+    if (this.data.resultUrl) wx.createVideoContext('aiVideoResult', this).pause();
+    if (this.submission?.loading) {
+      this.submission.loading = false;
+      wx.hideLoading();
+    }
+  },
+
+  taskCurrent(taskId: number, epoch: number) {
+    return this.videoVisible && this.watchEpoch === epoch && this.data.taskId === taskId
+      && this.videoToken === String(wx.getStorageSync('token') || '');
   },
 
   initNavLayout() {
@@ -280,8 +311,10 @@ Page({
   },
 
   async loadTaskResult(taskId: number) {
+    const epoch = ++this.watchEpoch;
     try {
       const result = await this.queryTask(taskId);
+      if (!this.taskCurrent(taskId, epoch)) return;
       const statusView = this.getTaskStatusView(result.status, result.errorMessage);
       this.updateSubmitState({
         taskId,
@@ -299,12 +332,13 @@ Page({
         this.doPoll(taskId);
       }
     } catch (e) {
-      this.updateSubmitState({ resultStatus: '加载失败' });
+      if (this.taskCurrent(taskId, epoch)) this.updateSubmitState({ resultStatus: '加载失败' });
     }
   },
 
   onUnload() {
-    this.stopPoll();
+    this.pauseVideoTask();
+    this.submission = null;
   },
 
   getStoredActiveTaskId() {
@@ -557,6 +591,7 @@ Page({
   },
 
   stopPoll() {
+    this.watchEpoch++;
     if (this.data.pollTimer) {
       clearTimeout(this.data.pollTimer);
       this.setData({ pollTimer: null });
@@ -569,7 +604,10 @@ Page({
       this.handlePollTimeout();
       return;
     }
-    const t = setTimeout(() => this.doPoll(taskId), POLL_INTERVAL_MS) as unknown as number;
+    const epoch = this.watchEpoch;
+    const t = setTimeout(() => {
+      if (this.taskCurrent(taskId, epoch)) this.doPoll(taskId);
+    }, POLL_INTERVAL_MS) as unknown as number;
     this.setData({
       pollTimer: t,
       resultStatus,
@@ -705,6 +743,9 @@ Page({
   },
 
   doPoll(taskId: number) {
+    const epoch = this.watchEpoch;
+    const current = () => this.taskCurrent(taskId, epoch);
+    if (!current()) return;
     if (!this.pollStartedAt) {
       this.pollStartedAt = Date.now();
     }
@@ -714,11 +755,13 @@ Page({
     }
     this.pollTask(taskId)
       .then(async (pollResult) => {
+        if (!current()) return;
         const { status, errorMessage } = pollResult;
         const statusView = this.getTaskStatusView(status, errorMessage);
         this.setData({ resultStatus: statusView.statusText, resultStatusDetail: statusView.statusDetail });
         if (status === 'completed') {
           const result = await this.queryTask(taskId);
+          if (!current()) return;
           if (result.url) {
             this.stopPoll();
             this.clearActiveTask(taskId);
@@ -747,12 +790,14 @@ Page({
         this.scheduleNextPoll(taskId, statusView.statusText, statusView.statusDetail);
       })
       .catch(async () => {
+        if (!current()) return;
         if (Date.now() - this.pollStartedAt >= POLL_TIMEOUT_MS) {
           this.handlePollTimeout();
           return;
         }
         try {
           const result = await this.queryTask(taskId);
+          if (!current()) return;
           const statusView = this.getTaskStatusView(result.status, result.errorMessage);
           if (result.status === 'completed' && result.url) {
             this.stopPoll();
@@ -780,6 +825,7 @@ Page({
             this.setData({ resultStatus: statusView.statusText, resultStatusDetail: statusView.statusDetail });
           }
         } catch (queryError) {
+          if (!current()) return;
         }
         this.scheduleNextPoll(taskId, '网络波动，继续查询中...', '任务仍会在后台继续处理，你可以稍后回来查看或去生成记录查看。');
       });
@@ -813,7 +859,8 @@ Page({
       return;
     }
 
-    if (this.data.generating) return;
+    if (!this.videoVisible || this.videoToken !== token || this.data.generating || this.submission) return;
+    this.stopPoll();
     const previousTaskId = Number(this.data.taskId || 0);
     if (previousTaskId) {
       this.clearActiveTask(previousTaskId);
@@ -826,24 +873,39 @@ Page({
       taskId: 0,
     });
     wx.showLoading({ title: '提交中...', mask: true });
-
+    // 保留用户已发起的服务端操作，页面隐藏时只收下回执，返回后再查询。
+    const submission: VideoSubmission = { loading: true };
+    this.submission = submission;
     try {
-      const taskId = await this.createTask();
-      this.pollStartedAt = Date.now();
-      this.saveActiveTask(taskId);
-      const statusView = this.getTaskStatusView('queued');
-      this.updateSubmitState({
-        taskId,
-        resultStatus: statusView.statusText,
-        resultStatusDetail: statusView.statusDetail,
-      });
-      wx.hideLoading();
-      this.doPoll(taskId);
-    } catch (e: any) {
-      this.updateSubmitState({ generating: false, resultStatus: '', resultStatusDetail: '' });
-      wx.hideLoading();
-      wx.showToast({ title: sanitizeAIGenerationErrorMessage(e.message || '创建失败'), icon: 'none' });
+      submission.taskId = await this.createTask();
+    } catch (error: any) {
+      submission.error = sanitizeAIGenerationErrorMessage(error.message || '创建失败');
     }
+    if (this.submission === submission) this.finishSubmission();
+  },
+
+  finishSubmission() {
+    const submission = this.submission;
+    if (!submission || !this.videoVisible) return;
+    if (this.videoToken !== String(wx.getStorageSync('token') || '')) {
+      this.submission = null;
+      if (submission.loading) wx.hideLoading();
+      this.updateSubmitState({ generating: false, resultStatus: '', resultStatusDetail: '' });
+      return;
+    }
+    const { taskId, error } = submission;
+    if (!taskId && !error) return;
+    this.submission = null;
+    if (submission.loading) wx.hideLoading();
+    if (!taskId) {
+      this.updateSubmitState({ generating: false, resultStatus: '', resultStatusDetail: '' });
+      wx.showToast({ title: error || '创建失败', icon: 'none' });
+      return;
+    }
+    this.saveActiveTask(taskId);
+    const statusView = this.getTaskStatusView('queued');
+    this.updateSubmitState({ taskId, resultStatus: statusView.statusText, resultStatusDetail: statusView.statusDetail });
+    this.doPoll(taskId);
   },
 
   onReset() {

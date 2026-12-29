@@ -1,5 +1,5 @@
 import Home from '../views/Home.vue'
-let noAuth = process.env.NODE_ENV == 'development' // 设置页面是否关闭授权登录鉴权，用于开发静态页面统一配置
+let noAuth = import.meta.env.DEV // 设置页面是否关闭授权登录鉴权，用于开发静态页面统一配置
 /**
  * 路由字段说明
  * meta:{
@@ -10,12 +10,14 @@ let noAuth = process.env.NODE_ENV == 'development' // 设置页面是否关闭�
  * }
  */
 
-export default [
+/** @type {(import('vue-router').RouteRecordRaw & { hidden?: boolean })[]} */
+const routes = [
   {
     path: '/',
     name: 'Home',
     component: Home,
-    redirect: process.env.NODE_ENV === 'development' ? '' : '/' + window.location.pathname.split('/').pop(),
+    children: [],
+    redirect: import.meta.env.DEV ? '' : '/' + window.location.pathname.split('/').pop(),
     meta: {
       title: '企微助手',
       noAuth: false,
@@ -103,3 +105,5 @@ export default [
   // 解决授权重定向返回问题
   { path: '/:path(.*)*', redirect: '/', hidden: true },
 ]
+
+export default routes

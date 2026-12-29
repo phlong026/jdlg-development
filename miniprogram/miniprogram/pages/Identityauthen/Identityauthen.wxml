@@ -14,6 +14,7 @@
       <text class="summary-status">{{summaryText}}</text>
     </view>
     <view class="summary-body">
+      <text wx:if="{{reviewNotice}}" class="summary-line summary-line-strong">{{reviewNotice}}</text>
       <text class="summary-line summary-line-strong">完成多项认证后，将在个人主页与作品中展示「认证标识」，更易获得业主信任。</text>
       <text class="summary-line">认证信息仅用于平台审核，不会对外泄露。</text>
     </view>
@@ -80,7 +81,7 @@
           class="auth-btn {{realNameStatus === '已认证' ? 'btn-secondary' : 'btn-primary'}}"
           bindtap="onRealNameTap"
         >
-          {{realNameStatus === '已认证' ? '查看实名信息' : '去认证'}}
+          {{realNameStatus === '已认证' ? '查看实名信息' : (reviewNotice ? '查看进度' : '去认证')}}
         </button>
       </view>
     </view>
@@ -109,7 +110,7 @@
           class="auth-btn {{designerStatus === 'approved' ? 'btn-secondary' : 'btn-primary'}}"
           bindtap="onDesignerTap"
         >
-          {{designerStatus === 'approved' ? '查看认证资料' : (designerStatus === 'review' ? '查看进度' : '去认证')}}
+          {{designerStatus === 'approved' ? '查看认证资料' : (designerStatus === 'refund_resolved' ? '重新申请' : designerStatus === 'verification_required' ? '去核验' : designerStatus !== 'none' ? '查看进度' : '去认证')}}
         </button>
       </view>
     </view>
@@ -146,7 +147,7 @@
           class="auth-btn {{contractorStatus === 'approved' ? 'btn-secondary' : 'btn-primary'}}"
           bindtap="onContractorTap"
         >
-          {{contractorStatus === 'approved' ? '查看认证资料' : (contractorStatus === 'review' ? '查看进度' : '去认证')}}
+          {{contractorStatus === 'approved' ? '查看认证资料' : (contractorStatus === 'refund_resolved' ? '重新申请' : contractorStatus === 'verification_required' ? '去核验' : contractorStatus !== 'none' ? '查看进度' : '去认证')}}
         </button>
       </view>
     </view>
@@ -175,7 +176,7 @@
           class="auth-btn {{companyStatus === 'approved' ? 'btn-secondary' : 'btn-primary'}}"
           bindtap="onCompanyTap"
         >
-          {{companyStatus === 'approved' ? '查看认证资料' : (companyStatus === 'review' ? '查看进度' : '去认证')}}
+          {{companyStatus === 'approved' ? '查看认证资料' : (companyStatus === 'refund_resolved' ? '重新申请' : companyStatus === 'verification_required' ? '去核验' : companyStatus !== 'none' ? '查看进度' : '去认证')}}
         </button>
       </view>
     </view>

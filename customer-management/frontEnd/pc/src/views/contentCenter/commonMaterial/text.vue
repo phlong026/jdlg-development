@@ -1,5 +1,5 @@
 <script setup>
-import MaPage from '@/views/contentCenter/components/MaPage'
+import MaPage from '@/views/contentCenter/components/MaPage.vue'
 </script>
 
 <template>
@@ -8,7 +8,7 @@ import MaPage from '@/views/contentCenter/components/MaPage'
     <el-table-column label="文本内容" prop="content">
       <template #default="{ row }">
         <el-tooltip effect="dark" placement="top">
-          <template #content><p style="white-space: pre-line" v-html="row.text?.content"></p></template>
+          <template #content><p style="white-space: pre-line">{{ row.text?.content }}</p></template>
           <div class="truncate">{{ row.text?.content }}</div>
         </el-tooltip>
       </template>

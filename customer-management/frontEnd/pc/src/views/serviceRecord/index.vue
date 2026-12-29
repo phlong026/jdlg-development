@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { getList } from './api'
+import { getList, type ServiceRecord } from './api'
 </script>
 
 <template>
@@ -11,7 +11,7 @@ import { getList } from './api'
       ref="rctRef"
       :request="getList"
       searchBtnType="icon"
-      @selectionChange="(val) => $emit('selectionChange', val)">
+      @selectionChange="(val: ServiceRecord[]) => $emit('selectionChange', val)">
       <template #query="{ query }">
         <el-form-item label="所属客服" prop="kfName">
           <el-input v-model="query.kfName" placeholder="请输入" />

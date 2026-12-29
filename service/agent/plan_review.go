@@ -61,7 +61,11 @@ func (g designGoal) samplePending() bool {
 }
 
 func (g designGoal) canReviewPlan() bool {
-	if g.Intent.Action != "generate" || g.Document != "" || g.Spatial != nil || g.batchToken() == "" {
+	return g.canReviewPlanForRevision(g.batchToken())
+}
+
+func (g designGoal) canReviewPlanForRevision(revision string) bool {
+	if g.Intent.Action != "generate" || g.Document != "" || g.Spatial != nil || revision == "" {
 		return false
 	}
 	for _, t := range g.Items {
@@ -143,7 +147,7 @@ func reviewedRoomHash(t DesignTarget, ref model.AgentInternalObject) string {
 func usablePlanBox(floor PlanFloor, b *analyzePlanBox) bool {
 	w, h := floor.Width, floor.Height
 	if w <= 0 || h <= 0 {
-		w, h = readDocumentPageEdge, readDocumentPageEdge
+		w, h = thumbnailLongEdge, thumbnailLongEdge // Legacy source without dimensions.
 	}
 	return validProposalRoomBox(b) != nil && b.Width*float64(w) >= 1200 && b.Height*float64(h) >= 1200
 }

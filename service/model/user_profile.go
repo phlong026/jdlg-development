@@ -55,6 +55,7 @@ type UserProfile struct {
 // UserProfileModel 用户扩展信息数据访问层
 type UserProfileModel struct {
 	DB *sql.DB
+	squareStatements
 }
 
 // NewUserProfileModel 创建用户扩展信息模型
@@ -141,11 +142,78 @@ func (m *UserProfileModel) GetByUserID(userID int64) (*UserProfile, error) {
 	return GetUserProfileByUserID(context.Background(), m.DB, userID)
 }
 
+// Directory cards and standalone profile reads must accept exactly the same
+// legacy rows. Treat a missing LEFT JOIN as a missing profile, not a new card.
+const cardProfileColumns = `COALESCE(p.user_id,0), COALESCE(p.nickname,''), COALESCE(p.avatar,''),
+ COALESCE(p.designer_bio,''), COALESCE(p.specialty_styles,''), COALESCE(p.designer_region,''),
+ IF(p.user_id IS NULL,0,p.designer_experience_years), COALESCE(p.service_title,''),
+ CASE WHEN p.user_id IS NULL THEN 0 WHEN ` + cardProfileValid + ` THEN p.designer_visible ELSE NULL END`
+
+const cardProfileValid = `p.service_enabled IN (0,1) AND p.has_password IN (0,1)
+ AND p.enterprise_wechat_verified IN (0,1) AND p.designer_visible IN (0,1)`
+
+func (p *UserProfile) cardColumns() []any {
+	return []any{&p.UserID, &p.Nickname, &p.Avatar, &p.DesignerBio, &p.SpecialtyStyles, &p.DesignerRegion, &p.DesignerExperienceYears, &p.ServiceTitle, &p.DesignerVisible}
+}
+
+// ProfilesByUserID loads only display fields for public cards. Keep device,
+// phone, contact and verification data out of these page-sized reads.
+// The old single-row scanner rejected invalid bools. Check them in SQL
+// without transferring the values of unrelated flags to the application.
+func (m *UserProfileModel) ProfilesByUserID(ctx context.Context, ids []int64) (map[int64]*UserProfile, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return loadCardProfiles(ctx, m.DB, ids, cardProfileValid+" AND ")
+}
+
+// Legacy template attribution can fall back to just a username. The directory
+// must distinguish bad visibility data (a NULL boolean scan fails) from no row.
+func loadCardProfiles(ctx context.Context, db SQLProfileQueryer, ids []int64, filter string) (map[int64]*UserProfile, error) {
+	rows, err := db.QueryContext(ctx, "SELECT "+cardProfileColumns+" FROM user_profiles p WHERE "+filter+
+		"p.user_id IN ("+sqlPlaceholders(len(ids))+")", int64SQLArgs(ids)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	profiles := make(map[int64]*UserProfile, len(ids))
+	for rows.Next() {
+		p := &UserProfile{}
+		if err := rows.Scan(p.cardColumns()...); err != nil {
+			return nil, err
+		}
+		profiles[p.UserID] = p
+	}
+	return profiles, rows.Err()
+}
+
+const userProfileByIDQuery = `SELECT ` + userProfileSelectColumns + ` FROM user_profiles WHERE user_id = ?`
+
+// Each homepage reader owns its plans on its own pool, even when accounts
+// and profiles are stored separately. Legacy drivers may only support queries.
+func (s *squareStatements) homepageRow(ctx context.Context, db *sql.DB, query string, id int64) (*sql.Row, error) {
+	if _, native := db.Driver().(*mysql.MySQLDriver); !native {
+		return db.QueryRowContext(ctx, query, id), nil
+	}
+	stmt, err := s.squareStmt(ctx, db, query)
+	if err != nil {
+		return nil, err
+	}
+	return stmt.QueryRowContext(ctx, id), nil
+}
+
+func (m *UserProfileModel) HomepageProfile(ctx context.Context, id int64) (*UserProfile, error) {
+	row, err := m.homepageRow(ctx, m.DB, userProfileByIDQuery, id)
+	if err != nil {
+		return nil, err
+	}
+	return scanUserProfile(row)
+}
+
 // GetUserProfileByUserID preserves the model's read and normalization semantics while
 // allowing callers to reuse an existing transaction without another pool borrow.
 func GetUserProfileByUserID(ctx context.Context, q SQLRowQueryer, userID int64) (*UserProfile, error) {
-	query := `SELECT ` + userProfileSelectColumns + ` FROM user_profiles WHERE user_id = ?`
-	return scanUserProfile(q.QueryRowContext(ctx, query, userID))
+	return scanUserProfile(q.QueryRowContext(ctx, userProfileByIDQuery, userID))
 }
 
 // Create 创建用户扩展信息

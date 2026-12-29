@@ -299,3 +299,72 @@ func TestBuildDocumentKeepsRoomIdentityOutOfPrintedTitle(t *testing.T) {
 		t.Fatalf("room identity or user heading lost: %+v, %v", snap.Sections, err)
 	}
 }
+
+func TestBuildDocumentReplayBindsPurposeAndOriginal(t *testing.T) {
+	args := json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`)
+	original := "doc_" + strings.Repeat("a", 32)
+	other := "doc_" + strings.Repeat("d", 32)
+	for _, tc := range []struct {
+		req, stored, title string
+		draft              int64
+	}{
+		{original, other, "方案", 0}, {original, "", "方案", 0}, {"", original, "方案", 0}, {"", "", "方案（草稿）", 0}, {"", "", "方案", 1},
+	} {
+		renderer := &proposalRenderFake{}
+		tool := NewBuildDocumentTool(renderer)
+		tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
+			t.Fatal("conflicting run published")
+			return nil, nil
+		}
+		tool.FindPublished = func(context.Context, int64, int64, int64) (*model.AgentDocument, error) {
+			return &model.AgentDocument{UserID: 41, ConversationID: 50, RunID: 9, VersionNo: 2, DocumentNo: "doc_" + strings.Repeat("f", 32), ParentDocumentNo: tc.stored, Title: tc.title}, nil
+		}
+		in := buildDocInv(t, args, &taskStateFake{})
+		in.SpatialParent, in.DraftGoalVersion = tc.req, tc.draft
+		if out, e := tool.Advance(context.Background(), in); e != nil || out.Status != "failed" || renderer.calls != 0 {
+			t.Errorf("reused wrong receipt %+v: %s", tc, out.Status)
+		}
+	}
+}
+
+func TestBookletRechecksSelectedSourceAndRoomAfterFreeze(t *testing.T) {
+	f := newSpatialVisionFixture(t)
+	state := f.in.Tasks.(*taskStateFake).state
+	g := f.goal
+	if pending, e := g.bookletSourceReview(state); e != nil || !pending {
+		t.Fatal("unmeasured scan treated as verified", pending, e)
+	}
+	var plan struct {
+		Sources []readDocumentSource `json:"sources"`
+		Pages   []designPage         `json:"pages"`
+	}
+	if e := json.Unmarshal(state.Plan, &plan); e != nil {
+		t.Fatal(e)
+	}
+	entry := &plan.Sources[0].Pages[0]
+	entry.DimensionChains = 4
+	state.Plan = mustJSON(t, plan)
+	if pending, e := g.bookletSourceReview(state); e != nil || pending {
+		t.Fatal("valid plan refused", pending, e)
+	}
+	entry.DimensionConflict = true
+	state.Plan = mustJSON(t, plan)
+	if _, e := g.bookletSourceReview(state); e == nil {
+		t.Fatal("post-approval dimension conflict ignored")
+	}
+	entry.DimensionConflict = false
+	state.Plan = mustJSON(t, plan)
+	g.Items[1].RoomBox.X++
+	if _, e := g.bookletSourceReview(state); e == nil {
+		t.Fatal("different room accepted")
+	}
+	g.PlanRevision, g.Items[1].Revision = 1, 1
+	g.Items[1].InputHash = reviewedRoomHash(g.Items[1], entry.Reference)
+	if _, e := g.bookletSourceReview(state); e != nil {
+		t.Fatal("owner correction refused", e)
+	}
+	g.Items[1].InputHash = "stale"
+	if _, e := g.bookletSourceReview(state); e == nil {
+		t.Fatal("stale owner edit accepted")
+	}
+}

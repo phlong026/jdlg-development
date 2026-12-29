@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { ref, defineAsyncComponent } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { createFriendCircle, updateFriendCircle, getFriendCircleDetail, aiGenerateFriendCircle } from './api'
+import { type FriendCircle, createFriendCircle, updateFriendCircle, getFriendCircleDetail, aiGenerateFriendCircle } from './api'
+import { registerEditor, scrollToAttachment, validateAttachments, type Editors, type MessageType } from '@/components/attachments'
+import type { SubmitForm } from '@/components/dialog'
 import { dictMsgType } from '@/utils/index'
 import stores from '@/stores'
 
-const MessageContentForm = defineAsyncComponent(() => import('@/components/MessageContentForm'))
+const MessageContentForm = defineAsyncComponent(() => import('@/components/MessageContentForm.vue'))
 
-const contentForm = ref([])
-const bottom = ref(null)
+const contentForm = shallowRef<Editors>([])
+const bottom = ref<HTMLElement | null>(null)
+const attachmentTypes: MessageType[] = ['image', 'link', 'video']
+const attachmentName = (type: MessageType) => dictMsgType[type].name
 const tabs = ref(null)
 
 const $router = useRouter()
@@ -23,14 +27,15 @@ const aiLoading = ref(false)
 const aiPromptDialogVisible = ref(false)
 const aiPrompt = ref('')
 
-const info = ref({
+const info = ref<FriendCircle>({
   id: '',
   name: '',
   content: '',
   annexLists: []
 })
 
-;(function getDetailFun(id = $route.query?.id) {
+;(function getDetailFun(query = $route.query?.id) {
+  const id = Array.isArray(query) ? query[0] : query
   if (!id) {
     // 读取本地 JSON 文件
     fetch('/result.json')
@@ -48,7 +53,7 @@ const info = ref({
     return
   }
   $store.loading = true
-  getFriendCircleDetail(typeof id === 'string' ? id : id[0])
+  getFriendCircleDetail(id)
     .then(({ data }) => {
       Object.assign(info.value, data)
       if (!info.value.annexLists) {
@@ -60,8 +65,8 @@ const info = ref({
     })
 })()
 
-async function submit(submitFn, formRef) {
-  let form = JSON.parse(JSON.stringify(info.value))
+async function submit(submitFn: SubmitForm) {
+  const form: FriendCircle = JSON.parse(JSON.stringify(info.value))
 
   if (!form.name) {
     return $sdk.msgError('请输入朋友圈名称')
@@ -71,49 +76,29 @@ async function submit(submitFn, formRef) {
     return $sdk.msgError('请输入文本内容')
   }
 
-  if (form.annexLists && form.annexLists.length > 0) {
-    let tasks = form.annexLists.map(async (e, i) => {
-      if (contentForm[i]) {
-        let contentFormData = await contentForm[i].submit()
-        if (contentFormData) {
-          e[e.msgtype] = Object.assign(e[e.msgtype] || {}, contentFormData)
-          return true
-        } else {
-          return false
-        }
-      }
-      return true
-    })
-    await Promise.all(tasks)
+  if (!(await validateAttachments(form.annexLists, contentForm.value))) {
+    return $sdk.msgError('请检查朋友圈附件')
   }
 
   const saveFn = info.value.id ? updateFriendCircle : createFriendCircle
   submitFn(() => saveFn(form), $router.back)
 }
 
-function add(msgtype) {
+function add(msgtype: MessageType) {
   info.value.annexLists.push({ msgtype, [msgtype]: {} })
   active.value = info.value.annexLists.length - 1
   setTimeout(() => {
-    scrollIntoView(bottom.value)
+    scrollToAttachment(bottom.value)
   }, 100)
 }
 
-function remove(nameIndex) {
+function remove(nameIndex: number) {
   $sdk.confirm().then(() => {
     info.value.annexLists.splice(nameIndex, 1)
     if (nameIndex <= active.value) {
       active.value = info.value.annexLists.length - 1
     }
   })
-}
-
-function scrollIntoView(el) {
-  if (el) {
-    el.scrollIntoViewIfNeeded
-      ? el.scrollIntoViewIfNeeded(false)
-      : el.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }
 }
 
 function openAiGenerateDialog() {
@@ -134,8 +119,8 @@ async function executeAiPrompt() {
     info.value.content = result.content
     $sdk.msgSuccess('AI生成成功')
     aiPromptDialogVisible.value = false
-  } catch (error: any) {
-    $sdk.msgError(error.message || 'AI处理失败')
+  } catch (error) {
+    $sdk.msgError(error instanceof Error ? error.message : 'AI处理失败')
   } finally {
     aiLoading.value = false
   }
@@ -168,7 +153,7 @@ async function executeAiPrompt() {
               </div>
             </div>
           </div>
-          
+
           <!-- 右侧：基础信息和附件内容 -->
           <div class="main-content">
             <div class="g-card">
@@ -196,7 +181,7 @@ async function executeAiPrompt() {
                       <el-button type="primary" class="mb10">添加</el-button>
                       <template #dropdown>
                         <el-dropdown-menu trigger="click">
-                          <el-dropdown-item v-for="type in ['image', 'link', 'video']" :key="type" :command="type">
+                          <el-dropdown-item v-for="type in attachmentTypes" :key="type" :command="type">
                             <el-button text>{{ dictMsgType[type].name }}</el-button>
                           </el-dropdown-item>
                         </el-dropdown-menu>
@@ -222,10 +207,10 @@ async function executeAiPrompt() {
                   <el-tab-pane
                     v-for="(item, index) in form.annexLists"
                     :key="index"
-                    :label="dictMsgType[item.msgtype].name"
+                    :label="attachmentName(item.msgtype)"
                     :name="index"
                   >
-                    <MessageContentForm :type="item.msgtype" :ref="el => contentForm[index] = el" :form="item[item.msgtype]" />
+                    <MessageContentForm :type="item.msgtype" :ref="el => registerEditor(contentForm, index, el)" :form="item[item.msgtype]" />
                   </el-tab-pane>
                 </el-tabs>
                 <div ref="bottom"></div>
@@ -243,7 +228,7 @@ async function executeAiPrompt() {
             type="primary"
             v-loading="$store.loading"
             :disabled="$store.loading"
-            @click="submit(submitFn, formRef)"
+            @click="submit(submitFn)"
           >
             确定
           </ElButton>
@@ -297,12 +282,12 @@ async function executeAiPrompt() {
   border: none;
   box-shadow: 0 2px 12px 0 rgba(64, 158, 255, 0.3);
   transition: all 0.3s ease;
-  
+
   &:hover {
     box-shadow: 0 4px 16px 0 rgba(64, 158, 255, 0.4);
     transform: translateY(-2px);
   }
-  
+
   &:active {
     transform: translateY(0);
   }
@@ -314,7 +299,7 @@ async function executeAiPrompt() {
   border-radius: 6px;
   padding: 15px;
   margin-top: 10px;
-  
+
   p {
     margin: 5px 0;
     color: #67c23a;
@@ -401,11 +386,11 @@ BaFormItem {
   .page-layout {
     flex-direction: column;
   }
-  
+
   .sidebar {
     width: 100%;
   }
-  
+
   .ai-sidebar {
     position: relative;
     top: 0;

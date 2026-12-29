@@ -55,6 +55,25 @@ Component({
   pageLifetimes: {
     show() {
       this.updateCurrentByRoute()
+      // 优先使用原生 tab 保留的位置。仅在回到顶部且用户尚未滚动时补回。
+      const pages = getCurrentPages()
+      const page = pages[pages.length - 1] as any
+      if (!page) return
+      const token = wx.getStorageSync('token') || ''
+      if (page.__tabScrollToken !== token) {
+        page.__tabScrollToken = token
+        page.__tabScrollTop = 0
+        return
+      }
+      const saved = page.__tabScrollTop
+      if (!(saved > 0) || typeof wx.createSelectorQuery !== 'function') return
+      wx.createSelectorQuery().selectViewport().scrollOffset((offset: any) => {
+        const stack = getCurrentPages()
+        if (offset?.scrollTop === 0 && stack[stack.length - 1] === page && saved === page.__tabScrollTop
+          && token === (wx.getStorageSync('token') || '')) {
+          wx.pageScrollTo({ scrollTop: saved, duration: 0 })
+        }
+      }).exec()
     }
   },
 

@@ -23,7 +23,7 @@ func TestToAPIsFallbackConfigsStayInToAPIs(t *testing.T) {
 		BodyTemplate:   `{"model":"gemini-3-pro-image-preview","prompt":"{{prompt}}","size":"{{aspect_ratio}}","n":1,"metadata":{"resolution":"{{image_size}}"}}`,
 	}
 
-	fallbacks := (&AITaskProcessor{}).getToAPIsFallbackAIConfigs(primary)
+	fallbacks := (&AITaskProcessor{}).getFallbackAIConfigs("ai_draw", true, primary)
 	if len(fallbacks) != 2 {
 		t.Fatalf("fallback count = %d, want 2", len(fallbacks))
 	}
@@ -109,11 +109,11 @@ func TestRuntimeAIDrawProviderDefaultsUseEnvironmentKeys(t *testing.T) {
 	}
 }
 
-func TestLegacyGPTProviderUsesConfiguredGatewayAndWeb25(t *testing.T) {
-	processor := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{
+func TestGPTImageCompatibilityProviderUsesConfiguredImageGatewayAndModel(t *testing.T) {
+	processor := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangConfiguredChain: true,
 		LaoZhangAPIKey:       "test-key",
 		LaoZhangImageBaseURL: "https://images.example.com",
-		LaoZhangImageModel:   "gpt-image-2.5-sunburst-vip",
+		LaoZhangImageModel:   "production-image-model",
 	}}}
 
 	for _, hasImage := range []bool{false, true} {
@@ -124,8 +124,8 @@ func TestLegacyGPTProviderUsesConfiguredGatewayAndWeb25(t *testing.T) {
 		if got.APIEndpoint != "https://images.example.com/v1/images/generations" {
 			t.Fatalf("hasImage=%t endpoint = %q", hasImage, got.APIEndpoint)
 		}
-		if model := resolveConfiguredModel(got); model != "gpt-image-2.5-web" {
-			t.Fatalf("hasImage=%t model = %q, want Web 2.5", hasImage, model)
+		if model := resolveConfiguredModel(got); model != "production-image-model" {
+			t.Fatalf("hasImage=%t model = %q, want configured model", hasImage, model)
 		}
 		body, err := (&RequestPool{}).buildRequestBody(&AITaskContext{
 			TaskType:  "ai_draw",
@@ -141,7 +141,7 @@ func TestLegacyGPTProviderUsesConfiguredGatewayAndWeb25(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hasImage=%t buildRequestBody: %v", hasImage, err)
 		}
-		if body["model"] != "gpt-image-2.5-web" {
+		if body["model"] != "production-image-model" {
 			t.Fatalf("hasImage=%t body model = %v", hasImage, body["model"])
 		}
 		_, hasReference := body["image"]
@@ -151,20 +151,22 @@ func TestLegacyGPTProviderUsesConfiguredGatewayAndWeb25(t *testing.T) {
 	}
 }
 
-func TestDefaultDrawRouteUsesWeb25(t *testing.T) {
+func TestDefaultDrawRouteUsesPreviousGPTImage2VipModel(t *testing.T) {
+	t.Cleanup(func() { config.Init() })
+	t.Setenv("LAOZHANG_IMAGE_ROUTE_POLICY", "configured")
 	t.Setenv("LAOZHANG_IMAGE_MODEL", "")
 	t.Setenv("LAOZHANG_IMAGE_QUALITY", "")
 	processor := &AITaskProcessor{cfg: config.Init()}
 	for _, hasImage := range []bool{false, true} {
 		drawConfig := processor.getHardcodedAIConfig("ai_draw", hasImage)
-		if drawConfig.ProviderCode != "gpt-image-2-web" {
-			t.Fatalf("provider = %q, want gpt-image-2-web", drawConfig.ProviderCode)
+		if drawConfig.ProviderCode != "gpt-image-2-vip" {
+			t.Fatalf("provider = %q, want gpt-image-2-vip", drawConfig.ProviderCode)
 		}
-		if got := resolveConfiguredModel(drawConfig); got != "gpt-image-2.5-web" {
-			t.Fatalf("hasImage=%t model = %q, want gpt-image-2.5-web", hasImage, got)
+		if got := resolveConfiguredModel(drawConfig); got != "gpt-image-2-vip" {
+			t.Fatalf("hasImage=%t model = %q, want gpt-image-2-vip", hasImage, got)
 		}
-		if strings.Contains(drawConfig.BodyTemplate, `"quality"`) {
-			t.Fatalf("hasImage=%t Web must omit quality", hasImage)
+		if !strings.Contains(drawConfig.BodyTemplate, `"quality":"high"`) {
+			t.Fatalf("hasImage=%t should keep supported high quality", hasImage)
 		}
 		task := &AITaskContext{
 			TaskType:  "ai_draw",
@@ -179,7 +181,7 @@ func TestDefaultDrawRouteUsesWeb25(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hasImage=%t buildRequestBody: %v", hasImage, err)
 		}
-		if body["model"] != "gpt-image-2.5-web" || body["size"] != "2048x2048" || body["quality"] != nil {
+		if body["model"] != "gpt-image-2-vip" || body["size"] != "2048x2048" || body["quality"] != "high" {
 			t.Fatalf("hasImage=%t unexpected final model/size/quality: %#v", hasImage, body)
 		}
 		if _, exists := body["response_format"]; exists {
@@ -192,11 +194,23 @@ func TestDefaultDrawRouteUsesWeb25(t *testing.T) {
 	}
 }
 
-func TestLaoZhang4KUsesConfiguredImageGateway(t *testing.T) {
-	processor := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangImageBaseURL: "https://api.laozhang.ai"}}}
-	route, fallbacks := processor.resolveImagePlan(&AIAPIConfigData{ProviderCode: "gpt-image-2-vip"}, true, false, map[string]interface{}{"quality": "uhd"})
-	if len(fallbacks) != 0 || route.APIEndpoint != "https://api.laozhang.ai/v1beta/models/gemini-nano-banana-3:generateContent" {
-		t.Fatalf("unexpected 4K route %s fallbacks=%d", route.APIEndpoint, len(fallbacks))
+func TestLaoZhangFallbacksUseConfiguredImageGateway(t *testing.T) {
+	processor := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangConfiguredChain: true,
+		LaoZhangImageBaseURL: "https://images.example.com",
+	}}}
+
+	fallbacks := processor.getFallbackAIConfigs("ai_draw", true, &AIAPIConfigData{ProviderCode: "gpt-image-2-vip"})
+	want := []string{
+		"https://images.example.com/v1beta/models/gemini-3-pro-image-preview:generateContent",
+		"https://images.example.com/v1/images/generations",
+	}
+	if len(fallbacks) != len(want) {
+		t.Fatalf("fallback count = %d, want %d", len(fallbacks), len(want))
+	}
+	for i := range want {
+		if fallbacks[i].APIEndpoint != want[i] {
+			t.Fatalf("fallback[%d] endpoint = %q, want %q", i, fallbacks[i].APIEndpoint, want[i])
+		}
 	}
 }
 
@@ -331,7 +345,7 @@ func TestBuildGPTImage2VipRequestBody(t *testing.T) {
 			ProviderCode: "gpt-image-2-vip",
 			ProtocolType: "openai_image_sync",
 			APIEndpoint:  laoZhangImageGenerationEndpoint,
-			BodyTemplate: getLaoZhangGPTImageDrawBodyTemplate("gpt-image-2-vip", "high", true),
+			BodyTemplate: getLaoZhangGPTImage2VipDrawBodyTemplate(defaultLaoZhangImageModel, "high", true),
 		},
 		Payload: map[string]interface{}{
 			"canvas":          "16:9",
@@ -347,8 +361,8 @@ func TestBuildGPTImage2VipRequestBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildRequestBody returned error: %v", err)
 	}
-	if body["model"] != "gpt-image-2-vip" {
-		t.Fatalf("model = %v, want %s", body["model"], "gpt-image-2-vip")
+	if body["model"] != defaultLaoZhangImageModel {
+		t.Fatalf("model = %v, want %s", body["model"], defaultLaoZhangImageModel)
 	}
 	if body["size"] != "3840x2160" {
 		t.Fatalf("size = %v, want 3840x2160", body["size"])
@@ -408,7 +422,7 @@ func TestLaoZhangGPTImage2VipTemplateQuality(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			body := getLaoZhangGPTImageDrawBodyTemplate("gpt-image-2-vip", tc.quality, false)
+			body := getLaoZhangGPTImage2VipDrawBodyTemplate(defaultLaoZhangImageModel, tc.quality, false)
 			if !json.Valid([]byte(body)) {
 				t.Fatalf("template should be valid JSON: %s", body)
 			}
@@ -422,12 +436,134 @@ func TestLaoZhangGPTImage2VipTemplateQuality(t *testing.T) {
 	}
 }
 
+func TestLaoZhangImageQualityFallback(t *testing.T) {
+	invalid := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{
+		AI: config.AIConfig{LaoZhangConfiguredChain: true, LaoZhangAPIKey: "k", LaoZhangImageQuality: "bogus"},
+	})
+	if got := invalid.laoZhangImageQuality(); got != "high" {
+		t.Fatalf("非法档位应回退 high, got %s", got)
+	}
+	valid := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{
+		AI: config.AIConfig{LaoZhangConfiguredChain: true, LaoZhangAPIKey: "k", LaoZhangImageModel: "gpt-image-2.5-sunburst-vip", LaoZhangImageQuality: "xhigh"},
+	})
+	if got := valid.laoZhangImageQuality(); got != "xhigh" {
+		t.Fatalf("合法档位应透传, got %s", got)
+	}
+	previousModel := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{
+		AI: config.AIConfig{LaoZhangConfiguredChain: true, LaoZhangImageModel: "gpt-image-2-vip", LaoZhangImageQuality: "xhigh"},
+	})
+	if got := previousModel.laoZhangImageQuality(); got != "high" {
+		t.Fatalf("GPT-Image-2 VIP 不支持 xhigh, got %s", got)
+	}
+	empty := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{
+		AI: config.AIConfig{LaoZhangConfiguredChain: true, LaoZhangAPIKey: "k"},
+	})
+	if got := empty.laoZhangImageQuality(); got != "high" {
+		t.Fatalf("未配置默认 high, got %s", got)
+	}
+}
+
+func TestDefaultDrawRouteUsesWeb25(t *testing.T) {
+	t.Cleanup(func() { config.Init() })
+	t.Setenv("LAOZHANG_IMAGE_ROUTE_POLICY", "")
+	t.Setenv("LAOZHANG_IMAGE_MODEL", "")
+	t.Setenv("LAOZHANG_IMAGE_QUALITY", "")
+	processor := &AITaskProcessor{cfg: config.Init()}
+	for _, hasImage := range []bool{false, true} {
+		drawConfig := processor.getHardcodedAIConfig("ai_draw", hasImage)
+		if drawConfig.ProviderCode != "gpt-image-2-web" {
+			t.Fatalf("provider = %q, want gpt-image-2-web", drawConfig.ProviderCode)
+		}
+		if got := resolveConfiguredModel(drawConfig); got != "gpt-image-2.5-web" {
+			t.Fatalf("hasImage=%t model = %q, want gpt-image-2.5-web", hasImage, got)
+		}
+		if strings.Contains(drawConfig.BodyTemplate, `"quality"`) {
+			t.Fatalf("hasImage=%t Web must omit quality", hasImage)
+		}
+		task := &AITaskContext{
+			TaskType:  "ai_draw",
+			APIConfig: drawConfig,
+			Payload:   map[string]interface{}{"canvas": "1:1", "quality": "hd"},
+			Prompt:    "draw a house",
+		}
+		if hasImage {
+			task.ImageURL = "https://example.com/reference.png"
+		}
+		body, err := (&RequestPool{}).buildRequestBody(task)
+		if err != nil {
+			t.Fatalf("hasImage=%t buildRequestBody: %v", hasImage, err)
+		}
+		if body["model"] != "gpt-image-2.5-web" || body["size"] != "2048x2048" || body["quality"] != nil {
+			t.Fatalf("hasImage=%t unexpected final model/size/quality: %#v", hasImage, body)
+		}
+		if _, exists := body["response_format"]; exists {
+			t.Fatalf("hasImage=%t should use the model's default Base64 response", hasImage)
+		}
+		_, hasReference := body["image"]
+		if hasReference != hasImage {
+			t.Fatalf("hasImage=%t final request reference presence=%t", hasImage, hasReference)
+		}
+	}
+}
+
+func TestLaoZhang4KUsesConfiguredImageGateway(t *testing.T) {
+	processor := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangImageBaseURL: "https://api.laozhang.ai"}}}
+	route, fallbacks := processor.resolveImagePlan(&AIAPIConfigData{ProviderCode: "gpt-image-2-vip"}, true, false, map[string]interface{}{"quality": "uhd"})
+	if len(fallbacks) != 0 || route.APIEndpoint != "https://api.laozhang.ai/v1beta/models/gemini-nano-banana-3:generateContent" {
+		t.Fatalf("unexpected 4K route %s fallbacks=%d", route.APIEndpoint, len(fallbacks))
+	}
+}
+
 func TestLaoZhangWebIgnoresLegacyQuality(t *testing.T) {
+	t.Cleanup(func() { config.Init() })
+	t.Setenv("LAOZHANG_IMAGE_ROUTE_POLICY", "fixed")
 	t.Setenv("LAOZHANG_IMAGE_QUALITY", "xhigh")
 	t.Setenv("LAOZHANG_IMAGE_MODEL", "gpt-image-2.5-sunburst-vip")
 	p := &AITaskProcessor{cfg: config.Init()}
 	cfg := p.getHardcodedAIConfig("ai_draw", true)
 	if resolveConfiguredModel(cfg) != "gpt-image-2.5-web" || strings.Contains(cfg.BodyTemplate, `"quality"`) {
 		t.Fatal("legacy quality or model leaked into Web request")
+	}
+}
+
+func TestLegacyGPTProviderUsesConfiguredGatewayAndWeb25(t *testing.T) {
+	processor := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{
+		LaoZhangAPIKey:       "test-key",
+		LaoZhangImageBaseURL: "https://images.example.com",
+		LaoZhangImageModel:   "gpt-image-2.5-sunburst-vip",
+	}}}
+
+	for _, hasImage := range []bool{false, true} {
+		got := processor.applyRuntimeAIDrawProviderDefaults(&AIAPIConfigData{
+			TaskType:     "ai_draw",
+			ProviderCode: "gpt-image-2-vip",
+		}, "ai_draw", hasImage)
+		if got.APIEndpoint != "https://images.example.com/v1/images/generations" {
+			t.Fatalf("hasImage=%t endpoint = %q", hasImage, got.APIEndpoint)
+		}
+		if model := resolveConfiguredModel(got); model != "gpt-image-2.5-web" {
+			t.Fatalf("hasImage=%t model = %q, want Web 2.5", hasImage, model)
+		}
+		body, err := (&RequestPool{}).buildRequestBody(&AITaskContext{
+			TaskType:  "ai_draw",
+			APIConfig: got,
+			Prompt:    "test prompt",
+			ImageURL: func() string {
+				if hasImage {
+					return "https://example.com/ref.png"
+				}
+				return ""
+			}(),
+		})
+		if err != nil {
+			t.Fatalf("hasImage=%t buildRequestBody: %v", hasImage, err)
+		}
+		if body["model"] != "gpt-image-2.5-web" {
+			t.Fatalf("hasImage=%t body model = %v", hasImage, body["model"])
+		}
+		_, hasReference := body["image"]
+		if hasReference != hasImage {
+			t.Fatalf("hasImage=%t request image presence = %t", hasImage, hasReference)
+		}
 	}
 }

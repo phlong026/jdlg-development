@@ -9,8 +9,15 @@ import static cn.iyque.phase1.Models.*;
 
 public final class Repositories {
  public interface Customers extends JpaRepository<Customer,String>,JpaSpecificationExecutor<Customer> {
-  @Query("select coalesce(c.ownerUsername,c.ownerId), count(c), sum(case when c.stage in ('new','following') and c.nextFollowupAt>=:start and c.nextFollowupAt<:end then 1 else 0 end), sum(case when c.stage in ('new','following') and c.nextFollowupAt<:now then 1 else 0 end), sum(case when c.stage in ('new','following') and c.nextFollowupAt is null then 1 else 0 end) from CrmCustomer c where c.mergedInto is null and (c.ownerUsername is not null or c.ownerId is not null) and c.poolAt is null and (c.protectionExpiresAt is null or c.protectionExpiresAt>:now) group by coalesce(c.ownerUsername,c.ownerId) order by coalesce(c.ownerUsername,c.ownerId)")
+  String TEAM_COUNTS="select coalesce(c.ownerUsername,c.ownerId), count(c), sum(case when c.stage in ('new','following') and c.nextFollowupAt>=:start and c.nextFollowupAt<:end then 1 else 0 end), sum(case when c.stage in ('new','following') and c.nextFollowupAt<:now then 1 else 0 end), sum(case when c.stage in ('new','following') and c.nextFollowupAt is null then 1 else 0 end)";
+  String TEAM_SCOPE=" where c.mergedInto is null and (c.ownerUsername is not null or c.ownerId is not null) and c.poolAt is null and (c.protectionExpiresAt is null or c.protectionExpiresAt>:now) group by coalesce(c.ownerUsername,c.ownerId) order by coalesce(c.ownerUsername,c.ownerId)";
+  @Query(TEAM_COUNTS+" from CrmCustomer c"+TEAM_SCOPE)
   List<Object[]> team(@Param("start") Instant start,@Param("end") Instant end,@Param("now") Instant now);
+  // Both joins target primary keys. Aggregating the labels keeps the original grouping and order.
+  @Query(TEAM_COUNTS+", max(a.displayName), max(e.name) from CrmCustomer c"
+    +" left join CrmAccount a on a.username=coalesce(c.ownerUsername,c.ownerId)"
+    +" left join CrmEmployee e on e.id=coalesce(c.ownerUsername,c.ownerId)"+TEAM_SCOPE)
+  List<Object[]> namedTeam(@Param("start") Instant start,@Param("end") Instant end,@Param("now") Instant now);
   @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("select c from CrmCustomer c where c.id=:id")
   Optional<Customer> locked(@Param("id") String id);
   List<Customer> findByPhoneKeyOrPhone(String phoneKey,String phone);

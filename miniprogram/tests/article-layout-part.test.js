@@ -126,7 +126,10 @@ test('foreground slots keep the background shell and emit tappable media events'
   assert.match(wxml, /bindtap="onForegroundTap"/);
   assert.match(wxml, /bindlongpress="onForegroundLongPress"/);
   assert.match(wxml, /article-background__foreground-placeholder/);
-  assert.match(wxml, /bindtap="onForegroundTap"[^>]*><text>图片准备中/);
+  assert.equal(definition.properties.packagePreview.value, false, 'other readers preserve their existing placeholder and dimensions');
+  assert.match(wxml, /bindtap="onForegroundTap"[^>]*><text>\{\{packagePreview \? '查看原图' : '图片准备中/);
+  assert.match(wxml, /packagePreview \? 'aspectFit' : 'widthFix'/);
+  assert.match(wxml, /packagePreview \? ';height:' \+ segment\.height \+ 'px'/);
   const wxss = fs.readFileSync(componentPath + '.wxss', 'utf8');
   assert.match(wxss, /\.article-background__foreground-image[\s\S]*z-index:\s*1/);
 });

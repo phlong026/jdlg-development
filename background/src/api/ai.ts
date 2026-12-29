@@ -4,14 +4,21 @@ import { API_ENDPOINTS } from '../config/api';
 // AI计费配置
 export interface AIPricing {
     id?: number;
+    revision: string;
     scene: string;
     stones: number;
     extra_config?: any;
-    /** 调价备注：写入版本记录（可空），后端仅在定价变化时留痕 */
+    /** 调价备注，随版本写入历史记录 */
     note?: string;
     created_at?: string;
     updated_at?: string;
 }
+
+export type AIPricingWrite = Pick<AIPricing, 'scene' | 'stones' | 'extra_config' | 'note'> & {
+    expected_revision: string;
+    create?: boolean;
+    extra_config_json?: string;
+};
 
 // API Key 发送方式
 export type APIKeyLocation = 'none' | 'header_bearer' | 'header_custom' | 'query' | 'body';
@@ -56,12 +63,12 @@ export const testAIAPIConfig = async (payload: { id?: number; task_type?: string
 
 // 获取所有计费配置
 export const getAIPricingList = async (): Promise<AIPricing[]> => {
-    const response = await get<AIPricing[]>(API_ENDPOINTS.AI.PRICING);
+    const response = await get<AIPricing[]>(`${API_ENDPOINTS.AI.PRICING}?include_config=1`);
     return response.data || [];
 };
 
 // 创建或更新计费配置
-export const saveAIPricing = async (pricing: AIPricing): Promise<void> => {
+export const saveAIPricing = async (pricing: AIPricingWrite): Promise<void> => {
     await post(API_ENDPOINTS.AI.PRICING, pricing);
 };
 

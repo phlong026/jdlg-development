@@ -13,7 +13,7 @@ import (
 // A page is sent to the model as a thumbnail in the stored-file channel, not
 // as bytes in the tool output. The recognition tool can read a bigger version
 // from the same reference later.
-const readDocumentPageEdge = 1024
+const readDocumentPageEdge = 2560
 
 // Strict function-calling schemas reject oneOf/anyOf/allOf, so the page
 // selector is three nullable fields instead of a union: pages lists explicit
@@ -75,10 +75,12 @@ type readDocumentSource struct {
 }
 
 type readDocumentSourcePage struct {
-	Width     int                       `json:"width,omitempty"`
-	Height    int                       `json:"height,omitempty"`
-	Page      int                       `json:"page"`
-	Reference model.AgentInternalObject `json:"reference"`
+	DimensionChains   int                       `json:"dimension_chains,omitempty"`
+	DimensionConflict bool                      `json:"dimension_conflict,omitempty"`
+	Width             int                       `json:"width,omitempty"`
+	Height            int                       `json:"height,omitempty"`
+	Page              int                       `json:"page"`
+	Reference         model.AgentInternalObject `json:"reference"`
 }
 
 // ReadDocumentTool splits an uploaded PDF with a server-owned renderer. The
@@ -258,6 +260,14 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 			return readDocumentFailure("internal_assets_unavailable"), nil
 		}
 		images = append(images, ref)
+		// Retain print resolution for the selected page. Only the thumbnail enters
+		// the model context. Old low-resolution references remain readable.
+		if (width > thumbnailLongEdge || height > thumbnailLongEdge || len(data) != len(preview)) && len(data) <= model.AgentInternalMaxBytes {
+			ref, err = store.Put(ctx, run.UserID, run.ConversationID, "image/png", data)
+			if err != nil {
+				return readDocumentFailure("internal_assets_unavailable"), nil
+			}
+		}
 		spans, err := t.Renderer.TextLayer(ctx, attachment.Data, page)
 		if err != nil {
 			return readDocumentFailure("pdf_unavailable"), nil
@@ -290,7 +300,8 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 	if in.Tasks != nil {
 		source := readDocumentSource{AttachmentID: out.AttachmentID, TotalPages: out.TotalPages, Pages: make([]readDocumentSourcePage, 0, len(out.Pages))}
 		for _, page := range out.Pages {
-			source.Pages = append(source.Pages, readDocumentSourcePage{Page: page.Page, Reference: page.Reference, Width: page.Width, Height: page.Height})
+			chains, conflict := checkPlanDimensions(page.Layer)
+			source.Pages = append(source.Pages, readDocumentSourcePage{Page: page.Page, Reference: page.Reference, Width: page.Width, Height: page.Height, DimensionChains: chains, DimensionConflict: conflict})
 		}
 		if _, err := in.Tasks.Update(ctx, in.TaskClaim, func(state *model.AgentTaskState) error {
 			plan := struct {

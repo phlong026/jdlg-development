@@ -522,3 +522,55 @@ func TestVideoUploadFailureContractSeparatesRetryFromReset(t *testing.T) {
 		t.Fatalf("business conflict retry=%v reset=%v", retry, reset)
 	}
 }
+
+func TestResumableFinishQueuesPosterOnlyAfterStoredVideoAndNotOnReplay(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", root)
+	t.Setenv("CONTENT_VIDEO_UPLOAD_DIR", filepath.Join(root, ".video-uploads"))
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	payload := videoUploadMP4(1080, 1920)
+	fingerprint := sha1.Sum(payload)
+	begun := workbenchRequest(t, router, http.MethodPost, "/workbench/media-uploads", map[string]any{
+		"owner_id": "owner-a", "rights": "own", "filename": "villa.mp4", "size": len(payload), "fingerprint": hex.EncodeToString(fingerprint[:]),
+	})
+	var response struct {
+		Data struct {
+			ID string `json:"upload_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(begun.Body.Bytes(), &response); err != nil || begun.Code != http.StatusOK || response.Data.ID == "" {
+		t.Fatalf("begin=%d err=%v", begun.Code, err)
+	}
+	id := response.Data.ID
+	prepared := 0
+	schedule := func(_ *tracking.Service, asset tracking.Asset) {
+		prepared++
+		status, err := videoUploadState(scope, id)
+		if err != nil || status.Asset == nil || status.Asset.ID != asset.ID || status.Processing {
+			t.Fatalf("ran before the committed receipt: %+v %v", status, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(root, asset.ID))
+		if err != nil || !bytes.Equal(raw, payload) {
+			t.Fatal("poster preparation did not start from unchanged committed video", err)
+		}
+	}
+	if _, err := finalizeVideoUploadWithPoster(context.Background(), svc, scope, id, schedule); err == nil || prepared != 0 {
+		t.Fatal("incomplete upload enqueued a poster", err)
+	}
+	if result := videoUploadPartRequest(t, router, id, 0, payload); result.Code != http.StatusOK {
+		t.Fatalf("part=%d %s", result.Code, result.Body.String())
+	}
+	saved, err := finalizeVideoUploadWithPoster(context.Background(), svc, scope, id, schedule)
+	if err != nil || prepared != 1 {
+		t.Fatal("successful upload did not queue one poster", err)
+	}
+	replayed, err := finalizeVideoUploadWithPoster(context.Background(), svc, scope, id, schedule)
+	if err != nil || prepared != 1 || replayed.ID != saved.ID {
+		t.Fatal("resumed receipt requeued a poster", err)
+	}
+}

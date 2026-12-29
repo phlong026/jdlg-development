@@ -1,13 +1,14 @@
 package model
 
 import (
+	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
+	"unicode/utf8"
 )
 
 // 定价配置（定价配置化 P1）。
@@ -19,14 +20,12 @@ import (
 //   - 认证道具价格：道具模式 goodsPrice 为纯本地定价，可自由调整
 //   - 兑换比例：不在本配置内（env VIRTUAL_PAY_COIN_RATIO，且必须与微信 mp 后台一致）
 //
-// 生效：30 秒内存缓存，保存即失效；无需重启。
+// 确认价跨实例生效，不能依赖单进程定时失效。
 
-const (
-	// PricingConfigKeyGlobal 单 key JSON 文档，后续定价项并入此文档
-	PricingConfigKeyGlobal = "global"
-	// PricingCacheTTL 配置缓存时长
-	PricingCacheTTL = 30 * time.Second
-)
+const PricingConfigKeyGlobal = "global"
+
+//go:embed pricing_config_versions_up.sql
+var pricingConfigVersionsSchema string
 
 // CertProductWhitelist 认证道具白名单（与 route 层 virtualpayCertProducts 保持一致）。
 var CertProductWhitelist = []string{"cert_designer", "cert_enterprise"}
@@ -51,13 +50,8 @@ type PricingData struct {
 	CertPrices    []PricingCertPrice    `json:"cert_prices"`
 }
 
-// PricingConfigModel 定价配置数据访问层（带内存缓存）。
-type PricingConfigModel struct {
-	DB       *sql.DB
-	mu       sync.RWMutex
-	cache    *PricingData
-	cachedAt time.Time
-}
+// PricingConfigModel 定价配置数据访问层。
+type PricingConfigModel struct{ DB *sql.DB }
 
 // NewPricingConfigModel 创建定价配置模型。
 func NewPricingConfigModel(db *sql.DB) *PricingConfigModel {
@@ -127,61 +121,101 @@ CREATE TABLE IF NOT EXISTS pricing_configs (
   UNIQUE KEY uk_config_key (config_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='定价配置（充值档位/认证道具价格）';
 `
-	_, err := m.DB.Exec(schema)
+	if _, err := m.DB.Exec(schema); err != nil {
+		return err
+	}
+	_, err := m.DB.Exec(pricingConfigVersionsSchema)
 	return err
 }
 
-// Get 读取生效配置；未配置过（DB 无记录）返回 (nil, nil)，调用方回退默认值。
-func (m *PricingConfigModel) Get() (*PricingData, error) {
-	m.mu.RLock()
-	if m.cache != nil && time.Since(m.cachedAt) < PricingCacheTTL {
-		data := m.cache
-		m.mu.RUnlock()
-		return data, nil
-	}
-	m.mu.RUnlock()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	// 双检：拿写锁期间可能已被其他 goroutine 填充
-	if m.cache != nil && time.Since(m.cachedAt) < PricingCacheTTL {
-		return m.cache, nil
-	}
-	row := m.DB.QueryRow(`SELECT config_value FROM pricing_configs WHERE config_key = ?`, PricingConfigKeyGlobal)
-	var raw string
-	if err := row.Scan(&raw); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, err
-	}
+func decodePricingData(raw string) (*PricingData, error) {
 	data := &PricingData{}
 	if err := json.Unmarshal([]byte(raw), data); err != nil {
 		return nil, errors.New("定价配置 JSON 损坏，请联系管理员核查 pricing_configs 表: " + err.Error())
 	}
-	m.cache = data
-	m.cachedAt = time.Now()
 	return data, nil
 }
 
-// Save 校验并保存配置，立即失效缓存（下次 Get 重新加载）。
-func (m *PricingConfigModel) Save(data *PricingData, updatedBy string) error {
+// Get 未配置时返回 nil，由调用方使用原有默认配置。实例间直接读取同一生效值。
+func (m *PricingConfigModel) Get() (*PricingData, error) {
+	var raw string
+	err := m.DB.QueryRow(`SELECT config_value FROM pricing_configs WHERE config_key=?`, PricingConfigKeyGlobal).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodePricingData(raw)
+}
+
+// ManagementSnapshot 同时读出版本和生效配置。尚无历史的存量配置从版本 0 开始。
+func (m *PricingConfigModel) ManagementSnapshot(ctx context.Context) (*PricingData, int64, error) {
+	var raw string
+	var revision int64
+	err := m.DB.QueryRowContext(ctx, `SELECT p.config_value,COALESCE((
+		SELECT MAX(v.id) FROM pricing_config_versions v WHERE v.config_key=p.config_key),0)
+		FROM pricing_configs p WHERE p.config_key=?`, PricingConfigKeyGlobal).Scan(&raw, &revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	data, err := decodePricingData(raw)
+	return data, revision, err
+}
+
+// SaveRevision 保存与历史记录必须一起提交。首次写入由唯一键解决并发创建冲突。
+func (m *PricingConfigModel) SaveRevision(ctx context.Context, data *PricingData, expected int64, operator string) (int64, error) {
 	if err := ValidatePricingData(data); err != nil {
-		return err
+		return 0, err
+	}
+	if expected < 0 || strings.TrimSpace(operator) == "" || utf8.RuneCountInString(operator) > 64 {
+		return 0, errors.New("定价修订或操作人无效")
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = m.DB.Exec(`
-		INSERT INTO pricing_configs (config_key, config_value, updated_by) VALUES (?, ?, ?)
-		ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_by = VALUES(updated_by), updated_at = NOW()
-	`, PricingConfigKeyGlobal, string(raw), updatedBy)
+	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return err
+		return 0, err
 	}
-	m.mu.Lock()
-	m.cache = nil
-	m.mu.Unlock()
-	return nil
+	defer tx.Rollback()
+	var old sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT config_value FROM pricing_configs WHERE config_key=? FOR UPDATE`, PricingConfigKeyGlobal).Scan(&old)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	var current int64
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM pricing_config_versions WHERE config_key=?`, PricingConfigKeyGlobal).Scan(&current); err != nil {
+		return 0, err
+	}
+	if current != expected || (!old.Valid && current != 0) {
+		return 0, ErrPricingRevisionConflict
+	}
+	if old.Valid {
+		_, err = tx.ExecContext(ctx, `UPDATE pricing_configs SET config_value=?,updated_by=?,updated_at=NOW() WHERE config_key=?`, string(raw), operator, PricingConfigKeyGlobal)
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO pricing_configs(config_key,config_value,updated_by) VALUES (?,?,?)`, PricingConfigKeyGlobal, string(raw), operator)
+		if isDuplicateEntry(err) {
+			return 0, ErrPricingRevisionConflict
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO pricing_config_versions(config_key,old_value,new_value,operator) VALUES (?,?,?,?)`, PricingConfigKeyGlobal, old, string(raw), operator)
+	if err != nil {
+		return 0, err
+	}
+	revision, err := result.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return revision, nil
 }

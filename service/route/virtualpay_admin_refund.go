@@ -30,6 +30,7 @@ type virtualPayRefundQuote struct {
 	token     string
 	env       int
 	paidFen   int64
+	couponFen int64
 	wxOrderID string
 }
 
@@ -53,10 +54,19 @@ func originalRefundEnv(meta *model.VirtualPayOrderMeta, deps VirtualPayDeps) (in
 	return 0, errVirtualPayRefundBadRequest("原单支付环境缺少可核验记录，请核对原始支付回执")
 }
 
-func refundAccessToken(cfg *config.Config, deps VirtualPayDeps) (string, error) {
+func refundAccessToken(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, env int, submit bool) (string, error) {
+	if (submit && deps.SubmitVirtualPayRefund == nil) || (!submit && deps.QueryVirtualPayOrder == nil) {
+		channel := virtualpay.Get()
+		if !channel.Enabled {
+			return "", errors.New("微信虚拟支付未启用，无法退款")
+		}
+		if _, err := channel.AppKeyForEnv(env); err != nil {
+			return "", fmt.Errorf("原支付环境不可用，无法退款: %w", err)
+		}
+	}
 	get := deps.GetAccessToken
 	if get == nil {
-		get = function.GetAccessToken
+		get = func(appID, secret string) (string, error) { return function.GetAccessTokenContext(ctx, appID, secret) }
 	}
 	token, err := get(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
 	if err != nil || token == "" {
@@ -65,7 +75,12 @@ func refundAccessToken(cfg *config.Config, deps VirtualPayDeps) (string, error) 
 	return token, nil
 }
 
-func quoteVirtualPayRefund(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, order *model.UserOrder) (*virtualPayRefundQuote, error) {
+func quoteVirtualPayRefund(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, order *model.UserOrder, submit bool) (*virtualPayRefundQuote, error) {
+	if pending, err := deps.UserOrderModel.HasPendingRefundSuccess(ctx, order.OrderNo); err != nil {
+		return nil, err
+	} else if pending {
+		return nil, errVirtualPayRefundBadRequest("微信已返回退款成功回执，请先核对订单和退款工单，暂停再次退款")
+	}
 	meta, err := deps.UserOrderModel.GetVirtualPayOrderMeta(order.OrderNo)
 	if err != nil {
 		return nil, err
@@ -74,7 +89,7 @@ func quoteVirtualPayRefund(ctx context.Context, cfg *config.Config, deps Virtual
 	if err != nil {
 		return nil, err
 	}
-	token, err := refundAccessToken(cfg, deps)
+	token, err := refundAccessToken(ctx, cfg, deps, env, submit)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +125,11 @@ func quoteVirtualPayRefund(ctx context.Context, cfg *config.Config, deps Virtual
 		paid.LeftFee == nil || *paid.LeftFee != *paid.PaidFee {
 		return nil, errVirtualPayRefundBadRequest("微信实付、优惠或剩余可退金额不足以核实整笔退款，请人工核对")
 	}
-	return &virtualPayRefundQuote{token: token, env: env, paidFen: *paid.PaidFee, wxOrderID: paid.WxOrderID}, nil
+	var couponFen int64
+	if paid.CouponFee != nil {
+		couponFen = *paid.CouponFee
+	}
+	return &virtualPayRefundQuote{token: token, env: env, paidFen: *paid.PaidFee, couponFen: couponFen, wxOrderID: paid.WxOrderID}, nil
 }
 
 func storedRefundRequest(a *model.VirtualPayRefundAttempt) (virtualpay.RefundOrderRequest, error) {
@@ -163,8 +182,14 @@ func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps
 	if err := requireAdminRefundEnabled(cfg); err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	if deps.UserOrderModel == nil || deps.UserModel == nil {
 		return nil, errors.New("虚拟支付退款服务未初始化")
+	}
+	db := deps.UserOrderModel.DB
+	if db == nil || db != deps.UserModel.DB || (deps.StoneRecordModel != nil && db != deps.StoneRecordModel.DB) || (deps.UserMembershipModel != nil && db != deps.UserMembershipModel.DB) {
+		return nil, errors.New("退款订单、钱包、流水与会员必须使用同一数据库")
 	}
 	order, err := deps.UserOrderModel.GetByID(orderID)
 	if err != nil {
@@ -186,11 +211,17 @@ func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps
 		if err != nil {
 			return nil, err
 		}
-		token, err := refundAccessToken(cfg, deps)
+		if order.Status != "refunding" || order.Type != "recharge" || order.OrderCategory != "recharge" || order.PayMode != "short_series_coin" || order.PayChannel != "virtualpay" ||
+			order.UserID != existing.UserID || order.Amount != existing.Amount || req.OrderID != order.OrderNo || req.OpenID != order.OpenID || req.RefundFee > order.AmountFen ||
+			(order.XPayEnv != nil && *order.XPayEnv != req.Env) ||
+			(order.SettlementVersion != model.RechargeSettlementVersionAtomic && order.SettlementVersion != model.RechargeSettlementVersionLegacyVerified) {
+			return nil, errVirtualPayRefundBadRequest("原退款与充值凭证不一致，请人工对账")
+		}
+		token, err := refundAccessToken(ctx, cfg, deps, req.Env, true)
 		if err != nil {
 			return nil, err
 		}
-		claimed, err := m.ClaimVirtualPayRefundRetry(ctx, orderID, existing.RefundID)
+		claimed, err := m.ClaimVirtualPayRefundRetry(ctx, order, existing.RefundID)
 		if err != nil {
 			return nil, err
 		}
@@ -216,7 +247,7 @@ func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps
 	if reason == "" {
 		reason = "运营后台退款"
 	}
-	quote, err := quoteVirtualPayRefund(ctx, cfg, deps, order)
+	quote, err := quoteVirtualPayRefund(ctx, cfg, deps, order, true)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +264,7 @@ func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps
 	if err != nil {
 		return nil, err
 	}
-	a, err := m.ReserveVirtualPayRefund(ctx, orderID, id, raw, model.VirtualPayRefundReserveOptions{PreviousRefundID: input.PreviousRefundID, ProviderOrderID: quote.wxOrderID})
+	a, err := m.ReserveVirtualPayRefund(ctx, orderID, id, raw, model.VirtualPayRefundReserveOptions{PreviousRefundID: input.PreviousRefundID, ProviderOrderID: quote.wxOrderID, ExpectedOrder: order})
 	if err != nil {
 		return nil, err
 	}

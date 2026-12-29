@@ -61,7 +61,7 @@ export function validEmail(email) {
 }
 
 /**
- * @param {string} str
+ * @param {unknown} str
  * @returns {Boolean}
  */
 export function isString(str) {
@@ -72,7 +72,7 @@ export function isString(str) {
 }
 
 /**
- * @param {Array} arg
+ * @param {unknown} arg
  * @returns {Boolean}
  */
 export function isArray(arg) {

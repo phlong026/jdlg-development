@@ -279,7 +279,12 @@ func (s *Service) saveContentIn(r Repository, scope Scope, id string, in Draft, 
 		}
 		creatorID = old.CreatorID
 	} else {
+		// Import completion requires an alphanumeric first character. Redraw
+		// the full 24-byte value instead of rewriting or truncating its prefix.
 		id = opaque()
+		for id[0] == '-' || id[0] == '_' {
+			id = opaque()
+		}
 		if contentOrigin == "" {
 			// Direct service callers are platform content unless a trusted transport
 			// explicitly declares the workbench origin. Historical rows remain empty

@@ -55,6 +55,37 @@ test('project draft preview and both recipient readers render the same ordered d
   }
 });
 
+test('独立编译的固定资料包保留版本绑定、图库预览与视频按需播放', { skip: !available }, () => {
+  const file = './pages/projectpackageview/projectpackageview.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const media = [
+    { kind: 'image', media_id: 'cover', local_path: '/tmp/cover-preview.jpg' },
+    { kind: 'image', media_id: 'detail', local_path: '' },
+    { kind: 'video', media_id: 'video', poster: '/tmp/poster.jpg', frameWidth: 318, frameHeight: 179 },
+  ];
+  for (const format of ['article_v2', 'plain']) {
+    const groups = groupNoteImages(media, media);
+    const version = { version_id: 'frozen-v2', body_format: format, title: '院落方案', revision: 2 };
+    const tree = context.$gwx(file)({
+      __profileAccessMounted: true, pageView: 'version', directory: { project: { name: '田园' } },
+      versionView: { version }, media, mediaGroups: groups, articleBlocks: groups, galleryPositions: {},
+    });
+    const output = JSON.stringify(tree);
+    assert.match(output, /package-media-probe/);
+    assert.match(output, /"data-version-id":"frozen-v2"/);
+    assert.match(output, /onPackagePreviewError/);
+    assert.match(output, /查看原图/);
+    assert.match(output, /播放视频/);
+    assert.doesNotMatch(output, /owner-note-gallery|retryMediaDownloads|"tag":"wx-video"/);
+    assert.equal(countRenderedMedia(tree, 'wx-image', '/tmp/cover-preview.jpg'), 1);
+    assert.equal(countRenderedMedia(tree, 'wx-image', '/tmp/poster.jpg'), 1);
+  }
+});
+
 test('an owner can read a live gallery in a separately compiled page package', { skip: !available }, () => {
   const file = './pages/projectnoteview/projectnoteview.wxml';
   const result = compile(file);

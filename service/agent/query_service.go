@@ -25,17 +25,19 @@ type DocumentStore interface {
 }
 
 type QueryService struct {
-	Sources      *RunSourceService
-	spatialPrice spatialPrice
-	repo         QueryRepository
-	attachments  QueryPreviewSigner
-	artifacts    QueryPreviewSigner
-	steps        StepNamer
-	documents    DocumentStore
+	// Advertise review actions only alongside the design-plan API.
+	PlanReviewEnabled bool
+	PageBooks         *PageBookService
+	Sources           *RunSourceService
+	spatialPrice      spatialPrice
+	repo              QueryRepository
+	attachments       QueryPreviewSigner
+	artifacts         QueryPreviewSigner
+	steps             StepNamer
+	documents         DocumentStore
 }
 
-// steps names tool steps; history stays readable without it except for runs
-// that recorded tool steps.
+// Historical tool steps remain readable when their runtimes are unavailable.
 func NewQueryService(repo QueryRepository, attachments, artifacts QueryPreviewSigner, steps StepNamer) *QueryService {
 	return &QueryService{repo: repo, attachments: attachments, artifacts: artifacts, steps: steps}
 }
@@ -96,8 +98,8 @@ func queryRunStatus(value string) bool {
 	return false
 }
 
-// stepName keeps the fixed steps' built-in names and leaves tool steps to
-// the registry, including tools since switched off for new runs.
+// Use the live registry when present, otherwise only display known historical
+// labels. Querying old tasks must never register tools or trust saved labels.
 func (s *QueryService) stepName(code string) string {
 	switch code {
 	case "read_files":
@@ -107,10 +109,36 @@ func (s *QueryService) stepName(code string) string {
 	case "finalize_result":
 		return "整理最终结果"
 	}
-	if s == nil || s.steps == nil {
+	tool, _, ok := parseRunToolStep(code)
+	if !ok {
 		return ""
 	}
-	return s.steps.StepName(code)
+	if s != nil && s.steps != nil {
+		if name := s.steps.StepName(code); name != "" {
+			return name
+		}
+	}
+	switch tool {
+	case "generate_image":
+		return ImageToolSpec().Label
+	case "read_document":
+		return ReadDocumentToolSpec().Label
+	case "analyze_plan":
+		return AnalyzePlanToolSpec().Label
+	case "create_style":
+		return CreateStyleToolSpec().Label
+	case "save_section":
+		return SaveSectionToolSpec().Label
+	case "build_document":
+		return BuildDocumentToolSpec().Label
+	case "build_report":
+		return BuildReportToolSpec().Label
+	case "search_templates":
+		return SearchTemplatesToolSpec().Label
+	case "search_project_notes":
+		return SearchProjectNotesToolSpec().Label
+	}
+	return ""
 }
 
 func (s *QueryService) validStage(stage string) bool {
@@ -134,7 +162,7 @@ func queryError(code string) (string, string) {
 		return code, runProcessorMessage(code)
 	}
 	switch code {
-	case "model_unavailable", "user_cancelled", "context_key_unavailable", "context_invalid", "attachment_changed", "files_unavailable", "tool_limit", "model_call_limit", "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid", "tool_failed", "tool_cancelled", "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "usage_unavailable", "usage_missing", "model_capability", "tool_definition_invalid", "visible_text_invalid", "task_state_unavailable", "internal_assets_unavailable":
+	case "model_unavailable", "user_cancelled", "context_key_unavailable", "context_invalid", "attachment_changed", "files_unavailable", "tool_limit", "model_call_limit", "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid", "tool_failed", "tool_cancelled", "insufficient_stones", "image_limit_exceeded", "room_plan_unclear", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "usage_unavailable", "usage_missing", "model_capability", "tool_definition_invalid", "visible_text_invalid", "task_state_unavailable", "internal_assets_unavailable":
 		return code, runProcessorMessage(code)
 	case model.AgentImageConfirmationRequired, "image_confirmation_expired", "plan_request_rejected", "intent_invalid", "intent_tool_forbidden", "workflow_unavailable", "drawing_price_changed", "design_incomplete", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
 		return code, runProcessorMessage(code)
@@ -200,15 +228,21 @@ func queryMessage(record model.AgentQueryMessage, runStatus string) (QueryMessag
 	return QueryMessageView{TaskNo: record.TaskNo, Role: record.Role, MessageType: "text", ContentText: record.ContentText, SequenceNo: strconv.FormatUint(record.SequenceNo, 10), CreatedAt: record.CreatedAt}, nil
 }
 
-func (s *QueryService) queryStep(record model.AgentQueryStep) (QueryStepView, error) {
-	name, tool, isToolStep := s.stepName(record.StepCode), "", false
-	if code, _, ok := parseRunToolStep(record.StepCode); ok {
-		tool, isToolStep = code, true
+// agt_ child IDs identify billed drawing tasks only.
+func validQueryStepChild(step, child string) bool {
+	if child == "" {
+		return true
 	}
-	// A step may only name the tool that owns its code, and only such a tool
-	// may carry a child task.
-	if name == "" || !queryStepStatus(record.Status) || record.Progress > 100 || (record.ToolName != "" && (!isToolStep || record.ToolName != tool)) ||
-		(record.ChildTaskNo != "" && (!queryChildTaskID.MatchString(record.ChildTaskNo) || record.ToolName != tool)) {
+	owner, _, ok := parseRunToolStep(step)
+	return ok && owner == "generate_image" && queryChildTaskID.MatchString(child)
+}
+
+func (s *QueryService) queryStep(record model.AgentQueryStep) (QueryStepView, error) {
+	name := s.stepName(record.StepCode)
+	tool, _, isToolStep := parseRunToolStep(record.StepCode)
+	if name == "" || !queryStepStatus(record.Status) || record.Progress > 100 ||
+		(record.ToolName != "" && (!isToolStep || record.ToolName != tool)) ||
+		(record.ChildTaskNo != "" && record.ToolName == "") || !validQueryStepChild(record.StepCode, record.ChildTaskNo) {
 		return QueryStepView{}, ErrQueryUnavailable
 	}
 	code, message := queryStageError(record.ErrorCode, record.StepCode)

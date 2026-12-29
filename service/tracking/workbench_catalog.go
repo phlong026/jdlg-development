@@ -65,9 +65,9 @@ func (s *Service) WorkbenchContents(ctx context.Context, scope Scope, f Filter) 
 	f.Sort = order
 	out.Snapshot = Snapshot{f.AsOf, MetricVersion}
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
-		var sources map[workbenchContentKey]catalogRecordKey
-		if classified && f.Content == "" {
-			sources = make(map[workbenchContentKey]catalogRecordKey)
+		var sources map[catalogSourceKey]catalogRecordKey
+		if (classified || f.WorkbenchCards) && f.Content == "" {
+			sources = make(map[catalogSourceKey]catalogRecordKey)
 		}
 		catalog, err := readCatalog(r, scope, f, f.Content, sources)
 		if err != nil {
@@ -110,7 +110,11 @@ func (s *Service) WorkbenchContents(ctx context.Context, scope Scope, f Filter) 
 		sort.Slice(items, func(i, j int) bool {
 			return compareContentOrder(f, contentOrder(items[i], order), contentOrder(items[j], order)) < 0
 		})
-		page, cursor, err := paginateContents(f, items)
+		size := f.Limit
+		if f.Limit == 20 && f.WorkbenchPages > 1 && f.WorkbenchPages <= 5 {
+			size *= f.WorkbenchPages
+		}
+		page, cursor, err := paginateContentWindow(f, items, size)
 		if err != nil {
 			return err
 		}
@@ -132,11 +136,11 @@ type workbenchContentKey struct{ owner, id string }
 // Hydrate only the records selected by the sorted page, under the same
 // transaction and owner predicate as the candidate scan. Legacy catalog
 // record IDs may differ from the content ID returned to callers.
-func hydrateWorkbenchPage(r Repository, owners []string, page []Content, sources map[workbenchContentKey]catalogRecordKey) error {
+func hydrateWorkbenchPage(r Repository, owners []string, page []Content, sources map[catalogSourceKey]catalogRecordKey) error {
 	positions := make(map[catalogRecordKey]int, len(page))
 	idsByKind := make(map[string][]string)
 	for i, item := range page {
-		key, ok := sources[workbenchContentKey{item.Owner, item.ID}]
+		key, ok := sources[catalogSourceKey{item.Owner, item.ID, item.ReadOnly}]
 		if !ok {
 			return ErrUnavailable
 		}
@@ -158,7 +162,8 @@ func hydrateWorkbenchPage(r Repository, owners []string, page []Content, sources
 			}
 			summary := page[i]
 			var full Content
-			if json.Unmarshal(row.Payload, &full) != nil || full.ID != summary.ID || full.Owner != summary.Owner || row.Owner != summary.Owner {
+			if json.Unmarshal(row.Payload, &full) != nil || full.ID != summary.ID || full.Owner != summary.Owner || row.Owner != summary.Owner ||
+				full.ReadOnly != summary.ReadOnly || full.Status != summary.Status || full.Status == "deleted" {
 				return ErrUnavailable
 			}
 			full.CreatedAt, full.Presentation = summary.CreatedAt, ContentPresentation(full)

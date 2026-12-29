@@ -79,7 +79,7 @@ test('双列价格单独点击，详情保留原操作，并按当前公开图�
       Object.assign(page.data,{templateId:987, currentImageIndex:idx, template:publicDetail,
         publicShareImages:[publicDetail.preview_url, context.image],imageList:[publicDetail.preview_url,context.image],
         budget:b.budgetBadge(reference),displayCards:[{id:987,targetType:'template',budget:b.budgetBadge(reference)}]});
-      page.publicBudgetDetail=publicDetail;
+      page.publicTemplate=publicDetail;
       page.onBudgetTap({currentTarget:{dataset:{id:987}}});
       assert.equal(nav.url,'/pages/aicost/reference?id=987&imageIndex='+idx);
       if(idx){
@@ -156,12 +156,72 @@ test('广场在下拉刷新后清理旧的公开详情，保留当前筛选，�
   assert.equal(page.data.displayCards[1].budget,null);
   assert.equal(page.data.displayCards[0].budget_reference,undefined);
   perf.setPageCache(cacheKey,publicDetail,60000);
+  perf.setPageCache(cacheKey+':pending',Promise.resolve(publicDetail),60000);
+  t.after(()=>perf.clearPageCache(cacheKey+':pending'));
   t.after(()=>perf.clearPageCache(cacheKey));
   await page.onPullDownRefresh();
   assert.equal(stopped,1);
   assert.equal(requestCount,2);
   assert.equal(perf.getPageCache(cacheKey),null);
+  assert.equal(perf.getPageCache(cacheKey+':pending'),null);
   assert.equal(page.data.displayCards[0].budget,null);
   assert.equal(page.data.hasBuildingBudget,false);
   assert.equal(page.getCurrentMainTab().value,'villa');
+});
+
+test('瀑布流跨页追加首次出现的工程参考价，不重发已渲染列，也不因追加图册价丢失范围说明', () => {
+  let page;
+  vm.runInNewContext(read('pages/template/template.js'), { exports:{}, console, Page(o){page=o}, require(){return {}} });
+  const patches = [];
+  page.setData = function(data) {
+    patches.push(data);
+    for (const [key,value] of Object.entries(data)) {
+      const i = key.indexOf('[');
+      if (i > 0) this.data[key.slice(0,i)][Number(key.slice(i+1,-1))] = value;
+      else this.data[key] = value;
+    }
+  };
+  const card = (id, label) => ({id,cardKey:String(id),displayTitle:'新中式',tags:[],targetType:'template',image:'a.jpg',budget:label ? {label} : null});
+  page.syncWaterfallCards([card(1,'图册价'),card(2,null)]);
+  assert.equal(page.data.hasBuildingBudget,false);
+  const first = page.data.leftColumnCards[0];
+  page.syncWaterfallCards([card(3,'参考价')],true);
+  assert.equal(page.data.hasBuildingBudget,true);
+  page.syncWaterfallCards([card(4,'图册价')],true);
+  assert.equal(page.data.hasBuildingBudget,true);
+  assert.equal(page.data.leftColumnCards[0],first);
+  assert.deepEqual(Array.from(page.data.displayCards, x=>x.id),[1,2,3,4]);
+  for (const patch of patches.slice(1)) {
+    for (const key of ['displayCards','leftColumnCards','rightColumnCards']) assert.equal(Object.hasOwn(patch,key),false);
+  }
+  page.syncWaterfallCards([]);
+  assert.equal(page.data.hasBuildingBudget,false);
+});
+
+test('账号解锁的私有图不进入预算或咨询，改用公开封面之前二次核验模板并取得确认', t => {
+  const b = require('../miniprogram/utils/templateBudget');
+  let page, confirmation;
+  const nav = [];
+  const wx = { getStorageSync(){return 'fixture'}, showToast(){}, showModal(o){confirmation=o}, navigateTo(o){nav.push(o)} };
+  global.wx = wx;
+  t.after(() => { delete global.wx; });
+  vm.runInNewContext(read('pages/templatesquaredetails/templatesquaredetails.js'), {
+    exports:{}, console, wx, Page(o){page=o},
+    require(id){return id.endsWith('/templateBudget')?b:id.endsWith('/asset')?require('../miniprogram/utils/asset'):{}},
+  });
+  page.publicTemplate=publicDetail;
+  const privateImage='https://test.local/private.jpg';
+  Object.assign(page.data,{templateId:987, template:{...publicDetail,preview_url:privateImage},
+    budget:b.budgetBadge(reference),currentImageIndex:0,imageList:[privateImage],publicShareImages:[publicDetail.preview_url]});
+  assert.equal(page.selectedPublicSource(),null);
+  page.onBudgetTap();
+  assert.equal(nav[0].url,'/pages/aicost/reference?id=987&imageIndex=0');
+  page.onTemplateConsult();
+  assert.equal(nav.length,1);
+  confirmation.success({confirm:false});
+  assert.equal(nav.length,1);
+  page.onTemplateConsult();
+  page.publicTemplate=null;
+  confirmation.success({confirm:true});
+  assert.equal(nav.length,1);
 });

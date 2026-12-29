@@ -5,8 +5,12 @@
     :label="item"
     :value="key"></el-option>
 </BaseSelect> -->
-<script>
-import { defineComponent } from 'vue'
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+import type { Params } from '@/utils/http'
+
+type Choices = { data: Params[]; rows?: Params[] } | { data?: null; rows: Params[] }
+
 export default defineComponent({
   props: {
     placeholder: { type: String },
@@ -14,7 +18,7 @@ export default defineComponent({
     isAll: { type: Boolean, default: false },
     options: { type: [Array, Object], default: () => [] },
     request: {
-      type: Function,
+      type: Function as PropType<(query: Params) => Promise<Choices>>,
       // default: () => () => {},
     },
     queryKeywordsKey: {
@@ -33,7 +37,7 @@ export default defineComponent({
   data() {
     return {
       loading: false,
-      list: undefined,
+      list: undefined as readonly Params[] | undefined,
     }
   },
   watch: {
@@ -58,7 +62,7 @@ export default defineComponent({
     this.getList()
   },
   methods: {
-    getList(keywords) {
+    getList(keywords?: string) {
       if (!this.request) {
         return
       }
@@ -73,7 +77,8 @@ export default defineComponent({
       )
       this.request(query)
         .then(({ data, rows }) => {
-          let _data = data || rows
+          const _data = data || rows
+          if (!_data) throw new Error('未返回选项数据')
           _data.forEach((e) => {
             e.value = e[this.defaultProps.value]
             e.label = e[this.defaultProps.label]

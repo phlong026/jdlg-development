@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
 import { defineComponent } from 'vue'
 import { pickerOptions } from '@/utils/index'
 export default defineComponent({
@@ -17,9 +17,9 @@ export default defineComponent({
     },
     _disabledDate() {
       if (this.disabledDate === 'disabledDateFuture') {
-        return (time) => time.getTime() > new Date(new Date().setDate(new Date().getDate() - 1)).getTime()
+        return (time: Date) => time.getTime() > new Date(new Date().setDate(new Date().getDate() - 1)).getTime()
       } else if (this.disabledDate === 'disabledDatePast') {
-        return (time) => time.getTime() < new Date(new Date().setDate(new Date().getDate() - 1)).getTime()
+        return (time: Date) => time.getTime() < new Date(new Date().setDate(new Date().getDate() - 1)).getTime()
       } else if (typeof this.disabledDate === 'function') {
         return this.disabledDate
       }

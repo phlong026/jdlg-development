@@ -222,7 +222,15 @@ button[disabled] { color: #a59b90; opacity: .8; background: transparent; }
 .batch-options > text { margin-right: auto; }
 .batch-scroll { flex: 1; height: 0; min-height: 0; border-top: 1rpx solid #dfceb8; }
 .batch-sheet .drawing-row { min-height: 90rpx; padding: 20rpx 14rpx; }
-.batch-sheet .drawing-label { flex: 1; }
+.drawing-main { flex: 1; min-width: 0; }
+.drawing-line { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; min-width: 0; }
+.batch-sheet .drawing-label { flex: 1; min-width: 0; }
+.room-check { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6rpx 14rpx; margin-top: 8rpx; font-size: 22rpx; line-height: 1.45; }
+.room-check-label { flex-shrink: 0; font-weight: 600; }
+.room-check-notes { color: #6c5947; overflow-wrap: anywhere; word-break: break-all; }
+.room-check--pass .room-check-label { color: #477041; }
+.room-check--review .room-check-label { color: #8a5a20; }
+.room-check--repair .room-check-label { color: #913c20; }
 .drawing-row--chosen { background: #f2e5d2; color: #54330f; font-weight: 600; }
 .drawing-state--failed, .drawing-state--unknown { color: #913c20; font-weight: 600; }
 .batch-number { display: flex; flex-shrink: 0; align-items: center; justify-content: center; width: 38rpx; height: 38rpx; border-radius: 50%; color: #ffffff; border: 2rpx solid #987d5e; font-size: 23rpx; font-weight: 600; }

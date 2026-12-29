@@ -75,21 +75,27 @@ func TestLiveImageSmoke(t *testing.T) {
 		t.Skip("set JDLG_LIVE_IMAGE_SMOKE=1 to run the charged production smoke test")
 	}
 
+	cfg := config.Init()
+	wantConfiguredModel := config.LaoZhangWebImageModel
+	if cfg.AI.LaoZhangConfiguredChain {
+		wantConfiguredModel = config.LaoZhangConfiguredWebImageModel
+	}
 	tier := os.Getenv("JDLG_DRAW_SMOKE_TIER")
 	quality, wantModel, wantPath := "hd", "gpt-image-2.5-web", "/v1/images/generations"
-	switch tier {
-	case "2K":
-	case "4K":
-		quality, wantModel, wantPath = "uhd", "gemini-nano-banana-3", "/v1beta/models/gemini-nano-banana-3:generateContent"
-	default:
-		t.Fatal("set JDLG_DRAW_SMOKE_TIER to exactly one of 2K or 4K")
-	}
+	if !cfg.AI.LaoZhangConfiguredChain {
+		switch tier {
+		case "2K":
+		case "4K":
+			quality, wantModel, wantPath = "uhd", "gemini-nano-banana-3", "/v1beta/models/gemini-nano-banana-3:generateContent"
+		default:
+			t.Fatal("set JDLG_DRAW_SMOKE_TIER to exactly one of 2K or 4K")
+		}
 
-	cfg := config.Init()
+	}
 	if cfg.AI.LaoZhangImageBaseURL != defaultLaoZhangImageBaseURL {
 		t.Fatalf("image gateway safety gate rejected host %q", hostname(cfg.AI.LaoZhangImageBaseURL))
 	}
-	if cfg.AI.LaoZhangImageModel != config.LaoZhangWebImageModel {
+	if cfg.AI.LaoZhangImageModel != wantConfiguredModel {
 		t.Fatalf("image model safety gate rejected %q", cfg.AI.LaoZhangImageModel)
 	}
 	if strings.TrimSpace(cfg.AI.LaoZhangAPIKey) == "" {
@@ -120,6 +126,10 @@ func TestLiveImageSmoke(t *testing.T) {
 	cancelDB()
 
 	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, cfg)
+	if cfg.AI.LaoZhangConfiguredChain {
+		liveConfiguredImageSmoke(t, cfg, processor, dbConfig)
+		return
+	}
 	const referenceURL = "https://reference.example.test/house.jpg"
 	reference, source := liveImageSmokeReference(t)
 	payload := map[string]interface{}{
@@ -214,6 +224,119 @@ func TestLiveImageSmoke(t *testing.T) {
 		SourceHeight:     source.Y,
 		RequestedSize:    receipt.row.RequestedSize,
 		FallbackModels:   []string{},
+		ImageBytes:       preview.Bytes,
+		StorageHost:      preview.Host,
+		StorageGETStatus: preview.Status,
+	})
+	if err != nil {
+		t.Fatalf("marshal smoke summary: %v", err)
+	}
+	fmt.Printf("LIVE_IMAGE_SMOKE_RESULT %s\n", summaryJSON)
+}
+
+// Verify the complete configured plan, but never send a paid fallback from a smoke test.
+func liveConfiguredImageSmoke(t *testing.T, cfg *config.Config, processor *AITaskProcessor, dbConfig *AIAPIConfigData) {
+	t.Helper()
+	var err error
+	referenceURL := os.Getenv("JDLG_DRAW_SMOKE_REFERENCE")
+	hasReference := referenceURL != ""
+	kind, prompt := "text-to-image", "A clean architectural concept sketch of a small modern courtyard house, white background, simple black lines, no text, no logo"
+	payload := map[string]interface{}{"generate_count": 1, "canvas": "1:1", "quality": "hd"}
+	var source liveImageFile
+	if hasReference {
+		source, err = readLiveImageFile(context.Background(), referenceURL)
+		if err != nil {
+			t.Fatalf("read synthetic reference dimensions: %v", err)
+		}
+		kind = "image-to-image"
+		payload["canvas"] = DrawCanvasFollowSource
+		payload["original_image_url"] = referenceURL
+		payload["source_width"], payload["source_height"] = source.Width, source.Height
+		prompt = "Use the attached reference. Keep its background, aspect ratio and central lettering. Add a small thin outline circle in the upper left corner."
+	}
+	runtimeConfig := processor.applyRuntimeAIDrawProviderDefaults(dbConfig, "ai_draw", hasReference)
+	runtimeConfig = processor.normalizeRuntimeAIConfigData(runtimeConfig, "ai_draw", hasReference)
+	runtimeConfig, backups := processor.resolveImagePlan(runtimeConfig, hasReference, false, payload)
+	if runtimeConfig == nil {
+		t.Fatal("production image config resolved to nil")
+	}
+
+	model := resolveConfiguredModel(runtimeConfig)
+	endpointHost := hostname(runtimeConfig.APIEndpoint)
+	if endpointHost != "api2.laozhang.ai" || model != config.LaoZhangConfiguredWebImageModel || runtimeConfig.APIEndpoint != laoZhangImageGenerationEndpoint || runtimeConfig.APIKey != cfg.AI.LaoZhangAPIKey {
+		t.Fatalf("runtime route safety gate rejected model=%q host=%q", model, endpointHost)
+	}
+
+	fallbackModels := make([]string, 0, 3)
+	for _, fallback := range backups {
+		fallbackModels = append(fallbackModels, resolveConfiguredModel(fallback))
+	}
+	if len(fallbackModels) != 3 || fallbackModels[0] != config.LaoZhangVIPFallbackImageModel ||
+		fallbackModels[1] != "gemini-3-pro-image-preview" || fallbackModels[2] != "seedream-4-5-251128" {
+		t.Fatalf("unexpected configured fallback chain %v", fallbackModels)
+	}
+
+	cosClient, err := InitCOSClient(cfg, nil)
+	if err != nil {
+		t.Fatalf("initialize COS client: %v", err)
+	}
+	pool := &RequestPool{cfg: cfg, cosClient: cosClient}
+	taskCtx := CreateAITaskContext(
+		fmt.Sprintf("draw-web-live-smoke-%d", time.Now().UnixNano()),
+		0,
+		"ai_draw",
+		runtimeConfig,
+		nil,
+		payload,
+		prompt,
+		referenceURL,
+		nil,
+	)
+	defer taskCtx.Cancel()
+
+	body, err := pool.buildRequestBody(taskCtx)
+	if err != nil {
+		t.Fatalf("build live smoke request: %v", err)
+	}
+	requestedSize, _ := body["size"].(string)
+	result := pool.executeAITask(taskCtx)
+	if !result.Success {
+		t.Fatalf("image pipeline failed; inspect the private smoke log")
+	}
+	if len(result.ResultURLs) != 1 || result.ResultURL == "" {
+		t.Fatalf("expected exactly one generated image, got %d", len(result.ResultURLs))
+	}
+
+	preview, err := readLiveImageFile(taskCtx.ctx, result.ResultURL)
+	if err != nil {
+		t.Fatalf("read stored preview: %v", err)
+	}
+	raw, err := readLiveImageFile(taskCtx.ctx, result.ResultURLRaw)
+	if err != nil {
+		t.Fatalf("read stored original: %v", err)
+	}
+	for _, file := range []liveImageFile{preview, raw} {
+		if hasReference && file.Width*source.Height != file.Height*source.Width {
+			t.Fatalf("stored dimensions %dx%d differ from reference ratio %d:%d", file.Width, file.Height, source.Width, source.Height)
+		}
+		if !hasReference && (file.Width != 2048 || file.Height != 2048) {
+			t.Fatalf("stored text-to-image dimensions %dx%d, want 2048x2048", file.Width, file.Height)
+		}
+	}
+
+	summaryJSON, err := json.Marshal(liveImageSmokeSummary{
+		Model:            result.UsedModel,
+		EndpointHost:     hostname(result.APIEndpoint),
+		GeneratedCount:   len(result.ResultURLs),
+		Kind:             kind,
+		Width:            preview.Width,
+		Height:           preview.Height,
+		RawWidth:         raw.Width,
+		RawHeight:        raw.Height,
+		SourceWidth:      source.Width,
+		SourceHeight:     source.Height,
+		RequestedSize:    requestedSize,
+		FallbackModels:   fallbackModels,
 		ImageBytes:       preview.Bytes,
 		StorageHost:      preview.Host,
 		StorageGETStatus: preview.Status,

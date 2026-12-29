@@ -26,7 +26,11 @@ func refundReceiptFixture(t *testing.T) (*model.UserOrderModel, *model.UserMembe
 // settledRefundFixture is a paid order that was never refunded locally.
 func settledRefundFixture(t *testing.T) (*model.UserOrderModel, *model.UserMembershipModel, string) {
 	t.Helper()
-	return refundOrderFixture(t, false)
+	orders, memberships, no := refundOrderFixture(t, false)
+	if err := model.NewSupportTicketModel(orders.DB).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	return orders, memberships, no
 }
 
 func refundOrderFixture(t *testing.T, refundedLocally bool) (*model.UserOrderModel, *model.UserMembershipModel, string) {
@@ -435,4 +439,144 @@ func TestRefundReceiptClosesAnOrderRefundedOutsideTheSystem(t *testing.T) {
 		}
 		assertRefundState(t, orders, memberships, orderNo, "success", "active")
 	})
+}
+
+func TestExternalRefundRequiresExactEvidenceAndDurableFundReview(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*xpayInnerFields)
+	}{
+		{"unknown payer", func(r *xpayInnerFields) { r.OpenID = "" }},
+		{"missing refund identifiers", func(r *xpayInnerFields) { r.MchRefundID = ""; r.WxRefundID = "" }},
+		{"different environment", func(r *xpayInnerFields) { r.Env = refundNumber(1) }},
+		{"ambiguous fee", func(r *xpayInnerFields) {
+			r.Raw = bytes.ReplaceAll(r.Raw, []byte(`"RefundFee":100`), []byte(`"RefundFee":40,"RefundFee":100`))
+		}},
+		{"unknown historical amount", nil},
+		{"settlement on hold", nil},
+		{"review unavailable", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orders, memberships, no := settledRefundFixture(t)
+			db := orders.DB
+			tickets := model.NewSupportTicketModel(db)
+			logs := model.NewXPayMessageLogModel(db)
+			for _, init := range []func() error{tickets.InitTable, logs.InitTable} {
+				if err := init(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.name {
+			case "unknown historical amount":
+				if _, err := db.Exec("UPDATE user_orders SET amount_fen=NULL"); err != nil {
+					t.Fatal(err)
+				}
+			case "settlement on hold":
+				if _, err := db.Exec("UPDATE user_orders SET settlement_version=4"); err != nil {
+					t.Fatal(err)
+				}
+			case "review unavailable":
+				if _, err := db.Exec("CREATE TRIGGER fail_ticket BEFORE INSERT ON support_tickets FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='review unavailable'"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deps := VirtualPayDeps{UserOrderModel: orders, UserMembershipModel: memberships, SupportTicketModel: tickets, XPayMessageLogModel: logs}
+			raw := []byte(fmt.Sprintf(`{"Event":"xpay_refund_notify","MchOrderId":%q,"OpenId":"openid-41","MchRefundId":"external-41","WxRefundId":"wx-41","RefundFee":100,"RetCode":0,"Env":0}`, no))
+			r, err := extractInnerFields(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.mutate != nil {
+				tc.mutate(r)
+			}
+			err = dispatchXPayEvent(t.Context(), r, &config.Config{}, deps)
+			if r.RefundProcessed {
+				t.Fatal("closed an unverified or unreviewable external refund")
+			}
+			assertRefundState(t, orders, memberships, no, "success", "active")
+			if tc.name != "review unavailable" {
+				return
+			}
+			if err == nil {
+				t.Fatal("lost review failure")
+			}
+			var pinned int
+			if err := db.QueryRow("SELECT COUNT(*) FROM xpay_message_logs WHERE event='xpay_refund_notify' AND out_trade_no=? AND pinned_success=1 AND processed=0 AND BINARY raw_payload=?", no, raw).Scan(&pinned); err != nil || pinned != 1 {
+				t.Fatalf("missing durable receipt: %d %v", pinned, err)
+			}
+			if _, err := db.Exec("DROP TRIGGER fail_ticket"); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 2; i++ {
+				r, err = extractInnerFields(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := dispatchXPayEvent(t.Context(), r, &config.Config{}, deps); err != nil || !r.RefundProcessed {
+					t.Fatalf("replay %d: %v", i, err)
+				}
+			}
+			assertRefundState(t, orders, memberships, no, "refunded", "revoked")
+			for _, stmt := range []string{
+				"CREATE TABLE users(id BIGINT UNSIGNED PRIMARY KEY, username VARCHAR(128) NOT NULL)",
+				"CREATE TABLE user_profiles(user_id BIGINT UNSIGNED PRIMARY KEY,nickname VARCHAR(128) NOT NULL)",
+				"INSERT INTO users(id,username) VALUES(41,'original-payer')",
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			router := gin.New()
+			RegisterSupportTicketManagementRoutes(router.Group("/ops"), tickets)
+			resp := performOrderReviewRequest(t, router, http.MethodGet, "/ops/support-tickets?source_type=external_refund&type=order&status=open&keyword="+no, "")
+			var body struct {
+				Data struct {
+					Total int
+					List  []model.SupportTicket
+				}
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil || body.Data.Total != 1 || len(body.Data.List) != 1 || body.Data.List[0].SourceID != no || body.Data.List[0].SourceType != "external_refund" || body.Data.List[0].Type != "order" {
+				t.Fatalf("missing review in order queue: %s %v", resp.Body, err)
+			}
+			var count int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM support_tickets WHERE source_id=? AND source_type='external_refund' AND type='order' AND priority='high' AND status='open' AND JSON_EXTRACT(source_payload,'$.refund_fee_fen')=100 AND JSON_EXTRACT(source_payload,'$.stones')=100`, no).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("fund review count=%d err=%v", count, err)
+			}
+		})
+	}
+}
+
+func TestLegacyRefundOrderWriteFailureKeepsEntitlementAndReceipt(t *testing.T) {
+	orders, memberships, no := refundReceiptFixture(t)
+	logs := model.NewXPayMessageLogModel(orders.DB)
+	if err := logs.InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orders.DB.Exec(`CREATE TRIGGER block_terminal BEFORE UPDATE ON user_orders FOR EACH ROW BEGIN IF NEW.status='refunded' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='order write unavailable'; END IF; END`); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(fmt.Sprintf(`{"Event":"xpay_refund_notify","MchOrderId":%q,"MchRefundId":%q,"WxRefundId":"verified-provider-id","OpenId":"openid-41","RefundFee":100,"RetCode":0}`, no, "RF"+no))
+	deps := VirtualPayDeps{UserOrderModel: orders, UserMembershipModel: memberships, XPayMessageLogModel: logs}
+	apply := func() error {
+		r, err := extractInnerFields(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dispatchXPayEvent(t.Context(), r, &config.Config{}, deps)
+	}
+	if err := apply(); err == nil {
+		t.Fatal("order write failure disappeared")
+	}
+	assertRefundState(t, orders, memberships, no, "refunding", "active")
+	var count int
+	if err := orders.DB.QueryRow("SELECT COUNT(*) FROM xpay_message_logs WHERE event='xpay_refund_notify' AND out_trade_no=? AND BINARY raw_payload=? AND pinned_success=1 AND processed=0", no, raw).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("lost original receipt: %d %v", count, err)
+	}
+	if _, err := orders.DB.Exec("DROP TRIGGER block_terminal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(); err != nil {
+		t.Fatal(err)
+	}
+	assertRefundState(t, orders, memberships, no, "refunded", "revoked")
 }

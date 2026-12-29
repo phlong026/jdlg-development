@@ -54,7 +54,10 @@ func agentDrawURL(raw string) (*url.URL, error) {
 
 func (p *RequestPool) agentHTTPClient() *http.Client {
 	if p.AgentHTTPClient != nil {
-		return p.AgentHTTPClient
+		// Keep injected transports subject to the same no-redirect rule.
+		client := *p.AgentHTTPClient
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return &client
 	}
 	p.agentClientOnce.Do(func() {
 		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: agentDrawPublicSocket}
@@ -143,15 +146,28 @@ func (p *RequestPool) agentDo(ctx context.Context, request *HTTPRequest, limit i
 	return response.StatusCode, data, err
 }
 
-func agentDrawHTTPFailure(status int, err error) error {
+// Classify the initial generation response only. A poll error can never
+// retroactively reject an already accepted asynchronous job.
+func agentDrawHTTPFailure(ctx context.Context, status int, body []byte, err error) error {
 	if err != nil {
 		return err
 	}
 	if status >= 200 && status < 300 {
 		return nil
 	}
-	known := status == 400 || status == 401 || status == 403 || status == 404 || status == 405 || status == 413 || status == 415 || status == 422 || status == 429
-	return &agentDrawError{code: "provider_rejected", uncertain: !known}
+	switch status {
+	case 400, 401, 403, 404, 405, 413, 415, 422, 429:
+		if fields, ok := imageRefusalFields(status, body); ok {
+			rejected, _ := classifyImageRefusalFields(status, fields)
+			if rejected || fields["legacy_capacity"] != "" {
+				if receipt := currentImageReceipt(ctx); receipt != nil {
+					receipt.rejected = true
+				}
+				return &agentDrawError{code: "provider_rejected"}
+			}
+		}
+	}
+	return &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
 }
 
 func (p *RequestPool) agentFetchImage(ctx context.Context, rawURL string) ([]byte, error) {

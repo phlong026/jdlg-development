@@ -28,7 +28,9 @@ test('native reader keeps the article beside a transient error but hides it afte
   assert.match(covered, /wxfile:\/\/cover\.jpg/);
   assert.doesNotMatch(covered, /"tag":"wx-article-video-player"/, '封面初态不创建播放器');
   const requested = JSON.stringify(render({ ...videoData, videoStarted: { 'reader-player-0': true } }));
-  assert.doesNotMatch(requested, /wxfile:\/\/cover\.jpg/);
+  assert.match(requested, /wxfile:\/\/cover\.jpg/, 'keep the same cover while mounting the player');
+  const presented = JSON.stringify(render({ ...videoData, videoStarted: { 'reader-player-0': true }, videoFrameReady: true }));
+  assert.doesNotMatch(presented, /wxfile:\/\/cover\.jpg/);
   assert.match(requested, /"tag":"wx-article-video-player"/, '点击后创建播放器');
   const immersive = JSON.stringify(render({
     ...videoData,
@@ -91,6 +93,7 @@ function harness(options = {}) {
     getDocumentPreview: async () => options.documentPreview || { title: '公开文档', total_pages: 2 },
 
     request: async (path, ...args) => {
+      if (path.endsWith('/playback') && options.issueCollectionTicket) return options.issueCollectionTicket(path, ...args);
       assert.match(path, options.readPath || /^\/contents\//);
       reads += 1;
       if (reads === 1) return options.firstContent || { title: '已显示正文', body: '旧正文', media: [] };
@@ -102,7 +105,9 @@ function harness(options = {}) {
   const video = { pause() { pauses += 1; }, play() { plays += 1; } };
   const shareMenus = [];
   const wx = {
+    getNetworkType: options.getNetworkType,
     previewImage: options.previewImage,
+    pageScrollTo: options.pageScrollTo,
     showToast: options.showToast,
     hideShareMenu() { shareMenus.push([]); }, showShareMenu({ menus }) { shareMenus.push(Array.from(menus)); }, nextTick(callback) { callback(); },
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
@@ -112,6 +117,10 @@ function harness(options = {}) {
     getStorageSync: key => options.storage?.[key] || null,
     navigateTo: options.navigateTo || (() => {}),
     downloadFile(request) {
+      if (request.url.includes('/reader-poster') && options.readVideoPoster) {
+        options.readVideoPoster(request);
+        return;
+      }
       if (request.url.includes('/share-cover?')) {
         options.shareCover(request);
         return;
@@ -178,6 +187,7 @@ test('a named article renders images and cover through account-bound shared-imag
     },
   });
   await page.loadContent();
+  await tick(); // Image hydration follows the first body render.
   assert.deepEqual(signedMediaCalls, ['cover-one', 'image-one']);
   assert.match(page.data.content.cover.url, /\/shared-image\/cover-ticket/);
   assert.match(page.data.media[0].url, /\/shared-image\/image-ticket/);
@@ -256,6 +266,7 @@ for (const presentation of ['gallery', 'article']) test('public ' + presentation
     },
   });
   await page.loadContent();
+  await tick(); // Image hydration follows the first body render.
   await page.openImage({ currentTarget: { dataset: { mediaId: 'image-second', tracking: false } } });
   assert.equal(previews.length, 1);
   assert.equal(previews[0].current, urls[1]);
@@ -1170,6 +1181,7 @@ test('reader ignores an older refresh that completes after a newer successful re
 test('media account boundary failure clears non-gallery content instead of becoming a retry placeholder', async () => {
  const {page}=harness({mediaError:Object.assign(new Error('account changed'),{code:'MEDIA_IDENTITY_CHANGED'}),firstContent:{title:'旧账户内容',presentation:'article',body_format:'rich_text',body:'<p>正文</p>',media:[{media_id:'image-one',kind:'image',url:'https://example.test/image.jpg'}]}});
  await page.loadContent();
+  await tick(); // Image hydration follows the first body render.
  assert.equal(page.data.contentReady,false);assert.equal(page.data.content,null);
 });
 
@@ -1216,12 +1228,10 @@ for (const presentation of ['video', 'article']) test('verified '+presentation+'
   assert.equal(page.data.contentReady,true);
   assert.equal(page.data.content.title,'先显示正文');
   assert.equal(page.renderedMedia().find(asset=>asset.kind==='video').url,'');
-  if(presentation==='article') {
-    assert.ok(!signedMediaCalls.includes('video-one'),'长文视频点击后才申请播放地址');
-    const inline=page.renderedMedia().find(asset=>asset.kind==='video');
-    void page.playContentVideo({currentTarget:{dataset:{domId:inline.domId,playerKey:inline.playerKey}}});
-    await tick();
-  }
+  assert.ok(!signedMediaCalls.includes('video-one'),'受保护视频不在首屏申请播放地址');
+  const inline=page.renderedMedia().find(asset=>asset.kind==='video');
+  void page.playContentVideo({currentTarget:{dataset:{domId:inline.domId,playerKey:inline.playerKey}}});
+  await tick();
   assert.ok(signedMediaCalls.includes('video-one'));
   pending.get('video-one')(origin+'/api/v1/shared-video/video-ticket?exp=9&sig=ticket');
   await tick();
@@ -1263,13 +1273,14 @@ for (const preview of ['workbench_preview', 'management_preview']) test(preview+
   assert.deepEqual(authorized,['video-one','video-one']);
 });
 
-test('an incoming protected video starts playback before the secondary share cover and UI requests', async () => {
+test('an incoming protected video requests its prepared image before optional share work and playback', async () => {
   const origin = 'https://api.jiadilingguang.com', downloads = [], optional = [];
   const {page, signedMediaCalls, plays} = harness({
     confirmedAccess:true, storage:{token:'reader-account'}, apiOrigin:origin,
-    shareCover: request => downloads.push(request),
+    readVideoPoster: request => downloads.push(request),
+    shareCover: () => assert.fail('reader must not invoke the old cold video cover'),
     signedMedia: {'video-one':origin+'/api/v1/shared-video/video-ticket?exp=9&sig=ticket'},
-    firstContent:{title:'收件视频',presentation:'video',body:'先看这句',requires_login:true,
+    firstContent:{content_id:'content-0001',version:1,title:'收件视频',presentation:'video',body:'先看这句',requires_login:true,reader_poster_video_id:'video-one',reader_poster_prebuilt:true,
       media:[{kind:'video',media_id:'video-one',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
     workbenchContext: async () => { optional.push('poster'); return {}; },
     loadNoteInteractions: async () => { optional.push('comments'); },
@@ -1278,17 +1289,19 @@ test('an incoming protected video starts playback before the secondary share cov
   await page.loadContent(); await tick();
   assert.deepEqual(signedMediaCalls,['video-one']);
   assert.equal(page.data.contentReady,true);
-  assert.equal(plays(),1,'automatic playback must still start');
+  assert.equal(plays(),0);
   assert.deepEqual(optional,[]);
-  assert.deepEqual(downloads,[]);
-  const primary=page.mainVideo();
-  const frame={type:'timeupdate',detail:{currentTime:0.2,duration:30},currentTarget:{dataset:{playerKey:primary.playerKey,mediaId:primary.media_id,source:primary.url}}};
-  page.videoProgress(frame); page.videoProgress(frame); await tick();
+  assert.equal(downloads.length,1);
+  assert.match(downloads[0].url,/\/reader-poster\?exp=9&sig=ticket&prebuilt=1$/);
+  downloads[0].success({statusCode:204}); await tick();
   assert.deepEqual(optional,['poster','comments']);
-  assert.equal(downloads.length,1,'only one cover request follows initial playback progress');
-  downloads[0].fail({errMsg:'downloadFile:fail timeout'}); await tick();
-  assert.equal(page.data.contentReady,true,'a failed secondary cover must not block reading');
-  assert.equal(page.data.videoShareUnavailable,true,'cover retry remains available');
+  assert.equal(page.data.contentReady,true);
+  assert.equal(page.data.videoShareUnavailable,false,'a missing frame must not block a permitted generic card');
+  assert.ok(page.getFriendSharePayload().imageUrl);
+  const primary=page.mainVideo();
+  await page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
+  assert.equal(plays(),1);
+  assert.deepEqual(signedMediaCalls,['video-one','video-one']);
 });
 
 for(const outcome of ['first image','preview timeout','hide']) test('an incoming gallery schedules optional work after '+outcome,async()=>{
@@ -1381,7 +1394,8 @@ for(const statusCode of [401,403])test('a video playback ticket denial clears a 
   });
   page.pageVisible=true;
   await page.loadContent();
-  await tick();
+  const primary=page.mainVideo();
+  await page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
   assert.equal(page.data.contentReady,false);
   assert.equal(page.data.presentationView,null);
 });
@@ -1397,10 +1411,13 @@ test('an account change or hide while a ticket is pending never installs it in t
   });
   page.pageVisible=true;
   await page.loadContent();
+  const primary=page.mainVideo();
+  const playing=page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
   await tick();
   page.pageVisible=false;
   storage.token='different-account';
   finishTicket(origin+'/api/v1/shared-video/old-ticket');
+  await playing;
   await tick();
   assert.equal(page.mainVideo().url,'');
   assert.equal(plays(),0);
@@ -1613,21 +1630,29 @@ test('direct text renders before the declared first image ticket with no new cre
   assert.match(page.renderedMedia().find(item=>item.kind==='image').url,/\/reader-preview\?exp=9&sig=ticket$/);
 });
 
-test('the optional reader video poster reuses one authorized video ticket without changing the playback URL',async()=>{
-  const origin='https://api.jiadilingguang.com',video=origin+'/api/v1/shared-video/video-ticket?exp=9&sig=ticket',shares=[];
+test('the prepared poster uses a private derivative, and explicit playback uses a new Range ticket',async()=>{
+  const origin='https://api.jiadilingguang.com',downloads=[];
+  let signed=0;
+  const ticket=n=>origin+'/api/v1/shared-video/video-ticket-'+n+'?exp=9&sig=ticket';
   const {page,signedMediaCalls,plays}=harness({
     confirmedAccess:true,storage:{token:'reader-account'},apiOrigin:origin,
-    signedMedia:{'video-one':video},
-    firstContent:{title:'视频海报',presentation:'video',body:'正文',requires_login:true,reader_poster_video_id:'video-one',media:[{kind:'video',media_id:'video-one',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
-    shareCover:request=>shares.push(request),
+    issueMediaTicket:()=>ticket(++signed),
+    firstContent:{content_id:'content-0001',version:1,title:'视频海报',presentation:'video',body:'正文',requires_login:true,reader_poster_video_id:'video-one',reader_poster_prebuilt:true,media:[{kind:'video',media_id:'video-one',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
+    readVideoPoster:request=>{downloads.push(request.url);request.success({statusCode:200,tempFilePath:'wxfile://reader-variant.jpg'});},
+    shareCover:()=>assert.fail('does not regenerate from the unplayed source'),
   });
   page.pageVisible=true;page.options.st='older-card-token';
   await page.loadContent();await tick();
-  assert.equal(page.mainVideo().url,video,'byte-range route is not the poster route');
-  assert.equal(page.data.presentationView.nativePoster,video.replace('?','/reader-poster?'));
+  assert.equal(page.mainVideo().url,'');
+  assert.equal(page.data.presentationView.poster,'wxfile://reader-variant.jpg');
+  assert.equal(page.data.presentationView.nativePoster,'','no native poster request before the user taps');
+  assert.equal(plays(),0);
+  assert.deepEqual(downloads,[ticket(1).replace('?','/reader-poster?')+'&prebuilt=1']);
+  const primary=page.mainVideo();
+  await page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
+  assert.equal(page.mainVideo().url,ticket(2));
   assert.equal(plays(),1);
-  assert.deepEqual(signedMediaCalls,['video-one']);
-  assert.equal(shares.length,0,'not an outgoing card asset or an extra share operation');
+  assert.deepEqual(signedMediaCalls,['video-one','video-one']);
 });
 
 test('gallery follow and video sheet use verified note data and keep playback in place', async () => {
@@ -1652,4 +1677,353 @@ test('gallery follow and video sheet use verified note data and keep playback in
   assert.equal(page.data.presentationView.descriptionExpanded,true);
   assert.equal(page.data.videoStarted.clip,true);
   assert.equal(gallery.opens.length,0);
+});
+
+function ninePhotoReader(options = {}) {
+  const origin = 'https://api.jiadilingguang.com';
+  const media = Array.from({length: 9}, (_, i) => ({
+    media_id: 'image-00' + i, kind: 'image', url: origin + '/api/v1/miniprogram/tracking/media/image-00' + i,
+  }));
+  const reader = harness({
+    apiOrigin: origin, confirmedAccess: true, storage: { token: 'current' },
+    issueMediaTicket: id => origin + '/api/v1/shared-image/' + id + '?exp=9&sig=test',
+    firstContent: {title: '九图', body: '说明', presentation: 'gallery', media, requires_login: !!options.protected},
+    ...options,
+  });
+  const {page} = reader;
+  page.pageVisible = true;
+  page.galleryLoaded = new Set();
+  const swipe = (current, source = 'touch') => page.onContentGalleryChange({type:'change', detail:{current,source},currentTarget:{dataset:{tracking:false}}});
+  const loaded = index => page.onContentVideoMetadata({type:'load', detail:{width:1800,height:1000}, currentTarget:{dataset:{galleryIndex:index, mediaId:media[index].media_id,tracking:true}}});
+  return {...reader, swipe, loaded};
+}
+
+test('九图快滑只传索引、圆点和当前图，加载及旧回写不能移动画框', async () => {
+  const {page, swipe, loaded} = ninePhotoReader();
+  await page.loadContent();
+  const view = page.data.presentationView, height = view.galleryHeight;
+  const calls = [], original = page.setData;
+  page.setData = function (data, done) { calls.push(data); original.call(this, data, done); };
+  loaded(0);
+  for (const index of [4,5,6,5,4,3]) {
+    swipe(index);
+    loaded(index);
+    assert.equal(page.data.presentationView.galleryIndex,index);
+    assert.ok(page.data.presentationView.galleryDots.includes(index));
+    assert.equal(page.data.presentationView.galleryHeight,height);
+  }
+  swipe(0, '');
+  swipe(99);
+  assert.equal(page.data.presentationView.galleryIndex,3);
+  assert.equal(calls.filter(patch => patch.media || patch.presentationView || patch.articleBlocks).length,0);
+  assert.equal(page.data.presentationView.media,view.media);
+});
+
+test('首图就绪后才铺左右获准预览，邻图加载不计阅读，迟到网络结果不改变当前页',async()=>{
+  const checks = [];
+  const {page, swipe, loaded} = ninePhotoReader({getNetworkType: ({success}) => checks.push(success)});
+  await page.loadContent();
+  const available = () => page.renderedMedia().flatMap((photo,i)=>photo.reader_url ? [i] : []);
+  assert.deepEqual(available(), [0]);
+  const views = [];
+  page.recordGalleryView = () => views.push(page.data.presentationView.galleryIndex);
+  loaded(0);
+  swipe(4);
+  loaded(4);
+  checks[0]({networkType:'wifi'});
+  assert.deepEqual(available(),[0,4]);
+  checks[1]({networkType:'wifi'});
+  assert.deepEqual(available(),[0,3,4,5]);
+  loaded(3); loaded(5);
+  assert.deepEqual(views,[0,4]);
+  assert.equal(checks.length,2);
+  swipe(5);
+  checks[2]({networkType:'wifi'});
+  assert.match(page.renderedMedia()[6].reader_url,/variant=preview$/);
+});
+
+test('弱网、已离页和未签名邻图都不发起预取',async()=>{
+  for (const mode of ['weak', 'offline', 'hidden', 'protected']) {
+    const checks = [];
+    const {page,loaded,signedMediaCalls} = ninePhotoReader({protected: mode === 'protected', getNetworkType: ({success}) => checks.push(success)});
+    await page.loadContent();
+    await tick();
+    loaded(0);
+    if (mode === 'hidden') page.pageVisible = false;
+    checks.forEach(done => done({networkType:mode==='offline'?'none':'wifi',weakNet:mode==='weak'}));
+    await tick();
+    assert.equal(page.renderedMedia()[1].reader_url,'');
+    assert.deepEqual(signedMediaCalls,mode==='protected'?['image-000']:[]);
+  }
+});
+
+test('受限图片快速翻回时复用同一请求，迟到回包仅更新相应图片，不能重建当前页',async()=>{
+  const pending = new Map();
+  const {page,swipe,signedMediaCalls} = ninePhotoReader({protected:true, issueMediaTicket:id=>new Promise(resolve=>pending.set(id,resolve))});
+  await page.loadContent();
+  const view = page.data.presentationView;
+  swipe(1); swipe(2); swipe(1);
+  assert.deepEqual(signedMediaCalls,['image-000','image-001','image-002']);
+  for (const id of ['image-001','image-000','image-002']) pending.get(id)('https://api.jiadilingguang.com/api/v1/shared-image/'+id+'?exp=9&sig=test');
+  await tick();
+  assert.equal(page.data.presentationView,view);
+  assert.equal(view.galleryIndex,1);
+  assert.match(view.media[1].reader_url,/image-001.*variant=preview/);
+});
+
+for (const team of [false, true]) test((team ? 'team' : 'published') + ' collection grants a scoped video ticket on tap, never falls back on denial', async () => {
+  const origin = 'https://api.jiadilingguang.com', calls = [];
+  const content = {content_id:'content-0001',version:1,title:'授权视频',body:'说明',presentation:'video',requires_login:true,collection_video_playback:true,
+    media:[{media_id:'video-one',kind:'video',url:origin+'/api/v1/miniprogram/tracking/project-collections/collection-one/versions/1/items/0/media/video-one'}]};
+  let denies = false, original = 0;
+  const issue = async (...args) => {
+    calls.push(args);
+    if (denies) throw Object.assign(new Error('撤回'), {statusCode:403});
+    return {url:'/api/v1/shared-video/current-ticket?exp=9&sig=fixture'};
+  };
+  const {page,plays,signedMediaCalls} = harness({
+    apiOrigin:origin,confirmedAccess:true,storage:{token:'reader-account'},readPath:/^\/project-collections\//,firstContent:content,
+    resolveMedia(){original++;},issueCollectionTicket:issue,
+    teamApi:{readTeamCollectionContent:async()=>content,downloadTeamCollectionCover:async()=>'wxfile://team-cover.jpg',
+      getTeamCollectionVideoPlayback:issue,downloadTeamCollectionMedia(){original++;},removeTempFile(){}},
+  });
+  if (team) {
+    page.onLoad({team_root_id:'collection-one',team_folder_id:'folder-one',content_id:'content-0001',content_version:'1'});
+    page.onShow(); await tick();
+  } else {
+    Object.assign(page.options,{collection_id:'collection-one',collection_version:'1',item_position:'0'});
+    page.pageVisible=true; await page.loadContent();
+  }
+  assert.equal(calls.length,0);
+  const media=page.mainVideo(), event={currentTarget:{dataset:{domId:media.domId,playerKey:media.playerKey}}};
+  await page.playContentVideo(event);
+  assert.equal(plays(),1);
+  assert.equal(page.mainVideo().url,origin+'/api/v1/shared-video/current-ticket?exp=9&sig=fixture');
+  if (team) assert.deepEqual(calls[0],['collection-one','folder-one','content-0001',1,'video-one']);
+  else {
+    assert.equal(calls[0][0],'/project-collections/collection-one/versions/1/items/0/media/video-one/playback');
+    assert.equal(calls[0][1],'POST');
+    assert.equal(calls[0][4],true);
+  }
+  const data={source:page.mainVideo().url,mediaId:media.media_id,playerKey:media.playerKey,errorKey:media.errorKey,tracking:false};
+  page.videoState({type:'play',currentTarget:{dataset:data}});
+  assert.equal(page.data.videoFrameReady,false);
+  page.videoProgress({detail:{currentTime:0},currentTarget:{dataset:data}});
+  page.videoProgress({detail:{currentTime:0.5},currentTarget:{dataset:{...data,source:'stale'}}});
+  assert.equal(page.data.videoFrameReady,false);
+  page.videoProgress({detail:{currentTime:0.2},currentTarget:{dataset:data}});
+  assert.equal(page.data.videoFrameReady,true);
+  page.videoState({type:'error',currentTarget:{dataset:data}});
+  assert.equal(page.data.videoFrameReady,false);
+  denies=true;
+  await page.playContentVideo(event);
+  assert.equal(page.data.contentReady,false);
+  assert.equal(plays(),1);
+  assert.equal(calls.length,2);
+  assert.equal(original,0);
+  assert.deepEqual(signedMediaCalls,[]);
+});
+
+test('切账号发生在播放器挂载回调之前，不把上一账号的短时地址交给播放器', async () => {
+  const storage={token:'first'};
+  const {page,plays}=harness({storage});
+  page.pageVisible=true;
+  page.readerRenderedAccount=storage.token;
+  page.loadSequence=1;
+  page.data.content={requires_login:true};
+  page.data.contentReady=true;
+  let complete;
+  const setData=page.setData.bind(page);
+  page.setData=(patch,done)=>{setData(patch);if(patch.videoStarted&&done)complete=done;};
+  page.startReaderPlayer('reader-media-0','reader-player-0');
+  storage.token='next';
+  complete();
+  assert.equal(plays(),0);
+  assert.equal(page.data.contentReady,false);
+});
+
+test('ordinary article renders before the last image and tracking configuration resolve',async()=>{
+  let finishImage,finishConfig;
+  const {page}=harness({
+    firstContent:{title:'正文先显示',presentation:'article',body:'阅读正文',media:[{kind:'image',media_id:'last',url:'https://example.test/nine.jpg'}]},
+    resolveMedia:()=>new Promise(resolve=>{finishImage=resolve;}),
+    refreshConfig:()=>new Promise(resolve=>{finishConfig=resolve;}),
+  });
+  const reading=page.loadContent();
+  await tick();
+  assert.equal(page.data.contentReady,true);
+  assert.equal(page.data.content.body,'阅读正文');
+  assert.equal(page.data.media[0].url,'');
+  finishImage('wxfile://preview.jpg');finishConfig({enabled:false});
+  await reading;await tick();
+  assert.equal(page.data.media[0].url,'wxfile://preview.jpg');
+});
+
+for (const retry of [false,true]) test('文档'+(retry?'图片重试':'读取下一页')+'需要重新登录时立即清空旧图',async()=>{
+  const downloads = {};
+  const {page} = harness({
+    firstContent:{content_id:'content-0001',version:1,type:'document',title:'图纸',body_format:'document_v1',media:[]},
+    documentDownloads:downloads,
+  });
+  let gated=0;
+  page.requestContentReaderLogin=()=>{gated++;};
+  page.pageVisible=true;
+  await page.loadContent();
+  assert.equal(page.data.documentPages.length,1);
+  if(retry){
+    downloads[1]=Object.assign(new Error('需要登录'),{requiresLogin:true});
+    const event={currentTarget:{dataset:{page:1,src:page.data.documentPages[0].local_path}}};
+    page.documentImageError(event);
+    await page.retryDocumentImage(event);
+  } else {
+    downloads[2]={statusCode:428};
+    await page.loadNextDocumentPage();
+  }
+  assert.equal(gated,1);
+  assert.equal(page.data.contentReady,false);
+  assert.equal(page.data.documentPages.length,0);
+  assert.equal(page.data.content,null);
+});
+
+test('分享文档保留已加载页面的宽高并忽略过期图片回调',async()=>{
+  const {page}=harness({firstContent:{content_id:'content-0001',version:1,type:'document',title:'多页',body_format:'document_v1',media:[]}});
+  page.pageVisible=true;
+  await page.loadContent(); await page.loadNextDocumentPage();
+  const page2=page.data.documentPages[1];
+  const load=src=>page.documentImageLoaded({currentTarget:{dataset:{page:2,src}},detail:{width:800,height:1200}});
+  load('old.jpg');assert.equal(page2.width,undefined);
+  load(page2.local_path);assert.equal(page2.width,800);assert.equal(page2.height,1200);
+});
+
+test('分享文档离开即卸下页面，返回时先复核同一版本权限再恢复第 5 页，撤回后不再显示',async()=>{
+  const doc={content_id:'content-0001',version:1,type:'document',title:'多页',body_format:'document_v1',media:[]};
+  const scroll=[];
+  const {page,finish,fail}=harness({firstContent:doc,documentPreview:{title:'多页',total_pages:8},pageScrollTo:event=>scroll.push(event.scrollTop)});
+  page.pageVisible=true;page.hasShown=true;
+  await page.loadContent();
+  for(let n=0;n<4;n++)await page.loadNextDocumentPage();
+  page.lastScroll=Date.now();page.onPageScroll({scrollTop:2510});
+  assert.equal(page.data.documentPages.length,5);
+  page.onHide();assert.equal(page.data.documentPages.length,0);
+  page.onShow();await tick();assert.equal(page.data.contentReady,false);
+  finish(doc);await tick();
+  assert.equal(page.data.documentPages.length,5);assert.deepEqual(scroll,[2510]);
+  page.onHide();page.onShow();await tick();
+  fail(Object.assign(new Error('已撤回'),{statusCode:404}),1);await tick();
+  assert.equal(page.data.documentPages.length,0);assert.equal(page.data.contentReady,false);
+  assert.deepEqual(scroll,[2510]);
+});
+
+test('同一分享文档换账号后重新获取首页，不能沿用上个账号的阅读位置',async()=>{
+  const doc={content_id:'content-0001',version:1,type:'document',title:'多页',body_format:'document_v1',media:[]};
+  const storage={token:'account-A'};
+  const {page}=harness({firstContent:doc,storage,repeatContentRead:async()=>doc});
+  page.pageVisible=true;page.hasShown=true;
+  await page.loadContent();await page.loadNextDocumentPage();
+  assert.equal(page.data.documentPages.length,2);
+  page.onHide();storage.token='account-B';page.onShow();await tick();
+  assert.equal(page.data.documentPages.length,1);
+});
+
+test('正文首图按正文顺序优先，封面与重复位置只取一次同版预览并局部更新',async()=>{
+  const origin='https://api.jiadilingguang.com';
+  const makeImage=media_id=>({media_id,kind:'image',url:origin+'/api/v1/miniprogram/tracking/media/'+media_id,width:900,height:600});
+  const ids=['photo-a1','photo-b2','photo-c3','photo-d4'];
+  const firstContent={title:'长文章',body_format:'article_v2',requires_login:true,cover:makeImage(ids[0]),
+    body:JSON.stringify({schema:1,presentation:'article',blocks:[
+      {kind:'paragraph',text:'保持这段说明'},...[...ids,ids[0]].map((media_id,i)=>({kind:'image',media_id,caption:'说明'+i}))]}),
+    media:ids.slice().reverse().map(makeImage)};
+  const {page,signedMediaCalls}=harness({apiOrigin:origin,storage:{token:'account-a'},confirmedAccess:true,firstContent,shareCover:r=>r.fail(),
+    issueMediaTicket:async id=>origin+'/api/v1/shared-image/'+id,
+    repeatContentRead:async()=>firstContent});
+  const send=page.setData.bind(page), updates=[];
+  page.setData=(patch,done)=>{if(page.data.contentReady)updates.push(patch);send(patch,done);};
+  await page.loadContent();await tick();
+  assert.equal(signedMediaCalls[0],ids[0]);
+  assert.deepEqual(signedMediaCalls,ids);
+  assert.equal(page.data.articleBlocks[0].text,'保持这段说明');
+  for(const [i,caption] of [[0,'说明0'],[4,'说明4']]){
+    const loaded=page.data.presentationView.media[i];
+    assert.equal(loaded.url,origin+'/api/v1/shared-image/'+ids[0]+'?variant=preview');
+    assert.equal(page.data.articleBlocks[i+1].url,loaded.url);
+    assert.equal(page.data.presentationView.blocks[i+1].url,loaded.url);
+    assert.equal(loaded.caption,caption);
+    assert.equal(loaded.signed_gallery_image,true);
+  }
+  assert.equal(page.data.content.cover.url,page.data.presentationView.media[0].url);
+  assert.equal(updates.filter(update=>update.media||update.articleBlocks||update.presentationView||update.content).length,0);
+  await page.loadContent();await tick();
+  assert.deepEqual(signedMediaCalls,[...ids,...ids],'再次读取不能复用旧授权');
+});
+
+test('受限合集播放将凭证与播放器一次挂载，换号后禁止请求旧条目的播放地址',async()=>{
+  const origin='https://api.jiadilingguang.com',storage={token:'account-a'},tickets=[];
+  const content={content_id:'content-0001',version:1,title:'受限视频',presentation:'video',body:'说明',requires_login:true,
+    collection_video_playback:true,media:[{media_id:'video-one',kind:'video',url:origin+'/api/v1/miniprogram/tracking/project-collections/collection-one/versions/1/items/0/media/video-one'}]};
+  const {page,plays}=harness({apiOrigin:origin,confirmedAccess:true,storage,readPath:/^\/project-collections\//,firstContent:content,
+    issueCollectionTicket:async path=>{tickets.push(path);return {url:'/api/v1/shared-video/current-ticket'};}});
+  Object.assign(page.options,{collection_id:'collection-one',collection_version:'1',item_position:'0'});
+  page.pageVisible=true; await page.loadContent();await tick();
+  const video=page.mainVideo(),event={currentTarget:{dataset:{domId:video.domId,playerKey:video.playerKey}}};
+  const render=page.setData.bind(page),commits=[];
+  page.setData=(patch,done)=>{if(patch.media||patch.presentationView||patch.videoStarted)commits.push(patch);render(patch,done);};
+  await page.playContentVideo(event);
+  assert.equal(commits.length,1,'从播放地址到播放器显示只需一次视图更新');
+  assert.equal(commits[0].videoStarted[video.playerKey],true);
+  assert.equal(commits[0].presentationView.media[0].url,origin+'/api/v1/shared-video/current-ticket');
+  assert.equal(plays(),1);
+  page.videoState({type:'error',currentTarget:{dataset:{source:page.mainVideo().url,mediaId:video.media_id,playerKey:video.playerKey,errorKey:video.errorKey,tracking:false}}});
+  storage.token='account-b';
+  await page.playContentVideo(event);
+  assert.equal(tickets.length,1);
+  assert.equal(page.data.contentReady,false);
+  assert.equal(plays(),1);
+});
+
+test('正文已显示时切换账号，首图迟到须同步撤下旧账号正文且不再签发后续图片',async()=>{
+  const origin='https://api.jiadilingguang.com',storage={token:'account-a'},complete=[];
+  const media=['photo-a1','photo-a2','photo-a3'].map(media_id=>({media_id,kind:'image',url:origin+'/api/v1/miniprogram/tracking/media/'+media_id}));
+  const {page,signedMediaCalls}=harness({apiOrigin:origin,confirmedAccess:true,storage,
+    firstContent:{title:'已授权正文',presentation:'article',requires_login:true,body:'只对当前账号显示',media},
+    issueMediaTicket:id=>new Promise(resolve=>complete.push(()=>resolve(origin+'/api/v1/shared-image/'+id))),
+  });
+  await page.loadContent();await tick();
+  assert.equal(page.data.contentReady,true);
+  assert.equal(complete.length,2);
+  storage.token='account-b';
+  complete.forEach(finish=>finish());await tick();
+  assert.equal(page.data.contentReady,false);
+  assert.equal(page.data.content,null);
+  assert.equal(page.data.presentationView,null);
+  assert.deepEqual(signedMediaCalls,['photo-a1','photo-a2']);
+});
+
+for (const poster of [false, true]) test('旧分享卡仅在点击时请求原视频票据，仍从原视频地址播放，预制标记缺失且声明海报为' + poster, async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const video = origin + '/api/v1/shared-video/video-ticket?exp=9&sig=ticket';
+  const { page, signedMediaCalls, plays } = harness({
+    confirmedAccess:true, storage:{token:'reader-account'}, apiOrigin:origin,
+    signedMedia:{'video-one':video},
+    firstContent:{
+      title:'旧版视频', presentation:'video', body:'保留正文', requires_login:true,
+      ...(poster ? {reader_poster_video_id:'video-one'} : {}),
+      media:[{kind:'video', media_id:'video-one', url:origin+'/api/v1/miniprogram/tracking/media/video-one'}],
+    },
+    readVideoPoster:() => assert.fail('旧版任务没有预制海报，不应在打开时提取原片'),
+    shareCover:() => assert.fail('展示旧卡不生成新的转发封面'),
+  });
+  page.pageVisible=true;
+  page.options.st='older-card-token';
+  await page.loadContent(); await tick();
+  assert.equal(page.data.contentReady,true);
+  assert.equal(page.data.content.body,'保留正文');
+  assert.deepEqual(signedMediaCalls,[]);
+  assert.equal(plays(),0);
+  const primary=page.mainVideo();
+  assert.equal(primary.url,'');
+  await page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
+  await tick();
+  assert.deepEqual(signedMediaCalls,['video-one']);
+  assert.equal(page.mainVideo().url,video);
+  assert.equal(plays(),1);
 });

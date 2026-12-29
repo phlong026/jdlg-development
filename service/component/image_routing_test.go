@@ -2,6 +2,7 @@ package component
 
 import (
 	"service/config"
+	"service/model"
 	"strings"
 	"testing"
 )
@@ -69,6 +70,35 @@ func TestImageRouteRejectsNonProviderReferenceDestination(t *testing.T) {
 		primary, backups := p.resolveImagePlan(p.getHardcodedAIConfig("ai_draw", true), true, agent, nil)
 		if primary != nil || len(backups) != 0 {
 			t.Fatal("an untrusted gateway must not receive reference images, even without credentials")
+		}
+	}
+}
+
+func TestOrdinaryDrawingRetainsConfiguredQualityAndSourceCanvas(t *testing.T) {
+	cfg := &AIAPIConfigData{ProviderCode: "gpt-image-2-vip", APIEndpoint: laoZhangImageGenerationEndpoint, BodyTemplate: getLaoZhangGPTImage2VipDrawBodyTemplate("gpt-image-2.5-web", "high", true)}
+	input := &AITaskContext{TaskType: "ai_draw", APIConfig: cfg, Prompt: "ordinary", ImageURLs: []string{"https://example.com/ordinary.png"}, Payload: map[string]interface{}{"quality": "hd", "canvas": "source", "source_width": 1200, "source_height": 900}}
+	body, err := (&RequestPool{}).buildRequestBody(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["quality"] != "high" || body["size"] != gptImage2VipPixelSizeMap["2K"][closestDrawAspect(drawCanvasSize{4, 3}, drawSourceLegacyGPTAspects)] {
+		t.Fatalf("ordinary quality=%v size=%v", body["quality"], body["size"])
+	}
+}
+
+func TestAgentDrawCostFollowsFrozenRequest(t *testing.T) {
+	id := int64(42)
+	for _, tc := range []struct {
+		name        string
+		count, want int64
+	}{{"gpt-image-2.5-web", 3, 60}, {"gemini-nano-banana-3", 1, 47}, {"gemini-nano-banana-3", 3, 140}, {"gemini-nano-banana-3", 0, 0}} {
+		task := &model.AIDrawTask{AgentRunID: &id, AITask: model.AITask{RequestPayload: `{"quality":"uhd"}`}}
+		if got := drawSettlementCostFen(task, tc.name, tc.count); got != tc.want {
+			t.Errorf("%s × %d cost %d, want %d", tc.name, tc.count, got, tc.want)
+		}
+		task.AgentRunID = nil
+		if got := drawSettlementCostFen(task, tc.name, tc.count); got != model.AIModelUnitCostFen(tc.name, tc.count) {
+			t.Errorf("ordinary draw cost changed: %d", got)
 		}
 	}
 }

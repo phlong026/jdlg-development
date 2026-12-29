@@ -1,27 +1,46 @@
-<script setup>
-import { useRoute, useRouter } from 'vue-router'
+<script setup lang="ts">
+import { nextTick, reactive, ref, shallowRef } from 'vue'
+import type { Selection } from '@/components/dialog'
+import type RequestChartTable from '@/components/RequestChartTable.vue'
+import { useRoute } from 'vue-router'
 import * as api from './api'
 import * as apiCategory from './apiCategory'
 
 import SelectHotWord from './SelectHotWord.vue'
 import synch from './synch.vue'
 
-let loading = ref(false)
-let id = useRoute().query.id
+const loading = ref(false)
+const query = ref<{ _name?: string; hotWordId?: string; hotWordIds?: string }>({})
+const cardData = ref<{ title: string; tips: string; value: number }[]>([])
+const rctRef = shallowRef<InstanceType<typeof RequestChartTable>>()
+const rctRef2 = shallowRef<InstanceType<typeof RequestChartTable>>()
+const selectHotWordRef = shallowRef<InstanceType<typeof SelectHotWord>>()
 
-let query = ref({})
-let cardData = ref([])
+function selectWords({ selected, visible, loading }: Selection<api.HotWord>) {
+  query.value._name = selected.map(word => word.hotWord).join(',')
+  query.value.hotWordIds = selected.map(word => word.id).join(',')
+  visible.value = false
+  loading.value = false
+  nextTick(() => rctRef2.value?.getList(1))
+}
+
+function resetWords() {
+  query.value._name = ''
+  query.value.hotWordId = ''
+  query.value.hotWordIds = ''
+}
+
 // 获取指标数据
 ;(function getStatistic() {
   loading.value = true
   api
     .getStatistic()
-    .then(({ data = {} }) => {
+    .then(({ data }) => {
       cardData.value = [
         {
           title: '热词讨论总数',
           tips: '预设的热词讨论累计总数',
-          value: data.discussTotalNumber || 0,
+          value: data?.discussTotalNumber || 0,
         },
         // {
         //   title: '昨日热词讨论数',
@@ -44,55 +63,30 @@ let cardData = ref([])
       loading.value = false
     })
 })()
-let hotWordTop5 = ref([])
-function dealDataConversionTop(data, series, xData) {
-  series.length = 0
-  hotWordTop5.value = []
-  if (data?.length) {
-    let _data = []
-    data.forEach((element) => {
-      hotWordTop5.value.push(element.hotWord)
-      _data.push(element.hotWordDiscussNumber)
-    })
-    series.push(_data)
+const hotWordTop5 = ref<string[]>([])
+const hotWordCategoryTop5 = ref<string[]>([])
+
+function isTopWord(entry: unknown): entry is api.TopWord {
+  return !!entry && typeof entry === 'object' && 'hotWord' in entry && typeof entry.hotWord === 'string' &&
+    'hotWordDiscussNumber' in entry && typeof entry.hotWordDiscussNumber === 'number'
+}
+
+function topWordSeries(labels: typeof hotWordTop5) {
+  return (data: unknown, series: unknown) => {
+    if (!Array.isArray(series)) throw new TypeError('热词图表缺少数据序列')
+    series.length = 0
+    labels.value = []
+    if (data == null) return
+    if (!Array.isArray(data) || !data.every(isTopWord)) throw new TypeError('热词统计数据格式错误')
+    labels.value = data.map(row => row.hotWord)
+    if (data.length) series.push(data.map(row => row.hotWordDiscussNumber))
   }
 }
 
-const categoryList = ref([])
-function getCategoryList() {
-  apiCategory.getList().then(({ data }) => {
-    categoryList.value = data
-  })
-}
-getCategoryList()
-
-let hotWordCategoryTop5 = ref([])
-function dealDataWordCategoryTop5(data, series, xData) {
-  series.length = 0
-  hotWordCategoryTop5.value = []
-  if (data?.length) {
-    let _data = []
-    data.forEach((element) => {
-      hotWordCategoryTop5.value.push(element.hotWord)
-      _data.push(element.hotWordDiscussNumber)
-    })
-    series.push(_data)
-  }
-}
-
-// 数据趋势 数据处理
-function dealDataTrend(data, series, xData) {
-  xData.length = 0
-  series.length = 0
-  let _data = [[]]
-  xData.push(...data.xdata)
-  series.push(...data.series)
-  // data.series?.forEach((element) => {
-  //   xData.push(element.xdata)
-  //   _data[0].push(element.addGroupTotalNumber)
-  // })
-  // series.push(..._data)
-}
+const dealDataConversionTop = topWordSeries(hotWordTop5)
+const dealDataWordCategoryTop5 = topWordSeries(hotWordCategoryTop5)
+const categoryList = ref<apiCategory.Category[]>([])
+apiCategory.getList().then(({ data }) => { categoryList.value = data })
 
 // 使用 reactive 创建响应式对象
 const state = reactive({
@@ -108,27 +102,16 @@ const openAIDialog = () => {
   state.dialogAiVisible = true // 显示对话框
 }
 
-// 方法：提交 AI 对话（假设你需要这个方法）
-const synchRef = ref()
-const submitAiVisible = () => {
+const synchRef = shallowRef<InstanceType<typeof synch>>()
+async function submitAiVisible() {
+  if (!synchRef.value) return
   state.loading = true
-  synchRef.value
-    .submit()
-    .then(() => {
-      state.dialogAiVisible = false
-    })
-    .catch((e) => console.error(e))
-    .finally(() => (state.loading = false))
-  // state.loading = true
-  // 这里调用你的 API 提交逻辑，例如 api.submitAI(state.form)
-  // 处理完成后重置 loading 和关闭对话框
-  // api.submitAI(state.form).then(response => {
-  //   state.dialogAiVisible = false
-  //   state.loading = false
-  // }).catch(error => {
-  //   console.error(error)
-  //   state.loading = false
-  // })
+  try {
+    await synchRef.value.submit()
+    state.dialogAiVisible = false
+  } finally {
+    state.loading = false
+  }
 }
 </script>
 
@@ -188,7 +171,7 @@ const submitAiVisible = () => {
         :dealDataFun="dealDataWordCategoryTop5">
         <template #queryMiddle="{ query }">
           <el-form-item label="热词分类" prop="categoryId">
-            <el-select v-model="query.categoryId" :popper-append-to-body="false" @change="$refs.rctRef.getList()">
+            <el-select v-model="query.categoryId" :popper-append-to-body="false" @change="rctRef?.getList()">
               <el-option v-for="(item, key) in categoryList" :key="key" :label="item.name" :value="item.id" />
             </el-select>
           </el-form-item>
@@ -203,27 +186,17 @@ const submitAiVisible = () => {
       isTimeQuery
       :request="api.findAll"
       :params="query"
-      @reset=";(query._name = ''), (query.hotWordId = '')">
+      @reset="resetWords">
       <template #queryMiddle="{}">
         <el-form-item label="选择热词" prop="categoryId">
           <el-input
             v-model="query._name"
             placeholder="请选择热词"
-            @click="$refs.selectHotWordRef.dialogRef.visible = true" />
+            @click="selectHotWordRef?.dialogRef?.open()" />
 
           <SelectHotWord
             ref="selectHotWordRef"
-            @confirm="
-              ({ visible, loading, selected }) => (
-                (query._name = selected?.map((e) => e.hotWord)?.join(',')),
-                (query.hotWordIds = selected?.map((e) => e.id)?.join(',')),
-                (visible.value = false),
-                (loading.value = false),
-                $nextTick(() => {
-                  $refs.rctRef2.getList(1)
-                })
-              )
-            "></SelectHotWord>
+            @confirm="selectWords"></SelectHotWord>
         </el-form-item>
       </template>
 

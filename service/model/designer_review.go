@@ -3,8 +3,11 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 type DesignerReview struct {
@@ -22,6 +25,7 @@ type DesignerReview struct {
 }
 
 type DesignerReviewModel struct {
+	squareStatements
 	DB *sql.DB
 }
 
@@ -71,15 +75,38 @@ func (m *DesignerReviewModel) ListByDesignerUserIDContext(ctx context.Context, d
 		return []*DesignerReview{}, total, nil
 	}
 
-	rows, err := m.DB.QueryContext(ctx, `
+	items, err := m.reviewRows(ctx, designerUserID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+// ReviewHighlights needs the first cards and sentiment counts, never the
+// pagination total. Keep the card and summary results independent on errors.
+func (m *DesignerReviewModel) ReviewHighlights(designerUserID int64, limit int) ([]*DesignerReview, int64, int64, error) {
+	items, listErr := m.reviewRows(context.Background(), designerUserID, limit, 0)
+	positive, negative, countErr := m.SummaryByDesignerUserID(designerUserID)
+	return items, positive, negative, errors.Join(listErr, countErr)
+}
+
+func (m *DesignerReviewModel) reviewRows(ctx context.Context, designerUserID int64, limit, offset int) ([]*DesignerReview, error) {
+	const query = `
 		SELECT id, order_id, order_no, designer_user_id, reviewer_user_id, reviewer_name, reviewer_avatar, rating, content, sentiment, created_at
 		FROM designer_reviews
 		WHERE designer_user_id = ?
 		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?
-	`, designerUserID, limit, offset)
+	`
+	var rows *sql.Rows
+	var err error
+	if _, native := m.DB.Driver().(*mysql.MySQLDriver); native {
+		rows, err = m.squareRows(ctx, m.DB, query, designerUserID, limit, offset)
+	} else {
+		rows, err = m.DB.QueryContext(ctx, query, designerUserID, limit, offset)
+	}
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -99,14 +126,14 @@ func (m *DesignerReviewModel) ListByDesignerUserIDContext(ctx context.Context, d
 			&item.Sentiment,
 			&item.CreatedAt,
 		); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		list = append(list, item)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	return list, total, nil
+	return list, nil
 }
 
 // GetDesignerReviewOrders reads only the order fields used by the owner's review cards.
@@ -146,15 +173,20 @@ func (m *UserOrderModel) GetDesignerReviewOrders(ctx context.Context, designerUs
 }
 
 func (m *DesignerReviewModel) SummaryByDesignerUserID(designerUserID int64) (int64, int64, error) {
-	positiveCount := int64(0)
-	negativeCount := int64(0)
-	if err := m.DB.QueryRow(`SELECT COUNT(*) FROM designer_reviews WHERE designer_user_id = ? AND sentiment = 'positive'`, designerUserID).Scan(&positiveCount); err != nil {
+	var positive, negative int64
+	const query = `SELECT COUNT(CASE WHEN sentiment = 'positive' THEN 1 END),
+		COUNT(CASE WHEN sentiment = 'negative' THEN 1 END)
+		FROM designer_reviews WHERE designer_user_id = ?`
+	if _, native := m.DB.Driver().(*mysql.MySQLDriver); !native {
+		err := m.DB.QueryRow(query, designerUserID).Scan(&positive, &negative)
+		return positive, negative, err
+	}
+	stmt, err := m.squareStmt(context.Background(), m.DB, query)
+	if err != nil {
 		return 0, 0, err
 	}
-	if err := m.DB.QueryRow(`SELECT COUNT(*) FROM designer_reviews WHERE designer_user_id = ? AND sentiment = 'negative'`, designerUserID).Scan(&negativeCount); err != nil {
-		return 0, 0, err
-	}
-	return positiveCount, negativeCount, nil
+	err = stmt.QueryRow(designerUserID).Scan(&positive, &negative)
+	return positive, negative, err
 }
 
 func (m *DesignerReviewModel) GetByOrderID(orderID int64) (*DesignerReview, error) {

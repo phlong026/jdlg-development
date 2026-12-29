@@ -3,7 +3,8 @@ package model
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -149,33 +150,26 @@ func NewAIAPIConfigModel(db *sql.DB, rdb *redis.Client) *AIAPIConfigModel {
 	}
 }
 
-// GetByTaskType 根据任务类型获取API配置（优先从Redis读取）
+var ErrAIProviderDisabled = errors.New("AI provider disabled")
+
+// GetByTaskType selects the authoritative provider for a billable request.
+// An old Redis snapshot cannot authorize a disabled or replaced account.
+// sql.ErrNoRows is reserved for deployments with no rows for this task type.
 func (m *AIAPIConfigModel) GetByTaskType(taskType string) (*AIAPIConfig, error) {
 	if strings.EqualFold(strings.TrimSpace(taskType), "ai_agent") {
 		return nil, ErrAgentProviderInvalid
 	}
-	// 先尝试从Redis读取
-	key := "ai_api_config:task_type:" + taskType
-	val, err := m.Redis.Get(m.ctx, key).Result()
-	if err == nil {
-		var config AIAPIConfig
-		if err := json.Unmarshal([]byte(val), &config); err == nil {
-			return &config, nil
-		}
-	}
-
-	// Redis中没有，从MySQL读取当前启用配置；老数据没有 is_active 时回退第一条。
+	ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+	defer cancel()
 	query := `SELECT id, task_type, provider_code, provider_name, protocol_type, is_active, api_endpoint, method, api_key, api_key_location, api_key_name, headers, body_template, prompt_path, enable_prompt_optimization, image_path, created_at, updated_at
 	          FROM ai_api_config WHERE task_type = ? ORDER BY is_active DESC, id ASC LIMIT 1`
-	config, err := scanAIAPIConfig(m.DB.QueryRow(query, taskType))
+	config, err := scanAIAPIConfig(m.DB.QueryRowContext(ctx, query, taskType))
 	if err != nil {
 		return nil, err
 	}
-
-	// 写入Redis缓存
-	data, _ := json.Marshal(config)
-	m.Redis.Set(m.ctx, key, data, time.Hour*24)
-
+	if !config.IsActive {
+		return nil, ErrAIProviderDisabled
+	}
 	return config, nil
 }
 
@@ -240,8 +234,8 @@ func (m *AIAPIConfigModel) Upsert(config *AIAPIConfig) error {
 		return err
 	}
 	defer tx.Rollback()
+	var existingTaskType string
 	if config.ID > 0 {
-		var existingTaskType string
 		if err := tx.QueryRow(`SELECT task_type FROM ai_api_config WHERE id = ? FOR UPDATE`, config.ID).Scan(&existingTaskType); err != nil {
 			return err
 		}
@@ -309,9 +303,17 @@ func (m *AIAPIConfigModel) Upsert(config *AIAPIConfig) error {
 		return err
 	}
 
-	// 清除Redis缓存
-	key := "ai_api_config:task_type:" + config.TaskType
-	m.Redis.Del(m.ctx, key)
+	// Older workers may still be draining during an upgrade. Invalidate
+	// both cache keys when an account moves to another task type.
+	if m.Redis != nil {
+		keys := []string{"ai_api_config:task_type:" + config.TaskType}
+		if existingTaskType != "" && existingTaskType != config.TaskType {
+			keys = append(keys, "ai_api_config:task_type:"+existingTaskType)
+		}
+		if err := m.Redis.Del(m.ctx, keys...).Err(); err != nil {
+			log.Printf("[AIAPIConfig] 旧版供应商缓存清理失败")
+		}
+	}
 
 	return nil
 }
@@ -373,7 +375,15 @@ CREATE TABLE IF NOT EXISTS ai_api_config (
 	addColumnIfNotExists("protocol_type", "protocol_type VARCHAR(32) NOT NULL DEFAULT 'sync' COMMENT '协议类型'")
 	addColumnIfNotExists("is_active", "is_active TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否当前启用'")
 
-	m.DB.Exec(`UPDATE ai_api_config SET provider_code = 'default', provider_name = '默认聊天接口', protocol_type = 'chat_sync', is_active = 1 WHERE task_type = 'ai_chat' AND provider_code = 'default'`)
+	// Migrate only missing legacy metadata. A restart must not reactivate a
+	// deliberately disabled account or overwrite the administrator's name.
+	if _, err := m.DB.Exec(`UPDATE ai_api_config
+ SET provider_name=COALESCE(NULLIF(provider_name,''),'默认聊天接口'),
+     protocol_type=IF(protocol_type IN ('','sync'),'chat_sync',protocol_type)
+ WHERE task_type='ai_chat' AND provider_code='default'
+ AND (provider_name IS NULL OR provider_name='' OR protocol_type IN ('','sync'))`); err != nil {
+		return fmt.Errorf("initialize chat provider metadata: %w", err)
+	}
 	dropTaskTypeUniqueIndexes(m.DB)
 	addUniqueIndexIfNotExists(m.DB, "uniq_ai_api_task_provider", "ALTER TABLE ai_api_config ADD UNIQUE KEY uniq_ai_api_task_provider (task_type, provider_code)")
 
@@ -479,13 +489,13 @@ func (m *AIAPIConfigModel) InitDefaultConfigs(toAPIsKey string) error {
 	for _, config := range defaultConfigs {
 		normalizeAIAPIConfig(&config)
 		// 检查是否已存在
-		var exists bool
+		var exists, configured bool
 		// 旧部署沿用原配置主键，不重复创建启用的生图入口。
-		queryExists := `SELECT EXISTS(SELECT 1 FROM ai_api_config WHERE task_type = ? AND provider_code = ?)`
+		queryExists := `SELECT COUNT(IF(provider_code=?,1,NULL))>0,COUNT(*)>0 FROM ai_api_config WHERE task_type=?`
 		if config.ProviderCode == "gpt-image-2-web" {
-			queryExists = `SELECT EXISTS(SELECT 1 FROM ai_api_config WHERE task_type = ? AND provider_code IN (?, 'default', 'laozhang', 'gpt-image-2-vip'))`
+			queryExists = `SELECT COUNT(IF(provider_code IN (?, 'default', 'laozhang', 'gpt-image-2-vip'),1,NULL))>0,COUNT(*)>0 FROM ai_api_config WHERE task_type=?`
 		}
-		if err := m.DB.QueryRow(queryExists, config.TaskType, config.ProviderCode).Scan(&exists); err != nil {
+		if err := m.DB.QueryRow(queryExists, config.ProviderCode, config.TaskType).Scan(&exists, &configured); err != nil {
 			return err
 		}
 		if exists {
@@ -493,7 +503,10 @@ func (m *AIAPIConfigModel) InitDefaultConfigs(toAPIsKey string) error {
 			continue
 		}
 
-		// 插入默认配置
+		// Existing rows, even if all disabled, override bootstrap defaults.
+		if configured {
+			config.IsActive = false
+		}
 		query := `INSERT INTO ai_api_config (task_type, provider_code, provider_name, protocol_type, is_active, api_endpoint, method, api_key, api_key_location, api_key_name, headers, body_template, enable_prompt_optimization, created_at, updated_at)
 		          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`
 		_, err := m.DB.Exec(query,

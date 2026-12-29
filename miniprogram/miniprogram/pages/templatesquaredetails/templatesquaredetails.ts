@@ -3,8 +3,8 @@ import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { contentModerationMessage } from '../../utils/content-moderation-message';
 import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
 import { resolveAssetPath, normalizeCosUrl } from '../../utils/asset';
-import { clearPageCache, getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
-import { contentShareFallbackImage, prepareShareCardImage, prepareTimelineShareImage } from '../../utils/shareImage';
+import { clearPageCache, getPageCache, setPageCache } from '../../utils/perf';
+import { contentShareFallbackImage, prefetchTemplateShareSource, prepareShareCardImage, prepareTimelineShareImage, ShareImageSource } from '../../utils/shareImage';
 import { fetchFavoriteStatus, toggleFavorite } from '../../utils/favoriteApi';
 
 import { budgetBadge, consultTemplate, isTemplateBudgetContext, openTemplateReference, templateGallery, templateImageURL, savedTemplateEstimate, templateSource } from '../../utils/templateBudget';
@@ -16,6 +16,24 @@ const PAGE_BACKGROUND_TOP = '#e6daca';
 const PAGE_BACKGROUND_BOTTOM = '#fff8ef';
 const TEMPLATE_DETAIL_CACHE_TTL = 3 * 60 * 1000;
 const DEFAULT_HERO_HEIGHT_PX = 351;
+const VIEWER_SOURCE_TTL = 30_000;
+const SWIPE_COVER_SETTLE_MS = 96;
+const HERO_HEAD_START_MS = 96;
+const VIEWER_COVER_RESUME_MS = 500;
+interface InitialCover {
+  url: string;
+  request: number;
+  ready: Promise<boolean>;
+  resolve: (start: boolean) => void;
+  timer: ReturnType<typeof setTimeout>;
+  previewing: boolean;
+  heroLoaded: boolean;
+}
+interface ViewerSource extends ShareImageSource {
+  path: string;
+  request: number;
+  expires: number;
+}
 // Bound the cover wait for callers that use the share callback directly.
 const FRIEND_SHARE_IMAGE_WAIT_MS = 800;
 
@@ -80,6 +98,9 @@ Page({
     templateName: '',
     templateDesc: '',
     mainImage: '', // 主要内容区域的主图
+    heroNeighborsReady: false,
+    heroPreviousIndex: -1,
+    heroNextIndex: -1,
     imageList: [] as string[], // 多图列表，用于滑动预览
     // UI相关数据
     userInfo: {
@@ -162,11 +183,21 @@ Page({
   enterpriseWechatAutoCheckTimer: null as any,
   favoriteRequestID: 0,
   explicitLikeRequestID: 0,
+  shareCoverTimer: null as ReturnType<typeof setTimeout> | null,
   recentViewsTemplateID: 0,
   recentViewsRequest: null as { templateId: number } | null,
   templateNoteOperation: null as object | null,
+  unlockOperation: null as { loading: boolean } | null,
   // Keep the anonymous projection separate from the viewer's unlocked originals.
-  publicBudgetDetail: null as Parameters<typeof templateGallery>[0] | null,
+  publicTemplate: null as (Parameters<typeof templateGallery>[0] & {
+    id: number;
+    is_free?: boolean; status?: string; publish_scope?: string;
+  }) | null,
+  viewerSource: null as ViewerSource | null,
+  initialCover: null as InitialCover | null,
+  viewerHidden: false,
+  viewerBlocked: false,
+  detailRequestID: 0,
   detailLoadedToken: '',
   detailNeedsRefreshOnShow: false,
   requestedShareImageRef: '',
@@ -176,7 +207,7 @@ Page({
    */
   onLoad(options: any) {
     const token = wx.getStorageSync('token') || '';
-    this.publicBudgetDetail = null;
+    this.publicTemplate = null;
     this.requestedShareImageRef = String(options.image_ref || '').trim().slice(0, 64);
     this.setData({
       token,
@@ -189,6 +220,7 @@ Page({
       templateName: '',
       mainImage: '',
       imageList: [],
+      heroNeighborsReady: false,
       currentImageIndex: 0,
       shareImageUrl: '',
       shareImageSourceUrl: '',
@@ -211,13 +243,26 @@ Page({
    * 生命周期函数--监听页面显示
    */
   onShow() {
+    const returning = this.viewerHidden;
+    this.viewerHidden = false;
     this.syncWindowBackground();
     const token = wx.getStorageSync('token') || '';
     const tokenChanged = token !== this.detailLoadedToken;
     if (token !== this.data.token) {
+      this.finishInitialCover(false);
+      this.viewerSource = null;
       this.favoriteRequestID += 1;
       this.explicitLikeRequestID += 1;
-      this.setData({ token, isLiked: false, favoriteLoading: false, savingTemplateNote: false, explicitLiked: null, explicitLikeSaving: false });
+      this.stopUnlock();
+      this.detailRequestID += 1;
+      this.cancelShareCoverTimer();
+      this.setData({
+        token, unlocked: false, isLiked: false, favoriteLoading: false, savingTemplateNote: false,
+        explicitLiked: null, explicitLikeSaving: false, loading: false, template: null, contentReady: false,
+        canDownloadImages: false, userPhoneVerified: false, userRechargeMember: false, enterpriseWechatVerified: false,
+        mainImage: '', imageList: [], currentImageIndex: 0, heroNeighborsReady: false, pendingDownloadImageIndex: -1,
+        showEnterpriseWechatModal: false, accountEnhancementState: 'idle', accountEnhancementError: '',
+      });
     }
     if (this.data.showEnterpriseWechatModal && Number(this.data.pendingDownloadImageIndex) >= 0) {
       this.startEnterpriseWechatAutoCheck();
@@ -225,6 +270,8 @@ Page({
     if (this.data.templateId > 0 && (this.detailNeedsRefreshOnShow || tokenChanged || !this.data.template)) {
       this.detailNeedsRefreshOnShow = false;
       void this.loadTemplateDetail(!!this.data.template);
+    } else if (returning) {
+      this.finishInitialCover(true);
     }
   },
 
@@ -232,12 +279,24 @@ Page({
    * 生命周期函数--监听页面隐藏
    */
   onHide() {
+    this.viewerHidden = true;
+    if (this.initialCover) clearTimeout(this.initialCover.timer);
+    this.viewerSource = null;
+    if (this.unlockOperation?.loading) this.detailNeedsRefreshOnShow = true;
+    this.stopUnlock();
+    this.cancelShareCoverTimer();
     this.templateNoteOperation = null;
     if (this.data.savingTemplateNote) this.setData({ savingTemplateNote: false });
     this.stopEnterpriseWechatAutoCheck();
   },
 
   onUnload() {
+    this.viewerHidden = true;
+    this.finishInitialCover(false);
+    this.viewerSource = null;
+    this.detailRequestID += 1;
+    this.stopUnlock();
+    this.cancelShareCoverTimer();
     this.recentViewsRequest = null;
     this.explicitLikeRequestID += 1;
     this.favoriteRequestID += 1;
@@ -290,7 +349,9 @@ Page({
    */
   onPullDownRefresh() {
     if (this.data.templateId > 0) {
-      clearPageCache(buildPublicTemplateDetailCacheKey(this.data.templateId));
+      const key = buildPublicTemplateDetailCacheKey(this.data.templateId);
+      clearPageCache(key);
+      clearPageCache(key + ':pending');
       this.loadTemplateDetail().finally(() => wx.stopPullDownRefresh());
       return;
     }
@@ -342,13 +403,14 @@ Page({
     if (!shareSourceUrl || (this.data.shareImageSourceUrl === shareSourceUrl && this.data.shareImageUrl)) {
       return share;
     }
+    this.finishInitialCover(true);
     const promise = new Promise<typeof share>(resolve => {
       const timeout = setTimeout(() => resolve(share), FRIEND_SHARE_IMAGE_WAIT_MS);
       const finish = (imageUrl: string) => {
         clearTimeout(timeout);
         resolve(imageUrl ? { ...share, imageUrl } : share);
       };
-      this.preparePublicShareImage(shareSourceUrl).then(finish, () => finish(''));
+      this.preparePublicShareImage(shareSourceUrl, false, this.shareImageSource(shareSourceUrl)).then(finish, () => finish(''));
     });
     return { ...share, promise };
   },
@@ -1075,6 +1137,7 @@ Page({
   async loadTemplateAccountEnhancement(expectedToken: string): Promise<void> {
     const token = String(expectedToken || '').trim();
     if (!token || token !== String(wx.getStorageSync('token') || '').trim()) return;
+    const requestID = this.detailRequestID;
     const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}/detail`;
     const params = generateRequestParams(token, {}, apiPath, getCachedDeviceFingerprint() || '');
     const explicitLikeRequestID = this.explicitLikeRequestID;
@@ -1085,6 +1148,7 @@ Page({
         wx.request({
           url: `${API_BASE_URL}${apiPath}`,
           method: 'GET',
+          timeout: 15000,
           header: { ...paramsToHeaders(params), 'Content-Type': 'application/json' },
           data: {},
           success: (requestRes) => {
@@ -1106,10 +1170,15 @@ Page({
           },
         });
       });
-      if (token !== String(wx.getStorageSync('token') || '').trim() || token !== String(this.data.token || '').trim()) return;
+      if (requestID !== this.detailRequestID || token !== String(wx.getStorageSync('token') || '').trim() || token !== String(this.data.token || '').trim()) return;
 
-      const imageList = templateGallery(res);
+      if (Number(res.id) !== this.data.templateId) throw new Error('模板标识不匹配');
+      // 账号资料中的损坏响应仍需进入可重试状态，不能覆盖已加载的公开图。
+      const images = typeof res.images === 'string' ? JSON.parse(res.images || '[]') : res.images;
+      const imageList = templateGallery({ ...res, images });
       const mainImage = imageList[0] || this.data.mainImage || '';
+      const currentImageIndex = Math.max(0, imageList.indexOf(this.getCurrentShareSourceUrl()));
+      this.viewerBlocked = false;
 
       this.setData({
         template: res,
@@ -1122,6 +1191,8 @@ Page({
         unlocked: !!res.unlocked,
         mainImage,
         imageList,
+        currentImageIndex,
+        ...this.heroWindow(imageList, currentImageIndex),
         price: Number(res.price || 0),
         isFree: !!res.is_free,
         canDownloadImages: !!res.can_download_images,
@@ -1135,13 +1206,23 @@ Page({
         accountEnhancementError: '',
       });
       this.prepareHeroImageHeights(imageList, Number(res.image_width || 0), Number(res.image_height || 0));
-      void prefetchImages(imageList, 2);
       this.updatePrimaryActionState();
       void this.prepareCurrentShareImages();
     } catch (error: any) {
+      if (requestID !== this.detailRequestID || token !== String(wx.getStorageSync('token') || '').trim()) return;
       const statusCode = Number(error?.statusCode || 0);
       const responseCode = Number(error?.responseCode || 0);
+      if ([statusCode, responseCode].some(code => code === 403 || code === 404 || code === 410)) {
+        this.viewerBlocked = true;
+        this.viewerSource = null;
+        clearPageCache(buildPublicTemplateDetailCacheKey(this.data.templateId));
+      }
       if (statusCode === 401 || statusCode === 428 || responseCode === 401 || responseCode === 428) {
+        // Native preview opens the whole gallery, including off-screen account-only images.
+        if (this.data.imageList.some(url => !this.data.publicShareImages.includes(url))) {
+          this.viewerBlocked = true;
+          this.viewerSource = null;
+        }
         this.setData({ accountEnhancementState: 'idle', accountEnhancementError: '' });
         return;
       }
@@ -1191,6 +1272,10 @@ Page({
 
   async loadTemplateDetail(silent = false): Promise<void> {
     if (this.data.loading && !silent) return;
+    const requestID = ++this.detailRequestID;
+    this.finishInitialCover(false);
+    this.cancelShareCoverTimer();
+    this.viewerSource = null;
     if (!silent) {
       this.setData({ loading: true });
     }
@@ -1202,8 +1287,14 @@ Page({
     try {
       const cacheKey = buildPublicTemplateDetailCacheKey(this.data.templateId);
       const cached = getPageCache<any>(cacheKey);
-      const res = cached || await this.requestPublicTemplateDetail();
-      if (!cached) setPageCache(cacheKey, res, TEMPLATE_DETAIL_CACHE_TTL);
+      const pending = !cached && getPageCache<Promise<any>>(cacheKey + ':pending');
+      const prefetched = pending ? await pending : null;
+      if (requestID !== this.detailRequestID) return;
+      const res = cached || prefetched || await this.requestPublicTemplateDetail();
+      if (requestID !== this.detailRequestID) return;
+      if (Number(res?.id) !== this.data.templateId) throw new Error('获取模板详情失败');
+      if (!cached && !prefetched) setPageCache(cacheKey, res, TEMPLATE_DETAIL_CACHE_TTL);
+
 
       const imageList = templateGallery(res);
       const publicThumbnail = templateImageURL(res.thumbnail);
@@ -1246,9 +1337,10 @@ Page({
       const likeCount = this.favoriteRequestID === favoriteRequestID && !this.data.favoriteLoading
         ? Number(res.like_count || 0)
         : this.data.likeCount;
-      this.publicBudgetDetail = Number(res.id) === this.data.templateId ? res : null;
+      this.publicTemplate = Number(res.id) === this.data.templateId ? res : null;
+      this.viewerBlocked = false;
       this.setData({
-        budget: this.publicBudgetDetail?.budget_reference ? budgetBadge(res.budget_reference) : null,
+        budget: this.publicTemplate?.budget_reference ? budgetBadge(res.budget_reference) : null,
         template: { ...res, like_count: likeCount },
         contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
         publicShareImages: Array.from(new Set([...imageList.map(normalizeCosUrl), publicThumbnail].filter(Boolean))),
@@ -1260,6 +1352,7 @@ Page({
         mainImage: mainImage || '',
         imageList,
         currentImageIndex,
+        ...this.heroWindow(imageList, currentImageIndex),
         likeCount,
         commentCount: Number(res.comment_count || 0),
         shareCount: Number(res.share_count || 0),
@@ -1286,8 +1379,8 @@ Page({
       this.prepareHeroImageHeights(imageList, Number(res.image_width || 0), Number(res.image_height || 0));
       if (this.data.contentReady) this.loadTemplateRecentViews(Number(res.id));
       this.detailLoadedToken = String(token || '').trim();
-      void prefetchImages([mainImage, ...imageList], 2);
       void this.loadComments();
+      this.deferInitialCover();
       void this.prepareCurrentShareImages();
       if (Number(userInfo.userId) > 0) {
         void this.loadCreatorCertificationStatus(Number(userInfo.userId));
@@ -1296,7 +1389,8 @@ Page({
       void this.loadLikedState();
       if (token) void this.loadTemplateAccountEnhancement(token);
     } catch (error: any) {
-      this.publicBudgetDetail = null;
+      if (requestID !== this.detailRequestID) return;
+      this.publicTemplate = null;
       console.error('加载模板详情失败:', error);
       if (!silent) {
         wx.showToast({ title: error.message || '加载失败', icon: 'none' });
@@ -1395,18 +1489,79 @@ Page({
     });
   },
 
-  /**
-   * 预览当前图片（全屏查看）
-   */
-  onPreviewImage(e: any) {
-    const index = e.currentTarget.dataset.index || 0;
-    const urls = this.data.imageList || [];
-    if (!urls.length) return;
+  canReuseViewerSource(url: string) {
+    const detail = this.publicTemplate;
+    return !this.viewerHidden && !this.viewerBlocked && this.data.contentReady && this.data.isFree &&
+      detail?.is_free === true && detail.status === 'published' && detail.publish_scope === 'square' &&
+      Number(detail.id) === this.data.templateId && this.data.publicShareImages.includes(url) &&
+      this.data.imageList[this.data.currentImageIndex] === url &&
+      url.startsWith('https://static.jiadilingguang.com/') && !url.includes('?') && !url.includes('#') &&
+      !url.endsWith('_list_thumb.jpg') && !url.endsWith('_detail_preview.jpg') &&
+      this.data.token === (wx.getStorageSync('token') || '');
+  },
 
+  // Reuse only the original input to the two covers, never their cropped canvas output.
+  shareImageSource(url: string): ShareImageSource {
+    if (!this.canReuseViewerSource(url)) {
+      this.viewerSource = null;
+      return { url };
+    }
+    const previous = this.viewerSource;
+    if (previous?.url === url && previous.request === this.detailRequestID && previous.expires > Date.now()) {
+      return previous;
+    }
+    const source: ViewerSource = {
+      url, path: '', request: this.detailRequestID, expires: Date.now() + VIEWER_SOURCE_TTL,
+      onInvalid: () => { source.path = ''; },
+      onReady: (path) => {
+        if (source !== this.viewerSource || source.request !== this.detailRequestID ||
+            !this.canReuseViewerSource(url) || typeof path !== 'string') return;
+        if (!path.startsWith('wxfile://tmp') && !path.startsWith('http://tmp/')) return;
+        source.path = path;
+        source.expires = Date.now() + VIEWER_SOURCE_TTL;
+      },
+    };
+    this.viewerSource = source;
+    return source;
+  },
+
+  onPreviewImage(e: any) {
+    const { index = 0, src } = e.currentTarget.dataset;
+    const urls = this.data.imageList;
+    const current = urls[index];
+    if (!current || this.viewerHidden || this.viewerBlocked || (src && src !== current) ||
+        (this.data.token && this.data.token !== wx.getStorageSync('token'))) return;
+
+    const source = this.viewerSource;
+    if (!source?.path || source.url !== current || source.request !== this.detailRequestID ||
+        source.expires <= Date.now() || !this.canReuseViewerSource(current)) {
+      const cover = this.initialCover;
+      if (cover?.url === current) {
+        // The viewer always opens now. Only background work yields until return.
+        clearTimeout(cover.timer);
+        cover.previewing = true;
+        const resume = () => {
+          if (cover === this.initialCover && timer === cover.timer && !this.viewerHidden) this.finishInitialCover(true);
+        };
+        const timer = setTimeout(resume, VIEWER_COVER_RESUME_MS);
+        cover.timer = timer;
+        wx.previewImage({ current, urls, showmenu: false, fail: resume });
+      } else {
+        wx.previewImage({ current, urls, showmenu: false });
+      }
+      return;
+    }
+    const localUrls = urls.slice();
+    localUrls[index] = source.path;
     wx.previewImage({
-      current: urls[index] || urls[0],
-      urls,
-      showmenu: this.data.previewShowMenu,
+      current: source.path, urls: localUrls, showmenu: false,
+      fail: () => {
+        if (source !== this.viewerSource) return;
+        this.viewerSource = null;
+        if (!this.canReuseViewerSource(current) || source.request !== this.detailRequestID ||
+            urls.length !== this.data.imageList.length || urls.some((url, i) => url !== this.data.imageList[i])) return;
+        wx.previewImage({ current, urls, showmenu: false });
+      },
     });
   },
 
@@ -1431,14 +1586,6 @@ Page({
         heroDefaultHeight: DEFAULT_HERO_HEIGHT_PX,
       });
     }
-  },
-
-  refreshHeroHeightByIndex(index: number) {
-    void index;
-    const nextHeroHeight = Number(this.data.heroDefaultHeight || DEFAULT_HERO_HEIGHT_PX);
-    this.setData({
-      heroHeight: nextHeroHeight,
-    });
   },
 
   prepareHeroImageHeights(urls: string[], firstWidth?: number, firstHeight?: number) {
@@ -1551,78 +1698,89 @@ Page({
     */
   },
 
+  stopUnlock() {
+    if (this.unlockOperation?.loading) wx.hideLoading();
+    this.unlockOperation = null;
+  },
+
   async ensureTemplateUsable(): Promise<boolean> {
-    if (this.data.isFree || this.data.unlocked) {
-      return true;
-    }
+    const { templateId, price, isFree, unlocked } = this.data;
+    if (isFree) return true;
     const token = wx.getStorageSync('token');
-    if (!token) {
-      wx.showToast({
-        title: '请先登录后解锁模板',
-        icon: 'none',
-      });
+    if (!token || token !== this.data.token) {
+      wx.showToast({ title: '请先登录后解锁模板', icon: 'none' });
+      return false;
+    }
+    if (unlocked) return true;
+    if (this.unlockOperation) return false;
+    if (!Number.isSafeInteger(price) || price < 0) {
+      wx.showToast({ title: '模板价格异常，请刷新', icon: 'none' });
       return false;
     }
 
-    const confirmed = await new Promise<boolean>((resolve) => {
-      wx.showModal({
-        title: '解锁模板',
-        content: `该模板需要 ${this.data.price || 0} 灵石，确认解锁后立即使用吗？`,
-        confirmText: '确认解锁',
-        success: (res) => resolve(!!res.confirm),
-        fail: () => resolve(false),
-      });
-    });
-    if (!confirmed) {
-      return false;
-    }
-
+    const operation = { loading: false };
+    this.unlockOperation = operation;
+    const current = () => this.unlockOperation === operation
+      && token === wx.getStorageSync('token') && token === this.data.token
+      && templateId === this.data.templateId;
     try {
+      const confirmed = await new Promise<boolean>((resolve) => {
+        wx.showModal({
+          title: '解锁模板',
+          content: `该模板需要 ${price} 灵石，确认解锁后立即使用吗？`,
+          confirmText: '确认解锁',
+          success: (res) => resolve(!!res.confirm),
+          fail: () => resolve(false),
+        });
+      });
+      if (!confirmed || !current()) return false;
+      if (price !== this.data.price || this.data.isFree || this.data.unlocked) {
+        wx.showToast({ title: '模板信息已更新，请重新确认', icon: 'none' });
+        return false;
+      }
+
+      operation.loading = true;
       wx.showLoading({ title: '解锁中...' });
-      const deviceID = getCachedDeviceFingerprint() || '';
-      const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}/unlock`;
-      const requestBody = {};
-      const params = generateRequestParams(token, requestBody, apiPath, deviceID);
-      const headers = {
-        ...paramsToHeaders(params),
-        'Content-Type': 'application/json',
-      };
-      await new Promise<any>((resolve, reject) => {
+      const apiPath = `/api/v1/miniprogram/templates/${templateId}/unlock`;
+      const requestBody = { expected_price: price };
+      const params = generateRequestParams(token, requestBody, apiPath, getCachedDeviceFingerprint() || '');
+      const result = await new Promise<WechatMiniprogram.RequestSuccessCallbackResult>((resolve, reject) => {
         wx.request({
           url: `${API_BASE_URL}${apiPath}`,
           method: 'POST',
-          header: headers,
+          timeout: 15000,
+          header: { ...paramsToHeaders(params), 'Content-Type': 'application/json' },
           data: requestBody,
-          success: (res) => {
-            if (res.statusCode === 200 && res.data) {
-              const responseData = res.data as any;
-              if (responseData.code === 0) {
-                resolve(responseData.data || {});
-                return;
-              }
-              reject(new Error(responseData.msg || '解锁失败'));
-              return;
-            }
-            reject(new Error(`请求失败: ${res.statusCode}`));
-          },
+          success: resolve,
           fail: reject,
         });
       });
+      if (!current()) return false;
       wx.hideLoading();
+      operation.loading = false;
+      const body = result.data as any;
+      if (result.statusCode === 409 && body?.data?.reason === 'price_changed') {
+        clearPageCache(buildPublicTemplateDetailCacheKey(templateId));
+        await this.loadTemplateDetail(true);
+        if (current()) wx.showToast({ title: '价格已变更，请重新确认', icon: 'none' });
+        return false;
+      }
+      if (result.statusCode !== 200 || body?.code !== 0 || body?.data?.unlocked !== true) {
+        throw new Error(body?.msg || '解锁失败');
+      }
       this.setData({ unlocked: true });
       this.updatePrimaryActionState();
-      wx.showToast({
-        title: '解锁成功',
-        icon: 'success',
-      });
+      wx.showToast({ title: '解锁成功', icon: 'success' });
       return true;
     } catch (error: any) {
-      wx.hideLoading();
-      wx.showToast({
-        title: error?.message || '解锁失败',
-        icon: 'none',
-      });
+      if (current()) {
+        if (operation.loading) wx.hideLoading();
+        operation.loading = false;
+        wx.showToast({ title: error?.message || '解锁失败，请重试', icon: 'none' });
+      }
       return false;
+    } finally {
+      if (this.unlockOperation === operation) this.stopUnlock();
     }
   },
 
@@ -1658,15 +1816,91 @@ Page({
     }
   },
 
+  // Give a cold hero priority over the optional canvas read. A missing bindload
+  // must not keep the share promise pending, even if the viewer never hides us.
+  deferInitialCover() {
+    const url = this.getCurrentShareSourceUrl();
+    if (this.data.heroNeighborsReady || typeof wx.createOffscreenCanvas !== 'function' || !this.canReuseViewerSource(url)) return;
+    let resolve!: (start: boolean) => void;
+    const ready = new Promise<boolean>(resume => { resolve = resume; });
+    this.initialCover = {
+      url, request: this.detailRequestID, ready, resolve, previewing: false, heroLoaded: false,
+      timer: setTimeout(() => this.finishInitialCover(true), HERO_HEAD_START_MS),
+    };
+  },
+
+  finishInitialCover(start: boolean) {
+    const cover = this.initialCover;
+    if (!cover) return;
+    this.initialCover = null;
+    clearTimeout(cover.timer);
+    const current = start && cover.request === this.detailRequestID && this.canReuseViewerSource(cover.url);
+    if (current && cover.heroLoaded) this.enableHeroNeighbors();
+    cover.resolve(current);
+  },
+
+  cancelShareCoverTimer() {
+    if (this.shareCoverTimer !== null) clearTimeout(this.shareCoverTimer);
+    this.shareCoverTimer = null;
+  },
+
+  heroWindow(images: string[], index: number) {
+    const ready = this.data.heroNeighborsReady && !!images[index] && images[index] === this.getCurrentShareSourceUrl();
+    return {
+      heroNeighborsReady: ready,
+      heroPreviousIndex: -1,
+      heroNextIndex: ready && images.length > 1 ? (index + 1) % images.length : -1,
+    };
+  },
+
+  onHeroImageLoad(e: any) {
+    const { index, src } = e.currentTarget.dataset;
+    if (this.data.heroNeighborsReady || Number(index) !== this.data.currentImageIndex ||
+        src !== this.data.imageList[this.data.currentImageIndex]) return;
+    const cover = this.initialCover;
+    if (cover?.url === src) {
+      cover.heroLoaded = true;
+      if (!cover.previewing && !this.viewerHidden) this.finishInitialCover(true);
+      return;
+    }
+    this.enableHeroNeighbors();
+  },
+
+  enableHeroNeighbors() {
+    const count = this.data.imageList.length;
+    this.setData({
+      heroNeighborsReady: true,
+      heroNextIndex: count > 1 ? (this.data.currentImageIndex + 1) % count : -1,
+    });
+  },
+
   onSwiperChange(e: any) {
-    const current = e.detail?.current ?? 0;
-    this.setData({ currentImageIndex: current });
-    this.refreshHeroHeightByIndex(current);
-    void this.prepareCurrentShareImages();
+    const current = Number(e.detail?.current);
+    const count = this.data.imageList.length;
+    const previous = this.data.currentImageIndex;
+    if (!Number.isInteger(current) || current < 0 || current >= count || current === previous) return;
+    const step = current === (previous - 1 + count) % count ? -1 : 1;
+    this.setData({
+      currentImageIndex: current,
+      heroPreviousIndex: previous,
+      heroNextIndex: (current + step + count) % count,
+    });
+    this.finishInitialCover(false);
+    // During a burst, start at most one early read. Only the final slide needs covers.
+    const firstSwipe = this.shareCoverTimer === null;
+    this.cancelShareCoverTimer();
+    if (firstSwipe) {
+      const source = this.shareImageSource(this.data.imageList[current]);
+      if (this.viewerSource) prefetchTemplateShareSource(source);
+    }
+    this.shareCoverTimer = setTimeout(() => {
+      this.shareCoverTimer = null;
+      if (!this.viewerHidden && !this.viewerBlocked) void this.prepareCurrentShareImages();
+    }, SWIPE_COVER_SETTLE_MS);
   },
 
   selectedPublicSource() {
-    const detail = this.publicBudgetDetail;
+    const detail = this.publicTemplate;
     if (!detail || Number(detail.id) !== this.data.templateId) return null;
     const index = templateGallery(detail).indexOf(templateImageURL(this.getCurrentShareSourceUrl()));
     return index >= 0 ? templateSource(detail, index) : null;
@@ -1685,14 +1919,17 @@ Page({
       consultTemplate(source, isTemplateBudgetContext(source) ? savedTemplateEstimate(source) : undefined);
       return;
     }
-    const cover = this.publicBudgetDetail && templateSource(this.publicBudgetDetail, 0);
+    const detail = this.publicTemplate;
+    const cover = detail && Number(detail.id) === this.data.templateId && templateSource(detail, 0);
     if (!cover) {
       wx.showToast({ title: '暂无可咨询的公开图片', icon: 'none' });
       return;
     }
     wx.showModal({
       title: '使用公开封面咨询？', content: '当前图片仅对你可见，可改用该模板的公开封面。',
-      confirmText: '用封面', success: result => { if (result.confirm) consultTemplate(cover); },
+      confirmText: '用封面', success: result => {
+        if (result.confirm && detail === this.publicTemplate && cover.templateId === this.data.templateId) consultTemplate(cover);
+      },
     });
   },
 
@@ -1737,10 +1974,10 @@ Page({
       : sourceUrl;
   },
 
-  async preparePublicShareImage(sourceUrl: string, timeline = false): Promise<string> {
+  async preparePublicShareImage(sourceUrl: string, timeline = false, source?: ShareImageSource): Promise<string> {
     const prepare = timeline ? prepareTimelineShareImage : prepareShareCardImage;
     try {
-      return await prepare(sourceUrl, timeline ? 'contain-soft' : 'cover');
+      return await prepare(sourceUrl, timeline ? 'contain-soft' : 'cover', source);
     } catch (error) {
       console.warn('[template] 分享封面生成失败', error instanceof Error ? error.name : typeof error);
       return '';
@@ -1753,23 +1990,27 @@ Page({
     const timelineShareReady = Boolean(shareSourceUrl);
     if (this.data.timelineShareReady !== timelineShareReady) this.setData({ timelineShareReady });
     if (!shareSourceUrl) return;
+    const cover = this.initialCover;
+    if (cover && cover.url !== shareSourceUrl) this.finishInitialCover(false);
+    else if (cover && (!await cover.ready || cover.request !== this.detailRequestID || !this.canReuseViewerSource(shareSourceUrl))) return;
+    const source = this.shareImageSource(shareSourceUrl);
     await Promise.all([
-      this.prepareCurrentShareImage(shareSourceUrl),
-      this.prepareCurrentTimelineShareImage(shareSourceUrl),
+      this.prepareCurrentShareImage(shareSourceUrl, source),
+      this.prepareCurrentTimelineShareImage(shareSourceUrl, source),
     ]);
   },
 
-  async prepareCurrentShareImage(shareSourceUrl: string) {
+  async prepareCurrentShareImage(shareSourceUrl: string, source: ShareImageSource) {
     this.setData({ shareImageUrl: '', shareImageSourceUrl: shareSourceUrl });
-    const shareImageUrl = await this.preparePublicShareImage(shareSourceUrl);
+    const shareImageUrl = await this.preparePublicShareImage(shareSourceUrl, false, source);
     if (shareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
       this.setData({ shareImageUrl, shareImageSourceUrl: shareSourceUrl });
     }
   },
 
-  async prepareCurrentTimelineShareImage(shareSourceUrl: string) {
+  async prepareCurrentTimelineShareImage(shareSourceUrl: string, source: ShareImageSource) {
     this.setData({ timelineShareImageUrl: '', timelineShareImageSourceUrl: shareSourceUrl });
-    const timelineShareImageUrl = await this.preparePublicShareImage(shareSourceUrl, true);
+    const timelineShareImageUrl = await this.preparePublicShareImage(shareSourceUrl, true, source);
     if (timelineShareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
       this.setData({ timelineShareImageUrl, timelineShareImageSourceUrl: shareSourceUrl });
     }

@@ -240,8 +240,29 @@ func storeContentMedia(ctx context.Context, svc *tracking.Service, id string, da
 	return nil
 }
 
+// An admission is valid only for the authorized request and asset that were
+// counted. It lets an attempted preview fall back to the same original once.
+type contentMediaReadAdmission struct {
+	request *http.Request
+	assetID string
+}
+
+func claimContentMediaRead(c *gin.Context, assetID string) *contentMediaReadAdmission {
+	trusted := trackingTrustedProxyPrefixes(os.Getenv("TRACKING_TRUSTED_PROXY_CIDRS"))
+	if !contentMediaReadLimiter.allow(trackingRateKey(c.Request.RemoteAddr, c.GetHeader("X-Forwarded-For"), trusted)) {
+		c.Header("Retry-After", "1")
+		c.Status(http.StatusTooManyRequests)
+		return nil
+	}
+	return &contentMediaReadAdmission{request: c.Request, assetID: assetID}
+}
+
 // Call only after the caller verified the current content/share/owner grant.
 func serveContentMediaBytes(c *gin.Context, svc *tracking.Service, asset tracking.Asset) {
+	serveContentMediaBytesAfterAdmission(c, svc, asset, nil)
+}
+
+func serveContentMediaBytesAfterAdmission(c *gin.Context, svc *tracking.Service, asset tracking.Asset, admission *contentMediaReadAdmission) {
 	if !validStoredMediaID(asset.ID) {
 		c.Status(http.StatusNotFound)
 		return
@@ -293,10 +314,7 @@ func serveContentMediaBytes(c *gin.Context, svc *tracking.Service, asset trackin
 		c.Status(http.StatusServiceUnavailable)
 		return
 	}
-	trusted := trackingTrustedProxyPrefixes(os.Getenv("TRACKING_TRUSTED_PROXY_CIDRS"))
-	if !contentMediaReadLimiter.allow(trackingRateKey(c.Request.RemoteAddr, c.GetHeader("X-Forwarded-For"), trusted)) {
-		c.Header("Retry-After", "1")
-		c.Status(http.StatusTooManyRequests)
+	if (admission == nil || admission.request != c.Request || admission.assetID != asset.ID) && claimContentMediaRead(c, asset.ID) == nil {
 		return
 	}
 	select {

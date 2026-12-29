@@ -15,7 +15,20 @@ function fixture() {
 }
 
 test('actual app, runtime policies and Go inventory agree for every reviewed route', () => {
-  assert.deepEqual(checkRepository(), { total: 89, public: 25, excluded: 64 });
+  assert.deepEqual(checkRepository(), { total: 90, public: 25, excluded: 65 });
+});
+
+test('all registered Agent tasks and book pages stay outside customer analytics', () => {
+  const { app, policies, backendRoutes } = fixture();
+  const paths = app.subPackages.filter(p => ['pages/agentdetail', 'pages/agenthistory'].includes(p.root))
+    .flatMap(p => p.pages.map(name => p.root + '/' + name));
+  assert.ok(paths.includes('pages/agentdetail/page-book'));
+  for (const route of paths) {
+    assert.equal(policies[route]?.collect, false, route);
+    assert.equal(policies[route].exclusionReason, 'private-conversation', route);
+    assert.equal(backendRoutes[route]?.Public, false, route);
+    assert.equal(backendRoutes[route].Type, 'excluded', route);
+  }
 });
 
 const mutations = [

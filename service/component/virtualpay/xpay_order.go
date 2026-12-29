@@ -88,6 +88,28 @@ func QueryOrder(ctx context.Context, accessToken string, req QueryOrderRequest) 
 	if err != nil {
 		return nil, err
 	}
+	return parseQueryOrder(raw)
+}
+
+// QueryCertificationRefundOrder is a read-only exception for authenticated
+// refunds of existing certification orders after new sales are switched off.
+// The URI cannot be supplied by callers. All purchase/write APIs stay gated.
+func QueryCertificationRefundOrder(ctx context.Context, accessToken string, req QueryOrderRequest) (*QueryOrderResponse, error) {
+	if accessToken == "" || req.OpenID == "" || req.OutTradeNo == "" {
+		return nil, fmt.Errorf("virtualpay: missing original payment identity")
+	}
+	key, err := Get().AppKeyForEnv(req.Env)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := postWithAppKey(ctx, accessToken, "/xpay/query_order", req, "", key)
+	if err != nil {
+		return nil, err
+	}
+	return parseQueryOrder(raw)
+}
+
+func parseQueryOrder(raw json.RawMessage) (*QueryOrderResponse, error) {
 	var wire struct {
 		QueryOrderResponse
 		Order *struct {
@@ -207,6 +229,6 @@ type NotifyProvideGoodsRequest struct {
 //   - 仅道具模式（pay_mode=short_series_goods）调用，代币模式不需要
 //   - 上报失败不阻塞本地发货；由补偿任务异步重试
 func NotifyProvideGoods(ctx context.Context, accessToken string, req NotifyProvideGoodsRequest) error {
-	_, err := Post(ctx, accessToken, "/xpay/notify_provide_goods", req, "")
+	_, err := postForEnv(ctx, accessToken, "/xpay/notify_provide_goods", req, req.Env)
 	return err
 }

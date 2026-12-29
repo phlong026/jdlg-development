@@ -1,6 +1,7 @@
 {
   "navigationBarTitleText": "内容阅读",
   "navigationStyle": "custom",
+  "onReachBottomDistance": 400,
   "enableShareAppMessage": true,
   "enableShareTimeline": true,
   "usingComponents": {

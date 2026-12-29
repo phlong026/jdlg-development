@@ -263,3 +263,38 @@ func TestAdminRefundMismatchedReceiptDoesNotChangeReservedFunds(t *testing.T) {
 		})
 	}
 }
+
+func TestAdminRefundBlocksReviewOrChangedOrderDuringRetry(t *testing.T) {
+	for _, tc := range []struct{ name, change string }{
+		{"manual review", "settlement_version=4"},
+		{"changed environment", "xpay_env=0"},
+		{"changed wallet amount", "amount=119"},
+		{"changed payment amount", "amount_fen=1501"},
+		{"changed payer", "openid='different-payer'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps, order, _ := adminRefundFixture(t)
+			calls := 0
+			deps.SubmitVirtualPayRefund = func(context.Context, string, virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+				calls++
+				return nil, &virtualpay.APIError{Code: 268490014, Message: "processing"}
+			}
+			original := callRefundData(t, deps, order.ID, http.MethodPost, "refund", `{"expected_refund_fee_fen":1350}`)
+			refundID := original["out_refund_no"].(string)
+			deps.GetAccessToken = func(string, string) (string, error) {
+				if _, err := deps.UserOrderModel.DB.Exec("UPDATE user_orders SET "+tc.change+" WHERE id=?", order.ID); err != nil {
+					t.Fatal(err)
+				}
+				return "fixture-token", nil
+			}
+			if _, err := refundVirtualPayRechargeOrder(t.Context(), adminRefundEnabledConfig(), deps, order.ID, adminRefundInput{RetryOriginal: true, ExpectedRefundID: refundID}); !isVirtualPayRefundBadRequest(err) {
+				t.Fatalf("retry ignored changed order: %v", err)
+			}
+			attempt, err := deps.UserOrderModel.GetVirtualPayRefundAttempt(t.Context(), order.ID)
+			if err != nil || attempt.RefundID != refundID || attempt.Status != model.VirtualPayRefundStatusRetryable || calls != 1 {
+				t.Fatalf("changed original resubmitted: calls=%d attempt=%+v err=%v", calls, attempt, err)
+			}
+			requireRefundWallet(t, deps, order.UserID, 100)
+		})
+	}
+}

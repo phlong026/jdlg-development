@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -125,6 +126,31 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 	registerContentWordExportHandler(g, svc, scope)
 	registerContentDocumentPreviewHandlers(g, svc, scope)
 	g.GET("/contents/:id/preview-cover", func(c *gin.Context) { serveWorkbenchDraftCover(c, svc, scope(c)) })
+	// The optional first window and the regular list share the scope, filters,
+	// snapshot rules and card projection. No visitor grants are inferred here.
+	listContents := func(c *gin.Context) (tracking.List, error) {
+		filter, err := trackingFilter(c)
+		if err != nil {
+			return tracking.List{}, err
+		}
+		// 分类Tab/项目关联的服务端过滤（仿真稿⑦）：type 由前端映射（article/note/video/document）。
+		filter.TypeFilter = c.Query("type")
+		filter.WorkbenchCards = c.Query("cards") == "1"
+		filter.WorkbenchPages, _ = strconv.Atoi(c.Query("window_pages"))
+		filter.ProjectID = c.Query("project_id")
+		filter.UnassignedOnly = c.Query("unassigned_only") == "true"
+		filter.TagID = c.Query("tag_id")
+		if (filter.Sort == "collection" || filter.UnassignedOnly || filter.TagID != "") && !workbenchEnabled() {
+			return tracking.List{}, &tracking.Error{Status: 403, Message: "手机内容制作暂未开通"}
+		}
+		out, err := svc.WorkbenchContents(c.Request.Context(), scope(c), filter)
+		if err == nil && filter.WorkbenchCards {
+			out, err = workbenchListCards(out)
+		} else if err == nil {
+			out, err = presentContentList(c.Request.Context(), out, profiles)
+		}
+		return out, err
+	}
 	g.GET("/context", func(c *gin.Context) {
 		media := contentMediaConfigured(svc)
 		currentScope := scope(c)
@@ -138,7 +164,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		if quota != nil {
 			stones, monthGenerations = quota(GetTokenUserID(c))
 		}
-		trackingResponse(c, gin.H{
+		metadata := gin.H{
 			"presentation_formats": []string{"article", "gallery", "video"},
 			"enabled":              workbenchEnabled(), "can_manage": true, "owners": currentScope.Owners, "owner_choices": ownerChoices,
 			"publish_enabled":             svc.Config.ContentEnabled,
@@ -155,29 +181,35 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 			"content_reuse_enabled":       workbenchEnabled(),
 			"stones_balance":              stones,
 			"month_generations":           monthGenerations,
-		}, nil)
+		}
+		// Editing and import callers need only context. A stale owner selection
+		// must be cleared by the client before it asks for the renewed catalog.
+		owner := c.Query("owner")
+		if c.Query("cards") == "1" && c.Query("limit") == "20" && c.Query("cursor") == "" &&
+			workbenchEnabled() && currentScope.Manage && (owner == "" || currentScope.Allows(owner)) {
+			cards, err := listContents(c)
+			if err == nil {
+				metadata["first_cards"] = cards
+			} else {
+				// A valid context is still useful when only the list failed. Auth
+				// failures must keep the normal fail-closed HTTP status instead.
+				var detail *tracking.Error
+				if !errors.As(err, &detail) {
+					detail = &tracking.Error{Status: http.StatusServiceUnavailable, Message: "内容列表暂不可用"}
+				}
+				if detail.Status == http.StatusUnauthorized || detail.Status == http.StatusForbidden {
+					trackingResponse(c, nil, err)
+					return
+				}
+				metadata["first_cards_error"] = gin.H{"code": detail.Status, "msg": detail.Message}
+			}
+		}
+		trackingResponse(c, metadata, nil)
 	})
 	// Keep draft listing separate from visit analytics: a content-management grant
 	// never becomes permission to query all visitors belonging to the same owner.
 	g.GET("/contents", func(c *gin.Context) {
-		filter, err := trackingFilter(c)
-		if err != nil {
-			trackingResponse(c, nil, err)
-			return
-		}
-		// 分类Tab/项目关联的服务端过滤（仿真稿⑦）：type 由前端映射（article/note/video/document）。
-		filter.TypeFilter = c.Query("type")
-		filter.ProjectID = c.Query("project_id")
-		filter.UnassignedOnly = c.Query("unassigned_only") == "true"
-		filter.TagID = c.Query("tag_id")
-		if (filter.Sort == "collection" || filter.UnassignedOnly || filter.TagID != "") && !workbenchEnabled() {
-			trackingResponse(c, nil, &tracking.Error{Status: 403, Message: "手机内容制作暂未开通"})
-			return
-		}
-		out, err := svc.WorkbenchContents(c.Request.Context(), scope(c), filter)
-		if err == nil {
-			out, err = presentContentList(c.Request.Context(), out, profiles)
-		}
+		out, err := listContents(c)
 		miniprogramArticleLayoutResponse(c, out, err)
 	})
 	g.GET("/contents/:id", func(c *gin.Context) {

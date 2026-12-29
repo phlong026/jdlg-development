@@ -3,6 +3,7 @@ package config
 import "testing"
 
 func TestLaoZhangImageConfigDefaults(t *testing.T) {
+	t.Setenv("LAOZHANG_IMAGE_ROUTE_POLICY", "")
 	t.Setenv("LAOZHANG_IMAGE_BASE_URL", "")
 	t.Setenv("LAOZHANG_IMAGE_MODEL", "")
 
@@ -16,6 +17,7 @@ func TestLaoZhangImageConfigDefaults(t *testing.T) {
 }
 
 func TestLaoZhangImageConfigNormalizesDeploymentValues(t *testing.T) {
+	t.Setenv("LAOZHANG_IMAGE_ROUTE_POLICY", "")
 	t.Setenv("LAOZHANG_IMAGE_BASE_URL", "  https://images.example.com///  ")
 	t.Setenv("LAOZHANG_IMAGE_MODEL", "  custom-image-model  ")
 
@@ -29,6 +31,7 @@ func TestLaoZhangImageConfigNormalizesDeploymentValues(t *testing.T) {
 }
 
 func TestLaoZhangImageConfigWhitespaceFallsBack(t *testing.T) {
+	t.Setenv("LAOZHANG_IMAGE_ROUTE_POLICY", "")
 	t.Setenv("LAOZHANG_IMAGE_BASE_URL", "   ")
 	t.Setenv("LAOZHANG_IMAGE_MODEL", "   ")
 
@@ -38,5 +41,23 @@ func TestLaoZhangImageConfigWhitespaceFallsBack(t *testing.T) {
 	}
 	if cfg.AI.LaoZhangImageModel != "gpt-image-2.5-web" {
 		t.Fatalf("LaoZhangImageModel = %q, want safe default", cfg.AI.LaoZhangImageModel)
+	}
+}
+
+func TestLaoZhangImagePolicyRequiresExplicitOptIn(t *testing.T) {
+	t.Setenv("LAOZHANG_IMAGE_BASE_URL", "")
+	for _, value := range []string{"", "   "} {
+		t.Setenv("LAOZHANG_IMAGE_MODEL", value)
+		for _, policy := range []string{"", "fixed", "custom", "Configured", " configured", "configured"} {
+			t.Setenv("LAOZHANG_IMAGE_ROUTE_POLICY", policy)
+			cfg := Init().AI
+			want := "gpt-image-2.5-web"
+			if policy == "configured" {
+				want = "gpt-image-2-vip"
+			}
+			if cfg.LaoZhangConfiguredChain != (policy == "configured") || cfg.LaoZhangImageModel != want || cfg.LaoZhangImageBaseURL != "https://api2.laozhang.ai" {
+				t.Errorf("policy %q with %q got %s, want %s", policy, value, cfg.LaoZhangImageModel, want)
+			}
+		}
 	}
 }

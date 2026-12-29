@@ -263,3 +263,64 @@ func TestReadDocumentToolFailureIsBusinessWording(t *testing.T) {
 		}
 	}
 }
+
+func TestReadDocumentKeepsPlanDetailAndBlocksOnlySelectedConflict(t *testing.T) {
+	const id = "att_11111111111111111111111111111111"
+	pdf := []byte("%PDF-1.4 fixture")
+	raw := thumbnailTestImage(t, 1550, 1100, "png")
+	render := &readDocumentFake{pages: []component.PDFPageSize{{Width: 100, Height: 100}, {Width: 100, Height: 100}}, render: map[int][]byte{1: raw, 2: raw}, text: map[int][]component.PDFTextSpan{}}
+	for _, n := range []int{1, 2} {
+		for _, s := range horizontalDimensionChain(86.4, 89.4, []int{3900, 120, 1960, 120, 5500}, 11600+(n-1)*20) {
+			render.text[n] = append(render.text[n], component.PDFTextSpan{Text: s.Text, X0: s.CX, X1: s.CX, Y0: s.CY, Y1: s.CY})
+		}
+	}
+	store := newInternalAssetsFake()
+	tool := NewReadDocumentTool(render)
+	tool.Assets = store
+	tool.PDF = func(context.Context, int64, string) (AttachmentInput, error) {
+		return AttachmentInput{AttachmentView: AttachmentView{AttachmentID: id, MIMEType: "application/pdf", FileKind: "pdf", Status: "ready", FileSize: int64(len(pdf))}, Data: pdf}, nil
+	}
+	state := &taskStateFake{}
+	inv := readDocumentInvocation(readDocumentArgs(t, id, "[1,2]"))
+	inv.Claim.Run = model.AgentRun{ID: 9, UserID: 41, ConversationID: 50}
+	inv.Tasks = state
+	inv.TaskClaim = model.AgentTaskUpdate{RunID: 9, UserID: 41, ConversationID: 50}
+	out, err := tool.Advance(context.Background(), inv)
+	if err != nil || out.Status != "completed" || len(out.Images) != 2 {
+		t.Fatal(out.Status, err)
+	}
+	var plan struct {
+		Sources []readDocumentSource `json:"sources"`
+		Pages   []designPage         `json:"pages"`
+	}
+	if err = json.Unmarshal(state.state.Plan, &plan); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := store.GetOwned(context.Background(), 41, 50, out.Images[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := thumbnailTestSize(t, preview); w != 1024 {
+		t.Fatalf("preview width %d", w)
+	}
+	for _, p := range plan.Sources[0].Pages {
+		if p.Reference.SHA256 != hashOf(raw) {
+			t.Fatal("original detail lost")
+		}
+		plan.Pages = append(plan.Pages, designPage{Source: id, Page: p.Page, Reference: p.Reference, FloorName: "二层"})
+	}
+	state.state.Plan = mustJSON(t, plan)
+	intent, _ := floorPDFRequest(t)
+	g := designGoal{Sources: []string{id}, Intent: intent, Choices: []string{"D1P2"}}
+	pages, why, err := g.designPages(state.state)
+	if err != nil || why != "" {
+		t.Fatal(why, err)
+	}
+	if targets, msg := g.selectTargets(pages); len(targets) != 0 || !strings.Contains(msg, "尺寸") {
+		t.Fatalf("bad source admitted %d %s", len(targets), msg)
+	}
+	g.Choices = []string{"D1P1"}
+	if targets, msg := g.selectTargets(pages); len(targets) != 1 || msg != "" {
+		t.Fatalf("unselected variant blocked %d %s", len(targets), msg)
+	}
+}

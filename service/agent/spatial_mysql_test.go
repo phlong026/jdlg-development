@@ -19,9 +19,27 @@ import (
 // Exercise real MySQL ownership, replay, accounting, artifact versioning and
 // ReportLab preflight. Only the provider replies and blob stores are local fakes.
 func TestSpatialMySQLChecksRepairsAndRepublishesBooklet(t *testing.T) {
-	for _, scenario := range []string{"verified", "split", "inspect_then_reject_repair", "unknown_initial_usage", "unknown_recheck_usage", "uncertain_child", "refunded_child"} {
+	for _, scenario := range []string{"verified", "cancel_before_receipt", "split", "inspect_then_reject_repair", "unknown_initial_usage", "unknown_recheck_usage", "uncertain_child", "refunded_child"} {
 		t.Run(scenario, func(t *testing.T) { testSpatialMySQLBooklet(t, scenario) })
 	}
+}
+
+// Intercept only the final write, after the renderer has durably registered
+// the child and before the run and its completion receipt commit.
+type spatialCheckpointHook struct {
+	model.AgentRunRepository
+	before func(context.Context, int64) error
+}
+
+func (r *spatialCheckpointHook) Checkpoint(ctx context.Context, id int64, owner string, cp model.AgentRunCheckpoint) (*model.AgentRunRecord, error) {
+	if cp.Status == model.AgentRunStatusCompleted && r.before != nil {
+		before := r.before
+		r.before = nil
+		if err := before(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	return r.AgentRunRepository.Checkpoint(ctx, id, owner, cp)
 }
 
 func testSpatialMySQLBooklet(t *testing.T, scenario string) {
@@ -116,7 +134,7 @@ func testSpatialMySQLBooklet(t *testing.T, scenario string) {
 	docs, objects := model.NewAgentDocumentModel(db), &proposalWriterFake{}
 	publisher := &ProposalPublisher{Objects: objects, Documents: docs}
 	publisher.PDFToPPM, _ = exec.LookPath("pdftoppm")
-	book.FindPublished, book.FindParent, book.Publish = docs.FindByRun, docs.GetOwned, publisher.Publish
+	book.FindPublished, book.FindParent, book.Publish = docs.FindAnyByRun, docs.GetOwned, publisher.Publish
 	store := model.NewAIDrawStore(db)
 	draws, checks, requests := 0, 0, 0
 	patch := model.AgentImageRegion{X: 5, Y: 21, Width: 13, Height: 28}
@@ -209,6 +227,23 @@ func testSpatialMySQLBooklet(t *testing.T, scenario string) {
 			t.Fatal("duplicate submission", err)
 		}
 		tail, batches := r.TaskNo, 1
+		if scenario == "cancel_before_receipt" && key == "spatial_repair_01" {
+			worker.repo = &spatialCheckpointHook{AgentRunRepository: repo, before: func(c context.Context, id int64) error {
+				unpublished, err := docs.FindAnyByRun(c, 1, cid, id)
+				if err != nil || unpublished == nil || unpublished.ParentDocumentNo == "" {
+					return fmt.Errorf("missing staged edition: %v", err)
+				}
+				if _, err := docs.GetOwned(c, 1, cid, unpublished.DocumentNo); !errors.Is(err, model.ErrAgentDocumentNotFound) {
+					return fmt.Errorf("edition was visible before completion: %v", err)
+				}
+				view, err := query.RunSnapshot(c, 1, tail)
+				if err != nil || view.DesignProgress == nil || view.DesignProgress.Items[1].Artifact.ArtifactID != oldRoom || len(view.Documents) != 1 {
+					t.Error("a revision became visible ahead of its completed PDF", err)
+				}
+				_, err = repo.Cancel(c, 1, tail)
+				return err
+			}}
+		}
 		if scenario == "split" && key == "spatial_repair_01" {
 			// Force all three boundaries, including the handoff of an
 			// uncommitted candidate from the draw run to the review run.
@@ -234,6 +269,9 @@ func testSpatialMySQLBooklet(t *testing.T, scenario string) {
 		want, code := "completed", ""
 		if key == "spatial_repair_01" && failure != "" {
 			want, code = "failed", failure
+		}
+		if key == "spatial_repair_01" && scenario == "cancel_before_receipt" {
+			want, code = "cancelled", "user_cancelled"
 		}
 		if record.Run.Status != want || record.Run.ErrorCode != code {
 			t.Fatalf("%s status=%s code=%s requests=%d checks=%d draws=%d", key, record.Run.Status, record.Run.ErrorCode, requests, checks, draws)
@@ -290,6 +328,16 @@ func testSpatialMySQLBooklet(t *testing.T, scenario string) {
 		t.Fatal("unexpected extra work", err)
 	}
 	report := result.DesignProgress.SpatialReview
+	if scenario == "cancel_before_receipt" {
+		if capture.calls != 2 || saved.Document != first.Document || saved.Items[1].ArtifactID != oldRoom || len(result.Documents) != 1 || result.Documents[0].DocumentNo != first.Document || result.DesignProgress.Items[1].Artifact.ArtifactID != oldRoom || report == nil || report.Status != "stopped" || report.ReviewToken == "" || report.RepairCount != 0 {
+			t.Fatal("cancellation changed the original room, PDF or resume offer")
+		}
+		resumed, view := execute("spatial_resume_02", "空间核验 "+report.ReviewToken+" 0 0")
+		if draws != 3 || checks != 2 || resumed.Document == first.Document || resumed.Items[1].ArtifactID == oldRoom || len(view.Documents) != 2 || view.Documents[0].DocumentNo != resumed.Document || view.DesignProgress.Items[1].Artifact.ArtifactID != resumed.Items[1].ArtifactID {
+			t.Fatal("resume must publish only the previously checked candidate and its matching PDF")
+		}
+		return
+	}
 	if failure != "" {
 		if saved.Document != first.Document || saved.Items[1].ArtifactID != oldRoom || capture.calls != 1 || len(result.Documents) != 1 || result.Documents[0].DocumentNo != first.Document || result.Usage.Unknown != strings.HasSuffix(scenario, "_usage") {
 			t.Fatal("rejected or unknown operation changed the published version or usage")

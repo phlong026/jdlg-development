@@ -14,15 +14,18 @@ const spatialPrefix = "空间核验 "
 const spatialRepairMax = 3
 
 type spatialState struct {
-	Status        string         `json:"status"`
-	Checked       int            `json:"checked"`
-	Total         int            `json:"total"`
-	Repaired      int            `json:"repaired"`
-	Attempts      int            `json:"attempts"`
-	Limit         int            `json:"limit"`
-	Unit          int64          `json:"unit"`
-	LastExecution string         `json:"last_execution,omitempty"`
-	Issues        []spatialIssue `json:"issues,omitempty"`
+	// The child remains private until the terminal receipt and goal commit together.
+	PendingDocument string         `json:"pending_document,omitempty"`
+	Status          string         `json:"status"`
+	InspectionBound bool           `json:"inspection_bound,omitempty"`
+	Checked         int            `json:"checked"`
+	Total           int            `json:"total"`
+	Repaired        int            `json:"repaired"`
+	Attempts        int            `json:"attempts"`
+	Limit           int            `json:"limit"`
+	Unit            int64          `json:"unit"`
+	LastExecution   string         `json:"last_execution,omitempty"`
+	Issues          []spatialIssue `json:"issues,omitempty"`
 }
 
 type spatialIssue struct {
@@ -36,6 +39,24 @@ type spatialIssue struct {
 	Candidate   string          `json:"candidate,omitempty"`
 	RunID       int64           `json:"run_id,omitempty"`
 	Execution   string          `json:"execution,omitempty"`
+	Inspection  *SpatialReview  `json:"inspection,omitempty"`
+}
+
+func cloneSpatialReview(v SpatialReview) *SpatialReview {
+	copy := v
+	copy.Unverified = append([]string(nil), v.Unverified...)
+	copy.Conflicts = append([]string(nil), v.Conflicts...)
+	if v.Box != nil {
+		box := *v.Box
+		copy.Box = &box
+	}
+	return &copy
+}
+
+func strongSpatialPass(v *SpatialReview, target, artifact string) bool {
+	return v != nil && v.TargetID == target && v.ArtifactID == artifact && v.Verdict == SpatialPass && v.Issue == "none" &&
+		v.Confidence >= .8 && v.Confidence <= 1 && strings.TrimSpace(v.Evidence) != "" && len(v.Evidence) <= 1024 &&
+		v.Box == nil && len(v.Unverified) == 0 && len(v.Conflicts) == 0
 }
 
 func parseSpatial(prompt string) (string, int, int64) {
@@ -97,6 +118,9 @@ func (g *designGoal) approveSpatial(prompt string, previous, run, unit int64) er
 	if s == nil || s.Status == "completed" || s.Total != total || s.Status == "needs_review" && (n == 0 || s.pendingRepairs() == 0) {
 		s = &spatialState{Total: total, Status: "checking"}
 	}
+	// A previously cancelled child belongs to that run, even when we can
+	// reuse its checked images. A new run publishes its own document.
+	s.PendingDocument = ""
 	s.Limit, s.Attempts, s.Unit, s.LastExecution = n, 0, unit, ""
 	s.advance()
 	g.Spatial = s
@@ -170,7 +194,7 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 	}
 	switch v.Verdict {
 	case SpatialPass:
-		if v.Confidence < .8 || v.Issue != "none" || v.Box != nil {
+		if !strongSpatialPass(&v, t.ID, t.ArtifactID) {
 			return errDesignNotAllowed
 		}
 	case SpatialRepair:
@@ -178,11 +202,11 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 			return errDesignNotAllowed
 		}
 		switch v.Issue {
-		case "whole_floor", "wrong_room", "wrong_view":
+		case "whole_floor", "wrong_room", "wrong_view", "orientation":
 			if v.Box != nil {
 				return errDesignNotAllowed
 			}
-		case "proportions", "openings", "layout":
+		case "proportions", "dimensions", "openings", "layout", "circulation", "fixed_features", "furniture_layout":
 			if validProposalRoomBox(v.Box) == nil || min(v.Box.Width, v.Box.Height) <= 1 || v.Box.Width*v.Box.Height > 5000 || t.RoomBox != nil && *t.RoomBox == *v.Box {
 				return errDesignNotAllowed
 			}
@@ -194,6 +218,18 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 		return errDesignNotAllowed
 	}
 	if s.Status == "checking" {
+		stored := false
+		for i := range g.Items {
+			if g.Items[i].ID == t.ID && g.Items[i].ArtifactID == t.ArtifactID {
+				g.Items[i].Inspection = cloneSpatialReview(v)
+				stored = true
+				break
+			}
+		}
+		if !stored {
+			return errDesignNotAllowed
+		}
+		s.InspectionBound = true
 		s.Checked++
 		if v.Verdict != SpatialPass {
 			finding := spatialIssue{TargetID: t.ID, Label: t.Label, Reason: v.Evidence, Status: "uncertain"}
@@ -217,10 +253,12 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 	} else {
 		s.Status = "checked"
 		if v.Verdict == SpatialPass {
+			issue.Inspection = cloneSpatialReview(v)
+			s.InspectionBound = true
 			issue.Status = "repaired"
 			s.Repaired++
 		} else {
-			issue.Status, issue.Reason = "unresolved", v.Evidence
+			issue.Status, issue.Reason, issue.Inspection = "unresolved", v.Evidence, nil
 		}
 	}
 	s.advance()
@@ -249,6 +287,18 @@ func (g *designGoal) acceptSpatialImage(id, execution string) error {
 	return nil
 }
 
+// A complete image list is not evidence of a completed spatial review.
+func (g *designGoal) pendingSpatialReview() bool {
+	rooms := 0
+	for _, t := range g.Items {
+		if t.Kind == "room_render" {
+			rooms++
+		}
+	}
+	s := g.Spatial
+	return rooms > 0 && (s == nil || (s.Status != "completed" && s.Status != "publishing") || s.Total != rooms || s.Checked != rooms || len(s.Issues) != s.Repaired)
+}
+
 // Use the same projected list for rendering and committing the new receipt.
 // The live goal and its previous PDF stay intact until publication succeeds.
 func (g *designGoal) applySpatialCandidates() error {
@@ -257,22 +307,51 @@ func (g *designGoal) applySpatialCandidates() error {
 		return errDesignNotAllowed
 	}
 	items := append([]DesignTarget(nil), g.Items...)
-	for _, i := range s.Issues {
-		if i.Status != "repaired" || !runArtifactID.MatchString(i.Candidate) || i.RunID <= 0 || i.Execution == "" {
+	rooms := map[string]int{}
+	used := map[string]bool{}
+	for j, t := range items {
+		if used[t.ArtifactID] || !runArtifactID.MatchString(t.ArtifactID) {
 			return errDesignNotAllowed
 		}
-		found := false
-		for j := range items {
-			t := &items[j]
-			if t.ID == i.TargetID && t.Kind == "room_render" && t.ArtifactID != i.Candidate {
-				t.Previous, t.ArtifactID, t.Revision = t.ArtifactID, i.Candidate, t.Revision+1
-				t.RunID, t.ExecutionID, t.InputHash = i.RunID, i.Execution, ""
-				found = true
+		used[t.ArtifactID] = true
+		if t.Previous != "" {
+			used[t.Previous] = true
+		}
+		if t.Kind == "room_render" {
+			if _, ok := rooms[t.ID]; ok || t.ID == "" {
+				return errDesignNotAllowed
 			}
+			rooms[t.ID] = j
 		}
-		if !found {
+	}
+	if len(rooms) != s.Total {
+		return errDesignNotAllowed
+	}
+	executions := map[string]bool{}
+	for _, i := range s.Issues {
+		j, found := rooms[i.TargetID]
+		if !found || i.Status != "repaired" || !runArtifactID.MatchString(i.Candidate) || used[i.Candidate] || i.RunID <= 0 || i.Execution == "" || executions[i.Execution] ||
+			s.InspectionBound && !strongSpatialPass(i.Inspection, i.TargetID, i.Candidate) {
 			return errDesignNotAllowed
 		}
+		t := &items[j]
+		// A manual crop is sealed by the approved source, not by the old render.
+		ref := g.PageAssets[t.pageKey()]
+		if g.PlanRevision == 0 || t.InputHash != reviewedRoomHash(*t, ref) {
+			t.InputHash = ""
+		}
+		t.Previous, t.ArtifactID, t.Revision = t.ArtifactID, i.Candidate, t.Revision+1
+		t.RunID, t.ExecutionID = i.RunID, i.Execution
+		if i.Inspection != nil {
+			t.Inspection = cloneSpatialReview(*i.Inspection)
+		} else {
+			// Old persisted checkpoints did not carry candidate inspections.
+			// Never retain an inspection that is bound to the replaced artifact.
+			t.Inspection = nil
+		}
+		delete(rooms, i.TargetID)
+		used[i.Candidate] = true
+		executions[i.Execution] = true
 	}
 	g.Items = items
 	return nil

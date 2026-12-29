@@ -1,0 +1,59 @@
+name: Standalone frontend quality
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.nvmrc'
+      - '.github/workflows/standalone-frontend.yml'
+      - '.github/scripts/standalone-frontend.sh'
+      - 'customer-management/frontEnd/pc/**'
+      - 'customer-management/frontEnd/mobile/**'
+      - 'customer-management/phase1/ui/**'
+  push:
+    branches: [main]
+    paths:
+      - '.nvmrc'
+      - '.github/workflows/standalone-frontend.yml'
+      - '.github/scripts/standalone-frontend.sh'
+      - 'customer-management/frontEnd/pc/**'
+      - 'customer-management/frontEnd/mobile/**'
+      - 'customer-management/phase1/ui/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    name: Strict standalone checks (${{ matrix.app }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: pc
+            directory: customer-management/frontEnd/pc
+          - app: mobile
+            directory: customer-management/frontEnd/mobile
+          - app: ui
+            directory: customer-management/phase1/ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+      - name: Use npm with the optional dependency resolution fix
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --no-save npm@11.15.0
+          echo "$RUNNER_TEMP/npm-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install, audit, type-check, test and build
+        working-directory: ${{ matrix.directory }}
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/standalone-frontend.sh"
+      - name: Check tracked files after the build
+        run: git diff --exit-code HEAD

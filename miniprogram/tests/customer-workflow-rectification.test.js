@@ -347,3 +347,26 @@ test('明细分页期间可以继续查看，汇总异常、空白中间页和�
  assert.match(end,/尚无可核实的打开记录/);
  assert.doesNotMatch(end,/loadMoreCustomerVisits/);
 });
+
+test('旧服务的详情游标只跟随本次绑定的分享窗口，切账号前清空快照和旧窗口', async () => {
+  const requests = [];
+  const { page, storage } = runtime('visitdetail', { listMyVisitorEntries: async (visitor, query) => {
+    requests.push({ ...query });
+    return { visitor_key: visitor, as_of: '2026-11-04T12:00:00Z', items: [], next_cursor: 'entry-next', share_window: { current_cursor: 'bound-window' } };
+  } });
+  page.onLoad({ visitor: 'u:77', channel: 'timeline', as_of: '2026-11-04T12:00:00Z', share_cursor: 'parent-window' });
+  page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  await page.loadCustomerEntries(false);
+  assert.equal(requests[0].share_cursor, 'parent-window');
+  assert.equal(requests[1].share_cursor, 'bound-window');
+  assert.equal(requests[1].cursor, 'entry-next');
+  page.onHide();
+  storage.token = 'account-two';
+  page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests[2].share_cursor, undefined);
+  assert.equal(requests[2].cursor, undefined);
+  assert.equal(requests[2].as_of, undefined);
+  assert.equal(requests[2].channel, 'timeline');
+});

@@ -21,6 +21,7 @@ import (
 	"service/model"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -102,7 +103,7 @@ func mergeTemplatePromptPayload(payload map[string]interface{}, userID int64, te
 	if !isPublicSquareTemplate(template) {
 		return fmt.Errorf("template is not available")
 	}
-	if !template.IsFree && template.Price > 0 && template.CreatorUserID != userID {
+	if template.RequiresPaidGrant(userID) {
 		if templateUnlockModel == nil {
 			return fmt.Errorf("template unlock service unavailable")
 		}
@@ -115,6 +116,11 @@ func mergeTemplatePromptPayload(payload map[string]interface{}, userID int64, te
 		}
 	}
 
+	applyTemplatePrompt(payload, template)
+	return nil
+}
+
+func applyTemplatePrompt(payload map[string]interface{}, template *model.Template) {
 	userPrompt := strings.TrimSpace(getStringFromPayload(payload, "user_prompt"))
 	hiddenPrompt, _ := template.MobileMakeSamePrompt()
 	basePrompt := strings.TrimSpace(getStringFromPayload(payload, "prompt"))
@@ -153,7 +159,6 @@ func mergeTemplatePromptPayload(payload map[string]interface{}, userID int64, te
 	} else {
 		payload["prompt"] = finalPrompt
 	}
-	return nil
 }
 
 func joinPromptSegments(parts ...string) string {
@@ -320,8 +325,11 @@ func enrichNewMinnanToolPayload(scene string, payload map[string]interface{}) {
 
 // AIRequest AI请求结构
 type AIRequest struct {
-	Scene   string                 `json:"scene" binding:"required"`
-	Payload map[string]interface{} `json:"payload" binding:"required"`
+	ReplayOnly     json.RawMessage        `json:"replay_only"`
+	IdempotencyKey json.RawMessage        `json:"idempotency_key"`
+	ExpectedPrice  json.RawMessage        `json:"expected_price"`
+	Scene          string                 `json:"scene" binding:"required"`
+	Payload        map[string]interface{} `json:"payload" binding:"required"`
 }
 
 func parsePricingExtraConfig(pricing *model.AIPricing) map[string]interface{} {
@@ -641,7 +649,7 @@ func validateAIRequestSourceCanvas(scene string, payload map[string]interface{})
 // handleAIRequest 统一的AI请求处理
 func handleAIRequest(c *gin.Context, codeSessionModel *model.CodeSessionRedisModel, userModel *model.UserRedisModel, pricingModel *model.AIPricingModel, taskModel *model.AITaskModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, inviteRelationModel *model.InviteRelationModel, aiToolModel *model.AIToolModel, templateModel *model.TemplateModel, templateUnlockModel *model.TemplateUnlockModel) {
 	var req AIRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code": 400,
 			"msg":  FormatValidationError("参数错误: " + err.Error()),
@@ -664,6 +672,22 @@ func handleAIRequest(c *gin.Context, codeSessionModel *model.CodeSessionRedisMod
 		return
 	}
 
+	var generation *templateGeneration
+	if _, hasTemplate := req.Payload["template_id"]; hasTemplate && strings.HasPrefix(req.Scene, "ai_draw") {
+		body, _ := c.Get(gin.BodyBytesKey)
+		raw, _ := body.([]byte)
+		intent, err := generationIntent(c, raw, codeSession.UserID, getInt64FromPayload(req.Payload, "template_id"), false)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "模板生成参数无效"})
+			return
+		}
+		generation = &intent
+	} else if req.ReplayOnly != nil || req.IdempotencyKey != nil || req.ExpectedPrice != nil {
+		// A malformed template submission or lookup must never silently
+		// turn into a regular paid drawing.
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请指定要核对的模板"})
+		return
+	}
 	resolvedToolID := int64(0)
 	if isAIToolPayloadScene(req.Scene) {
 		var enrichErr error
@@ -679,18 +703,9 @@ func handleAIRequest(c *gin.Context, codeSessionModel *model.CodeSessionRedisMod
 	if isNewMinnanToolScene(req.Scene) {
 		enrichNewMinnanToolPayload(req.Scene, req.Payload)
 	}
-	if strings.HasPrefix(req.Scene, "ai_draw") {
-		if mergeErr := mergeTemplatePromptPayload(req.Payload, codeSession.UserID, templateModel, templateUnlockModel); mergeErr != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"code": 400,
-				"msg":  mergeErr.Error(),
-			})
-			return
-		}
-	}
 	// 工具默认提示词属于平台配置，不给前端回显：任务详情只返回用户自己的输入。
-	// 放在模板合并之后，避免 finalizePromptPayload 对无内部提示词模板的 delete 覆盖掉标志。
-	if resolvedToolID > 0 || isNewMinnanToolScene(req.Scene) {
+	// 走模板时在事务内合并后重新设置，避免无内部提示词的模板移除该标志。
+	if (generation == nil && resolvedToolID > 0) || isNewMinnanToolScene(req.Scene) {
 		req.Payload["hide_prompt_in_response"] = true
 	}
 
@@ -698,11 +713,29 @@ func handleAIRequest(c *gin.Context, codeSessionModel *model.CodeSessionRedisMod
 	// The same service is used by generate_image; no compensating AddStones
 	// runs after an uncertain Commit response.
 	draw := component.NewAIDrawService(model.NewAIDrawStore(taskModel.DB))
-	task, err := draw.Create(c.Request.Context(), component.AIDrawCreateInput{
+	input := component.AIDrawCreateInput{
 		UserID: codeSession.UserID, Scene: req.Scene, ToolID: resolvedToolID, Payload: req.Payload,
 		BillingTitle: func(count int64) string { return aiConsumeTitle(req.Scene, count) },
-	})
+	}
+	ctx := c.Request.Context()
+	if generation != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		input.TaskNo = generation.taskNo
+		input.Template = &generation.TemplateDrawIntent
+		input.BindTemplate = func(payload map[string]any, t *model.Template) {
+			applyTemplatePrompt(payload, t)
+			if resolvedToolID > 0 {
+				payload["hide_prompt_in_response"] = true
+			}
+		}
+	}
+	task, err := draw.Create(ctx, input)
 	if err != nil {
+		if generation != nil && templateDrawError(c, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, model.ErrInsufficientStones):
 			c.JSON(http.StatusPaymentRequired, gin.H{"code": 402, "msg": "余额不足"})
@@ -716,8 +749,8 @@ func handleAIRequest(c *gin.Context, codeSessionModel *model.CodeSessionRedisMod
 		return
 	}
 
-	// 异步更新工具使用次数（非关键操作，失败不影响主流程）
-	if resolvedToolID > 0 && aiToolModel != nil {
+	// 模板任务已在交易内登记次数。保留非模板任务原有的独立统计。
+	if generation == nil && resolvedToolID > 0 && aiToolModel != nil {
 		if err := aiToolModel.IncrementUsageCount(resolvedToolID); err != nil {
 			fmt.Printf("[WARN] 更新 AI 工具使用次数失败: tool_id=%d, err=%v\n", resolvedToolID, err)
 		}

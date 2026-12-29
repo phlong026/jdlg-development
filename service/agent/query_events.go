@@ -74,7 +74,7 @@ func (s *QueryService) queryEventPayload(taskNo string, event model.AgentQueryEv
 			return bad()
 		}
 		child, ok := queryEventString(fields, "child_task_no", false, 64)
-		if !ok || child != "" && !queryChildTaskID.MatchString(child) {
+		if !ok || !validQueryStepChild(step, child) {
 			return bad()
 		}
 		result = map[string]any{"step": step, "status": status, "label": s.stepName(step), "progress": progress}
@@ -106,7 +106,7 @@ func (s *QueryService) queryEventPayload(taskNo string, event model.AgentQueryEv
 			return bad()
 		}
 		child, ok := queryEventString(fields, "child_task_no", false, 64)
-		if !ok || child != "" && !queryChildTaskID.MatchString(child) {
+		if !ok || !validQueryStepChild(step, child) {
 			return bad()
 		}
 		result = map[string]any{"step": step, "tool": tool, "status": status}

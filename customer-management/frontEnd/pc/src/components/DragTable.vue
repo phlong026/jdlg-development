@@ -15,7 +15,7 @@
           <!-- 文本 -->
           <div v-if="row.msgtype === $sdk.dictMaterialType['4'].msgtype">
             <el-tooltip placement="top" :disabled="row.text.content ? row.text.content.length < 50 : true">
-              <template #content><p style="white-space: pre-line" v-html="row.text.content"></p></template>
+              <template #content><p style="white-space: pre-line">{{ row.text.content }}</p></template>
               <span class="twosplice">{{ coverContent(row.text.content, 50) }}</span>
             </el-tooltip>
           </div>
@@ -42,7 +42,7 @@
       <el-table-column prop="msgtype" width="" label="类型">
         <template #default="{ row }">
           <div>
-            {{ Object.values($sdk.dictMaterialType).find((e) => e.msgtype === row.msgtype).name }}
+            {{ Object.values($sdk.dictMaterialType).find((e) => e.msgtype === row.msgtype)?.name || row.msgtype }}
           </div>
         </template>
       </el-table-column>
@@ -57,13 +57,15 @@
   </div>
 </template>
 
-<script>
+<script lang="ts">
+import { defineComponent, type PropType, shallowRef } from 'vue'
+import type { Material } from '@/views/contentCenter/commonMaterial/api'
 import Sortable from 'sortablejs'
-export default {
+export default defineComponent({
   props: {
     data: {
-      type: Array,
-      default: [],
+      type: Array as PropType<Material[]>,
+      default: () => [],
     },
     // 是否可拖拽
     dargAble: {
@@ -78,7 +80,8 @@ export default {
   },
   data() {
     return {
-      tableData: [],
+      tableData: [] as Material[],
+      sortable: shallowRef<Sortable>(),
     }
   },
   watch: {
@@ -100,13 +103,16 @@ export default {
     }
   },
 
+  beforeUnmount() {
+    this.sortable?.destroy()
+  },
   methods: {
-    remove(index) {
+    remove(index: number) {
       this.tableData.splice(index, 1)
       this.$emit('change', this.tableData)
     },
     // 超过num个。。。展示
-    coverContent(str, num) {
+    coverContent(str: string | undefined, num: number) {
       if (str && str.length > num) {
         str = str.substr(0, num) + '...'
       }
@@ -114,8 +120,10 @@ export default {
     },
     //表格拖动排序
     dragSort() {
-      const el = this.$refs.singleTable.$el.querySelectorAll('.el-table__body-wrapper  table > tbody')[0]
+      const table = this.$refs.singleTable as { $el: HTMLElement }
+      const el = table.$el.querySelectorAll<HTMLElement>('.el-table__body-wrapper  table > tbody')[0]
 
+      if (!el) return
       this.sortable = Sortable.create(el, {
         ghostClass: 'sortable-ghost',
 
@@ -126,69 +134,19 @@ export default {
         onEnd: (e) => {
           //e.oldIndex为拖动一行原来的位置，e.newIndex为拖动后新的位置
 
-          const targetRow = this.tableData.splice(e.oldIndex, 1)[0]
+          const { oldIndex, newIndex } = e
+          const inRange = (index?: number): index is number =>
+            index !== undefined && Number.isInteger(index) && index >= 0 && index < this.tableData.length
+          if (!inRange(oldIndex) || !inRange(newIndex)) return
+          const [targetRow] = this.tableData.splice(oldIndex, 1)
+          this.tableData.splice(newIndex, 0, targetRow)
 
-          this.tableData.splice(e.newIndex, 0, targetRow)
-
-          // console.log(this.tableData, '排序后的数据')
           this.$emit('setData', this.tableData)
-
-          let dragId = this.tableData[e.newIndex].id //拖动行的id
-
-          let oneId, twoId
-
-          //拖动行的前一行
-
-          if (this.tableData[e.newIndex - 1]) {
-            oneId = this.tableData[e.newIndex - 1].id
-          } else {
-            oneId = ''
-          }
-
-          //拖动行的后一行
-
-          if (this.tableData[e.newIndex + 1]) {
-            twoId = this.tableData[e.newIndex + 1].id
-          } else {
-            twoId = ''
-          }
-
-          console.log(dragId, oneId, twoId)
-          // debugger
-          // this.postRequest({
-          //   url: this.dragUrl,
-
-          //   data: {
-          //     dragId: dragId,
-
-          //     oneId: oneId,
-
-          //     twoId: twoId,
-
-          //     projectId: '',
-          //   },
-
-          //   success: (result) => {
-          //     if (result) {
-          //       this.$message({
-          //         message: '拖动排序成功!',
-
-          //         type: 'success',
-          //       })
-          //     } else {
-          //       this.$message({
-          //         message: '拖动排序失败！',
-
-          //         type: 'error',
-          //       })
-          //     }
-          //   },
-          // })
         },
       })
     },
   },
-}
+})
 </script>
 
 <style lang="scss" scoped>
@@ -215,7 +173,7 @@ export default {
   align-items: center;
   margin-left: 10px;
 }
-::v-deep .el-button.is-text.is-disabled {
+:deep(.el-button.is-text.is-disabled) {
   color: inherit;
 }
 </style>

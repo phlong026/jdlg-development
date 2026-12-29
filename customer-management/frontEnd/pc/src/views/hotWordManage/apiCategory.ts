@@ -1,16 +1,19 @@
+import type { Id, Ids, Params } from '@/utils/http'
 import request from '@/utils/request'
-const { get, post, put, delt: _del } = request
+const { get, post, delt: _del } = request
+
+export type Category = { id: Id; name: string }
 
 const service = '/category'
 
 /** 列表
  */
-export const getList = (data) => get(`${service}/findIYqueCategory`, data)
+export const getList = (data?: Params) => get<Category[]>(`${service}/findIYqueCategory`, data)
 
 /** 详情
  * @param {*} params
  */
-export const getDetail = (id) => get(`${service}/findSvipGroupTplById/${id}`)
+export const getDetail = (id: Id) => get(`${service}/findSvipGroupTplById/${id}`)
 
 /** 新增或更新
  * @param {Object} data
@@ -20,9 +23,9 @@ export const getDetail = (id) => get(`${service}/findSvipGroupTplById/${id}`)
     "mediaType": 0 // 默认传7
 }
  */
-export const save = (data) => post(`${service}/saveOrUpdate`, data)
+export const save = (data: Params) => post(`${service}/saveOrUpdate`, data)
 
 /** 删除
  * @param {*} ids
  */
-export const del = (ids) => _del(`${service}/${ids}`)
+export const del = (ids: Ids) => _del(`${service}/${ids}`)

@@ -1,110 +1,68 @@
-<script>
-import * as api from './api'
-import { env } from '../../../sys.config'
-let { getList,synchIyqueUser} = {}
+<script lang="ts">
+import { defineComponent } from 'vue'
+import type { Params } from '@/utils/http'
+import { getList, synchIyqueUser, type StaffRow } from './api'
+import { formatDate } from '../conversationDialogs'
 
-export default {
+export default defineComponent({
 	data() {
-		// let isLink = location.href.includes('customerLink')
-		let _ = ({ getList,synchIyqueUser} = api)
-
+		const list: StaffRow[] = []
+		const multipleSelection: string[] = []
+		const queryParm: { name: string | null; page: number; size: number } = { name: null, page: 1, size: 10 }
 		return {
 			activeName: 'first',
-			list: '',
+			list,
 			total: 0,
-			multipleSelection: [], // 多选数据
+			multipleSelection,
 			loading: false,
-			dialogVisible: false, // 弹窗显示控制
+			dialogVisible: false,
 			form: {},
-			queryParm: {
-				name: null,
-				page: 1,
-				size: 10
-			},
+			queryParm,
 			options: [],
 			xData: [],
 			series: [],
-			tabCount: {}
-
-			
+			tabCount: {},
 		}
 	},
-	watch: {},
 	created() {
 		this.getList()
 	},
-	mounted() {},
 	methods: {
-		getList(page) {
-			if(page == null){
-				page=this.queryParm;
-			}
-			// page && (this.query.page = page)
+		selectUsers(rows: StaffRow[]) {
+			this.multipleSelection = rows.map(row => row.userId)
+		},
+		getList(page?: Params) {
 			this.$store.loading = true
-		    console.log(page);
-			
-			getList(page)
+			return getList(page ?? this.queryParm)
 				.then(response => {
 					this.list = response.data
-					this.total = response.count
+					this.total = Number(response.count ?? 0)
 					this.multipleSelection = []
 				})
-				.catch((e) => console.error(e))
+				.catch(e => console.error(e))
 				.finally(() => (this.$store.loading = false))
 		},
-
 		getData() {
-			var queryParm = {
-				name: this.queryParm.name,
-				page: this.queryParm.page,
-				size: this.queryParm.size
-			}
-
-	
-			 this.getList(queryParm)
+			return this.getList({ ...this.queryParm })
 		},
-
-
-
 		synchUser() {
-            synchIyqueUser()
-			 .then(response => {
-			
-				this.msgSuccess(response.msg)
-			 })
-			 .catch((e) => console.error(e))
-			.finally(() => (this.$store.loading = false))
+			this.$store.loading = true
+			return synchIyqueUser()
+				.then(response => this.msgSuccess(response.msg))
+				.catch(e => console.error(e))
+				.finally(() => (this.$store.loading = false))
 		},
-
-
-
 		restting() {
 			this.queryParm.name = null
 			this.getData()
 		},
-
-		 // 格式化状态值
-		 formatStatus(row) {
-			const statusMap = {
-				1: '已激活',
-				2: '已禁用',
-				4: '未激活',
-				5: '退出企业',
-			};
-			return statusMap[row.status] || '未知状态';
-			},
-
-
-
-		formatDate(date) {
-			const year = date.getFullYear()
-			const month = (date.getMonth() + 1).toString().padStart(2, '0')
-			const day = date.getDate().toString().padStart(2, '0')
-			return `${year}-${month}-${day}`
+		formatStatus(row: StaffRow) {
+			const statuses: Record<number, string> = { 1: '已激活', 2: '已禁用', 4: '未激活', 5: '退出企业' }
+			return statuses[Number(row.status)] || '未知状态'
 		},
-
+		formatDate,
 	},
-}
+})
 </script>
 <template>
 	<div>
@@ -129,7 +87,7 @@ export default {
 						<el-button @click="restting">重置</el-button>
 					</el-form-item>
 				</el-form>
-					
+
 					<div class="fxbw">
 						<el-button type="primary" @click="synchUser()">同步员工</el-button>
 					</div>
@@ -137,7 +95,7 @@ export default {
 						:data="list"
 						tooltip-effect="dark"
 						highlight-current-row
-						@selection-change="(selection) => (multipleSelection = selection.map((item) => item.msgId))">
+						@selection-change="selectUsers">
 						<el-table-column label="员工名称" prop="name" />
 						<el-table-column label="员工状态" prop="status" :formatter="formatStatus"></el-table-column>
 						<el-table-column label="职务" prop="position" />

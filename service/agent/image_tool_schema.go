@@ -42,7 +42,7 @@ type ImageToolArguments struct {
 	InternalReferences []model.AgentInternalObject `json:"internal_references,omitempty"`
 }
 
-const imageToolParameters = `{
+const imageToolBaseParameters = `{
   "type":"object",
   "properties":{
     "design_brief":{
@@ -63,7 +63,16 @@ const imageToolParameters = `{
     "generation_mode":{"type":"string","enum":["text_to_image","image_to_image"]},
     "aspect_ratio":{"type":"string","enum":["1:1","16:9","9:16","4:3","3:4","21:9","3:2","2:3","5:4","4:5"]},
     "generate_count":{"type":"integer","minimum":1,"maximum":3},
-    "user_instructions":{"type":"string","minLength":1,"maxLength":4096},
+    "user_instructions":{"type":"string","minLength":1,"maxLength":4096}`
+
+// Only existing checkpoints may use this original seven-field contract.
+const originalImageToolParameters = imageToolBaseParameters + `
+  },
+  "required":["design_brief","reference_attachment_ids","source_artifact_id","generation_mode","aspect_ratio","generate_count","user_instructions"],
+  "additionalProperties":false
+}`
+
+const imageToolParameters = imageToolBaseParameters + `,
     "purpose":{"type":["string","null"],"enum":["color_plan","room_render","free",null]},
     "step_name":{"type":["string","null"],"maxLength":16},
     "internal_references":{"type":["array","null"],"maxItems":5,"items":{"type":"object","properties":{
@@ -228,7 +237,7 @@ func parseImageToolArgumentsContext(ctx context.Context, raw json.RawMessage, in
 	}
 	if value, exists := obj["step_name"]; exists && value != nil {
 		name, ok := value.(string)
-		if !ok || name == "" || len(name) > 16 || !utf8.ValidString(name) || !validStepName(name) {
+		if !ok || name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 16 || !validStepName(name) {
 			return out, ErrImageToolInvalid
 		}
 		out.StepName = name

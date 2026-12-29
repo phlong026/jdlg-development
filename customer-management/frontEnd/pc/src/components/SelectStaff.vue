@@ -1,19 +1,18 @@
 <script setup lang="ts">
-import { getUserList, getTagList, getRemarkList } from '@/api/common'
-let userList = ref([])
+import { isAxiosError } from 'axios'
+import { getUserList } from '@/api/common'
+const userList = ref<{ userId: string; name: string }[]>([])
 
-function getUserListFn() {
-  getUserList().then((res) => {
-    if (res.code == 301) {
-      // this.userErrorTip = res.msg
-      return
-    }
+async function getUserListFn() {
+  try {
+    const res = await getUserList()
     userList.value = res.data || []
-  })
+  } catch (error) {
+    // 301 的原有全局提示由请求拦截器展示。
+    if (!isAxiosError(error) || error.response?.data?.code !== 301) throw error
+  }
 }
-onMounted(() => {
-  getUserListFn()
-})
+onMounted(getUserListFn)
 </script>
 
 <template>

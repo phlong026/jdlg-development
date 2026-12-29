@@ -498,3 +498,36 @@ func TestAgentQueryReportRetryDoesNotReopenDraws(t *testing.T) {
 		t.Fatalf("report retry ignored a drawing step: %v", err)
 	}
 }
+
+func TestAgentQueryHistoricalImageStepsWithoutRegistry(t *testing.T) {
+	_, repo, _, _ := queryFixture()
+	service := NewQueryService(repo, nil, nil, nil)
+	repo.snapshot.Steps = []model.AgentQueryStep{{
+		StepCode: "generate_image_3", Status: "completed", ToolName: "generate_image",
+		ChildTaskNo: "agt_" + strings.Repeat("a", 28),
+	}}
+	view, err := service.RunSnapshot(context.Background(), 41, repo.snapshot.Run.TaskNo)
+	if err != nil || len(view.Steps) != 1 || view.Steps[0].StepName != "生成效果图" {
+		t.Fatalf("historical drawing step no longer readable: %v", err)
+	}
+}
+
+func TestAgentQueryRejectsDrawingChildrenOnUnrelatedSteps(t *testing.T) {
+	service, repo, _, _ := queryFixture()
+	child := "agt_" + strings.Repeat("a", 28)
+	for _, step := range []model.AgentQueryStep{
+		{StepCode: "read_files", Status: "completed", ChildTaskNo: child},
+		{StepCode: "analyze_plan_1", ToolName: "analyze_plan", Status: "completed", ChildTaskNo: child},
+	} {
+		repo.snapshot.Steps = []model.AgentQueryStep{step}
+		if _, err := service.RunSnapshot(context.Background(), 41, repo.snapshot.Run.TaskNo); !errors.Is(err, ErrQueryUnavailable) {
+			t.Errorf("step %s exposed a drawing child: %v", step.StepCode, err)
+		}
+		for _, event := range []string{"step.updated", "tool.completed"} {
+			queryEventFixture(repo, event, map[string]any{"step": step.StepCode, "tool": step.ToolName, "status": "completed", "child_task_no": child})
+			if _, err := service.RunEvents(context.Background(), 41, repo.snapshot.Run.TaskNo, 10, 0); !errors.Is(err, model.ErrAgentQueryResetRequired) {
+				t.Errorf("event %s on %s exposed a drawing child: %v", event, step.StepCode, err)
+			}
+		}
+	}
+}

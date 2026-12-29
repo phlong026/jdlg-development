@@ -30,6 +30,21 @@ type fullBatchReplay struct {
 	Sections map[string]string
 }
 
+// The revision manifest is an independent expected result. Always repair
+// from the original provider pixels in the workflow and compare the result
+// before an artifact can be registered, including after a failed batch.
+func replayLockedPlan(t *testing.T, source, provider, want []byte) []byte {
+	t.Helper()
+	locked, r, e := component.LockPlanGeometry(provider, source)
+	if e != nil || r.ChangedPixels == 0 || !bytes.Equal(locked, want) {
+		t.Fatal("provider plan was not reconstructed as expected", e)
+	}
+	if _, e = component.CheckPlanGeometry(locked, source); e != nil {
+		t.Fatal(e)
+	}
+	return locked
+}
+
 // Use local Poppler on the uploaded PDF, not a stored plan snapshot. The
 // recognition responses do not depend on a PDF text layer or a live model.
 type replayPlanPages struct {
@@ -41,7 +56,11 @@ func (p *replayPlanPages) PageSizes(ctx context.Context, pdf []byte) ([]componen
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	prefix := filepath.Join(p.dir, "page")
-	cmd := exec.CommandContext(ctx, "pdftoppm", "-l", "6", "-scale-to", "1024", "-png", "-", prefix)
+	edge := "1024"
+	if os.Getenv("JDLG_GEOMETRY_REPLAY") == "1" {
+		edge = fmt.Sprint(readDocumentPageEdge)
+	}
+	cmd := exec.CommandContext(ctx, "pdftoppm", "-l", "6", "-scale-to", edge, "-png", "-", prefix)
 	cmd.Stdin = bytes.NewReader(pdf)
 	if err := cmd.Run(); err != nil {
 		return nil, err
@@ -64,6 +83,22 @@ func (p *replayPlanPages) PageSizes(ctx context.Context, pdf []byte) ([]componen
 		p.pages = append(p.pages, component.PDFPageSize{Width: float64(size.Width), Height: float64(size.Height)})
 		p.render[i+1] = data
 	}
+	if os.Getenv("JDLG_GEOMETRY_REPLAY") == "1" {
+		layers, err := replayPlanDimensions(ctx, pdf)
+		if err != nil || len(layers) != len(p.pages) {
+			return nil, fmt.Errorf("source dimensions: %v", err)
+		}
+		p.text = map[int][]component.PDFTextSpan{}
+		for i, layer := range layers {
+			if chains, conflict := checkPlanDimensions(layer); chains != 4 || conflict {
+				return nil, fmt.Errorf("source page %d incomplete dimensions", i+1)
+			}
+			for _, span := range layer {
+				x, y := span.CX*p.pages[i].Width/100, span.CY*p.pages[i].Height/100
+				p.text[i+1] = append(p.text[i+1], component.PDFTextSpan{Text: span.Text, X0: x, X1: x, Y0: y, Y1: y})
+			}
+		}
+	}
 	return p.readDocumentFake.PageSizes(ctx, pdf)
 }
 
@@ -74,17 +109,32 @@ func (p *replayPlanPages) RenderPage(_ context.Context, _ []byte, page int, size
 
 func TestFullBatchMySQLFourFloorReplay(t *testing.T) {
 	for _, scenario := range []string{"continuous", "resume"} {
-		t.Run(scenario, func(t *testing.T) { replayFourFloors(t, scenario) })
+		t.Run(scenario, func(t *testing.T) { replayFourFloors(t, scenario, false) })
 	}
 }
 
-func replayFourFloors(t *testing.T, scenario string) {
+// Unlike the standalone comparison renderer, this path starts with a new
+// conversation and verifies approval, billing, recovery and the published ZIP.
+func TestFullBatchMySQLFloorComparisonReplay(t *testing.T) {
+	if os.Getenv("JDLG_COMPARISON_ZIP") == "" || os.Getenv("JDLG_GEOMETRY_ORIGINAL_ZIP") == "" {
+		t.Skip("requires the original and corrected private comparison archives")
+	}
+	t.Setenv("JDLG_GEOMETRY_REPLAY", "1")
+	for _, scenario := range []string{"continuous", "resume"} {
+		t.Run(scenario, func(t *testing.T) { replayFourFloors(t, scenario, true) })
+	}
+}
+
+func replayFourFloors(t *testing.T, scenario string, comparison bool) {
 	root, out := os.Getenv("JDLG_REPLAY_FIXTURE"), os.Getenv("JDLG_REPLAY_OUTPUT")
 	if root == "" {
 		t.Skip("requires a private four-floor fixture")
 	}
 	if !filepath.IsAbs(root) || !filepath.IsAbs(out) || root == out {
 		t.Fatal("use separate absolute paths for the fixture and output")
+	}
+	if comparison {
+		out = filepath.Join(out, "workflow-one")
 	}
 	out = filepath.Join(out, scenario)
 	if err := os.MkdirAll(out, 0700); err != nil {
@@ -122,6 +172,29 @@ func replayFourFloors(t *testing.T, scenario string) {
 	}
 	files := NewAttachmentService(model.NewAgentAttachmentModel(db), &attachmentMemoryStorage{objects: map[string][]byte{}})
 	pdf := read("input.pdf")
+	base := os.Getenv("JDLG_GEOMETRY_ORIGINAL")
+	var previous fullBatchReplay
+	geometry := os.Getenv("JDLG_GEOMETRY_REPLAY") == "1"
+	// Inject a failure on drawing 14 of 27 or on the last of four floors.
+	failAfter, turns, materials := 13, 11, 14
+	fonts, goal := os.Getenv("JDLG_REPLAY_FONTS"), "逐层彩平和逐房间效果图方案册"
+	documentArgs := `{"title":"四层私宅｜新宋式室内设计方案册","subtitle":"四层住宅空间设计｜彩色平面图、空间效果图与材料说明","date":null}`
+	var approved, original func(string, string) []byte
+	if comparison {
+		failAfter, turns, materials = 3, 2, 0
+		fonts, goal = os.Getenv("JDLG_COMPARISON_FONTS"), "逐层彩平和原图对照册"
+		documentArgs = `{"title":"四层平面图对照","subtitle":null,"date":null}`
+		fixture.Prompt = "把这份户型图按楼层做成彩平，原图也放进去，方便我和家里人对照。二层选用第2页，不要第3页。每层一张，合并为对照册 PDF，请先列出清单和费用。"
+		fixture.Targets = fixture.Targets[:4]
+		approved = comparisonArchive(t, os.Getenv("JDLG_COMPARISON_ZIP"))
+		original = comparisonArchive(t, os.Getenv("JDLG_GEOMETRY_ORIGINAL_ZIP"))
+	} else if geometry {
+		source, e := os.ReadFile(filepath.Join(base, "input.pdf"))
+		manifest, me := os.ReadFile(filepath.Join(base, "manifest.json"))
+		if !filepath.IsAbs(base) || base == root || e != nil || me != nil || !bytes.Equal(source, pdf) || json.Unmarshal(manifest, &previous) != nil || len(previous.Targets) != len(fixture.Targets) {
+			t.Fatal("missing immutable replay inputs")
+		}
+	}
 	uploaded, err := files.Upload(ctx, 1, "", "私宅平面图.pdf", pdf)
 	if err != nil {
 		t.Fatal(err)
@@ -131,23 +204,49 @@ func replayFourFloors(t *testing.T, scenario string) {
 	doc.PDF = files.Read
 	registry, assets := NewToolRegistry(), newInternalAssetsFake()
 	reader := &proposalImageReaderFake{data: map[string][]byte{}}
+	total, failureTurn := len(fixture.Targets), failAfter/3+1
+	var rooms *roomReplay
+	if !comparison {
+		rooms = newRoomReplay(t, read, registry, reader)
+	}
 	store := model.NewAIDrawStore(db)
 	var draws, digests []string
 	failures := 0
 	images := &processorTestTool{testToolSteps: testToolSteps{defs: []ToolDefinition{ImageToolDefinition()}}, advance: func(ctx context.Context, in ToolInvocation) (ToolOutcome, error) {
 		target := in.DesignTarget
-		if target == nil || target.UnitStones != 20 || slices.Contains(draws, target.ID) || len(draws) >= 27 {
+		if target == nil || target.UnitStones != 20 || slices.Contains(draws, target.ID) || len(draws) >= total {
 			t.Fatal("unpriced, repeated or excess drawing")
 		}
-		want := fixture.Targets[len(draws)]
+		want := &fixture.Targets[len(draws)]
+		if comparison && target.Kind != "color_plan" {
+			t.Fatalf("unexpected comparison target: %s", target.Kind)
+		}
+		if rooms != nil && target.Kind == "room_render" && (target.roomGuidance == "" || rooms.extracted[target.ID] != 1 || len(rooms.checked) != len(draws)-4) {
+			t.Fatalf("drawing started before binding or previous inspection %s", target.ID)
+		}
 		if target.ID != want.ID || target.Label != want.Label || target.Page == 3 || target.Reference.SHA256 != hashOf(split.render[target.Page]) {
 			t.Fatalf("wrong target or source page: %s", target.ID)
 		}
-		if scenario == "resume" && len(draws) == 13 && failures == 0 {
+		if scenario == "resume" && len(draws) == failAfter && failures == 0 {
 			failures++
 			return fullBatchTestImage(t, ctx, store, in, reader, "failed", nil)
 		}
-		data := read(target.ID + ".png")
+		var data []byte
+		if comparison {
+			corrected := approved(target.ID, target.Label)
+			want.SHA256 = hashOf(corrected)
+			data = replayLockedPlan(t, split.render[target.Page], original(target.ID, target.Label), corrected)
+		} else {
+			data = read(target.ID + ".png")
+		}
+		if !comparison && geometry && target.Kind == "color_plan" {
+			old := previous.Targets[len(draws)]
+			provider, e := os.ReadFile(filepath.Join(base, target.ID+".png"))
+			if e != nil || old.ID != target.ID || hashOf(provider) != old.SHA256 {
+				t.Fatal("original color plan mismatch")
+			}
+			data = replayLockedPlan(t, split.render[target.Page], provider, data)
+		}
 		digest := hashOf(data)
 		if digest != want.SHA256 || slices.Contains(digests, digest) {
 			t.Fatalf("substituted or repeated original: %s", target.ID)
@@ -165,7 +264,7 @@ func replayFourFloors(t *testing.T, scenario string) {
 		t.Fatal(err)
 	}
 	assetRoot := t.TempDir()
-	renderer, err := NewProposalPDFRenderer(ProposalPDFConfig{PythonPath: python, ScriptPath: script, AssetRoot: assetRoot, FontDir: os.Getenv("JDLG_REPLAY_FONTS")})
+	renderer, err := NewProposalPDFRenderer(ProposalPDFConfig{PythonPath: python, ScriptPath: script, AssetRoot: assetRoot, FontDir: fonts})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +278,7 @@ func replayFourFloors(t *testing.T, scenario string) {
 	}
 	capture := &draftCapture{next: renderer}
 	book := NewBuildDocumentTool(capture)
+	book.VerifyPlanGeometry = geometry
 	book.AssetRoot, book.InternalAssets, book.Images = assetRoot, assets, reader
 	docs, objects := model.NewAgentDocumentModel(db), &proposalWriterFake{}
 	pub := &ProposalPublisher{Objects: objects, Documents: docs}
@@ -186,7 +286,7 @@ func replayFourFloors(t *testing.T, scenario string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	book.FindPublished, book.FindParent, book.Publish = docs.FindByRun, docs.GetOwned, pub.Publish
+	book.FindPublished, book.FindParent, book.Publish = docs.FindAnyByRun, docs.GetOwned, pub.Publish
 	designTestRegister(t, registry, doc, ReadDocumentToolSpec())
 	designTestRegister(t, registry, NewAnalyzePlanTool(), AnalyzePlanToolSpec())
 	designTestRegister(t, registry, images, ImageToolSpec())
@@ -197,6 +297,9 @@ func replayFourFloors(t *testing.T, scenario string) {
 	catalog, _ := agentCatalogTestService()
 	cipher, _, _ := runCipherFixture(t)
 	worker := NewRunProcessor(repo, catalog, files, cipher, model.NewAgentUsageModel(db), registry)
+	if rooms != nil {
+		registry.Enable("read_document", "analyze_plan", "generate_image", "save_section", "build_document", "review_space")
+	}
 	worker.Tasks, worker.Assets = model.NewAgentTaskModel(db), assets
 	worker.DesignPrice = func(ctx context.Context, scene string) (int64, error) {
 		var price int64
@@ -230,7 +333,7 @@ func replayFourFloors(t *testing.T, scenario string) {
 			switch n {
 			case 1:
 				plan := intentTestPlan()
-				plan.Workflow, plan.Target, plan.Scope, plan.ExpectedOutput, plan.ExpectedCount, plan.PreserveStructure = "design_document", "逐层彩平和逐房间效果图方案册", "all", "pdf", nil, true
+				plan.Workflow, plan.Target, plan.Scope, plan.ExpectedOutput, plan.ExpectedCount, plan.PreserveStructure = "design_document", goal, "all", "pdf", nil, true
 				plan.AttachmentIDs = in.AttachmentIDs
 				return processorTestResult(n, intentTestJSON(t, plan)), nil
 			case 2:
@@ -241,6 +344,12 @@ func replayFourFloors(t *testing.T, scenario string) {
 					t.Fatal("missing five page split")
 				}
 				page := selected[(n-3)/2]
+				if book.VerifyPlanGeometry {
+					entry := state.Sources[0].Pages[page-1]
+					if entry.DimensionChains != 4 || entry.DimensionConflict {
+						t.Fatalf("unverified dimension chain on page %d", page)
+					}
+				}
 				args := mustJSON(t, map[string]any{"page": page, "reference": state.Sources[0].Pages[page-1].Reference, "text_layer": []any{}})
 				return processorTestCallResult(n, "analyze_plan", string(args)), nil
 			case 4, 6, 8, 10:
@@ -267,24 +376,28 @@ func replayFourFloors(t *testing.T, scenario string) {
 	}
 	once(initial.TaskNo, "completed")
 	g, err := loadDesignGoal(load())
-	if err != nil || len(g.Items) != 27 || len(draws) != 0 || split.renderN != 5 || !bytes.Equal(split.pdf, pdf) || !slices.Equal(g.ExcludedPages, []int{3}) {
+	if err != nil || floorComparison(g.Intent) != comparison || len(g.Items) != total || len(draws) != 0 || split.renderN != 5 || !bytes.Equal(split.pdf, pdf) || !slices.Equal(g.ExcludedPages, []int{3}) {
 		t.Fatalf("wrong quote: %v, items=%d, excluded=%v, pages=%d, requests=%d", err, len(g.Items), g.ExcludedPages, split.renderN, n)
 	}
 	token, ids, cap := g.fullBatchOffer()
-	if token == "" || len(ids) != 27 || cap != 540 {
+	if token == "" || len(ids) != total || cap != int64(20*total) {
 		t.Fatalf("full-batch offer: %d items, %d stones", len(ids), cap)
 	}
-	t.Log("verified new conversation and fresh 27-item quote")
+	t.Logf("verified new conversation and fresh %d-item quote for %d stones", total, cap)
 	// The second path also exercises the phone review endpoints. A saved
 	// review must invalidate the old scope without dispatching any job.
-	if scenario == "resume" {
+	if !comparison && scenario == "resume" {
 		plans := PlanReviewService{Repo: model.NewAgentQueryModel(db), Assets: assets}
 		f, err := plans.Read(ctx, 1, initial.TaskNo)
 		if err != nil || len(f.Floors) != 4 || f.Floors[1].Page != 2 || len(f.Floors[1].Rooms) != 7 {
 			t.Fatal("review page mismatch", err)
 		}
 		data, mime, err := plans.Preview(ctx, 1, initial.TaskNo, f.Floors[1].ID)
-		if err != nil || mime != "image/png" || !bytes.Equal(data, split.render[2]) {
+		// The phone endpoint has a 1280px cap. Check both the full original
+		// used by the drawing job and every byte returned to the phone.
+		frozen, rawErr := assets.GetOwned(ctx, 1, cid, g.PageAssets["D1P2"])
+		expected, _, previewErr := thumbnailAtEdge(split.render[2], "image/png", 1280)
+		if rawErr != nil || previewErr != nil || !bytes.Equal(frozen, split.render[2]) || err != nil || mime != "image/png" || !bytes.Equal(data, expected) {
 			t.Fatal("reviewed page was not p2", err)
 		}
 		if _, _, err = plans.Preview(ctx, 1, initial.TaskNo, "D1P3"); err == nil {
@@ -320,17 +433,24 @@ func replayFourFloors(t *testing.T, scenario string) {
 		t.Fatal("duplicate approval", err)
 	}
 	n = 0
-	sections := [][2]string{{"design_note", "设计说明"}, {"concept", "设计理念"}, {"material_table", "材料表"}}
-	for _, target := range g.Items[4:] {
-		sections = append(sections, [2]string{"room_note", target.ID + " " + target.Label})
+	var sections [][2]string
+	if !comparison {
+		sections = [][2]string{{"design_note", "设计说明"}, {"concept", "设计理念"}, {"material_table", "材料表"}}
+		for _, target := range g.Items[4:] {
+			sections = append(sections, [2]string{"room_note", target.ID + " " + target.Label})
+		}
 	}
+	buildAt := total + len(sections) + 1
 	worker.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
 		return runMySQLResponder(func(_ context.Context, req ResponsesRequest, _ func(string) error) (*ResponsesResult, error) {
+			if rooms != nil && (req.SchemaName == "room_brief" || req.SchemaName == "spatial_check") {
+				return rooms.respond(t, req, g.Items[n-1]), nil
+			}
 			n++
-			if req.IntentFormat || n > 54 {
+			if req.IntentFormat || n > buildAt {
 				t.Fatal("unexpected replanning or excess request")
 			}
-			if n <= 27 {
+			if n <= total {
 				target := g.Items[n-1]
 				var args map[string]any
 				if err := json.Unmarshal([]byte(imageToolTestArgs), &args); err != nil {
@@ -341,12 +461,15 @@ func replayFourFloors(t *testing.T, scenario string) {
 				return processorTestCallResult(n, "generate_image", string(mustJSON(t, args))), nil
 			}
 			if slices.Contains(registryToolNames(req.Tools), "generate_image") {
-				t.Fatal("drawing still offered after 27 results")
+				t.Fatal("drawing still offered after the last result")
 			}
-			if n == 54 {
-				return processorTestCallResult(n, "build_document", `{"title":"四层私宅｜新宋式室内设计方案册","subtitle":"四层住宅空间设计｜彩色平面图、空间效果图与材料说明","date":null}`), nil
+			if n == buildAt {
+				if !slices.Contains(registryToolNames(req.Tools), "build_document") {
+					t.Fatal("missing document tool after all drawings and sections")
+				}
+				return processorTestCallResult(n, "build_document", documentArgs), nil
 			}
-			section := sections[n-28]
+			section := sections[n-total-1]
 			args := map[string]string{"kind": section[0], "title": section[1], "content": fixture.Sections[section[1]]}
 			return processorTestCallResult(n, "save_section", string(mustJSON(t, args))), nil
 		}), nil
@@ -355,14 +478,14 @@ func replayFourFloors(t *testing.T, scenario string) {
 	query.SetDocuments(docs)
 	var chain []map[string]any
 	var last *model.AgentRunRecord
+	var lastProgress *QueryDesignProgress
 	task := first.TaskNo
-	turns := 11
 	if scenario == "resume" {
 		turns++
 	}
 	for turn := 1; turn <= turns; turn++ {
 		status := "completed"
-		if scenario == "resume" && turn == 5 {
+		if scenario == "resume" && turn == failureTurn {
 			status = "failed"
 		}
 		r := once(task, status)
@@ -375,15 +498,16 @@ func replayFourFloors(t *testing.T, scenario string) {
 			t.Fatal("missing public receipt", err)
 		}
 		p := progress.DesignProgress
+		lastProgress = p
 		var balance, jobs, documents int
 		if err := db.QueryRow("SELECT stones,(SELECT COUNT(*) FROM ai_tasks WHERE user_id=1),(SELECT COUNT(*) FROM agent_documents WHERE user_id=1) FROM users WHERE id=1").Scan(&balance, &jobs, &documents); err != nil {
 			t.Fatal(err)
 		}
-		want := min(turn*3, 27)
+		want := min(turn*3, total)
 		if failures != 0 {
-			want = min(13+3*(turn-5), 27)
+			want = min(failAfter+3*(turn-failureTurn), total)
 		}
-		if len(draws) != want || jobs != want+failures || balance != 1000-20*want || p.Completed != want || p.Total != 27 || p.FullBatchPaused {
+		if len(draws) != want || jobs != want+failures || balance != 1000-20*want || p.Completed != want || p.Total != total || p.FullBatchPaused {
 			t.Fatalf("turn %d: draws=%d jobs=%d balance=%d completed=%d total=%d paused=%t", turn, len(draws), jobs, balance, p.Completed, p.Total, p.FullBatchPaused)
 		}
 		requests := n
@@ -401,7 +525,8 @@ func replayFourFloors(t *testing.T, scenario string) {
 				t.Fatal(err)
 			}
 			code, left, stones := renewed.fullBatchOffer()
-			if code == "" || !slices.Equal(left, ids[13:]) || stones != 280 || p.FullBatchToken != code || p.FullBatchCount != 14 || p.FullBatchMaxStones != 280 || progress.NextBatchTaskNo != "" || documents != 0 || capture.calls != 0 {
+			remaining := ids[failAfter:]
+			if code == "" || !slices.Equal(left, remaining) || stones != int64(20*len(remaining)) || p.FullBatchToken != code || p.FullBatchCount != len(remaining) || p.FullBatchMaxStones != stones || progress.NextBatchTaskNo != "" || documents != 0 || capture.calls != 0 {
 				t.Fatalf("incorrect recovery quote: code=%s remaining=%d/%d stones=%d/%d", r.Run.ErrorCode, len(left), p.FullBatchCount, stones, p.FullBatchMaxStones)
 			}
 			if claimed, err := worker.RunOnce(ctx); claimed || err != nil {
@@ -432,7 +557,7 @@ func replayFourFloors(t *testing.T, scenario string) {
 	if claimed, err := worker.RunOnce(ctx); claimed || err != nil {
 		t.Fatal("unexpected extra worker turn", err)
 	}
-	if !slices.Equal(draws, ids) || capture.calls != 1 || len(capture.snap.Pages) != 27 || len(capture.snap.Sections) != 26 || receipt.CheckedPages != receipt.Pages || receipt.Materials != 14 || receipt.Images != 27 {
+	if !slices.Equal(draws, ids) || capture.calls != 1 || len(capture.snap.Pages) != total || len(capture.snap.Sections) != len(sections) || receipt.CheckedPages != receipt.Pages || receipt.Materials != materials || receipt.Images != total || (comparison && receipt.Pages != 5) {
 		t.Fatalf("incomplete document, images=%d sections=%d receipt=%+v", len(capture.snap.Pages), len(capture.snap.Sections), receipt)
 	}
 	plans := map[string]string{}
@@ -448,6 +573,9 @@ func replayFourFloors(t *testing.T, scenario string) {
 			t.Fatal(err)
 		}
 		storage.objects[artifact.Metadata.Raw.ObjectKey] = reader.data[page.ArtifactID]
+		if comparison && page.PlanImage != "floor-"+item.ID {
+			t.Fatalf("wrong source paired with %s", item.ID)
+		}
 		if item.Kind == "color_plan" {
 			plans[item.ID] = page.Image
 			continue
@@ -475,6 +603,13 @@ func replayFourFloors(t *testing.T, scenario string) {
 	audit := map[string]any{"input_sha256": hashOf(pdf), "scenario": scenario, "mode": "isolated MySQL, Poppler input pages, replayed model and drawing responses, memory storage", "pages": selected, "excluded": g.ExcludedPages, "batch_log": chain, "targets": fixture.Targets, "render": receipt}
 	delivery := DeliverableService{Queries: query, Images: storage, PDF: storage, Docs: docs}
 	audit["package"] = verifyReplayPackage(t, delivery, task, out, g.Items, digests, receipt.SHA256)
+	if rooms != nil {
+		rooms.finish(t, load(), lastProgress, audit)
+		if os.Getenv("JDLG_REPLAY_PAGE_BOOK") == "1" {
+			cfg := ProposalPDFConfig{PythonPath: python, ScriptPath: script, PDFToPPM: pub.PDFToPPM, AssetRoot: assetRoot, FontDir: fonts}
+			replayPageBook(t, db, book, cfg, task, filepath.Join(out, "pages-checked"))
+		}
+	}
 	write("receipt.json", mustJSON(t, audit))
 }
 

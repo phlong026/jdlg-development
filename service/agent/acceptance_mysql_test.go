@@ -235,6 +235,19 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Emulate the historical user message as stored before the cutover.
+			// Even the legacy hint above may not mark a freshly-created task.
+			saved, err := f.db.ExecContext(f.ctx, `UPDATE agent_messages m JOIN agent_runs r ON m.run_id=r.id
+    SET m.content_json=JSON_SET(m.content_json, '$.direct_image_release', ?)
+    WHERE r.task_no=? AND r.user_id=1 AND m.role='user'
+      AND JSON_CONTAINS_PATH(m.content_json,'one','$.direct_image_release','$.image_approval')=0`,
+				model.AgentDirectImageRelease125, receipt.TaskNo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rows, err := saved.RowsAffected(); err != nil || rows != 1 {
+				t.Fatalf("historical fixture requires one new unapproved user message, got %d: %v", rows, err)
+			}
 			run := f.advance(t, receipt.TaskNo)
 			if !run.Request.DirectImageFlow() || run.Request.ImageApproval != nil || run.Run.ErrorCode == model.AgentImageConfirmationRequired {
 				t.Fatal("legacy flow stalled or manufactured approval", run.Run.Status, run.Run.ErrorCode)

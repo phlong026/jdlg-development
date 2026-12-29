@@ -1,44 +1,46 @@
 <script setup lang="ts">
-import { findComplaint, addComplaint } from './api'
-const form = ref({})
-const type = ref([])
-const step = ref(1)
-const selectedType = ref([])
-
-// 获取投诉类型列表
-function findComplaintFn() {
-  findComplaint().then((res) => {
-    type.value = res.data
-  })
-}
-findComplaintFn()
-
+import { ref } from 'vue'
 import { showToast, showLoadingToast, showSuccessToast, closeToast } from 'vant'
-function onSubmit() {
-  let _form = JSON.parse(JSON.stringify(form.value))
+import {
+  findComplaint, addComplaint, complaintPayload,
+  type ComplaintType, type ComplaintSubType, type ComplaintDraft,
+} from './api'
 
-  if (!_form.complainUserPhone) {
+defineOptions({ name: 'ComplaintForm' })
+
+const form = ref<ComplaintDraft>({ complainUserPhone: '' })
+const type = ref<ComplaintType[]>([])
+const step = ref(1)
+const selectedType = ref<ComplaintType>()
+const selectedSubType = ref<ComplaintSubType>()
+
+findComplaint().then(({ data }) => {
+  type.value = data
+})
+
+function chooseType(item: ComplaintType) {
+  selectedType.value = item
+  selectedSubType.value = undefined
+  step.value = item.subTypes?.length ? 2 : 3
+}
+
+function onSubmit() {
+  if (!form.value.complainUserPhone) {
     showToast('请填写联系方式')
     return
   }
-  _form.complainAnnexList = _form.complainAnnexList?.map((item) => {
-    return {
-      // annexType: 2,
-      annexUrl: item.url,
-    }
-  })
-  _form.complainType = selectedType.value[1]?.subCode || selectedType.value[0].code
-  // .map((item) => {
-  //   return item.value
-  // })
-  // .join('-')
+  if (!selectedType.value || (selectedType.value.subTypes?.length && !selectedSubType.value)) {
+    showToast('请选择投诉类型')
+    return
+  }
+  const payload = complaintPayload(form.value, selectedType.value, selectedSubType.value)
   showLoadingToast({
     // message: '加载中...',
     forbidClick: true,
     loadingType: 'spinner',
   })
-  addComplaint(_form)
-    .then((res) => {
+  addComplaint(payload)
+    .then(() => {
       showSuccessToast('提交成功')
       step.value = 4
     })
@@ -58,22 +60,22 @@ function onSubmit() {
           :key="index"
           :title="item.value"
           is-link
-          @click="(item.subTypes?.length ? (step = 2) : (step = 3), (selectedType = [item]))" />
+          @click="chooseType(item)" />
       </van-cell-group>
     </div>
     <div v-if="step == 2">
       <div class="title">请选择哪一类违法内容：</div>
       <van-cell-group>
         <van-cell
-          v-for="(item, index) in selectedType[0].subTypes"
+          v-for="(item, index) in selectedType?.subTypes"
           :key="index"
           :title="item.value"
           is-link
-          @click="(selectedType.push(item), (step = 3))" />
+          @click="selectedSubType = item; step = 3" />
       </van-cell-group>
     </div>
     <div v-if="step == 3">
-      <div class="title">{{ selectedType[0]?.value }}/{{ selectedType[1]?.value }}</div>
+      <div class="title">{{ selectedType?.value }}/{{ selectedSubType?.value }}</div>
       <van-form @submit="onSubmit">
         <van-cell-group inset>
           <van-field

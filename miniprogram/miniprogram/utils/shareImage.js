@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.prefetchTemplateShareSource = prefetchTemplateShareSource;
 exports.prepareShareCardImage = prepareShareCardImage;
 exports.prepareTimelineShareImage = prepareTimelineShareImage;
 exports.prefetchShareCardImage = prefetchShareCardImage;
@@ -7,6 +8,7 @@ exports.contentShareFallbackImage = contentShareFallbackImage;
 exports.prepareContentShareImage = prepareContentShareImage;
 exports.prepareShareTitleImage = prepareShareTitleImage;
 const asset_1 = require("./asset");
+const SHARE_SOURCE_TIMEOUT_MS = 8000;
 const SHARE_CARD_WIDTH = 1000;
 const SHARE_CARD_HEIGHT = 800;
 const SHARE_BACKGROUND_SAMPLE_WIDTH = 12;
@@ -43,13 +45,62 @@ function ensureDirectory(dirPath) {
         });
     });
 }
-function getImageInfo(src) {
-    return new Promise((resolve, reject) => {
+function getImageInfo(src, source) {
+    if (source?.info)
+        return source.info;
+    const pending = new Promise((resolve, reject) => {
+        let settled = false;
+        let timer;
+        const finish = () => {
+            if (settled)
+                return false;
+            settled = true;
+            if (timer !== undefined)
+                clearTimeout(timer);
+            return true;
+        };
+        const fail = (error) => {
+            if (finish())
+                reject(error);
+        };
         wx.getImageInfo({
             src,
-            success: resolve,
-            fail: reject,
+            success: info => {
+                if (!finish())
+                    return;
+                // A native tap can follow the callback before the cover promises resume.
+                try {
+                    source?.onReady?.(info.path);
+                    resolve(info);
+                }
+                catch (error) {
+                    reject(error);
+                }
+            },
+            fail,
         });
+        // A missing native callback must not pin both cover promises for this URL.
+        if (!settled)
+            timer = setTimeout(() => fail(new Error('分享原图读取超时')), SHARE_SOURCE_TIMEOUT_MS);
+    });
+    if (source) {
+        source.info = pending;
+        void pending.catch(() => {
+            if (source.info === pending)
+                source.info = undefined;
+        });
+    }
+    return pending;
+}
+// Read the selected original while the swipe settles. Canvas work remains debounced.
+function prefetchTemplateShareSource(source) {
+    if (typeof wx.createOffscreenCanvas !== 'function' || source.url !== normalizeShareSourceUrl(source.url))
+        return;
+    const keys = [`cover:${SHARE_CARD_HEIGHT}:${source.url}`, `contain-soft:${SHARE_CARD_WIDTH}:${source.url}`];
+    if (keys.every(key => shareImageResultCache[key] || shareImagePromiseCache[key]))
+        return;
+    void getImageInfo(source.url, source).catch(error => {
+        console.warn('[share-image] 原图预读失败', error instanceof Error ? error.name : typeof error);
     });
 }
 function loadCanvasImage(canvas, src) {
@@ -148,11 +199,13 @@ function drawSoftBackground(ctx, image, sourceWidth, sourceHeight, height) {
         ctx.globalAlpha = 1;
     }
 }
-async function createShareCardImage(sourceUrl, height, fit) {
+async function createShareCardImage(sourceUrl, height, fit, source) {
     if (typeof wx.createOffscreenCanvas === 'undefined') {
         return '';
     }
-    const imageInfo = await getImageInfo(sourceUrl);
+    const shared = source?.url === sourceUrl ? source : undefined;
+    const input = getImageInfo(sourceUrl, shared);
+    const imageInfo = await input;
     const sourcePath = String(imageInfo.path || sourceUrl).trim();
     if (!sourcePath) {
         return '';
@@ -167,7 +220,14 @@ async function createShareCardImage(sourceUrl, height, fit) {
     if (!canvas || !ctx) {
         return '';
     }
-    const image = await loadCanvasImage(canvas, sourcePath);
+    const image = await loadCanvasImage(canvas, sourcePath).catch(error => {
+        // A temporary file can disappear between getImageInfo and canvas decoding.
+        if (shared?.info === input) {
+            shared.info = undefined;
+            shared.onInvalid?.();
+        }
+        throw error;
+    });
     const sourceWidth = Number(imageInfo.width || image.width || 0);
     const sourceHeight = Number(imageInfo.height || image.height || 0);
     // JPEG has no alpha channel; supply an opaque base for transparent images.
@@ -189,7 +249,7 @@ async function createShareCardImage(sourceUrl, height, fit) {
     const cacheKey = buildShareImageCacheKey(`${fit}:${height}:${sourceUrl}`);
     return writeBase64Image(cacheKey, dataUrl);
 }
-async function prepareImage(sourceUrl, height, fit = 'cover') {
+async function prepareImage(sourceUrl, height, fit = 'cover', source) {
     const cleanUrl = normalizeShareSourceUrl(sourceUrl);
     const key = `${fit}:${height}:${cleanUrl}`;
     if (!cleanUrl) {
@@ -199,7 +259,7 @@ async function prepareImage(sourceUrl, height, fit = 'cover') {
         return shareImageResultCache[key];
     }
     if (!shareImagePromiseCache[key]) {
-        shareImagePromiseCache[key] = createShareCardImage(cleanUrl, height, fit)
+        shareImagePromiseCache[key] = createShareCardImage(cleanUrl, height, fit, source)
             .then((result) => {
             const cleanResult = String(result || '').trim();
             if (cleanResult) {
@@ -217,11 +277,11 @@ async function prepareImage(sourceUrl, height, fit = 'cover') {
     }
     return shareImagePromiseCache[key];
 }
-function prepareShareCardImage(sourceUrl, fit = 'cover') {
-    return prepareImage(sourceUrl, SHARE_CARD_HEIGHT, fit);
+function prepareShareCardImage(sourceUrl, fit = 'cover', source) {
+    return prepareImage(sourceUrl, SHARE_CARD_HEIGHT, fit, source);
 }
-function prepareTimelineShareImage(sourceUrl, fit = 'cover') {
-    return prepareImage(sourceUrl, SHARE_CARD_WIDTH, fit);
+function prepareTimelineShareImage(sourceUrl, fit = 'cover', source) {
+    return prepareImage(sourceUrl, SHARE_CARD_WIDTH, fit, source);
 }
 function prefetchShareCardImage(sourceUrl) {
     void prepareShareCardImage(sourceUrl);

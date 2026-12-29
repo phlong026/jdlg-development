@@ -2,6 +2,7 @@
   "extends": "@tsconfig/node20/tsconfig.json",
   "include": [
     "vite.config.*",
+    "sys.config.ts",
     "vitest.config.*",
     "cypress.config.*",
     "nightwatch.conf.*",

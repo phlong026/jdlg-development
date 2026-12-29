@@ -84,29 +84,38 @@ func (s *Service) nativeReferenceSources(r Repository, scope Scope, targets []Na
 }
 
 func (s *Service) nativeReferenceSourcesWithMetadata(r Repository, scope Scope, targets []NativeReferenceTarget, metadataOnly bool) (map[string]NativeReferenceTarget, map[string]string, error) {
-	items, owners := map[string]NativeReferenceTarget{}, map[string]string{}
+	items, owners := make(map[string]NativeReferenceTarget, len(targets)), make(map[string]string, len(targets))
 	if err := s.Config.validateRoute(publishedReaderRoute); err != nil {
 		return nil, nil, err
 	}
 	if len(targets) == 0 {
 		return items, owners, nil
 	}
-	ids, versions := []string{}, []string{}
+	ids, versions := make([]string, 0, len(targets)), make([]string, 0, len(targets))
 	for _, target := range targets {
 		ids = append(ids, target.ContentID)
 		versions = append(versions, contentKey(target.ContentID, target.ContentVersion))
 	}
-	masters, err := scopedRecords(r, "content", RecordQuery{Owners: scope.Owners, IDs: ids, CollectionSourceMetadata: metadataOnly})
+	masters, err := scopedRecords(r, "content", RecordQuery{
+		Owners: scope.Owners, IDs: ids, CollectionSourceMetadata: metadataOnly, collectionSourceMaster: metadataOnly,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	masterByID := map[string]Content{}
+	masterByID := make(map[string]collectionSourceMaster, len(masters))
 	for _, row := range masters {
-		var c Content
-		if json.Unmarshal(row.Payload, &c) != nil || c.ID != row.ID || c.Owner != row.Owner {
+		var master collectionSourceMaster
+		if metadataOnly {
+			err = json.Unmarshal(row.Payload, &master)
+		} else {
+			var c Content
+			err = json.Unmarshal(row.Payload, &c)
+			master = collectionMaster(c)
+		}
+		if err != nil || master.ID != row.ID || master.Owner != row.Owner {
 			return nil, nil, ErrUnavailable
 		}
-		masterByID[c.ID] = c
+		masterByID[master.ID] = master
 	}
 	revoked, err := scopedRecords(r, "content_revoked", RecordQuery{Owners: scope.Owners, IDs: ids})
 	if err != nil {
@@ -120,25 +129,23 @@ func (s *Service) nativeReferenceSourcesWithMetadata(r Repository, scope Scope, 
 		return nil, nil, err
 	}
 	for _, row := range snapshots {
-		if metadataOnly {
-			row, err = projectCollectionMetadataRecord(row)
-			if err != nil {
-				return nil, nil, err
-			}
-		}
 		var c Content
-		if json.Unmarshal(row.Payload, &c) != nil || contentKey(c.ID, c.Version) != row.ID || c.Owner != row.Owner {
+		if metadataOnly {
+			c, err = collectionMetadataContent(row.Payload)
+		} else {
+			err = json.Unmarshal(row.Payload, &c)
+		}
+		if err != nil || contentKey(c.ID, c.Version) != row.ID || c.Owner != row.Owner {
 			return nil, nil, ErrUnavailable
 		}
 		master, ok := masterByID[c.ID]
-		if !ok || master.ReadOnly || master.Status == "revoked" || master.Version < c.Version || c.Version < 1 || c.Status != "published" || c.Owner != master.Owner || !scope.Allows(master.Owner) {
+		if !ok || !master.allows(c) || !scope.Allows(master.Owner) {
 			continue
 		}
 		target := nativeReferenceTarget(PublishedMaterial{ID: c.ID, Version: c.Version, Title: c.Title, Cover: c.Cover, PublishedAt: c.PublishedAt, Route: publishedReaderRoute})
-		target.Type, target.Presentation = c.Type, ContentPresentation(c)
-		target.BodyFormat = c.BodyFormat
-		if metadataOnly {
-			target.Presentation = c.Presentation
+		target.Type, target.Presentation, target.BodyFormat = c.Type, c.Presentation, c.BodyFormat
+		if !metadataOnly {
+			target.Presentation = ContentPresentation(c)
 		}
 		items[row.ID] = target
 		owners[row.ID] = master.Owner

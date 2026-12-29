@@ -28,7 +28,7 @@
 				<el-input v-model="form.remark" maxlength="30" show-word-limit clearable placeholder="请输入"></el-input>
 			</el-form-item>
 
-		
+
 			<el-form-item label="群满是否自动建群:">
 				<el-switch v-model="form.autoCreateRoom" :active-value="1" :inactive-value="0"></el-switch>
 				<!-- <div class="sub-des">默认以第一个群的群主作为新建群的群主</div> -->
@@ -42,20 +42,31 @@
 				</el-form-item>
 			</template>
 
-			
+
 
 		</el-form>
 	</div>
 </template>
 
-<script>
+<script lang="ts">
 import { getGroupList, add, update } from './api'
+import { defineComponent, useTemplateRef, type PropType } from 'vue'
+import type { FormInstance } from 'element-plus'
 import { dictMsgType } from '@/utils/index'
+import { authorizationTip, codeForm, type CodeForm, type CodeRow } from '../liveCode/models'
+import type { ChatCode } from './models'
 
-export default {
-	props: { data: {} },
+export default defineComponent({
+	props: { data: { type: Object as PropType<Partial<ChatCode & CodeRow>>, default: () => ({}) } },
+	setup() {
+		return {
+			formRef: useTemplateRef<FormInstance>('form'),
+		}
+	},
 	data() {
-		let isLink = location.href.includes('customerLink')
+		const isLink = location.href.includes('customerLink')
+		const form: Partial<ChatCode> & CodeForm = { chatCodeName: '', chatIds: '', users: [], tags: [] }
+		const userList: Awaited<ReturnType<typeof getGroupList>>['data'] = []
 		return {
 			rules: {
 				chatCodeName: [{ required: true, message: '请输入活码名称', trigger: 'blur' }],
@@ -64,7 +75,7 @@ export default {
 						required: true,
 						message: '请选择',
 						trigger: 'change',
-						validator: (rule, value, callback) => {
+						validator: (_rule: unknown, value: unknown[], callback: (error?: Error) => void) => {
 							if (value.length == 0) {
 								callback(new Error('请选择'))
 							} else {
@@ -81,21 +92,11 @@ export default {
 				workCycle: [],
 				weclomeMsg: '您好，很高兴为您服务，请问有什么可以帮您？',
 			},
-			form: {
-				chatCodeName: '',
-				chatIds:''
-				// skipVerify: 1, // 自动通过
-				// tags: [], // 标签
-				// users: [], // 标签
-				// remarkType: null, //客户备注
-				// logoUrl: null, //活码logo
-				// startPeriodAnnex: true,
-			},
-
+			form,
 			selectedUserList: [],
 			selectedTagList: [],
 
-			userList: [],
+			userList,
 			groupErrorTip: '',
 			tagList: [],
 			tagErrorTip: '',
@@ -118,93 +119,39 @@ export default {
 		data: {
 			deep: true,
 			immediate: true,
-			handler(val) {
-				let element = JSON.parse(JSON.stringify(val))
-				element.tags = []
-				element.users = []
-
-				if (element.tagId && element.tagName) {
-					element.tagId = element.tagId.split(',')
-					element.tagName = element.tagName.split(',')
-					element.tagId.forEach((unit, index) => {
-						element.tags.push({
-							id: unit,
-							name: element.tagName[index],
-						})
-					})
-				}
-
-				if (element.userId && element.userName) {
-					element.userId = element.userId.split(',')
-					element.userName = element.userName.split(',')
-					element.userId.forEach((unit, index) => {
-						element.users.push({
-							id: unit,
-							name: element.userName[index],
-						})
-					})
-				}
-				this.form = element
-				setTimeout(() => {
-					this.$refs.form.clearValidate()
-				}, 0)
+			handler(val: Partial<ChatCode & CodeRow>) {
+				const row: Partial<ChatCode & CodeRow> = JSON.parse(JSON.stringify(val || {}))
+				this.form = { ...row, ...codeForm(row) }
+				this.$nextTick(() => this.formRef?.clearValidate())
 			},
 		},
 	},
 	created() {
 		this.getGroupList()
-		let id = this.form.id
-		if (id) {
-			console.log(this.form)
-			// this.getDetail(id)
-		}
 	},
 	methods: {
-		getGroupList() {
-			getGroupList().then((res) => {
-				if (res.code == 301) {
-					this.groupErrorTip = res.msg
-					return
-				}
+		async getGroupList() {
+			try {
+				const res = await getGroupList()
 				this.userList = res.data || []
-			})
-		},
-
-		/** 获取详情 */
-		getDetail(id) {
-			// findIYqueMsgAnnexByMsgId(id).then((res) => {
-			// 	console.log(res.data)
-			// 	this.form.annexLists = res.data
-			// })
-			// this.form.startPeriodAnnex &&
-			// 	findIYqueMsgPeriodAnnexByMsgId(id).then((res) => {
-			// 		console.log(res.data)
-			// 		this.form.periodAnnexLists = res.data
-			// 	})
+			} catch (error) {
+				this.groupErrorTip = authorizationTip(error)
+			}
 		},
 
 		async submit() {
-			let valid = await this.$refs.form.validate()
-			if (!valid) return
-			let form = JSON.parse(JSON.stringify(this.form))
-			console.log(form)
-			// form.tagId = form.tags.map((e) => e.id) + ''
-			// form.tagName = form.tags.map((e) => e.name) + ''
-			// form.userId = form.users.map((e) => e.id) + ''
-			// form.userName = form.users.map((e) => e.name) + ''
-
-		
+			if (!await this.formRef?.validate()) throw new Error('请完善活码信息')
+			const form: typeof this.form = JSON.parse(JSON.stringify(this.form))
 			return (form.id ? update : add)(form)
-				.then(({ data }) => {
+				.then(() => {
 					this.msgSuccess('操作成功')
-					// this.$router.back()
 				})
 				.finally(() => {
 					this.$store.loading = false
 				})
 		},
 	},
-}
+})
 </script>
 
 <style lang="scss" scoped></style>

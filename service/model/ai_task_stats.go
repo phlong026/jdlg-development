@@ -74,7 +74,7 @@ type AISceneStat struct {
 	Success        int64   `json:"success"`
 	Failed         int64   `json:"failed"`
 	FailedRate     float64 `json:"failed_rate"`
-	Stones         int64   `json:"stones"` // 成功任务的灵石收入
+	Stones         int64   `json:"stones"`           // 成功任务的灵石收入
 	CostFen        int64   `json:"cost_fen"`         // 已落库成本合计（分；二期上线后的任务才有）
 	StonesWithCost int64   `json:"stones_with_cost"` // 已落库成本任务对应的灵石收入（估算残量用）
 }
@@ -97,11 +97,11 @@ type AIModelStat struct {
 
 // AIQueueCounts 任务队列计数
 type AIQueueCounts struct {
-	Failed     int64 `json:"failed"`      // 近7日失败
-	Timeout    int64 `json:"timeout"`     // 处理中超30分钟
-	Running    int64 `json:"running"`     // 处理中（含待处理）
-	TodayNew   int64 `json:"today_new"`   // 今日新增
-	TotalOpen  int64 `json:"total_open"`  // 未完结（处理中+失败近7日）
+	Failed    int64 `json:"failed"`     // 近7日失败
+	Timeout   int64 `json:"timeout"`    // 处理中超30分钟
+	Running   int64 `json:"running"`    // 处理中（含待处理）
+	TodayNew  int64 `json:"today_new"`  // 今日新增
+	TotalOpen int64 `json:"total_open"` // 未完结（处理中+失败近7日）
 }
 
 // AIToolUsageStat 工具用量（近 N 日）

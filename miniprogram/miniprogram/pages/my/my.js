@@ -15,12 +15,11 @@ const CERTIFICATION_REFRESH_INTERVAL = 10000;
 function hasCertifiedDesignerAccess(options) {
     return !!options.hasLoginToken
         && options.certStatus === 'approved'
-        && options.certType === 'designer'
-        && options.certIdentityType === '设计师';
+        && (options.certDesignerAccess ?? (options.certType === 'designer' && options.certIdentityType === '设计师'));
 }
 // 格式化灵石显示：只保留前 6 位，后面加 ...
 function formatStonesDisplay(stones) {
-    const s = String(stones || 0);
+    const s = String(stones);
     if (s.length <= 6)
         return s;
     return s.slice(0, 6) + '...';
@@ -80,7 +79,10 @@ function buildCommonMenuItems() {
 function certificationMeta(hasLoginToken, certStatus = '') {
     if (!hasLoginToken)
         return '登录后查看';
-    return { approved: '已通过', pending_review: '审核中', pending_payment: '待支付', rejected: '未通过' }[certStatus] || '可选认证';
+    return {
+        approved: '已通过', pending_review: '审核中', pending_payment: '待支付', rejected: '未通过',
+        refund_review: '退款待复核', refund_resolved: '退款已结案', verification_required: '待核验',
+    }[certStatus] || '可选认证';
 }
 function buildServiceMenuItems(options = {}) {
     return [
@@ -135,8 +137,8 @@ Page({
         isApprovedDesigner: false,
         showShareMaterialsPanel: false,
         brandOrganization: '华匠邦',
-        stones: 0,
-        stonesDisplay: '0',
+        stones: null,
+        stonesDisplay: '未载入',
         taskCount: 0,
         deviceId: '',
         hasLoginToken: false,
@@ -145,6 +147,7 @@ Page({
         certStage: '', // 阶段文案
         certType: '', // designer / enterprise
         certIdentityType: '', // 设计师/施工队/企业主 等
+        certDesignerAccess: null, // 旧版服务端没有独立的设计师资格字段
         certRealName: '', // 实名（个人：姓名，企业：企业名）
         certRealNameMasked: '', // 脱敏后的实名
         vipLevelShortDisplay: '--',
@@ -161,13 +164,14 @@ Page({
      * 生命周期函数--监听页面加载
      */
     onLoad() {
-        this.syncWindowBackground();
         this.initDeviceId();
-        this.loadUserData(true);
     },
     /**
      * 生命周期函数--监听页面显示
      */
+    onPageScroll(event) {
+        this.__tabScrollTop = event.scrollTop;
+    },
     syncTabBar() {
         const tabBar = typeof this.getTabBar === 'function' ? this.getTabBar() : null;
         if (tabBar && typeof tabBar.setCurrent === 'function') {
@@ -184,18 +188,26 @@ Page({
             backgroundColorBottom: PAGE_BACKGROUND_BOTTOM,
         });
     },
-    onHide() { this.hideShareMaterials(); },
-    onUnload() {
-        this.__userProfileRequestId = Number(this.__userProfileRequestId || 0) + 1;
+    cancelVisibleQueries() {
+        this.__stonesRequestId = Number(this.__stonesRequestId || 0) + 1;
+        this.__workbenchAccessRequestId = Number(this.__workbenchAccessRequestId || 0) + 1;
+        this.__shareVisitAccessRequestId = Number(this.__shareVisitAccessRequestId || 0) + 1;
+        this.__accessNeedsRefresh = true;
         this.hideShareMaterials();
+    },
+    onHide() { this.cancelVisibleQueries(); },
+    onUnload() {
+        this.cancelVisibleQueries();
+        this.__taskCountRequestId = Number(this.__taskCountRequestId || 0) + 1;
+        this.__certificationRequestId = Number(this.__certificationRequestId || 0) + 1;
+        this.__userProfileRequestId = Number(this.__userProfileRequestId || 0) + 1;
     },
     onShow() {
         this.syncWindowBackground();
         this.syncTabBar();
         this.loadUserData();
-        if (this.isLoggedIn()) {
-            this.loadCertificationStatus();
-        }
+        if (this.isLoggedIn())
+            void this.loadStones();
     },
     /**
      * 初始化设备ID
@@ -238,6 +250,7 @@ Page({
             certStatus: this.data.certStatus,
             certType: this.data.certType,
             certIdentityType: this.data.certIdentityType,
+            certDesignerAccess: this.data.certDesignerAccess,
             hasContentWorkbenchAccess: this.data.hasContentWorkbenchAccess,
             hasShareVisitAccess: this.data.hasShareVisitAccess,
             workbenchAccessLoading: this.data.workbenchAccessLoading,
@@ -364,6 +377,7 @@ Page({
                 certStage: accountChanged ? '' : this.data.certStage,
                 certType,
                 certIdentityType,
+                certDesignerAccess: accountChanged ? null : this.data.certDesignerAccess,
                 certRealName: accountChanged ? '' : this.data.certRealName,
                 certRealNameMasked: accountChanged ? '' : this.data.certRealNameMasked,
                 isApprovedDesigner: accountChanged ? false : this.data.isApprovedDesigner,
@@ -380,13 +394,17 @@ Page({
                     certIdentityType,
                     hasContentWorkbenchAccess: accountChanged ? false : this.data.hasContentWorkbenchAccess,
                 }),
-                stonesDisplay: formatStonesDisplay(this.data.stones || 0),
+                ...(accountChanged ? { stones: null, stonesDisplay: '未载入', taskCount: 0 } : {}),
                 vipLevelShortDisplay: vipDisplays.vipLevelShortDisplay,
                 vipLevelText: vipDisplays.vipLevelText,
                 vipLevelIsFallback: vipDisplays.vipLevelIsFallback,
             });
-            void this.loadWorkbenchAccess();
-            void this.loadShareVisitAccess();
+            const recheck = accountChanged || this.__accessNeedsRefresh;
+            this.__accessNeedsRefresh = false;
+            if (recheck || !this.data.workbenchAccessLoading)
+                void this.loadWorkbenchAccess();
+            if (recheck || !this.data.shareVisitAccessLoading)
+                void this.loadShareVisitAccess();
             const lastProfileRefreshTime = Number(this.data.lastProfileRefreshTime || 0);
             const refreshInterval = Number(this.data.lastProfileRefreshInterval || 60000);
             const shouldRefreshRemote = forceRemote || !userInfo || this.data.lastProfileRefreshToken !== token || Date.now() - lastProfileRefreshTime > refreshInterval;
@@ -395,25 +413,26 @@ Page({
                     lastProfileRefreshTime: Date.now(),
                     lastProfileRefreshToken: token,
                 });
-                this.loadStones();
                 this.loadTaskHistory();
                 this.loadUserProfile();
-                this.loadCertificationStatus(true);
             }
+            this.loadCertificationStatus(shouldRefreshRemote);
         }
         else {
+            this.__stonesRequestId = Number(this.__stonesRequestId || 0) + 1;
             this.setData({
                 token: '',
                 userInfo: null,
                 userProfile: { nickname: '', avatar: '', identityType: '' },
                 hasLoginToken: false,
-                stones: 0,
+                stones: null,
                 taskCount: 0,
-                stonesDisplay: '0',
+                stonesDisplay: '未载入',
                 certStatus: '',
                 certStage: '',
                 certType: '',
                 certIdentityType: '',
+                certDesignerAccess: null,
                 certRealName: '',
                 certRealNameMasked: '',
                 commonMenuItems: buildCommonMenuItems(),
@@ -498,6 +517,7 @@ Page({
                 certStage: res.stage || '',
                 certType: res.cert_type || '',
                 certIdentityType: res.identity_type || '',
+                certDesignerAccess: res.can_use_designer === undefined ? null : res.can_use_designer === true,
                 certRealName: res.real_name || '',
                 certRealNameMasked: res.real_name_masked || '',
             });
@@ -519,6 +539,7 @@ Page({
                 certStage: '',
                 certType: '',
                 certIdentityType: '',
+                certDesignerAccess: null,
                 certRealName: '',
                 certRealNameMasked: '',
             });
@@ -725,10 +746,15 @@ Page({
      * 加载灵石余额
      */
     async loadStones() {
+        // Balance is mutable independently of the profile's one-minute cache.
         const token = this.data.token;
-        if (!token) {
+        const requestId = Number(this.__stonesRequestId || 0) + 1;
+        this.__stonesRequestId = requestId;
+        const current = () => requestId === this.__stonesRequestId
+            && token === this.data.token && token === wx.getStorageSync('token');
+        if (!token || !current())
             return;
-        }
+        this.setData({ stones: null, stonesDisplay: '加载中' });
         try {
             // 使用简化的token认证（只需要token header）
             const res = await new Promise((resolve, reject) => {
@@ -758,14 +784,18 @@ Page({
                     },
                 });
             });
+            if (!current())
+                return;
+            if (!Number.isSafeInteger(res?.stones))
+                throw new Error('余额不可用');
             this.setData({
-                stones: res.stones || 0,
-                stonesDisplay: formatStonesDisplay(res.stones || 0),
+                stones: res.stones,
+                stonesDisplay: formatStonesDisplay(res.stones),
             });
         }
-        catch (error) {
-            console.error('获取灵石余额失败:', error);
-            // 静默失败，不显示错误提示
+        catch {
+            if (current())
+                this.setData({ stones: null, stonesDisplay: '未载入' });
         }
     },
     /**
@@ -773,9 +803,10 @@ Page({
      */
     async loadTaskHistory() {
         const token = this.data.token;
-        if (!token) {
+        if (!token || token !== wx.getStorageSync('token'))
             return;
-        }
+        const requestId = Number(this.__taskCountRequestId || 0) + 1;
+        this.__taskCountRequestId = requestId;
         try {
             // 使用简化的token认证（只需要token header）
             const res = await new Promise((resolve, reject) => {
@@ -805,6 +836,8 @@ Page({
                     },
                 });
             });
+            if (requestId !== this.__taskCountRequestId || token !== this.data.token || token !== wx.getStorageSync('token'))
+                return;
             this.setData({
                 taskCount: res.total || 0,
             });
@@ -821,6 +854,7 @@ Page({
         if (this.data.hasContentWorkbenchAccess)
             this.refreshShareMaterials();
         this.loadUserData();
+        void this.loadStones();
         wx.stopPullDownRefresh();
     },
     /**
@@ -1114,13 +1148,7 @@ Page({
             return;
         }
         if (action === 'aiVideoStudio') {
-            const hasDesignerAccess = hasCertifiedDesignerAccess({
-                hasLoginToken: this.data.hasLoginToken,
-                certStatus: this.data.certStatus,
-                certType: this.data.certType,
-                certIdentityType: this.data.certIdentityType,
-            });
-            if (!hasDesignerAccess) {
+            if (!this.data.isApprovedDesigner) {
                 wx.showToast({
                     title: '仅已认证设计师可用',
                     icon: 'none',

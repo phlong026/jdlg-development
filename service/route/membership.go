@@ -2,6 +2,7 @@ package route
 
 import (
 	"database/sql"
+	"math"
 	"net/http"
 	"service/model"
 	"strconv"
@@ -51,6 +52,13 @@ func buildMembershipPlanPayload(plan *model.MembershipPlan) gin.H {
 	}
 }
 
+func effectiveMembershipStatus(current *model.UserMembership, now time.Time) string {
+	if current.Status == "active" && !current.ExpiredAt.After(now) {
+		return "expired"
+	}
+	return current.Status
+}
+
 type userMembershipAccess struct {
 	CurrentMembership *model.UserMembership
 	ActiveMembership  *model.UserMembership
@@ -70,7 +78,7 @@ func resolveUserMembershipAccess(userMembershipModel *model.UserMembershipModel,
 		}
 		if err == nil && current != nil {
 			access.CurrentMembership = current
-			if current.Status == "active" && current.ExpiredAt.After(time.Now()) {
+			if effectiveMembershipStatus(current, time.Now()) == "active" {
 				access.ActiveMembership = current
 				access.HasEntitlement = current.TemplateDownloadEnabled
 			}
@@ -116,25 +124,11 @@ func buildUserMembershipPayload(currentMembership *model.UserMembership, legacyR
 		}
 		return payload
 	}
-	effectiveStatus := currentMembership.Status
-	if effectiveStatus == "active" && !currentMembership.ExpiredAt.After(time.Now()) {
-		effectiveStatus = "expired"
-	}
+	now := time.Now()
+	effectiveStatus := effectiveMembershipStatus(currentMembership, now)
 	isLifetime := effectiveStatus == "active" && model.IsLifetimeMembership(currentMembership)
-	remaining := int(time.Until(currentMembership.ExpiredAt).Hours() / 24)
-	if !isLifetime && time.Until(currentMembership.ExpiredAt) > 0 {
-		remaining += 1
-		if remaining < 1 {
-			remaining = 1
-		}
-	}
-	if remaining < 0 {
-		remaining = 0
-	}
-	payload["has_membership"] = true
-	payload["legacy_recharge_member"] = legacyRecharge
 	payload["download_member_label"] = currentMembership.PlanTitle
-	payload["template_download_enabled"] = hasEntitlement
+	payload["template_download_enabled"] = effectiveStatus == "active" && hasEntitlement
 	payload["lifetime_membership"] = isLifetime
 	payload["status"] = effectiveStatus
 	payload["plan_code"] = currentMembership.PlanCode
@@ -151,7 +145,9 @@ func buildUserMembershipPayload(currentMembership *model.UserMembership, legacyR
 		return payload
 	}
 	payload["expired_at_text"] = formatMembershipTimeText(currentMembership.ExpiredAt)
-	payload["remaining_days"] = remaining
+	if effectiveStatus == "active" {
+		payload["remaining_days"] = int(math.Ceil(currentMembership.ExpiredAt.Sub(now).Hours() / 24))
+	}
 	return payload
 }
 

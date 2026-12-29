@@ -5,8 +5,78 @@ import {
   cacheDeviceFingerprint,
 } from '../../utils/deviceFingerprint';
 
+import { certificationReviewNotice } from '../../utils/virtualpay';
+
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const EXCHANGE_RATIO = 10;
+
+const WITHDRAW_PATH = '/api/v1/miniprogram/wechatpay/withdraw';
+const activeWithdrawals = new Set<number>();
+let loadingOwner = 0;
+
+interface WithdrawalRequest {
+  request_id: string;
+  amount_fen: number;
+  expected_stones: number;
+}
+
+interface WithdrawalLedger {
+  owner: number;
+  pending?: WithdrawalRequest;
+  orderNo?: string;
+  billNo?: string;
+  merchant?: string;
+  history: { ts: number; amount: number; request_id: string }[];
+}
+
+// Older bundled typings predate the merchant transfer bridge. Its success
+// callback acknowledges the native page only, never an account credit.
+const wechat = wx as typeof wx & {
+  requestMerchantTransfer?(options: {
+    mchId: string; appId: string; package: string;
+    success(): void; fail(): void;
+  }): void;
+};
+
+function confirmationApp(): string {
+  try {
+    if (!wx.canIUse('requestMerchantTransfer') || typeof wechat.requestMerchantTransfer !== 'function') return '';
+    const id = wx.getAccountInfoSync().miniProgram.appId;
+    return typeof id === 'string' && id.trim() === id && id.length <= 32 ? id : '';
+  } catch {
+    return '';
+  }
+}
+
+function openConfirmation(mchId: string, appId: string, pkg: string): Promise<boolean> {
+  return new Promise(resolve => {
+    // If the native page never returns, the next tap can still query the same bill.
+    const timeout = setTimeout(() => resolve(false), 120000);
+    const finish = (opened: boolean) => { clearTimeout(timeout); resolve(opened); };
+    try {
+      wechat.requestMerchantTransfer!({
+        mchId, appId, package: pkg,
+        success: () => finish(true), fail: () => finish(false),
+      });
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+function newWithdrawalID() {
+  return new Promise<string>((resolve, reject) => {
+    if (typeof wx.getRandomValues !== 'function') return reject(new Error('随机标识能力不可用'));
+    wx.getRandomValues({
+      length: 16, fail: reject,
+      success: ({ randomValues }) => {
+        const bytes = new Uint8Array(randomValues);
+        if (bytes.length !== 16) return reject(new Error('请求号生成失败'));
+        resolve(Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''));
+      },
+    });
+  });
+}
 
 interface WithdrawRecord {
   id: number;
@@ -18,7 +88,13 @@ interface WithdrawRecord {
 }
 
 Page({
+  _statusVersion: 0,
+  _balanceVersion: 0,
+  _withdrawOwner: 0,
+  _withdrawToken: '',
+
   data: {
+    reviewNotice: '',
     token: '',
     deviceId: '',
     loading: true,
@@ -73,11 +149,16 @@ Page({
   },
 
   async initIdentityStatus() {
+    const version = ++this._statusVersion;
+    const token = this.data.token;
+    this._withdrawOwner = 0;
+    this._withdrawToken = '';
+    const current = () => version === this._statusVersion && token === this.data.token && token === wx.getStorageSync('token');
     const apiPath = '/api/v1/miniprogram/certification/status';
     const headers = this.getAuthHeaders(apiPath);
-    if (!headers) {
+    if (!headers || !current()) {
       this.setData({
-        canWithdraw: false,
+        canWithdraw: false, reviewNotice: '',
       });
       return;
     }
@@ -88,6 +169,7 @@ Page({
           url: `${API_BASE_URL}${apiPath}`,
           method: 'GET',
           header: headers,
+          timeout: 30000,
           success: (res) => {
             const body = (res.data || {}) as any;
             if (res.statusCode === 200 && body.code === 0) {
@@ -100,17 +182,23 @@ Page({
         });
       });
 
+      if (!current()) return;
+      if (Number.isSafeInteger(data.user_id) && data.user_id > 0) {
+        this._withdrawOwner = data.user_id;
+        this._withdrawToken = token;
+      }
       this.setData({
-        canWithdraw: !!data.can_withdraw,
+        canWithdraw: data.can_withdraw === true, reviewNotice: certificationReviewNotice(data),
       });
     } catch (error) {
-      this.setData({
-        canWithdraw: false,
-      });
+      if (current()) this.setData({ canWithdraw: false, reviewNotice: '' });
     }
   },
 
   async loadStones() {
+    const token = this.data.token;
+    const version = ++this._balanceVersion;
+    const current = () => version === this._balanceVersion && token === this.data.token && token === wx.getStorageSync('token');
     const apiPath = '/api/v1/miniprogram/user/stones';
     const headers = this.getAuthHeaders(apiPath);
     if (!headers) {
@@ -124,6 +212,7 @@ Page({
           url: `${API_BASE_URL}${apiPath}`,
           method: 'GET',
           header: headers,
+          timeout: 30000,
           success: (res) => {
             const body = (res.data || {}) as any;
             if (res.statusCode === 200 && body.code === 0) {
@@ -136,6 +225,7 @@ Page({
         });
       });
 
+      if (!current()) return;
       const stones = Number(data.stones || 0);
       this.setData({
         stones,
@@ -143,6 +233,7 @@ Page({
         loading: false,
       });
     } catch (error: any) {
+      if (!current()) return;
       this.setData({ loading: false });
       wx.showToast({
         title: error?.message || '加载余额失败',
@@ -156,7 +247,7 @@ Page({
       withdrawRecords: [],
       withdrawRecordEmptyText: this.data.canWithdraw
         ? '暂时还没有提现记录'
-        : '完成认证后即可使用提现功能',
+        : this.data.reviewNotice || '完成认证后即可使用提现功能',
     });
   },
 
@@ -183,87 +274,186 @@ Page({
     });
   },
 
-  // onWithdrawLegacy 是旧的提现链路实现，已被 onWithdraw 上的模态拦截屏蔽。
-  // 保留代码便于阶段 0.6 资金路径理顺后回滚启用：把 onWithdraw 改回直接调用本函数即可。
-  onWithdrawLegacy() {
-    if (!this.data.canWithdraw) {
-      wx.showToast({
-        title: '请先完成认证开通提现',
-        icon: 'none',
-      });
-      return;
-    }
-
-    const amount = this.data.selectedWithdrawAmount;
-    const balance = parseFloat(this.data.rmbAmount || '0');
-    if (amount > balance) {
-      wx.showToast({
-        title: '可提现金额不足',
-        icon: 'none',
-      });
-      return;
-    }
-
-    const now = Date.now();
-    const oneHourAgo = now - 60 * 60 * 1000;
-    const history: { ts: number; amount: number }[] = wx.getStorageSync('withdraw_history') || [];
-    const recent = history.filter((item) => item.ts >= oneHourAgo);
-    const recentTotal = recent.reduce((sum, item) => sum + (item.amount || 0), 0);
-    if (recentTotal + amount > 1000) {
-      wx.showToast({
-        title: '1小时内累计提现不得超过1000元',
-        icon: 'none',
-      });
-      return;
-    }
-
-    const apiPath = '/api/v1/miniprogram/wechatpay/withdraw';
-    const headers = this.getAuthHeaders(apiPath, {
-      amount_fen: amount * 100,
-    });
-    if (!headers) {
-      wx.showToast({
-        title: '请先登录',
-        icon: 'none',
-      });
-      return;
-    }
-
-    wx.showLoading({ title: '发起提现中...', mask: true });
-    wx.request({
-      url: `${API_BASE_URL}${apiPath}`,
-      method: 'POST',
-      header: headers,
-      data: {
-        amount_fen: amount * 100,
-      },
-      success: (res) => {
-        wx.hideLoading();
-        const body = (res.data || {}) as any;
-        if (res.statusCode === 200 && body.code === 0) {
-          const newHistory = recent.concat([{ ts: now, amount }]);
-          wx.setStorageSync('withdraw_history', newHistory);
-          wx.showToast({
-            title: '提现已发起，请在微信中确认',
-            icon: 'none',
+  // 维护开关保持在 onWithdraw。仅在用户再次操作时查询结果，不做后台自动转账。
+  async onWithdrawLegacy(): Promise<void> {
+    const token = this._withdrawToken;
+    const owner = this._withdrawOwner;
+    const current = () => {
+      try {
+        const cached = wx.getStorageSync('userInfo');
+        return !!token && owner > 0 && token === this.data.token && token === wx.getStorageSync('token') &&
+          token === this._withdrawToken && owner === this._withdrawOwner &&
+          (!cached?.id || Number(cached.id) === owner);
+      } catch {
+        return false;
+      }
+    };
+    const notice = (title: string): void => { wx.showToast({ title, icon: 'none' }); };
+    if (!current()) return notice('请重新登录并核对提现资格');
+    if (activeWithdrawals.has(owner)) return;
+    activeWithdrawals.add(owner);
+    const key = 'withdrawal_v1:' + owner;
+    const unknown = '提现结果待确认，请核对原单，勿重复发起';
+    let sent = false;
+    try {
+      // Store the original quote and quota together. A failed local write must
+      // never turn a previously submitted transfer into a fresh withdrawal.
+      let saved = wx.getStorageSync(key);
+      const ledger: WithdrawalLedger = saved ? JSON.parse(saved) : { owner, history: [] };
+      const prior = ledger.pending;
+      if (ledger.owner !== owner || !Array.isArray(ledger.history) ||
+          (prior && (typeof prior.request_id !== 'string' || prior.request_id.length !== 32 ||
+            !Number.isSafeInteger(prior.amount_fen) || prior.amount_fen <= 0 ||
+            !Number.isSafeInteger(prior.expected_stones) || prior.expected_stones <= 0)) ||
+          ((ledger.orderNo || ledger.billNo || ledger.merchant) && !prior)) throw new Error('提现记录异常');
+      const persist = () => {
+        if (!current() || wx.getStorageSync(key) !== saved) throw new Error('提现记录已变化');
+        saved = JSON.stringify(ledger);
+        wx.setStorageSync(key, saved);
+        if (wx.getStorageSync(key) !== saved) throw new Error('提现记录未保存');
+      };
+      const send = async (body: WithdrawalRequest, query: boolean) => {
+        const path = query ? WITHDRAW_PATH + '/status?request_id=' + encodeURIComponent(body.request_id) : WITHDRAW_PATH;
+        const header = this.getAuthHeaders(path, query ? {} : body);
+        if (!header || !current()) throw new Error('账号已变化');
+        wx.showLoading({ title: query ? '核对原提现...' : '发起提现中...', mask: true });
+        loadingOwner = owner;
+        try {
+          sent = true;
+          return await new Promise<WechatMiniprogram.RequestSuccessCallbackResult>((resolve, reject) => {
+            wx.request({
+              url: API_BASE_URL + path, method: query ? 'GET' : 'POST', timeout: 30000, header,
+              ...(query ? {} : { data: body }),
+              success: resolve, fail: reject,
+            });
           });
-          this.loadStones();
-          this.syncWithdrawRecordState();
+        } finally {
+          if (loadingOwner === owner) {
+            loadingOwner = 0;
+            wx.hideLoading();
+          }
+        }
+      };
+      const processResult = async (request: WithdrawalRequest, response: WechatMiniprogram.RequestSuccessCallbackResult): Promise<void> => {
+        const { statusCode } = response;
+        const body = response.data as any;
+        const data = body?.data;
+        const priceChanged = statusCode === 409 && body?.code === 409 && data?.reason === 'consent_required';
+        if (!prior && (priceChanged || (statusCode === 400 && body?.code === 400))) {
+          delete ledger.pending;
+          persist();
+          return notice(priceChanged ? '兑换价格已变化，请刷新后重新确认' : '提现申请未受理，请核对金额和限额');
+        }
+        if (data?.request_id !== request.request_id || data.amount_fen !== request.amount_fen ||
+            data.expected_stones !== request.expected_stones || typeof data.order_no !== 'string' || !data.order_no.trim() ||
+            (ledger.orderNo && data.order_no !== ledger.orderNo)) return notice(unknown);
+        ledger.orderNo = data.order_no;
+        const hasBill = typeof data.transfer_bill_no === 'string' && data.transfer_bill_no.trim().length > 0;
+        if (ledger.billNo && hasBill && ledger.billNo !== data.transfer_bill_no) return notice(unknown);
+        if (hasBill) ledger.billNo = data.transfer_bill_no;
+        const accepted = statusCode === 200 && body.code === 0 && hasBill &&
+          ['SUCCESS', 'ACCEPTED', 'WAIT_USER_CONFIRM', 'PROCESSING', 'TRANSFERING'].includes(data.state);
+        const failed = statusCode === 502 && body.code === 502 && hasBill &&
+          ['FAIL', 'CANCELLED'].includes(data.state);
+        if (!accepted && !failed) {
+          persist();
+          wx.showModal({
+            title: '转账待核对', showCancel: false,
+            content: '请凭原提现单号 ' + data.order_no + ' 联系客服，请勿重复发起。',
+          });
           return;
         }
-        wx.showToast({
-          title: body.msg || `请求失败: ${res.statusCode}`,
-          icon: 'none',
-        });
-      },
-      fail: () => {
-        wx.hideLoading();
-        wx.showToast({
-          title: '网络异常，请稍后重试',
-          icon: 'none',
-        });
-      },
-    });
+        if (accepted && !ledger.history.some(item => item.request_id === request.request_id)) {
+          ledger.history.push({ ts: Date.now(), amount: request.amount_fen / 100, request_id: request.request_id });
+        }
+        if (failed) ledger.history = ledger.history.filter(item => item.request_id !== request.request_id);
+        if (failed || data.state === 'SUCCESS') {
+          delete ledger.pending;
+          delete ledger.orderNo;
+          delete ledger.billNo;
+          delete ledger.merchant;
+        }
+        if (data.state === 'WAIT_USER_CONFIRM') {
+          const appId = confirmationApp();
+          const { mch_id: merchant, package_info: pkg } = data;
+          if (!appId || data.app_id !== appId || typeof merchant !== 'string' || !merchant || merchant.trim() !== merchant ||
+              merchant.length > 32 || (ledger.merchant && ledger.merchant !== merchant) ||
+              typeof pkg !== 'string' || !pkg || pkg.trim() !== pkg || pkg.length > 1024) {
+            persist();
+            return notice(appId ? unknown : '请升级微信后核对原提现申请');
+          }
+          ledger.merchant = merchant;
+          persist();
+          // Never cache the bridge package. A retry asks the server for the
+          // original bill and confirms its identity before reopening WeChat.
+          const opened = await openConfirmation(merchant, appId, pkg);
+          if (!current() || wx.getStorageSync(key) !== saved) return;
+          notice(opened ? '请再次查询原单核对到账结果' : '未确认收款，请核对原提现申请');
+        } else {
+          persist();
+          notice(failed ? '转账失败，灵石已退回' : data.state === 'SUCCESS' ? '提现成功' : '提现处理中，请勿重复发起');
+        }
+        void this.loadStones();
+        this.syncWithdrawRecordState();
+      };
+      if (prior) {
+        // A status lookup cannot move funds. Balance and eligibility may have
+        // changed since the first attempt, including after a successful debit.
+        const result = await send(prior, true);
+        if (!current()) return;
+        if (result.statusCode !== 404 || (result.data as any)?.code !== 404 || ledger.orderNo) {
+          return await processResult(prior, result);
+        }
+      }
+      const amount = this.data.selectedWithdrawAmount;
+      const amountFen = amount * 100;
+      const stones = amount * EXCHANGE_RATIO;
+      if (prior && (prior.amount_fen !== amountFen || prior.expected_stones !== stones)) {
+        return notice('请先核对原提现申请，不能更改金额或兑换比例');
+      }
+      const canSubmit = () => {
+        if (!this.data.canWithdraw) return '请先完成认证开通提现';
+        if (!confirmationApp()) return '请升级微信后再确认收款';
+        if (this.data.loading || !this.data.withdrawOptions.includes(amount) || amount !== this.data.selectedWithdrawAmount) {
+          return '提现金额已变化，请重新确认';
+        }
+        const balance = Number(this.data.rmbAmount);
+        if (!Number.isFinite(balance) || amount > balance || !Number.isFinite(this.data.stones) || stones > this.data.stones) {
+          return '可提现金额不足';
+        }
+        // Existing pre-upgrade records still count until the hour has elapsed.
+        const legacy = wx.getStorageSync('withdraw_history') || [];
+        const since = Date.now() - 3600000;
+        ledger.history = ledger.history.filter(item => item.ts >= since);
+        const recent = ledger.history.concat(legacy);
+        let total = amount;
+        for (const item of recent) {
+          if (!Number.isFinite(item?.ts) || !Number.isFinite(item?.amount) || item.amount <= 0) return '提现记录异常，请联系客服';
+          if (item.ts >= since) total += item.amount;
+        }
+        return total > 1000 ? '1小时内累计提现不得超过1000元' : '';
+      };
+      const blocked = canSubmit();
+      if (blocked) return notice(blocked);
+      const confirmed = await new Promise<boolean>(resolve => wx.showModal({
+        title: prior ? '确认原提现申请' : '确认提现',
+        content: '提现 ' + amount.toFixed(2) + ' 元，将扣除 ' + stones + ' 灵石。' + (prior ? '将沿用原请求号核对。' : ''),
+        confirmText: '确认提现', success: result => resolve(result.confirm === true), fail: () => resolve(false),
+      }));
+      if (!confirmed || !current()) return;
+      const request = { request_id: prior?.request_id || await newWithdrawalID(), amount_fen: amountFen, expected_stones: stones };
+      if (!current()) return;
+      const changed = canSubmit();
+      if (changed) return notice(changed);
+      ledger.pending = request;
+      persist();
+      const result = await send(request, false);
+      if (current()) await processResult(request, result);
+    } catch {
+      if (current()) notice(sent ? unknown : '暂时无法安全保存提现申请，请稍后重试');
+    } finally {
+      activeWithdrawals.delete(owner);
+    }
   },
 
   onWithdrawRules() {

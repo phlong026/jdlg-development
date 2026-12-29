@@ -9,7 +9,7 @@
       </el-tab-pane>
     </el-tabs>
     <CommonTopRight>
-      <el-button type="primary" @click="$refs[active]?.submit()">保存配置</el-button>
+      <el-button type="primary" @click="submitActive">保存配置</el-button>
     </CommonTopRight>
   </div>
 </template>
@@ -24,6 +24,7 @@ export default {
   data() {
     return {
       active: 'agent',
+      /** @type {import('./api').AgentConfig} */
       form: {},
       loading: false,
     }
@@ -35,6 +36,11 @@ export default {
   },
   mounted() {},
   methods: {
+    submitActive() {
+      const panel = this.$refs[this.active]
+      if (panel && typeof panel === 'object' && 'submit' in panel && typeof panel.submit === 'function') return panel.submit()
+    },
+    /** @param {import('./api').AgentConfig} data */
     submit(data) {
       addOrUpdate(data).then(() => {
         this.msgSuccess('操作成功')

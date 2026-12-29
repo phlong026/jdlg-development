@@ -415,7 +415,16 @@ func TestAgentImageToolStopsUncertainSpatialRepairOnly(t *testing.T) {
 			in.Call.Arguments, _ = json.Marshal(args)
 			draw, artifacts := &imageToolDrawFake{status: "processing"}, &imageToolArtifactFake{}
 			runtime := NewImageToolRuntime(draw, artifacts)
+			if mode == "patch" {
+				in.DesignTarget.roomGuidanceRequired = true
+				out, err := runtime.Advance(context.Background(), in)
+				if err != nil || out.Status != "failed" || out.ErrorCode != "room_plan_unclear" || draw.createCalls != 0 {
+					t.Fatalf("a new repair requires its bound room guidance: %+v, %v", out, err)
+				}
+				in.DesignTarget.roomGuidance = "水槽与灶台分墙布置"
+			}
 			started, err := runtime.Advance(context.Background(), in)
+			in.DesignTarget.roomGuidance = "" // an already accepted child must still be reconciled
 			if err != nil || started.Status != "pending" || draw.child == nil {
 				t.Fatal("admission", err)
 			}
@@ -491,6 +500,29 @@ func TestAgentImageToolExtendedArgumentsAreOptional(t *testing.T) {
 	parsed, err := parseImageToolArguments(raw, in)
 	if err != nil || parsed.Purpose != "color_plan" || parsed.StepName != "彩平·一层" || len(parsed.InternalReferences) != 1 {
 		t.Fatalf("extended args rejected: %+v %v", parsed, err)
+	}
+}
+
+func TestAgentImageToolStepNameCharacterLimit(t *testing.T) {
+	in := imageToolTestInvocation()
+	for _, tc := range []struct {
+		name  string
+		valid bool
+	}{
+		{"一层客厅效果图", true}, {strings.Repeat("层", 16), true}, {strings.Repeat("层", 17), false},
+		{"客厅\n图", false}, {"厨\t房", false}, {"主\x00卧", false},
+	} {
+		name, err := json.Marshal(tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := strings.Replace(imageToolTestArgs, `"step_name":null`, `"step_name":`+string(name), 1)
+		args, err := parseImageToolArguments(json.RawMessage(raw), in)
+		if tc.valid && (err != nil || args.StepName != tc.name) {
+			t.Errorf("valid step name %q rejected or changed: %v", tc.name, err)
+		} else if !tc.valid && !errors.Is(err, ErrImageToolInvalid) {
+			t.Errorf("invalid step name %q accepted: %v", tc.name, err)
+		}
 	}
 }
 

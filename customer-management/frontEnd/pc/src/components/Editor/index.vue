@@ -2,13 +2,28 @@
   <div class="editor" ref="editor" :style="styles"></div>
 </template>
 
-<script>
-// import Quill from "quill";
+<script lang="ts">
+import { defineComponent } from 'vue'
+import type { CSSProperties } from 'vue'
+
+// 兼容旧页面通过外部脚本注入的 Quill，保留其 pasteHTML 接口。
+interface LegacyEditor {
+  pasteHTML(html: string): void
+  getText(): string
+  on(event: 'text-change' | 'selection-change', callback: (value: unknown, previous: unknown, source: string) => void): void
+  on(event: 'editor-change', callback: (event: string, ...args: unknown[]) => void): void
+}
+declare global {
+  interface Window {
+    Quill?: new (root: HTMLElement, options: Record<string, unknown>) => LegacyEditor
+  }
+}
+
 // import "quill/dist/quill.core.css";
 // import "quill/dist/quill.snow.css";
 // import "quill/dist/quill.bubble.css";
 
-export default {
+export default defineComponent({
   name: 'Editor',
   props: {
     /* 编辑器的内容 */
@@ -29,7 +44,7 @@ export default {
   },
   data() {
     return {
-      Quill: null,
+      Quill: null as LegacyEditor | null,
       currentValue: '',
       options: {
         theme: 'snow',
@@ -57,7 +72,7 @@ export default {
   },
   computed: {
     styles() {
-      let style = {}
+      const style: CSSProperties = {}
       if (this.minHeight) {
         style.minHeight = `${this.minHeight}px`
       }
@@ -88,29 +103,31 @@ export default {
   },
   methods: {
     init() {
-      const editor = this.$refs.editor
-      this.Quill = new Quill(editor, this.options)
-      this.Quill.pasteHTML(this.currentValue)
-      this.Quill.on('text-change', (delta, oldDelta, source) => {
-        const html = this.$refs.editor.children[0].innerHTML
-        const text = this.Quill.getText()
-        const quill = this.Quill
+      if (!window.Quill) throw new Error('未加载兼容的 Quill 编辑器，请先加载支持 pasteHTML 的版本')
+      const editor = this.$refs.editor as HTMLElement
+      const quill = new window.Quill(editor, this.options)
+      if (typeof quill.pasteHTML !== 'function') throw new Error('Quill 版本不兼容，需要支持 pasteHTML 的版本')
+      this.Quill = quill
+      quill.pasteHTML(this.currentValue)
+      quill.on('text-change', () => {
+        const html = editor.children[0].innerHTML
+        const text = quill.getText()
         this.currentValue = html
         this.$emit('input', html)
         this.$emit('on-change', { html, text, quill })
       })
-      this.Quill.on('text-change', (delta, oldDelta, source) => {
+      quill.on('text-change', (delta, oldDelta, source) => {
         this.$emit('on-text-change', delta, oldDelta, source)
       })
-      this.Quill.on('selection-change', (range, oldRange, source) => {
+      quill.on('selection-change', (range, oldRange, source) => {
         this.$emit('on-selection-change', range, oldRange, source)
       })
-      this.Quill.on('editor-change', (eventName, ...args) => {
+      quill.on('editor-change', (eventName, ...args) => {
         this.$emit('on-editor-change', eventName, ...args)
       })
     },
   },
-}
+})
 </script>
 
 <style>

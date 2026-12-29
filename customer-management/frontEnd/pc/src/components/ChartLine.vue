@@ -1,8 +1,11 @@
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
+import { chartFor, chartState, releaseChart } from './chartLifecycle'
 import * as echarts from 'echarts'
+import 'echarts/theme/v5.js'
 import merge from 'lodash.merge'
 
-export default {
+export default defineComponent({
   // 折线图
   name: 'ChartLine',
   components: {},
@@ -30,9 +33,7 @@ export default {
       default: false,
     },
   },
-  data() {
-    return {}
-  },
+  data: chartState,
   computed: {},
   watch: {
     series: {
@@ -48,35 +49,33 @@ export default {
   mounted() {
     this.drawChart()
   },
+  beforeUnmount() {
+    releaseChart(this)
+  },
   methods: {
     drawChart() {
       if (!(this.xData?.length && this.series?.length)) {
+        releaseChart(this)
         return
       }
-      // eslint-disable-next-line
-      this.myChart = echarts.init(this.$refs.chart)
-      let option
-      let series = []
-      let legend = Array.isArray(this.legend) ? this.legend : [this.legend]
-      let seriesData = this.series
-      Array.isArray(this.series[0]) || (seriesData = [seriesData])
+      const element = this.$refs.chart as HTMLElement | null
+      if (!element) return
+      const chart = chartFor(this, element, echarts.init)
+      const legend = Array.isArray(this.legend) ? this.legend : [this.legend]
+      const seriesData = Array.isArray(this.series[0]) ? this.series : [this.series]
+      const series = seriesData.map((data, index) => ({
+        name: legend[index],
+        type: 'line',
+        smooth: true,
+        symbol: 'circle', // 数值点类型
+        symbolSize: 6, // 数值点大小
+        emphasis: {
+          focus: 'series',
+        },
+        data,
+      }))
 
-      seriesData.forEach((data, index) => {
-        let obj = {
-          name: legend[index],
-          type: 'line',
-          smooth: true,
-          symbol: 'circle', // 数值点类型
-          symbolSize: 6, // 数值点大小
-          emphasis: {
-            focus: 'series',
-          },
-          data,
-        }
-        series.push(obj)
-      })
-
-      option = {
+      const option = {
         color: ['#3A8FFF', '#FFA800', '#FF3A3A', '#00C48D'],
         // title: {
         //   text: 'Stacked Area Chart'
@@ -173,14 +172,10 @@ export default {
         series,
       }
       this.option && merge(option, this.option)
-      option && this.myChart.setOption(option)
-
-      new ResizeObserver((entries) => {
-        this.myChart.resize()
-      }).observe(this.$refs.chart)
+      chart.setOption(option)
     },
   },
-}
+})
 </script>
 
 <template>

@@ -8,7 +8,13 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
+
+import javax.persistence.LockModeType;
+import java.util.Optional;
 
 public interface IYQueComplaintDao extends JpaRepository<IYQueComplain,Long>  , JpaSpecificationExecutor<IYQueComplain> {
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<IYQueComplain> findForUpdateById(Long id);
 }

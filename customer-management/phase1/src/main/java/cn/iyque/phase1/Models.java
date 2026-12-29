@@ -25,6 +25,8 @@ public final class Models {
   @Column(length=12) private String buildingType="";
   @Column(length=100) private String expectedBuildTime="";
   @Column(length=2000) private String remark="";
+  @JsonIgnore @Column(length=160) private String contactSource;
+  @JsonIgnore @Column(length=160) private String profileSource;
   @JsonIgnore @Column(length=32,unique=true) private String phoneKey;
   private Instant protectionExpiresAt;
   private Instant poolAt;
@@ -57,7 +59,7 @@ public final class Models {
   private Instant nextFollowupAt;
   private Instant createdAt=Instant.now();
  }
- @Entity @Table(name="crm_employee") @Getter @Setter
+ @Entity(name="CrmEmployee") @Table(name="crm_employee") @Getter @Setter
  public static class Employee {
   @Id @Column(length=128) private String id;
   @Column(length=200) private String name;
@@ -78,6 +80,11 @@ public final class Models {
  }
  @Entity @Table(name="crm_source") @Getter @Setter
  public static class Source {
+  @JsonIgnore private long sourceRevision;
+  @JsonIgnore @Column(length=64) private String sourceFingerprint;
+  @JsonIgnore private boolean importedPhone;
+  @Column(length=12) private String intent;
+  @Column(length=32) private String identityType;
   @Id @Column(length=160) private String id;
   @Column(length=128,nullable=false) private String customerId;
   @Column(length=128,nullable=false) private String originCustomerId;

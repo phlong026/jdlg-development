@@ -40,6 +40,9 @@ func (m *AIDrawStore) BeginDispatch(ctx context.Context, no string) (*AIDrawTask
 	if aiDrawTerminal(task.Status) {
 		return task, ErrAIDrawDispatchAlreadyStarted
 	}
+	if contradictoryDrawQueue(task) {
+		return nil, ErrAIDrawConflict
+	}
 	if task.AgentRunID != nil {
 		if err := aiDrawTaskParentMatches(task, parent); err != nil {
 			return nil, err
@@ -125,6 +128,9 @@ func (m *AIDrawStore) CancelPending(ctx context.Context, userID int64, no string
 	if aiDrawTerminal(task.Status) {
 		return task, nil
 	}
+	if contradictoryDrawQueue(task) {
+		return nil, ErrAIDrawConflict
+	}
 	if task.AgentRunID != nil {
 		if err := aiDrawTaskParentMatches(task, parent); err != nil {
 			return nil, err
@@ -167,9 +173,9 @@ func (m *AIDrawStore) ReleaseUnsent(ctx context.Context, no string) error {
 		return err
 	}
 	if previous.AgentRunID != nil {
-		_, err = m.DB.ExecContext(ctx, "UPDATE ai_tasks SET status='pending' WHERE id=? AND status='processing' AND agent_dispatch_state='queued' AND agent_run_id=? AND agent_tool_call_id=?", previous.ID, *previous.AgentRunID, previous.ExecutionID)
+		_, err = m.DB.ExecContext(ctx, "UPDATE ai_tasks SET status='pending' WHERE id=? AND status='processing' AND agent_dispatch_state='queued' AND agent_dispatched_at IS NULL AND COALESCE(result_payload,'')='' AND agent_run_id=? AND agent_tool_call_id=?", previous.ID, *previous.AgentRunID, previous.ExecutionID)
 	} else {
-		_, err = m.DB.ExecContext(ctx, "UPDATE ai_tasks SET status='pending' WHERE id=? AND status='processing'", previous.ID)
+		_, err = m.DB.ExecContext(ctx, "UPDATE ai_tasks SET status='pending' WHERE id=? AND status='processing' AND COALESCE(result_payload,'')=''", previous.ID)
 	}
 	return err
 }
@@ -198,7 +204,8 @@ func (m *AIDrawStore) RequeueUnsent(ctx context.Context, limit int) (int, error)
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT id,task_no,agent_tool_call_id FROM ai_tasks WHERE status='processing' AND agent_dispatch_state='queued'
-		AND agent_run_id IS NOT NULL AND agent_tool_call_id IS NOT NULL ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED`, limit)
+		AND agent_run_id IS NOT NULL AND agent_tool_call_id IS NOT NULL AND agent_dispatched_at IS NULL
+        AND COALESCE(result_payload,'')='' ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED`, limit)
 	if err != nil {
 		return 0, err
 	}

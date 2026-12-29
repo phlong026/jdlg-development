@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { getList, synchCustomer, getCustomerTags, tagCustomers } from './api'
-import TagEllipsis from '@/components/TagEllipsis'
+import { ref, onMounted } from 'vue'
+import type { TableActions } from '@/components/dialog'
+import { getList, synchCustomer, getCustomerTags, tagCustomers, type Customer, type CustomerTag } from './api'
+import TagEllipsis from '@/components/TagEllipsis.vue'
 
 const props = defineProps({
   isSelect: { type: Boolean, default: false },
@@ -9,18 +10,19 @@ const props = defineProps({
 
 const emit = defineEmits(['selectionChange'])
 
-const rctRef = ref()
-const dialogRefDetail = ref()
+const rctRef = ref<TableActions>()
 const tagDialogVisible = ref(false)
-const customerTags = ref([])
-const selectedTags = ref([])
-const selectedCustomerIds = ref([])
+const customerTags = ref<CustomerTag[]>([])
+const selectedTags = ref<string[]>([])
+const selectedCustomerIds = ref<string[]>([])
 const selectedCustomerUserId = ref('')
-const selectedRows = ref([])
+const selectedRows = ref<Customer[]>([])
 
-// 路由跳转
-const goRoute = (row) => {
-  $router.push({ path: `/customer/detail/${row.customerId}` })
+async function syncCustomers() {
+  const result = await synchCustomer()
+  if (result.code !== 200) return
+  rctRef.value?.getList()
+  $sdk.msgSuccess()
 }
 
 const customerType = Object.freeze({ 1: '微信客户', 2: '企业客户' })
@@ -38,28 +40,28 @@ const loadCustomerTags = async () => {
 }
 
 // 单个客户打标签按钮点击事件
-const handleTagCustomer = async (row) => {
+const handleTagCustomer = async (row: Customer) => {
   // 设置当前要打标签的客户externalUserid
   selectedCustomerIds.value = [row.externalUserid]
   // 设置当前要打标签的客户userId
   selectedCustomerUserId.value = row.userId || ''
-  
+
   // 确保标签列表已经加载
   if (customerTags.value.length === 0) {
     await loadCustomerTags()
   }
-  
+
   // 加载客户当前已有的标签，将逗号分隔的字符串转换为数组，并确保与标签列表中的ID类型一致
   if (row.tagIds) {
     const tagIdArray = row.tagIds.split(',').map(id => id.trim())
     // 过滤出存在于标签列表中的标签ID，确保能正确显示标签名
-    selectedTags.value = tagIdArray.filter(tagId => 
+    selectedTags.value = tagIdArray.filter(tagId =>
       customerTags.value.some(tag => tag.id === tagId)
     )
   } else {
     selectedTags.value = []
   }
-  
+
   // 打开标签选择对话框
   tagDialogVisible.value = true
 }
@@ -70,14 +72,14 @@ const submitTags = async () => {
     $sdk.msgWarning('请选择标签')
     return
   }
-  
+
   try {
     const res = await tagCustomers({
       externalUserid: selectedCustomerIds.value[0], // 使用数组第一个元素作为externalUserid
       tagIds: selectedTags.value,
       userId: selectedCustomerUserId.value // 传递userId
     })
-    
+
     if (res.code === 200) {
       $sdk.msgSuccess('打标签成功')
       tagDialogVisible.value = false
@@ -93,7 +95,7 @@ const submitTags = async () => {
 }
 
 // 监听选中项变化
-const handleSelectionChange = (val) => {
+const handleSelectionChange = (val: Customer[]) => {
   selectedRows.value = val
   emit('selectionChange', val)
 }
@@ -114,7 +116,7 @@ onMounted(() => {
       ref="rctRef"
       :request="getList"
       searchBtnType="icon"
-      @selectionChange="(val) => $emit('selectionChange', val)">
+      @selectionChange="handleSelectionChange">
       <template #query="{ query }">
         <el-form-item label="客户名称" prop="customerName">
           <el-input v-model="query.customerName" placeholder="请输入" />
@@ -127,7 +129,7 @@ onMounted(() => {
       </template>
 
       <template #operation="{ selectedIds }" v-if="!isSelect">
-        <el-button type="primary" @click="synchCustomer().then(() => $refs.rctRef.getList(), $sdk.msgSuccess())">
+        <el-button type="primary" @click="syncCustomers">
           同步
         </el-button>
       </template>

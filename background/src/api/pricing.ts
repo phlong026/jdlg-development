@@ -21,6 +21,7 @@ export interface PricingConfigData {
 }
 
 export interface PricingConfigResponse extends PricingConfigData {
+    revision: string;
     /** db = 后台配置生效；default = 尚未配置，展示默认值 */
     source: 'db' | 'default';
     /** 兑换比例（只读：须与微信 mp 后台一致，暂不支持后台修改） */
@@ -34,8 +35,8 @@ export const getPricingConfig = async () => {
     return res.data!;
 };
 
-export const savePricingConfig = async (data: PricingConfigData) => {
-    const res = await put<{ source: string; recharge_plans: PricingRechargePlan[]; cert_prices: PricingCertPrice[] }>(
+export const savePricingConfig = async (data: PricingConfigData & { expected_revision: string }) => {
+    const res = await put<{ source: string; revision: string; recharge_plans: PricingRechargePlan[]; cert_prices: PricingCertPrice[] }>(
         API_ENDPOINTS.PRICING.CONFIG,
         data,
     );

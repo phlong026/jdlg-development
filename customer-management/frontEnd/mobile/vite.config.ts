@@ -1,23 +1,48 @@
 import { fileURLToPath, URL } from 'node:url'
 import path from 'path'
 
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin, type UserConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueJsx from '@vitejs/plugin-vue-jsx'
 import vueDevTools from 'vite-plugin-vue-devtools'
 
 import tailwindcss from '@tailwindcss/vite'
-import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
+import { svgIcons } from './vite.config.svg'
+import { resolveConfig } from './sys.config'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 
 import AutoImport from 'unplugin-auto-import/vite' // 自动导入ref等api
 import vitePluginCompression from 'vite-plugin-compression'
 import rollupPluginVisualizer from 'rollup-plugin-visualizer'
 import { ViteImageOptimizer } from 'vite-plugin-image-optimizer'
 
-// https://vite.dev/config/
-export default defineConfig(async ({ command, mode }) => {
-  globalThis.MODE = mode
-  let { config } = await import('./sys.config.js')
+// 使用官方独立版的原始字节。调试控制台依赖命令求值，不能被 Rollup 改写作用域。
+// 入口脚本执行前加载，本地开发和构建产物均从本项目同源提供。
+function vConsoleScript(base: string, building: boolean): Plugin {
+  let src = 'node_modules/vconsole/dist/vconsole.min.js'
+  let asset: string
+  return {
+    name: 'vconsole-standalone',
+    buildStart() {
+      if (!building) return
+      asset = this.emitFile({
+        type: 'asset',
+        name: 'vconsole.min.js',
+        source: readFileSync(createRequire(import.meta.url).resolve('vconsole')),
+      })
+    },
+    generateBundle() {
+      src = this.getFileName(asset)
+    },
+    transformIndexHtml() {
+      return [{ tag: 'script', attrs: { src: base + src }, injectTo: 'head' }]
+    },
+  }
+}
+
+export default defineConfig(({ mode, command }): UserConfig => {
+  const config = resolveConfig(mode)
   process.env.VITE_APP_TITLE = config.SYSTEM_NAME
 
   return {
@@ -32,10 +57,8 @@ export default defineConfig(async ({ command, mode }) => {
       vueJsx(),
       vueDevTools(),
       tailwindcss(),
-      createSvgIconsPlugin({
-        iconDirs: [path.resolve(process.cwd(), 'src/assets/icons/svg')],
-        symbolId: 'icon-[dir]-[name]',
-      }),
+      svgIcons(path.resolve(process.cwd(), 'src/assets/icons/svg')),
+      vConsoleScript(config.BASE_URL, command === 'build'),
       ViteImageOptimizer({
         png: {
           // https://sharp.pixelplumbing.com/api-output#png
@@ -69,7 +92,7 @@ export default defineConfig(async ({ command, mode }) => {
         // algorithm：采用的压缩算法，默认是 gzip
         // ext：生成的压缩包后缀
       }),
-      process.env.npm_config_report &&
+      Boolean(process.env.npm_config_report) &&
         rollupPluginVisualizer({
           emitFile: false, //使用 emitFile 生成文件。 属性为 true，打包后的分析文件会出现在打包好的文件包下；设置为 false ，则会出现在项目根目录下
           filename: 'report.html', //生成分析网页文件名
@@ -117,11 +140,8 @@ export default defineConfig(async ({ command, mode }) => {
           assetFileNames: 'assets/[ext]/[name]-[hash][extname]',
           chunkFileNames: 'assets/js/[name]-[hash].js',
           manualChunks: (id) => {
-            if (id.includes('assets/icons/svg')) {
-              return 'icons-svg'
-            } else if (id.includes('node_modules')) {
-              return id.split(/node_modules\/(\.store\/)??/)[1]?.split?.('/')[0]
-            }
+            if (id.includes('/node_modules/vant/')) return 'vant'
+            if (id.includes('/node_modules/')) return 'vendor'
           },
         },
       },

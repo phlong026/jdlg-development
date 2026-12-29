@@ -14,8 +14,8 @@ const item = (id, extra={}) => ({id,user_id:id,username:`User${id}`,type:'compla
 const overview = {total_count:21,open_count:20,in_progress_count:1,closed_count:0,high_priority_count:1,today_count:2,overdue_count:3};
 const text = node => Array.isArray(node) ? node.map(text).join('') : node == null || typeof node==='boolean' ? '' : typeof node!=='object' ? String(node) : ['children','controls','actions','summary'].map(k=>text(node.props?.[k])).join('');
 function nodes(tree) { if(Array.isArray(tree)) return tree.flatMap(nodes); if(!tree || typeof tree!=='object') return []; return [tree,...['children','controls','actions','summary'].flatMap(k=>nodes(tree.props?.[k]))]; }
-function runtime(overrides={}) {
- const h={slots:[],cursor:0,pending:[],tree:null,reads:[],details:[],writes:[],notices:[],recovered:0,confirm:true,confirms:[]};
+function runtime(overrides={}, mobile=false) {
+ const h={navigation:[],slots:[],cursor:0,pending:[],tree:null,reads:[],details:[],writes:[],notices:[],recovered:0,confirm:true,confirms:[]};
  const api={
   getSupportTicketOverview:async()=>overview,
   getSupportTicketList:async p=>({list:p.page===1?[item(1),item(2)]:[item(21)],total:21,page:p.page,page_size:20}),
@@ -39,12 +39,12 @@ function runtime(overrides={}) {
  const code=ts.transpileModule(fs.readFileSync(new URL('../src/pages/supportTickets.tsx',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
  vm.runInNewContext(code,{module:mod,exports:mod.exports,console:{error(){}},window:{confirm:m=>{h.confirms.push(m);return h.confirm;}},require(name){
   if(name==='react')return react;if(name==='react/jsx-runtime')return require(name);
-  if(name==='react-router-dom')return {useNavigate:()=>()=>{}};
+  if(name==='react-router-dom')return {useNavigate:()=>url=>h.navigation.push(url)};
   if(name==='react-icons/fi')return new Proxy({},{get:()=>()=>null});
   if(name==='../api/supportTickets')return wrapped;
   if(name==='../utils/pageLoadError')return {reportPageLoadError:()=>h.notices.push('load-error'),reportPageLoadRecovered:()=>h.recovered++};
   if(name==='../component/managementSearchPanel')return ()=>null;
-  if(name.includes('useIsMobile'))return {useIsMobile:()=>false};
+  if(name.includes('useIsMobile'))return {useIsMobile:()=>mobile};
   if(name.endsWith('.scss'))return {};
   if (requireDisplayUtil(name)) return requireDisplayUtil(name);
   throw Error(name);
@@ -158,4 +158,67 @@ test('工单列表把系统生成的任务工单翻成中文：任务号尾号�
  assert.match(all,/图片任务 #10308/);
  assert.match(all,/微信用户 #5/);
  assert.doesNotMatch(all,/failed|ai_draw_single|seedream|wx_o_abc|image-10308|9d0fed07a1b2/);
+});
+
+test('外部退款按来源筛选历史投诉、充值和认证，在表格、卡片和详情按商户订单号核对', async () => {
+  for (const mobile of [false, true]) for (const type of ['complaint', 'order', 'certification']) {
+    const order = 'fixture/merchant+id&orderId=99';
+    const payload = type === 'certification'
+      ? { order_no: order, application_id: 17, order_fee_fen: 500, coupon_fee_fen: 125, refund_fee_fen: 375 }
+      : { order_no: order, user_id: 1, stones: 50, refund_fee_fen: 500 };
+    const source = item(1, { type, source_type: 'external_refund', source_id: order, source_payload: JSON.stringify(payload) });
+    const h = runtime({
+      getSupportTicketList: async () => ({ list:[source], total:1, page:1, page_size:20 }),
+      getSupportTicketDetail: async () => source,
+    }, mobile);
+    await h.settle();
+    const filter = h.find(n => n.type === 'select' && text(n).includes('全部来源'));
+    for (const value of ['manual', 'order', 'task', 'external_refund']) {
+      assert.ok(nodes(filter).some(n => n.type === 'option' && n.props.value === value), value);
+    }
+    filter.props.onChange({target:{value:'external_refund'}});
+    h.render();
+    await h.settle();
+    assert.equal(h.reads.at(-1).source_type, 'external_refund');
+    assert.equal(h.reads.at(-1).type, 'all');
+    const record = mobile ? h.find(n => n.props?.className === 'ticket-card-foot') : h.row(1);
+    assert.match(text(record), /外部退款/);
+    h.click('查看原订单');
+    h.click('详情');
+    await h.settle();
+    assert.match(text(h.dialog()), /来源外部退款/);
+    const summary = text(h.find(n => n.props?.className === 'detail-block source-summary-card', h.dialog()));
+    assert.ok(summary.includes('商户订单号' + order));
+    if (type === 'certification') {
+      for (const value of ['认证申请17', '原订单金额500 分', '优惠金额125 分', '现金实退375 分']) assert.ok(summary.includes(value), summary);
+      assert.doesNotMatch(summary, /灵石/);
+    } else {
+      assert.match(summary, /现金实退500 分/);
+      assert.match(summary, /待核对灵石50 枚/);
+    }
+    h.click('查看原订单', h.dialog());
+    assert.deepEqual(h.navigation, Array(2).fill('/recharge?orderNo=' + encodeURIComponent(order)));
+    assert.deepEqual(h.writes, []);
+  }
+});
+
+test('外部退款来源冲突或缺少凭证时不拼接资金数据，原有订单和任务仍按各自编号打开', async () => {
+  const h = await ready({
+    getSupportTicketList: async () => ({ list:[
+      item(1,{source_type:'order', source_id:'287'}),
+      item(2,{source_type:'task', source_id:'image-12'}),
+      item(3,{source_type:'external_refund', source_id:'  '}),
+    ], total:3, page:1, page_size:20 }),
+    getSupportTicketDetail: async () => item(3, {source_type:'external_refund', source_id:'merchant-1',
+      source_payload:JSON.stringify({order_no:'merchant-2',refund_fee_fen:200,stones:19})}),
+  });
+  h.click('查看原订单',h.row(1)); h.click('查看原任务',h.row(2));
+  assert.deepEqual(h.navigation,['/recharge?orderId=287','/ai-tasks?tab=image&taskId=12']);
+  assert.doesNotMatch(text(h.row(3)),/查看原订单/);
+  await h.open(3);
+  const summary=text(h.find(n => n.props?.className === 'detail-block source-summary-card', h.dialog()));
+  assert.match(summary,/订单号与退款凭证不一致/);
+  assert.doesNotMatch(summary,/现金实退|待核对灵石|200 分|19 枚/);
+  assert.doesNotMatch(text(h.dialog()),/查看原订单/);
+  assert.deepEqual(h.writes,[]);
 });

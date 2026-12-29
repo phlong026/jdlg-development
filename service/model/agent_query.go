@@ -70,6 +70,16 @@ func agentQueryOwnedRun(ctx context.Context, tx *sql.Tx, userID int64, no string
 		"WHERE r.user_id=? AND r.task_no=? AND c.status IN ('active','archived')", userID, no))
 }
 
+// OwnedPageBookRun rechecks the conversation on every preview request.
+// Polling a page must not load all messages, images and provider receipts.
+func (m *AgentQueryModel) OwnedPageBookRun(ctx context.Context, userID int64, taskNo string) (AgentQueryRun, error) {
+	if m == nil || m.DB == nil || userID <= 0 || !agentRunNoPattern.MatchString(taskNo) {
+		return AgentQueryRun{}, ErrAgentRunInvalid
+	}
+	return scanAgentQueryRun(m.DB.QueryRowContext(ctx, "SELECT "+agentQueryRunColumns+agentQueryRunJoin+
+		"WHERE r.user_id=? AND r.task_no=? AND c.status IN ('active','archived')", userID, taskNo))
+}
+
 func agentQueryMessages(ctx context.Context, tx *sql.Tx, run AgentQueryRun) ([]AgentQueryMessage, AgentRunRequestMeta, error) {
 	// The writer stores exactly one user message and one mutable assistant
 	// message per Run. The extra row detects corruption instead of truncating.

@@ -44,6 +44,11 @@ type GenerationRequest struct {
 	FirstFrameURL, LastFrameURL                     string
 	References                                      []GenerationReference
 }
+
+// MaxProviderTaskIDBytes bounds upstream receipts, including those too long
+// to use as an operational studio task ID.
+const MaxProviderTaskIDBytes = 256
+
 type GenerationReceipt struct{ ExternalID string }
 type GenerationStatus struct {
 	Status, ResultURL, ErrorCode string
@@ -98,7 +103,7 @@ func (p *metasoProvider) Submit(ctx context.Context, input GenerationRequest) (G
 	var receipt struct {
 		TaskID string `json:"task_id"`
 	}
-	if json.Unmarshal(response, &receipt) != nil || strings.TrimSpace(receipt.TaskID) == "" || len(receipt.TaskID) > 256 {
+	if json.Unmarshal(response, &receipt) != nil || strings.TrimSpace(receipt.TaskID) == "" || len(receipt.TaskID) > MaxProviderTaskIDBytes {
 		return GenerationReceipt{}, ErrSubmissionUncertain
 	}
 	return GenerationReceipt{ExternalID: receipt.TaskID}, nil
@@ -108,7 +113,7 @@ func (p *metasoProvider) Query(ctx context.Context, externalID string) (Generati
 	if p.apiKey == "" {
 		return GenerationStatus{}, ErrProviderUnavailable
 	}
-	if strings.TrimSpace(externalID) == "" || len(externalID) > 256 {
+	if strings.TrimSpace(externalID) == "" || len(externalID) > MaxProviderTaskIDBytes {
 		return GenerationStatus{}, errors.New("任务标识无效")
 	}
 	body, _, err := p.request(ctx, http.MethodGet, "/query/video_generation/"+url.PathEscape(externalID), nil)

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"time"
 )
@@ -15,6 +16,7 @@ type TemplateLike struct {
 
 // TemplateLikeModel 模板点赞数据访问层
 type TemplateLikeModel struct {
+	squareStatements
 	DB *sql.DB
 }
 
@@ -70,21 +72,24 @@ func (m *TemplateLikeModel) Unlike(userID, templateID int64) error {
 
 // GetLikedTemplateIDs 获取用户已点赞的模板 ID 列表（用于列表展示 liked 状态）
 func (m *TemplateLikeModel) GetLikedTemplateIDs(userID int64) ([]int64, error) {
+	return m.GetLikedTemplateIDsContext(context.Background(), userID)
+}
+func (m *TemplateLikeModel) GetLikedTemplateIDsContext(ctx context.Context, userID int64) ([]int64, error) {
 	if userID <= 0 {
 		return nil, nil
 	}
-	rows, err := m.DB.Query(`SELECT template_id FROM template_likes WHERE user_id = ? ORDER BY created_at DESC, id DESC`, userID)
+	rows, err := m.squareRows(ctx, m.DB, `SELECT template_id FROM template_likes WHERE user_id = ? ORDER BY created_at DESC, id DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var ids []int64
+	var id int64
 	for rows.Next() {
-		var id int64
 		if err := rows.Scan(&id); err != nil {
-			continue
+			return nil, err
 		}
 		ids = append(ids, id)
 	}
-	return ids, nil
+	return ids, rows.Err()
 }

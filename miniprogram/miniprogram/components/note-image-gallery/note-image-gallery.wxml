@@ -45,9 +45,9 @@
             <text wx:else>正在加载图片…</text>
           </view>
         </block>
-        <block wx:elif="{{image.src && (itemIndex === index - 1 || itemIndex === index + 1)}}">
-          <!-- 已浏览过的相邻页用现成 src 过渡，不触发任何额外下载。 -->
-          <image class="note-gallery__image note-gallery__neighbor" src="{{image.src}}" mode="aspectFit"
+        <block wx:elif="{{image.preview && (itemIndex === index - 1 || itemIndex === index + 1)}}">
+          <!-- 相邻页只复用本次已获准的预览，不能把放大过的原图用作过渡。 -->
+          <image class="note-gallery__image note-gallery__neighbor" src="{{image.preview}}" mode="aspectFit"
             aria-hidden="true" />
         </block>
         <view wx:else class="note-gallery__placeholder" aria-hidden="true"></view>

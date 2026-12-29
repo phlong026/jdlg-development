@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"service/component"
+	"service/config"
 	"service/model"
 )
 
@@ -49,9 +50,62 @@ func aiProtocolLabel(protocol string) string {
 	}
 }
 
-func aiDrawSupplierChain(routes []component.ImageRouteInfo) []aiSupplierChainNode {
+func activeImageSuppliers(ai config.AIConfig) ([]component.ImageRouteInfo, []aiSupplierChainNode) {
+	imageRoutes := component.ImageRoutes()
+	var configured []aiSupplierChainNode
+	if ai.LaoZhangConfiguredChain {
+		configured = configuredDrawSupplierChain(ai.LaoZhangImageModel)
+		for j := range imageRoutes {
+			if !imageRoutes[j].Agent {
+				imageRoutes[j].Primary = configured[0].Model
+				imageRoutes[j].Secondary = configured[1].Model
+			}
+		}
+	}
+	return imageRoutes, aiDrawSupplierChain(imageRoutes, configured...)
+}
+
+func configuredDrawSupplierChain(primaryModel string) []aiSupplierChainNode {
+	primary := aiSupplierChainNode{
+		Role: "primary", Model: primaryModel, ProviderName: primaryModel,
+		ProviderCode: "gpt-image-2-vip", Protocol: "openai_image_sync",
+		ProtocolLabel: aiProtocolLabel("openai_image_sync"), Note: "主力：老张绘图路线使用的模型",
+	}
+	switch primaryModel {
+	case "gpt-image-2-vip":
+		primary.ProviderName = "GPT-Image-2 VIP"
+	case config.LaoZhangConfiguredWebImageModel:
+		primary.ProviderName = "GPT Image 2.6 Web"
+	case config.LaoZhangVIPFallbackImageModel:
+		primary.ProviderName = "GPT Image 2.5 Sunburst VIP"
+	}
+	chain := []aiSupplierChainNode{primary}
+	if primaryModel == config.LaoZhangConfiguredWebImageModel {
+		backup := primary
+		backup.Model = config.LaoZhangVIPFallbackImageModel
+		backup.ProviderName = "GPT Image 2.5 Sunburst VIP"
+		backup.Note = "主力明确拒绝受理后可切换"
+		chain = append(chain, backup)
+	}
+	chain = append(chain,
+		aiSupplierChainNode{Model: "gemini-3-pro-image-preview", ProviderName: "Gemini 3 Pro Image", ProviderCode: "laozhang", Protocol: "gemini_sync", ProtocolLabel: aiProtocolLabel("gemini_sync"), Note: "前序模型明确拒绝受理后可切换"},
+		aiSupplierChainNode{Model: "seedream-4-5-251128", ProviderName: "Seedream 4.5", ProviderCode: "laozhang", Protocol: "openai_image_sync", ProtocolLabel: aiProtocolLabel("openai_image_sync"), Note: "仅明确拒绝受理后可切换"},
+	)
+	for i := 1; i < len(chain); i++ {
+		chain[i].Role = fmt.Sprintf("fallback_%d", i)
+	}
+	return chain
+}
+
+func aiDrawSupplierChain(routes []component.ImageRouteInfo, configured ...aiSupplierChainNode) []aiSupplierChainNode {
 	chain := make([]aiSupplierChainNode, 0, len(routes)*3)
 	seen := make(map[string]int)
+	for _, node := range configured {
+		if _, ok := seen[node.Model]; !ok {
+			seen[node.Model] = len(chain)
+			chain = append(chain, node)
+		}
+	}
 	add := func(model, role, note string) {
 		if model == "" {
 			return
@@ -437,8 +491,7 @@ func RegisterAIOverviewManagementRoutes(
 		for _, s := range windowStats {
 			windowByModel[strings.ToLower(s.Model)] = s
 		}
-		imageRoutes := component.ImageRoutes()
-		chain := aiDrawSupplierChain(imageRoutes)
+		imageRoutes, chain := activeImageSuppliers(config.Get().AI)
 		imageSpend, imageSpendErr := taskModel.ImageSpendSince(c.Request.Context(), since7d)
 		if imageSpendErr != nil {
 			log.Printf("[AI运营总览] 查询七天生图费用失败: %v", imageSpendErr)
@@ -572,13 +625,12 @@ func RegisterAIOverviewManagementRoutes(
 
 	// 定价运营视角：定价 × 成本估算 × 毛利 × 7日调用量 × 最近调价
 	ai.GET("/pricing/ops", func(c *gin.Context) {
-		if pricingModel == nil {
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": []gin.H{}})
+		if !pricingModelsReady(c, pricingModel, pricingVersionModel) {
 			return
 		}
-		pricings, err := pricingModel.GetAll()
+		pricings, err := pricingModel.ManagementSnapshots(c.Request.Context())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取定价失败: " + err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取定价版本失败，请稍后刷新"})
 			return
 		}
 		since7d := time.Now().AddDate(0, 0, -7)
@@ -610,11 +662,6 @@ func RegisterAIOverviewManagementRoutes(
 			dominantModel[scene] = best
 		}
 
-		var latestVersions map[string]*model.AIPricingVersion
-		if pricingVersionModel != nil {
-			latestVersions, _ = pricingVersionModel.LatestVersionMap()
-		}
-
 		list := make([]gin.H, 0, len(pricings))
 		for _, p := range pricings {
 			stat := statByScene[p.Scene]
@@ -626,14 +673,14 @@ func RegisterAIOverviewManagementRoutes(
 			cost := float64(stat.CostFen)/100 + aiEstimateSceneCostYuan(p.Scene, residualStones, p.Stones, dominantModel[p.Scene])
 			item := gin.H{
 				"scene": p.Scene, "label": aiSceneLabel(p.Scene),
-				"stones":   p.Stones,
+				"stones": p.Stones, "revision": p.Revision,
 				"usage_7d": stat.Total, "success_7d": stat.Success, "failed_rate_7d": stat.FailedRate,
 				"stones_revenue_7d": stat.Stones,
 				"cost_yuan_est":     cost,
 				"margin_rate":       aiMarginRate(stat.Stones, cost),
 				"updated_at":        p.UpdatedAt,
 			}
-			if v, ok := latestVersions[p.Scene]; ok {
+			if v := p.Latest; v != nil {
 				item["latest_version"] = gin.H{
 					"old_stones": v.OldStones, "new_stones": v.NewStones,
 					"operator": v.Operator, "note": v.Note, "created_at": v.CreatedAt,
@@ -646,8 +693,7 @@ func RegisterAIOverviewManagementRoutes(
 
 	// 调价历史
 	ai.GET("/pricing/versions", func(c *gin.Context) {
-		if pricingVersionModel == nil {
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": []gin.H{}})
+		if !pricingModelsReady(c, pricingModel, pricingVersionModel) {
 			return
 		}
 		scene := strings.TrimSpace(c.Query("scene"))
@@ -658,7 +704,7 @@ func RegisterAIOverviewManagementRoutes(
 		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
 		versions, err := pricingVersionModel.ListByScene(scene, limit)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取调价历史失败: " + err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取调价历史失败，请稍后刷新"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": versions})

@@ -242,15 +242,15 @@ test('cover bindings carry actor and original URL guards and video progress stay
   assert.match(detail, /binderror="entryCoverLoadError"/);
   assert.match(detail, /item\.is_video && item\.progress/);
 });
-test('compact customer dates are presentation fields and retain the original visit timestamp', async () => {
-  const now = new Date(); now.setHours(12, 34, 0, 0);
-  const occurred = now.toISOString();
+test('compact customer dates use Beijing time and retain the original visit timestamp', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-15T14:00:00+08:00') });
+  const occurred = '2026-11-15T04:34:00.000Z';
   const h = runtime('visitdetail', { listMyVisitorEntries: async () => ({ nickname: '林女士', identity_state: 'identified', items: [{ view_id: 'one', type: 'video', progress_available: true, progress_pct: 55, occurred_at: occurred, visible_ms: 12000 }] }) });
   h.page.onLoad({ visitor: 'u:77' }); h.page._token = 'account-one'; h.page._epoch = 1;
   await h.page.loadCustomerEntries(true, 1);
   assert.equal(h.page.data.entries[0].occurred_at, occurred);
   assert.equal(h.page.data.entries[0].occurred_short_text, '今天 12:34');
-  assert.match(h.page.data.entries[0].occurred_text, /^\d{4}-/);
+  assert.equal(h.page.data.entries[0].occurred_text, '2026-11-15 12:34');
   assert.equal(h.page.data.entries[0].is_video, true);
   assert.equal(h.page.data.entries[0].progress, 55);
 });

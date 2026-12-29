@@ -160,6 +160,23 @@ function publishedLabel(value, relative) {
   return stamp.slice(0, 10) === formatNoteTime(day).slice(0, 10) ? '昨天 ' + stamp.slice(11) : stamp;
 }
 
+function galleryDots(count, current) {
+  if (count <= 1) return [];
+  const first = Math.max(0, Math.min(current - 3, count - 7));
+  return Array.from({ length: Math.min(count, 7) }, (_, i) => first + i);
+}
+
+// swiper 会把程序写入的 current 再通知给页面，不能让旧事件把手势位置改回去。
+function galleryChangePatch(view, detail, path = 'presentationView') {
+  if (view?.kind !== 'gallery' || !detail || detail.source === '') return null;
+  const index = Number(detail.current);
+  if (!Number.isInteger(index) || !view.media[index] || index === view.galleryIndex) return null;
+  const patch = { [path + '.galleryIndex']: index };
+  const dots = galleryDots(view.media.length, index);
+  if (dots[0] !== view.galleryDots?.[0]) patch[path + '.galleryDots'] = dots;
+  return patch;
+}
+
 function buildContentPresentation(content, media, windowInfo, options = {}) {
   const safeContent = content || {};
   const document = articleDocument(safeContent);
@@ -208,10 +225,6 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
 
   const maxGalleryIndex = Math.max(0, viewMedia.length - 1);
   const galleryIndex = Math.min(maxGalleryIndex, Math.max(0, Number(options.galleryIndex) || 0));
-  const firstDot = Math.max(0, Math.min(galleryIndex - 3, viewMedia.length - 7));
-  const galleryDots = kind === 'gallery' && viewMedia.length > 1
-    ? viewMedia.slice(firstDot, firstDot + 7).map((_, index) => firstDot + index)
-    : [];
   // 首图决定整组轮播高度。横幅稿的画面为 852 × 658，不随翻页或单张说明变化。
   const first = viewMedia[0];
   const readerGallery = kind === 'gallery' && fullWidth && prefix === 'reader';
@@ -247,9 +260,9 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
     frameWidth,
     galleryIndex,
     galleryHeight,
-    galleryDots,
+    galleryDots: kind === 'gallery' ? galleryDots(viewMedia.length, galleryIndex) : [],
     galleryHasCaptions: kind === 'gallery' && viewMedia.some(item => item.caption),
   };
 }
 
-module.exports = { inferContentPresentation, buildContentPresentation };
+module.exports = { inferContentPresentation, buildContentPresentation, galleryChangePatch };

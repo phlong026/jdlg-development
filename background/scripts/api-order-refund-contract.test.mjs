@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const root = new URL('../', import.meta.url);
 const REFUND_PATH = '/fixture/orders/7/virtual-pay-refund';
 
-function loadOrdersApi() {
+function loadOrdersApi(override = {}) {
   const posts = [];
   const module = { exports: {} };
   const code = ts.transpileModule(fs.readFileSync(new URL('src/api/orders.ts', root), 'utf8'), {
@@ -21,7 +21,16 @@ function loadOrdersApi() {
   vm.runInNewContext(code, {
     module, exports: module.exports,
     require: name => name === '../utils/request' ? {
-      post: async (...args) => { posts.push(args); return { data: { stub: true } }; },
+      post: async (...args) => {
+        posts.push(args);
+        const body = args[1];
+        return { data: {
+          order_no: 'fixture-7', out_refund_no: body.expected_refund_id || 'RF-request-7',
+          status: 'refunding', request_status: 'accepted',
+          refund_fee_fen: body.expected_refund_fee_fen ?? 500,
+          refund_amount: 3, old_stones: 5, new_stones: 2, ...override,
+        } };
+      },
       get: async () => ({ data: {} }),
     } : name === '../config/api' ? { API_ENDPOINTS: endpoints } : require(name),
   });
@@ -50,4 +59,28 @@ test('a first refund sends no refund identity, and retrying the original attempt
     { reason: '', expected_refund_fee_fen: 300 },
     { retry_original: true, expected_refund_id: 'RF-original-7' },
   ]);
+});
+
+test('退款回执必须与确认价和原退款单绑定，全部中间态与终态均核对预扣流水', async () => {
+  for (const [request_status, status] of [
+    ['reserved', 'refunding'], ['retryable', 'refunding'], ['accepted', 'refunding'],
+    ['confirmed', 'refunding'], ['completed', 'refunded'], ['released', 'success'],
+  ]) {
+    const { api } = loadOrdersApi({ request_status, status });
+    const submit = await api.refundVirtualPayOrder('7', '已核对', 500);
+    assert.equal(submit.request_status, request_status);
+    const retry = await api.retryVirtualPayRefund('7', 'RF-original-7');
+    assert.equal(retry.out_refund_no, 'RF-original-7');
+    const malformed = loadOrdersApi({ request_status, status, new_stones: 3 }).api;
+    await assert.rejects(malformed.refundVirtualPayOrder('7', '', 500), { refundOutcomeUnknown: true });
+    await assert.rejects(malformed.retryVirtualPayRefund('7', 'RF-original-7'), { refundOutcomeUnknown: true });
+  }
+  const mismatch = loadOrdersApi({ out_refund_no: 'RF-other-7' }).api;
+  await assert.rejects(mismatch.retryVirtualPayRefund('7', 'RF-original-7'), { refundOutcomeUnknown: true });
+  const invalid = loadOrdersApi();
+  for (const fee of [0, -1, 1.1, '500', Infinity, Number.MAX_SAFE_INTEGER + 1, undefined]) {
+    await assert.rejects(invalid.api.refundVirtualPayOrder('7', '', fee));
+  }
+  await assert.rejects(invalid.api.retryVirtualPayRefund('7', '  '));
+  assert.deepEqual(invalid.posts, []);
 });

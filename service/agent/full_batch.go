@@ -49,7 +49,11 @@ func parseFullBatch(prompt string) (string, int, int64) {
 // The revision is separate from the single-batch selector. The total is in
 // whole stones and must survive a round trip through the Mini Program.
 func (g designGoal) fullBatchOffer() (string, []string, int64) {
-	revision := g.batchToken()
+	return g.fullBatchOfferForRevision(g.batchToken())
+}
+
+// revision must be computed from this same snapshot, never from the request.
+func (g designGoal) fullBatchOfferForRevision(revision string) (string, []string, int64) {
 	if revision == "" || (g.PlanRevision > 0 && g.samplePending()) || g.Intent.Action != "generate" || g.Document != "" || len(g.Review) > 0 {
 		return "", nil, 0
 	}

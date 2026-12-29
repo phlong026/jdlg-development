@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/png"
 	"log"
+	"os"
 	"os/exec"
 	"time"
 
@@ -39,24 +40,53 @@ type ProposalPublisher struct {
 var placeholderCoverName = fmt.Sprintf("%x.png", sha256.Sum256(proposalCoverImage()))
 
 func (p *ProposalPublisher) firstPage(ctx context.Context, pdf []byte) []byte {
-	if proposalCommandExecutable(p.PDFToPPM) {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		// Use the already checked PDF. No signed URL or intermediate file is needed.
-		cmd := exec.CommandContext(ctx, p.PDFToPPM, "-f", "1", "-l", "1", "-singlefile", "-scale-to", "640", "-png", "-")
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	// Some Poppler builds spend the entire cover budget initializing fonts,
+	// even for a tiny one-page PDF. Prefer the already installed proposal
+	// Python runtime when it includes PyMuPDF; this is an optional capability,
+	// not a new deployment dependency. Both paths consume the same deadline.
+	python := os.Getenv("AGENT_PROPOSAL_PYTHON")
+	if python == "" {
+		python, _ = exec.LookPath("python3")
+	}
+	if proposalCommandExecutable(python) {
+		const script = `import sys,fitz
+data=sys.stdin.buffer.read()
+doc=fitz.open(stream=data,filetype="pdf")
+page=doc.load_page(0)
+rect=page.rect
+scale=640/max(rect.width,rect.height)
+pix=page.get_pixmap(matrix=fitz.Matrix(scale,scale),colorspace=fitz.csRGB,alpha=False)
+sys.stdout.buffer.write(pix.tobytes("png"))`
+		cmd := newProposalCommand(ctx, python, "-c", script)
 		cmd.Stdin = bytes.NewReader(pdf)
-		cover, err := cmd.Output()
-		if err == nil && len(cover) <= 2<<20 {
-			cfg, err := png.DecodeConfig(bytes.NewReader(cover))
-			if err == nil && cfg.Width > 0 && cfg.Height > 0 && max(cfg.Width, cfg.Height) == 640 {
-				if _, err = png.Decode(bytes.NewReader(cover)); err == nil {
-					return cover
-				}
-			}
+		if cover, err := cmd.Output(); err == nil && validProposalCover(cover) {
+			return cover
+		}
+	}
+	if proposalCommandExecutable(p.PDFToPPM) {
+		// Use the already checked PDF. No signed URL or intermediate file is needed.
+		cmd := proposalPoppler(ctx, p.PDFToPPM, "-f", "1", "-l", "1", "-singlefile", "-scale-to", "640", "-png", "-")
+		cmd.Stdin = bytes.NewReader(pdf)
+		if cover, err := cmd.Output(); err == nil && validProposalCover(cover) {
+			return cover
 		}
 	}
 	log.Print("[agent] document_cover=unavailable")
 	return proposalCoverImage()
+}
+
+func validProposalCover(cover []byte) bool {
+	if len(cover) == 0 || len(cover) > 2<<20 {
+		return false
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(cover))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || max(cfg.Width, cfg.Height) != 640 {
+		return false
+	}
+	_, err = png.Decode(bytes.NewReader(cover))
+	return err == nil
 }
 
 func proposalCoverImage() []byte {

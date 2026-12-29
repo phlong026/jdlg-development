@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	nanoBanana21 = "gemini-nano-banana-2.1"
-	nanoBanana3  = "gemini-nano-banana-3"
-	sunburst26   = "gpt-image-2.6-sunburst"
+	agentWebImageModel = config.LaoZhangWebImageModel
+	nanoBanana21       = "gemini-nano-banana-2.1"
+	nanoBanana3        = "gemini-nano-banana-3"
+	sunburst26         = "gpt-image-2.6-sunburst"
 )
 
 type ImageRouteInfo struct {
@@ -103,14 +104,26 @@ func (p *AITaskProcessor) imageConfigFor(name string, refs bool) *AIAPIConfigDat
 	return cfg
 }
 
+func (p *AITaskProcessor) configuredImageChain() bool {
+	return p != nil && p.cfg != nil && p.cfg.AI.LaoZhangConfiguredChain
+}
+
+// Only a server-side opt-in may select the configured plan. Legacy model
+// overrides in DB records and request payloads cannot enable a paid retry.
 func (p *AITaskProcessor) resolveImagePlan(primary *AIAPIConfigData, refs, agent bool, payload map[string]interface{}) (*AIAPIConfigData, []*AIAPIConfigData) {
 	if !isLaoZhangImageRoute(primary) {
+		if primary != nil && !agent && p.configuredImageChain() && isToAPIsAsyncConfig(primary) {
+			return primary, p.getToAPIsFallbackAIConfigs(primary)
+		}
 		return primary, nil
 	}
 	// Do not send private inputs to an untrusted destination even if the
 	// deployment key would be stripped from the request.
 	if config.LaoZhangEnvKey(p.laoZhangImageGenerationEndpoint(), "configured") == "" {
 		return nil, nil
+	}
+	if !agent && p.configuredImageChain() {
+		return primary, p.getFallbackAIConfigs("ai_draw", refs, primary)
 	}
 	route := imageRouteFor(imageTaskQuality(payload), agent)
 	first := p.imageConfigFor(route.Primary, refs)

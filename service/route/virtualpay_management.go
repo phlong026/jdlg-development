@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -157,7 +156,7 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 			return
 		}
 		var req adminRefundInput
-		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		if c.Request.ContentLength != 0 && bindPaymentJSON(c, &req) != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "退款参数格式错误"})
 			return
 		}
@@ -279,7 +278,7 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 		// particular a refund must never be synthesized from an order number,
 		// because RetCode and the refund IDs are the settlement authority.
 		receipt, err := extractInnerFields([]byte(item.RawPayload))
-		if err != nil || receipt.Event != item.Event || receipt.OutTradeNo != item.OutTradeNo || receipt.OpenID != item.OpenID {
+		if err != nil || receipt.Event != item.Event || receipt.OutTradeNo != item.OutTradeNo || receipt.OpenID != item.OpenID || receipt.OrderIDConflict {
 			c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "原推送凭据不完整，请核对原始回执"})
 			return
 		}
@@ -424,7 +423,7 @@ func buildVirtualPayRefundPreview(ctx context.Context, cfg *config.Config, deps 
 	if err := validateVirtualPayRechargeSource(order); err != nil {
 		return nil, err
 	}
-	quote, err := quoteVirtualPayRefund(ctx, cfg, deps, order)
+	quote, err := quoteVirtualPayRefund(ctx, cfg, deps, order, false)
 	if err != nil {
 		return nil, err
 	}
@@ -437,6 +436,9 @@ func buildVirtualPayRefundPreview(ctx context.Context, cfg *config.Config, deps 
 		"current_stones":          currentStones,
 		"sufficient":              currentStones >= order.Amount,
 		"amount_fen":              quote.paidFen,
+		"xpay_env":                quote.env,
+		"order_amount_fen":        order.AmountFen,
+		"coupon_fee_fen":          quote.couponFen,
 		"membership_recover_plan": "none",
 	}
 	a, err := deps.UserOrderModel.GetVirtualPayRefundAttempt(ctx, orderID)
@@ -519,6 +521,9 @@ func validateVirtualPayRechargeSource(order *model.UserOrder) error {
 	}
 	if order.PayMode != "short_series_coin" {
 		return errVirtualPayRefundBadRequest("仅支持代币模式充值退款")
+	}
+	if order.SettlementVersion == model.RechargeSettlementVersionManualReview {
+		return errVirtualPayRefundBadRequest("该充值订单待人工对账，暂停退款")
 	}
 	if order.Status != "success" {
 		return errVirtualPayRefundBadRequest(fmt.Sprintf("仅已成功到账订单可退款，当前状态=%s", order.Status))

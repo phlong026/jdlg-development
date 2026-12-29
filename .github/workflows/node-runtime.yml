@@ -1,0 +1,55 @@
+name: Node runtime stability
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.nvmrc'
+      - '.github/workflows/node-runtime.yml'
+      - '.github/scripts/prepare-wxml.sh'
+      - 'background/package*.json'
+      - 'miniprogram/**'
+  push:
+    branches: [main]
+    paths:
+      - '.nvmrc'
+      - '.github/workflows/node-runtime.yml'
+      - '.github/scripts/prepare-wxml.sh'
+      - 'background/package*.json'
+      - 'miniprogram/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stream:
+    name: Native Apple Silicon stream regression
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+      - name: Install the locked test dependencies and verify the native WeChat compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix background --ignore-scripts --no-audit --no-fund
+          npm ci --prefix miniprogram --ignore-scripts --no-audit --no-fund
+          bash .github/scripts/prepare-wxml.sh
+          echo "WXML_COMPILER=$RUNNER_TEMP/wcc" >> "$GITHUB_ENV"
+      - name: Require native ARM64 and exercise the original VM and stream path
+        working-directory: miniprogram
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "${NODE_OPTIONS:-}"
+          test "$(node -p 'process.platform + "/" + process.arch')" = darwin/arm64
+          test -x "$WXML_COMPILER"
+          npm test
+          npm run test:stream-runtime

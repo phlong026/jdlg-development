@@ -329,17 +329,40 @@ func TestAgentQueryValidatesToolStepsAgainstTheRegistry(t *testing.T) {
 			t.Fatalf("tool step lost its registry identity: stage=%s step=%+v", view.CurrentStage, step)
 		}
 	})
+	t.Run("known_steps_after_restart", func(t *testing.T) {
+		_, repo, _, _ := queryFixture()
+		registry := NewToolRegistry()
+		service := NewQueryService(repo, nil, nil, registry)
+		repo.snapshot.Run.CurrentStage = "build_document_13"
+		repo.snapshot.Steps = []model.AgentQueryStep{
+			{StepCode: "analyze_plan_2", StepName: "INTERNAL_LABEL", Status: "completed", ToolName: "analyze_plan"},
+			{StepCode: "build_document_13", StepName: "INTERNAL_LABEL", Status: "completed", ToolName: "build_document"},
+		}
+		view, err := service.RunSnapshot(context.Background(), 41, no)
+		if err != nil || len(view.Steps) != 2 || view.Steps[0].StepName != "识别平面图" || view.Steps[1].StepName != "汇编文档" {
+			t.Fatalf("published steps unavailable without active tool configuration: %+v %v", view.Steps, err)
+		}
+		queryEventFixture(repo, "step.updated", map[string]any{"step": "build_report_3", "status": "completed", "label": "INTERNAL_LABEL"})
+		page, err := service.RunEvents(context.Background(), 41, no, 10, 0)
+		if err != nil || len(page.Events) != 1 || !strings.Contains(string(page.Events[0].Payload), BuildReportToolSpec().Label) {
+			t.Fatalf("published report event unavailable after restart: %v", err)
+		}
+		if registry.StepName("build_document_13") != "" || registry.Serves([]RunToolDefinition{{Name: "build_document"}}) || len(registry.Definitions()) != 0 {
+			t.Fatal("reading history must not register or enable a tool")
+		}
+	})
 	t.Run("unknown_tool_is_rejected", func(t *testing.T) {
 		_, repo, _, _ := queryFixture()
 		registry := NewToolRegistry()
-		var reached []string
-		if err := registry.Register(registryTestNamedLeaf("generate_image", &reached), ToolSpec{Label: "生成效果图", ChildTasks: true}); err != nil {
-			t.Fatal(err)
-		}
-		registry.Enable("generate_image")
-		repo.snapshot.Steps = append(repo.snapshot.Steps, failedStep)
-		if _, err := NewQueryService(repo, nil, nil, registry).RunSnapshot(context.Background(), 41, no); !errors.Is(err, ErrQueryUnavailable) {
-			t.Fatalf("a step of an unregistered tool was displayed: %v", err)
+		for _, tc := range []struct{ tool, code string }{
+			{"run_shell", "run_shell_1"}, {"analyze_plan", "analyze_plan_0"},
+			{"build_document", "build_document_01"}, {"build_report", "build_report_14"},
+			{"build_document", "build_document_+1"},
+		} {
+			repo.snapshot.Steps = []model.AgentQueryStep{{StepCode: tc.code, ToolName: tc.tool, Status: "completed"}}
+			if _, err := NewQueryService(repo, nil, nil, registry).RunSnapshot(context.Background(), 41, no); !errors.Is(err, ErrQueryUnavailable) {
+				t.Errorf("unknown tool or invalid step %q was displayed: %v", tc.code, err)
+			}
 		}
 	})
 	t.Run("events", func(t *testing.T) {
@@ -375,5 +398,48 @@ func TestAgentToolRegistryRequiresLiveImageDependencies(t *testing.T) {
 	r.Enable("generate_image")
 	if r.Serves(freezeToolDefinitions(r.Definitions())) {
 		t.Fatal("missing image dependencies reported as ready")
+	}
+}
+
+// A queued run can still contain the original seven-field image tool.
+func TestAgentRegistryResumesOriginalImageSchema(t *testing.T) {
+	const original = `{
+  "type":"object",
+  "properties":{
+    "design_brief":{
+      "type":"object",
+      "properties":{
+        "building_type":{"type":"string","enum":["villa","residential","commercial","interior","urban","other"]},
+        "floors":{"type":["integer","null"],"minimum":1,"maximum":99},
+        "style":{"type":"string","maxLength":128},
+        "exterior_material":{"type":"string","maxLength":256},
+        "roof":{"type":"string","maxLength":256},
+        "preserve_structure":{"type":"boolean"}
+      },
+      "required":["building_type","floors","style","exterior_material","roof","preserve_structure"],
+      "additionalProperties":false
+    },
+    "reference_attachment_ids":{"type":"array","items":{"type":"string"},"maxItems":5},
+    "source_artifact_id":{"type":["string","null"]},
+    "generation_mode":{"type":"string","enum":["text_to_image","image_to_image"]},
+    "aspect_ratio":{"type":"string","enum":["1:1","16:9","9:16","4:3","3:4","21:9","3:2","2:3","5:4","4:5"]},
+    "generate_count":{"type":"integer","minimum":1,"maximum":3},
+    "user_instructions":{"type":"string","minLength":1,"maxLength":4096}
+  },
+  "required":["design_brief","reference_attachment_ids","source_artifact_id","generation_mode","aspect_ratio","generate_count","user_instructions"],
+  "additionalProperties":false
+}`
+	registry := NewToolRegistry()
+	if err := registry.Register(NewImageToolRuntime(&imageToolDrawFake{}, &imageToolArtifactFake{}), ImageToolSpec()); err != nil {
+		t.Fatal(err)
+	}
+	frozen := []RunToolDefinition{{Name: "generate_image", Description: "生成图片", Parameters: json.RawMessage(original)}}
+	if !registry.Serves(frozen) {
+		t.Fatal("an existing image task would remain parked after upgrading the tool")
+	}
+	// Compatibility must not permit an altered pre-upgrade quantity ceiling.
+	frozen[0].Parameters = json.RawMessage(strings.Replace(original, `"maximum":3`, `"maximum":4`, 1))
+	if registry.Serves(frozen) {
+		t.Fatal("tampered image schema was served")
 	}
 }

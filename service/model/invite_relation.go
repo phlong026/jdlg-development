@@ -76,7 +76,9 @@ func (m *InviteRelationModel) BindWithRewards(inviterUserID, inviteeUserID, rewa
 	// of a relationship that does not exist yet takes a gap lock, so two
 	// newcomers registering at once each wait for the other's insert. The two
 	// user rows below are the serialization point these writes need.
-	tx, err := m.DB.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
 	}
@@ -89,7 +91,7 @@ func (m *InviteRelationModel) BindWithRewards(inviterUserID, inviteeUserID, rewa
 	}
 	for _, userID := range []int64{firstUserID, secondUserID} {
 		var lockedID int64
-		if err = tx.QueryRow("SELECT id FROM users WHERE id=? FOR UPDATE", userID).Scan(&lockedID); err != nil {
+		if err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? FOR UPDATE", userID).Scan(&lockedID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) && userID == inviterUserID {
 				return false, ErrInviteAccountMissing
 			}
@@ -97,7 +99,7 @@ func (m *InviteRelationModel) BindWithRewards(inviterUserID, inviteeUserID, rewa
 		}
 	}
 	var existingInviter int64
-	err = tx.QueryRow("SELECT inviter_user_id FROM invite_relations WHERE invitee_user_id=? FOR UPDATE", inviteeUserID).Scan(&existingInviter)
+	err = tx.QueryRowContext(ctx, "SELECT inviter_user_id FROM invite_relations WHERE invitee_user_id=? FOR UPDATE", inviteeUserID).Scan(&existingInviter)
 	if err == nil {
 		return false, nil
 	}
@@ -107,19 +109,19 @@ func (m *InviteRelationModel) BindWithRewards(inviterUserID, inviteeUserID, rewa
 	// Both user rows are locked: simultaneous requests in opposite directions
 	// cannot each earn a registration reward for the same two people.
 	var reverse bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM invite_relations WHERE invitee_user_id=? AND inviter_user_id=?)", inviterUserID, inviteeUserID).Scan(&reverse); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM invite_relations WHERE invitee_user_id=? AND inviter_user_id=?)", inviterUserID, inviteeUserID).Scan(&reverse); err != nil {
 		return false, err
 	}
 	if reverse {
 		return false, ErrReciprocalInvitation
 	}
-	if _, err = tx.Exec(`INSERT INTO invite_relations
+	if _, err = tx.ExecContext(ctx, `INSERT INTO invite_relations
 		(inviter_user_id,invitee_user_id,invited_at,first_recharge_done)
 		VALUES (?,?,NOW(),0)`, inviterUserID, inviteeUserID); err != nil {
 		return false, err
 	}
 	for _, userID := range []int64{inviterUserID, inviteeUserID} {
-		result, updateErr := tx.Exec("UPDATE users SET stones=stones+? WHERE id=? AND stones<=?", reward, userID, int64(math.MaxInt64)-reward)
+		result, updateErr := tx.ExecContext(ctx, "UPDATE users SET stones=stones+? WHERE id=? AND stones<=?", reward, userID, int64(math.MaxInt64)-reward)
 		if updateErr != nil {
 			return false, updateErr
 		}

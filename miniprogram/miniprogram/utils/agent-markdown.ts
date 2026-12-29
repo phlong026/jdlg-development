@@ -163,8 +163,8 @@ function renderMarkdown(source) {
 }
 
 /** Plain-text fallback for copy actions and list previews. */
-function markdownToPlain(source) {
-  return String(source == null ? '' : source)
+function markdownToPlain(source, keepEdges = false) {
+  const plain = String(source == null ? '' : source)
     .replace(/\r\n?/g, '\n')
     .replace(/```[\s\S]*?```/g, (block) => block.replace(/```\w*/g, ''))
     .replace(/^[ \t]*#{1,3}[ \t]+/gm, '')
@@ -175,8 +175,8 @@ function markdownToPlain(source) {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^[ \t]*[-*+][ \t]+/gm, '')
     .replace(/^[ \t]*\d+[.)][ \t]+/gm, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .replace(/\n{3,}/g, '\n\n');
+  return keepEdges ? plain : plain.trim();
 }
 
 module.exports = { renderMarkdown, markdownToPlain };

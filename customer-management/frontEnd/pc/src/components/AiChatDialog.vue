@@ -1,8 +1,8 @@
 <template>
-  <el-dialog 
-    v-model="visible" 
-    :title="dialogType === 'create' ? '新建会话' : '编辑会话'" 
-    width="550px" 
+  <el-dialog
+    v-model="visible"
+    :title="dialogType === 'create' ? '新建会话' : '编辑会话'"
+    width="550px"
     :close-on-click-modal="true"
     @close="handleClose"
   >
@@ -11,9 +11,9 @@
         <div class="form-section-title">基本信息</div>
         <div class="form-item">
           <label class="form-label">会话名称 <span class="required">*</span></label>
-          <el-input 
-            v-model="formData.title" 
-            placeholder="请输入会话名称" 
+          <el-input
+            v-model="formData.title"
+            placeholder="请输入会话名称"
             maxlength="20"
             show-word-limit
           />
@@ -21,8 +21,8 @@
         <div class="form-item">
           <label class="form-label">会话模式</label>
           <div class="mode-list">
-            <div 
-              class="mode-card" 
+            <div
+              class="mode-card"
               :class="{ 'selected': formData.mode === 'general', 'disabled': dialogType === 'edit' && formData.mode !== 'general' }"
               @click="selectMode('general')"
             >
@@ -39,8 +39,8 @@
                 <el-icon><svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></el-icon>
               </div>
             </div>
-            <div 
-              class="mode-card" 
+            <div
+              class="mode-card"
               :class="{ 'selected': formData.mode === 'navigation', 'disabled': dialogType === 'edit' && formData.mode !== 'navigation' }"
               @click="selectMode('navigation')"
             >
@@ -62,46 +62,46 @@
         </div>
         <div class="form-item">
           <label class="form-label">AI模型 <span class="required">*</span></label>
-          <el-select 
-            v-model="formData.modelName" 
-            placeholder="选择模型" 
+          <el-select
+            v-model="formData.modelName"
+            placeholder="选择模型"
             style="width: 100%;"
             :teleported="false"
           >
-            <el-option 
-              v-for="(model, index) in availableModels" 
-              :key="index" 
-              :label="model" 
-              :value="model" 
+            <el-option
+              v-for="(model, index) in availableModels"
+              :key="index"
+              :label="model"
+              :value="model"
             />
           </el-select>
         </div>
       </div>
-      
+
       <div class="form-section" v-if="formData.mode === 'general'">
         <div class="form-section-title">AI设置</div>
         <div class="form-item">
           <label class="form-label">AI角色设定</label>
-          <el-input 
-            v-model="formData.role" 
-            type="textarea" 
+          <el-input
+            v-model="formData.role"
+            type="textarea"
             :rows="3"
             placeholder="请输入AI角色设定"
           />
         </div>
-        
+
         <div class="form-item">
           <label class="form-label">温度参数 (temperature): {{ formData.temperature }}</label>
           <el-slider v-model="formData.temperature" :min="0" :max="1" :step="0.1" />
           <div class="slider-hint">值越大回答越随机，值越小回答越确定</div>
         </div>
-        
+
         <div class="form-item">
           <label class="form-label">核采样 (topP): {{ formData.topP }}</label>
           <el-slider v-model="formData.topP" :min="0" :max="1" :step="0.1" />
           <div class="slider-hint">值越大回答越多样</div>
         </div>
-        
+
         <div class="form-item">
           <label class="form-label">历史对话轮数: {{ formData.maxHistoryRounds }}轮</label>
           <el-slider v-model="formData.maxHistoryRounds" :min="1" :max="20" :step="1" />
@@ -120,8 +120,10 @@
   </el-dialog>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { ref, reactive, watch, computed, onMounted } from 'vue'
+import type { PropType } from 'vue'
+import type { ModelSettings } from '@/api/aiTypes'
 import { ElMessage } from 'element-plus'
 import { getAvailableModels } from '@/api/ai'
 
@@ -133,10 +135,10 @@ const props = defineProps({
   dialogType: {
     type: String,
     default: 'create',
-    validator: (value) => ['create', 'edit'].includes(value)
+    validator: (value) => typeof value === 'string' && ['create', 'edit'].includes(value)
   },
   chatData: {
-    type: Object,
+    type: Object as PropType<{ title: string; mode: string; settings?: Partial<ModelSettings> } | null>,
     default: () => null
   }
 })
@@ -149,7 +151,7 @@ const visible = computed({
 })
 
 const loading = ref(false)
-const availableModels = ref([])
+const availableModels = ref<string[]>([])
 
 const defaultFormData = {
   title: '',
@@ -174,7 +176,7 @@ const loadAvailableModels = async () => {
   }
 }
 
-const selectMode = (mode) => {
+const selectMode = (mode: string) => {
   if (props.dialogType === 'edit') return
   formData.mode = mode
 }
@@ -185,7 +187,7 @@ const resetForm = () => {
 
 const initFormData = () => {
   if (props.dialogType === 'edit' && props.chatData) {
-    const settings = props.chatData.settings || {}
+    const settings: Partial<ModelSettings> = props.chatData.settings || {}
     Object.assign(formData, {
       title: props.chatData.title || '',
       mode: props.chatData.mode || 'general',
@@ -222,7 +224,7 @@ const handleConfirm = async () => {
     ElMessage.warning('请选择AI模型')
     return
   }
-  
+
   loading.value = true
   try {
     emit('confirm', {

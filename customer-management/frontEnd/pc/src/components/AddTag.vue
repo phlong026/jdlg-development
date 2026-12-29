@@ -1,8 +1,15 @@
-<script>
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
+import type { FormInstance, InputInstance } from 'element-plus'
+import type { Id } from '@/utils/http'
+
 import * as customerTagApi from '@/views/customerTag/api.js'
 import * as groupTagApi from '@/views/groupTag/api.js'
 
-export default {
+type Tag = { id?: Id; name: string; status?: number }
+type TagGroup = { groupId?: Id; groupName: string; weTags: Tag[] }
+
+export default defineComponent({
   name: 'AddTag',
   components: {},
   props: {
@@ -13,7 +20,7 @@ export default {
     },
     // 表单参数
     form: {
-      type: Object,
+      type: Object as PropType<TagGroup>,
       default: () => ({
         groupName: '',
         weTags: [],
@@ -25,7 +32,7 @@ export default {
       default: 'customerTag'
     }
   },
-  emits: ['update:visible'],
+  emits: ['update:visible', 'success'],
   data() {
     return {
       // 添加标签输入框
@@ -45,12 +52,13 @@ export default {
       get() {
         if (this.visible) {
           this.$nextTick(() => {
-            this.$refs['form'].clearValidate()
+            const form = this.$refs.form as FormInstance | null
+            form?.clearValidate()
           })
         }
         return this.visible
       },
-      set(val) {
+      set(val: boolean) {
         this.$emit('update:visible', val)
       },
     },
@@ -58,7 +66,7 @@ export default {
   created() {},
   mounted() {},
   methods: {
-    closeTag(tag, index) {
+    closeTag(tag: Tag, index: number) {
       // if (tag.id) {
       //   tag.status = 1
       //   // this.$forceUpdate()
@@ -69,8 +77,9 @@ export default {
 
     showInput() {
       this.visibleAdd = true
-      this.$nextTick((_) => {
-        this.$refs.saveTagInput.$refs.input.focus()
+      this.$nextTick(() => {
+        const input = this.$refs.saveTagInput as InputInstance | null
+        input?.focus()
       })
     },
     newInputConfirm() {
@@ -91,7 +100,9 @@ export default {
     },
     submit() {
       if (!this.visibleAdd) {
-        this.$refs['form'].validate((valid) => {
+        const formRef = this.$refs.form as FormInstance
+        formRef.validate((valid) => {
+          if (!valid) return
           this.newInput = ''
           let form = JSON.parse(JSON.stringify(this.form))
           if (!form.weTags.length) {
@@ -108,14 +119,14 @@ export default {
       }
     },
   },
-}
+})
 </script>
 
 <template>
   <el-drawer
     :title="(form.groupId ? '修改' : '添加') + '标签/组'"
     :model-value="Pvisible"
-    @update:modelValue="(val) => (Pvisible = val)"
+    @update:modelValue="(val: boolean) => (Pvisible = val)"
     width="500px"
     append-to-body
     :close-on-click-modal="false">

@@ -35,6 +35,7 @@ const taskModal = page => byClass(page.tree, 'task-detail-modal')[0];
 const certDrawer = page => byClass(page.tree, 'cert-drawer')[0];
 function mount(kind, initialSearch = '', { emptyList = false, deferLists = false } = {}) {
   const page = { slots: [], cursor: 0, pending: [], tree: null, dirty: false, mounted: true, afterUnmountWrites: 0, detailRequests: [], listRequests: [], listCalls: [], revealRequests: [], actionRequests: [], actions: [], notices: [], navigations: [], errors: [] };
+  page.session = { loading: false, user: { id: 71, scope: 'platform_admin' } };
   let searchParams = new URLSearchParams(initialSearch);
   const changed = () => { if (!page.mounted) page.afterUnmountWrites++; page.dirty = true; };
   const memo = (factory, deps) => { const index = page.cursor++; const previous = page.slots[index]; if (!previous || deps.some((value, i) => !Object.is(value, previous.deps[i]))) page.slots[index] = { deps, value: factory() }; return page.slots[index].value; };
@@ -61,7 +62,19 @@ function mount(kind, initialSearch = '', { emptyList = false, deferLists = false
     createAITaskSupportTicket: id => action('image-ticket', id), createAIVideoTaskSupportTicket: id => action('video-ticket', id), retryAITask: id => action('retry', id),
   };
   const certApi = {
-    getCertificationList: async () => ({ list: [501, 502].map(application), total: 2 }), getCertificationStats: async () => ({ pending_review: 2, total: 2 }),
+    getCertificationList: async params => {
+      page.listCalls.push({ type: 'certification', params });
+      if (deferLists) return request('listRequests', { type: 'certification', params });
+      if (params.status === 'refund_resolved') return {
+        list: [{ ...application(504), status: 'approved', refund_review: true, refund_resolved: true }], total: 1,
+      };
+      if (params.status === 'refund_review') return {
+        list: [{ ...application(503), status: 'approved', refund_review: true }], total: 1,
+      };
+      return { list: [501, 502].map(application), total: 2 };
+    },
+    getCertificationStats: async () => ({ pending_review: 2, refund_review: 1, refund_resolved: 1, total: 4 }),
+    resolveCertificationRefund: (...args) => action('resolve-refund', ...args),
     getCertificationDetail: id => request('detailRequests', { id }), revealCertificationFields: id => request('revealRequests', { id }), reviewCertification: (...args) => action('review', ...args),
   };
   const supportApi = { getSupportTicketDetail: async id => ({ id: Number(id), status: 'open', resolution_note: 'fixture original note' }), updateSupportTicketResolutionNote: (...args) => action('ticket-note', ...args), updateSupportTicketStatus: (...args) => action('ticket-status', ...args) };
@@ -69,8 +82,9 @@ function mount(kind, initialSearch = '', { emptyList = false, deferLists = false
   const sourcePath = (kind === 'task' ? process.env.JDLG_TASK_SOURCE : process.env.JDLG_CERT_SOURCE) || path.join(root, `src/pages/${kind === 'task' ? 'aiTaskCenter' : 'certification'}.tsx`);
   const javascript = ts.transpileModule(fs.readFileSync(sourcePath, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020, esModuleInterop: true } }).outputText;
   const context = vm.createContext({ module, exports: module.exports, URLSearchParams, console: { ...console, error() {} },
-    alert: text => page.notices.push(text), window: { location: { pathname: kind === 'task' ? '/ai-tasks' : '/certification' }, confirm: () => true },
+    alert: text => page.notices.push(text), window: { location: { pathname: kind === 'task' ? '/ai-tasks' : '/certification' }, confirm: () => page.confirmResult !== false },
     require(name) {
+      if (name === '../component/ManagementSession') return { useManagementSession: () => page.session };
       if (name === '../component/MobileFold') return { __esModule: true, default: ({ children }) => children };
       if (name === 'react') return react;
       if (name === 'react-router-dom') return { useNavigate: () => value => page.navigations.push(value), useSearchParams: () => [searchParams, next => { searchParams = typeof next === 'function' ? next(searchParams) : next; changed(); }] };
@@ -566,6 +580,247 @@ test('AI 任务列表：任务号只显示后 6 位，模型只说主力/备用�
   } finally {
     delete taskOverrides[101]; delete taskOverrides[202];
   }
+});
+
+test('certification refund review is filterable and visible beside the original decision in both layouts', async () => {
+  const page = await boot('cert');
+  const tab = byClass(page.tree, 'cert-queue-tab').find(node => textOf(node).includes('退款待复核'));
+  assert.ok(tab);
+  assert.equal(textOf(byClass(tab, 'num')[0]), '1');
+  click(page, tab);
+  await flush(); page.commit();
+  assert.equal(page.listCalls.at(-1).params.status, 'refund_review');
+  assert.equal(page.listCalls.at(-1).params.offset, 0);
+  assert.equal(row(page, 501), undefined);
+  for (const item of [row(page, 503), byClass(page.tree, 'cert-card')[0]]) {
+    assert.match(textOf(item), /已通过/);
+    assert.match(textOf(item), /退款待复核/);
+  }
+  viewCert(page, 503);
+  const data = certDetail(503);
+  Object.assign(data.application, { status: 'approved', refund_review: true, reviewed_by: 31, reviewed_at: time, admin_remark: '原审记录' });
+  data.user.can_withdraw = true;
+  await settle(page, page.detailRequests[0], data);
+  const drawer = textOf(certDrawer(page));
+  for (const pattern of [/退款待复核/, /资格已冻结/, /已通过/, /原审记录/, /31/, /已开通/]) assert.match(drawer, pattern);
+  assert.doesNotMatch(drawer, /通过认证|拒绝|通过后自动开通/);
+  click(page, button(certDrawer(page), '查看完整（记审计）'));
+  assert.equal(page.revealRequests.length, 1);
+  assert.equal(page.actions.length, 0);
+});
+
+test('a refund reaching an application after the list loaded blocks both review actions without hiding its history', async () => {
+  const page = await boot('cert');
+  viewCert(page, 501);
+  const data = certDetail(501);
+  Object.assign(data.application, { refund_review: true, admin_remark: '历史核验记录' });
+  await settle(page, page.detailRequests[0], data);
+  assert.match(textOf(certDrawer(page)), /退款待复核/);
+  assert.match(textOf(certDrawer(page)), /历史核验记录/);
+  assert.doesNotMatch(textOf(certDrawer(page)), /通过认证|拒绝|通过后自动开通/);
+  assert.equal(page.actions.length, 0);
+});
+
+test('a late ordinary queue cannot replace the certification refund review currently selected', async () => {
+  const page = mount('cert', '', { deferLists: true });
+  const tab = byClass(page.tree, 'cert-queue-tab').find(node => textOf(node).includes('退款待复核'));
+  click(page, tab);
+  await settle(page, page.listRequests[1], { list: [{ ...application(503), refund_review: true }], total: 1 });
+  await settle(page, page.listRequests[0], { list: [application(501)], total: 1 });
+  assert.ok(row(page, 503));
+  assert.equal(row(page, 501), undefined);
+});
+
+test('an unverified application may be rejected with a reason but cannot be approved', async () => {
+  const page = await boot('cert');
+  viewCert(page, 501);
+  const data = certDetail(501);
+  data.application.aliyun_passed = false;
+  await settle(page, page.detailRequests[0], data);
+  const approve = button(certDrawer(page), '通过认证');
+  assert.equal(approve.props.disabled, true);
+  approve.props.onClick(); await flush(); page.commit();
+  assert.equal(page.actions.length, 0);
+  const field = byClass(certDrawer(page), 'cert-remark-input')[0];
+  field.props.onChange({ target: { value: '需重新核验' } }); page.commit();
+  click(page, button(certDrawer(page), '拒绝'));
+  assert.deepEqual(page.actions[0].args, ['501', 'reject', '需重新核验']);
+});
+
+test('a stale review conflict requires fresh application details before a second action', async () => {
+  const page = await boot('cert');
+  viewCert(page, 501);
+  await settle(page, page.detailRequests[0], certDetail(501));
+  const approve = button(certDrawer(page), '通过认证');
+  click(page, approve);
+  await settle(page, page.actionRequests[0], Object.assign(new Error('退款待复核'), { status: 409 }), true);
+  assert.match(textOf(certDrawer(page)), /退款待复核/);
+  approve.props.onClick(); await flush(); page.commit();
+  assert.equal(page.actions.length, 1);
+  click(page, button(certDrawer(page), '重新加载'));
+  const data = certDetail(501);
+  data.application.refund_review = true;
+  await settle(page, page.detailRequests[1], data);
+  assert.doesNotMatch(textOf(certDrawer(page)), /通过认证|拒绝/);
+});
+
+test('a failed certification refund query never displays an empty queue as an all-clear', async () => {
+  const page = mount('cert', '', { deferLists: true });
+  await settle(page, page.listRequests[0], { list: [application(501)], total: 1 });
+  const tab = byClass(page.tree, 'cert-queue-tab').find(node => textOf(node).includes('退款待复核'));
+  click(page, tab);
+  await settle(page, page.listRequests[1], new Error('timeout'), true);
+  assert.match(textOf(page.tree), /认证列表未加载/);
+  assert.doesNotMatch(textOf(page.tree), /当前队列为空/);
+  assert.equal(row(page,501),undefined);
+  click(page, button(page.tree,'重新加载认证列表'));
+  await settle(page, page.listRequests[2], {list:[{...application(503),refund_review:true}],total:1});
+  assert.match(textOf(row(page,503)),/退款待复核/);
+});
+
+const refundDetail=(id,resolved=false)=>{
+  const detail=certDetail(id);
+  Object.assign(detail.application,{status:'approved',refund_review:true,refund_resolved:resolved,
+    reviewed_by:31,reviewed_at:time,admin_remark:'原审记录',refund_resolution_note:resolved?'凭据已核对':'',
+    refund_resolved_by:resolved?45:0,refund_resolved_at:resolved?time:null});
+  return detail;
+};
+
+test('only an explicitly confirmed nonempty resolution closes a refund review and retains its original approval',async()=>{
+  const page = await boot('cert');
+  viewCert(page,501);
+  await settle(page,page.detailRequests[0],refundDetail(501));
+  assert.match(textOf(certDrawer(page)),/不恢复.*资格/);
+  const field=byClass(certDrawer(page),'cert-remark-input')[0];
+  field.props.onChange({target:{value:'  '}});page.commit();
+  const blank=button(certDrawer(page),'确认结案');
+  assert.equal(blank.props.disabled,true);
+  blank.props.onClick();
+  assert.equal(page.actions.length,0);
+  field.props.onChange({target:{value:'  凭据已核对  '}});page.commit();
+  const submit=button(certDrawer(page),'确认结案').props.onClick;
+  page.confirmResult=false;
+  submit();
+  assert.equal(page.actions.length,0);
+  page.confirmResult=true;
+  submit();submit();page.commit();
+  assert.deepEqual(page.actions,[{method:'resolve-refund',args:['501','凭据已核对']}]);
+  await settle(page,page.actionRequests[0],{});
+  submit();await flush();page.commit();
+  assert.equal(page.actions.length,1);
+  assert.equal(page.detailRequests[1].id,'501');
+  await settle(page,page.detailRequests[1],refundDetail(501,true));
+  const result=textOf(certDrawer(page));
+  assert.match(result,/退款已结案/);
+  assert.match(result,/已通过/);
+  assert.match(result,/原审记录/);
+  assert.match(result,/凭据已核对/);
+  assert.match(result,/资格仍冻结/);
+  assert.doesNotMatch(result,/确认结案|通过认证|拒绝/);
+});
+
+test('resolved refunds have a separate backend queue and read-only records in both layouts',async()=>{
+  const page=await boot('cert');
+  const tab=byClass(page.tree,'cert-queue-tab').find(node=>textOf(node).includes('退款已结案'));
+  assert.ok(tab);
+  assert.equal(textOf(byClass(tab,'num')[0]),'1');
+  click(page,tab);
+  await flush();page.commit();
+  assert.equal(page.listCalls.at(-1).params.status,'refund_resolved');
+  for(const item of [row(page,504),byClass(page.tree,'cert-card')[0]]){
+    assert.match(textOf(item),/已通过/);
+    assert.match(textOf(item),/退款已结案/);
+    assert.doesNotMatch(textOf(item),/退款待复核/);
+  }
+  viewCert(page,504);
+  await settle(page,page.detailRequests[0],refundDetail(504,true));
+  assert.doesNotMatch(textOf(certDrawer(page)),/确认结案|通过认证|拒绝/);
+  assert.equal(page.actions.length,0);
+});
+
+test('a delayed refund resolution cannot mutate another drawer or reuse the old decision',async()=>{
+  const page=await boot('cert');
+  viewCert(page,501);
+  await settle(page,page.detailRequests[0],refundDetail(501));
+  byClass(certDrawer(page),'cert-remark-input')[0].props.onChange({target:{value:'核实退款'}});page.commit();
+  const submit=button(certDrawer(page),'确认结案').props.onClick;
+  submit();page.commit();
+  closeCert(page);viewCert(page,502);
+  await settle(page,page.detailRequests[1],certDetail(502));
+  await settle(page,page.actionRequests[0],{});
+  submit();await flush();page.commit();
+  assert.equal(page.actions.length,1);
+  assert.match(textOf(certDrawer(page)),/认证申请 #502/);
+  assert.equal(button(certDrawer(page),'通过认证').props.disabled,false);
+  assert.doesNotMatch(textOf(certDrawer(page)),/确认结案|核实退款/);
+});
+
+test('an uncertain resolution response must reload the same record before allowing another decision',async()=>{
+  const page=await boot('cert');
+  viewCert(page,501);
+  await settle(page,page.detailRequests[0],refundDetail(501));
+  byClass(certDrawer(page),'cert-remark-input')[0].props.onChange({target:{value:'人工核对完成'}});page.commit();
+  const submit=button(certDrawer(page),'确认结案').props.onClick;
+  submit();page.commit();
+  await settle(page,page.actionRequests[0],new Error('timeout'),true);
+  submit();await flush();page.commit();
+  assert.equal(page.actions.length,1);
+  assert.match(textOf(certDrawer(page)),/重新加载/);
+  click(page,button(certDrawer(page),'重新加载'));
+  await settle(page,page.detailRequests[1],refundDetail(501,true));
+  assert.match(textOf(certDrawer(page)),/退款已结案/);
+  assert.doesNotMatch(textOf(certDrawer(page)),/确认结案/);
+});
+
+test('only an active platform administrator can close a refund and a session transition invalidates stale controls',async()=>{
+  for(const session of [
+    {user:null,loading:true},
+    {user:{id:21,scope:'crm_only'},loading:false},
+    {user:{id:21},loading:false},
+  ]){
+    const page=await boot('cert');
+    page.session=session;page.commit();
+    viewCert(page,501);
+    await settle(page,page.detailRequests[0],refundDetail(501));
+    assert.doesNotMatch(textOf(certDrawer(page)),/确认结案/);
+    assert.equal(byClass(certDrawer(page),'cert-remark-input').length,0);
+  }
+  const page=await boot('cert');
+  viewCert(page,501);
+  await settle(page,page.detailRequests[0],refundDetail(501));
+  byClass(certDrawer(page),'cert-remark-input')[0].props.onChange({target:{value:'退款凭据一致'}});page.commit();
+  const submit=button(certDrawer(page),'确认结案').props.onClick;
+  page.session={loading:false,user:{id:72,scope:'platform_admin'}};page.commit();
+  submit();await flush();page.commit();
+  assert.equal(page.actions.length,0);
+});
+
+test('resolution limits count Unicode characters, block 501 and accept exactly 500',async()=>{
+  const page=await boot('cert');
+  viewCert(page,501);
+  await settle(page,page.detailRequests[0],refundDetail(501));
+  const input=byClass(certDrawer(page),'cert-remark-input')[0];
+  const note='核'.repeat(499)+'𠮷';
+  input.props.onChange({target:{value:note+'示'}});page.commit();
+  const tooLong=button(certDrawer(page),'确认结案');
+  assert.equal(tooLong.props.disabled,true);
+  tooLong.props.onClick();
+  assert.equal(page.actions.length,0);
+  input.props.onChange({target:{value:note}});page.commit();
+  click(page,button(certDrawer(page),'确认结案'));
+  assert.deepEqual(page.actions,[{method:'resolve-refund',args:['501',note]}]);
+});
+
+test('the actual resolved record needs no duplicate support ticket data to indicate that eligibility remains frozen',async()=>{
+  const page=await boot('cert');
+  viewCert(page,501);
+  const data=certDetail(501);
+  Object.assign(data.application,{status:'approved',refund_review:true,refund_resolved:true,admin_remark:'原审通过理由'});
+  await settle(page,page.detailRequests[0],data);
+  assert.match(textOf(certDrawer(page)),/原审通过理由/);
+  assert.match(textOf(certDrawer(page)),/资格仍冻结/);
+  assert.match(textOf(certDrawer(page)),/原退款工单/);
+  assert.doesNotMatch(textOf(certDrawer(page)),/确认结案|通过认证/);
 });
 
 test('unresolved image attempt displays its provider receipt and cannot be retried', async () => {

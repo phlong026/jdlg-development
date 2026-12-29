@@ -47,7 +47,7 @@ func TestSpatialPatchFollowsSourceOnWire(t *testing.T) {
 				task.APIConfig.BodyTemplate = getGeminiDrawBodyTemplate(true)
 			case "pixels":
 				task.APIConfig.APIEndpoint = "https://api2.laozhang.ai/v1/images/generations"
-				task.APIConfig.BodyTemplate = getLaoZhangGPTImageDrawBodyTemplate("", "", true)
+				task.APIConfig.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(agentWebImageModel, "", true)
 			}
 			old := agentDrawSizedPNG(t, tc.width, tc.height, 10)
 			page := agentDrawSizedPNG(t, 250, 250, 35)

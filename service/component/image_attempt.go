@@ -3,8 +3,6 @@ package component
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -14,51 +12,16 @@ import (
 	"service/model"
 )
 
-// Classify explicit capacity rejections for billing only. Never resend a slot.
-type imageCapacityError struct{ error }
-
-func (e imageCapacityError) Unwrap() error { return e.error }
-
-func imageProviderFailure(status int, body []byte, cause error) error {
-	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
-		return cause
-	}
-	if len(body) > 64<<10 {
-		return cause
-	}
-	text := strings.ToLower(string(body))
-	for _, block := range []string{"insufficient", "quota", "balance", "billing", "credit", "moderation", "safety", "content_policy", "invalid", "unauthorized", "timeout", "timed out", "超时", "余额", "额度", "审核"} {
-		if strings.Contains(text, block) {
-			return cause
-		}
-	}
-	var response struct {
-		Error struct {
-			Code string
-			Type string
-		}
-	}
-	if json.Unmarshal(body, &response) != nil {
-		return cause
-	}
-	code := response.Error.Code
-	if code == "" {
-		code = response.Error.Type
-	}
-	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "rate_limit_exceeded", "rate_limit_error", "rate_limit", "too_many_requests", "model_not_available", "no_available_channel", "model_overloaded", "capacity_exceeded":
-		return imageCapacityError{cause}
-	}
-	return cause
-}
-
 // A receipt belongs to a single synchronous HTTP request and the subsequent save.
 type imageReceiptKey struct{}
 type imageReceipt struct {
-	row    model.ImageAttempt
-	store  *model.AITaskModel
-	parent context.Context
-	sent   bool
+	row                           model.ImageAttempt
+	store                         *model.AITaskModel
+	parent                        context.Context
+	sent                          bool
+	retryable, rejected           bool
+	reserveUnknown, finishUnknown bool
+	externalID                    string
 }
 
 func currentImageReceipt(ctx context.Context) *imageReceipt {
@@ -73,11 +36,19 @@ func beginImageAttempt(task *AITaskContext, slot, attempt int) (context.Context,
 	if task == nil || task.ctx == nil || !hasImageAttemptBudget(task.ctx) {
 		return nil, nil, context.DeadlineExceeded
 	}
+	r := newImageReceipt(task, slot, attempt)
+	return context.WithValue(task.ctx, imageReceiptKey{}, r), r.finish, nil
+}
+
+func newImageReceipt(task *AITaskContext, slot, attempt int) *imageReceipt {
 	name := resolveConfiguredModel(task.APIConfig)
 	quality := imageTaskQuality(task.Payload)
-	row := model.ImageAttempt{TaskNo: task.TaskNo, Slot: slot, Attempt: attempt, Model: name, Quality: quality, Agent: task.agentTask != nil, EstimatedUSD: model.ImageEstimateUSD(name, quality, countReferenceImages(task))}
-	r := &imageReceipt{row: row, store: task.imageStore, parent: task.ctx}
-	return context.WithValue(task.ctx, imageReceiptKey{}, r), r.finish, nil
+	refs := countReferenceImages(task)
+	if task.agentTask != nil {
+		refs = len(task.agentImages)
+	}
+	row := model.ImageAttempt{TaskNo: task.TaskNo, Slot: slot, Attempt: attempt, Model: name, Quality: quality, Agent: task.agentTask != nil, EstimatedUSD: model.ImageEstimateUSD(name, quality, refs)}
+	return &imageReceipt{row: row, store: task.imageStore, parent: task.ctx}
 }
 
 func recordImageSize(ctx context.Context, body any) {
@@ -85,6 +56,10 @@ func recordImageSize(ctx context.Context, body any) {
 	if r == nil {
 		return
 	}
+	r.recordSize(body)
+}
+
+func (r *imageReceipt) recordSize(body any) {
 	size, _ := body.(string)
 	if m, ok := body.(map[string]interface{}); ok {
 		size, _ = m["size"].(string)
@@ -108,6 +83,10 @@ func markImageDispatched(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
+	return r.reserve(ctx)
+}
+
+func (r *imageReceipt) reserve(ctx context.Context) error {
 	if r.sent {
 		return model.ErrAIDrawDispatchAlreadyStarted
 	}
@@ -117,7 +96,14 @@ func markImageDispatched(ctx context.Context) error {
 	if r.store != nil {
 		dbctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if err := r.store.ReserveImageAttempt(dbctx, r.row); err != nil {
+		var err error
+		if r.row.Attempt > 2 {
+			err = r.store.ReserveLaterImageFallback(dbctx, r.row)
+		} else {
+			err = r.store.ReserveImageAttempt(dbctx, r.row)
+		}
+		if err != nil {
+			r.reserveUnknown = true
 			log.Printf("[AI任务] 无法登记生图请求，已停止派发 task=%s slot=%d attempt=%d", r.row.TaskNo, r.row.Slot, r.row.Attempt)
 			return model.ErrAIDrawUnavailable
 		}
@@ -131,6 +117,10 @@ func recordImageResponse(ctx context.Context, resp *http.Response) {
 	if r == nil || resp == nil {
 		return
 	}
+	r.recordResponse(resp)
+}
+
+func (r *imageReceipt) recordResponse(resp *http.Response) {
 	r.row.HTTPStatus = resp.StatusCode
 	for _, header := range []string{"X-Oneapi-Request-Id", "X-Request-Id", "X-Laozhang-Request-Id", "Request-Id"} {
 		id := strings.TrimSpace(resp.Header.Get(header))
@@ -151,7 +141,7 @@ func (r *imageReceipt) finish(delivered bool, err error) {
 	switch {
 	case delivered:
 		a.State = "delivered"
-	case a.HTTPStatus == 400 || a.HTTPStatus == 401 || a.HTTPStatus == 403 || a.HTTPStatus == 404 || a.HTTPStatus == 422 || a.HTTPStatus == 451 || isImageCapacityRejection(err) || (a.Agent && a.HTTPStatus == 429):
+	case r.rejected:
 		a.State = "unbilled"
 		a.EstimatedUSD = 0
 	case a.HTTPStatus == 200 && err != nil:
@@ -161,21 +151,34 @@ func (r *imageReceipt) finish(delivered bool, err error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if e := r.store.FinishImageAttempt(ctx, *a); e != nil {
+			r.finishUnknown = true
 			log.Printf("[AI任务] 生图回执写入失败，保留待核记录 task=%s slot=%d attempt=%d status=%d", a.TaskNo, a.Slot, a.Attempt, a.HTTPStatus)
 		}
 	}
 }
 
-func isImageCapacityRejection(err error) bool {
-	var capacity imageCapacityError
-	return errors.As(err, &capacity) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
+// Only the provider POST gets the shorter deadline. Saving uses the original task context.
+func imageNetworkTimeout(ctx context.Context, requested time.Duration) time.Duration {
+	if r := currentImageReceipt(ctx); r != nil {
+		if deadline, ok := r.parent.Deadline(); ok {
+			return min(requested, time.Until(deadline)-30*time.Second)
+		}
+	}
+	return requested
 }
 
-func imageFailureMessage(err error) error {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return fmt.Errorf("生图等待超时，已停止自动补发，请稍后查看任务记录")
+// Use the frozen assistant request, not a live configuration, for the
+// dashboard estimate. User charges are governed by the accepted quote.
+func drawSettlementCostFen(task *model.AIDrawTask, name string, generated int64) int64 {
+	if task.AgentRunID != nil && (name == agentWebImageModel || name == nanoBanana3) {
+		var payload map[string]interface{}
+		if json.Unmarshal([]byte(task.RequestPayload), &payload) == nil {
+			unit := model.ImageEstimateUSD(name, imageTaskQuality(payload), agentReferenceCount(payload))
+			// Same conversion as the existing 20-fen estimate per USD 0.03.
+			return int64(math.Round(unit * float64(generated) * 20 / .03))
+		}
 	}
-	return fmt.Errorf("生图未交付，已停止自动补发，请查看任务记录")
+	return model.AIModelUnitCostFen(name, generated)
 }
 
 // Preserve the dashboard's historical RMB estimate of 20 fen per $0.03.
@@ -188,18 +191,24 @@ func imageTaskEstimateFen(result *AITaskResult, generated int64, quality string,
 		return model.AIModelUnitCostFen(result.UsedModel, generated)
 	}
 	var usd float64
+	var fen int64
 	for _, name := range result.ImageModels {
-		usd += model.ImageEstimateUSD(name, quality, refs)
-	}
-	return int64(math.Round(usd * 20 / .03))
-}
-
-// Only the provider POST gets the shorter deadline. Saving uses the original task context.
-func imageNetworkTimeout(ctx context.Context, requested time.Duration) time.Duration {
-	if r := currentImageReceipt(ctx); r != nil {
-		if deadline, ok := r.parent.Deadline(); ok {
-			return min(requested, time.Until(deadline)-30*time.Second)
+		if price := model.ImageEstimateUSD(name, quality, refs); price > 0 {
+			usd += price
+		} else {
+			fen += model.AIModelUnitCostFen(name, 1)
 		}
 	}
-	return requested
+	return fen + int64(math.Round(usd*20/.03))
+}
+
+type imageCapacityError struct{ error }
+
+func (e imageCapacityError) Unwrap() error { return e.error }
+
+func imageProviderFailure(status int, body []byte, cause error) error {
+	if _, retryable := classifyImageRejection(status, body); retryable {
+		return imageCapacityError{cause}
+	}
+	return cause
 }

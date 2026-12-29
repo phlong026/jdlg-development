@@ -33,30 +33,55 @@ Page({
   // 轮询定时器（不放在 data 里，避免触发 setData）
   pollTimer: null as any,
 
-  async onLoad() {
-    await this.initDeviceId()
+  visible: false,
+  epoch: 0,
+  readRevision: 0,
+  reading: false,
+  upload: null as { token: string } | null,
+  selection: null as { token: string; file?: any } | null,
+
+  onLoad() {
+    this.visible = true
+  },
+
+  async onShow() {
+    this.visible = true
+    const epoch = ++this.epoch
+    const token = wx.getStorageSync('token')
+    if (this.upload && this.upload.token !== token) this.upload = null
+    if (!this.upload && this.data.uploading) this.setData({ uploading: false })
+    if (!this.data.initialized) await this.initDeviceId(epoch)
+    if (!this.current(epoch, token)) return
     this.loadDocs()
+    if (this.selection?.file) this.acceptSelection()
   },
 
-  onShow() {
-    if (this.data.initialized) {
-      this.loadDocs()
-    }
-  },
-
-  onHide() {
-    this.stopPolling()
-  },
+  onHide() { this.suspendDocs() },
 
   onUnload() {
+    this.suspendDocs()
+    this.upload = null
+    this.selection = null
+  },
+
+  current(epoch: number, token: string) {
+    return this.visible && this.epoch === epoch && token === wx.getStorageSync('token')
+  },
+
+  suspendDocs() {
+    this.visible = false
+    this.epoch++
+    this.reading = false
     this.stopPolling()
   },
 
   // 启动轮询：5 秒刷新一次列表，仅当存在 indexing/uploaded 状态时
   startPolling() {
-    if (this.pollTimer) return
+    if (!this.visible || this.pollTimer) return
+    const epoch = this.epoch
+    const token = wx.getStorageSync('token')
     this.pollTimer = setInterval(() => {
-      this.loadDocs()
+      if (this.current(epoch, token)) this.loadDocs()
     }, 5000)
   },
 
@@ -77,7 +102,7 @@ Page({
     }
   },
 
-  async initDeviceId() {
+  async initDeviceId(epoch: number) {
     let deviceId = getCachedDeviceFingerprint()
     if (!deviceId) {
       try {
@@ -89,21 +114,28 @@ Page({
         deviceId = ''
       }
     }
-    this.setData({ deviceId: deviceId || '', initialized: true })
+    if (this.visible && epoch === this.epoch) this.setData({ deviceId: deviceId || '', initialized: true })
   },
 
-  async loadDocs() {
+  loadDocs(changed = false) {
+    if (!this.visible || (this.reading && !changed)) return
+    const epoch = this.epoch
+    const token = wx.getStorageSync('token')
+    const revision = ++this.readRevision
+    const current = () => this.current(epoch, token) && revision === this.readRevision
     const headers = this.getAuthHeaders(DOCS_API_PATH)
     if (!headers) {
       wx.showToast({ title: '请先登录', icon: 'none' })
       return
     }
+    this.reading = true
     this.setData({ loading: true })
     wx.request({
       url: `${API_BASE_URL}${DOCS_API_PATH}`,
       method: 'GET',
       header: headers,
       success: (res: any) => {
+        if (!current()) return
         const body = res.data || {}
         if (res.statusCode === 200 && body.code === 0) {
           const list = ((body.data || {}).list || []).map((item: any) => ({
@@ -125,32 +157,51 @@ Page({
         }
         wx.showToast({ title: body.msg || '加载失败', icon: 'none' })
       },
-      fail: () => wx.showToast({ title: '加载失败', icon: 'none' }),
-      complete: () => this.setData({ loading: false }),
+      fail: () => { if (current()) wx.showToast({ title: '加载失败', icon: 'none' }) },
+      complete: () => {
+        if (!current()) return
+        this.reading = false
+        this.setData({ loading: false })
+      },
     })
   },
 
   onChooseFile() {
-    if (this.data.uploading) return
+    if (!this.visible || this.upload || this.selection) return
     const token = wx.getStorageSync('token')
     if (!token) {
       wx.showToast({ title: '请先登录', icon: 'none' })
       return
     }
+    const selection: { token: string; file?: any } = { token }
+    this.selection = selection
     wx.chooseMessageFile({
       count: 1,
       type: 'file',
       extension: ['pdf', 'docx', 'txt', 'md'],
       success: (res: any) => {
-        const file = (res.tempFiles || [])[0]
-        if (!file) return
-        this.uploadFile(file)
+        if (this.selection !== selection) return
+        selection.file = res.tempFiles?.[0]
+        if (!selection.file || selection.token !== wx.getStorageSync('token')) this.selection = null
+        else if (this.visible) this.acceptSelection()
       },
+      fail: () => { if (this.selection === selection) this.selection = null },
     })
+  },
+
+  // 原生选择器可能先触发页面隐藏，回到同一账号后再消费一次选择结果。
+  acceptSelection() {
+    const selection = this.selection
+    this.selection = null
+    if (selection?.file && selection.token === wx.getStorageSync('token')) this.uploadFile(selection.file)
   },
 
   uploadFile(file: any) {
     const token = wx.getStorageSync('token')
+    if (!token || !this.visible || this.upload) return
+    const upload = { token }
+    this.upload = upload
+    const current = () => this.visible && this.upload === upload && token === wx.getStorageSync('token')
     const params = generateRequestParams(token, '{}', UPLOAD_API_PATH, this.data.deviceId)
     this.setData({ uploading: true })
     wx.uploadFile({
@@ -162,6 +213,7 @@ Page({
       },
       header: paramsToHeaders(params),
       success: (res: any) => {
+        if (!current()) return
         let body: any = {}
         try {
           body = JSON.parse(res.data || '{}')
@@ -170,30 +222,37 @@ Page({
         }
         if (res.statusCode === 200 && body.code === 0) {
           wx.showToast({ title: '上传成功', icon: 'success' })
-          this.loadDocs()
+          this.loadDocs(true)
           return
         }
         wx.showToast({ title: body.msg || '上传失败', icon: 'none' })
       },
-      fail: () => wx.showToast({ title: '上传失败', icon: 'none' }),
-      complete: () => this.setData({ uploading: false }),
+      fail: () => { if (current()) wx.showToast({ title: '上传失败', icon: 'none' }) },
+      complete: () => {
+        if (current()) this.setData({ uploading: false })
+        if (this.upload === upload) this.upload = null
+      },
     })
   },
 
   onDeleteTap(e: any) {
     const id = Number(e.currentTarget.dataset.id || 0)
     if (!id) return
+    const epoch = this.epoch
+    const token = wx.getStorageSync('token')
     wx.showModal({
       title: '删除资料',
       content: '删除后该资料不再显示，已进入知识库的内容需要后台同步处理。',
       success: (res) => {
-        if (!res.confirm) return
+        if (!res.confirm || !this.current(epoch, token)) return
         this.deleteDoc(id)
       },
     })
   },
 
   deleteDoc(id: number) {
+    const epoch = this.epoch
+    const token = wx.getStorageSync('token')
     const apiPath = `${DOCS_API_PATH}/${id}`
     const headers = this.getAuthHeaders(apiPath)
     if (!headers) return
@@ -202,15 +261,16 @@ Page({
       method: 'DELETE',
       header: headers,
       success: (res: any) => {
+        if (!this.current(epoch, token)) return
         const body = res.data || {}
         if (res.statusCode === 200 && body.code === 0) {
           wx.showToast({ title: '已删除', icon: 'none' })
-          this.loadDocs()
+          this.loadDocs(true)
           return
         }
         wx.showToast({ title: body.msg || '删除失败', icon: 'none' })
       },
-      fail: () => wx.showToast({ title: '删除失败', icon: 'none' }),
+      fail: () => { if (this.current(epoch, token)) wx.showToast({ title: '删除失败', icon: 'none' }) },
     })
   },
 })

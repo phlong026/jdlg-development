@@ -100,8 +100,9 @@ type Config struct {
 }
 
 const (
-	LaoZhangWebImageModel         = "gpt-image-2.5-web"
-	LaoZhangVIPFallbackImageModel = "gpt-image-2.5-sunburst-vip"
+	LaoZhangWebImageModel           = "gpt-image-2.5-web"
+	LaoZhangConfiguredWebImageModel = "gpt-image-2.6-web"
+	LaoZhangVIPFallbackImageModel   = "gpt-image-2.5-sunburst-vip"
 )
 
 // AIConfig AI服务配置
@@ -114,6 +115,8 @@ type AIConfig struct {
 	LaoZhangAPIKey                string // 老张平台 Key
 	LaoZhangImageBaseURL          string // 老张生图网关，默认 api2.laozhang.ai
 	LaoZhangImageModel            string // 老张生图模型
+	LaoZhangConfiguredChain       bool   // 仅部署环境显式选择 configured 时普通绘图才可使用备用链
+	LaoZhangImageQuality          string // 仅用于 configured 模式
 	ToAPIsAPIKey                  string // ToAPIs Key
 	FastGPTBaseURL                string // FastGPT 服务地址
 	FastGPTAPIKey                 string // FastGPT API Key
@@ -332,7 +335,13 @@ func Init() *Config {
 	toapisKey := getEnv("TOAPIS_API_KEY", "")
 	laozhangImageBaseURL := normalizeStringSetting(getEnv("LAOZHANG_IMAGE_BASE_URL", ""), "https://api2.laozhang.ai")
 	laozhangImageBaseURL = strings.TrimRight(laozhangImageBaseURL, "/")
-	laozhangImageModel := normalizeStringSetting(getEnv("LAOZHANG_IMAGE_MODEL", ""), LaoZhangWebImageModel)
+	// 历史模型、灰度和质量配置都不能自动开启其他收费线路。
+	configuredChain := os.Getenv("LAOZHANG_IMAGE_ROUTE_POLICY") == "configured"
+	defaultImageModel := LaoZhangWebImageModel
+	if configuredChain {
+		defaultImageModel = "gpt-image-2-vip"
+	}
+	laozhangImageModel := normalizeStringSetting(getEnv("LAOZHANG_IMAGE_MODEL", ""), defaultImageModel)
 	globalConfig = &Config{
 		MySQL: MySQLConfig{
 			DSN: getEnv("MYSQL_DSN", "root:@tcp(127.0.0.1:3306)/jiadilinguang?charset=utf8mb4&parseTime=True&loc=Local"),
@@ -382,6 +391,8 @@ func Init() *Config {
 			LaoZhangAPIKey:                laozhangKey,
 			LaoZhangImageBaseURL:          laozhangImageBaseURL,
 			LaoZhangImageModel:            laozhangImageModel,
+			LaoZhangConfiguredChain:       configuredChain,
+			LaoZhangImageQuality:          strings.TrimSpace(getEnv("LAOZHANG_IMAGE_QUALITY", "")),
 			ToAPIsAPIKey:                  toapisKey,
 			FastGPTBaseURL:                strings.TrimRight(getEnv("FASTGPT_BASE_URL", ""), "/"),
 			FastGPTAPIKey:                 getEnv("FASTGPT_API_KEY", ""),

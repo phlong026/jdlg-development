@@ -21,6 +21,7 @@ const TEMPLATE_DETAIL_CACHE_TTL = 2 * 60 * 1000;
 const featuredDetailPrefetching = new Set();
 const dismissedUnreadCounts = new Map();
 const UNREAD_REFRESH_INTERVAL_MS = 10000;
+const UNREAD_BANNER_DURATION_MS = 5000;
 function hasRegisteredSession() {
     if (typeof wx.getStorageSync !== 'function')
         return false;
@@ -47,7 +48,7 @@ function buildPublicTemplateDetailCacheKey(templateId) {
     return `template-detail:public:${Number(templateId || 0)}`;
 }
 function getTimelineSharePayload() {
-    if (!this.data.contentReady)
+    if (!this.data.contentReady || !this.data.homeTimelineCover)
         return {};
     return {
         title: HOME_SHARE_TITLE,
@@ -56,7 +57,9 @@ function getTimelineSharePayload() {
     };
 }
 Page({
-    shareCoversPromise: null,
+    chatCoverPromise: null,
+    timelineCoverPromise: null,
+    shareCoversDestroyed: false,
     data: {
         featuredGroups: [],
         homeChatCover: '',
@@ -89,7 +92,6 @@ Page({
         ...initialAgentHomeData(),
         homeAssets: homeAssets_1.HOME_ASSETS,
         heroBgImage: (0, asset_1.resolveAssetPath)('/assets/home/logo+背景图.png'),
-        coreEntryImage: (0, asset_1.resolveAssetPath)('/assets/home/核心输入区.png'),
         dailyCheckinImage: (0, asset_1.resolveAssetPath)('/assets/home/每日签到.png'),
         inviteFriendImage: (0, asset_1.resolveAssetPath)('/assets/home/邀请好友.png'),
         ruralVillaImage: (0, asset_1.resolveAssetPath)('/assets/home/乡村别墅.png'),
@@ -98,6 +100,9 @@ Page({
         defaultCoverImage: (0, asset_1.resolveAssetPath)('/assets/images/home.jpg'),
         introLogoImage: (0, asset_1.resolveAssetPath)('/assets/home/intro-logo.png'),
         mascotBouncing: false,
+    },
+    onPageScroll(event) {
+        this.__tabScrollTop = event.scrollTop;
     },
     syncTabBar() {
         const tabBar = typeof this.getTabBar === 'function' ? this.getTabBar() : null;
@@ -110,7 +115,8 @@ Page({
         // Discard only the old intent; a later login may create a new report return.
         if (options.from === 'share')
             (0, reportNavigation_1.discardReportLoginReturn)();
-        this.shareCoversPromise = this.prepareHomeShareCovers();
+        this.shareCoversDestroyed = false;
+        void this.prepareHomeShareCovers();
         // 首屏先展示功能；资料登记由用户进入需要身份的页面时触发。
         this.initializeUnreadBannerLayout();
     },
@@ -119,11 +125,12 @@ Page({
         if ((0, reportNavigation_1.resumeReportAfterLogin)())
             return;
         this._agentHome?.show();
+        void this.prepareHomeShareCovers();
         this.syncTabBar();
-        this.loadFeaturedGroups();
         this._unreadBannerPageVisible = true;
+        this.loadFeaturedGroups();
         if (typeof this.checkUnreadNotifications === 'function')
-            this.checkUnreadNotifications();
+            this.checkUnreadNotifications(true);
         this.scheduleUnreadRefresh();
     },
     initializeUnreadBannerLayout() {
@@ -135,7 +142,7 @@ Page({
         this._unreadRefreshTimer = setTimeout(async () => {
             this._unreadRefreshTimer = undefined;
             const cycle = this._unreadRefreshCycle;
-            await this.checkUnreadNotifications();
+            await this.checkUnreadNotifications(true);
             if (cycle === this._unreadRefreshCycle)
                 this.scheduleUnreadRefresh();
         }, UNREAD_REFRESH_INTERVAL_MS);
@@ -146,18 +153,41 @@ Page({
             clearTimeout(this._unreadRefreshTimer);
         this._unreadRefreshTimer = undefined;
     },
+    scheduleUnreadBannerDismiss(token) {
+        if (this._unreadBannerDismissTimer !== undefined)
+            return;
+        this._unreadBannerDismissTimer = setTimeout(() => {
+            this._unreadBannerDismissTimer = undefined;
+            if (token === String(wx.getStorageSync('token') || '')) {
+                this.dismissUnreadBanner();
+            }
+            else {
+                this.setData({ unreadBannerVisible: false });
+            }
+        }, UNREAD_BANNER_DURATION_MS);
+    },
+    stopUnreadBannerDismiss() {
+        if (this._unreadBannerDismissTimer !== undefined)
+            clearTimeout(this._unreadBannerDismissTimer);
+        this._unreadBannerDismissTimer = undefined;
+    },
     // 关闭只隐藏当前这批未读消息。有新的未读时可以再次提醒。
-    async checkUnreadNotifications() {
+    async checkUnreadNotifications(automatic = false) {
+        const token = String(wx.getStorageSync('token') || '');
+        if (automatic && token && token === this._unreadBannerToken
+            && this._unreadPendingEpoch === this._unreadRequestEpoch)
+            return;
         const epoch = (this._unreadRequestEpoch || 0) + 1;
         this._unreadRequestEpoch = epoch;
-        const token = String(wx.getStorageSync('token') || '');
         if (token !== this._unreadBannerToken) {
+            this.stopUnreadBannerDismiss();
             this._unreadBannerToken = token;
             this.setData({ unreadCount: 0, unreadBannerVisible: false });
         }
         if (!token) {
             return;
         }
+        this._unreadPendingEpoch = epoch;
         try {
             const result = await requestPhase3('/api/v1/miniprogram/notifications/unread-count');
             if (epoch !== this._unreadRequestEpoch
@@ -170,18 +200,25 @@ Page({
                 dismissedUnreadCounts.set(token, count);
             if (dismissedCount !== undefined && count > dismissedCount)
                 dismissedUnreadCounts.delete(token);
-            this.setData({
-                unreadCount: count,
-                unreadBannerVisible: count > 0 && !dismissedUnreadCounts.has(token),
-            });
+            const unreadBannerVisible = count > 0 && !dismissedUnreadCounts.has(token);
+            this.setData({ unreadCount: count, unreadBannerVisible });
+            if (unreadBannerVisible)
+                this.scheduleUnreadBannerDismiss(token);
+            else
+                this.stopUnreadBannerDismiss();
         }
         catch (error) {
             if (epoch === this._unreadRequestEpoch && token === String(wx.getStorageSync('token') || '')) {
                 console.warn('读取未读消息失败', error);
             }
         }
+        finally {
+            if (this._unreadPendingEpoch === epoch)
+                this._unreadPendingEpoch = undefined;
+        }
     },
     dismissUnreadBanner() {
+        this.stopUnreadBannerDismiss();
         const token = String(wx.getStorageSync('token') || '');
         if (token)
             dismissedUnreadCounts.set(token, this.data.unreadCount);
@@ -190,11 +227,8 @@ Page({
     },
     goToMessageCenter() {
         const token = String(wx.getStorageSync('token') || '');
-        if (token)
-            dismissedUnreadCounts.set(token, this.data.unreadCount);
-        this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
+        this.dismissUnreadBanner();
         const navigationEpoch = this._unreadRequestEpoch;
-        this.setData({ unreadBannerVisible: false });
         wx.navigateTo({
             url: '/pages/messagecenter/messagecenter',
             fail: () => {
@@ -206,6 +240,7 @@ Page({
                     dismissedUnreadCounts.delete(token);
                 if (token === String(wx.getStorageSync('token') || '') && this.data.unreadCount > 0) {
                     this.setData({ unreadBannerVisible: true });
+                    this.scheduleUnreadBannerDismiss(token);
                 }
                 wx.showToast({ title: '消息中心打开失败，请重试', icon: 'none' });
             },
@@ -213,14 +248,22 @@ Page({
     },
     onHide() {
         this._agentHome?.hide();
+        this.stopMascotNavigation();
         this._unreadBannerPageVisible = false;
         this.stopUnreadRefresh();
+        this.stopUnreadBannerDismiss();
+        if (this.data.unreadBannerVisible)
+            this.setData({ unreadBannerVisible: false });
         this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
     },
     onUnload() {
+        this.shareCoversDestroyed = true;
+        this._homeUnloaded = true;
         this._agentHome?.destroy();
+        this.stopMascotNavigation();
         this._unreadBannerPageVisible = false;
         this.stopUnreadRefresh();
+        this.stopUnreadBannerDismiss();
         this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
     },
     // 已登录但昵称为空时强制完善资料（登录即完善，新老用户一致）；首页引导弹窗显示期间不叠加，等下次进入首页再检查。
@@ -233,18 +276,39 @@ Page({
         await guard.checkAndShow({ required: true });
     },
     async prepareHomeShareCovers() {
-        const [homeChatCover, homeTimelineCover] = await Promise.all([
-            (0, cloudImage_1.prepareCloudImage)(HOME_CHAT_COVER, 'home-chat.jpg'),
-            (0, cloudImage_1.prepareCloudImage)(HOME_TIMELINE_COVER, 'home-timeline-v2.jpg'),
-        ]);
-        this.setData({ homeChatCover, homeTimelineCover, contentReady: !!homeTimelineCover });
+        // Chat (also groups) and Moments have separate cover formats and deadlines.
+        // Cache successful lanes and only retry missing images on the next visit.
+        const prepare = async (timeline) => {
+            try {
+                const image = timeline
+                    ? await (0, cloudImage_1.prepareCloudImage)(HOME_TIMELINE_COVER, 'home-timeline-v2.jpg')
+                    : await (0, cloudImage_1.prepareCloudImage)(HOME_CHAT_COVER, 'home-chat.jpg');
+                if (!this.shareCoversDestroyed && image) {
+                    this.setData(timeline ? { homeTimelineCover: image, contentReady: true }
+                        : { homeChatCover: image, contentReady: true });
+                }
+            }
+            catch (_) { /* A missing cover disables only that share menu. */ }
+        };
+        if (!this.data.homeChatCover && !this.chatCoverPromise) {
+            this.chatCoverPromise = prepare(false).finally(() => { this.chatCoverPromise = null; });
+        }
+        if (!this.data.homeTimelineCover && !this.timelineCoverPromise) {
+            this.timelineCoverPromise = prepare(true).finally(() => { this.timelineCoverPromise = null; });
+        }
+        await Promise.all([this.chatCoverPromise, this.timelineCoverPromise]);
+    },
+    getFriendSharePayload() {
+        if (!this.data.homeChatCover)
+            return {};
+        return { title: HOME_SHARE_TITLE, path: '/pages/index/index?from=share', imageUrl: this.data.homeChatCover };
     },
     onShareAppMessage() {
         const share = { title: HOME_SHARE_TITLE, path: '/pages/index/index?from=share' };
         return {
             ...share,
             imageUrl: this.data.homeChatCover || undefined,
-            promise: Promise.resolve(this.shareCoversPromise).then(() => ({
+            promise: Promise.resolve(this.chatCoverPromise).then(() => ({
                 ...share, imageUrl: this.data.homeChatCover || undefined,
             })),
         };
@@ -252,8 +316,21 @@ Page({
     getTimelineSharePayload,
     onShareTimeline() { return getTimelineSharePayload.call(this); },
     onAssistantPromptInput(e) { this._agentHome?.input(e?.detail?.value); },
-    onAssistantHistoryTap() { return this._agentHome?.history(); },
-    onAssistantResumeTask() { return this._agentHome?.resumeTask(); },
+    canLeaveAssistant() {
+        const stage = this.data.assistantVoiceStage;
+        if (stage === 'idle')
+            return true;
+        // 跳页会触发 onHide，结束录音并丢弃尚未返回的转写结果。
+        const title = stage === 'transcribing' ? '请等待语音转写完成' : '请先结束或取消语音输入';
+        wx.showToast({ title, icon: 'none' });
+        return false;
+    },
+    onAssistantShortcutTap(e) {
+        if (this.canLeaveAssistant())
+            this.onOpenPage(e);
+    },
+    onAssistantHistoryTap() { return this.canLeaveAssistant() ? this._agentHome?.history() : undefined; },
+    onAssistantResumeTask() { return this.canLeaveAssistant() ? this._agentHome?.resumeTask() : undefined; },
     onAssistantModelTap() { return this._agentHome?.modelTap(); },
     onAssistantModelChange(e) { this._agentHome?.selectModel(e?.detail?.value); },
     onAssistantRetryModels() { return this._agentHome?.retryModels(); },
@@ -270,6 +347,21 @@ Page({
     onAssistantRemoveAttachment(e) { return this._agentHome?.removeAttachment(String(e?.currentTarget?.dataset?.id || '')); },
     onAssistantRetryAttachment(e) { return this._agentHome?.retryAttachment(String(e?.currentTarget?.dataset?.id || '')); },
     onAssistantSubmit() { return this._agentHome?.submit(); },
+    onHomeTemplateTap(e) {
+        // switchTab 只传页面路径，模板广场在进入时读取本次点击的专题。
+        const app = getApp();
+        const entry = { topic: e.currentTarget.dataset.topic };
+        app.globalData.homeTemplateEntry = entry;
+        wx.switchTab({
+            url: '/pages/template/template',
+            fail: () => {
+                if (app.globalData.homeTemplateEntry !== entry)
+                    return;
+                delete app.globalData.homeTemplateEntry;
+                wx.showToast({ title: '模板广场打开失败，请重试', icon: 'none' });
+            },
+        });
+    },
     onOpenPage(e) {
         const { url } = e.currentTarget.dataset;
         if (!url) {
@@ -440,6 +532,8 @@ Page({
             url: `${API_BASE_URL}${apiPath}`,
             method: 'GET',
             success: (res) => {
+                if (this._homeUnloaded)
+                    return;
                 if (res.data && res.data.code === 0 && res.data.data && res.data.data.groups) {
                     const groups = Array.isArray(res.data.data.groups) ? res.data.data.groups : [];
                     this.setData({
@@ -447,7 +541,8 @@ Page({
                         featuredGroupsLoading: false,
                         lastFeaturedGroupsFetchTime: now,
                     });
-                    this.prefetchFeaturedGroups(groups);
+                    if (this._unreadBannerPageVisible !== false)
+                        this.prefetchFeaturedGroups(groups);
                     return;
                 }
                 this.setData({
@@ -456,6 +551,8 @@ Page({
                 });
             },
             fail: (_error) => {
+                if (this._homeUnloaded)
+                    return;
                 this.setData({
                     featuredGroups: hasFeaturedGroups ? this.data.featuredGroups : [],
                     featuredGroupsLoading: false,
@@ -726,7 +823,8 @@ Page({
             return;
         }
         this.setData({ mascotBouncing: true });
-        setTimeout(() => {
+        this._mascotTimer = setTimeout(() => {
+            this._mascotTimer = undefined;
             this.setData({ mascotBouncing: false });
             wx.navigateTo({
                 url: '/pages/customerservice/customerservice?source=home_mascot',
@@ -735,6 +833,13 @@ Page({
                 },
             });
         }, 400);
+    },
+    stopMascotNavigation() {
+        if (this._mascotTimer === undefined)
+            return;
+        clearTimeout(this._mascotTimer);
+        this._mascotTimer = undefined;
+        this.setData({ mascotBouncing: false });
     },
     noop() { },
 });

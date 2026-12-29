@@ -29,6 +29,7 @@ function harness(kind, extension, overrides = {}, store) {
     removeStorageSync(key) { storage.delete(key); },
     redirectTo: value => calls.redirects.push(value), navigateTo: value => calls.navigation.push(value), switchTab: value => calls.navigation.push(value),
     showToast: value => calls.toasts.push(value), setClipboardData: value => calls.clipboard.push(value.data),
+    showModal({success}) { success({confirm:true}); },
     previewImage(value) { calls.previews.push(value); if (value.success) value.success({}); }, showActionSheet(value) { calls.actionSheets.push(value); }, stopPullDownRefresh() {}, pageScrollTo() {},
   };
   const api = {
@@ -42,6 +43,8 @@ function harness(kind, extension, overrides = {}, store) {
     getNotificationSettings: overrides.getNotificationSettings,
     subscribeRun: overrides.subscribeRun,
     previewMaterials: (...args) => overrides.previewMaterials(...args),
+    listMaterialVersions: (...args) => overrides.listMaterialVersions(...args),
+    saveMaterialVersion: (...args) => overrides.saveMaterialVersion(...args),
     checkMaterials(cid, slots) { return overrides.checkMaterials(cid, slots); },
     confirmImages(no, quote) { return overrides.confirmImages(no, quote); },
     cancelRun(no) { calls.cancel.push(no); return overrides.cancelRun ? overrides.cancelRun(no) : Promise.resolve({ status: 'cancel_requested' }); },
@@ -56,11 +59,19 @@ function harness(kind, extension, overrides = {}, store) {
   const stream = { watchRun(options) { const watcher = { options, stops: 0, refreshes: 0, stop() { this.stops++; }, refresh() { this.refreshes++; } }; calls.watchers.push(watcher); return watcher; } };
   let source = fs.readFileSync(path.join(root, 'pages', kind, kind + '.' + extension), 'utf8');
   if (extension === 'ts') source = source.replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n');
-  vm.runInNewContext(source, { wx, console, setTimeout, clearTimeout, Page: value => { definition = value; },
+  if (overrides.countBytes) source = "const original = String.prototype.codePointAt; String.prototype.codePointAt = function(i) { countBytes(); return original.call(this, i); };\n" + source;
+  vm.runInNewContext(source, { countBytes: overrides.countBytes, wx, console, setTimeout, clearTimeout, Page: value => { definition = value; },
     getCurrentPages: () => overrides.pages || [],
     require(name) {
       if (name.endsWith('/agent-references')) return require(path.join(root, 'utils/agent-references.js'));
       if (name.endsWith('/agent-api')) return api;
+      if (name.endsWith('/agent-material-version-panel')) {
+        const panel = { exports: {} };
+        const code = fs.readFileSync(path.join(root, 'utils/agent-material-version-panel.' + extension), 'utf8').replace(/export \{\};/g, '');
+        vm.runInNewContext(code, { module: panel });
+        if (!overrides.stageVersions) return panel.exports;
+        return {...panel.exports, materialVersionPanel: (...args) => panel.exports.materialVersionPanel(...args, true)};
+      }
       if (name.endsWith('/agent-preview-files')) {
         const mod = {exports:{}};
         const code = fs.readFileSync(path.join(root, 'utils/agent-preview-files.' + extension), 'utf8')
@@ -73,7 +84,10 @@ function harness(kind, extension, overrides = {}, store) {
       if (name.endsWith('/agent-download')) return { createAgentDownload: options => ({ close() {}, save(item) { calls.downloads.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/agent-document')) return { createAgentDocumentViewer: options => ({ close() {}, open(item) { calls.documents.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/note-time')) return { formatNoteTime: value => String(value || '') };
-      if (name.endsWith('/agent-markdown')) { const md = require(path.join(root, 'utils/agent-markdown.js')); return md; }
+      if (name.endsWith('/agent-markdown')) {
+        const md = require(path.join(root, 'utils/agent-markdown.js'));
+        return { ...md, markdownToPlain(value, ...args) { overrides.onPlain?.(value); return md.markdownToPlain(value, ...args); }, renderMarkdown(value) { overrides.onMarkdown?.(value); return md.renderMarkdown(value); } };
+      }
       if (name.endsWith('/agent-detail-input')) return { createDetailInput(options) { calls.input = options; return { choose(kind) { calls.upload = kind; }, voice() { calls.voice = true; }, destroy() { calls.destroyed = true; } }; } };
       if (name === './design-view' || name === './reply-reader') return require(path.join(root, 'pages/agentdetail', name));
       throw new Error('unexpected dependency ' + name);
@@ -516,6 +530,138 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.page.data.intentSummary, '');
     assert.equal(h.page.data.statusLabel, '已完成');
   });
+  test(`${extension}: streamed Markdown reuses closed blocks but matches a full rendering on every frame`, async () => {
+    const h = harness('agentdetail', extension);
+    const md = require(path.join(root, 'utils/agent-markdown.js'));
+    let rendered = 0;
+    h.overrides.onMarkdown = value => { rendered += value.length; };
+    let text = '';
+    const replace = value => {
+      text = value;
+      h.deliver(snapshot(1, { status: 'understanding', assistant_message: { content_text: text } }));
+    };
+    await ready(h, snapshot(1, { status: 'understanding', assistant_message: { content_text: '' } }));
+    const append = delta => {
+      assert.equal(h.page.applyEvent({ event: 'message.delta', data: { task_no: run(1), delta } }), true);
+      text += delta;
+      const visible = text.startsWith('我先核对楼层和房间，再列出出图清单和费用。')
+        ? text.slice('我先核对楼层和房间，再列出出图清单和费用。'.length).trimStart() : text;
+      assert.equal(h.page.data.answerHtml, md.renderMarkdown(visible));
+      assert.equal(h.page.data.answerPlain, md.markdownToPlain(visible));
+      assert.equal(h.page.data.answerHasMore, Array.from(visible).length > 420);
+    };
+    for (const delta of ['我先核对楼层和', '房间，再列出出图清单和费用。', '\r', '\n\n## 方案\n', '\n| 一 | 二 |\n', '|---|---|\n', '| < | & |\n\n', '1. 一\n2.', ' 二\n\n> 引', '用\n> 内容\n\n', '前**跨\n\n', '段** [跨\n\n', '行](https://example.org)\n\n', '`', '``js\n代码\n\n', '<内容>\n```\n', '\n💡']) append(delta);
+    replace('新的快照\n\n');
+    append('不应遗留上一次的文字。\n\n');
+    replace('');
+    rendered = 0;
+    let converted = 0;
+    h.overrides.onPlain = value => { converted += value.length; };
+    for (let i = 0; i < 40; i++) append('## 材料\n\n- ' + i + ' 号样品 **木材** 💡\n\n');
+    assert.ok(rendered > 0 && rendered <= text.length * 2, 'closed Markdown blocks must not be parsed again on every delta');
+    assert.ok(converted > 0 && converted <= text.length * 2, 'closed copy text should only be converted once');
+    for (const chunks of [
+      ['   开始  \n\n', '\r\n\n1. \n\n  结尾  ', '\n\n', '    续页'],
+      ['材料 **跨\n\n', '段** 后续\n\n', '  清单'],
+      ['**粗体**\n\n', ' **\n\n', '另段**\n\n', '换页'],
+      ['* 列表\n\n', '[跨\n\n', '段](https://example.org)\n\n', '\n\n下一段'],
+      ['前文\n\n', '`跨\n\n', '段`\n\n', '~~删除\n\n', '线~~\n\n'],
+      ['\n\n', '\n\n\n', '**   **\r\n\n', '\r\n\n真实文字𠮷'],
+    ]) {
+      replace('');
+      for (const delta of chunks) append(delta);
+    }
+    replace('');
+    append('  ```text\r\n未闭合\n\n- 保留格式\r');
+    append('  ```\n\n');
+    rendered = 0;
+    for (let i = 0; i < 24; i++) append('1. 追加段落 ' + i + '\n\n');
+    assert.ok(rendered <= text.length * 2, 'a closed code fence must not pin the rest of the reply');
+    const chunks = ['\n\n', '\r', '\n', '𠮷', '|', '## 标题', ' ', '`', '```', '> ', '1. ', '*', '- ', '**', '|:--|', '[]', '[link](', ')', '<&>', '二层'];
+    let seed = 512;
+    for (let i = 0; i < 180; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      append(chunks[seed % chunks.length]);
+    }
+  });
+
+  test(`${extension}: byte validation is bounded per append and still checks changed snapshots`, async () => {
+    let visited = 0;
+    const h = harness('agentdetail', extension, { countBytes: () => visited++ });
+    await ready(h, snapshot(1, { status: 'understanding', assistant_message: { content_text: '' } }));
+    const append = delta => h.page.applyEvent({ event: 'message.delta', data: { task_no: run(1), delta } });
+    visited = 0;
+    for (let i = 0; i < 32; i++) assert.equal(append('𠮷aé中'), true);
+    assert.ok(visited <= 32 * 4, 'recounted an already validated UTF-8 prefix');
+    h.deliver(snapshot(1, { status: 'understanding', assistant_message: { content_text: '𠮷'.repeat(65535) } }));
+    assert.equal(append('中aa'), false);
+    assert.equal(append('中a'), true);
+    assert.equal(append('!'), false);
+  });
+
+  test(`${extension}: streamed UTF-8 replies reject invalid and oversized deltas without corrupting the last valid answer`, async () => {
+    const h = harness('agentdetail', extension);
+    const prefix = '𠮷'.repeat(65533);
+    const suffix = 'Aé中💡!!';
+    assert.equal(Buffer.byteLength(prefix + suffix), 256 * 1024);
+    await ready(h, snapshot(1, { status: 'understanding', assistant_message: { content_text: prefix } }));
+    const append = delta => h.page.applyEvent({ event: 'message.delta', data: { task_no: run(1), delta } });
+    for (const malformed of ['\ud800', '\udc00', '\ud800X', 'X\udfff', '\ud800\ud800']) {
+      assert.equal(append(malformed), false);
+    }
+    assert.equal(append(suffix), true);
+    assert.equal(append('!'), false);
+    assert.equal(h.page._snapshot.assistant_message.content_text, prefix + suffix);
+    assert.equal(h.page.data.answerPlain, prefix + suffix);
+
+    // A fresh snapshot may replace the whole stream, even at the same event ID.
+    h.deliver(snapshot(1, { status: 'understanding', assistant_message: { content_text: '💡'.repeat(420) } }));
+    assert.equal(h.page.data.answerHasMore, false);
+    assert.equal(append('中'), true);
+    assert.equal(h.page.data.answerHasMore, true);
+    assert.equal(h.page.data.answerPlain, '💡'.repeat(420) + '中');
+    assert.ok(h.calls.patches.every(patch => Buffer.byteLength(JSON.stringify(patch)) < 1024 * 1024));
+  });
+
+  test(`${extension}: long reply archive evicts only oldest turns by serialized UTF-8 size`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { assistant_message: { content_text: '书房💡'.repeat(12000) } }));
+    h.page.archiveTurn();
+    const latest = plain(h.page.data.turns[0]);
+    const previous = [2, 3, 4].map(n => ({ ...latest, taskNo: run(n) }));
+    const expected = previous.concat(latest);
+    assert.ok(Buffer.byteLength(JSON.stringify(expected)) > 760 * 1024);
+    expected.shift();
+    assert.ok(Buffer.byteLength(JSON.stringify(expected)) <= 760 * 1024);
+    h.page.data.turns = previous;
+    h.page.archiveTurn();
+    assert.deepEqual(plain(h.page.data.turns.map(turn => turn.taskNo)), expected.map(turn => turn.taskNo));
+    assert.deepEqual(plain(h.page.data.turns), expected);
+  });
+
+  test(`${extension}: archive checks exact escaped UTF-8 boundary without re-reading earlier turns`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { assistant_message: { content_text: '中文💡"\\\n'.repeat(100) } }));
+    h.page.archiveTurn();
+    const latest = plain(h.page.data.turns[0]);
+    for (const extra of [0, 1]) {
+      const earlier = { taskNo: run(3), raw: '💡"\\\n' };
+      const retained = { taskNo: run(2), raw: '' };
+      retained.raw = 'a'.repeat(760 * 1024 - Buffer.byteLength(JSON.stringify([retained, latest])) + extra);
+      let visits = 0;
+      const setData = h.page.setData;
+      h.page.setData = function(patch) {
+        assert.equal(visits, 1, 'same long body serialized repeatedly before delivery');
+        return setData.call(this, patch);
+      };
+      const observed = { taskNo: retained.taskNo, get raw() { visits++; return retained.raw; } };
+      h.page.data.turns = [earlier, observed];
+      h.page.archiveTurn();
+      h.page.setData = setData;
+      assert.deepEqual(plain(h.page.data.turns), extra ? [latest] : [retained, latest]);
+    }
+  });
+
   test(`${extension}: detail replaces same-head snapshots and preserves complete large replies without duplicate page bodies`, async () => {
     const h = harness('agentdetail', extension);
     const text = '𠮷'.repeat(65536);
@@ -524,6 +670,7 @@ for (const extension of ['ts', 'js']) {
     assert.ok(h.page.data.answerHtml.length > 0, 'reply renders to rich-text html');
     h.page.expandAnswer();
     assert.equal(h.page.data.answerHasMore, false);
+    assert.ok(h.page.data.answerHtml.includes(text), 'expanded rich text includes the entire reply');
     h.page.copyAnswer(); assert.equal(h.calls.clipboard[0], text);
     assert.equal(h.page.data.snapshot, undefined);
     assert.ok(h.calls.patches.every(patch => Buffer.byteLength(JSON.stringify(patch)) < 1024 * 1024));
@@ -628,9 +775,12 @@ for (const extension of ['ts', 'js']) {
     });
   }
 
-  test(`${extension}: old navigation failure is epoch-bound; malformed snapshot and first-load network errors have working retry`, async () => {
+  test(`${extension}: old watcher failure is epoch-bound; malformed snapshot and first-load network errors have working retry`, async () => {
     const h = harness('agentdetail', extension); await ready(h); h.page.onDraftInput({ detail: { value: '修改外立面' } }); await h.page.submit();
+    const priorRun = h.calls.watchers.at(-1);
     h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
+    priorRun.options.onError({ recoverable: true, message: '旧任务连接失败' });
+    assert.equal(h.page.data.error, '');
     assert.equal(h.page.data.submitError, '');
     h.deliver({ task_no: run(2), conversation_id: conv, status: 'completed' });
     assert.equal(h.page._watch, null); const count = h.calls.watchers.length; h.page.refreshTask(); assert.equal(h.calls.watchers.length, count + 1);
@@ -1140,13 +1290,19 @@ test('compiled assistant keeps content behind the profile gate and switches from
   const render = context.$gwx(file);
   const h = harness('agentdetail', 'js');
   const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
-  await ready(h, wholeDesign());
+  const checkedDesign = wholeDesign();
+  checkedDesign.design_progress.items[4].room_check = 'review';
+  checkedDesign.design_progress.items[4].room_notes = ['尺寸链未标清', '入口未入镜'];
+  await ready(h, checkedDesign);
   const guarded = render({ ...h.page.data, __profileAccessMounted: false });
   assert.equal(guarded.children.length, 1);
   assert.equal(guarded.children[0].attr.id, 'profileAccessGuard');
   for (const label of ['甲第AI助手', '整套出图', '5/27', '1/23', '平面定位', '取消任务', '生成空间效果图', '给甲第AI助手发消息']) assert.ok(screen().includes(label), label);
   h.page.openLocator(); assert.match(screen(), /红框标出/);
-  h.page.openDesignList(); assert.match(screen(), /出图清单/);
+  h.page.openDesignList();
+  assert.match(screen(), /出图清单/);
+  assert.match(screen(), /空间待核实/);
+  assert.match(screen(), /尺寸链未标清 · 入口未入镜/);
   h.page.startRun(run(9));
   h.deliver(snapshot(9, { user_message: { content_text: '周六的活动改成三点' }, attachments: [], artifacts: [],
     intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer') }));
@@ -1220,6 +1376,41 @@ function quotedDesign() {
   return design;
 }
 
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: completed room rows distinguish spatial checks from drawing completion`, async () => {
+    const h = harness('agentdetail', extension), design = wholeDesign();
+    const room = design.design_progress.items[4];
+    room.room_check = 'review';
+    room.room_notes = ['尺寸链未标清', '入口未入镜'];
+    await ready(h, design);
+    h.page.openDesignList();
+    const checked = h.page.data.designRows.find(item => item.id === room.id);
+    assert.equal(checked.state, '已出图');
+    assert.equal(checked.roomCheck, 'review');
+    assert.equal(checked.roomCheckText, '空间待核实');
+    assert.equal(checked.roomNotesText, '尺寸链未标清 · 入口未入镜');
+    const markup = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
+    assert.match(markup, /\{\{item\.roomCheckText\}\}/);
+    assert.match(markup, /\{\{item\.roomNotesText\}\}/);
+
+    room.room_check = 'pass';
+    room.room_notes = [];
+    h.deliver(design);
+    assert.equal(h.page.data.designRows[4].roomCheckText, '空间已核对');
+  });
+
+  test(`${extension}: old, unfinished and malformed room checks keep the legacy row`, async () => {
+    const h = harness('agentdetail', extension), design = wholeDesign();
+    design.design_progress.items[4].room_check = 'internal_unknown';
+    design.design_progress.items[4].room_notes = ['PRIVATE_MARK', 12, 'x'.repeat(200)];
+    design.design_progress.items[5].room_check = 'repair';
+    design.design_progress.items[5].room_notes = ['布局冲突'];
+    await ready(h, design);
+    assert.equal(h.page.data.designRows[4].roomCheck, '');
+    assert.equal(h.page.data.designRows[5].roomCheck, '');
+  });
+}
+
 const chooseFull = page => page.selectBatchMode({ currentTarget: { dataset: { mode: 'whole' } } });
 
 for (const extension of ['ts', 'js']) {
@@ -1239,6 +1430,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(modals.length, 1);
     assert.match(modals[0].content, /22 张.*8 灵石.*176 灵石/);
     assert.match(modals[0].content, /自动分批/);
+    assert.match(modals[0].content, /模型用量另计.*重绘需另行确认/);
     assert.equal(h.calls.create.length, 0);
     modals[0].success({ confirm: false });
     assert.equal(h.calls.create.length, 0);
@@ -1407,6 +1599,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(confirmations.length, 1);
     assert.match(confirmations[0].content, /餐厅.*房间5.*房间4/s);
     assert.match(confirmations[0].content, /24 灵石/);
+    assert.match(confirmations[0].content, /模型用量另计.*重绘需另行确认/);
     confirmations[0].success({ confirm: false });
     assert.equal(h.calls.create.length, 0);
     p.selectDesignFailures();
@@ -1688,6 +1881,17 @@ for (const extension of ['ts', 'js']) {
     assert.equal(page.data.issue, null);
     assert.equal(page.data.compactReply, true);
   });
+
+  test(extension + ': page-book entry appears only after the server publishes a valid page-book state', async () => {
+    const h=harness('agentdetail',extension), value=wholeDesign();
+    await ready(h,value);assert.equal(h.page.data.pageBookStatus,'');
+    value.design_progress.page_book_status='outline';h.deliver(value);assert.equal(h.page.data.pageBookStatus,'outline');
+    value.design_progress.page_book_status='running';h.deliver(value);assert.equal(h.page.data.pageBookStatus,'running');
+    value.design_progress.page_book_status='internal_unknown';h.deliver(value);assert.equal(h.page.data.pageBookStatus,'');
+    const markup=fs.readFileSync(path.join(root,'pages/agentdetail/agentdetail.wxml'),'utf8');
+    assert.match(markup,/wx:if="\{\{pageBookStatus\}\}"[^>]*page-book\?task_no=\{\{taskNo\}\}/);
+    assert.match(markup,/查看逐页版 PDF/);assert.match(markup,/继续查看逐页进度/);
+  });
 }
 
 test('mobile PDF failure renders a single actionable explanation without a rating or hidden retry', { skip: !fs.existsSync(wcc) }, async () => {
@@ -1775,7 +1979,7 @@ test('approved mobile design prioritizes the feature image and keeps reminder ac
   assert.doesNotMatch(screen(), /建筑设计方案册|工作流|整套出图|stop-square/);
 });
 
-test('completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible', { skip: !fs.existsSync(wcc) }, async () => {
+async function checkArchitecturalDelivery(check) {
   const file = './pages/agentdetail/agentdetail.wxml';
   const context = vm.createContext({ window: {}, console });
   vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
@@ -1791,6 +1995,12 @@ test('completed architectural PDFs take priority, previous files open in history
       { document_no: id('doc', 1), title: '过往版本' }];
     const visible = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
     await ready(h, s);
+    await check({ h, s, items, visible });
+  }
+}
+
+test('completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible', { skip: !fs.existsSync(wcc) }, async () => {
+  await checkArchitecturalDelivery(({ h, s, items, visible }) => {
     const text = visible();
     assert.ok(text.includes('本次交付文件') && text.includes('文档记录'));
     assert.doesNotMatch(text, /过往版本|design-hero/, 'only the new PDF is featured by default');
@@ -1802,7 +2012,26 @@ test('completed architectural PDFs take priority, previous files open in history
     assert.ok(visible().indexOf('本次交付文件') < visible().indexOf('design-hero'));
     h.deliver({ ...s, documents: s.documents.slice(1) });
     assert.ok(visible().indexOf('过往版本') > visible().indexOf('design-hero'));
-  }
+  });
+});
+
+test('completed architectural PDFs are visible above large renderings and older versions stay below', { skip: !fs.existsSync(wcc) }, async () => {
+  await checkArchitecturalDelivery(({ h, items, visible }) => {
+    h.page.openDesignList();
+    h.page.chooseDesignItem({ currentTarget: { dataset: { id: items[0].id } } });
+    const selected = visible();
+    assert.ok(selected.includes('本次交付文件') && selected.includes('design-hero'));
+    assert.ok(selected.lastIndexOf('本次交付文件') < selected.indexOf('design-hero'));
+    assert.doesNotMatch(selected, /过往版本/);
+
+    h.page.openVersions();
+    const history = visible();
+    assert.ok(history.includes('本次交付文件') && history.includes('design-hero'));
+    assert.ok(history.indexOf('本次交付文件') < history.indexOf('design-hero'));
+    assert.ok(history.indexOf('过往版本') > history.indexOf('design-hero'));
+    h.page.closeVersions();
+    assert.equal(visible(), selected);
+  });
 });
 
 for (const extension of ['ts', 'js']) {
@@ -2061,7 +2290,7 @@ for (const ext of ['ts', 'js']) {
       assert.equal(p.data.materialCanPreview, true);
       assert.doesNotMatch(JSON.stringify(h.calls.patches), /private-ticket/);
       if (action === 'edit') {
-        p.materialLabel(ev('二层平面'));
+        p.materialSelect(ev('2'));
         await p.previewMaterials();
         assert.equal(previews.length, 0);
         assert.equal(p.data.materialCanPreview, false);
@@ -2198,12 +2427,122 @@ test('compiled material review preserves the profile gate, chat composer and exi
   await h.page.checkMaterials();
   assert.match(screen(true), /previewMaterials/);
   assert.doesNotMatch(screen(true), /private-ticket/);
+  assert.doesNotMatch(screen(true), /openMaterialVersions|saveReviewedMaterialVersion/);
+  const staged = harness('agentdetail', 'js', {
+    stageVersions: true,
+    listMaterialVersions: async () => ({ can_save: true, versions: [] }),
+    checkMaterials: h.overrides.checkMaterials,
+  });
+  await ready(staged);
+  const panel = mounted => JSON.stringify(render({ ...staged.page.data, __profileAccessMounted: mounted }));
+  assert.match(panel(true), /openMaterialVersions/);
+  staged.page.openMaterials();
+  const stagedSlot = staged.page.data.materialSlots[0];
+  staged.page.materialSelect({ currentTarget: { dataset: { id: stagedSlot.id } }, detail: { value: '1' } });
+  await staged.page.checkMaterials();
+  assert.match(panel(true), /saveReviewedMaterialVersion/);
+  assert.doesNotMatch(panel(false), /openMaterialVersions|saveReviewedMaterialVersion/);
+  staged.page.closeMaterials();
+  staged.page.openMaterialVersions();
+  assert.match(panel(true), /方案版本 · 仅本人可见/);
+  assert.doesNotMatch(panel(false), /方案版本 · 仅本人可见/);
   h.page.closeMaterials();
   h.page.openDesignList();
   assert.match(screen(true), /出图清单/);
   assert.match(screen(true), /给甲第AI助手发消息/);
   assert.doesNotMatch(screen(true), /materialSelect|previewMaterials/);
 });
+
+for (const ext of ['ts','js']) {
+  test(ext+': staged version pending survives only same-page background; a committed prior request is not duplicated', async () => {
+    const seen = [], committed = new Map(), first = deferred();
+    const stamp='2026-12-17T17:00:00Z';
+    const h=harness('agentdetail',ext,{
+      stageVersions:true,
+      listMaterialVersions: async cid=>{
+        assert.equal(cid,conv);
+        return {can_save:true,versions:[...committed.values()].map(v=>({version:v.version,created_at:stamp}))};
+      },
+      saveMaterialVersion: async (cid,cmd)=>{
+        assert.equal(cid,conv);seen.push(plain(cmd));
+        if (committed.has(cmd.request_id)) return committed.get(cmd.request_id);
+        committed.set(cmd.request_id,{version:1,created_at:stamp,slots:cmd.slots});
+        return first.promise;
+      },
+    });
+    await ready(h);
+    const p=h.page;
+    p.openMaterials();
+    p._materialReview={slots:[{slot_id:'f1',type:'floor_plan',attachment_id:att(1)}],names:['一层']};
+    const saving=p.saveReviewedMaterialVersion();await tick();
+    assert.equal(seen.length,1);assert.equal(committed.size,1);
+    p.onHide();
+    first.reject(Error('response interrupted'));
+    await saving;
+    p.onShow();h.deliver(snapshot());await tick();
+    assert.equal(seen.length,1);assert.equal(p.data.versionRows[0].version,1);
+    p.openMaterialVersions();
+    assert.equal(p.data.versionPending,true);assert.match(p.data.versionNotice,/手动确认/);
+    await p.retryMaterialVersionSave();
+    assert.equal(committed.size,1);assert.deepEqual(seen[0],seen[1]);assert.equal(p.data.versionPending,false);
+    assert.equal([...h.storage.keys()].some(k=>/archive|material.version/i.test(k)),false);
+  });
+  test(ext+': staged version never reuses the pending request after changing accounts or leaving the page', async () => {
+    let sent=0;
+    const h=harness('agentdetail',ext,{
+      stageVersions:true,listMaterialVersions:async()=>({can_save:true,versions:[]}),
+      saveMaterialVersion:async()=>{sent++;throw Error('unknown');},
+    });
+    await ready(h);const p=h.page;
+    const prepare=()=>{p.openMaterials();p._materialReview={slots:[{slot_id:'f1',type:'floor_plan',attachment_id:att(1)}],names:['一层']};};
+    prepare();await p.saveReviewedMaterialVersion();assert.equal(sent,1);
+    p.onHide();h.storage.set('token','token-other');h.storage.set('userInfo',{id:9,token:'token-other'});
+    p.onShow();h.deliver(snapshot());await tick();p.openMaterialVersions();
+    assert.equal(p.data.versionPending,false);await p.retryMaterialVersionSave();assert.equal(sent,1);
+    p.closeMaterialVersions();prepare();await p.saveReviewedMaterialVersion();assert.equal(sent,2);
+    p.onUnload();assert.equal(p._versionPending,null);
+    await p.retryMaterialVersionSave();assert.equal(sent,2);
+  });
+}
+
+for (const ext of ['ts','js']) {
+  test(ext+': glyph feedback allows an explicit correction without changing checked images or auto previewing', async () => {
+    const previews=[];
+    let checks=0;
+    const h=harness('agentdetail',ext,{
+      checkMaterials: async (_,slots)=> {checks++;return {complete:true,preview_ticket:'proof-ticket',slots:slots.map(row=>({slot_id:row.slot_id,status:'ready'}))};},
+      previewMaterials: async (...args)=>{
+        previews.push(plain(args));
+        const field=previews.length===1?'title':previews.length===2?'note':'';
+        throw field ? Object.assign(new Error(),{statusCode:422,previewText:{field,slot:2}}) : new Error();
+      },
+    });
+    await ready(h,snapshot(1,{user_message:{role:'user',content_text:'原任务尺寸16㎡，注意📐'}}));
+    const p=h.page;
+    p.openMaterials();p.addRoomMaterial();
+    const [a,b]=p.data.materialSlots, ev=(id,value)=>({currentTarget:{dataset:{id}},detail:{value}});
+    p.materialSelect(ev(a.id,'1'));p.materialSelect(ev(b.id,'3'));p.materialLabel(ev(b.id,'主卧📐'));
+    await p.checkMaterials();p.changeMaterialNotes(ev(b.id,true));
+    await p.previewMaterials();
+    assert.match(p.data.materialNotice,/第 2 项名称.*修改名称/);
+    p.materialLabel(ev(b.id,'主卧① 16㎡'));
+    assert.equal(p.data.materialCanPreview,true);
+    assert.equal(previews.length,1,'editing must never render');
+    await p.previewMaterials();
+    assert.match(p.data.materialNotice,/第 2 项原文.*取消/);
+    assert.deepEqual(previews[0][1],previews[1][1]);
+    assert.equal(previews[0][3],previews[1][3]);
+    assert.equal(previews[1][2][1],'主卧① 16㎡');
+    assert.deepEqual(previews[0][4],previews[1][4]);
+    p.changeMaterialNotes(ev(b.id,false));
+    assert.equal(previews.length,2,'omitting words must never render');
+    await p.previewMaterials();
+    assert.deepEqual(previews[2][4],{});
+    assert.deepEqual(previews[0][1],previews[2][1]);
+    assert.equal(checks,1);
+    assert.equal(h.calls.create.length,0);
+  });
+}
 
 function reviewedBook(patch = {}) {
   const q = wholeDesign();
@@ -2250,6 +2589,37 @@ for (const extension of ['ts', 'js']) {
     assert.doesNotMatch(p.data.title + p.data.userPrompt, /ccccccc/);
     const summary = require(path.join(root, 'utils/agent-task-state.js')).taskSummary({ ...row(3), title: cmd.slice(0, 20) });
     assert.doesNotMatch(summary.title, /ccccccc/);
+  });
+
+  test(extension + ': resuming spatial checks can publish existing revisions without authorizing another drawing', async () => {
+    const h = harness('agentdetail', extension), p = h.page, modals = [];
+    h.wx.showModal = modal => modals.push(modal);
+    await ready(h, reviewedBook());
+    for (const status of ['ready', 'needs_review']) {
+      h.deliver(reviewedBook({ status }));
+      p.openSpatialReview(); p.confirmSpatialReview();
+      const check = modals.pop();
+      assert.equal(check.confirmText, '仅检查');
+      assert.match(check.content, /不重绘，不更改现有方案册/);
+      check.success({ confirm: false });
+    }
+    const stopped = reviewedBook({ status: 'stopped', checked: 2, repaired: 1, repair_count: 0, unit_stones: 0, max_stones: 0 });
+    stopped.status = 'failed';
+    h.deliver(reviewedBook({ repair_count: 0, unit_stones: 0, max_stones: 0 }));
+    p.openSpatialReview(); p.confirmSpatialReview();
+    const stale = modals.pop();
+    h.deliver(stopped);
+    stale.success({ confirm: true }); await tick();
+    assert.equal(h.calls.create.length, 0, 'a check-only confirmation cannot be reused to resume publication');
+    p.openSpatialReview(); p.confirmSpatialReview();
+    const resume = modals.pop();
+    assert.match(resume.title, /恢复复核/);
+    assert.equal(resume.confirmText, '恢复复核');
+    assert.match(resume.content, /不重绘.*可能.*通过.*修订.*新版.*旧版.*模型用量另计/);
+    assert.doesNotMatch(resume.content, /仅检查|不更改现有方案册/);
+    assert.equal(h.calls.create.length, 0);
+    resume.success({ confirm: true }); await tick();
+    assert.equal(h.calls.create[0].prompt, '空间核验 ' + 'e'.repeat(32) + ' 0 0');
   });
 
   test(extension + ': check only never grants drawing, preserves the original request when the receipt is lost', async () => {
@@ -2313,6 +2683,12 @@ test('native space review has distinct limits, checks, historical and republishe
   assert.match(screen(), /空间一致性/);
   h.page.openSpatialReview(); assert.match(screen(),/仅检查/);
   chooseLimit(h.page,2); assert.match(screen(),/40 灵石/);
+  const stopped = reviewedBook({status:'stopped',checked:2,repair_count:0,unit_stones:0,max_stones:0});
+  stopped.status = 'failed';
+  h.deliver(stopped); h.page.openSpatialReview();
+  assert.match(screen(),/恢复复核/);
+  assert.match(screen(),/不重绘.*可能.*通过.*修订.*新版.*旧版/);
+  assert.doesNotMatch(screen(),/仅检查|不更改现有方案册/);
   const q=reviewedBook({status:'rechecking',repaired:1,attempts:1,checked:2});
   q.status='executing_tool';q.documents[0].current_run=false;h.deliver(q);
   assert.match(screen(),/复核/);assert.doesNotMatch(screen(),/编排 PDF/);

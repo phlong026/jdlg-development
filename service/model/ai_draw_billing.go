@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -16,8 +17,8 @@ import (
 )
 
 // AIDrawStore uses the existing wallet, order, stone record and task tables.
-// There is no external work inside its transactions. All wallet-changing paths
-// lock users first; Agent paths then lock conversation, Run, step and task.
+// Template draws lock the template, then the wallet, as purchases do. Other
+// draws lock users first. No external work occurs inside these transactions.
 type AIDrawStore struct{ DB *sql.DB }
 
 func NewAIDrawStore(db *sql.DB) *AIDrawStore { return &AIDrawStore{DB: db} }
@@ -368,7 +369,7 @@ func aiDrawReplay(task *AIDrawTask, in AIDrawCreateInput) error {
 	if raw := fields["agent_reference_objects"]; len(raw) > 0 && json.Unmarshal(raw, &internal) != nil || len(internal) != len(g.InternalReferences) {
 		return ErrAIDrawConflict
 	}
-	if err := g.checkRoomReplay(fields); err != nil {
+	if err := g.checkDesignReplay(fields); err != nil {
 		return err
 	}
 	for i := range internal {
@@ -411,7 +412,17 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 		return nil, err
 	}
 	defer tx.Rollback()
-	balance, err := aiDrawLockUser(ctx, tx, in.UserID)
+	var balance int64
+	var template *Template
+	if in.Template != nil {
+		if in.Agent != nil || in.Template.Dedicated || in.Template.ID <= 0 || !strings.HasPrefix(in.Scene, "ai_draw") ||
+			in.BindTemplate == nil || len(in.Template.Digest) != 64 {
+			return nil, ErrAIDrawInvalid
+		}
+		template, balance, err = in.Template.Lock(ctx, tx, in.UserID)
+	} else {
+		balance, err = aiDrawLockUser(ctx, tx, in.UserID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +433,12 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 			return nil, err
 		}
 	}
-	previous, err := aiDrawReadTask(ctx, tx, in.TaskNo, true)
+	var previous *AIDrawTask
+	if in.Template != nil {
+		previous, err = in.Template.Receipt(ctx, tx, in.UserID, in.TaskNo)
+	} else {
+		previous, err = aiDrawReadTask(ctx, tx, in.TaskNo, true)
+	}
 	if err == nil {
 		if err := aiDrawReplay(previous, in); err != nil {
 			return nil, err
@@ -435,6 +451,9 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	}
 	if !errors.Is(err, ErrAIDrawNotFound) {
 		return nil, err
+	}
+	if in.Template != nil && in.Template.ReplayOnly {
+		return nil, ErrTemplateDrawNoReceipt
 	}
 	if in.Agent != nil {
 		if parent.ChildTaskNo != "" || parent.StepStatus != "running" {
@@ -464,6 +483,12 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	if in.Agent != nil && in.Agent.ExpectedUnitStones != nil && price.Stones != *in.Agent.ExpectedUnitStones {
 		return nil, ErrAIDrawPriceChanged
 	}
+	if in.Template != nil {
+		if err := template.checkCopiedPromptOwner(ctx, tx); err != nil {
+			return nil, err
+		}
+		in.BindTemplate(template)
+	}
 	frozen, err := freeze(price)
 	if err != nil {
 		return nil, err
@@ -490,8 +515,15 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	}
 	fields["generate_count"], _ = json.Marshal(frozen.GenerateCount)
 	charge := price.Stones * frozen.GenerateCount
+	if in.Template != nil {
+		if err := in.Template.Confirm(charge); err != nil {
+			return nil, err
+		}
+		fields["template_id"], _ = json.Marshal(in.Template.ID)
+		fields["template_request_digest"], _ = json.Marshal(in.Template.Digest)
+	}
 	if in.Agent != nil {
-		if err := in.Agent.freezeRoomGeometry(fields); err != nil {
+		if err := in.Agent.freezeDesignGeometry(fields); err != nil {
 			return nil, err
 		}
 		intent, _ := ParseAgentIntentRecord(parent.DesignBriefJSON)
@@ -598,6 +630,11 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	query = `INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,review_status,title,description,completed_at)
 		VALUES(?,?,'consume','ai',?,'success','not_applicable',?,?,CURRENT_TIMESTAMP)`
 	args = []any{in.UserID, "AI" + in.TaskNo, -charge, billingTitle, in.TaskNo}
+	if in.Template != nil {
+		query = `INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,review_status,title,description,completed_at,template_id)
+			VALUES(?,?,'consume','ai',?,'success','not_applicable',?,?,CURRENT_TIMESTAMP,?)`
+		args = append(args, in.Template.ID)
+	}
 	if in.Agent != nil {
 		query = `INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,review_status,title,description,completed_at,business_key)
 			VALUES(?,?,'consume','ai',?,'success','not_applicable',?,?,CURRENT_TIMESTAMP,?)`
@@ -605,6 +642,19 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	}
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return nil, aiDrawWriteError(err)
+	}
+	if in.Template != nil && in.ToolID > 0 {
+		r, err := tx.ExecContext(ctx, "UPDATE ai_tools SET usage_count=usage_count+1 WHERE id=? AND is_published=1", in.ToolID)
+		if err != nil {
+			return nil, err
+		}
+		n, err := r.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n != 1 {
+			return nil, ErrAIDrawUnavailable
+		}
 	}
 	task, err := aiDrawReadTask(ctx, tx, in.TaskNo, false)
 	if err != nil {
@@ -618,6 +668,9 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	// A commit error is ambiguous. Never compensate outside this transaction;
 	// replay of the same stable task ID decides whether it actually committed.
 	if err := tx.Commit(); err != nil {
+		if in.Template != nil {
+			return in.Template.Recover(ctx, m.DB, in.UserID, in.TaskNo, err)
+		}
 		return nil, err
 	}
 	return task, nil
@@ -693,8 +746,107 @@ func aiDrawPayloadWithSettlement(task *AIDrawTask, in AIDrawSettlement, refund i
 	return string(raw), nil
 }
 
+// ValidAgentDrawExternalID is shared by the provider parser and the durable
+// receipt guard. Do not normalize provider-issued identifiers.
+func ValidAgentDrawExternalID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// Legacy rows and native batch APIs have a single ID. Providers that accept
+// only one image per job may add one distinct receipt per authorized slot.
+func aiDrawExternalReceipts(raw string, limit int64) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	fields, err := aiDrawJSONMap(raw)
+	if err != nil {
+		return nil, err
+	}
+	last, ok := fields["external_task_id"]
+	list, multiple := fields["external_task_ids"]
+	if !ok && !multiple {
+		return nil, nil
+	}
+	var id string
+	if json.Unmarshal(last, &id) != nil || !ValidAgentDrawExternalID(id) {
+		return nil, ErrAIDrawInvalid
+	}
+	if !multiple {
+		return []string{id}, nil
+	}
+	var ids []string
+	if json.Unmarshal(list, &ids) != nil || len(ids) == 0 || int64(len(ids)) > limit || ids[len(ids)-1] != id {
+		return nil, ErrAIDrawInvalid
+	}
+	for i, v := range ids {
+		if !ValidAgentDrawExternalID(v) || slices.Contains(ids[:i], v) {
+			return nil, ErrAIDrawInvalid
+		}
+	}
+	return ids, nil
+}
+
+func validateAgentDrawReceipts(task *AIDrawTask, in AIDrawSettlement) error {
+	incoming, err := aiDrawExternalReceipts(string(in.ResultPayload), task.RequestedCount)
+	if err != nil {
+		return err
+	}
+	if len(incoming) > 0 && !agentProviderCode.MatchString(in.ProviderCode) {
+		return ErrAIDrawInvalid
+	}
+	if in.ReceiptOnly && (task.DispatchState != "request_sent" || len(incoming) == 0) {
+		return ErrAIDrawConflict
+	}
+	if task.DispatchState != "uncertain" && task.DispatchState != "request_sent" {
+		return nil
+	}
+	prior, err := aiDrawExternalReceipts(task.ResultPayload.String, task.RequestedCount)
+	if err != nil {
+		return ErrAIDrawConflict
+	}
+	if (len(prior) > 0 || in.ReceiptOnly) && task.ProviderCode.Valid && in.ProviderCode != "" && in.ProviderCode != task.ProviderCode.String {
+		return ErrAIDrawConflict
+	}
+	if len(prior) == 0 {
+		if in.ReceiptOnly && len(incoming) != 1 {
+			return ErrAIDrawConflict
+		}
+		return nil
+	}
+	if len(incoming) == 0 && in.Status == "uncertain" {
+		return nil
+	} // status-only update retains previous IDs
+	if len(incoming) < len(prior) || !slices.Equal(prior, incoming[:len(prior)]) {
+		return ErrAIDrawConflict
+	}
+	// If persistence failed after accepting a serial job, the final unknown
+	// outcome carries that same next ID. Once uncertain the list is sealed.
+	if len(incoming) != len(prior) {
+		allowNext := task.DispatchState == "request_sent" && (in.ReceiptOnly || in.Status == "uncertain")
+		if !allowNext || len(incoming) != len(prior)+1 {
+			return ErrAIDrawConflict
+		}
+	}
+	return nil
+}
+
 func validateAIDrawSettlement(in AIDrawSettlement) error {
-	if !aiDrawValidTaskNo(in.TaskNo) || (in.Status != "success" && in.Status != "failed" && in.Status != "uncertain") ||
+	if in.ReceiptOnly {
+		if in.Status != "" || in.GeneratedCount != 0 || in.APICost != 0 || in.ErrorCode != "" || in.ErrorMessage != "" {
+			return ErrAIDrawInvalid
+		}
+	} else if in.Status != "success" && in.Status != "failed" && in.Status != "uncertain" {
+		return ErrAIDrawInvalid
+	}
+	if !aiDrawValidTaskNo(in.TaskNo) ||
 		in.GeneratedCount < 0 || in.GeneratedCount > 3 || in.APICost < 0 || len(in.ResultPayload) > 256<<10 ||
 		!validAgentRunText(in.ErrorCode, 64) || !validAgentRunText(in.ErrorMessage, 2048) || !validAgentRunText(in.UsedModel, 128) ||
 		!validAgentRunText(in.APIEndpoint, 255) || !validAgentRunText(in.ProviderCode, 64) ||
@@ -729,9 +881,45 @@ func (m *AIDrawStore) Settle(ctx context.Context, in AIDrawSettlement) (*AIDrawT
 	if err != nil {
 		return nil, err
 	}
+	if in.ReceiptOnly && (task.AgentRunID == nil || aiDrawTerminal(task.Status)) {
+		return nil, ErrAIDrawConflict
+	}
 	if aiDrawTerminal(task.Status) {
 		task.Reused = true
 		return task, nil
+	}
+	// A late worker callback is not proof that an ambiguous ordinary image
+	// request failed. Preserve its original deliveries and frozen balance.
+	if task.AgentRunID == nil && task.Status == "running" && task.ResultPayload.Valid {
+		var previous struct {
+			Settlement string `json:"settlement_status"`
+			ErrorCode  string `json:"error_code"`
+		}
+		if json.Unmarshal([]byte(task.ResultPayload.String), &previous) == nil && previous.Settlement == "uncertain" && previous.ErrorCode == "provider_outcome_unknown" {
+			replay, err := aiDrawPayloadWithSettlement(task, in, 0)
+			if err != nil || replay != task.ResultPayload.String || in.APICost != task.APICost.Int64 {
+				return nil, ErrAIDrawConflict
+			}
+			task.Reused = true
+			return task, nil
+		}
+	}
+	if (task.AgentRunID != nil || in.PreDispatchFailure) && contradictoryDrawQueue(task) {
+		return nil, ErrAIDrawConflict
+	}
+	if task.AgentRunID != nil {
+		if err := validateAgentDrawReceipts(task, in); err != nil {
+			return nil, err
+		}
+		if err := preserveDrawCheckpoint(task, &in); err != nil {
+			return nil, err
+		}
+	}
+	if in.ReceiptOnly {
+		if err := aiDrawSaveReceipt(ctx, tx, task, in); err != nil {
+			return nil, err
+		}
+		return aiDrawCommitTask(ctx, tx, in.TaskNo)
 	}
 	if in.PreDispatchFailure && ((task.AgentRunID != nil && task.DispatchState != "queued") ||
 		(task.AgentRunID == nil && task.Status != "pending" && task.Status != "processing")) {
@@ -795,7 +983,47 @@ func (m *AIDrawStore) Settle(ctx context.Context, in AIDrawSettlement) (*AIDrawT
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return nil, err
 	}
-	updated, err := aiDrawReadTask(ctx, tx, in.TaskNo, false)
+	return aiDrawCommitTask(ctx, tx, in.TaskNo)
+}
+
+// The caller holds the task row lock and has checked the ordered ID prefix.
+// An accepted request is still running; only a lost outcome is uncertain.
+func aiDrawSaveReceipt(ctx context.Context, tx *sql.Tx, task *AIDrawTask, in AIDrawSettlement) error {
+	fields := map[string]json.RawMessage{}
+	if task.ResultPayload.Valid && task.ResultPayload.String != "" {
+		var err error
+		fields, err = aiDrawJSONMap(task.ResultPayload.String)
+		if err != nil {
+			return err
+		}
+	}
+	incoming, err := aiDrawJSONMap(string(in.ResultPayload))
+	if err != nil {
+		return err
+	}
+	for key, value := range incoming {
+		switch key {
+		case "external_task_id", "external_task_ids":
+		case "external_status":
+			var status string
+			if json.Unmarshal(value, &status) != nil || len(status) > 32 || !ValidAgentDrawExternalID(status) {
+				return ErrAIDrawInvalid
+			}
+		default:
+			return ErrAIDrawInvalid
+		}
+		fields[key] = value
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil || len(payload) > 256<<10 {
+		return ErrAIDrawInvalid
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE ai_tasks SET result_payload=?,provider_code=? WHERE id=?", string(payload), in.ProviderCode, task.ID)
+	return err
+}
+
+func aiDrawCommitTask(ctx context.Context, tx *sql.Tx, no string) (*AIDrawTask, error) {
+	updated, err := aiDrawReadTask(ctx, tx, no, false)
 	if err != nil {
 		return nil, err
 	}

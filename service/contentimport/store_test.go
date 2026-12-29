@@ -153,6 +153,7 @@ func TestDownloadingSnapshotCanBeReclaimedWithoutResolving(t *testing.T) {
 	script := &sqlScript{t: t, steps: []sqlStep{
 		{kind: "exec", contains: "status='uncertain'", affected: 0},
 		{kind: "query", contains: "resolution_json IS NOT NULL", rows: [][]driver.Value{jobValues(job, "hash", payload)}},
+		{kind: "query", contains: "kind='content_import_result' AND record_id=? FOR UPDATE"},
 		{kind: "exec", contains: "SET status=?,lease_token=?", affected: 1},
 	}}
 	store, _ := NewSQLStore(scriptDB(script), "tenant-a")
@@ -437,6 +438,21 @@ func TestFailedXHSJobsReportKnownManualEditorWithoutMediaURLs(t *testing.T) {
 		got := publicJob(row)
 		if got.ManualKind != want || got.Document != nil {
 			t.Fatalf("job kind %s -> %#v", mediaKind, got)
+		}
+	}
+}
+
+func TestReadyRequiresAlphanumericContentIDPrefix(t *testing.T) {
+	for _, prefix := range []string{"-", "_", ":", "/"} {
+		if validTerminal(Ready, prefix+strings.Repeat("A", 31), "") {
+			t.Errorf("accepted invalid content ID prefix %q", prefix)
+		}
+	}
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	for _, prefix := range alphabet {
+		id := string(prefix) + strings.Repeat("A", 29) + "_-"
+		if !validTerminal(Ready, id, "") || validTerminal(Ready, id, "import_failed") {
+			t.Errorf("invalid ready contract for prefix %q", prefix)
 		}
 	}
 }

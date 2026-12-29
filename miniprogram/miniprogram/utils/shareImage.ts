@@ -1,5 +1,6 @@
 import { normalizeCosUrl, resolveAssetPath } from './asset';
 
+const SHARE_SOURCE_TIMEOUT_MS = 8000;
 const SHARE_CARD_WIDTH = 1000;
 const SHARE_CARD_HEIGHT = 800;
 const SHARE_BACKGROUND_SAMPLE_WIDTH = 12;
@@ -42,13 +43,61 @@ function ensureDirectory(dirPath: string): Promise<void> {
   });
 }
 
-function getImageInfo(src: string): Promise<WechatMiniprogram.GetImageInfoSuccessCallbackResult> {
-  return new Promise((resolve, reject) => {
+// One lazy source per pair of covers. Never retain original files in the global cover caches.
+export interface ShareImageSource {
+  url: string;
+  onReady?: (path: string) => void;
+  onInvalid?: () => void;
+  info?: Promise<WechatMiniprogram.GetImageInfoSuccessCallbackResult>;
+}
+
+function getImageInfo(src: string, source?: ShareImageSource): Promise<WechatMiniprogram.GetImageInfoSuccessCallbackResult> {
+  if (source?.info) return source.info;
+  const pending = new Promise<WechatMiniprogram.GetImageInfoSuccessCallbackResult>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (settled) return false;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      return true;
+    };
+    const fail = (error: unknown) => {
+      if (finish()) reject(error);
+    };
     wx.getImageInfo({
       src,
-      success: resolve,
-      fail: reject,
+      success: info => {
+        if (!finish()) return;
+        // A native tap can follow the callback before the cover promises resume.
+        try {
+          source?.onReady?.(info.path);
+          resolve(info);
+        } catch (error) {
+          reject(error);
+        }
+      },
+      fail,
     });
+    // A missing native callback must not pin both cover promises for this URL.
+    if (!settled) timer = setTimeout(() => fail(new Error('分享原图读取超时')), SHARE_SOURCE_TIMEOUT_MS);
+  });
+  if (source) {
+    source.info = pending;
+    void pending.catch(() => {
+      if (source.info === pending) source.info = undefined;
+    });
+  }
+  return pending;
+}
+
+// Read the selected original while the swipe settles. Canvas work remains debounced.
+export function prefetchTemplateShareSource(source: ShareImageSource) {
+  if (typeof wx.createOffscreenCanvas !== 'function' || source.url !== normalizeShareSourceUrl(source.url)) return;
+  const keys = [`cover:${SHARE_CARD_HEIGHT}:${source.url}`, `contain-soft:${SHARE_CARD_WIDTH}:${source.url}`];
+  if (keys.every(key => shareImageResultCache[key] || shareImagePromiseCache[key])) return;
+  void getImageInfo(source.url, source).catch(error => {
+    console.warn('[share-image] 原图预读失败', error instanceof Error ? error.name : typeof error);
   });
 }
 
@@ -150,12 +199,14 @@ function drawSoftBackground(ctx: any, image: any, sourceWidth: number, sourceHei
   }
 }
 
-async function createShareCardImage(sourceUrl: string, height: number, fit: ShareImageFit): Promise<string> {
+async function createShareCardImage(sourceUrl: string, height: number, fit: ShareImageFit, source?: ShareImageSource): Promise<string> {
   if (typeof wx.createOffscreenCanvas === 'undefined') {
     return '';
   }
 
-  const imageInfo = await getImageInfo(sourceUrl);
+  const shared = source?.url === sourceUrl ? source : undefined;
+  const input = getImageInfo(sourceUrl, shared);
+  const imageInfo = await input;
   const sourcePath = String(imageInfo.path || sourceUrl).trim();
   if (!sourcePath) {
     return '';
@@ -172,7 +223,14 @@ async function createShareCardImage(sourceUrl: string, height: number, fit: Shar
     return '';
   }
 
-  const image = await loadCanvasImage(canvas, sourcePath);
+  const image = await loadCanvasImage(canvas, sourcePath).catch(error => {
+    // A temporary file can disappear between getImageInfo and canvas decoding.
+    if (shared?.info === input) {
+      shared.info = undefined;
+      shared.onInvalid?.();
+    }
+    throw error;
+  });
   const sourceWidth = Number(imageInfo.width || image.width || 0);
   const sourceHeight = Number(imageInfo.height || image.height || 0);
 
@@ -196,7 +254,7 @@ async function createShareCardImage(sourceUrl: string, height: number, fit: Shar
   return writeBase64Image(cacheKey, dataUrl);
 }
 
-async function prepareImage(sourceUrl: string, height: number, fit: ShareImageFit = 'cover'): Promise<string> {
+async function prepareImage(sourceUrl: string, height: number, fit: ShareImageFit = 'cover', source?: ShareImageSource): Promise<string> {
   const cleanUrl = normalizeShareSourceUrl(sourceUrl);
   const key = `${fit}:${height}:${cleanUrl}`;
   if (!cleanUrl) {
@@ -206,7 +264,7 @@ async function prepareImage(sourceUrl: string, height: number, fit: ShareImageFi
     return shareImageResultCache[key];
   }
   if (!shareImagePromiseCache[key]) {
-    shareImagePromiseCache[key] = createShareCardImage(cleanUrl, height, fit)
+    shareImagePromiseCache[key] = createShareCardImage(cleanUrl, height, fit, source)
       .then((result) => {
         const cleanResult = String(result || '').trim();
         if (cleanResult) {
@@ -225,12 +283,12 @@ async function prepareImage(sourceUrl: string, height: number, fit: ShareImageFi
   return shareImagePromiseCache[key];
 }
 
-export function prepareShareCardImage(sourceUrl: string, fit: ShareImageFit = 'cover'): Promise<string> {
-  return prepareImage(sourceUrl, SHARE_CARD_HEIGHT, fit);
+export function prepareShareCardImage(sourceUrl: string, fit: ShareImageFit = 'cover', source?: ShareImageSource): Promise<string> {
+  return prepareImage(sourceUrl, SHARE_CARD_HEIGHT, fit, source);
 }
 
-export function prepareTimelineShareImage(sourceUrl: string, fit: ShareImageFit = 'cover'): Promise<string> {
-  return prepareImage(sourceUrl, SHARE_CARD_WIDTH, fit);
+export function prepareTimelineShareImage(sourceUrl: string, fit: ShareImageFit = 'cover', source?: ShareImageSource): Promise<string> {
+  return prepareImage(sourceUrl, SHARE_CARD_WIDTH, fit, source);
 }
 
 export function prefetchShareCardImage(sourceUrl: string) {

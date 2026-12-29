@@ -397,27 +397,11 @@ func (s *Service) myShareMaterials(ctx context.Context, r Repository, scope Scop
 			}
 		}
 	}
-	masters := []Record{}
-	revokedRows := []Record{}
-	if len(contentIDs) > 0 {
-		var err error
-		masters, err = scopedRecords(r, "content", RecordQuery{Owners: scope.Owners, IDs: contentIDs})
-		if err != nil {
-			return nil, err
-		}
-		revokedRows, err = scopedRecords(r, "content_revoked", RecordQuery{IDs: contentIDs})
-		if err != nil {
-			return nil, err
-		}
+	groups, err := readIDGroups(r, idGroup{"content", contentIDs, scope.Owners}, idGroup{"content_revoked", contentIDs, nil}, idGroup{"version", versionIDs, nil})
+	if err != nil {
+		return nil, err
 	}
-	versions := []Record{}
-	if len(versionIDs) > 0 {
-		var err error
-		versions, err = scopedRecords(r, "version", RecordQuery{IDs: versionIDs})
-		if err != nil {
-			return nil, err
-		}
-	}
+	masters, revokedRows, versions := groups[0], groups[1], groups[2]
 	revoked := map[string]bool{}
 	for _, row := range revokedRows {
 		revoked[row.ID] = true
@@ -547,7 +531,7 @@ func myShareTraffic(r Repository, owners, shares []string, f Filter, actor strin
 	if len(shares) == 0 {
 		return out, nil
 	}
-	rows, err := scopedRecords(r, "event", RecordQuery{Owners: owners, Shares: shares, AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf})
+	rows, err := scopedRecords(r, "event", RecordQuery{Owners: owners, Shares: shares, Types: []string{"page_view"}, ExcludeVisitorKeys: []string{actor}, AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf})
 	if err != nil {
 		return nil, err
 	}
@@ -676,7 +660,7 @@ func resolvedMyShareVisitor(meta sessionMeta, row Record, asOf time.Time) string
 }
 
 func (s *Service) myShareVisitItems(ctx context.Context, r Repository, scope Scope, share Share, f Filter, actor string) ([]MyShareVisit, int, int, error) {
-	rows, err := scopedRecords(r, "event", RecordQuery{Owners: []string{share.Owner}, Shares: []string{share.ID}, AtFrom: f.Start, AtBefore: f.End.Add(15 * time.Second), AtThrough: f.AsOf})
+	rows, err := scopedRecords(r, "event", RecordQuery{Owners: []string{share.Owner}, Shares: []string{share.ID}, ExcludeVisitorKeys: []string{actor}, AtFrom: f.Start, AtBefore: f.End.Add(15 * time.Second), AtThrough: f.AsOf})
 	if err != nil {
 		return nil, 0, 0, err
 	}

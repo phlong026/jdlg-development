@@ -1,14 +1,16 @@
-<script setup>
+<script setup lang="ts">
+import { pickerOptions } from '@/utils/index'
 import { getList, findOperateLogTypes, synchOperateLog } from './api'
 import { ref } from 'vue'
 
 const props = defineProps({
   type: { type: String, default: '1' },
+  isSelect: { type: Boolean, default: false },
 })
 
-const categoryList = ref([])
+const categoryList = ref<Awaited<ReturnType<typeof findOperateLogTypes>>['data']>([])
 function findOperateLogTypesFn() {
- 
+
   findOperateLogTypes({
  operateType: props.type
   }).then(({ data }) => {

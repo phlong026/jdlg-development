@@ -30,7 +30,7 @@
         <text class="field-label">建筑风格</text><input value="{{projectEdit.style}}" data-field="style" bindinput="setProjectField" maxlength="100" placeholder="请输入建筑风格" />
         <text class="field-label">关联客户（选填）</text><view class="customer-setting"><button class="secondary" bindtap="openProjectCustomers" disabled="{{busy}}">{{selectedProject.customer_ref ? '更换客户' : '选择本人客户'}}</button><button wx:if="{{selectedProject.customer_ref}}" class="text-button" bindtap="clearProjectCustomer" disabled="{{busy}}">解除关联</button></view>
         <view wx:if="{{customerPickerOpen}}" class="customer-picker"><view class="card-head"><text class="section-title">选择客户</text><button class="text-button" bindtap="closeProjectCustomers">收起</button></view><input value="{{customerKeyword}}" bindinput="setCustomerKeyword" placeholder="搜索客户昵称" /><button class="secondary" bindtap="searchProjectCustomers" disabled="{{customerLoading}}">搜索</button><text wx:if="{{customerLoading}}" class="project-meta">客户加载中…</text><button wx:for="{{projectCustomers}}" wx:key="customer_ref" class="content-row" data-ref="{{item.customer_ref}}" bindtap="selectProjectCustomer" disabled="{{customerLoading}}"><text>{{item.nickname || '已识别客户'}}</text><text class="project-meta">{{item.conversion_status === 'not_converted' ? '已识别' : '已转为线索'}}</text></button><text wx:if="{{!customerLoading && !projectCustomers.length && !customerError}}" class="project-meta">当前范围暂无客户，可查看更早分享或调整搜索。</text><button wx:if="{{customerCursor}}" class="secondary" bindtap="loadMoreProjectCustomers" disabled="{{customerLoading}}">下一页客户</button><button wx:if="{{customerWindowNext}}" class="secondary" bindtap="loadOlderProjectCustomers" disabled="{{customerLoading}}">查看更早分享</button><text wx:if="{{customerError}}" class="error">{{customerError}}</text></view>
-        <button class="primary" bindtap="saveProjectDetails" disabled="{{busy || !projectEdit.name}}">保存资料</button><button wx:if="{{selectedProject.status !== 'revising'}}" class="secondary" bindtap="markProjectRevising" disabled="{{busy}}">标记为修改中</button>
+        <button class="primary" bindtap="saveProjectDetails" disabled="{{busy || !projectEdit.name}}">保存资料</button><button wx:if="{{selectedProject.status !== 'revising' && selectedProject.status !== 'confirmed'}}" class="secondary" bindtap="markProjectRevising" disabled="{{busy}}">标记为修改中</button>
       </view>
       <view class="notes-section"><view class="card-head"><text class="section-title">项目笔记</text><text class="project-meta">{{notes.length}} 篇</text></view><view wx:if="{{!notes.length}}" class="empty compact">还没有笔记，点击下方按钮开始记录</view><button wx:for="{{notes}}" wx:key="note_id" class="content-row note-content-row" data-id="{{item.note_id}}" bindtap="openNote" bindlongpress="openNoteDeleteMenu"><view class="note-row-marker"><image wx:if="{{item.preview_path}}" src="{{item.preview_path}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{item.note_id}}" data-media-id="{{item.preview_media_id}}" data-path="{{item.preview_path}}" binderror="noteRowPreviewLoadError" /><mini-icon wx:else name="file" size="34rpx" color="#9b6b39" /></view><view><text class="row-title">{{item.title}}</text><text class="project-meta">{{item.note_state_label || ('修订 ' + (item.revision || 1))}}</text></view><text class="continue-edit">{{noteOpenID === item.note_id ? '正在打开…' : '继续编辑'}}</text><text class="arrow small">›</text></button></view>
       <view class="detail-actions"><button class="detail-action-row" bindtap="openProjectAssistant"><text>交给甲第助手</text><view><text class="menu-meta">明确绑定本项目后继续</text><text class="arrow small">›</text></view></button><button class="detail-action-row" bindtap="openProjectPackage"><text>分享资料</text><view><text class="menu-meta">{{packageDeliveryCount === null ? '' : packageDeliveryCount + ' 次交付'}}</text><text class="arrow small">›</text></view></button><button class="detail-action-row" bindtap="openFeedbackHistory"><text>客户反馈</text><view><text class="menu-meta">{{pendingFeedbackCount === null ? '' : (pendingFeedbackCount ? pendingFeedbackCount + ' 条待处理' : '无待处理')}}</text><text class="arrow small">›</text></view></button><button class="detail-action-row" bindtap="toggleProjectManagement"><text>更多</text><view><text class="menu-meta">成员、历史、导出</text><text class="arrow small">›</text></view></button></view>
@@ -291,12 +291,12 @@
     <view wx:if="{{!readerStage}}" class="presentation-video-brand"><text class="presentation-video-brand-mark">甲</text><text>甲第灵光</text><text class="presentation-video-brand-type">{{view.videoLayout === 'douyin' ? '沉浸视频' : '视频号作品'}}</text></view>
     <image wx:if="{{readerStage && view.poster && (view.landscape || compact)}}" class="stage-backdrop" src="{{view.poster}}" mode="aspectFill" aria-hidden="{{true}}" />
     <view wx:if="{{view.media[0]}}" class="presentation-media presentation-video-shell" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px">
-     <view wx:if="{{(view.poster || view.media[0].playback_source && !view.media[0].url) && !videoStarted[view.media[0].playerKey]}}" class="presentation-video-poster" data-dom-id="{{view.media[0].domId}}" data-player-key="{{view.media[0].playerKey}}" bindtap="playContentVideo">
+     <view wx:if="{{(view.poster || view.media[0].playback_source && !view.media[0].url) && (!videoStarted[view.media[0].playerKey] || readerStage && !videoFrameReady)}}" class="presentation-video-poster" style="{{videoStarted[view.media[0].playerKey] ? 'pointer-events:none' : ''}}" data-dom-id="{{view.media[0].domId}}" data-player-key="{{view.media[0].playerKey}}" bindtap="playContentVideo">
       <image wx:if="{{readerStage && (view.landscape || compact) && view.poster}}" class="stage-poster" src="{{view.poster}}" mode="aspectFit" style="{{compact ? '' : 'height:' + view.media[0].height + 'px'}}" />
       <image wx:elif="{{view.poster}}" src="{{view.poster}}" mode="aspectFill" />
-      <text class="presentation-video-play" aria-label="{{videoLoading && videoLoading[view.media[0].playerKey] ? '视频加载中' : '播放视频'}}">{{videoLoading && videoLoading[view.media[0].playerKey] ? (view.teamVideoProgress && view.teamVideoProgress[view.media[0].playerKey] || '…') : '▶'}}</text>
+      <text wx:if="{{!videoStarted[view.media[0].playerKey]}}" class="presentation-video-play" aria-label="{{videoLoading && videoLoading[view.media[0].playerKey] ? '视频加载中' : '播放视频'}}">{{videoLoading && videoLoading[view.media[0].playerKey] ? (view.teamVideoProgress && view.teamVideoProgress[view.media[0].playerKey] || '…') : '▶'}}</text>
      </view>
-     <article-video-player wx:else id="{{view.media[0].domId}}" class="presentation-video"
+     <article-video-player wx:if="{{videoStarted[view.media[0].playerKey] || !view.poster && (!view.media[0].playback_source || view.media[0].url)}}" id="{{view.media[0].domId}}" class="presentation-video"
       asset="{{view.media[0]}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}"
       note-stage="{{!!readerStage}}" note-compact="{{!!compact}}" note-landscape="{{!!view.landscape}}" note-landscape-height="{{view.media[0].height}}"
       tap-to-toggle="{{true}}" show-mute-button="{{readerStage || view.immersiveVideo}}" object-fit="{{compact ? 'contain' : view.media[0].fitMode || 'contain'}}"
@@ -364,6 +364,15 @@
 <!-- content-presentation:generated:end -->
 
 <!-- note-document:generated:start -->
+<template name="package-note-asset">
+  <view style="position:relative; max-width:100%; margin:0 auto; width:{{gallery ? '100%' : item.frameWidth + 'px'}}; height:{{gallery ? '100%' : item.frameHeight + 'px'}}; display:flex; justify-content:center; align-items:center; background:#f6f3ee">
+    <image wx:if="{{item.kind === 'image' && item.local_path}}" src="{{item.local_path}}" mode="aspectFit" style="width:100%;height:100%" lazy-load data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindtap="openImage" binderror="onPackagePreviewError" />
+    <video wx:elif="{{item.kind === 'video' && item.local_path}}" src="{{item.local_path}}" poster="{{item.poster || ''}}" autoplay="{{item.play_requested}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:100%;height:100%" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" />
+    <image wx:elif="{{item.kind === 'video' && item.poster}}" src="{{item.poster}}" mode="aspectFit" style="position:absolute;left:0;top:0;width:100%;height:100%" lazy-load />
+    <button wx:if="{{!item.local_path}}" class="note-media-missing" style="position:relative; width:auto" data-id="{{item.media_id}}" bindtap="loadReaderMediaItem" loading="{{item.preview_loading}}" disabled="{{item.preview_loading}}">{{item.kind === 'image' ? '查看原图' : item.preview_error ? '重新播放' : '播放视频'}}</button>
+  </view>
+</template>
+
 <template name="managed-note-asset">
   <block wx:if="{{item.local_path}}">
     <image wx:if="{{item.kind === 'image'}}" class="{{gallery ? 'note-gallery-image' : ''}}" src="{{item.local_path}}" mode="{{gallery ? 'aspectFit' : 'widthFix'}}" lazy-load data-id="{{item.media_id}}" data-src="{{item.local_path}}" data-context="{{mediaContext}}" bindtap="openImage" binderror="fixedVersionMediaError" />
@@ -373,11 +382,12 @@
 </template>
 
 <template name="note-gallery">
-  <view class="note-gallery {{viewportMedia ? 'reader-media-probe' : ''}} {{ownerGallery ? 'owner-note-gallery' : ''}}" data-gallery="{{gallery.key}}">
-    <swiper class="note-gallery-swiper" style="{{ownerGallery ? '' : ('height:' + gallery.frameHeight + 'px')}}" current="{{positions[gallery.key] || 0}}" data-key="{{gallery.key}}" bindchange="onNoteGalleryChange" circular="{{false}}" autoplay="{{false}}">
+  <view class="note-gallery {{viewportMedia ? (packageMedia ? 'package-media-probe' : 'reader-media-probe') : ''}} {{ownerGallery ? 'owner-note-gallery' : ''}}" data-gallery="{{gallery.key}}">
+    <swiper class="note-gallery-swiper" style="{{ownerGallery ? '' : ('height:' + gallery.frameHeight + 'px')}}" current="{{positions[gallery.key] || 0}}" data-key="{{gallery.key}}" data-version-id="{{packageVersion}}" bindchange="onNoteGalleryChange" circular="{{false}}" autoplay="{{false}}">
       <swiper-item wx:for="{{gallery.items}}" wx:for-item="galleryItem" wx:key="galleryItemKey">
         <view class="note-gallery-slide">
-          <template wx:if="{{managedMedia}}" is="managed-note-asset" data="{{item: galleryItem, gallery: true, mediaContext: mediaContext}}" />
+          <template wx:if="{{packageMedia}}" is="package-note-asset" data="{{item: galleryItem, gallery: true}}" />
+          <template wx:elif="{{managedMedia}}" is="managed-note-asset" data="{{item: galleryItem, gallery: true, mediaContext: mediaContext}}" />
           <image wx:elif="{{galleryItem.local_path}}" class="note-gallery-image" src="{{galleryItem.local_path}}" mode="{{ownerGallery ? 'aspectFit' : 'aspectFill'}}" lazy-load="{{!ownerGallery}}" data-id="{{galleryItem.media_id}}" data-gallery="{{gallery.key}}" data-gallery-item="{{galleryItem.galleryItemKey}}" data-src="{{galleryItem.local_path}}" bindtap="openImage" binderror="{{viewportMedia ? 'onSharedNoteImageError' : ''}}" />
           <button wx:elif="{{viewportMedia}}" class="note-media-missing" data-id="{{galleryItem.media_id}}" bindtap="loadReaderMediaItem">{{galleryItem.preview_error ? '图片加载失败，重试' : '点击加载图片'}}</button>
           <view wx:else class="note-gallery-missing">{{galleryItem.preview_pending ? '正在加载图片…' : '图片加载失败'}}</view>
@@ -401,9 +411,18 @@
     <block wx:if="{{format === 'article_v2'}}">
       <block wx:for="{{blocks}}" wx:key="key">
         <block wx:if="{{item.kind === 'layout'}}">
-          <view wx:if="{{viewportMedia && item.readerMediaIDs.length}}" class="reader-media-probe" data-layout="{{item.key}}">
+          <block wx:if="{{packageMedia && item.packageRegions.length}}">
+            <block wx:for="{{item.packageRegions}}" wx:for-item="region" wx:key="key">
+              <view wx:if="{{region.part}}" class="package-media-probe" data-region="{{region.key}}">
+                <article-layout-part class="note-layout" part="{{region.part}}" package-preview="{{true}}" data-version-id="{{packageVersion}}" bindopenimage="openPackageLayoutImage" bindoriginalimage="openPackageLayoutImage" />
+                <button class="note-media-missing" data-id="{{region.backgroundID}}" data-version-id="{{packageVersion}}" bindtap="openPackageLayoutImage">查看背景原图</button>
+              </view>
+              <rich-text wx:else class="note-layout" nodes="{{region.html}}" selectable="{{true}}" />
+            </block>
+          </block>
+          <view wx:elif="{{viewportMedia && item.readerMediaIDs.length}}" class="{{packageMedia ? 'package-media-probe' : 'reader-media-probe'}}" data-layout="{{item.key}}">
             <rich-text class="note-layout" nodes="{{item.html}}" selectable="{{true}}" />
-            <button class="note-media-missing" data-layout="{{item.key}}" bindtap="loadReaderMediaItem">加载本段图片</button>
+            <button class="note-media-missing" data-layout="{{item.key}}" bindtap="loadReaderMediaItem">{{packageMedia ? '查看原图' : '加载本段图片'}}</button>
           </view>
           <rich-text wx:else class="note-layout" nodes="{{item.html}}" selectable="{{true}}" />
         </block>
@@ -411,13 +430,13 @@
         <view wx:elif="{{item.kind === 'list'}}" class="{{item.className}}" style="{{item.style}}">
           <view wx:for="{{item.items}}" wx:for-item="listItem" wx:for-index="listIndex" wx:key="listIndex" class="note-list-item"><text class="note-list-marker">{{item.ordered ? (listIndex + 1) + '.' : '•'}}</text><text selectable="{{true}}">{{listItem}}</text></view>
         </view>
-        <template wx:elif="{{item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext, viewportMedia: viewportMedia, ownerGallery: ownerGallery}}" />
-        <view wx:elif="{{item.kind === 'image' || item.kind === 'video'}}" class="note-media {{viewportMedia ? 'reader-media-probe' : ''}}" data-id="{{item.media_id}}">
-          <template wx:if="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
+        <template wx:elif="{{item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext, viewportMedia: viewportMedia, packageMedia: packageMedia, packageVersion: packageVersion, ownerGallery: ownerGallery}}" />
+        <view wx:elif="{{item.kind === 'image' || item.kind === 'video'}}" class="note-media {{viewportMedia ? (packageMedia ? 'package-media-probe' : 'reader-media-probe') : ''}}" data-id="{{item.media_id}}">
+          <template wx:if="{{packageMedia}}" is="package-note-asset" data="{{item: item}}" />
+          <template wx:elif="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
           <block wx:elif="{{item.local_path}}"><image wx:if="{{item.kind === 'image'}}" src="{{item.local_path}}" mode="widthFix" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindtap="openImage" binderror="{{viewportMedia ? 'onSharedNoteImageError' : ''}}" /><video wx:elif="{{handleVideoErrors}}" id="note-video-{{item.key}}" src="{{item.local_path}}" poster="{{item.poster || ''}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" /><video wx:else id="note-video-{{item.key}}" src="{{item.local_path}}" poster="{{item.poster || ''}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" bindloadedmetadata="onNoteVideoMetadata" /></block>
           <button wx:elif="{{viewportMedia}}" class="note-media-missing" data-id="{{item.media_id}}" bindtap="loadReaderMediaItem">{{item.preview_error ? '素材加载失败，重试' : item.kind === 'video' ? '点击加载视频' : '点击加载图片'}}</button>
           <view wx:elif="{{item.preview_pending}}" class="note-media-missing">正在加载素材…</view>
-          <button wx:elif="{{handleVideoErrors && item.kind === 'video'}}" class="note-media-missing" bindtap="retryMediaDownloads">视频播放失败，重新加载</button>
           <view wx:else class="note-media-missing">素材加载失败，可重试</view>
           <text wx:if="{{item.caption && (!ownerGallery || item.kind !== 'image')}}" class="note-caption" selectable="{{true}}">{{item.caption}}</text>
         </view>
@@ -428,13 +447,13 @@
     <text wx:else class="note-plain" selectable="{{true}}">{{body}}</text>
 
     <block wx:for="{{format === 'article_v2' ? media : ((groups && groups.length ? groups : media))}}" wx:key="key">
-      <template wx:if="{{format !== 'article_v2' && item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext, viewportMedia: viewportMedia, ownerGallery: ownerGallery}}" />
-      <view wx:elif="{{format !== 'article_v2' && (item.kind === 'image' || item.kind === 'video')}}" class="note-media {{viewportMedia ? 'reader-media-probe' : ''}}" data-id="{{item.media_id}}">
-        <template wx:if="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
+      <template wx:if="{{format !== 'article_v2' && item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext, viewportMedia: viewportMedia, packageMedia: packageMedia, packageVersion: packageVersion, ownerGallery: ownerGallery}}" />
+      <view wx:elif="{{format !== 'article_v2' && (item.kind === 'image' || item.kind === 'video')}}" class="note-media {{viewportMedia ? (packageMedia ? 'package-media-probe' : 'reader-media-probe') : ''}}" data-id="{{item.media_id}}">
+        <template wx:if="{{packageMedia}}" is="package-note-asset" data="{{item: item}}" />
+          <template wx:elif="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
         <block wx:elif="{{item.local_path}}"><image wx:if="{{item.kind === 'image'}}" src="{{item.local_path}}" mode="widthFix" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindtap="openImage" binderror="{{viewportMedia ? 'onSharedNoteImageError' : ''}}" /><video wx:elif="{{handleVideoErrors}}" id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" /><video wx:else id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" bindloadedmetadata="onNoteVideoMetadata" /></block>
         <button wx:elif="{{viewportMedia}}" class="note-media-missing" data-id="{{item.media_id}}" bindtap="loadReaderMediaItem">{{item.preview_error ? '素材加载失败，重试' : item.kind === 'video' ? '点击加载视频' : '点击加载图片'}}</button>
         <view wx:elif="{{item.preview_pending}}" class="note-media-missing">正在加载素材…</view>
-        <button wx:elif="{{handleVideoErrors && item.kind === 'video'}}" class="note-media-missing" bindtap="retryMediaDownloads">视频播放失败，重新加载</button>
         <view wx:else class="note-media-missing">素材加载失败，可重试</view>
       </view>
       <button wx:elif="{{item.kind !== 'image' && item.kind !== 'video' && allowAttachments}}" class="note-attachment" data-id="{{item.media_id}}" bindtap="openAttachment">打开{{item.title || '附件'}}</button>

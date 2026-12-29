@@ -30,9 +30,11 @@
     </div>
   </div>
 </template>
-<script>
+<script lang="ts">
+import { defineComponent } from 'vue'
 import dayjs from 'dayjs'
-export default {
+import { pickerOptions } from '@/utils/index'
+export default defineComponent({
   props: {
     isToday: {
       type: Boolean,
@@ -45,9 +47,10 @@ export default {
   },
   data() {
     return {
+      pickerOptions,
       dayList: [7, 15, 30],
-      active: 7,
-      value: [],
+      active: 7 as number | 'diy',
+      value: [] as Date[],
       data: {
         beginTime: '',
         endTime: '',
@@ -58,7 +61,7 @@ export default {
     submit() {
       this.$emit('search', this.data)
     },
-    setTime(e) {
+    setTime(e: Date[] | null) {
       if (e) {
         this.data.beginTime = dayjs(e[0]).format('YYYY-MM-DD')
         this.data.endTime = dayjs(e[1]).format('YYYY-MM-DD')
@@ -69,7 +72,7 @@ export default {
       //   this.data.endTime = ''
       // }
     },
-    setType(type) {
+    setType(type: number) {
       this.active = type
       if (type === 0) {
         this.data.beginTime = dayjs().format('YYYY-MM-DD')
@@ -86,7 +89,7 @@ export default {
   created() {
     this.setType(this.isToday ? 0 : this.dayList[0])
   },
-}
+})
 </script>
 <style lang="scss" scoped>
 .search {

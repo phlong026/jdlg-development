@@ -6,6 +6,41 @@ import (
 	"time"
 )
 
+// A fixed reference displays the published version. Never fetch the mutable
+// draft's cover, body or title just to validate that reference.
+type collectionSourceMaster struct {
+	ID       string `json:"content_id"`
+	Owner    string `json:"owner_id"`
+	Version  int    `json:"version"`
+	Status   string `json:"status"`
+	ReadOnly bool   `json:"read_only"`
+}
+
+func collectionMaster(c Content) collectionSourceMaster {
+	return collectionSourceMaster{ID: c.ID, Owner: c.Owner, Version: c.Version, Status: c.Status, ReadOnly: c.ReadOnly}
+}
+
+// The directory, direct body and media all follow the current master. A newer
+// draft may coexist with a published version. Deletion is authoritative even
+// when a historical source has no separate revocation marker.
+func (m collectionSourceMaster) allows(snapshot Content) bool {
+	return m.ID == snapshot.ID && m.Owner == snapshot.Owner && !m.ReadOnly &&
+		m.Status != "revoked" && m.Status != "deleted" && m.Version >= snapshot.Version &&
+		snapshot.Version > 0 && snapshot.Status == "published"
+}
+
+func collectionSourceMasterSQL() string {
+	return "JSON_OBJECT(" + strings.Join(metadataSQLFields([]string{"content_id", "owner_id", "version", "status", "read_only"}), ",") + ")"
+}
+
+func metadataSQLFields(fields []string) []string {
+	parts := make([]string, 0, len(fields)+5)
+	for _, field := range fields {
+		parts = append(parts, "'"+field+"',JSON_EXTRACT(r.payload,'$."+field+"')")
+	}
+	return parts
+}
+
 // Collection manifests need authorization and display metadata, not 500 copies
 // of the source bodies. The SQL projection happens before the shared read budget.
 // Old article_v2 versions without a stored presentation retain only the block
@@ -15,10 +50,7 @@ func contentMetadataSQL(catalog catalogProjection) string {
 	if catalog != fullCatalog {
 		fields = []string{"content_id", "owner_id", "status", "read_only", "title", "type", "route_key", "created_at", "project_id", "body_format", "creator_id"}
 	}
-	parts := make([]string, 0, len(fields)+5)
-	for _, field := range fields {
-		parts = append(parts, "'"+field+"',JSON_EXTRACT(r.payload,'$."+field+"')")
-	}
+	parts := metadataSQLFields(fields)
 	if catalog == catalogIndex {
 		return "JSON_OBJECT(" + strings.Join(parts, ",") + ")"
 	}
@@ -84,16 +116,9 @@ func projectCollectionMetadataRecord(row Record) (Record, error) {
 	if row.Kind != "content" && row.Kind != "version" {
 		return row, nil
 	}
-	var content Content
-	if json.Unmarshal(row.Payload, &content) != nil {
-		return row, ErrUnavailable
-	}
-	if content.Presentation == "" {
-		var err error
-		content.Presentation, err = metadataPresentation(content, row.Payload)
-		if err != nil {
-			return row, err
-		}
+	content, err := collectionMetadataContent(row.Payload)
+	if err != nil {
+		return row, err
 	}
 	// The same allowlist is used for in-memory repositories and SQL results.
 	row.Payload = marshal(struct {
@@ -112,6 +137,25 @@ func projectCollectionMetadataRecord(row Record) (Record, error) {
 		CreatorID    int64      `json:"creator_id,omitempty"`
 	}{content.ID, content.Owner, content.Version, content.Status, content.ReadOnly, content.Title, content.Type, content.Route, content.Cover, content.PublishedAt, content.Presentation, content.BodyFormat, content.CreatorID})
 	return row, nil
+}
+
+// Decode the storage shape directly. Directory metadata needs neither
+// Content's derived login flag nor a second pass through UnmarshalJSON.
+func collectionMetadataContent(payload []byte) (Content, error) {
+	var stored storedContent
+	if json.Unmarshal(payload, &stored) != nil {
+		return Content{}, ErrUnavailable
+	}
+	content := Content(stored.contentJSON)
+	content.CreatorID = stored.CreatorID
+	if content.Presentation == "" {
+		var err error
+		content.Presentation, err = metadataPresentation(content, payload)
+		if err != nil {
+			return Content{}, err
+		}
+	}
+	return content, nil
 }
 
 func metadataPresentation(content Content, payload []byte) (string, error) {

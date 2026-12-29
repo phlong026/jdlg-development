@@ -19,7 +19,7 @@
         </svg>
       </div>
     </el-tooltip>
-    
+
     <div class="ai-chat-window" v-if="isChatOpen" :style="{ width: chatWidth + 'px' }">
       <div class="resize-handle" @mousedown="startResize">
         <div class="resize-icon">
@@ -34,9 +34,9 @@
           <button class="new-chat-button sidebar-new-chat" @click="createNewChat">+ 新会话</button>
         </div>
         <div class="sidebar-body">
-          <div 
-            v-for="chat in chats" 
-            :key="chat.id" 
+          <div
+            v-for="chat in chats"
+            :key="chat.id"
             :class="['chat-item', { 'active': chat.id === currentChatId }]"
           >
             <div class="chat-item-content" @click="switchChat(chat.id)">
@@ -58,7 +58,7 @@
           </div>
         </div>
       </div>
-      
+
       <div class="ai-chat-main">
         <div class="ai-chat-header">
           <div class="header-left">
@@ -82,7 +82,9 @@
           </div>
           <div v-for="(message, index) in currentMessages" :key="index" :class="['message', message.type]">
             <div class="message-content">
-              <div class="message-text" v-html="renderMessage(message.content)"></div>
+              <div class="message-text">
+                <ChatMessageBody :content="message.content" :navigate="handleRouteClick" />
+              </div>
               <div class="message-footer">
                 <div class="message-time">{{ message.timestamp }}</div>
                 <div class="message-actions">
@@ -137,7 +139,7 @@
         </div>
       </div>
     </div>
-    
+
     <el-dialog v-model="showSettings" title="设置" width="500px" :close-on-click-modal="false">
       <el-form :model="settings" label-width="120px">
         <el-form-item label="模型选择">
@@ -188,7 +190,7 @@
         </span>
       </template>
     </el-dialog>
-    
+
     <AiChatDialog
       v-model="showFunctionDialog"
       dialog-type="create"
@@ -204,15 +206,16 @@
   </div>
 </template>
 
-<script setup>
-import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
+<script setup lang="ts">
+import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import AiChatDialog from './AiChatDialog.vue'
-import { 
-  chatWithMemoryStream, 
-  getAvailableModels, 
-  getFunctionRoutes, 
+import ChatMessageBody from './ChatMessageBody'
+import {
+  chatWithMemoryStream,
+  getAvailableModels,
+  getFunctionRoutes,
   navigationChatStream,
   getConversationList,
   createConversation,
@@ -223,37 +226,46 @@ import {
   saveConversationMessages
 } from '@/api/ai'
 
+import type { CSSProperties } from 'vue'
+import type { ChatMessage, Conversation, FunctionRoute, ModelSettings } from '@/api/aiTypes'
+
+type Chat = Omit<Conversation, 'conversationId'> & {
+  id: string
+  messages: ChatMessage[]
+  settings?: ModelSettings
+}
+type ChatForm = ModelSettings & { title: string; mode: string }
 const router = useRouter()
 const isChatOpen = ref(false)
 const showSidebar = ref(false)
 const showSettings = ref(false)
 const showFunctionDialog = ref(false)
 const showEditDialog = ref(false)
-const editingChatId = ref(null)
-const editingChatData = ref(null)
-const chats = ref([])
-const currentChatId = ref(null)
+const editingChatId = ref<string | null>(null)
+const editingChatData = ref<Omit<Chat, 'messages'> | null>(null)
+const chats = ref<Chat[]>([])
+const currentChatId = ref<string | null>(null)
 const inputMessage = ref('')
 const isLoading = ref(false)
-const chatBodyRef = ref(null)
-const availableModels = ref([])
-const functionRoutes = ref([])
+const chatBodyRef = ref<HTMLElement | null>(null)
+const availableModels = ref<string[]>([])
+const functionRoutes = ref<FunctionRoute[]>([])
 const chatWidth = ref(800)
 const isResizing = ref(false)
 
-const inputHistory = ref([])
+const inputHistory = ref<string[]>([])
 const historyIndex = ref(-1)
 const tempInput = ref('')
 
-const watermarks = ref([])
+const watermarks = ref<{ text: string; style: CSSProperties }[]>([])
 
 const generateWatermarks = () => {
   const watermarkTexts = ['源雀SCRM']
   const count = 8
   const newWatermarks = []
-  const usedPositions = []
-  
-  const checkOverlap = (top, left, fontSize) => {
+  const usedPositions: { top: number; left: number }[] = []
+
+  const checkOverlap = (top: number, left: number, fontSize: number) => {
     const minDistance = fontSize * 3.5
     for (const pos of usedPositions) {
       const distance = Math.sqrt(Math.pow(top - pos.top, 2) + Math.pow(left - pos.left, 2))
@@ -263,23 +275,23 @@ const generateWatermarks = () => {
     }
     return false
   }
-  
+
   for (let i = 0; i < count; i++) {
     const text = watermarkTexts[0]
     const fontSize = 24 + Math.floor(Math.random() * 6)
     let top, left
     let attempts = 0
-    
+
     do {
       top = Math.random() * 80 + 10
       left = Math.random() * 80 + 10
       attempts++
     } while (checkOverlap(top, left, fontSize) && attempts < 50)
-    
+
     usedPositions.push({ top, left })
-    
+
     const rotate = -20 + Math.random() * 40
-    
+
     newWatermarks.push({
       text,
       style: {
@@ -291,7 +303,7 @@ const generateWatermarks = () => {
       }
     })
   }
-  
+
   watermarks.value = newWatermarks
 }
 
@@ -340,7 +352,7 @@ const createNewChat = async () => {
   showFunctionDialog.value = true
 }
 
-const openEditDialog = async (chat) => {
+const openEditDialog = async (chat: Chat) => {
   editingChatId.value = chat.id
   if (availableModels.value.length === 0) {
     await loadAvailableModels()
@@ -360,7 +372,7 @@ const openEditDialog = async (chat) => {
   showEditDialog.value = true
 }
 
-const handleDialogConfirm = async ({ type, data }) => {
+const handleDialogConfirm = async ({ type, data }: { type: string; data: ChatForm }) => {
   if (type === 'create') {
     try {
       const response = await createConversation({
@@ -427,9 +439,9 @@ const handleDialogConfirm = async ({ type, data }) => {
   }
 }
 
-const switchChat = async (chatId) => {
+const switchChat = async (chatId: string) => {
   currentChatId.value = chatId
-  
+
   const chat = chats.value.find(c => c.id === chatId)
   if (chat && (!chat.messages || chat.messages.length === 0)) {
     isLoading.value = true
@@ -442,11 +454,11 @@ const switchChat = async (chatId) => {
     }
     isLoading.value = false
   }
-  
+
   nextTick(() => scrollToBottom())
 }
 
-const deleteChat = async (chatId) => {
+const deleteChat = async (chatId: string) => {
   try {
     await deleteConversationApi(chatId)
     const index = chats.value.findIndex(chat => chat.id === chatId)
@@ -471,7 +483,7 @@ const deleteChat = async (chatId) => {
   }
 }
 
-const getLastMessage = (chat) => {
+const getLastMessage = (chat: Chat) => {
   if (chat.lastMessage) {
     let content = chat.lastMessage || ''
     if (content.length > 30) content = content.substring(0, 30) + '...'
@@ -484,7 +496,7 @@ const getLastMessage = (chat) => {
   return lastMessage.type === 'user' ? `我: ${content}` : `AI: ${content}`
 }
 
-const getLastMessageTime = (chat) => {
+const getLastMessageTime = (chat: Chat) => {
   if (chat.lastMessageTime) {
     return formatTime(new Date(chat.lastMessageTime))
   }
@@ -492,11 +504,11 @@ const getLastMessageTime = (chat) => {
   return chat.messages[chat.messages.length - 1].timestamp
 }
 
-const formatTime = (date) => {
+const formatTime = (date: Date) => {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
 }
 
-const copyMessage = async (content) => {
+const copyMessage = async (content: string) => {
   try {
     // 清理掉所有的data:前缀（SSE格式残留）
     const cleanContent = content.replace(/data:/g, '')
@@ -508,167 +520,14 @@ const copyMessage = async (content) => {
   }
 }
 
-const editMessage = (content) => {
+const editMessage = (content: string) => {
   // 清理掉所有的data:前缀（SSE格式残留）
   const cleanContent = content.replace(/data:/g, '')
   inputMessage.value = cleanContent
   ElMessage.success('已编辑消息')
 }
 
-const renderMessage = (content) => {
-  if (!content) return ''
-  
-  let html = content
-    .replace(/data:/g, '')
-  
-  html = html
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-  
-  const codeBlocks = []
-  html = html.replace(/```(\w*)\n?([\s\S]*?)```/g, (match, lang, code) => {
-    const index = codeBlocks.length
-    const trimmedCode = code.trim()
-    
-    if (lang === 'json' && trimmedCode.includes('"recommendations"')) {
-      try {
-        const jsonData = JSON.parse(trimmedCode)
-        if (jsonData.recommendations && Array.isArray(jsonData.recommendations)) {
-          let buttonsHtml = '<div class="route-recommendations">'
-          buttonsHtml += '<div class="route-recommendations-title">推荐功能：</div>'
-          buttonsHtml += '<div class="route-recommendations-list">'
-          
-          jsonData.recommendations.forEach((item, idx) => {
-            buttonsHtml += `<div class="route-item" onclick="window.handleRouteClick && window.handleRouteClick('${item.path}')">`
-            buttonsHtml += `<div class="route-item-header">`
-            buttonsHtml += `<span class="route-item-index">${idx + 1}</span>`
-            buttonsHtml += `<span class="route-item-title">${item.title}</span>`
-            buttonsHtml += `</div>`
-            buttonsHtml += `<div class="route-item-reason">${item.reason}</div>`
-            buttonsHtml += `<div class="route-item-path">点击跳转 → ${item.path}</div>`
-            buttonsHtml += `</div>`
-          })
-          
-          buttonsHtml += '</div></div>'
-          codeBlocks.push(buttonsHtml)
-          return `__CODE_BLOCK_${index}__`
-        }
-      } catch (e) {
-        console.error('解析推荐JSON失败:', e)
-      }
-    }
-    
-    codeBlocks.push(`<pre class="code-block"><code class="language-${lang || 'text'}">${trimmedCode}</code></pre>`)
-    return `__CODE_BLOCK_${index}__`
-  })
-  
-  codeBlocks.forEach((block, index) => {
-    html = html.replace(`__CODE_BLOCK_${index}__`, block)
-  })
-  
-  html = html.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>')
-  
-  html = html.replace(/^### (.*$)/gim, '<h3 class="md-h3">$1</h3>')
-  html = html.replace(/^## (.*$)/gim, '<h2 class="md-h2">$1</h2>')
-  html = html.replace(/^# (.*$)/gim, '<h1 class="md-h1">$1</h1>')
-  
-  html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
-  html = html.replace(/\*\*(.+?)\*\*/g, '<strong class="md-bold">$1</strong>')
-  html = html.replace(/\*(.+?)\*/g, '<em class="md-italic">$1</em>')
-  
-  const routeLinkPattern = /(\d+)\.\s*\[([^\]]+)\]\(([^)]+)\)\s*[-－—]\s*([^]*?)(?=\d+\.\s*\[|根据您的|$)/g
-  const routeMatches = []
-  let routeMatch
-  while ((routeMatch = routeLinkPattern.exec(html)) !== null) {
-    let reason = routeMatch[4].trim()
-    reason = reason.replace(/这些功能可以帮助您.*$/, '').trim()
-    reason = reason.replace(/您可以根据.*$/, '').trim()
-    
-    routeMatches.push({
-      fullMatch: routeMatch[0],
-      index: routeMatch[1],
-      title: routeMatch[2],
-      path: routeMatch[3],
-      reason: reason
-    })
-  }
-  
-  if (routeMatches.length > 0) {
-    let buttonsHtml = '<div class="route-recommendations">'
-    buttonsHtml += '<div class="route-recommendations-title">推荐功能：</div>'
-    buttonsHtml += '<div class="route-recommendations-list">'
-    
-    routeMatches.forEach((item, idx) => {
-      buttonsHtml += `<div class="route-item" onclick="window.handleRouteClick && window.handleRouteClick('${item.path}')">`
-      buttonsHtml += `<div class="route-item-header">`
-      buttonsHtml += `<span class="route-item-index">${idx + 1}</span>`
-      buttonsHtml += `<span class="route-item-title">${item.title}</span>`
-      buttonsHtml += `</div>`
-      if (item.reason) {
-        buttonsHtml += `<div class="route-item-reason">${item.reason}</div>`
-      }
-      buttonsHtml += `<div class="route-item-path">点击跳转</div>`
-      buttonsHtml += `</div>`
-    })
-    
-    buttonsHtml += '</div></div>'
-    
-    routeMatches.forEach((item) => {
-      html = html.replace(item.fullMatch, '')
-    })
-    
-    html = html.replace(/推荐以下功能[：:]/, '')
-    html = html.replace(/根据您的需求[，,]?/g, '')
-    html = html.replace(/这些功能可以帮助您[^。]*。/g, '')
-    html = html.replace(/您可以根据[^。]*。/g, '')
-    
-    html = buttonsHtml + html
-  }
-  
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, text, url) => {
-    if (url.startsWith('/') || url.startsWith('#/')) {
-      return `<a href="javascript:void(0)" class="md-route-link" data-path="${url}" onclick="window.handleRouteClick && window.handleRouteClick('${url}')">${text}</a>`
-    }
-    return `<a href="${url}" target="_blank" class="md-link">${text}</a>`
-  })
-  
-  html = html.replace(/^>\s(.+)$/gim, '<blockquote class="md-quote">$1</blockquote>')
-  html = html.replace(/(<blockquote class="md-quote">.*?<\/blockquote>)/gs, '<div class="md-blockquote">$1</div>')
-  
-  html = html.replace(/^---$/gim, '<hr class="md-hr">')
-  
-  html = html.replace(/^\s*[-*+]\s+(.+)$/gim, '<li class="md-list-item">$1</li>')
-  html = html.replace(/(<li class="md-list-item">\s*<\/li>)/g, '')
-  html = html.replace(/(<li class="md-list-item">.*?)(?=<li class="md-list-item">|$)/gs, (match) => {
-    if (!match.includes('<ul class="md-list">')) {
-      return '<ul class="md-list">' + match + '</ul>'
-    }
-    return match
-  })
-  html = html.replace(/<ul class="md-list"><li class="md-list-item"><ul class="md-list">/g, '<ul class="md-list"><li class="md-list-item">')
-  html = html.replace(/<\/ul><\/li><\/ul>/g, '</ul></li></ul>')
-  
-  html = html.replace(/^\s*(\d+)\.\s+(.+)$/gim, '<li class="md-ordered-item">$2</li>')
-  html = html.replace(/(<li class="md-ordered-item">.*?)(?=<li class="md-ordered-item">|$)/gs, (match) => {
-    if (!match.includes('<ol class="md-ordered-list">')) {
-      return '<ol class="md-ordered-list">' + match + '</ol>'
-    }
-    return match
-  })
-  
-  html = html.replace(/\n\n+/g, '\n')
-  html = html.split('\n').filter(line => line.trim()).map(line => {
-    if (line.match(/^<(h[1-3]|ul|ol|blockquote|hr|div|pre)/)) {
-      return line
-    }
-    return `<p class="md-paragraph">${line}</p>`
-  }).join('\n')
-  
-  return html
-}
-
-const handleRouteClick = (path) => {
+const handleRouteClick = (path: string) => {
   console.log('[AI Chat] 导航到路径:', path)
   if (path) {
     router.push(path)
@@ -695,14 +554,14 @@ const scrollToBottom = () => {
   })
 }
 
-const saveScrollPosition = (e) => {}
+const saveScrollPosition = (_event: Event) => {}
 
 const loadConversationList = async () => {
   try {
     const response = await getConversationList()
     if (response && response.data) {
       const conversationList = response.data
-      
+
       const loadedChats = conversationList.map((conv) => ({
         id: conv.conversationId,
         title: conv.title,
@@ -718,9 +577,9 @@ const loadConversationList = async () => {
           maxHistoryRounds: conv.maxHistoryRounds ?? 10
         }
       }))
-      
+
       chats.value = loadedChats
-      
+
       if (loadedChats.length > 0) {
         currentChatId.value = loadedChats[0].id
         await loadChatDetail(loadedChats[0].id)
@@ -732,7 +591,7 @@ const loadConversationList = async () => {
   }
 }
 
-const loadChatDetail = async (chatId) => {
+const loadChatDetail = async (chatId: string) => {
   try {
     const msgResponse = await getConversationMessages(chatId)
     const chatIndex = chats.value.findIndex(c => c.id === chatId)
@@ -770,7 +629,8 @@ const loadSettings = () => {
 const loadAvailableModels = async () => {
   try {
     const response = await getAvailableModels()
-    if (response && Array.isArray(response)) {
+    if (response && Array.isArray(response.data)) {
+      availableModels.value = response.data
     }
   } catch (error) {
     console.error('[AI Chat] 加载模型列表失败:', error)
@@ -780,7 +640,7 @@ const loadAvailableModels = async () => {
 const loadInputHistory = () => {
 }
 
-const navigateHistory = (direction) => {
+const navigateHistory = (direction: 'up' | 'down') => {
   if (direction === 'up') {
     // 向上箭头：浏览更早的历史记录
     if (historyIndex.value < inputHistory.value.length - 1) {
@@ -812,9 +672,9 @@ const clearInput = () => {
 
 const sendMessage = async () => {
     if (!inputMessage.value.trim()) return
-    
+
     const userMessage = inputMessage.value.trim()
-    
+
     if (userMessage && !inputHistory.value.includes(userMessage)) {
       inputHistory.value.unshift(userMessage)
       if (inputHistory.value.length > 50) {
@@ -823,7 +683,7 @@ const sendMessage = async () => {
     }
     historyIndex.value = -1
     tempInput.value = ''
-    
+
     if (!currentChat.value) {
       const defaultChat = {
         id: Date.now().toString(),
@@ -835,37 +695,38 @@ const sendMessage = async () => {
       chats.value.unshift(defaultChat)
       currentChatId.value = defaultChat.id
     }
-    
-    const chatSettings = currentChat.value?.settings || settings
+
+    // 完成流式请求和两次写入之间都可能切换会话。
+    const conversationId = currentChat.value.id
+    const chatSettings = currentChat.value.settings || settings
     if (!chatSettings.modelName) {
       ElMessage.warning('请先选择AI模型')
       return
     }
-    
+
     const userMsgObj = {
       type: 'user',
       content: userMessage,
       timestamp: formatTime(new Date())
     }
-    
+
     currentChat.value.messages.push(userMsgObj)
-    
+
     inputMessage.value = ''
     isLoading.value = true
     scrollToBottom()
-    
+
     const aiMessage = {
       type: 'ai',
       content: '',
       timestamp: formatTime(new Date())
     }
-    
+
     currentChat.value.messages.push(aiMessage)
-    
+
     chats.value = [...chats.value]
-    
-    console.log('[AI Chat] AI消息对象:', aiMessage)
-    
+
+
     try {
       let history = ''
       const recentMessages = currentChat.value.messages.slice(-10, -1)
@@ -876,7 +737,7 @@ const sendMessage = async () => {
           history += `AI: ${message.content}\n`
         }
       }
-      
+
     const requestParams = {
       question: userMessage,
       history: history,
@@ -886,14 +747,12 @@ const sendMessage = async () => {
       topP: chatSettings.topP,
       maxHistoryRounds: chatSettings.maxHistoryRounds
     }
-      
+
       const streamApi = currentChatMode.value === 'navigation' ? navigationChatStream : chatWithMemoryStream
-      console.log('[AI Chat] 开始流式请求, 模式:', currentChatMode.value)
-      
+
       await streamApi(
         requestParams,
         (chunk) => {
-          console.log('[AI Chat] 收到chunk:', chunk)
           if (chunk && chunk.trim()) {
             aiMessage.content += chunk
             chats.value = [...chats.value]
@@ -901,23 +760,21 @@ const sendMessage = async () => {
           }
         },
         (error) => {
-          console.error('[AI Chat] 错误:', error)
-          aiMessage.content = error.message || '抱歉，我暂时无法回答您的问题，请稍后再试。'
+          aiMessage.content = (error instanceof Error && error.message) || '抱歉，我暂时无法回答您的问题，请稍后再试。'
           chats.value = [...chats.value]
           isLoading.value = false
         },
-        async (fullResponse) => {
-          console.log('[AI Chat] 完成:', fullResponse)
+        async () => {
           isLoading.value = false
           try {
             await saveConversationMessage({
-              conversationId: currentChatId.value,
+              conversationId,
               type: 'user',
               content: userMessage,
               timestamp: userMsgObj.timestamp
             })
             await saveConversationMessage({
-              conversationId: currentChatId.value,
+              conversationId,
               type: 'ai',
               content: aiMessage.content,
               timestamp: aiMessage.timestamp
@@ -928,8 +785,7 @@ const sendMessage = async () => {
         }
       )
     } catch (error) {
-      console.error('[AI Chat] 异常:', error)
-      aiMessage.content = error.message || '抱歉，我暂时无法回答您的问题，请稍后再试。'
+      aiMessage.content = (error instanceof Error && error.message) || '抱歉，我暂时无法回答您的问题，请稍后再试。'
       chats.value = [...chats.value]
       isLoading.value = false
     }
@@ -941,7 +797,7 @@ onMounted(async () => {
   // 再加载设置，此时可以验证模型名称是否有效
   loadSettings()
   // 如果设置中的模型不在可用列表中，loadAvailableModels 已经处理了
-  
+
   loadChats()
   loadInputHistory()
   loadFunctionRoutes()
@@ -956,15 +812,9 @@ onMounted(async () => {
     chats.value.push(defaultChat)
     currentChatId.value = defaultChat.id
   }
-  
-  window.handleRouteClick = handleRouteClick
 })
 
-onUnmounted(() => {
-  window.handleRouteClick = null
-})
-
-const startResize = (e) => {
+const startResize = (_event: MouseEvent) => {
   isResizing.value = true
   document.addEventListener('mousemove', handleResize)
   document.addEventListener('mouseup', stopResize)
@@ -972,11 +822,11 @@ const startResize = (e) => {
   document.body.style.userSelect = 'none'
 }
 
-const handleResize = (e) => {
+const handleResize = (e: MouseEvent) => {
   if (!isResizing.value) return
-  
+
   const newWidth = window.innerWidth - e.clientX
-  
+
   if (newWidth >= 400 && newWidth <= 1200) {
     chatWidth.value = newWidth
   }

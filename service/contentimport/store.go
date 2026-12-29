@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"service/tracking"
 )
 
 const (
@@ -73,7 +75,7 @@ func (s *SQLStore) Submit(ctx context.Context, request Request) (Job, error) {
 			return Job{}, ErrConflict
 		}
 		if err := tx.Commit(); err != nil {
-			return Job{}, importStoreError("submit_existing_commit", err)
+			return s.readCommittedSubmission(ctx, request, semanticHash, err)
 		}
 		return publicJob(existing.Job), nil
 	}
@@ -104,16 +106,31 @@ func (s *SQLStore) Submit(ctx context.Context, request Request) (Job, error) {
 				return Job{}, ErrConflict
 			}
 			if commitErr := tx.Commit(); commitErr != nil {
-				return Job{}, importStoreError("submit_race_commit", commitErr)
+				return s.readCommittedSubmission(ctx, request, semanticHash, commitErr)
 			}
 			return publicJob(existing.Job), nil
 		}
 		return Job{}, importStoreError("submit_insert", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return Job{}, importStoreError("submit_commit", err)
+		return s.readCommittedSubmission(ctx, request, semanticHash, err)
 	}
 	return publicJob(job), nil
+}
+
+// A lost COMMIT acknowledgement must not turn a durable import into another
+// paid submission. Reuse exactly the actor, key and semantic checks from Submit.
+func (s *SQLStore) readCommittedSubmission(ctx context.Context, request Request, semanticHash string, commitErr error) (Job, error) {
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerFinishTimeout)
+	defer cancel()
+	row, err := queryJob(check, s.db, jobSelect+` WHERE tenant_id=? AND actor_id=? AND idempotency_key=?`, s.tenant, request.Actor, request.Key)
+	if err != nil {
+		return Job{}, importStoreError("submit_commit", commitErr)
+	}
+	if row.historyHidden || row.semanticsHash != semanticHash {
+		return Job{}, ErrConflict
+	}
+	return publicJob(row.Job), nil
 }
 
 func (s *SQLStore) Get(ctx context.Context, actor int64, id string) (Job, error) {
@@ -221,7 +238,17 @@ func (s *SQLStore) Claim(ctx context.Context, now time.Time, lease time.Duration
 	if now.IsZero() || lease < time.Second || lease > 10*time.Minute {
 		return Job{}, errInvalidRequest
 	}
-	now = now.UTC()
+	// Commit each quarantine independently. A later bad snapshot cannot undo
+	// earlier holds, and the same poll can still pick up a healthy job.
+	for {
+		job, err := s.claimNext(ctx, now.UTC(), lease)
+		if err != nil || job.Status != Review {
+			return job, err
+		}
+	}
+}
+
+func (s *SQLStore) claimNext(ctx context.Context, now time.Time, lease time.Duration) (Job, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Job{}, importStoreError("claim_begin", err)
@@ -232,7 +259,7 @@ func (s *SQLStore) Claim(ctx context.Context, now time.Time, lease time.Duration
 	if _, err := tx.ExecContext(ctx, `UPDATE content_import_jobs SET status='uncertain',error_code='provider_result_unknown',lease_token=NULL,lease_until=NULL,updated_at=? WHERE tenant_id=? AND status='resolving' AND request_sent=TRUE AND resolution_json IS NULL AND lease_until<=?`, now, s.tenant, now); err != nil {
 		return Job{}, importStoreError("claim_expire_resolve", err)
 	}
-	row, err := queryJob(ctx, tx, jobSelect+` WHERE tenant_id=? AND (status='queued' OR (status='resolving' AND request_sent=FALSE AND lease_until<=?) OR (status='downloading' AND resolution_json IS NOT NULL AND (lease_until IS NULL OR lease_until<=?))) ORDER BY created_at,import_id LIMIT 1 FOR UPDATE`, s.tenant, now, now)
+	row, payload, err := scanStoredJob(tx.QueryRowContext(ctx, jobSelect+` WHERE tenant_id=? AND (status='queued' OR (status='resolving' AND request_sent=FALSE AND lease_until<=?) OR (status='downloading' AND resolution_json IS NOT NULL AND (lease_until IS NULL OR lease_until<=?))) ORDER BY created_at,import_id LIMIT 1 FOR UPDATE`, s.tenant, now, now))
 	if errors.Is(err, sql.ErrNoRows) {
 		if commitErr := tx.Commit(); commitErr != nil {
 			return Job{}, importStoreError("claim_empty_commit", commitErr)
@@ -241,6 +268,28 @@ func (s *SQLStore) Claim(ctx context.Context, now time.Time, lease time.Duration
 	}
 	if err != nil {
 		return Job{}, importStoreError("claim_select", err)
+	}
+	if row.Status == Downloading {
+		hold, err := needsReceiptReview(ctx, tx, row.Job)
+		if err != nil {
+			return Job{}, importStoreError("claim_receipt", err)
+		}
+		if hold {
+			// The expired lease, original timestamp, idempotency key and snapshot
+			// remain intact. Only manual reconciliation may leave this state.
+			result, err := tx.ExecContext(ctx, `UPDATE content_import_jobs SET status='review'
+				WHERE tenant_id=? AND import_id=? AND status='downloading' AND (lease_until IS NULL OR lease_until<=?)`, s.tenant, row.ID, now)
+			if err := checkedImportUpdate("claim_hold", result, err); err != nil {
+				return Job{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return Job{}, importStoreError("claim_hold_commit", err)
+			}
+			return Job{Status: Review}, nil
+		}
+	}
+	if err := row.decodeSnapshot(payload); err != nil {
+		return Job{}, importStoreError("claim_snapshot", err)
 	}
 	token, err := s.random()
 	if err != nil {
@@ -262,6 +311,34 @@ func (s *SQLStore) Claim(ctx context.Context, now time.Time, lease time.Duration
 	return row.Job, nil
 }
 
+// A crash between SaveImportedDraft and Finish can leave a durable receipt.
+// Valid IDs resume through the normal authorization and signature checks.
+// Never redownload media to replay a receipt that cannot satisfy ready.
+func needsReceiptReview(ctx context.Context, tx *sql.Tx, job Job) (bool, error) {
+	key := tracking.ImportedDraftResultKey(job.Actor, job.ID)
+	var tenant, recordID, owner, contentID string
+	var payload []byte
+	err := tx.QueryRowContext(ctx, `SELECT tenant_id,record_id,owner_id,content_id,payload FROM tracking_records
+		WHERE tenant_id=? AND kind='content_import_result' AND record_id=? FOR UPDATE`, job.Tenant, key).
+		Scan(&tenant, &recordID, &owner, &contentID, &payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var receipt struct {
+		ContentID string `json:"content_id"`
+		Signature string `json:"signature"`
+	}
+	if tenant != job.Tenant || recordID != key || owner != job.Owner || !validTerminal(Ready, contentID, "") ||
+		json.Unmarshal(payload, &receipt) != nil || receipt.ContentID != contentID || len(receipt.Signature) != sha256.Size*2 {
+		return true, nil
+	}
+	_, err = hex.DecodeString(receipt.Signature)
+	return err != nil, nil
+}
+
 func (s *SQLStore) BeginResolve(ctx context.Context, id, leaseToken string) error {
 	if !storeIDPattern.MatchString(id) || !storeIDPattern.MatchString(leaseToken) {
 		return errInvalidRequest
@@ -281,6 +358,10 @@ func (s *SQLStore) SaveResolution(ctx context.Context, id, leaseToken string, do
 	}
 	now := s.now().UTC()
 	result, err := s.db.ExecContext(ctx, `UPDATE content_import_jobs SET status='downloading',resolution_json=?,error_code='',updated_at=? WHERE tenant_id=? AND import_id=? AND status='resolving' AND request_sent=TRUE AND lease_token=? AND lease_until>?`, payload, now, s.tenant, id, leaseToken, now)
+	if err != nil && s.confirmResult(ctx, id, `status='downloading' AND request_sent=TRUE
+ AND BINARY lease_token=? AND lease_until>? AND resolution_json=?`, leaseToken, s.now().UTC(), payload) {
+		return nil
+	}
 	return checkedImportUpdate("save_resolution", result, err)
 }
 
@@ -299,7 +380,22 @@ func (s *SQLStore) Finish(ctx context.Context, id, leaseToken, status, contentID
 	}
 	now := s.now().UTC()
 	result, err := s.db.ExecContext(ctx, `UPDATE content_import_jobs SET status=?,content_id=?,error_code=?,resolution_json=CASE WHEN ?='ready' THEN NULL ELSE resolution_json END,lease_token=NULL,lease_until=NULL,updated_at=? WHERE tenant_id=? AND import_id=? AND status IN ('resolving','downloading') AND lease_token=? AND lease_until>?`, status, contentID, errorCode, status, now, s.tenant, id, leaseToken, now)
+	if err != nil && s.confirmResult(ctx, id, `status=? AND BINARY content_id=? AND BINARY error_code=?
+ AND lease_token IS NULL AND lease_until IS NULL`, status, contentID, errorCode) {
+		return nil
+	}
 	return checkedImportUpdate("finish", result, err)
+}
+
+// Read back only after a storage error, never after a lease conflict. The
+// caller supplies a fixed predicate for the exact result it attempted to save.
+func (s *SQLStore) confirmResult(ctx context.Context, id, predicate string, args ...any) bool {
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerFinishTimeout)
+	defer cancel()
+	var ok bool
+	err := s.db.QueryRowContext(check, `SELECT EXISTS(SELECT 1 FROM content_import_jobs
+ WHERE tenant_id=? AND import_id=? AND `+predicate+`)`, append([]any{s.tenant, id}, args...)...).Scan(&ok)
+	return err == nil && ok
 }
 
 // Retry is intentionally actor-scoped. Uncertain paid requests require manual
@@ -347,6 +443,15 @@ func (s *SQLStore) Retry(ctx context.Context, actor int64, id string) (Job, erro
 		return Job{}, err
 	}
 	if err := tx.Commit(); err != nil {
+		// Never perform a second retry transition after losing its acknowledgement.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerFinishTimeout)
+		defer cancel()
+		stored, checkErr := queryJob(check, s.db, metadataJobSelect+` WHERE tenant_id=? AND actor_id=? AND import_id=?
+   AND history_hidden_at IS NULL AND status=? AND request_sent=? AND content_id='' AND error_code=''
+   AND lease_token IS NULL AND lease_until IS NULL`, s.tenant, actor, id, nextStatus, requestSent)
+		if checkErr == nil && stored.semanticsHash == row.semanticsHash && (stored.Document != nil) == (nextStatus == Downloading) {
+			return publicJob(stored.Job), nil
+		}
 		return Job{}, importStoreError("retry_commit", err)
 	}
 	row.Status, row.RequestSent, row.ContentID, row.ErrorCode, row.LeaseToken, row.LeaseUntil, row.UpdatedAt = nextStatus, requestSent, "", "", "", time.Time{}, now
@@ -387,22 +492,33 @@ func queryJob(ctx context.Context, queryer rowQueryer, query string, args ...any
 }
 
 func scanJob(scanner rowScanner) (jobRow, error) {
+	row, payload, err := scanStoredJob(scanner)
+	if err != nil {
+		return jobRow{}, err
+	}
+	// A quarantined snapshot can itself be corrupt. The public metadata and
+	// idempotency paths never interpret it or offer recovery. ReviewJob performs
+	// full decoding and validation independently before any decision.
+	switch row.Status {
+	case Review, Reconciled, Removed:
+		row.ContentID = ""
+		return row, nil
+	}
+	if err := row.decodeSnapshot(payload); err != nil {
+		return jobRow{}, err
+	}
+	return row, nil
+}
+
+// Check a prior receipt before decoding possibly damaged historical media.
+func scanStoredJob(scanner rowScanner) (jobRow, []byte, error) {
 	var row jobRow
 	var payload []byte
 	var leaseToken sql.NullString
 	var leaseUntil sql.NullTime
 	err := scanner.Scan(&row.Tenant, &row.ID, &row.Actor, &row.Owner, &row.Key, &row.semanticsHash, &row.URL, &row.Platform, &row.Rights, &row.TargetMPAppID, &row.Status, &row.ContentID, &row.ErrorCode, &row.RequestSent, &payload, &leaseToken, &leaseUntil, &row.CreatedAt, &row.UpdatedAt, &row.historyHidden)
 	if err != nil {
-		return jobRow{}, err
-	}
-	if len(payload) > maxResolutionBytes {
-		return jobRow{}, errors.New("resolution snapshot too large")
-	}
-	if len(payload) != 0 {
-		row.Document = &Document{}
-		if err := json.Unmarshal(payload, row.Document); err != nil {
-			return jobRow{}, errors.New("invalid resolution snapshot")
-		}
+		return jobRow{}, nil, err
 	}
 	if leaseToken.Valid {
 		row.LeaseToken = leaseToken.String
@@ -410,7 +526,20 @@ func scanJob(scanner rowScanner) (jobRow, error) {
 	if leaseUntil.Valid {
 		row.LeaseUntil = leaseUntil.Time
 	}
-	return row, nil
+	return row, payload, nil
+}
+
+func (row *jobRow) decodeSnapshot(payload []byte) error {
+	if len(payload) > maxResolutionBytes {
+		return errors.New("resolution snapshot too large")
+	}
+	if len(payload) != 0 {
+		row.Document = &Document{}
+		if err := json.Unmarshal(payload, row.Document); err != nil {
+			return errors.New("invalid resolution snapshot")
+		}
+	}
+	return nil
 }
 
 func (s *SQLStore) validateRequest(request Request) (Request, string, error) {
@@ -488,6 +617,9 @@ func canRetryJob(job Job) bool {
 
 func publicJob(job Job) Job {
 	job.CanRetry = canRetryJob(job)
+	if job.Status == Review || job.Status == Reconciled || job.Status == Removed {
+		job.ContentID = ""
+	}
 	if job.Platform == Xiaohongshu && (job.Status == Failed || job.Status == Blocked) {
 		if job.Document != nil && len(job.Document.Source.Media) > 0 {
 			switch job.Document.Source.Media[0].Kind {

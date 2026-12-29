@@ -14,7 +14,7 @@ import (
 const publicDesignerQualitySchema = `
 CREATE TABLE users (id INTEGER PRIMARY KEY, user_type TEXT, username TEXT);
 CREATE TABLE user_profiles (user_id INTEGER, designer_visible INTEGER DEFAULT 1, identity_type TEXT DEFAULT '', service_title TEXT DEFAULT '', designer_bio TEXT DEFAULT '', specialty_styles TEXT DEFAULT '', nickname TEXT DEFAULT '', avatar TEXT DEFAULT '');
-CREATE TABLE certification_applications (user_id INTEGER, type TEXT, identity_type TEXT, status TEXT);
+CREATE TABLE certification_applications (user_id INTEGER, type TEXT, identity_type TEXT, status TEXT, aliyun_passed INTEGER NOT NULL DEFAULT 0, refund_review INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE templates (creator_user_id INTEGER, status TEXT, main_tab TEXT, category TEXT DEFAULT '', sub_tab TEXT DEFAULT '', like_count INTEGER DEFAULT 0, created_at TEXT);
 INSERT INTO users VALUES (1,'miniprogram','wx_opaque_1'),(2,'miniprogram','wx_opaque_2'),(3,'miniprogram','wx_opaque_3'),(4,'miniprogram','wx_opaque_4'),(5,'miniprogram','wx_opaque_5'),(6,'miniprogram','wx_opaque_6'),(7,'miniprogram','wx_opaque_7'),(8,'miniprogram','wx_opaque_8'),(9,'miniprogram','wx_opaque_9'),(10,'management','后台'),(11,'miniprogram','wx_opaque_11'),(12,'miniprogram','wx_opaque_12'),(13,'miniprogram','wx_opaque_13'),(14,'miniprogram','wx_opaque_14'),(15,'miniprogram','陈设计'),(16,'miniprogram','wx_opaque_16');
 INSERT INTO user_profiles (user_id,identity_type,nickname,avatar,designer_bio) VALUES
@@ -35,7 +35,7 @@ INSERT INTO user_profiles (user_id,identity_type,nickname,avatar,designer_bio) V
  (16,'设计师','完整未发布','https://cdn.example/avatar16.jpg','庭院设计与实施');
 UPDATE user_profiles SET designer_visible=0 WHERE user_id=9;
 UPDATE user_profiles SET service_title='待完善',specialty_styles='专业领域：待完善' WHERE user_id=6;
-INSERT INTO certification_applications VALUES (2,'designer','设计师','approved'),(16,'designer','设计师','approved');
+INSERT INTO certification_applications VALUES (2,'designer','设计师','approved',1,0),(16,'designer','设计师','approved',1,0);
 INSERT INTO templates (creator_user_id,status,main_tab,like_count,created_at) VALUES
  (7,'published','template',2,'2026-10-01'),(8,'published','template',100,'2026-10-01'),(9,'published','template',100,'2026-10-01'),
  (10,'published','template',100,'2026-10-01'),(14,'draft','template',9999,'2026-11-10'),(15,'published','template',1,'2026-10-01');
@@ -73,9 +73,9 @@ func TestPublicDesignerComprehensiveSortFollowsSelectedBusinessOrder(t *testing.
 	const schema = `
 CREATE TABLE users(id INTEGER PRIMARY KEY);
 CREATE TABLE templates(creator_user_id INTEGER,status TEXT,like_count INTEGER,created_at TEXT);
-CREATE TABLE certification_applications(user_id INTEGER,status TEXT);
+CREATE TABLE certification_applications(user_id INTEGER,status TEXT,aliyun_passed INTEGER NOT NULL DEFAULT 0,refund_review INTEGER NOT NULL DEFAULT 0);
 INSERT INTO users VALUES(1),(2),(3),(4),(5),(6),(7),(8);
-INSERT INTO certification_applications VALUES(1,'approved'),(3,'approved'),(4,'approved'),(6,'approved'),(7,'pending_review'),(8,'approved');
+INSERT INTO certification_applications(user_id,status,aliyun_passed) VALUES(1,'approved',1),(3,'approved',1),(4,'approved',1),(6,'approved',1),(7,'pending_review',1),(8,'approved',1);
 INSERT INTO templates VALUES(2,'published',999,'2026-11-01'),(3,'published',5,'2026-11-01'),(4,'published',9,'2026-10-01'),(5,'published',999,'2026-11-02'),(6,'published',5,'2026-11-03'),(7,'published',0,'2026-01-01'),(1,'draft',99999,'2026-11-10'),(8,'published',5,'2026-11-03');
 `
 	for _, sort := range []string{"comprehensive", "invalid; DROP TABLE users"} {

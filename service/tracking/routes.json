@@ -17,6 +17,12 @@
     "Public": false,
     "Audience": "neutral"
   },
+  "pages/agentdetail/page-book": {
+    "Title": "甲第AI助手逐页方案册",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
   "pages/agenthistory/agenthistory": {
     "Title": "甲地AI助手历史记录",
     "Type": "excluded",

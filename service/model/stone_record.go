@@ -23,6 +23,15 @@ type StoneRecordModel struct {
 	DB *sql.DB
 }
 
+// StoneRecordPage is the bounded result used by the wallet detail screen.
+// HasMore is derived from one extra row so the first page does not need a
+// second COUNT(*) scan. Callers that need an exact total should keep using
+// List, whose total remains unchanged.
+type StoneRecordPage struct {
+	Records []*StoneRecord
+	HasMore bool
+}
+
 // NewStoneRecordModel 创建模型
 func NewStoneRecordModel(db *sql.DB) *StoneRecordModel {
 	return &StoneRecordModel{DB: db}
@@ -114,7 +123,7 @@ func (m *StoneRecordModel) List(userID int64, typ string, limit, offset int) ([]
 	args = append(args, limit, offset)
 	query := `SELECT id, user_id, type, amount, scene_desc, remark, created_at
 	          FROM stone_records WHERE ` + where + `
-	          ORDER BY created_at DESC LIMIT ? OFFSET ?`
+	          ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
 	rows, err := m.DB.Query(query, args...)
 	if err != nil {
 		return nil, 0, err
@@ -131,6 +140,52 @@ func (m *StoneRecordModel) List(userID int64, typ string, limit, offset int) ([]
 		list = append(list, r)
 	}
 	return list, total, nil
+}
+
+// ListPage returns one page plus an exact has-more flag without counting all
+// matching rows. It is intentionally opt-in because older callers expose the
+// exact total returned by List. The extra row is discarded before returning,
+// so the visible records and their ordering stay identical to List.
+func (m *StoneRecordModel) ListPage(userID int64, typ string, limit, offset int) (StoneRecordPage, error) {
+	if limit < 1 {
+		return StoneRecordPage{Records: make([]*StoneRecord, 0)}, nil
+	}
+	where := "user_id = ?"
+	args := []interface{}{userID}
+	if typ != "" && typ != "all" {
+		where += " AND type = ?"
+		args = append(args, typ)
+	}
+
+	// This projection is the complete payload needed by the wallet detail
+	// endpoint. Avoid loading user_id and keep one bounded result set.
+	query := `SELECT id, type, amount, scene_desc, remark, created_at
+	          FROM stone_records WHERE ` + where + `
+	          ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
+	args = append(args, limit+1, offset)
+	rows, err := m.DB.Query(query, args...)
+	if err != nil {
+		return StoneRecordPage{}, err
+	}
+	defer rows.Close()
+
+	list := make([]*StoneRecord, 0, limit)
+	hasMore := false
+	for rows.Next() {
+		if len(list) == limit {
+			hasMore = true
+			break
+		}
+		r := &StoneRecord{}
+		if err := rows.Scan(&r.ID, &r.Type, &r.Amount, &r.SceneDesc, &r.Remark, &r.CreatedAt); err != nil {
+			return StoneRecordPage{}, err
+		}
+		list = append(list, r)
+	}
+	if err := rows.Err(); err != nil {
+		return StoneRecordPage{}, err
+	}
+	return StoneRecordPage{Records: list, HasMore: hasMore}, nil
 }
 
 // Summary 统计：近30天消耗、近30天获得、累计签到获得

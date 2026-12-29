@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"service/agent"
+	"service/config"
 	"service/model"
 )
 
@@ -319,32 +320,30 @@ func TestLegacyImageBalanceFailureClearsPendingSubmission(t *testing.T) {
 	assertAgentHTTPResponse(t, rec, http.StatusPaymentRequired)
 }
 
-// Same signed request body on 8.0.125 and 8.0.129. Only the former's
-// published WeChat runtime may use the original direct-draw contract.
-func TestAgentRunRelease125Selection(t *testing.T) {
+// A signed create cannot opt out of price confirmation by changing its client headers.
+func TestAgentRunAllClientsRequireImageConfirmation(t *testing.T) {
 	fixture := newAgentAuthFixture(t, "on")
 	svc := &agentRunAPIFixture{}
-	registerAgentRunRoutesForApp(fixture.agent, svc, "wx94fdc48861913ede")
+	registerAgentRunRoutes(fixture.agent, svc)
 	const ref = "https://servicewechat.com/wx94fdc48861913ede/21/page-frame.html"
 	const wx = "Mozilla/5.0 MicroMessenger/8.0.64"
 	for _, tc := range []struct {
 		name, ref, ua, query string
-		direct               bool
 	}{
-		{"release125", ref, wx, "", true},
-		{"trial", strings.Replace(ref, "/21/", "/0/", 1), wx, "", false},
-		{"older", strings.Replace(ref, "/21/", "/20/", 1), wx, "", false},
-		{"future", strings.Replace(ref, "/21/", "/22/", 1), wx, "", false},
-		{"devtools", strings.Replace(ref, "/21/", "/devtools/", 1), wx, "", false},
-		{"displayVersion", strings.Replace(ref, "/21/", "/8.0.125/", 1), wx, "", false},
-		{"otherApp", strings.Replace(ref, "wx94", "wx95", 1), wx, "", false},
-		{"otherOrigin", strings.Replace(ref, ".com/", ".com.example/", 1), wx, "", false},
-		{"partialMatch", ref + "?x=1", wx, "", false},
-		{"noRef", "", wx, "", false},
-		{"browser", ref, "Mozilla/5.0", "", false},
-		{"signedNewVersion", ref, wx, "?view_version=2", false},
-		{"duplicate", ref, wx, "", false},
-		{"project", ref, wx, "", false},
+		{"release125", ref, wx, ""},
+		{"trial", strings.Replace(ref, "/21/", "/0/", 1), wx, ""},
+		{"older", strings.Replace(ref, "/21/", "/20/", 1), wx, ""},
+		{"future", strings.Replace(ref, "/21/", "/22/", 1), wx, ""},
+		{"devtools", strings.Replace(ref, "/21/", "/devtools/", 1), wx, ""},
+		{"displayVersion", strings.Replace(ref, "/21/", "/8.0.125/", 1), wx, ""},
+		{"otherApp", strings.Replace(ref, "wx94", "wx95", 1), wx, ""},
+		{"otherOrigin", strings.Replace(ref, ".com/", ".com.example/", 1), wx, ""},
+		{"partialMatch", ref + "?x=1", wx, ""},
+		{"noRef", "", wx, ""},
+		{"browser", ref, "Mozilla/5.0", ""},
+		{"signedNewVersion", ref, wx, "?view_version=2"},
+		{"duplicate", ref, wx, ""},
+		{"project", ref, wx, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := agentRunValidJSON()
@@ -366,7 +365,7 @@ func TestAgentRunRelease125Selection(t *testing.T) {
 			before := len(svc.calls)
 			fixture.router.ServeHTTP(rec, req)
 			assertAgentHTTPResponse(t, rec, 200)
-			if len(svc.calls) != before+1 || (svc.calls[before].input.DirectImageRelease == "wx94fdc48861913ede/21") != tc.direct {
+			if len(svc.calls) != before+1 || svc.calls[before].input.DirectImageRelease != "" {
 				t.Error("wrong image confirmation policy")
 			}
 		})
@@ -390,6 +389,45 @@ func TestAgentRunRelease125Selection(t *testing.T) {
 		assertAgentHTTPResponse(t, rec, expected)
 		if len(svc.calls) != before {
 			t.Fatal("untrusted release reached create")
+		}
+	}
+}
+
+// The exact production app and legacy runtime still reach the text confirmation
+// path. Headers cannot authorize a new paid draw, even on a signed request.
+func TestAgentRunRelease125Selection(t *testing.T) {
+	fixture := newAgentAuthFixture(t, "on")
+	cfg := config.Get()
+	old := cfg.Wechat.AppID
+	cfg.Wechat.AppID = "wx94fdc48861913ede"
+	t.Cleanup(func() { cfg.Wechat.AppID = old })
+	svc := &agentRunAPIFixture{}
+	registerAgentRunRoutes(fixture.agent, svc)
+	for _, confirm := range []bool{false, true} {
+		body := agentRunValidJSON()
+		if confirm {
+			var fields map[string]any
+			if err := json.Unmarshal([]byte(body), &fields); err != nil {
+				t.Fatal(err)
+			}
+			fields["prompt"] = "【绘图确认单】最多 1 张\n绘图确认编号：" + agentRunTestTask + "/bbbb"
+			raw, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = string(raw)
+		}
+		req := httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Referer", "https://servicewechat.com/wx94fdc48861913ede/21/page-frame.html")
+		req.Header.Set("User-Agent", "Mozilla/5.0 MicroMessenger/8.0.64")
+		fixture.sign(t, req, []byte(body))
+		out := httptest.NewRecorder()
+		n := len(svc.calls)
+		fixture.router.ServeHTTP(out, req)
+		assertAgentHTTPResponse(t, out, http.StatusOK)
+		if len(svc.calls) != n+1 || svc.calls[n].input.DirectImageRelease != "" || agent.IsLegacyImageConfirmation(svc.calls[n].input.Prompt) != confirm {
+			t.Fatalf("legacy request changed confirmation policy, confirmation=%v", confirm)
 		}
 	}
 }

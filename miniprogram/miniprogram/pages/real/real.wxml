@@ -2,20 +2,20 @@
 <!--pages/real/real.wxml 资质认证：个人认证 / 企业认证 与身份认证一致深色风格 -->
 <view class="page">
   <!-- 统一导航栏 -->
-  <navigation-bar title="资质认证" subtitle="个人认证 2 元 · 企业认证 5 元，提交时支付" background="#e6daca" />
+  <navigation-bar title="资质认证" subtitle="提交核验后确认认证费用" background="#e6daca" />
 
   <!-- 状态条：有工单时展示工单号与阶段 -->
-  <view class="status-bar" wx:if="{{applicationId > 0}}">
-    <view class="status-row">
+  <view class="status-bar" wx:if="{{applicationId > 0 || paymentBlocked}}">
+    <view class="status-row" wx:if="{{applicationId > 0}}">
       <text class="status-label">工单号</text>
       <text class="status-value">{{applicationId}}</text>
     </view>
     <view class="status-row" wx:if="{{pendingOrderNo}}">
-      <text class="status-label">待支付订单号</text>
+      <text class="status-label">认证订单号</text>
       <text class="status-value">{{pendingOrderNo}}</text>
     </view>
     <view class="status-row" wx:if="{{pendingAmountText}}">
-      <text class="status-label">待支付金额</text>
+      <text class="status-label">认证费用</text>
       <text class="status-value">￥{{pendingAmountText}}</text>
     </view>
     <view class="status-row" wx:if="{{stageSystem}}">
@@ -30,6 +30,14 @@
       <text class="status-label">当前状态</text>
       <text class="status-value highlight">{{stage}}</text>
     </view>
+    <view class="continue-pay-box" wx:if="{{statusReady && canReverify}}">
+      <text class="continue-pay-desc">可使用原申请留存的材料重新核验，无需支付认证费。</text>
+      <button class="continue-pay-btn" disabled="{{loading}}" bindtap="reverify">{{loading ? '核验中...' : '重新核验'}}</button>
+    </view>
+    <view class="continue-pay-box" wx:if="{{reviewNotice || pendingOrderStatus === 'payment_review' || status === 'verification_required' || status === 'payment_review'}}">
+      <text class="continue-pay-desc" wx:if="{{reviewNotice}}">{{reviewNotice}}</text>
+      <button class="continue-pay-btn" open-type="contact">联系客服</button>
+    </view>
     <view class="continue-pay-box" wx:if="{{status === 'pending_payment' && canContinuePay}}">
       <text class="continue-pay-title">你有一笔未完成的认证支付</text>
       <text class="continue-pay-desc">继续支付后，认证将进入管理员审核。</text>
@@ -39,6 +47,7 @@
     </view>
   </view>
 
+  <block wx:if="{{!paymentBlocked && status !== 'pending_payment'}}">
   <!-- Tab：个人认证 / 企业认证 -->
   <view class="tabs">
     <view class="tab-item {{tab === 'designer' ? 'active' : ''}}" data-tab="designer" bindtap="switchTab">个人认证</view>
@@ -104,9 +113,11 @@
     </view>
   </view>
 
-  <view class="submit-wrap">
-    <button class="submit-btn" disabled="{{loading}}" bindtap="submit">
-      {{loading ? '处理中...' : (status === 'pending_payment' && canContinuePay ? '继续支付认证费' : (tab === 'designer' ? '提交并支付 2 元' : '提交并支付 5 元'))}}
+  </block>
+  <view class="submit-wrap" wx:if="{{!canContinuePay}}">
+    <button class="submit-btn" disabled="{{loading}}" wx:if="{{paymentBlocked || !statusReady || status === 'pending_payment'}}" bindtap="loadStatus">刷新认证状态</button>
+    <button wx:else class="submit-btn" disabled="{{loading}}" bindtap="submit">
+      {{loading ? '处理中...' : '提交核验并确认费用'}}
     </button>
   </view>
 </view>

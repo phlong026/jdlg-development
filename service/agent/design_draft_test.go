@@ -249,8 +249,11 @@ func TestDraftKeepsRoomRenderAndNotesMissingFloorPlan(t *testing.T) {
 	tool := NewBuildDocumentTool(renderer)
 	tool.AssetRoot, tool.InternalAssets = t.TempDir(), newInternalAssetsFake()
 	tool.Images = &proposalImageReaderFake{data: map[string][]byte{roomID: thumbnailTestImage(t, 64, 48, "png")}}
-	tool.Publish = func(context.Context, ToolInvocation, []byte, string) (*model.AgentDocument, error) {
-		return &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("9", 32), VersionNo: 1}, nil
+	tool.Publish = func(_ context.Context, _ ToolInvocation, _ []byte, title string) (*model.AgentDocument, error) {
+		if !strings.HasSuffix(title, "（草稿）") {
+			t.Fatal("draft marker lost before publishing")
+		}
+		return &model.AgentDocument{Title: title, DocumentNo: "doc_" + strings.Repeat("9", 32), VersionNo: 1}, nil
 	}
 	in := buildDocInv(t, json.RawMessage(`{"title":"草稿","subtitle":null,"date":null}`), &taskStateFake{state: state})
 	in.DraftGoalVersion = goal.Version

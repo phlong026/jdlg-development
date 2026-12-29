@@ -26,6 +26,7 @@ type User struct {
 // UserModel 用户数据访问层
 type UserModel struct {
 	DB *sql.DB
+	squareStatements
 }
 
 type ManagementUserListFilters struct {
@@ -238,14 +239,53 @@ func (m *UserModel) GetByID(id int64) (*User, error) {
 	return GetUserByID(context.Background(), m.DB, id)
 }
 
+// TemplateCreatorNames returns only eligible display-name fallbacks. A NULL
+// password cannot scan into GetByID's string field. Keep those legacy accounts
+// anonymous without fetching credentials or identifiers from external systems.
+func (m *UserModel) TemplateCreatorNames(ctx context.Context, ids []int64) (map[int64]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := m.DB.QueryContext(ctx, `SELECT id,username FROM users WHERE password IS NOT NULL AND id IN (`+sqlPlaceholders(len(ids))+`)`, int64SQLArgs(ids)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := make(map[int64]string, len(ids))
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = strings.TrimSpace(name)
+	}
+	return names, rows.Err()
+}
+
+const userByIDQuery = `SELECT id, username, password, COALESCE(openid, ''), COALESCE(unionid, ''), user_type, COALESCE(can_withdraw,0), created_at, updated_at
+	          FROM users WHERE id = ?`
+
+// HomepageUser uses the public route's long-lived model. Other callers can
+// own short-lived models or an active transaction and must keep their reader.
+func (m *UserModel) HomepageUser(ctx context.Context, id int64) (*User, error) {
+	row, err := m.homepageRow(ctx, m.DB, userByIDQuery, id)
+	if err != nil {
+		return nil, err
+	}
+	return scanUserByID(row)
+}
+
 // GetUserByID preserves the model's read and normalization semantics while
 // allowing callers to reuse an existing transaction without another pool borrow.
 func GetUserByID(ctx context.Context, q SQLRowQueryer, id int64) (*User, error) {
+	return scanUserByID(q.QueryRowContext(ctx, userByIDQuery, id))
+}
+
+func scanUserByID(row *sql.Row) (*User, error) {
 	user := &User{}
-	query := `SELECT id, username, password, COALESCE(openid, ''), COALESCE(unionid, ''), user_type, COALESCE(can_withdraw,0), created_at, updated_at 
-	          FROM users WHERE id = ?`
 	var canWithdraw int
-	err := q.QueryRowContext(ctx, query, id).Scan(
+	err := row.Scan(
 		&user.ID, &user.Username, &user.Password, &user.OpenID, &user.UnionID,
 		&user.UserType, &canWithdraw, &user.CreatedAt, &user.UpdatedAt,
 	)
@@ -515,16 +555,6 @@ func (m *UserModel) GetUserBanStatus(userID int64) (banned bool, reason string, 
 	return status != "active", reason, nil
 }
 
-// UpdateCanWithdraw 更新用户是否可提现（认证通过后由管理后台调用）
-func (m *UserModel) UpdateCanWithdraw(userID int64, canWithdraw bool) error {
-	v := 0
-	if canWithdraw {
-		v = 1
-	}
-	_, err := m.DB.Exec("UPDATE users SET can_withdraw = ?, updated_at = NOW() WHERE id = ? AND COALESCE(can_withdraw, 0) <> ?", v, userID, v)
-	return err
-}
-
 // InitCanWithdrawColumn 为已有 users 表添加 can_withdraw 列（兼容老库）
 func (m *UserModel) InitCanWithdrawColumn() error {
 	var exists int
@@ -577,13 +607,19 @@ func (m *UserModel) InitMergeColumns() error {
 	return nil
 }
 
+const mergedUserQuery = `SELECT user_type, COALESCE(merge_status, 'normal'), merged_to_user_id FROM users WHERE id = ?`
+
 func (m *UserModel) ResolveMergedUserID(userID int64) (int64, error) {
+	return resolveMergedUserID(userID, func(id int64) *sql.Row { return m.DB.QueryRow(mergedUserQuery, id) })
+}
+
+func resolveMergedUserID(userID int64, load func(int64) *sql.Row) (int64, error) {
 	currentUserID := userID
 	for i := 0; i < 5; i++ {
 		var userType string
 		var mergeStatus string
 		var mergedToUserID sql.NullInt64
-		err := m.DB.QueryRow(`SELECT user_type, COALESCE(merge_status, 'normal'), merged_to_user_id FROM users WHERE id = ?`, currentUserID).Scan(&userType, &mergeStatus, &mergedToUserID)
+		err := load(currentUserID).Scan(&userType, &mergeStatus, &mergedToUserID)
 		if err != nil {
 			return 0, err
 		}

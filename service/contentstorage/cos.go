@@ -153,6 +153,10 @@ func (s *COSStore) ObjectKey(tenant, assetID string) (string, error) {
 }
 
 func (s *COSStore) Put(ctx context.Context, tenant, assetID string, data []byte, contentType string) error {
+	return s.putVerified(ctx, tenant, assetID, data, contentType, true)
+}
+
+func (s *COSStore) putVerified(ctx context.Context, tenant, assetID string, data []byte, contentType string, cleanFailedWrite bool) error {
 	key, err := s.ObjectKey(tenant, assetID)
 	if err != nil {
 		return err
@@ -177,25 +181,33 @@ func (s *COSStore) Put(ctx context.Context, tenant, assetID string, data []byte,
 		return err
 	}
 
+	afterWriteFailure := func(err error) error {
+		if !cleanFailedWrite {
+			// This key is reserved in MySQL and another process might already
+			// have verified it. Do not delete from an uncertain writer result.
+			return err
+		}
+		return s.cleanupCreatedObject(ctx, key, err)
+	}
 	status, putErr := s.putPrivate(ctx, key, data, contentType, want.SHA256)
 	if putErr != nil {
 		if status == http.StatusPreconditionFailed || status == http.StatusConflict {
 			return s.resolveWriteRace(ctx, key, want)
 		}
 		if status >= 200 && status < 300 {
-			return s.cleanupCreatedObject(ctx, key, putErr)
+			return afterWriteFailure(putErr)
 		}
 		return putErr
 	}
 	actual, err := s.headKey(ctx, key)
 	if err != nil {
-		return s.cleanupCreatedObject(ctx, key, err)
+		return afterWriteFailure(err)
 	}
 	if actual != want {
-		return s.cleanupCreatedObject(ctx, key, ErrIntegrity)
+		return afterWriteFailure(ErrIntegrity)
 	}
 	if err := s.provePrivate(ctx, key); err != nil {
-		return s.cleanupCreatedObject(ctx, key, err)
+		return afterWriteFailure(err)
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -140,19 +141,23 @@ type TransferSceneReportInfo struct {
 
 // TransferBillRequest 发起转账请求 body
 type TransferBillRequest struct {
-	Appid                    string                   `json:"appid"`
-	OutBillNo                string                   `json:"out_bill_no"`
-	TransferSceneId          string                   `json:"transfer_scene_id"`
-	Openid                   string                   `json:"openid"`
-	TransferAmount           int64                    `json:"transfer_amount"`
-	TransferRemark           string                   `json:"transfer_remark"`
-	NotifyUrl                string                   `json:"notify_url,omitempty"`
-	UserRecvPerception       string                   `json:"user_recv_perception,omitempty"`
+	Appid                    string                    `json:"appid"`
+	OutBillNo                string                    `json:"out_bill_no"`
+	TransferSceneId          string                    `json:"transfer_scene_id"`
+	Openid                   string                    `json:"openid"`
+	TransferAmount           int64                     `json:"transfer_amount"`
+	TransferRemark           string                    `json:"transfer_remark"`
+	NotifyUrl                string                    `json:"notify_url,omitempty"`
+	UserRecvPerception       string                    `json:"user_recv_perception,omitempty"`
 	TransferSceneReportInfos []TransferSceneReportInfo `json:"transfer_scene_report_infos"`
 }
 
 // TransferBillResponse 发起转账响应（仅列出需用字段）
 type TransferBillResponse struct {
+	MerchantID     string  `json:"mch_id"`
+	AppID          string  `json:"appid"`
+	OpenID         string  `json:"openid"`
+	AmountFen      int64   `json:"transfer_amount"`
 	OutBillNo      string  `json:"out_bill_no"`
 	TransferBillNo string  `json:"transfer_bill_no"`
 	CreateTime     string  `json:"create_time"`
@@ -184,24 +189,38 @@ func CreateTransferBill(ctx context.Context, appID, outBillNo, transferSceneId, 
 			{InfoType: strPtr("奖励说明"), InfoContent: strPtr("设计师/企业认证用户提现")},
 		}
 	}
-	result, err := c.Post(ctx, transferBillURL, req)
+	return transferResult(c.Post(ctx, transferBillURL, req))
+}
+
+// QueryTransferBill uses the SDK's authenticated client, including response
+// signature verification, and only queries the original merchant bill.
+func QueryTransferBill(ctx context.Context, number string) (*TransferBillResponse, error) {
+	c := Client()
+	if c == nil || number == "" {
+		return nil, fmt.Errorf("wechat pay client or bill number unavailable")
+	}
+	return transferResult(c.Get(ctx, transferBillURL+"/out-bill-no/"+url.PathEscape(number)))
+}
+
+func transferResult(result *core.APIResult, err error) (*TransferBillResponse, error) {
+	if result != nil && result.Response != nil && result.Response.Body != nil {
+		defer result.Response.Body.Close()
+	}
 	if err != nil {
 		return nil, err
 	}
-	if result.Response == nil || result.Response.Body == nil {
-		return nil, fmt.Errorf("empty response body")
+	if result == nil || result.Response == nil || result.Response.Body == nil {
+		return nil, fmt.Errorf("empty transfer response")
 	}
-	body, _ := io.ReadAll(result.Response.Body)
-	_ = result.Response.Body.Close()
+	body, err := io.ReadAll(result.Response.Body)
+	if err != nil {
+		return nil, err
+	}
 	var resp TransferBillResponse
-	if err := jsonUnmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("parse transfer response: %w", err)
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("invalid transfer response")
 	}
 	return &resp, nil
 }
 
 func strPtr(s string) *string { return &s }
-
-func jsonUnmarshal(b []byte, v interface{}) error {
-	return json.Unmarshal(b, v)
-}

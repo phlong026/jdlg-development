@@ -121,7 +121,7 @@ func TestAdminRefundHTTPUsesOriginalCashAndSettlesOnlyMatchingReceipt(t *testing
 		sent = append(sent, r)
 		return &virtualpay.RefundOrderResponse{RefundOrderID: r.RefundOrderID, RefundWxOrderID: "wx-refund", PayOrderID: r.OrderID, PayWxOrderID: "wx-payment"}, nil
 	}
-	if code, resp := adminRefundCall(t, deps, order.ID, http.MethodGet, "refund-preview", ""); code != 200 || resp["data"].(map[string]any)["amount_fen"] != float64(1350) {
+	if code, resp := adminRefundCall(t, deps, order.ID, http.MethodGet, "refund-preview", ""); code != 200 || resp["data"].(map[string]any)["amount_fen"] != float64(1350) || resp["data"].(map[string]any)["order_amount_fen"] != float64(1500) || resp["data"].(map[string]any)["coupon_fee_fen"] != float64(150) || resp["data"].(map[string]any)["xpay_env"] != float64(1) {
 		t.Fatalf("preview %d %v", code, resp)
 	}
 	for i := 0; i < 2; i++ {
@@ -397,5 +397,103 @@ func TestAdminRefundOfficialCashQuoteWithoutPayerEcho(t *testing.T) {
 	data := callRefundData(t, deps, o.ID, http.MethodGet, "refund-preview", "")
 	if data["amount_fen"] != float64(1350) {
 		t.Fatalf("quoted %v", data)
+	}
+}
+
+// A released hold has already been returned to the wallet. A later, different
+// refund on the same payment must never reuse that debit or disappear as a
+// duplicate of the old failure.
+func TestAdminRefundReleasedThenExternalSuccessRequiresDurableReview(t *testing.T) {
+	deps, order, _ := adminRefundFixture(t)
+	db := deps.UserOrderModel.DB
+	deps.SupportTicketModel = model.NewSupportTicketModel(db)
+	if err := deps.SupportTicketModel.InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	deps.SubmitVirtualPayRefund = func(_ context.Context, _ string, r virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+		calls++
+		return &virtualpay.RefundOrderResponse{RefundOrderID: r.RefundOrderID, RefundWxOrderID: "failed-vendor", PayOrderID: r.OrderID, PayWxOrderID: "wx-payment"}, nil
+	}
+	start := callRefundData(t, deps, order.ID, http.MethodPost, "refund", `{"expected_refund_fee_fen":1350}`)
+	failedID := start["out_refund_no"].(string)
+	keys := enabledOfficialConfig(t)
+	cfg := &config.Config{Wechat: config.WechatConfig{AppID: keys.AppID}, VirtualPay: config.VirtualPayConfig{Enabled: true, AdminRefundEnabled: true, MessageToken: keys.CallbackToken, MessageEncodingAESKey: keys.EncodingAESKey}}
+	router := gin.New()
+	RegisterWXMsgRoutes(router.Group("/api/v1"), cfg, deps)
+	push := func(merchantID, providerID string, ret int) (int, string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"Event": "xpay_refund_notify", "MchOrderId": order.OrderNo, "OpenId": order.OpenID, "MchRefundId": merchantID, "WxRefundId": providerID, "WxOrderId": "wx-payment", "RefundFee": 1350, "RetCode": ret, "Env": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		encrypted := encryptOfficialRouteEvent(t, keys, raw)
+		body, err := json.Marshal(map[string]string{"Encrypt": encrypted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := officialaccount.SignCallback(keys.CallbackToken, "1700000000", "refund", encrypted)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/wxmsg/push?timestamp=1700000000&nonce=refund&msg_signature="+sig, bytes.NewReader(body)))
+		return w.Code, string(raw)
+	}
+	status, failed := push(failedID, "failed-vendor", 5)
+	if status != http.StatusOK {
+		t.Fatalf("failed attempt status=%d", status)
+	}
+	requireRefundWallet(t, deps, order.UserID, 220)
+	if _, err := db.Exec("CREATE TRIGGER review_outage BEFORE INSERT ON support_tickets FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='review unavailable'"); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := push("other-merchant", "other-vendor", 0); status != http.StatusServiceUnavailable {
+		t.Errorf("acknowledged new success without durable review: %d", status)
+	}
+	if _, err := db.Exec("DROP TRIGGER review_outage"); err != nil {
+		t.Fatal(err)
+	}
+	var successful string
+	for i := 0; i < 2; i++ {
+		status, successful = push("other-merchant", "other-vendor", 0)
+		if status != http.StatusOK {
+			t.Fatalf("new success retry %d status=%d", i, status)
+		}
+	}
+	if status, _ := push("other-merchant", "conflicting-vendor", 0); status != http.StatusServiceUnavailable {
+		t.Fatalf("conflicting third success unexpectedly acknowledged: %d", status)
+	}
+	if status, _ := adminRefundCall(t, deps, order.ID, http.MethodGet, "refund-preview", ""); status != http.StatusBadRequest {
+		t.Fatalf("released order with pending review offered another quote: %d", status)
+	}
+	stale := []byte(fmt.Sprintf(`{"order_id":%q,"refund_order_id":"stale-preview","left_fee":1350,"refund_fee":1350}`, order.OrderNo))
+	if _, err := deps.UserOrderModel.ReserveVirtualPayRefund(t.Context(), order.ID, "stale-preview", stale, model.VirtualPayRefundReserveOptions{
+		ExpectedOrder: order, PreviousRefundID: failedID, ProviderOrderID: "wx-payment",
+	}); !errors.Is(err, model.ErrVirtualPayRefundConflict) {
+		t.Fatalf("stale quote bypassed pending review under lock: %v", err)
+	}
+	if status, _ := push(failedID, "failed-vendor", 5); status != http.StatusOK {
+		t.Errorf("old failure duplicate: %d", status)
+	}
+	var raw string
+	var pinned, processed bool
+	if err := db.QueryRow("SELECT raw_payload,pinned_success,processed FROM xpay_message_logs WHERE out_trade_no=? AND event='xpay_refund_notify'", order.OrderNo).Scan(&raw, &pinned, &processed); err != nil || raw != successful || !pinned || processed {
+		t.Fatalf("new success is missing from pending review: pinned=%t processed=%t err=%v", pinned, processed, err)
+	}
+	a, err := deps.UserOrderModel.GetVirtualPayRefundAttempt(t.Context(), order.ID)
+	if err != nil || a.Status != model.VirtualPayRefundStatusReleased || string(a.FailureReceipt) != failed {
+		t.Fatalf("original failure lost: %v", err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM support_tickets WHERE source_type='external_refund' AND source_id=? AND status='open' AND type='order' AND priority='high'
+            AND source_payload->>'$.refund_fee_fen'=1350 AND source_payload->>'$.previous_refund_id'=?
+            AND source_payload->>'$.mch_refund_id'='other-merchant' AND source_payload->>'$.wx_refund_id'='other-vendor'`, order.OrderNo, failedID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("missing unique review: %d %v", count, err)
+	}
+	if _, err := refundVirtualPayRechargeOrder(t.Context(), cfg, deps, order.ID, adminRefundInput{PreviousRefundID: failedID, ExpectedFee: refundNumber[int64](1350)}); err == nil {
+		t.Fatal("fresh intent accepted while a successful refund needs review")
+	}
+	requireRefundWallet(t, deps, order.UserID, 220)
+	current, err := deps.UserOrderModel.GetByID(order.ID)
+	if err != nil || current.Status != "success" || calls != 1 {
+		t.Fatalf("credited or charged twice: order=%v submissions=%d err=%v", current, calls, err)
 	}
 }

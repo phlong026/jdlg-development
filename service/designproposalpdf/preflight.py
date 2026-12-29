@@ -1,4 +1,5 @@
 """Check the measured layout, the saved PDF content streams and every rasterized page."""
+import os
 import subprocess
 import shutil
 from collections import defaultdict
@@ -203,6 +204,27 @@ def picture_signature(path):
         return image.convert("L").resize((8, 8), Image.Resampling.BOX)
 
 
+def raster_environment(binary):
+    """Use the relocated Poppler bundle's full Fontconfig for this child only."""
+    if any(key in os.environ for key in ("FONTCONFIG_FILE", "FONTCONFIG_PATH", "FONTCONFIG_SYSROOT")):
+        return None
+    # A packaged launcher and the nested native executable can both be selected
+    # as pdftoppm. The compiled-in build prefix no longer exists after relocation.
+    launcher = Path(binary).resolve()
+    if launcher.parent.parts[-2:] == ("bin", "override"):
+        root = launcher.parents[2] / "native/poppler/poppler"
+    elif launcher.parent.parts[-3:] == ("native", "poppler", "bin"):
+        root = launcher.parents[1] / "poppler"
+    elif launcher.parent.parts[-3:] == ("poppler", "poppler", "bin"):
+        root = launcher.parents[1]
+    else:
+        return None
+    config = root / "etc/fonts/fonts.conf"
+    if not config.is_file() or not (root / "bin/pdftoppm").is_file():
+        return None
+    return dict(os.environ, FONTCONFIG_FILE=str(config), FONTCONFIG_PATH=str(config.parent))
+
+
 def verify_pixels(path, book, pdftoppm=None):
     sheets = book.sheets
     signatures = {}
@@ -216,7 +238,8 @@ def verify_pixels(path, book, pdftoppm=None):
     for stale in prefix.parent.glob("sheet-*.pgm"):
         stale.unlink()
     subprocess.run([binary, "-scale-to", "720", "-gray", str(path), str(prefix)],
-                   check=True, timeout=50, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                   check=True, timeout=50, env=raster_environment(binary),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     files = sorted(prefix.parent.glob("sheet-*.pgm"), key=lambda f: int(f.stem.split("-")[-1]))
     if len(files) != len(sheets):
         raise ValueError("missing rasterized page")

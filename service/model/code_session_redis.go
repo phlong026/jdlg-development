@@ -7,11 +7,14 @@ import (
 	"errors"
 	"log"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 	"github.com/redis/go-redis/v9"
 )
 
 // CodeSessionRedisModel Redis操作层
 type CodeSessionRedisModel struct {
+	squareStatements
 	DB    *sql.DB
 	Redis *redis.Client
 	ctx   context.Context
@@ -145,7 +148,17 @@ func (m *CodeSessionRedisModel) normalizeEffectiveUserID(cs *CodeSession) (*Code
 	if cs == nil || cs.UserID <= 0 {
 		return cs, nil
 	}
-	effectiveUserID, err := NewUserModel(m.DB).ResolveMergedUserID(cs.UserID)
+	// Some database/sql drivers support direct queries only. Reuse native
+	// MySQL plans without changing the merge chain or retrying failed reads.
+	load := func(id int64) *sql.Row { return m.DB.QueryRowContext(m.ctx, mergedUserQuery, id) }
+	if _, native := m.DB.Driver().(*mysql.MySQLDriver); native {
+		stmt, err := m.squareStmt(m.ctx, m.DB, mergedUserQuery)
+		if err != nil {
+			return nil, err
+		}
+		load = func(id int64) *sql.Row { return stmt.QueryRowContext(m.ctx, id) }
+	}
+	effectiveUserID, err := resolveMergedUserID(cs.UserID, load)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return cs, nil
@@ -176,7 +189,7 @@ func (m *CodeSessionRedisModel) Create(cs *CodeSession) error {
 		if cs.UpdatedAt.IsZero() {
 			cs.UpdatedAt = now
 		}
-		
+
 		// 先插入MySQL获取ID
 		query := `INSERT INTO code_sessions (code, device_id, session_id, user_id, is_banned, created_at, updated_at) 
 		          VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -283,7 +296,7 @@ func (m *CodeSessionRedisModel) syncToMySQL(cs *CodeSession, operation string) {
 		if updatedAt.IsZero() {
 			updatedAt = now
 		}
-		
+
 		query := `INSERT INTO code_sessions (id, code, device_id, session_id, user_id, is_banned, created_at, updated_at) 
 		          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		          ON DUPLICATE KEY UPDATE 

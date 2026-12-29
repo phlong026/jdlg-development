@@ -1,5 +1,11 @@
+import type { Params } from '@/utils/http'
 import request from '@/utils/request'
-const { get, post, put, delt: _del } = request
+const { get } = request
+
+export interface ServiceRecord {
+  nickname: string
+  externalUserId: string
+}
 
 const service = '/kf'
 
@@ -8,4 +14,4 @@ const service = '/kf'
 kfName,string,false,客服名
 nickname,string,false,客户名
  */
-export const getList = (data) => get(`${service}/findKfMsgAll`, data)
+export const getList = (data?: Params) => get(`${service}/findKfMsgAll`, data)

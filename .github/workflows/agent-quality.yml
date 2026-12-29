@@ -58,3 +58,92 @@ jobs:
         env:
           AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
         run: go test -race -count=1 -v ./agent ./model ./route ./component ./cmd/agent_reconcile -run 'TestAgent'
+      - name: Install the existing PDF renderer and reader
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -r /etc/apt/sources.list.d/ubuntu.sources
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${sources[@]}" update -qq
+          sudo apt-get "${sources[@]}" install -y --no-install-recommends poppler-utils poppler-data python3-reportlab python3-pil fonts-wqy-zenhei
+          test -r /usr/share/poppler/cMap/Adobe-GB1/UniGB-UCS2-H
+          echo 'pypdf==6.13.2 --hash=sha256:6eeb9e57693f29d41bd01255d02660cbbb41fd7fc818a982677389a35e4f2083' > "$RUNNER_TEMP/reader.txt"
+          python3 -m pip install --target "$RUNNER_TEMP/reader" --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/reader.txt"
+          mkdir -p "$RUNNER_TEMP/page-tools"
+          ln -s /usr/bin/python3 "$RUNNER_TEMP/page-tools/python3"
+      - name: Verify the PDF suite without private replay inputs
+        working-directory: service/designproposalpdf
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$RUNNER_TEMP/reader"
+          /usr/bin/python3 -B - <<'PY'
+          import sys
+          import unittest
+          suite = unittest.defaultTestLoader.discover(".")
+          outcome = unittest.TextTestRunner(verbosity=2).run(suite)
+          if outcome.testsRun < 74 or outcome.skipped or not outcome.wasSuccessful():
+              sys.exit(1)
+          PY
+      - name: Require page book recovery, ownership, geometry and archive regressions
+        env:
+          AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$RUNNER_TEMP/reader"
+          export PATH="$RUNNER_TEMP/page-tools:$PATH"
+          tests=(
+            TestPageBookMySQLValidatesLegacySource
+            TestPageBookRejectsRestagingChangedSources
+            TestAgentPageBookMigrationGate
+            TestPageBookRendererCancellationStopsDescendant
+            TestProposalCoverCancellationStopsDescendant
+            TestEightProposalCancellationStopsDescendant
+            TestNineLegacyDraftTransientReadMySQL
+            TestNineReplayPageArchiveChecksPublishedBytesAndPin
+            TestPageBookMySQLCrossNodeRecovery
+            TestPageBookMySQLAdoptsLegacyDraftBeforeFailover
+            TestAgentPageBookMySQLPendingHandoff
+            TestAgentPageBookMySQLWorkspaceLeaseAndRollback
+            TestAgentPageBookMySQLEditionLifecycle
+            TestAgentPageBookMySQLConcurrentEnsure
+            TestAgentPageBookMySQLRejectsUnsafeInputAndState
+            TestAgentPageBookMySQLRollbackRefusesPublishedRows
+            TestAgentPageBookMySQLReadyRequiresBothTransactionalTablesAndUniqueKeys
+            TestAgentPageBookRouteFailsClosed
+            TestAgentPageBookCommandRequiresActualSignedBody
+            TestAgentPageBookKeepsOrdinaryPublicationIndependent
+            TestRoomCropSurvivesAgentBilling
+            TestAgentRoomCropReplayIsBoundToTheOriginalReference
+            TestAgentColorPlanDispatchPreservesOnlyOwnedBindings
+            TestAgentColorPlanMySQLRejectsUntrustedDispatchGeometry
+            TestAgentRoomCropRejectsNonFiniteGeometry
+            TestFullBatchMySQLDrawsThenPublishes
+            TestSpatialMySQLChecksRepairsAndRepublishesBooklet
+            TestAgentRepairBoxBoundToOriginalRendering
+            TestSpatialPatchFollowsSourceOnWire
+            TestSpatialPatchLocksOutsideAndScalesInside
+            TestHistoricalPlanArchiveUsesVerifiedRevisionOnlyAfterActivation
+            TestBuildDocumentAdvanceLegacyGeometryCompatibility
+            TestPageBookEstimateRequiresReviewedCurrentQuote
+            TestPlanReviewEstimateMySQLUsesOwnedSingleImages
+            TestPageBookHTTP
+            TestPageBookBinding
+            TestPageBookDurableRecoveryAndIsolation
+            TestPageBookOutlineOfferedWithoutExistingPDF
+            TestPageBookPausedEditIsOnePageOnly
+            TestPageBookOriginalBinding
+            TestPageBookInterruptedWorkerAndRecovery
+            TestPageBookSpaceAndSafeFailures
+            TestPlanGeometryRepairAndIndependentVerification
+            TestPlanGeometryRejectsIncompleteEvidence
+            TestPlanGeometryPreservesNearWhiteDimensionAndWallEdges
+            TestManagedColorPlanUsesIndexedSourceBeforeStorage
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          log=$(mktemp)
+          go test -mod=readonly -race -count=1 -v ./agent ./model ./route ./component -run "^($pattern)$" | tee "$log"
+          for name in "${tests[@]}"; do
+            test "$(grep -c "^--- PASS: $name " "$log")" -eq 1
+          done
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi

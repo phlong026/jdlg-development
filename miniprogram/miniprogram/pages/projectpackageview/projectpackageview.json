@@ -3,7 +3,8 @@
   "navigationStyle": "custom",
   "usingComponents": {
     "login-guard": "/components/login-guard/login-guard",
-    "navigation-bar": "/components/navigation-bar/navigation-bar"
+    "navigation-bar": "/components/navigation-bar/navigation-bar",
+    "article-layout-part": "/components/article-layout-part/article-layout-part"
   },
   "enableShareAppMessage": false,
   "enableShareTimeline": false

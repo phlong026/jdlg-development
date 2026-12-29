@@ -1,8 +1,10 @@
+@use 'sass:meta';
+
 @import './var.css';
 @import './varOld.css';
 @import './common.css';
 @import './base.css';
-@import './element-ui.scss';
+@include meta.load-css('./element-ui');
 
 img,
 svg,

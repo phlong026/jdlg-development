@@ -8,7 +8,8 @@
   <view class="content" wx:if="{{!loading && tool}}">
     <!-- 视频教程 -->
     <view class="video-section" wx:if="{{tool.category === 'video_tutorial' && tool.video_url}}">
-      <video 
+      <video
+        id="utilityVideo"
         class="video-player"
         src="{{tool.video_url}}"
         controls

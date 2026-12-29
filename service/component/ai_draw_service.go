@@ -31,6 +31,8 @@ type AIDrawCreateInput struct {
 	ToolID         int64
 	Payload        map[string]interface{}
 	Agent          *model.AIDrawAgentGuard
+	Template       *model.TemplateDrawIntent
+	BindTemplate   func(map[string]interface{}, *model.Template)
 	PreparedPrompt bool               // trusted Agent service only; ignored for ordinary clients
 	BillingTitle   func(int64) string // trusted local display label, never client payload
 }
@@ -71,7 +73,15 @@ func (s *AIDrawService) Create(ctx context.Context, in AIDrawCreateInput) (*mode
 			}
 		}
 	}
-	return s.store.Create(ctx, model.AIDrawCreateInput{UserID: in.UserID, TaskNo: in.TaskNo, Scene: in.Scene, ToolID: in.ToolID, Agent: in.Agent}, func(pricing model.AIPricing) (model.AIDrawFrozen, error) {
+	request := model.AIDrawCreateInput{UserID: in.UserID, TaskNo: in.TaskNo, Scene: in.Scene, ToolID: in.ToolID, Agent: in.Agent}
+	if in.Template != nil {
+		if in.Agent != nil || in.BindTemplate == nil {
+			return nil, model.ErrAIDrawInvalid
+		}
+		request.Template = in.Template
+		request.BindTemplate = func(t *model.Template) { in.BindTemplate(payload, t) }
+	}
+	return s.store.Create(ctx, request, func(pricing model.AIPricing) (model.AIDrawFrozen, error) {
 		count := int64(1)
 		var extra map[string]interface{}
 		d := json.NewDecoder(strings.NewReader(pricing.GetExtraConfig()))

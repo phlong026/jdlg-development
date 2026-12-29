@@ -22,6 +22,8 @@ const GENERATE_DRAFT_STORAGE_KEY = 'jdlg_ai_generate_local_draft_v1';
 const FOLLOW_SOURCE_CANVAS = 'source';
 const DEFAULT_TEXT_CANVAS = '16:9';
 
+type DrawAttempt = { token: string; loading: boolean; sent: boolean; interrupted: boolean; notice?: string };
+
 type ImageSlotsPrefill = {
   originalImages: string[];
   referenceImages: string[];
@@ -238,6 +240,43 @@ function moveImageItem(list: string[], fromIndex: number, toIndex: number): stri
   return nextList;
 }
 
+// A lost response must not turn the next tap into a second paid order.
+// Persist only an opaque key and price. The draft's text, URLs and login token
+// are never copied into the retry record. The server still validates the full input.
+type TemplateDrawIntent = { key: string; idempotency_key: string; expected_price: number; replay_only: boolean };
+
+function templateDrawIntent(account: string, scene: string, payload: object, total: number, lowBalance: boolean): TemplateDrawIntent | null {
+  if (!account) throw new Error('请重新登录后再提交');
+  const { sm3 } = require('../../utils/miniprogram-sm-crypto/index.js');
+  const key = `draw_intent:${account}:${sm3(JSON.stringify({ scene, payload }))}`;
+  const saved = wx.getStorageSync(key);
+  if (saved) {
+    if (typeof saved.idempotency_key !== 'string' || !saved.idempotency_key ||
+        !Number.isSafeInteger(saved.expected_price) || saved.expected_price < 0) {
+      throw new Error('请先在任务记录核对上次提交');
+    }
+    // Keep the key even after an explicit rejection. A delayed submit from
+    // another page must conflict with this decision rather than charge twice.
+    if (!lowBalance && saved.price_rejected === true) {
+      wx.setStorageSync(key, { idempotency_key: saved.idempotency_key, expected_price: total });
+      return { key, idempotency_key: saved.idempotency_key, expected_price: total, replay_only: false };
+    }
+    return { key, idempotency_key: saved.idempotency_key, expected_price: saved.expected_price,
+      replay_only: lowBalance || saved.expected_price !== total };
+  }
+  if (lowBalance) return null;
+  const idempotency_key = require('../../utils/agent-api').newClientRequestID();
+  wx.setStorageSync(key, { idempotency_key, expected_price: total });
+  if (wx.getStorageSync(key)?.idempotency_key !== idempotency_key) throw new Error('请检查本机存储后重试');
+  return { key, idempotency_key, expected_price: total, replay_only: false };
+}
+
+function forgetTemplateDraw(intent: TemplateDrawIntent) {
+  if (wx.getStorageSync(intent.key)?.idempotency_key === intent.idempotency_key) {
+    wx.removeStorageSync(intent.key);
+  }
+}
+
 Page({
   data: {
     selectedType: DEFAULT_SERVICE_TYPE,
@@ -298,6 +337,8 @@ Page({
     styleCardImage: resolveAssetPath('/assets/aigenerate/选个风格.png'),
   },
 
+  drawAttempt: null as DrawAttempt | null,
+  drawHidden: false,
   pollingTimer: null as any,
   consultationAccount: null as ReturnType<typeof import('../../utils/consultation-navigation').captureConsultationAccount> | null,
   cancelConsultationPrefill: null as (() => void) | null,
@@ -313,6 +354,7 @@ Page({
   imageItemRect: null as WechatMiniprogram.BoundingClientRectCallbackResult | null,
 
   async onLoad(options: any) {
+    this.drawHidden = false;
     this.cancelConsultationPrefill?.();
     this.consultationAccount = null;
     this.initNavLayout();
@@ -393,14 +435,43 @@ Page({
   },
 
   onShow() {
+    if (this.drawHidden) {
+      this.drawHidden = false;
+      this.resumeDraw();
+    }
     if (this.consultationAccount && !this.consultationAccount.current()) {
       this.setData({ promptText: '', originalImages: [], referenceImages: [], uploadedImages: [], referenceOnlyImages: [], mainImageUrl: '' });
       this.consultationAccount.leave();
     }
   },
 
+  onHide() { this.suspendDraw(); },
+
   onUnload() {
+    this.suspendDraw();
+    this.drawAttempt = null;
     this.cancelConsultationPrefill?.();
+  },
+
+  suspendDraw() {
+    this.drawHidden = true;
+    const attempt = this.drawAttempt;
+    if (!attempt) return;
+    if (attempt.loading) wx.hideLoading();
+    attempt.loading = false;
+    attempt.interrupted = true;
+    // 余额和尺寸检查尚未完成时不再提交。已发送的请求仅等回执，不重复创建。
+    if (!attempt.sent) this.drawAttempt = null;
+  },
+
+  resumeDraw() {
+    const attempt = this.drawAttempt;
+    if (attempt && attempt.token === wx.getStorageSync('token')) {
+      if (!attempt.notice) return;
+      wx.showToast({ title: attempt.notice, icon: 'none' });
+    }
+    this.drawAttempt = null;
+    if (this.data.generating) this.setData({ generating: false });
   },
 
   buildGenerateDraftData(): GenerateDraftData {
@@ -733,6 +804,7 @@ Page({
       const res = await new Promise<any>((resolve, reject) => {
         wx.request({
           url: `${API_BASE_URL}/api/v1/miniprogram/ai/pricing?scenes=ai_draw_single,ai_draw_multi,ai_video_1`,
+          timeout: 15000,
           method: 'GET',
           success: (requestRes) => {
             if (requestRes.statusCode === 200 && requestRes.data) {
@@ -751,15 +823,15 @@ Page({
       });
 
       const prices = res?.prices || {};
-      const nextSingleCost = Number(prices.ai_draw_single);
-      const nextMultiCost = Number(prices.ai_draw_multi);
+      const nextSingleCost = prices.ai_draw_single;
+      const nextMultiCost = prices.ai_draw_multi;
       const nextVideoCost = Number(prices.ai_video_1);
 
       this.setData({
-        drawSingleCost: Number.isFinite(nextSingleCost) && nextSingleCost > 0 ? nextSingleCost : DEFAULT_DRAW_SINGLE_COST,
-        drawMultiCost: Number.isFinite(nextMultiCost) && nextMultiCost > 0 ? nextMultiCost : DEFAULT_DRAW_MULTI_COST,
+        drawSingleCost: Number.isSafeInteger(nextSingleCost) && nextSingleCost >= 0 ? nextSingleCost : DEFAULT_DRAW_SINGLE_COST,
+        drawMultiCost: Number.isSafeInteger(nextMultiCost) && nextMultiCost >= 0 ? nextMultiCost : DEFAULT_DRAW_MULTI_COST,
         videoCost: Number.isFinite(nextVideoCost) && nextVideoCost > 0 ? nextVideoCost : DEFAULT_VIDEO_COST,
-        pricingLoaded: Number.isFinite(nextSingleCost) && nextSingleCost > 0 && Number.isFinite(nextMultiCost) && nextMultiCost > 0,
+        pricingLoaded: Number.isSafeInteger(nextSingleCost) && nextSingleCost >= 0 && Number.isSafeInteger(nextMultiCost) && nextMultiCost >= 0,
       }, () => this.syncCurrentCost());
     } catch (error) {
       this.setData({ pricingLoaded: false });
@@ -1225,7 +1297,7 @@ Page({
   },
 
   async onGenerate() {
-    if (this.data.generating || this.data.uploadingRefs) {
+    if (this.drawHidden || this.data.generating || this.data.uploadingRefs) {
       return;
     }
 
@@ -1238,7 +1310,8 @@ Page({
       wx.showToast({ title: '生成服务异常', icon: 'none' });
       return;
     }
-    if (!this.data.pricingLoaded || this.data.currentUnitCost <= 0 || this.data.currentCost <= 0) {
+    if (!this.data.pricingLoaded || !Number.isSafeInteger(this.data.currentUnitCost) || this.data.currentUnitCost < 0 ||
+        !Number.isSafeInteger(this.data.currentCost) || this.data.currentCost < 0) {
       wx.showToast({ title: '计费信息加载中，请稍后再试', icon: 'none' });
       this.loadAIPricing();
       return;
@@ -1253,11 +1326,44 @@ Page({
       return;
     }
 
+    const attempt: DrawAttempt = { token, loading: false, sent: false, interrupted: false };
+    this.drawAttempt = attempt;
+    const current = () => {
+      if (this.drawAttempt !== attempt) return false;
+      if (token === wx.getStorageSync('token')) return true;
+      this.drawAttempt = null;
+      if (attempt.loading) wx.hideLoading();
+      if (!this.drawHidden) this.setData({ generating: false });
+      return false;
+    };
+    const deferred = (notice: string) => {
+      if (!current()) return true;
+      if (!attempt.interrupted) return false;
+      attempt.notice = notice;
+      if (!this.drawHidden) this.resumeDraw();
+      return true;
+    };
+    const templateId = Number(this.data.templateId || 0);
+    const quotedTotal = this.data.currentCost;
+    const account = templateId > 0 ? this.getGenerateDraftStorageKey() : '';
+    let lowBalance = false;
+    const showLowBalance = (balance: number) => {
+      this.drawAttempt = null;
+      this.setData({ generating: false });
+      wx.showModal({
+        title: '余额不足',
+        content: `当前余额：${balance}灵石，需要：${quotedTotal}灵石`,
+        confirmText: '去充值',
+        success: (res) => { if (res.confirm && !this.drawHidden && token === wx.getStorageSync('token')) wx.navigateTo({ url: '/pages/topupcenter/topupcenter' }); },
+      });
+    };
+    let balance = 0;
     this.setData({ generating: true });
     try {
       const stonesRes = await new Promise<any>((resolve, reject) => {
         wx.request({
           url: `${API_BASE_URL}/api/v1/miniprogram/user/stones`,
+          timeout: 15000,
           method: 'GET',
           header: {
             'token': token,
@@ -1279,27 +1385,31 @@ Page({
         });
       });
 
-      if (stonesRes.stones < this.data.currentCost) {
+      if (!current()) return;
+      if (templateId !== Number(this.data.templateId || 0)
+          || (templateId > 0 && (this.data.currentCost !== quotedTotal || !Number.isSafeInteger(quotedTotal)))) {
+        this.drawAttempt = null;
         this.setData({ generating: false });
-        wx.showModal({
-          title: '余额不足',
-          content: `当前余额：${stonesRes.stones}灵石，需要：${this.data.currentCost}灵石`,
-          confirmText: '去充值',
-          success: (res) => {
-            if (res.confirm) {
-              wx.navigateTo({ url: '/pages/topupcenter/topupcenter' });
-            }
-          }
-        });
+        wx.showToast({ title: '账号、模板或价格已更新，请重新确认', icon: 'none' });
+        return;
+      }
+      balance = Number(stonesRes.stones);
+      if (!Number.isFinite(balance) || balance < 0) throw new Error('无效的余额');
+      lowBalance = balance < (templateId > 0 ? quotedTotal : this.data.currentCost);
+      if (lowBalance && !templateId) {
+        showLowBalance(balance);
         return;
       }
     } catch (error: any) {
+      if (!current()) return;
+      this.drawAttempt = null;
       console.error('检查余额失败:', error);
       wx.showToast({ title: '检查余额失败', icon: 'none' });
       this.setData({ generating: false });
       return;
     }
 
+    attempt.loading = true;
     wx.showLoading({ title: '生成中...', mask: true });
 
     try {
@@ -1307,8 +1417,9 @@ Page({
       const canvasChoice = this.data.selectedCanvas;
       const followsSource = canvasChoice === FOLLOW_SOURCE_CANVAS && !!mainImageUrl;
       const sourceDimensions = followsSource ? await this.getMainImageDimensions(mainImageUrl) : null;
+      if (!current()) return;
       if (this.data.uploadingRefs || this.data.selectedCanvas !== canvasChoice
-        || this.data.mainImageUrl !== mainImageUrl || wx.getStorageSync('token') !== token) {
+        || this.data.mainImageUrl !== mainImageUrl) {
         wx.hideLoading();
         this.setData({ generating: false }, () => this.saveGenerateDraft());
         wx.showToast({ title: '图片或比例已变更，请重新生成', icon: 'none' });
@@ -1401,41 +1512,71 @@ Page({
         });
       }
       const scene = orderedImageUrls.length > 1 ? 'ai_draw_multi' : 'ai_draw_single';
-      const requestBody = { scene, payload };
+      if (templateId !== Number(this.data.templateId || 0)
+          || (isTemplateFlow && (quotedTotal !== this.data.currentCost || account !== this.getGenerateDraftStorageKey()))) {
+        throw new Error('模板或价格已变更，请重新确认');
+      }
+      const intent = isTemplateFlow ? templateDrawIntent(account, scene, payload, quotedTotal, lowBalance) : null;
+      if (lowBalance && !intent?.replay_only) {
+        wx.hideLoading();
+        showLowBalance(balance);
+        return;
+      }
+      const requestBody = intent ? {
+        scene, payload, idempotency_key: intent.idempotency_key, expected_price: intent.expected_price,
+        ...(intent.replay_only ? { replay_only: true } : {}),
+      } : { scene, payload };
       const deviceID = getCachedDeviceFingerprint() || '';
       const apiPath = '/api/v1/miniprogram/ai/draw';
       const params = generateRequestParams(token, requestBody, apiPath, deviceID);
       const headers = paramsToHeaders(params);
-      const res = await new Promise<any>((resolve, reject) => {
+      attempt.sent = true;
+      const response = await new Promise<any>((resolve, reject) => {
         wx.request({
           url: `${API_BASE_URL}${apiPath}`,
           method: 'POST',
+          timeout: 30000,
           header: {
             ...headers,
             'Content-Type': 'application/json',
           },
           data: requestBody,
-          success: (requestRes) => {
-            if (requestRes.statusCode === 200 && requestRes.data) {
-              const data = requestRes.data as any;
-              if (data.code === 0) {
-                resolve(data.data);
-              } else {
-                reject(new Error(data.msg || '生成失败'));
-              }
-            } else {
-              reject(new Error(`请求失败: ${requestRes.statusCode}`));
-            }
-          },
+          success: resolve,
           fail: reject,
         });
       });
 
-      if (this.consultationAccount?.current() === false) {
+      if (deferred(response.statusCode === 200 && response.data?.code === 0 && response.data?.data?.task_no
+        ? '任务已提交，请到生成记录查看' : '提交未确认，请核对生成记录')) return;
+      if (this.consultationAccount?.current() === false || token !== wx.getStorageSync('token')
+          || (intent && (account !== this.getGenerateDraftStorageKey() || templateId !== Number(this.data.templateId || 0)))) {
         wx.hideLoading();
+        this.setData({ generating: false });
         return;
       }
-      if (res.task_no) {
+      if (intent && response.statusCode === 409) {
+        const reason = response.data?.data?.reason;
+        const stored = wx.getStorageSync(intent.key);
+        const sameRequest = stored?.idempotency_key === intent.idempotency_key
+          && stored.expected_price === intent.expected_price;
+        if (reason === 'price_changed') {
+          if (sameRequest) wx.setStorageSync(intent.key, { ...stored, price_rejected: true });
+          void this.loadAIPricing();
+          throw new Error('价格已更新，请重新确认');
+        }
+        if (reason === 'receipt_not_found' && intent.replay_only) {
+          if (sameRequest && intent.expected_price !== quotedTotal) {
+            wx.setStorageSync(intent.key, { idempotency_key: intent.idempotency_key, expected_price: quotedTotal });
+          }
+          throw new Error(lowBalance ? '未查到原单，请核对余额与任务记录' : '未查到原单，请重新确认价格');
+        }
+        throw new Error('请核对上次提交的任务，避免重复扣款');
+      }
+      if (response.statusCode !== 200 || !response.data) throw new Error(`请求失败: ${response.statusCode}`);
+      if (response.data.code !== 0) throw new Error(response.data.msg || '生成失败');
+      const res = response.data.data;
+      if (typeof res?.task_no === 'string' && res.task_no.trim()) {
+        if (intent) forgetTemplateDraw(intent);
         wx.hideLoading();
         this.clearGenerateDraft();
         this.setData({ generating: false });
@@ -1455,7 +1596,7 @@ Page({
               status: 'pending',
               requested_count: generateCount,
               generated_count: 0,
-              stones_used: this.data.currentCost,
+              stones_used: intent?.expected_price ?? this.data.currentCost,
               result: {},
               error_message: '',
               created_at: new Date().toISOString(),
@@ -1480,8 +1621,9 @@ Page({
         wx.showToast({ title: '生成失败', icon: 'none' });
       }
     } catch (error: any) {
+      if (deferred('提交未确认，请核对生成记录')) return;
       wx.hideLoading();
-      console.error('生成失败:', error);
+      console.warn('生成请求未完成');
       wx.showToast({
         title: sanitizeAIGenerationErrorMessage(error.message || '生成失败'),
         icon: 'none',
@@ -1489,6 +1631,8 @@ Page({
       });
       this.stopProgress();
       this.setData({ generating: false });
+    } finally {
+      if (this.drawAttempt === attempt && !attempt.interrupted) this.drawAttempt = null;
     }
   },
 

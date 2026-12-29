@@ -192,7 +192,7 @@ test('客户访问详情区分没有时长记录、短停留和真实零值，�
 
 test('转线索复用客户详情已显示的时间范围和发布版本，不传旧分享或翻页游标',async()=>{
  const received=[];
- const options={visitor:'u:77',share_cursor:'older-signed-window',content_id:'content001',content_version:'2',route_key:'pages/contentreader/contentreader',start:'2026-11-01T00:00:00Z',end:'2026-11-30T00:00:00Z',as_of:'2026-12-01T00:00:00Z'};
+ const options={visitor:'u:77',channel:'timeline',share_cursor:'older-signed-window',content_id:'content001',content_version:'2',route_key:'pages/contentreader/contentreader',start:'2026-11-01T00:00:00Z',end:'2026-11-30T00:00:00Z',as_of:'2026-12-01T00:00:00Z'};
  const page=loadPage(options,{
   listMyVisitorEntries:async()=>({visitor_key:options.visitor,identity_state:'identified',as_of:options.as_of,can_convert_lead:true,next_cursor:'detail-only',items:[]}),
   convertMyVisitorToLead:async(visitor,filters)=>{received.push({visitor,...filters});return{converted:true}},
@@ -201,4 +201,19 @@ test('转线索复用客户详情已显示的时间范围和发布版本，不�
  await page.convertLead();
  const {share_cursor, ...expected}=options;
  assert.deepEqual(received,[{...expected,content_version:2}]);
+});
+
+test('新客户详情后续页使用本次访问游标，保留来源和范围，丢弃旧分享游标',async()=>{
+ const calls=[];
+ const asOf='2026-12-01T00:00:00Z';
+ const page=loadPage({visitor:'u:77',share_cursor:'legacy-window',channel:'app_message',content_id:'content001',content_version:'2',route_key:'pages/contentreader/contentreader'},{
+  listMyVisitorEntries:async(visitor,query)=>{
+   calls.push({visitor,...query});
+   return {visitor_key:visitor,identity_state:'identified',as_of:asOf,next_cursor:query.cursor?'':'entry-only',items:[]};
+  },
+ });
+ page.onShow();await new Promise(resolve=>setImmediate(resolve));
+ await page.loadCustomerEntries(false);
+ assert.equal(calls.length,2);
+ assert.deepEqual(calls[1],{visitor:'u:77',limit:50,channel:'app_message',content_id:'content001',content_version:2,route_key:'pages/contentreader/contentreader',as_of:asOf,cursor:'entry-only'});
 });

@@ -52,6 +52,9 @@ type virtualPayRefundOrder struct {
 	OrderNo           string
 	Type              string
 	OrderCategory     string
+	OpenID            string
+	AmountFen         int64
+	XPayEnv           *int
 	Amount            int64
 	Status            string
 	PayChannel        string
@@ -61,8 +64,16 @@ type virtualPayRefundOrder struct {
 	ProviderRefundID  string
 }
 
+func (o *virtualPayRefundOrder) matchesOriginal(q *UserOrder) bool {
+	return q != nil && q.ID == o.ID && q.UserID == o.UserID && q.OrderNo == o.OrderNo && q.Type == o.Type && q.OrderCategory == o.OrderCategory &&
+		q.PayChannel == o.PayChannel && q.PayMode == o.PayMode && q.Amount == o.Amount && q.AmountFen == o.AmountFen &&
+		q.OpenID == o.OpenID && q.SettlementVersion == o.SettlementVersion &&
+		(q.XPayEnv == nil && o.XPayEnv == nil || q.XPayEnv != nil && o.XPayEnv != nil && *q.XPayEnv == *o.XPayEnv)
+}
+
 type VirtualPayRefundReserveOptions struct {
 	PreviousRefundID string
+	ExpectedOrder    *UserOrder
 	ProviderOrderID  string
 }
 
@@ -213,6 +224,11 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	if order.SettlementVersion != RechargeSettlementVersionAtomic && order.SettlementVersion != RechargeSettlementVersionLegacyVerified {
 		return nil, fmt.Errorf("%w: refund requires proven settlement version, got %d", ErrRechargeSettlementRequiresReview, order.SettlementVersion)
 	}
+	// The cash quote is read before this transaction. Recheck its exact
+	// original order under the same row lock as the debit.
+	if q := options.ExpectedOrder; q != nil && !order.matchesOriginal(q) {
+		return nil, ErrVirtualPayRefundUnavailable
+	}
 	if err := validateVirtualPayRefundInput(refundID, requestJSON); err != nil {
 		return nil, err
 	}
@@ -222,8 +238,8 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	if providerOrderID == "" {
 		return nil, errors.New("virtualpay refund provider payment order id is required")
 	}
-	if latestErr == nil && latest.Status == VirtualPayRefundStatusReleased && len(latest.FailureReceipt) > 0 {
-		if err = resetVerifiedRefundLogForNextAttempt(tx, order.OrderNo); err != nil {
+	if latestErr == nil && latest.Status == VirtualPayRefundStatusReleased {
+		if err = resetVerifiedRefundLogForNextAttempt(ctx, tx, order.OrderNo, latest.FailureReceipt); err != nil {
 			return nil, err
 		}
 	}
@@ -312,20 +328,23 @@ func (m *UserOrderModel) GetVirtualPayRefundAttemptByID(ctx context.Context, ord
 // SetVirtualPayRefundRetryable is called only after the provider explicitly
 // returns its retryable code. Network errors must leave the attempt reserved.
 func (m *UserOrderModel) SetVirtualPayRefundRetryable(ctx context.Context, orderID int64, refundID string) error {
-	return m.transitionVirtualPayRefundRetry(ctx, orderID, refundID, VirtualPayRefundStatusReserved, VirtualPayRefundStatusRetryable)
+	return m.transitionVirtualPayRefundRetry(ctx, orderID, refundID, VirtualPayRefundStatusReserved, VirtualPayRefundStatusRetryable, nil)
 }
 
 // ClaimVirtualPayRefundRetry grants one recovery worker permission to resend
 // the immutable RequestJSON. Ordinary duplicate HTTP requests never call it.
-func (m *UserOrderModel) ClaimVirtualPayRefundRetry(ctx context.Context, orderID int64, refundID string) (bool, error) {
-	err := m.transitionVirtualPayRefundRetry(ctx, orderID, refundID, VirtualPayRefundStatusRetryable, VirtualPayRefundStatusReserved)
+func (m *UserOrderModel) ClaimVirtualPayRefundRetry(ctx context.Context, original *UserOrder, refundID string) (bool, error) {
+	if original == nil {
+		return false, ErrVirtualPayRefundUnavailable
+	}
+	err := m.transitionVirtualPayRefundRetry(ctx, original.ID, refundID, VirtualPayRefundStatusRetryable, VirtualPayRefundStatusReserved, original)
 	if errors.Is(err, ErrVirtualPayRefundConflict) || errors.Is(err, ErrVirtualPayRefundStaleAttempt) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-func (m *UserOrderModel) transitionVirtualPayRefundRetry(ctx context.Context, orderID int64, refundID, from, to string) error {
+func (m *UserOrderModel) transitionVirtualPayRefundRetry(ctx context.Context, orderID int64, refundID, from, to string, original *UserOrder) error {
 	refundID = strings.TrimSpace(refundID)
 	if refundID == "" {
 		return errors.New("virtualpay refund id is empty")
@@ -341,6 +360,19 @@ func (m *UserOrderModel) transitionVirtualPayRefundRetry(ctx context.Context, or
 	}
 	if order.Status != "refunding" || order.RefundID != refundID {
 		return ErrVirtualPayRefundStaleAttempt
+	}
+	if from == VirtualPayRefundStatusRetryable && (!order.matchesOriginal(original) ||
+		order.SettlementVersion != RechargeSettlementVersionAtomic && order.SettlementVersion != RechargeSettlementVersionLegacyVerified) {
+		return ErrVirtualPayRefundUnavailable
+	}
+	if from == VirtualPayRefundStatusRetryable {
+		attempt, err := getVirtualPayRefundAttemptTx(ctx, tx, orderID, refundID, true)
+		if err != nil {
+			return err
+		}
+		if err := verifyRefundDebit(ctx, tx, order, attempt); err != nil {
+			return err
+		}
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE virtualpay_refund_attempts SET status=?
@@ -496,6 +528,25 @@ func (m *UserOrderModel) MarkVirtualPayRefundAccepted(ctx context.Context, order
 	return tx.Commit()
 }
 
+// The attempt, order and original debit must still describe the same
+// transaction. MySQL's default case-insensitive collation is not sufficient
+// for matching the merchant refund number.
+func verifyRefundDebit(ctx context.Context, tx *sql.Tx, order *virtualPayRefundOrder, attempt *VirtualPayRefundAttempt) error {
+	if order.ID != attempt.OrderID || order.OrderNo != attempt.OrderNo || order.UserID != attempt.UserID ||
+		order.Amount != attempt.Amount || order.RefundID != attempt.RefundID || order.Type != "recharge" ||
+		order.PayChannel != "virtualpay" || order.PayMode != "short_series_coin" || order.OrderCategory != "recharge" ||
+		(order.SettlementVersion != RechargeSettlementVersionAtomic && order.SettlementVersion != RechargeSettlementVersionLegacyVerified) {
+		return fmt.Errorf("%w: refund order no longer matches debit", ErrVirtualPayRefundConflict)
+	}
+	var id int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM stone_records WHERE id=? AND user_id=? AND type='refund_deduct'
+ AND amount=? AND BINARY remark=? FOR UPDATE`, attempt.debitRecordID, attempt.UserID, attempt.Amount, attempt.RefundID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: refund debit ledger is missing", ErrVirtualPayRefundConflict)
+	}
+	return err
+}
+
 // ReleaseVirtualPayRefund compensates a reserved debit after the caller has
 // definite evidence that the matching provider attempt was not accepted. The
 // debit ledger ID is verified before any credit is made.
@@ -563,15 +614,8 @@ func (m *UserOrderModel) releaseVirtualPayRefund(ctx context.Context, orderID in
 	} else if attempt.Status != VirtualPayRefundStatusReserved {
 		return ErrVirtualPayRefundConflict
 	}
-	var debitProof int64
-	if err = tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM stone_records
-		WHERE id=? AND user_id=? AND type='refund_deduct' AND amount=? AND remark=?`,
-		attempt.debitRecordID, attempt.UserID, attempt.Amount, refundID).Scan(&debitProof); err != nil {
+	if err := verifyRefundDebit(ctx, tx, order, attempt); err != nil {
 		return err
-	}
-	if debitProof != 1 {
-		return fmt.Errorf("%w: refund debit ledger is missing", ErrVirtualPayRefundConflict)
 	}
 	var current int64
 	if err = tx.QueryRowContext(ctx, `SELECT stones FROM users WHERE id=? FOR UPDATE`, attempt.UserID).Scan(&current); err != nil {
@@ -679,6 +723,9 @@ func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID i
 	if attempt.Status != VirtualPayRefundStatusReserved && attempt.Status != VirtualPayRefundStatusRetryable && attempt.Status != VirtualPayRefundStatusAccepted && attempt.Status != VirtualPayRefundStatusConfirmed {
 		return ErrVirtualPayRefundConflict
 	}
+	if err := verifyRefundDebit(ctx, tx, order, attempt); err != nil {
+		return err
+	}
 	if err = reclaimVirtualPayRefundMembership(ctx, tx, order.UserID, order.OrderNo); err != nil {
 		return err
 	}
@@ -707,44 +754,172 @@ func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID i
 	return tx.Commit()
 }
 
-// CompleteExternalVirtualPayRefund closes an order whose refund was started
-// outside this system (merchant platform, App Store), so it has no local
-// attempt. The payer already has the money back: reclaim what the order
-// granted and publish the refunded state under the same order lock a local
-// completion takes. It reports false when a local refund owns the order or it
-// was already closed.
-func (m *UserOrderModel) CompleteExternalVirtualPayRefund(ctx context.Context, orderID int64, refundID, providerID string) (bool, error) {
+// CompleteLegacyVirtualPayRefund is only for verified whole-order
+// reimbursements with no local debit attempt. A merchant refund already in
+// progress must match its persisted identity. A refund initiated outside the
+// system additionally requires review of the unrecovered wallet credit.
+func (m *UserOrderModel) CompleteLegacyVirtualPayRefund(ctx context.Context, expected *UserOrder, merchantID, providerID string) error {
+	if expected == nil || expected.Type != "recharge" || expected.AmountFen <= 0 || expected.PayChannel != "virtualpay" || (merchantID == "" && providerID == "") {
+		return ErrVirtualPayRefundConflict
+	}
 	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer tx.Rollback()
-	order, err := lockVirtualPayRefundOrder(ctx, tx, orderID)
+	order, err := lockVirtualPayRefundOrder(ctx, tx, expected.ID)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if order.Status != "success" || order.RefundID != "" || order.ProviderRefundID != "" {
-		return false, nil
+	if !order.matchesOriginal(expected) || order.SettlementVersion == RechargeSettlementVersionManualReview {
+		return ErrVirtualPayRefundConflict
 	}
-	if err = reclaimVirtualPayRefundMembership(ctx, tx, order.UserID, order.OrderNo); err != nil {
-		return false, err
+	if _, err := getVirtualPayRefundAttemptTx(ctx, tx, order.ID, "", true); err == nil {
+		return ErrVirtualPayRefundConflict
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
-	result, err := tx.ExecContext(ctx, `
-		UPDATE user_orders SET status='refunded',
-		    xpay_refund_id=CASE WHEN ?<>'' THEN ? ELSE xpay_refund_id END,
-		    xpay_refund_wx_id=CASE WHEN ?<>'' THEN ? ELSE xpay_refund_wx_id END
-		WHERE id=? AND status='success' AND COALESCE(xpay_refund_id,'')='' AND COALESCE(xpay_refund_wx_id,'')=''`,
-		refundID, refundID, providerID, providerID, orderID)
+	external := order.Status == "success"
+	switch order.Status {
+	case "success":
+		if expected.Status != "success" || order.OpenID == "" || order.RefundID != "" || order.ProviderRefundID != "" {
+			return ErrVirtualPayRefundConflict
+		}
+	case "refunding", "refunded":
+		identity := VirtualPayRefundIdentity{MchRefundID: order.RefundID, WxRefundID: order.ProviderRefundID}
+		if !identity.MatchesRefundIDs(merchantID, providerID) {
+			return ErrVirtualPayRefundConflict
+		}
+		if order.Status == "refunded" {
+			return tx.Commit()
+		}
+		if expected.Status != "refunding" {
+			return ErrVirtualPayRefundConflict
+		}
+	default:
+		return ErrVirtualPayRefundConflict
+	}
+	if err := reclaimVirtualPayRefundMembership(ctx, tx, order.UserID, order.OrderNo); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE user_orders SET status='refunded',
+   xpay_refund_id=COALESCE(NULLIF(xpay_refund_id,''),NULLIF(?,'')),
+   xpay_refund_wx_id=COALESCE(NULLIF(xpay_refund_wx_id,''),NULLIF(?,'')) WHERE id=? AND status=?`,
+		merchantID, providerID, order.ID, order.Status)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if rows, rowsErr := result.RowsAffected(); rowsErr != nil || rows != 1 {
-		return false, ErrVirtualPayRefundConflict
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrVirtualPayRefundConflict
 	}
-	if err = tx.Commit(); err != nil {
-		return false, err
+	if external && order.Amount > 0 {
+		if err := recordExternalRefundReview(ctx, tx, order); err != nil {
+			return fmt.Errorf("record external refund review: %w", err)
+		}
 	}
-	return true, nil
+	return tx.Commit()
+}
+
+// ReleasedRefundReceipt identifies a signed success received after a hold was
+// returned. It may authorize a review, never another debit or a refund closure.
+type ReleasedRefundReceipt struct {
+	MerchantID, ProviderID string
+	FeeFen                 int64
+	Raw                    string
+}
+
+// HoldReleasedRefundForReview keeps the original failure on the attempt and
+// records the new evidence and the operator handoff under the same order lock
+// as a fresh refund. A concurrent new attempt must never consume this evidence.
+func (m *UserOrderModel) HoldReleasedRefundForReview(ctx context.Context, expected *UserOrder, previous *VirtualPayRefundAttempt, receipt ReleasedRefundReceipt) error {
+	if expected == nil || previous == nil || expected.Status != "success" || expected.OpenID == "" ||
+		receipt.Raw == "" || receipt.FeeFen <= 0 || receipt.FeeFen > expected.AmountFen ||
+		(receipt.MerchantID == "" && receipt.ProviderID == "") {
+		return ErrVirtualPayRefundConflict
+	}
+	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	order, err := lockVirtualPayRefundOrder(ctx, tx, expected.ID)
+	if err != nil {
+		return err
+	}
+	if !order.matchesOriginal(expected) || order.Status != "success" || order.RefundID != "" || order.ProviderRefundID != "" ||
+		order.Type != "recharge" || order.OrderCategory != "recharge" || order.PayChannel != "virtualpay" || order.PayMode != "short_series_coin" {
+		return ErrVirtualPayRefundConflict
+	}
+	latest, err := getVirtualPayRefundAttemptTx(ctx, tx, order.ID, "", true)
+	if err != nil {
+		return err
+	}
+	if latest.ID != previous.ID || latest.RefundID != previous.RefundID || latest.Status != VirtualPayRefundStatusReleased ||
+		latest.UserID != order.UserID || latest.Amount != order.Amount || latest.OrderNo != order.OrderNo ||
+		latest.ProviderOrderID != previous.ProviderOrderID || string(latest.RequestJSON) != string(previous.RequestJSON) {
+		return ErrVirtualPayRefundConflict
+	}
+
+	var raw string
+	var processed, pinned bool
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(raw_payload,''),processed,pinned_success FROM xpay_message_logs
+        WHERE event='xpay_refund_notify' AND out_trade_no=? FOR UPDATE`, order.OrderNo).Scan(&raw, &processed, &pinned)
+	if err != nil {
+		return err
+	}
+	if pinned {
+		// A retry can carry a different delivery timestamp. Match immutable
+		// refund identifiers, leave the first signed payload and ticket intact.
+		var same bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM support_tickets
+            WHERE source_type='external_refund' AND source_id=? AND user_id=? AND type='order'
+              AND created_by='system:external_refund' AND source_payload->>'$.review_reason'='refund_after_release'
+              AND BINARY source_payload->>'$.previous_refund_id'=? AND BINARY source_payload->>'$.mch_refund_id'=?
+              AND BINARY source_payload->>'$.wx_refund_id'=? AND source_payload->>'$.refund_fee_fen'=?)`,
+			order.OrderNo, order.UserID, latest.RefundID, receipt.MerchantID, receipt.ProviderID, receipt.FeeFen).Scan(&same); err != nil {
+			return err
+		}
+		if !same || processed || raw == "" {
+			return ErrVirtualPayRefundConflict
+		}
+		return tx.Commit()
+	}
+	// SaveVerifiedRefundReceipt preserves a processed log. Only replace it
+	// when that exact failure is already archived on the released attempt.
+	if (processed && (raw == "" || raw != string(latest.FailureReceipt))) || (!processed && raw != receipt.Raw) {
+		return ErrVirtualPayRefundConflict
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE xpay_message_logs SET raw_payload=?,openid=?,processed=0,pinned_success=1
+        WHERE event='xpay_refund_notify' AND out_trade_no=?`, receipt.Raw, order.OpenID, order.OrderNo); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO support_tickets(user_id,type,source_type,source_id,title,content,priority,status,created_by,source_payload)
+        VALUES(?,'order','external_refund',?,?,?,'high','open','system:external_refund',
+        JSON_OBJECT('order_no',?,'user_id',?,'stones',?,'refund_fee_fen',?,'review_reason','refund_after_release',
+                    'previous_refund_id',?,'mch_refund_id',?,'wx_refund_id',?))`,
+		order.UserID, order.OrderNo, "退款释放后收到成功回执："+order.OrderNo,
+		fmt.Sprintf("原申请已释放 %d 灵石，随后收到 %d 分成功回执。请核对原申请、微信退款流水、余额与会员权益。暂停再次退款，未自动扣回或结案。", order.Amount, receipt.FeeFen),
+		order.OrderNo, order.UserID, order.Amount, receipt.FeeFen, latest.RefundID, receipt.MerchantID, receipt.ProviderID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func recordExternalRefundReview(ctx context.Context, tx *sql.Tx, order *virtualPayRefundOrder) error {
+	// Same order lock as settlement serializes callbacks and replay.
+	var existing bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM support_tickets
+ WHERE source_type='external_refund' AND source_id=? AND status IN ('open','in_progress'))`, order.OrderNo).Scan(&existing); err != nil || existing {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO support_tickets(user_id,type,source_type,source_id,title,content,priority,status,created_by,source_payload)
+ VALUES(?,'order','external_refund',?,?,?,'high','open','system:external_refund',JSON_OBJECT('order_no',?,'user_id',?,'stones',?,'refund_fee_fen',?))`,
+		order.UserID, order.OrderNo, "微信侧已退款，灵石未回收："+order.OrderNo,
+		fmt.Sprintf("这笔充值已在微信侧整单退款 %d 分，订单已置为已退款。入账的 %d 灵石没有自动扣回，请核对用户余额、到账流水和会员权益后再决定是否扣回。", order.AmountFen, order.Amount),
+		order.OrderNo, order.UserID, order.Amount, order.AmountFen)
+	return err
 }
 
 func reclaimVirtualPayRefundMembership(ctx context.Context, tx *sql.Tx, userID int64, orderNo string) error {
@@ -780,10 +955,11 @@ func lockVirtualPayRefundOrder(ctx context.Context, tx *sql.Tx, orderID int64) (
 	order := &virtualPayRefundOrder{}
 	err := tx.QueryRowContext(ctx, `
 		SELECT id,user_id,order_no,type,order_category,amount,status,
-		       COALESCE(pay_channel,''),COALESCE(pay_mode,''),COALESCE(settlement_version,0),COALESCE(xpay_refund_id,''),COALESCE(xpay_refund_wx_id,'')
+		       COALESCE(pay_channel,''),COALESCE(pay_mode,''),COALESCE(settlement_version,0),COALESCE(xpay_refund_id,''),COALESCE(xpay_refund_wx_id,''),
+               COALESCE(openid,''),COALESCE(amount_fen,0),xpay_env
 		FROM user_orders WHERE id=? FOR UPDATE`, orderID).Scan(
 		&order.ID, &order.UserID, &order.OrderNo, &order.Type, &order.OrderCategory, &order.Amount,
-		&order.Status, &order.PayChannel, &order.PayMode, &order.SettlementVersion, &order.RefundID, &order.ProviderRefundID)
+		&order.Status, &order.PayChannel, &order.PayMode, &order.SettlementVersion, &order.RefundID, &order.ProviderRefundID, &order.OpenID, &order.AmountFen, &order.XPayEnv)
 	return order, err
 }
 

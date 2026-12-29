@@ -439,7 +439,7 @@ func agentListProgress(ctx context.Context, tx *sql.Tx, userID int64, items []*A
 	markers := "?" + strings.Repeat(",?", len(items)-1)
 	rows, err := tx.QueryContext(ctx, `SELECT r.id,
  CASE WHEN OCTET_LENGTH(t.goal_json) BETWEEN 1 AND ? THEN t.goal_json END,
- EXISTS(SELECT 1 FROM agent_documents d WHERE d.user_id=r.user_id AND d.conversation_id=r.conversation_id AND d.run_id=r.id)
+	 EXISTS(SELECT 1 FROM agent_documents d WHERE d.user_id=r.user_id AND d.conversation_id=r.conversation_id AND d.run_id=r.id AND `+agentDocumentVisibleSQL+`)
  FROM agent_runs r LEFT JOIN agent_tasks t ON t.user_id=r.user_id AND t.conversation_id=r.conversation_id
  WHERE r.user_id=? AND r.id IN (`+markers+")", args...)
 	if agentProjectContextSchemaMissing(err) {

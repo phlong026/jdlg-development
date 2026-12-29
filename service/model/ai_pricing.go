@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"github.com/redis/go-redis/v9"
+	"errors"
+	"log"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // AIPricing AI计费配置
@@ -74,35 +77,48 @@ func NewAIPricingModel(db *sql.DB, rdb *redis.Client) *AIPricingModel {
 	}
 }
 
-// GetByScene 根据场景获取计费配置（优先从Redis读取）
+func aiPriceKey(scene string) string { return "ai_pricing:scene:" + scene }
+
+// GetByScene 的冷读在共享行锁内回填缓存。调价持有同一行的排他锁，
+// 在提交前清除缓存，防止旧读在调价提交后重新写回旧值。
 func (m *AIPricingModel) GetByScene(scene string) (*AIPricing, error) {
-	// 先尝试从Redis读取
-	key := "ai_pricing:scene:" + scene
-	val, err := m.Redis.Get(m.ctx, key).Result()
-	if err == nil {
-		var cached aiPricingCacheEntry
-		if err := json.Unmarshal([]byte(val), &cached); err == nil && cached.Version == aiPricingCacheVersion {
-			return cached.pricing(), nil
+	key := aiPriceKey(scene)
+	if m.Redis != nil {
+		if val, err := m.Redis.Get(m.ctx, key).Result(); err == nil {
+			var cached aiPricingCacheEntry
+			if json.Unmarshal([]byte(val), &cached) == nil && cached.Version == aiPricingCacheVersion && cached.Scene == scene {
+				return cached.pricing(), nil
+			}
 		}
 	}
-
-	// Redis中没有，从MySQL读取
-	pricing := &AIPricing{}
-	query := `SELECT id, scene, stones, extra_config, created_at, updated_at 
-	          FROM ai_pricing WHERE scene = ?`
-	err = m.DB.QueryRow(query, scene).Scan(
-		&pricing.ID, &pricing.Scene, &pricing.Stones, &pricing.ExtraConfig,
-		&pricing.CreatedAt, &pricing.UpdatedAt,
-	)
+	if m.DB == nil {
+		return nil, errors.New("AI 定价服务不可用")
+	}
+	tx, err := m.DB.BeginTx(m.ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	// 写入Redis缓存
-	data, _ := json.Marshal(newAIPricingCacheEntry(pricing))
-	m.Redis.Set(m.ctx, key, data, time.Hour*24)
-
-	return pricing, nil
+	defer tx.Rollback()
+	p := &AIPricing{}
+	if err := tx.QueryRowContext(m.ctx, `SELECT id, scene, stones, extra_config, created_at, updated_at
+		FROM ai_pricing WHERE scene=? FOR SHARE`, scene).Scan(
+		&p.ID, &p.Scene, &p.Stones, &p.ExtraConfig, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		return nil, err
+	}
+	// MySQL 默认排序规则可能忽略大小写，不能为同一行创建多个缓存键。
+	if m.Redis != nil && p.Scene == scene {
+		data, err := json.Marshal(newAIPricingCacheEntry(p))
+		if err != nil {
+			return nil, err
+		}
+		if err := m.Redis.Set(m.ctx, key, data, 24*time.Hour).Err(); err != nil {
+			log.Print("[WARN] AI 定价缓存写入失败，已从数据库读取")
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // GetAll 获取所有计费配置
@@ -123,37 +139,11 @@ func (m *AIPricingModel) GetAll() ([]*AIPricing, error) {
 			&pricing.CreatedAt, &pricing.UpdatedAt,
 		)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		pricings = append(pricings, pricing)
 	}
-	return pricings, nil
-}
-
-// Upsert 创建或更新计费配置
-func (m *AIPricingModel) Upsert(pricing *AIPricing) error {
-	query := `INSERT INTO ai_pricing (scene, stones, extra_config, created_at, updated_at) 
-	          VALUES (?, ?, ?, NOW(), NOW())
-	          ON DUPLICATE KEY UPDATE 
-	          stones = VALUES(stones),
-	          extra_config = VALUES(extra_config),
-	          updated_at = NOW()`
-
-	// 如果 ExtraConfig 无效，传 nil
-	var extraConfig interface{}
-	if pricing.ExtraConfig.Valid {
-		extraConfig = pricing.ExtraConfig.String
-	}
-	_, err := m.DB.Exec(query, pricing.Scene, pricing.Stones, extraConfig)
-	if err != nil {
-		return err
-	}
-
-	// 清除Redis缓存
-	key := "ai_pricing:scene:" + pricing.Scene
-	m.Redis.Del(m.ctx, key)
-
-	return nil
+	return pricings, rows.Err()
 }
 
 // InitTable 初始化ai_pricing表
@@ -199,7 +189,9 @@ CREATE TABLE IF NOT EXISTS ai_pricing (
 
 	for _, dp := range defaultPricings {
 		query := `INSERT IGNORE INTO ai_pricing (scene, stones) VALUES (?, ?)`
-		m.DB.Exec(query, dp.Scene, dp.Stones)
+		if _, err := m.DB.Exec(query, dp.Scene, dp.Stones); err != nil {
+			return err
+		}
 	}
 
 	return nil

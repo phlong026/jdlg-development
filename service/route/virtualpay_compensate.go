@@ -11,6 +11,7 @@ import (
 	"service/component/virtualpay"
 	"service/config"
 	"service/function"
+	"service/model"
 )
 
 // 补偿任务调参（按 TODO 阶段 2.3 约定，避免散落到 ENV）。
@@ -152,8 +153,17 @@ func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, 
 	if err != nil {
 		return "", err
 	}
+	if meta.Type == "certification" {
+		return "", model.ErrCertificationPaymentReview
+	}
+	if meta.Type == "withdraw" {
+		return "", model.ErrWithdrawalReview
+	}
 	if meta.OpenID == "" {
 		return "", errors.New("订单缺少 openid，无法核对微信侧状态")
+	}
+	if meta.Type == "recharge" && (meta.SettlementVersion == model.RechargeSettlementVersionManualReview || (meta.XPayEnv != nil && !validXPayEnv(meta.XPayEnv))) {
+		return "", model.ErrRechargeSettlementRequiresReview
 	}
 	env := orderXPayEnv(cfg, meta, "")
 	if meta.Type == "recharge" && meta.PayMode == "short_series_coin" {
@@ -169,30 +179,39 @@ func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, 
 			return "", err
 		}
 		req, err := storedRefundRequest(attempt)
-		if err != nil || req.OpenID != meta.OpenID {
+		if err != nil || req.OpenID != meta.OpenID || req.OrderID != meta.OrderNo || meta.XPayEnv != nil && *meta.XPayEnv != req.Env {
 			return "", errors.New("退款凭据与原单不一致，请人工核对")
 		}
 		env = req.Env
+	} else if meta.Type == "recharge" && !validXPayEnv(meta.XPayEnv) {
+		return "", model.ErrRechargeSettlementRequiresReview
 	}
 	getAccessToken := deps.GetAccessToken
 	if getAccessToken == nil {
 		getAccessToken = function.GetAccessToken
 	}
-	queryOrder := deps.QueryVirtualPayOrder
-	if queryOrder == nil {
-		queryOrder = virtualpay.QueryOrder
+	getToken := deps.GetAccessToken
+	if getToken == nil {
+		getToken = func(appID, secret string) (string, error) { return function.GetAccessTokenContext(ctx, appID, secret) }
 	}
-	accessToken, err := getAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
+	accessToken, err := getToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
 	if err != nil {
 		return "", err
 	}
-	resp, err := queryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
+	query := deps.QueryVirtualPayOrder
+	if query == nil {
+		query = virtualpay.QueryOrder
+	}
+	resp, err := query(ctx, accessToken, virtualpay.QueryOrderRequest{
 		OpenID:     meta.OpenID,
 		OutTradeNo: orderNo,
 		Env:        env,
 	})
 	if err != nil {
 		return "", err
+	}
+	if resp == nil {
+		return "", errors.New("微信原支付订单核对未返回证据")
 	}
 	// 顺路补证据（R2）：退款核对回包更新 refund_fee/left_fee（COALESCE 合并不冲旧值）
 	captureWechatOrderEvidence(deps, meta, orderNo, resp)
@@ -230,9 +249,7 @@ func (vc *VirtualPayCompensator) scanRefundingStuckOrders() {
 			log.Printf("[VirtualPay][资金] refunding-stale 核对失败，需人工处理: orderNo=%s err=%v", orderNo, err)
 			continue
 		}
-		if state != virtualpay.OrderStateRefund {
-			log.Printf("[VirtualPay][资金] refunding-stale 微信侧状态=%s（退款未在微信侧生效），订单卡在 refunding，需人工核对扣回与退款是否一致: orderNo=%s", state, orderNo)
-		}
+		log.Printf("[VirtualPay][资金] refunding-stale 原支付状态=%s，退款须按退款号和回执人工核对: orderNo=%s", state, orderNo)
 	}
 }
 

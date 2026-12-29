@@ -234,3 +234,77 @@ func TestLegacyOrderInSettlementReviewDoesNotGrantDownload(t *testing.T) {
 		t.Errorf("manual review included in snapshot: rows=%d err=%v", rows, err)
 	}
 }
+
+func TestMembershipOperationsRespectManagedAccessAndRechargeFallback(t *testing.T) {
+	db := membershipAccessTestDB(t)
+	memberships := model.NewUserMembershipModel(db)
+	orders := model.NewUserOrderModel(db)
+	now := time.Now()
+	for id := int64(101); id <= 110; id++ {
+		insertMembershipUser(t, db, id)
+	}
+	for _, id := range []int64{101, 102, 105, 109, 110} {
+		insertMembershipOrder(t, db, id, "old-"+strconv.FormatInt(id, 10), "success", 100, "recharge")
+	}
+	putMembership(t, db, 101, "active", true, now.Add(-24*time.Hour), "month")
+	putMembership(t, db, 102, "active", false, now.Add(24*time.Hour), "month")
+	putMembership(t, db, 103, "active", true, now.Add(24*time.Hour), "month")
+	putMembership(t, db, 104, "active", true, model.LifetimeMembershipExpiredAt(), model.DefaultRechargePermanentPlanCode)
+	insertMembershipOrder(t, db, 106, "empty-category", "success", 100, "")
+	insertMembershipOrder(t, db, 107, "zero", "success", 0, "recharge")
+	insertMembershipOrder(t, db, 108, "enterprise", "success", 100, "enterprise")
+	putMembership(t, db, 109, "revoked", true, model.LifetimeMembershipExpiredAt(), model.DefaultRechargePermanentPlanCode)
+	putMembership(t, db, 110, "expired", false, now.Add(-24*time.Hour), "month")
+
+	for _, tc := range []struct {
+		id                        int64
+		status                    string
+		enabled, legacy, lifetime bool
+	}{
+		{101, "expired", false, false, false},
+		{102, "active", false, false, false},
+		{103, "active", true, false, false},
+		{104, "active", true, false, true},
+		{105, "legacy_active", true, true, false},
+		{106, "legacy_active", true, true, false},
+		{107, "inactive", false, false, false},
+		{108, "inactive", false, false, false},
+		{109, "revoked", false, false, false},
+		{110, "expired", false, false, false},
+	} {
+		payload, err := buildManagementMembershipPayload(memberships, orders, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if payload["status"] != tc.status || payload["template_download_enabled"] != tc.enabled ||
+			payload["legacy_recharge_member"] != tc.legacy || payload["lifetime_membership"] != tc.lifetime {
+			t.Errorf("id=%d status=%v permission=%v legacy=%v lifetime=%v", tc.id, payload["status"], payload["template_download_enabled"], payload["legacy_recharge_member"], payload["lifetime_membership"])
+		}
+	}
+	current, err := memberships.GetByUserID(101)
+	if err != nil || current.Status != "active" {
+		t.Errorf("membership reads must not mutate stored state: %+v, %v", current, err)
+	}
+	for _, tc := range []struct {
+		filters membershipOperationsFilters
+		want    int64
+	}{
+		{membershipOperationsFilters{}, 8},
+		{membershipOperationsFilters{Status: "active"}, 5},
+		{membershipOperationsFilters{Status: "expired"}, 3},
+		{membershipOperationsFilters{Status: "legacy"}, 2},
+		{membershipOperationsFilters{Status: "lifetime"}, 1},
+		{membershipOperationsFilters{Status: "permission_disabled"}, 1},
+		{membershipOperationsFilters{PermissionState: "disabled"}, 1},
+		{membershipOperationsFilters{PermissionState: "enabled"}, 4},
+	} {
+		count, err := queryMembershipOperationsCount(db, tc.filters)
+		if err != nil || count != tc.want {
+			t.Errorf("filters=%+v count=%d want=%d err=%v", tc.filters, count, tc.want, err)
+		}
+		rows, total, err := queryMembershipOperationsUserRows(db, tc.filters, 20, 0)
+		if err != nil || total != tc.want || len(rows) != int(tc.want) {
+			t.Errorf("filters=%+v total=%d rows=%d want=%d err=%v", tc.filters, total, len(rows), tc.want, err)
+		}
+	}
+}

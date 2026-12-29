@@ -1,6 +1,7 @@
 package route
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -38,6 +39,7 @@ func maskCertCreditCode(code string) string {
 // RegisterCertificationManagementRoutes 注册认证工单管理路由（管理后台，需登录）
 // 管理员审核认证申请（工单）：查看待审核列表，通过/拒绝并填写备注；通过时更新用户 can_withdraw
 func RegisterCertificationManagementRoutes(r *gin.RouterGroup, certificationModel *model.CertificationApplicationModel, userDBModel *model.UserModel, userProfileModel *model.UserProfileModel) {
+	registerCertificationRefundResolution(r, certificationModel)
 	// 队列统计（全库口径；独立路径避免与 /certification-applications/:id 通配冲突）
 	r.GET("/certification-application-stats", func(c *gin.Context) {
 		stats, err := certificationModel.Stats()
@@ -61,7 +63,16 @@ func RegisterCertificationManagementRoutes(r *gin.RouterGroup, certificationMode
 		if offset < 0 {
 			offset = 0
 		}
-		list, total, err := certificationModel.ListWithOverdue(status, keyword, overdue, limit, offset)
+		var userID int64
+		if raw, provided := c.GetQuery("user_id"); provided {
+			parsed, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || parsed <= 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的用户ID"})
+				return
+			}
+			userID = parsed
+		}
+		list, total, err := certificationModel.ListWithOverdue(status, keyword, overdue, limit, offset, userID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "查询失败"})
 			return
@@ -118,10 +129,21 @@ func RegisterCertificationManagementRoutes(r *gin.RouterGroup, certificationMode
 			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "申请不存在"})
 			return
 		}
-		if userDBModel != nil {
-			_, _ = certificationModel.SyncUserCanWithdraw(userDBModel, app.UserID)
+		if _, err := certificationModel.SyncUserCanWithdraw(userDBModel, app.UserID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取认证资格失败"})
+			return
 		}
-		user, _ := userDBModel.GetByID(app.UserID)
+		user, err := userDBModel.GetByID(app.UserID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取申请人信息失败"})
+			return
+		}
+		if app.RefundResolved && platformCertificationAdmin(c) {
+			if err := certificationModel.LoadResolutionNote(c.Request.Context(), app); err != nil {
+				c.JSON(500, gin.H{"code": 500, "msg": "读取退款结案记录失败"})
+				return
+			}
+		}
 		// 详情与列表同口径脱敏；完整值走 POST reveal 端点（记审计）
 		app.RealName = maskCertRealName(app.RealName)
 		app.LegalPerson = maskCertRealName(app.LegalPerson)
@@ -152,36 +174,25 @@ func RegisterCertificationManagementRoutes(r *gin.RouterGroup, certificationMode
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
 			return
 		}
-		app, err := certificationModel.GetByID(id)
-		if err != nil || app == nil {
-			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "申请不存在"})
-			return
-		}
-		if app.Status != model.CertificationStatusPendingReview {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "该申请已审核，无法重复操作"})
+		if adminID <= 0 {
+			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未登录"})
 			return
 		}
 		status := model.CertificationStatusRejected
 		if req.Action == "approve" {
 			status = model.CertificationStatusApproved
-			if err := certificationModel.ValidateAccountConsistency(app, app.ID); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
-				return
-			}
 		}
 		if err := certificationModel.UpdateReview(id, status, req.AdminRemark, adminID); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "更新失败"})
-			return
-		}
-		currentCanWithdraw := false
-		if userDBModel != nil {
-			currentCanWithdraw, _ = certificationModel.SyncUserCanWithdraw(userDBModel, app.UserID)
- 		}
-		if status == model.CertificationStatusApproved && currentCanWithdraw {
-			if userProfileModel != nil {
-				_, _ = userProfileModel.GetOrCreate(app.UserID, "")
-				_ = userProfileModel.SetDesignerVisible(app.UserID, true)
+			var conflict model.CertificationConflict
+			switch {
+			case errors.Is(err, model.ErrCertificationNotFound):
+				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "申请不存在"})
+			case errors.As(err, &conflict):
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": conflict.Error()})
+			default:
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "更新失败"})
 			}
+			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "操作成功"})
 	})

@@ -34,6 +34,16 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := model.NewUserFavoriteModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.NewTemplateLikeModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE template_explicit_likes LIKE template_likes"); err != nil {
+		t.Fatal(err)
+	}
+
 	const file = "template-image-fixture"
 	image := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
@@ -44,7 +54,7 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 	if err := templates.Create(item); err != nil {
 		t.Fatal(err)
 	}
-	for id := int64(71); id <= 76; id++ {
+	for id := int64(71); id <= 77; id++ {
 		insertMembershipUser(t, db, id)
 		if id != 76 {
 			if _, err := db.Exec("UPDATE user_profiles SET phone=? WHERE user_id=?", "138000000"+strconv.FormatInt(id, 10), id); err != nil {
@@ -53,7 +63,7 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 		}
 	}
 	now := time.Now()
-	for _, id := range []int64{71, 72, 73} {
+	for _, id := range []int64{71, 72, 73, 77} {
 		insertMembershipOrder(t, db, id, "original-"+strconv.FormatInt(id, 10), "success", 100, "recharge")
 	}
 	putMembership(t, db, 71, "active", true, now.Add(-time.Hour), "month")
@@ -61,6 +71,8 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 	putMembership(t, db, 74, "active", true, now.Add(time.Hour), "month")
 	putMembership(t, db, 75, "active", true, model.LifetimeMembershipExpiredAt(), model.DefaultRechargePermanentPlanCode)
 	putMembership(t, db, 76, "active", true, now.Add(time.Hour), "month")
+	putMembership(t, db, 77, "revoked", true, now.Add(time.Hour), "month")
+
 	applyMembershipSQLFile(t, db, "legacy_download_entitlements_schema_up.sql")
 	applyMembershipSQLFile(t, db, "legacy_download_entitlements_snapshot.sql")
 
@@ -85,6 +97,7 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 	}{
 		{"expired", 71, "expired", false, false}, {"disabled", 72, "active", false, false}, {"legacy", 73, "legacy_active", true, true},
 		{"timed", 74, "active", true, true}, {"lifetime", 75, "active", true, true}, {"phone verification required", 76, "active", true, false},
+		{"revoked", 77, "revoked", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			session := model.CodeSession{SessionID: "member-http-" + strconv.FormatInt(tc.id, 10), DeviceID: "fixture-device", UserID: tc.id}
@@ -109,7 +122,7 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 				out := httptest.NewRecorder()
 				router.ServeHTTP(out, req)
 				if out.Code != want {
-					t.Fatalf("%s %s: HTTP %d, want %d: %s", method, path, out.Code, want, out.Body.String())
+					t.Errorf("%s %s: HTTP %d, want %d: %s", method, path, out.Code, want, out.Body.String())
 				}
 				return out
 			}
@@ -128,12 +141,12 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 			}
 			membership := data(request(http.MethodGet, "/user/membership", 200))
 			if membership["status"] != tc.status || membership["template_download_enabled"] != tc.entitled {
-				t.Fatalf("membership: %+v", membership)
+				t.Errorf("membership: %+v", membership)
 			}
 			path := "/templates/" + strconv.FormatInt(item.ID, 10)
 			detail := data(request(http.MethodGet, path+"/detail", 200))
 			if detail["can_download_images"] != tc.download {
-				t.Fatalf("download button: %v", detail["can_download_images"])
+				t.Errorf("download button: %v", detail["can_download_images"])
 			}
 			expected := http.StatusForbidden
 			if tc.download {

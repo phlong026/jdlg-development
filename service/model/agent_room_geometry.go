@@ -15,47 +15,93 @@ func (b AgentImageRegion) Valid() bool {
 	return b.X >= 0 && b.Y >= 0 && b.Width > 0 && b.Height > 0 && b.X+b.Width <= 100 && b.Y+b.Height <= 100
 }
 
-// Restore only typed, server-owned geometry after stripping agent_* payload
-// fields. A revision always sends the existing image before the plan.
-func (g *AIDrawAgentGuard) freezeRoomGeometry(fields map[string]json.RawMessage) error {
-	if g.RoomCrop == nil && g.RepairBox == nil {
-		return nil
+// A revision always sends the existing image before the plan.
+func (g *AIDrawAgentGuard) designReferenceIndex() (int, error) {
+	if len(g.InternalReferences) != 1 || len(g.AttachmentIDs) != 0 {
+		return 0, ErrAIDrawInvalid
 	}
-	if g.RoomCrop == nil || !g.RoomCrop.Valid() || len(g.InternalReferences) != 1 || len(g.AttachmentIDs) != 0 {
+	if g.ManagedColorPlan {
+		if g.RoomCrop != nil {
+			return 0, ErrAIDrawInvalid
+		}
+	} else if g.RoomCrop == nil || !g.RoomCrop.Valid() {
+		return 0, ErrAIDrawInvalid
+	}
+	if g.SourceArtifactID != "" {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+// Restore only typed, server-owned geometry after stripping agent_* payload fields.
+func (g *AIDrawAgentGuard) freezeDesignGeometry(fields map[string]json.RawMessage) error {
+	if g.RepairBox != nil && (g.ManagedColorPlan || g.RoomCrop == nil || g.SourceArtifactID == "" || !g.RepairBox.Valid() || g.RepairBox.Width*g.RepairBox.Height > 5000) {
 		return ErrAIDrawInvalid
 	}
-	index := 0
-	if g.SourceArtifactID != "" {
-		index = 1
+	if !g.ManagedColorPlan && g.RoomCrop == nil {
+		return nil
+	}
+	index, err := g.designReferenceIndex()
+	if err != nil {
+		return err
 	}
 	fields["agent_target_reference_index"], _ = json.Marshal(index)
-	fields["agent_crop_box"], _ = json.Marshal(g.RoomCrop)
-	if g.RepairBox != nil {
-		if index != 1 || !g.RepairBox.Valid() || g.RepairBox.Width*g.RepairBox.Height > 5000 {
+	if g.ManagedColorPlan {
+		// The runtime matched the target and its reference to the approved
+		// task. Never forward caller-provided purpose, index or crop fields.
+		fields["agent_target_kind"] = json.RawMessage(`"color_plan"`)
+		fields["agent_purpose"] = json.RawMessage(`"color_plan"`)
+	} else {
+		crop, err := json.Marshal(g.RoomCrop)
+		if err != nil {
 			return ErrAIDrawInvalid
 		}
-		fields["agent_repair_box"], _ = json.Marshal(g.RepairBox)
+		fields["agent_crop_box"] = crop
+		if g.RepairBox != nil {
+			fields["agent_repair_box"], err = json.Marshal(g.RepairBox)
+			if err != nil {
+				return ErrAIDrawInvalid
+			}
+		}
 	}
 	return nil
 }
 
-// Old rows may predate room cropping. Keep them reconcilable, but a saved
-// geometry can never be replayed as a different target.
-func (g *AIDrawAgentGuard) checkRoomReplay(fields map[string]json.RawMessage) error {
-	expected := make(map[string]json.RawMessage)
-	if err := g.freezeRoomGeometry(expected); err != nil {
-		return err
+// A child created before design geometry was persisted still needs settlement.
+// Its request digest and all input references are checked by aiDrawReplay.
+func (g *AIDrawAgentGuard) checkDesignReplay(fields map[string]json.RawMessage) error {
+	patch, hasPatch := fields["agent_repair_box"]
+	if hasPatch != (g.RepairBox != nil) {
+		return ErrAIDrawConflict
 	}
-	for _, name := range []string{"agent_crop_box", "agent_repair_box"} {
-		raw := fields[name]
-		if len(raw) == 0 && name == "agent_crop_box" && g.RepairBox == nil {
-			continue
+	if hasPatch {
+		var actual AgentImageRegion
+		if g.ManagedColorPlan || g.SourceArtifactID == "" || !g.RepairBox.Valid() || g.RepairBox.Width*g.RepairBox.Height > 5000 ||
+			json.Unmarshal(patch, &actual) != nil || actual != *g.RepairBox {
+			return ErrAIDrawConflict
 		}
-		if len(raw) == 0 && len(expected[name]) == 0 {
-			continue
+	}
+	crop, hasCrop := fields["agent_crop_box"]
+	ref, indexed := fields["agent_target_reference_index"]
+	kind, hasKind := fields["agent_target_kind"]
+	purpose, hasPurpose := fields["agent_purpose"]
+	if !hasCrop && !indexed && !hasKind && !hasPurpose && !hasPatch {
+		return nil
+	}
+	want, err := g.designReferenceIndex()
+	var index *int
+	if err != nil || json.Unmarshal(ref, &index) != nil || index == nil || *index != want {
+		return ErrAIDrawConflict
+	}
+	if g.ManagedColorPlan {
+		var k, p string
+		if hasCrop || json.Unmarshal(kind, &k) != nil || k != "color_plan" ||
+			json.Unmarshal(purpose, &p) != nil || p != "color_plan" {
+			return ErrAIDrawConflict
 		}
-		var actual, want AgentImageRegion
-		if json.Unmarshal(raw, &actual) != nil || json.Unmarshal(expected[name], &want) != nil || actual != want {
+	} else {
+		var actual AgentImageRegion
+		if hasKind || hasPurpose || json.Unmarshal(crop, &actual) != nil || actual != *g.RoomCrop {
 			return ErrAIDrawConflict
 		}
 	}

@@ -62,7 +62,9 @@ function isDrawTask(data: TaskData): boolean {
 
 function getTaskDisplayStatus(data: TaskData): string {
   if (!isDrawTask(data)) return data.status;
-  if (data.result?.settlement_status === 'uncertain') return 'uncertain';
+  // 旧任务也可能在结算后保留供应商待核标记。此时仍按原订单展示已交付图片和结算金额。
+  if (data.result?.settlement_status === 'uncertain'
+    || (data.status === 'running' && data.result?.image_review_pending === true)) return 'uncertain';
   return data.status === 'running' ? 'processing' : data.status;
 }
 
@@ -331,6 +333,8 @@ Page({
   resultRevealTimer: null as any,
 
   enterpriseWechatAutoCheckTimer: null as any,
+  downloadCheckCycle: 0,
+  downloadCheckPaused: false,
 
   enterpriseWechatAutoResumeInProgress: false,
 
@@ -678,6 +682,7 @@ Page({
       this.consultationAccount.leave();
       return;
     }
+    this.downloadCheckPaused = false;
     this.syncContentSaveAccount();
     const taskNo = String(this.data.taskData?.task_no || '').trim();
     const taskStatus = String(this.data.taskData?.status || '');
@@ -955,7 +960,7 @@ Page({
     this.persistCurrentProgressState();
     this.stopPolling();
     this.stopVisualProgress();
-    this.stopEnterpriseWechatAutoCheck();
+    this.stopEnterpriseWechatAutoCheck(true);
   },
 
   onUnload() {
@@ -965,7 +970,7 @@ Page({
     this.persistCurrentProgressState();
     this.stopPolling();
     this.stopVisualProgress();
-    this.stopEnterpriseWechatAutoCheck();
+    this.stopEnterpriseWechatAutoCheck(true);
     if (this.resultRevealTimer) {
       clearTimeout(this.resultRevealTimer);
       this.resultRevealTimer = null;
@@ -1072,7 +1077,7 @@ Page({
   },
 
   buildResultSummary(data: TaskData): string {
-    if (data.status === 'uncertain') return '生成结果待核对，请稍后查看当前任务。';
+    if (data.status === 'uncertain') return '生成结果待核对，请稍后刷新当前任务，请勿重复提交。';
     if (isDrawTask(data) && data.status === 'success' && !data.resultImages?.length) {
       return '效果图正在同步，可以稍后刷新查看。';
     }
@@ -1150,7 +1155,9 @@ Page({
   },
 
   onResultSwiperChange(e: any) {
-    const current = Number(e.detail.current || 0);
+    const current = Number(e.detail.current);
+    if (e.detail.source === '' || !Number.isInteger(current) ||
+        !this.data.taskData.resultImages?.[current] || current === this.data.currentResultImageIndex) return;
     this.setData({
       currentResultImageIndex: current,
       currentResultImageInfo: this.getSafeImageInfo(this.data.resultImageInfos, current),
@@ -1440,8 +1447,15 @@ Page({
     });
   },
 
+  captureDownloadCheck() {
+    const cycle = this.downloadCheckCycle;
+    const token = wx.getStorageSync('token');
+    return () => !this.downloadCheckPaused && cycle === this.downloadCheckCycle
+      && !!token && token === wx.getStorageSync('token') && this.consultationAccount?.current() !== false;
+  },
+
   startEnterpriseWechatAutoCheck() {
-    if (!this.data.showEnterpriseWechatModal || !this.data.pendingDownloadType) {
+    if (this.downloadCheckPaused || !this.data.showEnterpriseWechatModal || !this.data.pendingDownloadType) {
       return;
     }
     if (this.enterpriseWechatAutoCheckTimer) {
@@ -1450,21 +1464,27 @@ Page({
       }
       return;
     }
+    const current = this.captureDownloadCheck();
     const tick = async () => {
+      if (!current()) { this.stopEnterpriseWechatAutoCheck(); return; }
       await this.loadEnterpriseWechatConfig(true);
+      if (!current() || !this.data.showEnterpriseWechatModal || !this.enterpriseWechatAutoCheckTimer) return;
       if (this.hasEnterpriseWechatDownloadAccess()) {
         this.stopEnterpriseWechatAutoCheck();
         await this.resumePendingEnterpriseWechatDownload();
       }
     };
     this.setData({ enterpriseWechatAutoChecking: true });
+    this.enterpriseWechatAutoCheckTimer = setInterval(() => { void tick(); }, 2500);
     void tick();
-    this.enterpriseWechatAutoCheckTimer = setInterval(() => {
-      void tick();
-    }, 2500);
   },
 
-  stopEnterpriseWechatAutoCheck() {
+  stopEnterpriseWechatAutoCheck(leaving = false) {
+    if (leaving) {
+      this.downloadCheckPaused = true;
+      this.downloadCheckCycle++;
+      if (this.data.enterpriseWechatConfigLoading) this.setData({ enterpriseWechatConfigLoading: false });
+    }
     if (this.enterpriseWechatAutoCheckTimer) {
       clearInterval(this.enterpriseWechatAutoCheckTimer);
       this.enterpriseWechatAutoCheckTimer = null;
@@ -1510,6 +1530,7 @@ Page({
       return;
     }
 
+    const current = this.captureDownloadCheck();
     this.setData({ enterpriseWechatConfigLoading: true });
 
     try {
@@ -1536,12 +1557,14 @@ Page({
         });
       });
 
+      if (!current()) return;
       this.applyEnterpriseWechatConfig(res);
       this.setData({
         enterpriseWechatConfigLoaded: true,
         enterpriseWechatConfigLoading: false,
       });
     } catch (error) {
+      if (!current()) return;
       console.error('加载企业微信二维码配置失败:', error);
       this.setData({
         enterpriseWechatConfigLoaded: true,
@@ -1559,7 +1582,9 @@ Page({
 
   async openEnterpriseWechatModal() {
     this.setData({ showEnterpriseWechatModal: true });
+    const current = this.captureDownloadCheck();
     await this.loadEnterpriseWechatConfig();
+    if (!current()) return;
     if (!this.hasEnterpriseWechatDownloadAccess()) {
       this.startEnterpriseWechatAutoCheck();
     }
@@ -1583,7 +1608,9 @@ Page({
   },
 
   async refreshEnterpriseWechatVerification() {
+    const current = this.captureDownloadCheck();
     await this.loadEnterpriseWechatConfig(true);
+    if (!current()) return;
     if (this.hasEnterpriseWechatDownloadAccess()) {
       wx.showToast({ title: '验证已完成，正在继续下载', icon: 'success' });
       await this.resumePendingEnterpriseWechatDownload();
@@ -1597,7 +1624,9 @@ Page({
     if (!this.data.pendingDownloadType) {
       return;
     }
+    const current = this.captureDownloadCheck();
     await this.loadEnterpriseWechatConfig(true);
+    if (!current()) return;
     if (!this.hasEnterpriseWechatDownloadAccess()) {
       this.setData({ showEnterpriseWechatModal: true });
       this.startEnterpriseWechatAutoCheck();
@@ -1815,7 +1844,9 @@ Page({
       ? imageIndex
       : Number(this.data.downloadTargetImageIndex || 0);
     this.queuePendingEnterpriseWechatDownload('image', targetIndex);
+    const current = this.captureDownloadCheck();
     await this.loadEnterpriseWechatConfig(true);
+    if (!current()) return;
     if (!this.hasEnterpriseWechatDownloadAccess()) {
       this.setData({ showEnterpriseWechatModal: true });
       this.startEnterpriseWechatAutoCheck();
@@ -1956,7 +1987,9 @@ Page({
       return;
     }
     this.queuePendingEnterpriseWechatDownload('video');
+    const current = this.captureDownloadCheck();
     this.loadEnterpriseWechatConfig(true).then(() => {
+      if (!current()) return;
       if (!this.hasEnterpriseWechatDownloadAccess()) {
         this.setData({ showEnterpriseWechatModal: true });
         this.startEnterpriseWechatAutoCheck();

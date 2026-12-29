@@ -52,7 +52,12 @@ const SORT_OPTIONS = [
   { key: 'collection', label: '按合集' },
 ];
 const pendingImport = status => status === 'queued' || status === 'resolving' || status === 'downloading';
-const statusText = status => ({ queued: '等待处理', resolving: '正在解析', downloading: '正在保存素材', ready: '草稿已生成', failed: '导入失败', uncertain: '结果待人工核对', blocked: '需要处理后重试' }[status] || '状态未知');
+const correctableImport = status => status === 'failed' || status === 'blocked';
+const statusText = status => ({
+  queued: '等待处理', resolving: '正在解析', downloading: '正在保存素材', ready: '草稿已生成',
+  failed: '导入失败', uncertain: '结果待人工核对', blocked: '需要处理后重试',
+  review: '历史任务待人工核对', reconciled: '已有内容，历史任务已核对', removed: '原内容已删除，历史任务已核对',
+}[status] || '状态未知');
 const platformText = platform => ({ wechat_article: '微信公众号', douyin: '抖音', xiaohongshu: '小红书', kuaishou: '快手', channels: '视频号' }[platform] || platform || '待识别');
 const errorText = code => ({
   browser_required: '公众号文内视频采集服务尚未配置', requires_login: '视频号登录状态已失效', verification_required: '来源平台要求人工验证',
@@ -63,7 +68,13 @@ const errorText = code => ({
   private_storage_required: '素材存储私有访问验证未通过，请联系管理员', invalid_xhs_response: '公开页面未返回完整图文，请更新完整分享链接或手动上传素材', xhs_unknown_source: '该小红书内容类型暂不支持', xhs_gallery_incomplete: '图集中的图片未完整取得，请更新链接或手动上传', xhs_page_fetch_failed: '小红书页面暂时无法读取，请稍后重试',
   source_unavailable: '来源内容已删除或暂不可访问，可更换链接或补充已获授权的素材', download_failed: '素材下载失败，可按任务状态重试', draft_save_failed: '素材已解析，保存草稿失败，请重试', invalid_media: '素材文件格式校验未通过', invalid_document: '导入内容结构无法识别', invalid_draft: '导入草稿未通过校验', missing_video: '未能取得完整视频', media_too_large: '素材超过当前导入大小限制',
 }[code] || '请稍后重试或联系管理员核对');
-const decorateImport = item => Object.assign({}, item, { status_text: statusText(item.status), platform_text: platformText(item.platform), error_text: item.error_code ? errorText(item.error_code) : '' });
+function decorateImport(item) {
+  // 已结案记录可能保留原失败码，不能再提示重试。
+  const closed = item.status === 'reconciled' || item.status === 'removed';
+  let message = !closed && item.error_code ? errorText(item.error_code) : '';
+  if (item.status === 'review') message = '已暂停处理，请勿重复提交';
+  return { ...item, status_text: statusText(item.status), platform_text: platformText(item.platform), error_text: message };
+}
 function contentKind(item) {
   if (item.type === 'note' || item.type === 'project_note') return 'note';
   if (item.type === 'document') return 'document';
@@ -120,6 +131,7 @@ function resolveListCover(item, kind) {
 
 function previewSummary(item, kind) {
   if (kind !== 'article' || item.read_only) return '';
+  if (typeof item.preview_summary === 'string') return item.preview_summary.slice(0, 70);
   const body = String(item.body || '');
   if (item.body_format !== 'article_v2') return body.trim().slice(0, 70);
   try {
@@ -272,6 +284,18 @@ Page({
       if (!quiet) this._loadedPageCount = 0;
     } else this.setData({ loadingMore: true, error: '' });
     try {
+      const query = { limit: 20, sort: this.data.sort, cards: 1 };
+      if (this.data.unassignedOnly) query.unassigned_only = true;
+      if (this.data.tagFilter) query.tag_id = this.data.tagFilter;
+      if (this.data.category !== 'all') query.type = this.data.category;
+      if (this.data.searchTerm) query.content_q = this.data.searchTerm;
+      if (this.data.ownerFilter) query.owner = this.data.ownerFilter;
+      if (!reset && this.data.next_cursor) query.cursor = this.data.next_cursor;
+      if (!reset && this.data.snapshot) {
+        query.as_of = this.data.snapshot.as_of;
+        query.metric_version = this.data.snapshot.metric_version;
+      }
+      let initialCards, initialError;
       let context = this.data.context;
       if (reset || !context) {
         const authorization = await api.workbenchAuthorization();
@@ -281,7 +305,16 @@ Page({
           return;
         }
         this.setData({ authorization });
-        context = await api.workbenchContext();
+        // Ask for the first window only after the current account passes its
+        // grant check. A legacy service returns context alone; use /contents then.
+        const windowPages = Math.min(5, targetPages);
+        if (windowPages > 1 && this.data.items.length > query.limit) query.window_pages = windowPages;
+        const reply = await api.workbenchContext(this.data.view === 'import' ? undefined : { ...query });
+        if (!this.current(epoch)) return;
+        const { first_cards, first_cards_error, ...metadata } = reply;
+        initialError = first_cards_error;
+        context = metadata;
+        if (Array.isArray(first_cards?.items)) initialCards = first_cards;
       }
       if (!this.current(epoch)) return;
       if (!context.enabled || context.can_manage === false) {
@@ -297,18 +330,13 @@ Page({
         this.setData({ context, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null,
           ownerFilter: owners.includes(this.data.ownerFilter) ? this.data.ownerFilter : '' });
       }
-      this.setData({ authorizationLoading: false });
-      const query = { limit: 20, sort: this.data.sort };
-      if (this.data.unassignedOnly) query.unassigned_only = true;
-      if (this.data.tagFilter) query.tag_id = this.data.tagFilter;
-      if (this.data.category !== 'all') query.type = this.data.category;
-      if (this.data.searchTerm) query.content_q = this.data.searchTerm;
-      if (this.data.ownerFilter) query.owner = this.data.ownerFilter;
-      if (!reset && this.data.next_cursor) query.cursor = this.data.next_cursor;
-      if (!reset && this.data.snapshot) {
-        query.as_of = this.data.snapshot.as_of;
-        query.metric_version = this.data.snapshot.metric_version;
+      if (query.owner && Array.isArray(context.owners) && !owners.includes(query.owner)) {
+        initialCards = undefined;
+        delete query.owner;
+        if (this.data.ownerFilter) this.setData({ ownerFilter: '' });
       }
+      this.setData({ authorizationLoading: false });
+      if (initialError) throw Object.assign(new Error(initialError.msg || '内容列表暂不可用'), { statusCode: initialError.code });
       const selectedOwner = owners.includes(this.data.importOwner) ? this.data.importOwner : (owners[0] || '');
       if (this.data.view === 'import') {
         this.setData({ context, importOwner: selectedOwner, importOwnerIndex: Math.max(0, owners.indexOf(selectedOwner)), loading: false, loadingMore: false });
@@ -320,14 +348,18 @@ Page({
       const rows = reset ? [] : this.data.items.slice();
       const positions = new Map(rows.map((item, index) => [item.content_id, index]));
       const cursors = reset ? new Set() : new Set(this._pageCursors || []);
-      const coverRows = [];
       let snapshot = reset ? null : this.data.snapshot;
       let nextCursor = '', pagesLoaded = 0;
       // On return, refresh the complete browsed window while old cards stay visible.
       // Each subsequent request uses the new first page's snapshot, never the old cursor.
-      for (let pageIndex = 0; pageIndex < targetPages; pageIndex += 1) {
+      while (pagesLoaded < targetPages) {
+        // Older services ignore window_pages. Count only the pages actually received.
+        const batch = Math.min(5, targetPages - pagesLoaded);
+        if (batch > 1 && this.data.items.length > query.limit) query.window_pages = batch;
+        else delete query.window_pages;
         const cursor = query.cursor || '';
-        const page = await api.listContents({ ...query });
+        const page = initialCards || await api.listContents({ ...query });
+        initialCards = undefined;
         if (!this.current(epoch)) return;
         if ((query.unassigned_only && page.unassigned_only !== true) || (query.tag_id && page.tag_id !== query.tag_id)) {
           throw new Error('当前服务未返回所选分类，请刷新后重试');
@@ -340,9 +372,8 @@ Page({
           const row = contentRow(item, previousRows.get(item.content_id), context.can_manage === true);
           if (positions.has(row.content_id)) rows[positions.get(row.content_id)] = row;
           else { positions.set(row.content_id, rows.length); rows.push(row); }
-          coverRows.push(row);
         });
-        pagesLoaded += 1;
+        pagesLoaded += Math.max(1, Math.ceil((page.items || []).length / query.limit));
         if (!nextCursor) break;
         query.cursor = nextCursor;
         if (snapshot) { query.as_of = snapshot.as_of; query.metric_version = snapshot.metric_version; }
@@ -385,7 +416,11 @@ Page({
     const existing = this.data[field];
     // A shorter refreshed catalog must discard stale tail entries. Normal appends
     // and same-size refreshes only send changed card indices, not the entire feed.
-    if (rows.length < existing.length) this.setData({ [field]: [] });
+    if (rows.length < existing.length) {
+      // Replace a shortened visible list atomically while keeping large messages bounded.
+      if (rows.length <= 100) { this.setData({ [field]: rows }); return; }
+      this.setData({ [field]: rows.slice(0, 40) });
+    }
     for (let offset = 0; offset < rows.length; offset += 40) {
       const patch = {};
       rows.slice(offset, offset + 40).forEach((row, index) => {
@@ -505,7 +540,7 @@ Page({
     if (!this.current(epoch)) return;
     let result;
     try { result = await api.downloadWorkbenchContentPreviewCover?.(item.content_id, item.version, true); }
-    catch (_) { return; }
+    catch (error) { if (this.current(epoch)) this.handleAuthorizationFailure(error); return; }
     if (!this.current(epoch)) return;
     if (result?.state === 'ready') {
       this.applyCoverPath(epoch, item, result.path);
@@ -642,7 +677,7 @@ Page({
       const imports = (result.items || []).map(decorateImport);
       const importSwipeID = imports.some(item => item.import_id === this.data.importSwipeID) ? this.data.importSwipeID : '';
       this.setData({ imports, importSwipeID, importError: '', importPolling: false });
-      if (imports.some(item => pendingImport(item.status))) this.scheduleImportPoll(epoch);
+      this.syncImportPoll(epoch);
     } catch (error) {
       if (this.current(epoch) && writeVersion === (this._importWriteVersion || 0)) {
         if (this.handleAuthorizationFailure(error)) return;
@@ -655,6 +690,10 @@ Page({
         if (this.current(epoch) && this.data.importPolling) this.setData({ importPolling: false });
       }
     }
+  },
+  syncImportPoll(epoch) {
+    if (this.data.imports.some(item => pendingImport(item.status))) this.scheduleImportPoll(epoch);
+    else this.stopImportPoll();
   },
   scheduleImportPoll(epoch) {
     this.stopImportPoll();
@@ -719,7 +758,7 @@ Page({
       this._importWriteVersion = (this._importWriteVersion || 0) + 1;
       const decorated = decorateImport(job);
       this.finishImportAction(action, { imports: [decorated].concat(this.data.imports.filter(item => item.import_id !== job.import_id)) });
-      if (pendingImport(job.status)) this.scheduleImportPoll(this._epoch);
+      this.syncImportPoll(this._epoch);
     } catch (error) { if (this.importActionCurrent(action) && !this.handleAuthorizationFailure(error)) this.finishImportAction(action, { importError: error.message || '链接提交失败，请重试' }); }
   },
   openReusedContent() {
@@ -733,14 +772,14 @@ Page({
     if (!this.current(this._epoch)) return;
     const id = String(event.currentTarget.dataset.id || '');
     const current = this.data.imports.find(item => item.import_id === id);
-    if (!current || !current.can_retry || current.status === 'uncertain' || this.data.importBusy) return;
+    if (!current || !current.can_retry || !correctableImport(current.status) || this.data.importBusy) return;
     const action = this.beginImportAction();
     try {
       const job = await api.retryImport(id);
       if (!this.importActionCurrent(action)) return;
       this._importWriteVersion = (this._importWriteVersion || 0) + 1;
       this.finishImportAction(action, { imports: [decorateImport(job)].concat(this.data.imports.filter(item => item.import_id !== job.import_id)) });
-      if (pendingImport(job.status)) this.scheduleImportPoll(this._epoch);
+      this.syncImportPoll(this._epoch);
     }
     catch (error) { if (this.importActionCurrent(action) && !this.handleAuthorizationFailure(error)) this.finishImportAction(action, { importError: error.message || '暂时无法重试' }); }
   },
@@ -749,7 +788,7 @@ Page({
     const id = String(event.currentTarget.dataset.id || '');
     const item = this.data.imports.find(job => job.import_id === id);
     const owners = this.data.context && this.data.context.owners || [];
-    if (!item || (item.status !== 'failed' && item.status !== 'blocked') || item.error_code !== 'media_source_expired' || !item.source_url || !owners.includes(item.owner_id)) return;
+    if (!item || !correctableImport(item.status) || item.error_code !== 'media_source_expired' || !item.source_url || !owners.includes(item.owner_id)) return;
     this.resetImportKey();
     this.setData({
       importURL: item.source_url, importOwner: item.owner_id, importOwnerIndex: owners.indexOf(item.owner_id), importRights: '',
@@ -759,10 +798,11 @@ Page({
   manualImport(event) {
     if (!this.current(this._epoch)) return;
     const item = this.data.imports.find(job => job.import_id === String(event.currentTarget.dataset.id || ''));
-    if (!item || (item.status !== 'failed' && item.status !== 'blocked')) return;
+    if (!item || !correctableImport(item.status)) return;
     const epoch = this._epoch;
     const open = kind => {
-      if (this.current(epoch)) this.navigate('/pages/contentedit/contentedit?kind=' + kind + '&import_id=' + encodeURIComponent(item.import_id));
+      if (!this.current(epoch) || !this.data.imports.some(job => job.import_id === item.import_id && correctableImport(job.status))) return;
+      this.navigate('/pages/contentedit/contentedit?kind=' + kind + '&import_id=' + encodeURIComponent(item.import_id));
     };
     if (item.platform !== 'xiaohongshu') { open(item.platform === 'wechat_article' ? 'article' : 'video'); return; }
     if (['gallery', 'video'].includes(item.manual_kind)) { open(item.manual_kind); return; }
@@ -820,8 +860,7 @@ Page({
       this.finishImportAction(action, { imports, importSwipeID: '', importPolling: false });
       if (this._visible !== false) {
         wx.showToast({ title: '导入记录已删除', icon: 'success' });
-        if (imports.some(item => pendingImport(item.status))) this.scheduleImportPoll(this._epoch);
-        else this.stopImportPoll();
+        this.syncImportPoll(this._epoch);
       }
     } catch (error) {
       if (this.importActionCurrent(action)) this.finishImportAction(action, { importError: error.message || '导入记录删除失败，请重试' });
@@ -863,6 +902,10 @@ Page({
       return;
     }
     if (data.kind === 'document') {
+      // Start the protected first-page request before navigation. The preview
+      // page consumes this same promise so a cold conversion overlaps the
+      // page transition instead of beginning after it.
+      try { require('../../utils/document-preview-prefetch').start(id, api.getDocumentFirstPage); } catch (_) { /* Older bundles can still navigate normally. */ }
       this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id));
       return;
     }

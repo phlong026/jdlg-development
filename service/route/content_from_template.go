@@ -71,8 +71,7 @@ func newTemplateContentImportHandler(svc *tracking.Service, lookup func(int64) (
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusServiceUnavailable, Message: "内容创作暂不可用，请稍后重试"})
 			return
 		}
-		own := template.CreatorUserID == scope.Actor
-		paidLocked := !own && !template.IsFree && template.Price > 0
+		paidLocked := template.RequiresPaidGrant(scope.Actor)
 		if paidLocked {
 			unlocked, unlockErr := hasUnlocked(scope.Actor, template.ID)
 			if unlockErr != nil {
@@ -123,7 +122,7 @@ func newTemplateContentImportHandler(svc *tracking.Service, lookup func(int64) (
 		identity, _ := json.Marshal([]any{owner, template.ID, title, string(body)})
 		hash := sha256.Sum256(identity)
 		rights := "authorized"
-		if own {
+		if template.CreatorUserID == scope.Actor {
 			rights = "own"
 		}
 		content, err := svc.SaveContent(ctx, scope, "", tracking.Draft{

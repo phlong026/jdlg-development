@@ -787,3 +787,58 @@ func TestCollectionEventKeyResolvesDirectDirectoryVisit(t *testing.T) {
 		t.Fatalf("collection child guessed without an entry share: %q", key)
 	}
 }
+
+func TestMyMaterialReadersKeepAuthorizedScopeBeyondOlderShareLimit(t *testing.T) {
+	s, rows, scope, now := myVisitorsFixture(t)
+	scope.ContentOwners = []string{"company"}
+	for i := 0; i < 401; i++ {
+		seedMyShare(rows, fmt.Sprintf("new-material-%04d", i), "company", "u:11", now.Add(-time.Duration(i+1)*time.Second))
+	}
+	// 同一素材、同一客户经另一渠道打开，另有同事带来的访客。
+	visitPV(rows, "direct-same-reader", "company", "u:77", "s-direct", "c-1", "", now.Add(-20*time.Minute), 100)
+	visitPV(rows, "colleague-reader", "company", "u:99", "s-other", "c-1", "share-3", now.Add(-15*time.Minute), 100)
+	f := Filter{AsOf: now, Route: publishedReaderRoute, Content: "c-1", ContentVersion: 1, Channel: "unknown", Limit: 1}
+	first, err := s.MyVisitors(t.Context(), scope, 11, f)
+	if err != nil || first.Cursor == "" || len(myVisitorItems(t, first)) != 1 || myVisitorItems(t, first)[0].Key != "u:99" {
+		t.Fatalf("first material readers: %+v err=%v", first, err)
+	}
+	f.Cursor = first.Cursor
+	next, err := s.MyVisitors(t.Context(), scope, 11, f)
+	if err != nil || next.Cursor != "" || len(myVisitorItems(t, next)) != 1 {
+		t.Fatalf("older material readers: %+v err=%v", next, err)
+	}
+	reader := myVisitorItems(t, next)[0]
+	if reader.Key != "u:77" || reader.Views != 2 || reader.Intent.Level == "" {
+		t.Fatalf("older reader lost its source or intent scope: %+v", reader)
+	}
+	borrowed := scope
+	borrowed.ContentOwners = []string{}
+	if _, err = s.MyVisitors(t.Context(), borrowed, 11, f); trackingErrorStatus(err) != 400 {
+		t.Fatalf("reader cursor survived a change in content grants: %v", err)
+	}
+	f.Visitor, f.Cursor = reader.Key, ""
+	detail, err := s.MyVisitorEntries(t.Context(), scope, 11, f)
+	if err != nil || detail.Views != 2 || len(detail.Items) != 1 || detail.Items[0].View != "view-1b" || detail.Cursor == "" {
+		t.Fatalf("scoped material detail: %+v err=%v", detail, err)
+	}
+	f.Cursor = detail.Cursor
+	older, err := s.MyVisitorEntries(t.Context(), scope, 11, f)
+	if err != nil || len(older.Items) != 1 || older.Items[0].View != "view-1" || older.Cursor != "" {
+		t.Fatalf("older material detail: %+v err=%v", older, err)
+	}
+	if _, err = s.MyVisitorEntries(t.Context(), borrowed, 11, f); trackingErrorStatus(err) != 400 {
+		t.Fatalf("entry cursor survived a change in content grants: %v", err)
+	}
+	f.Channel = ""
+	if _, err = s.MyVisitorEntries(t.Context(), scope, 11, f); trackingErrorStatus(err) != 400 {
+		t.Fatalf("entry cursor reused across sources: %v", err)
+	}
+	f.Cursor = ""
+	if detail, err = s.MyVisitorEntries(t.Context(), borrowed, 11, f); err != nil || detail.Views != 2 {
+		t.Fatalf("borrowed content must retain only my own shared traffic: %+v err=%v", detail, err)
+	}
+	f.Visitor = "u:99"
+	if _, err = s.MyVisitorEntries(t.Context(), borrowed, 11, f); trackingErrorStatus(err) != 404 {
+		t.Fatalf("borrowed content disclosed a colleague's reader: %v", err)
+	}
+}

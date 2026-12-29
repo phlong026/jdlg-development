@@ -1,8 +1,37 @@
-<script>
+<script lang="ts">
+import { defineComponent, type PropType } from 'vue'
 import { upload } from '@/api/common'
-import { dateFormat, uuid } from '@/utils/common'
+type FileItem = { name: string; url: string }
+type FileType = 'image' | 'video' | 'file'
+type ImageView = { $el: HTMLElement }
 
-export default {
+async function imageDimensions(file: File) {
+  const image = new Image()
+  const url = window.URL?.createObjectURL?.(file)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve()
+      image.onerror = () => reject(new Error('图片解码失败'))
+      if (url) {
+        image.src = url
+      } else {
+        const reader = new FileReader()
+        reader.onload = () => {
+          if (typeof reader.result !== 'string') return reject(new Error('图片读取失败'))
+          image.src = reader.result
+        }
+        reader.onerror = reader.onabort = () => reject(reader.error || new Error('图片读取失败'))
+        reader.readAsDataURL(file)
+      }
+    })
+    return { width: image.width, height: image.height }
+  } finally {
+    if (url) window.URL.revokeObjectURL(url)
+  }
+}
+
+
+export default defineComponent({
   components: {},
   emits: ['update:fileUrl', 'update:fileName', 'update:fileList', 'loadingChange'],
   props: {
@@ -18,16 +47,16 @@ export default {
 
     // 多文件上传时使用，例如: [{name: 'food.jpg', url: 'https://xxx.cdn.com/xxx.jpg'}]
     fileList: {
-      type: Array,
+      type: Array as PropType<FileItem[]>,
       default: () => [],
     },
 
     type: {
-      type: String,
+      type: String as PropType<FileType>,
       default: 'image',
       validator: function (value) {
         // 这个值必须匹配下列字符串中的一个
-        return ['image', 'video', 'file'].includes(value)
+        return typeof value === 'string' && ['image', 'video', 'file'].includes(value)
       },
     },
     // 上传文件大小不能超过 maxSize MB, 各类型有默认限制 参见: maxSizeDefault
@@ -37,12 +66,12 @@ export default {
     },
     // 图片的宽高像素限制 [width(number), height(number)],默认null不限制,() => [1024, 1024]
     maxImgPx: {
-      type: Array,
+      type: Array as PropType<number[]>,
       default: null, // () => [100, 100]
     },
     // 允许上传的文件格式后缀名 eg:["jpg", "png"]，['*']为不限制，各类型有默认限制 参见: formatDefault
     format: {
-      type: Array,
+      type: Array as PropType<string[]>,
       default: undefined,
     },
     // 选择上传文件类型, 用于过滤系统选择文件类型, 默认根据类型自动匹配：见 acceptAuto，
@@ -67,9 +96,11 @@ export default {
 
       fileUrlShow: '',
       fileNameShow: '',
-      fileListShow: '',
+      // 本地预览地址和要交给父组件的服务端地址分别维护。
+      fileListShow: [] as FileItem[],
+      uploadedFiles: [] as FileItem[],
 
-      file: undefined,
+      file: undefined as File | File[] | undefined,
       speed: 0, // 上传网速
       percentage: 0, //上传进度
     }
@@ -93,7 +124,8 @@ export default {
       immediate: true,
       deep: true,
       handler(val) {
-        this.fileListShow = val
+        this.uploadedFiles = Array.isArray(val) ? val.slice() : []
+        this.fileListShow = this.uploadedFiles.map(file => ({ ...file }))
       },
     },
     loading: {
@@ -107,7 +139,7 @@ export default {
   computed: {
     // 识别选择文件类型
     acceptAuto() {
-      return { image: 'image/*', video: 'video/*' }[this.type]
+      return { image: 'image/*', video: 'video/*', file: undefined }[this.type]
     },
   },
   created() {},
@@ -115,19 +147,16 @@ export default {
   methods: {
     upload() {
       this.loading = true
-      let file = undefined
-      if (!this.multiple || this.limit == 1) {
-        file = this.file
-      } else {
-        // 多选上传是多次调用单传的
-        file = this.file.shift()
+      const file = Array.isArray(this.file) ? this.file.shift() : this.file
+      if (!file) {
+        this.loading = false
+        return Promise.reject(new Error('缺少待上传文件'))
       }
       let formData = new FormData()
       formData.append('file', file)
-      upload(formData).then((dd) => {
-        if (dd.code == 200) {
-          let location = dd.data || dd.msg
-          this.loading = false
+      return upload(formData).then((dd) => {
+        const location = dd.data || dd.msg
+        if (dd.code == 200 && typeof location === 'string' && location.trim()) {
           let url = window.URL.createObjectURL(file)
 
           let name = file.name
@@ -137,47 +166,50 @@ export default {
             this.$emit('update:fileName', (this.fileNameShow = name))
           } else {
             this.fileListShow = this.fileListShow.concat({ name, url })
-            this.$emit('update:fileList', this.fileList.concat({ name, url: location }))
+            this.uploadedFiles = this.uploadedFiles.concat({ name, url: location })
+            this.$emit('update:fileList', this.uploadedFiles.slice())
           }
         } else {
-          this.loading = false
           this.$message.error('上传失败，请稍后再试')
         }
+      }).finally(() => {
+        this.loading = false
       })
     },
-    remove(i) {
-      this.$confirm().then(() => {
-        let clone = JSON.parse(JSON.stringify(this.fileList))
+    remove(i: number) {
+      const selected = this.fileListShow[i]
+      if (!selected) return
+      return this.$confirm().then(() => {
+        // 等待确认时，父组件可能已切换记录或重新加载文件。
+        if (this.fileListShow[i] !== selected) return
         this.fileListShow.splice(i, 1)
-        clone.splice(i, 1)
-        this.$emit('update:fileList', clone)
+        this.uploadedFiles.splice(i, 1)
+        this.$emit('update:fileList', this.uploadedFiles.slice())
       })
     },
-    handleExceed(file, fileList) {
+    handleExceed() {
       this.$message.error('最多上传' + this.limit + '张')
       this.loading = false
     },
-    async handleBeforeUpload(file, filelist) {
+    async handleBeforeUpload(file: File) {
       this.loading = true
-      let isFormat = true
-      let isSize = true
 
       // 统一校验文件后缀名格式
       // 如果没有显示配置 format 格式限制，则使用默认下面校验
       let format = this.format
       let tip = ''
       if (!format || !format.length) {
-        let formatDefault = {
+        const formatDefault: Record<FileType, { tip?: string; value: string[] }> = {
           image: { tip: 'png/jpg', value: ['png', 'jpg', 'jpeg'] },
           video: { value: ['mp4'] },
           file: { tip: 'word/pdf/ppt', value: ['doc', 'docx', 'pdf', 'ppt', 'pptx', 'pps', 'pptsx'] },
         }
         format = formatDefault[this.type].value
-        tip = formatDefault[this.type].tip
+        tip = formatDefault[this.type].tip || ''
       }
 
-      const ext = file.name.split('.').pop()
-      isFormat = format[0] === '*' || format.includes(ext)
+      const ext = file.name.split('.').pop() || ''
+      const isFormat = format[0] === '*' || format.includes(ext)
       if (!isFormat) {
         this.$message.error('文件格式错误，仅支持 ' + (tip || format.join('，')) + ' 格式!')
         this.loading = false
@@ -186,12 +218,8 @@ export default {
 
       // 统一校验文件体积
       // 如果没有显式配置 maxSize 限制大小，则使用下面默认值，单位 MB，
-      let maxSize = this.maxSize
-      if (!maxSize) {
-        let maxSizeDefault = { image: 2, video: 100, file: 50 }
-        maxSize || (maxSize = maxSizeDefault[this.type])
-      }
-      isSize = file.size / 1024 / 1024 < maxSize
+      const maxSize = this.maxSize || { image: 2, video: 100, file: 50 }[this.type]
+      const isSize = file.size / 1024 / 1024 < Number(maxSize)
       if (!isSize) {
         this.$message.error('上传文件大小不能超过 ' + maxSize + 'MB!')
         this.loading = false
@@ -199,67 +227,41 @@ export default {
       }
 
       // 各类型独有的校验
-      let validate = true
-      if (this.type === 'image') {
-        // 图片
-        let maxImgPx = this.maxImgPx
-        if (maxImgPx) {
-          try {
-            await new Promise((resolve) => {
-              let width, height
-              let image = new Image()
-              //加载图片获取图片真实宽度和高度
-              image.onload = () => {
-                width = image.width
-                height = image.height
-                if (width > maxImgPx[0]) {
-                  validate = false
-                  this.$message.error(`图片“宽”度超过${maxImgPx[0]}像素，请重新选择`)
-                } else if (height > maxImgPx[1]) {
-                  this.$message.error(`图片“高”度超过${maxImgPx[1]}像素，请重新选择`)
-                  validate = false
-                }
-                window.URL && window.URL.revokeObjectURL(image.src)
-                resolve()
-              }
-              if (window.URL) {
-                let url = window.URL.createObjectURL(file)
-                image.src = url
-              } else if (window.FileReader) {
-                let reader = new FileReader()
-                reader.onload = function (e) {
-                  let data = e.target.result
-                  image.src = data
-                }
-                reader.readAsDataURL(file)
-              }
-            })
-          } catch (e) {
-            console.error(e)
-          }
+      if (this.type === 'image' && this.maxImgPx) {
+        const [maxWidth, maxHeight] = this.maxImgPx
+        let dimensions
+        try {
+          dimensions = await imageDimensions(file)
+        } catch (error) {
+          this.loading = false
+          this.$message.error('图片读取失败，请重新选择')
+          throw error
+        }
+        const message = dimensions.width > maxWidth ? `图片“宽”度超过${maxWidth}像素，请重新选择`
+          : dimensions.height > maxHeight ? `图片“高”度超过${maxHeight}像素，请重新选择` : ''
+        if (message) {
+          this.loading = false
+          this.$message.error(message)
+          return Promise.reject(new Error(message))
         }
       }
-      if (!validate) {
-        this.loading = false
-      }
-      // if (beforeUpload) {
-      //   return beforeUpload(file)
-      // }
-      else if (!this.multiple || this.limit == 1) {
+      if (!this.multiple || this.limit == 1) {
         this.file = file
       } else {
-        Array.isArray(this.file) || (this.file = []) // 多选
+        if (!Array.isArray(this.file)) this.file = []
         this.file.push(file)
       }
-      return validate || Promise.reject()
+      return true
     },
-    onError(err, file, fileList) {
+    onError() {
       this.loading = false
       this.$message.error('上传文件失败')
     },
-    showView(index) {
-      let imager = index !== undefined ? this.$refs.image[index] : this.$refs.image
-      imager.$el.firstElementChild.click()
+    showView(index?: number) {
+      const images = this.$refs.image as ImageView | ImageView[]
+      const imager = Array.isArray(images) ? images[index ?? 0] : images
+      const image = imager.$el.firstElementChild as HTMLElement
+      image.click()
       // this.$nextTick(() => {
       //   // 为遮罩层添加关闭事件
       //   let maskEl = imager.$children[0].$refs['el-image-viewer__wrapper'].firstChild
@@ -271,7 +273,7 @@ export default {
       // this.$refs.image.$refs.closeViewer();
     },
   },
-}
+})
 </script>
 
 <template>
@@ -303,7 +305,7 @@ export default {
     </template>
 
     <el-upload
-      v-if="!multiple || !limit || fileListShow.length < limit"
+      v-if="!multiple || !limit || fileListShow.length < Number(limit)"
       class="uploader"
       action="/api"
       :accept="accept || acceptAuto"
@@ -404,10 +406,10 @@ export default {
 </template>
 
 <style lang="scss" scoped>
-::v-deep.uploader {
+.uploader {
   display: inline-block;
   vertical-align: middle;
-  .el-upload {
+  :deep(.el-upload) {
     display: block;
     border-radius: 6px;
     cursor: pointer;
