@@ -231,6 +231,14 @@ func (p *RequestPool) storeAgentDrawOutput(task *AITaskContext, manifest *AgentI
 		}
 		data = composed
 	}
+	if box, boxErr := repairRegion(task); boxErr != nil {
+		return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+	} else if box != nil {
+		data, boxErr = composeRoomRepair(task.agentImages[0].Data, data, *box)
+		if boxErr != nil {
+			return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+		}
+	}
 	stored, storeErr := p.agentStoreImage(task.ctx, task, index, data)
 	if stored.Raw.ObjectKey != "" {
 		manifest.Images = append(manifest.Images, stored)
@@ -373,9 +381,21 @@ func (p *RequestPool) buildAgentDrawRequest(task *AITaskContext) (*agentDrawRequ
 		// replace private references with public URLs or omit them on failure.
 		return nil, &agentDrawError{code: "provider_reference_unsupported"}
 	}
+	var repairPixels string
+	if box, err := repairRegion(task); err != nil {
+		return nil, err
+	} else if box != nil {
+		repairPixels, err = setRepairCanvas(&clean)
+		if err != nil {
+			return nil, &agentDrawError{code: "reference_invalid"}
+		}
+	}
 	body, err := p.buildRequestBody(&clean)
 	if err != nil {
 		return nil, &agentDrawError{code: "provider_config_invalid"}
+	}
+	if repairPixels != "" {
+		body["size"] = repairPixels
 	}
 	editEndpoint := ""
 	if len(task.agentImages) > 0 {
@@ -454,7 +474,7 @@ func (p *RequestPool) buildAgentDrawRequest(task *AITaskContext) (*agentDrawRequ
 	}
 	size, _ := body["size"].(string)
 	if isGeminiGenerateContentConfig(task.APIConfig) {
-		size = imageTaskQuality(task.Payload) + " " + GetAspectRatioFromPayload(task.Payload)
+		size = imageTaskQuality(clean.Payload) + " " + GetAspectRatioFromPayload(clean.Payload)
 	}
 	return &agentDrawRequest{
 		HTTPRequest: &HTTPRequest{URL: endpoint, Method: http.MethodPost, Body: encoded, Headers: headers, Timeout: timeout, ContentType: contentType},

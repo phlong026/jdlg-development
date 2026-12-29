@@ -57,7 +57,7 @@ func documentRouter(store documentDownloadStore, files *documentFileFake, profil
 
 func TestAgentDocumentDownloadRequiresLoginAndOwnership(t *testing.T) {
 	doc := &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("a", 32), UserID: 41, ConversationID: 50, RunID: 9,
-		VersionNo: 1, Title: "方案", ObjectKey: "agent/documents/41/50/1/secret.pdf", CoverObjectKey: "cover.png"}
+		VersionNo: 1, Title: "方案", ObjectKey: "agent/documents/41/50/9/" + strings.Repeat("a", 64) + ".pdf", CoverObjectKey: "cover.png"}
 	files := documentFileFake{data: []byte("%PDF-1.4 document")}
 	// No session: both endpoints refuse.
 	r := documentRouter(&documentStoreFake{doc: doc}, &files, nil, false)
@@ -77,14 +77,14 @@ func TestAgentDocumentDownloadRequiresLoginAndOwnership(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/miniprogram/agent/task/download-document-file?document_no="+doc.DocumentNo, nil)
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "secret.pdf") {
+	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "agent/documents/") {
 		t.Fatalf("foreign document disclosed: %d %s", w.Code, w.Body.String())
 	}
 }
 
 func TestAgentDocumentDownloadStreamsOwnedPDF(t *testing.T) {
 	doc := &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("a", 32), UserID: 41, ConversationID: 50, RunID: 9,
-		VersionNo: 2, Title: "方案", ObjectKey: "agent/documents/41/50/1/secret.pdf", CoverObjectKey: "cover.png"}
+		VersionNo: 2, Title: "方案", ObjectKey: "agent/documents/41/50/9/" + strings.Repeat("a", 64) + ".pdf", CoverObjectKey: "cover.png"}
 	store := &documentStoreFake{doc: doc}
 	files := documentFileFake{data: []byte("%PDF-1.4 document")}
 	r := documentRouter(store, &files, nil, true)
@@ -93,7 +93,7 @@ func TestAgentDocumentDownloadStreamsOwnedPDF(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/miniprogram/agent/task/download-document", strings.NewReader(`{"document_no":"`+doc.DocumentNo+`"}`))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "secret.pdf") || !strings.Contains(w.Body.String(), doc.DocumentNo) {
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "agent/documents/") || !strings.Contains(w.Body.String(), doc.DocumentNo) {
 		t.Fatalf("authorize: %d %s", w.Code, w.Body.String())
 	}
 	// GET streams bytes from the private object, no object key in the body.
@@ -110,5 +110,16 @@ func TestAgentDocumentDownloadStreamsOwnedPDF(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("storage failure returned %d", w.Code)
+	}
+}
+
+func TestAgentDocumentDownloadRejectsMismatchedObjectOwner(t *testing.T) {
+	doc := &model.AgentDocument{DocumentNo: "doc_" + strings.Repeat("a", 32), UserID: 41, ConversationID: 50, RunID: 9, VersionNo: 2, Title: "方案", ObjectKey: "agent/documents/42/50/9/" + strings.Repeat("1", 64) + ".pdf"}
+	files := &documentFileFake{data: []byte("%PDF-1.4 document")}
+	r := documentRouter(&documentStoreFake{doc: doc}, files, nil, true)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/miniprogram/agent/task/download-document-file?document_no="+doc.DocumentNo, nil))
+	if w.Code != 404 || files.key != "" {
+		t.Fatal("wrong owner reached private file store")
 	}
 }

@@ -1,8 +1,21 @@
 package agent
 
-import "strings"
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"service/model"
+	"strconv"
+	"strings"
+)
+
+const spatialPrefix = "空间核验 "
+const spatialRepairMax = 3
 
 type spatialState struct {
+	// The child remains private until the terminal receipt and goal commit together.
+	PendingDocument string         `json:"pending_document,omitempty"`
 	Status          string         `json:"status"`
 	InspectionBound bool           `json:"inspection_bound,omitempty"`
 	Checked         int            `json:"checked"`
@@ -44,6 +57,76 @@ func strongSpatialPass(v *SpatialReview, target, artifact string) bool {
 	return v != nil && v.TargetID == target && v.ArtifactID == artifact && v.Verdict == SpatialPass && v.Issue == "none" &&
 		v.Confidence >= .8 && v.Confidence <= 1 && strings.TrimSpace(v.Evidence) != "" && len(v.Evidence) <= 1024 &&
 		v.Box == nil && len(v.Unverified) == 0 && len(v.Conflicts) == 0
+}
+
+func parseSpatial(prompt string) (string, int, int64) {
+	rest, ok := strings.CutPrefix(prompt, spatialPrefix)
+	parts := strings.Split(rest, " ")
+	if !ok || len(parts) != 3 || len(parts[0]) != 32 || strings.Trim(parts[0], "0123456789abcdef") != "" {
+		return "", 0, 0
+	}
+	count, err := strconv.Atoi(parts[1])
+	stones, err2 := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || err2 != nil || count < 0 || count > spatialRepairMax || stones < 0 || stones > 9007199254740991 || strconv.Itoa(count) != parts[1] || strconv.FormatInt(stones, 10) != parts[2] || count == 0 && stones != 0 {
+		return "", 0, 0
+	}
+	return parts[0], count, stones
+}
+
+// Bind the action to the exact published book, room list and prior inspection.
+// Receipts omit storage handles. Their source bindings are checked on each read.
+func (g designGoal) spatialOffer() (string, int) {
+	if g.Version < 1 || g.LastRun < g.Version || g.SelectionPending || g.Intent.Domain == "general" || g.Intent.Workflow != "design_document" || !model.IsAgentDocumentNo(g.Document) || len(g.Items) > model.MaxAgentQueryDesignItems {
+		return "", 0
+	}
+	seen := map[string]bool{}
+	total := 0
+	for _, t := range g.Items {
+		if t.Editing || !t.matchesSource(g.Sources) || !runArtifactID.MatchString(t.ArtifactID) || seen[t.ID] || seen[t.ArtifactID] {
+			return "", 0
+		}
+		seen[t.ID], seen[t.ArtifactID] = true, true
+		if t.Kind == "room_render" {
+			if validProposalRoomBox(t.RoomBox) == nil {
+				return "", 0
+			}
+			total++
+		}
+	}
+	if total == 0 {
+		return "", 0
+	}
+	g.PageAssets = nil
+	g.FullBatchExpired = false
+	raw, err := json.Marshal(g)
+	if err != nil {
+		return "", 0
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:16]), total
+}
+
+func (g *designGoal) approveSpatial(prompt string, previous, run, unit int64) error {
+	token, n, stones := parseSpatial(prompt)
+	offer, total := g.spatialOffer()
+	if token == "" || token != offer || previous != g.LastRun || run <= previous || n > total || unit < 0 || unit > 9007199254740991/spatialRepairMax || int64(n)*unit != stones {
+		return errDesignNotAllowed
+	}
+	s := g.Spatial
+	// A new explicit budget may continue unattempted rooms. Never retry a
+	// rejected candidate or spend twice on an interrupted request automatically.
+	if s == nil || s.Status == "completed" || s.Total != total || s.Status == "needs_review" && (n == 0 || s.pendingRepairs() == 0) {
+		s = &spatialState{Total: total, Status: "checking"}
+	}
+	// A previously cancelled child belongs to that run, even when we can
+	// reuse its checked images. A new run publishes its own document.
+	s.PendingDocument = ""
+	s.Limit, s.Attempts, s.Unit, s.LastExecution = n, 0, unit, ""
+	s.advance()
+	g.Spatial = s
+	g.LastRun, g.BatchRun, g.Quote.ApprovedRun = run, run, run
+	g.FullBatch, g.BatchTargets, g.OrderedBatch, g.Attempts = nil, nil, false, 0
+	return nil
 }
 
 func (s *spatialState) pendingRepairs() int {
@@ -182,6 +265,29 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 	return nil
 }
 
+func (g *designGoal) acceptSpatialImage(id, execution string) error {
+	s := g.Spatial
+	t, issue := g.spatialTarget()
+	if s.Status != "repairing" || issue == nil || t.ID == "" || s.Attempts >= s.Limit || !runArtifactID.MatchString(id) || execution == "" {
+		return errDesignNotAllowed
+	}
+	for _, other := range g.Items {
+		if other.ArtifactID == id {
+			return errDesignNotAllowed
+		}
+	}
+	for _, other := range s.Issues {
+		if other.Candidate == id {
+			return errDesignNotAllowed
+		}
+	}
+	issue.Candidate, issue.RunID, issue.Execution, issue.Status = id, g.LastRun, execution, "repairing"
+	s.Attempts++
+	s.Status = "rechecking"
+	return nil
+}
+
+// A complete image list is not evidence of a completed spatial review.
 func (g *designGoal) pendingSpatialReview() bool {
 	rooms := 0
 	for _, t := range g.Items {
@@ -192,3 +298,66 @@ func (g *designGoal) pendingSpatialReview() bool {
 	s := g.Spatial
 	return rooms > 0 && (s == nil || (s.Status != "completed" && s.Status != "publishing") || s.Total != rooms || s.Checked != rooms || len(s.Issues) != s.Repaired)
 }
+
+// Use the same projected list for rendering and committing the new receipt.
+// The live goal and its previous PDF stay intact until publication succeeds.
+func (g *designGoal) applySpatialCandidates() error {
+	s := g.Spatial
+	if s == nil || s.Status != "publishing" || s.Total == 0 || s.Checked != s.Total || s.Repaired == 0 || s.Repaired != len(s.Issues) {
+		return errDesignNotAllowed
+	}
+	items := append([]DesignTarget(nil), g.Items...)
+	rooms := map[string]int{}
+	used := map[string]bool{}
+	for j, t := range items {
+		if used[t.ArtifactID] || !runArtifactID.MatchString(t.ArtifactID) {
+			return errDesignNotAllowed
+		}
+		used[t.ArtifactID] = true
+		if t.Previous != "" {
+			used[t.Previous] = true
+		}
+		if t.Kind == "room_render" {
+			if _, ok := rooms[t.ID]; ok || t.ID == "" {
+				return errDesignNotAllowed
+			}
+			rooms[t.ID] = j
+		}
+	}
+	if len(rooms) != s.Total {
+		return errDesignNotAllowed
+	}
+	executions := map[string]bool{}
+	for _, i := range s.Issues {
+		j, found := rooms[i.TargetID]
+		if !found || i.Status != "repaired" || !runArtifactID.MatchString(i.Candidate) || used[i.Candidate] || i.RunID <= 0 || i.Execution == "" || executions[i.Execution] ||
+			s.InspectionBound && !strongSpatialPass(i.Inspection, i.TargetID, i.Candidate) {
+			return errDesignNotAllowed
+		}
+		t := &items[j]
+		// A manual crop is sealed by the approved source, not by the old render.
+		ref := g.PageAssets[t.pageKey()]
+		if g.PlanRevision == 0 || t.InputHash != reviewedRoomHash(*t, ref) {
+			t.InputHash = ""
+		}
+		t.Previous, t.ArtifactID, t.Revision = t.ArtifactID, i.Candidate, t.Revision+1
+		t.RunID, t.ExecutionID = i.RunID, i.Execution
+		if i.Inspection != nil {
+			t.Inspection = cloneSpatialReview(*i.Inspection)
+		} else {
+			// Old persisted checkpoints did not carry candidate inspections.
+			// Never retain an inspection that is bound to the replaced artifact.
+			t.Inspection = nil
+		}
+		delete(rooms, i.TargetID)
+		used[i.Candidate] = true
+		executions[i.Execution] = true
+	}
+	g.Items = items
+	return nil
+}
+
+type spatialPrice func(context.Context, string) (int64, error)
+
+func (s *RunService) SetSpatialPrice(price spatialPrice)   { s.spatialPrice = price }
+func (s *QueryService) SetSpatialPrice(price spatialPrice) { s.spatialPrice = price }

@@ -163,6 +163,44 @@ func TestSpatialVisionUsesOnlyFrozenStyleAndNeverRedrawsForTaste(t *testing.T) {
 	}
 }
 
+func TestSpatialVisionPersistsSourceRatioAndRejectsChangedCandidate(t *testing.T) {
+	f := newSpatialVisionFixture(t)
+	f.result = thumbnailTestImage(t, 384, 512, "png")
+	f.model.answer = strings.Replace(f.model.answer, `"room"`, `"whole_floor"`, 1)
+	f.goal.Spatial = &spatialState{Status: "checking", Total: 1, Limit: 1, Unit: 5}
+	if err := f.goal.acceptSpatialReview(f.check(t, SpatialRepair)); err != nil {
+		t.Fatal(err)
+	}
+	state := f.in.Tasks.(*taskStateFake).state
+	if err := f.goal.store(state); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := loadDesignGoal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err := restored.spatialCall()
+	var args ImageToolArguments
+	if err != nil || json.Unmarshal(raw, &args) != nil || args.AspectRatio != "3:4" {
+		t.Fatalf("portrait repair changed orientation: %v %s", err, raw)
+	}
+	if err := restored.acceptSpatialImage("art_"+repeatHex('7'), "execution"); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := restored.spatialTarget()
+	f.goal = restored
+	f.in.DesignTarget = &target
+	f.result = thumbnailTestImage(t, 512, 384, "png")
+	f.model.answer = spatialTestAnswer
+	v := f.check(t, SpatialReviewNeeded)
+	if len(f.model.calls) != 1 || !strings.Contains(v.Evidence, "比例") {
+		t.Fatal("mismatched candidate sent to model")
+	}
+	if err := restored.acceptSpatialReview(v); err != nil || restored.Spatial.Status != "needs_review" {
+		t.Fatal("changed candidate replaced original")
+	}
+}
+
 func TestSpatialVisionPlanMarkCannotHideWeakOrMissingRoom(t *testing.T) {
 	b := &analyzePlanBox{X: 25, Y: 25, Width: 40, Height: 30}
 	im := image.NewRGBA(image.Rect(0, 0, 512, 384))
@@ -185,6 +223,22 @@ func TestSpatialVisionPlanMarkCannotHideWeakOrMissingRoom(t *testing.T) {
 	}
 	if _, reason := spatialImage(data.Bytes(), "image/png", b); reason == "" {
 		t.Fatal("contrast below 12 levels rounded up, or the overview border affected the check")
+	}
+}
+
+func TestSpatialVisionLegacyRatioAndUnsupportedSource(t *testing.T) {
+	f := newSpatialVisionFixture(t)
+	f.result = thumbnailTestImage(t, 608, 288, "png")
+	f.model.answer = strings.Replace(f.model.answer, `"room"`, `"whole_floor"`, 1)
+	v := f.check(t, SpatialReviewNeeded)
+	if !strings.Contains(v.Evidence, "比例") {
+		t.Fatal("unsupported canvas must not be guessed")
+	}
+	f.goal.Spatial = &spatialState{Status: "repairing", Total: 1, Checked: 1, Limit: 1, Unit: 5, Issues: []spatialIssue{{TargetID: "D1P1R1", Correction: "还原原图视角", Status: "repair"}}}
+	_, raw, err := f.goal.spatialCall()
+	var args ImageToolArguments
+	if err != nil || json.Unmarshal(raw, &args) != nil || args.AspectRatio != "4:3" {
+		t.Fatalf("legacy repair arguments must remain stable: %v %s", err, raw)
 	}
 }
 

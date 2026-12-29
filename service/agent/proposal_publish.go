@@ -134,6 +134,6 @@ func (p *ProposalPublisher) Publish(ctx context.Context, in ToolInvocation, pdf 
 	}
 	return p.Documents.Ensure(ctx, model.AgentDocumentInput{
 		UserID: run.UserID, RunID: run.ID, ConversationID: run.ConversationID, LeaseOwner: run.LeaseOwner,
-		Title: title, PDF: pdfObject, Cover: coverObject,
+		ParentDocumentNo: in.SpatialParent, Title: title, PDF: pdfObject, Cover: coverObject,
 	})
 }

@@ -246,6 +246,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		}
 		var pageBooks *agent.PageBookService
 		agentDocuments := model.NewAgentDocumentModel(userDBModel.DB)
+		agentPDFs := agent.NewCOSProposalStorage(component.GetCOSClient(), cfg)
 		agentInternalAssets := agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg)
 		enabledTools := agent.EnabledToolsFromEnvironment()
 		if enabledTools["read_document"] {
@@ -290,7 +291,6 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				if err != nil {
 					log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用")
 				} else {
-					agentPDFs := agent.NewCOSProposalStorage(component.GetCOSClient(), cfg)
 					publisher := &agent.ProposalPublisher{
 						Objects: agentPDFs, Documents: agentDocuments,
 						PDFToPPM: proposalConfig.PDFToPPM,
@@ -308,6 +308,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 						buildTool := agent.NewBuildDocumentTool(renderer)
 						buildTool.AssetRoot = proposalConfig.AssetRoot
 						buildTool.InternalAssets = agentInternalAssets
+						buildTool.VerifyPlanGeometry = true
 						artifactModel := model.NewAgentArtifactModel(userDBModel.DB)
 						artifactStore := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
 						// The image reader is per-request; the tool resolves ownership at
@@ -315,7 +316,16 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 						buildTool.ImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
 							return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).Read(ctx, userID, conversationID, artifactID)
 						}
-						buildTool.FindPublished = agentDocuments.FindByRun
+						buildTool.RawImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
+							return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).ReadRaw(ctx, userID, conversationID, artifactID)
+						}
+						if err := agentTools.Register(agent.NewSpatialReviewTool(buildTool.ImageSource), agent.SpatialReviewToolSpec()); err != nil {
+							log.Printf("[甲第助手] 空间核验工具注册失败 %v", err)
+						} else {
+							enabledTools["review_space"] = true
+						}
+						buildTool.FindPublished = agentDocuments.FindAnyByRun
+						buildTool.FindParent = agentDocuments.GetOwned
 						buildTool.Publish = publisher.Publish
 						if err := agentTools.Register(buildTool, agent.BuildDocumentToolSpec()); err != nil {
 							log.Printf("[甲第助手] 汇编文档工具注册失败: %v", err)
@@ -339,7 +349,9 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		projectResolver := newAgentProjectBindingResolver(trackingService, userDBModel)
 		projectContexts := agent.NewProjectContextService(model.NewAgentProjectContextModel(userDBModel.DB))
 		projectContexts.SetProjectResolver(projectResolver)
+		runSources := agent.NewRunSourceService()
 		if enabledTools["search_templates"] {
+			runSources.Templates = templateModel
 			if err := agentTools.Register(agent.NewSearchTemplatesTool(templateModel), agent.SearchTemplatesToolSpec()); err != nil {
 				log.Printf("[甲第助手] 模板搜索工具注册失败: %v", err)
 			}
@@ -349,9 +361,16 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				log.Printf("[甲第助手] 项目笔记工具注册失败: %v", err)
 			}
 			registerAgentProjectRoutes(miniprogramAI.Group("/agent"), projectContexts, projectResolver)
+			runSources.Projects = projectContexts
+			registerAgentPersonalRoutes(miniprogramAI.Group("/agent"), projectContexts)
 		}
-		agentTools.Enable(agent.EnabledToolNames(enabledTools)...)
+		enabledNames := agent.EnabledToolNames(enabledTools)
+		if enabledTools["review_space"] {
+			enabledNames = append(enabledNames, "review_space")
+		}
+		agentTools.Enable(enabledNames...)
 		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
+		agentRunService.Sources = runSources
 		if enabledTools["search_project_notes"] {
 			agentRunService.SetProjectResolver(projectResolver)
 		}
@@ -362,16 +381,21 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentQueryRepo := model.NewAgentQueryModel(userDBModel.DB)
 		agentArtifactStorage := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
 		agentQueries := agent.NewQueryService(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage, agentTools)
+		agentQueries.Sources = runSources
 		agentQueries.PageBooks = pageBooks
 		agentQueries.SetDocuments(agentDocuments)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
+		registerAgentPlanRoutes(miniprogramAI.Group("/agent"), agent.PlanReviewService{Repo: agentQueryRepo, Assets: agentInternalAssets},
+			agent.DeliverableService{Queries: agentQueries, Assets: agentInternalAssets, Images: agentArtifactStorage, PDF: agentPDFs, Docs: agentDocuments}, agentDownloadAuthorized(userDBModel))
+		agentQueries.PlanReviewEnabled = true
 		materialCheck := agent.NewMaterialChecker(agentQueryRepo, agentAttachmentStorage, agentArtifactStorage)
 		materialLimit := newAgentStreamLimiter(2, 1)
 		registerAgentMaterialRoute(miniprogramAI.Group("/agent"), materialCheck, materialLimit)
 		registerConfiguredMaterialPreview(miniprogramAI.Group("/agent"), materialCheck, materialLimit, userDBModel)
 		registerConfiguredMaterialHistory(miniprogramAI.Group("/agent"), materialCheck, userDBModel, cfg)
-		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentAttachmentStorage)
+		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentPDFs)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
+		agentWorker.Sources = runSources
 		if enabledTools["search_project_notes"] {
 			agentWorker.ProjectContext = projectContexts.ModelContext
 		}
@@ -380,6 +404,10 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 			var unit int64
 			err := userDBModel.DB.QueryRowContext(ctx, "SELECT stones FROM ai_pricing WHERE scene=?", scene).Scan(&unit)
 			return unit, err
+		}
+		if enabledTools["review_space"] {
+			agentRunService.SetSpatialPrice(agentWorker.DesignPrice)
+			agentQueries.SetSpatialPrice(agentWorker.DesignPrice)
 		}
 		agentWorker.Assets = agentInternalAssets
 		stopAgentRuns = startAgentRunProcessor(reportContext, userDBModel.DB, agentWorker, agentCipher)

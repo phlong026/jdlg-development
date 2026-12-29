@@ -184,7 +184,7 @@ func agentQueryConversationCovers(ctx context.Context, tx *sql.Tx, userID, ancho
 	// Comparing the two tables' text columns directly can fail on mixed
 	// legacy MySQL collations. The Run is paired with its specific child no.
 	matchChild := strings.TrimSuffix(strings.Repeat("(t.task_no=? AND t.agent_run_id=?) OR ", (len(childArgs)-1)/2), " OR ")
-	children, err := tx.QueryContext(ctx, `SELECT r.task_no,r.user_id,r.conversation_id,t.agent_run_id,COALESCE(t.agent_tool_call_id,''),t.status,SUBSTRING(COALESCE(t.result_payload,''),1,262145)
+	children, err := tx.QueryContext(ctx, `SELECT r.task_no,r.user_id,r.conversation_id,t.agent_run_id,COALESCE(t.agent_tool_call_id,''),t.status,SUBSTRING(COALESCE(t.result_payload,''),1,262145)`+agentQuerySpatialColumns+`
 		FROM ai_tasks t JOIN agent_runs r ON r.id=t.agent_run_id AND r.user_id=t.user_id
 		WHERE t.user_id=? AND (`+matchChild+")", childArgs...)
 	if err != nil {
@@ -439,7 +439,7 @@ func agentListProgress(ctx context.Context, tx *sql.Tx, userID int64, items []*A
 	markers := "?" + strings.Repeat(",?", len(items)-1)
 	rows, err := tx.QueryContext(ctx, `SELECT r.id,
  CASE WHEN OCTET_LENGTH(t.goal_json) BETWEEN 1 AND ? THEN t.goal_json END,
- EXISTS(SELECT 1 FROM agent_documents d WHERE d.user_id=r.user_id AND d.conversation_id=r.conversation_id AND d.run_id=r.id)
+	 EXISTS(SELECT 1 FROM agent_documents d WHERE d.user_id=r.user_id AND d.conversation_id=r.conversation_id AND d.run_id=r.id AND `+agentDocumentVisibleSQL+`)
  FROM agent_runs r LEFT JOIN agent_tasks t ON t.user_id=r.user_id AND t.conversation_id=r.conversation_id
  WHERE r.user_id=? AND r.id IN (`+markers+")", args...)
 	if agentProjectContextSchemaMissing(err) {

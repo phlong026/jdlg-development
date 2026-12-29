@@ -123,6 +123,7 @@ func TestHistoricalPlanArchiveUsesVerifiedRevisionOnlyAfterActivation(t *testing
 	q, r, g, _ := designQueryFixture(t)
 	g.Items = g.Items[:1]
 	g.PageAssets = current.PageAssets
+	g.PageAssets["D1P2"] = current.PageAssets["D1P1"]
 	g.PendingPlans = current.PendingPlans
 	g.PendingPlans.RunID = r.Run.ID
 	g.Document = "doc_" + strings.Repeat("b", 32)
@@ -136,9 +137,13 @@ func TestHistoricalPlanArchiveUsesVerifiedRevisionOnlyAfterActivation(t *testing
 	export := DeliverableService{Queries: q, Images: f, Assets: tool.InternalAssets}
 	read := func(wantErr bool) []byte {
 		t.Helper()
-		r.DesignGoal, _ = json.Marshal(g)
+		receipt, err := g.archivedReceipt()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.DesignGoal = receipt
 		var buf bytes.Buffer
-		err := export.Write(ctx, &buf, 41, r.Run.TaskNo, "D1P1")
+		err = export.Write(ctx, &buf, 41, r.Run.TaskNo, "D1P1")
 		if wantErr {
 			if err == nil {
 				t.Fatal("downloaded a stale or unverified revision")
@@ -175,6 +180,19 @@ func TestHistoricalPlanArchiveUsesVerifiedRevisionOnlyAfterActivation(t *testing
 	if _, err := component.CheckPlanGeometry(corrected, source); err != nil {
 		t.Fatal(err)
 	}
+	var restored designGoal
+	if err := json.Unmarshal(r.DesignGoal, &restored); err != nil {
+		t.Fatal(err)
+	}
+	ref := g.PageAssets["D1P1"]
+	if len(restored.PageAssets) != 1 || restored.PageAssets["D1P1"] != (model.AgentInternalObject{SHA256: ref.SHA256}) || ref.ObjectKey == "" || bytes.Contains(r.DesignGoal, []byte(ref.ObjectKey)) {
+		t.Fatal("archive must retain only the corrected page source digest without mutating live inputs")
+	}
+	g.PageAssets["D1P1"] = model.AgentInternalObject{SHA256: strings.Repeat("0", 64)}
+	read(true)
+	delete(g.PageAssets, "D1P1")
+	read(true)
+	g.PageAssets["D1P1"] = ref
 	locked := g.ExportedPlans.Pages["D1P1"].Corrected
 	tool.InternalAssets.(*internalAssetsFake).objects[locked.ObjectKey][3] ^= 1
 	read(true)

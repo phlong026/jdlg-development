@@ -49,12 +49,15 @@ func (m *AgentDrawReferenceModel) OwnedPlan(ctx context.Context, userID int64, t
 	var request AgentRunRequestMeta
 	if json.Unmarshal([]byte(payload), &server) != nil || json.Unmarshal([]byte(original), &request) != nil || !agentRunDigestPattern.MatchString(request.RequestDigest) ||
 		json.Unmarshal(server["agent_reference_attachment_ids"], &plan.AttachmentIDs) != nil || json.Unmarshal(server["agent_source_artifact_id"], &plan.SourceArtifactID) != nil ||
-		len(plan.AttachmentIDs) > 5 || plan.SourceArtifactID != request.SourceArtifactID {
+		len(plan.AttachmentIDs) > 5 {
 		return nil, ErrAIDrawInvalid
 	}
 	// Internal files have no request-side list: their key names the one
 	// conversation allowed to read them.
 	if raw, ok := server["agent_reference_objects"]; ok && json.Unmarshal(raw, &plan.InternalReferences) != nil {
+		return nil, ErrAIDrawInvalid
+	}
+	if plan.SourceArtifactID != request.SourceArtifactID && (request.SourceArtifactID != "" || len(request.AttachmentIDs) != 0 || !m.spatialReference(ctx, plan, server)) {
 		return nil, ErrAIDrawInvalid
 	}
 	references := len(plan.AttachmentIDs) + len(plan.InternalReferences)

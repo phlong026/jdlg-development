@@ -18,6 +18,7 @@ type DesignTarget struct {
 	roomGuidance         string
 	roomGuidanceRequired bool
 	Inspection           *SpatialReview            `json:"inspection,omitempty"`
+	RepairBox            *model.AgentImageRegion   `json:"-"`
 	ID                   string                    `json:"id"`
 	Kind                 string                    `json:"kind"`
 	Label                string                    `json:"label"`

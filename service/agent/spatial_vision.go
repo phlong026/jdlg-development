@@ -316,19 +316,3 @@ func spatialStyle(expected string, raw json.RawMessage) (map[string]any, bool) {
 	}
 	return map[string]any{"name": card.Name, "palette": card.Palette[:min(4, len(card.Palette))], "materials": card.Materials[:min(6, len(card.Materials))], "lighting": card.Lighting, "furniture_language": card.FurnitureLanguage}, true
 }
-
-// Match the image tool's presets against the owned pixels, never against
-// model text. Allow at most the same 2% alignment slack as the patch renderer.
-func spatialAspectRatio(data []byte) string {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return ""
-	}
-	for _, p := range [][2]int{{1, 1}, {16, 9}, {9, 16}, {4, 3}, {3, 4}, {21, 9}, {3, 2}, {2, 3}, {5, 4}, {4, 5}} {
-		x, y := int64(cfg.Width)*int64(p[1]), int64(cfg.Height)*int64(p[0])
-		if 100*max(x, y) <= 102*min(x, y) {
-			return fmt.Sprintf("%d:%d", p[0], p[1])
-		}
-	}
-	return ""
-}

@@ -320,7 +320,20 @@ func (m *AgentQueryModel) OwnedRunEvents(ctx context.Context, userID int64, task
 	return page, nil
 }
 
+// Project origin alongside existing child lookups. A manually typed continuation
+// must not hide an ordinary image. Match the server-owned parent by primary key,
+// account, conversation and exact idempotency key before using its frozen plan.
+const agentQuerySpatialColumns = `,
+    CASE WHEN r.user_prompt LIKE '空间核验 %' THEN LEFT(r.user_prompt,65) ELSE '' END,
+    CASE WHEN r.parent_run_id IS NOT NULL AND r.user_prompt IN ('继续核验空间','重新编排方案册')
+        AND OCTET_LENGTH(r.design_brief_json) BETWEEN 1 AND 8192 AND EXISTS (
+        SELECT 1 FROM agent_runs p WHERE p.id=r.parent_run_id AND p.id<r.id
+            AND p.conversation_id=r.conversation_id AND p.user_id=r.user_id
+            AND BINARY r.idempotency_key=BINARY CONCAT('` + autoBatchPrefix + `',p.task_no)
+    ) THEN r.design_brief_json ELSE '' END`
+
 type agentQueryChild struct {
+	spatialCommand, continuationBrief  string
 	taskNo, execution, status, payload string
 	owner, conversationID, runID       int64
 }
@@ -328,13 +341,13 @@ type agentQueryChild struct {
 // Columns are in the same order as the existing owned-artifact lookup. The
 // batch read may not find a child; runID=0 stands for that missing edge.
 func (c *agentQueryChild) columns() []any {
-	return []any{&c.taskNo, &c.owner, &c.conversationID, &c.runID, &c.execution, &c.status, &c.payload}
+	return []any{&c.taskNo, &c.owner, &c.conversationID, &c.runID, &c.execution, &c.status, &c.payload, &c.spatialCommand, &c.continuationBrief}
 }
 
 func agentQueryArtifactChild(ctx context.Context, tx *sql.Tx, record AgentArtifactRecord) (AgentQueryArtifact, error) {
 	a := record.Artifact
 	var child agentQueryChild
-	err := tx.QueryRowContext(ctx, `SELECT r.task_no,r.user_id,r.conversation_id,t.agent_run_id,t.agent_tool_call_id,t.status,SUBSTRING(COALESCE(t.result_payload,''),1,262145)
+	err := tx.QueryRowContext(ctx, `SELECT r.task_no,r.user_id,r.conversation_id,t.agent_run_id,t.agent_tool_call_id,t.status,SUBSTRING(COALESCE(t.result_payload,''),1,262145)`+agentQuerySpatialColumns+`
 		FROM ai_tasks t JOIN agent_runs r ON r.id=t.agent_run_id AND r.user_id=t.user_id
 		WHERE t.task_no=? AND t.user_id=? AND r.conversation_id=? AND r.id=?`, a.ChildAITaskNo, a.UserID, a.ConversationID, a.RunID).Scan(child.columns()...)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -354,7 +367,16 @@ func (c agentQueryChild) artifact(record AgentArtifactRecord) (AgentQueryArtifac
 	if c.owner != a.UserID || c.conversationID != a.ConversationID || c.runID != a.RunID {
 		return AgentQueryArtifact{}, errAgentQueryData
 	}
-	return agentQueryVerifiedChild(record, c.taskNo, c.execution, c.status, c.payload)
+	artifact, err := agentQueryVerifiedChild(record, c.taskNo, c.execution, c.status, c.payload)
+	if err != nil {
+		return AgentQueryArtifact{}, err
+	}
+	artifact.SpatialCommand = c.spatialCommand
+	if c.continuationBrief != "" {
+		intent, _ := ParseAgentIntentRecord(c.continuationBrief)
+		artifact.SpatialContinuation = intent != nil && intent.Decision == "execute" && intent.Plan.Domain == "architecture" && intent.Plan.Workflow == "design_document"
+	}
+	return artifact, nil
 }
 
 func agentQueryVerifiedChild(record AgentArtifactRecord, taskNo, execution, status, payload string) (AgentQueryArtifact, error) {
@@ -437,7 +459,7 @@ func agentQueryRunArtifacts(ctx context.Context, tx *sql.Tx, run *AgentQueryRun)
 		args = append(args, record.Artifact.ChildAITaskNo)
 	}
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(records)), ",")
-	children, err := tx.QueryContext(ctx, `SELECT t.task_no,r.task_no,r.user_id,r.conversation_id,t.agent_run_id,COALESCE(t.agent_tool_call_id,''),t.status,SUBSTRING(COALESCE(t.result_payload,''),1,262145)
+	children, err := tx.QueryContext(ctx, `SELECT t.task_no,r.task_no,r.user_id,r.conversation_id,t.agent_run_id,COALESCE(t.agent_tool_call_id,''),t.status,SUBSTRING(COALESCE(t.result_payload,''),1,262145)`+agentQuerySpatialColumns+`
         FROM ai_tasks t JOIN agent_runs r ON r.id=t.agent_run_id AND r.user_id=t.user_id
         WHERE t.user_id=? AND r.conversation_id=? AND t.agent_run_id=? AND t.task_no IN (`+marks+")", args...)
 	if err != nil {

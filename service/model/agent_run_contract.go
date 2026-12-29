@@ -18,6 +18,7 @@ var (
 // Stored in the original user message, independently of disposable ciphertext.
 // Attachment order is semantic; row locking may sort a separate copy.
 type AgentRunRequestMeta struct {
+	SourceRefs              json.RawMessage  `json:"source_refs,omitempty"`
 	DirectImageRelease      string           `json:"direct_image_release,omitempty"`
 	ImageApproval           *AgentImageQuote `json:"image_approval,omitempty"`
 	RequestDigest           string           `json:"request_digest"`
@@ -80,23 +81,31 @@ type AgentNextBatch struct {
 	Seal func(AgentRunSeed) (string, error)
 }
 
+// A spatial replacement swaps the task and its visible receipt together.
+// TaskVersion fences any intervening edits after the worker read the task.
+type AgentSpatialPublication struct {
+	TaskVersion uint64
+	Goal        json.RawMessage
+}
+
 // Typed checkpoint, accepted only from a fresh lease. State, visible text, steps
 // and events commit atomically; terminal writes always release the lease.
 type AgentRunCheckpoint struct {
-	NextBatch         *AgentNextBatch
-	Status            string
-	Stage             string
-	ContextCiphertext string
-	Intent            *AgentIntentRecord
-	DesignReceipt     json.RawMessage // private, terminal snapshot of the server-verified deliverables
-	ErrorCode         string
-	ErrorMessage      string
-	VisibleText       *string
-	MessageDelta      string
-	Step              *AgentRunStep
-	Events            []AgentEventInput
-	Release           bool
-	RetryAfter        time.Duration
+	SpatialPublication *AgentSpatialPublication
+	NextBatch          *AgentNextBatch
+	Status             string
+	Stage              string
+	ContextCiphertext  string
+	Intent             *AgentIntentRecord
+	DesignReceipt      json.RawMessage // private, terminal snapshot of the server-verified deliverables
+	ErrorCode          string
+	ErrorMessage       string
+	VisibleText        *string
+	MessageDelta       string
+	Step               *AgentRunStep
+	Events             []AgentEventInput
+	Release            bool
+	RetryAfter         time.Duration
 }
 
 // A04's execution interface. A06 adds owned query APIs without changing these

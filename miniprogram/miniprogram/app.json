@@ -19,6 +19,8 @@
       "root": "pages/agentdetail",
       "pages": [
         "agentdetail",
+        "plan-review",
+        "deliverables",
         "page-book"
       ]
     },

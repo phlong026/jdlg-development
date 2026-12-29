@@ -172,6 +172,7 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		if in.DesignTarget.Kind == "room_render" {
 			box := model.AgentImageRegion(in.DesignTarget.Box)
 			guard.RoomCrop = &box
+			guard.RepairBox = in.DesignTarget.RepairBox
 		}
 	}
 	child, err = t.draw.Create(ctx, component.AIDrawCreateInput{UserID: run.UserID, TaskNo: childNo,
@@ -251,6 +252,12 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	case "cancelled":
 		out.Status = "cancelled"
 	case "pending", "processing", "running":
+		// An uncertain repair is awaiting accounting reconciliation. Retain
+		// the billed child and the old booklet without polling or redrawing.
+		if in.SpatialParent != "" && child.DispatchState == "uncertain" {
+			out.Status, out.ErrorCode = "failed", "provider_outcome_unknown"
+			out.ErrorMessage = runProcessorMessage(out.ErrorCode)
+		}
 	default:
 		return ToolOutcome{}, model.ErrAIDrawConflict
 	}

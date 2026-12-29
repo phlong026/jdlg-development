@@ -249,12 +249,12 @@ func insertAgentRun(ctx context.Context, tx *sql.Tx, spec AgentRunCreateSpec, se
 	if spec.Run.ConversationID != 0 && spec.Run.ConversationID != conv.ID {
 		return nil, ErrAgentRunConflict
 	}
-	if spec.PrepareDesignBatch != nil && (strings.HasPrefix(spec.Run.UserPrompt, "整套出图 ") || spec.Run.ParentRunID != nil) {
+	if spec.PrepareDesignBatch != nil && (strings.HasPrefix(spec.Run.UserPrompt, "整套出图 ") || strings.HasPrefix(spec.Run.UserPrompt, "空间核验 ") || spec.Run.ParentRunID != nil) {
 		if previousRunID <= 0 || spec.Run.ParentRunID != nil && *spec.Run.ParentRunID != previousRunID {
 			return nil, ErrAgentRunConflict
 		}
 		var unknown bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent_model_usage WHERE run_id=? AND user_id=? AND request_status='usage_unknown')", previousRunID, owner).Scan(&unknown); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent_model_usage WHERE run_id=? AND user_id=? AND request_status='usage_unknown') OR EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND user_id=? AND error_code='provider_outcome_unknown')", previousRunID, owner, previousRunID, owner).Scan(&unknown); err != nil {
 			return nil, err
 		}
 		if unknown {

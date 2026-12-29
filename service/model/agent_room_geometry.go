@@ -35,6 +35,9 @@ func (g *AIDrawAgentGuard) designReferenceIndex() (int, error) {
 
 // Restore only typed, server-owned geometry after stripping agent_* payload fields.
 func (g *AIDrawAgentGuard) freezeDesignGeometry(fields map[string]json.RawMessage) error {
+	if g.RepairBox != nil && (g.ManagedColorPlan || g.RoomCrop == nil || g.SourceArtifactID == "" || !g.RepairBox.Valid() || g.RepairBox.Width*g.RepairBox.Height > 5000) {
+		return ErrAIDrawInvalid
+	}
 	if !g.ManagedColorPlan && g.RoomCrop == nil {
 		return nil
 	}
@@ -54,6 +57,12 @@ func (g *AIDrawAgentGuard) freezeDesignGeometry(fields map[string]json.RawMessag
 			return ErrAIDrawInvalid
 		}
 		fields["agent_crop_box"] = crop
+		if g.RepairBox != nil {
+			fields["agent_repair_box"], err = json.Marshal(g.RepairBox)
+			if err != nil {
+				return ErrAIDrawInvalid
+			}
+		}
 	}
 	return nil
 }
@@ -61,14 +70,22 @@ func (g *AIDrawAgentGuard) freezeDesignGeometry(fields map[string]json.RawMessag
 // A child created before design geometry was persisted still needs settlement.
 // Its request digest and all input references are checked by aiDrawReplay.
 func (g *AIDrawAgentGuard) checkDesignReplay(fields map[string]json.RawMessage) error {
-	if _, ok := fields["agent_repair_box"]; ok {
+	patch, hasPatch := fields["agent_repair_box"]
+	if hasPatch != (g.RepairBox != nil) {
 		return ErrAIDrawConflict
+	}
+	if hasPatch {
+		var actual AgentImageRegion
+		if g.ManagedColorPlan || g.SourceArtifactID == "" || !g.RepairBox.Valid() || g.RepairBox.Width*g.RepairBox.Height > 5000 ||
+			json.Unmarshal(patch, &actual) != nil || actual != *g.RepairBox {
+			return ErrAIDrawConflict
+		}
 	}
 	crop, hasCrop := fields["agent_crop_box"]
 	ref, indexed := fields["agent_target_reference_index"]
 	kind, hasKind := fields["agent_target_kind"]
 	purpose, hasPurpose := fields["agent_purpose"]
-	if !hasCrop && !indexed && !hasKind && !hasPurpose {
+	if !hasCrop && !indexed && !hasKind && !hasPurpose && !hasPatch {
 		return nil
 	}
 	want, err := g.designReferenceIndex()
