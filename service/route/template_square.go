@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -103,6 +104,32 @@ func templateSquareHandler(m *model.TemplateModel, profiles *model.UserProfileMo
 		var total int64
 		var err error
 		switch {
+		case c.Query("square_exact") == "1":
+			f := model.SquareSelection{Main: strings.TrimSpace(main), Sub: strings.TrimSpace(sub), Third: strings.TrimSpace(third), Keyword: keyword}
+			if raw, ok := c.GetQuery("snapshot_id"); ok {
+				f.Snapshot, err = strconv.ParseInt(raw, 10, 64)
+				if err != nil || f.Snapshot < 1 || strconv.FormatInt(f.Snapshot, 10) != raw {
+					c.JSON(400, gin.H{"code": 400, "msg": "翻页标识无效，请刷新"})
+					return
+				}
+			}
+			if f.Main == "" || page > 1 && f.Snapshot == 0 {
+				c.JSON(400, gin.H{"code": 400, "msg": "缺少分类或翻页标识，请刷新"})
+				return
+			}
+			var result model.SquareResult
+			result, err = m.SquarePage(c.Request.Context(), f, size, offset)
+			if errors.Is(err, model.ErrSquareRankCapacity) {
+				c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "查询较多，请稍后重试"})
+				return
+			}
+			if errors.Is(err, model.ErrSquareSnapshotExpired) {
+				c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "列表已过期，请刷新"})
+				return
+			}
+			items, total = result.Items, result.Total
+			data["snapshot_id"] = strconv.FormatInt(result.Snapshot, 10)
+			data["has_more"] = result.HasMore
 		case search:
 			items, total, err = m.SearchPublishedTemplatesContext(c.Request.Context(), keyword, size, offset)
 		case main != "":

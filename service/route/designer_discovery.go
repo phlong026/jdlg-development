@@ -282,15 +282,6 @@ func publicDesignerCards(ctx context.Context, ids []int64, mainTab string, users
 			}
 			profile := designerProfileFields(&row.User, byID[id], row.Certification)
 			works := designerWorks(&row.User, byID[id], row.Works)
-			if ambiguousRepresentative(works, mainTab) {
-				// The old SQL provides no secondary sort for this particular
-				// representative. Preserve its per-creator query and exact limit.
-				original, err := templates.ListPublishedByCreatorUserIDContext(ctx, id, "", int(row.Published), 0)
-				if err != nil {
-					return nil, err
-				}
-				works = designerWorks(&row.User, byID[id], original)
-			}
 			list = append(list, designerCard(id, profile, works, mainTab))
 		}
 		return list, nil
@@ -309,24 +300,4 @@ func publicDesignerCards(ctx context.Context, ids []int64, mainTab string, users
 		list = append(list, designerCard(id, profile, works, mainTab))
 	}
 	return list, nil
-}
-
-// Previews have explicit ID tie-breakers. Only a tie for the first work
-// matching the category can affect the representative picked by the old page.
-func ambiguousRepresentative(works []gin.H, mainTab string) bool {
-	if len(works) < 2 {
-		return false
-	}
-	selected := pickRepresentativeDesignerWork(works, mainTab)
-	at := selected["created_at"].(time.Time)
-	match := designerWorkMatchesCategory(selected, mainTab)
-	for _, work := range works {
-		if work["created_at"].(time.Time).Before(at) {
-			break
-		}
-		if work["id"] != selected["id"] && work["created_at"].(time.Time).Equal(at) && (!match || designerWorkMatchesCategory(work, mainTab)) {
-			return true
-		}
-	}
-	return false
 }

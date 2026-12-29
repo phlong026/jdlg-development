@@ -291,3 +291,172 @@ test('我的方案保留原列表 ID，仅分享后端有有效公开模板 ID �
   const wxml = fs.readFileSync(path.join(root, 'pages/myplan/myplan.wxml'), 'utf8');
   assert.match(wxml, /wx:if="{{plan.publicShareId}}"[^>]*catchtap="onSharePlan" data-id="{{plan.publicShareId}}"/);
 });
+
+test('square filters exact tags on the server and carries the same insert boundary through cache and retry', async () => {
+  for (const keyword of ['', '外观']) {
+    const { page, requests } = loadPage('pages/template/template.js');
+    page.exactPaging = true;
+    page.data.subTabs = [{ value: 'villa', label: '别墅' }];
+    page.data.thirdTabs = [{ value: 'garden', label: '庭院' }];
+    page.data.currentThirdTabIndex = 0;
+    page.data.searchKeyword = keyword;
+    const first = page.loadTemplates(true);
+    const data = { main_tab: 'scene', sub_tab: 'villa', third_tab: 'garden', square_exact: 1, page: 1, page_size: 12, ...(keyword ? { keyword } : {}) };
+    assert.deepEqual({ ...requests[0].data }, data);
+    const send = (request, ids) => request.success({ statusCode: 200, data: { code: 0, data: {
+      total: 13, snapshot_id: '9007199254740997', list: ids.map(id => ({id, main_tab:'scene',sub_tab:'villa',third_tab:'garden'}))
+    } } });
+    send(requests[0], Array.from({length:12},(_,i)=>i+1));
+    await first;
+    await page.loadTemplates(true);
+    const second = page.onReachBottom();
+    const next = {...data, page: 2, snapshot_id: '9007199254740997'};
+    assert.deepEqual({...requests[1].data}, next);
+    requests[1].fail({errMsg:'timeout'});
+    await second;
+    const retry = page.retryTemplateList();
+    assert.deepEqual({...requests[2].data}, next);
+    send(requests[2], [501]);
+    await retry;
+    assert.equal(page.data.hasMore, false);
+    assert.deepEqual(Array.from(page.data.displayCards, c=>c.id), [...Array.from({length:12},(_,i)=>i+1),501]);
+  }
+});
+
+test('a legacy square server cannot turn the first 500 non-matches into an empty result', async () => {
+  const {page,requests} = loadPage('pages/template/template.js');
+  page.data.searchKeyword='外观';
+  page.data.subTabs=[{value:'villa',label:'别墅'}];
+  const pending=page.loadTemplates(true);
+  const send=(request,list)=>request.success({statusCode:200,data:{code:0,data:{total:501,list}}});
+  send(requests[0], Array.from({length:500},(_,i)=>({id:i+1,main_tab:'scene',sub_tab:''})));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].data.page,2);
+  send(requests[1],[{id:501,main_tab:'scene',sub_tab:'villa'}]);
+  await pending;
+  assert.deepEqual(Array.from(page.data.displayCards,c=>c.id),[501]);
+  assert.equal(page.data.hasMore,false);
+});
+
+test('an unavailable template list still lets the inspiration entry open its own content', async () => {
+  const {page, requests} = loadPage('pages/template/template.js');
+  page.exactPaging = true;
+  page.data.mainTabs = [{value:'inspiration',label:'灵感'}];
+  page.data.currentMainTabIndex = 0;
+  page.data.subTabs = [];
+  const first = page.loadTemplates(true);
+  requests[0].fail({errMsg:'timeout'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].url,/\/inspirations$/);
+  requests[1].success({statusCode:200,data:{code:0,data:{list:[{id:702,title:'灵感',images:['/cover']}],total:1}}});
+  await first;
+  assert.equal(page.data.displayCards[0].targetType, 'inspiration');
+  assert.equal(page.data.displayCards[0].id, 702);
+});
+
+test('rank expiry requires a fresh first page instead of reusing cached results or mixing orders', async () => {
+  const {page,requests} = loadPage('pages/template/template.js');
+  page.exactPaging = true;
+  const first = page.loadTemplates(true);
+  const row = {id:3, main_tab:'scene'};
+  requests[0].success({statusCode:200,data:{code:0,data:{list:[row],total:1,has_more:true,snapshot_id:'432'}}});
+  await first;
+  assert.equal(page.data.hasMore, true);
+  const next = page.onReachBottom();
+  requests[1].success({statusCode:409,data:{code:409}});
+  await next;
+  assert.equal(page.data.listRetryMode, 'first');
+  const retry = page.retryTemplateList();
+  assert.equal(requests[2].data.page, 1);
+  assert.equal(requests[2].data.snapshot_id, undefined);
+  requests[2].success({statusCode:200,data:{code:0,data:{list:[{...row,id:4}],total:1,has_more:false,snapshot_id:'987'}}});
+  await retry;
+  assert.deepEqual(Array.from(page.data.displayCards, c=>c.id), [4]);
+});
+
+test('a fully withdrawn middle page keeps later cards reachable in the same order', async () => {
+  const {page,requests} = loadPage('pages/template/template.js');
+  page.exactPaging = true;
+  const reply = (n, ids, more) => requests[n].success({statusCode:200,data:{code:0,data:{
+    list:ids.map(id => ({id,main_tab:'scene'})),total:2,has_more:more,snapshot_id:'123'
+  }}});
+  const first = page.loadTemplates(true);
+  reply(0,[10],true);
+  await first;
+  const next = page.onReachBottom();
+  reply(1,[],true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests[2].data.page, 3);
+  assert.equal(requests[2].data.snapshot_id, '123');
+  reply(2,[25],false);
+  await next;
+  assert.deepEqual(Array.from(page.data.displayCards, c=>c.id), [10,25]);
+  assert.equal(page.data.page, 4);
+  assert.equal(page.data.hasMore,false);
+});
+
+test('综合设计的每个真实分类分别保留排序快照，任一过期都从首屏重取', async () => {
+  for (const keyword of ['', '设计']) {
+    const { page, requests } = loadPage('pages/template/template.js');
+    page.exactPaging = true;
+    page.data.searchKeyword = keyword;
+    const groups = ['creative', 'design_assist', 'villa_exterior'];
+    page.data.subTabs = [{ label: '综合设计', value: '__home_design__', memberValues: groups }];
+    const first = page.loadTemplates(true);
+    assert.deepEqual(requests.map(r => r.data.sub_tab), groups);
+    const reply = (r, i, more) => r.success({ statusCode: 200, data: { code: 0, data: {
+      list: [{ id: r.data.page * 10 + i, main_tab: 'scene', sub_tab: groups[i] }],
+      total: 5, has_more: more, snapshot_id: '900719925474099' + i,
+    } } });
+    requests.forEach((r, i) => {
+      assert.equal(r.data.page_size, 4);
+      assert.equal(r.data.square_exact, 1);
+      assert.equal(r.data.keyword || '', keyword);
+      reply(r, i, i !== 1);
+    });
+    await first;
+    await page.loadTemplates(true);
+    assert.deepEqual(Array.from(page.data.displayCards, c => c.id), [10, 11, 12]);
+    const next = page.onReachBottom();
+    assert.deepEqual(requests.slice(3).map(r => r.data.snapshot_id), ['9007199254740990', '9007199254740992']);
+    reply(requests[3], 0, false);
+    requests[4].success({ statusCode: 409, data: { code: 409 } });
+    await next;
+    assert.equal(page.data.listRetryMode, 'first');
+    // A stale rank may include withdrawn cards. Clear every group, including the successful response.
+    assert.equal(page.data.contentReady, false);
+    assert.deepEqual(Array.from(page.data.displayCards), []);
+    const retry = page.retryTemplateList();
+    assert.deepEqual(requests.slice(5).map(r => r.data.sub_tab), groups);
+    requests.slice(5).forEach((r, i) => {
+      assert.equal(r.data.snapshot_id, undefined);
+      assert.equal(r.data.page, 1);
+      reply(r, i, false);
+    });
+    await retry;
+    assert.equal(page.data.hasMore, false);
+  }
+});
+
+test('精确分页的首屏缓存严格区分原始搜索词和每页条数，防止套用其他查询的快照', async () => {
+  const { page, requests } = loadPage('pages/template/template.js');
+  page.exactPaging = true;
+  const filters = [['Villa', 12], ['villa', 12], ['villa', 8]];
+  for (const [i, [keyword, pageSize]] of filters.entries()) {
+    page.data.searchKeyword = keyword;
+    page.data.pageSize = pageSize;
+    const load = page.loadTemplates(true);
+    assert.equal(requests.length, i + 1);
+    assert.equal(requests[i].data.keyword, keyword);
+    assert.equal(requests[i].data.page_size, pageSize);
+    requests[i].success({ statusCode: 200, data: { code: 0, data: {
+      list: [{ id: 700 + i, main_tab: 'scene' }], total: 13, has_more: true, snapshot_id: String(10 + i),
+    } } });
+    await load;
+    assert.equal(page.data.displayCards[0].id, 700 + i);
+    await page.loadTemplates(true);
+    assert.equal(requests.length, i + 1);
+  }
+});

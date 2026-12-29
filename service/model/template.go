@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/redis/go-redis/v9"
 )
 
 // Template 模板结构
@@ -170,11 +171,15 @@ type TemplateModel struct {
 	DB *sql.DB
 	squareStatements
 	budgetTableAbsent atomic.Bool
+	SquareSnapshots   *redis.Client
+	squareReads       sync.Map
+	squareSlots       chan struct{}
+	squareClients     chan struct{}
 }
 
 // NewTemplateModel 创建模板模型
 func NewTemplateModel(db *sql.DB) *TemplateModel {
-	return &TemplateModel{DB: db}
+	return &TemplateModel{DB: db, squareSlots: make(chan struct{}, 4), squareClients: make(chan struct{}, 64)}
 }
 
 // InitTable 初始化templates表

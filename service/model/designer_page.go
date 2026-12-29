@@ -51,7 +51,7 @@ func (m *UserModel) DesignerPage(ctx context.Context, ids []int64) (map[int64]*D
 	tm := NewTemplateModel(m.DB)
 	works, err := tm.queryTemplateListContext(ctx, templateListSelect+`
  WHERE creator_user_id IN (`+marks+`) AND status='published'
- ORDER BY creator_user_id, created_at DESC`, args...)
+ ORDER BY creator_user_id, created_at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
