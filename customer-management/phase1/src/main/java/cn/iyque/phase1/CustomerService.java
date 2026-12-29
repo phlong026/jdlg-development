@@ -38,6 +38,7 @@ public class CustomerService {
  }
  private void reportingLock(){workflow.lock();}
  static void applyReport(Customer c,Report r) {
+  c.setContactSource(null);
   c.setName(required(r.name(),200,"客户姓名"));c.setWechat(text(r.wechat(),80));c.setPhone(phone(r.phone()));c.setPhoneKey(c.getPhone());
   c.setAddress(required(r.address(),500,"详细镇村地址"));
   if(r.buildingArea()==null||r.buildingArea().signum()<=0||r.buildingArea().compareTo(new java.math.BigDecimal("1000000"))>0||r.buildingArea().stripTrailingZeros().scale()>2)throw new ApiException(400,"建房面积需大于 0、不超过 100 万平方米，最多两位小数");
@@ -147,6 +148,7 @@ public class CustomerService {
   String owner=e.ownerId()==null||e.ownerId().isBlank()?null:e.ownerId();
   if(owner!=null && !employees.findById(owner).map(Employee::isActive).orElse(false)) throw new ApiException(400,"负责人不是有效员工");
   String before=c.getOwnerId();
+  c.setProfileSource(null);
   c.setOwnerId(owner);c.setStage(e.stage());c.setCategory(e.category());c.setIntent(e.intent());
   if(c.getCustomerNumber()!=null&&!Objects.equals(c.getPhone(),e.phone()))throw new ApiException(400,"请通过报备资料修改联系电话");
   c.setPhone(text(e.phone(),80));c.setDemand(text(e.demand(),2000));

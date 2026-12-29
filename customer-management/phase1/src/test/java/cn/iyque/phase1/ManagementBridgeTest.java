@@ -138,4 +138,14 @@ class ManagementBridgeTest {
   String stale=json.writeValueAsString(new ManagementProvisionController.Input(3L,1,"更旧版本","e1","staff",true));
   mvc.perform(signed("POST","/provision/accounts","@platform",9,stale)).andExpect(status().isConflict());
  }
+
+ @Test void signedSourceRequiresStablePositiveRevisionAndAcknowledgesTheExactSource() throws Exception {
+  String body="{\"externalId\":\"790\",\"name\":\"来源客户\",\"sourceRevision\":3}";
+  for(int n=0;n<2;n++)mvc.perform(signed("POST","/ingest/miniprogram","@source",1,body))
+    .andExpect(status().isOk()).andExpect(jsonPath("$.externalId").value("790"))
+    .andExpect(jsonPath("$.sourceRevision").value(3)).andExpect(jsonPath("$.customerId").isNotEmpty());
+  mvc.perform(signed("POST","/ingest/miniprogram","@source",1,body.replace("来源客户","冲突载荷"))).andExpect(status().isConflict());
+  mvc.perform(signed("POST","/ingest/miniprogram","@source",1,body.replace(":3}",":2}"))).andExpect(status().isConflict());
+  mvc.perform(signed("POST","/ingest/miniprogram","@source",1,body.replace(":3}",":0}"))).andExpect(status().isBadRequest());
+ }
 }

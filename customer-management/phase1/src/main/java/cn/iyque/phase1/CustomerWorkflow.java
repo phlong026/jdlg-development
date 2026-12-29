@@ -44,7 +44,7 @@ public class CustomerWorkflow {
   String u=CustomerService.text(unionid,64);if(u.isBlank())return;
   Source mine=sources.findById(sourceKey(kind,externalId)).orElse(null);if(mine==null)return;mine.setUnionid(u);sources.save(mine);
   for(Source s:sources.findByUnionid(u)){
-   if(s.getCustomerId().equals(c.getId()))continue;
+   if(!u.equals(s.getUnionid())||s.getCustomerId().equals(c.getId()))continue;
    Customer other=customers.findById(s.getCustomerId()).orElse(null);if(other==null||other.getMergedInto()!=null)continue;
    String a=c.getId(),b=other.getId();
    notifyAdmins(c,"unionid:"+(a.compareTo(b)<0?a+"|"+b:b+"|"+a),"疑似同一客户：企微与小程序账号的 unionid 一致（"+other.getCustomerNumber()+"），请核实后在客户详情中关联同一客户");
@@ -54,20 +54,128 @@ public class CustomerWorkflow {
  public Customer sourceCustomer(String kind,String externalId){return sources.findById(sourceKey(kind,externalId)).flatMap(s->customers.findById(s.getCustomerId())).orElse(null);}
  public void registerSource(Customer c,String kind,String externalId,String name,String phone,String wechat,String summary){
   String id=sourceKey(kind,externalId);Source s=sources.findById(id).orElse(null);if(s==null){s=new Source();s.setId(id);s.setCustomerId(c.getId());s.setOriginCustomerId(c.getId());s.setKind(kind);s.setExternalId(externalId);s.setCreatedAt(c.getCreatedAt());s.setSubmittedBy(Objects.toString(c.getOwnerUsername(),Objects.toString(c.getOwnerId(),"")));}
+  if("archive".equals(kind))s.setImportedPhone(c.getContactSource()!=null&&!c.getPhone().isBlank());
   s.setName(CustomerService.text(name,200));s.setPhone(CustomerService.text(phone,80));s.setWechat(CustomerService.text(wechat,80));s.setSummary(CustomerService.text(summary,2000));sources.save(s);
  }
  public record SourceHistory(String externalId,String operator,String content,Instant createdAt){}
- public record Ingest(String externalId,String name,String phone,String wechat,String summary,String submittedBy,String channel,Instant createdAt,List<SourceHistory> history,String intent,String unionid,String identityType){public Ingest(String externalId,String name,String phone,String wechat,String summary){this(externalId,name,phone,wechat,summary,"","",null,List.of(),null,null,null);}
-  public Ingest(String externalId,String name,String phone,String wechat,String summary,String submittedBy,String channel,Instant createdAt,List<SourceHistory> history){this(externalId,name,phone,wechat,summary,submittedBy,channel,createdAt,history,null,null,null);}
-  public Ingest(String externalId,String name,String phone,String wechat,String summary,String submittedBy,String channel,Instant createdAt,List<SourceHistory> history,String intent,String unionid){this(externalId,name,phone,wechat,summary,submittedBy,channel,createdAt,history,intent,unionid,null);}}
- @Transactional public Customer ingest(Ingest i){lock();if(i.externalId()==null||!i.externalId().matches("[1-9][0-9]{0,18}"))throw new ApiException(400,"来源标识无效");String identity=Objects.toString(i.identityType(),"").trim();if(!identity.isBlank()&&!"乡墅业主".equals(identity)&&!PARTNER_IDENTITIES.contains(identity))throw new ApiException(400,"小程序身份无效");Customer c=sourceCustomer("miniprogram",i.externalId());
-  if(c==null){c=new Customer();c.setId("mini-"+UUID.randomUUID());number(c);c.setLifecycle("pending");c.setAddedTimeSource("miniprogram");if(Set.of("high","medium","low").contains(Objects.toString(i.intent(),"")))c.setIntent(i.intent());if(PARTNER_IDENTITIES.contains(Objects.toString(i.identityType(),"").trim()))c.setCategory("合作咨询");c.setName(CustomerService.text(i.name(),200));c.setPhone(CustomerService.text(i.phone(),80));c.setWechat(CustomerService.text(i.wechat(),80));c.setDemand(CustomerService.text(i.summary(),2000));customers.saveAndFlush(c);audit(c,"system","source",PARTNER_IDENTITIES.contains(Objects.toString(i.identityType(),"").trim())?"小程序合作咨询接入，待管理员处理":"小程序咨询接入，待分配及完善");notifyAdmins(c,"source:"+c.getId(),PARTNER_IDENTITIES.contains(Objects.toString(i.identityType(),"").trim())?"新增小程序合作咨询待处理":"新增小程序咨询待分配");}
-  else if("pending".equals(c.getLifecycle())&&c.getOwnerUsername()==null&&c.getOwnerId()==null){String desired=PARTNER_IDENTITIES.contains(identity)?"合作咨询":"待确认";boolean systemCategory=c.getCategory()==null||"待确认".equals(c.getCategory())||"合作咨询".equals(c.getCategory());if(!Objects.equals(c.getCategory(),desired)){if(systemCategory)c.setCategory(desired);auditIdentityOnce(c,i.externalId(),identity,systemCategory?("待确认".equals(desired)?"小程序账号身份已转为业主或待确认，恢复普通咨询待分配":"小程序账号身份已转为合作方，改为合作咨询"):"小程序账号身份已变更，保留人工确认的客户分类");customers.saveAndFlush(c);notifyAdmins(c,"identity:"+i.externalId()+":"+Objects.toString(i.identityType(),"pending"),"小程序咨询身份分类已变更，请核实");}}
-  registerSource(c,"miniprogram",i.externalId(),i.name(),i.phone(),i.wechat(),i.summary());Source source=sources.findById(sourceKey("miniprogram",i.externalId())).orElseThrow();source.setSubmittedBy(CustomerService.text(i.submittedBy(),64));source.setChannel(CustomerService.text(i.channel(),64));if(i.createdAt()!=null)source.setCreatedAt(i.createdAt());sources.save(source);tagSourceUnionid(c,"miniprogram",i.externalId(),i.unionid());
-  if(i.history()!=null){if(i.history().size()>5)throw new ApiException(400,"历史记录每批最多 5 条");for(SourceHistory row:i.history()){
-   if(row.externalId()==null||!row.externalId().matches("[1-9][0-9]{0,18}"))throw new ApiException(400,"历史记录标识无效");String key="miniprogram:"+i.externalId()+":"+row.externalId();if(followups.existsByExternalKey(key))continue;
-   Followup f=new Followup();f.setExternalKey(key);f.setCustomerId(source.getOriginCustomerId());f.setOperatorId(CustomerService.text(row.operator(),64));f.setContent(CustomerService.text(row.content(),2000));f.setCreatedAt(row.createdAt()==null?source.getCreatedAt():row.createdAt());f.setKind("source_history");f.setOutcome("imported");f.setEffective(false);f.setStage(c.getStage());followups.save(f);
-  }}return c;
+ public record Ingest(String externalId,String name,String phone,String wechat,String summary,String submittedBy,String channel,
+                      Instant createdAt,List<SourceHistory> history,String intent,String unionid,String identityType,Long sourceRevision){
+  public Ingest(String externalId,String name,String phone,String wechat,String summary){
+   this(externalId,name,phone,wechat,summary,"","",null,List.of(),null,null,null,null);
+  }
+  public Ingest(String externalId,String name,String phone,String wechat,String summary,String submittedBy,String channel,Instant createdAt,List<SourceHistory> history){
+   this(externalId,name,phone,wechat,summary,submittedBy,channel,createdAt,history,null,null,null,null);
+  }
+  public Ingest(String externalId,String name,String phone,String wechat,String summary,String submittedBy,String channel,Instant createdAt,List<SourceHistory> history,String intent,String unionid){
+   this(externalId,name,phone,wechat,summary,submittedBy,channel,createdAt,history,intent,unionid,null,null);
+  }
+  public Ingest(String externalId,String name,String phone,String wechat,String summary,String submittedBy,String channel,Instant createdAt,List<SourceHistory> history,String intent,String unionid,String identityType){
+   this(externalId,name,phone,wechat,summary,submittedBy,channel,createdAt,history,intent,unionid,identityType,null);
+  }
+ }
+ private static final com.fasterxml.jackson.databind.ObjectWriter SOURCE_WRITER=new com.fasterxml.jackson.databind.ObjectMapper()
+   .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule()).writerFor(Ingest.class);
+ private static String fingerprint(Ingest input){
+  try{return AuthService.hash(SOURCE_WRITER.writeValueAsString(input));}
+  catch(com.fasterxml.jackson.core.JsonProcessingException ex){throw new ApiException(400,"来源数据无法序列化");}
+ }
+ @Transactional public Customer ingest(Ingest i){
+  lock();
+  if(i.externalId()==null||!i.externalId().matches("[1-9][0-9]{0,18}"))throw new ApiException(400,"来源标识无效");
+  String identity=Objects.toString(i.identityType(),"").trim();
+  if(!identity.isBlank()&&!"乡墅业主".equals(identity)&&!PARTNER_IDENTITIES.contains(identity))throw new ApiException(400,"小程序身份无效");
+  if(i.sourceRevision()!=null&&i.sourceRevision()<=0)throw new ApiException(400,"来源版本无效");
+  if(i.history()!=null&&i.history().size()>5)throw new ApiException(400,"历史记录每批最多 5 条");
+  String key=sourceKey("miniprogram",i.externalId());
+  Source previous=sources.findById(key).orElse(null);
+  Customer c=previous==null?null:customers.findById(previous.getCustomerId()).orElseThrow(()->new ApiException(409,"来源客户档案不存在"));
+  long revision=Objects.requireNonNullElse(i.sourceRevision(),0L);
+  String digest=revision==0?null:fingerprint(i);
+  if(previous!=null&&previous.getSourceRevision()>0){
+   if(revision<previous.getSourceRevision())throw new ApiException(409,"来源版本已过期");
+   if(revision==previous.getSourceRevision()){
+    if(!Objects.equals(previous.getSourceFingerprint(),digest))throw new ApiException(409,"同一来源版本的内容不一致");
+    return c;
+   }
+  }
+  String intent=Set.of("high","medium","low").contains(Objects.toString(i.intent(),""))?i.intent():"unknown";
+  String phone=CustomerService.text(i.phone(),80);
+  // Before the first revision, an empty legacy snapshot cannot distinguish
+  // an intentional withdrawal from a contact that has never been supplied.
+  if(previous!=null&&revision==0&&!phone.isEmpty()&&Objects.toString(previous.getPhone(),"").isBlank())
+   throw new ApiException(409,"请使用带版本的来源更新补充电话");
+  if(c==null){
+   c=new Customer();c.setId("mini-"+UUID.randomUUID());number(c);c.setLifecycle("pending");c.setAddedTimeSource("miniprogram");
+   c.setIntent(intent);
+   boolean partner=PARTNER_IDENTITIES.contains(identity);
+   if(partner)c.setCategory("合作咨询");
+   c.setContactSource(key);c.setProfileSource(key);
+   c.setName(CustomerService.text(i.name(),200));c.setPhone(phone);
+   c.setWechat(CustomerService.text(i.wechat(),80));c.setDemand(CustomerService.text(i.summary(),2000));
+   customers.saveAndFlush(c);
+   audit(c,"system","source",partner?"小程序合作咨询接入，待管理员处理":"小程序咨询接入，待分配及完善");
+   notifyAdmins(c,"source:"+c.getId(),partner?"新增小程序合作咨询待处理":"新增小程序咨询待分配");
+  }else{
+   if(phone.isEmpty())withdrawSourcePhone(previous);
+   if(c.getId().equals(previous.getOriginCustomerId())&&c.getMergedInto()==null){
+    // Unversioned senders cannot establish ordering. Their existing first-write
+    // policy remains in effect until this source starts sending revisions.
+    if(revision>0)refreshOwnedFields(c,key,i,phone,intent);
+    if(key.equals(c.getProfileSource())&&"pending".equals(c.getLifecycle())&&c.getOwnerUsername()==null&&c.getOwnerId()==null)
+     updatePendingIdentity(c,i.externalId(),identity);
+   }
+  }
+  registerSource(c,"miniprogram",i.externalId(),i.name(),phone,i.wechat(),i.summary());
+  Source source=sources.findById(key).orElseThrow();
+  source.setSourceRevision(revision);source.setSourceFingerprint(digest);
+  source.setIntent(intent);source.setIdentityType(identity);
+  source.setSubmittedBy(CustomerService.text(i.submittedBy(),64));source.setChannel(CustomerService.text(i.channel(),64));
+  if(i.createdAt()!=null)source.setCreatedAt(i.createdAt());
+  if(revision>0&&Objects.toString(i.unionid(),"").isBlank())source.setUnionid(null);
+  sources.save(source);
+  tagSourceUnionid(c,"miniprogram",i.externalId(),i.unionid());
+  if(i.history()!=null)for(SourceHistory row:i.history()){
+   if(row==null||row.externalId()==null||!row.externalId().matches("[1-9][0-9]{0,18}"))throw new ApiException(400,"历史记录标识无效");
+   String historyKey="miniprogram:"+i.externalId()+":"+row.externalId();
+   if(followups.existsByExternalKey(historyKey))continue;
+   Followup f=new Followup();f.setExternalKey(historyKey);f.setCustomerId(source.getOriginCustomerId());
+   f.setOperatorId(CustomerService.text(row.operator(),64));f.setContent(CustomerService.text(row.content(),2000));
+   f.setCreatedAt(row.createdAt()==null?source.getCreatedAt():row.createdAt());f.setKind("source_history");
+   f.setOutcome("imported");f.setEffective(false);f.setStage(c.getStage());followups.save(f);
+  }
+  return c;
+ }
+ // The two forms write separate, complete field sets. A form submission
+ // releases its entire set even if an entered value equals the previous one.
+ private static void refreshOwnedFields(Customer c,String key,Ingest i,String phone,String intent){
+  if(key.equals(c.getContactSource())){
+   c.setName(CustomerService.text(i.name(),200));
+   c.setWechat(CustomerService.text(i.wechat(),80));
+   c.setPhone(phone);
+  }
+  if(key.equals(c.getProfileSource())){
+   c.setDemand(CustomerService.text(i.summary(),2000));
+   c.setIntent(intent);
+  }
+ }
+ // Merge changes customerId only. Clear copies on the original customer and
+ // its archive without touching the target or an independently entered report.
+ private void withdrawSourcePhone(Source source){
+  String id=source.getOriginCustomerId();
+  Customer origin=customers.findById(id).orElseThrow(()->new ApiException(409,"来源原档案不存在"));
+  if(source.getId().equals(origin.getContactSource()))origin.setPhone("");
+  sources.findById(sourceKey("archive",id)).filter(Source::isImportedPhone).ifPresent(archive->{
+   archive.setPhone("");archive.setImportedPhone(false);
+  });
+ }
+ private void updatePendingIdentity(Customer c,String externalId,String identity){
+  String desired=PARTNER_IDENTITIES.contains(identity)?"合作咨询":"待确认";
+  if(Objects.equals(c.getCategory(),desired))return;
+  boolean systemCategory=c.getCategory()==null||"待确认".equals(c.getCategory())||"合作咨询".equals(c.getCategory());
+  if(systemCategory)c.setCategory(desired);
+  auditIdentityOnce(c,externalId,identity,systemCategory?("待确认".equals(desired)?"小程序账号身份已转为业主或待确认，恢复普通咨询待分配":"小程序账号身份已转为合作方，改为合作咨询"):"小程序账号身份已变更，保留人工确认的客户分类");
+  customers.saveAndFlush(c);
+  notifyAdmins(c,"identity:"+externalId+":"+identity,"小程序咨询身份分类已变更，请核实");
  }
  public List<Attachment> files(Customer c){List<Attachment> result=new ArrayList<>();for(String id:historyIds(c))result.addAll(attachments.findByCustomerIdOrderByCreatedAtDesc(id));return result;}
  public void validateFiles(Customer c,List<String> ids,boolean required){if(ids==null)ids=List.of();if(required&&ids.isEmpty())throw new ApiException(400,"请上传并选择相关凭证附件");if(ids.size()>10)throw new ApiException(400,"附件数量过多");Set<String> scope=new HashSet<>(historyIds(c));for(String id:ids){Attachment f=attachments.findById(id).orElseThrow(()->new ApiException(400,"附件不存在"));if(!scope.contains(f.getCustomerId()))throw new ApiException(403,"不能使用其他客户的附件");}}
