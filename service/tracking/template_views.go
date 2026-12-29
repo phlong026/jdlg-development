@@ -2,28 +2,30 @@ package tracking
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
 const maxTemplateViewScanRows = 20000
 
-// The derived table stops the indexed tenant/content/time scan before counting
-// views. More than maxTemplateViewScanRows is reported as unavailable because
-// a partial count would falsely look like a full 30-day total.
+// Check the raw row budget in the covering index. Reading a payload to decide
+// whether we can afford to read payloads can exhaust the query time limit.
+const templateViewWindow = `
+FROM tracking_records FORCE INDEX (tracking_content_time)
+WHERE tenant_id = ? AND content_id = ? AND occurred_at >= ? AND occurred_at < ?
+`
+
+const templateViewOverflowSQL = `SELECT /*+ MAX_EXECUTION_TIME(400) */ 1` + templateViewWindow + `LIMIT 1 OFFSET ?`
+
+// Both statements run in the same repeatable-read snapshot. Once the probe
+// passes, the entire range is bounded without materializing a sorted table.
 const recentTemplateViewsSQL = `
 SELECT /*+ MAX_EXECUTION_TIME(400) */ COUNT(*),
-       COUNT(DISTINCT CASE WHEN event_type = 'page_view' AND route_key = ?
-                          THEN BINARY NULLIF(view_id, '') END)
-FROM (
-  SELECT CASE WHEN kind = 'event' THEN JSON_UNQUOTE(JSON_EXTRACT(payload, '$.event_type')) END AS event_type,
-         CASE WHEN kind = 'event' THEN JSON_UNQUOTE(JSON_EXTRACT(payload, '$.route_key')) END AS route_key,
-         CASE WHEN kind = 'event' THEN JSON_UNQUOTE(JSON_EXTRACT(payload, '$.page_view_id')) END AS view_id
-  FROM tracking_records FORCE INDEX (tracking_content_time)
-  WHERE tenant_id = ? AND content_id = ? AND occurred_at >= ? AND occurred_at < ?
-  ORDER BY occurred_at DESC
-  LIMIT ?
-) AS recent_template_activity
-`
+       COUNT(DISTINCT CASE WHEN kind = 'event'
+                              AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.event_type')) = 'page_view'
+                              AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.route_key')) = ?
+                          THEN BINARY NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.page_view_id')), '') END)
+` + templateViewWindow
 
 // RecentTemplateViews uses only page views accepted by the existing consent
 // entry and event pipeline. It exposes a count and never individual records.
@@ -40,11 +42,23 @@ func (s *Service) RecentTemplateViews(ctx context.Context, templateID int64, at 
 	// The query has its own strict row limit and no raw records leave SQL.
 	// Use the tracking store's read-only transaction and connection budget.
 	err := store.ReadTransaction(ctx, s.Config.Tenant, func(r Repository) error {
-		sql := r.(*sqlRepo)
+		repo := r.(*sqlRepo)
+		ctx, cancel := context.WithTimeout(repo.ctx, 400*time.Millisecond)
+		defer cancel()
+		content := LegacyID(templateTrackingRoute, templateID)
+		start := at.AddDate(0, 0, -30)
 		var scanned int
-		err := sql.tx.QueryRowContext(sql.ctx, recentTemplateViewsSQL,
-			templateTrackingRoute, sql.tenant, LegacyID(templateTrackingRoute, templateID),
-			at.AddDate(0, 0, -30), at, maxTemplateViewScanRows+1,
+		err := repo.tx.QueryRowContext(ctx, templateViewOverflowSQL,
+			repo.tenant, content, start, at, maxTemplateViewScanRows,
+		).Scan(&scanned)
+		if err == nil {
+			return ErrUnavailable
+		}
+		if err != sql.ErrNoRows {
+			return err
+		}
+		err = repo.tx.QueryRowContext(ctx, recentTemplateViewsSQL,
+			templateTrackingRoute, repo.tenant, content, start, at,
 		).Scan(&scanned, &count)
 		if err != nil {
 			return err

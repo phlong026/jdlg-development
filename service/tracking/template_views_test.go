@@ -102,4 +102,38 @@ func TestRecentTemplateViewsWithMySQL(t *testing.T) {
 	if got, err := svc.RecentTemplateViews(ctx, 44, at); got != 0 || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("got a partial count: count=%d error=%v", got, err)
 	}
+
+	// The raw limit includes every kind, even when only one event is countable.
+	if _, err := db.ExecContext(ctx, "DELETE FROM tracking_records WHERE tenant_id=? AND kind='event' AND record_id='overflow-0'", tenant); err != nil {
+		t.Fatal(err)
+	}
+	valid, err := json.Marshal(Event{Type: "page_view", Route: templateTrackingRoute, View: "at-the-limit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE tracking_records SET payload=? WHERE tenant_id=? AND kind='event' AND record_id='overflow-1'", valid, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.RecentTemplateViews(ctx, 44, at); err != nil || got != 1 {
+		t.Fatalf("exactly %d raw records must still count: got %d, error %v", maxTemplateViewScanRows, got, err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO tracking_records VALUES (?, 'daily_summary', 'overflow-other', ?, ?, '{}')", tenant, content, at.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.RecentTemplateViews(ctx, 44, at); got != 0 || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("non-event must still use the raw budget: got %d, error %v", got, err)
+	}
+
+	// This connection-private fixture makes a payload read observable without
+	// guessing whether the machine can parse 20,001 JSON values in 400 ms.
+	if _, err := db.ExecContext(ctx, "ALTER TABLE tracking_records RENAME COLUMN payload TO unreadable_payload"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.RecentTemplateViews(ctx, 44, at); got != 0 || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("over-budget query touched payload: got %d, error %v", got, err)
+	}
+	var queryErr *mysql.MySQLError
+	if got, err := svc.RecentTemplateViews(ctx, 42, at); got != 0 || !errors.As(err, &queryErr) || queryErr.Number != 1054 {
+		t.Fatalf("unexpected error for an in-budget broken query: got %d, error %v", got, err)
+	}
 }
