@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS ai_image_attempts (
     dispatched_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     finished_at DATETIME(3) NULL,
     reconciled_at DATETIME(3) NULL,
+    batch_slots TINYINT UNSIGNED NULL,
     PRIMARY KEY (task_no,slot,attempt),
     UNIQUE KEY uq_image_request (request_id),
     KEY idx_image_dispatched (dispatched_at)
