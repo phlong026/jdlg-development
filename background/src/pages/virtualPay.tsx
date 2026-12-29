@@ -27,6 +27,7 @@ const eventLabels: Record<string, string> = {
     xpay_goods_deliver_notify: '道具发货',
     xpay_coin_pay_notify: '代币支付',
     xpay_refund_notify: '退款通知',
+    xpay_refund_conflict: '退款号冲突',
 };
 const formatEvent = (event?: string) => (event ? eventLabels[event] || event : '-');
 
@@ -119,6 +120,7 @@ const VirtualPay: React.FC = () => {
 
     /** 重放推送（T6）：幂等，重放不会重复发货/重复退款 */
     const handleReplay = async (item: XPayMessageLogItem) => {
+        if (item.processed || item.event === 'xpay_refund_conflict') return;
         if (!window.confirm(`确认重放这条推送？\n事件：${item.event}\n订单：${item.out_trade_no}\n\n处理函数均为幂等实现，重放不会重复发货或重复退款。`)) {
             return;
         }
@@ -230,6 +232,7 @@ const VirtualPay: React.FC = () => {
                         <option value="xpay_goods_deliver_notify">道具发货</option>
                         <option value="xpay_coin_pay_notify">代币支付</option>
                         <option value="xpay_refund_notify">退款通知</option>
+                        <option value="xpay_refund_conflict">退款号冲突</option>
                     </select>
                     <select value={processedFilter} onChange={(event) => setProcessedFilter(event.target.value)}>
                         <option value="all">全部处理状态</option>
@@ -295,7 +298,7 @@ const VirtualPay: React.FC = () => {
                                             >
                                                 订单
                                             </button>
-                                            {!item.processed && (
+                                            {!item.processed && item.event !== 'xpay_refund_conflict' && (
                                                 <button
                                                     className="btn-mini warn"
                                                     disabled={replayingLogId === item.id}

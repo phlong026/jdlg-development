@@ -63,6 +63,7 @@ FROM recharge_membership_snapshots;
 | `membership_changed` | 会员现值或来源发生变化，核对人工调整 |
 | `membership_superseded` | 存在其他有效的后续授予或依赖 |
 | `membership_previous_unverified` | 前序订单状态、归属或快照不能完整衔接 |
+| `refund_during_hold` | 本单预扣仍在，出现另一笔退款号的成功回执，须核对两笔流水 |
 | `refund_after_release` | 原申请已释放灵石，后续又收到成功退款回执 |
 
 工单类型为 `order`，优先级为 `high`，来源编号为原商户订单号。所有系统工单载荷都包含 `order_no` 和整数 `user_id`。管理端以商户订单号找到原订单，复核前先对照来源与用户。
@@ -72,5 +73,14 @@ FROM recharge_membership_snapshots;
 | `membership_refund` | 主动退款或历史本地退款的匹配成功回执已结算，订单为 `refunded` | 载荷带 `review_reason`，只核对会员，禁止重复退款或扣减灵石 |
 | `external_refund` | 外部整笔退款已核实，订单为 `refunded` | 载荷另有 `stones`、`refund_fee_fen`。核对未自动回收的原充值。有会员问题时在同一工单带上审核原因 |
 | `external_refund` 且原因为 `refund_after_release` | 原申请为 `released`，订单仍为 `success`，新回执已固定、未结案 | 保留原失败证据，不自动扣回或再次退款。核对两笔退款号、微信流水、余额与权益，原申请不得再发 |
+| `external_refund` 且原因为 `refund_during_hold` | 订单仍为 `refunding`，原预扣冻结，核查接口返回 `can_retry=false` | 对照 `current_refund_id`、`mch_refund_id` 和 `wx_refund_id`。禁止重发、释放、再次扣回或用另一笔回执结案 |
+
+冲突成功回执的审计分类为 `xpay_refund_conflict`。原文仍为渠道发来的 `xpay_refund_notify`，第一份原文不可覆盖。此分类可查询，重放返回 HTTP 409。若工单服务不可用，保留已核验原文和冻结，响应失败，等待同一回执补建工单。重复回调只允许投递元数据改变。
 
 关闭工单本身不会改账或改会员。需要修正时另行核准具体订单、证据和调整方案。本文不包含生产数据修复指令。
+
+## 按单查看虚拟支付回执
+
+管理端 `GET /api/v1/management/virtualpay/logs` 增加可选的 `order_no`。提供时只接受一个非空的完整商户单号，最多 64 个字符。空白、首尾空格和重复参数返回 HTTP 400。服务端按原单号精确计数和分页，仍可叠加事件及处理状态筛选。省略单号时保留原有客户名和订单关键词检索。
+
+订单详情逐条核实归属，切换订单时忽略前一个订单迟到的响应。支付监控中的“退款号冲突”只供核对，不能重放。请在外部退款工单中比对当前退款号、回执商户退款号、微信退款号和钱包流水。工单中的成功回执金额不代表当前申请已经结算。

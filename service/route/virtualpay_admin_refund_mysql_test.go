@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -418,26 +419,7 @@ func TestAdminRefundReleasedThenExternalSuccessRequiresDurableReview(t *testing.
 	}
 	start := callRefundData(t, deps, order.ID, http.MethodPost, "refund", `{"expected_refund_fee_fen":1350}`)
 	failedID := start["out_refund_no"].(string)
-	keys := enabledOfficialConfig(t)
-	cfg := &config.Config{Wechat: config.WechatConfig{AppID: keys.AppID}, VirtualPay: config.VirtualPayConfig{Enabled: true, AdminRefundEnabled: true, MessageToken: keys.CallbackToken, MessageEncodingAESKey: keys.EncodingAESKey}}
-	router := gin.New()
-	RegisterWXMsgRoutes(router.Group("/api/v1"), cfg, deps)
-	push := func(merchantID, providerID string, ret int) (int, string) {
-		t.Helper()
-		raw, err := json.Marshal(map[string]any{"Event": "xpay_refund_notify", "MchOrderId": order.OrderNo, "OpenId": order.OpenID, "MchRefundId": merchantID, "WxRefundId": providerID, "WxOrderId": "wx-payment", "RefundFee": 1350, "RetCode": ret, "Env": 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		encrypted := encryptOfficialRouteEvent(t, keys, raw)
-		body, err := json.Marshal(map[string]string{"Encrypt": encrypted})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sig := officialaccount.SignCallback(keys.CallbackToken, "1700000000", "refund", encrypted)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/wxmsg/push?timestamp=1700000000&nonce=refund&msg_signature="+sig, bytes.NewReader(body)))
-		return w.Code, string(raw)
-	}
+	cfg, push := signedAdminRefundPush(t, deps, order)
 	status, failed := push(failedID, "failed-vendor", 5)
 	if status != http.StatusOK {
 		t.Fatalf("failed attempt status=%d", status)
@@ -675,6 +657,205 @@ func TestAdminRefundSuccessCannotDisappearAcrossReleaseHandoff(t *testing.T) {
 				t.Fatalf("retry failed to retain archived success %d %v", pending, err)
 			}
 			requireRefundWallet(t, deps, o.UserID, 220)
+		})
+	}
+}
+
+func waitRefundLock(t *testing.T, ctx context.Context, db *sql.DB, table string, finished <-chan error) {
+	t.Helper()
+	for {
+		var waiting bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM performance_schema.data_locks WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME=? AND LOCK_STATUS='WAITING')`, table).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			return
+		}
+		select {
+		case err := <-finished:
+			t.Fatalf("expected wait on %s, completed: %v", table, err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestAdminRefundWaitsForWalletThenRechecksRealReceiptSlot(t *testing.T) {
+	deps, o, _ := adminRefundFixture(t)
+	m := deps.UserOrderModel
+	db := m.DB
+	// Use the full face value for a verified external refund so the ordinary
+	// external receipt path can finish as soon as the reservation rolls back.
+	if _, err := db.Exec("UPDATE user_orders SET amount_fen=1350 WHERE id=?", o.ID); err != nil {
+		t.Fatal(err)
+	}
+	deps.QueryVirtualPayOrder = func(_ context.Context, _ string, r virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+		return &virtualpay.QueryOrderResponse{State: virtualpay.OrderStateDelivered, ProviderStatus: refundNumber(4), EnvType: refundNumber(2), OrderType: refundNumber(0), OrderID: o.OrderNo, WxOrderID: "wx-payment", PayTime: time.Now().Add(-time.Hour).Unix(), OpenID: o.OpenID, OrderFee: refundNumber[int64](1350), PaidFee: refundNumber[int64](1350), LeftFee: refundNumber[int64](1350)}, nil
+	}
+	var called atomic.Int32
+	deps.SubmitVirtualPayRefund = func(_ context.Context, _ string, req virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+		called.Add(1)
+		return nil, context.DeadlineExceeded
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stop()
+	locker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locker.Rollback()
+	var balance int
+	if err := locker.QueryRowContext(ctx, "SELECT stones FROM users WHERE id=? FOR UPDATE", o.UserID).Scan(&balance); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := refundVirtualPayRechargeOrder(ctx, adminRefundEnabledConfig(), deps, o.ID, adminRefundInput{ExpectedFee: refundNumber[int64](1350)})
+		result <- err
+	}()
+	waitRefundLock(t, ctx, db, "users", result)
+	raw := fmt.Sprintf(`{"Event":"xpay_refund_notify","MchOrderId":%q,"OpenId":%q,"MchRefundId":"external-id","WxRefundId":"external-wx","WxOrderId":"wx-payment","RefundFee":1350,"RetCode":0,"Env":1}`, o.OrderNo, o.OpenID)
+	receipt, err := extractInnerFields([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deps.XPayMessageLogModel.SaveVerifiedRefundReceipt(o.OrderNo, o.OpenID, raw); err != nil {
+		t.Fatal(err)
+	}
+	callback := make(chan error, 1)
+	go func() { callback <- dispatchXPayEvent(ctx, receipt, &config.Config{}, deps) }()
+	waitRefundLock(t, ctx, db, "user_orders", callback)
+	if err = locker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-result; err == nil || called.Load() != 0 {
+		t.Errorf("debited or sent after competing success: calls=%d err=%v", called.Load(), err)
+	}
+	if err = <-callback; err != nil || !receipt.RefundProcessed {
+		t.Errorf("external success not settled: %v", err)
+	}
+	var holds, debits, proof int
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM virtualpay_refund_attempts),(SELECT COUNT(*) FROM stone_records WHERE type='refund_deduct'),
+  (SELECT COUNT(*) FROM xpay_message_logs WHERE out_trade_no=? AND pinned_success=1 AND BINARY raw_payload=?)`, o.OrderNo, raw).Scan(&holds, &debits, &proof); err != nil || holds != 0 || debits != 0 || proof != 1 {
+		t.Errorf("holds=%d debits=%d proof=%d err=%v", holds, debits, proof, err)
+	}
+	requireRefundWallet(t, deps, o.UserID, int64(balance))
+}
+
+func signedAdminRefundPush(t *testing.T, deps VirtualPayDeps, order *model.UserOrder, retry ...int) (*config.Config, func(string, string, int) (int, string)) {
+	t.Helper()
+	keys := enabledOfficialConfig(t)
+	cfg := &config.Config{Wechat: config.WechatConfig{AppID: keys.AppID}, VirtualPay: config.VirtualPayConfig{Enabled: true, AdminRefundEnabled: true, MessageToken: keys.CallbackToken, MessageEncodingAESKey: keys.EncodingAESKey}}
+	router := gin.New()
+	RegisterWXMsgRoutes(router.Group("/api/v1"), cfg, deps)
+	push := func(merchantID, providerID string, ret int) (int, string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"Event": "xpay_refund_notify", "MchOrderId": order.OrderNo, "OpenId": order.OpenID, "MchRefundId": merchantID, "WxRefundId": providerID, "WxOrderId": "wx-payment", "RefundFee": 1350, "RetCode": ret, "Env": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(retry) > 0 {
+			raw = bytes.Replace(raw, []byte("{"), []byte(fmt.Sprintf(`{"RetryTimes":%d,`, retry[0])), 1)
+		}
+		encrypted := encryptOfficialRouteEvent(t, keys, raw)
+		body, err := json.Marshal(map[string]string{"Encrypt": encrypted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := officialaccount.SignCallback(keys.CallbackToken, "1700000000", "refund", encrypted)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/wxmsg/push?timestamp=1700000000&nonce=refund&msg_signature="+sig, bytes.NewReader(body)))
+		return w.Code, string(raw)
+	}
+	return cfg, push
+}
+
+func TestAdminRefundDifferentSuccessFreezesActiveHoldAndRetainsBothReceipts(t *testing.T) {
+	for _, retryable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retryable=%t", retryable), func(t *testing.T) {
+			deps, o, _ := adminRefundFixture(t)
+			m := deps.UserOrderModel
+			db := m.DB
+			var calls int
+			deps.SubmitVirtualPayRefund = func(_ context.Context, _ string, r virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+				calls++
+				if retryable {
+					return nil, &virtualpay.APIError{Code: 268490014}
+				}
+				return nil, context.DeadlineExceeded
+			}
+			first := callRefundData(t, deps, o.ID, http.MethodPost, "refund", `{"expected_refund_fee_fen":1350}`)
+			id := first["out_refund_no"].(string)
+			cfg, push := signedAdminRefundPush(t, deps, o)
+			if _, err := db.Exec("CREATE TRIGGER no_conflict_ticket BEFORE INSERT ON support_tickets FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='review offline'"); err != nil {
+				t.Fatal(err)
+			}
+			status, raw := push("another", "external-wx", 0)
+			if status != http.StatusServiceUnavailable {
+				t.Fatalf("acknowledged without review %d", status)
+			}
+			var auditID int64
+			if err := db.QueryRow(`SELECT id FROM xpay_message_logs WHERE out_trade_no=? AND event='xpay_refund_conflict' AND BINARY raw_payload=? AND pinned_success=1 AND processed=0`, o.OrderNo, raw).Scan(&auditID); err != nil {
+				t.Fatalf("competing success lost during queue outage: %v", err)
+			}
+			if err := m.ReleaseVirtualPayRefund(t.Context(), o.ID, id, "late-rejection"); !errors.Is(err, model.ErrVirtualPayRefundConflict) {
+				t.Fatalf("released while under review: %v", err)
+			}
+			if _, err := db.Exec("DROP TRIGGER no_conflict_ticket"); err != nil {
+				t.Fatal(err)
+			}
+			if status, _ := push("third", "third-wx", 0); status != http.StatusServiceUnavailable {
+				t.Fatalf("different refund id replaced evidence %d", status)
+			}
+			for i := range 2 {
+				_, redeliver := signedAdminRefundPush(t, deps, o, i+1)
+				if status, _ := redeliver("another", "external-wx", 0); status != http.StatusOK {
+					t.Fatalf("cannot persist conflict review %d", status)
+				}
+			}
+			var n int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM support_tickets WHERE source_type='external_refund' AND type='order' AND source_id=? AND status='open' AND priority='high'
+     AND source_payload->>'$.review_reason'='refund_during_hold' AND source_payload->>'$.mch_refund_id'='another'
+     AND source_payload->>'$.current_refund_id'=? AND source_payload->>'$.wx_refund_id'='external-wx' AND source_payload->>'$.refund_fee_fen'=1350`, o.OrderNo, id).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("review=%d %v", n, err)
+			}
+			router := gin.New()
+			RegisterVirtualPayManagementRoutes(router.Group("/management"), cfg, deps)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/management/virtualpay/xpay-logs/%d/replay", auditID), nil))
+			if w.Code != http.StatusConflict {
+				t.Fatalf("audit event allowed replay: %d", w.Code)
+			}
+			if err := m.SetVirtualPayRefundRetryable(t.Context(), o.ID, id); !errors.Is(err, model.ErrVirtualPayRefundConflict) {
+				t.Errorf("late retry permission: %v", err)
+			}
+			current, err := m.GetByID(o.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if claimed, err := m.ClaimVirtualPayRefundRetry(t.Context(), current, id); err != nil || claimed {
+				t.Fatalf("claim after conflict %v %v", claimed, err)
+			}
+			if got, err := inspectAdminRefund(t.Context(), cfg, deps, o.ID); err != nil || got.CanRetry || got.Settled || !strings.Contains(got.Message, "人工") {
+				t.Fatalf("unsafe inspection %+v %v", got, err)
+			}
+			if _, err := refundVirtualPayRechargeOrder(t.Context(), cfg, deps, o.ID, adminRefundInput{RetryOriginal: true, ExpectedRefundID: id}); err == nil {
+				t.Error("new dispatch allowed despite adverse evidence")
+			}
+			if err := m.FailVirtualPayRefund(t.Context(), o.ID, id, "current-wx", "late failure", "raw-failure"); !errors.Is(err, model.ErrVirtualPayRefundConflict) {
+				t.Fatalf("late failure released original prehold %v", err)
+			}
+			if status, _ := push(id, "current-wx", 0); status != http.StatusServiceUnavailable {
+				t.Errorf("conflicting successes caused automatic settlement %d", status)
+			}
+			if err := db.QueryRow("SELECT COUNT(*) FROM xpay_message_logs WHERE out_trade_no=? AND pinned_success=1 AND processed=0 AND (event='xpay_refund_notify' OR (id=? AND event='xpay_refund_conflict' AND BINARY raw_payload=?))", o.OrderNo, auditID, raw).Scan(&n); err != nil || n != 2 {
+				t.Fatalf("evidence count %d %v", n, err)
+			}
+			if current, err := m.GetByID(o.ID); err != nil || current.Status != "refunding" || calls != 1 {
+				t.Fatalf("status %+v calls=%d err=%v", current, calls, err)
+			}
+			requireRefundWallet(t, deps, o.UserID, 100)
 		})
 	}
 }

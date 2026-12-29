@@ -78,6 +78,9 @@ const refundSourceConflict = (item: SupportTicketItem, payload: ReturnType<typeo
     if (typeof item.source_id !== 'string' || !item.source_id.trim()) return '退款凭据不完整';
     if (payload?.order_no !== undefined && payload.order_no !== item.source_id) return '订单号与退款凭证不一致';
     if (payload?.user_id !== undefined && payload.user_id !== item.user_id) return '用户与退款凭证不一致';
+    if (item.source_type === 'external_refund' && payload?.review_reason === 'refund_during_hold'
+        && (payload.order_no !== item.source_id || !Number.isSafeInteger(item.user_id)
+            || item.user_id <= 0 || payload.user_id !== item.user_id)) return '退款凭据不完整';
     if (item.source_type === 'membership_refund'
         && (payload?.order_no !== item.source_id
             || !Number.isSafeInteger(item.user_id) || item.user_id <= 0 || payload.user_id !== item.user_id)) {
@@ -159,6 +162,21 @@ const getSourceSummaryItems = (item?: SupportTicketItem | null) => {
         if (item.source_type === 'membership_refund') {
             items.push({ label: '核对原因', value: membershipReviewLabel(payload.review_reason) });
             items.push({ label: '处理范围', value: '仅核对本单会员权益，请勿再次扣款或退款。关闭工单不会变更会员权益。' });
+            return items;
+        }
+        if (payload.review_reason === 'refund_during_hold') {
+            const receiptID = (value: unknown) =>
+                typeof value === 'string' && value.trim() && value === value.trim() && value.length <= 128
+                    ? value : '待核对';
+            items.push(
+                { label: '核对原因', value: '收到另一退款号的成功回执，当前预扣已冻结待核。' },
+                { label: '当前退款号', value: receiptID(payload.current_refund_id) },
+                { label: '回执商户退款号', value: receiptID(payload.mch_refund_id) },
+                { label: '微信退款号', value: receiptID(payload.wx_refund_id) },
+            );
+            add('成功回执金额', payload.refund_fee_fen, ' 分');
+            add('待核对灵石', payload.stones, ' 枚');
+            items.push({ label: '处理范围', value: '请逐笔核对两笔退款与钱包流水，勿重复扣款或重发退款。关闭工单不会释放预扣或再次退款。' });
             return items;
         }
         if (payload.review_reason === 'refund_after_release') {

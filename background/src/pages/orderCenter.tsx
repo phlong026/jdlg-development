@@ -103,6 +103,7 @@ const formatXPayEvent = (value: string) => {
         xpay_coin_pay_notify: '代币支付',
         xpay_goods_deliver_notify: '道具发货',
         xpay_refund_notify: '退款通知',
+        xpay_refund_conflict: '退款号冲突',
         xpay_complaint_notify: '投诉',
     };
     return map[value] || value || '-';
@@ -494,12 +495,19 @@ const OrderCenter: React.FC = () => {
 
     // 详情抽屉打开时拉取该订单的微信推送日志（关联记录，一次轻量查询）
     const [detailLogsError, setDetailLogsError] = useState('');
+    const logRequestId = useRef(0);
     const loadDetailLogs = useCallback(async (orderNo: string) => {
+        const detailId = detailRequestId.current;
+        const requestId = ++logRequestId.current;
+        const isCurrent = () => detailId === detailRequestId.current && requestId === logRequestId.current;
         try {
-            const data = await getXPayLogs({ keyword: orderNo, page: 1, page_size: 10 });
-            setDetailLogs(data.list || []);
+            // 旧服务只理解 keyword，过渡时仍须逐条核实商户单号。
+            const data = await getXPayLogs({ keyword: orderNo, order_no: orderNo, page: 1, page_size: 10 });
+            if (!isCurrent()) return;
+            setDetailLogs((data.list || []).filter(log => log.out_trade_no === orderNo));
             setDetailLogsError('');
         } catch (error: any) {
+            if (!isCurrent()) return;
             // 失败要与"确实没有推送"区分开：此前失败也被渲染成"暂无推送记录（无需担心）"，误导运营
             const message = error?.message || '网络异常，请稍后重试';
             setDetailLogs([]);

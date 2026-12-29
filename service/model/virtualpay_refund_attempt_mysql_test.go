@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -764,5 +765,86 @@ func TestVirtualPayRefundStaleInitialPreviewCannotDebitAfterExternalSuccess(t *t
 	if err := m.DB.QueryRow(`SELECT (SELECT stones FROM users WHERE id=72),(SELECT COUNT(*) FROM virtualpay_refund_attempts),
   (SELECT COUNT(*) FROM stone_records),(SELECT COUNT(*) FROM xpay_message_logs WHERE pinned_success=1 AND processed=0 AND raw_payload=?)`, raw).Scan(&stones, &attempts, &ledger, &pending); err != nil || stones != 250 || attempts != 0 || ledger != 0 || pending != 1 {
 		t.Fatalf("wallet=%d attempts=%d ledger=%d pending=%d err=%v", stones, attempts, ledger, pending, err)
+	}
+}
+
+func TestVirtualPayRefundPendingEvidenceAndEmptySlot(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			m := resetVirtualPayRefundAttemptTables(t)
+			id := insertRefundableVirtualPayOrder(t, m, "first-slot", 73, 250, 100)
+			const raw = `{"Event":"xpay_refund_notify","RetCode":0,"MchOrderId":"first-slot","MchRefundId":"outside"}`
+			if pending {
+				if err := NewXPayMessageLogModel(m.DB).SaveVerifiedRefundReceipt("first-slot", "payer", raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, err := m.ReserveVirtualPayRefund(t.Context(), id, "RF-fresh", virtualPayRefundRequest("first-slot", "RF-fresh", 1000), virtualPayRefundReserveOptions("wx-pay"))
+			if pending {
+				if !errors.Is(err, ErrVirtualPayRefundConflict) {
+					t.Fatalf("pending evidence ignored %+v %v", a, err)
+				}
+				var saved string
+				if err := m.DB.QueryRow("SELECT raw_payload FROM xpay_message_logs WHERE out_trade_no='first-slot'").Scan(&saved); err != nil || saved != raw {
+					t.Fatalf("lost evidence %v", err)
+				}
+			} else {
+				if err != nil || !a.Created {
+					t.Fatalf("reservation blocked: %+v %v", a, err)
+				}
+				var n int
+				if err := m.DB.QueryRow("SELECT COUNT(*) FROM xpay_message_logs").Scan(&n); err != nil || n != 0 {
+					t.Fatalf("blank placeholder published: %d %v", n, err)
+				}
+			}
+		})
+	}
+}
+
+func TestVirtualPayRefundReceiptSlotSerializesConcurrentInsertUntilCommit(t *testing.T) {
+	m := resetVirtualPayRefundAttemptTables(t)
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	const no = "locked-slot"
+	if err := lockRefundReceiptSlot(ctx, tx, no, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteEmptyRefundSlot(ctx, tx, no); err != nil {
+		t.Fatal(err)
+	}
+	logs := NewXPayMessageLogModel(m.DB)
+	const raw = `{"Event":"xpay_refund_notify","RetCode":0,"MchOrderId":"locked-slot","MchRefundId":"external"}`
+	result := make(chan error, 1)
+	go func() { result <- logs.SaveVerifiedRefundReceipt(no, "buyer", raw) }()
+	for {
+		var waiting bool
+		if err := m.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM performance_schema.data_locks WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME='xpay_message_logs' AND LOCK_STATUS='WAITING')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("lock gap during reservation commit: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err := m.DB.QueryRow("SELECT COUNT(*) FROM xpay_message_logs WHERE out_trade_no=? AND BINARY raw_payload=? AND processed=0", no, raw).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("lost waiting receipt %d %v", pending, err)
 	}
 }

@@ -238,30 +238,21 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	if providerOrderID == "" {
 		return nil, errors.New("virtualpay refund provider payment order id is required")
 	}
-	if latestErr == nil && latest.Status == VirtualPayRefundStatusReleased {
-		if err = resetVerifiedRefundLogForNextAttempt(ctx, tx, order.OrderNo, latest.FailureReceipt); err != nil {
-			return nil, err
-		}
-	} else if errors.Is(latestErr, sql.ErrNoRows) {
-		// A first preview can become stale too. An externally initiated
-		// refund may already be pinned while its business settlement retries.
-		var pinned bool
-		readErr := tx.QueryRowContext(ctx, `SELECT pinned_success FROM xpay_message_logs
-            WHERE event='xpay_refund_notify' AND out_trade_no=? FOR UPDATE`, order.OrderNo).Scan(&pinned)
-		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
-			return nil, readErr
-		}
-		if pinned {
-			return nil, ErrVirtualPayRefundConflict
-		}
-	}
-
 	var previous int64
 	if err = tx.QueryRowContext(ctx, `SELECT stones FROM users WHERE id=? FOR UPDATE`, order.UserID).Scan(&previous); err != nil {
 		return nil, err
 	}
 	if previous < order.Amount {
 		return nil, ErrInsufficientStones
+	}
+	// Order -> previous attempt -> wallet -> materialized receipt slot.
+	// A competing signed receipt can arrive while the wallet is locked.
+	var archived []byte
+	if latest != nil {
+		archived = latest.FailureReceipt
+	}
+	if err = lockRefundReceiptSlot(ctx, tx, order.OrderNo, archived); err != nil {
+		return nil, err
 	}
 	remaining := previous - order.Amount
 	result, err := tx.ExecContext(ctx, `UPDATE users SET stones=? WHERE id=? AND stones=?`, remaining, order.UserID, previous)
@@ -301,6 +292,11 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	}
 	if rows, rowsErr := result.RowsAffected(); rowsErr != nil || rows != 1 {
 		return nil, fmt.Errorf("reserve virtualpay refund order: rows=%d err=%v", rows, rowsErr)
+	}
+	if len(archived) == 0 {
+		if err = deleteEmptyRefundSlot(ctx, tx, order.OrderNo); err != nil {
+			return nil, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
@@ -372,6 +368,9 @@ func (m *UserOrderModel) transitionVirtualPayRefundRetry(ctx context.Context, or
 	}
 	if order.Status != "refunding" || order.RefundID != refundID {
 		return ErrVirtualPayRefundStaleAttempt
+	}
+	if err = rejectConflictingRefund(ctx, tx, order.OrderNo); err != nil {
+		return err
 	}
 	if from == VirtualPayRefundStatusRetryable && (!order.matchesOriginal(original) ||
 		order.SettlementVersion != RechargeSettlementVersionAtomic && order.SettlementVersion != RechargeSettlementVersionLegacyVerified) {
@@ -604,6 +603,9 @@ func (m *UserOrderModel) releaseVirtualPayRefund(ctx context.Context, orderID in
 		}
 		return err
 	}
+	if err = rejectConflictingRefund(ctx, tx, order.OrderNo); err != nil {
+		return err
+	}
 	if attempt.Status == VirtualPayRefundStatusReleased {
 		if order.Status == "success" && order.RefundID == "" {
 			return tx.Commit()
@@ -718,6 +720,9 @@ func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID i
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrVirtualPayRefundConflict
 		}
+		return err
+	}
+	if err = rejectConflictingRefund(ctx, tx, order.OrderNo); err != nil {
 		return err
 	}
 	if attempt.Status == VirtualPayRefundStatusReleased {

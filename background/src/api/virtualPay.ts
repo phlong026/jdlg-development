@@ -44,6 +44,8 @@ export interface XPayLogSummary {
 }
 
 export interface XPayLogListParams {
+    /** 限定商户订单号，须在分页之前精确匹配。 */
+    order_no?: string;
     keyword?: string;
     event?: string;
     processed?: string;

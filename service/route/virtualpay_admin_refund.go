@@ -200,6 +200,13 @@ func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("读取原退款请求失败: %w", err)
 	}
+	if existing != nil {
+		if blocked, err := m.HasRefundConflict(ctx, order.OrderNo); err != nil {
+			return nil, err
+		} else if blocked {
+			return nil, errVirtualPayRefundBadRequest("另有退款成功回执与本单预扣冲突，已冻结待人工核对")
+		}
+	}
 	if input.RetryOriginal {
 		if existing == nil || existing.RefundID != input.ExpectedRefundID || input.ExpectedRefundID == "" {
 			return nil, errVirtualPayRefundBadRequest("原退款号已变化，请重新核对订单")
@@ -286,6 +293,13 @@ func reloadAdminRefund(ctx context.Context, m *model.UserOrderModel, orderID int
 }
 
 func submitAdminRefund(ctx context.Context, deps VirtualPayDeps, a *model.VirtualPayRefundAttempt, req virtualpay.RefundOrderRequest, token, originalWxID string, first bool) (*virtualPayRefundResult, error) {
+	// The callback can finish after the reservation commits, before the
+	// HTTP request starts. Never submit on stale or disputed ownership.
+	if ready, err := deps.UserOrderModel.CanSendReservedRefund(ctx, a); err != nil {
+		return nil, err
+	} else if !ready {
+		return nil, errVirtualPayRefundBadRequest("退款凭据已变化，未重新发送，请人工核对")
+	}
 	submit := deps.SubmitVirtualPayRefund
 	if submit == nil {
 		submit = virtualpay.SubmitRefundOrder
@@ -371,6 +385,13 @@ func inspectAdminRefund(ctx context.Context, cfg *config.Config, deps VirtualPay
 		result.RefundID, result.CanRetry, result.Message = a.RefundID, a.Status == model.VirtualPayRefundStatusRetryable, detail.Message
 		result.Settled = detail.Status == "refunded"
 	}
+	if blocked, err := deps.UserOrderModel.HasRefundConflict(ctx, order.OrderNo); err != nil {
+		return nil, err
+	} else if blocked {
+		result.CanRetry = false
+		result.Message = "另有退款成功回执与本单预扣冲突，已冻结待人工核对"
+		return result, nil
+	}
 	state, err := verifyRefundingOrderAgainstWechat(ctx, cfg, deps, order.OrderNo)
 	if err != nil {
 		if a == nil {
@@ -384,6 +405,19 @@ func inspectAdminRefund(ctx context.Context, cfg *config.Config, deps VirtualPay
 		result.Message = "已查原支付单，等待与退款号匹配的退款回执"
 	}
 	return result, nil
+}
+
+// Delivery timestamps and retry counters are transport metadata. Keep
+// the originally authenticated bytes, but accept redelivery only when every
+// authoritative business field still matches.
+func (r *xpayInnerFields) sameRefundDelivery(saved string) bool {
+	prior, err := extractInnerFields([]byte(saved))
+	return err == nil && prior != nil && !prior.OrderIDConflict && unambiguousRefundEvidence(prior) &&
+		prior.Event == r.Event && prior.OutTradeNo == r.OutTradeNo && prior.OpenID == r.OpenID &&
+		prior.WxOrderID == r.WxOrderID && prior.MchRefundID == r.MchRefundID && prior.WxRefundID == r.WxRefundID &&
+		prior.RefundFee != nil && r.RefundFee != nil && *prior.RefundFee == *r.RefundFee &&
+		prior.RetCode != nil && r.RetCode != nil && *prior.RetCode == 0 && *r.RetCode == 0 &&
+		(prior.Env == nil && r.Env == nil || prior.Env != nil && r.Env != nil && *prior.Env == *r.Env)
 }
 
 func settleAdminRefundReceipt(ctx context.Context, m *model.UserOrderModel, a *model.VirtualPayRefundAttempt, r *xpayInnerFields) error {
@@ -402,8 +436,13 @@ func settleAdminRefundReceipt(ctx context.Context, m *model.UserOrderModel, a *m
 		(r.WxRefundID != "" && a.ProviderRefundID != "" && !providerMatch) {
 		log.Printf("[VirtualPay] 退款号与当前申请不符，留存待核对 orderID=%d", a.OrderID)
 		// A freshly acquired hold can own the order by the time the earlier
-		// success is dispatched. It cannot consume that success or ACK it.
+		// success is dispatched. Only a durable review can ACK that delivery.
 		if *r.RetCode == 0 && (r.MchRefundID != "" || r.WxRefundID != "") {
+			if r.verifiedPush && len(r.Raw) > 0 {
+				return m.HoldConflictingRefundForReview(ctx, a, r.OpenID, model.ReleasedRefundReceipt{
+					MerchantID: r.MchRefundID, ProviderID: r.WxRefundID, FeeFen: *r.RefundFee, Raw: string(r.Raw),
+				}, r.sameRefundDelivery)
+			}
 			return model.ErrVirtualPayRefundConflict
 		}
 		return nil

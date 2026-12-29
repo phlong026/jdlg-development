@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -101,6 +102,14 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 	})
 
 	group.GET("/logs", func(c *gin.Context) {
+		var orderNo string
+		if values, supplied := c.GetQueryArray("order_no"); supplied {
+			if len(values) != 1 || values[0] == "" || strings.TrimSpace(values[0]) != values[0] || !utf8.ValidString(values[0]) || utf8.RuneCountInString(values[0]) > 64 {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请提供一个完整的商户订单号"})
+				return
+			}
+			orderNo = values[0]
+		}
 		xpayLogModel := deps.XPayMessageLogModel
 		if xpayLogModel == nil {
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "summary": gin.H{}, "total": 0, "page": 1, "page_size": 20}})
@@ -128,12 +137,13 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 			processed = &v
 		}
 
-		list, total, err := xpayLogModel.List(
+		list, total, err := xpayLogModel.ListWithOrderNo(
 			strings.TrimSpace(c.Query("keyword")),
 			strings.TrimSpace(c.DefaultQuery("event", "all")),
 			processed,
 			pageSize,
 			(page-1)*pageSize,
+			orderNo,
 		)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取虚拟支付推送日志失败: " + err.Error()})
@@ -268,6 +278,10 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 		item, err := xpayLogModel.GetByID(logID)
 		if err != nil || item == nil {
 			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "推送日志不存在"})
+			return
+		}
+		if item.Event == model.XPayRefundConflictEvent {
+			c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "冲突回执只供人工核对，不能重放"})
 			return
 		}
 		if item.OutTradeNo == "" {

@@ -294,3 +294,26 @@ test('会员核对单收到错误类型的来源编号时仍可查看工单且�
     assert.deepEqual(h.writes,[]);
   }
 });
+
+test('退款号冲突工单区分当前预扣和外部成功回执，关闭跟进不会自动处理资金',async()=>{
+  const payload={order_no:'700',user_id:1,review_reason:'refund_during_hold',current_refund_id:'RF-NEW',mch_refund_id:'RF-ORIG',wx_refund_id:'WX-1',refund_fee_fen:400,stones:50};
+  for (const extra of [{},{current_refund_id:12,mch_refund_id:'   ',wx_refund_id:null},{user_id:2}]) {
+    const h=await ready({getSupportTicketDetail:async()=>item(1,{type:'order',source_type:'external_refund',source_id:'700',
+      source_payload:JSON.stringify({...payload,...extra})})});
+    await h.open(1);
+    const info=text(h.find(n=>n.props?.className==='detail-block source-summary-card',h.dialog()));
+    assert.doesNotMatch(info,/refund_during_hold|现金实退|权益依据待核实/);
+    if(extra.user_id){
+      assert.match(info,/用户与退款凭证不一致/);
+      assert.doesNotMatch(info,/RF-|WX-1|400 分|50 枚/);
+    }else{
+      assert.match(info,/预扣.*冻结待核/);
+      assert.match(info,/成功回执金额400 分/);
+      assert.match(info,/待核对灵石50 枚/);
+      assert.match(info,/核对两笔退款.*流水/);
+      assert.match(info,/关闭工单不会释放预扣或再次退款/);
+      assert.match(info,extra.current_refund_id?/当前退款号待核对.*回执商户退款号待核对.*微信退款号待核对/:/当前退款号RF-NEW.*回执商户退款号RF-ORIG.*微信退款号WX-1/);
+    }
+    assert.deepEqual(h.writes,[]);
+  }
+});

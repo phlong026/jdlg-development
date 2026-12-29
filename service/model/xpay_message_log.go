@@ -143,23 +143,30 @@ func archiveVerifiedRefundFailure(executor xpayMessageLogExecutor, orderNo, raw 
 func (m *UserOrderModel) HasPendingRefundSuccess(ctx context.Context, orderNo string) (bool, error) {
 	var pending bool
 	err := m.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM xpay_message_logs
-        WHERE event='xpay_refund_notify' AND out_trade_no=? AND pinned_success=1 AND processed=0)`, orderNo).Scan(&pending)
+        WHERE event IN ('xpay_refund_notify','xpay_refund_conflict') AND out_trade_no=? AND pinned_success=1 AND processed=0)`, orderNo).Scan(&pending)
 	return pending, err
 }
 
-func resetVerifiedRefundLogForNextAttempt(ctx context.Context, tx *sql.Tx, orderNo string, archived []byte) error {
+// READ COMMITTED does not gap-lock a missing notification. Materialize
+// its unique key before inspecting it. No real payload is ever overwritten,
+// and a blank row is removed under this same lock before committing.
+func lockRefundReceiptSlot(ctx context.Context, tx *sql.Tx, orderNo string, archived []byte) error {
+	if err := rejectConflictingRefund(ctx, tx, orderNo); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO xpay_message_logs(event,out_trade_no)
+      VALUES('xpay_refund_notify',?) ON DUPLICATE KEY UPDATE id=id`, orderNo); err != nil {
+		return err
+	}
 	var pinned, processed bool
 	var raw string
 	err := tx.QueryRowContext(ctx, `SELECT pinned_success,processed,COALESCE(raw_payload,'') FROM xpay_message_logs
         WHERE event='xpay_refund_notify' AND out_trade_no=? FOR UPDATE`, orderNo).Scan(&pinned, &processed, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}
-	if !pinned && !processed && raw == "" && len(archived) == 0 {
-		return nil // An intervening synchronous rejection left this slot empty.
+	if !pinned && !processed && raw == "" {
+		return nil
 	}
 	if pinned || !processed || raw == "" || raw != string(archived) {
 		return ErrVirtualPayRefundConflict
@@ -167,6 +174,15 @@ func resetVerifiedRefundLogForNextAttempt(ctx context.Context, tx *sql.Tx, order
 	_, err = tx.ExecContext(ctx, `UPDATE xpay_message_logs
         SET raw_payload=NULL,openid='',processed=0,pinned_success=0
         WHERE event='xpay_refund_notify' AND out_trade_no=? AND pinned_success=0`, orderNo)
+	return err
+}
+
+// Neither RowsAffected nor LastInsertId identifies an inserted placeholder
+// reliably on connections using clientFoundRows. Delete only a completely
+// blank slot, while still holding the unique record lock.
+func deleteEmptyRefundSlot(ctx context.Context, tx *sql.Tx, no string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM xpay_message_logs WHERE out_trade_no=? AND event='xpay_refund_notify'
+      AND raw_payload IS NULL AND msg_id='' AND openid='' AND processed=0 AND pinned_success=0`, no)
 	return err
 }
 
@@ -227,7 +243,7 @@ func (m *XPayMessageLogModel) GetByID(id int64) (*XPayMessageLog, error) {
 
 // xpayLogCustomerJoin 反查客户用的两个 JOIN：order_no 在 user_orders 全表唯一（uk_order_no），
 // JOIN 不会放大行数，COUNT 与列表查询可以共用。
-const xpayLogCustomerJoin = " LEFT JOIN user_orders o ON o.order_no = l.out_trade_no LEFT JOIN users u ON u.id = o.user_id"
+const xpayLogCustomerJoin = " LEFT JOIN user_orders o ON o.order_no = l.out_trade_no AND CAST(o.order_no AS BINARY) = CAST(l.out_trade_no AS BINARY) LEFT JOIN users u ON u.id = o.user_id"
 
 // buildXPayLogWhere 构造推送日志筛选的 WHERE 子句与参数。
 // 注意：keyword 条件引用了 u.username，调用方必须拼接 xpayLogCustomerJoin，
@@ -257,7 +273,17 @@ func buildXPayLogWhere(keyword, event string, processed *bool) (string, []interf
 }
 
 func (m *XPayMessageLogModel) List(keyword, event string, processed *bool, limit, offset int) ([]*XPayMessageLog, int64, error) {
+	return m.ListWithOrderNo(keyword, event, processed, limit, offset, "")
+}
+
+// ListWithOrderNo 限定订单时，列表和总数先使用同一精确条件，再分页。
+// 先用原列定位索引，再按字节核实编号，避免旧库不区分大小写。
+func (m *XPayMessageLogModel) ListWithOrderNo(keyword, event string, processed *bool, limit, offset int, orderNo string) ([]*XPayMessageLog, int64, error) {
 	whereSQL, args := buildXPayLogWhere(keyword, event, processed)
+	if orderNo != "" {
+		whereSQL += " AND l.out_trade_no = ? AND CAST(l.out_trade_no AS BINARY) = CAST(? AS BINARY)"
+		args = append(args, orderNo, orderNo)
+	}
 	var total int64
 	if err := m.DB.QueryRow(`SELECT COUNT(*) FROM xpay_message_logs l`+xpayLogCustomerJoin+whereSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -265,7 +291,7 @@ func (m *XPayMessageLogModel) List(keyword, event string, processed *bool, limit
 	queryArgs := append(append([]interface{}{}, args...), limit, offset)
 	rows, err := m.DB.Query(`SELECT l.id, l.msg_id, l.event, l.openid, l.out_trade_no, COALESCE(l.raw_payload, ''), l.processed, l.created_at,
 		COALESCE(o.user_id, 0), COALESCE(u.username, '')
-		FROM xpay_message_logs l`+xpayLogCustomerJoin+whereSQL+` ORDER BY l.created_at DESC LIMIT ? OFFSET ?`, queryArgs...)
+		FROM xpay_message_logs l`+xpayLogCustomerJoin+whereSQL+` ORDER BY l.created_at DESC,l.id DESC LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -87,7 +87,7 @@ function dismiss(page, method) {
       : button(dialog, '取消');
   click(page, target);
 }
-function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
+function mount({ deferDetails = false, list = orders, mobile = false, paymentMonitor = false, paymentAPI } = {}) {
   const queries = [];
   const page = { slots: [], cursor: 0, pending: [], tree: null, dirty: false, mounted: true, afterUnmountWrites: 0 };
   const requests = [];
@@ -134,7 +134,16 @@ function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
         });
       }
     },
-    useCallback(fn) { return fn; },
+    useCallback(fn, deps) {
+      // Preserve React's identity across renders so the log-loading effect
+      // can distinguish a new detail view from a response for the same one.
+      const index = page.cursor++;
+      const previous = page.slots[index];
+      if (!previous || !deps || previous.deps?.length !== deps.length || deps.some((value, i) => !Object.is(value, previous.deps[i]))) {
+        page.slots[index] = { deps, fn };
+      }
+      return page.slots[index].fn;
+    },
   };
   react.default = react;
   react.__esModule = true;
@@ -181,6 +190,7 @@ function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
     console: { ...console, error() {} },
     alert: message => alerts.push(message),
     window: {
+      location: { pathname: paymentMonitor ? '/virtual-pay' : '/recharge' },
       prompt: (...args) => { prompts.push(args); return typeof promptResult === 'function' ? promptResult() : promptResult; },
       confirm: () => confirmResult,
     },
@@ -192,16 +202,20 @@ function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
       };
       if (name === 'react-icons/fi') return new Proxy({}, { get: (_, key) => key });
       if (name === '../api/orders') return api;
-      if (name === '../api/virtualPay') return { getXPayLogs: async () => ({ list: [] }) };
+      if (name === '../api/virtualPay') return paymentAPI ?? { getXPayLogs: async () => ({ list: [] }) };
       if (name === '../component/useIsMobile') return { useIsMobile: () => mobile };
-      if (name === '../utils/pageLoadError') return { reportPageLoadError() {} };
+      if (name === '../utils/pageLoadError') return { reportPageLoadError() {}, reportPageLoadRecovered() {} };
       if (name === '../config/api') return { API_BASE_URL: '/fixture-only' };
       if (name.endsWith('.scss')) return {};
       if (requireDisplayUtil(name)) return requireDisplayUtil(name);
       throw new Error(`Unexpected import: ${name}`);
     },
   });
-  vm.runInContext(javascript, context, { filename: sourcePath });
+  const file = paymentMonitor ? path.join(root, 'src/pages/virtualPay.tsx') : sourcePath;
+  const code = paymentMonitor ? ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+  }).outputText : javascript;
+  vm.runInContext(code, context, { filename: file });
   page.commit = () => {
     let cycles = 0;
     do {
@@ -1152,4 +1166,71 @@ test('旧版会员预览保留可复核的续期前到期时间和后续授予�
   assert.doesNotMatch(textOf(modal(page)),/本单无会员权益/);
   assert.equal(button(modal(page),'确认发起退款').props.disabled,true);
   assert.deepEqual(page.refunds,[]);
+});
+
+test('微信成功回执与本次申请冲突时核查结果只提示人工核对，不重发或释放预扣',async()=>{
+  orders[0].status='refunding';
+  try {
+    const page=await boot();
+    page.setConfirm(true);
+    click(page,button(row(page,101),'核对微信侧'));
+    const message='退款号冲突，预扣已冻结待核，请核对两笔退款和流水';
+    await settle(page,page.verifyResults[0],{order_no:'fixture-order-101',wechat_state:'REFUNDED',settled:false,can_retry:false,out_refund_no:'RF-old',message});
+    assert.deepEqual(page.retries,[]);
+    assert.deepEqual(page.alerts,[message]);
+  }finally{
+    orders[0].status='success';
+  }
+});
+
+test('支付监控可独立筛选冲突回执，只允许重放正常的未处理通知', async () => {
+  const logs = ['xpay_refund_conflict', 'xpay_refund_notify', 'xpay_goods_deliver_notify'].map((event, i) =>
+    ({ id: i + 11, user_id: 101, event, out_trade_no: orders[0].order_no, processed: i === 2 }));
+  const queries = [], replays = [];
+  const page = await boot({ paymentMonitor: true, paymentAPI: {
+    getVirtualPayHealth: async () => null,
+    getCalibrationSummary: async () => null,
+    getXPayLogs: async params => { queries.push(params); return { list: logs, total: logs.length, page: 1 }; },
+    replayXPayLog: async id => { replays.push(id); },
+  } });
+  const rows = nodes(page.tree, node => node.type === 'tr' && ['11','12','13'].includes(node.key));
+  assert.equal(rows.length, 3);
+  assert.match(textOf(rows[0]), /退款号冲突/);
+  assert.doesNotMatch(textOf(rows[0]), /重放处理|xpay_refund_conflict/);
+  assert.doesNotMatch(textOf(rows[2]), /重放处理/);
+  page.setConfirm(true);
+  click(page, button(rows[1], '重放处理'));
+  await flush(); page.commit();
+  assert.deepEqual(replays, [12]);
+  const filter = nodes(page.tree, node => node.type === 'select' && textOf(node).includes('退款号冲突'))[0];
+  assert.ok(filter);
+  filter.props.onChange({ target: { value: 'xpay_refund_conflict' } }); page.commit();
+  click(page, button(page.tree, '查询'));
+  await flush(); page.commit();
+  assert.equal(queries.at(-1).event, 'xpay_refund_conflict');
+  assert.deepEqual(replays, [12]);
+});
+
+test('订单推送明细拒绝相似单号，切换订单后旧响应或报错都不能污染本单', async () => {
+  for (const lateFailure of [false, true]) {
+    const requests = [];
+    const page = await boot({ paymentAPI: { getXPayLogs: query => {
+      const data = deferred(); requests.push({ query, data }); return data.promise;
+    } } });
+    for (const id of [101, 202]) {
+      click(page, byClass(row(page, id), 'btn-view')[0]);
+      await flush(); page.commit();
+    }
+    assert.equal(requests.length, 2);
+    const current = { id: 99, event: 'xpay_refund_conflict', out_trade_no: orders[1].order_no, processed: false };
+    await settle(page, requests[1].data, { list: [current, { ...current, id: 98, event: 'xpay_coin_pay_notify', out_trade_no: current.out_trade_no + '-other' }] });
+    const events = () => byClass(page.tree, 'related-log-event').map(textOf);
+    assert.deepEqual(events(), ['退款号冲突']);
+    await settle(page, requests[0].data, lateFailure ? new Error('旧单失败') : {
+      list: [{ ...current, id: 76, event: 'xpay_refund_notify', out_trade_no: orders[0].order_no }],
+    }, lateFailure);
+    assert.deepEqual(events(), ['退款号冲突']);
+    assert.doesNotMatch(textOf(page.tree), /旧单失败/);
+    assert.deepEqual(requests.map(r => r.query.order_no), orders.map(o => o.order_no));
+  }
 });
