@@ -116,6 +116,76 @@ jobs:
           grep -F -- '--- PASS: TestVisitOpenHintOnlyForUnfilteredContinuation ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
 
+  recovery-consistency-mysql:
+    name: Recovery, pricing and consent checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4.7
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    defaults:
+      run:
+        working-directory: service
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the validated Go version
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27.2'
+          cache: false
+      - name: Require reversible visit index and unchanged tracking records
+        run: bash scripts/check-visit-index.sh
+
+      - name: Exercise lead consent, merge and rollback on disposable records
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          set -euo pipefail
+          dst=/tmp/leadcheck/service
+          docker exec "$MYSQL_CONTAINER" mkdir -p "$dst"/{scripts,model,sql}
+          for file in scripts/check-lead-maintenance.sh model/{customer_service,user_identity}.go sql/{backfill_customer_leads_phone,merge_duplicate_customer_leads,share_tracking_up,customer_lead_crm_delivery_up}.sql; do
+            docker cp "$file" "$MYSQL_CONTAINER:$dst/$file"
+          done
+          docker exec "$MYSQL_CONTAINER" bash "$dst/scripts/check-lead-maintenance.sh"
+
+      - name: Check local-only audit entry
+        run: (cd ../ops && python3 -B -m unittest -v test_admin_audit_origin)
+
+      - name: Prepare the isolated page book renderer and verify image identity
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y python3-venv poppler-utils poppler-data fonts-wqy-zenhei
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/page-book"
+          source "$RUNNER_TEMP/page-book/bin/activate"
+          # Match the existing page_book.py dependencies used in the local replay.
+          python3 -m pip install --only-binary=:all: Pillow==11.3.0 pypdf==6.13.2 reportlab==5.0.0
+          command -v pdftoppm
+          cd designproposalpdf
+          python3 -B -m unittest -v test_page_book_identity
+
+      - name: Require P1 recovery, authorization and privacy regressions
+        env:
+          JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_transactions_test?parseTime=true'
+          AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
+          AI_VIDEO_STUDIO_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_studio_test?parseTime=true'
+        run: |
+          source "$RUNNER_TEMP/page-book/bin/activate"
+          bash scripts/check-p1-recovery.sh
+
   tracking-backend:
     name: Tracking backend tests and race checks
     runs-on: ubuntu-24.04
@@ -197,6 +267,9 @@ jobs:
 
       - name: Run project notes and delivery regression tests
         run: node --test tests/private-project-*.test.js tests/project-*.test.js tests/note-*.test.js
+
+      - name: Check historical reader bugs and template pagination
+        run: node --test tests/p1-history-reader.test.js tests/p1-history-views.test.js tests/public-browse-prefetch.test.js
 
       - name: Run focused tracking regression tests
         run: npm run test:tracking
