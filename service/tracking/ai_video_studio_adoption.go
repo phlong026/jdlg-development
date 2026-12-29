@@ -316,7 +316,7 @@ func (s *Service) AdoptAIVideoStudioProjectNote(ctx context.Context, scope Scope
 		if err != nil {
 			return err
 		}
-		if hasCurrent && current.NoteID == note.ID {
+		if hasCurrent && current.NoteID == note.ID && projectStatusAllows(project.Status, ProjectNoteProjectStatusRevising, projectDraftChanged) {
 			project.CurrentVersionID = current.ID
 			project.Status = ProjectNoteProjectStatusRevising
 			project.Revision++

@@ -1958,7 +1958,7 @@ Page({
     return this.updateProjectDetails({ name: form.name.trim(), location: String(form.location || '').trim(), building_area: area, floors, style: String(form.style || '').trim() });
   },
   async markProjectRevising() {
-    if (this.data.busy || !this.data.selectedProject) return;
+    if (this.data.busy || !this.data.selectedProject || this.data.selectedProject.status === 'confirmed') return;
     const epoch = this._epoch, project = this.data.selectedProject, view = this.data.pageView;
     const projectChanged = this._projectFormBaseline != null && this._projectFormBaseline !== this.projectFormSignature();
     if (!await this.confirmDiscardChanges(projectChanged) || !this.current(epoch) || this.data.selectedProject !== project || this.data.pageView !== view || this.data.busy) return;

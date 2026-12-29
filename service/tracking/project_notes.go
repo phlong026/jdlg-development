@@ -21,6 +21,7 @@ const (
 	projectNoteFeedbackResolutionKind = "note_feedback_resolution"
 	projectNoteLiveLinkKind           = "note_live_link"
 	projectNoteConfirmKind            = "note_confirm"
+	projectNoteProposalKind           = "note_proposal"
 	projectNoteOpenKind               = "note_open"
 	projectNoteViewKind               = "note_view"
 	projectNoteLikeKind               = "note_like"
@@ -446,10 +447,39 @@ func projectNoteCurrentVersion(r Repository, project ProjectNoteProject) (Projec
 	return version, true, nil
 }
 
+// A later explicit proposal can be accepted without first undoing the owner's
+// prior approval. Draft saves, automatic live snapshots and older offers cannot
+// nominate a replacement. The private record never changes what members see.
+type projectNoteProposal struct {
+	ApprovedID      string `json:"approved_id"`
+	OfferedID       string `json:"offered_id"`
+	ProjectRevision int    `json:"project_revision"`
+}
+
 func projectNoteVersionDrivesStatus(r Repository, project ProjectNoteProject, versionID string) (ProjectNoteVersion, bool, error) {
 	current, ok, err := projectNoteCurrentVersion(r, project)
-	if err != nil || !ok || current.ID != versionID {
+	if err != nil || !ok {
 		return current, false, err
+	}
+	if current.ID != versionID {
+		if project.Status != ProjectNoteProjectStatusConfirmed {
+			return current, false, nil
+		}
+		offer, err := decode[projectNoteProposal](r, projectNoteProposalKind, project.ID)
+		if errors.Is(err, ErrNotFound) {
+			return current, false, nil
+		}
+		if err != nil {
+			return current, false, err
+		}
+		if offer.ApprovedID != current.ID || offer.OfferedID != versionID || offer.ProjectRevision != project.Revision {
+			return current, false, nil
+		}
+		project.CurrentVersionID = versionID
+		current, ok, err = projectNoteCurrentVersion(r, project)
+		if err != nil || !ok || current.ID != versionID {
+			return current, false, err
+		}
 	}
 	note, err := decode[ProjectNote](r, projectNoteKind, current.NoteID)
 	if errors.Is(err, ErrNotFound) {
@@ -523,17 +553,36 @@ func projectNoteEditableStatus(status string) bool {
 	return status == ProjectNoteProjectStatusInitial || status == ProjectNoteProjectStatusRevising
 }
 
-// projectNoteStatusTransition 归档状态机（仿真稿步骤⑥）：
-// 任何非归档状态可归档；归档后仅能取消归档回到修改中；
-// confirmed 只能由指定业主确认产生，也仅随归档动作离开（保留业主确认语义）。
-func projectNoteStatusTransition(from, to string) bool {
-	if from == to {
-		return true
+// These are server-side actions after authorization and, for owner actions,
+// after checking the exact displayed version and current draft revision.
+type projectStatusAction int
+
+const (
+	projectManage projectStatusAction = iota
+	projectDraftChanged
+	projectMemberFeedback
+	projectOwnerAdjustment
+	projectOwnerConfirmation
+)
+
+func projectStatusAllows(from, to string, action projectStatusAction) bool {
+	editable := projectNoteEditableStatus(from)
+	switch action {
+	case projectManage:
+		if !editable && from != ProjectNoteProjectStatusConfirmed && from != ProjectNoteProjectStatusArchived {
+			return false
+		}
+		return from == to || to == ProjectNoteProjectStatusArchived ||
+			editable && projectNoteEditableStatus(to) ||
+			from == ProjectNoteProjectStatusArchived && to == ProjectNoteProjectStatusRevising
+	case projectDraftChanged, projectMemberFeedback:
+		return editable && to == ProjectNoteProjectStatusRevising
+	case projectOwnerAdjustment:
+		return (editable || from == ProjectNoteProjectStatusConfirmed) && to == ProjectNoteProjectStatusRevising
+	case projectOwnerConfirmation:
+		return (editable || from == ProjectNoteProjectStatusConfirmed) && to == ProjectNoteProjectStatusConfirmed
 	}
-	if from == ProjectNoteProjectStatusArchived {
-		return to == ProjectNoteProjectStatusRevising
-	}
-	return to == ProjectNoteProjectStatusRevising || to == ProjectNoteProjectStatusArchived || to == ProjectNoteProjectStatusInitial
+	return false
 }
 
 // ProjectNoteProjectStatusArchived 归档态：一户一档的终态（仿真稿步骤⑥）。
@@ -644,8 +693,8 @@ func (s *Service) ProjectNoteUpdateProject(ctx context.Context, scope Scope, pro
 		}
 		if input.Status != nil {
 			target := strings.TrimSpace(*input.Status)
-			if !projectNoteStatusTransition(project.Status, target) {
-				return fail(400, "项目状态无效；确认状态仅能由指定业主操作产生，归档后仅能取消归档")
+			if !projectStatusAllows(project.Status, target, projectManage) {
+				return fail(400, "项目状态无效。已确认方案须由指定业主提出调整，已归档项目请先取消归档")
 			}
 			project.Status = target
 		}
@@ -1209,6 +1258,9 @@ func (s *Service) ProjectNoteSaveNote(ctx context.Context, scope Scope, noteID s
 			return err
 		}
 		if !hasLiveShare {
+			if !projectStatusAllows(project.Status, ProjectNoteProjectStatusRevising, projectDraftChanged) {
+				return nil
+			}
 			project.CurrentVersionID = current.ID
 			project.Status = ProjectNoteProjectStatusRevising
 			project.Revision++
@@ -1363,6 +1415,15 @@ func (s *Service) projectNoteFreezeVersionIn(r Repository, scope Scope, noteID s
 		if err = projectNoteAdvanceLiveLinks(r, project, out, now); err != nil {
 			return out, err
 		}
+	}
+	if project.Status == ProjectNoteProjectStatusConfirmed {
+		offer := projectNoteProposal{ApprovedID: project.CurrentVersionID, OfferedID: out.ID, ProjectRevision: project.Revision}
+		err := r.Put(projectNoteRecord(projectNoteProposalKind, project.ID, project.Owner, now, offer, projectNoteActorKey(project.DesignerID), project.ID, out.ID, ""))
+		return out, err
+	}
+	// Archived versions remain readable but cannot change project state.
+	if !projectStatusAllows(project.Status, ProjectNoteProjectStatusRevising, projectDraftChanged) {
+		return out, nil
 	}
 	project.CurrentVersionID = out.ID
 	project.Status = ProjectNoteProjectStatusRevising
@@ -2247,7 +2308,7 @@ func (s *Service) projectNoteMarkCurrentVersionConfirmed(r Repository, project P
 	}
 	// 归档态（仿真稿步骤⑥）是终态：业主确认不能把已归档项目拉回工作流，
 	// 需设计师先取消归档（codex 四轮 P1：确认入口绕过状态机）。
-	if project.Status == ProjectNoteProjectStatusArchived {
+	if !projectStatusAllows(project.Status, ProjectNoteProjectStatusConfirmed, projectOwnerConfirmation) {
 		return fail(409, "项目已归档，如需继续确认请先取消归档")
 	}
 	project.CurrentVersionID = current.ID

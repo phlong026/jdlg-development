@@ -38,8 +38,11 @@ func (s *Service) saveProjectFeedback(ctx context.Context, r Repository, project
 	}
 	f.ActorRole = role
 	requested := f.Satisfaction == ProjectNoteSatisfactionNeedsAdjustment
-	f.NeedsReview = role == "link_visitor" || project.Status == ProjectNoteProjectStatusArchived ||
-		(project.Status == ProjectNoteProjectStatusConfirmed && (role != "confirmer" || !requested))
+	action := projectMemberFeedback
+	if role == "confirmer" && requested {
+		action = projectOwnerAdjustment
+	}
+	f.NeedsReview = role == "link_visitor" || !projectStatusAllows(project.Status, ProjectNoteProjectStatusRevising, action)
 	if !f.NeedsReview && role != "designer" {
 		current, drivesStatus, err := projectNoteVersionDrivesStatus(r, project, f.VersionID)
 		if err != nil {
