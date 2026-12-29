@@ -1,7 +1,7 @@
 // pages/template/template.ts
 
 import { resolveAssetPath, normalizeCosUrl } from '../../utils/asset';
-import { getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
+import { clearPageCache, getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
 import { contentShareFallbackImage } from '../../utils/shareImage';
 const { hasCompleteProfile } = require('../../components/nickname-guard/profile-validation');
 
@@ -10,7 +10,6 @@ export {};
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const TEMPLATE_CARD_COLUMN_WIDTH_RPX = 347;
 const DEFAULT_CARD_MEDIA_HEIGHT_RPX = 320;
-const TEMPLATE_FETCH_BATCH_SIZE = 500;
 
 function templateSquareTimelineShare() {
   return { title: '模板广场', imageUrl: contentShareFallbackImage(true) };
@@ -29,6 +28,10 @@ type MainTabValue = string;
 type TemplateListItem = {
   id: number;
   image: string;
+  thumbPending?: boolean;
+  thumbEager?: boolean;
+  thumbRetry?: boolean;
+  thumbPath?: string;
   imageWidth?: number;
   imageHeight?: number;
   mediaHeightRpx?: number;
@@ -88,6 +91,40 @@ type ApiListResponseData<T> = {
   expired?: boolean;
 };
 
+type SquareFirstPage = ApiListResponseData<TemplateApiListItem> & {
+  main_tab: string;
+  page: number;
+  page_size: number;
+  view: string;
+};
+
+type SquareConfig = {
+  main_tabs?: MainTabItem[];
+  sub_tabs?: SubTabItem[];
+  third_tabs?: SubTabItem[];
+  square_exact?: boolean;
+  cards?: boolean;
+  first_cards?: SquareFirstPage;
+  first_cards_error?: number;
+};
+
+type Column = 'leftColumnCards' | 'rightColumnCards';
+type ThumbSlot = { column: Column; index: number; card: TemplateListItem };
+
+const storedThumbRoot = 'https://static.jiadilingguang.com/ai_assets/derived_images/templates/';
+
+// Only the public 480px transformations and generated list assets are bounded.
+// Leave originals, arbitrary hosts and URLs bearing credentials to the native view.
+function isListThumbnail(src: string) {
+  const prefix = 'https://static.jiadilingguang.com/';
+  if (!src.startsWith(prefix) || src.includes('#') || src.includes('..')) return false;
+  const query = src.indexOf('?');
+  if (query >= 0) return src.slice(query) === '?imageView2/2/w/480/format/jpg/q/74';
+  if (src.startsWith(prefix + 'derived_images/templates/')) return src.endsWith('_list_thumb.jpg');
+  // The production COS object root precedes the namespace and 40-digit asset key.
+  return src.startsWith(storedThumbRoot) && /^[A-Za-z0-9_-]+\/[a-f0-9]{40}_list_thumb\.jpg$/.test(src.slice(storedThumbRoot.length));
+}
+
 type IndexTapEvent = {
   currentTarget: {
     dataset: {
@@ -113,7 +150,6 @@ type CardTapEvent = {
 };
 
 const TEMPLATE_DETAIL_CACHE_TTL = 2 * 60 * 1000;
-const detailPrefetchingKeys = new Set<string>();
 
 const AI_TOOLS_MAIN_TAB: MainTabItem = { label: '工具', value: 'ai_tools' };
 const NEW_MINNAN_TOOL_MAIN_TAB: MainTabItem = { label: '新闽派工具', value: 'new_minnan_tool' };
@@ -273,6 +309,7 @@ function requestListApi<T>(path: string, data?: Record<string, unknown>): Promis
     wx.request({
       url: `${API_BASE_URL}${path}`,
       method: 'GET',
+      timeout: 15000,
       data,
       success: (res) => {
         const response = (res.data || {}) as { code?: number; data?: ApiListResponseData<T> };
@@ -293,14 +330,15 @@ function requestListApi<T>(path: string, data?: Record<string, unknown>): Promis
   });
 }
 
-function requestTabConfig(parent?: string): Promise<{ main_tabs?: MainTabItem[]; sub_tabs?: SubTabItem[]; third_tabs?: SubTabItem[]; square_exact?: boolean } | null> {
+function requestTabConfig(withFirstPage: boolean): Promise<SquareConfig | null> {
   return new Promise((resolve) => {
     wx.request({
       url: `${API_BASE_URL}/api/v1/miniprogram/templates/tab-config`,
       method: 'GET',
-      data: parent ? { parent } : undefined,
+      timeout: 15000,
+      data: withFirstPage ? { first_cards: 1 } : undefined,
       success: (res) => {
-        const response = (res.data || {}) as { code?: number; data?: { main_tabs?: MainTabItem[]; sub_tabs?: SubTabItem[]; third_tabs?: SubTabItem[]; square_exact?: boolean } };
+        const response = (res.data || {}) as { code?: number; data?: SquareConfig };
         if (res.statusCode !== 200 || !res.data || response.code !== 0) {
           resolve(null);
           return;
@@ -502,11 +540,6 @@ function buildInspirationCard(item: InspirationApiListItem, currentSubLabel: str
   }, Number(item?.image_width || 0), Number(item?.image_height || 0));
 }
 
-function paginateTemplateItems(items: TemplateApiListItem[], page: number, pageSize: number): TemplateApiListItem[] {
-  const start = Math.max(page - 1, 0) * pageSize;
-  return items.slice(start, start + pageSize);
-}
-
 function matchesTemplateSelection(item: TemplateApiListItem, mainTab: MainTabItem, subTab?: SubTabItem, thirdTab?: SubTabItem): boolean {
   const itemMainTab = String(item?.main_tab || '').trim();
   const itemSubTab = String(item?.sub_tab || '').trim();
@@ -526,16 +559,28 @@ function matchesTemplateSelection(item: TemplateApiListItem, mainTab: MainTabIte
   return true;
 }
 
+const TEMPLATE_FETCH_BATCH_SIZE = 500;
+function paginateTemplateItems(items: TemplateApiListItem[], page: number, pageSize: number): TemplateApiListItem[] {
+  const start = Math.max(page - 1, 0) * pageSize;
+  return items.slice(start, start + pageSize);
+}
+
 type TemplatePage = { list: TemplateApiListItem[]; hasMore: boolean; snapshot?: string; expired?: boolean; nextPage?: number };
 
-async function requestTemplateListByMainTab(mainTab: MainTabItem, subTab: SubTabItem | undefined, thirdTab: SubTabItem | undefined, keyword: string, page: number, pageSize: number, exact: boolean, snapshot: string, current: () => boolean): Promise<TemplatePage | null> {
+async function requestTemplateListByMainTab(mainTab: MainTabItem, subTab: SubTabItem | undefined, thirdTab: SubTabItem | undefined, keyword: string, page: number, pageSize: number, exact: boolean, snapshot: string, current: () => boolean, cards: boolean, first?: SquareFirstPage): Promise<TemplatePage | null> {
   const path = keyword ? '/api/v1/miniprogram/templates/search' : '/api/v1/miniprogram/templates';
   const matches = (item: TemplateApiListItem) => matchesTemplateSelection(item, mainTab, subTab, thirdTab);
   if (exact && !subTab?.memberValues) {
     if (snapshot === '0') return { list: [], hasMore: false, snapshot };
-    const result = await requestListApi<TemplateApiListItem>(path, {
+    const useFirst = first && page === 1 && !snapshot && !keyword && !subTab?.value && !thirdTab?.value &&
+      first.view === 'cards' && first.page === 1 && first.page_size === pageSize && first.main_tab === mainTab.value &&
+      Array.isArray(first.list) && first.list.length <= pageSize && first.list.every(matches) &&
+      typeof first.has_more === 'boolean' && Number.isSafeInteger(first.total) && first.total! >= first.list.length &&
+      typeof first.snapshot_id === 'string' && /^(0|[1-9][0-9]*)$/.test(first.snapshot_id) &&
+      (first.snapshot_id !== '0' || (first.total === 0 && !first.has_more));
+    const result = useFirst ? first : await requestListApi<TemplateApiListItem>(path, {
       main_tab: mainTab.value, sub_tab: subTab?.value || '', third_tab: thirdTab?.value || '',
-      square_exact: 1, page, page_size: pageSize, ...(keyword ? { keyword } : {}), ...(snapshot ? { snapshot_id: snapshot } : {}),
+      ...(cards ? { view: 'cards' } : {}), square_exact: 1, page, page_size: pageSize, ...(keyword ? { keyword } : {}), ...(snapshot ? { snapshot_id: snapshot } : {}),
     });
     if (result?.expired) return { list: [], hasMore: false, expired: true };
     if (!result?.list || !result.list.every(matches) || !Number.isSafeInteger(result.total) || result.total! < 0 ||
@@ -556,10 +601,10 @@ async function requestTemplateListByMainTab(mainTab: MainTabItem, subTab: SubTab
     const pages = await Promise.all(values.map(async (value, i): Promise<TemplatePage | null> => {
       if (exact) {
         return requestTemplateListByMainTab(mainTab, { ...subTab, value, memberValues: undefined },
-          thirdTab, keyword, page, size, true, snapshots[i] || '', current);
+          thirdTab, keyword, page, size, true, snapshots[i] || '', current, cards);
       }
       const result = await requestListApi<TemplateApiListItem>('/api/v1/miniprogram/templates', {
-        main_tab: mainTab.value, sub_tab: value, page, page_size: size,
+        ...(cards ? { view: 'cards' } : {}), main_tab: mainTab.value, sub_tab: value, page, page_size: size,
       });
       if (!result) return null;
       // 旧接口还会返回没有二级标签的模板，避免这些模板混入不同专题。
@@ -581,6 +626,25 @@ async function requestTemplateListByMainTab(mainTab: MainTabItem, subTab: SubTab
       list,
       hasMore: pages.some(group => group?.hasMore),
       snapshot: exact ? pages.map(group => group?.hasMore ? group.snapshot : '0').join(',') : '',
+    };
+  }
+
+  if (cards) {
+    const result = await requestListApi<TemplateApiListItem>(path, {
+      view: 'cards',
+      main_tab: mainTab.value,
+      ...(subTab?.value ? { sub_tab: subTab.value } : {}),
+      ...(thirdTab?.value ? { third_tab: thirdTab.value } : {}),
+      ...(keyword ? { keyword } : {}),
+      page,
+      page_size: pageSize,
+    });
+    if (!result) return null;
+    // Older servers include untagged descendants and ignore search filters.
+    const rows = result.list || [];
+    return {
+      list: rows.filter(item => matchesTemplateSelection(item, mainTab, subTab, thirdTab)),
+      hasMore: result.total === undefined ? rows.length === pageSize : result.total > page * pageSize,
     };
   }
 
@@ -623,18 +687,19 @@ async function requestInspirationListBySubTab(keyword: string, page: number, pag
   if (!result) {
     return null;
   }
-  const list = (Array.isArray(result.list) ? result.list : []).filter((item: InspirationApiListItem) => matchesSubTabKeywords(getInspirationFilterText(item), subTab));
+  const rows = result.list || [];
+  const list = rows.filter(item => matchesSubTabKeywords(getInspirationFilterText(item), subTab));
   return {
     list,
-    hasMore: Number(result.total || 0) > page * pageSize || list.length >= pageSize,
+    hasMore: result.total === undefined ? rows.length === pageSize : result.total > page * pageSize,
   };
 }
 
-function splitWaterfallColumns(cards: TemplateListItem[]) {
+function splitWaterfallColumns(cards: TemplateListItem[], left: TemplateListItem[], right: TemplateListItem[]) {
   const leftColumnCards: TemplateListItem[] = [];
   const rightColumnCards: TemplateListItem[] = [];
-  let leftWeight = 0;
-  let rightWeight = 0;
+  let leftWeight = left.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18, 0);
+  let rightWeight = right.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18, 0);
 
   cards.forEach((item, index) => {
     const weight = Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18 + item.displayTitle.length * 1.6 + item.tags.length * 4 + (index % 3) * 8;
@@ -690,10 +755,11 @@ function buildTemplateCacheKey(mainTabValue: string, subTabValue: string, thirdT
 }
 
 function buildDetailCacheKey(targetType: 'template' | 'inspiration', id: number) {
-  return `${targetType}-detail:${Number(id || 0)}`;
+  return targetType === 'template' ? `template-detail:public:${Number(id || 0)}` : `inspiration-detail:${Number(id || 0)}`;
 }
 
 Page({
+  __tabScrollTop: 0,
   exactPaging: false,
   templateSnapshot: '',
   templateFirstPageCache: {} as Record<string, { snapshot: string; cards: TemplateListItem[]; hasMore: boolean; nextPage: number; expires: number }>,
@@ -701,8 +767,15 @@ Page({
   pendingHomeTopic: '',
   loadingTabConfig: false,
   hasTopicConfig: false,
+  cardsProjection: false,
+  thumbHidden: false,
+  thumbWeakNetwork: true,
+  networkCheck: 0,
+  firstThumbReady: false,
+  startNextThumbs: undefined as undefined | (() => void),
+  cancelThumbs: undefined as undefined | ((restore: boolean) => void),
+  usingInspirationFeed: false,
   imageSizeCache: {} as Record<string, { width: number; height: number }>,
-  imageSizeLoadingKeys: new Set<string>(),
 
   data: {
     contentReady: false,
@@ -734,6 +807,10 @@ Page({
     emptyTipText: buildEmptyTip('场景', '乡墅外观'),
   },
 
+  onPageScroll(event: { scrollTop: number }) {
+    this.__tabScrollTop = event.scrollTop;
+  },
+
   syncTabBar() {
     const tabBar = typeof (this as any).getTabBar === 'function' ? (this as any).getTabBar() : null
     if (tabBar && typeof tabBar.setCurrent === 'function') {
@@ -747,6 +824,18 @@ Page({
   },
 
   onShow() {
+    this.thumbHidden = false;
+    // Missing or unresolved network information never opts into extra traffic.
+    this.thumbWeakNetwork = true;
+    const check = ++this.networkCheck;
+    if (wx.getNetworkType) {
+      wx.getNetworkType({ success: (network) => {
+        if (check !== this.networkCheck || this.thumbHidden) return;
+        this.thumbWeakNetwork = !!(network as { weakNet?: boolean }).weakNet ||
+          !['wifi', '4g', '5g'].includes(network.networkType);
+        if (!this.thumbWeakNetwork) this.promoteMountedThumbnails();
+      } });
+    }
     this.syncTabBar()
     const global = getApp<any>().globalData;
     if (global?.homeTemplateEntry) {
@@ -778,6 +867,17 @@ Page({
     return true;
   },
 
+  onHide() {
+    this.thumbHidden = true;
+    this.cancelThumbs?.(true);
+  },
+
+  onUnload() {
+    this.thumbHidden = true;
+    this.cancelThumbs?.(false);
+    this.requestSerial++;
+  },
+
   consumeDesignerEntry() {
     const app = getApp<any>();
     const entry = app.globalData?.designerTemplateEntry;
@@ -788,6 +888,7 @@ Page({
       wx.showToast({ title: '该专题暂未配置', icon: 'none' });
       return false;
     }
+    this.__tabScrollTop = 0;
     const tab = this.data.mainTabs[index];
     const subTabs = getSubTabsByMainTab(tab.value, this.data.allSubTabs || []);
     const preferred = entry === 'inspiration' ? subTabs.findIndex(tab => tab.value === 'selected_cases') : 0;
@@ -807,6 +908,22 @@ Page({
     });
     wx.pageScrollTo?.({ scrollTop: 0, duration: 0 });
     void this.loadTemplates(true);
+  },
+
+  async onPullDownRefresh() {
+    try {
+      if (!this.data.mainTabs.length || this.data.loading) return;
+      this.templateFirstPageCache = {};
+      for (const card of this.data.displayCards) {
+        if (card.targetType !== 'template') continue;
+        const key = buildDetailCacheKey('template', card.id);
+        clearPageCache(key);
+        clearPageCache(key + ':pending');
+      }
+      await this.loadTemplates(true);
+    } finally {
+      wx.stopPullDownRefresh();
+    }
   },
 
   async onReachBottom(): Promise<void> {
@@ -860,65 +977,166 @@ Page({
     return this.data.thirdTabs[this.data.currentThirdTabIndex];
   },
 
-  syncWaterfallCards(cards: TemplateListItem[]) {
-    const nextCards = this.applyKnownImageSizes(cards);
-    const { leftColumnCards, rightColumnCards } = splitWaterfallColumns(nextCards);
-    this.setData({
-      displayCards: nextCards,
-      leftColumnCards,
-      rightColumnCards,
+  syncWaterfallCards(cards: TemplateListItem[], append = false) {
+    const displayCards = cards.map(card => {
+      if (card.imageWidth && card.imageHeight) return withCardImageSize(card);
+      const size = this.imageSizeCache[card.image];
+      return withCardImageSize(card, size?.width, size?.height);
     });
-    this.scheduleImageSizeProbe(nextCards);
-  },
-
-  applyKnownImageSizes(cards: TemplateListItem[]): TemplateListItem[] {
-    return (Array.isArray(cards) ? cards : []).map((card) => {
-      const cacheEntry = this.imageSizeCache[String(card?.image || '').trim()];
-      if (cacheEntry) {
-        return withCardImageSize(card, cacheEntry.width, cacheEntry.height);
+    this.cancelThumbs?.(append);
+    if (!append) this.firstThumbReady = false;
+    const columns = splitWaterfallColumns(displayCards, append ? this.data.leftColumnCards : [], append ? this.data.rightColumnCards : []);
+    // Render three rows directly. For the following three, give the visible
+    // cards a head start and use a single owner for each network transfer.
+    const pending: ThumbSlot[] = [];
+    if (!this.thumbHidden && !this.thumbWeakNetwork && typeof wx !== 'undefined' && typeof wx.getImageInfo === 'function') {
+      const visible = new Set([...columns.leftColumnCards.slice(0, 3), ...columns.rightColumnCards.slice(0, 3)].map(card => card.image));
+      for (const column of ['leftColumnCards','rightColumnCards'] as const) {
+        const start = append ? this.data[column].length : 0;
+        const cards = columns[column];
+        for (let i = 3; i < Math.min(6, cards.length); i++) {
+          const card = cards[i];
+          if (card.targetType !== 'template' || visible.has(card.image) || !isListThumbnail(card.image)) continue;
+          cards[i] = { ...card, thumbPending: true };
+          pending.push({ column, index: start + i, card });
+        }
       }
-      return withCardImageSize(card);
-    });
-  },
-
-  scheduleImageSizeProbe(cards: TemplateListItem[]) {
-    (Array.isArray(cards) ? cards : []).forEach((card) => {
-      this.probeCardImageSize(card);
-    });
-  },
-
-  probeCardImageSize(card: TemplateListItem) {
-    const imageUrl = String(card?.image || '').trim();
-    if (!imageUrl || this.imageSizeCache[imageUrl] || this.imageSizeLoadingKeys.has(imageUrl)) {
+    }
+    if (!append) {
+      this.setData({ displayCards, ...columns });
+      this.prepareThumbnails(pending, 'mount');
       return;
     }
-    this.imageSizeLoadingKeys.add(imageUrl);
-    wx.getImageInfo({
-      src: imageUrl,
-      success: (res) => {
-        const width = normalizePositiveNumber(res?.width);
-        const height = normalizePositiveNumber(res?.height);
-        if (!width || !height) {
+    // Keep every existing card in its original column, including after an image load.
+    const patch: Record<string, TemplateListItem> = {};
+    const additions = { displayCards, ...columns };
+    for (const field of ['displayCards', 'leftColumnCards', 'rightColumnCards'] as const) {
+      const start = this.data[field].length;
+      additions[field].forEach((card, index) => { patch[`${field}[${start + index}]`] = card; });
+    }
+    if (displayCards.length) this.setData(patch);
+    this.prepareThumbnails(pending);
+  },
+
+  // Network detection can finish after the first cards were mounted. Only
+  // change lazy-load in place: remounting or probing could duplicate a request.
+  promoteMountedThumbnails() {
+    const {displayCards, pageSize, leftColumnCards, rightColumnCards} = this.data;
+    if (!displayCards.length || displayCards.length > pageSize || this.cancelThumbs) return;
+    const counts = new Map<string, number>();
+    for (const card of [...leftColumnCards, ...rightColumnCards]) {
+      counts.set(card.image, (counts.get(card.image) || 0) + 1);
+    }
+    const slots: ThumbSlot[] = [];
+    for (const column of ['leftColumnCards', 'rightColumnCards'] as const) {
+      this.data[column].slice(3, 6).forEach((card, offset) => {
+        if (card.targetType !== 'template' || counts.get(card.image) !== 1 || !isListThumbnail(card.image) ||
+            card.thumbPending || card.thumbEager || card.thumbRetry || card.thumbPath) return;
+        slots.push({column, index: offset + 3, card});
+      });
+    }
+    this.prepareThumbnails(slots, 'promote');
+  },
+
+  prepareThumbnails(slots: ThumbSlot[], phase: 'mount' | 'promote' | 'append' = 'append') {
+    if (!slots.length) return;
+    const firstPage = phase !== 'append';
+    const active = new Set(slots);
+    const release = (restore: boolean) => {
+      clearTimeout(launch);
+      clearTimeout(expiry);
+      this.startNextThumbs = undefined;
+      const patch: Record<string, boolean> = {};
+      if (restore && phase !== 'promote') active.forEach(({ column, index }) => {
+        patch[`${column}[${index}].thumbPending`] = false;
+      });
+      active.clear();
+      this.cancelThumbs = undefined;
+      if (Object.keys(patch).length) this.setData(patch);
+    };
+    const finish = (group: ThumbSlot[], path?: string, eager = false) => {
+      const patch: Record<string, string | boolean> = {};
+      for (const slot of group) {
+        if (!active.delete(slot)) continue;
+        const {column, index, card} = slot;
+        const current = this.data[column][index];
+        if (current?.cardKey !== card.cardKey || current.image !== card.image) continue;
+        const field = `${column}[${index}]`;
+        if (phase !== 'promote') patch[field + '.thumbPending'] = false;
+        if (path) patch[field + '.thumbPath'] = path;
+        if (eager) patch[field + '.thumbEager'] = true;
+      }
+      if (!active.size && this.cancelThumbs === release) release(false);
+      if (Object.keys(patch).length) this.setData(patch);
+    };
+    // Give the first three rows a head start on the shared connection. A
+    // cached first image can release the queue immediately, even with known dimensions.
+    const start = () => {
+      clearTimeout(launch);
+      this.startNextThumbs = undefined;
+      if (this.thumbWeakNetwork || this.thumbHidden) return release(true);
+      const byUrl = new Map<string, ThumbSlot[]>();
+      for (const slot of slots) {
+        const url = slot.card.image;
+        const group = byUrl.get(url);
+        if (group) group.push(slot);
+        else byUrl.set(url, [slot]);
+      }
+      const direct: ThumbSlot[] = [];
+      byUrl.forEach((group, src) => {
+        if (firstPage && group.length === 1) {
+          direct.push(group[0]);
           return;
         }
-        this.imageSizeCache[imageUrl] = { width, height };
-        const nextCards = this.applyKnownImageSizes(this.data.displayCards || []);
-        const changed = nextCards.some((item, index) => Number(item.mediaHeightRpx || 0) !== Number(this.data.displayCards?.[index]?.mediaHeightRpx || 0));
-        if (changed) {
-          const byKey = new Map(nextCards.map((item) => [item.cardKey, item]));
-          const leftColumnCards = this.data.leftColumnCards.map((item) => byKey.get(item.cardKey) || item);
-          const rightColumnCards = this.data.rightColumnCards.map((item) => byKey.get(item.cardKey) || item);
-          this.setData({
-            displayCards: nextCards,
-            leftColumnCards,
-            rightColumnCards,
-          });
+        const ready = (path?: string) => finish(group, path);
+        try {
+          wx.getImageInfo({ src, success: info => ready(info.path), fail: () => ready() });
+        } catch {
+          ready();
         }
-      },
-      complete: () => {
-        this.imageSizeLoadingKeys.delete(imageUrl);
-      },
-    });
+      });
+      if (direct.length) finish(direct, undefined, true);
+    };
+    // Keep the existing next-tick path for legacy cards and small on-demand
+    // renditions. Newly recognised COS album thumbnails can saturate the link.
+    const hold = firstPage && !this.firstThumbReady && slots.some(slot => slot.card.image.startsWith(storedThumbRoot));
+    const launch = setTimeout(start, hold ? 72 : 0);
+    if (hold) this.startNextThumbs = start;
+    // Some clients never report a failed image. Native lazy loading is the fallback.
+    const expiry = setTimeout(() => release(true), 800);
+    this.cancelThumbs = release;
+  },
+
+  onThumbnailError(event: WechatMiniprogram.CustomEvent) {
+    const {column, index, key, src, local, eager} = event.currentTarget.dataset as {column: Column; index: number; key: string; src: string; local: string; eager: boolean};
+    if (column !== 'leftColumnCards' && column !== 'rightColumnCards') return;
+    const card = this.data[column][Number(index)];
+    if (!card || card.cardKey !== key || card.image !== src) return;
+    const field = `${column}[${Number(index)}]`;
+    if (local && card.thumbPath === local) {
+      this.setData({ [field + '.thumbPath']: '' });
+    } else if (eager && card.thumbEager) {
+      // The lazy branch creates a fresh node, so the unchanged URL gets one retry.
+      this.setData({ [field + '.thumbEager']: false, [field + '.thumbRetry']: true });
+    }
+  },
+
+  onCardImageLoad(event: WechatMiniprogram.CustomEvent<{width: number; height: number}>) {
+    const { column, index, key, src } = event.currentTarget.dataset as { column: string; index: number; key: string; src: string };
+    if (column !== 'leftColumnCards' && column !== 'rightColumnCards') return;
+    const card = this.data[column][Number(index)];
+    if (!card || card.cardKey !== key || card.image !== src) return;
+    if (Number(index) < 3) {
+      this.firstThumbReady = true;
+      this.startNextThumbs?.();
+    }
+    if (card.imageWidth && card.imageHeight) return;
+    const width = normalizePositiveNumber(event.detail.width);
+    const height = normalizePositiveNumber(event.detail.height);
+    if (!width || !height) return;
+    this.imageSizeCache[card.image] = { width, height };
+    const mediaHeight = computeCardMediaHeightRpx(width, height);
+    if (mediaHeight !== card.mediaHeightRpx) this.setData({ [`${column}[${index}].mediaHeightRpx`]: mediaHeight });
   },
 
   prefetchCardDetail(card: TemplateListItem) {
@@ -931,27 +1149,36 @@ Page({
 
     const targetType = card.targetType === 'inspiration' ? 'inspiration' : 'template';
     const cacheKey = buildDetailCacheKey(targetType, Number(card.id));
-    if (getPageCache(cacheKey) || detailPrefetchingKeys.has(cacheKey)) {
-      return;
-    }
+    const pendingKey = cacheKey + ':pending';
+    if (getPageCache(cacheKey) || getPageCache(pendingKey)) return;
 
-    detailPrefetchingKeys.add(cacheKey);
+    // Share only the public JSON. An explicit refresh or eviction must also
+    // invalidate the result of a prefetch that has not returned yet.
+    let resolvePending!: (result: any) => void;
+    const pending = new Promise<any>((resolve) => { resolvePending = resolve; });
+    setPageCache(pendingKey, pending, 11000);
+    const finish = (result: any) => {
+      if (getPageCache(pendingKey) !== pending) {
+        resolvePending(null);
+        return;
+      }
+      clearPageCache(pendingKey);
+      if (result) setPageCache(cacheKey, result, TEMPLATE_DETAIL_CACHE_TTL);
+      resolvePending(result);
+    };
     wx.request({
       url: targetType === 'template'
         ? `${API_BASE_URL}/api/v1/miniprogram/templates/${Number(card.id)}`
         : `${API_BASE_URL}/api/v1/miniprogram/inspirations/${Number(card.id)}`,
       method: 'GET',
+      timeout: 10000,
       success: (res) => {
         const response = (res.data || {}) as { code?: number; data?: any };
-        if (res.statusCode !== 200 || response.code !== 0 || !response.data) {
-          return;
-        }
-
-        setPageCache(cacheKey, response.data, TEMPLATE_DETAIL_CACHE_TTL);
+        const valid = res.statusCode === 200 && response.code === 0 && response.data
+          && (targetType !== 'template' || Number(response.data.id) === Number(card.id));
+        finish(valid ? response.data : null);
       },
-      complete: () => {
-        detailPrefetchingKeys.delete(cacheKey);
-      },
+      fail: () => finish(null),
     });
   },
 
@@ -961,16 +1188,22 @@ Page({
       return;
     }
 
-    void prefetchImages(nextCards.map((item) => item.image), count);
+    if (!this.cardsProjection) void prefetchImages(nextCards.map((item) => item.image), count);
     nextCards.slice(0, count).forEach((item) => this.prefetchCardDetail(item));
   },
 
   async initializePage() {
     if (this.loadingTabConfig) return;
     this.loadingTabConfig = true;
-    this.requestSerial++;
-    this.setData({ loading: true, listRetryMode: '', displayCards: [], leftColumnCards: [], rightColumnCards: [] });
-    const tabConfig = await requestTabConfig();
+    const serial = ++this.requestSerial;
+    if (this.data.listRetryMode || this.data.displayCards.length) {
+      this.setData({ loading: true, listRetryMode: '', displayCards: [], leftColumnCards: [], rightColumnCards: [] });
+    }
+    const global = getApp<any>().globalData;
+    const entry = this.pendingHomeTopic || global?.homeTemplateEntry || global?.designerTemplateEntry;
+    const tabConfig = await requestTabConfig(!entry);
+    if (serial !== this.requestSerial) return;
+    this.cardsProjection = tabConfig?.square_exact === true || tabConfig?.cards === true;
     this.loadingTabConfig = false;
     this.hasTopicConfig = !!(tabConfig?.main_tabs?.length && tabConfig?.sub_tabs?.length);
     if (!this.hasTopicConfig && this.pendingHomeTopic) {
@@ -1016,7 +1249,14 @@ Page({
       emptyTipText: buildEmptyTip(firstMain?.label || '模板广场', firstSub?.label || ''),
     });
     this.setData({ loading: false });
-    if (!this.consumeHomeEntry() && !this.consumeDesignerEntry()) await this.loadTemplates(true);
+    if (this.consumeHomeEntry() || this.consumeDesignerEntry()) return;
+    // A failed embedded read is an actual service failure. Keep the tabs and
+    // offer retry instead of immediately repeating the expensive query.
+    if (!entry && this.exactPaging && tabConfig?.first_cards_error) {
+      this.showTemplateListFailure(true, tabConfig.first_cards_error === 503 ? '查询较多，请稍后重试' : '模板加载失败');
+      return;
+    }
+    await this.loadTemplates(true, entry ? undefined : tabConfig?.first_cards);
   },
 
   async onMainTabTap(e: IndexTapEvent) {
@@ -1176,7 +1416,7 @@ Page({
     this.loadTemplates(true);
   },
 
-  async loadTemplates(reset: boolean): Promise<void> {
+  async loadTemplates(reset: boolean, first?: SquareFirstPage): Promise<void> {
     if (this.data.loading && !this.data.initialLoadPending) {
       return;
     }
@@ -1188,7 +1428,7 @@ Page({
     const currentSubLabel = currentSubTab?.label || currentMainLabel;
     const currentThirdLabel = currentThirdTab && String(currentThirdTab.value || '').trim() ? currentThirdTab.label : '';
     const keyword = String(this.data.searchKeyword || '').trim();
-    const requestPage = reset ? 1 : this.data.page;
+    let requestPage = reset ? 1 : this.data.page;
     // The snapshot is bound to the original keyword, all tags and page size.
     const currentCacheKey = this.exactPaging
       ? JSON.stringify([currentMainTab.value, currentSubTab?.value, currentSubTab?.memberValues,
@@ -1200,6 +1440,7 @@ Page({
       const cachedEntry = this.templateFirstPageCache[currentCacheKey];
       if (cachedEntry && (cachedEntry.expires > Date.now() || (!this.exactPaging && cachedEntry.expires === undefined)) && Array.isArray(cachedEntry.cards) && cachedEntry.cards.length > 0) {
         this.templateSnapshot = cachedEntry.snapshot || '';
+        this.usingInspirationFeed = cachedEntry.cards[0].targetType === 'inspiration';
         this.syncWaterfallCards(cachedEntry.cards);
         this.warmLeadingCards(cachedEntry.cards, 2);
         this.setData({
@@ -1224,15 +1465,13 @@ Page({
       emptyTipText: keyword ? buildSearchEmptyTip(currentMainLabel, keyword) : buildEmptyTip(currentMainLabel, currentSubLabel),
     });
 
-    let mappedList: TemplateListItem[] = [];
-    let nextHasMore = false;
     let nextPage = requestPage + 1;
     const loadPage = async () => {
       let position = requestPage;
       let snapshot = reset ? '' : this.templateSnapshot;
       while (requestSerial === this.requestSerial) {
         const result = await requestTemplateListByMainTab(currentMainTab, currentSubTab, currentThirdTab, keyword, position,
-          this.data.pageSize, this.exactPaging, snapshot, () => requestSerial === this.requestSerial);
+          this.data.pageSize, this.exactPaging, snapshot, () => requestSerial === this.requestSerial, this.cardsProjection, first);
         if (requestSerial !== this.requestSerial) return null;
         if (result?.expired) {
           delete this.templateFirstPageCache[currentCacheKey];
@@ -1243,72 +1482,53 @@ Page({
         // Withdrawn cards keep their former slots. Cross an entirely withdrawn
         // page without switching to inspirations or losing the following page.
         if (!result?.hasMore || result.list.length) return result;
-        if (!this.exactPaging && position >= requestPage + 2) return result;
+        if (!this.exactPaging && (this.cardsProjection || position >= requestPage + 2)) return result;
         snapshot = result.snapshot || '';
         position = nextPage;
       }
       return null;
     };
 
-    if (isInspirationMainTab(currentMainTab)) {
-      const templateResult = await loadPage();
-      if (requestSerial !== this.requestSerial) {
-        return;
-      }
+    const inspiration = isInspirationMainTab(currentMainTab);
+    const continuingFeed = inspiration && !reset && this.usingInspirationFeed;
+    const result = continuingFeed ? null : await loadPage();
+    if (requestSerial !== this.requestSerial || result?.expired) return;
+    if (result) this.templateSnapshot = result.snapshot || '';
 
-      if (templateResult?.expired) return;
-      if (this.exactPaging && !templateResult && !reset && this.templateSnapshot && this.templateSnapshot !== '0') {
-        this.showTemplateListFailure(false, '模板加载失败');
+    // An older server searches across categories. A filtered page can be
+    // empty even though the next page contains a matching template.
+    const noTemplates = result ? !result.hasMore && !result.list.length : reset;
+    const useFeed = continuingFeed || (inspiration && noTemplates && (reset || !this.data.displayCards.length));
+    let mappedList: TemplateListItem[];
+    let nextHasMore: boolean;
+    if (useFeed) {
+      if (!continuingFeed) requestPage = 1;
+      nextPage = requestPage + 1;
+      const feed = await requestInspirationListBySubTab(keyword, requestPage, this.data.pageSize, currentSubTab);
+      if (requestSerial !== this.requestSerial) return;
+      if (!feed) {
+        this.showTemplateListFailure(reset, '内容加载失败');
         return;
       }
-      this.templateSnapshot = templateResult?.snapshot || (this.exactPaging ? '0' : '');
-      if (templateResult && (templateResult.list.length > 0 ||
-        (!reset && this.exactPaging && this.templateSnapshot !== '0'))) {
-        mappedList = templateResult.list.map((item: TemplateApiListItem, index: number) => buildTemplateCard(item, currentMainLabel, currentSubLabel, index));
-        nextHasMore = templateResult.hasMore;
-      } else {
-        const inspirationResult = await requestInspirationListBySubTab(keyword, requestPage, this.data.pageSize, currentSubTab);
-        if (requestSerial !== this.requestSerial) {
-          return;
-        }
-        if (!templateResult && !inspirationResult) {
-          this.showTemplateListFailure(reset, '内容加载失败');
-          return;
-        }
-
-        if (inspirationResult && inspirationResult.list.length > 0) {
-          mappedList = inspirationResult.list.map((item: InspirationApiListItem, index: number) => buildInspirationCard(item, currentSubLabel, index));
-          nextHasMore = inspirationResult.hasMore;
-        } else {
-          mappedList = [];
-          nextHasMore = false;
-        }
-      }
-    } else {
-      const result = await loadPage();
-      if (requestSerial !== this.requestSerial) {
-        return;
-      }
-      if (result?.expired) return;
-      if (!result) {
-        this.showTemplateListFailure(reset, '模板加载失败');
-        return;
-      }
-
-      this.templateSnapshot = result.snapshot || '';
-      mappedList = result.list.map((item: TemplateApiListItem, index: number) => buildTemplateCard(item, currentMainLabel, currentSubLabel, index));
+      mappedList = feed.list.map((item, index) => buildInspirationCard(item, currentSubLabel, index));
+      nextHasMore = feed.hasMore;
+    } else if (result) {
+      mappedList = result.list.map((item, index) => buildTemplateCard(item, currentMainLabel, currentSubLabel, index));
       nextHasMore = result.hasMore;
+    } else {
+      this.showTemplateListFailure(reset, '模板加载失败');
+      return;
     }
 
-    const nextCards = reset ? mappedList : [...this.data.displayCards, ...mappedList];
-    this.syncWaterfallCards(nextCards);
-    this.warmLeadingCards(reset ? nextCards : mappedList, reset ? 2 : 1);
+    this.usingInspirationFeed = useFeed;
+    this.syncWaterfallCards(mappedList, !reset);
+    this.warmLeadingCards(mappedList, reset ? 2 : 1);
 
     if (reset) {
       this.templateFirstPageCache[currentCacheKey] = {
         snapshot: this.templateSnapshot,
         expires: Date.now() + 3 * 60 * 1000,
-        cards: nextCards,
+        cards: mappedList,
         hasMore: nextHasMore,
         nextPage,
       };

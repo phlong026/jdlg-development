@@ -85,7 +85,12 @@
               data-local-demo="{{item.localDemo}}"
             >
               <view class="template-card-media" style="height: {{item.mediaHeightRpx || 320}}rpx;">
-                <image class="template-card-image" src="{{item.image}}" mode="aspectFit" lazy-load />
+                <image wx:if="{{item.thumbRetry}}" class="template-card-image" src="{{item.image}}" mode="aspectFit"
+                  bindload="onCardImageLoad" binderror="onThumbnailError" lazy-load
+                  data-column="leftColumnCards" data-index="{{index}}" data-key="{{item.cardKey}}" data-src="{{item.image}}" />
+                <image wx:elif="{{!item.thumbPending}}" class="template-card-image" src="{{item.thumbPath || item.image}}" mode="aspectFit" lazy-load="{{!item.thumbEager}}" data-eager="{{item.thumbEager}}" bindload="onCardImageLoad"
+                  binderror="onThumbnailError" data-local="{{item.thumbPath}}"
+                  data-column="leftColumnCards" data-index="{{index}}" data-key="{{item.cardKey}}" data-src="{{item.image}}" />
               </view>
               <view class="template-card-badge" wx:if="{{item.tags.length > 0}}">{{item.tags[0]}}</view>
               <view class="template-card-overlay">
@@ -105,7 +110,12 @@
               data-local-demo="{{item.localDemo}}"
             >
               <view class="template-card-media" style="height: {{item.mediaHeightRpx || 320}}rpx;">
-                <image class="template-card-image" src="{{item.image}}" mode="aspectFit" lazy-load />
+                <image wx:if="{{item.thumbRetry}}" class="template-card-image" src="{{item.image}}" mode="aspectFit"
+                  bindload="onCardImageLoad" binderror="onThumbnailError" lazy-load
+                  data-column="rightColumnCards" data-index="{{index}}" data-key="{{item.cardKey}}" data-src="{{item.image}}" />
+                <image wx:elif="{{!item.thumbPending}}" class="template-card-image" src="{{item.thumbPath || item.image}}" mode="aspectFit" lazy-load="{{!item.thumbEager}}" data-eager="{{item.thumbEager}}" bindload="onCardImageLoad"
+                  binderror="onThumbnailError" data-local="{{item.thumbPath}}"
+                  data-column="rightColumnCards" data-index="{{index}}" data-key="{{item.cardKey}}" data-src="{{item.image}}" />
               </view>
               <view class="template-card-badge" wx:if="{{item.tags.length > 0}}">{{item.tags[0]}}</view>
               <view class="template-card-overlay">
@@ -141,7 +151,8 @@
         <button class="template-list-retry" wx:elif="{{listRetryMode}}" bindtap="retryTemplateList">{{listRetryMode === 'more' ? '重试加载更多' : '重新加载模板'}}</button>
         <button class="template-list-retry" wx:elif="{{!loading && hasMore && displayCards.length < pageSize}}" bindtap="onReachBottom">查看更多模板</button>
         <view class="load-more" wx:elif="{{!hasMore && displayCards.length > 0}}">没有更多了</view>
-        <view class="empty-tip" wx:if="{{!loading && !hasMore && !listRetryMode && displayCards.length === 0}}">{{emptyTipText}}</view>
+        <button class="template-list-retry" wx:elif="{{!loading && hasMore && pageSize > displayCards.length}}" bindtap="onReachBottom">继续加载本分类</button>
+        <view class="empty-tip" wx:if="{{!loading && !listRetryMode && !hasMore && displayCards.length === 0}}">{{emptyTipText}}</view>
       </view>
     </view>
   </view>

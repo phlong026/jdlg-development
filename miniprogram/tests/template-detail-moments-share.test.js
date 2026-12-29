@@ -761,3 +761,82 @@ test('提交解锁后隐藏，旧结果不会写页面，返回时主动核对�
   assert.equal(refreshed,1);
   assert.equal(h.loading(),0);
 });
+
+test('快速切换模板仅为最终选中图片生成两种封面，退出后取消排队的封面', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  const prepare = async url => { calls.push(url); return 'prepared:' + url; };
+  const { definition } = loadPage({ prepareShareCardImage: prepare, prepareTimelineShareImage: prepare });
+  const images = ['a.jpg', 'b.jpg', 'c.jpg'].map(name => 'https://static.example.com/' + name);
+  const page = createPage(definition, { imageList: images, publicShareImages: images, contentReady: true });
+  for (const current of [1, 2, 1, 0, 2]) {
+    page.onSwiperChange({ detail: { current } });
+    t.mock.timers.tick(40);
+  }
+  assert.equal(page.data.currentImageIndex, 2);
+  assert.equal(calls.length, 0);
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [images[2], images[2]]);
+  assert.equal(page.onShareTimeline().imageUrl, 'prepared:' + images[2]);
+  page.onSwiperChange({ detail: { current: 1 } });
+  page.onHide();
+  t.mock.timers.tick(500);
+  assert.equal(calls.length, 2);
+});
+
+test('详情只挂载当前清晰图，首图成功后再加载相邻图，保留全屏原图和分享指定视角', async () => {
+  const images = Array.from({ length: 6 }, (_, i) => 'https://static.example.com/clear-' + i + '.jpg');
+  const h = loadPage({ detail: { ...detail, images, preview_url: images[0] } });
+  const page = createPage(h.definition);
+  page.onLoad({ id: '21', image_ref: page.buildShareImageRef(images[3]) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.currentImageIndex, 3);
+  assert.equal(page.data.heroNeighborsReady, false);
+  const load = index => page.onHeroImageLoad({ currentTarget: { dataset: { index, src: images[index] } } });
+  load(1);
+  assert.equal(page.data.heroNeighborsReady, false);
+  load(3);
+  assert.equal(page.data.heroNeighborsReady, true);
+  const wxml = fs.readFileSync(path.join(root, 'pages/templatesquaredetails/templatesquaredetails.wxml'), 'utf8');
+  assert.match(wxml, /wx:if="{{index === currentImageIndex[\s\S]*heroNeighborsReady/);
+  assert.match(wxml, /bindload="onHeroImageLoad"/);
+  let preview;
+  h.wx.previewImage = options => { preview = options; };
+  page.onPreviewImage({ currentTarget: { dataset: { index: 3 } } });
+  assert.equal(preview.current, images[3]);
+  assert.deepEqual(Array.from(preview.urls), images);
+  assert.equal(preview.showmenu, false);
+});
+
+test('离开已解锁账号后立即撤下原图，过期权益响应不能覆盖当前公开内容', async () => {
+  const h = loadPage({ detail, token: 'old-user' });
+  const page = createPage(h.definition, { templateId: 21, token: 'old-user', unlocked: true,
+    imageList: ['https://img/private.jpg'], mainImage: 'https://img/private.jpg', canDownloadImages: true,
+    template: { ...detail, unlocked: true, images: ['https://img/private.jpg'] } });
+  page.detailLoadedToken = 'old-user';
+  h.wx.getStorageSync = () => '';
+  page.onShow();
+  assert.equal(page.data.unlocked, false);
+  assert.equal(page.data.canDownloadImages, false);
+  assert.equal(page.data.imageList.length, 0);
+  assert.equal(page.data.template, null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Array.from(page.data.imageList), detail.images);
+});
+
+test('图片直达只预热一个方向，向前、向后及首尾切换保留上一张和目标图', () => {
+  const h = loadPage();
+  const images = Array.from({ length: 6 }, (_, i) => 'https://example.org/hero-' + i + '.jpg');
+  const page = createPage(h.definition, { imageList: images, currentImageIndex: 3 });
+  page.onHeroImageLoad({ currentTarget: { dataset: { index: 3, src: images[3] } } });
+  assert.equal(page.data.heroPreviousIndex, -1);
+  assert.equal(page.data.heroNextIndex, 4);
+  for (const [current,previous,ahead] of [[4,3,5],[3,4,2],[2,3,1],[1,2,0],[0,1,5],[5,0,4],[0,5,1]]) {
+    page.onSwiperChange({ detail: { current } });
+    assert.equal(page.data.currentImageIndex, current);
+    assert.equal(page.data.heroPreviousIndex, previous);
+    assert.equal(page.data.heroNextIndex, ahead);
+  }
+  page.onHide();
+});
