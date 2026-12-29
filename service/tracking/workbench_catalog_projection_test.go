@@ -210,6 +210,15 @@ func TestClassifiedWorkbenchCatalogWithMySQL(t *testing.T) {
 	if err != nil || len(page.Items.([]Content)) != 20 || page.Cursor == "" {
 		t.Fatalf("failed to page a 36MB catalog: %v", err)
 	}
+	// Ordinary first loads and deep refreshes must be bounded too, without
+	// requiring an unassigned or tag filter to opt into the compact scan.
+	for _, size := range []int{1, 4} {
+		window := Filter{Owner: owner, AsOf: at, Limit: 20, WorkbenchCards: true, WorkbenchPages: size}
+		p, err := s.WorkbenchContents(ctx, scope, window)
+		if err != nil || len(p.Items.([]Content)) != 20*size || p.Cursor == "" {
+			t.Fatalf("ordinary cards in a 36MB catalog, pages=%d: %v", size, err)
+		}
+	}
 	f.TypeFilter, f.ProjectID, f.ContentSearch = "gallery", gallery.ProjectID, gallery.Title
 	page, err = s.WorkbenchContents(ctx, scope, f)
 	if err != nil {
@@ -218,5 +227,52 @@ func TestClassifiedWorkbenchCatalogWithMySQL(t *testing.T) {
 	got := page.Items.([]Content)
 	if len(got) != 1 || got[0].ID != gallery.ID || got[0].Presentation != "gallery" || got[0].Body != gallery.Body || got[0].CreatorID != scope.Actor || !reflect.DeepEqual(got[0].Media, gallery.Media) {
 		t.Fatalf("wrong authorized gallery page: %+v", got)
+	}
+}
+
+func TestWorkbenchCardsHydrateOnlyVisibleRowsAndKeepLegacySource(t *testing.T) {
+	s, rows, scope, at := reviewFixture()
+	for i := 0; i < 43; i++ {
+		catalogSeed(rows, fmt.Sprintf("native-%03d", i), "案例", "one", 1, at.Add(-time.Duration(i+1)*time.Minute))
+	}
+	legacy := Content{ID: "legacy:read-only", Title: "老案例", Type: "article", Status: "published", Owner: "one", ReadOnly: true, Body: "原文"}
+	rows.Put(record("legacy_catalog", "legacy-physical-key", legacy.Owner, at, legacy))
+	catalogSeed(rows, "hidden", "案例", "other", 1, at)
+	indexed := &indexedTestStore{rows: rows, t: t}
+	s.Store = indexed
+	for _, order := range []string{"created_at", "page_views", "collection"} {
+		f := Filter{AsOf: at, Sort: order, Limit: 20, ContentSearch: "案例"}
+		ctx := context.Background()
+		expected, err := s.WorkbenchContents(ctx, scope, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		indexed.calls = nil
+		f.WorkbenchCards = true
+		got, err := s.WorkbenchContents(ctx, scope, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, expected) || got.Cursor == "" || got.ProfileRevision == "" {
+			t.Fatalf("%s changed cursor, scope, or payload", order)
+		}
+		var fullIDs []string
+		for _, call := range indexed.calls {
+			if call.kind != "content" && call.kind != "legacy_catalog" {
+				continue
+			}
+			if len(call.query.IDs) == 0 && call.query.CatalogMetadata == fullCatalog {
+				t.Fatalf("broad body scan for %s, %s", order, call.kind)
+			}
+			fullIDs = append(fullIDs, call.query.IDs...)
+		}
+		if len(fullIDs) != 20 || !slices.Contains(fullIDs, "legacy-physical-key") || slices.Contains(fullIDs, "hidden") {
+			t.Fatalf("unexpected hydration for %s: %v", order, fullIDs)
+		}
+		f.Cursor = got.Cursor
+		next, err := s.WorkbenchContents(ctx, scope, f)
+		if err != nil || len(next.Items.([]Content)) != 20 {
+			t.Fatalf("continuation failed: %v", err)
+		}
 	}
 }

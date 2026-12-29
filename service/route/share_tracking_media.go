@@ -244,6 +244,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 		trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "图片格式不支持，请使用 JPG、PNG、GIF、WebP 或 HEIC/HEIF"})
 		return
 	}
+	var documentData []byte
 	switch {
 	case extension == ".pdf" && mime == "application/pdf":
 		if _, err := source.Seek(0, io.SeekStart); err != nil {
@@ -259,6 +260,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 			trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "PDF基本结构或尾标无效"})
 			return
 		}
+		documentData = data
 		kind = "document"
 		max = documentMaxBytes
 		_, _ = source.Seek(0, io.SeekStart)
@@ -276,6 +278,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 			trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "DOCX结构无效或包含宏"})
 			return
 		}
+		documentData = data
 		kind = "document"
 		mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 		max = documentMaxBytes
@@ -294,6 +297,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 			trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "PPT结构无效或包含宏"})
 			return
 		}
+		documentData = data
 		kind = "document"
 		mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 		max = documentMaxBytes
@@ -362,7 +366,12 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 	}
 	id := base64.RawURLEncoding.EncodeToString(bytes)
 	if s.MediaObjects != nil {
-		data, err := io.ReadAll(io.LimitReader(mediaSource, max+1))
+		// Document validation has already read and bounded the whole file.
+		data := documentData
+		var err error
+		if data == nil {
+			data, err = io.ReadAll(io.LimitReader(mediaSource, max+1))
+		}
 		if err != nil || int64(len(data)) > max {
 			trackingResponse(c, nil, &tracking.Error{Status: 413, Message: "上传失败或超出限制"})
 			return
@@ -391,6 +400,11 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 			}
 		}
 		if err == nil {
+			if documentData != nil {
+				if preview, ok := s.DocumentPreview.(interface{ RememberUpload(tracking.Asset, []byte) }); ok {
+					preview.RememberUpload(saved, documentData)
+				}
+			}
 			if !enqueueUploadedReaderImage(s, saved, false, !coverStored) && !coverStored {
 				prewarmUploadedWorkbenchCover(s, saved)
 			}

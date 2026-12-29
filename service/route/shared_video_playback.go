@@ -26,11 +26,13 @@ var errSharedVideoPlaybackFull = errors.New("shared video playback ticket capaci
 type sharedVideoKind string
 
 const (
-	sharedVideoNote      sharedVideoKind = "note"
-	sharedVideoMember    sharedVideoKind = "member"
-	sharedVideoPackage   sharedVideoKind = "package"
-	sharedVideoPublished sharedVideoKind = "published"
-	sharedVideoWorkbench sharedVideoKind = "workbench"
+	sharedVideoNote           sharedVideoKind = "note"
+	sharedVideoMember         sharedVideoKind = "member"
+	sharedVideoPackage        sharedVideoKind = "package"
+	sharedVideoPublished      sharedVideoKind = "published"
+	sharedVideoWorkbench      sharedVideoKind = "workbench"
+	sharedVideoCollection     sharedVideoKind = "collection"
+	sharedVideoTeamCollection sharedVideoKind = "team-collection"
 )
 
 type sharedVideoPlaybackGrant struct {
@@ -43,6 +45,7 @@ type sharedVideoPlaybackGrant struct {
 	AssetID     string
 	ExpiresAt   time.Time
 	fastStart   *fastStartVideoRepresentation
+	collection  collectionPlaybackEntry
 }
 
 var sharedVideoPlaybackGrants = struct {
@@ -171,7 +174,11 @@ func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Servic
 				trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "私人项目笔记暂未开通"})
 				return
 			}
-		case sharedVideoPublished:
+		case sharedVideoPublished, sharedVideoCollection, sharedVideoTeamCollection:
+			if grant.Kind == sharedVideoTeamCollection && !workbenchEnabled() {
+				trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "手机内容制作暂未开通"})
+				return
+			}
 			if !svc.Config.ContentEnabled || !svc.Config.VideoEnabled {
 				trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "内容视频暂未开通"})
 				return
@@ -209,7 +216,10 @@ func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Servic
 				return svc.ProjectPackageReadVersionMedia(validationContext, grant.ShareToken, grant.Actor, grant.VersionID, grant.AssetID)
 			case sharedVideoPublished:
 				return svc.Media(validationContext, nil, grant.AssetID)
-			case sharedVideoWorkbench:
+			case sharedVideoCollection:
+				entry := grant.collection
+				return svc.ReadBoundProjectCollectionItemMedia(validationContext, entry.id, entry.version, entry.position, entry.contentID, entry.contentVersion, grant.AssetID)
+			case sharedVideoWorkbench, sharedVideoTeamCollection:
 				if workbenchScope == nil {
 					return tracking.Asset{}, tracking.ErrUnavailable
 				}
@@ -219,6 +229,10 @@ func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Servic
 				}
 				if !scope.Manage || scope.Actor != grant.Actor {
 					return tracking.Asset{}, &tracking.Error{Status: http.StatusNotFound, Message: "视频不可访问"}
+				}
+				if grant.Kind == sharedVideoTeamCollection {
+					entry := grant.collection
+					return svc.TeamProjectCollectionItemMedia(validationContext, scope, entry.id, entry.folder, entry.contentID, entry.contentVersion, grant.AssetID)
 				}
 				return svc.Media(validationContext, &scope, grant.AssetID)
 			default:

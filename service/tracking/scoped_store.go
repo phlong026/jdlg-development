@@ -26,7 +26,9 @@ var ErrQueryTooLarge = fail(422, "查询范围过大，请缩小时间或归属�
 type RecordQuery struct {
 	// CollectionSourceMetadata returns only fields needed by fixed collection
 	// references. SQL excludes body/media before charging the shared read budget.
-	CollectionSourceMetadata                   bool
+	CollectionSourceMetadata bool
+	// Fixed references only use the mutable master for authorization.
+	collectionSourceMaster                     bool
 	CatalogMetadata                            catalogProjection
 	ProjectDesigner                            int64     // Server-selected actor; filters project fact ownership before LIMIT.
 	ProjectNoteActiveInvitationsAt             time.Time // Server time; excludes revoked/expired invitations before LIMIT.
@@ -263,12 +265,23 @@ func (r *queryRepository) ListScoped(kind string, q RecordQuery) ([]Record, erro
 	if err != nil {
 		return nil, err
 	}
-	for index, row := range rows {
-		row, err = q.projectMetadata(row)
-		if err != nil {
-			return nil, err
+	// The SQL scanner and the in-memory fallback both apply the collection
+	// allowlist before their own budgets. Other listers can return full rows.
+	project := true
+	if q.CollectionSourceMetadata && q.CatalogMetadata == fullCatalog {
+		switch r.Repository.(type) {
+		case *sqlRepo, *memoryQuerySnapshot:
+			project = false
 		}
-		rows[index] = row
+	}
+	for index, row := range rows {
+		if project {
+			row, err = q.projectMetadata(row)
+			if err != nil {
+				return nil, err
+			}
+			rows[index] = row
+		}
 		if err = r.budget.consume(row); err != nil {
 			return nil, err
 		}
@@ -324,8 +337,17 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 	}
 	out := []Record{}
 	budget := readBudget{}
+	// Legacy share records carry the authoritative ID in JSON. Index the
+	// requested values, but still validate every payload as before.
+	var shares map[string]bool
+	if kind == "share" && len(q.Shares) >= 16 {
+		shares = make(map[string]bool, len(q.Shares))
+		for _, id := range q.Shares {
+			shares[id] = true
+		}
+	}
 	for _, row := range rows {
-		match, err := matchesRecordQuery(r, row, q)
+		match, err := matchRecord(r, row, q, shares)
 		if err != nil {
 			return nil, err
 		}
@@ -338,6 +360,9 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 		}
 		if err = budget.consume(row); err != nil {
 			return nil, err
+		}
+		if len(out) == 0 && kind == "event" && limit > 0 {
+			out = make([]Record, 0, min(limit, len(rows), 5000))
 		}
 		out = append(out, row)
 		if limit > 0 && len(out) == limit {
@@ -352,11 +377,22 @@ func (q RecordQuery) projectMetadata(row Record) (Record, error) {
 		return projectCatalogRecord(row, q.CatalogMetadata)
 	}
 	if q.CollectionSourceMetadata {
+		if q.collectionSourceMaster && row.Kind == "content" {
+			var master collectionSourceMaster
+			if json.Unmarshal(row.Payload, &master) != nil {
+				return row, ErrUnavailable
+			}
+			row.Payload = marshal(master)
+			return row, nil
+		}
 		return projectCollectionMetadataRecord(row)
 	}
 	return row, nil
 }
 func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
+	return matchRecord(r, row, q, nil)
+}
+func matchRecord(r Repository, row Record, q RecordQuery, shares map[string]bool) (bool, error) {
 	if !includes(q.Owners, row.Owner) || !includes(q.IDs, row.ID) || q.RecordIDDigest != "" && hash(row.ID) != q.RecordIDDigest {
 		return false, nil
 	}
@@ -582,7 +618,7 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 	if len(q.ExcludeVisitorKeys) > 0 && includes(q.ExcludeVisitorKeys, original) {
 		return false, nil
 	}
-	if !includes(q.Sessions, session) || !includes(q.Shares, share) {
+	if !includes(q.Sessions, session) || (shares != nil && !shares[share]) || (shares == nil && !includes(q.Shares, share)) {
 		return false, nil
 	}
 	content := row.Content

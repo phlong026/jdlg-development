@@ -129,7 +129,18 @@ func registerProjectCollectionTeamHandlers(collections *gin.RouterGroup, svc *tr
 		if err == nil {
 			out, err = presentContentAuthor(c.Request.Context(), out, profiles)
 		}
-		miniprogramArticleLayoutResponse(c, out, err)
+		collectionContentResponse(c, svc, out, err)
+	})
+	collections.POST("/:id/team/folders/:folder/items/:content/versions/:version/media/:media/playback", func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		version, ok := projectCollectionTeamVersion(c)
+		if !ok {
+			return
+		}
+		reader := scope(c)
+		entry := collectionPlaybackEntry{id: c.Param("id"), folder: c.Param("folder"), contentID: c.Param("content"), contentVersion: version}
+		asset, err := svc.TeamProjectCollectionItemMedia(c.Request.Context(), reader, entry.id, entry.folder, entry.contentID, version, c.Param("media"))
+		issueCollectionPlayback(c, svc, sharedVideoTeamCollection, reader.Actor, entry, asset, err)
 	})
 	collections.GET("/:id/team/folders/:folder/items/:content/versions/:version/cover", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")

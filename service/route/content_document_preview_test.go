@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -489,5 +490,50 @@ func TestDocumentCardThumbReusesRenditionAndRechecksGrant(t *testing.T) {
 	scope.Owners = []string{"other"}
 	if resp := workbenchRequest(t, router, http.MethodGet, path, nil); resp.Code != 404 || calls != 1 {
 		t.Fatalf("cross-owner status=%d calls=%d", resp.Code, calls)
+	}
+}
+
+func TestDocumentFirstPageMetadataUsesTheSameAuthorizedRender(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 30, 40)), nil); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	router, svc := newDocumentPreviewFixture(t, &scope, func(_ context.Context, _ *tracking.Service, asset tracking.Asset, page int) ([]byte, int, error) {
+		calls++
+		return buf.Bytes(), 5, nil
+	})
+	draft := saveDocumentPreviewDraft(t, svc, scope, "庭院 方案", "application/pdf")
+	uri := "/workbench/contents/" + draft.ID + "/document-preview/pages/1"
+	response := workbenchRequest(t, router, http.MethodGet, uri, nil)
+	raw, err := url.PathUnescape(response.Header().Get("X-Document-Preview"))
+	var meta map[string]any
+	if err != nil || json.Unmarshal([]byte(raw), &meta) != nil || meta["content_id"] != draft.ID || meta["width"] != float64(30) || meta["height"] != float64(40) || meta["total_pages"] != float64(5) || meta["title"] != "庭院 方案" || meta["owner_id"] != "owner-a" || calls != 1 || !bytes.Equal(response.Body.Bytes(), buf.Bytes()) {
+		t.Fatalf("bad authorized metadata %+v, %d renders", meta, calls)
+	}
+	scope.Owners = []string{"owner-b"}
+	denied := workbenchRequest(t, router, http.MethodGet, uri, nil)
+	if denied.Code == 200 || denied.Header().Get("X-Document-Preview") != "" || calls != 1 {
+		t.Fatal("foreign metadata or stale page returned")
+	}
+}
+
+func TestPrewarmSavedWorkbenchDocumentOnlyRendersFirstPage(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	calls := make(chan documentPreviewCall, 2)
+	_, svc := newDocumentPreviewFixture(t, &scope, func(ctx context.Context, _ *tracking.Service, asset tracking.Asset, page int) ([]byte, int, error) {
+		calls <- documentPreviewCall{asset, page}
+		return []byte("preview"), 5, nil
+	})
+	draft := saveDocumentPreviewDraft(t, svc, scope, "归档后预热", "application/pdf", tracking.ContentOriginWorkbench)
+	prewarmWorkbenchPreviewCover(svc, scope, draft)
+	select {
+	case call := <-calls:
+		if call.asset.ID != draft.DocumentOriginalID() || call.page != 1 {
+			t.Fatal(call)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no preview was prepared")
 	}
 }

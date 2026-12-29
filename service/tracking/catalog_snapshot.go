@@ -111,6 +111,12 @@ func compareContentOrder(f Filter, a, b contentOrderKey) int {
 }
 
 func paginateContents(f Filter, items []Content) ([]Content, string, error) {
+	return paginateContentWindow(f, items, f.Limit)
+}
+
+// A workbench refresh may read several pages from one snapshot. Sign the
+// ordinary page size so that a regular load-more can resume from this cursor.
+func paginateContentWindow(f Filter, items []Content, size int) ([]Content, string, error) {
 	signatureFilter := f
 	signatureFilter.Cursor = ""
 	signature := hash(string(marshal(signatureFilter)))
@@ -137,7 +143,7 @@ func paginateContents(f Filter, items []Content) ([]Content, string, error) {
 			}
 		}
 	}
-	end := start + f.Limit
+	end := start + size
 	if end > len(items) {
 		end = len(items)
 	}

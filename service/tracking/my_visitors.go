@@ -3,6 +3,7 @@ package tracking
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -463,13 +464,36 @@ func (s *Service) resolveWorkbenchEvents(ctx context.Context, scope Scope, actor
 			sessionSeen[id] = true
 		}
 	}
-	// 会话元数据与删除标记分块读取：每块独立只读事务，避免总量撞预算。
-	meta := sessionMeta{identity: map[string]Record{}, deleted: map[string]bool{}, state: map[string]summaryState{}}
-	for len(sessions) > 0 {
-		n := sessionMetaChunk * 4
-		if n > len(sessions) {
-			n = len(sessions)
+	// Share a snapshot with the deletion lookup only when the session reads
+	// consumed zero rows/bytes. Otherwise keep independent per-batch budgets.
+	meta := sessionMeta{identity: map[string]Record{}, deleted: map[string]bool{}}
+	deleted := map[string]bool{}
+	visitorKeys := func() []string {
+		keys := make([]string, 0, min(len(accepted), len(sessionSeen)))
+		seen := map[string]bool{}
+		for i := range accepted {
+			key := resolvedMyShareVisitor(meta, accepted[i].row, f.AsOf)
+			accepted[i].visitor = key
+			if !seen[key] {
+				keys = append(keys, key)
+				seen[key] = true
+			}
 		}
+		return keys
+	}
+	readDeleted := func(r Repository, keys []string) error {
+		rows, err := scopedRecords(r, "deletion", RecordQuery{IDs: keys})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			deleted[row.ID] = true
+		}
+		return nil
+	}
+	var keys []string
+	for len(sessions) > 0 {
+		n := min(len(sessions), sessionMetaChunk*4)
 		chunk := sessions[:n]
 		sessions = sessions[n:]
 		if e := s.readTransaction(ctx, func(r Repository) error {
@@ -483,40 +507,26 @@ func (s *Service) resolveWorkbenchEvents(ctx context.Context, scope Scope, actor
 			for k := range part.deleted {
 				meta.deleted[k] = true
 			}
-			for k, v := range part.state {
-				meta.state[k] = v
+			if len(sessions) == 0 && len(part.identity) == 0 && len(part.deleted) == 0 {
+				keys = visitorKeys()
+				if len(keys) <= sessionMetaChunk {
+					err := readDeleted(r, keys)
+					keys = keys[:0]
+					return err
+				}
 			}
 			return nil
 		}); e != nil {
 			return nil, nil, e
 		}
 	}
-	resolve := func(row Record) string { return resolvedMyShareVisitor(meta, row, f.AsOf) }
-	keys := make([]string, 0, len(accepted))
-	seenKeys := map[string]bool{}
-	for i := range accepted {
-		accepted[i].visitor = resolve(accepted[i].row)
-		if k := accepted[i].visitor; !seenKeys[k] {
-			keys = append(keys, k)
-			seenKeys[k] = true
-		}
+	if keys == nil {
+		keys = visitorKeys()
 	}
-	deleted := map[string]bool{}
 	for len(keys) > 0 {
-		n := sessionMetaChunk
-		if n > len(keys) {
-			n = len(keys)
-		}
-		var tombstones []Record
-		if e := s.readTransaction(ctx, func(r Repository) error {
-			var e error
-			tombstones, e = scopedRecords(r, "deletion", RecordQuery{IDs: keys[:n]})
-			return e
-		}); e != nil {
+		n := min(len(keys), sessionMetaChunk)
+		if e := s.readTransaction(ctx, func(r Repository) error { return readDeleted(r, keys[:n]) }); e != nil {
 			return nil, nil, e
-		}
-		for _, row := range tombstones {
-			deleted[row.ID] = true
 		}
 		keys = keys[n:]
 	}
@@ -528,7 +538,7 @@ func (s *Service) resolveWorkbenchEvents(ctx context.Context, scope Scope, actor
 		kept = append(kept, accepted[i])
 	}
 	// 折叠与统计按时间正序的语义保持不变：截断收集的是新者优先，返回前恢复正序。
-	sort.SliceStable(kept, func(i, j int) bool {
+	less := func(i, j int) bool {
 		if !kept[i].ev.Occurred.Equal(kept[j].ev.Occurred) {
 			return kept[i].ev.Occurred.Before(kept[j].ev.Occurred)
 		}
@@ -536,7 +546,21 @@ func (s *Service) resolveWorkbenchEvents(ctx context.Context, scope Scope, actor
 			return kept[i].ev.Type == "page_view"
 		}
 		return kept[i].row.ID < kept[j].row.ID
-	})
+	}
+	// The normal scan is newest first. Only reverse a strictly descending
+	// sequence. Ties, delayed events and merged sources retain stable sorting.
+	descending := true
+	for i := 1; i < len(kept); i++ {
+		if !less(i, i-1) {
+			descending = false
+			break
+		}
+	}
+	if descending {
+		slices.Reverse(kept)
+	} else {
+		sort.SliceStable(kept, less)
+	}
 	// 入场分享决定访问来源与合集版本。我真正发出去的分享也要带回：分享过但
 	// 还没人看的版本仍要出现在版本选择里。
 	ids := []string{}
@@ -670,7 +694,7 @@ func (s *Service) verifyPreparedViews(ctx context.Context, borrowed []string, f 
 
 // mySharesByIDs loads authorized share rows by ID.
 func (s *Service) mySharesByIDs(ctx context.Context, scope Scope, actor int64, f Filter, ids []string) ([]Share, error) {
-	out := []Share{}
+	out := make([]Share, 0, min(len(ids), sessionMetaChunk))
 	for len(ids) > 0 {
 		n := min(len(ids), sessionMetaChunk)
 		chunk := ids[:n]
