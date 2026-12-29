@@ -422,6 +422,11 @@ func TestAgentDrawKnownFailureAndUnknownOutcomeNeverFallback(t *testing.T) {
 		network bool
 		want    string
 	}{
+		{"ambiguous_task_text", 429, `{"task_id":"rate-limit"}`, false, "uncertain"},
+		{"timeout_after_accept", 429, `{"error":{"code":"rate_limit_error","message":"upstream timed out"}}`, false, "uncertain"},
+		{"conflicting_receipt", 429, `{"task_id":"job1","error":{"code":"rate_limit_exceeded"}}`, false, "uncertain"},
+		{"conflicting_image", 400, `{"url":"https://example.test/a","error":"invalid_request"}`, false, "uncertain"},
+		{"truncated_rejection", 429, `{"error":`, false, "uncertain"},
 		{"rejected", 429, `{"secret":"rate-limit"}`, false, "failed"}, {"server_error", 503, `{"secret":"provider"}`, false, "uncertain"}, {"network", 0, "", true, "uncertain"}, {"invalid_response", 200, `{"secret":"missing-output"}`, false, "uncertain"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -645,5 +650,84 @@ func TestManagedColorPlanUsesIndexedSourceBeforeStorage(t *testing.T) {
 		if _, e := CheckPlanGeometry(storage.objects[0].data, line); e != nil {
 			t.Fatal("stored model distortion", e)
 		}
+	}
+}
+
+func TestAgentDrawPersistsAsyncReceiptBeforeFirstPoll(t *testing.T) {
+	p, task, _ := agentDrawFixture(t)
+	task.APIConfig.ProviderCode = "toapis"
+	task.APIConfig.ProtocolType = "toapis_async"
+	task.APIConfig.APIEndpoint = "https://api.toapis.test/v1/images/generations"
+	requests, receipts := 0, 0
+	task.agentReceipt = func(_ context.Context, ids []string, status string) error {
+		if len(ids) != 1 {
+			t.Fatal("wrong receipt count")
+		}
+		id := ids[0]
+		receipts++
+		if requests != 0 || id != "provider-job-1" || status != "pending" {
+			t.Fatalf("receipt persisted too late or with wrong identity: requests=%d id=%q status=%q", requests, id, status)
+		}
+		// Simulate the process losing its execution context immediately after the
+		// durable receipt commits. No provider poll may be needed to retain it.
+		task.Cancel()
+		return nil
+	}
+	p.AgentPollInterval = time.Millisecond
+	p.AgentHTTPClient = &http.Client{Transport: agentDrawRoundTrip(func(*http.Request) (*http.Response, error) {
+		requests++
+		return agentDrawHTTPResponse(http.StatusOK, []byte(`{"id":"provider-job-1","status":"completed"}`)), nil
+	})}
+	result := &AITaskResult{}
+	_, err := p.agentPollResult(task, &HTTPRequest{URL: task.APIConfig.APIEndpoint}, []byte(`{"id":"provider-job-1","status":"pending"}`), result)
+	if err == nil || receipts != 1 || requests != 0 || result.ExternalTaskID != "provider-job-1" || result.ExternalStatus != "pending" {
+		t.Fatalf("receipt did not survive pre-poll interruption: result=%+v receipts=%d requests=%d err=%v", result, receipts, requests, err)
+	}
+}
+
+func TestAgentDrawNativePartialRetainsOriginalSlots(t *testing.T) {
+	raw := base64.StdEncoding.EncodeToString(agentDrawPNG(t, 60))
+	image := map[string]string{"b64_json": raw}
+	for _, tc := range []struct {
+		name    string
+		items   []map[string]string
+		want    []int
+		outcome string
+	}{
+		{"complete", []map[string]string{image, image, image}, []int{0, 1, 2}, "success"},
+		{"short", []map[string]string{image, image}, []int{0, 1}, "uncertain"},
+		{"failed_with_output", []map[string]string{image, {"status": "FAILED", "b64_json": raw}, image}, []int{0, 2}, "uncertain"},
+		{"missing_middle", []map[string]string{image, {}, image}, []int{0, 2}, "uncertain"},
+		{"invalid_base64", []map[string]string{image, {"b64_json": "??"}, image}, []int{0, 2}, "uncertain"},
+		{"invalid_image", []map[string]string{image, {"b64_json": "YWJj"}, image}, []int{0, 2}, "uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, task, _ := agentDrawFixture(t)
+			task.agentTask.RequestedCount = 3
+			task.APIConfig.ProviderCode = "seedream"
+			task.APIConfig.BodyTemplate = `{"model":"seedream-4-5-251128","prompt":"{{prompt}}","size":"{{aspect_ratio}}","n":1}`
+			task.FallbackConfigs = []*AIAPIConfigData{{APIEndpoint: "https://backup.example.test/generate"}}
+			calls := 0
+			p.AgentHTTPClient = &http.Client{Transport: agentDrawRoundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Host != "images.example.test" || r.Method != "POST" {
+					t.Fatal("unexpected dispatch")
+				}
+				body, err := json.Marshal(map[string]any{"data": tc.items})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return agentDrawHTTPResponse(200, body), nil
+			})}
+			result := p.executeAITask(task)
+			if calls != 1 || result.AgentOutcome != tc.outcome || result.Success != (tc.outcome == "success") || result.AgentManifest == nil || len(result.AgentManifest.Images) != len(tc.want) {
+				t.Fatalf("requests=%d outcome=%s success=%t code=%q", calls, result.AgentOutcome, result.Success, result.AgentErrorCode)
+			}
+			for i, v := range result.AgentManifest.Images {
+				if v.Index != tc.want[i] || v.Raw.ObjectKey == "" || v.Preview == nil {
+					t.Fatalf("image %d lost original slot or stored bytes", i)
+				}
+			}
+		})
 	}
 }

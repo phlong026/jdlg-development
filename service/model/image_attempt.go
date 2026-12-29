@@ -32,11 +32,34 @@ func (m *AITaskModel) ReserveImageAttempt(ctx context.Context, a ImageAttempt) e
 	if a.Slot < 1 || a.Slot > 3 || a.Attempt < 1 || a.Attempt > 2 || (a.Agent && a.Attempt != 1) {
 		return ErrAIDrawInvalid
 	}
+	return m.reserveImageAttempt(ctx, a)
+}
+
+// The configured ordinary image chain has up to four routes. Beyond the
+// primary and first backup, require a running task and proof for every prior
+// slot assignment. The single-attempt Agent contract does not change.
+func (m *AITaskModel) ReserveLaterImageFallback(ctx context.Context, a ImageAttempt) error {
+	if a.Agent || a.Slot < 1 || a.Slot > 3 || a.Attempt < 3 || a.Attempt > 4 || a.Model == "" {
+		return ErrAIDrawInvalid
+	}
+	return m.reserveImageAttempt(ctx, a)
+}
+
+func (m *AITaskModel) reserveImageAttempt(ctx context.Context, a ImageAttempt) error {
 	q := `INSERT INTO ai_image_attempts (task_no,slot,attempt,model,quality,agent,estimated_usd,requested_size) SELECT ?,?,?,?,?,?,?,?`
 	args := []any{a.TaskNo, a.Slot, a.Attempt, a.Model, a.Quality, a.Agent, a.EstimatedUSD, a.RequestedSize}
-	if a.Attempt == 2 {
-		q += ` FROM ai_image_attempts WHERE task_no=? AND slot=? AND attempt=1 AND state='unbilled' AND (actual_usd IS NULL OR actual_usd=0) AND http_status IN (429,503) AND agent=0 AND model<>?`
-		args = append(args, a.TaskNo, a.Slot, a.Model)
+	if a.Attempt > 1 {
+		previous := a.Attempt - 1
+		// The composite primary key plus count/min/max proves no assignment
+		// was skipped. A later bill on ANY predecessor vetoes another POST.
+		q += ` FROM ai_image_attempts
+            WHERE task_no=? AND slot=? AND EXISTS (SELECT 1 FROM ai_tasks WHERE task_no=? AND status='running')
+            GROUP BY task_no,slot
+            HAVING COUNT(*)=? AND MIN(attempt)=1 AND MAX(attempt)=?
+            AND SUM(IF(state='unbilled' AND finished_at IS NOT NULL AND delivered=0
+                       AND (actual_usd IS NULL OR actual_usd=0) AND http_status IN (429,503)
+                       AND agent=0 AND model<>?,1,0))=?`
+		args = append(args, a.TaskNo, a.Slot, a.TaskNo, previous, previous, a.Model, previous)
 	}
 	result, err := m.DB.ExecContext(ctx, q, args...)
 	if err != nil {
@@ -62,7 +85,7 @@ func (m *AITaskModel) FinishImageAttempt(ctx context.Context, a ImageAttempt) er
 }
 
 func (m *AITaskModel) ImageAttempts(ctx context.Context, no string) ([]ImageAttempt, error) {
-	rows, err := m.DB.QueryContext(ctx, `SELECT task_no,slot,attempt,model,quality,agent,requested_size,COALESCE(request_id,''),COALESCE(http_status,0),state,delivered,estimated_usd,actual_usd,dispatched_at FROM ai_image_attempts WHERE task_no=? ORDER BY slot,attempt LIMIT 6`, no)
+	rows, err := m.DB.QueryContext(ctx, `SELECT task_no,slot,attempt,model,quality,agent,requested_size,COALESCE(request_id,''),COALESCE(http_status,0),state,delivered,estimated_usd,actual_usd,dispatched_at FROM ai_image_attempts WHERE task_no=? ORDER BY slot,attempt LIMIT 12`, no)
 	if err != nil {
 		return nil, fmt.Errorf("read image attempts: %w", err)
 	}

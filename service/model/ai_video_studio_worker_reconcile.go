@@ -6,7 +6,6 @@ import (
 	"errors"
 	"github.com/google/uuid"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -19,7 +18,7 @@ func (s *AIVideoStudioStore) ReconcileStudioTask(ctx context.Context, id, action
 	if action != "attach_external_id" && action != "refund_confirmed_rejected" {
 		return ErrAIVideoStudioConflict
 	}
-	if action == "attach_external_id" && (strings.TrimSpace(external) == "" || len(external) > 191) {
+	if action == "refund_confirmed_rejected" && external != "" || action == "attach_external_id" && (strings.TrimSpace(external) == "" || len(external) > studioExternalIDBytes) {
 		return ErrAIVideoStudioConflict
 	}
 	tx, e := s.DB.BeginTx(ctx, nil)
@@ -31,27 +30,45 @@ func (s *AIVideoStudioStore) ReconcileStudioTask(ctx context.Context, id, action
 	if e = tx.QueryRowContext(ctx, `SELECT id FROM ai_video_studio_config WHERE id=1 FOR UPDATE`).Scan(&configID); e != nil {
 		return e
 	}
-	var status, known, result, owner string
-	var lease sql.NullTime
-	if e = tx.QueryRowContext(ctx, `SELECT status,external_id,COALESCE(result_url,''),lease_owner,lease_until FROM ai_video_studio_tasks WHERE id=? FOR UPDATE`, id).Scan(&status, &known, &result, &owner, &lease); e != nil {
+	var status, known, result, owner, stable string
+	if e = tx.QueryRowContext(ctx, `SELECT status,external_id,COALESCE(result_url,''),lease_owner,stable_media_id FROM ai_video_studio_tasks WHERE id=? FOR UPDATE`, id).Scan(&status, &known, &result, &owner, &stable); e != nil {
 		return e
 	}
-	var oldExternal string
-	e = tx.QueryRowContext(ctx, `SELECT external_id FROM ai_video_studio_reconciliations WHERE task_id=? AND action=?`, id, action).Scan(&oldExternal)
-	if e == nil && action == "attach_external_id" {
-		if oldExternal != external {
-			return ErrAIVideoStudioConflict
-		}
-		return tx.Commit()
-	}
+	// An audited but interrupted refund is already a decision. Its lease
+	// can expire and be reclaimed for that same decision only.
+	var oldAction, oldExternal string
+	e = tx.QueryRowContext(ctx, `SELECT action,external_id FROM ai_video_studio_reconciliations WHERE task_id=? ORDER BY id LIMIT 1`, id).Scan(&oldAction, &oldExternal)
+	recorded := e == nil
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
-	if action == "refund_confirmed_rejected" && status == "failed" && e == nil {
-		return tx.Commit()
+	if recorded {
+		// A machine hold for a long receipt matches neither allowed manual
+		// action. Never treat an empty operational ID alone as non-acceptance.
+		if oldAction != action || oldExternal != external {
+			return ErrAIVideoStudioConflict
+		}
+		if action == "attach_external_id" {
+			if known != external {
+				return ErrAIVideoStudioConflict
+			}
+			return tx.Commit()
+		}
+		if status == "failed" {
+			return tx.Commit()
+		}
 	}
-	if status != "uncertain" || known != "" || result != "" || (owner != "" && lease.Valid && lease.Time.After(time.Now())) {
+	if status != "uncertain" || known != "" || result != "" || stable != "" {
 		return ErrAIVideoStudioConflict
+	}
+	if owner != "" {
+		var active bool
+		if e = tx.QueryRowContext(ctx, "SELECT COALESCE(lease_until>NOW(),0) FROM ai_video_studio_tasks WHERE id=?", id).Scan(&active); e != nil {
+			return e
+		}
+		if active {
+			return ErrAIVideoStudioConflict
+		}
 	}
 	if action == "attach_external_id" {
 		var count int
@@ -62,8 +79,10 @@ func (s *AIVideoStudioStore) ReconcileStudioTask(ctx context.Context, id, action
 			return ErrAIVideoStudioConflict
 		}
 	}
-	if _, e = tx.ExecContext(ctx, `INSERT IGNORE INTO ai_video_studio_reconciliations(task_id,action,external_id,actor_id,actor_name,evidence) VALUES(?,?,?,?,?,?)`, id, action, external, actor, name, evidence); e != nil {
-		return e
+	if !recorded {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO ai_video_studio_reconciliations(task_id,action,external_id,actor_id,actor_name,evidence) VALUES(?,?,?,?,?,?)`, id, action, external, actor, name, evidence); e != nil {
+			return e
+		}
 	}
 	fence := uuid.NewString()
 	if action == "attach_external_id" {

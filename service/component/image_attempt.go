@@ -15,10 +15,13 @@ import (
 // A receipt belongs to a single synchronous HTTP request and the subsequent save.
 type imageReceiptKey struct{}
 type imageReceipt struct {
-	row    model.ImageAttempt
-	store  *model.AITaskModel
-	parent context.Context
-	sent   bool
+	row                           model.ImageAttempt
+	store                         *model.AITaskModel
+	parent                        context.Context
+	sent                          bool
+	retryable, rejected           bool
+	reserveUnknown, finishUnknown bool
+	externalID                    string
 }
 
 func currentImageReceipt(ctx context.Context) *imageReceipt {
@@ -33,11 +36,19 @@ func beginImageAttempt(task *AITaskContext, slot, attempt int) (context.Context,
 	if task == nil || task.ctx == nil || !hasImageAttemptBudget(task.ctx) {
 		return nil, nil, context.DeadlineExceeded
 	}
+	r := newImageReceipt(task, slot, attempt)
+	return context.WithValue(task.ctx, imageReceiptKey{}, r), r.finish, nil
+}
+
+func newImageReceipt(task *AITaskContext, slot, attempt int) *imageReceipt {
 	name := resolveConfiguredModel(task.APIConfig)
 	quality := imageTaskQuality(task.Payload)
-	row := model.ImageAttempt{TaskNo: task.TaskNo, Slot: slot, Attempt: attempt, Model: name, Quality: quality, Agent: task.agentTask != nil, EstimatedUSD: model.ImageEstimateUSD(name, quality, len(task.agentImages))}
-	r := &imageReceipt{row: row, store: task.imageStore, parent: task.ctx}
-	return context.WithValue(task.ctx, imageReceiptKey{}, r), r.finish, nil
+	refs := countReferenceImages(task)
+	if task.agentTask != nil {
+		refs = len(task.agentImages)
+	}
+	row := model.ImageAttempt{TaskNo: task.TaskNo, Slot: slot, Attempt: attempt, Model: name, Quality: quality, Agent: task.agentTask != nil, EstimatedUSD: model.ImageEstimateUSD(name, quality, refs)}
+	return &imageReceipt{row: row, store: task.imageStore, parent: task.ctx}
 }
 
 func recordImageSize(ctx context.Context, size string) {
@@ -57,6 +68,10 @@ func markImageDispatched(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
+	return r.reserve(ctx)
+}
+
+func (r *imageReceipt) reserve(ctx context.Context) error {
 	if r.sent {
 		return model.ErrAIDrawDispatchAlreadyStarted
 	}
@@ -66,7 +81,14 @@ func markImageDispatched(ctx context.Context) error {
 	if r.store != nil {
 		dbctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if err := r.store.ReserveImageAttempt(dbctx, r.row); err != nil {
+		var err error
+		if r.row.Attempt > 2 {
+			err = r.store.ReserveLaterImageFallback(dbctx, r.row)
+		} else {
+			err = r.store.ReserveImageAttempt(dbctx, r.row)
+		}
+		if err != nil {
+			r.reserveUnknown = true
 			log.Printf("[AI任务] 无法登记生图请求，已停止派发 task=%s slot=%d attempt=%d", r.row.TaskNo, r.row.Slot, r.row.Attempt)
 			return model.ErrAIDrawUnavailable
 		}
@@ -80,6 +102,10 @@ func recordImageResponse(ctx context.Context, resp *http.Response) {
 	if r == nil || resp == nil {
 		return
 	}
+	r.recordResponse(resp)
+}
+
+func (r *imageReceipt) recordResponse(resp *http.Response) {
 	r.row.HTTPStatus = resp.StatusCode
 	for _, header := range []string{"X-Oneapi-Request-Id", "X-Request-Id", "X-Laozhang-Request-Id", "Request-Id"} {
 		id := strings.TrimSpace(resp.Header.Get(header))
@@ -100,7 +126,7 @@ func (r *imageReceipt) finish(delivered bool, err error) {
 	switch {
 	case delivered:
 		a.State = "delivered"
-	case a.HTTPStatus == 400 || a.HTTPStatus == 401 || a.HTTPStatus == 403 || a.HTTPStatus == 404 || a.HTTPStatus == 422 || a.HTTPStatus == 451 || (a.Agent && a.HTTPStatus == 429):
+	case r.rejected:
 		a.State = "unbilled"
 		a.EstimatedUSD = 0
 	case a.HTTPStatus == 200 && err != nil:
@@ -110,6 +136,7 @@ func (r *imageReceipt) finish(delivered bool, err error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if e := r.store.FinishImageAttempt(ctx, *a); e != nil {
+			r.finishUnknown = true
 			log.Printf("[AI任务] 生图回执写入失败，保留待核记录 task=%s slot=%d attempt=%d status=%d", a.TaskNo, a.Slot, a.Attempt, a.HTTPStatus)
 		}
 	}

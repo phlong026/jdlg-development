@@ -231,3 +231,25 @@ func TestReferencePromptWithPurposesUsesProviderVisibleLimit(t *testing.T) {
 		t.Fatalf("prompt=%q err=%v", got, err)
 	}
 }
+
+func TestProviderReceiptIDByteLimit(t *testing.T) {
+	for _, id := range []string{strings.Repeat("界", 64), strings.Repeat("x", 255) + " ", strings.Repeat("x", 257)} {
+		requests := 0
+		p := testProvider(func(r *http.Request) (*http.Response, error) {
+			requests++
+			if r.Method == http.MethodGet {
+				return providerResponse(200, `{"status":"running"}`), nil
+			}
+			return providerResponse(200, `{"task_id":"`+id+`"}`), nil
+		})
+		got, err := p.Submit(context.Background(), validProviderRequest())
+		_, queryErr := p.Query(context.Background(), id)
+		if len(id) > 256 {
+			if got.ExternalID != "" || !errors.Is(err, ErrSubmissionUncertain) || queryErr == nil || requests != 1 {
+				t.Fatal("out-of-contract ID was accepted or queried")
+			}
+		} else if err != nil || queryErr != nil || got.ExternalID != id || requests != 2 {
+			t.Fatalf("provider ID of %d bytes changed or failed submission/query", len(id))
+		}
+	}
+}

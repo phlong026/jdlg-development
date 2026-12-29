@@ -77,6 +77,85 @@ func TestAgentDrawMySQLDispatchCASAndUncertainNeverResends(t *testing.T) {
 	}
 }
 
+func TestAgentDrawMySQLUncertainReceiptCannotResolveAnotherProviderJob(t *testing.T) {
+	db := agentDrawTestDB(t, true)
+	store := NewAIDrawStore(db)
+	ctx := context.Background()
+	guard := agentDrawFixtureGuard(t, db, 1)
+	task := agentDrawFixtureCreate(t, store, guard, 1)
+	if _, err := store.BeginDispatch(ctx, task.TaskNo); err != nil {
+		t.Fatal(err)
+	}
+	withReceipt := func(raw json.RawMessage, id string) json.RawMessage {
+		t.Helper()
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["external_task_id"] = id
+		out, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if _, err := store.Settle(ctx, AIDrawSettlement{
+		TaskNo: task.TaskNo, Status: "uncertain", ErrorCode: "provider_outcome_unknown",
+		ResultPayload: withReceipt(agentDrawManifest(t, task, 0, true), "provider/job/a"), ProviderCode: "laozhang",
+	}); !errors.Is(err, ErrAIDrawInvalid) {
+		t.Fatalf("invalid provider receipt was persisted: %v", err)
+	}
+	unknown, err := store.Settle(ctx, AIDrawSettlement{
+		TaskNo: task.TaskNo, Status: "uncertain", ErrorCode: "provider_outcome_unknown",
+		ResultPayload: withReceipt(agentDrawManifest(t, task, 0, true), "provider-job-a"), ProviderCode: "laozhang",
+	})
+	if err != nil || unknown.DispatchState != "uncertain" || unknown.StonesUsed != 20 {
+		t.Fatalf("uncertain receipt was not persisted: %+v %v", unknown, err)
+	}
+	replayed, err := store.Settle(ctx, AIDrawSettlement{
+		TaskNo: task.TaskNo, Status: "uncertain", ErrorCode: "provider_outcome_unknown",
+		ResultPayload: withReceipt(agentDrawManifest(t, task, 0, true), "provider-job-a"), ProviderCode: "laozhang",
+	})
+	if err != nil || replayed.DispatchState != "uncertain" || replayed.StonesUsed != 20 ||
+		agentDrawBalance(t, db, 1) != 980 || agentDrawCount(t, db, "stone_records") != 1 {
+		t.Fatalf("same durable receipt consumed billing twice: %+v %v", replayed, err)
+	}
+	repeated, err := store.Settle(ctx, AIDrawSettlement{
+		TaskNo: task.TaskNo, Status: "uncertain", ErrorCode: "poll_unavailable",
+	})
+	if err != nil || !strings.Contains(repeated.GetResultPayload(), `"external_task_id":"provider-job-a"`) {
+		t.Fatalf("temporary poll failure erased provider receipt: %+v %v", repeated, err)
+	}
+	for name, payload := range map[string]json.RawMessage{
+		"different": withReceipt(agentDrawManifest(t, task, 1, false), "provider-job-b"),
+		"missing":   agentDrawManifest(t, task, 1, false),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := store.Settle(ctx, AIDrawSettlement{TaskNo: task.TaskNo, Status: "success", GeneratedCount: 1, ResultPayload: payload, ProviderCode: "laozhang"}); !errors.Is(err, ErrAIDrawConflict) {
+				t.Fatalf("conflicting provider receipt resolved uncertain task: %v", err)
+			}
+		})
+	}
+	if _, err := store.Settle(ctx, AIDrawSettlement{
+		TaskNo: task.TaskNo, Status: "success", GeneratedCount: 1, ProviderCode: "another",
+		ResultPayload: withReceipt(agentDrawManifest(t, task, 1, false), "provider-job-a"),
+	}); !errors.Is(err, ErrAIDrawConflict) {
+		t.Fatalf("another provider resolved uncertain task: %v", err)
+	}
+	stillUnknown, err := store.GetByTaskNo(ctx, task.TaskNo)
+	if err != nil || stillUnknown.Status != "processing" || stillUnknown.DispatchState != "uncertain" ||
+		stillUnknown.StonesUsed != 20 || agentDrawBalance(t, db, 1) != 980 || agentDrawCount(t, db, "stone_records") != 1 {
+		t.Fatalf("conflicting receipt changed task or wallet: %+v %v", stillUnknown, err)
+	}
+	resolved, err := store.Settle(ctx, AIDrawSettlement{
+		TaskNo: task.TaskNo, Status: "success", GeneratedCount: 1, ProviderCode: "laozhang",
+		ResultPayload: withReceipt(agentDrawManifest(t, task, 1, false), "provider-job-a"),
+	})
+	if err != nil || resolved.Status != "success" || resolved.StonesUsed != 20 || agentDrawBalance(t, db, 1) != 980 {
+		t.Fatalf("matching provider receipt did not resolve task: %+v %v", resolved, err)
+	}
+}
+
 func TestAgentDrawMySQLCancelQueuedAndClaimRace(t *testing.T) {
 	db := agentDrawTestDB(t, true)
 	m := NewAIDrawStore(db)
@@ -372,5 +451,120 @@ func TestAgentDrawMySQLCancelFenceAfterRefundLedgerWait(t *testing.T) {
 	got, err = m.CancelPending(ctx, 1, task.TaskNo, &g)
 	if err != nil || got.Status != "cancelled" || agentDrawBalance(t, db, 1) != 1000 || agentDrawCount(t, db, "stone_records") != 2 {
 		t.Fatalf("fresh cancel could not recover: %+v %v", got, err)
+	}
+}
+
+func TestAgentDrawMySQLLegacySettlementAllowsEmptyExternalID(t *testing.T) {
+	db := agentDrawTestDB(t, false)
+	m := NewAIDrawStore(db)
+	task := agentDrawFixtureLegacy(t, m, 1, "ai_draw_single")
+	got, err := m.Settle(context.Background(), AIDrawSettlement{TaskNo: task.TaskNo, Status: "failed", ResultPayload: []byte(`{"external_task_id":""}`)})
+	if err != nil || got.StonesUsed != 0 || agentDrawBalance(t, db, 1) != 1000 {
+		t.Fatal("legacy refund blocked", err)
+	}
+}
+
+func TestAgentDrawMySQLSerialReceiptsMustExtendSameTask(t *testing.T) {
+	db := agentDrawTestDB(t, true)
+	ctx := context.Background()
+	m := NewAIDrawStore(db)
+	g := agentDrawFixtureGuard(t, db, 1)
+	task := agentDrawFixtureCreate(t, m, g, 2)
+	if _, err := m.BeginDispatch(ctx, task.TaskNo); err != nil {
+		t.Fatal(err)
+	}
+	settle := func(status string, ids ...string) error {
+		raw, err := json.Marshal(map[string]any{"external_task_id": ids[len(ids)-1], "external_task_ids": ids})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.Settle(ctx, AIDrawSettlement{TaskNo: task.TaskNo, ReceiptOnly: status == "", Status: status, ProviderCode: "laozhang", ResultPayload: raw})
+		return err
+	}
+	if err := settle("", "job1", "job2"); err == nil {
+		t.Fatal("initial receipt skipped a dispatch")
+	}
+	if err := settle("", "job1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := settle("", "stranger"); err == nil {
+		t.Fatal("accepted a replacement receipt while polling")
+	}
+	if err := settle("", "job1", "job2"); err != nil {
+		t.Fatal("lost second authorized receipt", err)
+	}
+	if err := settle("", "job1", "job2"); err != nil {
+		t.Fatal("identical receipt not idempotent", err)
+	}
+	saved, err := m.GetOwned(ctx, 1, task.TaskNo)
+	if err != nil || saved.DispatchState != "request_sent" || saved.Status != "processing" || saved.StonesUsed != 40 {
+		t.Fatalf("active polling was mistaken for an unknown outcome: %+v %v", saved, err)
+	}
+	ids, err := aiDrawExternalReceipts(saved.ResultPayload.String, 2)
+	if err != nil || len(ids) != 2 || ids[0] != "job1" || ids[1] != "job2" {
+		t.Fatalf("missing durable receipt: %v %v", ids, err)
+	}
+	for _, ids := range [][]string{{"job2"}, {"stranger", "job2"}, {"job1", "job1"}, {"job1", "job2", "job3"}} {
+		if err := settle("failed", ids...); err == nil {
+			t.Fatalf("replaced durable history %v", ids)
+		}
+	}
+	if agentDrawBalance(t, db, 1) != 960 || agentDrawCount(t, db, "stone_records") != 1 {
+		t.Fatal("receipt history changed balance")
+	}
+	if err := settle("uncertain", "job1", "job2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := settle("", "job1", "job2"); err == nil {
+		t.Fatal("reactivated an uncertain task")
+	}
+	if err := settle("failed", "job1", "job2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := settle("", "job1", "job2"); err == nil {
+		t.Fatal("accepted a receipt after settlement")
+	}
+	if agentDrawBalance(t, db, 1) != 1000 || agentDrawCount(t, db, "stone_records") != 2 {
+		t.Fatal("matching receipt did not refund once")
+	}
+}
+
+func TestAgentDrawMySQLLostSecondReceiptFallsBackToUnknownOnce(t *testing.T) {
+	db := agentDrawTestDB(t, true)
+	ctx := context.Background()
+	m := NewAIDrawStore(db)
+	g := agentDrawFixtureGuard(t, db, 1)
+	task := agentDrawFixtureCreate(t, m, g, 3)
+	if _, err := m.BeginDispatch(ctx, task.TaskNo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Settle(ctx, AIDrawSettlement{TaskNo: task.TaskNo, ReceiptOnly: true, ProviderCode: "laozhang", ResultPayload: json.RawMessage(`{"external_task_id":"job1"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	// The supplier accepted job2 but the receipt-only write failed before commit.
+	fallback := AIDrawSettlement{TaskNo: task.TaskNo, Status: "uncertain", ProviderCode: "laozhang", ErrorCode: "provider_outcome_unknown", ResultPayload: json.RawMessage(`{"external_task_id":"job2","external_task_ids":["job1","job2"]}`)}
+	third := fallback
+	third.ResultPayload = json.RawMessage(`{"external_task_id":"job3","external_task_ids":["job1","job2","job3"]}`)
+	if _, err := m.Settle(ctx, third); !errors.Is(err, ErrAIDrawConflict) {
+		t.Fatal("jumped two jobs", err)
+	}
+	for repeat := 0; repeat < 2; repeat++ {
+		updated, err := m.Settle(ctx, fallback)
+		if err != nil || updated.DispatchState != "uncertain" || updated.StonesUsed != 60 {
+			t.Fatalf("lost second job during fallback: %v", err)
+		}
+		ids, err := aiDrawExternalReceipts(updated.ResultPayload.String, 3)
+		if err != nil || len(ids) != 2 || ids[0] != "job1" || ids[1] != "job2" {
+			t.Fatal("wrong durable jobs", ids, err)
+		}
+	}
+	if _, err := m.Settle(ctx, third); !errors.Is(err, ErrAIDrawConflict) {
+		t.Fatal("added job after unknown outcome", err)
+	}
+	if agentDrawBalance(t, db, 1) != 940 || agentDrawCount(t, db, "stone_records") != 1 {
+		t.Fatal("fallback settled twice")
+	}
+	if _, err := m.BeginDispatch(ctx, task.TaskNo); !errors.Is(err, ErrAIDrawDispatchAlreadyStarted) {
+		t.Fatal("repeated dispatch", err)
 	}
 }

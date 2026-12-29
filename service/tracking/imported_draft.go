@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const importResultKind = "content_import_result"
@@ -46,24 +47,27 @@ func (s *Service) SaveImportedDraft(ctx context.Context, scope Scope, importID s
 		return out, err
 	}
 	key := ImportedDraftResultKey(scope.Actor, importID)
+	readExisting := func(r Repository, old map[string]string) (Content, error) {
+		if old["signature"] != signature {
+			return Content{}, fail(409, "导入任务输入已经变化")
+		}
+		content, e := decode[Content](r, "content", old["content_id"])
+		if e != nil {
+			return Content{}, e
+		}
+		if content.ID == "" || content.ID != old["content_id"] || content.Owner != normalized.Owner || !scope.Allows(content.Owner) {
+			return Content{}, fail(404, "素材不可访问")
+		}
+		if content.Status == "deleted" {
+			return Content{}, fail(409, "导入草稿已删除，请新建导入任务")
+		}
+		return content, nil
+	}
 	err = s.transaction(ctx, func(r Repository) error {
 		old, e := decode[map[string]string](r, importResultKind, key)
 		if e == nil {
-			if old["signature"] != signature {
-				return fail(409, "导入任务输入已经变化")
-			}
-			content, e := decode[Content](r, "content", old["content_id"])
-			if e != nil {
-				return e
-			}
-			if content.Owner != normalized.Owner || !scope.Allows(content.Owner) {
-				return fail(404, "素材不可访问")
-			}
-			if content.Status == "deleted" {
-				return fail(409, "导入草稿已删除，请新建导入任务")
-			}
-			out = content
-			return nil
+			out, e = readExisting(r, old)
+			return e
 		}
 		if !errors.Is(e, ErrNotFound) {
 			return e
@@ -86,6 +90,26 @@ func (s *Service) SaveImportedDraft(ctx context.Context, scope Scope, importID s
 		out = saved
 		return nil
 	})
+	// Only a transaction that reached its final return has a candidate ID.
+	// On lost COMMIT acknowledgement verify the durable actor-bound record, the
+	// same input signature, original ownership and the live draft in one snapshot.
+	if err != nil && out.ID != "" {
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		var persisted Content
+		readErr := s.readTransaction(check, func(r Repository) error {
+			old, readErr := decode[map[string]string](r, importResultKind, key)
+			if readErr != nil {
+				return readErr
+			}
+			persisted, readErr = readExisting(r, old)
+			return readErr
+		})
+		if readErr == nil && persisted.ID == out.ID {
+			return persisted, nil
+		}
+		return Content{}, err
+	}
 	return out, err
 }
 

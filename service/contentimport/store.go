@@ -75,7 +75,7 @@ func (s *SQLStore) Submit(ctx context.Context, request Request) (Job, error) {
 			return Job{}, ErrConflict
 		}
 		if err := tx.Commit(); err != nil {
-			return Job{}, importStoreError("submit_existing_commit", err)
+			return s.readCommittedSubmission(ctx, request, semanticHash, err)
 		}
 		return publicJob(existing.Job), nil
 	}
@@ -106,16 +106,31 @@ func (s *SQLStore) Submit(ctx context.Context, request Request) (Job, error) {
 				return Job{}, ErrConflict
 			}
 			if commitErr := tx.Commit(); commitErr != nil {
-				return Job{}, importStoreError("submit_race_commit", commitErr)
+				return s.readCommittedSubmission(ctx, request, semanticHash, commitErr)
 			}
 			return publicJob(existing.Job), nil
 		}
 		return Job{}, importStoreError("submit_insert", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return Job{}, importStoreError("submit_commit", err)
+		return s.readCommittedSubmission(ctx, request, semanticHash, err)
 	}
 	return publicJob(job), nil
+}
+
+// A lost COMMIT acknowledgement must not turn a durable import into another
+// paid submission. Reuse exactly the actor, key and semantic checks from Submit.
+func (s *SQLStore) readCommittedSubmission(ctx context.Context, request Request, semanticHash string, commitErr error) (Job, error) {
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerFinishTimeout)
+	defer cancel()
+	row, err := queryJob(check, s.db, jobSelect+` WHERE tenant_id=? AND actor_id=? AND idempotency_key=?`, s.tenant, request.Actor, request.Key)
+	if err != nil {
+		return Job{}, importStoreError("submit_commit", commitErr)
+	}
+	if row.historyHidden || row.semanticsHash != semanticHash {
+		return Job{}, ErrConflict
+	}
+	return publicJob(row.Job), nil
 }
 
 func (s *SQLStore) Get(ctx context.Context, actor int64, id string) (Job, error) {
@@ -343,6 +358,10 @@ func (s *SQLStore) SaveResolution(ctx context.Context, id, leaseToken string, do
 	}
 	now := s.now().UTC()
 	result, err := s.db.ExecContext(ctx, `UPDATE content_import_jobs SET status='downloading',resolution_json=?,error_code='',updated_at=? WHERE tenant_id=? AND import_id=? AND status='resolving' AND request_sent=TRUE AND lease_token=? AND lease_until>?`, payload, now, s.tenant, id, leaseToken, now)
+	if err != nil && s.confirmResult(ctx, id, `status='downloading' AND request_sent=TRUE
+ AND BINARY lease_token=? AND lease_until>? AND resolution_json=?`, leaseToken, s.now().UTC(), payload) {
+		return nil
+	}
 	return checkedImportUpdate("save_resolution", result, err)
 }
 
@@ -361,7 +380,22 @@ func (s *SQLStore) Finish(ctx context.Context, id, leaseToken, status, contentID
 	}
 	now := s.now().UTC()
 	result, err := s.db.ExecContext(ctx, `UPDATE content_import_jobs SET status=?,content_id=?,error_code=?,resolution_json=CASE WHEN ?='ready' THEN NULL ELSE resolution_json END,lease_token=NULL,lease_until=NULL,updated_at=? WHERE tenant_id=? AND import_id=? AND status IN ('resolving','downloading') AND lease_token=? AND lease_until>?`, status, contentID, errorCode, status, now, s.tenant, id, leaseToken, now)
+	if err != nil && s.confirmResult(ctx, id, `status=? AND BINARY content_id=? AND BINARY error_code=?
+ AND lease_token IS NULL AND lease_until IS NULL`, status, contentID, errorCode) {
+		return nil
+	}
 	return checkedImportUpdate("finish", result, err)
+}
+
+// Read back only after a storage error, never after a lease conflict. The
+// caller supplies a fixed predicate for the exact result it attempted to save.
+func (s *SQLStore) confirmResult(ctx context.Context, id, predicate string, args ...any) bool {
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerFinishTimeout)
+	defer cancel()
+	var ok bool
+	err := s.db.QueryRowContext(check, `SELECT EXISTS(SELECT 1 FROM content_import_jobs
+ WHERE tenant_id=? AND import_id=? AND `+predicate+`)`, append([]any{s.tenant, id}, args...)...).Scan(&ok)
+	return err == nil && ok
 }
 
 // Retry is intentionally actor-scoped. Uncertain paid requests require manual
@@ -409,6 +443,15 @@ func (s *SQLStore) Retry(ctx context.Context, actor int64, id string) (Job, erro
 		return Job{}, err
 	}
 	if err := tx.Commit(); err != nil {
+		// Never perform a second retry transition after losing its acknowledgement.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerFinishTimeout)
+		defer cancel()
+		stored, checkErr := queryJob(check, s.db, metadataJobSelect+` WHERE tenant_id=? AND actor_id=? AND import_id=?
+   AND history_hidden_at IS NULL AND status=? AND request_sent=? AND content_id='' AND error_code=''
+   AND lease_token IS NULL AND lease_until IS NULL`, s.tenant, actor, id, nextStatus, requestSent)
+		if checkErr == nil && stored.semanticsHash == row.semanticsHash && (stored.Document != nil) == (nextStatus == Downloading) {
+			return publicJob(stored.Job), nil
+		}
 		return Job{}, importStoreError("retry_commit", err)
 	}
 	row.Status, row.RequestSent, row.ContentID, row.ErrorCode, row.LeaseToken, row.LeaseUntil, row.UpdatedAt = nextStatus, requestSent, "", "", "", time.Time{}, now

@@ -47,13 +47,7 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	finish := func(status, contentID, code string) error {
-		finishCtx := ctx
-		cancel := func() {}
-		if ctx.Err() != nil {
-			// The media operation may consume the job deadline. Keep the terminal
-			// write bounded, but do not leave a resumable job leased until expiry.
-			finishCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), workerFinishTimeout)
-		}
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerFinishTimeout)
 		defer cancel()
 		return w.Store.Finish(finishCtx, job.ID, job.LeaseToken, status, contentID, code)
 	}
@@ -74,6 +68,13 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		cancel()
 		if resolveErr != nil {
 			status, code := failureState(resolveErr)
+			// Once dispatched, a transport timeout or an unusable uncertainty code
+			// cannot prove rejection. Never turn these into normal retryable failures.
+			var known *ResolveError
+			if errors.Is(resolveErr, context.DeadlineExceeded) || errors.Is(resolveErr, context.Canceled) ||
+				errors.As(resolveErr, &known) && known.Uncertain && !errorCodePattern.MatchString(known.Code) {
+				status, code = Uncertain, "provider_result_unknown"
+			}
 			return true, finish(status, "", code)
 		}
 		if err = validateDocument(result); err != nil {
@@ -82,8 +83,16 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		}
 		// After this point restart recovery uses the stored resolution and cannot
 		// issue the paid parse request a second time.
-		if err = w.Store.SaveResolution(ctx, job.ID, job.LeaseToken, result); err != nil {
+		// A shutdown can race the response of a paid resolver. Protect only
+		// the bounded checkpoint write, then stop before any further external I/O.
+		saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), workerFinishTimeout)
+		err = w.Store.SaveResolution(saveCtx, job.ID, job.LeaseToken, result)
+		stop()
+		if err != nil {
 			return true, err
+		}
+		if ctx.Err() != nil {
+			return true, ctx.Err()
 		}
 		doc = &result
 	} else if err = validateDocument(*doc); err != nil {

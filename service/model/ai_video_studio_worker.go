@@ -3,12 +3,16 @@ package model
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
 	"service/aivideostudio"
+	"strings"
 	"time"
 )
+
+const studioExternalIDBytes = 191
 
 type StudioWorkerTask struct {
 	LeaseUntil                                        time.Time
@@ -82,15 +86,16 @@ func (s *AIVideoStudioStore) claimStudioTask(ctx context.Context) (*StudioWorker
 		return nil, e
 	}
 	active += polishActive
-	condition := `((status IN ('submitted','running','uncertain') AND (external_id<>'' OR COALESCE(result_url,'')<>'')) OR (status='submitting' AND (external_id<>'' OR COALESCE(result_url,'')<>'')))`
+	// A queued legacy row with an upstream receipt can only poll or finish.
+	condition := `(status IN ('queued','submitting','submitted','running','uncertain') AND (external_id<>'' OR COALESCE(result_url,'')<>''))`
 	if active < max {
-		condition += ` OR status='queued'`
+		condition += ` OR (status='queued' AND external_id='' AND COALESCE(result_url,'')='')`
 	}
 	t := &StudioWorkerTask{Owner: uuid.NewString(), Timeout: l["timeout_seconds"]}
 	if t.Timeout < 1 {
 		t.Timeout = 900
 	}
-	e = tx.QueryRowContext(ctx, `SELECT id,batch_id,user_id,external_id,status,COALESCE(result_url,''),created_at,attempt_count,output_seconds FROM ai_video_studio_tasks WHERE (`+condition+`) AND (lease_until IS NULL OR lease_until<=NOW()) AND (next_poll_at IS NULL OR next_poll_at<=NOW()) ORDER BY (status='queued'),created_at LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&t.ID, &t.BatchID, &t.UserID, &t.ExternalID, &t.Status, &t.ResultURL, &t.Created, &t.PollAttempt, &t.OutputSeconds)
+	e = tx.QueryRowContext(ctx, `SELECT id,batch_id,user_id,external_id,status,COALESCE(result_url,''),created_at,attempt_count,output_seconds FROM ai_video_studio_tasks WHERE (`+condition+`) AND stable_media_id='' AND (lease_until IS NULL OR lease_until<=NOW()) AND (next_poll_at IS NULL OR next_poll_at<=NOW()) ORDER BY (status='queued'),created_at LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&t.ID, &t.BatchID, &t.UserID, &t.ExternalID, &t.Status, &t.ResultURL, &t.Created, &t.PollAttempt, &t.OutputSeconds)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}
@@ -126,7 +131,24 @@ func (s *AIVideoStudioStore) parkStudioTask(ctx context.Context, t *StudioWorker
 	if e = tx.QueryRowContext(ctx, `SELECT id FROM ai_video_studio_config WHERE id=1 FOR UPDATE`).Scan(&configID); e != nil {
 		return e
 	}
-	if externalID != "" {
+	if len(externalID) > studioExternalIDBytes {
+		// Preserve the exact bytes, including whitespace, outside the 191-byte
+		// operational ID. This non-human action blocks both manual decisions.
+		// Bind it to the submitting lease and commit only with the hold below.
+		r, err := tx.ExecContext(ctx, `INSERT INTO ai_video_studio_reconciliations (task_id,action,actor_id,actor_name,evidence)
+			SELECT id,'hold_oversized_external_id',0,'studio_worker',? FROM ai_video_studio_tasks
+			WHERE id=? AND user_id=? AND batch_id=? AND status='submitting' AND external_id='' AND lease_owner=? AND lease_until>NOW()`,
+			base64.StdEncoding.EncodeToString([]byte(externalID)), t.ID, t.UserID, t.BatchID, t.Owner)
+		if err != nil {
+			return err
+		}
+		if n, err := r.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrAIVideoStudioConflict
+		}
+		status, externalID, code = "uncertain", "", "external_id_too_long"
+	} else if externalID != "" {
 		var count int
 		if e = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_video_studio_tasks WHERE external_id=? AND id<>?`, externalID, t.ID).Scan(&count); e != nil {
 			return e
@@ -140,7 +162,8 @@ func (s *AIVideoStudioStore) parkStudioTask(ctx context.Context, t *StudioWorker
 		delay = 60
 	}
 	// All writes use a per-claim fence and a lease longer than the bounded network call.
-	r, e := tx.ExecContext(ctx, `UPDATE ai_video_studio_tasks SET status=?,external_id=CASE WHEN ?='' THEN external_id ELSE ? END,error_code=?,next_poll_at=DATE_ADD(NOW(),INTERVAL ? SECOND),lease_owner='',lease_until=NULL WHERE id=? AND lease_owner=? AND lease_until>NOW()`, status, externalID, externalID, code, delay, t.ID, t.Owner)
+	r, e := tx.ExecContext(ctx, `UPDATE ai_video_studio_tasks SET status=?,external_id=CASE WHEN ?='' THEN external_id ELSE ? END,error_code=?,next_poll_at=DATE_ADD(NOW(),INTERVAL ? SECOND),lease_owner='',lease_until=NULL WHERE id=? AND lease_owner=? AND lease_until>NOW()
+        AND (external_id='' OR ?='' OR BINARY external_id=BINARY ?) AND COALESCE(result_url,'')='' AND stable_media_id=''`, status, externalID, externalID, code, delay, t.ID, t.Owner, externalID, externalID)
 	if e != nil {
 		return e
 	}
@@ -205,20 +228,17 @@ func (w *StudioWorker) processStudioTask(ctx context.Context, t *StudioWorkerTas
 			return e
 		}
 		var owned int
-		if e = w.Store.DB.QueryRowContext(callCtx, `SELECT COUNT(*) FROM ai_video_studio_tasks WHERE id=? AND lease_owner=? AND lease_until>NOW() AND status='submitting' AND external_id='' AND COALESCE(result_url,'')=''`, t.ID, t.Owner).Scan(&owned); e != nil {
+		if e = w.Store.DB.QueryRowContext(callCtx, `SELECT COUNT(*) FROM ai_video_studio_tasks WHERE id=? AND lease_owner=? AND lease_until>NOW() AND status='submitting' AND external_id='' AND COALESCE(result_url,'')='' AND stable_media_id=''`, t.ID, t.Owner).Scan(&owned); e != nil {
 			return e
 		}
 		if owned != 1 {
 			return ErrAIVideoStudioConflict
 		}
 		receipt, e := w.Provider.Submit(callCtx, input)
-		if errors.Is(e, aivideostudio.ErrSubmissionRejected) || errors.Is(e, aivideostudio.ErrProviderUnavailable) {
+		if receipt.ExternalID == "" && (errors.Is(e, aivideostudio.ErrSubmissionRejected) || errors.Is(e, aivideostudio.ErrProviderUnavailable)) {
 			return w.Store.FinalizeTask(ctx, t.ID, StudioTaskOutcome{Status: "failed", LeaseOwner: t.Owner, ErrorCode: "local_rejected"})
 		}
-		if e != nil || receipt.ExternalID == "" || len(receipt.ExternalID) > 191 {
-			return w.Store.parkStudioTask(ctx, t, "uncertain", "", "submission_uncertain")
-		}
-		return w.Store.parkStudioTask(ctx, t, "submitted", receipt.ExternalID, "")
+		return w.Store.saveStudioReceipt(ctx, t, receipt.ExternalID, e)
 	}
 	if t.ExternalID == "" {
 		return w.Store.parkStudioTask(ctx, t, "uncertain", "", "submission_uncertain")
@@ -240,4 +260,44 @@ func (w *StudioWorker) processStudioTask(ctx context.Context, t *StudioWorkerTas
 		status, code = "uncertain", "generation_timeout"
 	}
 	return w.Store.parkStudioTask(ctx, t, status, "", code)
+}
+
+// Once Submit returns, retry only the fenced database write. The provider may
+// have accepted the task even if the caller disconnected or the reply also
+// carried an error. A usable ID permits Query, never a second Submit.
+func (s *AIVideoStudioStore) saveStudioReceipt(parent context.Context, t *StudioWorkerTask, id string, submitErr error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
+	defer cancel()
+	state, code := "submitted", ""
+	if strings.TrimSpace(id) == "" || len(id) > aivideostudio.MaxProviderTaskIDBytes {
+		id = ""
+	}
+	if id == "" || submitErr != nil {
+		state, code = "uncertain", "submission_uncertain"
+	}
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		err = s.parkStudioTask(ctx, t, state, id, code)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if errors.Is(err, ErrAIVideoStudioConflict) {
+			// The acknowledgement may have been lost after COMMIT. Only an
+			// exact matching durable ID confirms the earlier write.
+			query := "SELECT external_id FROM ai_video_studio_tasks WHERE id=? AND user_id=? AND batch_id=?"
+			if len(id) > studioExternalIDBytes {
+				query = `SELECT FROM_BASE64(r.evidence) FROM ai_video_studio_tasks t
+					JOIN ai_video_studio_reconciliations r ON r.task_id=t.id
+					WHERE t.id=? AND t.user_id=? AND t.batch_id=? AND t.status='uncertain' AND t.external_id=''
+					AND t.error_code='external_id_too_long' AND r.action='hold_oversized_external_id'
+					AND r.actor_id=0 AND r.actor_name='studio_worker' AND r.external_id=''`
+			}
+			var known string
+			if id != "" && s.DB.QueryRowContext(ctx, query, t.ID, t.UserID, t.BatchID).Scan(&known) == nil && known == id {
+				return nil
+			}
+			return err
+		}
+	}
+	return err
 }

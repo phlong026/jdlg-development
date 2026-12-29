@@ -54,7 +54,10 @@ func agentDrawURL(raw string) (*url.URL, error) {
 
 func (p *RequestPool) agentHTTPClient() *http.Client {
 	if p.AgentHTTPClient != nil {
-		return p.AgentHTTPClient
+		// Keep injected transports subject to the same no-redirect rule.
+		client := *p.AgentHTTPClient
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return &client
 	}
 	p.agentClientOnce.Do(func() {
 		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: agentDrawPublicSocket}
@@ -140,6 +143,14 @@ func (p *RequestPool) agentDo(ctx context.Context, request *HTTPRequest, limit i
 		recordImageResponse(ctx, response)
 	}
 	data, err := agentDrawRead(response.Body, limit)
+	if method == http.MethodPost && err == nil && response.StatusCode >= 400 && response.StatusCode < 500 {
+		if _, ok := imageRefusalFields(response.StatusCode, data); !ok {
+			return response.StatusCode, nil, &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
+		}
+		if receipt := currentImageReceipt(ctx); receipt != nil {
+			receipt.rejected = knownAgentDrawRefusal(response.StatusCode)
+		}
+	}
 	return response.StatusCode, data, err
 }
 
@@ -150,8 +161,11 @@ func agentDrawHTTPFailure(status int, err error) error {
 	if status >= 200 && status < 300 {
 		return nil
 	}
-	known := status == 400 || status == 401 || status == 403 || status == 404 || status == 405 || status == 413 || status == 415 || status == 422 || status == 429
-	return &agentDrawError{code: "provider_rejected", uncertain: !known}
+	return &agentDrawError{code: "provider_rejected", uncertain: !knownAgentDrawRefusal(status)}
+}
+
+func knownAgentDrawRefusal(status int) bool {
+	return status == 400 || status == 401 || status == 403 || status == 404 || status == 405 || status == 413 || status == 415 || status == 422 || status == 429
 }
 
 func (p *RequestPool) agentFetchImage(ctx context.Context, rawURL string) ([]byte, error) {

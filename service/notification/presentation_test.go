@@ -154,7 +154,7 @@ type presentationCancelStore struct {
 	completedCalls, failedCalls, cancelledCalls int
 }
 
-func (s *presentationCancelStore) CompleteDelivery(context.Context, string, string, string, string) error {
+func (s *presentationCancelStore) CompleteDelivery(context.Context, string, string, string, string, ...string) error {
 	s.completedCalls++
 	return nil
 }

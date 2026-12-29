@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,6 +22,7 @@ type SQLStore struct {
 	tenant string
 	// browseMergeWindow 为浏览提醒合并窗口；0 表示禁用（保持一事件一条通知）。
 	browseMergeWindow time.Duration
+	nextReceiptRepair atomic.Int64
 }
 
 var _ ConsumerStore = (*SQLStore)(nil)
@@ -48,6 +50,7 @@ func (s *SQLStore) VerifySchema(ctx context.Context) error {
 		`SELECT tenant_id,notification_id,event_id,recipient_id,kind,title,body,route_key,content_id,share_id,created_at,read_at,cancelled_at FROM mini_notifications LIMIT 0`,
 		`SELECT tenant_id,delivery_id,notification_id,recipient_id,channel,status,attempt_count,binding_version,lease_token,lease_until,next_attempt_at,provider_msg_id,provider_status,provider_received_at,last_error,created_at,updated_at FROM mini_notification_deliveries LIMIT 0`,
 		`SELECT tenant_id,provider_msg_id,provider_status,received_at,created_at,updated_at FROM mini_notification_provider_receipts LIMIT 0`,
+		`SELECT tenant_id,attempt_hash,provider_hash,dispatch_state,receipt_result,receipt_at,created_at FROM mini_notification_erased_evidence LIMIT 0`,
 	} {
 		rows, err := s.db.QueryContext(ctx, query)
 		if err != nil {
@@ -249,14 +252,32 @@ func (s *SQLStore) ClaimDelivery(ctx context.Context, channel string, now time.T
 	if channel == "" || len(channel) > 32 || lease <= 0 || maxAttempts < 1 {
 		return nil, ErrInvalidInput
 	}
+	// Repair the crash window between receipt persistence and its independent
+	// delivery update. One indexed pass per tenant per minute, never a resend.
+	if due := s.nextReceiptRepair.Load(); now.Unix() >= due && s.nextReceiptRepair.CompareAndSwap(due, now.Add(time.Minute).Unix()) {
+		if _, err := s.db.ExecContext(ctx, deliveryReceiptUpdate, s.tenant); err != nil {
+			s.nextReceiptRepair.Store(0)
+			return nil, storeError("repair_delivery_receipts", err)
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, storeError("claim_delivery_begin", err)
 	}
 	defer tx.Rollback()
+	// Only leases issued by this protocol and still fenced before Send are
+	// provably unsent. Restore their unused attempt, including the last one.
+	if _, err = tx.ExecContext(ctx, `UPDATE mini_notification_deliveries d SET status='pending',
+ attempt_count=GREATEST(attempt_count-1,0),lease_token=NULL,lease_until=NULL,next_attempt_at=NULL,updated_at=?
+ WHERE tenant_id=? AND channel=? AND status='processing' AND lease_until<=? AND `+validUnsentLease+`
+ AND provider_msg_id='' AND provider_status='' AND provider_received_at IS NULL`, now, s.tenant, channel, now); err != nil {
+		return nil, storeError("claim_delivery_unstarted", err)
+	}
 	// Once an in-flight lease expires, the provider may already have accepted
 	// the request. Mark it unknown and require reconciliation; never blind retry.
-	if _, err = tx.ExecContext(ctx, `UPDATE mini_notification_deliveries SET status='unknown',lease_token=NULL,lease_until=NULL,next_attempt_at=NULL,last_error='lease_expired_possible_commit',updated_at=?
+	if _, err = tx.ExecContext(ctx, `UPDATE mini_notification_deliveries d SET status='unknown',
+ lease_token=IF(`+validDispatchLease+`,SHA2(lease_token,256),NULL),lease_until=NULL,next_attempt_at=NULL,
+ last_error=IF(last_error='','lease_expired_possible_commit',last_error),updated_at=?
 WHERE tenant_id=? AND channel=? AND status='processing' AND lease_until<=?`, now, s.tenant, channel, now); err != nil {
 		return nil, storeError("claim_delivery_expire", err)
 	}
@@ -311,6 +332,7 @@ ORDER BY COALESCE(next_attempt_at,created_at),delivery_id LIMIT 1 FOR UPDATE`, s
 	if err != nil {
 		return nil, storeError("claim_delivery_token", err)
 	}
+	token = "unsent:" + token
 	leaseUntil := now.Add(lease)
 	result, err := tx.ExecContext(ctx, `UPDATE mini_notification_deliveries SET status='processing',attempt_count=attempt_count+1,lease_token=?,lease_until=?,next_attempt_at=NULL,updated_at=? WHERE tenant_id=? AND delivery_id=? AND status='pending'`, token, leaseUntil, now, s.tenant, job.Delivery.ID)
 	if err != nil {
@@ -327,12 +349,53 @@ ORDER BY COALESCE(next_attempt_at,created_at),delivery_id LIMIT 1 FOR UPDATE`, s
 	return job, nil
 }
 
-func (s *SQLStore) CompleteDelivery(ctx context.Context, deliveryID, leaseToken, status, providerMessageID string) error {
+// BeginDelivery is the final local fence before a provider call. Old senders
+// only issued hexadecimal tokens and therefore cannot leave an unsent marker.
+func (s *SQLStore) BeginDelivery(ctx context.Context, id, token string, now time.Time) (string, error) {
+	sent, ok := strings.CutPrefix(token, "unsent:")
+	if !ok || !validRandomLease(sent) || id == "" || now.IsZero() {
+		return "", ErrInvalidInput
+	}
+	sent = "sent:" + sent
+	result, err := s.db.ExecContext(ctx, `UPDATE mini_notification_deliveries SET lease_token=?,updated_at=?
+ WHERE tenant_id=? AND delivery_id=? AND status='processing' AND BINARY lease_token=? AND lease_until>?
+ AND provider_msg_id='' AND provider_status='' AND provider_received_at IS NULL`, sent, now.UTC(), s.tenant, id, token, now.UTC())
+	if err = checkedUpdate("begin_delivery", result, err); err != nil {
+		return "", err
+	}
+	return sent, nil
+}
+
+const deliveryReceiptUpdate = `UPDATE mini_notification_deliveries d JOIN mini_notification_provider_receipts r
+ ON r.tenant_id=d.tenant_id AND r.provider_msg_id=d.provider_msg_id AND BINARY r.provider_msg_id=BINARY d.provider_msg_id
+ SET d.provider_status=r.provider_status,d.provider_received_at=r.received_at,d.updated_at=GREATEST(d.updated_at,r.received_at)
+ WHERE d.tenant_id=? AND d.provider_msg_id<>'' AND (d.provider_received_at IS NULL OR d.provider_received_at<r.received_at)`
+
+func validRandomLease(token string) bool {
+	if len(token) != 32 {
+		return false
+	}
+	for _, c := range token {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *SQLStore) CompleteDelivery(ctx context.Context, deliveryID, leaseToken, status, providerMessageID string, reasons ...string) error {
+	var reason string
+	if len(reasons) > 0 {
+		reason = reasons[0]
+	}
 	if deliveryID == "" || leaseToken == "" || status != DeliveryAccepted && status != DeliveryUnknown {
 		return ErrInvalidInput
 	}
-	if len(providerMessageID) > 128 {
+	if len(providerMessageID) > 128 || len(reasons) > 1 || len(reason) > 128 || strings.HasPrefix(leaseToken, "unsent:") {
 		return ErrInvalidInput
+	}
+	if !validRandomLease(strings.TrimPrefix(leaseToken, "sent:")) {
+		return ErrConflict
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -340,16 +403,46 @@ func (s *SQLStore) CompleteDelivery(ctx context.Context, deliveryID, leaseToken,
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC()
-	result, err := tx.ExecContext(ctx, `UPDATE mini_notification_deliveries SET status=?,provider_msg_id=?,lease_token=NULL,lease_until=NULL,next_attempt_at=NULL,last_error='',updated_at=? WHERE tenant_id=? AND delivery_id=? AND status='processing' AND lease_token=?`, status, providerMessageID, now, s.tenant, deliveryID, leaseToken)
-	if err = checkedUpdate("complete_delivery", result, err); err != nil {
+	result, err := tx.ExecContext(ctx, `UPDATE mini_notification_deliveries SET status=?,provider_msg_id=?,lease_token=NULL,lease_until=NULL,next_attempt_at=NULL,last_error=?,updated_at=? WHERE tenant_id=? AND delivery_id=? AND status='processing' AND BINARY lease_token=?`, status, providerMessageID, reason, now, s.tenant, deliveryID, leaseToken)
+	err = checkedUpdate("complete_delivery", result, err)
+	// The lease may expire while the provider is responding. A one-way fence
+	// permits only the same attempt to attach its missing ID. Keep the uncertainty
+	// and the existing error for review, without extending or reviving the lease.
+	late := errors.Is(err, ErrConflict) && providerMessageID != ""
+	if late {
+		result, err = tx.ExecContext(ctx, `UPDATE mini_notification_deliveries
+ SET provider_msg_id=?,lease_token=NULL,updated_at=GREATEST(updated_at,?)
+ WHERE tenant_id=? AND delivery_id=? AND status='unknown' AND lease_until IS NULL
+ AND BINARY lease_token=SHA2(?,256) AND provider_msg_id=''`, providerMessageID, now, s.tenant, deliveryID, leaseToken)
+		err = checkedUpdate("complete_delivery_late", result, err)
+		if errors.Is(err, ErrConflict) {
+			if err = s.completeErasedAttempt(ctx, tx, leaseToken, providerMessageID); err != nil {
+				return err
+			}
+			if err = tx.Commit(); err != nil {
+				return storeError("erased_attempt_commit", err)
+			}
+			return nil
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if providerMessageID != "" {
-		if _, err = tx.ExecContext(ctx, `UPDATE mini_notification_deliveries d JOIN mini_notification_provider_receipts r ON r.tenant_id=d.tenant_id AND r.provider_msg_id=d.provider_msg_id SET d.provider_status=r.provider_status,d.provider_received_at=r.received_at,d.updated_at=? WHERE d.tenant_id=? AND d.delivery_id=?`, now, s.tenant, deliveryID); err != nil {
+		if _, err = tx.ExecContext(ctx, deliveryReceiptUpdate+" AND d.delivery_id=?", s.tenant, deliveryID); err != nil {
 			return storeError("complete_delivery_reconcile", err)
 		}
 	}
 	if err = tx.Commit(); err != nil {
+		// A successful state transition followed by a lost COMMIT reply is
+		// confirmed by reading the exact result, never by calling Send again.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		var statusDB, idDB, reasonDB string
+		checkErr := s.db.QueryRowContext(check, `SELECT status,provider_msg_id,last_error FROM mini_notification_deliveries WHERE tenant_id=? AND delivery_id=? AND lease_token IS NULL`, s.tenant, deliveryID).Scan(&statusDB, &idDB, &reasonDB)
+		if checkErr == nil && idDB == providerMessageID && (late && statusDB == DeliveryUnknown || !late && statusDB == status && reasonDB == reason) {
+			return nil
+		}
 		return storeError("complete_delivery_commit", err)
 	}
 	return nil
@@ -363,9 +456,12 @@ func (s *SQLStore) FailDelivery(ctx context.Context, deliveryID, leaseToken, rea
 	var next any
 	if !nextAttempt.IsZero() {
 		status = DeliveryPending
-		next = nextAttempt.UTC()
+		next = nextAttempt.UTC().Truncate(time.Microsecond)
 	}
 	result, err := s.db.ExecContext(ctx, `UPDATE mini_notification_deliveries SET status=?,lease_token=NULL,lease_until=NULL,next_attempt_at=?,last_error=?,updated_at=? WHERE tenant_id=? AND delivery_id=? AND status='processing' AND lease_token=?`, status, next, reason, time.Now().UTC(), s.tenant, deliveryID, leaseToken)
+	if err != nil && s.confirmStoppedDelivery(ctx, deliveryID, status, reason, next) {
+		return nil
+	}
 	return checkedUpdate("fail_delivery", result, err)
 }
 
@@ -374,26 +470,64 @@ func (s *SQLStore) CancelDelivery(ctx context.Context, deliveryID, leaseToken, r
 		return ErrInvalidInput
 	}
 	result, err := s.db.ExecContext(ctx, `UPDATE mini_notification_deliveries SET status='cancelled',lease_token=NULL,lease_until=NULL,next_attempt_at=NULL,last_error=?,updated_at=? WHERE tenant_id=? AND delivery_id=? AND status='processing' AND lease_token=?`, reason, at.UTC(), s.tenant, deliveryID, leaseToken)
+	if err != nil && s.confirmStoppedDelivery(ctx, deliveryID, DeliveryCancelled, reason, nil) {
+		return nil
+	}
 	return checkedUpdate("cancel_delivery", result, err)
+}
+
+// A lost response to a negative result never authorizes another send. Match
+// the complete retry decision, including whether the schedule is NULL.
+func (s *SQLStore) confirmStoppedDelivery(ctx context.Context, id, status, reason string, next any) bool {
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var ok bool
+	err := s.db.QueryRowContext(check, `SELECT EXISTS(SELECT 1 FROM mini_notification_deliveries
+ WHERE tenant_id=? AND delivery_id=? AND status=? AND BINARY last_error=? AND next_attempt_at<=>?
+ AND lease_token IS NULL AND lease_until IS NULL)`, s.tenant, id, status, reason, next).Scan(&ok)
+	return err == nil && ok
 }
 
 func (s *SQLStore) RecordProviderReceipt(ctx context.Context, providerMessageID, status string, at time.Time) (bool, error) {
 	if providerMessageID == "" || len(providerMessageID) > 128 || status == "" || len(status) > 128 || at.IsZero() {
 		return false, ErrInvalidInput
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO mini_notification_provider_receipts (tenant_id,provider_msg_id,provider_status,received_at,created_at,updated_at) VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE provider_status=VALUES(provider_status),received_at=VALUES(received_at),updated_at=VALUES(updated_at)`, s.tenant, providerMessageID, status, at.UTC(), at.UTC(), at.UTC())
+	at = at.UTC().Truncate(time.Microsecond)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mini_notification_provider_receipts (tenant_id,provider_msg_id,provider_status,received_at,created_at,updated_at)
+ SELECT ?,?,?,?,?,? FROM DUAL WHERE NOT EXISTS(SELECT 1 FROM mini_notification_erased_evidence
+ WHERE tenant_id=? AND provider_hash=SHA2(CONCAT(?,':',?),256)) ON DUPLICATE KEY UPDATE
+ provider_status=IF(VALUES(received_at)>received_at,VALUES(provider_status),provider_status),
+ received_at=GREATEST(received_at,VALUES(received_at)),updated_at=GREATEST(updated_at,VALUES(updated_at))`, s.tenant, providerMessageID, status, at.UTC(), at.UTC(), at.UTC(), s.tenant, s.tenant, providerMessageID)
 	if err != nil {
-		return false, storeError("provider_receipt_store", err)
+		var stored bool
+		check := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mini_notification_provider_receipts
+ WHERE tenant_id=? AND provider_msg_id=? AND BINARY provider_msg_id=? AND received_at=? AND BINARY provider_status=?)`,
+			s.tenant, providerMessageID, providerMessageID, at, status).Scan(&stored)
+		if check != nil || !stored {
+			return false, storeError("provider_receipt_store", err)
+		}
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE mini_notification_deliveries SET provider_status=?,provider_received_at=?,updated_at=? WHERE tenant_id=? AND provider_msg_id=?`, status, at.UTC(), at.UTC(), s.tenant, providerMessageID)
+	result, err := s.db.ExecContext(ctx, deliveryReceiptUpdate+" AND d.provider_msg_id=? AND BINARY d.provider_msg_id=?", s.tenant, providerMessageID, providerMessageID)
 	if err != nil {
+		var matched bool
+		check := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mini_notification_deliveries d
+ JOIN mini_notification_provider_receipts r ON r.tenant_id=d.tenant_id AND BINARY r.provider_msg_id=BINARY d.provider_msg_id
+ WHERE d.tenant_id=? AND d.provider_msg_id=? AND BINARY d.provider_msg_id=?
+ AND d.provider_received_at=r.received_at AND BINARY d.provider_status=BINARY r.provider_status)`,
+			s.tenant, providerMessageID, providerMessageID).Scan(&matched)
+		if check == nil && matched {
+			return true, nil
+		}
 		return false, storeError("provider_receipt", err)
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
 		return false, storeError("provider_receipt_result", err)
 	}
-	return changed > 0, nil
+	if changed == 0 {
+		return s.recordErasedReceipt(ctx, providerMessageID, status, at)
+	}
+	return true, nil
 }
 
 func (s *SQLStore) ListInbox(ctx context.Context, recipientID int64, cursor string, limit int) (Page, error) {
@@ -547,7 +681,7 @@ SET n.cancelled_at=? WHERE n.tenant_id=? AND n.cancelled_at IS NULL AND `+collec
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE mini_notification_deliveries d JOIN mini_notifications n ON n.tenant_id=d.tenant_id AND n.notification_id=d.notification_id
 JOIN tracking_records r ON r.tenant_id=n.tenant_id AND r.record_id=n.event_id AND r.kind='notice_event'
-SET d.status='cancelled',d.lease_token=NULL,d.lease_until=NULL,d.updated_at=?
+`+cancelDispatch+`
 WHERE d.tenant_id=? AND d.status IN ('pending','processing') AND `+collectionFilter, at, s.tenant, collectionID); err != nil {
 		return storeError("cancel_collection_delivery", err)
 	}
@@ -595,7 +729,7 @@ func (s *SQLStore) cancelPendingTx(ctx context.Context, tx *sql.Tx, contentID, s
 		deliveryArgs = append(deliveryArgs, shareID)
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE mini_notification_deliveries d JOIN mini_notifications n ON n.tenant_id=d.tenant_id AND n.notification_id=d.notification_id
-SET d.status='cancelled',d.lease_token=NULL,d.lease_until=NULL,d.updated_at=? WHERE `+deliveryWhere, append([]any{at}, deliveryArgs...)...)
+`+cancelDispatch+` WHERE `+deliveryWhere, append([]any{at}, deliveryArgs...)...)
 	if err != nil {
 		return 0, storeError("cancel_delivery", err)
 	}
@@ -641,7 +775,11 @@ func (s *SQLStore) DeleteEventProjectionsTx(ctx context.Context, tx *sql.Tx, eve
 		if err := rows.Close(); err != nil {
 			return storeError("delete_event_lock_close", err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE d FROM mini_notification_deliveries d JOIN mini_notifications n ON n.tenant_id=d.tenant_id AND n.notification_id=d.notification_id WHERE n.tenant_id=? AND n.event_id IN (`+in+`)`, args...); err != nil {
+		from := ` FROM mini_notification_deliveries d JOIN mini_notifications n ON n.tenant_id=d.tenant_id AND n.notification_id=d.notification_id WHERE n.tenant_id=? AND n.event_id IN (` + in + `)`
+		if err := s.preserveErasedDispatches(ctx, tx, from, args); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE d"+from, args...); err != nil {
 			return storeError("delete_event_deliveries", err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM mini_notifications WHERE tenant_id=? AND event_id IN (`+in+`)`, args...); err != nil {
@@ -668,22 +806,54 @@ func (s *SQLStore) DeleteVisitorData(ctx context.Context, visitorKey string, at 
 	defer tx.Rollback()
 	match := `r.tenant_id=? AND r.kind='notice_event' AND (r.visitor_key=? OR JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.visitor_key'))=?)`
 	args := []any{s.tenant, visitorKey, visitorKey}
-	if _, err = tx.ExecContext(ctx, `DELETE d FROM mini_notification_deliveries d JOIN mini_notifications n ON n.tenant_id=d.tenant_id AND n.notification_id=d.notification_id JOIN tracking_records r ON r.tenant_id=n.tenant_id AND r.record_id=n.event_id WHERE `+match, args...); err != nil {
-		return 0, storeError("delete_visitor_deliveries", err)
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE n FROM mini_notifications n JOIN tracking_records r ON r.tenant_id=n.tenant_id AND r.record_id=n.event_id WHERE `+match, args...); err != nil {
-		return 0, storeError("delete_visitor_notifications", err)
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE j FROM mini_notification_event_jobs j JOIN tracking_records r ON r.tenant_id=j.tenant_id AND r.record_id=j.event_id WHERE `+match, args...); err != nil {
-		return 0, storeError("delete_visitor_jobs", err)
-	}
-	result, err := tx.ExecContext(ctx, `DELETE r FROM tracking_records r WHERE `+match, args...)
-	if err != nil {
-		return 0, storeError("delete_visitor_events", err)
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return 0, storeError("delete_visitor_count", err)
+	var changed int64
+	for {
+		rows, err := tx.QueryContext(ctx, `SELECT r.record_id FROM tracking_records r WHERE `+match+` ORDER BY r.record_id LIMIT 500 FOR UPDATE`, args...)
+		if err != nil {
+			return 0, storeError("delete_visitor_lock", err)
+		}
+		ids := make([]string, 0, 500)
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return 0, storeError("delete_visitor_scan", err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return 0, storeError("delete_visitor_rows", err)
+		}
+		rows.Close()
+		if len(ids) == 0 {
+			break
+		}
+		if err := s.DeleteEventProjectionsTx(ctx, tx, ids); err != nil {
+			return 0, err
+		}
+		// Delete only rows from this locked batch, never newly inserted events
+		// whose notifications have not passed through the privacy transaction.
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+		params := []any{s.tenant}
+		for _, id := range ids {
+			params = append(params, id)
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM tracking_records WHERE tenant_id=? AND kind='notice_event' AND record_id IN (`+marks+`)`, params...)
+		if err != nil {
+			return 0, storeError("delete_visitor_events", err)
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return 0, storeError("delete_visitor_count", err)
+		}
+		if count != int64(len(ids)) {
+			return 0, ErrConflict
+		}
+		changed += count
+		if len(ids) < 500 {
+			break
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, storeError("delete_visitor_commit", err)
