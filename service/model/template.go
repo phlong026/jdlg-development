@@ -231,7 +231,7 @@ CREATE TABLE IF NOT EXISTS templates (
 	INDEX idx_sub_tab (sub_tab),
 	INDEX idx_third_tab (third_tab),
 	INDEX idx_created_at (created_at),
-	INDEX idx_public_download_rank (status, publish_scope, download_count, created_at, id)
+	INDEX idx_public_download_rank (status, publish_scope, download_count DESC, created_at DESC, id DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 `
 	if _, err := m.DB.Exec(schema); err != nil {

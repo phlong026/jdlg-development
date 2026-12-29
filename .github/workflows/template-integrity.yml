@@ -58,7 +58,7 @@ jobs:
             SevenRankMigrationMySQL EightRankPageMigrationMySQL NineRankPrefixMigrationMySQL TemplateRankForwardMySQL
             SevenLikeCounterAndRankMySQL SevenLikeFailureMustRollbackMySQL SevenLikeRankRoundTripMySQL
             SevenConcurrentFavoriteReusesReceiptMySQL SevenLikeExplicitAndLegacyRemainIndependentMySQL
-            NineReactionCommitBoundary NineReactionDeadlockMySQL NineEightWritersAndRankMySQL PublicRankingTiesAcrossPagesMySQL
+            NineReactionCommitBoundary NineReactionDeadlockMySQL NineEightWritersAndRankMySQL PublicRankingTiesAcrossPagesMySQL PublicSearchForwardMySQL
             FavoritePageMySQLBenchmark FavoritePageMySQLQueryBound FavoriteExtremePagesAndReadErrorsMySQL
             FavoriteLegacyCreatorSchemaMySQL DesignerCenterReadFailuresKeepSessionMySQL
             FavoriteAndSearchPlanReuseMySQL NineFavoriteAuthorAndLegacySlotsMySQL
