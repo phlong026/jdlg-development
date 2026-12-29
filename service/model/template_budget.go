@@ -125,6 +125,33 @@ func (cfg *TemplateBudgetConfig) validate() error {
 	return nil
 }
 
+// 部分历史草稿误占了版本号。只有明确的发布和回退记录能对外报价或作为回退来源。
+const publishedBudgetCondition = "version > 0 AND CAST(action AS BINARY) IN ('publish','rollback')"
+
+// 列表和历史咨询采用相同的母版身份校验。不要在读取时用当前的算价规则重写历史单价。
+func (cfg *TemplateBudgetConfig) publishedMasters() (map[string]TemplateBudgetMaster, error) {
+	masters := make(map[string]TemplateBudgetMaster, len(cfg.Masters))
+	for _, master := range cfg.Masters {
+		if !validBudgetMasterID(master.ID) || strings.TrimSpace(master.Name) == "" {
+			return nil, fmt.Errorf("%w：已发布母版的编号或名称无效", ErrInvalidTemplateBudget)
+		}
+		if _, duplicate := masters[master.ID]; duplicate {
+			return nil, fmt.Errorf("%w：已发布母版编号重复", ErrInvalidTemplateBudget)
+		}
+		masters[master.ID] = master
+	}
+	return masters, nil
+}
+
+func (cfg *TemplateBudgetConfig) boundMaster(masters map[string]TemplateBudgetMaster, templateID int64) (TemplateBudgetMaster, bool) {
+	id, bound := cfg.Bindings[strconv.FormatInt(templateID, 10)]
+	if !bound || id == "" || templateID <= 0 {
+		return TemplateBudgetMaster{}, false
+	}
+	master, ok := masters[id]
+	return master, ok
+}
+
 // 公开端每页只读一次当前的已发布快照，返回值不含草稿、其他模板的关联或其他母版。
 func (m *TemplateModel) PublishedTemplateBudgets(ctx context.Context, templateIDs []int64) (map[int64]TemplateBudgetReference, error) {
 	if len(templateIDs) == 0 {
@@ -145,7 +172,7 @@ func (m *TemplateModel) PublishedTemplateBudgets(ctx context.Context, templateID
 	}
 	var version int64
 	var raw []byte
-	err := m.DB.QueryRowContext(ctx, "SELECT version,config FROM template_budget_revisions WHERE version > 0 AND action IN ('publish','rollback') ORDER BY version DESC LIMIT 1").Scan(&version, &raw)
+	err := m.DB.QueryRowContext(ctx, "SELECT version,config FROM template_budget_revisions WHERE "+publishedBudgetCondition+" ORDER BY version DESC LIMIT 1").Scan(&version, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -161,19 +188,13 @@ func (m *TemplateModel) PublishedTemplateBudgets(ctx context.Context, templateID
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, err
 	}
-	masters := make(map[string]TemplateBudgetMaster, len(cfg.Masters))
-	for _, master := range cfg.Masters {
-		if master.ID == "" || strings.TrimSpace(master.Name) == "" {
-			return nil, errors.New("invalid published template budget master")
-		}
-		if _, duplicate := masters[master.ID]; duplicate {
-			return nil, errors.New("duplicate published template budget master")
-		}
-		masters[master.ID] = master
+	masters, err := cfg.publishedMasters()
+	if err != nil {
+		return nil, err
 	}
 	refs := make(map[int64]TemplateBudgetReference, min(len(templateIDs), len(cfg.Bindings)))
 	for _, id := range templateIDs {
-		master, ok := masters[cfg.Bindings[strconv.FormatInt(id, 10)]]
+		master, ok := cfg.boundMaster(masters, id)
 		if ok {
 			refs[id] = TemplateBudgetReference{Version: version, Master: master, Rates: cfg.Rates}
 		}
@@ -183,7 +204,7 @@ func (m *TemplateModel) PublishedTemplateBudgets(ctx context.Context, templateID
 
 func loadPublishedBudget(ctx context.Context, db SQLRowQueryer, version int64) (*TemplateBudgetConfig, error) {
 	var raw []byte
-	err := db.QueryRowContext(ctx, "SELECT config FROM template_budget_revisions WHERE version=?", version).Scan(&raw)
+	err := db.QueryRowContext(ctx, "SELECT config FROM template_budget_revisions WHERE version=? AND "+publishedBudgetCondition, version).Scan(&raw)
 	if err != nil {
 		return nil, err
 	}
@@ -207,13 +228,15 @@ func readTemplateBudgetReference(ctx context.Context, db SQLRowQueryer, template
 	if err != nil {
 		return nil, err
 	}
-	id := cfg.Bindings[strconv.FormatInt(templateID, 10)]
-	for _, master := range cfg.Masters {
-		if master.ID == id {
-			return &TemplateBudgetReference{Version: version, Master: master, Rates: cfg.Rates}, nil
-		}
+	masters, err := cfg.publishedMasters()
+	if err != nil {
+		return nil, err
 	}
-	return nil, sql.ErrNoRows
+	master, ok := cfg.boundMaster(masters, templateID)
+	if !ok {
+		return nil, sql.ErrNoRows
+	}
+	return &TemplateBudgetReference{Version: version, Master: master, Rates: cfg.Rates}, nil
 }
 
 // 同一事务内读取发布与草稿，防止将不同时间的版本拼接在一起。
@@ -223,7 +246,7 @@ func currentBudget(ctx context.Context, tx *sql.Tx) (*TemplateBudgetState, error
 		History:   []TemplateBudgetPublication{},
 	}
 	var raw []byte
-	err := tx.QueryRowContext(ctx, "SELECT revision,version,config FROM template_budget_revisions WHERE version IS NOT NULL ORDER BY version DESC LIMIT 1").Scan(&s.Revision, &s.PublishedVersion, &raw)
+	err := tx.QueryRowContext(ctx, "SELECT revision,version,config FROM template_budget_revisions WHERE "+publishedBudgetCondition+" ORDER BY version DESC LIMIT 1").Scan(&s.Revision, &s.PublishedVersion, &raw)
 	if err == nil {
 		if err := json.Unmarshal(raw, &s.Published); err != nil {
 			return nil, err
@@ -231,8 +254,12 @@ func currentBudget(ctx context.Context, tx *sql.Tx) (*TemplateBudgetState, error
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	err = tx.QueryRowContext(ctx, "SELECT revision,config FROM template_budget_revisions WHERE revision>? ORDER BY revision DESC LIMIT 1", s.Revision).Scan(&s.Revision, &raw)
+	// 异常记录仍占用 revision，不能自动将它作为下次要发布的草稿。
+	err = tx.QueryRowContext(ctx, "SELECT revision,CASE WHEN version IS NULL AND CAST(action AS BINARY)='save' THEN config END FROM template_budget_revisions WHERE revision>? ORDER BY revision DESC LIMIT 1", s.Revision).Scan(&s.Revision, &raw)
 	if err == nil {
+		if raw == nil {
+			return s, nil
+		}
 		if err := json.Unmarshal(raw, &s.Draft); err != nil {
 			return nil, err
 		}
@@ -243,7 +270,7 @@ func currentBudget(ctx context.Context, tx *sql.Tx) (*TemplateBudgetState, error
 }
 
 func (s *TemplateBudgetState) loadHistory(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, "SELECT version,created_at FROM template_budget_revisions WHERE version IS NOT NULL ORDER BY version DESC LIMIT 100")
+	rows, err := tx.QueryContext(ctx, "SELECT version,created_at FROM template_budget_revisions WHERE "+publishedBudgetCondition+" ORDER BY version DESC LIMIT 100")
 	if err != nil {
 		return err
 	}
@@ -291,7 +318,7 @@ func validatePublicBindings(ctx context.Context, tx *sql.Tx, bindings, previous 
 		return nil
 	}
 	placeholders := strings.Repeat("?,", len(ids)-1) + "?"
-	rows, err := tx.QueryContext(ctx, "SELECT id FROM templates WHERE status='published' AND publish_scope='square' AND id IN ("+placeholders+") LOCK IN SHARE MODE", ids...)
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM templates WHERE CAST(status AS BINARY)='published' AND CAST(publish_scope AS BINARY)='square' AND id IN ("+placeholders+") LOCK IN SHARE MODE", ids...)
 	if err != nil {
 		return err
 	}
@@ -367,6 +394,13 @@ func (m *TemplateModel) UpdateTemplateBudget(ctx context.Context, operatorID int
 	if change.Action == "save" {
 		s.Draft = cfg
 	} else {
+		// 保留所有已占用的编号，包括不能用于报价的历史草稿。并发冲突仍由唯一键兜底。
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(version),0) FROM template_budget_revisions").Scan(&s.PublishedVersion); err != nil {
+			return nil, err
+		}
+		if s.PublishedVersion == math.MaxInt64 {
+			return nil, ErrTemplateBudgetConflict
+		}
 		s.PublishedVersion++
 		version = &s.PublishedVersion
 		s.Published = *cfg
