@@ -150,6 +150,7 @@ required=(
   CoinRechargeAcceptsActualTotalEqualToUnitPriceTimesQuantity
   CashRechargeOnlyPendingDeliveryMayCreditWallet
   RechargeRefundUnavailableChannelMySQL
+  RechargeRefundUnknownKeepsSingleDebitUntilVerifiedMySQL
   WechatNotifyUnavailableNeverAcknowledgesDelivery
   VerifiedWechatPaymentAcknowledgesOnlyCommittedRecharge
   ParseWechatOrderEvidence_FlatShape
