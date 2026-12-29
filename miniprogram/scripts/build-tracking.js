@@ -11,12 +11,17 @@ const consultationSources=[
  'pages/customerservice/customerservice.ts', 'pages/aigenerate/aigenerate.ts',
  'pages/generatedetails/generatedetails.ts', 'utils/consultation-navigation.ts',
 ];
+const commonJSSources = new Set([
+ 'pages/documentpreview/documentpreview.ts', 'pages/agentdetail/page-book.ts',
+ 'utils/document-first-page.ts', 'utils/document-preview-prefetch.ts',
+]);
 const typedSources = new Set([
- 'pages/agentdetail/page-book.ts',
+ ...commonJSSources,
+ 'pages/template/template.ts', 'pages/templatesquaredetails/templatesquaredetails.ts',
  ...consultationSources,
  'pages/my/my.ts', 'pages/chat/chat.ts',
  'utils/renovation-quota.ts', 'utils/renovation-itemized.ts', 'utils/renovation-v3.ts',
-  'pages/index/index.ts', 'pages/contentreader/contentreader.ts', 'pages/documentpreview/documentpreview.ts',
+  'pages/index/index.ts', 'pages/contentreader/contentreader.ts',
   'utils/document-customer-share.ts', 'utils/costEstimateShare.ts',
   'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts',
 ]);
@@ -35,6 +40,10 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/protected-media.ts',
  'utils/profile-request-guard.ts',
  'utils/phase3-api.ts',
+ 'utils/document-first-page.ts',
+ 'utils/document-preview-prefetch.ts',
+ 'pages/template/template.ts',
+ 'pages/templatesquaredetails/templatesquaredetails.ts',
  'utils/document-customer-share.ts',
  'pages/documentpreview/documentpreview.ts',
  'utils/agent-api.ts',
@@ -97,7 +106,7 @@ for (const source of sources) {
   // Native document preview is loaded as a page script without module exports.
   const pageScript = sourceText.replace(/\nexport \{\};\n?$/, '\n');
   const output = typedSources.has(source)
-    ? compileReader(['pages/documentpreview/documentpreview.ts', 'pages/agentdetail/page-book.ts'].includes(source) ? pageScript : sourceText, file)
+    ? compileReader(commonJSSources.has(source) ? pageScript : sourceText, file)
     : pageScript.replace(/^\/\/ @ts-nocheck\n/, '');
   if (!process.argv.includes('--check')) {
     fs.writeFileSync(js, output);

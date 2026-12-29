@@ -297,3 +297,51 @@ test('banner template and styles preserve close semantics and a reachable fixed 
     assert.match(style, /\.unread-banner-close\s*\{[^}]*min-height:\s*44px/s);
   }
 });
+
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: 首页自动复查未读不叠加，切账号与隐藏后重新核对`, async () => {
+    const rt = load(extension);
+    const page = rt.createPage();
+    page.loadFeaturedGroups = () => {};
+    page.onShow();
+    page.onShow();
+    assert.equal(rt.requests.length, 1);
+    rt.storage.token = 'account-b';
+    page.onShow();
+    assert.equal(rt.requests.length, 2);
+    page.onHide();
+    page.onShow();
+    assert.equal(rt.requests.length, 3);
+    rt.requests[2].resolve({ unread_count: 1 });
+    rt.requests[1].resolve({ unread_count: 9 });
+    await settle();
+    assert.equal(page.data.unreadCount, 1);
+    page.onUnload();
+    assert.equal(rt.timers.size, 0);
+  });
+
+  test(`${extension}: 首页离开后精选列表回包不启动图片和详情预取`, () => {
+    const rt = load(extension);
+    const page = rt.createPage();
+    let prefetches = 0;
+    page.prefetchFeaturedGroups = () => { prefetches++; };
+    page.onShow();
+    page.onHide();
+    rt.requests[0].resolve({ groups: [{ case1: { id: 1 } }] });
+    assert.equal(prefetches, 0);
+    page.onShow();
+    assert.equal(rt.requests.filter(r => r.args[0].endsWith('/templates/featured')).length, 1);
+    page.onUnload();
+  });
+}
+
+test('离开首页后不因客服按钮的延迟动画跳到客服页', () => {
+  const runtime = load('js');
+  const page = runtime.createPage();
+  page.onMascotTap();
+  assert.equal(runtime.timers.size, 1);
+  page.onHide();
+  for (const timer of runtime.timers.values()) timer.callback();
+  assert.equal(runtime.navigations.length, 0);
+  assert.equal(page.data.mascotBouncing, false);
+});

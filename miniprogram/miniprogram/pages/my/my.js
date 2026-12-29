@@ -164,13 +164,14 @@ Page({
      * 生命周期函数--监听页面加载
      */
     onLoad() {
-        this.syncWindowBackground();
         this.initDeviceId();
-        this.loadUserData(true);
     },
     /**
      * 生命周期函数--监听页面显示
      */
+    onPageScroll(event) {
+        this.__tabScrollTop = event.scrollTop;
+    },
     syncTabBar() {
         const tabBar = typeof this.getTabBar === 'function' ? this.getTabBar() : null;
         if (tabBar && typeof tabBar.setCurrent === 'function') {
@@ -187,23 +188,26 @@ Page({
             backgroundColorBottom: PAGE_BACKGROUND_BOTTOM,
         });
     },
-    onHide() {
+    cancelVisibleQueries() {
         this.__stonesRequestId = Number(this.__stonesRequestId || 0) + 1;
+        this.__workbenchAccessRequestId = Number(this.__workbenchAccessRequestId || 0) + 1;
+        this.__shareVisitAccessRequestId = Number(this.__shareVisitAccessRequestId || 0) + 1;
+        this.__accessNeedsRefresh = true;
         this.hideShareMaterials();
     },
+    onHide() { this.cancelVisibleQueries(); },
     onUnload() {
-        this.__stonesRequestId = Number(this.__stonesRequestId || 0) + 1;
+        this.cancelVisibleQueries();
+        this.__taskCountRequestId = Number(this.__taskCountRequestId || 0) + 1;
+        this.__certificationRequestId = Number(this.__certificationRequestId || 0) + 1;
         this.__userProfileRequestId = Number(this.__userProfileRequestId || 0) + 1;
-        this.hideShareMaterials();
     },
     onShow() {
         this.syncWindowBackground();
         this.syncTabBar();
         this.loadUserData();
-        if (this.isLoggedIn()) {
+        if (this.isLoggedIn())
             void this.loadStones();
-            this.loadCertificationStatus();
-        }
     },
     /**
      * 初始化设备ID
@@ -390,13 +394,17 @@ Page({
                     certIdentityType,
                     hasContentWorkbenchAccess: accountChanged ? false : this.data.hasContentWorkbenchAccess,
                 }),
-                ...(accountChanged ? { stones: null, stonesDisplay: '未载入' } : {}),
+                ...(accountChanged ? { stones: null, stonesDisplay: '未载入', taskCount: 0 } : {}),
                 vipLevelShortDisplay: vipDisplays.vipLevelShortDisplay,
                 vipLevelText: vipDisplays.vipLevelText,
                 vipLevelIsFallback: vipDisplays.vipLevelIsFallback,
             });
-            void this.loadWorkbenchAccess();
-            void this.loadShareVisitAccess();
+            const recheck = accountChanged || this.__accessNeedsRefresh;
+            this.__accessNeedsRefresh = false;
+            if (recheck || !this.data.workbenchAccessLoading)
+                void this.loadWorkbenchAccess();
+            if (recheck || !this.data.shareVisitAccessLoading)
+                void this.loadShareVisitAccess();
             const lastProfileRefreshTime = Number(this.data.lastProfileRefreshTime || 0);
             const refreshInterval = Number(this.data.lastProfileRefreshInterval || 60000);
             const shouldRefreshRemote = forceRemote || !userInfo || this.data.lastProfileRefreshToken !== token || Date.now() - lastProfileRefreshTime > refreshInterval;
@@ -407,8 +415,8 @@ Page({
                 });
                 this.loadTaskHistory();
                 this.loadUserProfile();
-                this.loadCertificationStatus(true);
             }
+            this.loadCertificationStatus(shouldRefreshRemote);
         }
         else {
             this.__stonesRequestId = Number(this.__stonesRequestId || 0) + 1;
@@ -795,9 +803,10 @@ Page({
      */
     async loadTaskHistory() {
         const token = this.data.token;
-        if (!token) {
+        if (!token || token !== wx.getStorageSync('token'))
             return;
-        }
+        const requestId = Number(this.__taskCountRequestId || 0) + 1;
+        this.__taskCountRequestId = requestId;
         try {
             // 使用简化的token认证（只需要token header）
             const res = await new Promise((resolve, reject) => {
@@ -827,6 +836,8 @@ Page({
                     },
                 });
             });
+            if (requestId !== this.__taskCountRequestId || token !== this.data.token || token !== wx.getStorageSync('token'))
+                return;
             this.setData({
                 taskCount: res.total || 0,
             });

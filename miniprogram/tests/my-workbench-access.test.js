@@ -387,3 +387,34 @@ for (const status of ['unauthorized', 'not_started', 'expired', 'organization_di
     assert.equal(harness.page.data.workbenchAuthorization.status, status);
   });
 }
+
+test('首次显示与同一前台期间合并授权查询，离开后旧授权不能触发工作台及素材请求', async () => {
+  const authorization = [], shares = [];
+  let contexts = 0;
+  const { page, switchStoredAccount } = loadPage({
+    authorization: () => { const d = deferred(); authorization.push(d); return d.promise; },
+    context: async () => { contexts++; return { can_manage: true, owners: ['owner'] }; },
+    shareContext: () => { const d = deferred(); shares.push(d); return d.promise; },
+  });
+  for (const key of ['hideShareMaterials', 'loadStones', 'loadTaskHistory', 'loadUserProfile', 'loadCertificationStatus']) page[key] = () => {};
+  page.onLoad();
+  page.onShow();
+  page.onShow();
+  assert.deepEqual([authorization.length, shares.length], [1, 1]);
+  page.onHide();
+  authorization[0].resolve({ allowed: true });
+  shares[0].resolve({ can_view: true, owners: ['owner'] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(contexts, 0);
+  assert.equal(page.data.hasShareVisitAccess, false);
+  page.onShow();
+  switchStoredAccount('account-b');
+  page.onShow();
+  assert.deepEqual([authorization.length, shares.length], [3, 3]);
+  authorization[1].resolve({ allowed: true });
+  authorization[2].resolve({ allowed: false });
+  shares[2].resolve({ can_view: false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(contexts, 0);
+  assert.equal(page.data.showWorkbenchSection, false);
+});
