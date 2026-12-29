@@ -177,6 +177,58 @@ async function getRun(taskNo) {
     && Array.isArray(data.attachments) && Array.isArray(data.steps) && Array.isArray(data.artifacts));
 }
 
+const PAGE_BOOK_STATUSES = new Set(['outline', 'running', 'paused', 'failed', 'ready', 'merging', 'completed']);
+const PAGE_STATUSES = new Set(['pending', 'running', 'passed', 'failed']);
+const PAGE_KINDS = new Set(['cover', 'intro', 'plan', 'room', 'materials', 'comparison']);
+
+function validPageBook(data, taskNo) {
+  if (data.task_no !== taskNo || typeof data.title !== 'string' || !data.title.trim() || data.title.length > 256
+    || !Number.isSafeInteger(data.revision) || data.revision < 1 || !PAGE_BOOK_STATUSES.has(data.status)
+    || !Number.isSafeInteger(data.current) || data.current < 0 || !Number.isSafeInteger(data.done) || data.done < 0
+    || !Number.isSafeInteger(data.total) || data.total < 1 || data.total > 256 || data.current > data.total || data.done > data.total
+    || !Array.isArray(data.pages) || data.pages.length !== data.total
+    || data.archived !== undefined && typeof data.archived !== 'boolean'
+    || data.previous_revision !== undefined && (data.status !== 'failed' || !Number.isSafeInteger(data.previous_revision)
+      || data.previous_revision < 1 || data.previous_revision >= data.revision)
+    || data.review_note !== undefined && (typeof data.review_note !== 'string' || data.review_note.length > 500)) return false;
+  let passed = 0;
+  for (let i = 0; i < data.pages.length; i++) {
+    const page = data.pages[i];
+    if (!plainObject(page) || page.number !== i + 1 || !PAGE_KINDS.has(page.kind) || typeof page.title !== 'string'
+      || !page.title.trim() || page.title.length > 256 || !PAGE_STATUSES.has(page.status) || typeof page.locked !== 'boolean'
+      || !Number.isSafeInteger(page.attempts) || page.attempts < 0 || page.attempts > 100
+      || !Number.isSafeInteger(page.version) || page.version < 0 || page.version > 10000
+      || !Array.isArray(page.checks) || page.checks.length > 32 || page.checks.some(check => typeof check !== 'string' || check.length > 100)
+      || !Array.isArray(page.sections) || page.sections.length > 64) return false;
+    if (page.target_id !== undefined && (typeof page.target_id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(page.target_id))) return false;
+    if (page.error !== undefined && (typeof page.error !== 'string' || page.error.length > 500)) return false;
+    if (page.sections.some(section => !plainObject(section) || !Number.isSafeInteger(section.index) || section.index < 0
+      || typeof section.title !== 'string' || section.title.length > 256 || typeof section.content !== 'string' || utf8Size(section.content) > 32768)) return false;
+    if (page.status === 'passed') passed++;
+  }
+  return data.done === passed && (data.error === undefined || typeof data.error === 'string' && data.error.length <= 500);
+}
+
+async function getPageBook(taskNo) {
+  validID(taskNo, RUN);
+  return request(PREFIX + '/runs/' + taskNo + '/page-book', 'GET', {}, {}, data => validPageBook(data, taskNo));
+}
+
+async function updatePageBook(taskNo, input) {
+  validID(taskNo, RUN);
+  const reject = () => { throw failure('请刷新方案册后重试', { statusCode: 400, outcome: 'rejected' }); };
+  if (!plainObject(input) || !Number.isSafeInteger(input.revision) || input.revision < 1) reject();
+  const action = input.action;
+  if (!['start', 'pause', 'resume', 'retry', 'edit', 'lock', 'unlock', 'finish'].includes(action)) reject();
+  const needsPage = ['retry', 'edit', 'lock', 'unlock'].includes(action);
+  const keys = action === 'edit' ? ['action', 'revision', 'page', 'section', 'text'] : needsPage ? ['action', 'revision', 'page'] : ['action', 'revision'];
+  if (Object.keys(input).length !== keys.length || Object.keys(input).some(key => !keys.includes(key))) reject();
+  if (needsPage && (!Number.isSafeInteger(input.page) || input.page < 1 || input.page > 256)) reject();
+  if (action === 'edit' && (!Number.isSafeInteger(input.section) || input.section < 0 || typeof input.text !== 'string'
+    || !input.text.trim() || utf8Size(input.text) > 32768 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.text))) reject();
+  return request(PREFIX + '/runs/' + taskNo + '/page-book', 'POST', { ...input }, {}, data => validPageBook(data, taskNo));
+}
+
 async function listConversations(query) {
   return request(PREFIX + '/conversations', 'GET', {}, pageQuery(query, 50), data => validPage(data, 'items'));
 }
@@ -570,4 +622,4 @@ function uploadAttachment(input) {
   return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
 }
 
-module.exports = { listMaterialVersions, getMaterialVersion, saveMaterialVersion, getMaterialVersionPDF, previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+module.exports = { getPageBook, updatePageBook, listMaterialVersions, getMaterialVersion, saveMaterialVersion, getMaterialVersionPDF, previewMaterials, checkMaterials, listModels, getRun, listConversations, getConversation, createRun, confirmImages, cancelRun, getNotificationSettings, subscribeRun, bindProject, getProjectContext, listProjectPreferences, saveProjectPreference, deleteProjectPreference, getAttachment, pdfReference, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };

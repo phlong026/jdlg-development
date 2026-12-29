@@ -76,7 +76,9 @@ type AIDrawTask struct {
 // it never means that an upstream job definitely failed.
 type AIDrawSettlement struct {
 	TaskNo string
-	Status string // success/failed/uncertain
+	Status string // success/failed/uncertain, empty for a receipt
+	// ReceiptOnly records provider job IDs while polling, without settlement.
+	ReceiptOnly bool
 	// A local failure prepared before dispatch is stale once another worker
 	// wins the dispatch CAS. It can only settle a still-unsent task.
 	PreDispatchFailure bool

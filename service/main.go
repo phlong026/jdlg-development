@@ -191,6 +191,7 @@ func main() {
 
 	// 10.5. 初始化模板表
 	templateModel := model.NewTemplateModel(db)
+	templateModel.SquareSnapshots = rdb
 	defer func() {
 		if err := templateModel.CloseSquareStatements(); err != nil {
 			log.Printf("[template] operation=close_statements error_type=%T", err)

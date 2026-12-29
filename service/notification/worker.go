@@ -154,7 +154,19 @@ func (w *DeliveryWorker) RunOnce(ctx context.Context) (bool, error) {
 	if !eligible {
 		return true, w.store.CancelDelivery(ctx, job.Delivery.ID, job.Delivery.LeaseToken, "ineligible", now)
 	}
+	token, err := w.store.BeginDelivery(ctx, job.Delivery.ID, job.Delivery.LeaseToken, w.now())
+	if err != nil {
+		return true, err
+	}
+	if token == "" {
+		return true, ErrConflict
+	}
+	job.Delivery.LeaseToken = token
 	result := w.cfg.Send(ctx, *job)
+	// Cancellation cannot undo a provider having already accepted the message.
+	// Give only the local result write its own bounded deadline.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	switch result.Status {
 	case DeliveryCancelled:
 		reason := result.Reason
@@ -163,7 +175,7 @@ func (w *DeliveryWorker) RunOnce(ctx context.Context) (bool, error) {
 		}
 		return true, w.store.CancelDelivery(ctx, job.Delivery.ID, job.Delivery.LeaseToken, reason, now)
 	case DeliveryAccepted, DeliveryUnknown:
-		return true, w.store.CompleteDelivery(ctx, job.Delivery.ID, job.Delivery.LeaseToken, result.Status, result.ProviderMessageID)
+		return true, w.store.CompleteDelivery(ctx, job.Delivery.ID, job.Delivery.LeaseToken, result.Status, result.ProviderMessageID, result.Reason)
 	case DeliveryFailed:
 		next := time.Time{}
 		if result.Retryable && job.Delivery.AttemptCount < w.cfg.MaxAttempts {
@@ -175,7 +187,7 @@ func (w *DeliveryWorker) RunOnce(ctx context.Context) (bool, error) {
 		}
 		return true, w.store.FailDelivery(ctx, job.Delivery.ID, job.Delivery.LeaseToken, reason, next)
 	default:
-		return true, w.store.CompleteDelivery(ctx, job.Delivery.ID, job.Delivery.LeaseToken, DeliveryUnknown, result.ProviderMessageID)
+		return true, w.store.CompleteDelivery(ctx, job.Delivery.ID, job.Delivery.LeaseToken, DeliveryUnknown, result.ProviderMessageID, result.Reason)
 	}
 }
 

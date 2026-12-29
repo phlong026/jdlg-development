@@ -21,7 +21,9 @@ func (c *aiPricingCacheConnector) Driver() driver.Driver                        
 func (c *aiPricingCacheConnector) Open(string) (driver.Conn, error)             { return c, nil }
 func (c *aiPricingCacheConnector) Prepare(string) (driver.Stmt, error)          { return nil, driver.ErrSkip }
 func (c *aiPricingCacheConnector) Close() error                                 { return nil }
-func (c *aiPricingCacheConnector) Begin() (driver.Tx, error)                    { return nil, driver.ErrSkip }
+func (c *aiPricingCacheConnector) Begin() (driver.Tx, error)                    { return c, nil }
+func (c *aiPricingCacheConnector) Commit() error                                { return nil }
+func (c *aiPricingCacheConnector) Rollback() error                              { return nil }
 func (c *aiPricingCacheConnector) QueryContext(_ context.Context, _ string, args []driver.NamedValue) (driver.Rows, error) {
 	c.queries++
 	scene := ""

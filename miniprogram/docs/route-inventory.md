@@ -1,9 +1,12 @@
 # 小程序真实路由与接入盘点
 
+2026-12-29　共 87 条路由，公开 24 条，排除 63 条。逐页方案册 `pages/agentdetail/page-book` 属于用户的私有会话，沿用账号访问规则。客户端明确禁止采集，服务端拒绝创建跟踪入口。自动化核对覆盖所有助手分包页，尚未验证真机。
+
 2026-11-26（A07）：在已审查的 83 条路由上新增 `pages/agentdetail/agentdetail` 与 `pages/agenthistory/agenthistory` 两个独立分包页面，当前共 85 条：24 条公开源、61 条排除源。两页需要有效账号，不要求补齐头像昵称，均明确归为 `excluded-private-conversation`；前后端不采集私有需求、附件、执行状态或生成成果。页面分享菜单关闭，选中任务与会话编号仅用于本人授权查询。以下早期基线描述保留其原有审计时间，设备验收状态不会因代码注册而自动变更。
 
 | 新增路由 | 登录与资料策略 | Tracking 策略 | 设备证据 |
 | --- | --- | --- | --- |
+| pages/agentdetail/page-book | ACCOUNT_ONLY_ROUTES + shared login-guard | excluded-private-conversation | 待微信开发者工具及真机验证 |
 | pages/agentdetail/agentdetail | ACCOUNT_ONLY_ROUTES + shared login-guard | excluded-private-conversation | 待微信开发者工具及真机验证 |
 | pages/agenthistory/agenthistory | ACCOUNT_ONLY_ROUTES + shared login-guard | excluded-private-conversation | 待微信开发者工具及真机验证 |
 

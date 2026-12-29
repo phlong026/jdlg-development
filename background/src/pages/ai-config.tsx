@@ -1,7 +1,7 @@
 import { reportPageLoadError, reportPageLoadRecovered } from '../utils/pageLoadError';
 import React, { useMemo, useState, useEffect } from 'react';
 import { FiSave, FiPlus, FiEdit, FiTrash2, FiSettings, FiX, FiClipboard, FiSearch } from 'react-icons/fi';
-import { getAIPricingList, saveAIPricing, getAIAPIConfigList, saveAIAPIConfig, type AIPricing, type AIAPIConfig } from '../api/ai';
+import { getAIPricingList, saveAIPricing, getAIAPIConfigList, saveAIAPIConfig, type AIPricing, type AIPricingWrite, type AIAPIConfig } from '../api/ai';
 import { testAIAPIConfig, type AIAPIConfigTestResult } from '../api/ai';
 import ManagementSearchPanel from '../component/managementSearchPanel';
 import JSONTreeEditor from '../component/json-tree-editor';
@@ -136,7 +136,7 @@ const AIConfig: React.FC = () => {
         }
     };
 
-    const handleSavePricing = async (pricing: AIPricing) => {
+    const handleSavePricing = async (pricing: AIPricingWrite) => {
         setLoading(true);
         try {
             await saveAIPricing(pricing);
@@ -442,28 +442,40 @@ const AIConfig: React.FC = () => {
 // 计费配置弹窗组件
 interface PricingModalProps {
     pricing: AIPricing | null;
-    onSave: (pricing: AIPricing) => void;
+    onSave: (pricing: AIPricingWrite) => void;
     onClose: () => void;
     loading: boolean;
 }
 
 const PricingModal: React.FC<PricingModalProps> = ({ pricing, onSave, onClose, loading }) => {
     const [scene, setScene] = useState(pricing?.scene || '');
-    const [stones, setStones] = useState(pricing?.stones || 0);
-    const [extraConfig, setExtraConfig] = useState(
-        pricing?.extra_config
+    const [stonesInput, setStonesInput] = useState(String(pricing?.stones ?? 0));
+    const originalConfig = pricing?.extra_config
             ? (typeof pricing.extra_config === 'string'
                 ? pricing.extra_config
                 : JSON.stringify(pricing.extra_config, null, 2))
-            : ''
-    );
+            : '';
+    const [extraConfig, setExtraConfig] = useState(originalConfig);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        let parsedExtraConfig: any = null;
-        if (extraConfig.trim()) {
+        if (pricing && !pricing.revision) {
+            alert('定价版本缺失，请刷新页面后重新确认');
+            return;
+        }
+        const stones = Number(stonesInput);
+        if (!stonesInput.trim() || !Number.isSafeInteger(stones) || stones < 0) {
+            alert('灵石数量必须为大于或等于 0 的有效整数');
+            return;
+        }
+        const changed = extraConfig.trim() && extraConfig !== originalConfig;
+        if (changed) {
             try {
-                parsedExtraConfig = JSON.parse(extraConfig);
+                const parsedExtraConfig = JSON.parse(extraConfig);
+                if (!parsedExtraConfig || typeof parsedExtraConfig !== 'object' || Array.isArray(parsedExtraConfig)) {
+                    alert('额外配置必须是 JSON 对象');
+                    return;
+                }
             } catch {
                 alert('额外配置必须是有效的JSON格式');
                 return;
@@ -472,7 +484,9 @@ const PricingModal: React.FC<PricingModalProps> = ({ pricing, onSave, onClose, l
         onSave({
             scene,
             stones,
-            extra_config: parsedExtraConfig,
+            expected_revision: pricing ? pricing.revision : '0',
+            create: !pricing,
+            ...(changed ? { extra_config_json: extraConfig } : {}),
         });
     };
 
@@ -495,22 +509,22 @@ const PricingModal: React.FC<PricingModalProps> = ({ pricing, onSave, onClose, l
                                 onChange={(e) => setScene(e.target.value)}
                                 placeholder="如: ai_draw_single"
                                 required
-                                disabled={loading}
+                                disabled={loading || !!pricing}
                             />
                         </div>
                         <div className="form-group">
                             <label>灵石数量 *</label>
                             <input
                                 type="number"
-                                value={stones}
-                                onChange={(e) => setStones(parseInt(e.target.value) || 0)}
+                                value={stonesInput}
+                                onChange={(e) => setStonesInput(e.target.value)}
                                 min="0"
                                 required
                                 disabled={loading}
                             />
                         </div>
                         <div className="form-group">
-                            <label>额外配置 (JSON格式，可选)</label>
+                            <label>额外配置（留空保留原配置，输入 <code>{'{}'}</code> 清空）</label>
                             <textarea
                                 value={extraConfig}
                                 onChange={(e) => setExtraConfig(e.target.value)}

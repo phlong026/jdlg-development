@@ -183,46 +183,59 @@ func (p *RequestPool) executeAgentDrawSlot(task *AITaskContext, request *agentDr
 	if request.native {
 		remaining = int(task.agentTask.RequestedCount)
 	}
-	images, err := p.agentResponseImages(task.ctx, body, remaining)
-	if err != nil {
-		return err
+	images, responseErr := p.agentResponseImages(task.ctx, body, remaining)
+	if responseErr != nil && (!request.native || len(images) == 0) {
+		return responseErr
 	}
-	manifest := result.AgentManifest
-	for _, data := range images {
-		if err := validateNanoBanana4K(task, data); err != nil {
-			return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+	// One accepted native request covers all its outputs. A gap is not
+	// evidence of rejection. Keep valid private objects at their own index.
+	partial := responseErr != nil || len(images) != remaining
+	for i, data := range images {
+		if len(data) == 0 {
+			partial = true
+			continue
 		}
-		if len(colorPlanLineArt) != 0 {
-			// Bound the provider layer before decoding it for composition.
-			// A paid request may have succeeded even if local composition fails.
-			if _, _, err := validateAgentDrawImage(data); err != nil {
-				return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+		if saveErr := p.storeAgentDrawOutput(task, result.AgentManifest, slot+i, data, colorPlanLineArt); saveErr != nil {
+			if !request.native {
+				return saveErr
 			}
-			var composed []byte
-			if task.Payload["agent_target_kind"] == "color_plan" {
-				composed, _, err = LockPlanGeometry(data, colorPlanLineArt)
-			} else {
-				composed, err = ComposeColorPlan(data, colorPlanLineArt, 11)
-			}
-			if err != nil {
-				return &agentDrawError{code: "provider_result_invalid", uncertain: true}
-			}
-			data = composed
+			partial = true
 		}
-		index := slot
-		if request.native {
-			index = len(manifest.Images)
-		}
-		stored, storeErr := p.agentStoreImage(task.ctx, task, index, data)
-		if stored.Raw.ObjectKey != "" {
-			manifest.Images = append(manifest.Images, stored)
-		}
-		if storeErr != nil {
-			return storeErr
-		}
+	}
+	if partial {
+		return &agentDrawError{code: "provider_result_invalid", uncertain: true}
 	}
 	delivered = true
 	return nil
+}
+
+func (p *RequestPool) storeAgentDrawOutput(task *AITaskContext, manifest *AgentImageManifest, index int, data, colorPlanLineArt []byte) error {
+	if err := validateNanoBanana4K(task, data); err != nil {
+		return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+	}
+	if len(colorPlanLineArt) != 0 {
+		// Bound the provider layer before decoding it for composition.
+		// A paid request may have succeeded even if local composition fails.
+		if _, _, err := validateAgentDrawImage(data); err != nil {
+			return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+		}
+		var composed []byte
+		var err error
+		if task.Payload["agent_target_kind"] == "color_plan" {
+			composed, _, err = LockPlanGeometry(data, colorPlanLineArt)
+		} else {
+			composed, err = ComposeColorPlan(data, colorPlanLineArt, 11)
+		}
+		if err != nil {
+			return &agentDrawError{code: "provider_result_invalid", uncertain: true}
+		}
+		data = composed
+	}
+	stored, storeErr := p.agentStoreImage(task.ctx, task, index, data)
+	if stored.Raw.ObjectKey != "" {
+		manifest.Images = append(manifest.Images, stored)
+	}
+	return storeErr
 }
 
 // agentReferenceCount is how many private images a stored Agent request
@@ -571,19 +584,32 @@ func injectAgentImages(body map[string]interface{}, cfg *AIAPIConfigData, images
 }
 
 func (p *RequestPool) agentPollResult(task *AITaskContext, original *HTTPRequest, body []byte, result *AITaskResult) ([]byte, error) {
-	var data map[string]interface{}
-	if json.Unmarshal(body, &data) != nil {
+	runningHub := isRunningHubAsyncConfig(task.APIConfig)
+	data, err := parseImageJobReply(body, "", runningHub)
+	if err != nil {
 		return nil, &agentDrawError{code: "provider_response_invalid", uncertain: true}
 	}
-	runningHub := isRunningHubAsyncConfig(task.APIConfig)
 	id, status := extractToAPIsTaskID(data), extractToAPIsStatus(data)
 	if runningHub {
 		id, status = extractRunningHubTaskID(data), extractRunningHubStatus(data)
 	}
-	if !agentDrawExternalID(id) {
+	if !model.ValidAgentDrawExternalID(id) {
 		return nil, &agentDrawError{code: "provider_response_invalid", uncertain: true}
 	}
+	consistent := validateImageJobOutputs(data, runningHub)
+	if !consistent {
+		status = "uncertain"
+	}
+	result.agentReceiptIDs = append(result.agentReceiptIDs, id)
 	result.ExternalTaskID = id
+	result.ExternalStatus = status
+	// The creation response is the first durable identity for an asynchronous
+	// provider job. Persist it before waiting or issuing a poll: after this call
+	// a local interruption can resume by the same provider receipt, never by
+	// sending another paid generation request.
+	if task.agentReceipt == nil || task.agentReceipt(task.ctx, result.agentReceiptIDs, status) != nil || !consistent {
+		return nil, &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
+	}
 	deadline := time.Now().Add(toapisMaxWait)
 	if runningHub {
 		deadline = time.Now().Add(p.runningHubMaxWait())
@@ -622,7 +648,11 @@ func (p *RequestPool) agentPollResult(task *AITaskContext, original *HTTPRequest
 			poll.URL, poll.Method, poll.Body = runningHubQueryEndpoint, http.MethodPost, map[string]interface{}{"taskId": id}
 		}
 		httpStatus, next, err := p.agentDo(task.ctx, poll, 4<<20)
-		if err != nil || httpStatus < 200 || httpStatus >= 300 || json.Unmarshal(next, &data) != nil {
+		if err != nil || httpStatus < 200 || httpStatus >= 300 {
+			return nil, &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
+		}
+		data, err = parseImagePollReply(next, id, runningHub)
+		if err != nil {
 			return nil, &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
 		}
 		status = extractToAPIsStatus(data)
@@ -630,18 +660,6 @@ func (p *RequestPool) agentPollResult(task *AITaskContext, original *HTTPRequest
 			status = extractRunningHubStatus(data)
 		}
 	}
-}
-
-func agentDrawExternalID(value string) bool {
-	if len(value) == 0 || len(value) > 128 {
-		return false
-	}
-	for _, r := range value {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
-			return false
-		}
-	}
-	return true
 }
 
 func (p *RequestPool) agentResponseImages(ctx context.Context, body []byte, limit int) ([][]byte, error) {
@@ -658,18 +676,21 @@ func (p *RequestPool) agentResponseImages(ctx context.Context, body []byte, limi
 		return [][]byte{body}, nil
 	}
 	var data map[string]interface{}
-	if json.Unmarshal(body, &data) != nil {
+	if json.Unmarshal(body, &data) != nil || !syncImageOutputOK(data) {
 		return bad()
 	}
-	var encoded, urls []string
+	type imageSource struct{ encoded, url string }
+	var sources []imageSource
 	if items, ok := data["data"].([]interface{}); ok {
 		for _, item := range items {
 			obj, _ := item.(map[string]interface{})
-			if b64, _ := obj["b64_json"].(string); b64 != "" {
-				encoded = append(encoded, b64)
-			} else if rawURL, _ := obj["url"].(string); rawURL != "" {
-				urls = append(urls, rawURL)
+			if !syncImageOutputOK(obj) {
+				sources = append(sources, imageSource{})
+				continue
 			}
+			b64, _ := obj["b64_json"].(string)
+			rawURL, _ := obj["url"].(string)
+			sources = append(sources, imageSource{encoded: b64, url: rawURL})
 		}
 	}
 	if candidates, ok := data["candidates"].([]interface{}); ok {
@@ -687,12 +708,12 @@ func (p *RequestPool) agentResponseImages(ctx context.Context, body []byte, limi
 					inline, _ = p["inline_data"].(map[string]interface{})
 				}
 				if value, _ := inline["data"].(string); value != "" {
-					encoded = append(encoded, value)
+					sources = append(sources, imageSource{encoded: value})
 				}
 			}
 		}
 	}
-	if len(encoded)+len(urls) == 0 {
+	if len(sources) == 0 {
 		choices, _ := data["choices"].([]interface{})
 		if len(choices) > 0 {
 			first, _ := choices[0].(map[string]interface{})
@@ -704,14 +725,14 @@ func (p *RequestPool) agentResponseImages(ctx context.Context, body []byte, limi
 					if end := strings.Index(value, ")"); end >= 0 {
 						value = value[:end]
 						if strings.HasPrefix(value, "https://") {
-							urls = append(urls, value)
+							sources = append(sources, imageSource{url: value})
 						} else {
 							if strings.HasPrefix(value, "data:image/") {
 								if comma := strings.IndexByte(value, ','); comma >= 0 {
 									value = value[comma+1:]
 								}
 							}
-							encoded = append(encoded, value)
+							sources = append(sources, imageSource{encoded: value})
 						}
 					}
 					break
@@ -719,26 +740,33 @@ func (p *RequestPool) agentResponseImages(ctx context.Context, body []byte, limi
 			}
 		}
 	}
-	if len(encoded)+len(urls) == 0 || len(encoded)+len(urls) > limit {
+	if len(sources) == 0 || len(sources) > limit {
 		return bad()
 	}
-	images := make([][]byte, 0, len(encoded)+len(urls))
-	for _, value := range encoded {
-		if len(value) > base64.StdEncoding.EncodedLen(AgentDrawMaxImageBytes) {
-			return bad()
+	images := make([][]byte, len(sources))
+	var partial error
+	for i, source := range sources {
+		var data []byte
+		var err error
+		switch {
+		case source.encoded != "":
+			if len(source.encoded) <= base64.StdEncoding.EncodedLen(AgentDrawMaxImageBytes) {
+				data, err = base64.StdEncoding.Strict().DecodeString(source.encoded)
+			}
+		case source.url != "":
+			data, err = p.agentFetchImage(ctx, source.url)
 		}
-		imageData, err := base64.StdEncoding.Strict().DecodeString(value)
-		if err != nil || len(imageData) > AgentDrawMaxImageBytes {
-			return bad()
+		if err != nil || len(data) == 0 || len(data) > AgentDrawMaxImageBytes {
+			if limit == 1 {
+				if err != nil && source.encoded == "" {
+					return nil, err
+				}
+				return bad()
+			}
+			_, partial = bad()
+			continue
 		}
-		images = append(images, imageData)
+		images[i] = data
 	}
-	for _, value := range urls {
-		imageData, err := p.agentFetchImage(ctx, value)
-		if err != nil {
-			return nil, err
-		}
-		images = append(images, imageData)
-	}
-	return images, nil
+	return images, partial
 }

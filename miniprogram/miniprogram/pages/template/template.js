@@ -178,6 +178,10 @@ function requestListApi(path, data) {
             data,
             success: (res) => {
                 const response = (res.data || {});
+                if (res.statusCode === 409 && response.code === 409 && data?.square_exact && data.snapshot_id) {
+                    resolve({ expired: true });
+                    return;
+                }
                 if (res.statusCode !== 200 || !res.data || response.code !== 0) {
                     resolve(null);
                     return;
@@ -403,28 +407,38 @@ function matchesTemplateSelection(item, mainTab, subTab, thirdTab) {
     }
     return true;
 }
-async function requestTemplateListByMainTab(mainTab, subTab, thirdTab, keyword, page, pageSize) {
-    if (keyword) {
-        const result = await requestListApi('/api/v1/miniprogram/templates/search', {
-            keyword,
-            page: 1,
-            page_size: TEMPLATE_FETCH_BATCH_SIZE,
+async function requestTemplateListByMainTab(mainTab, subTab, thirdTab, keyword, page, pageSize, exact, snapshot, current) {
+    const path = keyword ? '/api/v1/miniprogram/templates/search' : '/api/v1/miniprogram/templates';
+    const matches = (item) => matchesTemplateSelection(item, mainTab, subTab, thirdTab);
+    if (exact && !subTab?.memberValues) {
+        if (snapshot === '0')
+            return { list: [], hasMore: false, snapshot };
+        const result = await requestListApi(path, {
+            main_tab: mainTab.value, sub_tab: subTab?.value || '', third_tab: thirdTab?.value || '',
+            square_exact: 1, page, page_size: pageSize, ...(keyword ? { keyword } : {}), ...(snapshot ? { snapshot_id: snapshot } : {}),
         });
-        if (!result) {
+        if (result?.expired)
+            return { list: [], hasMore: false, expired: true };
+        if (!result?.list || !result.list.every(matches) || !Number.isSafeInteger(result.total) || result.total < 0 ||
+            typeof result.snapshot_id !== 'string' || !/^(0|[1-9][0-9]*)$/.test(result.snapshot_id) ||
+            (snapshot && snapshot !== result.snapshot_id) || (result.total > 0 && result.snapshot_id === '0'))
             return null;
-        }
-        const filteredList = (Array.isArray(result.list) ? result.list : []).filter((item) => matchesTemplateSelection(item, mainTab, subTab, thirdTab));
-        const list = paginateTemplateItems(filteredList, page, pageSize);
-        return {
-            list,
-            hasMore: filteredList.length > page * pageSize,
-        };
+        const hasMore = typeof result.has_more === 'boolean' ? result.has_more : result.total > page * pageSize;
+        return { list: result.list, hasMore, snapshot: result.snapshot_id, nextPage: page + 1 };
     }
     // 专题分组按各自的服务端页码交错展示，避免取整个场景库再截断到前 500 条。
-    if (subTab && (subTab.memberValues || isRenovationTab(subTab)) && !thirdTab?.value) {
+    if (subTab && ((exact && subTab.memberValues) ||
+        (!exact && !keyword && !thirdTab?.value && (subTab.memberValues || isRenovationTab(subTab))))) {
         const values = subTab.memberValues || [subTab.value];
         const size = Math.ceil(pageSize / values.length);
-        const pages = await Promise.all(values.map(async (value) => {
+        // 后端只接收真实的二级分类。每组有自己的排名，不能向服务端提交虚拟标签或混用快照。
+        const snapshots = snapshot ? snapshot.split(',') : [];
+        if (snapshot && snapshots.length !== values.length)
+            return { list: [], hasMore: false, expired: true };
+        const pages = await Promise.all(values.map(async (value, i) => {
+            if (exact) {
+                return requestTemplateListByMainTab(mainTab, { ...subTab, value, memberValues: undefined }, thirdTab, keyword, page, size, true, snapshots[i] || '', current);
+            }
             const result = await requestListApi('/api/v1/miniprogram/templates', {
                 main_tab: mainTab.value, sub_tab: value, page, page_size: size,
             });
@@ -437,6 +451,8 @@ async function requestTemplateListByMainTab(mainTab, subTab, thirdTab, keyword, 
                 hasMore: result.total === undefined ? rows.length === size : result.total > page * size,
             };
         }));
+        if (pages.some(group => group?.expired))
+            return { list: [], hasMore: false, expired: true };
         if (pages.some(group => !group))
             return null;
         const list = [];
@@ -446,29 +462,48 @@ async function requestTemplateListByMainTab(mainTab, subTab, thirdTab, keyword, 
                     list.push(group.list[i]);
             }
         }
-        return { list, hasMore: pages.some(group => group?.hasMore) };
-    }
-    // Search and category filters still need local matching for untagged records.
-    const serverPaged = !isInspirationMainTab(mainTab) && !subTab?.value && !thirdTab?.value;
-    const result = await requestListApi('/api/v1/miniprogram/templates', {
-        main_tab: mainTab.value,
-        page: serverPaged ? page : 1,
-        page_size: serverPaged ? pageSize : TEMPLATE_FETCH_BATCH_SIZE,
-    });
-    if (!result) {
-        return null;
-    }
-    const filteredList = (result.list || []).filter((item) => matchesTemplateSelection(item, mainTab, subTab, thirdTab));
-    if (serverPaged) {
         return {
-            list: filteredList,
-            hasMore: result.total === undefined ? (result.list || []).length === pageSize : result.total > page * pageSize,
+            list,
+            hasMore: pages.some(group => group?.hasMore),
+            snapshot: exact ? pages.map(group => group?.hasMore ? group.snapshot : '0').join(',') : '',
         };
     }
-    return {
-        list: paginateTemplateItems(filteredList, page, pageSize),
-        hasMore: filteredList.length > page * pageSize,
-    };
+    // Servers predating exact tag pagination still supply complete unfiltered
+    // pages. Continue until one extra match proves there is another local page.
+    if (!keyword && !isInspirationMainTab(mainTab) && !subTab?.value && !thirdTab?.value) {
+        const result = await requestListApi(path, { main_tab: mainTab.value, page, page_size: pageSize });
+        if (!result?.list)
+            return null;
+        return { list: result.list.filter(matches), hasMore: result.total === undefined ? result.list.length === pageSize : result.total > page * pageSize };
+    }
+    const filtered = [];
+    const seen = new Set();
+    for (let batch = 1; current(); batch++) {
+        const result = await requestListApi(path, {
+            ...(keyword ? { keyword } : { main_tab: mainTab.value }), page: batch, page_size: TEMPLATE_FETCH_BATCH_SIZE,
+        });
+        if (!result?.list || !current())
+            return null;
+        const before = seen.size;
+        for (const item of result.list) {
+            const id = String(item.id ?? '');
+            if (!id)
+                return null;
+            if (seen.has(id))
+                continue;
+            seen.add(id);
+            if (matches(item))
+                filtered.push(item);
+            if (filtered.length > page * pageSize)
+                return { list: paginateTemplateItems(filtered, page, pageSize), hasMore: true };
+        }
+        const more = result.total === undefined ? result.list.length === TEMPLATE_FETCH_BATCH_SIZE : result.total > batch * TEMPLATE_FETCH_BATCH_SIZE;
+        if (!more)
+            return { list: paginateTemplateItems(filtered, page, pageSize), hasMore: false };
+        if (seen.size === before)
+            return null;
+    }
+    return null;
 }
 async function requestInspirationListBySubTab(keyword, page, pageSize, subTab) {
     const result = await requestListApi('/api/v1/miniprogram/inspirations', {
@@ -541,6 +576,8 @@ function buildDetailCacheKey(targetType, id) {
     return `${targetType}-detail:${Number(id || 0)}`;
 }
 Page({
+    exactPaging: false,
+    templateSnapshot: '',
     templateFirstPageCache: {},
     requestSerial: 0,
     pendingHomeTopic: '',
@@ -802,6 +839,7 @@ Page({
             this.setData({ loading: false, hasMore: false, listRetryMode: 'config', resultSummaryText: '模板分类加载失败，请重试' });
             return;
         }
+        this.exactPaging = tabConfig?.square_exact === true;
         const mainTabs = normalizeMainTabs(tabConfig?.main_tabs);
         if (!mainTabs.length) {
             this.syncWaterfallCards([]);
@@ -995,12 +1033,17 @@ Page({
         const currentSubLabel = currentSubTab?.label || currentMainLabel;
         const currentThirdLabel = currentThirdTab && String(currentThirdTab.value || '').trim() ? currentThirdTab.label : '';
         const keyword = String(this.data.searchKeyword || '').trim();
-        let requestPage = reset ? 1 : this.data.page;
-        const currentCacheKey = buildTemplateCacheKey(currentMainTab?.value || '', currentSubTab?.value || '', currentThirdTab?.value || '', keyword);
+        const requestPage = reset ? 1 : this.data.page;
+        // The snapshot is bound to the original keyword, all tags and page size.
+        const currentCacheKey = this.exactPaging
+            ? JSON.stringify([currentMainTab.value, currentSubTab?.value, currentSubTab?.memberValues,
+                currentThirdTab?.value, keyword, this.data.pageSize])
+            : buildTemplateCacheKey(currentMainTab.value, currentSubTab?.value || '', currentThirdTab?.value || '', keyword);
         const requestSerial = ++this.requestSerial;
         if (reset) {
             const cachedEntry = this.templateFirstPageCache[currentCacheKey];
-            if (cachedEntry && Array.isArray(cachedEntry.cards) && cachedEntry.cards.length > 0) {
+            if (cachedEntry && (cachedEntry.expires > Date.now() || (!this.exactPaging && cachedEntry.expires === undefined)) && Array.isArray(cachedEntry.cards) && cachedEntry.cards.length > 0) {
+                this.templateSnapshot = cachedEntry.snapshot || '';
                 this.syncWaterfallCards(cachedEntry.cards);
                 this.warmLeadingCards(cachedEntry.cards, 2);
                 this.setData({
@@ -1025,12 +1068,45 @@ Page({
         });
         let mappedList = [];
         let nextHasMore = false;
+        let nextPage = requestPage + 1;
+        const loadPage = async () => {
+            let position = requestPage;
+            let snapshot = reset ? '' : this.templateSnapshot;
+            while (requestSerial === this.requestSerial) {
+                const result = await requestTemplateListByMainTab(currentMainTab, currentSubTab, currentThirdTab, keyword, position, this.data.pageSize, this.exactPaging, snapshot, () => requestSerial === this.requestSerial);
+                if (requestSerial !== this.requestSerial)
+                    return null;
+                if (result?.expired) {
+                    delete this.templateFirstPageCache[currentCacheKey];
+                    this.showTemplateListFailure(true, '列表已过期，请刷新');
+                    return result;
+                }
+                nextPage = result?.nextPage || position + 1;
+                // Withdrawn cards keep their former slots. Cross an entirely withdrawn
+                // page without switching to inspirations or losing the following page.
+                if (!result?.hasMore || result.list.length)
+                    return result;
+                if (!this.exactPaging && position >= requestPage + 2)
+                    return result;
+                snapshot = result.snapshot || '';
+                position = nextPage;
+            }
+            return null;
+        };
         if (isInspirationMainTab(currentMainTab)) {
-            const templateResult = await requestTemplateListByMainTab(currentMainTab, currentSubTab, currentThirdTab, keyword, requestPage, this.data.pageSize);
+            const templateResult = await loadPage();
             if (requestSerial !== this.requestSerial) {
                 return;
             }
-            if (templateResult && templateResult.list.length > 0) {
+            if (templateResult?.expired)
+                return;
+            if (this.exactPaging && !templateResult && !reset && this.templateSnapshot && this.templateSnapshot !== '0') {
+                this.showTemplateListFailure(false, '模板加载失败');
+                return;
+            }
+            this.templateSnapshot = templateResult?.snapshot || (this.exactPaging ? '0' : '');
+            if (templateResult && (templateResult.list.length > 0 ||
+                (!reset && this.exactPaging && this.templateSnapshot !== '0'))) {
                 mappedList = templateResult.list.map((item, index) => buildTemplateCard(item, currentMainLabel, currentSubLabel, index));
                 nextHasMore = templateResult.hasMore;
             }
@@ -1054,21 +1130,17 @@ Page({
             }
         }
         else {
-            // 过滤掉无标签模板后整页可能为空。有限地跳过空页，避免用户无内容可滚动。
-            const lastAttempt = requestPage + 2;
-            let result;
-            while (true) {
-                result = await requestTemplateListByMainTab(currentMainTab, currentSubTab, currentThirdTab, keyword, requestPage, this.data.pageSize);
-                if (requestSerial !== this.requestSerial)
-                    return;
-                if (!result || result.list.length || !result.hasMore || requestPage >= lastAttempt)
-                    break;
-                requestPage++;
+            const result = await loadPage();
+            if (requestSerial !== this.requestSerial) {
+                return;
             }
+            if (result?.expired)
+                return;
             if (!result) {
                 this.showTemplateListFailure(reset, '模板加载失败');
                 return;
             }
+            this.templateSnapshot = result.snapshot || '';
             mappedList = result.list.map((item, index) => buildTemplateCard(item, currentMainLabel, currentSubLabel, index));
             nextHasMore = result.hasMore;
         }
@@ -1077,15 +1149,17 @@ Page({
         this.warmLeadingCards(reset ? nextCards : mappedList, reset ? 2 : 1);
         if (reset) {
             this.templateFirstPageCache[currentCacheKey] = {
+                snapshot: this.templateSnapshot,
+                expires: Date.now() + 3 * 60 * 1000,
                 cards: nextCards,
                 hasMore: nextHasMore,
-                nextPage: requestPage + 1,
+                nextPage,
             };
         }
         this.setData({
             loading: false,
             contentReady: true,
-            page: requestPage + 1,
+            page: nextPage,
             hasMore: nextHasMore,
             resultSummaryText: buildSummaryText(currentMainLabel, currentThirdLabel || currentSubLabel, keyword),
             emptyTipText: keyword ? buildSearchEmptyTip(currentMainLabel, keyword) : buildEmptyTip(currentMainLabel, currentSubLabel),

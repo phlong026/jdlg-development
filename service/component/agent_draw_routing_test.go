@@ -108,6 +108,36 @@ func TestAgentDrawLaoZhangRouteFromBoundTask(t *testing.T) {
 	}
 }
 
+func TestAgentDrawProcessorWiresDurableExternalReceipt(t *testing.T) {
+	pool, initial, _ := agentDrawFixture(t)
+	initial.agentTask.RequestPayload = `{"prompt":"design"}`
+	repo := &agentDrawRepositoryFixture{task: initial.agentTask}
+	pool.running, pool.taskQueue = true, make(chan *aiTaskWrapper, 1)
+	processor := &AITaskProcessor{drawService: NewAIDrawService(repo), requestPool: pool, cfg: &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "test-key"}}}
+	if err := processor.submitTask(&repo.task.AITask); err != nil {
+		t.Fatal(err)
+	}
+	task := (<-pool.taskQueue).taskCtx
+	defer task.Cancel()
+	if task.agentReceipt == nil {
+		t.Fatal("trusted Agent task has no durable external receipt boundary")
+	}
+	if err := task.agentReceipt(context.Background(), []string{"provider-job-1"}, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.settlements) != 1 {
+		t.Fatalf("settlements=%d", len(repo.settlements))
+	}
+	settlement := repo.settlements[0]
+	if !settlement.ReceiptOnly || settlement.Status != "" || settlement.GeneratedCount != 0 || settlement.ProviderCode != task.APIConfig.ProviderCode || settlement.PreDispatchFailure {
+		t.Fatalf("unsafe receipt settlement: %+v", settlement)
+	}
+	var payload map[string]interface{}
+	if json.Unmarshal(settlement.ResultPayload, &payload) != nil || payload["external_task_id"] != "provider-job-1" || payload["external_status"] != "pending" {
+		t.Fatalf("external receipt missing from durable payload: %s", settlement.ResultPayload)
+	}
+}
+
 func checkAgentDrawDeadline(t *testing.T, r *http.Request, want time.Duration) {
 	t.Helper()
 	deadline, ok := r.Context().Deadline()

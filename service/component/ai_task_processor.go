@@ -335,6 +335,10 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 	if task.Scene == "ai_chat_single" || task.Scene == "ai_chat_multi" || task.Scene == "building_code_chat" {
 		taskType = "ai_chat"
 	}
+	if !trustedAgent && taskType == "ai_draw" && bound.Status == "running" {
+		// Includes ordinary jobs held for inspection after an ambiguous POST.
+		return nil
+	}
 	// 乡村别墅设计、全能设计、建筑换新和亲子设计也是绘画任务
 	if task.Scene == "rural_villa_design" || task.Scene == "allround_design" || task.Scene == "building_replacement" || task.Scene == "parent_child_design" {
 		taskType = "ai_draw"
@@ -463,13 +467,48 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 		imageURL,
 		imageURLs,
 	)
+	taskCtx.imageStore = p.taskModel
 	taskCtx.agentDispatch = func(ctx context.Context) error {
 		_, err := p.drawService.store.BeginDispatch(ctx, task.TaskNo)
 		return err
 	}
 	if trustedAgent {
 		taskCtx.agentTask = bound
-		taskCtx.imageStore = p.taskModel
+		taskCtx.agentReceipt = func(parent context.Context, ids []string, externalStatus string) error {
+			if len(ids) == 0 || int64(len(ids)) > bound.RequestedCount {
+				return model.ErrAIDrawInvalid
+			}
+			externalTaskID := ids[len(ids)-1]
+			payload := map[string]interface{}{"external_task_id": externalTaskID}
+			if len(ids) > 1 {
+				payload["external_task_ids"] = ids
+			}
+			if len(externalStatus) <= 32 && model.ValidAgentDrawExternalID(externalStatus) {
+				payload["external_status"] = externalStatus
+			}
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				return model.ErrAIDrawInvalid
+			}
+			if parent == nil {
+				parent = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
+			defer cancel()
+			input := model.AIDrawSettlement{
+				TaskNo: task.TaskNo, ReceiptOnly: true, ResultPayload: encoded,
+				ProviderCode: apiConfigData.ProviderCode,
+			}
+			for attempt := 0; attempt < 3; attempt++ {
+				if _, err = p.drawService.Settle(ctx, input); err == nil {
+					return nil
+				}
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			return err
+		}
 		p.privateMu.RLock()
 		taskCtx.privateResolver = p.privateReferences
 		p.privateMu.RUnlock()
@@ -1138,10 +1177,13 @@ func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskRes
 				}
 			}
 		}
-		if agentDrawExternalID(result.ExternalTaskID) {
+		if model.ValidAgentDrawExternalID(result.ExternalTaskID) {
 			payload["external_task_id"] = result.ExternalTaskID
+			if len(result.agentReceiptIDs) > 1 {
+				payload["external_task_ids"] = result.agentReceiptIDs
+			}
 		}
-		if len(result.ExternalStatus) <= 32 && agentDrawExternalID(result.ExternalStatus) {
+		if len(result.ExternalStatus) <= 32 && model.ValidAgentDrawExternalID(result.ExternalStatus) {
 			payload["external_status"] = result.ExternalStatus
 		}
 	} else {
@@ -1157,6 +1199,14 @@ func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskRes
 		if generated > requested {
 			generated = requested
 		}
+		if len(result.pendingImageSlots) > 0 {
+			status, code = "uncertain", "provider_outcome_unknown"
+			safeMessage = "部分生图结果待核对，请勿重复提交"
+			payload["pending_image_slots"] = result.pendingImageSlots
+		}
+		if len(result.imageModels) > 0 {
+			payload["image_models"] = result.imageModels
+		}
 		payload["url"], payload["url_raw"] = result.ResultURL, result.ResultURLRaw
 		if len(result.ResultURLs) > 0 {
 			payload["images"] = result.ResultURLs
@@ -1170,12 +1220,16 @@ func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskRes
 		if len(result.ThumbnailURLs) > 0 {
 			payload["thumbnail_urls"] = result.ThumbnailURLs
 		}
-		payload["execution_meta"] = map[string]interface{}{
+		meta := map[string]interface{}{
 			"used_model": result.UsedModel, "api_endpoint": safeDrawEndpoint(result.APIEndpoint),
 			"provider_code": result.ProviderCode, "provider_name": result.ProviderName, "protocol_type": result.ProtocolType,
 			"external_task_id": result.ExternalTaskID, "external_status": result.ExternalStatus,
 			"attempted_models": result.AttemptedModels,
 		}
+		if len(result.imageTaskIDs) > 1 {
+			meta["external_task_ids"] = result.imageTaskIDs
+		}
+		payload["execution_meta"] = meta
 	}
 	if status == "success" {
 		code, safeMessage = "", ""
@@ -1188,6 +1242,14 @@ func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskRes
 	input := model.AIDrawSettlement{TaskNo: task.TaskNo, Status: status, GeneratedCount: generated, ResultPayload: encoded,
 		ErrorCode: code, ErrorMessage: safeMessage, UsedModel: result.UsedModel, APIEndpoint: safeDrawEndpoint(result.APIEndpoint),
 		ProviderCode: result.ProviderCode, APICost: drawSettlementCostFen(bound, result.UsedModel, generated), PreDispatchFailure: result.PreDispatchFailure}
+	if bound.AgentRunID == nil && len(result.imageModels) > 0 && int64(len(result.imageModels)) == generated {
+		// Estimate each delivered image using its actual provider. The wallet
+		// still uses the task's frozen price, independently of this estimate.
+		input.APICost = 0
+		for _, name := range result.imageModels {
+			input.APICost += drawSettlementCostFen(bound, name, 1)
+		}
+	}
 	// Retrying this immutable settlement is safe; a provider request is never
 	// retried here. The store atomically updates the task, wallet and ledger.
 	for attempt := 0; attempt < 3; attempt++ {

@@ -486,10 +486,10 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterWorkbenchOrganizationRoutes(managementAuth, model.NewWorkbenchOrganizationModel(userDBModel.DB))
 		RegisterCRMManagementRoutes(managementAuth, userDBModel)
 		RegisterDashboardManagementRoutes(managementAuth, userDBModel, customerServiceModel)
-		// AI 定价版本表（调价留痕）：建表 fail-soft，失败只影响留痕不影响调价主流程
+		// AI 定价版本表（调价留痕）：历史不可用时拒绝调价
 		pricingVersionModel := model.NewAIPricingVersionModel(userDBModel.DB)
 		if err := pricingVersionModel.InitTable(); err != nil {
-			log.Printf("[AI运营] 初始化定价版本表失败（调价将不留痕，请人工核查）: %v", err)
+			log.Printf("[AI运营] 初始化定价版本表失败（未能记录历史时将拒绝调价，请人工核查）: %v", err)
 		}
 		// AI 告警设置表：建表 fail-soft，失败则告警用默认阈值
 		aiOpsSettingsModel := model.NewAIOpsSettingsModel(userDBModel.DB)

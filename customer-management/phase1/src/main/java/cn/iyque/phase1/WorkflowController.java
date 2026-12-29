@@ -34,5 +34,8 @@ public class WorkflowController {
  @PostMapping("/customers/{id}/unlink") public Object unlink(HttpServletRequest r,@PathVariable String id,@RequestBody Action i){return workflow.unlink(auth.current(r),id,i.sourceId(),i.version(),i.reason());}
  @PostMapping("/customers/{id}/restore") public Object restore(HttpServletRequest r,@PathVariable String id,@RequestBody Action i){return workflow.restore(auth.current(r),id,i.version(),i.reason());}
  @PostMapping("/customers/{id}/review-followup") public Object review(HttpServletRequest r,@PathVariable String id,@RequestBody Action i){if(i.followupId()==null)throw new ApiException(400,"请选择跟进记录");return workflow.invalidate(auth.current(r),id,i.followupId(),i.version(),i.reason());}
- @PostMapping("/ingest/miniprogram") public Object ingest(HttpServletRequest r,@RequestBody CustomerWorkflow.Ingest i){if(!Boolean.TRUE.equals(r.getAttribute("crm.source")))throw new ApiException(403,"仅允许已验证的来源服务");Customer c=workflow.ingest(i);return Map.of("customerId",c.getId());}
+ @PostMapping("/ingest/miniprogram") public Object ingest(HttpServletRequest r,@RequestBody CustomerWorkflow.Ingest i){if(!Boolean.TRUE.equals(r.getAttribute("crm.source")))throw new ApiException(403,"仅允许已验证的来源服务");Customer c=workflow.ingest(i);
+  if(i.sourceRevision()==null)return Map.of("customerId",c.getId());
+  return Map.of("customerId",c.getId(),"externalId",i.externalId(),"sourceRevision",i.sourceRevision());
+ }
 }

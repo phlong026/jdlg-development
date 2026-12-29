@@ -57,7 +57,8 @@ function harness(kind, extension, overrides = {}, store) {
   const stream = { watchRun(options) { const watcher = { options, stops: 0, refreshes: 0, stop() { this.stops++; }, refresh() { this.refreshes++; } }; calls.watchers.push(watcher); return watcher; } };
   let source = fs.readFileSync(path.join(root, 'pages', kind, kind + '.' + extension), 'utf8');
   if (extension === 'ts') source = source.replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n');
-  vm.runInNewContext(source, { wx, console, setTimeout, clearTimeout, Page: value => { definition = value; },
+  if (overrides.countBytes) source = "const original = String.prototype.codePointAt; String.prototype.codePointAt = function(i) { countBytes(); return original.call(this, i); };\n" + source;
+  vm.runInNewContext(source, { countBytes: overrides.countBytes, wx, console, setTimeout, clearTimeout, Page: value => { definition = value; },
     getCurrentPages: () => overrides.pages || [],
     require(name) {
       if (name.endsWith('/agent-api')) return api;
@@ -80,7 +81,10 @@ function harness(kind, extension, overrides = {}, store) {
       if (name.endsWith('/agent-download')) return { createAgentDownload: options => ({ close() {}, save(item) { calls.downloads.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/agent-document')) return { createAgentDocumentViewer: options => ({ close() {}, open(item) { calls.documents.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/note-time')) return { formatNoteTime: value => String(value || '') };
-      if (name.endsWith('/agent-markdown')) { const md = require(path.join(root, 'utils/agent-markdown.js')); return md; }
+      if (name.endsWith('/agent-markdown')) {
+        const md = require(path.join(root, 'utils/agent-markdown.js'));
+        return { ...md, renderMarkdown(value) { overrides.onMarkdown?.(value); return md.renderMarkdown(value); } };
+      }
       if (name.endsWith('/agent-detail-input')) return { createDetailInput(options) { calls.input = options; return { choose(kind) { calls.upload = kind; }, voice() { calls.voice = true; }, destroy() { calls.destroyed = true; } }; } };
       if (name === './design-view' || name === './reply-reader') return require(path.join(root, 'pages/agentdetail', name));
       throw new Error('unexpected dependency ' + name);
@@ -523,6 +527,124 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.page.data.intentSummary, '');
     assert.equal(h.page.data.statusLabel, '已完成');
   });
+  test(`${extension}: streamed Markdown reuses closed blocks but matches a full rendering on every frame`, async () => {
+    const h = harness('agentdetail', extension);
+    const md = require(path.join(root, 'utils/agent-markdown.js'));
+    let rendered = 0;
+    h.overrides.onMarkdown = value => { rendered += value.length; };
+    let text = '';
+    const replace = value => {
+      text = value;
+      h.deliver(snapshot(1, { status: 'understanding', assistant_message: { content_text: text } }));
+    };
+    await ready(h, snapshot(1, { status: 'understanding', assistant_message: { content_text: '' } }));
+    const append = delta => {
+      assert.equal(h.page.applyEvent({ event: 'message.delta', data: { task_no: run(1), delta } }), true);
+      text += delta;
+      const visible = text.startsWith('我先核对楼层和房间，再列出出图清单和费用。')
+        ? text.slice('我先核对楼层和房间，再列出出图清单和费用。'.length).trimStart() : text;
+      assert.equal(h.page.data.answerHtml, md.renderMarkdown(visible));
+      assert.equal(h.page.data.answerPlain, md.markdownToPlain(visible));
+      assert.equal(h.page.data.answerHasMore, Array.from(visible).length > 420);
+    };
+    for (const delta of ['我先核对楼层和', '房间，再列出出图清单和费用。', '\r', '\n\n## 方案\n', '\n| 一 | 二 |\n', '|---|---|\n', '| < | & |\n\n', '1. 一\n2.', ' 二\n\n> 引', '用\n> 内容\n\n', '前**跨\n\n', '段** [跨\n\n', '行](https://example.org)\n\n', '`', '``js\n代码\n\n', '<内容>\n```\n', '\n💡']) append(delta);
+    replace('新的快照\n\n');
+    append('不应遗留上一次的文字。\n\n');
+    replace('');
+    rendered = 0;
+    for (let i = 0; i < 40; i++) append('## 材料\n\n- ' + i + ' 号样品 **木材** 💡\n\n');
+    assert.ok(rendered > 0 && rendered <= text.length * 2, 'closed Markdown blocks must not be parsed again on every delta');
+    replace('');
+    append('  ```text\r\n未闭合\n\n- 保留格式\r');
+    append('  ```\n\n');
+    rendered = 0;
+    for (let i = 0; i < 24; i++) append('1. 追加段落 ' + i + '\n\n');
+    assert.ok(rendered <= text.length * 2, 'a closed code fence must not pin the rest of the reply');
+    const chunks = ['\n\n', '\r', '\n', '𠮷', '|', '## 标题', ' ', '`', '```', '> ', '1. ', '*', '- ', '**', '|:--|', '[]', '[link](', ')', '<&>', '二层'];
+    let seed = 512;
+    for (let i = 0; i < 180; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      append(chunks[seed % chunks.length]);
+    }
+  });
+
+  test(`${extension}: byte validation is bounded per append and still checks changed snapshots`, async () => {
+    let visited = 0;
+    const h = harness('agentdetail', extension, { countBytes: () => visited++ });
+    await ready(h, snapshot(1, { status: 'understanding', assistant_message: { content_text: '' } }));
+    const append = delta => h.page.applyEvent({ event: 'message.delta', data: { task_no: run(1), delta } });
+    visited = 0;
+    for (let i = 0; i < 32; i++) assert.equal(append('𠮷aé中'), true);
+    assert.ok(visited <= 32 * 4, 'recounted an already validated UTF-8 prefix');
+    h.deliver(snapshot(1, { status: 'understanding', assistant_message: { content_text: '𠮷'.repeat(65535) } }));
+    assert.equal(append('中aa'), false);
+    assert.equal(append('中a'), true);
+    assert.equal(append('!'), false);
+  });
+
+  test(`${extension}: streamed UTF-8 replies reject invalid and oversized deltas without corrupting the last valid answer`, async () => {
+    const h = harness('agentdetail', extension);
+    const prefix = '𠮷'.repeat(65533);
+    const suffix = 'Aé中💡!!';
+    assert.equal(Buffer.byteLength(prefix + suffix), 256 * 1024);
+    await ready(h, snapshot(1, { status: 'understanding', assistant_message: { content_text: prefix } }));
+    const append = delta => h.page.applyEvent({ event: 'message.delta', data: { task_no: run(1), delta } });
+    for (const malformed of ['\ud800', '\udc00', '\ud800X', 'X\udfff', '\ud800\ud800']) {
+      assert.equal(append(malformed), false);
+    }
+    assert.equal(append(suffix), true);
+    assert.equal(append('!'), false);
+    assert.equal(h.page._snapshot.assistant_message.content_text, prefix + suffix);
+    assert.equal(h.page.data.answerPlain, prefix + suffix);
+
+    // A fresh snapshot may replace the whole stream, even at the same event ID.
+    h.deliver(snapshot(1, { status: 'understanding', assistant_message: { content_text: '💡'.repeat(420) } }));
+    assert.equal(h.page.data.answerHasMore, false);
+    assert.equal(append('中'), true);
+    assert.equal(h.page.data.answerHasMore, true);
+    assert.equal(h.page.data.answerPlain, '💡'.repeat(420) + '中');
+    assert.ok(h.calls.patches.every(patch => Buffer.byteLength(JSON.stringify(patch)) < 1024 * 1024));
+  });
+
+  test(`${extension}: long reply archive evicts only oldest turns by serialized UTF-8 size`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { assistant_message: { content_text: '书房💡'.repeat(12000) } }));
+    h.page.archiveTurn();
+    const latest = plain(h.page.data.turns[0]);
+    const previous = [2, 3, 4].map(n => ({ ...latest, taskNo: run(n) }));
+    const expected = previous.concat(latest);
+    assert.ok(Buffer.byteLength(JSON.stringify(expected)) > 760 * 1024);
+    expected.shift();
+    assert.ok(Buffer.byteLength(JSON.stringify(expected)) <= 760 * 1024);
+    h.page.data.turns = previous;
+    h.page.archiveTurn();
+    assert.deepEqual(plain(h.page.data.turns.map(turn => turn.taskNo)), expected.map(turn => turn.taskNo));
+    assert.deepEqual(plain(h.page.data.turns), expected);
+  });
+
+  test(`${extension}: archive checks exact escaped UTF-8 boundary without re-reading earlier turns`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { assistant_message: { content_text: '中文💡"\\\n'.repeat(100) } }));
+    h.page.archiveTurn();
+    const latest = plain(h.page.data.turns[0]);
+    for (const extra of [0, 1]) {
+      const earlier = { taskNo: run(3), raw: '💡"\\\n' };
+      const retained = { taskNo: run(2), raw: '' };
+      retained.raw = 'a'.repeat(760 * 1024 - Buffer.byteLength(JSON.stringify([retained, latest])) + extra);
+      let visits = 0;
+      const setData = h.page.setData;
+      h.page.setData = function(patch) {
+        assert.equal(visits, 1, 'same long body serialized repeatedly before delivery');
+        return setData.call(this, patch);
+      };
+      const observed = { taskNo: retained.taskNo, get raw() { visits++; return retained.raw; } };
+      h.page.data.turns = [earlier, observed];
+      h.page.archiveTurn();
+      h.page.setData = setData;
+      assert.deepEqual(plain(h.page.data.turns), extra ? [latest] : [retained, latest]);
+    }
+  });
+
   test(`${extension}: detail replaces same-head snapshots and preserves complete large replies without duplicate page bodies`, async () => {
     const h = harness('agentdetail', extension);
     const text = '𠮷'.repeat(65536);
@@ -1151,13 +1273,19 @@ test('compiled assistant keeps content behind the profile gate and switches from
   const render = context.$gwx(file);
   const h = harness('agentdetail', 'js');
   const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
-  await ready(h, wholeDesign());
+  const checkedDesign = wholeDesign();
+  checkedDesign.design_progress.items[4].room_check = 'review';
+  checkedDesign.design_progress.items[4].room_notes = ['尺寸链未标清', '入口未入镜'];
+  await ready(h, checkedDesign);
   const guarded = render({ ...h.page.data, __profileAccessMounted: false });
   assert.equal(guarded.children.length, 1);
   assert.equal(guarded.children[0].attr.id, 'profileAccessGuard');
   for (const label of ['甲第AI助手', '整套出图', '5/27', '1/23', '平面定位', '取消任务', '生成空间效果图', '给甲第AI助手发消息']) assert.ok(screen().includes(label), label);
   h.page.openLocator(); assert.match(screen(), /红框标出/);
-  h.page.openDesignList(); assert.match(screen(), /出图清单/);
+  h.page.openDesignList();
+  assert.match(screen(), /出图清单/);
+  assert.match(screen(), /空间待核实/);
+  assert.match(screen(), /尺寸链未标清 · 入口未入镜/);
   h.page.startRun(run(9));
   h.deliver(snapshot(9, { user_message: { content_text: '周六的活动改成三点' }, attachments: [], artifacts: [],
     intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer') }));
@@ -1231,6 +1359,41 @@ function quotedDesign() {
   return design;
 }
 
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: completed room rows distinguish spatial checks from drawing completion`, async () => {
+    const h = harness('agentdetail', extension), design = wholeDesign();
+    const room = design.design_progress.items[4];
+    room.room_check = 'review';
+    room.room_notes = ['尺寸链未标清', '入口未入镜'];
+    await ready(h, design);
+    h.page.openDesignList();
+    const checked = h.page.data.designRows.find(item => item.id === room.id);
+    assert.equal(checked.state, '已出图');
+    assert.equal(checked.roomCheck, 'review');
+    assert.equal(checked.roomCheckText, '空间待核实');
+    assert.equal(checked.roomNotesText, '尺寸链未标清 · 入口未入镜');
+    const markup = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
+    assert.match(markup, /\{\{item\.roomCheckText\}\}/);
+    assert.match(markup, /\{\{item\.roomNotesText\}\}/);
+
+    room.room_check = 'pass';
+    room.room_notes = [];
+    h.deliver(design);
+    assert.equal(h.page.data.designRows[4].roomCheckText, '空间已核对');
+  });
+
+  test(`${extension}: old, unfinished and malformed room checks keep the legacy row`, async () => {
+    const h = harness('agentdetail', extension), design = wholeDesign();
+    design.design_progress.items[4].room_check = 'internal_unknown';
+    design.design_progress.items[4].room_notes = ['PRIVATE_MARK', 12, 'x'.repeat(200)];
+    design.design_progress.items[5].room_check = 'repair';
+    design.design_progress.items[5].room_notes = ['布局冲突'];
+    await ready(h, design);
+    assert.equal(h.page.data.designRows[4].roomCheck, '');
+    assert.equal(h.page.data.designRows[5].roomCheck, '');
+  });
+}
+
 const chooseFull = page => page.selectBatchMode({ currentTarget: { dataset: { mode: 'whole' } } });
 
 for (const extension of ['ts', 'js']) {
@@ -1250,6 +1413,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(modals.length, 1);
     assert.match(modals[0].content, /22 张.*8 灵石.*176 灵石/);
     assert.match(modals[0].content, /自动分批/);
+    assert.match(modals[0].content, /模型用量另计.*重绘需另行确认/);
     assert.equal(h.calls.create.length, 0);
     modals[0].success({ confirm: false });
     assert.equal(h.calls.create.length, 0);
@@ -1418,6 +1582,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(confirmations.length, 1);
     assert.match(confirmations[0].content, /餐厅.*房间5.*房间4/s);
     assert.match(confirmations[0].content, /24 灵石/);
+    assert.match(confirmations[0].content, /模型用量另计.*重绘需另行确认/);
     confirmations[0].success({ confirm: false });
     assert.equal(h.calls.create.length, 0);
     p.selectDesignFailures();
@@ -1698,6 +1863,17 @@ for (const extension of ['ts', 'js']) {
     assert.equal(page.data.delivery, null);
     assert.equal(page.data.issue, null);
     assert.equal(page.data.compactReply, true);
+  });
+
+  test(extension + ': page-book entry appears only after the server publishes a valid page-book state', async () => {
+    const h=harness('agentdetail',extension), value=wholeDesign();
+    await ready(h,value);assert.equal(h.page.data.pageBookStatus,'');
+    value.design_progress.page_book_status='outline';h.deliver(value);assert.equal(h.page.data.pageBookStatus,'outline');
+    value.design_progress.page_book_status='running';h.deliver(value);assert.equal(h.page.data.pageBookStatus,'running');
+    value.design_progress.page_book_status='internal_unknown';h.deliver(value);assert.equal(h.page.data.pageBookStatus,'');
+    const markup=fs.readFileSync(path.join(root,'pages/agentdetail/agentdetail.wxml'),'utf8');
+    assert.match(markup,/wx:if="\{\{pageBookStatus\}\}"[^>]*page-book\?task_no=\{\{taskNo\}\}/);
+    assert.match(markup,/查看逐页版 PDF/);assert.match(markup,/继续查看逐页进度/);
   });
 }
 

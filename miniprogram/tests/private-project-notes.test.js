@@ -9780,3 +9780,13 @@ test('live share switch off keeps editing and retry checkpoint, actual access fa
     }
   }
 });
+
+test('the designer cannot reset an owner-confirmed project, including a stale status tap', async () => {
+  let requests = 0;
+  const page = pageHarness('projectnotes', {updateProjectNoteProject: async () => { requests++; return {}; }});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({project: {project_id:'project-one',revision:4,name:'原项目',status:'confirmed'},notes:[],versions:[]});
+  await page.markProjectRevising();
+  assert.equal(requests, 0);
+  assert.equal(page.data.selectedProject.status, 'confirmed');
+});

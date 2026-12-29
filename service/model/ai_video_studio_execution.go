@@ -208,11 +208,13 @@ func (s *AIVideoStudioStore) FinalizeTask(ctx context.Context, taskID string, o 
 	// A usable provider result survives a later ledger/commit failure. The worker can
 	// retry settlement from this durable evidence without requesting paid work again.
 	if o.Status == "completed" && o.ResultURL != "" {
-		query := `UPDATE ai_video_studio_tasks SET result_url=?,delivery_type=?,output_seconds=? WHERE id=? AND status NOT IN ('completed','failed','cancelled')`
+		query := `UPDATE ai_video_studio_tasks SET result_url=?,delivery_type=?,output_seconds=? WHERE id=? AND status NOT IN ('completed','succeeded','failed','cancelled') AND COALESCE(result_url,'')='' AND stable_media_id=''`
 		args := []any{o.ResultURL, o.DeliveryType, o.OutputSeconds, taskID}
 		if o.LeaseOwner != "" {
 			query += ` AND lease_owner=? AND lease_until>NOW()`
 			args = append(args, o.LeaseOwner)
+		} else {
+			query += " AND status='queued' AND lease_owner='' AND external_id=''"
 		}
 		_, err := s.DB.ExecContext(ctx, query, args...)
 		if err != nil {
@@ -241,20 +243,37 @@ func (s *AIVideoStudioStore) FinalizeTask(ctx context.Context, taskID string, o 
 	}
 	var status, owner string
 	var existingResult sql.NullString
-	var lease sql.NullTime
-	if err = tx.QueryRowContext(ctx, `SELECT status,lease_owner,lease_until,result_url FROM ai_video_studio_tasks WHERE id=? FOR UPDATE`, taskID).Scan(&status, &owner, &lease, &existingResult); err != nil {
+	var delivery, external, stable string
+	var seconds float64
+	if err = tx.QueryRowContext(ctx, `SELECT status,lease_owner,result_url,delivery_type,output_seconds,external_id,stable_media_id FROM ai_video_studio_tasks WHERE id=? FOR UPDATE`, taskID).Scan(&status, &owner, &existingResult, &delivery, &seconds, &external, &stable); err != nil {
 		return err
 	}
-	if status == "completed" || status == "failed" || status == "cancelled" {
+	if status == "completed" || status == "succeeded" || status == "failed" || status == "cancelled" {
 		return tx.Commit()
 	}
-	if o.LeaseOwner != "" && (owner != o.LeaseOwner || !lease.Valid || !lease.Time.After(time.Now())) {
+	if stable != "" || o.LeaseOwner == "" && (status != "queued" || owner != "" || external != "") {
 		return ErrAIVideoStudioConflict
 	}
-	if o.Status == "completed" && o.ResultURL == "" && (!existingResult.Valid || existingResult.String == "") {
-		return errors.New("completed task requires durable result evidence")
+	if o.LeaseOwner != "" {
+		var active bool
+		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(lease_until>NOW(),0) FROM ai_video_studio_tasks WHERE id=?", taskID).Scan(&active); err != nil {
+			return err
+		}
+		if owner != o.LeaseOwner || !active {
+			return ErrAIVideoStudioConflict
+		}
 	}
-	if existingResult.Valid && existingResult.String != "" && o.Status != "completed" {
+	if o.Status == "completed" {
+		if !existingResult.Valid || existingResult.String == "" {
+			return errors.New("completed task requires durable result evidence")
+		}
+		// A failed ledger transaction leaves immutable delivery evidence.
+		// Retry from the locked row, never from a different callback's bytes.
+		if o.ResultURL != "" && (o.ResultURL != existingResult.String || o.DeliveryType != delivery || math.Round(o.OutputSeconds*100) != math.Round(seconds*100)) {
+			return ErrAIVideoStudioConflict
+		}
+		o.ResultURL, o.DeliveryType, o.OutputSeconds = existingResult.String, delivery, seconds
+	} else if existingResult.Valid && existingResult.String != "" {
 		return ErrAIVideoStudioConflict
 	}
 	if o.Status == "cancelled" && status != "queued" {

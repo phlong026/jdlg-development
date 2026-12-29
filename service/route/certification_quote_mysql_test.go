@@ -74,7 +74,11 @@ func certQuoteFixture(t *testing.T, price int64, setup func(*VirtualPayDeps)) (*
 
 func saveCertQuote(t *testing.T, p *model.PricingConfigModel, price int64) {
 	t.Helper()
-	if err := p.Save(&model.PricingData{RechargePlans: []model.PricingRechargePlan{{Title: "fixture", AmountFen: 100}}, CertPrices: []model.PricingCertPrice{{ProductID: "cert_designer", PriceFen: price}, {ProductID: "cert_enterprise", PriceFen: 600}}}, "fixture"); err != nil {
+	_, revision, err := p.ManagementSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.SaveRevision(t.Context(), &model.PricingData{RechargePlans: []model.PricingRechargePlan{{Title: "fixture", AmountFen: 100}}, CertPrices: []model.PricingCertPrice{{ProductID: "cert_designer", PriceFen: price}, {ProductID: "cert_enterprise", PriceFen: 600}}}, revision, "fixture"); err != nil {
 		t.Fatal(err)
 	}
 }

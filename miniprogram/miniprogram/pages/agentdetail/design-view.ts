@@ -2,6 +2,7 @@
 'use strict';
 
 const statuses = { completed: '已出图', running: '生成中', pending: '待生成', unavailable: '暂不可用', failed: '可补做', unknown: '待核实' };
+const roomChecks = { pass: '空间已核对', review: '空间待核实', repair: '发现空间问题' };
 const secure = url => typeof url === 'string' && url.startsWith('https://') && url.length <= 8192 ? url : '';
 const title = item => item.room && item.floor ? item.floor + ' · ' + item.room : item.label;
 
@@ -92,11 +93,22 @@ function prepareDesign(snapshot, artifactView) {
   const request = snapshot.intent.plan;
   const revising = !terminal && request.action === 'revise' && request.workflow === 'image' && snapshot.source_artifact
     && items.find(item => item.artifact && item.artifact.artifact_id === snapshot.source_artifact.artifact_id);
-  const rows = items.map(item => ({
-    id: item.id, label: title(item), status: item === revising ? 'running' : item.status,
-    available: !!(item.status === 'completed' && item.artifact && artifacts.has(item.artifact.artifact_id)),
-    state: item === revising ? '修改中' : terminal && item.status === 'running' ? '未完成' : statuses[item.status],
-  }));
+  const rows = items.map(item => {
+    const checked = item.kind === 'room_render' && item.status === 'completed'
+      && Object.prototype.hasOwnProperty.call(roomChecks, item.room_check) ? item.room_check : '';
+    const notes = checked && Array.isArray(item.room_notes) ? item.room_notes.slice(0, 8).filter(note => {
+      if (typeof note !== 'string') return false;
+      const value = note.trim();
+      return value && Array.from(value).length <= 60 && !/[\u0000-\u001f\u007f]/.test(value);
+    }).slice(0, 3).map(note => note.trim()) : [];
+    return {
+      kind: item.kind,
+      id: item.id, label: title(item), status: item === revising ? 'running' : item.status,
+      available: !!(item.status === 'completed' && item.artifact && artifacts.has(item.artifact.artifact_id)),
+      state: item === revising ? '修改中' : terminal && item.status === 'running' ? '未完成' : statuses[item.status],
+      roomCheck: checked, roomCheckText: checked ? roomChecks[checked] : '', roomNotesText: notes.join(' · '),
+    };
+  });
   const stages = [{ label: '解析图纸', value: floors.size + ' 层', status: 'completed' }];
   for (const [kind, label] of [['color_plan', '生成彩平'], ['room_render', '生成空间效果图']]) {
     const group = items.filter(item => item.kind === kind);

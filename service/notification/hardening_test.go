@@ -35,7 +35,7 @@ func (s *retryStore) ClaimDelivery(_ context.Context, _ string, now time.Time, _
 	s.delivery = job
 	return &job, nil
 }
-func (s *retryStore) CompleteDelivery(_ context.Context, _, _ string, status, providerID string) error {
+func (s *retryStore) CompleteDelivery(_ context.Context, _, _ string, status, providerID string, _ ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.completed, s.providerID = status, providerID
@@ -216,4 +216,14 @@ func (s *deadLetterStore) ClaimEvent(context.Context, time.Time, time.Duration, 
 }
 func (*deadLetterStore) MaterializeEvent(context.Context, *EventJob, string, Eligibility) error {
 	return errors.New("must not materialize")
+}
+
+func (s *retryStore) BeginDelivery(_ context.Context, id, token string, _ time.Time) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.delivery.Delivery.ID != id || s.delivery.Delivery.LeaseToken != token || s.delivery.Delivery.Status != DeliveryProcessing {
+		return "", ErrConflict
+	}
+	s.delivery.Delivery.LeaseToken = "sent:" + token
+	return s.delivery.Delivery.LeaseToken, nil
 }

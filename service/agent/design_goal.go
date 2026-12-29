@@ -55,12 +55,16 @@ func (t DesignTarget) matchesSource(sources []string) bool {
 		if id != t.Source {
 			continue
 		}
-		key := fmt.Sprintf("D%dP%d", i+1, t.Page)
+		// Compare the canonical ID without allocating intermediate strings.
+		var buf [48]byte
+		key := strconv.AppendInt(append(buf[:0], 'D'), int64(i+1), 10)
+		key = strconv.AppendInt(append(key, 'P'), int64(t.Page), 10)
 		switch t.Kind {
 		case "color_plan":
-			return t.Room == 0 && t.ID == key
+			return t.Room == 0 && t.ID == string(key)
 		case "room_render":
-			return t.Room > 0 && t.ID == fmt.Sprintf("%sR%d", key, t.Room)
+			key = strconv.AppendInt(append(key, 'R'), int64(t.Room), 10)
+			return t.Room > 0 && t.ID == string(key)
 		}
 	}
 	return false

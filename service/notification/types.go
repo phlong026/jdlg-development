@@ -116,7 +116,9 @@ type Eligibility struct {
 // happen after ClaimDelivery returns, never while a database transaction runs.
 type DeliveryStore interface {
 	ClaimDelivery(context.Context, string, time.Time, time.Duration, int) (*DeliveryJob, error)
-	CompleteDelivery(context.Context, string, string, string, string) error
+	// BeginDelivery swaps the pre-send token for a single-use dispatch token.
+	BeginDelivery(context.Context, string, string, time.Time) (string, error)
+	CompleteDelivery(context.Context, string, string, string, string, ...string) error
 	FailDelivery(context.Context, string, string, string, time.Time) error
 	CancelDelivery(context.Context, string, string, string, time.Time) error
 	RecordProviderReceipt(context.Context, string, string, time.Time) (bool, error)

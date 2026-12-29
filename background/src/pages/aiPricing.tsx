@@ -37,37 +37,46 @@ const AdjustPricingModal: React.FC<{
 }> = ({ item, initialStones, onClose, onSaved }) => {
     const [stonesInput, setStonesInput] = useState(String(initialStones ?? item.stones));
     const [note, setNote] = useState('');
-    const [confirmation, setConfirmation] = useState<{ scene: string; oldStones: number; stones: number; note: string } | null>(null);
+    const [confirmation, setConfirmation] = useState<{ scene: string; oldStones: number; revision: string; stones: number; note: string } | null>(null);
     const saveInFlight = useRef(false);
     const mounted = useRef(true);
     useEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; };
     }, []);
-    const currentTarget = useRef({ scene: item.scene, stones: item.stones });
-    currentTarget.current = { scene: item.scene, stones: item.stones };
+    const currentTarget = useRef(item);
+    currentTarget.current = item;
+    const [conflict, setConflict] = useState(false);
+    const hasRevision = typeof item.revision === 'string' && item.revision !== '' && !conflict;
+    const isCurrent = () => currentTarget.current.scene === item.scene &&
+        currentTarget.current.stones === item.stones && currentTarget.current.revision === item.revision;
     const [saving, setSaving] = useState(false);
     const stones = Number(stonesInput);
     const validStones = stonesInput.trim() !== '' && Number.isSafeInteger(stones) && stones >= 0;
     const changed = stones !== item.stones;
-    const confirming = confirmation?.scene === item.scene && confirmation.oldStones === item.stones && confirmation.stones === stones && confirmation.note === note;
+    const confirming = hasRevision && confirmation?.scene === item.scene && confirmation.revision === item.revision && confirmation.oldStones === item.stones && confirmation.stones === stones && confirmation.note === note;
     useEffect(() => {
         setStonesInput(String(initialStones ?? item.stones));
         setNote('');
         setConfirmation(null);
-    }, [item.scene, item.stones, initialStones]);
+        setConflict(false);
+    }, [item.scene, item.stones, item.revision, initialStones]);
     const close = () => { if (!saving && !saveInFlight.current) onClose(); };
 
     const handleSave = async () => {
-        if (saveInFlight.current || saving || !confirming || !validStones || !changed || currentTarget.current.scene !== item.scene || currentTarget.current.stones !== item.stones) return;
+        if (saveInFlight.current || saving || !confirming || !validStones || !changed || !isCurrent()) return;
         saveInFlight.current = true;
         setSaving(true);
         try {
-            await saveAIPricing({ scene: item.scene, stones, note: note.trim() || undefined });
-            if (!mounted.current || currentTarget.current.scene !== item.scene || currentTarget.current.stones !== item.stones) return;
+            await saveAIPricing({ scene: item.scene, expected_revision: item.revision, stones, note: note.trim() || undefined });
+            if (!mounted.current || !isCurrent()) return;
             onSaved(`已调整 ${item.label} 定价：${item.stones} → ${stones} 灵石，并写入版本记录`);
         } catch (error: any) {
-            if (!mounted.current || currentTarget.current.scene !== item.scene || currentTarget.current.stones !== item.stones) return;
+            if (!mounted.current || !isCurrent()) return;
+            if (error?.status === 409) {
+                setConfirmation(null);
+                setConflict(true);
+            }
             alert(`保存失败: ${error?.message || '未知错误'}`);
         } finally {
             saveInFlight.current = false;
@@ -101,11 +110,13 @@ const AdjustPricingModal: React.FC<{
                             disabled={saving}
                         />
                     </div>
+                    {!hasRevision ? <div className="aip-context-warn" role="alert">当前定价版本不可用，请关闭并刷新页面后重新确认。</div> : null}
                     {!validStones ? <div id="aip-price-error" className="aip-context-warn" role="alert">请输入大于或等于 0 的有效整数。</div> : null}
                     <div className="aip-form-row">
                         <label htmlFor="aip-price-note">调价备注</label>
                         <input
                             id="aip-price-note"
+                            maxLength={200}
                             value={note}
                             onChange={(event) => { setNote(event.target.value); setConfirmation(null); }}
                             placeholder="如：成本上涨 / 促销促活（会写入版本记录）"
@@ -127,11 +138,11 @@ const AdjustPricingModal: React.FC<{
                 <div className="aip-modal-foot">
                     <button type="button" className="aip-btn" onClick={close} disabled={saving}>{validStones && !changed ? '关闭' : '取消'}</button>
                     {(!validStones || changed) && (confirming ? (
-                        <button type="button" className="aip-btn primary danger" onClick={() => void handleSave()} disabled={saving || !validStones || !changed}>
+                        <button type="button" className="aip-btn primary danger" onClick={() => void handleSave()} disabled={saving || !validStones || !changed || !hasRevision}>
                             {saving ? '保存中…' : `二次确认：改为 ${stones} 灵石`}
                         </button>
                     ) : (
-                        <button type="button" className="aip-btn primary" onClick={() => setConfirmation({ scene: item.scene, oldStones: item.stones, stones, note })} disabled={saving || !validStones || !changed}>
+                        <button type="button" className="aip-btn primary" onClick={() => setConfirmation({ scene: item.scene, oldStones: item.stones, revision: item.revision, stones, note })} disabled={saving || !validStones || !changed || !hasRevision}>
                             下一步（确认调价）
                         </button>
                     ))}
@@ -571,7 +582,7 @@ const AIPricing: React.FC = () => {
 
             {adjusting ? (
                 <AdjustPricingModal
-                    key={`${adjusting.item.scene}:${adjusting.item.stones}:${adjusting.initialStones ?? adjusting.item.stones}`}
+                    key={`${adjusting.item.scene}:${adjusting.item.stones}:${adjusting.item.revision}:${adjusting.initialStones ?? adjusting.item.stones}`}
                     item={adjusting.item}
                     initialStones={adjusting.initialStones}
                     onClose={() => setAdjusting(null)}

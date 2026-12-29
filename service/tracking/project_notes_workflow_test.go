@@ -190,65 +190,82 @@ func TestProjectNoteFeedbackNoticeIsAtomicDeduplicatedAndDesignerBound(t *testin
 }
 
 func TestProjectNoteOnlyCurrentUnchangedVersionDrivesBusinessStatus(t *testing.T) {
-	ctx := context.Background()
-	s, designer, _ := projectNoteFixture(t)
-	project, note, v1, share1 := seedProjectNote(t, s, designer, 101)
-	if err := s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 101); err != nil {
-		t.Fatal(err)
-	}
-	updatedNote, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "二版", Body: "当前方案", BodyFormat: "plain"}, note.Revision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v2, err := s.ProjectNoteFreezeVersion(ctx, designer, note.ID, updatedNote.Revision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	share2, err := s.ProjectNoteCreateLiveShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "share-current-status-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	share2 = makeProjectNoteShareLegacy(t, s, updatedNote, share2)
-	current, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
-	if err != nil || current.CurrentVersionID != v2.ID || current.Status != ProjectNoteProjectStatusRevising {
-		t.Fatalf("current project = %#v err=%v", current, err)
-	}
-	oldConfirmation, err := s.ProjectNoteConfirmShare(ctx, share1.Token, 101, "confirm-old-status-1", v1.ID)
-	if err != nil || oldConfirmation.VersionID != v1.ID {
-		t.Fatalf("old confirmation = %#v err=%v", oldConfirmation, err)
-	}
-	afterOldConfirmation, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
-	if afterOldConfirmation.Status != ProjectNoteProjectStatusRevising {
-		t.Fatalf("old version confirmed current project: %#v", afterOldConfirmation)
-	}
-	if _, err = s.ProjectNoteConfirmShare(ctx, share2.Token, 101, "confirm-current-status-2", v2.ID); err != nil {
-		t.Fatal(err)
-	}
-	confirmed, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
-	if confirmed.Status != ProjectNoteProjectStatusConfirmed {
-		t.Fatalf("current version did not confirm project: %#v", confirmed)
-	}
-	if _, err = s.ProjectNoteAddFeedbackWithSatisfaction(ctx, share1.Token, 101, "旧版仍需调整", ProjectNoteSatisfactionNeedsAdjustment, "feedback-old-status-1"); err != nil {
-		t.Fatal(err)
-	}
-	afterOldFeedback, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
-	if afterOldFeedback.Status != ProjectNoteProjectStatusConfirmed {
-		t.Fatalf("old feedback revised current project: %#v", afterOldFeedback)
-	}
-	thirdRevision, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "三版草稿", Body: "尚未冻结", BodyFormat: "plain"}, updatedNote.Revision)
-	if err != nil || thirdRevision.Revision != updatedNote.Revision+1 {
-		t.Fatalf("third revision = %#v err=%v", thirdRevision, err)
-	}
-	revising, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
-	if revising.Status != ProjectNoteProjectStatusRevising {
-		t.Fatalf("new draft revision left project confirmed: %#v", revising)
-	}
-	if _, err = s.ProjectNoteConfirmShare(ctx, share2.Token, 101, "confirm-current-status-replay", v2.ID); err != nil {
-		t.Fatal(err)
-	}
-	afterStaleReplay, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
-	if afterStaleReplay.Status != ProjectNoteProjectStatusRevising {
-		t.Fatalf("stale confirmed version overwrote newer draft status: %#v", afterStaleReplay)
+	for _, adjustment := range []bool{false, true} {
+		name := "confirmed"
+		if adjustment {
+			name = "owner-requested-adjustment"
+		}
+		t.Run(name, func(t *testing.T) {
+
+			ctx := context.Background()
+			s, designer, _ := projectNoteFixture(t)
+			project, note, v1, share1 := seedProjectNote(t, s, designer, 101)
+			if err := s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 101); err != nil {
+				t.Fatal(err)
+			}
+			updatedNote, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "二版", Body: "当前方案", BodyFormat: "plain"}, note.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v2, err := s.ProjectNoteFreezeVersion(ctx, designer, note.ID, updatedNote.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			share2, err := s.ProjectNoteCreateLiveShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "share-current-status-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			share2 = makeProjectNoteShareLegacy(t, s, updatedNote, share2)
+			current, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
+			if err != nil || current.CurrentVersionID != v2.ID || current.Status != ProjectNoteProjectStatusRevising {
+				t.Fatalf("current project = %#v err=%v", current, err)
+			}
+			oldConfirmation, err := s.ProjectNoteConfirmShare(ctx, share1.Token, 101, "confirm-old-status-1", v1.ID)
+			if err != nil || oldConfirmation.VersionID != v1.ID {
+				t.Fatalf("old confirmation = %#v err=%v", oldConfirmation, err)
+			}
+			afterOldConfirmation, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
+			if afterOldConfirmation.Status != ProjectNoteProjectStatusRevising {
+				t.Fatalf("old version confirmed current project: %#v", afterOldConfirmation)
+			}
+			if _, err = s.ProjectNoteConfirmShare(ctx, share2.Token, 101, "confirm-current-status-2", v2.ID); err != nil {
+				t.Fatal(err)
+			}
+			confirmed, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
+			if confirmed.Status != ProjectNoteProjectStatusConfirmed {
+				t.Fatalf("current version did not confirm project: %#v", confirmed)
+			}
+			if _, err = s.ProjectNoteAddFeedbackWithSatisfaction(ctx, share1.Token, 101, "旧版仍需调整", ProjectNoteSatisfactionNeedsAdjustment, "feedback-old-status-1"); err != nil {
+				t.Fatal(err)
+			}
+			afterOldFeedback, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
+			if afterOldFeedback.Status != ProjectNoteProjectStatusConfirmed {
+				t.Fatalf("old feedback revised current project: %#v", afterOldFeedback)
+			}
+			// A designer draft no longer substitutes for an explicit owner request.
+			want := ProjectNoteProjectStatusConfirmed
+			if adjustment {
+				if _, err = s.ProjectNoteAddFeedbackWithSatisfaction(ctx, share2.Token, 101, "当前版本需调整", ProjectNoteSatisfactionNeedsAdjustment, "feedback-current-status-2"); err != nil {
+					t.Fatal(err)
+				}
+				want = ProjectNoteProjectStatusRevising
+			}
+			thirdRevision, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "三版草稿", Body: "尚未冻结", BodyFormat: "plain"}, updatedNote.Revision)
+			if err != nil || thirdRevision.Revision != updatedNote.Revision+1 {
+				t.Fatalf("third revision = %#v err=%v", thirdRevision, err)
+			}
+			revising, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
+			if revising.Status != want || revising.CurrentVersionID != v2.ID {
+				t.Fatalf("draft unexpectedly moved the approved version: %#v", revising)
+			}
+			if _, err = s.ProjectNoteConfirmShare(ctx, share2.Token, 101, "confirm-current-status-replay", v2.ID); err != nil {
+				t.Fatal(err)
+			}
+			afterStaleReplay, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
+			if afterStaleReplay.Status != want || afterStaleReplay.Revision != revising.Revision || afterStaleReplay.CurrentVersionID != v2.ID {
+				t.Fatalf("stale confirmed version overwrote newer draft status: %#v", afterStaleReplay)
+			}
+		})
 	}
 }
 
