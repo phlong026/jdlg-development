@@ -49,7 +49,7 @@ function clearProjectLaunch(account, projectID) {
 function validPending(value, account) {
   const body = value && value.body;
   return value && value.version === 1 && value.userID === account.userID && body && body.conversation_id === '' && body.source_artifact_id === ''
-    && /^[A-Za-z0-9_-]{8,64}$/.test(body.client_request_id || '') && MODEL.test(body.model_code || '') && typeof body.prompt === 'string' && validPrompt(body.prompt)
+    && /^[A-Za-z0-9_-]{8,64}$/.test(body.client_request_id || '') && (body.model_code === undefined || typeof body.model_code === 'string' && MODEL.test(body.model_code)) && typeof body.prompt === 'string' && validPrompt(body.prompt)
     && Array.isArray(body.attachment_ids) && body.attachment_ids.length <= AGENT_HOME_LIMITS.attachments
     && body.attachment_ids.every(id => typeof id === 'string' && ATTACHMENT.test(id)) && new Set(body.attachment_ids).size === body.attachment_ids.length
     && (body.project_id === undefined || typeof body.project_id === 'string' && PROJECT.test(body.project_id))
@@ -57,8 +57,7 @@ function validPending(value, account) {
 }
 
 function initialAgentHomeData() {
-  return { assistantPrompt: '', assistantAttachments: [], assistantModelLabel: '选择模型', assistantModels: [], assistantModelLabels: [], assistantModelIndex: 0,
-    assistantModelCode: '', assistantModelsLoading: false, assistantModelError: '', assistantError: '', assistantSubmitting: false,
+  return { assistantPrompt: '', assistantAttachments: [], assistantAvailable: false, assistantModelsLoading: false, assistantModelError: '', assistantError: '', assistantSubmitting: false,
     assistantLocked: false, assistantPendingState: 'none', assistantSubmitLabel: '发送', assistantHasUploadWork: false,
     assistantVoiceStage: 'idle', assistantVoiceNeedsSettings: false, assistantRecentTask: null };
 }
@@ -66,7 +65,7 @@ function initialAgentHomeData() {
 function createAgentHomeController(page) {
   const state = initialAgentHomeData();
   let visible = false, destroyed = false, seenToken = token(), account = null, origin = seenToken ? 'unverified' : 'anonymous';
-  let entries = new Map(), catalog = [], defaultModel = '', chosenModel = '', pending = null, blocked = false;
+  let entries = new Map(), configured = null, pending = null, blocked = false;
   let voiceAttempt = null, requestedProjectID = '';
   let modelGeneration = 0, selectionGeneration = 0, navigationGeneration = 0, choosing = false, submitting = false, navigating = false, activating = null;
   const alive = () => !destroyed;
@@ -236,20 +235,12 @@ function createAgentHomeController(page) {
     const fail = () => { if (alive() && visible && settingsToken === voiceToken()) error('设置未能打开，可在微信设置中开启麦克风权限'); };
     try { wx.openSetting({ fail }); } catch (_) { fail(); }
   }
-  function requirements() { return [...entries.values()].filter(item => !item.removed).map(item => item.fileKind); }
-  function renderModels() {
-    const required = requirements();
-    const usable = catalog.filter(model => model.capabilities.includes('text') && (!required.includes('image') || model.capabilities.includes('image_input'))
-      && (!required.includes('pdf') || model.capabilities.includes('pdf_input') && model.capabilities.includes('image_input')));
-    if (!pending && !usable.some(model => model.model_code === chosenModel)) {
-      chosenModel = (usable.find(model => model.model_code === defaultModel) || usable[0] || {}).model_code || '';
-    }
-    const code = pending ? pending.body.model_code : chosenModel, index = usable.findIndex(model => model.model_code === code);
-    const selected = catalog.find(model => model.model_code === code);
-    update({ assistantModels: usable, assistantModelLabels: usable.map(model => model.display_name), assistantModelIndex: Math.max(0, index),
-      assistantModelCode: code, assistantModelLabel: selected ? selected.display_name : code || (state.assistantModelsLoading ? '加载模型中' : '选择模型') });
-    if (catalog.length && !usable.length && !pending) update({ assistantModelError: '暂无支持所选资料的模型，请调整附件或稍后重试' });
-    else if (catalog.length) update({ assistantModelError: '' });
+  function renderAvailability() {
+    const caps = configured?.capabilities || [];
+    const supported = caps.includes('text') && [...entries.values()].every(item => item.removed || item.fileKind === 'text'
+      || caps.includes('image_input') && (item.fileKind !== 'pdf' || caps.includes('pdf_input')));
+    update({ assistantAvailable: supported });
+    if (configured) update({ assistantModelError: supported || pending ? '' : '暂不支持所选资料，请调整附件后重试' });
   }
   function renderEntries() {
     const labels = { extracting: '正在提取所选页', checking: '检查文件中', uploading: '上传中', ready: '已上传', upload_error: '上传失败', deleting: '移除中', delete_error: '移除失败' };
@@ -258,7 +249,7 @@ function createAgentHomeController(page) {
       pdfAction: item.status === 'extracting' ? '取消' : item.status !== 'ready' ? '' : item.originalPDF ? '还原 PDF' : item.fileKind === 'pdf' ? '选页作参考图' : '',
       error: item.error || '', statusLabel: item.status === 'uploading' ? '上传中 ' + (item.progress || 0) + '%' : labels[item.status] || '', retryable: item.status === 'upload_error' || item.status === 'delete_error' })),
       assistantHasUploadWork: [...entries.values()].some(item => item.status !== 'ready') });
-    renderModels();
+    renderAvailability();
   }
   function cleanupKnown(id, owner) {
     if (!ATTACHMENT.test(id || '') || !sameSession(owner)) return;
@@ -367,7 +358,7 @@ function createAgentHomeController(page) {
     stopRecent(); seenResult = '';
     cancelVoice();
     seenToken = latest; selectionGeneration++; modelGeneration++; navigationGeneration++; choosing = false;
-    discardLocal(false); account = null; catalog = []; chosenModel = ''; defaultModel = ''; pending = null; blocked = false; submitting = false; navigating = false;
+    discardLocal(false); account = null; configured = null; pending = null; blocked = false; submitting = false; navigating = false;
     origin = latest ? 'unverified' : 'anonymous';
     // An authenticated account's draft must never become an anonymous draft.
     delete page._agentHomeAnonymousHandoff;
@@ -411,16 +402,14 @@ function createAgentHomeController(page) {
   async function loadModels() {
     if (!owned()) return;
     const owner = account, generation = ++modelGeneration;
-    update({ assistantModelsLoading: true, assistantModelError: '' }); renderModels();
+    update({ assistantModelsLoading: true, assistantModelError: '' }); renderAvailability();
     try {
       const result = await api.listModels();
       if (!alive() || !sameSession(owner) || generation !== modelGeneration) return;
-      catalog = result.models.filter(model => MODEL.test(model.model_code) && typeof model.display_name === 'string' && Array.isArray(model.capabilities))
-        .map(model => ({ model_code: model.model_code, display_name: model.display_name.slice(0, 100), capabilities: model.capabilities.filter(value => typeof value === 'string') }));
-      defaultModel = result.default_model_code;
-      if (!catalog.length) update({ assistantModelError: '暂无可用模型，请稍后重试；历史记录仍可查看' });
-    } catch (_) { if (alive() && sameSession(owner) && generation === modelGeneration) { catalog = []; update({ assistantModelError: '模型列表暂不可用，请重试' }); } }
-    finally { if (alive() && sameSession(owner) && generation === modelGeneration) { update({ assistantModelsLoading: false }); renderModels(); } }
+      configured = result.models.find(model => model.model_code === result.default_model_code && Array.isArray(model.capabilities)) || null;
+      if (!configured) update({ assistantModelError: '助手暂不可用，历史记录仍可查看' });
+    } catch (_) { if (alive() && sameSession(owner) && generation === modelGeneration) { configured = null; update({ assistantModelError: '助手暂不可用，请重试' }); } }
+    finally { if (alive() && sameSession(owner) && generation === modelGeneration) { update({ assistantModelsLoading: false }); renderAvailability(); } }
   }
   async function activate({ requireModels = true } = {}) {
     if (!alive() || !visible) return null;
@@ -621,10 +610,10 @@ function createAgentHomeController(page) {
       if (!validPrompt(prompt)) { error('请填写需求，最多2000字且不超过8KiB'); return; }
       if ([...entries.values()].some(item => item.status === 'extracting')) { error('请等待选页完成，或取消选页发送原 PDF'); return; }
       if ([...entries.values()].some(item => item.status !== 'ready' || !ATTACHMENT.test(item.attachmentId || ''))) { error('请等待所有附件上传完成，或移除上传失败的附件'); return; }
-      if (!state.assistantModels.some(model => model.model_code === chosenModel)) { error('请先选择支持所选资料的可用模型'); return; }
+      if (!state.assistantAvailable) { error(state.assistantModelError || '助手正在加载，请稍后重试'); return; }
       const projectID = requestedProjectID && PROJECT.test(requestedProjectID) ? requestedProjectID : '';
       const body = { client_request_id: api.newClientRequestID(), conversation_id: '', prompt,
-        attachment_ids: [...entries.values()].map(item => item.attachmentId), model_code: chosenModel, source_artifact_id: '' };
+        attachment_ids: [...entries.values()].map(item => item.attachmentId), source_artifact_id: '' };
       if (projectID) body.project_id = projectID;
       const value = { version: 1, userID: account.userID, body,
         attachments: [...entries.values()].map(item => ({ attachment_id: item.attachmentId, file_name: item.name, file_size: item.size, file_kind: item.fileKind })) };
@@ -675,7 +664,7 @@ function createAgentHomeController(page) {
         // Never attach a newly selected project to an older retry receipt.
         let hasPending = false; try { hasPending = !!wx.getStorageSync(pendingKey(account)); } catch (_) {}
         requestedProjectID = hasPending ? '' : projectLaunch(account);
-        restorePending(); if (!catalog.length && !state.assistantModelsLoading) void loadModels();
+        restorePending(); if (!state.assistantModelsLoading && !pending) void loadModels();
       }
     },
     hide() { stopRecent(); visible = false; cancelVoice(); navigationGeneration++; },
@@ -722,11 +711,6 @@ function createAgentHomeController(page) {
       const item = entries.get(id); if (!item) return;
       if (item.status === 'delete_error') return removeAttachment(id);
       if (item.status === 'upload_error') return prepareAndUpload(item);
-    },
-    async modelTap() { const activated = await activate(); if (activated && activeOwner(activated.account) && !locked() && !catalog.length) await loadModels(); },
-    selectModel(index) {
-      if (reconcile() || !current() || locked()) return;
-      const value = Number(index); if (Number.isInteger(value) && state.assistantModels[value]) { chosenModel = state.assistantModels[value].model_code; renderModels(); error(''); }
     },
     async retryModels() { const activated = await activate(); if (activated && activeOwner(activated.account)) await loadModels(); },
     history() { return openTasks(false); },

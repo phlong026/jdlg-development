@@ -167,6 +167,8 @@ CREATE TABLE IF NOT EXISTS agent_model_catalog (
   api_config_id BIGINT UNSIGNED NULL,
   model_id VARCHAR(128) NOT NULL,
   capability_json LONGTEXT NULL,
+  reasoning_efforts_json VARCHAR(128) NULL,
+  reasoning_effort VARCHAR(16) NOT NULL DEFAULT '',
   is_enabled TINYINT(1) NOT NULL DEFAULT 1,
   is_default TINYINT(1) NOT NULL DEFAULT 0,
   sort_order INT NOT NULL DEFAULT 0,

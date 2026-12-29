@@ -256,7 +256,7 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 		}
 	}
 	if x.state.planning() {
-		return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, MaxOutputTokens: 4096,
+		return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, ReasoningEffort: x.state.Selection.ReasoningEffort, InputItems: input, MaxOutputTokens: 4096,
 			Instructions: runIntentInstructions, IntentFormat: true}, nil
 	}
 	instructions := runExecutionInstructions(x.state)
@@ -280,7 +280,7 @@ func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
 		}
 		input = append(input, raw)
 	}
-	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, HistorySchemas: historical, MaxOutputTokens: x.budget.outputTokens,
+	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, ReasoningEffort: x.state.Selection.ReasoningEffort, InputItems: input, Tools: tools, HistorySchemas: historical, MaxOutputTokens: x.budget.outputTokens,
 		Instructions: instructions, InternalImages: images}, nil
 }
 

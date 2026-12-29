@@ -301,8 +301,6 @@ Page({
   },
   onAssistantHistoryTap() { return this.canLeaveAssistant() ? this._agentHome?.history() : undefined; },
   onAssistantResumeTask() { return this.canLeaveAssistant() ? this._agentHome?.resumeTask() : undefined; },
-  onAssistantModelTap() { return this._agentHome?.modelTap(); },
-  onAssistantModelChange(e: any) { this._agentHome?.selectModel(e?.detail?.value); },
   onAssistantRetryModels() { return this._agentHome?.retryModels(); },
   onAssistantVoiceTap() { return this._agentHome?.voice(); },
   onAssistantVoiceCancel() { this._agentHome?.cancelVoice(); },

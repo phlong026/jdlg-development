@@ -17,6 +17,7 @@ type CatalogRepository interface {
 	List(context.Context, bool) ([]model.AgentModelCatalog, error)
 	Get(context.Context, string) (*model.AgentModelCatalog, error)
 	Save(context.Context, *model.AgentModelCatalog) error
+	SetHome(context.Context, model.AgentModelCatalog, string) error
 }
 
 type ModelView struct {
@@ -31,6 +32,7 @@ type ModelList struct {
 }
 
 type ModelInput struct {
+	ReasoningEfforts           []string `json:"reasoning_efforts"`
 	ID                         int64    `json:"id"`
 	ModelCode                  string   `json:"model_code"`
 	DisplayName                string   `json:"display_name"`
@@ -49,6 +51,7 @@ type ModelInput struct {
 // ModelSelection is a non-secret, immutable execution snapshot. A04 encrypts
 // it with the run context. Never expose it through the mini-program API.
 type ModelSelection struct {
+	ReasoningEffort     string                  `json:"reasoning_effort,omitempty"`
 	Catalog             model.AgentModelCatalog `json:"catalog"`
 	Capabilities        []string                `json:"capabilities"`
 	ProviderFingerprint string                  `json:"provider_fingerprint"`
@@ -125,6 +128,10 @@ func (s *CatalogService) selectEntry(ctx context.Context, entry *model.AgentMode
 		return out, err
 	}
 	snapshot := *entry
+	// Catalog declarations belong to the management API. Freeze the exercised
+	// effort once (on ModelSelection), not an editable list of possible values.
+	// Default-effort snapshots therefore retain the old wire shape.
+	snapshot.ReasoningEffortsJSON, snapshot.ReasoningEffort = "", ""
 	id := provider.ID
 	snapshot.APIConfigID = &id // Freeze an explicit ID, including provider-code resolution.
 	out = ModelSelection{Catalog: snapshot, Capabilities: capabilities, ProviderFingerprint: providerFingerprint(provider)}
@@ -136,39 +143,35 @@ func (s *CatalogService) Models(ctx context.Context) (ModelList, error) {
 	if s == nil || s.catalog == nil {
 		return out, ErrModelUnavailable
 	}
-	entries, err := s.catalog.List(ctx, true)
-	if err != nil || len(entries) > 100 {
-		return out, ErrModelUnavailable
+	selected, err := s.homeSelection(ctx)
+	if err != nil {
+		return out, err
 	}
-	for i := range entries {
-		selection, resolveErr := s.selectEntry(ctx, &entries[i])
-		if resolveErr != nil {
-			continue // A disabled or incomplete provider must never be offered.
-		}
-		out.Models = append(out.Models, ModelView{entries[i].ModelCode, entries[i].DisplayName, selection.Capabilities})
-		if entries[i].IsDefault {
-			out.DefaultModelCode = entries[i].ModelCode
-		}
-	}
-	if ctx.Err() != nil {
-		return ModelList{}, ErrModelUnavailable
-	}
-	if out.DefaultModelCode == "" && len(out.Models) > 0 {
-		out.DefaultModelCode = out.Models[0].ModelCode
-	}
+	out.Models = append(out.Models, ModelView{selected.Catalog.ModelCode, selected.Catalog.DisplayName, selected.Capabilities})
+	out.DefaultModelCode = selected.Catalog.ModelCode
 	return out, nil
 }
 
 func (s *CatalogService) Resolve(ctx context.Context, code string, required []string) (ModelSelection, error) {
 	var empty ModelSelection
-	if s == nil || s.catalog == nil || !modelCodePattern.MatchString(code) {
+	if s == nil || s.catalog == nil {
 		return empty, ErrModelUnavailable
 	}
-	entry, err := s.catalog.Get(ctx, code)
-	if err != nil {
-		return empty, ErrModelUnavailable
+	var selection ModelSelection
+	var err error
+	if code == "" {
+		selection, err = s.homeSelection(ctx)
+	} else {
+		if !modelCodePattern.MatchString(code) {
+			return empty, ErrModelUnavailable
+		}
+		var entry *model.AgentModelCatalog
+		entry, err = s.catalog.Get(ctx, code)
+		if err != nil {
+			return empty, ErrModelUnavailable
+		}
+		selection, err = s.selectEntry(ctx, entry)
 	}
-	selection, err := s.selectEntry(ctx, entry)
 	if err != nil {
 		return empty, err
 	}
@@ -208,7 +211,13 @@ func (s *CatalogService) Catalog(ctx context.Context) ([]ModelInput, error) {
 	out := make([]ModelInput, 0, len(entries))
 	for _, entry := range entries {
 		capabilities, _ := parseModelCapabilities(entry.CapabilityJSON)
-		out = append(out, ModelInput{entry.ID, entry.ModelCode, entry.DisplayName, entry.ProviderCode, entry.APIConfigID, entry.ModelID, capabilities, entry.IsEnabled, entry.IsDefault, entry.SortOrder, entry.InputPricePerMillion, entry.CachedInputPricePerMillion, entry.OutputPricePerMillion})
+		// This endpoint is read/write catalog metadata. Do not turn inferred
+		// model defaults into a new declaration when an administrator edits price/name.
+		var declared []string
+		if entry.ReasoningEffortsJSON != "" {
+			_ = json.Unmarshal([]byte(entry.ReasoningEffortsJSON), &declared)
+		}
+		out = append(out, ModelInput{ReasoningEfforts: declared, ID: entry.ID, ModelCode: entry.ModelCode, DisplayName: entry.DisplayName, ProviderCode: entry.ProviderCode, APIConfigID: entry.APIConfigID, ModelID: entry.ModelID, Capabilities: capabilities, IsEnabled: entry.IsEnabled, IsDefault: entry.IsDefault, SortOrder: entry.SortOrder, InputPricePerMillion: entry.InputPricePerMillion, CachedInputPricePerMillion: entry.CachedInputPricePerMillion, OutputPricePerMillion: entry.OutputPricePerMillion})
 	}
 	return out, nil
 }
@@ -216,6 +225,13 @@ func (s *CatalogService) Catalog(ctx context.Context) ([]ModelInput, error) {
 func (s *CatalogService) SaveModel(ctx context.Context, in ModelInput) (ModelInput, error) {
 	capabilities, _ := json.Marshal(in.Capabilities)
 	entry := &model.AgentModelCatalog{ID: in.ID, ModelCode: in.ModelCode, DisplayName: in.DisplayName, ProviderCode: in.ProviderCode, APIConfigID: in.APIConfigID, ModelID: in.ModelID, CapabilityJSON: string(capabilities), IsEnabled: in.IsEnabled, IsDefault: in.IsDefault, SortOrder: in.SortOrder, InputPricePerMillion: in.InputPricePerMillion, CachedInputPricePerMillion: in.CachedInputPricePerMillion, OutputPricePerMillion: in.OutputPricePerMillion, Currency: "USD"}
+	if in.ReasoningEfforts != nil {
+		raw, _ := json.Marshal(in.ReasoningEfforts)
+		entry.ReasoningEffortsJSON = string(raw)
+		if _, err := reasoningOptions(*entry); err != nil {
+			return ModelInput{}, err
+		}
+	}
 	if _, err := validateCatalogEntry(entry); err != nil {
 		return ModelInput{}, err
 	}

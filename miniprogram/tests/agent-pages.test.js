@@ -33,7 +33,7 @@ function harness(kind, extension, overrides = {}, store) {
     previewImage(value) { calls.previews.push(value); if (value.success) value.success({}); }, showActionSheet(value) { calls.actionSheets.push(value); }, stopPullDownRefresh() {}, pageScrollTo() {},
   };
   const api = {
-    listModels: () => overrides.listModels ? overrides.listModels() : Promise.resolve({ models: [{ model_code: 'model_a', display_name: '模型A' }, { model_code: 'model_b', display_name: '模型B' }], default_model_code: 'model_a' }),
+    listModels: () => overrides.listModels ? overrides.listModels() : Promise.resolve({ models: [{ model_code: 'model_a', display_name: '模型A', capabilities: ['text','image_input','pdf_input','function_call'] }, { model_code: 'model_b', display_name: '模型B', capabilities: ['text'] }], default_model_code: 'model_a' }),
     getRun(no) { calls.getRun.push(no); return overrides.getRun ? overrides.getRun(no) : Promise.resolve(snapshot(Number(no.slice(-1)))); },
     getConversation(no, query) { calls.conversation.push({ no, query: plain(query) }); return overrides.getConversation ? overrides.getConversation(no, query) : Promise.resolve({ runs: [], messages: [], next_cursor: '', has_more: false }); },
     listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
@@ -507,7 +507,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.calls.create.length, 1);
     assert.equal(h.calls.create[0].source_artifact_id, art(2));
     assert.equal(h.calls.create[0].prompt, '只把选中图的颜色改浅，不改户型');
-    assert.deepEqual(Object.keys(h.calls.create[0]).sort(), ['attachment_ids', 'client_request_id', 'conversation_id', 'model_code', 'prompt', 'source_artifact_id']);
+    assert.deepEqual(Object.keys(h.calls.create[0]).sort(), ['attachment_ids', 'client_request_id', 'conversation_id', 'prompt', 'source_artifact_id']);
   });
 
   test(`${extension}: changing the viewed run clears intent display and stale callbacks cannot restore it`, async () => {
@@ -542,30 +542,29 @@ for (const extension of ['ts', 'js']) {
     assert.match(h.page.data.usageText, /待确认/);
   });
 
-  test(`${extension}: same-run hide/show retains draft, source, attachment selection and model; stale callbacks and hide never cancel`, async () => {
+  test(`${extension}: same-run hide/show retains draft, source and attachment selection; stale callbacks and hide never cancel`, async () => {
     const h = harness('agentdetail', extension); await ready(h);
     h.page.onDraftInput({ detail: { value: '保留庭院，改成暖色灯光' } });
     h.page.toggleAttachment({ currentTarget: { dataset: { id: att(2) } } });
     h.page.selectSource({ currentTarget: { dataset: { id: art(1) } } });
-    h.page.onModelChange({ detail: { value: 1 } });
     const oldWatch = h.calls.watchers[0];
     h.page.onHide(); h.page.onShow(); h.deliver(snapshot()); await tick();
     assert.equal(h.page.data.draft, '保留庭院，改成暖色灯光');
     assert.deepEqual(plain(h.page.data.selectedAttachmentIDs), [att(1)]);
-    assert.equal(h.page.data.selectedSource.artifact_id, art(1)); assert.equal(h.page.data.modelLabel, '模型B');
+    assert.equal(h.page.data.selectedSource.artifact_id, art(1)); assert.equal(h.page.data.assistantAvailable, true);
     oldWatch.options.onSnapshot(snapshot(1, { title: '迟到旧内容' }));
     assert.notEqual(h.page.data.title, '迟到旧内容');
     assert.equal(oldWatch.options.onEvent({ event: 'message.delta', data: { task_no: run(1), delta: '旧流' } }), false);
     assert.deepEqual(h.calls.cancel, []);
     h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
-    assert.equal(h.page.data.draft, ''); assert.equal(h.page.data.selectedSource, null); assert.equal(h.page.data.modelLabel, '模型A');
+    assert.equal(h.page.data.draft, ''); assert.equal(h.page.data.selectedSource, null); assert.equal(h.page.data.assistantAvailable, true);
     h.storage.set('token', 'token-2'); h.storage.set('userInfo', { id: 2, token: 'token-2' });
     h.page.onShow(); assert.equal(h.page.data.draft, ''); assert.deepEqual(plain(h.page.data.artifacts), []);
   });
 
-  test(`${extension}: unknown submission freezes body/key through re-entry and stopped model; double taps do not create a second request`, async () => {
+  test(`${extension}: unknown submission freezes body/key through re-entry and policy refresh; double taps do not create a second request`, async () => {
     const pending = deferred(), h = harness('agentdetail', extension, { createRun: () => pending.promise }); await ready(h);
-    h.page.onDraftInput({ detail: { value: '优化屋顶' } }); h.page.onModelChange({ detail: { value: 1 } });
+    h.page.onDraftInput({ detail: { value: '优化屋顶' } });
     h.page.selectSource({ currentTarget: { dataset: { id: art(1) } } });
     h.page.toggleAttachment({ currentTarget: { dataset: { id: att(2) } } });
     const work = h.page.submit(); h.page.submit();
@@ -574,9 +573,9 @@ for (const extension of ['ts', 'js']) {
     pending.reject(Object.assign(new Error('timeout'), { outcome: 'unknown' })); await work;
     const frozen = h.calls.create[0];
     h.page.onUnload();
-    const resumed = harness('agentdetail', extension, { listModels: () => Promise.resolve({ models: [{ model_code: 'model_a', display_name: '模型A' }], default_model_code: 'model_a' }) }, h.storage);
+    const resumed = harness('agentdetail', extension, { listModels: () => Promise.resolve({ models: [{ model_code: 'model_a', display_name: '模型A', capabilities: ['text','image_input','pdf_input','function_call'] }], default_model_code: 'model_a' }) }, h.storage);
     await ready(resumed);
-    assert.equal(resumed.page.data.modelLabel, 'model_b'); assert.equal(resumed.page.data.pendingSubmission, true);
+    assert.equal(resumed.page.data.pendingSubmission, true);
     await resumed.page.submit(); assert.deepEqual(resumed.calls.create[0], frozen);
     // Continuing with a receipt swaps the watched run in place; it must never
     // post again, and the new run replaces the active task number.
@@ -584,6 +583,20 @@ for (const extension of ['ts', 'js']) {
     assert.equal(resumed.calls.redirects.length, 0, 'no page rebuild');
     await resumed.page.submit();
     assert.equal(resumed.calls.create.length, 1, 'receipt retry must not POST');
+  });
+
+  test(`${extension}: a stored legacy follow-up reopens even when the configured assistant is unavailable`, async () => {
+    const h = harness('agentdetail', extension, { listModels: async () => ({ models: [], default_model_code: '' }) });
+    const body = { client_request_id: 'legacy_followup_1', conversation_id: conv, prompt: '保留原需求',
+      attachment_ids: [], source_artifact_id: '', model_code: 'retired' };
+    h.storage.set('jdlg_agent_pending_run_v1:1:' + conv, { version: 1, userID: 1, body, files: [] });
+    await ready(h);
+    assert.equal(h.page.data.assistantAvailable, false);
+    assert.equal(h.page.data.pendingSubmission, true);
+    assert.equal(h.page.data.draft, body.prompt);
+    await h.page.submit();
+    assert.deepEqual(h.calls.create, [body], 'the original ID and intent reach the API even without a new-task policy');
+    assert.equal(h.page._taskNo, run(9));
   });
 
   test(`${extension}: definite rejection releases intent, explicit retry uses new ID; storage failure prevents POST`, async () => {
@@ -651,7 +664,7 @@ for (const extension of ['ts', 'js']) {
   });
 
   test(`${extension}: cancellation follows server state, terminal events refresh, and history stores excerpts rather than full bodies`, async () => {
-    const h = harness('agentdetail', extension, { getConversation: () => Promise.resolve({ runs: [snapshot(2), snapshot(1)], messages: [{ task_no: run(2), role: 'user', content_text: '大'.repeat(8192) }, { task_no: run(2), role: 'assistant', content_text: '长'.repeat(87000) }], has_more: true, next_cursor: 'opaque-history' }) });
+    const h = harness('agentdetail', extension, { getConversation: () => Promise.resolve({ runs: [snapshot(2, { model_code: 'retired_historic' }), snapshot(1)], messages: [{ task_no: run(2), role: 'user', content_text: '大'.repeat(8192) }, { task_no: run(2), role: 'assistant', content_text: '长'.repeat(87000) }], has_more: true, next_cursor: 'opaque-history' }) });
     await ready(h, snapshot(1, { status: 'understanding' })); await h.page.cancelRun();
     assert.equal(h.page.data.status, 'understanding'); assert.equal(h.calls.cancel.length, 1); assert.ok(h.calls.watchers[0].refreshes > 0);
     h.calls.watchers[0].options.onEvent({ event: 'run.status', data: { task_no: run(1), status: 'cancel_requested' } });
@@ -659,6 +672,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.calls.watchers[0].options.onEvent({ event: 'run.completed', data: { task_no: run(1) } }), false);
     h.page.openRunHistory(); await tick();
     assert.equal(h.page.data.historyRuns[0].prompt.length, 120);
+    assert.equal(h.page.data.historyRuns[0].modelCode, 'retired_historic', 'history shows the actual run, not today’s policy');
     assert.equal(h.page.data.messages, undefined); assert.ok(Buffer.byteLength(JSON.stringify(h.page.data.historyRuns)) < 3000);
     h.page.onUnload(); assert.equal(h.calls.cancel.length, 1);
   });

@@ -1133,8 +1133,7 @@ page {
   padding-left: 14rpx;
   font-size: 25rpx;
 }
-.assistant-entry-chevron,
-.assistant-model-chevron {
+.assistant-entry-chevron {
   width: 11rpx;
   height: 11rpx;
   border-right: 2.5rpx solid currentColor;
@@ -1243,7 +1242,6 @@ page {
   gap: 8rpx;
 }
 .assistant-add-button,
-.assistant-model-button,
 .assistant-mic-button,
 .assistant-send-button {
   display: flex;
@@ -1257,30 +1255,6 @@ page {
 .assistant-add-button {
   position: relative;
   width: 80rpx;
-}
-.assistant-add-button::after {
-  content: '';
-  position: absolute;
-  right: 0;
-  height: 26rpx;
-  width: 1rpx;
-  background: #d7cabd;
-}
-.assistant-model-button {
-  gap: 11rpx;
-  padding: 0 18rpx;
-  font-size: 24rpx;
-  white-space: nowrap;
-  max-width: 275rpx;
-}
-.assistant-model-button text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.assistant-model-button .assistant-model-chevron { flex-shrink: 0; }
-.assistant-model-chevron {
-  transform: translateY(-3rpx) rotate(45deg);
 }
 .assistant-mic-button {
   width: 76rpx;

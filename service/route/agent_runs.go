@@ -87,9 +87,9 @@ func agentRunFailure(c *gin.Context, err error) {
 	case errors.Is(err, model.ErrAgentRunNotFound), errors.Is(err, model.ErrAgentProjectContextNotFound), errors.Is(err, agent.ErrNotFound):
 		agentHTTPError(c, http.StatusNotFound, "任务或相关资料不存在")
 	case errors.Is(err, model.ErrAgentRunInvalid):
-		agentHTTPError(c, http.StatusBadRequest, "请检查任务描述、模型和所选资料")
+		agentHTTPError(c, http.StatusBadRequest, "请检查任务描述和所选资料")
 	case errors.Is(err, agent.ErrModelCapability):
-		agentHTTPError(c, http.StatusBadRequest, "所选模型不支持当前资料，请更换模型")
+		agentHTTPError(c, http.StatusBadRequest, "助手暂不支持此操作或资料，请联系管理员")
 	case errors.Is(err, model.ErrAgentRunConflict), errors.Is(err, agent.ErrConflict):
 		agentHTTPError(c, http.StatusConflict, "当前会话已有任务执行中，或重复请求的内容已变化")
 	case errors.Is(err, model.ErrAgentRunQuota):

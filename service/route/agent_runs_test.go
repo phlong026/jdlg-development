@@ -156,6 +156,7 @@ func TestAgentRunRoutesRejectUnknownTrailingMalformedAndOversizedJSON(t *testing
 		{"unknown_owner", `{"user_id":999,"prompt":"资料"}`},
 		{"unknown_key", `{"api_key":"private-key-must-not-echo"}`},
 		{"unknown_model_id", `{"model_id":"provider-private-model"}`},
+		{"client_reasoning_effort", strings.TrimSuffix(agentRunValidJSON(), "}") + `,"reasoning_effort":"high"}`},
 		{"trailing_object", agentRunValidJSON() + ` {"prompt":"another"}`},
 		{"trailing_null", agentRunValidJSON() + ` null`},
 		{"malformed", `{"prompt":`},

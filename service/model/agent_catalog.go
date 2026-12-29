@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -27,7 +28,7 @@ func NewAgentCatalogModel(db *sql.DB) *AgentCatalogModel { return &AgentCatalogM
 
 const agentCatalogColumns = `id,model_code,display_name,provider_code,api_config_id,model_id,
 	COALESCE(capability_json,'[]'),is_enabled,is_default,sort_order,input_price_per_million,
-	cached_input_price_per_million,output_price_per_million,currency,created_at,updated_at`
+	cached_input_price_per_million,output_price_per_million,currency,created_at,updated_at,COALESCE(reasoning_efforts_json,''),reasoning_effort`
 
 var agentCatalogCode = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
@@ -35,7 +36,7 @@ func scanAgentCatalog(row aiAPIConfigScanner) (*AgentModelCatalog, error) {
 	c := &AgentModelCatalog{}
 	err := row.Scan(&c.ID, &c.ModelCode, &c.DisplayName, &c.ProviderCode, &c.APIConfigID, &c.ModelID,
 		&c.CapabilityJSON, &c.IsEnabled, &c.IsDefault, &c.SortOrder, &c.InputPricePerMillion,
-		&c.CachedInputPricePerMillion, &c.OutputPricePerMillion, &c.Currency, &c.CreatedAt, &c.UpdatedAt)
+		&c.CachedInputPricePerMillion, &c.OutputPricePerMillion, &c.Currency, &c.CreatedAt, &c.UpdatedAt, &c.ReasoningEffortsJSON, &c.ReasoningEffort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAgentCatalogNotFound
 	}
@@ -109,6 +110,14 @@ func validateAgentCatalog(c *AgentModelCatalog) error {
 // serializes default selection, including an initially empty catalog. No
 // provider credential is copied into the catalog or returned by Get/List.
 func (m *AgentCatalogModel) Save(ctx context.Context, c *AgentModelCatalog) error {
+	return m.save(ctx, c, nil)
+}
+
+func (m *AgentCatalogModel) SetHome(ctx context.Context, original AgentModelCatalog, effort string) error {
+	return m.save(ctx, &original, &effort)
+}
+
+func (m *AgentCatalogModel) save(ctx context.Context, c *AgentModelCatalog, home *string) error {
 	if m == nil || m.DB == nil {
 		return ErrAgentCatalogInvalid
 	}
@@ -180,21 +189,46 @@ func (m *AgentCatalogModel) Save(ctx context.Context, c *AgentModelCatalog) erro
 			return ErrAgentCatalogInvalid
 		}
 	}
+	if home != nil {
+		// Serialize with catalog writers, then compare the model we validated. Never
+		// write back a stale provider, model, price or capability after editing the home policy.
+		if isNew || !existing.IsEnabled || !provider.IsActive || !reflect.DeepEqual(existing, c) {
+			return ErrAgentCatalogConflict
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE agent_model_catalog SET is_default=0 WHERE is_default=1 AND model_code<>?", c.ModelCode); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE agent_model_catalog SET is_default=1, reasoning_effort=? WHERE model_code=?", *home, c.ModelCode); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	if c.IsDefault {
 		if _, err := tx.ExecContext(ctx, "UPDATE agent_model_catalog SET is_default=0 WHERE is_default=1 AND model_code<>?", c.ModelCode); err != nil {
 			return err
 		}
 	}
+	if !isNew {
+		sameBinding := c.ModelID == existing.ModelID && c.ProviderCode == existing.ProviderCode && reflect.DeepEqual(c.APIConfigID, existing.APIConfigID)
+		if sameBinding && c.ReasoningEffortsJSON == "" {
+			c.ReasoningEffortsJSON = existing.ReasoningEffortsJSON
+		}
+		if sameBinding && c.ReasoningEffortsJSON == existing.ReasoningEffortsJSON {
+			c.ReasoningEffort = existing.ReasoningEffort
+		} else {
+			c.ReasoningEffort = ""
+		}
+	}
 	values := []any{c.DisplayName, c.ProviderCode, c.APIConfigID, c.ModelID, c.CapabilityJSON, c.IsEnabled, c.IsDefault, c.SortOrder,
-		c.InputPricePerMillion, c.CachedInputPricePerMillion, c.OutputPricePerMillion, c.Currency, c.ModelCode}
+		c.InputPricePerMillion, c.CachedInputPricePerMillion, c.OutputPricePerMillion, c.Currency, c.ReasoningEffortsJSON, c.ReasoningEffort, c.ModelCode}
 	if isNew {
 		_, err = tx.ExecContext(ctx, `INSERT INTO agent_model_catalog
 			(display_name,provider_code,api_config_id,model_id,capability_json,is_enabled,is_default,sort_order,
-			input_price_per_million,cached_input_price_per_million,output_price_per_million,currency,model_code)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, values...)
+			input_price_per_million,cached_input_price_per_million,output_price_per_million,currency,reasoning_efforts_json,reasoning_effort,model_code)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, values...)
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE agent_model_catalog SET display_name=?,provider_code=?,api_config_id=?,model_id=?,capability_json=?,
-			is_enabled=?,is_default=?,sort_order=?,input_price_per_million=?,cached_input_price_per_million=?,output_price_per_million=?,currency=?
+			is_enabled=?,is_default=?,sort_order=?,input_price_per_million=?,cached_input_price_per_million=?,output_price_per_million=?,currency=?,reasoning_efforts_json=?,reasoning_effort=?
 			WHERE model_code=?`, values...)
 	}
 	if err != nil {

@@ -220,6 +220,9 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 		}
 	}
 	params.Model = shared.ResponsesModel(req.ModelID)
+	if req.ReasoningEffort != "" {
+		params.Reasoning.Effort = shared.ReasoningEffort(req.ReasoningEffort)
+	}
 	params.Input = responses.ResponseNewParamsInputUnion{OfInputItemList: input}
 	params.Store = openai.Bool(false)
 	params.Background = openai.Bool(false)
