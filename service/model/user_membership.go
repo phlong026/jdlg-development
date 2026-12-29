@@ -18,7 +18,9 @@ func IsLifetimeMembership(item *UserMembership) bool {
 	if item == nil {
 		return false
 	}
-	if item.PlanCode == DefaultRechargePermanentPlanCode {
+	// Old expiry-only refunds left the permanent code on a finite
+	// membership. An exact copy of prev_expired_at is not a lifetime grant.
+	if item.PlanCode == DefaultRechargePermanentPlanCode && (item.PrevExpiredAt == nil || !item.ExpiredAt.Equal(*item.PrevExpiredAt)) {
 		return true
 	}
 	return item.ExpiredAt.Year() >= 2099
@@ -36,9 +38,7 @@ type UserMembership struct {
 	StartedAt               time.Time `json:"started_at" db:"started_at"`
 	GrantedAt               time.Time `json:"granted_at" db:"granted_at"`
 	ExpiredAt               time.Time `json:"expired_at" db:"expired_at"`
-	// PrevExpiredAt 本次授予/续期前的到期时间快照，供退款整单回收回滚用。
-	// 首次授予（之前无会员或已过期）为 NULL。只反映最近一次变更，跨多次续期的
-	// 历史回滚不支持——退款回收时若会员已被后续订单续期，应跳过并转人工。
+	// PrevExpiredAt 兼容旧展示，不能单独作为恢复权益的凭据。
 	PrevExpiredAt *time.Time `json:"prev_expired_at,omitempty" db:"prev_expired_at"`
 	CreatedAt     time.Time  `json:"created_at" db:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at" db:"updated_at"`
@@ -259,16 +259,10 @@ const (
 	MembershipRevokeSkippedExpired   = "skipped_not_active" // 会员已过期/非 active，无需回收
 )
 
-// RevokeMembershipBySourceOrderNo 退款整单回收：把 source_order_no 对应授予的会员回滚。
-//
-// 策略（T8 产品决策：整单回收）：
-//   - 该订单是会员的最近一次授予者 → 有 prev_expired_at 快照则回滚到期时间，
-//     无快照（首次授予）则整段撤销（status='revoked'，下载权限随之失效）
-//   - 会员已被后续订单续期（source_order_no 指向别的订单）→ 跳过并返回
-//     skipped_superseded，由调用方提示人工评估（跨续期回滚会牵连后续订单的权益）
-//   - 会员已过期或非 active → skipped_not_active，无需处理
-//
-// 幂等：revoked/回滚操作可重复执行（WHERE 条件保证只在合法状态上生效）。
+// RevokeMembershipBySourceOrderNo 保留旧调用签名，单独的订单号无法证明已退款。
+// Verified callbacks now use the order-locked transaction and immutable
+// snapshot in CompleteVirtualPayRefund or CompleteLegacyVirtualPayRefund.
+// Deprecated: active grants cannot be revoked outside that transaction.
 func (m *UserMembershipModel) RevokeMembershipBySourceOrderNo(orderNo string) (string, error) {
 	if orderNo == "" {
 		return MembershipRevokeNotFound, nil
@@ -283,22 +277,7 @@ func (m *UserMembershipModel) RevokeMembershipBySourceOrderNo(orderNo string) (s
 	if item.Status != "active" || !item.ExpiredAt.After(time.Now()) {
 		return MembershipRevokeSkippedExpired, nil
 	}
-	if item.PrevExpiredAt != nil {
-		if _, err := m.DB.Exec(
-			`UPDATE user_memberships SET expired_at = ?, updated_at = NOW() WHERE user_id = ? AND source_order_no = ? AND status = 'active'`,
-			*item.PrevExpiredAt, item.UserID, orderNo,
-		); err != nil {
-			return MembershipRevokeRestoredPrev, err
-		}
-		return MembershipRevokeRestoredPrev, nil
-	}
-	if _, err := m.DB.Exec(
-		`UPDATE user_memberships SET status = 'revoked', updated_at = NOW() WHERE user_id = ? AND source_order_no = ? AND status = 'active'`,
-		item.UserID, orderNo,
-	); err != nil {
-		return MembershipRevokeRevoked, err
-	}
-	return MembershipRevokeRevoked, nil
+	return "manual_review", ErrVirtualPayRefundConflict
 }
 
 // GetByUserIDBySourceOrderNo 按授予订单号查会员记录；不存在返回 sql.ErrNoRows。

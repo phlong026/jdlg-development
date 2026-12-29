@@ -94,6 +94,18 @@ export const humanizeTaskText = (text?: string | null): string =>
         .replace(/(模型：)([A-Za-z][\w.-]*)/g, (_, head: string, model: string) => head + formatAiModel(model))
         .replace(TASK_NO, code => `尾号 ${code.slice(-6)}`);
 
+// 退款影响预览和审核工单共用同一份权益核对原因。
+export const membershipReviewLabel = (reason?: unknown): string => {
+    switch (reason) {
+        case 'membership_snapshot_missing': return '缺少本单权益快照';
+        case 'membership_snapshot_mismatch': return '权益快照与原单不符';
+        case 'membership_changed': return '当前会员权益已变更';
+        case 'membership_superseded': return '已有后续有效权益';
+        case 'membership_previous_unverified': return '无法核实授予前的权益';
+        default: return '权益依据待核实';
+    }
+};
+
 // 线索来源友好名；share_tracking = 分享访问记录的意向转化（管理端一键转化生成）。
 const LEAD_SOURCE_LABELS: Record<string, string> = {
     share_tracking: '分享意向',

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -678,20 +679,22 @@ func (m *UserOrderModel) GetPendingCertificationOrderByUserAndApplication(userID
 
 // UpdateStatus 更新订单状态
 func (m *UserOrderModel) UpdateStatus(orderNo, status string) error {
-	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() ELSE completed_at END WHERE order_no = ? AND type NOT IN ('certification','withdraw')`
-	result, err := m.DB.Exec(query, status, status, orderNo)
-	return m.checkStatusWrite(result, err, "SELECT type FROM user_orders WHERE order_no=?", orderNo)
+	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() ELSE completed_at END WHERE order_no = ? AND type NOT IN ('certification','withdraw')
+    AND NOT (type='recharge' AND COALESCE(pay_channel,'')='virtualpay' AND (status IN ('refunding','refunded') OR ? IN ('refunding','refunded')))`
+	result, err := m.DB.Exec(query, status, status, orderNo, status)
+	return m.checkStatusWrite(result, err, "SELECT type,status,COALESCE(pay_channel,'') FROM user_orders WHERE order_no=?", orderNo, status)
 }
 
 func (m *UserOrderModel) UpdateStatusByID(id int64, status string) error {
-	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() WHEN ? = 'cancelled' THEN NULL ELSE completed_at END WHERE id = ? AND type NOT IN ('certification','withdraw')`
-	result, err := m.DB.Exec(query, status, status, status, id)
-	return m.checkStatusWrite(result, err, "SELECT type FROM user_orders WHERE id=?", id)
+	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() WHEN ? = 'cancelled' THEN NULL ELSE completed_at END WHERE id = ? AND type NOT IN ('certification','withdraw')
+    AND NOT (type='recharge' AND COALESCE(pay_channel,'')='virtualpay' AND (status IN ('refunding','refunded') OR ? IN ('refunding','refunded')))`
+	result, err := m.DB.Exec(query, status, status, status, id, status)
+	return m.checkStatusWrite(result, err, "SELECT type,status,COALESCE(pay_channel,'') FROM user_orders WHERE id=?", id, status)
 }
 
 // MySQL can also return zero for an unchanged, non-certification order.
 // Preserve that idempotent behavior while reporting rejected direct writes.
-func (m *UserOrderModel) checkStatusWrite(result sql.Result, err error, lookup string, key any) error {
+func (m *UserOrderModel) checkStatusWrite(result sql.Result, err error, lookup string, key any, requested string) error {
 	if err != nil {
 		return err
 	}
@@ -699,9 +702,12 @@ func (m *UserOrderModel) checkStatusWrite(result sql.Result, err error, lookup s
 	if err != nil || affected != 0 {
 		return err
 	}
-	var typ string
-	if err := m.DB.QueryRow(lookup, key).Scan(&typ); err != nil {
+	var typ, current, channel string
+	if err := m.DB.QueryRow(lookup, key).Scan(&typ, &current, &channel); err != nil {
 		return err
+	}
+	if typ == "recharge" && channel == "virtualpay" && (current == "refunding" || current == "refunded" || requested == "refunding" || requested == "refunded") {
+		return ErrVirtualPayRefundConflict
 	}
 	if typ == "withdraw" {
 		return ErrWithdrawalReview
@@ -886,8 +892,12 @@ func (m *UserOrderModel) SummaryByDesignerUserID(designerUserID int64) (totalOrd
 }
 
 func (m *UserOrderModel) HasSuccessfulRecharge(userID int64) (bool, error) {
+	return hasSuccessfulRecharge(context.Background(), m.DB, userID)
+}
+
+func hasSuccessfulRecharge(ctx context.Context, db SQLRowQueryer, userID int64) (bool, error) {
 	var count int64
-	err := m.DB.QueryRow(`
+	err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM user_orders
 		WHERE user_id = ? AND type = 'recharge' AND status = 'success' AND settlement_version <> 4 AND amount > 0 AND COALESCE(order_category, '') IN ('', 'recharge')
@@ -909,8 +919,12 @@ func (m *UserOrderModel) LegacyDownloadEntitlement(userID int64) (eligible bool,
 	if m == nil || m.DB == nil || userID <= 0 {
 		return false, false, nil
 	}
+	return legacyDownloadEntitlement(context.Background(), m.DB, userID)
+}
+
+func legacyDownloadEntitlement(ctx context.Context, db SQLRowQueryer, userID int64) (eligible bool, snapshotReady bool, err error) {
 	var ready int
-	err = m.DB.QueryRow(`
+	err = db.QueryRowContext(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM legacy_download_entitlement_snapshots
 			WHERE snapshot_key = ? AND completed_at IS NOT NULL
@@ -919,18 +933,18 @@ func (m *UserOrderModel) LegacyDownloadEntitlement(userID int64) (eligible bool,
 	if err != nil {
 		var mysqlErr *mysql.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {
-			eligible, err = m.HasSuccessfulRecharge(userID)
+			eligible, err = hasSuccessfulRecharge(ctx, db, userID)
 			return eligible, false, err
 		}
 		return false, false, err
 	}
 	if ready == 0 {
-		eligible, err = m.HasSuccessfulRecharge(userID)
+		eligible, err = hasSuccessfulRecharge(ctx, db, userID)
 		return eligible, false, err
 	}
 
 	var count int64
-	err = m.DB.QueryRow(`
+	err = db.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM legacy_download_entitlements entitlement
 		JOIN user_orders source_order ON source_order.id = entitlement.order_id

@@ -26,9 +26,10 @@ func refundNumber[T int | int64](v T) *T { return &v }
 func adminRefundFixture(t *testing.T) (VirtualPayDeps, *model.UserOrder, *virtualpay.QueryOrderResponse) {
 	t.Helper()
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	testmysql.InstallRechargeMembershipSnapshots(t, db)
 	orders := model.NewUserOrderModel(db)
 	memberships := model.NewUserMembershipModel(db)
-	for _, init := range []func() error{orders.InitTable, memberships.InitTable, model.NewStoneRecordModel(db).InitTable, model.NewXPayMessageLogModel(db).InitTable} {
+	for _, init := range []func() error{orders.InitTable, memberships.InitTable, model.NewSupportTicketModel(db).InitTable, model.NewStoneRecordModel(db).InitTable, model.NewXPayMessageLogModel(db).InitTable} {
 		if err := init(); err != nil {
 			t.Fatal(err)
 		}
@@ -496,4 +497,116 @@ func TestAdminRefundReleasedThenExternalSuccessRequiresDurableReview(t *testing.
 	if err != nil || current.Status != "success" || calls != 1 {
 		t.Fatalf("credited or charged twice: order=%v submissions=%d err=%v", current, calls, err)
 	}
+}
+
+func TestAdminRefundPreviewMissingMembershipProofNeverPromisesRecovery(t *testing.T) {
+	deps, o, _ := adminRefundFixture(t)
+	for _, managed := range []bool{false, true} {
+		if managed {
+			if _, err := deps.UserOrderModel.DB.Exec(`INSERT INTO user_memberships(user_id,source_order_no,status,started_at,granted_at,expired_at,prev_expired_at)
+     VALUES(?,?,'active',NOW(),NOW(),DATE_ADD(NOW(),INTERVAL 30 DAY),DATE_ADD(NOW(),INTERVAL 10 DAY))`, o.UserID, o.OrderNo); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data := callRefundData(t, deps, o.ID, http.MethodGet, "refund-preview", "")
+		if data["membership_recover_plan"] != "manual_review" || data["membership_review_reason"] != "membership_snapshot_missing" {
+			t.Errorf("unsafe preview %v", data)
+		}
+		if managed {
+			member, ok := data["membership"].(map[string]any)
+			if !ok || member["recover_plan"] != "manual_review" || member["review_reason"] != "membership_snapshot_missing" {
+				t.Fatalf("wrong membership preview %v", member)
+			}
+		}
+	}
+}
+
+func TestAdminRefundRechecksEntitlementAfterPreviewAndPersistsOneReview(t *testing.T) {
+	deps, order, _ := adminRefundFixture(t)
+	db := deps.UserOrderModel.DB
+	if err := model.NewMembershipPlanModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE users SET stones=100 WHERE id=41"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE user_orders SET status='pending',settlement_version=? WHERE id=?", model.RechargeSettlementVersionAtomicEligible, order.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := model.SettleRechargeOrder(db, model.RechargeSettlementInput{OrderNo: order.OrderNo, PayChannel: "virtualpay", AmountFen: 1500}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	requireRefundWallet(t, deps, order.UserID, 220)
+	preview := callRefundData(t, deps, order.ID, http.MethodGet, "refund-preview", "")
+	member, ok := preview["membership"].(map[string]any)
+	if !ok || preview["membership_recover_plan"] != "revoke" || member["recover_plan"] != "revoke" || member["source_order_no"] != order.OrderNo {
+		t.Fatalf("unverified attribution %v", preview)
+	}
+	var submits int
+	deps.SubmitVirtualPayRefund = func(_ context.Context, _ string, r virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+		submits++
+		return &virtualpay.RefundOrderResponse{RefundOrderID: r.RefundOrderID, RefundWxOrderID: "provider", PayOrderID: r.OrderID, PayWxOrderID: "wx-payment"}, nil
+	}
+	started := callRefundData(t, deps, order.ID, http.MethodPost, "refund", `{"expected_refund_fee_fen":1350}`)
+	id := started["out_refund_no"].(string)
+	requireRefundWallet(t, deps, order.UserID, 100)
+	if err := deps.UserMembershipModel.UpdateTemplateDownloadEnabled(order.UserID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TRIGGER review_unavailable BEFORE INSERT ON support_tickets FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='outage'"); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(fmt.Sprintf(`{"Event":"xpay_refund_notify","MchOrderId":%q,"OpenId":%q,"MchRefundId":%q,"WxRefundId":"provider","WxOrderId":"wx-payment","RefundFee":1350,"RetCode":0,"Env":1}`, order.OrderNo, order.OpenID, id))
+	deliver := func() error {
+		r, err := extractInnerFields(raw)
+		if err != nil {
+			return err
+		}
+		if err := dispatchXPayEvent(t.Context(), r, &config.Config{}, deps); err != nil {
+			return err
+		}
+		if !r.RefundProcessed {
+			return errors.New("receipt unprocessed")
+		}
+		return nil
+	}
+	if err := deliver(); err == nil {
+		t.Fatal("unavailable review was silently ignored")
+	}
+	current, err := deps.UserOrderModel.GetByID(order.ID)
+	if err != nil || current.Status != "refunding" {
+		t.Fatalf("premature closure %+v %v", current, err)
+	}
+	a, err := deps.UserOrderModel.GetVirtualPayRefundAttempt(t.Context(), order.ID)
+	if err != nil || a.Status != model.VirtualPayRefundStatusConfirmed {
+		t.Fatalf("lost signed success %+v %v", a, err)
+	}
+	if _, err := db.Exec("DROP TRIGGER review_unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 8)
+	for range 8 {
+		go func() { done <- deliver() }()
+	}
+	for range 8 {
+		if err := <-done; err != nil {
+			t.Errorf("delivery: %v", err)
+		}
+	}
+	current, err = deps.UserOrderModel.GetByID(order.ID)
+	if err != nil || current.Status != "refunded" || submits != 1 {
+		t.Fatalf("terminal %+v submissions %d %v", current, submits, err)
+	}
+	grant, err := deps.UserMembershipModel.GetByUserID(order.UserID)
+	if err != nil || grant.TemplateDownloadEnabled || grant.Status != "active" || grant.SourceOrderNo != order.OrderNo {
+		t.Fatalf("overwrote staff changes %+v %v", grant, err)
+	}
+	var total, exact, debits int
+	if err := db.QueryRow(`SELECT COUNT(*),COALESCE(SUM(type='order' AND source_type='membership_refund' AND source_id=? AND created_by='system:membership_refund'
+  AND priority='high' AND status='open' AND source_payload->>'$.user_id'=41 AND source_payload->>'$.order_no'=?
+  AND source_payload->>'$.review_reason'='membership_changed' AND NOT JSON_CONTAINS_PATH(source_payload,'one','$.stones','$.refund_fee_fen')),0),
+  (SELECT COUNT(*) FROM stone_records WHERE type='refund_deduct') FROM support_tickets`, order.OrderNo, order.OrderNo).Scan(&total, &exact, &debits); err != nil || total != 1 || exact != 1 || debits != 1 {
+		t.Fatalf("total=%d correct=%d debits=%d err=%v", total, exact, debits, err)
+	}
+	requireRefundWallet(t, deps, order.UserID, 100)
 }

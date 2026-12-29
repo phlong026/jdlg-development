@@ -222,3 +222,75 @@ test('外部退款来源冲突或缺少凭证时不拼接资金数据，原有�
   assert.doesNotMatch(text(h.dialog()),/查看原订单/);
   assert.deepEqual(h.writes,[]);
 });
+
+test('会员退款工单按来源筛选，表格、卡片和详情按商户号跳转，不能提示再次扣款或承诺恢复', async () => {
+  const order = 'charge/old+renewal&orderId=999';
+  for (const mobile of [false,true]) {
+    const source = item(1,{ type:'order',priority:'high',created_by:'system:membership_refund',
+      source_type:'membership_refund', source_id:order, source_payload:JSON.stringify({
+        order_no:order, user_id:1, review_reason:'membership_previous_unverified',
+      }) });
+    const h=runtime({ getSupportTicketList:async()=>({list:[source],total:1,page:1,page_size:20}), getSupportTicketDetail:async()=>source },mobile);
+    await h.settle();
+    const filter=h.find(n=>n.type==='select'&&text(n).includes('全部来源'));
+    assert.equal(text(h.find(n=>n.type==='option'&&n.props.value==='membership_refund',filter)),'会员退款核对');
+    filter.props.onChange({target:{value:'membership_refund'}}); h.render(); await h.settle();
+    assert.equal(h.reads.at(-1).source_type,'membership_refund');
+    assert.equal(h.reads.at(-1).type,'all');
+    const record=mobile?h.find(n=>n.props?.className==='ticket-card-foot'):h.row(1);
+    assert.match(text(record),/会员退款核对/);
+    h.click('查看原订单'); h.click('详情'); await h.settle();
+    const info=text(h.find(n=>n.props?.className==='detail-block source-summary-card',h.dialog()));
+    assert.ok(info.includes('商户订单号'+order));
+    assert.match(info,/无法核实授予前的权益/);
+    assert.match(info,/请勿再次扣款或退款/);
+    assert.match(info,/关闭工单不会变更会员权益/);
+    assert.doesNotMatch(info,/现金实退|待核对灵石|自动恢复|会员已回收/);
+    h.click('查看原订单',h.dialog());
+    assert.deepEqual(h.navigation,Array(2).fill('/recharge?orderNo='+encodeURIComponent(order)));
+    assert.deepEqual(h.writes,[]);
+  }
+});
+
+test('会员核对凭据残缺、订单或用户不一致时不跨单，未知原因与外部退款分别展示',async()=>{
+  for (const [source_type,payload,expect,allow] of [
+    ['membership_refund','{',/凭据不完整/,false],
+    ['membership_refund',{order_no:'other',user_id:1},/订单号与退款凭证不一致/,false],
+    ['membership_refund',{order_no:'700',user_id:2},/用户与退款凭证不一致/,false],
+    ['membership_refund',{order_no:'700'},/凭据不完整/,false],
+    ['membership_refund',{order_no:'700',user_id:1,review_reason:'unknown',stones:99,refund_fee_fen:500},/权益依据待核实/,true],
+    ['external_refund',{order_no:'700',user_id:1,review_reason:'membership_changed',stones:50,refund_fee_fen:500},/当前会员权益已变更/,true],
+    ['external_refund',{order_no:'700',user_id:1,review_reason:'refund_after_release',stones:50,refund_fee_fen:500},/预扣已返还.*收到成功回执.*暂停再次退款/,true],
+  ]) {
+    const h=await ready({getSupportTicketDetail:async()=>item(1,{type:'order',source_type,source_id:'700',
+      source_payload:typeof payload==='string'?payload:JSON.stringify(payload)})});
+    await h.open(1);
+    const info=text(h.find(n=>n.props?.className==='detail-block source-summary-card',h.dialog()));
+    assert.match(info,expect);
+    assert.doesNotMatch(info,/membership_changed|refund_after_release|unknown/);
+    if(source_type==='membership_refund')assert.doesNotMatch(info,/现金实退|待核对灵石|99 枚|500 分/);
+    else if(payload.review_reason==='refund_after_release'){
+      assert.match(info,/成功回执金额500 分/);
+      assert.doesNotMatch(info,/现金实退|自动结案/);
+    }else{
+      assert.match(info,/现金实退500 分/);
+      assert.match(info,/待核对灵石50 枚/);
+    }
+    if(allow){h.click('查看原订单',h.dialog());assert.deepEqual(h.navigation,['/recharge?orderNo=700']);}
+    else assert.doesNotMatch(text(h.dialog()),/查看原订单/);
+    assert.deepEqual(h.writes,[]);
+  }
+});
+
+test('会员核对单收到错误类型的来源编号时仍可查看工单且不创建错误的订单链接',async()=>{
+  for(const source_id of [700,null,'  ']){
+    const record=item(1,{type:'order',source_type:'membership_refund',source_id,
+      source_payload:JSON.stringify({order_no:source_id,user_id:1,review_reason:'membership_snapshot_missing'})});
+    const h=await ready({getSupportTicketList:async()=>({list:[record],total:1,page:1,page_size:20}), getSupportTicketDetail:async()=>record});
+    assert.doesNotMatch(text(h.row(1)),/查看原订单/);
+    await h.open(1);
+    assert.match(text(h.dialog()),/凭据不完整/);
+    assert.doesNotMatch(text(h.dialog()),/查看原订单/);
+    assert.deepEqual(h.writes,[]);
+  }
+});

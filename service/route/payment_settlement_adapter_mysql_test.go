@@ -23,6 +23,7 @@ import (
 
 func setupPaymentRouteTables(t *testing.T, db *sql.DB) {
 	t.Helper()
+	testmysql.InstallRechargeMembershipSnapshots(t, db)
 	statements := []string{
 		`CREATE TABLE users (id BIGINT UNSIGNED PRIMARY KEY, stones BIGINT UNSIGNED NOT NULL) ENGINE=InnoDB`,
 		`CREATE TABLE user_orders (
@@ -56,7 +57,7 @@ func setupPaymentRouteTables(t *testing.T, db *sql.DB) {
 			plan_title VARCHAR(128) NOT NULL DEFAULT '', source_order_no VARCHAR(64) NOT NULL DEFAULT '',
 			status VARCHAR(32) NOT NULL DEFAULT 'inactive', template_download_enabled TINYINT(1) NOT NULL DEFAULT 1,
 			started_at DATETIME NOT NULL, granted_at DATETIME NOT NULL, expired_at DATETIME NOT NULL,
-			prev_expired_at DATETIME NULL, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+			prev_expired_at DATETIME NULL,created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 		) ENGINE=InnoDB`,
 		`INSERT INTO users(id,stones) VALUES(41,10)`,
 	}
@@ -731,7 +732,7 @@ func refundReviewFixture(t *testing.T, version int) (VirtualPayDeps, int64) {
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	insertVirtualRecharge(t, db, "guard-refund", time.Now())
-	for _, init := range []func() error{model.NewUserOrderModel(db).InitTable, model.NewXPayMessageLogModel(db).InitTable} {
+	for _, init := range []func() error{model.NewSupportTicketModel(db).InitTable, model.NewUserOrderModel(db).InitTable, model.NewXPayMessageLogModel(db).InitTable} {
 		if err := init(); err != nil {
 			t.Fatal(err)
 		}

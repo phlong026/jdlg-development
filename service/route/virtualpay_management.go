@@ -448,31 +448,41 @@ func buildVirtualPayRefundPreview(ctx context.Context, cfg *config.Config, deps 
 	if a != nil && a.Status == model.VirtualPayRefundStatusReleased {
 		preview["previous_refund_id"] = a.RefundID
 	}
-	if deps.UserMembershipModel != nil {
-		membership, mErr := deps.UserMembershipModel.GetActiveByUserID(order.UserID)
-		if mErr != nil && !errors.Is(mErr, sql.ErrNoRows) {
-			return nil, fmt.Errorf("查询本单会员权益失败: %w", mErr)
+	if deps.UserMembershipModel != nil && deps.UserMembershipModel.DB != deps.UserOrderModel.DB {
+		return nil, errors.New("退款订单与会员必须使用同一数据库")
+	}
+	recovery, err := deps.UserOrderModel.PreviewRechargeMembershipRecovery(ctx, order)
+	if err != nil {
+		return nil, fmt.Errorf("查询本单会员权益失败: %w", err)
+	}
+	preview["membership_recover_plan"] = recovery.Plan
+	if recovery.ReviewReason != "" {
+		preview["membership_review_reason"] = recovery.ReviewReason
+	}
+	if member := recovery.Current; member != nil {
+		plan := gin.H{"plan_title": member.PlanTitle, "expired_at": member.ExpiredAt,
+			"is_lifetime": model.IsLifetimeMembership(member), "source_order_no": member.SourceOrderNo,
+			"recover_plan": recovery.Plan}
+		if recovery.ReviewReason != "" {
+			plan["review_reason"] = recovery.ReviewReason
 		}
-		if mErr == nil && membership != nil {
-			plan := gin.H{
-				"plan_title":      membership.PlanTitle,
-				"expired_at":      membership.ExpiredAt,
-				"is_lifetime":     model.IsLifetimeMembership(membership),
-				"source_order_no": membership.SourceOrderNo,
+		switch recovery.Plan {
+		case "restored_prev":
+			if prior := recovery.Restore; prior != nil {
+				plan["recover_detail"] = fmt.Sprintf("按本单快照恢复原会员方案、权限和有效期（%s）", prior.ExpiredAt.Format("2006-01-02 15:04"))
+			} else {
+				plan["recover_detail"] = "恢复原有历史下载资格，仍按原充值单的当前有效状态核验"
 			}
-			switch {
-			case membership.SourceOrderNo == order.OrderNo && membership.PrevExpiredAt != nil:
-				plan["recover_plan"] = "restored_prev"
-				plan["recover_detail"] = fmt.Sprintf("回滚到期时间 %s（本单续期前快照）", membership.PrevExpiredAt.Format("2006-01-02 15:04"))
-			case membership.SourceOrderNo == order.OrderNo:
-				plan["recover_plan"] = "revoke"
-				plan["recover_detail"] = "本单首次授予，退款后整段撤销"
-			default:
-				plan["recover_plan"] = "skipped_superseded"
-				plan["recover_detail"] = "会员已被后续充值续期（" + membership.SourceOrderNo + "），退款不自动回收，请人工评估"
-			}
-			preview["membership"] = plan
+		case "revoke":
+			plan["recover_detail"] = "本单首次授予且没有前序有效资格，退款后撤销本次会员"
+		case "unchanged":
+			plan["recover_detail"] = "本次充值没有改变原长期会员，退款保留原资格"
+		case "skipped_superseded":
+			plan["recover_detail"] = "存在后续有效充值，退款不自动改动会员，转人工核对"
+		case "manual_review":
+			plan["recover_detail"] = "权益凭据不足或现值已变化，退款不自动改动会员，转人工核对"
 		}
+		preview["membership"] = plan
 	}
 	return preview, nil
 }

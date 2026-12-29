@@ -25,7 +25,7 @@ import {
 import { getXPayLogs, type XPayMessageLogItem } from '../api/virtualPay';
 import { API_BASE_URL } from '../config/api';
 import { formatUserName as formatOrderUser } from '../utils/displayName';
-import { replaceSceneCodes } from '../utils/displayLabels';
+import { membershipReviewLabel, replaceSceneCodes } from '../utils/displayLabels';
 import './orderCenter.scss';
 
 const formatOrderType = (value: string) => {
@@ -172,6 +172,52 @@ const matchesRefundFee = (orderFen: number, preview: RefundPreview) => {
         && preview.coupon_fee_fen >= 0 && orderFen - preview.coupon_fee_fen === preview.amount_fen;
 };
 
+// 旧版预览将顶层计划固定为 none，只在会员明细中填写真实计划。
+// 无当前会员时新版也可能只返回顶层人工核对原因。
+const membershipImpact = (preview: RefundPreview) => {
+    const member = preview.membership;
+    const top = preview.membership_recover_plan;
+    const nested = member?.recover_plan;
+    const reason = preview.membership_review_reason || member?.review_reason;
+    if ((member != null && (typeof member !== 'object' || Array.isArray(member)))
+        || [member?.plan_title, member?.source_order_no, member?.recover_detail, preview.membership_review_reason,
+            member?.review_reason, top, nested].some(value => value != null && typeof value !== 'string')
+        || (top && top !== 'none' && nested && top !== nested)
+        || (preview.membership_review_reason && member?.review_reason && preview.membership_review_reason !== member.review_reason)) {
+        return null;
+    }
+    const plan = nested || top || 'none';
+    const manual = plan === 'manual_review' || plan === 'skipped_superseded';
+    if (reason && !manual) return null;
+    if ((plan === 'revoke' || plan === 'restored_prev') && member?.source_order_no
+        && member.source_order_no !== preview.order_no) return null;
+
+    let detail: string;
+    switch (plan) {
+        case 'none':
+            if (member && !member.recover_detail && !top && !nested) return null;
+            detail = member?.recover_detail || '本单无会员权益需要处理';
+            break;
+        case 'unchanged': detail = '原有永久会员未被本单覆盖，保留原权益'; break;
+        case 'revoke': detail = '结算复核一致时，仅撤销本单授予的会员权益'; break;
+        case 'restored_prev':
+            detail = '结算复核一致时，按本单快照回退到授予前的权益';
+            if (member?.recover_detail) detail += '。预览依据为' + member.recover_detail;
+            break;
+        case 'skipped_superseded':
+            detail = '已有后续有效权益，保留现有权益，转人工核对';
+            if (member?.source_order_no) detail += '。当前授予订单为' + member.source_order_no;
+            break;
+        case 'manual_review': detail = membershipReviewLabel(reason) + '，保留现有权益，转人工核对'; break;
+        default: return null;
+    }
+    return { manual, text: member?.plan_title ? member.plan_title + '（' + detail + '）' : detail };
+};
+
+const membershipQuote = (preview: RefundPreview) => JSON.stringify([
+    preview.membership_recover_plan, preview.membership_review_reason, preview.membership,
+]);
+
 const matchesRefundPreview = (order: RefundOrder | null, preview: RefundPreview | null) => (
     !!order && !!preview
     && Number.isSafeInteger(order.id) && order.id > 0 && preview.order_id === order.id
@@ -179,6 +225,7 @@ const matchesRefundPreview = (order: RefundOrder | null, preview: RefundPreview 
     && Number.isSafeInteger(order.user_id) && order.user_id > 0 && preview.user_id === order.user_id
     && Number.isSafeInteger(order.amount) && order.amount > 0 && preview.stones_to_deduct === order.amount
     && matchesRefundFee(order.amount_fen, preview)
+    && membershipImpact(preview) !== null
     && (preview.previous_refund_id === undefined
         || (typeof preview.previous_refund_id === 'string' && preview.previous_refund_id.trim() !== ''))
     && Number.isSafeInteger(preview.current_stones) && preview.current_stones >= 0
@@ -289,7 +336,7 @@ const OrderCenter: React.FC = () => {
     const [refundingOrderId, setRefundingOrderId] = useState<number | null>(null);
     const refundSubmitting = useRef(false);
     const verifyingRefund = useRef(false);
-    const previewQuote = useRef<{ fee: number; previousId?: string } | null>(null);
+    const previewQuote = useRef<{ fee: number; previousId?: string; membership: string } | null>(null);
     const [actingOrderId, setActingOrderId] = useState<number | null>(null);
     // 退款确认弹窗（T8）：先取影响预览，确认后才真正发起退款
     const [refundPreviewOpen, setRefundPreviewOpen] = useState(false);
@@ -554,11 +601,14 @@ const OrderCenter: React.FC = () => {
             const preview = await getRefundPreview(String(order.id));
             if (requestId !== refundPreviewRequestId.current) return;
             if (order.amount_fen === 0) throw new Error('历史订单未核价，请先转资金核对工单');
+            if (preview && !membershipImpact(preview)) throw new Error('会员权益预览不一致，请重新加载并核对原单');
             if (!matchesRefundPreview(order, preview)) {
                 const warning = preview?.sufficient === false ? '（预览标记为“余额不足，无法发起”）' : '';
                 throw new Error(`返回的退款预览与当前订单不一致${warning}，请重新加载`);
             }
-            previewQuote.current = { fee: preview.amount_fen, previousId: preview.previous_refund_id };
+            previewQuote.current = {
+                fee: preview.amount_fen, previousId: preview.previous_refund_id, membership: membershipQuote(preview),
+            };
             setRefundPreview(preview);
         } catch (error: any) {
             if (requestId !== refundPreviewRequestId.current) return;
@@ -575,7 +625,8 @@ const OrderCenter: React.FC = () => {
             || refundPreviewOrder.id !== refundPreviewTargetId.current) return false;
         if (!matchesRefundPreview(refundPreviewOrder, refundPreview)
             || refundPreview.amount_fen !== previewQuote.current?.fee
-            || refundPreview.previous_refund_id !== previewQuote.current?.previousId) {
+            || refundPreview.previous_refund_id !== previewQuote.current?.previousId
+            || membershipQuote(refundPreview) !== previewQuote.current?.membership) {
             refundPreviewRequestId.current += 1;
             setRefundPreview(null);
             setRefundPreviewError('退款预览与当前订单不一致，请重新加载');
@@ -584,6 +635,7 @@ const OrderCenter: React.FC = () => {
         return refundPreview.sufficient;
     };
 
+    const impact = refundPreview && membershipImpact(refundPreview);
     const handleConfirmRefund = async () => {
         if (!refundPreview || !verifyCurrentRefund()) return;
         const { order_id: orderId, order_no: orderNo, stones_to_deduct: debit, amount_fen: fee } = refundPreview;
@@ -612,7 +664,9 @@ const OrderCenter: React.FC = () => {
                     : result.request_status === 'retryable'
                         ? '微信返回处理中，可在核对后重试原退款单'
                         : '灵石已预扣，退款请求正在处理';
-            alert(`${result.message || stage}，订单：${result.order_no}\n预扣灵石：${result.refund_amount}\n申请退款金额：${formatAmountYuan(result.refund_fee_fen)}\n预扣时余额：${result.old_stones} → ${result.new_stones}`);
+            const reviewNote = impact?.manual && result.request_status === 'completed'
+                ? '\n会员权益请查看核对工单，请勿再次扣款或退款。' : '';
+            alert(`${result.message || stage}，订单：${result.order_no}\n预扣灵石：${result.refund_amount}\n申请退款金额：${formatAmountYuan(result.refund_fee_fen)}\n预扣时余额：${result.old_stones} → ${result.new_stones}${reviewNote}`);
             resetRefundPreview();
             await loadOrders(buildOrderQueryParams());
             if (detailTargetId.current === String(orderId)) await loadOrderDetail(String(orderId));
@@ -1444,14 +1498,13 @@ const OrderCenter: React.FC = () => {
                                                     ? ' — 余额充足，可发起'
                                                     : <span className="refund-impact-danger"> — 余额不足，无法发起（微信代币可能未被消费，需先人工核对差额）</span>}
                                             </li>
-                                            {refundPreview.membership && (
-                                                <li>
-                                                    <strong>会员处理：</strong>{refundPreview.membership.plan_title}
-                                                    （{refundPreview.membership.recover_detail || '该笔订单未授予会员，无需处理'}）
+                                            {impact && (
+                                                <li className={impact.manual ? 'refund-impact-danger' : undefined}>
+                                                    <strong>会员处理：</strong>{impact.text}
                                                 </li>
                                             )}
                                             <li>
-                                                <strong>执行顺序：</strong>先原子预扣灵石并保存退款单 → 微信受理后等待匹配的退款结果回执 → 成功回执确认后落"已退款"并回收会员。全程记审计日志。
+                                                <strong>执行顺序：</strong>先原子预扣灵石并保存退款单 → 微信受理后等待匹配的退款结果回执 → 成功回执确认后结算。会员权益会在结算时再次核对，不覆盖其他有效资格。全程记审计日志。
                                             </li>
                                         </ul>
                                         <div className="refund-impact-note">微信接口受理或超时都不代表退款完成。订单保持"退款中"，只有金额与退款单号匹配的成功回执才会完成结算；可安全重试时仅重放原退款单。</div>

@@ -1029,3 +1029,127 @@ test('核对结果错单、未明确授权或重复点击时不能发起第二�
     }
   }
 });
+
+test('会员退款预览区分本单授予、精确回退、永久权益、后续有效资格和旧版空计划', async () => {
+  for (const [plan, expected] of [
+    ['revoke', /仅撤销本单授予的会员权益/],
+    ['restored_prev', /按本单快照回退到授予前的权益/],
+    ['unchanged', /原有永久会员未被本单覆盖/],
+    ['skipped_superseded', /后续有效权益.*保留.*人工核对/],
+    ['none', /本单无会员权益需要处理/],
+  ]) {
+    const member = plan === 'none' ? undefined : {
+      plan_title: '权益示例', recover_plan: plan,
+      source_order_no: ['revoke','restored_prev'].includes(plan) ? 'fixture-order-101' : 'other',
+    };
+    // 旧预览顶层固定为 none，实际计划只在子项上。
+    for (const header of new Set([plan, 'none'])) {
+      const page = await boot();
+      open(page, 101);
+      await settle(page, page.requests[0], { ...preview(101), membership_recover_plan: header, membership: member });
+      assertReady(page, 101);
+      const view = textOf(modal(page));
+      assert.match(view, expected);
+      assert.doesNotMatch(view, /并回收会员|将自动回收|自动恢复会员/);
+      if (member) assert.match(view, /权益示例/);
+      assert.deepEqual(page.refunds, []);
+    }
+  }
+});
+
+test('无会员子项仍提示退款后人工核对，核对原因不泄漏代码或承诺恢复资格', async () => {
+  for (const [code, expected] of [
+    ['membership_snapshot_missing', /缺少本单权益快照/],
+    ['membership_snapshot_mismatch', /权益快照与原单不符/],
+    ['membership_changed', /当前会员权益已变更/],
+    ['membership_superseded', /后续有效权益/],
+    ['membership_previous_unverified', /无法核实授予前的权益/],
+    ['future_reason', /权益依据待核实/],
+    [undefined, /权益依据待核实/],
+  ]) {
+    for (const nested of [true,false]) {
+      const page = await boot();
+      open(page, 101);
+      await settle(page, page.requests[0], {
+        ...preview(101), membership_recover_plan: 'manual_review',
+        membership_review_reason: nested ? undefined : code,
+        membership: nested ? { plan_title: '旧会员', recover_plan: 'manual_review',
+          review_reason: code, recover_detail: '本单首次授予，退款后整段撤销' } : undefined,
+      });
+      assertReady(page, 101);
+      const view = textOf(modal(page));
+      assert.match(view, expected);
+      assert.match(view, /人工核对/);
+      assert.match(view, /保留现有权益/);
+      assert.doesNotMatch(view, /会员，无需处理|整段撤销|并回收会员|自动恢复会员|future_reason|membership_/);
+      assert.deepEqual(page.refunds, []);
+    }
+  }
+});
+
+test('会员计划冲突、错单或确认期间权益变化均阻止发起退款，不能沿用旧预览', async () => {
+  const member = { plan_title: '月卡', source_order_no: 'fixture-order-101', recover_plan: 'revoke' };
+  for (const change of [
+    {membership_recover_plan:'unknown'},
+    {membership_recover_plan:'manual_review',membership:member},
+    {membership_review_reason:'membership_snapshot_missing',membership:member},
+    {membership_recover_plan:'manual_review',membership_review_reason:'membership_snapshot_missing',
+      membership:{recover_plan:'manual_review',review_reason:'membership_changed'}},
+    {membership_recover_plan:'revoke',membership:{...member,source_order_no:'other'}},
+    {membership:[]}, {membership:{...member,plan_title:{}}}, {membership:{recover_plan:false}},
+  ]) {
+    const page = await boot();
+    open(page, 101);
+    await settle(page, page.requests[0], { ...preview(101), ...change });
+    assert.match(textOf(modal(page)), /会员.*核对/);
+    assert.equal(button(modal(page), '确认发起退款').props.disabled, true);
+    button(modal(page),'确认发起退款').props.onClick(); page.commit();
+    assert.deepEqual(page.prompts, []);
+    assert.deepEqual(page.refunds, []);
+  }
+  for (const change of [{recover_plan:'restored_prev'}, {source_order_no:'other'}, {plan_title:'不同的权益'}]) {
+    const page = await boot();
+    const quote = {...preview(101), membership:{...member}};
+    open(page, 101);
+    await settle(page, page.requests[0], quote);
+    page.setPrompt(() => { Object.assign(quote.membership,change); return '旧计划'; });
+    click(page,button(modal(page),'确认发起退款'));
+    assert.match(textOf(modal(page)), /退款预览与当前订单不一致/);
+    assert.deepEqual(page.refunds, []);
+  }
+});
+
+test('会员需人工核对并不重复提交已核实的退款，也不提示会员已回收', async () => {
+  const page = await boot();
+  open(page,101);
+  await settle(page,page.requests[0],{ ...preview(101), membership:undefined,
+    membership_recover_plan:'manual_review', membership_review_reason:'membership_snapshot_missing' });
+  page.setPrompt('核对订单');
+  const submit=button(modal(page),'确认发起退款').props.onClick;
+  submit(); submit(); page.commit();
+  await settle(page,page.refundResult,refundResponse(101,{status:'refunded',request_status:'completed',message:'微信退款已完成'}));
+  submit(); page.commit();
+  assert.deepEqual(page.refunds,[['101','核对订单',500,undefined]]);
+  assert.match(page.alerts.at(-1),/微信退款已完成.*会员.*核对/s);
+  assert.doesNotMatch(page.alerts.at(-1),/会员已回收|自动恢复会员|重新申请退款/);
+});
+
+test('旧版会员预览保留可复核的续期前到期时间和后续授予订单，缺计划不能伪装成无会员',async()=>{
+  for (const [member, expected] of [
+    [{recover_plan:'restored_prev',recover_detail:'回滚到期时间 2026-11-01 18:35（本单续期前快照）',source_order_no:'fixture-order-101'}, /2026-11-01 18:35/],
+    [{recover_plan:'skipped_superseded',source_order_no:'fixture-later-201'}, /fixture-later-201/],
+  ]) {
+    const page=await boot();
+    open(page,101);
+    await settle(page,page.requests[0],{...preview(101),membership_recover_plan:'none',membership:member});
+    assertReady(page,101);
+    assert.match(textOf(modal(page)),expected);
+    assert.doesNotMatch(textOf(modal(page)),/并回收会员|本单无会员权益/);
+  }
+  const page=await boot();
+  open(page,101);
+  await settle(page,page.requests[0],{...preview(101),membership:{plan_title:'旧版权益'}});
+  assert.doesNotMatch(textOf(modal(page)),/本单无会员权益/);
+  assert.equal(button(modal(page),'确认发起退款').props.disabled,true);
+  assert.deepEqual(page.refunds,[]);
+});

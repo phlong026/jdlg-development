@@ -15,6 +15,7 @@ import (
 
 func resetRechargeSettlementTables(t *testing.T, db *sql.DB) {
 	t.Helper()
+	testmysql.InstallRechargeMembershipSnapshots(t, db)
 	statements := []string{
 		`DROP TRIGGER IF EXISTS reject_success`,
 		`DROP TABLE IF EXISTS user_memberships`,

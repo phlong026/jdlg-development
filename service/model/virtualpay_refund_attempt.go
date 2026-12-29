@@ -726,7 +726,7 @@ func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID i
 	if err := verifyRefundDebit(ctx, tx, order, attempt); err != nil {
 		return err
 	}
-	if err = reclaimVirtualPayRefundMembership(ctx, tx, order.UserID, order.OrderNo); err != nil {
+	if _, err = reclaimVirtualPayRefundMembership(ctx, tx, order, false); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `
@@ -799,7 +799,8 @@ func (m *UserOrderModel) CompleteLegacyVirtualPayRefund(ctx context.Context, exp
 	default:
 		return ErrVirtualPayRefundConflict
 	}
-	if err := reclaimVirtualPayRefundMembership(ctx, tx, order.UserID, order.OrderNo); err != nil {
+	recovery, err := reclaimVirtualPayRefundMembership(ctx, tx, order, external && order.Amount > 0)
+	if err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE user_orders SET status='refunded',
@@ -815,7 +816,7 @@ func (m *UserOrderModel) CompleteLegacyVirtualPayRefund(ctx context.Context, exp
 		return ErrVirtualPayRefundConflict
 	}
 	if external && order.Amount > 0 {
-		if err := recordExternalRefundReview(ctx, tx, order); err != nil {
+		if err := recordExternalRefundReview(ctx, tx, order, recovery.ReviewReason); err != nil {
 			return fmt.Errorf("record external refund review: %w", err)
 		}
 	}
@@ -907,7 +908,7 @@ func (m *UserOrderModel) HoldReleasedRefundForReview(ctx context.Context, expect
 	return tx.Commit()
 }
 
-func recordExternalRefundReview(ctx context.Context, tx *sql.Tx, order *virtualPayRefundOrder) error {
+func recordExternalRefundReview(ctx context.Context, tx *sql.Tx, order *virtualPayRefundOrder, reviewReason string) error {
 	// Same order lock as settlement serializes callbacks and replay.
 	var existing bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM support_tickets
@@ -915,40 +916,11 @@ func recordExternalRefundReview(ctx context.Context, tx *sql.Tx, order *virtualP
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO support_tickets(user_id,type,source_type,source_id,title,content,priority,status,created_by,source_payload)
- VALUES(?,'order','external_refund',?,?,?,'high','open','system:external_refund',JSON_OBJECT('order_no',?,'user_id',?,'stones',?,'refund_fee_fen',?))`,
+ VALUES(?,'order','external_refund',?,?,?,'high','open','system:external_refund',JSON_OBJECT('order_no',?,'user_id',?,'stones',?,'refund_fee_fen',?,'review_reason',NULLIF(?,'')))`,
 		order.UserID, order.OrderNo, "微信侧已退款，灵石未回收："+order.OrderNo,
 		fmt.Sprintf("这笔充值已在微信侧整单退款 %d 分，订单已置为已退款。入账的 %d 灵石没有自动扣回，请核对用户余额、到账流水和会员权益后再决定是否扣回。", order.AmountFen, order.Amount),
-		order.OrderNo, order.UserID, order.Amount, order.AmountFen)
+		order.OrderNo, order.UserID, order.Amount, order.AmountFen, reviewReason)
 	return err
-}
-
-func reclaimVirtualPayRefundMembership(ctx context.Context, tx *sql.Tx, userID int64, orderNo string) error {
-	var membershipID int64
-	var sourceOrderNo, status string
-	var previous sql.NullTime
-	var live bool
-	err := tx.QueryRowContext(ctx, `
-		SELECT id,source_order_no,status,prev_expired_at,expired_at > NOW()
-		FROM user_memberships WHERE user_id=? FOR UPDATE`, userID).Scan(
-		&membershipID, &sourceOrderNo, &status, &previous, &live)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("lock refund membership: %w", err)
-	}
-	if sourceOrderNo != orderNo || status != "active" || !live {
-		return nil
-	}
-	if previous.Valid {
-		_, err = tx.ExecContext(ctx, `UPDATE user_memberships SET expired_at=?,updated_at=NOW() WHERE id=? AND source_order_no=? AND status='active'`, previous.Time, membershipID, orderNo)
-	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE user_memberships SET status='revoked',updated_at=NOW() WHERE id=? AND source_order_no=? AND status='active'`, membershipID, orderNo)
-	}
-	if err != nil {
-		return fmt.Errorf("reclaim refund membership: %w", err)
-	}
-	return nil
 }
 
 func lockVirtualPayRefundOrder(ctx context.Context, tx *sql.Tx, orderID int64) (*virtualPayRefundOrder, error) {

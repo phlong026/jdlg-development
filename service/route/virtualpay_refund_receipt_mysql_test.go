@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -52,7 +53,22 @@ func refundOrderFixture(t *testing.T, refundedLocally bool) (*model.UserOrderMod
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := orders.UpdateStatus(orderNo, "success"); err != nil {
+	testmysql.InstallRechargeMembershipSnapshots(t, db)
+	for _, init := range []func() error{model.NewStoneRecordModel(db).InitTable, model.NewMembershipPlanModel(db).InitTable} {
+		if err := init(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stmt := range []string{
+		"CREATE TABLE users(id BIGINT UNSIGNED PRIMARY KEY,stones BIGINT UNSIGNED NOT NULL, username VARCHAR(128) NOT NULL)",
+		"INSERT INTO users(id,stones,username) VALUES(41,0,'original-payer')",
+		"INSERT INTO membership_plans(plan_code,title,recharge_amount_fen,duration_days) VALUES('month','月卡',100,30)",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := model.SettleRechargeOrder(db, model.RechargeSettlementInput{OrderNo: orderNo, PayChannel: "virtualpay", AmountFen: 100}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if refundedLocally {
@@ -64,11 +80,6 @@ func refundOrderFixture(t *testing.T, refundedLocally bool) (*model.UserOrderMod
 		if err != nil || !claimed {
 			t.Fatalf("claim refund: claimed=%v err=%v", claimed, err)
 		}
-	}
-	if _, err := db.Exec(`INSERT INTO user_memberships
-		(user_id, source_order_no, status, started_at, granted_at, expired_at)
-		VALUES (41, ?, 'active', NOW(), NOW(), DATE_ADD(NOW(), INTERVAL 30 DAY))`, orderNo); err != nil {
-		t.Fatal(err)
 	}
 	return orders, memberships, orderNo
 }
@@ -518,9 +529,7 @@ func TestExternalRefundRequiresExactEvidenceAndDurableFundReview(t *testing.T) {
 			}
 			assertRefundState(t, orders, memberships, no, "refunded", "revoked")
 			for _, stmt := range []string{
-				"CREATE TABLE users(id BIGINT UNSIGNED PRIMARY KEY, username VARCHAR(128) NOT NULL)",
 				"CREATE TABLE user_profiles(user_id BIGINT UNSIGNED PRIMARY KEY,nickname VARCHAR(128) NOT NULL)",
-				"INSERT INTO users(id,username) VALUES(41,'original-payer')",
 			} {
 				if _, err := db.Exec(stmt); err != nil {
 					t.Fatal(err)

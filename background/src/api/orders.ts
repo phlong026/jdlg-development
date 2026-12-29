@@ -236,6 +236,8 @@ export interface OrderFundView {
     diff?: number;
 }
 
+type MembershipRecoveryPlan = 'none' | 'revoke' | 'restored_prev' | 'unchanged' | 'skipped_superseded' | 'manual_review';
+
 /** 退款影响预览（T8）：退款确认弹窗数据源 */
 export interface RefundPreview {
     order_id: number;
@@ -249,13 +251,15 @@ export interface RefundPreview {
     order_amount_fen?: number;
     coupon_fee_fen?: number;
     previous_refund_id?: string;
-    membership_recover_plan: string;
+    membership_recover_plan: MembershipRecoveryPlan;
+    membership_review_reason?: string;
     membership?: {
         plan_title: string;
         expired_at: string;
         is_lifetime: boolean;
         source_order_no: string;
-        recover_plan: 'revoke' | 'restored_prev' | 'skipped_superseded';
+        recover_plan: MembershipRecoveryPlan;
+        review_reason?: string;
         recover_detail?: string;
     };
 }

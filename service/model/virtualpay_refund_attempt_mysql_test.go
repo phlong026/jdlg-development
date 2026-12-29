@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"service/internal/testmysql"
 )
@@ -46,7 +47,8 @@ func resetVirtualPayRefundAttemptTables(t *testing.T) *UserOrderModel {
 			pay_mode VARCHAR(32) NOT NULL DEFAULT '',
 			openid VARCHAR(64) NULL,amount_fen BIGINT NULL,xpay_env TINYINT UNSIGNED NULL,
 settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
-			xpay_refund_id VARCHAR(64) NULL,
+			completed_at DATETIME NULL,
+            xpay_refund_id VARCHAR(64) NULL,
 			xpay_refund_wx_id VARCHAR(128) NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 		) ENGINE=InnoDB`,
@@ -66,6 +68,10 @@ settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
 		}
 	}
 	m := NewUserOrderModel(db)
+	testmysql.InstallRechargeMembershipSnapshots(t, db)
+	if err := NewSupportTicketModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.InitVirtualPayRefundAttemptTable(); err != nil {
 		t.Fatal(err)
 	}
@@ -327,19 +333,40 @@ func TestMarkVirtualPayRefundAcceptedAfterSuccessCallback(t *testing.T) {
 	}
 }
 
+// Use a real 100-stone credit for the original 250-stone fixture. This
+// exercises the same snapshot and ledger as a live grant.
+func insertSettledMembershipOrder(t *testing.T, m *UserOrderModel, no string, uid int64) int64 {
+	t.Helper()
+	if err := NewMembershipPlanModel(m.DB).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.DB.Exec("INSERT INTO membership_plans(plan_code,title,recharge_amount_fen,duration_days) VALUES('month','月卡',1000,30)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.DB.Exec("INSERT INTO users(id,stones) VALUES(?,150)", uid); err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.DB.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,settlement_version)
+  VALUES(?,?,'recharge','recharge',100,'pending','virtualpay','short_series_coin',?)`, uid, no, RechargeSettlementVersionAtomicEligible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orderID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = SettleRechargeOrder(m.DB, RechargeSettlementInput{OrderNo: no, PayChannel: "virtualpay", AmountFen: 1000}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return orderID
+}
+
 func TestCompleteVirtualPayRefundCommitsMembershipOrderAndAttemptTogether(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
-	if _, err := m.DB.Exec(`CREATE TABLE user_memberships (
-		id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL UNIQUE,
-		source_order_no VARCHAR(64) NOT NULL DEFAULT '',status VARCHAR(32) NOT NULL DEFAULT 'inactive',
-		expired_at DATETIME NOT NULL,prev_expired_at DATETIME NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-	) ENGINE=InnoDB`); err != nil {
+	if err := NewUserMembershipModel(m.DB).InitTable(); err != nil {
 		t.Fatal(err)
 	}
-	orderID := insertRefundableVirtualPayOrder(t, m, "refund-complete", 48, 250, 100)
-	if _, err := m.DB.Exec(`INSERT INTO user_memberships(user_id,source_order_no,status,expired_at) VALUES(48,'refund-complete','active',DATE_ADD(NOW(),INTERVAL 30 DAY))`); err != nil {
-		t.Fatal(err)
-	}
+	orderID := insertSettledMembershipOrder(t, m, "refund-complete", 48)
 	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-complete", virtualPayRefundRequest("refund-complete", "RF-complete", 1000), virtualPayRefundReserveOptions("WX-payment-complete"))
 	if err != nil {
 		t.Fatal(err)
@@ -371,11 +398,7 @@ func TestCompleteVirtualPayRefundCommitsMembershipOrderAndAttemptTogether(t *tes
 
 func TestMerchantOnlyCompletionCanBeEnrichedByAcceptedResponse(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
-	if _, err := m.DB.Exec(`CREATE TABLE user_memberships (
-		id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL UNIQUE,
-		source_order_no VARCHAR(64) NOT NULL DEFAULT '',status VARCHAR(32) NOT NULL DEFAULT 'inactive',
-		expired_at DATETIME NOT NULL,prev_expired_at DATETIME NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-	) ENGINE=InnoDB`); err != nil {
+	if err := NewUserMembershipModel(m.DB).InitTable(); err != nil {
 		t.Fatal(err)
 	}
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-merchant-only", 51, 250, 100)
@@ -424,17 +447,10 @@ func TestPinnedVirtualPayRefundSuccessSurvivesBusinessFailureAndLateFailure(t *t
 	if err := logs.InitTable(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.DB.Exec(`CREATE TABLE user_memberships (
-		id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL UNIQUE,
-		source_order_no VARCHAR(64) NOT NULL DEFAULT '',status VARCHAR(32) NOT NULL DEFAULT 'inactive',
-		expired_at DATETIME NOT NULL,prev_expired_at DATETIME NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-	) ENGINE=InnoDB`); err != nil {
+	if err := NewUserMembershipModel(m.DB).InitTable(); err != nil {
 		t.Fatal(err)
 	}
-	orderID := insertRefundableVirtualPayOrder(t, m, "refund-pinned", 53, 250, 100)
-	if _, err := m.DB.Exec(`INSERT INTO user_memberships(user_id,source_order_no,status,expired_at) VALUES(53,'refund-pinned','active',DATE_ADD(NOW(),INTERVAL 30 DAY))`); err != nil {
-		t.Fatal(err)
-	}
+	orderID := insertSettledMembershipOrder(t, m, "refund-pinned", 53)
 	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-pinned", virtualPayRefundRequest("refund-pinned", "RF-pinned", 1000), virtualPayRefundReserveOptions("WX-pay-pinned"))
 	if err != nil {
 		t.Fatal(err)
@@ -494,11 +510,7 @@ func TestPinnedVirtualPayRefundSuccessSurvivesBusinessFailureAndLateFailure(t *t
 func TestArchivedFailureHandoffReopensLogForNextSuccessfulAttempt(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
 	logs := NewXPayMessageLogModel(m.DB)
-	if _, err := m.DB.Exec(`CREATE TABLE user_memberships (
-		id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL UNIQUE,
-		source_order_no VARCHAR(64) NOT NULL DEFAULT '',status VARCHAR(32) NOT NULL DEFAULT 'inactive',
-		expired_at DATETIME NOT NULL,prev_expired_at DATETIME NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-	) ENGINE=InnoDB`); err != nil {
+	if err := NewUserMembershipModel(m.DB).InitTable(); err != nil {
 		t.Fatal(err)
 	}
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-handoff", 54, 250, 100)
@@ -553,17 +565,10 @@ func TestArchivedFailureHandoffReopensLogForNextSuccessfulAttempt(t *testing.T) 
 
 func TestCompleteVirtualPayRefundRollsBackWhenMembershipUpdateFails(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
-	if _, err := m.DB.Exec(`CREATE TABLE user_memberships (
-		id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL UNIQUE,
-		source_order_no VARCHAR(64) NOT NULL DEFAULT '',status VARCHAR(32) NOT NULL DEFAULT 'inactive',
-		expired_at DATETIME NOT NULL,prev_expired_at DATETIME NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-	) ENGINE=InnoDB`); err != nil {
+	if err := NewUserMembershipModel(m.DB).InitTable(); err != nil {
 		t.Fatal(err)
 	}
-	orderID := insertRefundableVirtualPayOrder(t, m, "refund-membership-fail", 49, 250, 100)
-	if _, err := m.DB.Exec(`INSERT INTO user_memberships(user_id,source_order_no,status,expired_at) VALUES(49,'refund-membership-fail','active',DATE_ADD(NOW(),INTERVAL 30 DAY))`); err != nil {
-		t.Fatal(err)
-	}
+	orderID := insertSettledMembershipOrder(t, m, "refund-membership-fail", 49)
 	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-membership-fail", virtualPayRefundRequest("refund-membership-fail", "RF-membership-fail", 1000), virtualPayRefundReserveOptions("WX-pay-membership-fail"))
 	if err != nil {
 		t.Fatal(err)
