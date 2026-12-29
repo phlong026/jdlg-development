@@ -58,7 +58,7 @@ func TestTemplateRankForwardMySQL(t *testing.T) {
 		if err := db.QueryRowContext(ctx, "SELECT COUNT(*),SUM(like_count),SUM(download_count) FROM templates").Scan(&n, &likes, &downloads); err != nil || n != 502 || likes != 5020 || downloads != 5020 {
 			t.Fatalf("unexpected counters %d %d %d err=%v", n, likes, downloads, err)
 		}
-		if direction != "AADDD" {
+		if direction != "AADDD" && direction != "ADDDD" {
 			return
 		}
 		const page = `SELECT id FROM templates FORCE INDEX(idx_public_download_rank)
@@ -121,14 +121,17 @@ func TestTemplateRankForwardMySQL(t *testing.T) {
 
 	run(templatePagesUp, true)
 	run(templatePrefixUp, true)
-	check("AADDD", prefix, 0)
+	check("ADDDD", prefix, 0)
 	reject(prefixDown)
+	exec(replace + native + " COMMENT 'template_rank_prefix_v1'")
+	reject(prefixUp)
+	reject(templatePrefixDown)
 	exec(replace + legacy + " COMMENT 'template_rank_prefix_v1'")
 	run(templatePrefixUp, false)
 	check("AAAAA", prefix, 0)
 	reject(up)
 	run(prefixUp, true)
-	check("AADDD", "template_rank_prefix_forward_v1", 0)
+	check("ADDDD", "template_rank_prefix_forward_v1", 0)
 	run(prefixUp, false)
 	run(templatePrefixUp, false)
 	exec("ALTER TABLE templates ADD INDEX idx_status(status)")
@@ -158,6 +161,7 @@ func TestTemplateRankForwardMySQL(t *testing.T) {
 		legacy + " COMMENT 'operator'", native + " COMMENT 'operator'",
 		legacy + " COMMENT 'template_rank_forward_v1'", native + " COMMENT 'template_rank_prefix_forward_v1'",
 		"(status,publish_scope,download_count DESC,created_at,id DESC)",
+		"(status,publish_scope DESC,download_count DESC,created_at DESC,id DESC)",
 		"(status(5),publish_scope,download_count,created_at,id)", legacy + " INVISIBLE",
 	} {
 		exec(replace + def)
@@ -169,4 +173,43 @@ func TestTemplateRankForwardMySQL(t *testing.T) {
 	reject(up)
 	exec("ALTER TABLE templates DROP INDEX idx_status")
 	reject(up)
+}
+
+// A comment-only replacement may reuse the old InnoDB tree. The prefix
+// migration must really rebuild an incrementally populated descending key.
+func TestTemplateRankPrefixRebuildMySQL(t *testing.T) {
+	db := testmysql.Open(t, "TEMPLATE_BUDGET_MYSQL_TEST_DSN")
+	ctx := t.Context()
+	if err := model.NewTemplateModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO templates (id,name,category,download_count,status,publish_scope,creator,created_at)
+		WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM s WHERE n<502)
+		SELECT n,CONCAT('villa',n),'villa',n,IF(n=502,'draft','published'),
+		IF(n=501,'homepage_only','square'),'author',DATE_ADD('2026-01-01',INTERVAL n SECOND) FROM s`); err != nil {
+		t.Fatal(err)
+	}
+	physicalKey := func() int64 {
+		t.Helper()
+		var id int64
+		if err := db.QueryRowContext(ctx, `SELECT i.index_id FROM information_schema.innodb_indexes i
+			JOIN information_schema.innodb_tables t ON i.table_id=t.table_id
+			WHERE t.name=CONCAT(DATABASE(),'/templates') AND i.name='idx_public_download_rank'`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	for _, name := range []string{"template_rank_pages_up.sql", "template_rank_prefix_up.sql", "template_rank_prefix_down.sql"} {
+		before := physicalKey()
+		if ok, err := runEmbeddedDataMigration(ctx, db, name); err != nil || !ok {
+			t.Fatal(name, ok, err)
+		}
+		after := physicalKey()
+		if name != "template_rank_pages_up.sql" && before == after {
+			t.Fatalf("%s reused the old download tree %d", name, before)
+		}
+		if ok, err := runEmbeddedDataMigration(ctx, db, name); err != nil || ok || physicalKey() != after {
+			t.Fatal("retry must keep the rebuilt key", name, ok, err)
+		}
+	}
 }

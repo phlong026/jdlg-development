@@ -102,7 +102,14 @@ func templateRankReady(ctx context.Context, conn *sql.Conn, name string) (bool, 
 	}
 	// An existing ascending key stays valid for the original migrations.
 	// Only the explicit forward migration or a real rebuild changes it.
-	forward := actual["idx_public_download_rank"] == " status:A publish_scope:A download_count:D created_at:D id:D"
+	// The scope is fixed by equality. The merged layout reverses only
+	// that prefix column so ALTER cannot reuse a tree built incrementally
+	// during import. Validate the exact direction belonging to each marker.
+	forwardShape := " status:A publish_scope:A download_count:D created_at:D id:D"
+	if downloadNote == templatePrefixMarker || downloadNote == templateForwardPrefixMarker {
+		forwardShape = " status:A publish_scope:D download_count:D created_at:D id:D"
+	}
+	forward := actual["idx_public_download_rank"] == forwardShape
 	for key, columns := range actual {
 		if columns != want[key] && !(key == "idx_public_download_rank" && forward) {
 			return false, fmt.Errorf("unexpected template index columns: %s", key)
