@@ -1,0 +1,365 @@
+旧名核对行	无标记提交	线索	现行测试路径	完整用例名或专项	动态声明或专项
+2			background/scripts/ai-video-studio-admin.test.mjs	configuration defaults match delivery limits without replacing explicit persisted values	静态
+3			background/scripts/share-tracking-pagination.test.mjs	view switches reset cursor while retaining supported identity and omitting customer-only intent	静态
+4			background/scripts/ui-audit-distribution-states.test.mjs	audit renders one plain sentence per operation, keeps HTTP details folded and owns its cold-entry search styles	静态
+5			background/scripts/ui-crm-edit-boundaries.test.mjs	旧地址 tab=leads|sync|access 对平台管理员重定向到新位置，其他账号不跳转	静态
+6			background/scripts/ui-crm-workflow-safety.test.mjs	statistics: embedded high-intent count uses the pending queue and the long scope explanation is gone	静态
+7			background/scripts/ui-dialog-keyboard.test.mjs	scope covers the reviewed 24 routes without taking over unrelated pages	静态
+8			background/scripts/ui-order-refund-states.test.mjs	an unknown submit failure closes the stale preview and does not create a new refund intent	静态
+9			background/scripts/ui-pricing-states.test.mjs	pricing business details remain visible without scene identifiers and advanced settings have a direct entry	静态
+10			background/scripts/ui-remaining-responsive.test.mjs	list cells clamp long free text with the full value in title, CRM tabs show an edge cue, share dialog header stays sticky	静态
+11			miniprogram/tests/agent-pages.test.js	completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible	静态
+12			miniprogram/tests/aicost-moments-share.test.js	anonymous users cannot read or publish a private local result	静态
+13			miniprogram/tests/article-document.test.js	article renderer rejects unsafe layout and degrades missing media at the client boundary	静态
+13			miniprogram/tests/p1-history-reader.test.js	P1 history mixed layout retains surrounding text, valid media and two independent retry placeholders	静态
+13			miniprogram/tests/p1-history-reader.test.js	P1 history a missing asset never turns unsafe surrounding markup into a permitted layout	静态
+14,86,93		#12272	miniprogram/tests/content-reader-poster.test.js	legacy video shares the decoded frame and ignores an obsolete capture	静态
+14,88,93		#12272	miniprogram/tests/content-reader-refresh.test.js	a failed video frame remains retryable instead of enabling a branded card	静态
+14,88			miniprogram/tests/p1-history-reader.test.js	P1 history a stale frame followed by failed current decoding stays blocked until retry succeeds	静态
+14,86			miniprogram/tests/p1-history-reader.test.js	P1 history late local capture leaves both share menus closed while waiting for video_newer v1	'P1 history late local capture leaves both share menus closed while waiting for ' + next.content_id + ' v' + next.content_version
+14,86			miniprogram/tests/p1-history-reader.test.js	P1 history late local capture leaves both share menus closed while waiting for video_older v2	'P1 history late local capture leaves both share menus closed while waiting for ' + next.content_id + ' v' + next.content_version
+15			miniprogram/tests/content-reader-refresh.test.js	"reader removes verified inaccessible content: {""statusCode"":403}"	'reader removes verified inaccessible content: ' + JSON.stringify(response)
+15			miniprogram/tests/content-reader-refresh.test.js	"reader removes verified inaccessible content: {""statusCode"":200,""code"":403}"	'reader removes verified inaccessible content: ' + JSON.stringify(response)
+16			miniprogram/tests/content-reader-release.test.js	reader release carries its shared template with the page	静态
+17			miniprogram/tests/customer-workflow-rectification.test.js	K04 素材钻取保持时间范围、统计快照与父分享窗口	静态
+18			miniprogram/tests/designer-discovery-repair.test.js	找设计师默认隐藏快捷目录并保留搜索、分类和筛选	静态
+19,22			miniprogram/tests/document-preview.test.js	original document remains available as an explicit fallback	静态
+19,26,28,29,84,87		#12258	miniprogram/tests/document-preview-recovery.test.js	document preview retries page one, then explicit confirmation opens one fixed-version customer card	静态
+20,81			miniprogram/tests/document-preview.test.js	old account page callbacks cannot expose a protected preview	静态
+20		#12273	miniprogram/tests/reader-friend-preflight.test.js	timeout, withdrawal, account change, version change or hide discard a pending card	静态
+20			miniprogram/tests/document-preview.test.js	history regression switching accounts during an original download discards its file and UI callbacks	静态
+21,28			miniprogram/tests/document-preview-recovery.test.js	lost permission while retrying the first preview clears ownership and prevents publishing	静态
+21		#12258	miniprogram/tests/document-preview-recovery.test.js	the recovered private page cannot publish after its owner loses write access	静态
+21			miniprogram/tests/document-preview.test.js	history regression original retry rechecks document access before a second download	静态
+22,24,27			miniprogram/tests/document-preview.test.js	a failed conversion keeps the authorized original available for local viewing	静态
+23			miniprogram/tests/phase3-workbench.test.js	private draft media is downloaded or uploaded with login signatures	静态
+23			miniprogram/tests/document-preview.test.js	history regression private original download preserves HTTP status, reports native progress and allows a larger transfer timeout	静态
+24			miniprogram/tests/document-preview.test.js	the private preview explicitly publishes one customer card, blocks double taps and can revoke it	静态
+24,48			miniprogram/tests/phase3-wxml-compile.test.js	an outdated forwarding status does not expose original-file sharing in the workbench	静态
+25			miniprogram/tests/document-customer-share.test.js	stale callbacks and a mismatched document identity cannot publish	静态
+25			miniprogram/tests/document-customer-share.test.js	confirmation stays bound to the exact document revision	静态
+25			miniprogram/tests/document-preview.test.js	history regression switching documents while an original is pending never opens the replaced file	静态
+26,84			miniprogram/tests/document-preview.test.js	private document preview hides sharing and still checks access to old preview links	静态
+29,83,87			miniprogram/tests/document-preview-recovery.test.js	the native first-page retry button resolves the failed download without enabling private sharing	静态
+30			miniprogram/tests/my-workbench-access.test.js	failed cold workbench access can be retried and a session without the workbench service shows no private entry	静态
+31			miniprogram/tests/my-workbench-access.test.js	同账号授权复核开始立即收起入口，复核拒绝后保持关闭	静态
+32			miniprogram/tests/my-workbench-access.test.js	同账号授权复核网络失败时不可继续使用上次权限	静态
+33			miniprogram/tests/my-workbench-access.test.js	设计师工作台使用确认的三项一行，普通视频笔记仍可从内容页到达	静态
+34			miniprogram/tests/project-collections-pages.test.js	moving retains private documents, the chosen cover and collaborators after removing unavailable works	静态
+34			miniprogram/tests/project-collections-pages.test.js	search pages stay within the current owner and batch selection preserves other choices	静态
+34			miniprogram/tests/p1-history-reader.test.js	P1 history reader and organizer add one fixed version without replacing the 80 existing references	静态
+34			service/tracking/p1_history_collection_test.go	TestP1HistoryReaderAppendPreservesAll80ReferencesCoverAndCollaborators	静态
+35			miniprogram/tests/project-collections-pages.test.js	collection cleanup changes only the draft selection and preserves surviving order and cover	静态
+36			miniprogram/tests/project-collections-pages.test.js	collection editor renders a large selection before cover resolution and enforces the advertised limit	静态
+36			miniprogram/tests/p1-history-reader.test.js	P1 history a full organizer rejects item 501 and leaves an existing fixed member untouched	静态
+36			service/tracking/p1_history_collection_test.go	TestP1HistoryFullCollectionRejectsNewMemberAndKeepsExistingVersion	静态
+37			miniprogram/tests/phase3-content-editor-ui.test.js	a live 401 while uploading gallery photos returns to the gate and abandons the batch	'a live ' + statusCode + ' while uploading gallery photos returns to the gate and abandons the batch'
+37			miniprogram/tests/phase3-content-editor-ui.test.js	a live 403 while uploading gallery photos returns to the gate and abandons the batch	'a live ' + statusCode + ' while uploading gallery photos returns to the gate and abandons the batch'
+37			miniprogram/tests/phase3-content-editor-ui.test.js	seven selected photos reserve seven slots, and retry only uploads the failed file in its original slot	静态
+38			miniprogram/tests/phase3-content-editor-ui.test.js	gallery exposes direct thumbnail actions and video options stay folded	静态
+39			miniprogram/tests/phase3-content-editor-ui.test.js	returning from preview keeps edits and forces direct publish to request a new token	静态
+40			miniprogram/tests/phase3-content-editor-ui.test.js	thumbnail menu edits the intended caption, changes cover and confirms before removing the image	静态
+40			miniprogram/tests/phase3-content-editor-ui.test.js	dragging a gallery image preserves its caption and cover without opening preview on release	静态
+41			miniprogram/tests/phase3-content-studio.test.js	legacy snapshots open the allowed source page and never send snapshot IDs into the editor	静态
+42,43			miniprogram/tests/phase3-content-studio.test.js	published content keeps its more-menu edit action and scopes the direct action to video	静态
+42			miniprogram/tests/phase3-content-studio.test.js	published rows open their immutable reader while drafts continue in the editor	静态
+43			miniprogram/tests/phase3-content-studio.test.js	published articles, galleries and videos preview like the public reader while drafts and links keep their routes	静态
+44			miniprogram/tests/phase3-content-studio.test.js	legacy covers and PDF first pages use only bounded list renditions	静态
+44			miniprogram/tests/phase3-content-studio.test.js	read-only HTTPS snapshot covers reject foreign hosts without requesting original files	静态
+45			miniprogram/tests/phase3-content-studio.test.js	studio puts image and video first, keeps import secondary, and moves article and file into more	静态
+46			miniprogram/tests/phase3-content-writing.test.js	first authorized show loads prompts once and subsequent shows reuse them	静态
+47			miniprogram/tests/phase3-workbench.test.js	video editor puts editable text above an enlarged preview and add card	静态
+49			miniprogram/tests/private-project-notes.test.js	share retry keeps one idempotency key and expiry, and an empty replay token is not success	静态
+49			miniprogram/tests/private-project-notes.test.js	fixed share retry survives a hidden response without releasing a newer request or opening a stale preview	静态
+50			miniprogram/tests/project-fixed-version-media.test.js	M07 one image failure keeps the body and other assets, and retries only that image	静态
+50			miniprogram/tests/project-fixed-version-media.test.js	M07 media 404 is isolated only after the exact version remains authorized	静态
+51			miniprogram/tests/private-project-notes.test.js	an unauthorized fixed-version media load hides the snapshot and stops queued downloads	静态
+52,55			miniprogram/tests/private-project-notes.test.js	private reader reports a named view only after the confirmed body is rendered	静态
+52,55,57			miniprogram/tests/private-share-view.test.js	customers can view the shared note or package without a manual receipt action	静态
+52,55			miniprogram/tests/private-share-view.test.js	a revoked or deleted visit stays rejected on the next foreground recheck	静态
+53			miniprogram/tests/private-project-notes.test.js	owner confirmation conflict reopens latest content and waits for reconfirmation	静态
+54			miniprogram/tests/private-project-notes.test.js	project list keeps its cursor and opens a deep-linked version beyond the initial page	静态
+56			miniprogram/tests/private-project-notes.test.js	version share management clears its rows and gates its scope when authority is revoked	静态
+56			miniprogram/tests/private-project-notes.test.js	institution renewal reloads the members page only after the original project scope passes	test(`institution renewal reloads the ${view} page only after the original project scope passes`
+56			miniprogram/tests/private-project-notes.test.js	institution renewal reloads the shares page only after the original project scope passes	test(`institution renewal reloads the ${view} page only after the original project scope passes`
+57			miniprogram/tests/private-project-packages-pages.test.js	a late confirmation cannot mark another package version	静态
+57			miniprogram/tests/private-project-packages-pages.test.js	目录重新验证后补报断网前显示的资料包版本，保留原时间与编号	静态
+58			miniprogram/tests/profile-access.test.js	hidden/unloaded pages ignore late verification and never fetch content	静态
+58,67			miniprogram/tests/profile-access.test.js	app background suspends approval even before native page hide arrives	静态
+58,61,62,65,69			miniprogram/tests/profile-access.test.js	backing out of private login leaves the locked reader without opening login a second time	静态
+58			miniprogram/tests/profile-access.test.js	history regression a hidden private card ignores a late 401 and rechecks the account on return	静态
+59,60,63,66,67,68,70,71			miniprogram/tests/profile-access.test.js	opening a private card goes directly to login and only mounts the original note after profile confirmation	静态
+59			miniprogram/tests/profile-access.test.js	history regression an optimistic profile event cannot unlock a private note while its signed check is pending	静态
+60			miniprogram/tests/profile-access.test.js	a late confirmation for a replaced private card cannot unlock the next card before its own signed profile lookup	静态
+64			miniprogram/tests/profile-access.test.js	losing the token during the private render relocks content and returns to login	静态
+65			miniprogram/tests/profile-access.test.js	the login guard writes its overlay state before emitting gated	静态
+69			miniprogram/tests/login-guard.test.js	ts: expired token returns to login without granting	test(`${ext}: expired token returns to login without granting`
+69			miniprogram/tests/login-guard.test.js	js: expired token returns to login without granting	test(`${ext}: expired token returns to login without granting`
+70			miniprogram/tests/login-guard.test.js	ts: missing token remains blocked	test(`${ext}: missing token remains blocked`
+70			miniprogram/tests/login-guard.test.js	js: missing token remains blocked	test(`${ext}: missing token remains blocked`
+70			miniprogram/tests/profile-access.test.js	history regression only an explicit anonymous guard check hides the login overlay without a token	静态
+71			miniprogram/tests/login-guard.test.js	ts: profile without an authoritative account id clears only the current session	test(`${ext}: profile without an authoritative account id clears only the current session`
+71			miniprogram/tests/login-guard.test.js	js: profile without an authoritative account id clears only the current session	test(`${ext}: profile without an authoritative account id clears only the current session`
+72			miniprogram/tests/profile-request-guard.test.js	401 clears the expired session and reopens the inline login card on protected pages	静态
+72			miniprogram/tests/profile-request-guard.test.js	public browse pages discard an expired cached account without opening a profile gate	静态
+73			miniprogram/tests/project-collection-move-picker.test.js	a subtree moves when all descendants still fit within three levels and avoids its own descendants	静态
+73			miniprogram/tests/project-collections-pages.test.js	a child moved back to root submits an empty parent and settles after refresh	静态
+74,76			miniprogram/tests/project-collections-discovery-page.test.js	native collection tree renders folders and retained withdrawn status across three levels	静态
+75,78			miniprogram/tests/project-collections-discovery-page.test.js	colleague covers accept native public paths and use a folder on image failure	静态
+75			miniprogram/tests/project-collections-discovery-page.test.js	published discovery keeps the exact version item and media path of the bounded cover	静态
+76			miniprogram/tests/project-collections-discovery-page.test.js	native collection page keeps the two tabs and the public preview and copy actions	静态
+76,78			miniprogram/tests/project-collections-pages.test.js	mine signs only near-viewport covers, limits requests and falls back to a folder	静态
+76			miniprogram/tests/project-collections-discovery-page.test.js	compiled root child and colleague cover errors dispatch the bound action and render a folder	静态
+77			miniprogram/tests/project-collections-pages.test.js	collection cleanup can save an empty draft and later add a replacement without publishing empty content	静态
+78			miniprogram/tests/project-collections-pages.test.js	collection list image failures preserve every other valid cover including one sharing the same source	静态
+79			miniprogram/tests/project-collections-pages.test.js	cleaning unavailable works keeps private documents in the draft and out of the public preview	静态
+79			miniprogram/tests/project-collections-pages.test.js	preview saves an empty draft after cleaning its last unavailable work	静态
+79			miniprogram/tests/project-collections-pages.test.js	collection previewCurrent recovers from an unavailable source with an updated preview	test(`collection ${method} recovers from an unavailable source with an updated preview`
+79			miniprogram/tests/project-collections-pages.test.js	collection publishCurrent recovers from an unavailable source with an updated preview	test(`collection ${method} recovers from an unavailable source with an updated preview`
+80			miniprogram/tests/project-fixed-version-media.test.js	M07 media authorization loss gates protected text and ignores other late downloads	静态
+81			miniprogram/tests/document-preview.test.js	profile-access warm reload can initialize the reused page for a new account	静态
+81			miniprogram/tests/document-preview.test.js	history regression reopening the same document ignores the older first page even when it finishes last	静态
+82,86		#12272	miniprogram/tests/content-reader-refresh.test.js	the old video prepares its exact published frame before enabling sharing on a client without a decoder	静态
+82,85			miniprogram/tests/content-reader-poster.test.js	a pending server video cover stops retrying when the reader is hidden	静态
+82			miniprogram/tests/review-behavior.test.js	history regression a completed video cover cannot open native menus before the first onShow	静态
+83			miniprogram/tests/document-preview.test.js	history regression a first-page image decoding error retries that exact page without enabling private sharing	静态
+84		#12258	service/route/content_document_preview_test.go	TestPublishedWorkbenchDocumentPreviewRequiresIdentityOnExactPublicRoutes	静态
+85			miniprogram/tests/content-reader-refresh.test.js	reader keeps verified content after a quiet refresh network failure	test(`reader keeps verified content after a quiet refresh ${label}`
+85			miniprogram/tests/content-reader-refresh.test.js	reader keeps verified content after a quiet refresh server failure	test(`reader keeps verified content after a quiet refresh ${label}`
+85			miniprogram/tests/content-reader-refresh.test.js	reader keeps verified content after a quiet refresh media download failure	test(`reader keeps verified content after a quiet refresh ${label}`
+85			miniprogram/tests/review-behavior.test.js	history regression a failed foreground video refresh releases the interrupted cover and allows an explicit retry	静态
+85			miniprogram/tests/review-behavior.test.js	history regression video revalidation cannot issue cards after another outage, revocation or account change	静态
+85			miniprogram/tests/review-behavior.test.js	an account change during the new cover download leaves the page retryable without sharing stale data	静态
+86			miniprogram/tests/review-behavior.test.js	history regression a late video cover cannot enable menus or replace the next note cover	静态
+89			miniprogram/tests/template-detail-moments-share.test.js	选中的公开 WebP 转换失败时，使用原始公开图并保留对应的定位	静态
+90			miniprogram/tests/tracking-consent.test.js	stale or implicit records are rebound by the default-on migration and marked default	静态
+91			miniprogram/tests/tracking-consent.test.js	first-time users get default-on analytics without any prompt and can still read and share	静态
+92			miniprogram/tests/tracking-materials.test.js	reader provides the published target and prepares the share cover after the gallery preview is visible	静态
+94			miniprogram/tests/tracking-public-cost-snapshot.test.js	disabled or declined analytics leaves the public report readable without a share card	静态
+95			miniprogram/tests/tracking-reader-entry.test.js	explicit consent while the scene is still resolving preserves the legitimate initial share	静态
+96			miniprogram/tests/tracking-reader-entry.test.js	real reader hide before consent permanently discards that pending share	静态
+97			miniprogram/tests/tracking-reader-entry.test.js	same-page content retry before consent keeps its unconsumed valid share	静态
+98			miniprogram/tests/tracking-reader-entry.test.js	a failed share never creates a customer card	静态
+99			miniprogram/tests/tracking-timeline-preheat.test.js	disabled or declined analytics closes both native menus and makes no tracking calls	静态
+100			miniprogram/tests/tracking-timeline-preheat.test.js	each channel shares its own prepared token and coalesces repeated preparation	静态
+101			miniprogram/tests/tracking-timeline-preheat.test.js	share API failure closes both menus with a bounded diagnostic	静态
+102			miniprogram/tests/tracking-timeline-preheat.test.js	a timed-out timeline token stays unavailable until explicit retry	静态
+103			miniprogram/tests/tracking-timeline-preheat.test.js	好友卡片预签一次，发送时使用最新封面且仅在回调时记意向	静态
+104			miniprogram/tests/tracking-timeline-preheat.test.js	作品好友归因失败保留重试操作，关闭采集后不再签发或开放分享	静态
+105			miniprogram/tests/tracking-timeline-preheat.test.js	作品好友归因超时拒绝迟到结果，重试拿到凭证才开放分享	静态
+106			service/component/ai_chain_regression_test.go	TestLaoZhangWebHasNoFallback	静态
+107			service/component/image_dispatch_test.go	TestImageAttemptsNeverReplayLegacySecondary	静态
+108			service/component/image_dispatch_test.go	TestImageRejectedSlotNeverUsesStaleFallback	静态
+109			service/contentimport/xhs_gallery_test.go	TestXHSGalleryUsesDouyidouImagesInOrder	静态
+110			service/contentstorage/cos_test.go	TestHeadAcceptsLargeStreamObjectsButRejectsMissingHash	静态
+111			service/model/user_identity_final_mysql_test.go	TestExplicitBindWinsAgainstConcurrentMergedSourceOTP	静态
+112			service/model/user_identity_final_mysql_test.go	TestMergedSourcePhoneLoginCannotReplaceEffectiveAccountPhone	静态
+113		#12258	service/route/content_document_preview_test.go	TestIdentifiedPublishedDocumentPreviewDoesNotExposeOriginal	静态
+114		#12275	service/route/content_document_test.go	TestWorkbenchUploadsPDFAndMacroFreeDOCXAndPPTXDocuments	静态
+115			service/route/profile_access_gate_test.go	TestMiniprogramProfileGateAllowsPublishedTemplateDetailTransportWithoutProfile	静态
+115			service/route/profile_access_gate_test.go	TestMiniprogramProfileGateRequiresCompleteProfile	静态
+116			service/tracking/my_content_scope_test.go	TestMyVisitorEntriesOpenForEveryCustomerOfMyContent	静态
+116			service/route/project_customer_relationship_test.go	TestProjectCustomerRelationshipContentBranchWithMySQL	静态
+117			service/tracking/privacy_staged_test.go	TestStagedDeletionBeyondReadBudgetCompletes	静态
+117			service/tracking/privacy_staged_test.go	TestStagedDeletionMatchesAtomicDeletion	静态
+118			service/tracking/workbench_catalog_test.go	TestWorkbenchExcludesTemplateAndAIToolVisitsBeforePagingButKeepsSavedWorkAndTracking	静态
+5			background/scripts/p2-history-context.test.mjs	P2 history legacy leads route keeps CRM context failures read-only for both account scopes	静态
+52,55			miniprogram/tests/p2-history-receipts.test.js	P2 history a denied automatic view stops for 401 and 409 while a different version records independently	静态
+52,55			miniprogram/tests/p2-history-receipts.test.js	P2 history an old render callback cannot attribute a note to a replaced version or account	静态
+57			miniprogram/tests/p2-history-receipts.test.js	P2 history a package records only the displayed delivery and version even when the old reply arrives last	静态
+100			miniprogram/tests/p2-history-share-channels.test.js	P2 history out-of-order preheating pairs each sent card with its actual intent channel and share ID	静态
+109			service/contentimport/p2_history_gallery_test.go	TestP2HistorySixteenImageGallery	静态
+		#12276	service/route/share_tracking_legacy_null_mysql_test.go	TestLegacyBatchResolverNullableHistoryMySQL	静态
+		#12276	service/route/share_tracking_my_test.go	TestMyCustomerReadsWithNullableLegacyMaterial	静态
+		#12276	service/route/share_tracking_legacy_batch_test.go	TestLegacyBatchResolverPropagatesQueryFailure	静态
+		#12275	miniprogram/tests/private-project-notes.test.js	project AI carries only known facts and inserts into the same note without losing media	静态
+		#12275	miniprogram/tests/private-project-notes.test.js	project AI rejects generation and insertion after the identity changes	静态
+		#12275	miniprogram/tests/content-ai-resume.test.js	writing page returns explicit project-note identity through the same EventChannel	静态
+		#12275	service/route/share_tracking_consultation_test.go	TestContentConsultationRequiresPublishedVersionAndStoresOnlySafeReference	静态
+		#12275	miniprogram/tests/tracking-consultation.test.js	published content consultation keeps only the stable content reference	静态
+		#12275	miniprogram/tests/phase3-workbench.test.js	editor uploads a PDF or DOCX as a private document draft and reopens the original file on demand	静态
+		#12275	miniprogram/tests/phase3-workbench.test.js	reopened editor archives an uploaded document without uploading it again	静态
+		#12275	miniprogram/tests/content-document-resume.test.js	document upload survives picker success before onShow and archives exactly once	静态
+		#12275	service/tracking/document_content_test.go	TestDocumentArchiveByMediaIDIsIdempotentAfterLostResponse	静态
+		#12274	miniprogram/tests/wechat-login-flow.test.js	js: 微信 code 登录缓存账号，服务器昵称头像完整后进入首页	test(`${extension}: 微信 code 登录缓存账号，服务器昵称头像完整后进入首页`
+		#12274	miniprogram/tests/wechat-login-flow.test.js	ts: 微信 code 登录缓存账号，服务器昵称头像完整后进入首页	test(`${extension}: 微信 code 登录缓存账号，服务器昵称头像完整后进入首页`
+		#12274	miniprogram/tests/wechat-login-flow.test.js	js: 当前页面收到401后回到可重新登录状态，不保留加载遮罩	test(`${extension}: 当前页面收到401后回到可重新登录状态，不保留加载遮罩`
+		#12274	miniprogram/tests/wechat-login-flow.test.js	ts: 当前页面收到401后回到可重新登录状态，不保留加载遮罩	test(`${extension}: 当前页面收到401后回到可重新登录状态，不保留加载遮罩`
+		#12274	service/route/profile_access_gate_auth_test.go	TestMiniprogramProfileGateUsesRealTokenAuthenticationChain	静态
+		#12274	service/scripts/build-protected-release.test.js	protected release uses an archive, enforces strict auth and writes an isolated verified manifest	静态
+		#12274	service/route/profile_client_signature_test.go	TestMiniprogramClientSignerDefaultsPassTokenAuthRequired	静态
+		#12274	service/route/profile_client_signature_test.go	TestMiniprogramClientSignerExplicitDefaultsPassTokenAuthRequired	静态
+		#12274	service/route/profile_client_signature_test.go	TestMiniprogramClientSignerStrictSM4Contract	静态
+		#12274	service/route/profile_client_signature_test.go	TestMiniprogramClientSignerStrictSM4Probe	静态
+		#12273	miniprogram/tests/tracking-reader-entry.test.js	workbench article preview issues final cards without creating a page view	test(`workbench ${presentation} preview issues final cards without creating a page view`
+		#12273	miniprogram/tests/tracking-reader-entry.test.js	workbench gallery preview issues final cards without creating a page view	test(`workbench ${presentation} preview issues final cards without creating a page view`
+		#12273	miniprogram/tests/tracking-reader-entry.test.js	workbench video preview issues final cards without creating a page view	test(`workbench ${presentation} preview issues final cards without creating a page view`
+		#12273	miniprogram/tests/tracking-reader-entry.test.js	external public share on a previously previewed page starts a real attributed view	静态
+		#12272	miniprogram/tests/content-reader-poster.test.js	the first share uses the first content image before cover preparation starts	静态
+		#12272	miniprogram/tests/content-reader-poster.test.js	a published reader share keeps its own cover and version when the next entry loads	静态
+		#12272	miniprogram/tests/content-reader-poster.test.js	friend payload uses the content image immediately while the fitted cover is pending	静态
+		#12272	miniprogram/tests/content-reader-poster.test.js	a slow cover download does not hold back a locally fitted first share	静态
+		#12272	miniprogram/tests/content-reader-refresh.test.js	opening a coverless video never downloads a local share frame on failed server lookup	静态
+		#12271	service/route/designer_discovery_quality_test.go	TestPublicDesignerQualityExcludesSystemAndIncompleteProfilesBeforeCounting	静态
+		#12271	service/route/designer_discovery_quality_test.go	TestPublicDesignerComprehensiveSortFollowsSelectedBusinessOrder	静态
+		#12271	service/route/designer_discovery_quality_test.go	TestDesignerPublicDisplayNameNeverLeaksGeneratedAccountNames	静态
+		#12271	service/route/designer_discovery_quality_test.go	TestDesignerHomepageAdmissionMatchesPublicDirectoryBoundary	静态
+		#12271	service/route/designer_discovery_quality_test.go	TestPublicDesignerQualityUsesSameScopeForAllPagesAndTotal	静态
+		#12271	service/route/designer_discovery_test.go	TestPublicDesignerPaginationUsesFilteredCountAndGlobalSort	静态
+		#12271	miniprogram/tests/designer-discovery-repair.test.js	擅长筛选由服务端在分页前执行，保留真实匹配，不按卡片推测标签二次删掉	静态
+		#12271	miniprogram/tests/designer-discovery-repair.test.js	显示接口总人数，支持主动加载下一页且不把第一页当成全部	静态
+		#12270	miniprogram/tests/profile-access.test.js	pages/renovationbudget/index: anonymous users browse immediately without login gate (审核整改)	test(`${route}: anonymous users browse immediately without login gate (审核整改)`
+		#12270	miniprogram/tests/profile-access.test.js	pages/renovationbudget/result: private AI account pages request account verification without requiring public profile	test(`${route}: private AI account pages request account verification without requiring public profile`
+		#12270	miniprogram/tests/renovation-budget-page-flow.test.js	homepage renovation handoff prefills the editable region and area without requiring a saved report	静态
+		#12270	miniprogram/tests/renovation-budget-page-flow.test.js	form uses the existing login prompt and does not calculate for an anonymous account	静态
+		#12270	miniprogram/tests/renovation-budget-page-flow.test.js	生成报价沿用原登录入口并把施工范围、房屋参数和风格一起交给计价	静态
+		#12270	miniprogram/tests/wechat-login-flow.test.js	js: pages/renovationbudget/index 微信登录成功后直接返回原表单	test(`${extension}: ${route} 微信登录成功后直接返回原表单`
+		#12270	miniprogram/tests/wechat-login-flow.test.js	ts: pages/renovationbudget/index 微信登录成功后直接返回原表单	test(`${extension}: ${route} 微信登录成功后直接返回原表单`
+		#12260	service/contentimport/douyidou_test.go	TestDouyinTopicsPreserveProseAndUnstoredTopics	静态
+		#12260	service/contentimport/douyidou_test.go	TestDouyinPreservesJoinedTopicsUnlessAllAreStored	静态
+		#12260	service/route/content_import_test.go	TestDouyinImportedDraftKeepsTitleDescriptionAndTagsThroughEditorRead	静态
+		#12260	service/route/content_import_test.go	TestDouyinUntitledImportPersistsAndKeepsSourceTitleMissing	静态
+		#12260	miniprogram/tests/phase3-content-editor-ui.test.js	imported gallery and video editors keep separate copy and tags when saved and reopened	静态
+		#12259	miniprogram/tests/home-unread-banner.test.js	js: poll refreshes unread while visible and stops in the background	test(`${extension}: poll refreshes unread while visible and stops in the background`
+		#12259	miniprogram/tests/home-unread-banner.test.js	ts: poll refreshes unread while visible and stops in the background	test(`${extension}: poll refreshes unread while visible and stops in the background`
+		#12259	miniprogram/tests/home-unread-banner.test.js	js: dismiss survives home page recreation for the same runtime account	test(`${extension}: dismiss survives home page recreation for the same runtime account`
+		#12259	miniprogram/tests/home-unread-banner.test.js	ts: dismiss survives home page recreation for the same runtime account	test(`${extension}: dismiss survives home page recreation for the same runtime account`
+		#12259	miniprogram/tests/home-unread-banner.test.js	js: stale, hidden, dismissed and signed-out responses cannot reopen the banner	test(`${extension}: stale, hidden, dismissed and signed-out responses cannot reopen the banner`
+		#12259	miniprogram/tests/home-unread-banner.test.js	ts: stale, hidden, dismissed and signed-out responses cannot reopen the banner	test(`${extension}: stale, hidden, dismissed and signed-out responses cannot reopen the banner`
+		#12259	miniprogram/tests/home-unread-banner.test.js	js: hidden, unloaded and switched accounts reject pending responses before any dismissal	test(`${extension}: hidden, unloaded and switched accounts reject pending responses before any dismissal`
+		#12259	miniprogram/tests/home-unread-banner.test.js	ts: hidden, unloaded and switched accounts reject pending responses before any dismissal	test(`${extension}: hidden, unloaded and switched accounts reject pending responses before any dismissal`
+		#12259	miniprogram/tests/home-unread-banner.test.js	js: message-center navigation suppresses the banner without marking messages read and recovers on failure	test(`${extension}: message-center navigation suppresses the banner without marking messages read and recovers on failure`
+		#12259	miniprogram/tests/home-unread-banner.test.js	ts: message-center navigation suppresses the banner without marking messages read and recovers on failure	test(`${extension}: message-center navigation suppresses the banner without marking messages read and recovers on failure`
+		#12259	miniprogram/tests/home-unread-banner.test.js	js: account switches clear previous unread state before the new request settles	test(`${extension}: account switches clear previous unread state before the new request settles`
+		#12259	miniprogram/tests/home-unread-banner.test.js	ts: account switches clear previous unread state before the new request settles	test(`${extension}: account switches clear previous unread state before the new request settles`
+		#12259	miniprogram/tests/home-unread-banner.test.js	js: unread failures stay quiet and safe-top layout uses menu and fallback metrics	test(`${extension}: unread failures stay quiet and safe-top layout uses menu and fallback metrics`
+		#12259	miniprogram/tests/home-unread-banner.test.js	ts: unread failures stay quiet and safe-top layout uses menu and fallback metrics	test(`${extension}: unread failures stay quiet and safe-top layout uses menu and fallback metrics`
+		#12258	service/route/content_document_preview_test.go	TestDocumentPreviewMetadataAndPagesRemainPrivate	静态
+		#12258	service/tracking/document_content_test.go	TestDocumentDraftReusesPrivateMediaAndCatalogSearch	静态
+		#12258	miniprogram/tests/document-customer-share.test.js	a private document becomes one stable published reader version	静态
+		#12258	miniprogram/tests/document-customer-share.test.js	an already published document reuses its immutable version	静态
+		#12258	miniprogram/tests/document-customer-share.test.js	a revoked document cannot silently open a new customer card	静态
+		#12258	miniprogram/tests/content-reader-refresh.test.js	published document loads its first page, appends pages on demand and remains shareable	静态
+		#12258	miniprogram/tests/content-reader-refresh.test.js	switching cards clears old document pages and a revoked page download clears the reader	静态
+		#12257	service/model/workbench_authorization_test.go	TestWorkbenchAuthorizationValidityAndRevocation	静态
+		#12257	service/model/workbench_authorization_test.go	TestWorkbenchAuthorizationMySQLSeatConcurrencyAndReuse	静态
+		#12257	service/model/workbench_authorization_test.go	TestWorkbenchAuthorizationMySQLUnlimitedCapacityIsPerOrganization	静态
+		#12257	service/model/workbench_authorization_test.go	TestWorkbenchAuthorizationMySQLUserFilterParityAndNoImplicitGrant	静态
+		#12257	service/model/workbench_purchased_seats_test.go	TestWorkbenchAuthorizationMySQLPurchasedSeatsFollowInstitution	静态
+		#12257	service/model/workbench_purchased_seats_test.go	TestWorkbenchAuthorizationMySQLPurchasedSeatsConcurrentAndAtomic	静态
+		#12257	service/route/workbench_content_authorization_test.go	TestWorkbenchContentRoutesRecheckInstitutionAuthorization	静态
+		#12257	service/route/workbench_writing_test.go	TestWorkbenchWritingIncludedWithoutWalletChargeAndGenericChatStillBills	静态
+		#12257	service/route/workbench_writing_test.go	TestWorkbenchWritingRejectsUnsignedPrincipalAndClientFreeFlags	静态
+		#12257	service/route/workbench_writing_test.go	TestWorkbenchWritingSignedSessionRechecksRevocationBeforeProvider	静态
+		#12257	miniprogram/tests/workbench-authorization.test.js	institution entitlement uses a signed dedicated endpoint, never certification or account balance	静态
+	b1c2c97e2109	#12257	miniprogram/tests/phase3-content-writing.test.js	workbench conversation uses the included stream for the first send and continued dialogue	静态
+		#12256	service/tracking/visits_test.go	TestVisitsPagination	静态
+		#12256	service/tracking/visits_test.go	TestVisitsChannelToleratesSharerClockBehind	静态
+		#12256	service/tracking/visits_test.go	TestVisitsChannelIgnoresIntentReceivedAfterSnapshot	静态
+		#12256	service/route/share_tracking_my_test.go	TestMyVisitHTTPIndependentPagesAndSummary	静态
+		#12256	service/tracking/history_gap_visit_cursor_test.go	TestHistoryGapVisitChannelAcrossCursor	静态
+	834afcf8a53f		service/agent/comparison_replay_mysql_test.go	TestComparisonReplayFourFloors	静态
+	834afcf8a53f		service/agent/full_batch_replay_mysql_test.go	TestFullBatchMySQLFourFloorReplay	静态
+	834afcf8a53f		ops/p2_history_geometry.py	test_continuous_and_resumed_exports_match	专项
+	834afcf8a53f		ops/p2_history_geometry.py	test_one_changed_ink_sample_is_rejected	专项
+	834afcf8a53f		ops/p2_history_geometry.py	test_undrawn_old_image_in_pdf_index_is_rejected	专项
+	7cd4943e73c5		service/scripts/check-visit-index.sh	visit-index	专项
+	787f3e1534d8		miniprogram/tests/agent-pages.test.js	detail markup keeps intent as plain text and allows clarification in the existing composer	静态
+	787f3e1534d8		miniprogram/tests/agent-pages.test.js	js: archived failed turns stay visibly unfinished and old PDFs open from their own turn	test(`${extension}: archived failed turns stay visibly unfinished and old PDFs open from their own turn`
+	787f3e1534d8		miniprogram/tests/agent-pages.test.js	ts: archived failed turns stay visibly unfinished and old PDFs open from their own turn	test(`${extension}: archived failed turns stay visibly unfinished and old PDFs open from their own turn`
+	1af0328bbeaf,72b36aedb242		service/agent/tool_read_document_test.go	TestReadDocumentDefinitionAndArguments	静态
+	b11f1c0a83f6		service/model/user_identity_final_mysql_test.go	TestMergedPhoneLoginRejectsCycleAndExcessiveDepth	静态
+	2c16a377b832		service/model/virtualpay_refund_attempt_mysql_test.go	TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt	静态
+	7885ce5a48d9,c28680f95c97		miniprogram/scripts/build-tracking.js	mini-check:tracking	专项
+	72611d540039		service/route/share_tracking_legacy_test.go	TestLegacyTemplateResolverEnforcesPublicSource	静态
+	72611d540039		service/route/share_tracking_legacy_test.go	TestLegacyTemplateResolverUsesPublicCoverForPaidTemplates	静态
+	240e275e4701		background/scripts/router-version-guard.test.mjs	后台路由保持已验证的补丁版本，依赖声明、锁文件与安装结果一致	静态
+	72b36aedb242		service/agent/p2_history_worker_test.go	TestP2HistoryToolPanicKeepsLeaseAndResumesSameExecution	静态
+	42c0259ce617		service/tracking/media_access_test.go	TestPublicMediaLoginSQLLetsAnyActivePlatformPublicationWin	静态
+	42c0259ce617		service/tracking/media_access_test.go	TestPublicMediaSQLPredicateScope	静态
+	784a8d1e69ef,c28680f95c97		service/model/p2_history_template_test.go	TestP2HistoryFavoriteTemplateQueryBindsEveryID	静态
+	784a8d1e69ef,c28680f95c97		service/scripts/test-template-update.sh	template-contract	专项
+	a9d3d93faac4		miniprogram/tests/generatedetails-polling.test.js	js: malformed replies and network failures keep the same draw task polling	test(`${extension}: malformed replies and network failures keep the same draw task polling`
+	a9d3d93faac4		miniprogram/tests/generatedetails-polling.test.js	ts: malformed replies and network failures keep the same draw task polling	test(`${extension}: malformed replies and network failures keep the same draw task polling`
+	a9d3d93faac4		miniprogram/tests/generatedetails-polling.test.js	js: a late response from before foreground recovery cannot replace the result	test(`${extension}: a late response from before foreground recovery cannot replace the result`
+	a9d3d93faac4		miniprogram/tests/generatedetails-polling.test.js	ts: a late response from before foreground recovery cannot replace the result	test(`${extension}: a late response from before foreground recovery cannot replace the result`
+	c10ce1db965b		miniprogram/tests/phase3-content-studio.test.js	link import is an explicit view and paste reuses the existing submission form	静态
+	5c87842c4628		miniprogram/tests/content-workbench-pagination.test.js	waterfall columns use bounded source proportions, keep prior placements on append, and separate collection groups	静态
+	f5101caf443b		miniprogram/tests/p1-history-views.test.js	P1 video editor has one reference add action regardless of material count	静态
+	ec232e1fa195		miniprogram/tests/ai-video-studio-editor.test.js	editor markup follows the confirmed two-tab workspace with the connected AI polish entry	静态
+	36a15cd43a97		miniprogram/tests/history-workbench.test.js	a missing private share token does not put the project detail into an error state	静态
+	128c068517ef		miniprogram/tests/history-workbench.test.js	a fixed version with no local share token has one recovery message	静态
+	128c068517ef		miniprogram/tests/history-workbench.test.js	invitation retry copies exactly one encoded link and keeps one active row	静态
+	128c068517ef		miniprogram/tests/history-workbench.test.js	a version share opens its own preview exactly once and never opens a missing token	静态
+	d3e41208075e		miniprogram/tests/p1-history-views.test.js	P1 reminder actions have bounded widths inside the settings panel	静态
+	95acadd282cd,51f477591e5c		miniprogram/tests/sharevisits-display.test.js	codex P1-3回归：Tab间不作废对方请求，分页锁不卡死	静态
+	95acadd282cd		miniprogram/tests/sharevisits-display.test.js	codex终审回归：旧分页挂起时reset成功后新分页可用，旧finally不释放新锁	静态
+	51f477591e5c,42ff4e820f2a		miniprogram/tests/p1-history-views.test.js	P1 visitor project cards encode the selected project and ignore stale rows	静态
+	51f477591e5c		miniprogram/tests/p1-history-views.test.js	P1 content cards keep distinct identified and anonymous visitors separate from page views	静态
+	51f477591e5c		miniprogram/tests/sharevisits-display.test.js	素材Tab热度榜带去重人数与转发数	静态
+	51f477591e5c		miniprogram/tests/sharevisits-display.test.js	codex P1-2回归：retry 分配新 epoch，旧慢响应不得覆盖新结果	静态
+	42ff4e820f2a		miniprogram/tests/p1-history-views.test.js	P1 visitor detail keeps WXML block and view tags properly nested	静态
+	1d51d0d44e31		service/tracking/project_feedback_accuracy_test.go	TestProjectArchivedBeforeFirstOwnerConfirmation	静态
+	6f2f51fdf48c		miniprogram/tests/generatedetails-download-auth.test.js	js: video file download carries its own complete signature	test(`${extension}: video file download carries its own complete signature`
+	6f2f51fdf48c		miniprogram/tests/generatedetails-download-auth.test.js	ts: video file download carries its own complete signature	test(`${extension}: video file download carries its own complete signature`
+	6f2f51fdf48c		miniprogram/tests/generatedetails-download-auth.test.js	js: rejected file download never reaches the album	test(`${extension}: rejected file download never reaches the album`
+	6f2f51fdf48c		miniprogram/tests/generatedetails-download-auth.test.js	ts: rejected file download never reaches the album	test(`${extension}: rejected file download never reaches the album`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	js: first page keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	js: next page keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	js: filtered page keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	js: filtered next page keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	js: refresh keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	ts: first page keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	ts: next page keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	ts: filtered page keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	ts: filtered next page keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	ts: refresh keeps a valid session through the installed request guard	test(`${extension}: ${scenario.name} keeps a valid session through the installed request guard`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	js: genuinely expired session still opens the login gate	test(`${extension}: genuinely expired session still opens the login gate`
+	627bf84b41c4		miniprogram/tests/generatehistory-auth.test.js	ts: genuinely expired session still opens the login gate	test(`${extension}: genuinely expired session still opens the login gate`
+	b1c2c97e2109		miniprogram/tests/phase3-content-writing.test.js	hiding a workbench conversation aborts its stream and stale chunks stay hidden	静态
+	a67b85cdfa75		miniprogram/tests/phase3-content-editor-ui.test.js	editor errors stay visible and the import form shows rights wording	静态
+	94c30bc9464d		service/contentimport/yuanbao_test.go	TestYuanbaoExportSessionsAndCreatedResponse	静态
+	796cb21057ff		miniprogram/tests/login-guard.test.js	js 公开首页首次挂载不遮挡内容，身份操作仍要求登录	test(`${ext} 公开首页首次挂载不遮挡内容，身份操作仍要求登录`
+	796cb21057ff		miniprogram/tests/login-guard.test.js	ts 公开首页首次挂载不遮挡内容，身份操作仍要求登录	test(`${ext} 公开首页首次挂载不遮挡内容，身份操作仍要求登录`
+	5fd14b3cbc1d,c28680f95c97		miniprogram/scripts/typecheck.js	mini-typecheck	专项
+	80e88786953a		miniprogram/tests/p1-history-views.test.js	P1 empty project package keeps the return action on a separate row	静态
+	a4596d769e20		miniprogram/tests/p1-history-views.test.js	P1 embedded profile confirmation keeps the purpose and hides duplicate welcome copy	静态
+	fef9cd664d61		miniprogram/tests/p1-history-views.test.js	P1 nickname avatar keeps a square border box over native button defaults	静态
+	d69e6f961e99		miniprogram/tests/history-workbench.test.js	template submission keeps default tool text out of both request bodies	静态
+	2c41ad4cd96f		service/route/template_origin_ownership_mysql_test.go	TestTemplateOriginOwnershipMySQL	静态
+	2c41ad4cd96f		service/route/template_origin_access_mysql_test.go	TestTemplateOriginAccessMySQL	静态
+	2c41ad4cd96f		service/route/template_origin_access_mysql_test.go	TestTemplateOriginMismatchMySQL	静态
+	2c41ad4cd96f		service/route/template_origin_access_mysql_test.go	TestTemplateOriginOverrideMySQL	静态
+	e2c6e941079e		service/contentimport/history_gap_restart_mysql_test.go	TestHistoryGapImportRestartMySQL	静态
+	b65c0865ed5e		miniprogram/tests/history-workbench.test.js	import history distinguishes failed storage, partial pages and incomplete galleries	静态
+	7f95db82de0d		ops/content-capture/test_deployment_policy.py	test_verify_discovers_tests_from_its_own_directory	静态
+	dda598eebb9e		miniprogram/tests/nickname-save-flow.test.js	js: 昵称保存期间选择头像不会启动上传或在离开页面后写资料	test(`${extension}: 昵称保存期间选择头像不会启动上传或在离开页面后写资料`
+	dda598eebb9e		miniprogram/tests/nickname-save-flow.test.js	ts: 昵称保存期间选择头像不会启动上传或在离开页面后写资料	test(`${extension}: 昵称保存期间选择头像不会启动上传或在离开页面后写资料`
+	cc51bbc63706		miniprogram/tests/nickname-lifecycle.test.js	js: interrupted reminder reappears, explicit postponement is account scoped	test(`${ext}: interrupted reminder reappears, explicit postponement is account scoped`
+	cc51bbc63706		miniprogram/tests/nickname-lifecycle.test.js	ts: interrupted reminder reappears, explicit postponement is account scoped	test(`${ext}: interrupted reminder reappears, explicit postponement is account scoped`
+	cc51bbc63706		miniprogram/tests/nickname-save-flow.test.js	js: 选填头像上传失败不会永久阻止昵称保存	test(`${extension}: 选填头像上传失败不会永久阻止昵称保存`
+	cc51bbc63706		miniprogram/tests/nickname-save-flow.test.js	ts: 选填头像上传失败不会永久阻止昵称保存	test(`${extension}: 选填头像上传失败不会永久阻止昵称保存`
+	c537995505a1		background/scripts/share-tracking-visits.test.mjs	plain public page cards show the route title and page presentation	静态
+	54f481d50edb		miniprogram/tests/nickname-lifecycle.test.js	js: returning login trusts the same-account server nickname over stale cache	test(`${ext}: returning login trusts the same-account server nickname over stale cache`
+	54f481d50edb		miniprogram/tests/nickname-lifecycle.test.js	ts: returning login trusts the same-account server nickname over stale cache	test(`${ext}: returning login trusts the same-account server nickname over stale cache`
+	54f481d50edb		miniprogram/tests/nickname-lifecycle.test.js	js: late profile from another token or mismatched account cannot replace the current nickname	test(`${ext}: late profile from another token or mismatched account cannot replace the current nickname`
+	54f481d50edb		miniprogram/tests/nickname-lifecycle.test.js	ts: late profile from another token or mismatched account cannot replace the current nickname	test(`${ext}: late profile from another token or mismatched account cannot replace the current nickname`
+	3993dc6ab4d2		miniprogram/tests/settings-cache-session.test.js	js: clearing caches retains entry signing dependencies and privacy choices	test(`${ext}: clearing caches retains entry signing dependencies and privacy choices`
+	3993dc6ab4d2		miniprogram/tests/settings-cache-session.test.js	ts: clearing caches retains entry signing dependencies and privacy choices	test(`${ext}: clearing caches retains entry signing dependencies and privacy choices`
+	8c3fde8fb2ee		background/scripts/ui-p1-history.test.mjs	8c3fde8f: user workbench keeps phone search and navigation compact	静态
+	79ee0c8d2234		background/scripts/ui-p1-history.test.mjs	79ee0c8d: single-select arrows compile consistently and retain forced-colour fallback	静态
+	3d605305f3dc		service/scripts/check-lead-maintenance.sh	lead-maintenance	专项
+	59324445c8ef		background/scripts/ui-p1-history.test.mjs	59324445: mobile orders collapse secondary controls, use cards and expose load failures	静态
+	1db342a16c71		background/scripts/ui-p1-history.test.mjs	1db342a1: navigation executes in the agreed business-priority order	静态
+	7de07298a074		background/scripts/ui-p1-history.test.mjs	7de07298: designer auto-selection keeps the mobile list closed until a real row click	静态
+	6051605bea7f		background/scripts/ui-p1-history.test.mjs	6051605b: five account pages retain their phone information architecture	静态
+	18dafecc7b57		service/route/share_tracking_mpsync_test.go	TestMPSyncSettingsDefaultOffAndRejectPartialConfiguration	静态
+	e99d824c30de		ops/test_admin_audit_origin.py	test_local_preview_urls_reach_browser_boundary	静态
+	e99d824c30de		ops/test_admin_audit_origin.py	test_nonlocal_origins_and_embedded_credentials_do_not_start_browser	静态
+	135077dc7757		background/scripts/share-tracking-responsive.test.mjs	320×568: dialogs scroll within dynamic viewport and safe areas	test(`${width}×${height}: dialogs scroll within dynamic viewport and safe areas`
+	135077dc7757		background/scripts/share-tracking-responsive.test.mjs	375×667: dialogs scroll within dynamic viewport and safe areas	test(`${width}×${height}: dialogs scroll within dynamic viewport and safe areas`
+	135077dc7757		background/scripts/share-tracking-responsive.test.mjs	390×844: dialogs scroll within dynamic viewport and safe areas	test(`${width}×${height}: dialogs scroll within dynamic viewport and safe areas`
+	135077dc7757		background/scripts/share-tracking-responsive.test.mjs	768×1024: dialogs scroll within dynamic viewport and safe areas	test(`${width}×${height}: dialogs scroll within dynamic viewport and safe areas`
+	135077dc7757		background/scripts/share-tracking-responsive.test.mjs	1024×768: dialogs scroll within dynamic viewport and safe areas	test(`${width}×${height}: dialogs scroll within dynamic viewport and safe areas`
+	135077dc7757		background/scripts/share-tracking-responsive.test.mjs	1440×900: dialogs scroll within dynamic viewport and safe areas	test(`${width}×${height}: dialogs scroll within dynamic viewport and safe areas`
+	135077dc7757		background/scripts/share-tracking-responsive.test.mjs	1024×400: dialogs scroll within dynamic viewport and safe areas	test(`${width}×${height}: dialogs scroll within dynamic viewport and safe areas`
