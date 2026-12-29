@@ -14,6 +14,7 @@ import (
 func pendingPlanSnapshot(tb testing.TB, floors, rooms int) (*QueryService, *model.AgentRunSnapshotRecord, designGoal, *querySignerFixture) {
 	tb.Helper()
 	service, repo, signer, _ := queryFixture()
+	service.PlanReviewEnabled = true
 	record := repo.snapshot
 	record.Run.IsCurrent = true
 	record.Artifacts = nil
@@ -134,10 +135,26 @@ func TestPlanSnapshotAllocationAndSourceBinding(t *testing.T) {
 	}
 }
 
-func TestPlanSnapshotKeepsUnregisteredReviewInternal(t *testing.T) {
+func TestPlanSnapshotExposesRegisteredReview(t *testing.T) {
 	service, record, goal, _ := pendingPlanSnapshot(t, 4, 23)
 	p := queryDesignRun(t, service, record, goal).DesignProgress
 	if p == nil || !p.CanReviewPlan || p.FullBatchToken == "" {
+		t.Fatal("missing current plan eligibility or valid quote")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(mustJSON(t, p), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["can_review_plan"]) != "true" || (string(fields["sample_pending"]) == "true") != p.SamplePending {
+		t.Fatal("registered plan-review page did not receive the current offer")
+	}
+}
+
+func TestPlanSnapshotKeepsUnregisteredReviewInternal(t *testing.T) {
+	service, record, goal, _ := pendingPlanSnapshot(t, 4, 23)
+	service.PlanReviewEnabled = false
+	p := queryDesignRun(t, service, record, goal).DesignProgress
+	if p == nil || p.FullBatchToken == "" || !goal.canReviewPlan() {
 		t.Fatal("missing current plan eligibility or valid quote")
 	}
 	var fields map[string]json.RawMessage

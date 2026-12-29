@@ -20,13 +20,16 @@ const validToken = token => typeof token === 'string' && /^[0-9a-f]{32}$/.test(t
 
 function isBatchCommand(prompt) {
   const [command, token] = String(prompt || '').trim().split(/\s+/, 2);
-  return (command === '按计划出图' || command === '整套出图') && validToken(token);
+  return (command === '按计划出图' || command === '整套出图' || command === '空间核验') && validToken(token);
 }
 
 // The raw authorization only belongs in the frozen request, not in a chat
 // bubble, conversation history, or an editable composer after reconnecting.
 function displayPrompt(prompt, design) {
   const text = String(prompt || '').trim();
+  if (text.startsWith('空间核验 ') || (text.startsWith('空间核验') && isBatchCommand(text))) {
+    return text.split(/\s+/)[2] === '0' ? '检查效果图与原始户型的一致性' : '核验空间并按授权修复问题图';
+  }
   if (text.startsWith('整套出图 ') || (text.startsWith('整套出图') && isBatchCommand(text))) return '按已确认的整套方案出图';
   if (!isBatchCommand(prompt)) return prompt || '';
   const ids = prompt.trim().split(/\s+/).slice(2);
@@ -36,7 +39,55 @@ function displayPrompt(prompt, design) {
     : '按已确认的计划出图';
 }
 
+
+const reviewLabels = {
+  ready: '空间一致性检查', checking: '核对原始户型', repairing: '局部重绘中', rechecking: '复核重绘结果',
+  publishing: '正在重新编排方案册', completed: '空间核验完成', needs_review: '有空间待核实', stopped: '空间核验已暂停',
+};
+const issueLabels = { repair: '待修正', uncertain: '待核实', repairing: '重绘中', repaired: '已修正', unresolved: '未通过' };
+
+// Keep the server-issued authorization outside page data, like the batch token.
+function prepareReview(snapshot, rows) {
+  const raw = snapshot.design_progress.spatial_review;
+  if (!raw || snapshot.intent.plan.workflow !== 'design_document' || snapshot.intent.plan.expected_output !== 'pdf'
+    || !Object.prototype.hasOwnProperty.call(reviewLabels, raw.status) || !Number.isSafeInteger(raw.total)
+    || raw.total < 1 || raw.total > rows.length || !rows.every(row => row.status === 'completed')) return null;
+  const { status, total, checked = 0, repaired = 0, attempts = 0 } = raw;
+  // Attempts reset with each new budget. Repaired rooms carry over between batches.
+  if (![checked, repaired, attempts].every(n => Number.isSafeInteger(n) && n >= 0) || checked > total || repaired > total || attempts > 3) return null;
+  const issues = [];
+  for (const issue of Array.isArray(raw.issues) ? raw.issues.slice(0, total) : []) {
+    const row = issue && rows.find(item => item.id === issue.target_id);
+    if (!row || !Object.prototype.hasOwnProperty.call(issueLabels, issue.status)) continue;
+    issues.push({ id: row.id, label: row.label, state: issueLabels[issue.status], available: row.available,
+      reason: typeof issue.reason === 'string' ? issue.reason.slice(0, 160) : '' });
+  }
+  const { review_token: token, repair_count: count, unit_stones: unit, max_stones: max } = raw;
+  const offer = ['ready', 'needs_review', 'stopped', 'completed'].includes(status)
+    && ['completed', 'cancelled', 'failed'].includes(snapshot.status) && validToken(token)
+    && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown'
+    && Number.isSafeInteger(count) && count >= 0 && count <= 3 && Number.isSafeInteger(unit) && unit >= 0
+    && Number.isSafeInteger(max) && max === count * unit ? { token, count, unit, max } : null;
+  return { offer, view: { status, title: reviewLabels[status], total, checked, repaired, attempts, issues,
+    running: ['checking', 'repairing', 'rechecking', 'publishing'].includes(status) } };
+}
+
+function batchEstimate(info, count, price) {
+  if (!info || !Number.isSafeInteger(info.balance) || !Number.isSafeInteger(info.daily_remaining)) {
+    return '余额与额度未获取。绘图之外的模型用量另计。';
+  }
+  const batches = Math.ceil(count / 3);
+  const balance = '余额 ' + info.balance + ' 灵石' + (price > info.balance ? '（余额不足）' : '');
+  const duration = count && Number.isSafeInteger(info.seconds_per_image) && info.seconds_per_image > 0
+    ? '按近期记录估算，绘图约 ' + Math.ceil(info.seconds_per_image * count / 60) + ' 分钟'
+    : '暂未估算耗时';
+  const remaining = '近 24 小时还可运行 ' + info.daily_remaining + ' 次';
+  const need = count ? '，出图至少 ' + batches + ' 批' + (batches > info.daily_remaining ? '（额度不足）' : '') : '';
+  return balance + '。' + remaining + need + '。' + duration + '，不含排队和成册。模型用量另计。';
+}
+
 function prepareBatch(snapshot, rows) {
+  if (snapshot.design_progress.sample_pending === true) return null;
   const { batch_token: token, unit_stones: unit } = snapshot.design_progress;
   if (!['completed', 'failed', 'cancelled'].includes(snapshot.status) || !validToken(token)
     || !Number.isSafeInteger(unit) || unit < 0 || !Number.isSafeInteger(unit * 3)) return null;
@@ -57,6 +108,8 @@ function prepareBatch(snapshot, rows) {
     }
     const batch = { picks, unit, cost: picks.length * unit, failedCount: failures.length,
       whole: !!(full && whole), full: full ? { count, cost } : null };
+    batch.estimate = batchEstimate(snapshot.design_progress.estimate,
+      batch.whole ? full.count : picks.length, batch.whole ? full.cost : batch.cost);
     const display = rows.map(row => ({ ...row, selectable: allowed.has(row.id), order: picks.findIndex(pick => pick.id === row.id) + 1 }));
     return { designBatch: batch, designRows: display };
   }
@@ -102,7 +155,7 @@ function prepareDesign(snapshot, artifactView) {
       return value && Array.from(value).length <= 60 && !/[\u0000-\u001f\u007f]/.test(value);
     }).slice(0, 3).map(note => note.trim()) : [];
     return {
-      kind: item.kind,
+      floor: item.floor || '', room: item.room || '', kind: item.kind,
       id: item.id, label: title(item), status: item === revising ? 'running' : item.status,
       available: !!(item.status === 'completed' && item.artifact && artifacts.has(item.artifact.artifact_id)),
       state: item === revising ? '修改中' : terminal && item.status === 'running' ? '未完成' : statuses[item.status],
@@ -151,11 +204,14 @@ function prepareDesign(snapshot, artifactView) {
     if (revising && current && revising.id === current.id) hint = '下方为修改前的原图。';
     else if (active && current && current.room && !selectedID) hint = '先看看' + current.room + '的效果。';
     return { total: items.length, completed, stages, summary, hint, unknown, feature: current || null,
+      canReviewPlan: progress.can_review_plan === true && snapshot.status === 'completed' && !unknown
+        && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown' && validToken(progress.batch_token),
+      planConfirmed: progress.plan_confirmed === true, samplePending: progress.sample_pending === true,
       automatic: !terminal && progress.full_batch_active === true,
       paused: snapshot.status === 'completed' && progress.full_batch_paused === true && completed < items.length
         && !unknown && !snapshot.usage?.unknown };
   }
-  return { rows, artifacts, view, feature, batch: prepareBatch(snapshot, rows) };
+  return { rows, artifacts, view, feature, batch: prepareBatch(snapshot, rows), review: prepareReview(snapshot, rows) };
 }
 
 module.exports = { prepareDesign, displayPrompt, isBatchCommand };

@@ -162,6 +162,9 @@ func agentRunTransition(from, stage, to string, cancelRequested bool) bool {
 }
 
 func validateAgentRunCheckpoint(cp AgentRunCheckpoint) error {
+	if pub := cp.SpatialPublication; pub != nil && (cp.Status != AgentRunStatusCompleted || cp.ErrorCode != "" || len(cp.DesignReceipt) == 0 || cp.NextBatch != nil || pub.TaskVersion == 0 || len(pub.Goal) == 0 || !validAgentTaskSection(pub.Goal)) {
+		return ErrAgentRunInvalid
+	}
 	if cp.NextBatch != nil && (cp.Status != AgentRunStatusCompleted || cp.ErrorCode != "" || len(cp.DesignReceipt) == 0) {
 		return ErrAgentRunInvalid
 	}
@@ -254,6 +257,10 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 	}
 	// Cancellation can win the conversation lock after the worker prepared a
 	// successor. Keep the image receipt, skip finalization and suppress notices.
+	if cp.SpatialPublication != nil && record.Run.CancelRequested {
+		// Never acknowledge a private replacement after cancellation won the lock.
+		cp = AgentRunCheckpoint{Status: AgentRunStatusCancelled, Stage: "finalize_result", ErrorCode: "user_cancelled", ErrorMessage: "任务已取消"}
+	}
 	if cp.NextBatch != nil && record.Run.CancelRequested {
 		cp.Status, cp.ErrorCode, cp.ErrorMessage = AgentRunStatusCancelled, "user_cancelled", "任务已取消"
 		cp.NextBatch, cp.Step, cp.VisibleText, cp.MessageDelta = nil, nil, nil, ""
@@ -338,6 +345,19 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 			return nil, err
 		}
 		events = append(events, remaining...)
+	}
+	if pub := cp.SpatialPublication; pub != nil {
+		// Checkpoint already holds the conversation and run locks. The
+		// version pins the exact goal used to build both snapshots.
+		result, err := tx.ExecContext(ctx, "UPDATE agent_tasks SET goal_json=?,version=version+1 WHERE conversation_id=? AND user_id=? AND version=?", string(pub.Goal), conversationID, userID, pub.TaskVersion)
+		if err != nil {
+			return nil, err
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return nil, err
+		} else if changed != 1 {
+			return nil, ErrAgentTaskConflict
+		}
 	}
 	if len(cp.DesignReceipt) > 0 {
 		if _, err := tx.ExecContext(ctx, "UPDATE agent_messages SET content_json=? WHERE id=?", string(cp.DesignReceipt), messageID); err != nil {

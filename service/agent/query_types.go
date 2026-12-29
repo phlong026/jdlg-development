@@ -116,16 +116,19 @@ type QueryDocumentView struct {
 
 type RunSnapshotView struct {
 	QueryRunView
-	NextBatchTaskNo  string                `json:"next_batch_task_no,omitempty"`
-	UserMessage      QueryMessageView      `json:"user_message"`
-	AssistantMessage QueryMessageView      `json:"assistant_message"`
-	Attachments      []QueryAttachmentView `json:"attachments"`
-	Steps            []QueryStepView       `json:"steps"`
-	Artifacts        []QueryArtifactView   `json:"artifacts"`
-	Documents        []QueryDocumentView   `json:"documents,omitempty"`
-	SourceArtifact   *QueryArtifactView    `json:"source_artifact,omitempty"`
-	DesignProgress   *QueryDesignProgress  `json:"design_progress,omitempty"`
-	LastEventID      string                `json:"last_event_id"`
+	SourceUnavailableCount int                   `json:"source_unavailable_count,omitempty"`
+	Sources                []SourceView          `json:"sources,omitempty"`
+	WebStatus              string                `json:"web_status,omitempty"`
+	NextBatchTaskNo        string                `json:"next_batch_task_no,omitempty"`
+	UserMessage            QueryMessageView      `json:"user_message"`
+	AssistantMessage       QueryMessageView      `json:"assistant_message"`
+	Attachments            []QueryAttachmentView `json:"attachments"`
+	Steps                  []QueryStepView       `json:"steps"`
+	Artifacts              []QueryArtifactView   `json:"artifacts"`
+	Documents              []QueryDocumentView   `json:"documents,omitempty"`
+	SourceArtifact         *QueryArtifactView    `json:"source_artifact,omitempty"`
+	DesignProgress         *QueryDesignProgress  `json:"design_progress,omitempty"`
+	LastEventID            string                `json:"last_event_id"`
 }
 
 type ConversationListView struct {

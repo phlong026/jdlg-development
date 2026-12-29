@@ -458,6 +458,43 @@ func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title str
 	return out, nil
 }
 
+// Pre-geometry booklets may have only a list of selected images. Check the
+// original plan before filtering drops its source and page records. Drafts,
+// page-by-page rendering and managed or revised plans always use the gate.
+func (g designGoal) legacyBooklet(in ToolInvocation, state *model.AgentTaskState) bool {
+	if state == nil || in.FrozenExecution || in.FrozenTarget != nil || in.SpatialParent != "" || in.SourceArtifactID != "" || len(in.AttachmentIDs) > 0 ||
+		g.Intent.Workflow != "" && g.Intent.Workflow != "design_document" || g.Intent.PreserveStructure ||
+		len(g.Intent.AttachmentIDs) > 0 || g.Intent.SourceArtifactID != "" ||
+		len(g.Sources) > 0 || g.PageAssets != nil || g.RoomChecks || g.Spatial != nil || g.BookHeader != nil ||
+		g.PlanRevision != 0 || g.PlanEditedRun != 0 || g.PendingPlans != nil || g.ExportedPlans != nil || g.FullBatch != nil {
+		return false
+	}
+	for _, item := range g.Items {
+		if item.Source != "" || item.Page != 0 || item.InputHash != "" || item.Revision != 0 || item.Previous != "" || item.Editing || item.Inspection != nil {
+			return false
+		}
+	}
+	var plan struct {
+		Sources []json.RawMessage   `json:"sources"`
+		Pages   []designPage        `json:"pages"`
+		Images  []documentPlanImage `json:"images"`
+	}
+	if len(state.Plan) != 0 && json.Unmarshal(state.Plan, &plan) != nil || len(plan.Sources) != 0 {
+		return false
+	}
+	for _, page := range plan.Pages {
+		if page.Source != "" || page.Reference != (model.AgentInternalObject{}) {
+			return false
+		}
+	}
+	for _, image := range plan.Images {
+		if image.Source != "" || image.Page != 0 || image.PageKey != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (ToolOutcome, error) {
 	if t == nil || t.renderer == nil || t.Publish == nil || ctx == nil || in.Tasks == nil {
 		return ToolOutcome{}, ErrUnavailable
@@ -486,7 +523,26 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err != nil {
 		return ToolOutcome{}, err
 	}
+	if in.SpatialParent != "" {
+		if t.FindParent != nil {
+			parent, err := t.FindParent(ctx, run.UserID, run.ConversationID, in.SpatialParent)
+			if err != nil || parent == nil || parent.DocumentNo != in.SpatialParent || parent.Title == "" {
+				return buildDocumentFailure("document_unavailable"), nil
+			}
+			args.title = strings.TrimSuffix(parent.Title, reviewCopySuffix)
+		}
+		g, err := loadDesignGoal(state)
+		if err != nil || g.LastRun != run.ID || g.Document != in.SpatialParent || g.applySpatialCandidates() != nil {
+			return buildDocumentFailure("document_unavailable"), nil
+		}
+		copyState := *state
+		if err := g.store(&copyState); err != nil {
+			return ToolOutcome{}, err
+		}
+		state = &copyState
+	}
 	reviewNote := ""
+	legacyBooklet := false
 	if t.VerifyPlanGeometry && in.DraftGoalVersion == 0 {
 		g, loadErr := loadDesignGoal(state)
 		if loadErr != nil {
@@ -497,6 +553,7 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 			return ToolOutcome{Status: "failed", ErrorCode: "document_unavailable", ErrorMessage: "原图版本、尺寸或房间定位已变化，请重新核对后出册。"}, nil
 		}
 		reviewNote = g.editionReviewNote(unmeasured)
+		legacyBooklet = g.legacyBooklet(in, state)
 	}
 	var managedImages int
 	if in.DraftGoalVersion != 0 {
@@ -535,7 +592,10 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err != nil {
 		return buildDocumentFailure("document_unavailable"), nil
 	}
-	edition, err := t.preparePlanEdition(ctx, in, state, assetRoot)
+	var edition *planEdition
+	if !legacyBooklet {
+		edition, err = t.preparePlanEdition(ctx, in, state, assetRoot)
+	}
 	if err != nil {
 		if errors.Is(err, errPlanGeometryReview) {
 			return ToolOutcome{Status: "failed", ErrorCode: "document_unavailable", ErrorMessage: err.Error()}, nil
@@ -668,7 +728,7 @@ const reviewCopySuffix = "（复核版）"
 // A retry may recover only the same document purpose, never another parent.
 func completeDocumentFor(in ToolInvocation, doc *model.AgentDocument) (ToolOutcome, error) {
 	run := in.Claim.Run
-	if doc == nil || doc.ParentDocumentNo != "" ||
+	if doc == nil || doc.ParentDocumentNo != in.SpatialParent || in.SpatialParent != "" && doc.DocumentNo == in.SpatialParent ||
 		doc.RunID != 0 && doc.RunID != run.ID || doc.UserID != 0 && doc.UserID != run.UserID || doc.ConversationID != 0 && doc.ConversationID != run.ConversationID ||
 		strings.HasSuffix(doc.Title, "（草稿）") != (in.DraftGoalVersion != 0) {
 		return buildDocumentFailure("document_unavailable"), nil

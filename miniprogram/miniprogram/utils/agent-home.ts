@@ -42,10 +42,13 @@ function nativeCall(method, options, fallback = '操作未完成，请重试') {
 function pendingKey(account) { return 'jdlg_agent_pending_home_v1:' + account.userID; }
 const PROJECT_LAUNCH_KEY = 'jdlg_agent_project_launch_v1';
 function projectLaunch(account) {
-  try { const value = wx.getStorageSync(PROJECT_LAUNCH_KEY); return value && value.version === 1 && value.user_id === account.userID && /^[A-Za-z0-9_-]{8,128}$/.test(value.project_id || '') ? value.project_id : ''; } catch (_) { return ''; }
+  try { const value = wx.getStorageSync(PROJECT_LAUNCH_KEY); return value && value.version === 1 && value.user_id === account.userID && /^[A-Za-z0-9_-]{8,128}$/.test(value.project_id || '') ? value : null; } catch (_) { return null; }
 }
 function clearProjectLaunch(account, projectID) {
   try { const value = wx.getStorageSync(PROJECT_LAUNCH_KEY); if (value && value.user_id === account.userID && value.project_id === projectID) wx.removeStorageSync(PROJECT_LAUNCH_KEY); } catch (_) {}
+}
+function validWebQuery(value) {
+  return typeof value === 'string' && !!value.trim() && !/[\u0000-\u001f\u007f]/.test(value) && bytes(value) <= 200;
 }
 function validPending(value, account) {
   const body = value && value.body;
@@ -53,12 +56,13 @@ function validPending(value, account) {
     && /^[A-Za-z0-9_-]{8,64}$/.test(body.client_request_id || '') && MODEL.test(body.model_code || '') && typeof body.prompt === 'string' && validPrompt(body.prompt)
     && Array.isArray(body.attachment_ids) && body.attachment_ids.length <= AGENT_HOME_LIMITS.attachments
     && body.attachment_ids.every(id => typeof id === 'string' && ATTACHMENT.test(id)) && new Set(body.attachment_ids).size === body.attachment_ids.length
+    && (body.web_query === undefined || validWebQuery(body.web_query))
     && (body.project_id === undefined || typeof body.project_id === 'string' && PROJECT.test(body.project_id))
     && (!value.receipt || RUN.test(value.receipt.task_no || '') && CONVERSATION.test(value.receipt.conversation_id || ''));
 }
 
 function initialAgentHomeData() {
-  return { assistantPrompt: '', assistantAttachments: [], assistantModelLabel: '选择模型', assistantModels: [], assistantModelLabels: [], assistantModelIndex: 0,
+  return { assistantPrompt: '', assistantProjectName: '', assistantWebQuery: '', assistantAttachments: [], assistantModelLabel: '选择模型', assistantModels: [], assistantModelLabels: [], assistantModelIndex: 0,
     assistantModelCode: '', assistantModelsLoading: false, assistantModelError: '', assistantError: '', assistantSubmitting: false,
     assistantLocked: false, assistantPendingState: 'none', assistantSubmitLabel: '发送', assistantHasUploadWork: false,
     assistantVoiceStage: 'idle', assistantVoiceNeedsSettings: false, assistantRecentTask: null };
@@ -368,7 +372,7 @@ function createAgentHomeController(page) {
     stopRecent(); seenResult = '';
     cancelVoice();
     seenToken = latest; selectionGeneration++; modelGeneration++; navigationGeneration++; choosing = false;
-    discardLocal(false); account = null; catalog = []; chosenModel = ''; defaultModel = ''; pending = null; blocked = false; submitting = false; navigating = false;
+    discardLocal(false); requestedProjectID = ''; account = null; catalog = []; chosenModel = ''; defaultModel = ''; pending = null; blocked = false; submitting = false; navigating = false;
     origin = latest ? 'unverified' : 'anonymous';
     // An authenticated account's draft must never become an anonymous draft.
     delete page._agentHomeAnonymousHandoff;
@@ -393,7 +397,7 @@ function createAgentHomeController(page) {
     }
     cancelVoice();
     pending = copy(saved); blocked = false;
-    update({ assistantPrompt: pending.body.prompt, assistantError: pending.receipt ? '任务已提交，可继续查看任务' : '上次提交结果待确认，请确认原请求' });
+    update({ assistantProjectName: pending.body.project_id ? '已选项目' : '', assistantPrompt: pending.body.prompt, assistantWebQuery: pending.body.web_query || '', assistantError: pending.receipt ? '任务已提交，可继续查看任务' : '上次提交结果待确认，请确认原请求' });
     renderEntries(); refreshLock();
     return changed;
   }
@@ -605,7 +609,7 @@ function createAgentHomeController(page) {
         if (pending && pending.body.client_request_id === frozen.body.client_request_id) {
           for (const entry of entries.values()) if (entry.originalPDF) cleanupKnown(entry.originalPDF.attachmentId, owner);
           pending = null; blocked = false; submitting = false; discardLocal(false);
-          update({ assistantPrompt: '', assistantError: '' }); renderEntries(); refreshLock();
+          update({ assistantPrompt: '', assistantProjectName: '', assistantWebQuery: '', assistantError: '' }); renderEntries(); refreshLock();
         }
       },
       fail: failed,
@@ -627,6 +631,7 @@ function createAgentHomeController(page) {
       const body = { client_request_id: api.newClientRequestID(), conversation_id: '', prompt,
         attachment_ids: [...entries.values()].map(item => item.attachmentId), model_code: chosenModel, source_artifact_id: '' };
       if (projectID) body.project_id = projectID;
+      if (state.assistantWebQuery) body.web_query = state.assistantWebQuery;
       const value = { version: 1, userID: account.userID, body,
         attachments: [...entries.values()].map(item => ({ attachment_id: item.attachmentId, file_name: item.name, file_size: item.size, file_kind: item.fileKind })) };
       try {
@@ -658,7 +663,7 @@ function createAgentHomeController(page) {
         if (removed) pending = null; else blocked = true;
         const projectID = frozen.body.project_id || '';
         if (removed && projectID && PROJECT.test(projectID)) {
-          clearProjectLaunch(owner, projectID); requestedProjectID = '';
+          clearProjectLaunch(owner, projectID); requestedProjectID = ''; update({assistantProjectName: ''});
           error('项目绑定未完成，本次不会改成普通聊天重发。可从项目重新进入，或手动发送普通提问。');
         } else error(removed ? message(failure, '任务未能提交，请检查后重试') : '未能更新提交记录，请稍后重新进入');
       } else error('提交结果待确认，请点击确认原请求，避免重复提交');
@@ -675,7 +680,9 @@ function createAgentHomeController(page) {
       if (owned()) {
         // Never attach a newly selected project to an older retry receipt.
         let hasPending = false; try { hasPending = !!wx.getStorageSync(pendingKey(account)); } catch (_) {}
-        requestedProjectID = hasPending ? '' : projectLaunch(account);
+        const launch = hasPending ? null : projectLaunch(account);
+        requestedProjectID = launch?.project_id || '';
+        update({ assistantProjectName: launch ? String(launch.project_name || '当前项目').slice(0, 80) : '' });
         restorePending(); if (!catalog.length && !state.assistantModelsLoading) void loadModels();
       }
     },
@@ -689,15 +696,33 @@ function createAgentHomeController(page) {
       if (!alive() || reconcile() || locked()) return;
       setPrompt(String(value || ''));
     },
+    leaveProject() {
+      if (!current() || locked() || !requestedProjectID) return;
+      clearProjectLaunch(account, requestedProjectID);
+      if (projectLaunch(account)?.project_id === requestedProjectID) { error('暂时无法解除项目关联，请稍后重试'); return; }
+      requestedProjectID = '';
+      update({ assistantProjectName: '', assistantError: '' });
+    },
     async chooseAttachments() {
       if (choosing || locked() || voiceAttempt) return;
       const activated = await activate(); if (!activated || !activeOwner(activated.account) || locked() || choosing || voiceAttempt) return;
-      if (entries.size >= AGENT_HOME_LIMITS.attachments) { error('最多添加5份资料，请先移除不需要的附件'); return; }
       choosing = true; const owner = activated.account, generation = ++selectionGeneration;
       try {
-        const choice = await nativeCall(wx.showActionSheet.bind(wx), { itemList: ['选择图片', '选择文件（PDF / TXT / MD）'] });
+        const itemList = ['选择图片', '选择文件（PDF / TXT / MD）', '本次联网查证'];
+        if (state.assistantWebQuery) itemList.push('移除联网查证');
+        const choice = await nativeCall(wx.showActionSheet.bind(wx), { itemList });
         if (!selectionCurrent(owner, generation)) return;
-        const count = Math.max(0, AGENT_HOME_LIMITS.attachments - entries.size); if (!count) return;
+        if (choice.tapIndex === 3) { update({ assistantWebQuery: '', assistantError: '' }); return; }
+        if (choice.tapIndex === 2) {
+          const value = await nativeCall(wx.showModal.bind(wx), { title: '仅向搜索服务发送关键词', content: state.assistantWebQuery,
+            editable: true, placeholderText: '请输入公开关键词，勿填客户或项目资料', confirmText: '本次使用' });
+          if (!selectionCurrent(owner, generation) || !value.confirm) return;
+          const query = String(value.content || '').trim();
+          if (!validWebQuery(query)) { error('请输入一行公开关键词，最多 200 字节'); return; }
+          update({ assistantWebQuery: query, assistantError: '' }); return;
+        }
+        const count = Math.max(0, AGENT_HOME_LIMITS.attachments - entries.size);
+        if (!count) { error('最多添加5份资料，请先移除不需要的附件'); return; }
         let selected;
         if (choice.tapIndex === 0) {
           if (typeof wx.chooseMedia !== 'function') throw new Error('当前微信版本暂不支持选择图片');

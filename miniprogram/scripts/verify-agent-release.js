@@ -31,7 +31,7 @@ try {
   fs.symlinkSync(__dirname, path.join(temp, 'scripts'), 'junction');
   fs.symlinkSync(root, path.join(temp, 'miniprogram'), 'junction');
   console.log('甲第助手发布检查', root);
-  if (!run(['release'], 'spec') || !run(['home', 'pages', 'page-book', 'api'], 'dot')) process.exitCode = 1;
+  if (!run(['release'], 'spec') || !run(['home', 'pages', 'plan-review', 'deliverables', 'page-book', 'api'], 'dot')) process.exitCode = 1;
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
 }

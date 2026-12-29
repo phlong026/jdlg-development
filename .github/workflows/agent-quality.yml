@@ -119,6 +119,12 @@ jobs:
             TestAgentColorPlanMySQLRejectsUntrustedDispatchGeometry
             TestAgentRoomCropRejectsNonFiniteGeometry
             TestFullBatchMySQLDrawsThenPublishes
+            TestSpatialMySQLChecksRepairsAndRepublishesBooklet
+            TestAgentRepairBoxBoundToOriginalRendering
+            TestSpatialPatchFollowsSourceOnWire
+            TestSpatialPatchLocksOutsideAndScalesInside
+            TestHistoricalPlanArchiveUsesVerifiedRevisionOnlyAfterActivation
+            TestBuildDocumentAdvanceLegacyGeometryCompatibility
             TestPageBookEstimateRequiresReviewedCurrentQuote
             TestPlanReviewEstimateMySQLUsesOwnedSingleImages
             TestPageBookHTTP

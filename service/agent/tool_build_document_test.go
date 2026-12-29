@@ -300,15 +300,15 @@ func TestBuildDocumentKeepsRoomIdentityOutOfPrintedTitle(t *testing.T) {
 	}
 }
 
-func TestBuildDocumentReplayRejectsRevisionsAndDraftMismatch(t *testing.T) {
+func TestBuildDocumentReplayBindsPurposeAndOriginal(t *testing.T) {
 	args := json.RawMessage(`{"title":"方案","subtitle":null,"date":null}`)
 	original := "doc_" + strings.Repeat("a", 32)
-
+	other := "doc_" + strings.Repeat("d", 32)
 	for _, tc := range []struct {
-		stored, title string
-		draft         int64
+		req, stored, title string
+		draft              int64
 	}{
-		{original, "方案", 0}, {"", "方案（草稿）", 0}, {"", "方案", 1},
+		{original, other, "方案", 0}, {original, "", "方案", 0}, {"", original, "方案", 0}, {"", "", "方案（草稿）", 0}, {"", "", "方案", 1},
 	} {
 		renderer := &proposalRenderFake{}
 		tool := NewBuildDocumentTool(renderer)
@@ -320,7 +320,7 @@ func TestBuildDocumentReplayRejectsRevisionsAndDraftMismatch(t *testing.T) {
 			return &model.AgentDocument{UserID: 41, ConversationID: 50, RunID: 9, VersionNo: 2, DocumentNo: "doc_" + strings.Repeat("f", 32), ParentDocumentNo: tc.stored, Title: tc.title}, nil
 		}
 		in := buildDocInv(t, args, &taskStateFake{})
-		in.DraftGoalVersion = tc.draft
+		in.SpatialParent, in.DraftGoalVersion = tc.req, tc.draft
 		if out, e := tool.Advance(context.Background(), in); e != nil || out.Status != "failed" || renderer.calls != 0 {
 			t.Errorf("reused wrong receipt %+v: %s", tc, out.Status)
 		}

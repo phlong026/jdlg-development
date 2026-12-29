@@ -12,6 +12,7 @@
     <text class="doc-icon">PDF</text>
     <image wx:if="{{doc.cover_url}}" class="doc-cover" src="{{doc.cover_url}}" mode="aspectFill" data-task="{{task}}" data-kind="document" data-id="{{doc.document_no}}" data-url="{{doc.cover_url}}" bindload="previewLoaded" binderror="previewFailed" />
     <text class="doc-name">{{doc.title}}</text>
+    <text wx:if="{{doc.version_no > 1}}" class="doc-ver">v{{doc.version_no}}</text>
     <text class="doc-open">打开 ›</text>
   </view>
 </template>
@@ -27,14 +28,18 @@
 </template>
 
   <view class="agent-page">
-    <navigation-bar title="甲第AI助手" back="{{false}}" background="#eee4d8" color="#51381b">
+    <navigation-bar back="{{false}}" background="#fbf9f5" color="#372619">
       <view slot="left" class="nav-tools">
         <button class="nav-action nav-back" aria-label="返回上一页" bindtap="goBack"><mini-icon name="chevron-left" size="48rpx" color="#51381b" /></button>
         <button class="nav-action nav-home" aria-label="返回首页" bindtap="goHome"><view class="home-icon"></view></button>
-        <button class="nav-action nav-history" aria-label="会话记录" bindtap="openRunHistory"><view class="menu-lines"></view></button>
       </view>
+      <button slot="center" class="nav-history" aria-label="会话记录" bindtap="openRunHistory">甲第AI助手<view class="nav-chevron"></view></button>
     </navigation-bar>
-    <scroll-view class="chat-scroll" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{scrollAnchor}}" refresher-enabled="{{hasSnapshot}}" refresher-background="#eee4d8" bindrefresherrefresh="refreshChat" refresher-triggered="{{refreshing}}">
+    <view wx:if="{{projectMemory && hasSnapshot}}" class="project-strip">
+      <button class="project-name" bindtap="leaveProject" aria-label="退出当前项目" disabled="{{pendingSubmission || submitting || uploading}}"><text>{{projectMemory.project_name}}</text><view class="nav-chevron"></view></button>
+      <button class="text-button" bindtap="openReferences" disabled="{{pendingSubmission || submitting || pendingBlocked}}">项目笔记 ›</button>
+    </view>
+    <scroll-view class="chat-scroll" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{scrollAnchor}}" refresher-enabled="{{hasSnapshot}}" refresher-background="#fbf9f5" bindrefresherrefresh="refreshChat" refresher-triggered="{{refreshing}}">
     <view class="agent-body">
       <view wx:for="{{turns}}" wx:key="taskNo" class="turn">
         <view class="msg-user {{item.compactReply ? 'msg-user--daily' : ''}}">
@@ -106,13 +111,25 @@
         </view>
 
         <view class="msg-assistant {{compactReply ? 'msg-assistant--daily' : ''}}">
-          <template wx:if="{{documents.length && documents[0].featured}}" is="pdf-file" data="{{doc:documents[0], task:taskNo}}" />
-          <view wx:if="{{delivery && !designView}}" class="delivery-goal">
+          <view wx:if="{{documents.length && documents[0].featured}}" class="book-result">
+            <view class="section-heading">
+              <text class="saved-note">✓ {{delivery.title}} 已生成</text>
+              <button wx:if="{{designView}}" class="text-button" bindtap="toggleSteps" aria-expanded="{{stepsOpen}}">{{stepsOpen ? '收起过程' : '查看编排过程'}} ›</button>
+            </view>
+            <view wx:if="{{documents[0].cover_url}}" class="book-cover" data-id="{{documents[0].document_no}}" bindtap="openDocument" aria-role="button" aria-label="打开 PDF 文件">
+              <image class="book-image" mode="aspectFit" src="{{documents[0].cover_url}}" data-task="{{taskNo}}" data-kind="document" data-id="{{documents[0].document_no}}" data-url="{{documents[0].cover_url}}" bindload="previewLoaded" binderror="previewFailed" />
+            </view>
+            <view wx:else class="book-placeholder"><text class="file-type file-type--pdf">PDF</text><text>文件已就绪，可直接打开</text></view>
+            <text class="book-title">{{documents[0].title}}</text>
+            <text class="book-version">PDF{{documents[0].version_no ? ' · 第 ' + documents[0].version_no + ' 版' : ''}}</text>
+            <button class="primary-action" data-id="{{documents[0].document_no}}" bindtap="openDocument" disabled="{{documentBusy}}">{{documentBusy ? '正在打开…' : '打开 PDF'}}</button>
+          </view>
+          <view wx:if="{{delivery && !designView && !documents[0].featured}}" class="delivery-goal">
             <text class="delivery-title">{{delivery.title}}</text>
             <text class="delivery-plan">{{delivery.plan}}</text>
           </view>
-          <block wx:elif="{{!designView}}"><text wx:if="{{intentSummary}}" class="hint">{{intentSummary}}</text></block>
-          <view wx:if="{{!compactReply && !designView}}" class="work-block {{!canContinue ? 'work-block--running' : (status === 'failed' ? 'work-block--failed' : 'work-block--done')}}" bindtap="toggleSteps">
+          <block wx:elif="{{!designView && !documents[0].featured && !compactReply}}"><text wx:if="{{intentSummary}}" class="hint">{{intentSummary}}</text></block>
+          <view wx:if="{{!compactReply && !designView && (!sourceReply || !referenceSources.length || sourcesOpen)}}" class="work-block {{!canContinue ? 'work-block--running' : (status === 'failed' ? 'work-block--failed' : 'work-block--done')}}" bindtap="toggleSteps">
             <view class="work-head">
               <text class="work-mark">{{workMark}}</text>
               <text class="work-title">{{issue ? issue.title : currentStepLabel && status !== 'cancel_requested' ? '正在' + currentStepLabel + '…' : statusLabel}}</text>
@@ -151,13 +168,17 @@
 
           <block wx:if="{{designView}}">
             <text wx:if="{{!issue && !taskError && (status === 'cancelled' || status === 'failed')}}" class="work-error">{{statusLabel}}</text>
-            <view class="design-summary" wx:if="{{!hasAnswer || !canContinue}}">{{designView.summary}}<text wx:if="{{designView.hint}}" class="design-hint">{{designView.hint}}</text></view>
-            <view class="stage-list {{canCancel ? 'stage-list--active' : ''}}" bindtap="toggleSteps" aria-label="查看执行步骤" aria-role="button">
+            <view wx:if="{{!documents[0].featured}}" class="design-head">
+              <view class="design-summary">{{spatialReview.running ? spatialReview.title : designHeading}}</view>
+              <text class="progress-count">{{designView.completed}}/{{designView.total}} 张</text>
+            </view>
+            <view wx:if="{{!documents[0].featured}}" class="progress-track"><view class="progress-done" style="width:{{designPercent}}%"></view></view>
+            <view wx:if="{{!documents[0].featured || stepsOpen}}" class="stage-list {{canCancel ? 'stage-list--active' : ''}}" bindtap="toggleSteps" aria-label="查看执行步骤" aria-role="button">
               <view class="stage stage--{{item.status}}" wx:for="{{designView.stages}}" wx:key="label">
                 <view class="stage-icon">{{item.status === 'completed' ? '✓' : ''}}</view>
                 <text class="stage-label">{{item.label}}</text><text class="stage-value">{{item.value}}</text>
               </view>
-              <view wx:if="{{delivery && canCancel && designView.completed === designView.total}}" class="stage stage--running">
+              <view wx:if="{{delivery && canCancel && !spatialReview && designView.completed === designView.total}}" class="stage stage--running">
                 <view class="stage-icon"></view>
                 <text class="stage-label">编排 PDF</text><text class="stage-value">进行中</text>
               </view>
@@ -170,7 +191,7 @@
                 </view>
               </view>
             </view>
-            <block wx:if="{{designView.feature}}">
+            <block wx:if="{{designView.feature && (!documents[0].featured || selectedDrawing)}}">
               <view class="design-hero" data-id="{{designView.feature.artifact.artifact_id}}" bindtap="openArtifact" aria-role="button" aria-label="查看、保存或修改图片">
                 <image wx:if="{{designView.feature.artifact.preview_url || designView.feature.artifact.thumbnail_url}}" class="hero-photo" mode="{{designView.feature.room ? 'aspectFill' : 'aspectFit'}}" src="{{designView.feature.artifact.preview_url || designView.feature.artifact.thumbnail_url}}"
                   data-design="{{true}}" data-task="{{designView.feature.artifact.task_no}}" data-id="{{designView.feature.artifact.artifact_id}}" data-kind="artifact" data-url="{{designView.feature.artifact.preview_url || designView.feature.artifact.thumbnail_url}}" bindload="previewLoaded" binderror="previewFailed" />
@@ -189,17 +210,47 @@
               </view>
             </block>
             <view wx:if="{{designView.unknown && canContinue}}" class="batch-warning">{{designView.unknown}} 张结果待核实，请先查看原任务，避免重复扣费。</view>
+            <navigator wx:if="{{designView.canReviewPlan && designView.completed < designView.total && !pendingSubmission && !pendingBlocked}}" class="review-link" url="./plan-review?task={{taskNo}}">{{designView.samplePending ? '确认样图与风格' : (designView.planConfirmed ? '已核对 · 查看清单与风格' : '核对图纸、房间与风格')}} ›</navigator>
             <button class="design-total" bindtap="openDesignList">
-              <view class="layers"></view><text>整套出图  {{designView.completed}}/{{designView.total}} 张</text><text class="list-link">{{designBatch && !pendingSubmission && !pendingBlocked ? '安排出图' : '查看清单'}}  ›</text>
+              <view class="layers"></view>
+              <view class="spatial-content">
+                <text class="spatial-label">{{documents[0].featured ? '全部图纸' : '整套出图'}}</text>
+                <text wx:if="{{!documents[0].featured}}" class="spatial-detail">{{designView.completed}} 张已完成 · 共 {{designView.total}} 张</text>
+              </view>
+              <text class="list-link">{{documents[0].featured ? designView.completed + ' 张' : designBatch && !pendingSubmission && !pendingBlocked ? '安排出图' : '查看清单'}} ›</text>
             </button>
+            <button wx:if="{{spatialReview}}" class="spatial-row" bindtap="openSpatialReview">
+              <view class="spatial-content">
+                <text class="spatial-label">{{spatialReview.title}}</text>
+                <text class="spatial-detail" wx:if="{{spatialReview.status === 'ready'}}">对照原始户型核验 {{spatialReview.total}} 处空间</text>
+                <text class="spatial-detail" wx:else>已检查 {{spatialReview.checked}}/{{spatialReview.total}} 处{{spatialReview.repaired ? ' · 已修正 ' + spatialReview.repaired + ' 张' : ''}}</text>
+              </view>
+              <text class="list-link">{{spatialReview.status === 'ready' ? '检查与修复' : spatialReview.published ? '新版已生成' : '查看详情'}} ›</text>
+            </button>
+            <button wx:if="{{documents.length}}" class="design-total" bindtap="openVersions">
+              <text class="spatial-label">文档记录</text><text class="list-link">{{documents.length > 1 ? '历史版本 · ' : ''}}{{documents.length}} 份 ›</text>
+            </button>
+            <navigator wx:if="{{canExportDesign}}" class="review-link" url="./deliverables?task={{taskNo}}">打包下载成果 ›</navigator>
             <navigator wx:if="{{pageBookStatus}}" class="review-link" url="./page-book?task_no={{taskNo}}">{{pageBookStatus === 'completed' ? '查看逐页版 PDF' : pageBookStatus === 'outline' ? '逐页生成与预览方案册' : '继续查看逐页进度'}} ›</navigator>
             <view wx:if="{{pdfPending}}" class="batch-warning">PDF 待生成，发送“继续”可接着制作。</view>
             <button wx:if="{{pdfNeedsCheck}}" class="text-button" bindtap="refreshTask">文件暂不可用，点此核对 PDF</button>
             <view wx:if="{{designView.paused}}" class="batch-warning">自动出图已暂停，已生成的图片已保留。{{designBatch ? '请核对剩余清单和费用后再确认。' : '请先核对最新计划。'}}</view>
           </block>
+          <button wx:if="{{designView && !documents[0].featured && steps.length}}" class="text-button execution-toggle" bindtap="toggleSteps" aria-expanded="{{stepsOpen}}">{{stepsOpen ? '收起详情' : '执行详情'}} ›</button>
           <view wx:if="{{canCancel && !compactReply && (designView || delivery || showRunReminder)}}" class="run-reminder progress-follow" aria-live="polite">
             <text class="reminder-hint">{{connectionText || reminderHint || (designView.automatic ? '自动分批中，可在「我的任务」查看进度' : '可离开页面，在「我的任务」查看进度')}}</text>
             <button wx:if="{{showRunReminder}}" class="reminder-button" bindtap="subscribeReminder" disabled="{{reminderBusy || reminderSubscribed}}">{{reminderSubscribed ? '已订阅 ✓' : reminderBusy ? '设置中…' : '微信提醒'}}</button>
+          </view>
+
+          <text wx:if="{{webNotice}}" class="hint" aria-live="polite">{{webNotice}}</text>
+          <view wx:if="{{referenceSources.length}}" class="reference-sources">
+            <button class="source-toggle" bindtap="toggleSources" aria-expanded="{{sourcesOpen}}">参考了 {{referenceSources.length}} 条资料 {{sourcesOpen ? '⌃' : '›'}}</button>
+            <block wx:if="{{sourcesOpen}}">
+              <button class="spatial-issue" wx:for="{{referenceSources}}" wx:key="index" data-index="{{item.index}}" bindtap="openReferenceSource">
+                <view class="spatial-content"><text class="spatial-label">{{item.title}}</text><text class="spatial-detail">{{item.detail}}</text></view>
+                <text class="list-link">{{item.action}}</text>
+              </button>
+            </block>
           </view>
 
           <block wx:if="{{hasAnswer}}">
@@ -208,7 +259,7 @@
             <button wx:if="{{answerHasMore}}" class="text-button expand-answer" bindtap="expandAnswer">展开全部</button>
             <template wx:if="{{status === 'completed'}}" is="reply-tools" data="{{task:taskNo, rating:rating, readingTask:readingTask}}" />
           </block>
-          <button wx:if="{{canContinue}}" class="text-button" bindtap="openMaterials">核对已选成果 ›</button>
+          <button wx:if="{{canContinue && canCheckMaterials}}" class="text-button prefs-link" bindtap="openMaterials">核对已选成果 ›</button>
           <button wx:if="{{versionEnabled}}" class="text-button" bindtap="openMaterialVersions">方案版本 ›</button>
           <view wx:if="{{extraArtifacts.length}}" class="attach-grid {{extraArtifacts.length === 1 ? 'attach-grid--single' : ''}}">
             <view class="attach-cell" wx:for="{{extraArtifacts}}" wx:key="artifact_id" data-id="{{item.artifact_id}}" bindtap="openArtifact">
@@ -217,10 +268,11 @@
               <text class="attach-badge">v{{item.version_no}}</text>
             </view>
           </view>
+          <button wx:for="{{revised}}" wx:key="id" class="text-button prefs-link" bindtap="openRevision" data-id="{{item.id}}">对比原图与第 {{item.version}} 版 ›</button>
           <text wx:if="{{artifactsTruncated}}" class="hint">本次任务还有更多成果，当前仅展示前 {{artifacts.length}} 张。其余成果仍保留在原任务中。</text>
           <text wx:if="{{extraArtifacts.length && isArchitecture}}" class="hint">AI 效果图用于设计沟通，精确尺寸与结构需专业复核。</text>
 
-          <view wx:if="{{documents.length && (!documents[0].featured || documents.length > 1)}}" class="doc-list">
+          <view wx:if="{{documents.length && (!documents[0].featured || (!designView && documents.length > 1))}}" class="doc-list">
             <text wx:if="{{documents[0].featured || (delivery && !documents[0].currentRun)}}" class="hint">历史版本</text>
             <block wx:for="{{documents}}" wx:key="document_no">
               <template wx:if="{{!item.featured}}" is="pdf-file" data="{{doc:item, task:taskNo}}" />
@@ -250,6 +302,12 @@
 
     </scroll-view>
     <view wx:if="{{hasSnapshot}}" class="composer-dock">
+      <scroll-view wx:if="{{referenceItems.length || webQuery}}" scroll-x class="intent-files">
+        <view class="intent-files-row">
+          <button wx:if="{{webQuery}}" class="intent-file" bindtap="removeWebQuery" disabled="{{pendingSubmission || submitting}}">联网 · {{webQuery}}  ×</button>
+          <button wx:for="{{referenceItems}}" wx:key="key" class="intent-file" data-key="{{item.key}}" bindtap="toggleReference" disabled="{{pendingSubmission || submitting}}">{{item.kind === 'project_note' ? '笔记' : '模板'}} · {{item.title}}  ×</button>
+        </view>
+      </scroll-view>
       <view wx:if="{{selectedSource}}" class="selected-source"><text>修改：{{selectedSource.title}}{{selectedSource.version_no ? ' · 版本 ' + selectedSource.version_no : ''}}</text><button class="text-button" bindtap="clearSource" disabled="{{pendingSubmission || submitting}}">移除</button></view>
       <scroll-view wx:if="{{intentAttachments.length}}" scroll-x class="intent-files"><view class="intent-files-row"><button wx:for="{{intentAttachments}}" wx:key="attachment_id" class="intent-file" data-id="{{item.attachment_id}}" bindtap="toggleAttachment" disabled="{{pendingSubmission || submitting || uploading}}">{{item.file_name}}  ×</button></view></scroll-view>
       <view wx:if="{{submitError || inputError}}" class="submit-notice">{{submitError || inputError}}<button wx:if="{{voiceNeedsSettings}}" class="text-button" bindtap="openVoiceSettings">去设置</button></view>
@@ -262,11 +320,11 @@
         <button class="add-button" bindtap="toggleMore" aria-label="{{showRunReminder && canCancel && !compactReply ? '添加资料、选择模型或设置任务提醒' : '添加图片、文件或选择模型'}}" disabled="{{pendingSubmission || submitting || pendingBlocked || uploading || voiceStage !== 'idle'}}"><mini-icon name="plus" color="#51381b" size="38rpx" /></button>
         <view class="input-pill">
           <textarea class="composer-input" value="{{draft}}" placeholder="给甲第AI助手发消息" placeholder-class="composer-placeholder" auto-height maxlength="2000" disabled="{{submitting || pendingSubmission || pendingBlocked}}" focus="{{draftFocus}}" bindinput="onDraftInput" confirm-type="send" bindconfirm="submit" cursor-spacing="18" />
-          <button class="mic {{voiceStage === 'recording' ? 'mic--recording' : ''}}" bindtap="toggleVoice" aria-label="{{voiceStage === 'recording' ? '结束录音' : '语音输入'}}" disabled="{{pendingSubmission || submitting || pendingBlocked || uploading || (voiceStage !== 'idle' && voiceStage !== 'recording')}}"><view class="mic-head"></view></button>
+          <button wx:if="{{(!canContinue || (draft && voiceStage === 'idle')) && !pendingSubmission}}" class="mic {{voiceStage === 'recording' ? 'mic--recording' : ''}}" bindtap="toggleVoice" aria-label="{{voiceStage === 'recording' ? '结束录音' : '语音输入'}}" disabled="{{pendingSubmission || submitting || pendingBlocked || uploading || (voiceStage !== 'idle' && voiceStage !== 'recording')}}"><view class="mic-head"></view></button>
         </view>
         <button wx:if="{{!canContinue && !pendingSubmission}}" class="send-button" bindtap="cancelRun" disabled="{{!canCancel || cancelling || approving}}" aria-label="取消任务"><view class="stop-square"></view></button>
         <button wx:elif="{{pendingSubmission || (draft && voiceStage === 'idle')}}" class="send-button" disabled="{{submitting || pendingBlocked || uploading || (!pendingSubmission && !models.length)}}" bindtap="submit" aria-label="{{pendingSubmission ? '确认原请求' : '发送消息'}}">{{submitting ? '···' : pendingSubmission ? '↻' : '↑'}}</button>
-        <button wx:else class="send-button" bindtap="toggleVoice" aria-label="{{voiceStage === 'recording' ? '结束录音' : '语音输入'}}" disabled="{{pendingBlocked || uploading || (voiceStage !== 'idle' && voiceStage !== 'recording')}}"><view wx:if="{{voiceStage === 'recording'}}" class="stop-square"></view><view wx:else class="wave"><view></view><view></view><view></view><view></view><view></view></view></button>
+        <button wx:else class="send-button" bindtap="toggleVoice" aria-label="{{voiceStage === 'recording' ? '结束录音' : '语音输入'}}" disabled="{{pendingBlocked || uploading || (voiceStage !== 'idle' && voiceStage !== 'recording')}}"><view wx:if="{{voiceStage === 'recording'}}" class="stop-square"></view><view wx:else class="mic-head"></view></button>
       </view>
     </view>
 
@@ -281,15 +339,132 @@
           <button data-kind="image" bindtap="chooseFile"><mini-icon name="image" size="36rpx" color="#724925" />图片</button>
           <button data-kind="file" bindtap="chooseFile"><mini-icon name="file" size="36rpx" color="#724925" />微信文件</button>
         </view>
+        <button class="reuse-row" bindtap="openReferences"><text>选择参考资料</text><text>{{projectMemory ? '笔记、模板与联网查证' : '模板与联网查证'}} ›</text></button>
+        <button wx:if="{{canContinue && !canCheckMaterials}}" class="reuse-row" bindtap="openMaterials"><text>选择历史图片</text><text>按楼层组合预览 ›</text></button>
+        <button class="reuse-row" bindtap="openPersonalPreference"><text>个人偏好</text><text>所有会话通用 ›</text></button>
         <view wx:if="{{reusableFiles.length}}" class="muted">复用上一条消息的资料</view>
         <button wx:for="{{reusableFiles}}" wx:key="attachment_id" class="reuse-row" data-id="{{item.attachment_id}}" bindtap="toggleAttachment"><text>{{item.file_name}}</text><text>{{item.selected ? '已选 ✓' : '添加'}}</text></button>
         <picker range="{{modelLabels}}" value="{{modelIndex}}" bindchange="onModelChange" disabled="{{pendingSubmission || submitting || !models.length}}"><view class="model-picker"><text>选择模型</text><text>{{modelLabel}}  ›</text></view></picker>
       </view>
     </view>
+    <view wx:if="{{referencesOpen}}" class="overlay" catchtap="closeReferences" catchtouchmove="noop">
+      <view class="sheet spatial-sheet" catchtap="noop">
+        <view class="sheet-heading"><text class="section-title">本次参考 · 已选 {{referenceItems.length}}/8</text><button class="text-button" bindtap="closeReferences">完成</button></view>
+        <scroll-view scroll-y class="history-scroll">
+          <button class="reuse-row" bindtap="editWebQuery"><text>联网查证</text><text>{{webQuery ? '修改关键词' : '输入公开关键词'}} ›</text></button>
+          <view wx:if="{{webQuery}}" class="selected-source"><text>{{webQuery}}</text><button class="text-button" bindtap="removeWebQuery">移除</button></view>
+          <text class="spatial-detail">默认不联网。只将你填写的公开关键词发给搜索服务，请勿输入客户和项目资料。</text>
+          <text class="spatial-label spatial-limit">公开模板</text>
+          <view class="template-search">
+            <input maxlength="60" value="{{templateKeyword}}" bindinput="onTemplateInput" bindconfirm="searchTemplates" confirm-type="search" placeholder="输入模板名称或风格" />
+            <button class="text-button" bindtap="searchTemplates" disabled="{{searchingTemplates || !templateKeyword}}">{{searchingTemplates ? '搜索中…' : '搜索'}}</button>
+          </view>
+          <button wx:for="{{templateHits}}" wx:key="key" class="reuse-row" data-key="{{item.key}}" bindtap="toggleReference"><text>{{item.title}}</text><text>{{referenceKeys[item.key] ? '已选 ✓' : '添加'}}</text></button>
+          <block wx:if="{{projectMemory}}">
+            <text class="spatial-label spatial-limit">项目笔记 · {{projectMemory.project_name}}</text>
+            <text wx:if="{{!projectNotes.length}}" class="spatial-detail">当前项目没有可选笔记。</text>
+            <button wx:for="{{projectNotes}}" wx:key="key" class="reuse-row" data-key="{{item.key}}" bindtap="toggleReference"><text>{{item.title}}</text><text>{{referenceKeys[item.key] ? '已选 ✓' : '添加'}}</text></button>
+          </block>
+        </scroll-view>
+        <text wx:if="{{referenceHint}}" class="task-error" aria-live="polite">{{referenceHint}}</text>
+      </view>
+    </view>
+    <view wx:if="{{personalOpen}}" class="overlay" catchtap="closePersonalPreference" catchtouchmove="noop">
+      <view class="sheet personal-sheet" catchtap="noop">
+        <view class="sheet-heading"><text class="section-title">个人偏好</text><button class="close-sheet" aria-label="关闭个人偏好" bindtap="closePersonalPreference">×</button></view>
+        <text class="spatial-detail">适用于所有对话。请勿填写客户或项目资料。</text>
+        <block wx:if="{{personalReady}}">
+          <text class="spatial-label spatial-limit">回复习惯</text>
+          <view class="personal-editor">
+            <textarea class="personal-entry" maxlength="512" cursor-spacing="38" value="{{personalDraft}}" bindinput="onPersonalInput" placeholder="例如，用中文回复，先给结论，再说明依据。" disabled="{{personalBusy}}" />
+            <text class="char-count">{{personalDraft.length}} / 512</text>
+          </view>
+        </block>
+        <text wx:if="{{personalHint || personalBusy}}" class="hint" aria-live="polite">{{personalBusy ? '处理中…' : personalHint}}</text>
+        <text wx:elif="{{personalSaved && !personalDirty && personalDraft}}" class="saved-note">✓ 已保存，内容没有变化</text>
+        <view class="personal-actions" wx:if="{{personalReady}}">
+          <button class="primary-action" bindtap="savePersonalPreference" disabled="{{personalBusy || !personalDirty}}">{{personalSaved && !personalDirty && personalDraft ? '已保存' : '保存修改'}}</button>
+          <button wx:if="{{personalSaved}}" class="remove-preference" bindtap="deletePersonalPreference" disabled="{{personalBusy}}">删除偏好</button>
+        </view>
+        <button wx:elif="{{!personalBusy}}" class="text-button" bindtap="openPersonalPreference">重新读取</button>
+      </view>
+    </view>
+    <view wx:if="{{versionsOpen && documents.length}}" class="overlay" catchtap="closeVersions" catchtouchmove="noop">
+      <view class="sheet" catchtap="noop">
+        <view class="sheet-heading"><text class="section-title">{{compareNo ? '版本对比' : '文档记录'}}</text><button class="close-sheet" aria-label="关闭文档记录" bindtap="closeVersions">×</button></view>
+        <scroll-view scroll-y class="history-scroll">
+          <text class="list-note">{{compareNo ? '按原版与修订版对照，点开 PDF 查看完整内容。' : '已生成的正式文档独立保存。'}}</text>
+          <view wx:if="{{compareNo}}" class="version-grid">
+            <block wx:for="{{documents}}" wx:key="document_no">
+              <view wx:if="{{item.document_no === compareParent || item.document_no === compareNo}}" class="version-tile" style="order:{{item.document_no === compareParent ? 0 : 1}}">
+                <image wx:if="{{item.cover_url}}" class="version-photo" src="{{item.cover_url}}" mode="aspectFit" data-task="{{taskNo}}" data-kind="document" data-id="{{item.document_no}}" data-url="{{item.cover_url}}" bindload="previewLoaded" binderror="previewFailed" />
+                <view wx:else class="version-photo">无封面</view>
+                <text class="spatial-label">第 {{item.version_no}} 版</text>
+                <text class="spatial-detail">{{item.title}}</text>
+                <button class="text-button" data-id="{{item.document_no}}" bindtap="openDocument" disabled="{{documentBusy}}">打开 PDF ›</button>
+              </view>
+            </block>
+          </view>
+          <button wx:if="{{compareNo}}" class="text-button" data-id="" bindtap="compareDocument">‹ 返回文档记录</button>
+          <block wx:if="{{!compareNo}}" wx:for="{{documents}}" wx:key="document_no">
+            <template is="pdf-file" data="{{doc:item, task:taskNo}}" />
+            <button wx:if="{{item.parentNo}}" class="text-button" bindtap="compareDocument" data-id="{{item.document_no}}">对比版本 ›</button>
+          </block>
+          <button wx:if="{{canContinue && canCheckMaterials}}" class="reuse-row" bindtap="openMaterials"><text>按图片组合预览</text><text>选择图片 ›</text></button>
+        </scroll-view>
+      </view>
+    </view>
+    <view wx:if="{{revisionPair.length}}" class="overlay" catchtap="closeVersions" catchtouchmove="noop">
+      <view class="sheet" catchtap="noop">
+        <view class="sheet-heading"><text class="section-title">修改前后对比</text><button class="close-sheet" aria-label="关闭图片对比" bindtap="closeVersions">×</button></view>
+        <text class="list-note">点图放大。选中后可继续修改，保留原图和其他房间。</text>
+        <view class="version-grid">
+          <view class="version-tile" wx:for="{{revisionPair}}" wx:key="artifact_id">
+            <image wx:if="{{item.preview_url || item.thumbnail_url}}" class="version-photo" mode="aspectFit" src="{{item.preview_url || item.thumbnail_url}}" data-task="{{item.task_no}}" data-kind="artifact" data-id="{{item.artifact_id}}" data-url="{{item.preview_url || item.thumbnail_url}}" bindload="previewLoaded" binderror="previewFailed" bindtap="previewTurnArtifact" />
+            <view wx:else class="version-photo">预览暂不可用</view>
+            <text class="spatial-label">{{index ? '修改后' : '修改前'}} · 第 {{item.version_no}} 版</text>
+            <button class="text-button" disabled="{{pendingSubmission || pendingBlocked || submitting || !canContinue}}" data-id="{{item.artifact_id}}" bindtap="useRevision">选这版继续修改 ›</button>
+          </view>
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{spatialOpen && spatialReview}}" class="overlay" catchtap="closeSpatialReview" catchtouchmove="noop">
+      <view class="sheet spatial-sheet" catchtap="noop">
+        <view class="sheet-heading"><text class="section-title">{{spatialReview.title}}</text><button class="text-button" bindtap="closeSpatialReview">关闭</button></view>
+        <scroll-view scroll-y class="history-scroll">
+          <text class="spatial-detail" wx:if="{{spatialReview.status === 'ready'}}">按原始平面图逐一核对 {{spatialReview.total}} 处空间，检查房间用途、视角与布局。</text>
+          <text class="spatial-detail" wx:else>已核对 {{spatialReview.checked}}/{{spatialReview.total}} 处，已修正 {{spatialReview.repaired}} 张。{{spatialReview.published ? '新版 PDF 已生成，可在历史版本中查看旧版。' : spatialReview.running ? '可离开页面，稍后回到任务查看进度。' : '保留原方案册。'}}</text>
+          <view wx:if="{{spatialReview.issues.length}}" class="issue-counts">
+            <view wx:for="{{spatialReview.counts}}" wx:key="label"><text class="spatial-detail">{{item.label}}</text><text class="spatial-label">{{item.count}} 处</text></view>
+          </view>
+          <button class="spatial-issue" wx:for="{{spatialReview.issues}}" wx:key="id" data-id="{{item.id}}" disabled="{{!item.available}}" bindtap="chooseDesignItem">
+            <view class="spatial-content"><text class="spatial-label">{{item.label}}</text><text class="spatial-detail">{{item.reason}}</text></view>
+            <text class="list-link">{{item.state}}{{item.available ? ' ›' : ''}}</text>
+          </button>
+          <block wx:if="{{spatialReview.canStart && !pendingSubmission && !pendingBlocked}}">
+            <text class="spatial-label spatial-limit">允许自动重绘的上限</text>
+            <view class="batch-modes">
+              <button wx:for="{{spatialReview.limits}}" wx:key="*this" class="batch-mode {{repairLimit === item ? 'is-active' : ''}}" bindtap="selectRepairLimit" data-count="{{item}}" aria-pressed="{{repairLimit === item}}">{{item ? item + ' 张' : spatialReview.status === 'stopped' ? '不重绘' : '仅检查'}}</button>
+            </view>
+            <text class="spatial-detail">{{repairLimit ? '只重绘有明确问题的空间，复核全部通过后自动重排 PDF。旧版会保留。' : spatialReview.zeroHint}}模型用量另计。</text>
+          </block>
+          <text class="batch-note">核验结果供设计沟通，精确尺寸和结构仍需专业复核。</text>
+        </scroll-view>
+        <view class="batch-checkout batch-footer" wx:if="{{spatialReview.canStart && !pendingSubmission && !pendingBlocked}}">
+          <view class="batch-price">
+            <text class="batch-cost">上限 {{repairLimit * spatialReview.unit}} 灵石</text>
+            <text>{{repairLimit ? '重绘每张 ' + spatialReview.unit + ' 灵石' : '不产生重绘费用'}}</text>
+          </view>
+          <button class="batch-confirm" bindtap="confirmSpatialReview" disabled="{{submitting || uploading || voiceStage !== 'idle'}}">{{repairLimit ? '检查并修复' : spatialReview.zeroAction}}</button>
+        </view>
+      </view>
+    </view>
     <view wx:if="{{designListOpen && designView}}" class="overlay" catchtap="closeDesignList" catchtouchmove="noop">
       <view class="sheet {{designBatch ? 'batch-sheet' : ''}}" catchtap="noop">
         <view class="sheet-heading"><text class="section-title">出图清单  {{designView.completed}}/{{designView.total}} 张</text><button class="text-button" bindtap="closeDesignList">{{designBatch ? '稍后再做' : '关闭'}}</button></view>
-        <block wx:if="{{designBatch && !pendingSubmission && !pendingBlocked}}">
+        <navigator wx:if="{{designView.canReviewPlan && designView.completed < designView.total && !pendingSubmission && !pendingBlocked}}" class="review-link" url="./plan-review?task={{taskNo}}">{{designView.samplePending ? '确认样图与风格' : (designView.planConfirmed ? '已核对 · 查看清单与风格' : '核对图纸、房间与风格')}} ›</navigator>
+        <block wx:if="{{designBatch && !pendingSubmission && !pendingBlocked && !galleryOpen}}">
+          <text wx:if="{{designBatch.estimate}}" class="list-note">{{designBatch.estimate}}</text>
           <view wx:if="{{designBatch.full}}" class="batch-modes">
             <button class="batch-mode {{!designBatch.whole ? 'is-active' : ''}}" data-mode="single" bindtap="selectBatchMode">分批确认</button>
             <button class="batch-mode {{designBatch.whole ? 'is-active' : ''}}" data-mode="whole" bindtap="selectBatchMode">整套授权</button>
@@ -298,12 +473,34 @@
           <view wx:else class="batch-options">
             <text>本批最多选 3 张</text>
             <button class="batch-shortcut" bindtap="tryOneDesign">先试一张</button>
-            <button wx:if="{{designBatch.failedCount}}" class="batch-shortcut" bindtap="selectDesignFailures">只补失败 {{designBatch.failedCount > 3 ? '前 3' : designBatch.failedCount}} 张</button>
+            <button wx:if="{{designBatch.failedCount}}" class="batch-shortcut" bindtap="selectDesignFailures">{{designFloor ? '只补本层失败项' : '只补失败 ' + (designBatch.failedCount > 3 ? '前 3' : designBatch.failedCount) + ' 张'}}</button>
           </view>
         </block>
         <text wx:else class="list-note">{{pendingSubmission || pendingBlocked ? '请先核对上次提交结果。' : 'AI 效果图用于设计沟通，精确尺寸与结构需专业复核。'}}</text>
+        <view class="drawing-nav">
+          <scroll-view class="floor-tabs" scroll-x>
+            <button class="floor-tab {{!designFloor ? 'floor-tab--active' : ''}}" bindtap="chooseFloor" data-floor="">全部</button>
+            <button class="floor-tab {{designFloor === item ? 'floor-tab--active' : ''}}" wx:for="{{designFloors}}" wx:key="*this" data-floor="{{item}}" bindtap="chooseFloor">{{item}}</button>
+          </scroll-view>
+          <button wx:if="{{designView.feature}}" class="text-button" bindtap="toggleGallery">{{galleryOpen ? '看清单' : '看图纸'}}</button>
+        </view>
         <scroll-view class="history-scroll {{designBatch ? 'batch-scroll' : ''}}" scroll-y>
-          <button class="drawing-row {{designView.feature.id === item.id ? 'drawing-row--current' : ''}} {{designBatch.whole ? '' : item.order ? 'drawing-row--chosen' : ''}}" wx:for="{{designRows}}" wx:key="id" data-id="{{item.id}}" disabled="{{!item.available && (!item.selectable || designBatch.whole || pendingSubmission || pendingBlocked)}}" bindtap="chooseDesignItem">
+          <block wx:if="{{galleryOpen}}">
+            <view class="version-grid">
+              <button class="version-tile gallery-tile" wx:for="{{galleryRows}}" wx:key="id" data-id="{{item.id}}" bindtap="chooseDesignItem">
+                <image wx:if="{{item.url}}" src="{{item.url}}" class="gallery-photo" mode="{{item.plan ? 'aspectFit' : 'aspectFill'}}" data-task="{{item.task}}" data-id="{{item.artifact}}" data-kind="artifact" data-url="{{item.url}}" data-gallery="{{true}}" bindload="previewLoaded" binderror="previewFailed" />
+                <view wx:else class="gallery-photo">无预览，点此查看</view>
+                <text>{{item.label}}{{item.version > 1 ? ' · v' + item.version : ''}}</text>
+              </button>
+            </view>
+            <text class="hint" wx:if="{{!galleryRows.length}}">本层暂无已完成的图纸。</text>
+            <view class="section-heading" wx:if="{{galleryPages > 1}}">
+              <button class="text-button" disabled="{{!galleryPage}}" data-page="{{galleryPage - 1}}" bindtap="pageGallery">上一页</button>
+              <text class="muted">{{galleryPage + 1}} / {{galleryPages}}</text>
+              <button class="text-button" disabled="{{galleryPage + 1 >= galleryPages}}" data-page="{{galleryPage + 1}}" bindtap="pageGallery">下一页</button>
+            </view>
+          </block>
+          <button wx:if="{{!galleryOpen && (!designFloor || item.floor === designFloor)}}" class="drawing-row {{designView.feature.id === item.id ? 'drawing-row--current' : ''}} {{designBatch.whole ? '' : item.order ? 'drawing-row--chosen' : ''}}" wx:for="{{designRows}}" wx:key="id" data-id="{{item.id}}" disabled="{{!item.available && (!item.selectable || designBatch.whole || pendingSubmission || pendingBlocked)}}" bindtap="chooseDesignItem">
             <text wx:if="{{item.selectable && !pendingSubmission && !pendingBlocked}}" class="batch-number {{designBatch.whole ? 'batch-number--whole' : ''}}">{{designBatch.whole ? '✓' : item.order || ''}}</text>
             <view class="drawing-main">
               <view class="drawing-line"><text class="drawing-label">{{item.label}}</text><text class="drawing-state drawing-state--{{item.status}}">{{item.state}}{{item.available ? '  ›' : ''}}</text></view>
@@ -314,14 +511,14 @@
             </view>
           </button>
         </scroll-view>
-        <view wx:if="{{designBatch && !pendingSubmission && !pendingBlocked}}" class="batch-footer">
+        <view wx:if="{{designBatch && !pendingSubmission && !pendingBlocked && !galleryOpen}}" class="batch-footer">
           <view wx:for="{{designBatch.whole ? [] : designBatch.picks}}" wx:key="id" class="batch-pick">
             <text class="batch-number">{{index + 1}}</text>
             <text class="drawing-label">{{item.label}}</text>
             <button class="text-button" wx:if="{{index}}" data-id="{{item.id}}" bindtap="moveDesignUp" aria-label="上移{{item.label}}">上移</button>
             <button class="text-button" data-id="{{item.id}}" bindtap="chooseDesignItem" aria-label="移除{{item.label}}">移除</button>
           </view>
-          <text wx:if="{{designBatch.whole}}" class="batch-note">每批最多 3 张，价格或范围变化时暂停。问题图重绘需另行确认。</text>
+          <text wx:if="{{designBatch.whole}}" class="batch-note">包含所有楼层，每批最多 3 张，价格或范围变化时暂停。问题图重绘需另行确认。</text>
           <text wx:else class="batch-note">仅执行本批，下一批等待确认。{{designView.unknown ? '待核实项不可补做。' : ''}}</text>
           <view class="batch-checkout">
             <view wx:if="{{designBatch.whole}}" class="batch-price">

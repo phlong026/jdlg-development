@@ -26,6 +26,9 @@ type CreateRunInput struct {
 	ModelCode          string   `json:"model_code"`
 	SourceArtifactID   string   `json:"source_artifact_id"`
 	ProjectID          string   `json:"project_id,omitempty"`
+	ProjectNoteIDs     []string `json:"project_note_ids,omitempty"`
+	TemplateIDs        []int64  `json:"template_ids,omitempty"`
+	WebQuery           string   `json:"web_query,omitempty"`
 }
 
 type RunReceipt struct {
@@ -37,11 +40,13 @@ type RunReceipt struct {
 }
 
 type RunService struct {
+	spatialPrice    spatialPrice
 	repo            model.AgentRunRepository
 	catalog         RunModelCatalog
 	cipher          *RunContextCipher
 	tools           ToolRuntime
 	projectResolver ProjectAccessResolver
+	Sources         *RunSourceService
 }
 
 func NewRunService(repo model.AgentRunRepository, catalog RunModelCatalog, cipher *RunContextCipher, tools ToolRuntime) *RunService {
@@ -65,6 +70,9 @@ var runProjectID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
 
 func normalizeCreateRun(input CreateRunInput) (CreateRunInput, model.AgentRunRequestMeta, error) {
 	input.Prompt = strings.TrimSpace(input.Prompt)
+	if err := input.normalizeSources(); err != nil {
+		return input, model.AgentRunRequestMeta{}, err
+	}
 	if !runClientRequestID.MatchString(input.ClientRequestID) || !modelCodePattern.MatchString(input.ModelCode) || len(input.Prompt) == 0 || len(input.Prompt) > 8<<10 || !utf8.ValidString(input.Prompt) || strings.IndexFunc(input.Prompt, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.AttachmentIDs) > ResponsesMaxAttachments || (input.ConversationID != "" && !runConversationID.MatchString(input.ConversationID)) || (input.SourceArtifactID != "" && (!runArtifactID.MatchString(input.SourceArtifactID) || input.ConversationID == "")) || (input.ProjectID != "" && (!runProjectID.MatchString(input.ProjectID) || input.ConversationID != "")) {
 		return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
 	}
@@ -74,7 +82,8 @@ func normalizeCreateRun(input CreateRunInput) (CreateRunInput, model.AgentRunReq
 	if batchCommand(input.Prompt) {
 		token, _ := parseBatch(input.Prompt)
 		full, _, _ := parseFullBatch(input.Prompt)
-		if (token == "" && full == "") || input.ConversationID == "" || len(input.AttachmentIDs) > 0 || input.SourceArtifactID != "" {
+		spatial, _, _ := parseSpatial(input.Prompt)
+		if (token == "" && full == "" && spatial == "") || input.ConversationID == "" || len(input.AttachmentIDs) > 0 || input.SourceArtifactID != "" {
 			return input, model.AgentRunRequestMeta{}, model.ErrAgentRunInvalid
 		}
 	}
@@ -141,6 +150,7 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 		return RunReceipt{}, err
 	}
 	var projectContext *model.AgentProjectContextBinding
+	var sourceProject ProjectBindingInput
 	if in.ProjectID != "" {
 		if s.projectResolver == nil {
 			return RunReceipt{}, model.ErrAgentRunInvalid
@@ -157,11 +167,20 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 		if marshalErr != nil {
 			return RunReceipt{}, model.ErrAgentRunInvalid
 		}
+		if len(in.ProjectNoteIDs) > 0 {
+			sourceProject = bound
+			bound.Notes = projectNoteIndexWithin(bound.Notes, projectContextSnapshotLimit)
+		}
 		notes, marshalErr := json.Marshal(bound.Notes)
 		if marshalErr != nil {
 			return RunReceipt{}, model.ErrAgentRunInvalid
 		}
 		projectContext = &model.AgentProjectContextBinding{ProjectID: bound.ProjectID, Project: project, Notes: notes, Source: "project_notes"}
+	}
+	if in.HasSources() {
+		if err := s.Sources.prepare(ctx, userID, in, sourceProject, &meta); err != nil {
+			return RunReceipt{}, err
+		}
 	}
 	uid, err := uuid.NewRandom()
 	if err != nil {
@@ -179,8 +198,29 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, ProjectContext: projectContext, MaxActivePerUser: active, MaxRunsPerUserDay: daily}
 	var batch designGoal
 	var approved *model.AgentIntentRecord
+	spatialToken, repairs, _ := parseSpatial(in.Prompt)
 	if batchCommand(in.Prompt) {
+		var unit int64
+		if spatialToken != "" {
+			if s.spatialPrice == nil || !selection.Supports("image_input") {
+				return RunReceipt{}, ErrModelCapability
+			}
+			if repairs > 0 {
+				unit, err = s.spatialPrice(ctx, "ai_draw_multi")
+				if err != nil {
+					return RunReceipt{}, ErrRunUnavailable
+				}
+			}
+		}
 		spec.PrepareDesignBatch = func(previous, run int64, raw []byte) ([]byte, *model.AgentIntentRecord, error) {
+			if spatialToken != "" {
+				if json.Unmarshal(raw, &batch) != nil || batch.approveSpatial(in.Prompt, previous, run, unit) != nil {
+					return nil, nil, model.ErrAgentRunConflict
+				}
+				data, intent, err := batch.mobileBatchRecord()
+				approved = intent
+				return data, intent, err
+			}
 			goal, intent, err := batch.prepareMobileBatch(in.Prompt, previous, run, raw)
 			approved = intent
 			return goal, intent, err
@@ -229,15 +269,21 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 		}
 		if s.tools != nil && selection.Supports("function_call") {
 			for _, definition := range s.tools.Definitions() {
+				if len(in.ProjectNoteIDs) > 0 && definition.Name == "search_project_notes" {
+					continue
+				}
 				if definition.Name == "review_space" {
 					state.RoomChecks = selection.Supports("image_input")
-					continue
+					if spatialToken == "" {
+						continue
+					}
+					state.Spatial = true
 				}
 				state.Tools = append(state.Tools, RunToolDefinition{definition.Name, definition.Description, definition.Parameters})
 			}
 		}
 		if spec.PrepareDesignBatch != nil {
-			if approved == nil || !selection.Supports("function_call") || !designCapabilities(approved.Plan, state.Tools) {
+			if (spatialToken != "" && !state.Spatial) || approved == nil || !selection.Supports("function_call") || !designCapabilities(approved.Plan, state.Tools) {
 				return "", ErrModelCapability
 			}
 			state.Intent, state.DesignVersion, state.RequestPurpose = approved, batch.Version, runPurposeExecution

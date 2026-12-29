@@ -22,8 +22,6 @@ type deliverableReader interface {
 	Get(context.Context, string, int64) ([]byte, error)
 }
 
-// The four-floor replay verifies the complete package independently. No
-// package download is registered by the page-book service.
 type DeliverableService struct {
 	Queries     *QueryService
 	Images, PDF deliverableReader
@@ -77,16 +75,7 @@ func (s DeliverableService) Write(ctx context.Context, out io.Writer, owner int6
 	if r.SourceArtifact != nil {
 		sources[r.SourceArtifact.Record.Artifact.ArtifactNo] = *r.SourceArtifact
 	}
-	// A private replacement is not a deliverable. This workflow never
-	// promotes repair candidates, even when an older goal contains one.
-	private := map[string]bool{}
-	if g.Spatial != nil {
-		for _, issue := range g.Spatial.Issues {
-			if issue.Candidate != "" {
-				private[issue.Candidate] = true
-			}
-		}
-	}
+	visibility := spatialArtifactVisibility(r.DesignGoal, r.Run.ID)
 	z := zip.NewWriter(out)
 	var total int64
 	write := func(name string, data []byte) error {
@@ -113,7 +102,7 @@ func (s DeliverableService) Write(ctx context.Context, out io.Writer, owner int6
 			continue
 		}
 		a, ok := sources[t.ArtifactID]
-		if !ok || a.Record.Artifact.RunID > r.Run.ID || private[t.ArtifactID] || t.RunID != 0 && a.Record.Artifact.RunID != t.RunID {
+		if !ok || a.Record.Artifact.RunID > r.Run.ID || t.RunID != 0 && a.Record.Artifact.RunID != t.RunID || !visibility.permits(a, false) {
 			return model.ErrAgentArtifactNotFound
 		}
 		if _, err = s.Queries.artifact(ctx, owner, r.Run.ConversationID, 0, a); err != nil {

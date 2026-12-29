@@ -47,6 +47,7 @@ function harness() {
   vm.runInNewContext(source, {
     module: mod, exports: mod.exports, wx, Promise, Date, Set, Map, Uint8Array, encodeURIComponent,
     require(id) {
+      if (id === './agent-references') return require('../miniprogram/utils/agent-references');
       if (id === './parameter') return {
         generateRequestParams(value, body, signedPath, device) { return { token: value, signature_path: signedPath, signature_body: JSON.stringify(body), device }; },
         paramsToHeaders(value) { return { ...value }; },
@@ -382,4 +383,37 @@ test('restricted archive state rejects extra top-level storage references and th
  const wrong=h.api.saveMaterialVersion(CONV,command);
  success(h.calls[1],{version:6,created_at:stamp,source_status:'needs_review',slots:[]});
  await assert.rejects(wrong,e=>e.code==='AGENT_INVALID_RESPONSE');
+});
+
+test('only explicitly selected project notes, public templates and an independent public query are sent on create', async () => {
+  const h = harness();
+  const body = { ...createBody(), source_artifact_id:'', web_query: '防滑等级', project_note_ids:['note_1234'], template_ids:[5, 9] };
+  const pending = h.api.createRun(body);
+  success(h.calls[0], receipt()); await pending;
+  assert.deepEqual(clone(h.calls[0].data), body);
+  for (const invalid of [
+    {conversation_id:''}, {web_query:'\n跨行'}, {web_query:'字'.repeat(67)}, {web_query:1}, {project_note_ids:['abc/1234']},
+    {project_note_ids:['note_1234', 'note_1234']}, {template_ids:[0]}, {template_ids:[1,1]}, {template_ids:[1,2,3,4,5,6,7,8]},
+  ]) await assert.rejects(h.api.createRun({...body,...invalid}), e => e.outcome === 'rejected');
+  assert.equal(h.calls.length, 1);
+});
+
+test('public templates and explicit single personal preference use signed routes and exact scopes', async () => {
+  const h = harness();
+  const search = h.api.searchTemplates('中式 & 挑空');
+  const call = h.calls.at(-1);
+  assert.equal(call.header.signature_path, '/api/v1/miniprogram/templates/search?keyword=' + encodeURIComponent('中式 & 挑空') + '&page=1&page_size=8');
+  success(call, {list:[{id:51,name:'木色中式'}]}); await search;
+  const read = h.api.listPreferences();
+  assert.match(h.calls.at(-1).url, /\/agent\/preferences$/); success(h.calls.at(-1), {items:[]}); await read;
+  const save = h.api.savePersonalPreference('先说结论');
+  assert.equal(h.calls.at(-1).method,'PUT');
+  assert.deepEqual(clone(h.calls.at(-1).data), {key:'personal_preference', value:{text:'先说结论'}});
+  success(h.calls.at(-1),h.calls.at(-1).data); await save;
+  const remove = h.api.deletePersonalPreference();
+  assert.match(h.calls.at(-1).url, /\/agent\/preferences\/personal_preference$/);
+  assert.equal(h.calls.at(-1).method,'DELETE');
+  success(h.calls.at(-1),{deleted:true}); await remove;
+  await assert.rejects(h.api.savePersonalPreference('人'.repeat(513)));
+  assert.equal(h.calls.length,4);
 });

@@ -15,7 +15,7 @@ function fixture() {
 }
 
 test('actual app, runtime policies and Go inventory agree for every reviewed route', () => {
-  assert.deepEqual(checkRepository(), { total: 87, public: 24, excluded: 63 });
+  assert.deepEqual(checkRepository(), { total: 89, public: 24, excluded: 65 });
 });
 
 test('all registered Agent tasks and book pages stay outside customer analytics', () => {

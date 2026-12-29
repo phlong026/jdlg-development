@@ -73,6 +73,7 @@ func TestBuildDocumentAdvanceUsesRealPythonRendererWithEmbeddedImage(t *testing.
 	tasks.state.Goal = goal
 	tool := NewBuildDocumentTool(renderer)
 	tool.AssetRoot = assetRoot
+	tool.VerifyPlanGeometry = true
 	tool.Images = &proposalImageReaderFake{data: map[string][]byte{artID: thumbnailTestImage(t, 64, 48, "png")}}
 	var pdf []byte
 	tool.Publish = func(_ context.Context, _ ToolInvocation, data []byte, _ string) (*model.AgentDocument, error) {
@@ -473,3 +474,79 @@ func TestBuildDocumentWithoutAssetRootSkipsImages(t *testing.T) {
 }
 
 var _ = model.AgentTaskState{}
+
+func TestBuildDocumentAdvanceLegacyGeometryCompatibility(t *testing.T) {
+	id := "art_" + strings.Repeat("b", 32)
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{
+		{"ordinary", true}, {"unmanaged", true}, {"comparison", false}, {"revision", false}, {"frozen_page", false},
+		{"frozen_hash", false}, {"source", false}, {"source_in_plan", false}, {"reference_in_plan", false},
+		{"source_in_image", false}, {"book", false}, {"draft", false}, {"new_run", false},
+		{"frozen_execution", false}, {"frozen_target", false}, {"intent_attachment", false}, {"intent_source", false},
+		{"published_revision", false}, {"spatial_review", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := proposalTestState()
+			g := designGoal{Version: 1, Intent: model.AgentIntentPlan{Workflow: "design_document"}, Items: []DesignTarget{{ID: "P1", Kind: "color_plan", Label: "一层", ArtifactID: id}}}
+			switch tc.name {
+			case "comparison":
+				g.Intent.Workflow, g.Intent.ExpectedOutput = "floorplan_color", "pdf"
+			case "revision":
+				g.PlanRevision = 1
+			case "frozen_page":
+				g.PageAssets = map[string]model.AgentInternalObject{"P1": {SHA256: strings.Repeat("a", 64)}}
+			case "frozen_hash":
+				g.Items[0].InputHash = "frozen"
+			case "source":
+				g.Items[0].Source = "att_" + strings.Repeat("a", 32)
+			case "source_in_plan":
+				state.Plan = []byte(`{"sources":[{"attachment_id":"att_source"}]}`)
+			case "reference_in_plan":
+				state.Plan = []byte(`{"pages":[{"page":1,"reference":{"sha256":"present"}}]}`)
+			case "source_in_image":
+				state.Plan = []byte(`{"images":[{"source":"att_source"}]}`)
+			case "book":
+				g.BookHeader = &bookHeader{Document: publishedDesignNo}
+			case "new_run":
+				g.RoomChecks = true
+			case "intent_attachment":
+				g.Intent.AttachmentIDs = []string{"att_source"}
+			case "intent_source":
+				g.Intent.SourceArtifactID = id
+			case "published_revision":
+				g.ExportedPlans = &planEdition{RunID: 1, Document: publishedDesignNo}
+			case "spatial_review":
+				g.Spatial = &spatialState{Status: "completed"}
+			}
+			if tc.name != "unmanaged" {
+				if err := g.store(state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			renderer := &proposalRenderFake{pdf: []byte("%PDF-test")}
+			tool := NewBuildDocumentTool(renderer)
+			tool.AssetRoot, tool.VerifyPlanGeometry, tool.InternalAssets = t.TempDir(), true, newInternalAssetsFake()
+			tool.ImageSource = func(context.Context, int64, int64, string) ([]byte, error) { return []byte("owned preview"), nil }
+			published := false
+			tool.Publish = func(_ context.Context, _ ToolInvocation, _ []byte, title string) (*model.AgentDocument, error) {
+				published = true
+				return &model.AgentDocument{DocumentNo: publishedDesignNo, Title: title, VersionNo: 1}, nil
+			}
+			in := buildDocInv(t, json.RawMessage(`{"title":"住宅","subtitle":null,"date":null}`), &taskStateFake{state: state})
+			switch tc.name {
+			case "draft":
+				in.DraftGoalVersion = g.Version
+			case "frozen_target":
+				in.FrozenTarget = &model.AgentIntentRecord{Plan: g.Intent}
+			case "frozen_execution":
+				in.FrozenExecution = true
+			}
+			out, err := tool.Advance(context.Background(), in)
+			if err != nil || published != tc.legacy || (out.Status == "completed") != tc.legacy || (renderer.calls == 1) != tc.legacy {
+				t.Fatalf("published=%v renders=%d result=%+v err=%v", published, renderer.calls, out, err)
+			}
+		})
+	}
+}

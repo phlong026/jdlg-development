@@ -106,7 +106,7 @@ func (c *runModelCaller) JSON(ctx context.Context, call ModelJSONCall) (json.Raw
 	if room != nil && pending.Error != nil && pending.Error.Retryable && !pending.Error.OutcomeUnknown {
 		return nil, pending.Error
 	}
-	if unknown && room != nil {
+	if unknown && (x.state.Spatial || room != nil) {
 		return nil, &ResponsesError{Code: "provider_outcome_unknown", RequestStarted: true, OutcomeUnknown: true}
 	}
 	if responseErr != nil {

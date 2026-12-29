@@ -62,7 +62,7 @@ func registerAgentDocumentDownloadRoutes(group *gin.RouterGroup, docs documentDo
 		// GetOwnedByUser restricts to this user; no conversation id is
 		// supplied by the client, so it cannot probe another user's document.
 		doc, err := docs.GetOwnedByUser(c.Request.Context(), codeSession.UserID, documentNo)
-		if err != nil || doc == nil || doc.UserID != codeSession.UserID {
+		if err != nil || doc == nil || doc.UserID != codeSession.UserID || doc.DocumentNo != documentNo || !doc.OwnsPDF() {
 			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "文档不存在或无权访问"})
 			return nil, 0, false
 		}

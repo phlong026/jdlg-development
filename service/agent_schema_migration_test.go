@@ -273,3 +273,53 @@ func TestAgentSchemaMySQLIndependentArtifactVersions(t *testing.T) {
 		t.Fatalf("independent artifact chains: count=%d err=%v", count, err)
 	}
 }
+
+// Exercise the same embedded files and routing as the manual migrate command.
+// A rejected down migration must never prevent a later retry or a new up.
+func TestAgentPageBookSchemaMySQLRecovery(t *testing.T) {
+	for _, tc := range []struct{ table, seed string }{
+		{"agent_page_book_editions", "INSERT INTO agent_page_book_editions(edition_key,conversation_id,run_id,user_id,version_no,title,object_key,object_size,object_sha256,manifest_json) VALUES ('e',1,2,3,1,'draft','private',100,'hash','{}')"},
+		{"agent_page_book_workspaces", "INSERT INTO agent_page_book_workspaces(run_id,user_id,conversation_id,generation,journal_json,journal_sha256) VALUES (2,3,1,1,'{}','hash')"},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			db := agentMigrationTestDB(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			up, down := tc.table+"_v1_up.sql", tc.table+"_v1_down.sql"
+			apply := func(name string, want bool) {
+				t.Helper()
+				if applied, err := runEmbeddedDataMigration(ctx, db, name); err != nil || applied != want {
+					t.Fatalf("%s: applied=%t err=%v", name, applied, err)
+				}
+				assertAgentMigrationMarker(t, db, name, 1)
+			}
+			apply(up, true)
+			apply(up, false)
+			if _, err := db.ExecContext(ctx, tc.seed); err != nil {
+				t.Fatal(err)
+			}
+			if applied, err := runEmbeddedDataMigration(ctx, db, down); err == nil || applied {
+				t.Fatal("nonempty rollback was accepted")
+			}
+			assertAgentMigrationMarker(t, db, down, 0)
+			var rows int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+tc.table).Scan(&rows); err != nil || rows != 1 {
+				t.Fatalf("protected rows=%d err=%v", rows, err)
+			}
+			if _, err := db.ExecContext(ctx, "DELETE FROM "+tc.table); err != nil {
+				t.Fatal(err)
+			}
+			apply(down, true)
+			assertAgentSchemaTableCount(t, db, 0)
+			assertAgentMigrationMarker(t, db, up, 0)
+			apply(down, false)
+			// Simulate a stale marker left by an older transactional runner.
+			if _, err := db.ExecContext(ctx, "INSERT INTO app_data_migrations(name) VALUES (?)", up); err != nil {
+				t.Fatal(err)
+			}
+			apply(up, true)
+			assertAgentSchemaTableCount(t, db, 1)
+			assertAgentMigrationMarker(t, db, down, 0)
+		})
+	}
+}

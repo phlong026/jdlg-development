@@ -109,6 +109,9 @@ func TestM0ArchiveDesignPlanAndText(t *testing.T) {
 	expectedSpans := []int{34, 38, 38, 39, 31}
 	expectedRooms := []int{6, 7, 7, 7, 3}
 	for index, page := range rendered.Pages {
+		if n, conflict := checkPlanDimensions(page.Layer); n != 4 || conflict {
+			t.Errorf("archived text page %d has %d verified chains, conflict=%v", page.Page, n, conflict)
+		}
 		if len(page.Layer) != expectedSpans[index] {
 			t.Errorf("page %d: %d of %d text spans", page.Page, len(page.Layer), expectedSpans[index])
 		}
