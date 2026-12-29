@@ -12,6 +12,8 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
   const requests = [];
   const navigations = [];
   const errors = [];
+  const signed = [];
+  const evicted = [];
   let accountRequestIndex = 0;
   const wx = {
     getStorageSync: key => key === 'token' ? token : '',
@@ -54,10 +56,11 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
       if (key === 'contentShareFallbackImage') return timeline => timeline ? 'https://static.example.com/timeline-default.jpg' : 'https://static.example.com/share-default.jpg';
       if (key === 'prepareShareCardImage') return prepareShareCardImage || (async value => `local:${value}`);
       if (key === 'prepareTimelineShareImage') return prepareTimelineShareImage || (async value => `timeline:${value}`);
+      if (key === 'clearPageCache') return cacheKey => evicted.push(cacheKey);
       if (key === 'getPageCache') return () => null;
       if (key === 'setPageCache' || key === 'prefetchImages') return () => {};
       if (key === 'getCachedDeviceFingerprint') return () => '';
-      if (key === 'generateRequestParams') return (token, body, apiPath) => ({ token, apiPath });
+      if (key === 'generateRequestParams') return (token, body, apiPath) => { signed.push({ token, body, apiPath }); return { token, apiPath }; };
       if (key === 'paramsToHeaders') return params => params;
       return () => ({});
     },
@@ -75,7 +78,7 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
     setTimeout,
     clearTimeout,
   });
-  return { definition, toasts, requests, errors, navigations };
+  return { definition, toasts, requests, errors, navigations, wx, signed, evicted };
 }
 
 function createPage(definition, data = {}) {
@@ -654,4 +657,107 @@ test('模板好友卡片预热读取当前封面且保留分享回调', () => {
   assert.equal(page.data.selectedAction, '');
   const wxml = fs.readFileSync(path.join(root, 'pages/templatesquaredetails/templatesquaredetails.wxml'), 'utf8');
   assert.match(wxml, /open-type="{{trackedFriendReady \? 'share' : ''}}" bindtap="onTapShareTemplate" disabled="{{!contentReady \|\| trackedFriendPending}}"/);
+});
+
+function purchasePage() {
+  const h = loadPage({ token: 'buyer' });
+  const page = createPage(h.definition, { token: 'buyer', templateId: 21, price: 10, isFree: false, unlocked: false });
+  const modals = [];
+  let loading = 0;
+  h.wx.showModal = modal => modals.push(modal);
+  h.wx.showLoading = () => loading++;
+  h.wx.hideLoading = () => loading--;
+  h.wx.request = options => h.requests.push(options);
+  return { ...h, page, modals, loading: () => loading,
+    async confirm() { modals[0].success({ confirm: true }); await new Promise(setImmediate); } };
+}
+
+test('解锁确认价进入签名，重复点击只允许一笔在途请求', async () => {
+  const h = purchasePage();
+  const first = h.page.ensureTemplateUsable();
+  const duplicate = h.page.ensureTemplateUsable();
+  assert.equal(h.modals.length, 1);
+  assert.match(h.modals[0].content, /10 灵石/);
+  await h.confirm();
+  assert.equal(h.requests.length, 1);
+  const request = h.requests[0];
+  assert.match(request.url, /templates\/21\/unlock$/);
+  assert.equal(request.data.expected_price, 10);
+  assert.equal(h.signed[0].body, request.data);
+  assert.equal(h.signed[0].token, 'buyer');
+  assert.equal(request.timeout, 15000);
+  request.success({ statusCode: 200, data: { code: 0, data: { unlocked: true } } });
+  assert.equal(await first, true);
+  assert.equal(await duplicate, false);
+  assert.equal(h.page.data.unlocked, true);
+  assert.equal(h.loading(), 0);
+});
+
+test('解锁确认期间换号、换模板、变价或页面卸载均不发起扣款', async () => {
+  for (const change of [
+    h => { h.wx.getStorageSync = () => 'other'; },
+    h => h.page.setData({ templateId: 33 }),
+    h => h.page.setData({ price: 12 }),
+    h => h.page.onUnload(),
+  ]) {
+    const h = purchasePage();
+    const pending = h.page.ensureTemplateUsable();
+    change(h);
+    await h.confirm();
+    assert.equal(h.requests.length, 0);
+    assert.equal(await pending, false);
+  }
+});
+
+test('解锁在途切号或收到不完整成功回执，不赋予新账号权益', async () => {
+  for (const changeAccount of [true, false]) {
+    const h = purchasePage();
+    const pending = h.page.ensureTemplateUsable();
+    await h.confirm();
+    if (changeAccount) h.wx.getStorageSync = () => 'other';
+    h.requests[0].success({ statusCode: 200, data: { code: 0, data: changeAccount ? { unlocked: true } : {} } });
+    assert.equal(await pending, false);
+    assert.equal(h.page.data.unlocked, false);
+    assert.equal(h.loading(), 0);
+  }
+});
+
+test('价格冲突强制刷新并重新确认，旧单冲突保留核对提示，两者均不自动扣款', async () => {
+  for (const reason of ['price_changed', 'order_conflict']) {
+    const h = purchasePage();
+    let reloads = 0;
+    h.page.loadTemplateDetail = async () => { reloads++; h.page.setData({price: 12}); };
+    const pending = h.page.ensureTemplateUsable();
+    await h.confirm();
+    const msg = reason === 'price_changed' ? '模板价格已变更，请刷新后重新确认' : '请联系客服核对';
+    h.requests[0].success({statusCode:409,data:{code:409,msg,data:{reason}}});
+    assert.equal(await pending, false);
+    assert.equal(h.page.data.unlocked, false);
+    assert.equal(h.requests.length, 1);
+    assert.equal(reloads, reason === 'price_changed' ? 1 : 0);
+    assert.deepEqual(h.evicted, reason === 'price_changed' ? ['template-detail:public:21'] : []);
+    assert.match(h.toasts.at(-1).title, reason === 'price_changed' ? /价格/ : /核对/);
+    const next = h.page.ensureTemplateUsable();
+    assert.match(h.modals[1].content, reason === 'price_changed' ? /12 灵石/ : /10 灵石/);
+    h.modals[1].success({confirm:false});
+    assert.equal(await next, false);
+    assert.equal(h.loading(), 0);
+  }
+});
+
+test('提交解锁后隐藏，旧结果不会写页面，返回时主动核对账号权益', async () => {
+  const h = purchasePage();
+  h.page.detailLoadedToken = 'buyer';
+  h.page.setData({ template:detail });
+  const pending = h.page.ensureTemplateUsable();
+  await h.confirm();
+  h.page.onHide();
+  h.requests[0].success({statusCode:200,data:{code:0,data:{unlocked:true}}});
+  assert.equal(await pending,false);
+  assert.equal(h.page.data.unlocked,false);
+  let refreshed = 0;
+  h.page.loadTemplateDetail = async () => { refreshed++; };
+  h.page.onShow();
+  assert.equal(refreshed,1);
+  assert.equal(h.loading(),0);
 });

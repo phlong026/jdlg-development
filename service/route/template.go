@@ -131,7 +131,12 @@ func buildTemplateGeneratePayload(template *model.Template, taskModel originalTa
 	scene := ""
 	if template.OriginalTaskID > 0 && taskModel != nil {
 		task, err := taskModel.GetByID(template.OriginalTaskID)
-		if err == nil && task != nil {
+		if err == nil && task != nil && !template.AcceptsOriginalTaskOwner(task.UserID) {
+			if template.MakeSamePromptValue() == "" {
+				return "", nil, model.ErrTemplateDrawNotPublic
+			}
+			// Keep the operator's explicit recipe, never the mismatched task's inputs.
+		} else if err == nil && task != nil {
 			scene = strings.TrimSpace(task.Scene)
 			if strings.TrimSpace(task.RequestPayload) != "" {
 				_ = json.Unmarshal([]byte(task.RequestPayload), &payload)
@@ -177,104 +182,6 @@ func buildTemplateGeneratePayload(template *model.Template, taskModel originalTa
 	}
 
 	return scene, payload, nil
-}
-
-func createTemplateGenerateTask(userID int64, scene string, payload map[string]interface{}, userModel *model.UserRedisModel, pricingModel *model.AIPricingModel, taskModel *model.AITaskModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, aiToolModel *model.AIToolModel) (*model.AITask, int64, error) {
-	pricing, err := pricingModel.GetByScene(scene)
-	if err != nil {
-		return nil, 0, fmt.Errorf("invalid generation scene: %w", err)
-	}
-
-	generateCount := int64(1)
-	if pricingConfig := parsePricingExtraConfig(pricing); pricingConfig != nil {
-		if configGenerateCount, ok := getPricingIntOption(pricingConfig, "generate_count", "default_generate_count"); ok && configGenerateCount > 0 {
-			generateCount = configGenerateCount
-		}
-	}
-	if payloadGenerateCount := getInt64FromPayload(payload, "generate_count"); payloadGenerateCount > 0 {
-		generateCount = payloadGenerateCount
-	}
-	if generateCount > 3 {
-		generateCount = 3
-	}
-	payload["generate_count"] = generateCount
-
-	if strings.HasPrefix(scene, "ai_draw") {
-		payload["prompt"] = component.BuildAIDrawPrompt(payload)
-	}
-
-	payloadJSON, err := json.Marshal(payload)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to marshal generation payload: %w", err)
-	}
-
-	totalStones := pricing.Stones * generateCount
-	currentStones, err := userModel.GetStones(userID)
-	if err != nil {
-		return nil, 0, err
-	}
-	if currentStones < totalStones {
-		return nil, 0, &templateGenerateBalanceError{Required: totalStones, Current: currentStones}
-	}
-	if err := userModel.DeductStones(userID, totalStones); err != nil {
-		return nil, 0, err
-	}
-
-	tx, err := taskModel.DB.Begin()
-	if err != nil {
-		_ = userModel.AddStones(userID, totalStones)
-		return nil, 0, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-
-	consumeTitle := fmt.Sprintf("template-generate-%s-%d", scene, generateCount)
-	if stoneRecordModel != nil {
-		if err := stoneRecordModel.CreateWithTx(tx, userID, "consume", totalStones, consumeTitle, ""); err != nil {
-			_ = userModel.AddStones(userID, totalStones)
-			return nil, 0, err
-		}
-	}
-	if userOrderModel != nil {
-		orderNo := model.GenerateOrderNo("ORD")
-		if err := userOrderModel.CreateWithTx(tx, userID, orderNo, "consume", -totalStones, "success", consumeTitle, ""); err != nil {
-			_ = userModel.AddStones(userID, totalStones)
-			return nil, 0, err
-		}
-	}
-
-	task := &model.AITask{
-		TaskNo:         function.GenerateTaskNo(),
-		UserID:         userID,
-		Scene:          scene,
-		RequestPayload: string(payloadJSON),
-		Status:         "pending",
-		StonesUsed:     totalStones,
-	}
-	if toolID := getInt64FromPayload(payload, "tool_id"); toolID > 0 {
-		task.ToolID = sql.NullInt64{Int64: toolID, Valid: true}
-	}
-	if err := taskModel.CreateWithTx(tx, task); err != nil {
-		_ = userModel.AddStones(userID, totalStones)
-		return nil, 0, err
-	}
-	if task.ToolID.Valid && aiToolModel != nil {
-		if err := aiToolModel.IncrementUsageCountWithTx(tx, task.ToolID.Int64); err != nil {
-			_ = userModel.AddStones(userID, totalStones)
-			return nil, 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		_ = userModel.AddStones(userID, totalStones)
-		return nil, 0, err
-	}
-	committed = true
-
-	return task, totalStones, nil
 }
 
 func defaultTemplateSquareMainTabs() []gin.H {
@@ -468,7 +375,7 @@ func templateHasUsableOriginalTask(template *model.Template, taskLookup original
 		return false
 	}
 	task, err := taskLookup.GetByID(template.OriginalTaskID)
-	return err == nil && task != nil
+	return err == nil && task != nil && template.AcceptsOriginalTaskOwner(task.UserID)
 }
 
 // A page can contain hundreds of URLs. Reuse only the configured origin and
@@ -1089,7 +996,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 
 		// 根据模板ID获取原始任务的提示词和参考图（需要token验证）
 		templatesAuth.GET("/:id/original-task", func(c *gin.Context) {
-			handleGetTemplateOriginalTask(c, templateModel, taskModel, codeSessionModel)
+			handleGetTemplateOriginalTask(c, templateModel, taskModel, templateUnlockModel)
 		})
 
 		// 获取模板详情（需登录；返回 unlocked 与完整 prompt）
@@ -1114,8 +1021,13 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				return
 			}
 			paidLocked := false
-			if !template.IsFree && template.Price > 0 {
-				unlocked, _ := templateUnlockModel.HasUnlocked(codeSession.UserID, id)
+			if template.RequiresPaidGrant(codeSession.UserID) {
+				unlocked, err := templateUnlockModel.HasUnlocked(codeSession.UserID, id)
+				if err != nil {
+					log.Printf("[template] operation=detail_unlock error_type=%T", err)
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板解锁状态失败"})
+					return
+				}
 				paidLocked = !unlocked
 			}
 
@@ -1135,47 +1047,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": data})
 		})
 
-		templatesAuth.POST("/:id/generate", func(c *gin.Context) {
-			codeSession := GetTokenCodeSession(c)
-			if codeSession == nil {
-				c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "token validation failed"})
-				return
-			}
-			id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "invalid template id"})
-				return
-			}
-			template, err := templateModel.GetByID(id)
-			if err != nil || !isPublicSquareTemplate(template) {
-				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "template not found"})
-				return
-			}
-			if !template.IsFree && template.Price > 0 {
-				unlocked, _ := templateUnlockModel.HasUnlocked(codeSession.UserID, id)
-				if !unlocked {
-					c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "please unlock template before generating"})
-					return
-				}
-			}
-
-			scene, payload, err := buildTemplateGeneratePayload(template, taskModel)
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
-				return
-			}
-			task, totalStones, err := createTemplateGenerateTask(codeSession.UserID, scene, payload, userModel, pricingModel, taskModel, stoneRecordModel, userOrderModel, aiToolModel)
-			if err != nil {
-				if balanceErr, ok := err.(*templateGenerateBalanceError); ok {
-					c.JSON(http.StatusPaymentRequired, gin.H{"code": 402, "msg": "insufficient balance", "data": gin.H{"required": balanceErr.Required, "current": balanceErr.Current}})
-					return
-				}
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "failed to create template task: " + err.Error()})
-				return
-			}
-			_ = templateModel.IncrementDownloadCount(id)
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "task submitted", "data": gin.H{"task_id": task.ID, "task_no": task.TaskNo, "task_type": "ai_draw", "stones_used": totalStones}})
-		})
+		templatesAuth.POST("/:id/generate", templateGenerateHandler(templateModel))
 
 		var commentWriter templateCommentWriter
 		if templateCommentModel != nil {
@@ -1188,83 +1060,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 		templatesAuth.POST("/:id/comments", commentHandler.add)
 
 		// 解锁模板（付费且未解锁时扣费一次，之后查看提示词/用提示词生成/下载均不再扣费）
-		templatesAuth.POST("/:id/unlock", func(c *gin.Context) {
-			codeSession := GetTokenCodeSession(c)
-			if codeSession == nil {
-				c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
-				return
-			}
-			id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的模板ID"})
-				return
-			}
-			template, err := templateModel.GetByID(id)
-			if err != nil {
-				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
-				return
-			}
-			if !isPublicSquareTemplate(template) {
-				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
-				return
-			}
-			if template.IsFree || template.Price <= 0 {
-				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "免费模板无需解锁", "data": gin.H{"unlocked": true}})
-				return
-			}
-			unlocked, _ := templateUnlockModel.HasUnlocked(codeSession.UserID, id)
-			if unlocked {
-				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "已解锁", "data": gin.H{"unlocked": true}})
-				return
-			}
-			currentStones, err := userModel.GetStones(codeSession.UserID)
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "查询余额失败: " + err.Error()})
-				return
-			}
-			if currentStones < template.Price {
-				c.JSON(http.StatusPaymentRequired, gin.H{
-					"code": 402, "msg": "余额不足",
-					"data": gin.H{"required": template.Price, "current": currentStones},
-				})
-				return
-			}
-			if err := userModel.DeductStones(codeSession.UserID, template.Price); err != nil {
-				c.JSON(http.StatusPaymentRequired, gin.H{"code": 402, "msg": "扣费失败: " + err.Error()})
-				return
-			}
-			if stoneRecordModel != nil {
-				_ = stoneRecordModel.Create(codeSession.UserID, "consume", template.Price, "模板解锁", template.Name)
-			}
-			if userOrderModel != nil {
-				orderNo := model.GenerateOrderNo("ORD")
-				reviewStatus := "not_applicable"
-				if template.CreatorUserID > 0 && template.CreatorUserID != codeSession.UserID {
-					reviewStatus = "pending_review"
-				}
-				_ = userOrderModel.CreateDetailed(&model.UserOrder{
-					UserID:         codeSession.UserID,
-					DesignerUserID: template.CreatorUserID,
-					TemplateID:     &id,
-					OrderNo:        orderNo,
-					Type:           "culture",
-					OrderCategory:  "template",
-					Amount:         -int64(template.Price),
-					Status:         "success",
-					ReviewStatus:   reviewStatus,
-					Title:          "模板解锁",
-					Description:    template.Name,
-				})
-			}
-			_ = templateUnlockModel.Create(codeSession.UserID, id)
-			if template.CreatorUserID > 0 {
-				_ = userModel.AddStones(template.CreatorUserID, template.Price)
-				if stoneRecordModel != nil {
-					_ = stoneRecordModel.CreateWithTemplateID(template.CreatorUserID, "task", template.Price, "模板付费", template.Name, template.ID)
-				}
-			}
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "解锁成功", "data": gin.H{"unlocked": true}})
-		})
+		templatesAuth.POST("/:id/unlock", templateUnlockHandler(templateUnlockModel))
 
 		// 下载模板图片（一期复用版：需登录 + 已完成手机号授权 + 已有成功充值记录）
 		templatesAuth.POST("/:id/download", func(c *gin.Context) {
@@ -1507,16 +1303,28 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				price = 0
 			}
 
-			// 模板隐藏提示词以原始任务里用户真实输入为准，不信任前端回传的 prompt
-			//（前端详情接口在用户未填描述时会回传工具默认提示词，原样入库会污染模板配方）
-			internalPrompt := ""
-			if req.OriginalTaskID != nil && *req.OriginalTaskID > 0 {
-				if originalTask, taskErr := taskModel.GetByID(*req.OriginalTaskID); taskErr == nil && originalTask != nil {
-					internalPrompt = parseUserPromptFromPayload(originalTask.RequestPayload)
-				}
-			}
-			if internalPrompt == "" && req.OriginalTaskID == nil {
+			// 仅无关联投稿可直接使用手填提示词。旧版显式传 0 时沿用空配方。
+			var internalPrompt string
+			var originID int64
+			switch {
+			case req.OriginalTaskID == nil:
 				internalPrompt = strings.TrimSpace(req.Prompt)
+			case *req.OriginalTaskID < 0:
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的原始任务ID"})
+				return
+			case *req.OriginalTaskID > 0:
+				payload, err := taskModel.GetOwnedRequestPayload(c.Request.Context(), codeSession.UserID, *req.OriginalTaskID)
+				if err == sql.ErrNoRows {
+					c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "原始任务不存在或无权关联"})
+					return
+				}
+				if err != nil {
+					log.Printf("[template] operation=submission_origin error_type=%T", err)
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "暂时无法核验原始任务，请稍后重试"})
+					return
+				}
+				originID = *req.OriginalTaskID
+				internalPrompt = parseUserPromptFromPayload(payload)
 			}
 
 			// 创建模板为待审核（status=pending），后台审核通过后改为 published 才会在广场展示
@@ -1524,6 +1332,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				Name:           req.Name,
 				Description:    strings.TrimSpace(req.Description),
 				InternalPrompt: internalPrompt,
+				OriginalTaskID: originID,
 				Category:       req.Category,
 				MainTab:        req.MainTab,
 				SubTab:         req.SubTab,
@@ -1544,11 +1353,6 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 					"msg":  err.Error(),
 				})
 				return
-			}
-
-			// 如果提供了原始任务ID，设置关联
-			if req.OriginalTaskID != nil && *req.OriginalTaskID > 0 {
-				template.OriginalTaskID = *req.OriginalTaskID
 			}
 
 			if err := validateTemplatePrimaryImage(template); err != nil {
@@ -1585,7 +1389,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 }
 
 // handleGetTemplateOriginalTask 处理获取模板原始任务信息请求
-func handleGetTemplateOriginalTask(c *gin.Context, templateModel *model.TemplateModel, taskModel *model.AITaskModel, codeSessionModel *model.CodeSessionRedisModel) {
+func handleGetTemplateOriginalTask(c *gin.Context, templateModel *model.TemplateModel, taskModel *model.AITaskModel, unlocks *model.TemplateUnlockModel) {
 	// 验证token
 	codeSession := GetTokenCodeSession(c)
 	if codeSession == nil {
@@ -1606,32 +1410,41 @@ func handleGetTemplateOriginalTask(c *gin.Context, templateModel *model.Template
 		return
 	}
 
-	// 获取模板
-	template, err := templateModel.GetByID(templateID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"code": 404,
-			"msg":  "模板不存在",
-		})
+	// Match the detail and draw gates before fetching private input images.
+	template, err := model.GetTemplateByID(c.Request.Context(), templateModel.DB, templateID)
+	if err != nil && err != sql.ErrNoRows {
+		log.Printf("[template] operation=original_template error_type=%T", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板失败"})
 		return
 	}
-
-	// 检查模板是否有原始任务ID
-	if template.OriginalTaskID == 0 {
-		c.JSON(http.StatusNotFound, gin.H{
-			"code": 404,
-			"msg":  "该模板没有关联的原始任务",
-		})
+	if !isPublicSquareTemplate(template) || template.OriginalTaskID <= 0 {
+		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
 		return
 	}
-
-	// 获取原始任务
+	if template.RequiresPaidGrant(codeSession.UserID) {
+		granted, err := unlocks.HasUnlocked(codeSession.UserID, template.ID)
+		if err != nil {
+			log.Printf("[template] operation=original_unlock error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板解锁状态失败"})
+			return
+		}
+		if !granted {
+			c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "请先解锁模板"})
+			return
+		}
+	}
+	if taskModel == nil || taskModel.DB == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "暂时无法读取原始任务"})
+		return
+	}
 	task, err := taskModel.GetByID(template.OriginalTaskID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"code": 404,
-			"msg":  "原始任务不存在",
-		})
+	if err != nil && err != sql.ErrNoRows {
+		log.Printf("[template] operation=original_task error_type=%T", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "暂时无法读取原始任务"})
+		return
+	}
+	if task == nil || !template.AcceptsOriginalTaskOwner(task.UserID) {
+		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "原始任务不存在"})
 		return
 	}
 
@@ -1644,13 +1457,6 @@ func handleGetTemplateOriginalTask(c *gin.Context, templateModel *model.Template
 		})
 		return
 	}
-
-	// 提取提示词
-	prompt := ""
-	if v, ok := payload["prompt"].(string); ok {
-		prompt = v
-	}
-	_ = prompt
 
 	// 提取参考图URL（支持多种字段名）
 	var imageURLs []string

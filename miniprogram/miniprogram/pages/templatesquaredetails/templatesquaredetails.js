@@ -148,6 +148,7 @@ Page({
     recentViewsTemplateID: 0,
     recentViewsRequest: null,
     templateNoteOperation: null,
+    unlockOperation: null,
     detailLoadedToken: '',
     detailNeedsRefreshOnShow: false,
     requestedShareImageRef: '',
@@ -193,7 +194,8 @@ Page({
         if (token !== this.data.token) {
             this.favoriteRequestID += 1;
             this.explicitLikeRequestID += 1;
-            this.setData({ token, isLiked: false, favoriteLoading: false, savingTemplateNote: false, explicitLiked: null, explicitLikeSaving: false });
+            this.stopUnlock();
+            this.setData({ token, unlocked: false, isLiked: false, favoriteLoading: false, savingTemplateNote: false, explicitLiked: null, explicitLikeSaving: false });
         }
         if (this.data.showEnterpriseWechatModal && Number(this.data.pendingDownloadImageIndex) >= 0) {
             this.startEnterpriseWechatAutoCheck();
@@ -207,11 +209,15 @@ Page({
      * 生命周期函数--监听页面隐藏
      */
     onHide() {
+        if (this.unlockOperation?.loading)
+            this.detailNeedsRefreshOnShow = true;
+        this.stopUnlock();
         this.templateNoteOperation = null;
         if (this.data.savingTemplateNote) this.setData({ savingTemplateNote: false });
         this.stopEnterpriseWechatAutoCheck();
     },
     onUnload() {
+        this.stopUnlock();
         this.recentViewsRequest = null;
         this.explicitLikeRequestID += 1;
         this.favoriteRequestID += 1;
@@ -1496,74 +1502,97 @@ Page({
         });
         */
     },
+    stopUnlock() {
+        if (this.unlockOperation?.loading)
+            wx.hideLoading();
+        this.unlockOperation = null;
+    },
     async ensureTemplateUsable() {
-        if (this.data.isFree || this.data.unlocked) {
+        const { templateId, price, isFree, unlocked } = this.data;
+        if (isFree)
             return true;
-        }
         const token = wx.getStorageSync('token');
-        if (!token) {
-            wx.showToast({
-                title: '请先登录后解锁模板',
-                icon: 'none',
-            });
+        if (!token || token !== this.data.token) {
+            wx.showToast({ title: '请先登录后解锁模板', icon: 'none' });
             return false;
         }
-        const confirmed = await new Promise((resolve) => {
-            wx.showModal({
-                title: '解锁模板',
-                content: `该模板需要 ${this.data.price || 0} 灵石，确认解锁后立即使用吗？`,
-                confirmText: '确认解锁',
-                success: (res) => resolve(!!res.confirm),
-                fail: () => resolve(false),
-            });
-        });
-        if (!confirmed) {
+        if (unlocked)
+            return true;
+        if (this.unlockOperation)
+            return false;
+        if (!Number.isSafeInteger(price) || price < 0) {
+            wx.showToast({ title: '模板价格异常，请刷新', icon: 'none' });
             return false;
         }
+        const operation = { loading: false };
+        this.unlockOperation = operation;
+        const current = () => this.unlockOperation === operation
+            && token === wx.getStorageSync('token') && token === this.data.token
+            && templateId === this.data.templateId;
         try {
+            const confirmed = await new Promise((resolve) => {
+                wx.showModal({
+                    title: '解锁模板',
+                    content: `该模板需要 ${price} 灵石，确认解锁后立即使用吗？`,
+                    confirmText: '确认解锁',
+                    success: (res) => resolve(!!res.confirm),
+                    fail: () => resolve(false),
+                });
+            });
+            if (!confirmed || !current())
+                return false;
+            if (price !== this.data.price || this.data.isFree || this.data.unlocked) {
+                wx.showToast({ title: '模板信息已更新，请重新确认', icon: 'none' });
+                return false;
+            }
+            operation.loading = true;
             wx.showLoading({ title: '解锁中...' });
-            const deviceID = (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '';
-            const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}/unlock`;
-            const requestBody = {};
-            const params = (0, parameter_1.generateRequestParams)(token, requestBody, apiPath, deviceID);
-            const headers = Object.assign(Object.assign({}, (0, parameter_1.paramsToHeaders)(params)), { 'Content-Type': 'application/json' });
-            await new Promise((resolve, reject) => {
+            const apiPath = `/api/v1/miniprogram/templates/${templateId}/unlock`;
+            const requestBody = { expected_price: price };
+            const params = (0, parameter_1.generateRequestParams)(token, requestBody, apiPath, (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '');
+            const result = await new Promise((resolve, reject) => {
                 wx.request({
                     url: `${API_BASE_URL}${apiPath}`,
                     method: 'POST',
-                    header: headers,
+                    timeout: 15000,
+                    header: { ...(0, parameter_1.paramsToHeaders)(params), 'Content-Type': 'application/json' },
                     data: requestBody,
-                    success: (res) => {
-                        if (res.statusCode === 200 && res.data) {
-                            const responseData = res.data;
-                            if (responseData.code === 0) {
-                                resolve(responseData.data || {});
-                                return;
-                            }
-                            reject(new Error(responseData.msg || '解锁失败'));
-                            return;
-                        }
-                        reject(new Error(`请求失败: ${res.statusCode}`));
-                    },
+                    success: resolve,
                     fail: reject,
                 });
             });
+            if (!current())
+                return false;
             wx.hideLoading();
+            operation.loading = false;
+            const body = result.data;
+            if (result.statusCode === 409 && body?.data?.reason === 'price_changed') {
+                (0, perf_1.clearPageCache)(buildPublicTemplateDetailCacheKey(templateId));
+                await this.loadTemplateDetail(true);
+                if (current())
+                    wx.showToast({ title: '价格已变更，请重新确认', icon: 'none' });
+                return false;
+            }
+            if (result.statusCode !== 200 || body?.code !== 0 || body?.data?.unlocked !== true) {
+                throw new Error(body?.msg || '解锁失败');
+            }
             this.setData({ unlocked: true });
             this.updatePrimaryActionState();
-            wx.showToast({
-                title: '解锁成功',
-                icon: 'success',
-            });
+            wx.showToast({ title: '解锁成功', icon: 'success' });
             return true;
         }
         catch (error) {
-            wx.hideLoading();
-            wx.showToast({
-                title: (error === null || error === void 0 ? void 0 : error.message) || '解锁失败',
-                icon: 'none',
-            });
+            if (current()) {
+                if (operation.loading)
+                    wx.hideLoading();
+                operation.loading = false;
+                wx.showToast({ title: error?.message || '解锁失败，请重试', icon: 'none' });
+            }
             return false;
+        }
+        finally {
+            if (this.unlockOperation === operation)
+                this.stopUnlock();
         }
     },
     async recordTemplateUse() {
