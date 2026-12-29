@@ -34,8 +34,13 @@ type SquareResult struct {
 	HasMore         bool
 }
 
+// Preserve the indexed equality predicates, then reject case-insensitive
+// matches before COUNT, ranking or LIMIT can give them a visible slot.
+const exactPublicSquareWhere = publicTemplateWhere +
+	" AND CAST(status AS BINARY) = 'published' AND CAST(TRIM(publish_scope) AS BINARY) = 'square'"
+
 func (f SquareSelection) predicate(indexed bool) (string, []any) {
-	where := " WHERE status='published' AND publish_scope='square'"
+	where := exactPublicSquareWhere
 	args := make([]any, 0, 8)
 	for _, field := range []struct{ column, value string }{{"main", f.Main}, {"sub", f.Sub}, {"third", f.Third}} {
 		if field.value == "" {
@@ -252,6 +257,15 @@ func (m *TemplateModel) squareRank(ctx context.Context, f SquareSelection, scope
 }
 
 func (m *TemplateModel) SquarePage(ctx context.Context, f SquareSelection, limit, offset int) (SquareResult, error) {
+	return m.squarePage(ctx, f, limit, offset, false)
+}
+
+// SquareCardPage uses the same rank, exclusion checks, and scan quotas as SquarePage.
+func (m *TemplateModel) SquareCardPage(ctx context.Context, f SquareSelection, limit, offset int) (SquareResult, error) {
+	return m.squarePage(ctx, f, limit, offset, true)
+}
+
+func (m *TemplateModel) squarePage(ctx context.Context, f SquareSelection, limit, offset int, cards bool) (SquareResult, error) {
 	var out SquareResult
 	if m.SquareSnapshots == nil {
 		return out, errors.New("square snapshot storage unavailable")
@@ -325,28 +339,13 @@ func (m *TemplateModel) SquarePage(ctx context.Context, f SquareSelection, limit
 	marks := sqlPlaceholders(len(page))
 	values := int64SQLArgs(page)
 	args = append(append(args, values...), values...)
-	out.Items, err = m.queryTemplateListContext(ctx, templateListSelect+where+" AND id IN ("+marks+") ORDER BY FIELD(id,"+marks+")", args...)
+	suffix := where + " AND id IN (" + marks + ") ORDER BY FIELD(id," + marks + ")"
+	if cards {
+		out.Items, err = m.querySquareCards(ctx, suffix, args...)
+	} else {
+		out.Items, err = m.queryTemplateListContext(ctx, templateListSelect+suffix, args...)
+	}
 	return out, err
-}
-
-// FavoriteTemplates reads just one page, using the list scanner to strip
-// legacy prompts. The caller rechecks square visibility on each returned row.
-func (m *TemplateModel) FavoriteTemplates(ctx context.Context, ids []int64) ([]*Template, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	query := templateListSelect + " WHERE id IN (" + sqlPlaceholders(len(ids)) + ")"
-	args := int64SQLArgs(ids)
-	// The MySQL page route caps a page at 50 references. Other drivers may
-	// implement only direct queries. Never retain unbounded caller-supplied shapes.
-	if _, native := m.DB.Driver().(*mysql.MySQLDriver); native && len(ids) <= 50 {
-		rows, err := m.squareRows(ctx, m.DB, query, args...)
-		if err != nil {
-			return nil, err
-		}
-		return scanTemplateList(rows, nil)
-	}
-	return m.queryTemplateListContext(ctx, query, args...)
 }
 
 // A missing profile is distinct from a missing account. Start from the

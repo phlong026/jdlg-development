@@ -250,11 +250,17 @@ func TestMySharesUseServerSharerAndBatchTrafficQuery(t *testing.T) {
 	scope.Owners = []string{"company"}
 	seedMyShare(rows, "share-1", "company", "u:11", now.Add(-2*time.Hour))
 	seedMyShare(rows, "share-2", "company", "u:11", now.Add(-time.Hour))
+	seedMyShareView(rows, "view-self", "company", "u:11", "session-self", "share-1", now.Add(-55*time.Minute), 1000)
 	seedMyShareView(rows, "view-1", "company", "u:77", "session-1", "share-1", now.Add(-50*time.Minute), 1000)
 	seedMyShareView(rows, "view-2", "company", "u:88", "session-2", "share-2", now.Add(-40*time.Minute), 1000)
 
-	if _, err := s.MyShares(context.Background(), scope, 11, Filter{}); err != nil {
+	got, err := s.MyShares(context.Background(), scope, 11, Filter{})
+	if err != nil {
 		t.Fatal(err)
+	}
+	items := myShareItems(t, got)
+	if len(items) != 2 || items[0].Views != 1 || items[1].Views != 1 {
+		t.Fatalf("actor traffic leaked into share totals: %+v", items)
 	}
 	shareQueries, eventQueries := 0, 0
 	for _, query := range store.queries {
@@ -268,6 +274,9 @@ func TestMySharesUseServerSharerAndBatchTrafficQuery(t *testing.T) {
 			eventQueries++
 			if len(query.q.Shares) != 2 {
 				t.Fatalf("traffic query shares = %v, want one batch", query.q.Shares)
+			}
+			if !reflect.DeepEqual(query.q.ExcludeVisitorKeys, []string{"u:11"}) {
+				t.Fatalf("traffic query self exclusion = %v, want [u:11]", query.q.ExcludeVisitorKeys)
 			}
 		}
 	}

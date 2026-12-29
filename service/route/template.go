@@ -742,7 +742,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 
 		// 获取模板广场双重 Tab 配置（公开接口）
 		templates.GET("/tab-config", func(c *gin.Context) {
-			parent := c.Query("parent") // 可选：只返回指定父级的二级tab
+			parent, hasParent := c.GetQuery("parent") // 可选：只返回指定父级的二级tab
 			if templateSquareConfigModel == nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "Tab 配置未就绪"})
 				return
@@ -751,6 +751,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 			mainTabs := make([]gin.H, 0)
 			subTabs := make([]gin.H, 0)
 			thirdTabs := make([]gin.H, 0)
+			var firstMain string
 			cfg, err := templateSquareConfigModel.Get()
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取 Tab 配置失败: " + err.Error()})
@@ -764,6 +765,9 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				}
 				for _, t := range mainList {
 					mainTabs = append(mainTabs, gin.H{"label": t.Label, "value": t.Value})
+					if firstMain == "" && strings.TrimSpace(t.Label) != "" {
+						firstMain = strings.TrimSpace(t.Value)
+					}
 				}
 
 				subList, err := templateSquareConfigModel.ParseSubTabs(cfg.SubTabs)
@@ -785,11 +789,11 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 					thirdTabs = append(thirdTabs, gin.H{"label": t.Label, "value": t.Value, "parent": t.Parent})
 				}
 			}
-			c.JSON(http.StatusOK, gin.H{
-				"code": 0,
-				"msg":  "success",
-				"data": gin.H{"main_tabs": mainTabs, "sub_tabs": subTabs, "third_tabs": thirdTabs, "square_exact": true},
-			})
+			data := gin.H{"main_tabs": mainTabs, "sub_tabs": subTabs, "third_tabs": thirdTabs, "square_exact": true}
+			if !hasParent && firstMain != "" && c.Query("first_cards") == "1" {
+				attachFirstSquareCards(c, templateModel, firstMain, data)
+			}
+			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": data})
 		})
 
 		// 模板搜索（公开接口，按名称/描述关键字搜索已发布模板）
@@ -844,14 +848,34 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 			}
 			total := len(ids)
 			start, end := favoritePageBounds(total, page, pageSize)
-			respList := make([]gin.H, 0, end-start)
+			pageTemplates := make([]*model.Template, 0, end-start)
+			var paidIDs []int64
 			for _, id := range ids[start:end] {
-				template, err := templateModel.GetByID(id)
-				if err != nil || !isPublicSquareTemplate(template) {
+				template, err := model.GetTemplateByID(c.Request.Context(), templateModel.DB, id)
+				if err != nil && err != sql.ErrNoRows {
+					log.Printf("[template] operation=favorite_template error_type=%T", err)
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收藏列表失败，请稍后重试"})
+					return
+				}
+				if err == sql.ErrNoRows || !isPublicSquareTemplate(template) {
 					continue
 				}
+				pageTemplates = append(pageTemplates, template)
+				if template.RequiresPaidGrant(codeSession.UserID) {
+					paidIDs = append(paidIDs, id)
+				}
+			}
+			grants, err := templateUnlockModel.GrantsForPage(c.Request.Context(), codeSession.UserID, paidIDs)
+			if err != nil {
+				log.Printf("[template] operation=favorite_unlock error_type=%T", err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板解锁状态失败"})
+				return
+			}
+			respList := make([]gin.H, 0, len(pageTemplates))
+			for _, template := range pageTemplates {
 				creatorInfo := buildTemplateCreatorInfo(template.CreatorUserID, userProfileModel, userDBModel)
-				item := templateToResponse(template, false, creatorInfo, taskModel)
+				locked := template.RequiresPaidGrant(codeSession.UserID) && !grants[template.ID]
+				item := templateToResponse(template, locked, creatorInfo, taskModel)
 				item["main_tab"] = template.MainTab
 				item["sub_tab"] = template.SubTab
 				item["third_tab"] = template.ThirdTab

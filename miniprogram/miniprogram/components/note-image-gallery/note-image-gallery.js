@@ -111,13 +111,20 @@ Component({
       if (!this._requireSession(session)) return Promise.resolve(false);
       const detail = event && event.detail ? event.detail : {};
       const index = Number(detail.current);
-      if (!Number.isInteger(index) || index < 0 || index >= this.data.images.length) {
+      if (detail.source === '' || !Number.isInteger(index) || index < 0 || index >= this.data.images.length) {
         return Promise.resolve(false);
       }
       if (index !== this.data.index) {
         this._resetTap();
         // 翻出去又翻回时，地址和下标相同，但已是新的图片节点。
-        this.setData({ index, zoomed: false, zoomScale: 1, originalReady: false, imageMount: this.data.imageMount + 1 });
+        const next = this.data.images[index];
+        const patch = { index, zoomed: false, zoomScale: 1, originalReady: false, imageMount: this.data.imageMount + 1 };
+        // 索引与现成的预览同帧切换，避免先展示一次加载提示。
+        if (next.preview && !next.src && variantOf(next) === PREVIEW) {
+          patch['images[' + index + '].src'] = next.preview;
+          patch['images[' + index + '].status'] = 'ready';
+        }
+        this.setData(patch);
       }
       const image = this.data.images[index];
       const variant = variantOf(image);

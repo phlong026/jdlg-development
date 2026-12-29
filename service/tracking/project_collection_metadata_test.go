@@ -133,3 +133,94 @@ func TestProjectCollectionMetadataSQLUsesSharedBudgetWithoutWholeBodies(t *testi
 		t.Fatal("unrelated callers must still read complete source bodies")
 	}
 }
+
+func TestProjectCollectionSourcesReadAuthorizationOnlyFromMasters(t *testing.T) {
+	s, rows, scope, at := reviewFixture()
+	content := catalogSeed(rows, "source-01", "published", "one", 1, at)
+	content.Title = "private draft"
+	content.Cover = &Asset{ID: "private-cover"}
+	content.Body = "private body"
+	master := record("content", content.ID, content.Owner, at, content)
+	if err := rows.Put(master); err != nil {
+		t.Fatal(err)
+	}
+	store := &indexedTestStore{rows: rows, t: t}
+	repo := boundedQueryRepository(indexedTestRepo{store}).(*queryRepository)
+	targets := []NativeReferenceTarget{{ContentID: content.ID, ContentVersion: 1}}
+	items, owners, err := s.projectCollectionSources(repo, scope, targets)
+	if err != nil || len(items) != 1 || items["source-01:1"].Title != "published" || owners["source-01:1"] != "one" || len(store.calls) != 3 {
+		t.Fatalf("items=%v owners=%v reads=%d err=%v", items, owners, len(store.calls), err)
+	}
+	query := store.calls[0].query
+	projected, err := query.projectMetadata(master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlText, _ := buildScopedQuery("tenant", "content", query, 10)
+	for _, field := range []string{"title", "cover", "body", "media", "presentation", "creator_id"} {
+		if strings.Contains(string(projected.Payload), `"`+field+`"`) || strings.Contains(sqlText, "'$."+field+"'") {
+			t.Errorf("mutable master still loads %s", field)
+		}
+	}
+	if repo.budget.rows != 2 || repo.budget.bytes <= len(projected.Payload) {
+		t.Fatalf("missing shared budget: %+v", repo.budget)
+	}
+	repo.budget.bytes = maxQueryPayloadBytes - len(projected.Payload) + 1
+	if _, _, err = s.projectCollectionSources(repo, scope, targets); !errors.Is(err, ErrQueryTooLarge) {
+		t.Fatalf("exceeded projected master budget: %v", err)
+	}
+}
+
+// An older database may have a hidden or reassigned master without a matching
+// revocation row. A saved collection position must obey the same current
+// authorization in the directory, the content endpoint and every media read.
+func TestProjectCollectionMasterChangeStopsDirectoryAndDirectReads(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Content)
+		want   bool
+	}{
+		{"new draft over a published version", func(c *Content) { c.Status = "draft"; c.Title = "private draft" }, true},
+		{"deleted", func(c *Content) { c.Status = "deleted" }, false},
+		{"read only", func(c *Content) { c.ReadOnly = true }, false},
+		{"version rolled back", func(c *Content) { c.Version = 0 }, false},
+		{"owner changed", func(c *Content) { c.Owner = "other-owner" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, original, _, _, book := publishedCollectionFixture(t)
+			ctx := t.Context()
+			asset := Asset{ID: "cover-345", Kind: "image", MIME: "image/jpeg", URL: "/api/v1/miniprogram/tracking/media/cover-345"}
+			if err := s.transaction(ctx, func(r Repository) error {
+				master := original
+				tc.change(&master)
+				if err := r.Put(record("content", master.ID, master.Owner, s.Now(), persistedContent(master))); err != nil {
+					return err
+				}
+				stored := original
+				stored.Cover = &asset
+				if err := r.Put(record("version", contentKey(stored.ID, stored.Version), stored.Owner, s.Now(), persistedContent(stored))); err != nil {
+					return err
+				}
+				return r.Put(record("media", asset.ID, original.Owner, s.Now(), asset))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			directory, err := s.ReadPublishedProjectCollection(ctx, book.ID, book.Version)
+			if err != nil || len(directory.Items) != 1 {
+				t.Fatalf("directory size=%d err=%v", len(directory.Items), err)
+			}
+			item := directory.Items[0]
+			if item.Available != tc.want || tc.want && item.Title != original.Title || !tc.want && (item.Title != "" || item.ContentID != "" || item.Cover != nil || directory.Cover != nil) {
+				t.Errorf("wrong visibility in directory, available=%v", item.Available)
+			}
+			content, err := s.ReadPublishedProjectCollectionItemContent(ctx, book.ID, book.Version, 0)
+			if tc.want && (err != nil || content.Title != original.Title) || !tc.want && (trackingErrorStatus(err) != 404 || content.ID != "") {
+				t.Errorf("direct content status=%d", trackingErrorStatus(err))
+			}
+			media, err := s.ReadPublishedProjectCollectionItemMedia(ctx, book.ID, book.Version, 0, asset.ID)
+			if tc.want && (err != nil || media != asset) || !tc.want && (trackingErrorStatus(err) != 404 || media.ID != "") {
+				t.Errorf("media status=%d", trackingErrorStatus(err))
+			}
+		})
+	}
+}

@@ -219,3 +219,46 @@ func TestYuanbaoHTTPUnauthorizedUsesCanonicalLoginCode(t *testing.T) {
 		t.Fatalf("error code = %q", errorCode(err))
 	}
 }
+
+// A successful feed response can be 201. Its export session may differ only
+// after the 20-character video prefix. Reject another video before fetching it.
+func TestYuanbaoExportSessionsAndCreatedResponse(t *testing.T) {
+	const id = "export/01234567890123456789"
+	for _, tc := range []struct {
+		name, preview string
+		status        int
+		mismatch      bool
+	}{
+		{"new_session", id + "-two", http.StatusOK, false},
+		{"created", id + "-one", http.StatusCreated, false},
+		{"both", id + "-two", http.StatusCreated, false},
+		{"wrong_last_prefix_digit", "export/01234567890123456788-two", http.StatusCreated, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			feeds := 0
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Host {
+				case "yuanbao.tencent.com":
+					return response(http.StatusOK, `{"code":0,"data":{"wx_export_id":"`+id+`-one","playable_url":"https://channels.weixin.qq.com/finder-preview/pages/feed?token=test&eid=`+url.QueryEscape(tc.preview)+`"}}`), nil
+				case "channels.weixin.qq.com":
+					feeds++
+					return response(tc.status, `{"errCode":0,"data":{"feedInfo":{"videoUrl":"https://video.example/one.mp4"}}}`), nil
+				default:
+					t.Fatal("unexpected request")
+					return nil, nil
+				}
+			})
+			resolver := NewYuanbaoResolver(YuanbaoConfig{Enabled: true, Cookie: "session=test", HTTPClient: &http.Client{Transport: transport}})
+			result, err := resolver.Resolve(t.Context(), "https://channels.weixin.qq.com/s/example")
+			if tc.mismatch {
+				if errorCode(err) != "provider_identity_mismatch" || feeds != 0 {
+					t.Fatalf("mismatched export accepted or fetched: %v, calls %d", err, feeds)
+				}
+				return
+			}
+			if err != nil || feeds != 1 || result.ID != tc.preview || len(result.Media) != 1 || result.Media[0].ID != tc.preview || result.Media[0].URL != "https://video.example/one.mp4" {
+				t.Fatalf("wrong or missing source, calls %d, err %v", feeds, err)
+			}
+		})
+	}
+}

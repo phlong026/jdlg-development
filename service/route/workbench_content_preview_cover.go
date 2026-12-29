@@ -159,6 +159,18 @@ func loadWorkbenchContentPreviewCover(ctx context.Context, svc *tracking.Service
 }
 
 func prewarmWorkbenchPreviewCover(svc *tracking.Service, scope tracking.Scope, content tracking.Content) {
+	// Only prepare documents that have passed the save checks. An abandoned
+	// upload must not start a conversion. An overloaded queue falls back to Page.
+	if id := content.DocumentOriginalID(); id != "" && svc.DocumentPreview != nil {
+		reader, asset := svc.DocumentPreview, content.Media[0]
+		key := contentCoverCacheKey("document-preview-first-v1\x00" + scope.Tenant + "\x00" + id)
+		startDeferredContentCover(key, func(ctx context.Context) {
+			if _, _, err := reader.Page(ctx, asset, 1); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("[document-preview] warn operation=warm_first_page error_type=%T", err)
+			}
+		})
+		return
+	}
 	if images := shareCoverSources(content); len(images) > 0 {
 		// Workbench cards request the canonical media cover. Warming that key on
 		// every cover selection also handles already-existing and imported media.

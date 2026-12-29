@@ -40,14 +40,19 @@ function base64Encode(input) {
     return output;
 }
 Page({
+    _closed: false, _returned: false, _summaryRead: 0, _listRead: 0, _listPending: false,
+    _pendingFilter: 'all', _retryFilter: 'all', _retryReset: true,
     data: {
         token: '',
         deviceId: '',
         loading: true,
         loadingMore: false,
+        summaryReady: false,
+        summaryError: '',
+        listError: '',
         // 统计
-        totalPlans: 0,
-        totalViews: 0,
+        totalPlans: null,
+        totalViews: null,
         // 分类
         categories: [
             { label: '乡村别墅', value: 'villa' },
@@ -73,14 +78,46 @@ Page({
         },
     },
     async onLoad() {
+        this._returned = false;
+        this._closed = false;
         wx.hideShareMenu();
         await this.initDeviceId();
+        if (this._closed || this._returned)
+            return;
         this.initToken();
-        await this.loadSummary();
-        await this.loadPlans(true);
+        await Promise.all([this.loadSummary(), this.loadPlans(true)]);
     },
     onShow() {
-        // 返回时可选择刷新
+        if (!this._returned || this._closed)
+            return;
+        this._returned = false;
+        const token = String(wx.getStorageSync('token') || '');
+        if (token !== this.data.token) {
+            this._listPending = false;
+            this.setData({ token, groupedPlans: [], showEditModal: false, editingPlanId: null, editForm: { name: '', description: '', isFree: true, price: 0 }, summaryReady: false, summaryError: '', listError: '', loading: false, loadingMore: false, page: 1, hasMore: true });
+        }
+        if (!token)
+            return;
+        void this.loadSummary();
+        if (this._listPending) {
+            // 返回时续读离页前的筛选或下一页，不让旧回包覆盖新的请求。
+            const reset = !this.data.loadingMore;
+            this._listPending = false;
+            this.setData({ loadingMore: false });
+            void this.loadPlans(reset, this._pendingFilter);
+        }
+        else if (this.data.page === 1 || this.data.loading) {
+            void this.loadPlans(true);
+        }
+    },
+    onHide() { this._returned = true; },
+    onUnload() { this._closed = true; },
+    sameAccount(token) {
+        return !!token && !this._closed && token === this.data.token &&
+            (!wx.getStorageSync || token === wx.getStorageSync('token'));
+    },
+    currentRead(token) {
+        return !this._returned && this.sameAccount(token);
     },
     async initDeviceId() {
         let deviceId = (0, deviceFingerprint_1.getCachedDeviceFingerprint)();
@@ -122,6 +159,11 @@ Page({
         const token = this.data.token;
         if (!token)
             return;
+        if (!this.currentRead(token))
+            return;
+        const request = this._summaryRead = (this._summaryRead || 0) + 1;
+        const active = () => request === this._summaryRead && this.currentRead(token);
+        this.setData({ summaryError: '' });
         try {
             const apiPath = '/api/v1/miniprogram/user/templates/summary';
             const headers = this.getAuthHeaders(apiPath, {});
@@ -149,46 +191,48 @@ Page({
                     fail: reject,
                 });
             });
-            this.setData({
-                totalPlans: data.total_plans || 0,
-                totalViews: data.total_views || 0,
-            });
+            if (!active())
+                return;
+            const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+            const totalPlans = count(data.total_plans);
+            const totalViews = count(data.total_views);
+            if (totalPlans === null && totalViews === null)
+                throw new Error('方案统计数据缺失');
+            this.setData({ summaryReady: true, summaryError: '', totalPlans, totalViews });
         }
         catch (err) {
+            if (!active())
+                return;
+            this.setData({ summaryReady: false, summaryError: '统计加载失败，点击重试' });
             console.error('获取方案统计失败:', err);
         }
     },
     // 加载方案列表
-    async loadPlans(reset = false) {
+    async loadPlans(reset = false, requestedFilter) {
+        const filter = requestedFilter || this.data.currentCategory;
         const token = this.data.token;
         if (!token) {
             this.setData({ loading: false });
             return;
         }
-        if (reset) {
-            this.setData({
-                page: 1,
-                hasMore: true,
-                groupedPlans: [],
-            });
-        }
-        else {
-            if (!this.data.hasMore || this.data.loadingMore)
-                return;
-        }
+        if (!this.currentRead(token))
+            return;
+        if (!reset && (!this.data.hasMore || this.data.loading || this.data.loadingMore || this._listPending))
+            return;
+        const request = this._listRead = (this._listRead || 0) + 1;
+        const active = () => request === this._listRead && this.currentRead(token);
         const page = reset ? 1 : this.data.page + 1;
-        this.setData({
-            loading: reset,
-            loadingMore: !reset,
-        });
+        this._listPending = true;
+        this._pendingFilter = filter;
+        this.setData({ loading: reset && !this.data.groupedPlans.length, loadingMore: !reset, listError: '' });
         try {
             const apiPath = '/api/v1/miniprogram/user/templates';
             const body = {
                 page,
                 page_size: this.data.pageSize,
             };
-            if (this.data.currentCategory !== 'all') {
-                body.category = this.data.currentCategory;
+            if (filter !== 'all') {
+                body.category = filter;
             }
             const headers = this.getAuthHeaders(apiPath, body);
             if (!headers)
@@ -200,6 +244,10 @@ Page({
                     header: headers,
                     data: body,
                     success: (res) => {
+                        if ([401, 403, 428].includes(res.statusCode) || [401, 403, 428].includes(Number(res.data?.code))) {
+                            reject(Object.assign(new Error('暂无访问权限'), { accessDenied: true }));
+                            return;
+                        }
                         if (res.statusCode === 200 && res.data) {
                             const d = res.data;
                             if (d.code === 0) {
@@ -216,7 +264,14 @@ Page({
                     fail: reject,
                 });
             });
-            const list = (resp.list || []);
+            if (!active())
+                return;
+            // 服务端的空 Go 切片会序列化为 null。缺失的列表或计数不能按空数据处理。
+            const offset = (page - 1) * this.data.pageSize;
+            const list = resp.list === null && offset >= resp.total ? [] : resp.list;
+            if (!Array.isArray(list) || !Number.isSafeInteger(resp.total) || resp.total < 0 ||
+                (!list.length && offset < resp.total))
+                throw new Error('列表数据不完整');
             const mapped = list.map((item, index) => ({
                 id: item.id || index,
                 publicShareId: publicPlanShareId(item.id, item.status),
@@ -237,28 +292,37 @@ Page({
             // 合并数据并重新分组
             const allPlans = reset ? mapped : this.getAllPlans().concat(mapped);
             const grouped = this.groupByCategory(allPlans);
-            const hasMore = allPlans.length < (resp.total || 0);
+            const hasMore = allPlans.length < resp.total;
             this.setData({
                 groupedPlans: grouped,
+                currentCategory: filter,
                 page,
                 hasMore,
             });
         }
         catch (err) {
+            if (!active())
+                return;
+            this._retryFilter = filter;
+            const denied = !!err?.accessDenied;
+            this._retryReset = denied || reset;
+            if (denied) {
+                this.setData({ groupedPlans: [], showEditModal: false, editingPlanId: null, page: 1, hasMore: false, listError: '暂无访问权限，点击重试' });
+            }
+            else {
+                this.setData({ listError: '列表加载失败，点击重试' });
+            }
             console.error('获取方案列表失败:', err);
-            wx.showToast({
-                title: '加载失败',
-                icon: 'none',
-            });
         }
         finally {
-            this.setData({
-                loading: false,
-                loadingMore: false,
-            });
-            wx.stopPullDownRefresh();
+            if (active()) {
+                this._listPending = false;
+                this.setData({ loading: false, loadingMore: false });
+                wx.stopPullDownRefresh();
+            }
         }
     },
+    retryList() { return this.loadPlans(this._retryReset, this._retryFilter); },
     // 获取所有方案（从分组数据中提取）
     getAllPlans() {
         const groups = this.data.groupedPlans;
@@ -313,10 +377,9 @@ Page({
     },
     onCategoryTap(e) {
         const category = e.currentTarget.dataset.category || 'all';
-        if (category === this.data.currentCategory)
+        if (category === (this._listPending ? this._pendingFilter : this.data.currentCategory))
             return;
-        this.setData({ currentCategory: category });
-        this.loadPlans(true);
+        this.loadPlans(true, category);
     },
     onPullDownRefresh() {
         this.loadSummary();
@@ -554,12 +617,13 @@ Page({
         const plan = this.findPlanById(id);
         if (!plan)
             return;
+        const token = this.data.token;
         wx.showModal({
             title: '删除方案',
             content: `确定要删除方案"${plan.name}"吗？删除后无法恢复。`,
             confirmColor: '#ef4444',
             success: async (res) => {
-                if (res.confirm) {
+                if (res.confirm && this.currentRead(token)) {
                     await this.deletePlan(id);
                 }
             },
@@ -567,7 +631,7 @@ Page({
     },
     async deletePlan(id) {
         const token = this.data.token;
-        if (!token)
+        if (!this.currentRead(token))
             return;
         try {
             const apiPath = `/api/v1/miniprogram/user/templates/${id}`;
@@ -596,15 +660,21 @@ Page({
                     fail: reject,
                 });
             });
-            wx.showToast({
-                title: '删除成功',
-                icon: 'success',
-            });
-            // 重新加载数据
-            this.loadSummary();
-            this.loadPlans(true);
+            if (!this.sameAccount(token))
+                return;
+            // 即使接下来的目录刷新失败，也不能再从原分组预览或分享已删除方案。
+            const groupedPlans = this.groupByCategory(this.getAllPlans().filter(plan => plan.id !== id));
+            const filter = this._listPending ? this._pendingFilter : this.data.currentCategory;
+            this.setData({ groupedPlans, page: 1, hasMore: false, loadingMore: false });
+            if (this._returned)
+                return;
+            wx.showToast({ title: '删除成功', icon: 'success' });
+            void this.loadSummary();
+            void this.loadPlans(true, filter);
         }
         catch (err) {
+            if (!this.currentRead(token))
+                return;
             console.error('删除方案失败:', err);
             wx.showToast({
                 title: '删除失败',

@@ -138,3 +138,59 @@ test('work thumbnails read an immutable public version or the signed private dra
   assert.equal(await api.downloadItemPreview({ content_id: 'deleted-123', available: false }), '');
   assert.equal(downloads.length, 2);
 });
+
+test('reader directory uses signed opt-in, immutable positions, scoped covers and the old server fallback', async () => {
+  const { api, requests, signatures } = loadAPI(false);
+  const tag = 'a'.repeat(64), media = 'b'.repeat(32);
+  const read = () => api.readPublishedCollection('collection-1', 2, { reader: true, tag });
+  const pending = read();
+  const base = '/api/v1/miniprogram/tracking/project-collections/collection-1/versions/2';
+  assert.equal(signatures[0].route, base + '?view=reader-v1');
+  assert.equal(requests[0].header['X-Collection-Tag'], tag);
+  const source = {collection_id:'collection-1', version:2, reader_tag:'c'.repeat(64), reader_rows:[
+    null, ['视频', 'video', '2026-12-01T00:00:00Z', media, 320, 480],
+    ['图集', 'gallery', null, 'external', 640, 360, 'https://static.jiadilingguang.com/a.jpg'],
+    ['文档', 'document', null]
+  ]};
+  requests[0].success({statusCode:200,data:{code:0,data:source}});
+  const result = await pending;
+  assert.equal(result.items.length, 4);
+  assert.equal(result.items[0].available, false);
+  assert.equal(result.items[1].presentation, 'video');
+  assert.equal(result.items[1].cover.url, base + '/items/1/media/' + media + '/cover');
+  assert.equal(result.items[1].cover.media_id, media);
+  assert.equal(result.items[2].cover.url, 'https://static.jiadilingguang.com/a.jpg');
+  assert.equal(result.items[3].cover, undefined);
+  assert.equal(result.reader_rows, undefined);
+  const legacy = {collection_id:'collection-1', version:2, items:[{available:true,title:'旧服务'}]};
+  const fallback = read();
+  requests[1].success({statusCode:200,data:{code:0,data:legacy}});
+  assert.equal(await fallback, legacy);
+});
+
+test('column reader keeps chapter positions, negative and missing timestamps, legacy URLs and format fallback', async () => {
+  const { api, requests } = loadAPI(false);
+  const pending = api.readPublishedCollection('collection-1', 2, { reader: true });
+  const first = Date.parse('2026-11-01T00:01:00.123Z');
+  const base = '/api/v1/miniprogram/tracking/project-collections/collection-1/versions/2';
+  const source = {collection_id:'collection-1', version:2, reader_tag:'c'.repeat(64), layout:'chapters',
+    chapters:[{title:'第一章',start:0,count:4}], reader_columns:{
+      styles:[['video',320,480],['article']], media:['','media-one','','media-two'],
+      rows:[null,['视频',0,first],['文章',1,null],['又一条',0,-120000,'https://static.jiadilingguang.com/old.jpg']],
+    }};
+  requests[0].success({statusCode:200,data:{code:0,data:source}});
+  const result = await pending;
+  assert.equal(requests[0].header['X-Collection-Format'], 'columns-v1');
+  assert.equal(result.reader_columns, undefined);
+  assert.deepEqual(result.chapters, source.chapters);
+  assert.equal(result.items.length, 4);
+  assert.equal(result.items[0].available, false);
+  assert.equal(result.items[1].presentation, 'video');
+  assert.equal(result.items[1].cover.url, base+'/items/1/media/media-one/cover');
+  assert.equal(result.items[1].cover.width, 320);
+  assert.equal(Date.parse(result.items[1].published_at), first);
+  assert.equal(result.items[2].cover, undefined);
+  assert.equal(result.items[2].published_at, null);
+  assert.equal(result.items[3].cover.url, 'https://static.jiadilingguang.com/old.jpg');
+  assert.equal(Date.parse(result.items[3].published_at), first-120000);
+});

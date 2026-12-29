@@ -58,9 +58,16 @@ const (
 
 type catalogRecordKey struct{ kind, id string }
 
+// A protected legacy row may have the same logical ID as a native work.
+// Keep its physical key distinct during the same transaction.
+type catalogSourceKey struct {
+	owner, id string
+	readOnly  bool
+}
+
 // A non-nil source lookup requests just the candidate metadata. Keep the
 // actual record keys selected by legacy deduplication for page hydration.
-func readCatalog(r Repository, scope Scope, f Filter, id string, sources map[workbenchContentKey]catalogRecordKey) ([]Content, error) {
+func readCatalog(r Repository, scope Scope, f Filter, id string, sources map[catalogSourceKey]catalogRecordKey) ([]Content, error) {
 	q := RecordQuery{Owners: permittedOwners(scope, f.Owner), Content: id, CatalogAsOf: f.AsOf}
 	if sources != nil {
 		q.CatalogMetadata = catalogIndex
@@ -136,8 +143,12 @@ func readCatalog(r Repository, scope Scope, f Filter, id string, sources map[wor
 			continue
 		}
 		c.PageViews, c.VisibleMS, c.LastVisit, c.Identified, c.Anonymous, c.Shares = 0, 0, nil, 0, 0, 0
-		if sources != nil && !c.ReadOnly {
-			sources[workbenchContentKey{c.Owner, c.ID}] = catalogRecordKey{row.Kind, row.ID}
+		if sources != nil {
+			key := catalogSourceKey{c.Owner, c.ID, c.ReadOnly}
+			if _, duplicate := sources[key]; duplicate {
+				return nil, ErrUnavailable
+			}
+			sources[key] = catalogRecordKey{row.Kind, row.ID}
 		}
 		out = append(out, c)
 	}

@@ -107,13 +107,12 @@ Page({
     });
 
     const imageUrl = normalizeCosUrl(String(url || '').trim());
-    if (!imageUrl) {
-      return;
-    }
+    if (!imageUrl || (normalizePositiveNumber(width) && normalizePositiveNumber(height))) return;
 
     wx.getImageInfo({
       src: imageUrl,
       success: (res) => {
+        if (this.data.imageUrl !== imageUrl) return;
         this.setData({
           imageHeight: this.computePreviewImageHeight(res?.width, res?.height),
         });

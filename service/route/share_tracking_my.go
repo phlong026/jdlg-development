@@ -21,21 +21,32 @@ var errMySharesViewDenied = &tracking.Error{Status: 403, Message: "无本人分�
 // workbench; explicit view denials and the sharer boundary still constrain
 // customer data.
 func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, actor int64) (tracking.Scope, error) {
+	scope, _, err := loadMiniTrackingAccess(ctx, db, tenant, actor)
+	return scope, err
+}
+
+func loadMiniTrackingAccess(ctx context.Context, db *sql.DB, tenant string, actor int64) (tracking.Scope, model.WorkbenchAuthorization, error) {
 	scope := tracking.Scope{Tenant: tenant, Actor: actor, Owners: []string{}}
 	if actor <= 0 {
-		return scope, &tracking.Error{Status: 401, Message: "请先登录"}
+		return scope, model.WorkbenchAuthorization{}, &tracking.Error{Status: 401, Message: "请先登录"}
 	}
 	if db == nil || tenant == "" {
-		return scope, tracking.ErrUnavailable
+		return scope, model.WorkbenchAuthorization{}, tracking.ErrUnavailable
 	}
 	authorization, err := model.ResolveWorkbenchAuthorization(ctx, tracking.SourceReadDB(ctx, db), actor, time.Now())
 	if err != nil {
-		return scope, tracking.ErrUnavailable
+		return scope, model.WorkbenchAuthorization{}, tracking.ErrUnavailable
 	}
 	if !authorization.Allowed || authorization.OrganizationID <= 0 {
-		return scope, &tracking.Error{Status: 403, Message: authorization.Message}
+		return scope, model.WorkbenchAuthorization{}, &tracking.Error{Status: 403, Message: authorization.Message}
 	}
 	scope.OrganizationID = authorization.OrganizationID
+	scope, err = loadMiniTrackingOwners(ctx, db, scope)
+	return scope, authorization, err
+}
+
+func loadMiniTrackingOwners(ctx context.Context, db *sql.DB, scope tracking.Scope) (tracking.Scope, error) {
+	actor, tenant := scope.Actor, scope.Tenant
 	// The owner belongs to the material, not necessarily its sharer. Owners also
 	// lists materials this actor only distributed, which stay limited to visits
 	// through the actor's own shares. ContentOwners is narrower: the actor's own
@@ -114,6 +125,67 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
 	return scope, nil
 }
 
+// Only the four list reads may carry the server's current grant. Other
+// endpoints and existing clients keep their original response format.
+func trackingMyList(c *gin.Context, svc *tracking.Service, scope tracking.Scope, f tracking.Filter, load tracking.MyListReader) {
+	ctx := c.Request.Context()
+	grant, requested := c.Get("tracking.my.authorization")
+	if !requested {
+		out, err := load(svc, ctx, scope, scope.Actor, f)
+		trackingResponse(c, out, err)
+		return
+	}
+	page, summary, err := svc.ReadMyDashboard(ctx, scope, f, load)
+	compactDashboardList(&page)
+	if summary != nil {
+		compactDashboardList(summary)
+	}
+	trackingResponse(c, struct {
+		tracking.List
+		Authorization model.WorkbenchAuthorization `json:"workbench_authorization"`
+		Summary       *tracking.List               `json:"initial_summary,omitempty"`
+	}{page, grant.(model.WorkbenchAuthorization), summary}, err)
+}
+
+// The dashboard displays an intent label. Full rule thresholds and evidence
+// stay on the existing detail and export endpoints.
+type dashboardIntent struct {
+	Level string `json:"level"`
+}
+type dashboardVisitor struct {
+	Key      string          `json:"visitor_key"`
+	Nickname string          `json:"nickname,omitempty"`
+	Avatar   string          `json:"avatar_url,omitempty"`
+	State    string          `json:"identity_state,omitempty"`
+	Intent   dashboardIntent `json:"intent"`
+}
+
+func compactDashboardList(list *tracking.List) {
+	switch items := list.Items.(type) {
+	case []tracking.MyVisitFeedItem:
+		type card struct {
+			tracking.MyVisitFeedItem
+			Visitor dashboardVisitor `json:"visitor"`
+		}
+		cards := make([]card, 0, len(items))
+		for _, item := range items {
+			v := item.Visitor
+			cards = append(cards, card{item, dashboardVisitor{v.Key, v.Nickname, v.AvatarURL, v.State, dashboardIntent{v.Intent.Level}}})
+		}
+		list.Items = cards
+	case []tracking.MyVisitor:
+		type customer struct {
+			tracking.MyVisitor
+			Intent dashboardIntent `json:"intent"`
+		}
+		customers := make([]customer, 0, len(items))
+		for _, item := range items {
+			customers = append(customers, customer{item, dashboardIntent{item.Intent.Level}})
+		}
+		list.Items = customers
+	}
+}
+
 func myVisitListHandler(svc *tracking.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		filter, err := trackingFilter(c)
@@ -125,8 +197,7 @@ func myVisitListHandler(svc *tracking.Service) gin.HandlerFunc {
 		filter.RecentOnly = c.Query("preview") == "1"
 		filter.ReadPage = c.Query("read_page") == "1"
 		filter.ReadSummary = c.Query("read_summary") == "1"
-		out, err := svc.MyVisitFeed(c.Request.Context(), current, current.Actor, filter)
-		trackingResponse(c, out, err)
+		trackingMyList(c, svc, current, filter, (*tracking.Service).MyVisitFeed)
 	}
 }
 
@@ -150,8 +221,7 @@ func registerTrackingMyRoutes(pub *gin.RouterGroup, svc *tracking.Service, users
 				return
 			}
 			current := c.MustGet("tracking.my.scope").(tracking.Scope)
-			out, err := svc.MyVisitors(c.Request.Context(), current, current.Actor, filter)
-			trackingResponse(c, out, err)
+			trackingMyList(c, svc, current, filter, (*tracking.Service).MyVisitors)
 		})
 		visitors.GET("/project-customers", func(c *gin.Context) {
 			filter, err := trackingFilter(c)
@@ -187,8 +257,7 @@ func registerTrackingMyRoutes(pub *gin.RouterGroup, svc *tracking.Service, users
 			}
 			filter.MaterialKind = c.Query("material_kind")
 			current := c.MustGet("tracking.my.scope").(tracking.Scope)
-			out, err := svc.MyContentStats(c.Request.Context(), current, current.Actor, filter)
-			trackingResponse(c, out, err)
+			trackingMyList(c, svc, current, filter, (*tracking.Service).MyContentStats)
 		})
 	}
 }
@@ -196,7 +265,7 @@ func registerTrackingMyRoutes(pub *gin.RouterGroup, svc *tracking.Service, users
 func miniTrackingMyScopeMiddleware(db *sql.DB, tenant string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
-		scope, err := loadMiniTrackingMyScope(c.Request.Context(), db, tenant, GetTokenUserID(c))
+		scope, authorization, err := loadMiniTrackingAccess(c.Request.Context(), db, tenant, GetTokenUserID(c))
 		// Capability discovery is a normal page load, not a visitor-data read.
 		// Only an absent grant becomes false; authentication and storage errors remain errors.
 		if errors.Is(err, errMySharesViewDenied) && c.Request.Method == "GET" && c.FullPath() == "/api/v1/miniprogram/tracking/my-shares/context" {
@@ -209,6 +278,9 @@ func miniTrackingMyScopeMiddleware(db *sql.DB, tenant string) gin.HandlerFunc {
 			return
 		}
 		c.Set("tracking.my.scope", scope)
+		if c.Query("with_authorization") == "1" {
+			c.Set("tracking.my.authorization", authorization)
+		}
 		c.Next()
 	}
 }
@@ -227,8 +299,7 @@ func registerTrackingMyHandlers(my *gin.RouterGroup, svc *tracking.Service) {
 			return
 		}
 		current := scope(c)
-		out, err := svc.MyShares(c.Request.Context(), current, current.Actor, filter)
-		trackingResponse(c, out, err)
+		trackingMyList(c, svc, current, filter, (*tracking.Service).MyShares)
 	})
 	my.DELETE("/:id", func(c *gin.Context) {
 		current := scope(c)

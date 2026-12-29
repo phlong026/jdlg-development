@@ -117,8 +117,12 @@ func templateSquareHandler(m *model.TemplateModel, profiles *model.UserProfileMo
 				c.JSON(400, gin.H{"code": 400, "msg": "缺少分类或翻页标识，请刷新"})
 				return
 			}
+			readPage := m.SquarePage
+			if c.Query("view") == "cards" {
+				readPage = m.SquareCardPage
+			}
 			var result model.SquareResult
-			result, err = m.SquarePage(c.Request.Context(), f, size, offset)
+			result, err = readPage(c.Request.Context(), f, size, offset)
 			if errors.Is(err, model.ErrSquareRankCapacity) {
 				c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "查询较多，请稍后重试"})
 				return
@@ -130,6 +134,9 @@ func templateSquareHandler(m *model.TemplateModel, profiles *model.UserProfileMo
 			items, total = result.Items, result.Total
 			data["snapshot_id"] = strconv.FormatInt(result.Snapshot, 10)
 			data["has_more"] = result.HasMore
+		case c.Query("view") == "cards":
+			serveTemplateCards(c, m, keyword, page, size)
+			return
 		case search:
 			items, total, err = m.SearchPublishedTemplatesContext(c.Request.Context(), keyword, size, offset)
 		case main != "":
@@ -137,7 +144,10 @@ func templateSquareHandler(m *model.TemplateModel, profiles *model.UserProfileMo
 		default:
 			items, total, err = m.PublishedCategoryPage(c.Request.Context(), c.Query("category"), size, offset)
 		}
-		if err == nil {
+		if err == nil && c.Query("view") == "cards" {
+			data["view"] = "cards"
+			data["list"] = compactSquareCards(c, m, items)
+		} else if err == nil {
 			data["list"], err = squareCards(c, m, profiles, users, items)
 		}
 		if err != nil {

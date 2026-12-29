@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 // pages/login/login.ts
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const parameter_1 = require("../../utils/parameter");
+const sms_countdown_1 = require("../../utils/sms-countdown");
 const asset_1 = require("../../utils/asset");
 const wechat_login_agreement_1 = require("../../utils/wechat-login-agreement");
 const profile_validation_1 = require("../../components/nickname-guard/profile-validation");
@@ -331,17 +332,24 @@ Page({
             wx.showToast({ title: '发送失败', icon: 'none' });
         }
     },
+    smsHidden: false,
+    smsTimer: null,
+    onShow() {
+        this.smsHidden = false;
+        this.smsTimer?.resume();
+    },
+    onHide() {
+        this.smsHidden = true;
+        this.smsTimer?.pause();
+    },
     startSmsCountdown() {
-        this.setData({ smsCountdown: 60 });
-        this._smsTimer = setInterval(() => {
-            if (this.data.smsCountdown <= 1) {
-                clearInterval(this._smsTimer);
-                this.setData({ smsCountdown: 0 });
-            }
-            else {
-                this.setData({ smsCountdown: this.data.smsCountdown - 1 });
-            }
-        }, 1000);
+        this.smsTimer?.pause();
+        this.smsTimer = (0, sms_countdown_1.createSmsCountdown)(seconds => {
+            if (this.data.smsCountdown !== seconds)
+                this.setData({ smsCountdown: seconds });
+        });
+        if (!this.smsHidden)
+            this.smsTimer.resume();
     },
     // 同一页面生命周期和同一账号才拥有异步结果的写回权。
     captureLoginContext() {
@@ -896,9 +904,8 @@ Page({
         this._cancelWechatLogin?.();
         this._authPageEpoch = (this._authPageEpoch || 0) + 1;
         this._profileCheckRevision = (this._profileCheckRevision || 0) + 1;
-        if (this._smsTimer) {
-            clearInterval(this._smsTimer);
-        }
+        this.smsHidden = true;
+        this.smsTimer?.pause();
         if (this._sheetCloseTimer) {
             clearTimeout(this._sheetCloseTimer);
         }

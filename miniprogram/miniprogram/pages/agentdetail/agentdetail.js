@@ -819,19 +819,28 @@ Page({
     // Never reuse a prefix across snapshots or after stripping the legacy opening.
     const append = typeof validatedBytes === 'number';
     const previous = append && this._renderedBlocks;
-    let prefix = previous && text.startsWith(previous.text) ? previous : { text: '', html: '' };
+    let prefix = previous && text.startsWith(previous.text) ? previous : { text: '', html: '', plain: '' };
     let tail = text.slice(prefix.text.length);
     if (append) {
       const end = tail.lastIndexOf('\n\n');
       const closed = end >= 0 ? tail.slice(0, end + 2) : '';
       if (closed && endsOutsideFence(closed)) {
-        prefix = { text: prefix.text + closed, html: prefix.html + renderMarkdown(closed) };
+        // A link, strike, code span or unpaired bold marker can absorb a later
+        // paragraph. Keep converting the full text if the cut is ambiguous.
+        let plain;
+        if (prefix.plain !== undefined && !closed.includes('[') && !closed.includes('~') && !closed.includes('`')) {
+          const part = markdownToPlain(closed, true);
+          if (!part.includes('**')) plain = prefix.plain ? prefix.plain + part.replace(/^\n+/, '') : part;
+        }
+        prefix = { text: prefix.text + closed, html: prefix.html + renderMarkdown(closed), plain };
         tail = tail.slice(end + 2);
       }
     }
     this._renderedBlocks = append ? { ...prefix, raw: this._snapshot.assistant_message.content_text, bytes: validatedBytes } : null;
-    // Plain-text patterns can span paragraphs. Keep the original whole-text conversion.
-    this.setData({ meeting, answerHtml: meeting ? '' : prefix.html + renderMarkdown(tail), answerPlain: markdownToPlain(text),
+    // A closed prefix ends with exactly two newlines. Preserve edge spaces
+    // through the join and trim only once, just as for a complete snapshot.
+    const answerPlain = prefix.plain ? (prefix.plain + (tail ? markdownToPlain(tail, true).replace(/^\n+/, '') : '')).trim() : markdownToPlain(text);
+    this.setData({ meeting, answerHtml: meeting ? '' : prefix.html + renderMarkdown(tail), answerPlain,
       answerHasMore: !this.data.answerExpanded && (text.length > 840 || Array.from(text).length > 420), hasAnswer: !!text.trim() });
   },
   expandAnswer() { this.setData({ answerExpanded: true }); this.renderAnswer(); },

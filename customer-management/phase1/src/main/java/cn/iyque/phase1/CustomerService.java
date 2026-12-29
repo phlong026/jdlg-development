@@ -1,12 +1,15 @@
 package cn.iyque.phase1;
 import static cn.iyque.phase1.Models.*;
 import cn.iyque.domain.IYQueCustomerInfo;
+import cn.iyque.phase1.DashboardQueries.Day;
 import java.time.*;
 import java.util.*;
 import javax.persistence.criteria.Predicate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.*;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -19,7 +22,15 @@ public class CustomerService {
  private final Repositories.Employees employees;
  private final Repositories.Settings settings;
  private final CustomerWorkflow workflow;
- public CustomerService(Repositories.Customers c,Repositories.Followups f,Repositories.Relations r,Repositories.Employees e,Repositories.Settings s,CustomerWorkflow w) { customers=c;followups=f;relations=r;employees=e;settings=s;workflow=w; }
+ private final DashboardQueries dashboardQueries;
+ private final Clock clock;
+ @Value("${crm.dashboard.aggregate:true}") private boolean aggregateDashboard;
+ public CustomerService(Repositories.Customers c,Repositories.Followups f,Repositories.Relations r,
+                        Repositories.Employees e,Repositories.Settings s,CustomerWorkflow w,
+                        DashboardQueries queries,Clock clock) {
+  customers=c;followups=f;relations=r;employees=e;settings=s;workflow=w;
+  dashboardQueries=queries;this.clock=clock;
+ }
  public record Filter(String keyword,String stage,String ownerId,String intent,String category,String queue,String source) {}
  public record Edit(Long version,String ownerId,String stage,String category,String intent,String phone,String demand,Instant nextFollowupAt) {}
  public record Follow(Long version,String content,String stage,Instant nextFollowupAt,String kind,String outcome,List<String> attachmentIds) {
@@ -70,6 +81,9 @@ public class CustomerService {
  }
  private boolean active(String stage) { return "new".equals(stage)||"following".equals(stage); }
  public Specification<Customer> specification(Account actor,Filter filter) {
+  return specification(actor,filter,Day.at(clock.instant()));
+ }
+ private Specification<Customer> specification(Account actor,Filter filter,Day day) {
   if(filter!=null) {
    if(present(filter.stage())&&!STAGES.contains(filter.stage())) throw new ApiException(400,"客户阶段无效");
    if(present(filter.category())&&!CATEGORIES.contains(filter.category())) throw new ApiException(400,"咨询类型无效");
@@ -78,11 +92,17 @@ public class CustomerService {
   }
   return (r,q,b)->{
    List<Predicate> p=new ArrayList<>();p.add(b.isNull(r.get("mergedInto")));
-   Predicate pool=b.or(b.isNotNull(r.get("poolAt")),b.lessThanOrEqualTo(r.get("protectionExpiresAt"),Instant.now()));
+   Predicate pool=b.or(b.isNotNull(r.get("poolAt")),b.lessThanOrEqualTo(r.get("protectionExpiresAt"),day.now()));
    if(filter!=null&&"pool".equals(filter.queue()))p.add(pool);
    else {
-    p.add(b.isNull(r.get("poolAt")));p.add(b.or(b.isNull(r.get("protectionExpiresAt")),b.greaterThan(r.get("protectionExpiresAt"),Instant.now())));
-    if(!actor.isAdmin()) p.add(b.or(b.and(b.isNull(r.get("ownerUsername")),b.equal(r.get("ownerId"),Objects.toString(actor.getEmployeeId(),"__unbound__"))),b.equal(r.get("ownerUsername"),actor.getUsername())));
+    p.add(b.isNull(r.get("poolAt")));p.add(b.or(b.isNull(r.get("protectionExpiresAt")),b.greaterThan(r.get("protectionExpiresAt"),day.now())));
+    if(!actor.isAdmin()) {
+     // Same rule as CustomerWorkflow.owns: an unbound account has no employee identity.
+     Predicate own=b.equal(r.get("ownerUsername"),actor.getUsername());
+     if(actor.getEmployeeId()!=null)
+      own=b.or(own,b.and(b.isNull(r.get("ownerUsername")),b.equal(r.get("ownerId"),actor.getEmployeeId())));
+     p.add(own);
+    }
    }
    if(filter!=null) {
     if(filter.keyword()!=null && !filter.keyword().isBlank()) {
@@ -94,21 +114,7 @@ public class CustomerService {
     if(present(filter.ownerId())) p.add(filter.ownerId().startsWith("account:")?b.equal(r.get("ownerUsername"),filter.ownerId().substring(8)):b.equal(r.get("ownerId"),filter.ownerId()));
     if(present(filter.intent())) p.add(b.equal(r.get("intent"),filter.intent()));
     if(present(filter.category())) p.add(b.equal(r.get("category"),filter.category()));
-    Instant now=Instant.now(),start=LocalDate.now(ZoneId.of("Asia/Shanghai")).atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant(),end=start.plusSeconds(86400);
-    Predicate open=r.get("stage").in("new","following");
-    String queue=filter.queue()==null?"all":filter.queue();
-    switch(queue) {
-     case "added":p.add(b.notEqual(r.get("addedTimeSource"),"unknown"));p.add(b.greaterThanOrEqualTo(r.get("createdAt"),start));p.add(b.lessThan(r.get("createdAt"),end));break;
-     case "today": p.add(open);p.add(b.greaterThanOrEqualTo(r.get("nextFollowupAt"),start));p.add(b.lessThan(r.get("nextFollowupAt"),end));break;
-     case "overdue": p.add(open);p.add(b.lessThan(r.get("nextFollowupAt"),now));break;
-     case "unplanned":p.add(open);p.add(b.isNull(r.get("nextFollowupAt")));break;
-     case "unassigned":p.add(b.isNull(r.get("ownerId")));p.add(b.isNull(r.get("ownerUsername")));break;
-     case "pending":p.add(b.equal(r.get("lifecycle"),"pending"));break;
-     case "pool":break;
-     case "new":p.add(b.equal(r.get("stage"),"new"));break;
-     case "all":break;
-     default:throw new ApiException(400,"待办筛选无效");
-    }
+    if(filter.queue()!=null)p.add(DashboardQueries.queue(r,b,filter.queue(),day));
    }
    return b.and(p.toArray(new Predicate[0]));
   };
@@ -170,27 +176,53 @@ public class CustomerService {
  public static String text(String value,int max) {
   String s=value==null?"":value.trim();if(s.length()>max) throw new ApiException(400,"输入内容过长");return s;
  }
- public Map<String,Long> overview(Account a) {
-  Map<String,Long> m=new LinkedHashMap<>();
-  for(String queue:List.of("all","new","today","overdue","unplanned","unassigned","pending","pool")) m.put(queue,customers.count(specification(a,new Filter(null,null,null,null,null,queue,null))));
-  m.put("won",customers.count(specification(a,new Filter(null,"won",null,null,null,"all",null))));return m;
+ private Specification<Customer> queueScope(Account actor,String queue,Day day) {
+  return specification(actor,new Filter(null,null,null,null,null,queue,null),day);
+ }
+ private Map<String,Long> legacyOverview(Account actor,Day day) {
+  Map<String,Long> counts=new LinkedHashMap<>();
+  for(String queue:List.of("all","new","today","overdue","unplanned","unassigned","pending","pool"))
+   counts.put(queue,customers.count(queueScope(actor,queue,day)));
+  counts.put("won",customers.count(specification(actor,new Filter(null,"won",null,null,null,"all",null),day)));
+  return counts;
+ }
+ private DashboardQueries.Summary summary(Account actor,Specification<Customer> scope,Day day) {
+  // Pool visibility deliberately ignores ownership, unlike all other counters.
+  return dashboardQueries.summary(scope,day,customers.count(queueScope(actor,"pool",day)));
+ }
+ @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+ public Map<String,Long> overview(Account actor) {
+  Day day=Day.at(clock.instant());
+  return aggregateDashboard?summary(actor,specification(actor,null,day),day).overview():legacyOverview(actor,day);
  }
  public record TeamRow(String ownerId,String name,long total,long today,long overdue,long unplanned) {}
- public Map<String,Object> dashboard(Account a) {
-  Instant start=LocalDate.now(ZoneId.of("Asia/Shanghai")).atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant();
-  Specification<Customer> known=(r,q,b)->b.notEqual(r.get("addedTimeSource"),"unknown");
-  Specification<Customer> addedToday=(r,q,b)->b.and(b.greaterThanOrEqualTo(r.get("createdAt"),start),b.lessThan(r.get("createdAt"),start.plusSeconds(86400)));
-  Specification<Customer> scope=specification(a,null);
-  List<Customer> recent=customers.findAll(scope.and(known),PageRequest.of(0,5,Sort.by(Sort.Order.desc("createdAt"),Sort.Order.asc("id")))).getContent();
+ private List<TeamRow> team(Account actor,Day day) {
+  if(!actor.isAdmin())return List.of();
+  List<Object[]> rows=aggregateDashboard?customers.namedTeam(day.start(),day.end(),day.now()):customers.team(day.start(),day.end(),day.now());
   List<TeamRow> team=new ArrayList<>();
-  if(a.isAdmin()) {
-   Instant now=Instant.now();
-   for(Object[] row:customers.team(start,start.plusSeconds(86400),now)) {
-    String owner=(String)row[0];String name=workflow.accounts().findById(owner).map(Account::getDisplayName).orElseGet(()->employees.findById(owner).map(Employee::getName).orElse(owner+"（已停用）"));
-    team.add(new TeamRow(owner,name,((Number)row[1]).longValue(),((Number)row[2]).longValue(),((Number)row[3]).longValue(),((Number)row[4]).longValue()));
-   }
+  for(Object[] row:rows) {
+   String owner=(String)row[0];
+   String name=aggregateDashboard?Objects.toString(row[5],Objects.toString(row[6],owner+"（已停用）"))
+     :workflow.accounts().findById(owner).map(Account::getDisplayName).orElseGet(()->employees.findById(owner).map(Employee::getName).orElse(owner+"（已停用）"));
+   team.add(new TeamRow(owner,name,((Number)row[1]).longValue(),((Number)row[2]).longValue(),((Number)row[3]).longValue(),((Number)row[4]).longValue()));
   }
-  return Map.of("overview",overview(a),"todayAdded",customers.count(scope.and(known).and(addedToday)),"unknownAddedTime",customers.count(scope.and(Specification.not(known))),"recent",recent,"team",team,"asOf",Instant.now());
+  return team;
+ }
+ @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+ public Map<String,Object> dashboard(Account actor) {
+  Day day=Day.at(clock.instant());
+  Specification<Customer> known=(r,q,b)->b.notEqual(r.get("addedTimeSource"),"unknown");
+  Specification<Customer> scope=specification(actor,null,day);
+  List<Customer> recent=aggregateDashboard?dashboardQueries.recent(scope.and(known))
+    :customers.findAll(scope.and(known),PageRequest.of(0,5,Sort.by(Sort.Order.desc("createdAt"),Sort.Order.asc("id")))).getContent();
+  List<TeamRow> team=team(actor,day);
+  DashboardQueries.Summary totals;
+  if(aggregateDashboard)totals=summary(actor,scope,day);
+  else {
+   Specification<Customer> addedToday=(r,q,b)->b.and(b.greaterThanOrEqualTo(r.get("createdAt"),day.start()),b.lessThan(r.get("createdAt"),day.end()));
+   totals=new DashboardQueries.Summary(legacyOverview(actor,day),customers.count(scope.and(known).and(addedToday)),customers.count(scope.and(Specification.not(known))));
+  }
+  return Map.of("overview",totals.overview(),"todayAdded",totals.todayAdded(),"unknownAddedTime",totals.unknownAddedTime(),"recent",recent,"team",team,"asOf",day.now());
  }
  public List<Customer> export(Account a,Filter f) {
   long count=customers.count(specification(a,f));if(count>20000) throw new ApiException(400,"请缩小筛选范围至 20000 条以内");

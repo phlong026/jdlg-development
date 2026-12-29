@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"path"
 	"regexp"
@@ -1522,6 +1523,22 @@ func verifyEnterpriseWechatCallbackRequest(secret, timestamp, signature string, 
 	return nil
 }
 
+// Keep each endpoint's page-size limits. Validate the offset only after
+// normalization, before an overflowing product can alias an earlier page.
+func userListPage(c *gin.Context, page, size, maxSize int) (int, int, int, bool) {
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 || size > maxSize {
+		size = 20
+	}
+	if page-1 > math.MaxInt/size {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "页码无效"})
+		return 0, 0, 0, false
+	}
+	return page, size, (page - 1) * size, true
+}
+
 // RegisterUserDataRoutes 注册用户数据相关路由（需要token认证）
 func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessionRedisModel, userModel *model.UserRedisModel, pricingModel *model.AIPricingModel, taskModel *model.AITaskModel, videoTaskModel *model.AIVideoTaskModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, inviteRelationModel *model.InviteRelationModel, userDBModel *model.UserModel, templateModel *model.TemplateModel, userProfileModel *model.UserProfileModel, userInviteCodeModel *model.UserInviteCodeModel, certificationModel *model.CertificationApplicationModel, designerReviewModel *model.DesignerReviewModel, designerFollowModel *model.DesignerFollowModel, aiToolModel *model.AIToolModel, cfg *config.Config) {
 	moderateUGC := newWechatUGCModerator(userDBModel)
@@ -1718,25 +1735,39 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		}
 		mainTab := strings.TrimSpace(c.Query("main_tab"))
 		keyword := strings.TrimSpace(c.Query("keyword"))
-		offset := (page - 1) * pageSize
+		offset := designerPageOffset(page, pageSize)
 		filters := publicDesignerFilters{
 			Keyword: keyword, MainTab: mainTab,
 			Specialty: strings.TrimSpace(c.Query("specialty")), Region: c.Query("region"),
 			Sort: c.Query("sort"),
 		}
-		ids, total, err := listPublicDesignerUserIDsWithFilters(userDBModel, filters, pageSize, offset)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+		defer cancel()
+		selection := selectDesignerIDs(filters, true)
+		tx, err := selection.begin(ctx, userDBModel, templateModel, userProfileModel, certificationModel, pageSize)
 		if err != nil {
-			log.Printf("[designer-discovery] error operation=list_public_designers err=%v", err)
+			log.Printf("[designer-discovery] operation=begin_snapshot error_type=%T", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师列表失败，请稍后重试"})
 			return
 		}
-		specialties, err := listPublicDesignerSpecialties(userDBModel)
+		defer tx.Rollback()
+		ids, total, err := selection.read(ctx, tx, pageSize, offset)
 		if err != nil {
-			log.Printf("[designer-discovery] error operation=list_specialty_options err=%v", err)
+			log.Printf("[designer-discovery] error operation=list_public_designers error_type=%T", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师列表失败，请稍后重试"})
+			return
+		}
+		specialties, err := queryDesignerSpecialties(ctx, tx)
+		if err != nil {
+			log.Printf("[designer-discovery] error operation=list_specialty_options error_type=%T", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取筛选选项失败，请稍后重试"})
 			return
 		}
-		list, err := publicDesignerCards(c.Request.Context(), ids, mainTab, userDBModel, templateModel, userProfileModel, certificationModel)
+		sources := designerSources(tx, userDBModel, templateModel, userProfileModel, certificationModel)
+		list, err := readDesignerCards(ctx, ids, mainTab, sources)
+		if err == nil {
+			err = tx.Commit()
+		}
 		if err != nil {
 			log.Printf("[designer-discovery] operation=load_cards error_type=%T", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取设计师列表失败，请稍后重试"})
@@ -1853,6 +1884,25 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 
+		if c.Query("view") == "wallet" {
+			c.Header("Cache-Control", "private, no-store")
+			if userModel != nil && stoneRecordModel != nil && userModel.DB == stoneRecordModel.DB {
+				// 流水被锁或聚合耗时异常时，尽快恢复原有余额读取。
+				ctx, cancel := context.WithTimeout(c.Request.Context(), 250*time.Millisecond)
+				view, err := userModel.WalletFirstView(ctx, codeSession.UserID)
+				cancel()
+				if err == nil {
+					c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": view})
+					return
+				}
+				if c.Request.Context().Err() != nil {
+					return
+				}
+				// 保留独立余额，客户端只补读失败的统计和明细。
+				log.Printf("[wallet] 首屏查询失败，回退余额读取: %v", err)
+			}
+		}
+
 		// 获取用户灵石余额
 		stones, err := userModel.GetStones(codeSession.UserID)
 		if err != nil {
@@ -1927,6 +1977,7 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			Page     int    `json:"page"`
 			PageSize int    `json:"page_size"`
 			Type     string `json:"type"` // all/consume/recharge/checkin/task
+			Fast     bool   `json:"fast"` // bounded page for the wallet detail screen
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -1935,38 +1986,57 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		page, pageSize := req.Page, req.PageSize
-		if page < 1 {
-			page = 1
+		page, pageSize, offset, ok := userListPage(c, req.Page, req.PageSize, 100)
+		if !ok {
+			return
 		}
-		if pageSize < 1 || pageSize > 100 {
-			pageSize = 20
-		}
-		offset := (page - 1) * pageSize
 		typ := req.Type
 		if typ == "" {
 			typ = "all"
 		}
 		if stoneRecordModel == nil {
+			data := gin.H{
+				"list":      []interface{}{},
+				"page":      page,
+				"page_size": pageSize,
+			}
+			if req.Fast {
+				data["has_more"] = false
+			} else {
+				data["total"] = 0
+			}
 			c.JSON(http.StatusOK, gin.H{
 				"code": 0,
 				"msg":  "success",
-				"data": gin.H{
-					"list":      []interface{}{},
-					"total":     0,
-					"page":      page,
-					"page_size": pageSize,
-				},
+				"data": data,
 			})
 			return
 		}
-		list, total, err := stoneRecordModel.List(codeSession.UserID, typ, pageSize, offset)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "获取明细失败: " + err.Error(),
-			})
-			return
+		var list []*model.StoneRecord
+		var total int64
+		var hasMore bool
+		if req.Fast {
+			// The detail page does not display a total. Fetch one extra row so
+			// it can keep exact pagination semantics without COUNT(*).
+			window, listErr := stoneRecordModel.ListPage(codeSession.UserID, typ, pageSize, offset)
+			if listErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"code": 500,
+					"msg":  "获取明细失败: " + listErr.Error(),
+				})
+				return
+			}
+			list, hasMore = window.Records, window.HasMore
+		} else {
+			var listErr error
+			list, total, listErr = stoneRecordModel.List(codeSession.UserID, typ, pageSize, offset)
+			if listErr != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"code": 500,
+					"msg":  "获取明细失败: " + listErr.Error(),
+				})
+				return
+			}
 		}
 		var out []gin.H
 		for _, r := range list {
@@ -1980,15 +2050,21 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				"created_at": r.CreatedAt,
 			})
 		}
+		data := gin.H{
+			"list":      out,
+			"page":      page,
+			"page_size": pageSize,
+		}
+		if req.Fast {
+			data["has_more"] = hasMore
+		} else {
+			// Keep the exact-total contract for existing callers.
+			data["total"] = total
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
 			"msg":  "success",
-			"data": gin.H{
-				"list":      out,
-				"total":     total,
-				"page":      page,
-				"page_size": pageSize,
-			},
+			"data": data,
 		})
 	})
 
@@ -2074,14 +2150,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		page, pageSize := req.Page, req.PageSize
-		if page < 1 {
-			page = 1
+		page, pageSize, offset, ok := userListPage(c, req.Page, req.PageSize, 50)
+		if !ok {
+			return
 		}
-		if pageSize < 1 || pageSize > 50 {
-			pageSize = 20
-		}
-		offset := (page - 1) * pageSize
 		if templateModel == nil {
 			c.JSON(http.StatusOK, gin.H{
 				"code": 0,
@@ -2170,14 +2242,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误"})
 			return
 		}
-		page, pageSize := req.Page, req.PageSize
-		if page < 1 {
-			page = 1
+		page, pageSize, offset, ok := userListPage(c, req.Page, req.PageSize, 50)
+		if !ok {
+			return
 		}
-		if pageSize < 1 || pageSize > 50 {
-			pageSize = 20
-		}
-		offset := (page - 1) * pageSize
 		if stoneRecordModel == nil {
 			c.JSON(http.StatusOK, gin.H{
 				"code": 0, "msg": "success",
@@ -2809,14 +2877,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		page, pageSize := req.Page, req.PageSize
-		if page < 1 {
-			page = 1
+		page, pageSize, offset, ok := userListPage(c, req.Page, req.PageSize, 100)
+		if !ok {
+			return
 		}
-		if pageSize < 1 || pageSize > 100 {
-			pageSize = 20
-		}
-		offset := (page - 1) * pageSize
 		typ := req.Type
 		if typ == "" {
 			typ = "all"
@@ -3349,15 +3413,16 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
 			return
 		}
-		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-		pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-		if page < 1 {
-			page = 1
+		page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+		if errors.Is(err, strconv.ErrRange) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "页码无效"})
+			return
 		}
-		if pageSize < 1 || pageSize > 100 {
-			pageSize = 20
+		size, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+		_, pageSize, offset, ok := userListPage(c, page, size, 100)
+		if !ok {
+			return
 		}
-		offset := (page - 1) * pageSize
 		if inviteRelationModel == nil || userDBModel == nil {
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": []gin.H{}, "total": 0}})
 			return

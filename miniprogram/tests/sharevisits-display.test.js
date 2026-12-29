@@ -174,6 +174,53 @@ test('三Tab结构与键集齐备（wxml 契约）',()=>{
  assert.match(wxml,/item\.status_text/); // 分享Tab 保留原卡片字段
 });
 
+test('栏目预取失败会回退到正常请求，不把空结果当成授权错误', async () => {
+ let calls = 0;
+ const { page } = runtime([], { listMyShares: async () => {
+  calls++;
+  if (calls === 1) throw new Error('prefetch failed');
+  return { items: [{ share_id: 'share-after-retry', status: 'published', visitor_count: 1, page_views: 1 }] };
+ } });
+ page._token = 'login-token'; page._visible = true; page._epochShares = 1; page._loadedTabs = {};
+ page.setData({ authorization: { allowed: true }, authorizationLoading: false, activeTab: 'customers' });
+ await page.startDashboardPrefetch('shares');
+ assert.equal(page._dashboardPrefetch.size, 1);
+ await page.switchTab({ currentTarget: { dataset: { tab: 'shares' } } });
+ assert.equal(calls, 2, JSON.stringify(page.data));
+ assert.equal(page.data.items[0].share_id, 'share-after-retry');
+ assert.equal(page.data.error, '');
+});
+
+test('客户查看模式切换可接管按人预取结果', async () => {
+ let calls = 0;
+ const { page } = runtime([], { listMyVisitors: async () => {
+  calls++;
+  return { items: [{ visitor_key: 'u:77', nickname: '陈女士', page_views: 2, last_visit: '2026-12-19T01:00:00Z' }] };
+ } });
+ page._token = 'login-token'; page._visible = true; page._epochCustomers = 1;
+ page.setData({ activeTab: 'customers', customerViewMode: 'visits', authorization: { allowed: true }, authorizationLoading: false });
+ await page.startDashboardPrefetch('customers-people');
+ const prefetched = page.takeDashboardPrefetch('customers-people');
+ page.resetDashboardSelection('customers', 'people');
+ page.setData({ activeTab: 'customers', customerViewMode: 'people' });
+ await page.reloadCustomerView(undefined, prefetched);
+ assert.equal(calls, 1);
+ assert.equal(page.data.customers[0].visitor_key, 'u:77');
+});
+
+test('从其他栏目触摸客户Tab时预取当前查看模式', async () => {
+ let calls = 0;
+ const { page } = runtime([], { listMyVisits: async query => { calls++; return { items: [{ view_id: 'prefetched-visit', title: '预取记录', occurred_at: '2026-12-19T01:00:00Z' }], query }; } });
+ page._token = 'login-token'; page._visible = true;
+ page.setData({ activeTab: 'shares', customerViewMode: 'visits', authorization: { allowed: true }, authorizationLoading: false });
+ page.prefetchDashboardTab({ currentTarget: { dataset: { tab: 'customers' } } });
+ await new Promise(resolve => setImmediate(resolve));
+ assert.equal(calls, 1);
+ await page.switchTab({ currentTarget: { dataset: { tab: 'customers' } } });
+ assert.equal(calls, 1);
+ assert.equal(page.data.customerVisits[0].visit_key, 'prefetched-visit');
+});
+
 
 // 可重入 deferred：每次 API 调用挂起，按序手动释放（复现慢响应竞态）
 function deferredQueue(count) {

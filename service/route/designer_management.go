@@ -3,6 +3,7 @@ package route
 import (
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -377,8 +378,11 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 		positiveCount, negativeCount := int64(0), int64(0)
 		reviews := make([]*model.DesignerReview, 0)
 		if designerReviewModel != nil {
-			reviews, _, _ = designerReviewModel.ListByDesignerUserID(userID, 20, 0)
-			positiveCount, negativeCount, _ = designerReviewModel.SummaryByDesignerUserID(userID)
+			var reviewErr error
+			reviews, positiveCount, negativeCount, reviewErr = designerReviewModel.ReviewHighlights(userID, 20)
+			if reviewErr != nil {
+				log.Printf("[designer-reviews] operation=highlights error_type=%T", reviewErr)
+			}
 		}
 		followCount := int64(0)
 		if designerFollowModel != nil {

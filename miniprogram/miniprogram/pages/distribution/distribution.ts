@@ -201,13 +201,13 @@ const CATEGORY_ALIASES: Record<string, string[]> = {
   villa: ['villa', 'xiangshu', 'villa_exterior', 'garden_courtyard', 'villa_case', 'villa_courtyard', 'villa_construction'],
 };
 
-async function completeLegacyWorkPreviews(list: DesignerApiListItem[], mainTab: string): Promise<DesignerApiListItem[]> {
+async function completeLegacyWorkPreviews(list: DesignerApiListItem[], mainTab: string, visible: () => boolean): Promise<DesignerApiListItem[]> {
   const result = list.slice();
   if (!hasRegisteredSession()) return result;
   let cursor = 0;
   // 仅兼容旧列表协议，按页最多三路补拉；不对新接口增加 N+1 请求。
   const worker = async () => {
-    while (cursor < list.length) {
+    while (cursor < list.length && visible()) {
       const index = cursor++;
       const item = list[index];
       if (item.work_previews || !Number(item.designer_user_id)) continue;
@@ -317,6 +317,9 @@ function getNavLayout() {
 const INITIAL_NAV_LAYOUT = getNavLayout()
 
 Page({
+  __tabScrollTop: 0,
+  _hidden: false,
+  _unloaded: false,
   data: {
     contentReady: false,
     loading: false,
@@ -348,6 +351,10 @@ Page({
     skeletonCards: [0, 1, 2],
   },
 
+  onPageScroll(event: { scrollTop: number }) {
+    this.__tabScrollTop = event.scrollTop;
+  },
+
   syncTabBar() {
     const tabBar = typeof (this as any).getTabBar === 'function' ? (this as any).getTabBar() : null
     if (tabBar && typeof tabBar.setCurrent === 'function') {
@@ -360,8 +367,12 @@ Page({
   },
 
   onShow() {
-    this.syncTabBar()
+    this._hidden = false;
+    this.syncTabBar();
   },
+
+  onHide() { this._hidden = true; },
+  onUnload() { this._hidden = true; this._unloaded = true; },
 
   onReachBottom() {
     if (this.data.hasMore && !this.data.loading) {
@@ -406,7 +417,7 @@ Page({
   },
 
   async loadDesigners(reset: boolean): Promise<boolean> {
-    if (this.data.loading) {
+    if (this._hidden || this.data.loading) {
       return false;
     }
 
@@ -416,7 +427,7 @@ Page({
     const requestPage = reset ? 1 : this.data.page;
     const keyword = String(this.data.searchKeyword || '').trim();
     const selectedTrait = String(this.data.selectedTrait || '全部').trim();
-    const hasRetainedCards = reset && this.data.designerCards.length > 0;
+    const hasRetainedCards = this.data.designerCards.length > 0;
 
     this.setData({
       loading: true,
@@ -436,10 +447,11 @@ Page({
       main_tab: currentTabValue === 'all' ? '' : currentTabValue,
     });
 
+    if (this._unloaded) return false;
     const needsFilterSupport = selectedTrait !== '全部' || !!this.data.selectedRegionText || this.data.designerSortIndex !== 0;
     if (result && needsFilterSupport && !result.filters_applied) {
       this.setData({ loading: false, loadError: '暂时无法筛选，请稍后重试' });
-      wx.showToast({ title: '暂时无法筛选，请稍后重试', icon: 'none' });
+      if (!this._hidden) wx.showToast({ title: '暂时无法筛选，请稍后重试', icon: 'none' });
       return false;
     }
 
@@ -451,7 +463,7 @@ Page({
     if (!result) {
       if (this.data.designerCards.length > 0) {
         this.setData({ loading: false, loadError: '设计师列表加载失败，请稍后重试' });
-        wx.showToast({ title: '设计师列表加载失败，请稍后重试', icon: 'none' });
+        if (!this._hidden) wx.showToast({ title: '设计师列表加载失败，请稍后重试', icon: 'none' });
         return false;
       }
       this.setData({
@@ -466,7 +478,8 @@ Page({
       });
       return false;
     } else {
-      const list = await completeLegacyWorkPreviews(Array.isArray(result.list) ? result.list : [], currentTabValue);
+      const list = await completeLegacyWorkPreviews(Array.isArray(result.list) ? result.list : [], currentTabValue, () => !this._hidden);
+      if (this._unloaded) return false;
       const mappedCards = buildDesignerCardsFromApi(list);
       sourceCards = mappedCards;
       nextHasMore = Number(result.total || 0) > requestPage * this.data.pageSize;

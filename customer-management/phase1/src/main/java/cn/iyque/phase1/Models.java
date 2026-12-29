@@ -59,7 +59,7 @@ public final class Models {
   private Instant nextFollowupAt;
   private Instant createdAt=Instant.now();
  }
- @Entity @Table(name="crm_employee") @Getter @Setter
+ @Entity(name="CrmEmployee") @Table(name="crm_employee") @Getter @Setter
  public static class Employee {
   @Id @Column(length=128) private String id;
   @Column(length=200) private String name;

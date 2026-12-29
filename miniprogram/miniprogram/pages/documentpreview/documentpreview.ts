@@ -2,7 +2,7 @@
 const api = require('../../utils/phase3-api');
 
 type PreviewAsset = { title?: string; mime?: string; kind?: string; media_id?: string };
-type PreviewPage = { page: number; local_path: string; error: string };
+type PreviewPage = { width?: number; height?: number; page: number; local_path: string; error: string };
 type PreviewEvent = { currentTarget: { dataset: { src?: string; page?: string | number } } };
 type PreviewError = { message?: string; statusCode?: number; errMsg?: string };
 
@@ -26,6 +26,8 @@ Page({
   onLoad(options) {
     wx.hideShareMenu();
     this._unloaded = false;
+    this._resume = null;
+    this._scrollTop = 0;
     this._contentID = String(options && options.id || '').trim();
     this._visible = true;
   },
@@ -33,25 +35,39 @@ Page({
     wx.hideShareMenu();
     const token = String(wx.getStorageSync('token') || '');
     if (!token) {
+      this._resume = null;
+      this._token = token;
+      this._epoch = (this._epoch || 0) + 1;
       this.clearProtected();
       this.setData({ loading: false, loginRequired: true });
       return Promise.resolve();
     }
     if (token !== this._token) {
       this._token = token;
+      this._resume = null;
       this.clearProtected();
     }
     this._visible = true;
     if (this.data.pages.length || this.data.loadingPage || this._loadingPreview) return Promise.resolve();
     return this.loadPreview();
   },
+  onPageScroll(event: WechatMiniprogram.Page.IPageScrollOption) {
+    if (this._visible && this.data.pages.length) this._scrollTop = Math.max(0, event.scrollTop);
+  },
   onHide() {
+    // Keep only temp paths in this page instance. Never mount them without
+    // a fresh authorization for the same owner and the exact saved revision.
+    if (this.current(this._epoch) && this.data.revision > 0 && this.data.pages.length) {
+      this._resume = { id: this._contentID, revision: this.data.revision, version: this.data.version,
+        owner: this.data.ownerID, pages: this.data.pages.slice(), scrollTop: this._scrollTop };
+    }
     this._visible = false;
     this._epoch = (this._epoch || 0) + 1;
     this.clearProtected();
   },
   onUnload() {
     this._unloaded = true;
+    this._resume = null;
     this._visible = false;
     this._epoch = (this._epoch || 0) + 1;
     this.clearProtected();
@@ -64,9 +80,10 @@ Page({
     this.setData({ loading: true, loadingPage: false, originalAction: '', customerAction: '', savingPage: 0, loginRequired: false, accessDenied: false, title: '文档预览', ownerID: '', status: '', revision: 0, version: 0, totalPages: 0, pages: [], hasMore: false, error: '', pageError: '', originalError: '' });
   },
   accessFailure(error: unknown) {
-    return [401, 403, 404].includes(Number(previewError(error).statusCode || 0));
+    return [401, 403, 404, 410, 428].includes(Number(previewError(error).statusCode || 0));
   },
   clearAfterAccessFailure(error: unknown, fallback: string) {
+    this._resume = null;
     const message = previewError(error).message || fallback;
     this._epoch = (this._epoch || 0) + 1;
     this.clearProtected();
@@ -79,29 +96,53 @@ Page({
     const epoch = this._epoch = (this._epoch || 0) + 1;
     this.setData({ loading: true, accessDenied: false, ownerID: '', status: '', revision: 0, version: 0, originalAction: '', error: '', pageError: '', originalError: '', pages: [], totalPages: 0, hasMore: false });
     try {
-      const [metadata, details] = await Promise.allSettled([
-        api.getDocumentPreview(this._contentID), api.getContent(this._contentID),
-      ]);
-      if (!this.current(epoch)) return;
-      if (metadata.status === 'rejected' && this.accessFailure(metadata.reason)) throw metadata.reason;
-      if (details.status === 'rejected' && this.accessFailure(details.reason)) throw details.reason;
-      if (details.status === 'fulfilled') {
-        const content = details.value;
-        if (!content || content.content_id !== this._contentID || content.type !== 'document' || content.body_format !== 'document_v1') {
-          throw Object.assign(new Error('文档已失效，请返回后重试'), { statusCode: 404 });
-        }
-        if (!content.read_only) {
-          this.setData({ ownerID: String(content.owner_id || ''), status: String(content.status || 'draft'),
-            revision: Number(content.revision || 0), version: Number(content.version || 0) });
-        }
+      const saved = this._resume;
+      this._resume = null;
+      const id = this._contentID;
+      let first = null;
+      if (!saved && api.getDocumentFirstPage) {
+        const handoff = require('../../utils/document-preview-prefetch').take?.(id);
+        first = await (handoff || api.getDocumentFirstPage(id));
+        // A prefetch can expire or lose its session while navigation is in
+        // flight. Preserve the original load path with one fresh authorized
+        // attempt instead of showing an empty preview.
+        if (!first && handoff) first = await api.getDocumentFirstPage(id);
       }
-      // 转换失败时，有文档访问权限的用户仍可查看原文件。
-      if (metadata.status === 'rejected') throw metadata.reason;
-      const preview = metadata.value;
-      const totalPages = Math.max(0, Number(preview && preview.total_pages || 0));
-      if (!totalPages) throw new Error('该文档暂时没有可预览的页面');
-      this.setData({ title: String(preview.title || '文档预览'), totalPages, hasMore: true, loading: false });
-      await this.loadNextPage(epoch);
+      if (!this.current(epoch)) return;
+      const preview = first?.metadata || await api.getDocumentPreview(id);
+      if (!this.current(epoch)) return;
+      const modern = preview?.content_id === id && typeof preview.read_only === 'boolean';
+      if (preview?.content_id && preview.content_id !== id) throw Object.assign(new Error('文档已失效'), {statusCode: 404});
+      // Old services do not return the workbench controls with a preview.
+      const content = modern ? preview : await api.getContent(id).catch((error: unknown) => {
+        // An authorized legacy preview can be read without authoring controls.
+        if (this.accessFailure(error)) throw error;
+        return { content_id: id, type: 'document', body_format: 'document_v1', read_only: true };
+      });
+      if (!this.current(epoch)) return;
+      if (!content || content.content_id !== id || !modern && (content.type !== 'document' || content.body_format !== 'document_v1')) {
+        throw Object.assign(new Error('文档已失效，请返回后重试'), { statusCode: 404 });
+      }
+      const totalPages = Number(preview?.total_pages || 0);
+      if (!Number.isSafeInteger(totalPages) || totalPages < 1) throw new Error('该文档暂时没有可预览的页面');
+      const controls = content.read_only ? {} : { ownerID: String(content.owner_id || ''), status: String(content.status || 'draft'),
+        revision: Number(content.revision || 0), version: Number(content.version || 0) };
+      const canResume = saved && saved.id === id && saved.owner === controls.ownerID &&
+        saved.revision === controls.revision && saved.version === controls.version;
+      const pages: PreviewPage[] = canResume ? saved.pages.slice(0, totalPages) : [];
+      this._scrollTop = canResume ? saved.scrollTop : 0;
+      const state = { ...controls, title: String(preview.title || '文档预览'), totalPages, loading: false };
+      if (pages.length) {
+        this.setData({ ...state, pages, hasMore: pages.length < totalPages }, () => {
+          if (this.current(epoch) && saved.scrollTop) wx.pageScrollTo?.({ scrollTop: saved.scrollTop, duration: 0 });
+        });
+      } else if (first?.localPath) {
+        this.setData({ ...state, hasMore: totalPages > 1, pages: [{ page: 1, local_path: first.localPath, error: '',
+          width: Number(preview.width || 0), height: Number(preview.height || 0) }] });
+      } else {
+        this.setData({ ...state, hasMore: true });
+        await this.loadNextPage(epoch);
+      }
     } catch (error) {
       if (this.current(epoch)) {
         if (this.accessFailure(error)) this.clearAfterAccessFailure(error, '文档已失效或无权查看');
@@ -130,7 +171,16 @@ Page({
     }
   },
   onReachBottom() { return this.loadNextPage(); },
-  pageImageLoaded() { return this.ensureScrollable(); },
+  pageImageLoaded(event?: WechatMiniprogram.ImageLoad) {
+    if (event && this.current(this._epoch)) {
+      const index = Number(event.currentTarget.dataset.page) - 1;
+      const page = this.data.pages[index];
+      if (page && !page.width && page.local_path === event.currentTarget.dataset.src) {
+        this.setData({ ['pages[' + index + '].width']: event.detail.width, ['pages[' + index + '].height']: event.detail.height });
+      }
+    }
+    return this.ensureScrollable();
+  },
   ensureScrollable() {
     if (this.data.loadingPage || !this.data.hasMore || !this._visible) return Promise.resolve();
     return new Promise<void>(resolve => {
@@ -151,7 +201,9 @@ Page({
   pageImageError(event: PreviewEvent) {
     const page = Number(event.currentTarget.dataset.page);
     const index = this.data.pages.findIndex(item => item.page === page);
-    if (index >= 0) this.setData({ ['pages[' + index + '].error']: '该页显示失败' });
+    if (this.current(this._epoch) && index >= 0 && this.data.pages[index].local_path === event.currentTarget.dataset.src) {
+      this.setData({ ['pages[' + index + '].error']: '该页显示失败' });
+    }
   },
   async retryPreviewPage(event: PreviewEvent) {
     const page = Number(event.currentTarget.dataset.page);
@@ -162,7 +214,7 @@ Page({
       const localPath = await api.downloadDocumentPreviewPage(this._contentID, page);
       if (!this.current(epoch)) return;
       const index = this.data.pages.findIndex(item => item.page === page);
-      if (index >= 0) this.setData({ ['pages[' + index + ']']: { page, local_path: localPath, error: '' }, loadingPage: false });
+      if (index >= 0) this.setData({ ['pages[' + index + ']']: { ...this.data.pages[index], local_path: localPath, error: '' }, loadingPage: false });
     } catch (error) {
       if (this.current(epoch)) {
         if (this.accessFailure(error)) this.clearAfterAccessFailure(error, '文档已失效或无权查看');
@@ -213,6 +265,7 @@ Page({
   async openOriginal() {
     if (this.data.originalAction || this.data.customerAction || this.data.accessDenied || !this._contentID) return;
     const epoch = this._epoch;
+    const attempt = this._originalAttempt = (this._originalAttempt || 0) + 1;
     this.setData({ originalAction: 'open', originalError: '' });
     try {
       const content = await api.getContent(this._contentID);
@@ -224,7 +277,7 @@ Page({
       this.setData({ originalAction: '' });
       const type = fileType(asset);
       wx.openDocument({ filePath: localPath, showMenu: false, ...(type ? { fileType: type } : {}), fail: () => {
-        if (!this._unloaded && this._token === String(wx.getStorageSync('token') || '')) this.setData({ originalError: '原文件无法打开，请稍后重试' });
+        if (this.current(epoch) && this._originalAttempt === attempt) this.setData({ originalError: '原文件无法打开，请稍后重试' });
       } });
     } catch (error) {
       if (this.current(epoch)) {
@@ -260,7 +313,7 @@ Page({
     }
   },
   onProfileAccessGranted() { return this.onShow(); },
-  onProfileAccessBlocked() { this._epoch = (this._epoch || 0) + 1; this.clearProtected(); this.setData({ loading: false, loginRequired: true }); },
+  onProfileAccessBlocked() { this._resume = null; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); this.setData({ loading: false, loginRequired: true }); },
 });
 
 export {};

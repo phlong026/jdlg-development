@@ -239,6 +239,10 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 		if err == nil && out.CuratorID > 0 {
 			out.CuratorName = collectionCuratorNames(c.Request.Context(), []int64{out.CuratorID}, profiles)[out.CuratorID]
 		}
+		if err == nil && c.Query("view") == "reader-v1" {
+			collectionReaderResponse(c, out)
+			return
+		}
 		trackingResponse(c, out, err)
 	})
 	collections.GET("/:id/versions/:version/items/:position", func(c *gin.Context) {
@@ -269,7 +273,31 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 		if err == nil {
 			out, err = presentContentAuthor(c.Request.Context(), out, profiles)
 		}
-		miniprogramArticleLayoutResponse(c, out, err)
+		collectionContentResponse(c, svc, out, err)
+	})
+	collections.POST("/:id/versions/:version/items/:position/media/:media/playback", func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		version, position, ok := projectCollectionPosition(c)
+		if !ok {
+			return
+		}
+		id := c.Param("id")
+		content, err := svc.ReadPublishedProjectCollectionItemContent(c.Request.Context(), id, version, position)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		actor, allowed := checkPublicContentIdentity(c, content, access...)
+		if !allowed {
+			return
+		}
+		if actor <= 0 {
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "合集视频需要账号验证"})
+			return
+		}
+		entry := collectionPlaybackEntry{id: id, version: version, position: position, contentID: content.ID, contentVersion: content.Version}
+		asset, err := svc.ReadBoundProjectCollectionItemMedia(c.Request.Context(), id, version, position, content.ID, content.Version, c.Param("media"))
+		issueCollectionPlayback(c, svc, sharedVideoCollection, actor, entry, asset, err)
 	})
 	serveItemMedia := func(c *gin.Context) {
 		version, position, ok := projectCollectionPosition(c)

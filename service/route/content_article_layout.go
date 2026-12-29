@@ -23,6 +23,9 @@ func miniprogramArticleLayoutResponse(c *gin.Context, out any, err error) {
 	switch result := out.(type) {
 	case tracking.Content:
 		out, err = tracking.ArticleForLegacyClient(result)
+	case collectionReaderContent:
+		result.Content, err = tracking.ArticleForLegacyClient(result.Content)
+		out = result
 	case publicProtectedReaderContent:
 		result.Content, err = tracking.ArticleForLegacyClient(result.Content)
 		out = result

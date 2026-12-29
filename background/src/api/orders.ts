@@ -168,8 +168,22 @@ export const createOrderSupportTicket = async (id: string) => {
 };
 
 export const refundVirtualPayOrder = async (id: string, reason?: string) => {
-    const res = await post<VirtualPayRefundResult>(API_ENDPOINTS.ORDERS.VIRTUAL_PAY_REFUND(id), { reason: reason || '' });
-    return res.data!;
+    try {
+        const res = await post<VirtualPayRefundResult>(API_ENDPOINTS.ORDERS.VIRTUAL_PAY_REFUND(id), { reason: reason || '' });
+        const receipt = res.data;
+        if (!receipt?.order_no?.trim() || !receipt.out_refund_no?.trim() || receipt.status !== 'refunding'
+            || !Number.isSafeInteger(receipt.refund_amount) || receipt.refund_amount <= 0
+            || !Number.isSafeInteger(receipt.old_stones) || !Number.isSafeInteger(receipt.new_stones)
+            || receipt.new_stones < 0 || receipt.old_stones - receipt.refund_amount !== receipt.new_stones) {
+            throw new Error('未收到有效退款回执，请刷新订单核对进度');
+        }
+        return receipt;
+    } catch (error: unknown) {
+        // A rejected precondition is the only failure known to precede the debit.
+        if (error instanceof Error && 'status' in error && error.status === 400) throw error;
+        const message = error instanceof Error ? error.message : '退款结果待核实，请刷新订单核对进度';
+        throw Object.assign(new Error(message), { refundOutcomeUnknown: true });
+    }
 };
 
 /** 资金视图（T3）：虚拟支付用户的微信侧/本地两侧余额与差额 */

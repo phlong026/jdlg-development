@@ -116,8 +116,8 @@ test('returning from a content page refreshes all browsed pages and preserves th
   assert.equal(page.data.next_cursor, 'fresh-third');
   assert.deepEqual(page.data.snapshot, { as_of: 'fresh-snapshot', metric_version: 'fresh-metrics' });
   assert.deepEqual(calls.slice(-2), [
-    { limit: 20, sort: 'page_views', type: 'video', content_q: '庭院', owner: 'owner-a' },
-    { limit: 20, sort: 'page_views', type: 'video', content_q: '庭院', owner: 'owner-a', cursor: 'fresh-second', as_of: 'fresh-snapshot', metric_version: 'fresh-metrics' },
+    { limit: 20, sort: 'page_views', cards: 1, type: 'video', content_q: '庭院', owner: 'owner-a' },
+    { limit: 20, sort: 'page_views', cards: 1, type: 'video', content_q: '庭院', owner: 'owner-a', cursor: 'fresh-second', as_of: 'fresh-snapshot', metric_version: 'fresh-metrics' },
   ]);
 });
 
@@ -302,7 +302,7 @@ for (const failRefresh of [false, true]) {
   assert.deepEqual(page.data.contentGroups, []);
   assert.deepEqual(page.data.context.owners, ['owner-b']);
   assert.equal(page.data.ownerFilter, '');
-  assert.deepEqual(calls.at(-1), { limit: 20, sort: 'page_views', content_q: '庭院' });
+  assert.deepEqual(calls.at(-1), { limit: 20, sort: 'page_views', cards: 1, content_q: '庭院' });
   if (failRefresh) rejectPage(new Error('目录暂时无法加载'));
   else finishPage({ items: [{ content_id: 'new-owner', owner_id: 'owner-b' }] });
   await tick();
@@ -316,3 +316,129 @@ for (const failRefresh of [false, true]) {
   }
   });
 }
+
+test('return to card 80 refreshes one bounded window and the next request uses a normal 20-card cursor', async () => {
+  let fresh = false;
+  const {page, calls} = runtime({listContents: async query => {
+    const start = Number(query.cursor || 0);
+    const count = (query.window_pages || 1) * query.limit;
+    return {
+      items: Array.from({length:count}, (_, i)=>({content_id:'id-'+(start+i), title: fresh ? '新标题' : '原始',type:'article'})),
+      as_of: fresh ? 'new-snapshot' : 'previous', metric_version:'v1', next_cursor: String(start+count),
+    };
+  }});
+  await page.load(true);
+  for(let i=0;i<3;i++)await page.loadMore();
+  fresh=true;
+  await page.load(true,undefined,true);
+  assert.equal(calls.length,5);
+  assert.equal(calls.at(-1).window_pages,4);
+  assert.equal(page.data.visibleItems[79].title,'新标题');
+  await page.loadMore();
+  assert.equal(calls.at(-1).cursor,'80');
+  assert.equal(calls.at(-1).as_of,'new-snapshot');
+  assert.equal(calls.at(-1).window_pages,undefined);
+  assert.equal(page.data.items.length,100);
+});
+
+test('工作台卡片只要首段摘要和封面，旧服务正文仍可回退显示',async()=>{
+  const {page,calls}=runtime({listContents: async()=>({items:[
+    {content_id:'modern',type:'article',body_format:'article_v2',preview_summary:'首段摘要',cover:{kind:'image',media_id:'cover'},media:[{kind:'image',media_id:'first'}]},
+    {content_id:'old',type:'article',body_format:'plain',body:'旧版正文'}
+  ]})});
+  await page.load(true);
+  assert.equal(calls[0].cards,1);
+  assert.equal(page.data.items[0].preview_summary,'首段摘要');
+  assert.equal(page.data.items[0].cover.fallback_id,'first');
+  assert.equal(page.data.items[1].preview_summary,'旧版正文');
+});
+
+test('an authorized context can include the first card window, including active filters and return depth', async () => {
+  const queries = [];
+  const items = Array.from({ length: 100 }, (_, i) => ({ content_id: 'card-' + i, type: 'video', title: String(i) }));
+  const { page, calls, patches } = runtime({
+    workbenchContext: async query => {
+      queries.push(plain(query || {}));
+      const size = (query?.window_pages || 1) * 20;
+      return { enabled: true, can_manage: true, owners: ['owner-a'], first_cards: {
+        items: items.slice(0, size), next_cursor: String(size), as_of: 'window-' + size, metric_version: 'v1',
+      }};
+    },
+    listContents: async query => {
+      assert.ok(query.cursor, 'the first page is already in the authenticated context');
+      const offset = Number(query.cursor);
+      return { items: items.slice(offset, offset + 20), next_cursor: String(offset + 20), as_of: query.as_of, metric_version: 'v1' };
+    },
+  });
+  page.setData({ ownerFilter: 'owner-a', category: 'video', sort: 'page_views', searchTerm: '院落' });
+  await page.load(true);
+  assert.equal(page.data.visibleItems.length, 20);
+  assert.equal(calls.length, 0);
+  for (let i = 0; i < 3; i++) await page.loadMore();
+  items[79].title = '刷新';
+  await page.load(true, undefined, true);
+  const query = { limit: 20, sort: 'page_views', cards: 1, type: 'video', content_q: '院落', owner: 'owner-a' };
+  assert.deepEqual(queries, [query, { ...query, window_pages: 4 }]);
+  assert.equal(page.data.visibleItems[79].title, '刷新');
+  assert.deepEqual(calls.map(call => call.cursor), ['20', '40', '60']);
+  assert.equal(page.data.snapshot.as_of, 'window-80');
+  assert.equal(page.data.next_cursor, '80');
+  assert.ok(patches.every(p => !p.context?.first_cards), 'nested result is not transferred twice');
+});
+
+test('the context never requests cards from import mode, and revoked ownership discards a previously requested window', async () => {
+  let request;
+  const { page, calls } = runtime({
+    workbenchContext: async query => {
+      request = query;
+      return { enabled: true, can_manage: true, owners: ['owner-b'], first_cards: {items: [{content_id: 'old'}]} };
+    },
+    listContents: async () => ({ items: [{ content_id: 'new' }] }),
+  });
+  page.setData({ ownerFilter: 'owner-a', context: { owners: ['owner-a'] } });
+  await page.load(true, undefined, true);
+  assert.equal(request.owner, 'owner-a');
+  assert.equal(calls[0].owner, undefined);
+  assert.deepEqual(page.data.visibleItems.map(item => item.content_id), ['new']);
+  page.setData({ view: 'import' });
+  await page.load(true);
+  assert.equal(request, undefined);
+});
+
+test('a failed first window keeps only still-authorized cards and never retries the same list silently', async () => {
+  let owners = ['owner-a'], failure;
+  const { page, calls } = runtime({
+    workbenchContext: async () => ({
+      enabled: true, can_manage: true, owners,
+      ...(failure ? { first_cards_error: failure } : { first_cards: { items: [{ content_id: 'kept', title: '旧标题' }] } }),
+    }),
+    listContents: async () => ({ items: [] }),
+  });
+  await page.load(true);
+  failure = { code: 503, msg: '暂不可用' };
+  await page.load(true, undefined, true);
+  assert.equal(page.data.error, '暂不可用');
+  assert.equal(page.data.items[0].content_id, 'kept');
+  assert.equal(page._refreshFailed, true);
+  owners = ['owner-b'];
+  await page.load(true, undefined, true);
+  assert.equal(page.data.items.length, 0);
+  assert.equal(calls.length, 0);
+  failure = { code: 403, msg: '不可访问' };
+  await page.load(true, undefined, true);
+  assert.equal(page.data.denied, true);
+});
+
+test('video cover authorization failures revoke the same private cards as image failures', async () => {
+  let rejectVideo;
+  const { page } = runtime({
+    listContents: async () => ({ items: [{ content_id: 'video', type: 'video', owner_id: 'owner-a' }] }),
+    downloadWorkbenchContentPreviewCover: () => new Promise((_resolve, reject) => { rejectVideo = reject; }),
+  });
+  await page.load(true);
+  rejectVideo(Object.assign(new Error('无权访问'), { statusCode: 403 }));
+  await tick();
+  assert.equal(page.data.denied, true);
+  assert.equal(page.data.items.length, 0);
+  assert.equal(page.data.visibleItems.length, 0);
+});

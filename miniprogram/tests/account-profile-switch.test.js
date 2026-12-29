@@ -243,3 +243,15 @@ test('我的：同账号乱序、切换账号以及卸载后的迟到应答不�
   await Promise.resolve();
   assert.equal(page.data.stonesDisplay, before);
 });
+
+test('我的：切换账号后旧任务数不覆盖当前统计', async () => {
+  const { page, requests, storage } = loadPage('my');
+  page.data.token = storage.token;
+  const stale = page.loadTaskHistory();
+  page.data.token = storage.token = 'wx-b';
+  const fresh = page.loadTaskHistory();
+  requests[1].success({ statusCode: 200, data: { code: 0, data: { total: 2 } } });
+  requests[0].success({ statusCode: 200, data: { code: 0, data: { total: 15 } } });
+  await Promise.all([stale, fresh]);
+  assert.equal(page.data.taskCount, 2);
+});

@@ -18,11 +18,11 @@
       <view class="alance-title-left">
         <view class="balance-value-row">
           <t-icon name="gift" size="52rpx" color="#b79066" />
-          <text class="balance-value">{{stones}}</text>
+          <text class="balance-value">{{balanceReady ? stones : '—'}}</text>
         </view>
         <view class="balance-rmb-row">
           <text class="rmb-label">折合人民币</text>
-          <text class="rmb-value">￥{{rmbAmount}}</text>
+          <text class="rmb-value">{{balanceReady ? '￥' + rmbAmount : '—'}}</text>
         </view>
       </view>
       <view class="balance-title-row">
@@ -34,14 +34,16 @@
       </view>
     </view>
     </view>
+    <view wx:if="{{balanceError}}" bindtap="loadStones">余额加载失败，点击重试</view>
+    <view wx:if="{{summaryError}}" bindtap="loadSummary">统计加载失败，点击重试</view>
     <view class="balance-footer">
       <view class="footer-item">
         <text class="footer-label">近30天获得</text>
-        <text class="footer-value plus">+{{recentGain}}</text>
+        <text class="footer-value plus">{{summaryReady && recentGain !== null ? '+' + recentGain : '—'}}</text>
       </view>
       <view class="footer-item">
         <text class="footer-label">近30天消耗</text>
-        <text class="footer-value minus">-{{recentConsume}}</text>
+        <text class="footer-value minus">{{summaryReady && recentConsume !== null ? '-' + recentConsume : '—'}}</text>
       </view>
     </view>
   </view>
@@ -57,7 +59,8 @@
     </view>
 
     <view class="list-card">
-      <view class="empty" wx:if="{{records.length === 0}}">
+      <view class="empty" wx:if="{{recordsError}}" bindtap="loadRecentRecords">明细加载失败，点击重试</view>
+      <view class="empty" wx:elif="{{recordsReady && records.length === 0}}">
         <t-icon name="invisible" size="60rpx" color="#8c7553" />
         <text class="empty-text">暂无灵石记录</text>
       </view>

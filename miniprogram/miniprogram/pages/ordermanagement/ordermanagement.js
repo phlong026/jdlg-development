@@ -15,17 +15,22 @@ const ORDER_SCENE_TITLE_MAP = {
     ai_cost_doc: 'AI生成-造价文档',
 };
 Page({
+    _closed: false, _returned: false, _summaryRead: 0, _listRead: 0, _listPending: false,
+    _pendingFilter: 'all', _retryFilter: 'all', _retryReset: true,
     data: {
         token: '',
         deviceId: '',
         loading: true,
         loadingMore: false,
         payLoading: false,
+        summaryReady: false,
+        summaryError: '',
+        listError: '',
         // 统计
-        totalOrders: 0,
-        totalAmount: '0',
-        monthOrders: 0,
-        monthAmount: '0',
+        totalOrders: null,
+        totalAmount: null,
+        monthOrders: null,
+        monthAmount: null,
         // 筛选
         currentType: 'all',
         // 分页
@@ -44,24 +49,57 @@ Page({
         },
     },
     async onLoad() {
+        this._returned = false;
+        this._closed = false;
         await this.initDeviceId();
-        this.initToken();
-        await this.loadSummary();
-        await this.loadOrders(true);
-    },
-    onShow() {
-        if (!this.data.token || this.data.token === wx.getStorageSync('token'))
+        if (this._closed || this._returned)
             return;
         this.initToken();
-        this.setData({
-            orders: [], page: 1, hasMore: true, payLoading: false, loading: false, loadingMore: false,
-            totalOrders: 0, monthOrders: 0, totalAmount: '0', monthAmount: '0',
-            showReviewModal: false, reviewForm: { orderId: 0, orderTitle: '', rating: 5, content: '' },
-        });
-        if (this.data.token) {
-            void this.loadSummary();
+        await Promise.all([this.loadSummary(), this.loadOrders(true)]);
+    },
+    onShow() {
+        if (this._closed)
+            return;
+        const token = String(wx.getStorageSync('token') || '');
+        if (!this._returned && (!this.data.token || this.data.token === token))
+            return;
+        this._returned = false;
+        if (token !== this.data.token) {
+            this._listRead++;
+            this._summaryRead++;
+            this._retryReset = true;
+            this._retryFilter = this.data.currentType;
+            this._listPending = false;
+            this.setData({ token, orders: [], payLoading: false, totalOrders: null, totalAmount: null, monthOrders: null, monthAmount: null, showReviewModal: false, reviewSubmitting: false, reviewForm: { orderId: 0, orderTitle: '', rating: 5, content: '' }, summaryReady: false, summaryError: '', listError: '', loading: false, loadingMore: false, page: 1, hasMore: true });
+        }
+        if (!token)
+            return;
+        void this.loadSummary();
+        if (this._listPending) {
+            this.restartPendingOrders();
+        }
+        else if (this.data.page === 1 || this.data.loading) {
             void this.loadOrders(true);
         }
+    },
+    onHide() { this._returned = true; },
+    onUnload() { this._closed = true; },
+    sameAccount(token) {
+        return !!token && !this._closed && token === this.data.token &&
+            (!wx.getStorageSync || token === wx.getStorageSync('token'));
+    },
+    currentRead(token) {
+        return !this._returned && this.sameAccount(token);
+    },
+    restartPendingOrders() {
+        // 写入确认后，旧查询不能再覆盖本地结果。只续读被打断的筛选或下一页。
+        if (!this._listPending || this._returned)
+            return;
+        const reset = !this.data.loadingMore;
+        this._listPending = false;
+        if (!reset)
+            this.setData({ loadingMore: false });
+        void this.loadOrders(reset, this._pendingFilter);
     },
     async initDeviceId() {
         let deviceId = (0, deviceFingerprint_1.getCachedDeviceFingerprint)();
@@ -103,6 +141,11 @@ Page({
         const token = this.data.token;
         if (!token)
             return;
+        if (!this.currentRead(token))
+            return;
+        const request = this._summaryRead = (this._summaryRead || 0) + 1;
+        const active = () => request === this._summaryRead && this.currentRead(token);
+        this.setData({ summaryError: '' });
         try {
             const apiPath = '/api/v1/miniprogram/user/orders/summary';
             const headers = this.getAuthHeaders(apiPath, {});
@@ -130,50 +173,52 @@ Page({
                     fail: reject,
                 });
             });
-            if (token !== this.data.token)
+            if (!active())
                 return;
-            this.setData({
-                totalOrders: data.total_orders || 0,
-                totalAmount: (0, order_amount_1.formatOrderStones)(data.total_stones ?? data.total_amount),
-                monthOrders: data.month_orders || 0,
-                monthAmount: (0, order_amount_1.formatOrderStones)(data.month_stones ?? data.month_amount),
-            });
+            // 旧版只返回金额时也展示已知项，缺失值与真实零分开。
+            const amount = (value) => Number.isFinite(value) ? (0, order_amount_1.formatOrderStones)(value) : null;
+            const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+            const totalOrders = count(data.total_orders);
+            const monthOrders = count(data.month_orders);
+            const totalAmount = amount(data.total_stones ?? data.total_amount);
+            const monthAmount = amount(data.month_stones ?? data.month_amount);
+            if ([totalOrders, monthOrders, totalAmount, monthAmount].every(value => value === null))
+                throw new Error('订单统计数据缺失');
+            this.setData({ summaryReady: true, summaryError: '', totalOrders, monthOrders, totalAmount, monthAmount });
         }
         catch (err) {
+            if (!active())
+                return;
+            this.setData({ summaryReady: false, summaryError: '统计加载失败，点击重试' });
             console.error('获取订单统计失败:', err);
         }
     },
     // 加载订单列表
-    async loadOrders(reset = false) {
+    async loadOrders(reset = false, requestedFilter) {
+        const filter = requestedFilter || this.data.currentType;
         const token = this.data.token;
         if (!token) {
             this.setData({ loading: false });
             return;
         }
-        if (reset) {
-            this.setData({
-                page: 1,
-                hasMore: true,
-                orders: [],
-            });
-        }
-        else {
-            if (!this.data.hasMore || this.data.loadingMore)
-                return;
-        }
+        if (!this.currentRead(token))
+            return;
+        if (!reset && (!this.data.hasMore || this.data.loading || this.data.loadingMore || this._listPending))
+            return;
+        const request = this._listRead = (this._listRead || 0) + 1;
+        const active = () => request === this._listRead && this.currentRead(token);
         const page = reset ? 1 : this.data.page + 1;
-        this.setData({
-            loading: reset,
-            loadingMore: !reset,
-        });
+        this._listPending = true;
+        this._pendingFilter = filter;
+        this.setData({ loading: reset && !this.data.orders.length, loadingMore: !reset, listError: '' });
         try {
             const apiPath = '/api/v1/miniprogram/user/orders';
             const body = {
                 page,
                 page_size: this.data.pageSize,
             };
-            if (this.data.currentType !== 'all') {
-                body.type = this.data.currentType;
+            if (filter !== 'all') {
+                body.type = filter;
             }
             const headers = this.getAuthHeaders(apiPath, body);
             if (!headers)
@@ -185,6 +230,10 @@ Page({
                     header: headers,
                     data: body,
                     success: (res) => {
+                        if ([401, 403, 428].includes(res.statusCode) || [401, 403, 428].includes(Number(res.data?.code))) {
+                            reject(Object.assign(new Error('暂无访问权限'), { accessDenied: true }));
+                            return;
+                        }
                         if (res.statusCode === 200 && res.data) {
                             const d = res.data;
                             if (d.code === 0) {
@@ -201,12 +250,18 @@ Page({
                     fail: reject,
                 });
             });
-            if (token !== this.data.token)
+            if (!active())
                 return;
-            const list = (resp.list || []);
+            // 服务端的空 Go 切片会序列化为 null。缺失的列表或计数不能按空数据处理。
+            const offset = (page - 1) * this.data.pageSize;
+            const list = resp.list === null && offset >= resp.total ? [] : resp.list;
+            if (!Array.isArray(list) || !Number.isSafeInteger(resp.total) || resp.total < 0 ||
+                (!list.length && offset < resp.total))
+                throw new Error('列表数据不完整');
             const mapped = list.map((item, index) => {
                 const cert = item.type === 'certification' || item.order_category === 'certification';
-                const amount = Number(item.amount_stones ?? item.amount) || 0;
+                const value = item.amount_stones ?? item.amount;
+                const amount = Number.isFinite(value) ? value : null;
                 return {
                     id: Number(item.id) > 0 ? Number(item.id) : 0,
                     orderNo: item.order_no || item.orderNo || `ORDER${Date.now()}${index}`,
@@ -217,7 +272,7 @@ Page({
                     title: this.formatOrderTitle(item.title || item.name || '订单', item.order_category || ''),
                     description: this.formatOrderDescription(item.description || item.desc || ''),
                     amount,
-                    amountText: (0, order_amount_1.formatOrderStones)(amount),
+                    amountText: amount === null ? '—' : (0, order_amount_1.formatOrderStones)(amount),
                     amountFen: Number(item.amount_fen || 0),
                     certificationFee: cert ? (0, virtualpay_1.certificationAmount)(Number(item.amount_fen || 0)) : '',
                     status: item.status || 'success',
@@ -234,29 +289,37 @@ Page({
                 };
             });
             const newOrders = reset ? mapped : this.data.orders.concat(mapped);
-            const hasMore = newOrders.length < (resp.total || 0);
+            const hasMore = newOrders.length < resp.total;
             this.setData({
                 orders: newOrders,
+                currentType: filter,
                 page,
                 hasMore,
             });
         }
         catch (err) {
-            if (token !== this.data.token)
+            if (!active())
                 return;
+            this._retryFilter = filter;
+            const denied = !!err?.accessDenied;
+            this._retryReset = denied || reset;
+            if (denied) {
+                this.setData({ orders: [], showReviewModal: false, page: 1, hasMore: false, listError: '暂无访问权限，点击重试' });
+            }
+            else {
+                this.setData({ listError: '列表加载失败，点击重试' });
+            }
             console.error('获取订单列表失败:', err);
-            wx.showToast({
-                title: '加载失败',
-                icon: 'none',
-            });
         }
         finally {
-            if (token === this.data.token) {
+            if (active()) {
+                this._listPending = false;
                 this.setData({ loading: false, loadingMore: false });
                 wx.stopPullDownRefresh();
             }
         }
     },
+    retryList() { return this.loadOrders(this._retryReset, this._retryFilter); },
     getTypeText(type) {
         const map = {
             recharge: '充值',
@@ -338,10 +401,9 @@ Page({
     },
     onFilterTap(e) {
         const type = e.currentTarget.dataset.type || 'all';
-        if (type === this.data.currentType)
+        if (type === (this._listPending ? this._pendingFilter : this.data.currentType))
             return;
-        this.setData({ currentType: type });
-        this.loadOrders(true);
+        this.loadOrders(true, type);
     },
     onPullDownRefresh() {
         this.loadSummary();
@@ -398,6 +460,9 @@ Page({
     onReviewModalContentTap() {
     },
     async submitReview() {
+        const token = this.data.token;
+        if (!this.currentRead(token) || this.data.reviewSubmitting)
+            return;
         const orderId = Number(this.data.reviewForm.orderId) || 0;
         const rating = Number(this.data.reviewForm.rating) || 5;
         const content = String(this.data.reviewForm.content || '').trim();
@@ -450,6 +515,8 @@ Page({
                     fail: () => reject(new Error('评价结果未确认，请先刷新核对')),
                 });
             });
+            if (!this.sameAccount(token))
+                return;
             this.setData({
                 orders: this.data.orders.map((item) => {
                     if (item.id !== orderId) {
@@ -470,19 +537,25 @@ Page({
                     content: '',
                 },
             });
+            this.restartPendingOrders();
+            if (this._returned)
+                return;
             wx.showToast({
                 title: '评价成功',
                 icon: 'success',
             });
         }
         catch (err) {
+            if (!this.currentRead(token))
+                return;
             wx.showToast({
                 title: err?.message || '评价失败',
                 icon: 'none',
             });
         }
         finally {
-            this.setData({ reviewSubmitting: false });
+            if (this.sameAccount(token))
+                this.setData({ reviewSubmitting: false });
         }
     },
     onViewOrder(e) {
@@ -513,6 +586,9 @@ Page({
         });
     },
     async deleteOrderRecord(id) {
+        const token = this.data.token;
+        if (!this.currentRead(token))
+            return;
         const apiPath = `/api/v1/miniprogram/user/orders/${id}`;
         const headers = this.getAuthHeaders(apiPath, {});
         if (!headers) {
@@ -540,10 +616,19 @@ Page({
                     fail: reject,
                 });
             });
-            this.setData({
-                orders: this.data.orders.filter((item) => item.id !== id),
-            });
+            if (!this.sameAccount(token))
+                return;
+            const filter = this._listPending ? this._pendingFilter : this.data.currentType;
+            // 删除会改变分页偏移。需要续读时从当前目标筛选的第一页重新核对。
+            const refresh = this._listPending || this.data.hasMore;
+            this.setData({ orders: this.data.orders.filter(item => item.id !== id), hasMore: false, loadingMore: false, page: 1 });
+            if (this._returned)
+                return;
+            if (refresh)
+                void this.loadOrders(true, filter);
             await this.loadSummary();
+            if (!this.currentRead(token))
+                return;
             wx.showToast({
                 title: '已删除',
                 icon: 'success',
@@ -580,6 +665,7 @@ Page({
             });
             return;
         }
+        const token = this.data.token;
         wx.vibrateShort({ type: 'light' });
         wx.showModal({
             title: '删除订单记录',
@@ -587,13 +673,14 @@ Page({
             confirmText: '删除',
             confirmColor: '#e34c4c',
             success: async (res) => {
-                if (!res.confirm) {
+                if (!res.confirm || !this.currentRead(token))
                     return;
-                }
                 try {
                     await this.deleteOrderRecord(id);
                 }
                 catch (error) {
+                    if (!this.currentRead(token))
+                        return;
                     wx.showToast({
                         title: error?.message || '删除订单失败',
                         icon: 'none',
@@ -647,11 +734,12 @@ Page({
             });
             return;
         }
+        const token = this.data.token;
         wx.showModal({
             title: '确认取消',
             content: '确定要取消这个充值订单吗？取消后需要重新发起支付。',
             success: async (res) => {
-                if (res.confirm) {
+                if (res.confirm && this.currentRead(token)) {
                     try {
                         const apiPath = `/api/v1/miniprogram/user/orders/${id}/cancel`;
                         const headers = this.getAuthHeaders(apiPath, {});
@@ -679,6 +767,8 @@ Page({
                                 fail: reject,
                             });
                         });
+                        if (!this.sameAccount(token))
+                            return;
                         this.setData({
                             orders: this.data.orders.map((item) => {
                                 if (item.id !== id) {
@@ -689,17 +779,23 @@ Page({
                                     status: 'cancelled',
                                     statusText: this.getStatusText('cancelled'),
                                     canCancel: false,
+                                    canContinuePay: false,
                                     canDelete: true,
                                     canReview: false,
                                 };
                             }),
                         });
+                        this.restartPendingOrders();
+                        if (this._returned)
+                            return;
                         wx.showToast({
                             title: '订单已取消',
                             icon: 'success',
                         });
                     }
                     catch (error) {
+                        if (!this.currentRead(token))
+                            return;
                         wx.showToast({
                             title: error?.message || '取消订单失败',
                             icon: 'none',

@@ -766,3 +766,41 @@ func TestMyVisitorEntriesShowsRevokedReadingStatusWithoutCover(t *testing.T) {
 		}
 	}
 }
+
+func TestSameMyVisitFoldWindowRequiresExactDisplayInputs(t *testing.T) {
+	at := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	a := Filter{Start: at.Add(-24 * time.Hour), End: at, AsOf: at, Owner: "one", Route: "reader", Content: "content", ContentVersion: 2}
+	if !sameMyVisitFoldWindow(a, a) {
+		t.Fatal("identical fold windows should be reusable")
+	}
+	for name, mutate := range map[string]func(*Filter){
+		"start":   func(f *Filter) { f.Start = f.Start.Add(-time.Second) },
+		"end":     func(f *Filter) { f.End = f.End.Add(time.Second) },
+		"as_of":   func(f *Filter) { f.AsOf = f.AsOf.Add(time.Second) },
+		"owner":   func(f *Filter) { f.Owner = "two" },
+		"route":   func(f *Filter) { f.Route = "other" },
+		"content": func(f *Filter) { f.Content = "other" },
+		"version": func(f *Filter) { f.ContentVersion++ },
+		"channel": func(f *Filter) { f.Channel = "timeline" },
+	} {
+		copy := a
+		mutate(&copy)
+		if sameMyVisitFoldWindow(a, copy) {
+			t.Fatalf("%s changed fold input but was still reusable", name)
+		}
+	}
+}
+
+func TestClonedIntentAggregateIsolatedFromProjectCustomers(t *testing.T) {
+	display := myVisitorAggregates{visitors: map[string]*myVisitorAccumulator{
+		"u:11": {first: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)},
+	}}
+	rules := cloneMyVisitorAggregates(display)
+	includeProjectCustomers(display.visitors, map[string][]MyProjectCustomerActivity{
+		"u:11": {{Kind: projectNoteViewKind, At: time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)}},
+		"u:22": {{Kind: projectNoteViewKind, At: time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)}},
+	})
+	if rules.visitors["u:11"].projectViews != 0 || rules.visitors["u:22"] != nil {
+		t.Fatalf("project customers leaked into intent aggregate: %+v", rules.visitors)
+	}
+}

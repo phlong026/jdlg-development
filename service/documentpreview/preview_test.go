@@ -128,3 +128,53 @@ func TestReopeningMetadataDoesNotDownloadWholeFirstImage(t *testing.T) {
 		t.Fatal(s.renders)
 	}
 }
+
+func TestFirstPageReusesBytesWithoutSharingBuffersOrBypassingCancellation(t *testing.T) {
+	s := &testStore{objects: map[string]memoryObject{}}
+	l := NewLoader(s, "tenant", nil)
+	get := func() []byte {
+		data, n, err := l.Page(context.Background(), asset, 1)
+		if err != nil || n != 2 || data[0] != 0xff {
+			t.Fatalf("read: %x/%d/%v", data, n, err)
+		}
+		return data
+	}
+	first := get()
+	reads := s.reads
+	first[0] = 0
+	second := get()
+	second[0] = 0
+	get()
+	if s.reads != reads {
+		t.Fatalf("extra reads: %d", s.reads-reads)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := l.Page(ctx, asset, 1); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestFirstPageSkipsOversizeAndIsolatesAssetAndTenant(t *testing.T) {
+	s := &testStore{objects: map[string]memoryObject{}}
+	l := NewLoader(s, "tenant", nil)
+	key := "tenant/" + pageID(asset.ID, 1)
+	s.objects[key] = memoryObject{make([]byte, (512<<10)+1), "image/jpeg; pages=2"}
+	if _, _, err := l.Page(context.Background(), asset, 1); err != nil {
+		t.Fatal(err)
+	}
+	s.objects[key] = memoryObject{[]byte("current"), "image/jpeg; pages=3"}
+	other := asset
+	other.ID += "-other"
+	for _, item := range []struct {
+		reader tracking.DocumentPreviewReader
+		source tracking.Asset
+		pages  int
+	}{
+		{l, asset, 3}, {l, other, 2}, {NewLoader(s, "other", nil), asset, 2},
+	} {
+		if _, n, err := item.reader.Page(context.Background(), item.source, 1); err != nil || n != item.pages {
+			t.Fatal(n, err)
+		}
+	}
+}

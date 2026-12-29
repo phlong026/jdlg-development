@@ -47,6 +47,33 @@ func coveringFilter(a, b Filter) Filter {
 	return a
 }
 
+// The default customer window and intent window often coincide. In that case
+// the same authorized event scan can serve both reductions. Keep this check
+// limited to fields consumed by foldMyVisitorAggregates so intent semantics
+// stay separate whenever a channel or material filter changes the window.
+func sameMyVisitFoldWindow(a, b Filter) bool {
+	return a.Start.Equal(b.Start) && a.End.Equal(b.End) && a.AsOf.Equal(b.AsOf) &&
+		a.Owner == b.Owner && a.Route == b.Route && a.Content == b.Content &&
+		a.ContentVersion == b.ContentVersion && a.Channel == b.Channel
+}
+
+// Project-only customers are appended to the display aggregate later in
+// MyVisitors. Keep the rule aggregate's accumulator pointers independent so
+// those display enrichments never enter intent evidence.
+func cloneMyVisitorAggregates(in myVisitorAggregates) myVisitorAggregates {
+	out := in
+	out.visitors = make(map[string]*myVisitorAccumulator, len(in.visitors))
+	for key, value := range in.visitors {
+		if value == nil {
+			out.visitors[key] = nil
+			continue
+		}
+		copy := *value
+		out.visitors[key] = &copy
+	}
+	return out
+}
+
 // The project channel belongs only to personal customer queries. Public
 // tracking reports retain their existing source vocabulary.
 func (s *Service) normalizeMyVisitFilter(f Filter) (Filter, error) {
@@ -94,6 +121,7 @@ func (s *Service) readMyVisits(ctx context.Context, scope Scope, actor int64, f 
 	reads.ruleFilter = ruleFilter
 	scan := f
 	wantIntent := s.Config.IntentEnabled && !reads.mixed
+	sameIntentWindow := wantIntent && f.Channel == "" && sameMyVisitFoldWindow(f, ruleFilter)
 	if wantIntent {
 		scan = coveringFilter(f, ruleFilter)
 	}
@@ -107,7 +135,7 @@ func (s *Service) readMyVisits(ctx context.Context, scope Scope, actor int64, f 
 			if f.Intent != "" && f.Intent != "all" {
 				return reads, fail(422, "意向依据不全，请取消意向筛选后核对阅读记录")
 			}
-		} else {
+		} else if !sameIntentWindow {
 			reads.rules = foldMyVisitorAggregates(events, shares, ruleFilter)
 		}
 	}
@@ -124,6 +152,9 @@ func (s *Service) readMyVisits(ctx context.Context, scope Scope, actor int64, f 
 	}
 	reads.events, reads.shares = events, shares
 	reads.display = foldMyVisitorAggregates(events, shares, f)
+	if sameIntentWindow && !reads.intentTruncated {
+		reads.rules = cloneMyVisitorAggregates(reads.display)
+	}
 	return reads, nil
 }
 

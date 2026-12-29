@@ -495,15 +495,13 @@ Page({
   onGalleryPreviewChange(event) {
     const preview = this.data.galleryImagePreview;
     const index = event.detail.current;
-    if (!preview || !preview.images[index] || preview.index === index) return;
-    this.setData({ galleryImagePreview: { ...preview, index } });
+    if (!preview || event.detail.source === '' || !Number.isInteger(index) || !preview.images[index] || preview.index === index) return;
+    this.setData({ 'galleryImagePreview.index': index });
     if (preview.images[index].status === 'idle') return this.loadGalleryPreviewImage(index);
   },
   updateGalleryPreviewImage(index, path, status) {
     const preview = this.data.galleryImagePreview;
-    const images = preview.images.slice();
-    images[index] = { ...images[index], path, status, recovered: status === 'ready' };
-    this.setData({ galleryImagePreview: { ...preview, images } });
+    this.setData({ ['galleryImagePreview.images[' + index + ']']: { ...preview.images[index], path, status, recovered: status === 'ready' } });
   },
   async loadGalleryPreviewImage(index) {
     const session = this._galleryImageSession;
@@ -2445,10 +2443,8 @@ Page({
     this.setData({ ...updates, presentationView, presentationMediaErrors: { ...updates.presentationMediaErrors, ...presentationErrors(presentationView, media) } });
   },
   onContentGalleryChange(event) {
-    if (!this.data.presentationView) return;
-    const galleryIndex = Number(event.detail.current) || 0;
-    if (galleryIndex === this.data.presentationView.galleryIndex) return;
-    this.rebuildPreviewPresentation(presentationSourceMedia(this.data.presentationView), galleryIndex);
+    const patch = contentPresentation().galleryChangePatch(this.data.presentationView, event.detail);
+    if (patch) this.setData(patch);
   },
   onContentVideoMetadata(event) {
     const detail = event && event.detail || {};
@@ -2467,7 +2463,7 @@ Page({
       this.setData({ media, ...blockViews(this.data.blocks, media), ...layout });
       return;
     }
-    if (!this.data.preview || !this.data.presentationView) return;
+    if (!this.data.preview || !this.data.presentationView || this.data.presentationView.kind === 'gallery') return;
     const sourceMedia = presentationSourceMedia(this.data.presentationView);
     const currentAsset = sourceMedia.find(asset => asset.media_id === mediaID);
     if (!currentAsset || Number(currentAsset.width) === width && Number(currentAsset.height) === height) return;

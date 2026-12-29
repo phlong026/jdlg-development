@@ -2,8 +2,10 @@ package route
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -53,12 +55,20 @@ func designerPublicDisplayName(username, nickname string) string {
 }
 
 func buildPublicDesignerWhere(filters publicDesignerFilters) (string, []interface{}) {
+	return designerWhere(filters, false)
+}
+
+func designerWhere(filters publicDesignerFilters, joinedPublications bool) (string, []interface{}) {
+	published := `EXISTS (SELECT 1 FROM templates tp WHERE tp.creator_user_id = u.id AND tp.status = 'published')`
+	if joinedPublications {
+		published = "pub.creator_user_id IS NOT NULL"
+	}
 	// 身份选项和认证申请不代表已准备好公开名片。无作品者须有真实头像及设计师资料。
 	conditions := []string{
 		"u.user_type = 'miniprogram'",
 		"COALESCE(up.designer_visible, 1) = 1",
 		"(" + usableDesignerNameSQL("up.nickname") + " OR " + usableDesignerNameSQL("u.username") + ")",
-		`(EXISTS (SELECT 1 FROM templates tp WHERE tp.creator_user_id = u.id AND tp.status = 'published')
+		"(" + published + `
 			OR ((LOWER(TRIM(COALESCE(up.avatar, ''))) LIKE 'https://%' OR LOWER(TRIM(COALESCE(up.avatar, ''))) LIKE 'http://%')
 				AND INSTR(LOWER(up.avatar), '/assets/images/default-avatar') = 0
 				AND INSTR(LOWER(up.avatar), '/assets/images/home.jpg') = 0
@@ -90,6 +100,8 @@ func buildPublicDesignerWhere(filters publicDesignerFilters) (string, []interfac
 	return strings.Join(conditions, " AND "), args
 }
 
+const designerApprovedSQL = "EXISTS (SELECT 1 FROM certification_applications ca WHERE ca.user_id = u.id AND ca.status = 'approved' AND ca.aliyun_passed = 1 AND ca.refund_review = 0)"
+
 func publicDesignerOrderBy(value string) string {
 	switch value {
 	case "popular":
@@ -98,7 +110,7 @@ func publicDesignerOrderBy(value string) string {
 		return "(SELECT MAX(ts.created_at) FROM templates ts WHERE ts.creator_user_id = u.id AND ts.status = 'published') DESC, u.id DESC"
 	default:
 		return `EXISTS (SELECT 1 FROM templates ts WHERE ts.creator_user_id = u.id AND ts.status = 'published') DESC,
-			EXISTS (SELECT 1 FROM certification_applications ca WHERE ca.user_id = u.id AND ca.status = 'approved' AND ca.aliyun_passed = 1 AND ca.refund_review = 0) DESC,
+			` + designerApprovedSQL + ` DESC,
 			COALESCE((SELECT SUM(ts.like_count) FROM templates ts WHERE ts.creator_user_id = u.id AND ts.status = 'published'), 0) DESC,
 			(SELECT MAX(ts.created_at) FROM templates ts WHERE ts.creator_user_id = u.id AND ts.status = 'published') DESC, u.id DESC`
 	}
@@ -110,23 +122,90 @@ func listPublicDesignerUserIDsWithFilters(userDBModel *model.UserModel, filters 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	return queryDesignerIDs(ctx, userDBModel.DB, filters, limit, offset)
+}
+
+type directoryReader interface {
+	model.SQLRowQueryer
+	model.SQLProfileQueryer
+}
+
+// The handler owns a read-only snapshot and can count matches as part of
+// its ordered ID read. An empty page still needs a separate exact count.
+// Standalone ID readers retain the original count-first contract.
+type designerIDSelection struct {
+	query, count string
+	args         []any
+	window       bool
+}
+
+func selectDesignerIDs(filters publicDesignerFilters, snapshot bool) designerIDSelection {
+	const users = " FROM users u LEFT JOIN user_profiles up ON up.user_id = u.id"
 	where, args := buildPublicDesignerWhere(filters)
-	from := " FROM users u LEFT JOIN user_profiles up ON up.user_id = u.id WHERE " + where
-	var total int64
-	if err := userDBModel.DB.QueryRowContext(ctx, "SELECT COUNT(*)"+from, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count public designers: %w", err)
+	from := users + " WHERE " + where
+	pageFrom, order := from, publicDesignerOrderBy(filters.Sort)
+	allLatest := filters.Sort == "latest" && len(args) == 0
+	if allLatest {
+		predicate, _ := designerWhere(filters, true)
+		pageFrom = users + ` LEFT JOIN (
+    SELECT creator_user_id, MAX(created_at) AS recent
+    FROM templates WHERE status='published'
+    GROUP BY creator_user_id
+) pub ON pub.creator_user_id=u.id WHERE ` + predicate
+		order = "pub.recent DESC, u.id DESC"
+	} else if snapshot && len(args) == 0 && filters.Sort != "popular" {
+		// Use the same published set for admission, the existence flag,
+		// total likes and last activity. A zero-like publication still
+		// outranks a complete profile with no published work.
+		predicate, _ := designerWhere(filters, true)
+		pageFrom = users + ` LEFT JOIN (
+    SELECT /*+ INDEX(templates idx_creator_user_id) */ creator_user_id, SUM(like_count) AS likes, MAX(created_at) AS recent
+    FROM templates WHERE status='published' AND creator_user_id IS NOT NULL
+    GROUP BY creator_user_id
+) pub ON pub.creator_user_id=u.id WHERE ` + predicate
+		order = "pub.creator_user_id IS NOT NULL DESC, " + designerApprovedSQL +
+			" DESC, COALESCE(pub.likes, 0) DESC, pub.recent DESC, u.id DESC"
 	}
-	query := "SELECT u.id" + from + " ORDER BY " + publicDesignerOrderBy(filters.Sort) + " LIMIT ? OFFSET ?"
-	queryArgs := append(append([]interface{}{}, args...), limit, offset)
-	rows, err := userDBModel.DB.QueryContext(ctx, query, queryArgs...)
+	columns := "u.id"
+	window := snapshot || allLatest
+	if window {
+		columns += ", COUNT(*) OVER ()"
+	}
+	return designerIDSelection{
+		query:  "SELECT " + columns + pageFrom + " ORDER BY " + order + " LIMIT ? OFFSET ?",
+		count:  "SELECT COUNT(*)" + from,
+		args:   args,
+		window: window,
+	}
+}
+
+func queryDesignerIDs(ctx context.Context, db directoryReader, filters publicDesignerFilters, limit, offset int) ([]int64, int64, error) {
+	return selectDesignerIDs(filters, false).read(ctx, db, limit, offset)
+}
+
+func (sel designerIDSelection) read(ctx context.Context, db directoryReader, limit, offset int) ([]int64, int64, error) {
+	var userID, total int64
+	count := func() error {
+		if err := db.QueryRowContext(ctx, sel.count, sel.args...).Scan(&total); err != nil {
+			return fmt.Errorf("count public designers: %w", err)
+		}
+		return nil
+	}
+	dest := []any{&userID}
+	if sel.window {
+		dest = append(dest, &total)
+	} else if err := count(); err != nil {
+		return nil, 0, err
+	}
+	queryArgs := append(sel.args, limit, offset)
+	rows, err := db.QueryContext(ctx, sel.query, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list public designers: %w", err)
 	}
 	defer rows.Close()
 	ids := make([]int64, 0)
 	for rows.Next() {
-		var userID int64
-		if err := rows.Scan(&userID); err != nil {
+		if err := rows.Scan(dest...); err != nil {
 			return nil, 0, fmt.Errorf("scan public designer: %w", err)
 		}
 		ids = append(ids, userID)
@@ -134,7 +213,39 @@ func listPublicDesignerUserIDsWithFilters(userDBModel *model.UserModel, filters 
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("read public designers: %w", err)
 	}
+	if sel.window && len(ids) == 0 {
+		if err := count(); err != nil {
+			return nil, 0, err
+		}
+	}
 	return ids, total, nil
+}
+
+func designerPageOffset(page, size int) int {
+	if page-1 > math.MaxInt/size {
+		return math.MaxInt
+	}
+	return (page - 1) * size
+}
+
+func (sel designerIDSelection) begin(ctx context.Context, users *model.UserModel, templates *model.TemplateModel,
+	profiles *model.UserProfileModel, certs *model.CertificationApplicationModel, pageSize int) (*model.DesignerSnapshot, error) {
+	// A missing optional model is valid. A disconnected model would turn
+	// into a non-nil query interface and panic on the first card read.
+	if (templates != nil && templates.DB == nil) || (profiles != nil && profiles.DB == nil) || (certs != nil && certs.DB == nil) {
+		return nil, errors.New("服务不可用")
+	}
+	snapshot := &model.DesignerSnapshot{}
+	if users != nil && users.DB != nil && profiles != nil && certs != nil && templates != nil &&
+		users.DB == templates.DB && users.DB == profiles.DB && users.DB == certs.DB {
+		snapshot.PreparePage(ctx, templates, sel.query, pageSize)
+	}
+	tx, err := beginDesignerSnapshot(ctx, users)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.Tx = tx
+	return snapshot, nil
 }
 
 func publicDesignerSpecialtyOptions(values []string) []string {
@@ -162,12 +273,16 @@ func listPublicDesignerSpecialties(userDBModel *model.UserModel) ([]string, erro
 	if userDBModel == nil || userDBModel.DB == nil {
 		return nil, errors.New("服务不可用")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return queryDesignerSpecialties(context.Background(), userDBModel.DB)
+}
+
+func queryDesignerSpecialties(parent context.Context, db model.SQLProfileQueryer) ([]string, error) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	// 选项来自全体公开设计师，避免当前分页或当前筛选造成可选方向丢失。
 	where, args := buildPublicDesignerWhere(publicDesignerFilters{})
 	query := "SELECT DISTINCT COALESCE(up.specialty_styles, '') FROM users u LEFT JOIN user_profiles up ON up.user_id = u.id WHERE " + where
-	rows, err := userDBModel.DB.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list public designer specialties: %w", err)
 	}
@@ -257,47 +372,92 @@ func designerCard(designerUserID int64, profile gin.H, works []gin.H, mainTab st
 	return item
 }
 
-// The directory should not read a designer's orders, earnings or reviews.
-// Keep the ID query's order, and repeat the visibility check after loading profiles.
-func publicDesignerCards(ctx context.Context, ids []int64, mainTab string, users *model.UserModel, templates *model.TemplateModel, profiles *model.UserProfileModel, certs *model.CertificationApplicationModel) ([]gin.H, error) {
+// Use the same read view for admission, totals, options, credentials and works.
+// Only connections to this database participate. Independent stores remain
+// authoritative for their fields and a failed read must fail the entire page.
+func beginDesignerSnapshot(ctx context.Context, users *model.UserModel) (*sql.Tx, error) {
+	if users == nil || users.DB == nil {
+		return nil, errors.New("服务不可用")
+	}
+	return users.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+}
+
+func designerSources(db model.SQLProfileQueryer, users *model.UserModel, templates *model.TemplateModel, profiles *model.UserProfileModel, certs *model.CertificationApplicationModel) model.DesignerDirectory {
+	bind := func(source *sql.DB) model.SQLProfileQueryer {
+		if source == users.DB {
+			return db
+		}
+		return source
+	}
+	d := model.DesignerDirectory{Users: db}
+	if templates != nil {
+		d.Templates = bind(templates.DB)
+	}
+	if profiles != nil {
+		d.Profiles = bind(profiles.DB)
+	}
+	if certs != nil {
+		d.Certifications = bind(certs.DB)
+	}
+	return d
+}
+
+func readDesignerCards(ctx context.Context, ids []int64, mainTab string, sources model.DesignerDirectory) ([]gin.H, error) {
+	// Category matching also recognizes normalized legacy aliases. Keep the
+	// full scanner for filtered cards so SQL collation cannot change the match.
+	read := sources.ReadPage
+	if tab := normalizeDesignerCategoryValue(mainTab); tab == "" || tab == "all" {
+		read = sources.ReadPreviewPage
+	}
+	page, err := read(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	list := make([]gin.H, 0, len(ids))
-	if len(ids) == 0 {
-		return list, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if templates != nil && profiles != nil && certs != nil && users.DB == templates.DB && users.DB == certs.DB {
-		page, err := users.DesignerPage(ctx, ids)
-		if err != nil {
-			return nil, err
-		}
-		byID, err := profiles.ProfilesByUserID(ctx, ids)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range ids {
-			row := page[id]
-			if row == nil || !isDesignerPublicVisible(&row.User, byID[id], row.Published) {
-				continue
-			}
-			profile := designerProfileFields(&row.User, byID[id], row.Certification)
-			works := designerWorks(&row.User, byID[id], row.Works)
-			list = append(list, designerCard(id, profile, works, mainTab))
-		}
-		return list, nil
-	}
-	// Only installations without a shared model database use individual reads.
 	for _, id := range ids {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		payload, err := buildDesignerCenterPayload(id, users, templates, profiles, certs, nil, nil, nil)
-		if err != nil || payload["public_visible"] != true {
+		row := page[id]
+		if row == nil || !isDesignerPublicVisible(&row.User, row.Profile, row.Published) {
 			continue
 		}
-		profile, _ := payload["profile"].(gin.H)
-		works, _ := payload["works"].([]gin.H)
+		profile := designerProfileFields(&row.User, row.Profile, row.Certification)
+		works := designerWorks(&row.User, row.Profile, directoryPreviewCandidates(row.Works, mainTab))
 		list = append(list, designerCard(id, profile, works, mainTab))
 	}
 	return list, nil
+}
+
+// The query orders each creator's entire published catalog by time and ID
+// descending. Keep that order for like ties. Only build media and tags for
+// the union of the latest two and the most liked two, never a truncated page.
+func directoryPreviewCandidates(works []*model.Template, mainTab string) []*model.Template {
+	if len(works) <= 4 {
+		return works
+	}
+	category := normalizeDesignerCategoryValue(mainTab)
+	selected := make([]*model.Template, 0, 4)
+	var first, second *model.Template
+	for _, w := range works {
+		if category != "" && category != "all" && !designerWorkMatchesCategory(gin.H{"main_tab": w.MainTab, "category": w.Category, "sub_tab": w.SubTab}, category) {
+			continue
+		}
+		if len(selected) < 2 {
+			selected = append(selected, w)
+		}
+		if first == nil || w.LikeCount > first.LikeCount {
+			first, second = w, first
+		} else if second == nil || w.LikeCount > second.LikeCount {
+			second = w
+		}
+	}
+	if len(selected) == 0 {
+		return works[:1]
+	} // Representative fallback when the category is empty.
+	if len(selected) == 2 {
+		for _, w := range []*model.Template{first, second} {
+			if w != selected[0] && w != selected[1] {
+				selected = append(selected, w)
+			}
+		}
+	}
+	return selected
 }

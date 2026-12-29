@@ -5,6 +5,7 @@ import {
   cacheDeviceFingerprint
 } from '../../utils/deviceFingerprint';
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
+import { createSmsCountdown } from '../../utils/sms-countdown';
 import { resolveAssetPath } from '../../utils/asset';
 import { confirmWechatLoginAgreement } from '../../utils/wechat-login-agreement';
 import { hasCompleteProfile, hasSavedAvatar } from '../../components/nickname-guard/profile-validation';
@@ -346,16 +347,25 @@ Page({
     }
   },
 
+  smsHidden: false,
+  smsTimer: null as ReturnType<typeof createSmsCountdown> | null,
+
+  onShow() {
+    this.smsHidden = false;
+    this.smsTimer?.resume();
+  },
+
+  onHide() {
+    this.smsHidden = true;
+    this.smsTimer?.pause();
+  },
+
   startSmsCountdown() {
-    this.setData({ smsCountdown: 60 });
-    (this as any)._smsTimer = setInterval(() => {
-      if (this.data.smsCountdown <= 1) {
-        clearInterval((this as any)._smsTimer);
-        this.setData({ smsCountdown: 0 });
-      } else {
-        this.setData({ smsCountdown: this.data.smsCountdown - 1 });
-      }
-    }, 1000);
+    this.smsTimer?.pause();
+    this.smsTimer = createSmsCountdown(seconds => {
+      if (this.data.smsCountdown !== seconds) this.setData({ smsCountdown: seconds });
+    });
+    if (!this.smsHidden) this.smsTimer.resume();
   },
 
   // 同一页面生命周期和同一账号才拥有异步结果的写回权。
@@ -897,9 +907,8 @@ Page({
     (this as any)._cancelWechatLogin?.();
     (this as any)._authPageEpoch = ((this as any)._authPageEpoch || 0) + 1;
     (this as any)._profileCheckRevision = ((this as any)._profileCheckRevision || 0) + 1;
-    if ((this as any)._smsTimer) {
-      clearInterval((this as any)._smsTimer);
-    }
+    this.smsHidden = true;
+    this.smsTimer?.pause();
     if ((this as any)._sheetCloseTimer) {
       clearTimeout((this as any)._sheetCloseTimer);
     }

@@ -131,3 +131,15 @@ test('team cover requests keep the exact signed workbench context', async () => 
   assert.equal(downloads[0].header.token, 'designer-session');
   assert.ok(downloads[0].url.endsWith(signatures.at(-1).route));
 });
+
+test('team playback signs only a POST for the fixed team entry, including a private version 0', async () => {
+  const { api, requests, downloads, signatures } = loadAPI();
+  await api.getTeamCollectionVideoPlayback('root-collection','child-folder','content-id',0,'media-video');
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].method,'POST');
+  assert.equal(requests[0].url,'https://api.jiadilingguang.com/api/v1/miniprogram/workbench/project-collections/root-collection/team/folders/child-folder/items/content-id/versions/0/media/media-video/playback');
+  assert.equal(signatures.length,1);
+  assert.equal(downloads.length,0);
+  await assert.rejects(api.getTeamCollectionVideoPlayback('root-collection','child-folder','content-id',-1,'media-video'));
+  assert.equal(requests.length,1);
+});

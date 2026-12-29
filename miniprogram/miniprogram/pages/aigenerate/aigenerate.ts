@@ -22,6 +22,8 @@ const GENERATE_DRAFT_STORAGE_KEY = 'jdlg_ai_generate_local_draft_v1';
 const FOLLOW_SOURCE_CANVAS = 'source';
 const DEFAULT_TEXT_CANVAS = '16:9';
 
+type DrawAttempt = { token: string; loading: boolean; sent: boolean; interrupted: boolean; notice?: string };
+
 type ImageSlotsPrefill = {
   originalImages: string[];
   referenceImages: string[];
@@ -335,6 +337,8 @@ Page({
     styleCardImage: resolveAssetPath('/assets/aigenerate/选个风格.png'),
   },
 
+  drawAttempt: null as DrawAttempt | null,
+  drawHidden: false,
   pollingTimer: null as any,
   consultationAccount: null as ReturnType<typeof import('../../utils/consultation-navigation').captureConsultationAccount> | null,
   cancelConsultationPrefill: null as (() => void) | null,
@@ -350,6 +354,7 @@ Page({
   imageItemRect: null as WechatMiniprogram.BoundingClientRectCallbackResult | null,
 
   async onLoad(options: any) {
+    this.drawHidden = false;
     this.cancelConsultationPrefill?.();
     this.consultationAccount = null;
     this.initNavLayout();
@@ -430,14 +435,43 @@ Page({
   },
 
   onShow() {
+    if (this.drawHidden) {
+      this.drawHidden = false;
+      this.resumeDraw();
+    }
     if (this.consultationAccount && !this.consultationAccount.current()) {
       this.setData({ promptText: '', originalImages: [], referenceImages: [], uploadedImages: [], referenceOnlyImages: [], mainImageUrl: '' });
       this.consultationAccount.leave();
     }
   },
 
+  onHide() { this.suspendDraw(); },
+
   onUnload() {
+    this.suspendDraw();
+    this.drawAttempt = null;
     this.cancelConsultationPrefill?.();
+  },
+
+  suspendDraw() {
+    this.drawHidden = true;
+    const attempt = this.drawAttempt;
+    if (!attempt) return;
+    if (attempt.loading) wx.hideLoading();
+    attempt.loading = false;
+    attempt.interrupted = true;
+    // 余额和尺寸检查尚未完成时不再提交。已发送的请求仅等回执，不重复创建。
+    if (!attempt.sent) this.drawAttempt = null;
+  },
+
+  resumeDraw() {
+    const attempt = this.drawAttempt;
+    if (attempt && attempt.token === wx.getStorageSync('token')) {
+      if (!attempt.notice) return;
+      wx.showToast({ title: attempt.notice, icon: 'none' });
+    }
+    this.drawAttempt = null;
+    if (this.data.generating) this.setData({ generating: false });
   },
 
   buildGenerateDraftData(): GenerateDraftData {
@@ -1263,7 +1297,7 @@ Page({
   },
 
   async onGenerate() {
-    if (this.data.generating || this.data.uploadingRefs) {
+    if (this.drawHidden || this.data.generating || this.data.uploadingRefs) {
       return;
     }
 
@@ -1292,17 +1326,35 @@ Page({
       return;
     }
 
+    const attempt: DrawAttempt = { token, loading: false, sent: false, interrupted: false };
+    this.drawAttempt = attempt;
+    const current = () => {
+      if (this.drawAttempt !== attempt) return false;
+      if (token === wx.getStorageSync('token')) return true;
+      this.drawAttempt = null;
+      if (attempt.loading) wx.hideLoading();
+      if (!this.drawHidden) this.setData({ generating: false });
+      return false;
+    };
+    const deferred = (notice: string) => {
+      if (!current()) return true;
+      if (!attempt.interrupted) return false;
+      attempt.notice = notice;
+      if (!this.drawHidden) this.resumeDraw();
+      return true;
+    };
     const templateId = Number(this.data.templateId || 0);
     const quotedTotal = this.data.currentCost;
     const account = templateId > 0 ? this.getGenerateDraftStorageKey() : '';
     let lowBalance = false;
     const showLowBalance = (balance: number) => {
+      this.drawAttempt = null;
       this.setData({ generating: false });
       wx.showModal({
         title: '余额不足',
         content: `当前余额：${balance}灵石，需要：${quotedTotal}灵石`,
         confirmText: '去充值',
-        success: (res) => { if (res.confirm) wx.navigateTo({ url: '/pages/topupcenter/topupcenter' }); },
+        success: (res) => { if (res.confirm && !this.drawHidden && token === wx.getStorageSync('token')) wx.navigateTo({ url: '/pages/topupcenter/topupcenter' }); },
       });
     };
     let balance = 0;
@@ -1333,8 +1385,10 @@ Page({
         });
       });
 
-      if (wx.getStorageSync('token') !== token || templateId !== Number(this.data.templateId || 0)
+      if (!current()) return;
+      if (templateId !== Number(this.data.templateId || 0)
           || (templateId > 0 && (this.data.currentCost !== quotedTotal || !Number.isSafeInteger(quotedTotal)))) {
+        this.drawAttempt = null;
         this.setData({ generating: false });
         wx.showToast({ title: '账号、模板或价格已更新，请重新确认', icon: 'none' });
         return;
@@ -1347,12 +1401,15 @@ Page({
         return;
       }
     } catch (error: any) {
+      if (!current()) return;
+      this.drawAttempt = null;
       console.error('检查余额失败:', error);
       wx.showToast({ title: '检查余额失败', icon: 'none' });
       this.setData({ generating: false });
       return;
     }
 
+    attempt.loading = true;
     wx.showLoading({ title: '生成中...', mask: true });
 
     try {
@@ -1360,8 +1417,9 @@ Page({
       const canvasChoice = this.data.selectedCanvas;
       const followsSource = canvasChoice === FOLLOW_SOURCE_CANVAS && !!mainImageUrl;
       const sourceDimensions = followsSource ? await this.getMainImageDimensions(mainImageUrl) : null;
+      if (!current()) return;
       if (this.data.uploadingRefs || this.data.selectedCanvas !== canvasChoice
-        || this.data.mainImageUrl !== mainImageUrl || wx.getStorageSync('token') !== token) {
+        || this.data.mainImageUrl !== mainImageUrl) {
         wx.hideLoading();
         this.setData({ generating: false }, () => this.saveGenerateDraft());
         wx.showToast({ title: '图片或比例已变更，请重新生成', icon: 'none' });
@@ -1472,6 +1530,7 @@ Page({
       const apiPath = '/api/v1/miniprogram/ai/draw';
       const params = generateRequestParams(token, requestBody, apiPath, deviceID);
       const headers = paramsToHeaders(params);
+      attempt.sent = true;
       const response = await new Promise<any>((resolve, reject) => {
         wx.request({
           url: `${API_BASE_URL}${apiPath}`,
@@ -1487,6 +1546,8 @@ Page({
         });
       });
 
+      if (deferred(response.statusCode === 200 && response.data?.code === 0 && response.data?.data?.task_no
+        ? '任务已提交，请到生成记录查看' : '提交未确认，请核对生成记录')) return;
       if (this.consultationAccount?.current() === false || token !== wx.getStorageSync('token')
           || (intent && (account !== this.getGenerateDraftStorageKey() || templateId !== Number(this.data.templateId || 0)))) {
         wx.hideLoading();
@@ -1560,6 +1621,7 @@ Page({
         wx.showToast({ title: '生成失败', icon: 'none' });
       }
     } catch (error: any) {
+      if (deferred('提交未确认，请核对生成记录')) return;
       wx.hideLoading();
       console.warn('生成请求未完成');
       wx.showToast({
@@ -1569,6 +1631,8 @@ Page({
       });
       this.stopProgress();
       this.setData({ generating: false });
+    } finally {
+      if (this.drawAttempt === attempt && !attempt.interrupted) this.drawAttempt = null;
     }
   },
 

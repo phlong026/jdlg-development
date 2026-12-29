@@ -533,12 +533,10 @@ Page({
 
   onPreviewImage(e: any) {
     const url = String(e.currentTarget.dataset.url || '').trim();
-    if (!url) {
-      return;
-    }
+    if (!url || !this.data.imageUrls.includes(url)) return;
     wx.previewImage({
       current: url,
-      urls: this.data.imageUrls || [url],
+      urls: this.data.imageUrls,
       showmenu: false,
     });
   },

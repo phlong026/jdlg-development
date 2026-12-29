@@ -57,21 +57,29 @@ async function signedMediaURL(assetID) {
   return value.startsWith('/') ? ORIGIN + value : value;
 }
 
-function downloadDocumentPreviewPage(contentID, version, page) {
+function downloadDocumentPreviewPage(contentID, version, page, receiveHeaders) {
   const id=String(contentID||''),number=Number(version),pageNumber=Number(page);
   if(!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isSafeInteger(number)||number<1||!Number.isSafeInteger(pageNumber)||pageNumber<1){
     return Promise.reject(Object.assign(new Error('文档页码无效'),{statusCode:400}));
   }
   const suffix='/contents/'+encodeURIComponent(id)+'/versions/'+number+'/document-preview/pages/'+pageNumber;
   const path=ROOT+suffix;
-  return new Promise((resolve,reject)=>wx.downloadFile({
-    url:ORIGIN+path,header:authenticatedHeaders(path),timeout:60000,
-    success(result){
-      if(result.statusCode===200&&result.tempFilePath)resolve(result.tempFilePath);
-      else reject(Object.assign(new Error('文档页面加载失败'),{statusCode:result.statusCode,requiresLogin:result.statusCode===401||result.statusCode===428||Object.keys(result.header||{}).some(key=>key.toLowerCase()==='x-content-requires-login'&&String(result.header[key])==='1'),operation:suffix}));
-    },
-    fail:()=>reject(Object.assign(new Error('文档页面加载失败'),{networkError:true})),
-  }));
+  return new Promise((resolve,reject)=> {
+    const task = wx.downloadFile({
+      url:ORIGIN+path,header:authenticatedHeaders(path),timeout:60000,
+      success(result) {
+        if (receiveHeaders && result.header) receiveHeaders(result.header);
+        if(result.statusCode===200&&result.tempFilePath)resolve(result.tempFilePath);
+        else reject(Object.assign(new Error('文档页面加载失败'),{statusCode:result.statusCode,requiresLogin:result.statusCode===401||result.statusCode===428||Object.keys(result.header||{}).some(key=>key.toLowerCase()==='x-content-requires-login'&&String(result.header[key])==='1'),operation:suffix}));
+      },
+      fail:()=>reject(Object.assign(new Error('文档页面加载失败'),{networkError:true})),
+    });
+    if (receiveHeaders && task?.onHeadersReceived) task.onHeadersReceived(event => receiveHeaders(event.header));
+  });
+}
+
+function getDocumentFirstPage(id, version) {
+  return require('../document-first-page').readFirstPage(receive => downloadDocumentPreviewPage(id, version, 1, receive), id, version);
 }
 
 function getDocumentPreview(contentID, version) {
@@ -83,5 +91,5 @@ function getDocumentPreview(contentID, version) {
   return request(suffix, 'GET', {}, undefined, true, 60000);
 }
 
-module.exports = { request, ROOT, ORIGIN, mediaURL, resolveReaderOptions, signedMediaURL, getDocumentPreview, downloadDocumentPreviewPage };
+module.exports = { request, ROOT, ORIGIN, mediaURL, resolveReaderOptions, signedMediaURL, getDocumentPreview, getDocumentFirstPage, downloadDocumentPreviewPage };
 export {};

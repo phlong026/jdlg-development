@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"runtime"
+	"slices"
 	"sort"
 	"time"
 )
@@ -102,7 +104,7 @@ func readPageQueries(queries []RecordQuery) []RecordQuery {
 
 // Read at most one batch of opens across all allowed sources. A batch may
 // contain only deleted, late or revoked rows. Advance even when no visible row survives.
-func (s *Service) readOpenBatch(ctx context.Context, scope Scope, actor int64, f Filter, queries []RecordQuery, before readPosition) ([]Record, map[string]readCandidate, bool, error) {
+func (s *Service) readOpenBatch(ctx context.Context, scope Scope, actor int64, f Filter, queries []RecordQuery, before readPosition, batchSize int) ([]Record, map[string]readCandidate, bool, error) {
 	var rows []Record
 	projects := map[string]readCandidate{}
 	var more bool
@@ -112,7 +114,7 @@ func (s *Service) readOpenBatch(ctx context.Context, scope Scope, actor int64, f
 			if !f.End.After(f.AsOf) {
 				q.AtBefore = f.End
 			}
-			q.Descending, q.Limit, q.Types = true, readBatchSize+1, []string{"page_view"}
+			q.Descending, q.Limit, q.Types = true, batchSize+1, []string{"page_view"}
 			q.ExcludeVisitorKeys = []string{actorVisitorKey(actor)}
 			q.BeforeAt, q.BeforeID = before.At, before.ID
 			part, err := pageRecords(r, "event", q)
@@ -127,7 +129,7 @@ func (s *Service) readOpenBatch(ctx context.Context, scope Scope, actor int64, f
 		if bound != "" && !before.Project {
 			bound += "\x00"
 		}
-		visible, private, hasMore, err := s.projectVisitPage(ctx, r, scope, actor, f, before.At, bound, readBatchSize)
+		visible, private, hasMore, err := s.projectVisitPage(ctx, r, scope, actor, f, before.At, bound, batchSize)
 		if err != nil {
 			return err
 		}
@@ -144,8 +146,8 @@ func (s *Service) readOpenBatch(ctx context.Context, scope Scope, actor int64, f
 		return nil, nil, false, err
 	}
 	sort.Slice(rows, func(i, j int) bool { return readRowPosition(rows[i]).before(readRowPosition(rows[j])) })
-	if len(rows) > readBatchSize {
-		rows = rows[:readBatchSize]
+	if len(rows) > batchSize {
+		rows = rows[:batchSize]
 		more = true
 	}
 	return rows, projects, more, nil
@@ -155,6 +157,35 @@ func readRowPosition(row Record) readPosition {
 	return readPosition{row.At, row.ID, row.Kind == projectNoteViewKind}
 }
 
+// Decode directly into distinct slots of the result buffer. For long sessions
+// let one helper decode the second half, joining it even on failure. Filtering,
+// identity checks and folding stay serial and in the original record order.
+func decodeReadMetrics(ctx context.Context, metrics []myShareScanEvent) error {
+	decode := func(batch []myShareScanEvent) error {
+		for i := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if json.Unmarshal(batch[i].row.Payload, &batch[i].ev) != nil {
+				return ErrUnavailable
+			}
+		}
+		return nil
+	}
+	if len(metrics) < 512 || runtime.GOMAXPROCS(0) == 1 {
+		return decode(metrics)
+	}
+	mid := len(metrics) / 2
+	done := make(chan error, 1)
+	go func() { done <- decode(metrics[mid:]) }()
+	first := decode(metrics[:mid])
+	second := <-done
+	if first != nil {
+		return first
+	}
+	return second
+}
+
 // Read only sessions represented on this page. A long video or repeated
 // heartbeats must not occupy the slots reserved for actual page opens.
 func (s *Service) readPageEvents(ctx context.Context, scope Scope, actor int64, f Filter, raw []Record, prepared map[string]actorShareRow) ([]readCandidate, []Share, error) {
@@ -162,7 +193,7 @@ func (s *Service) readPageEvents(ctx context.Context, scope Scope, actor int64, 
 	var sessions []string
 	selected := map[binding]bool{}
 	keys := map[string]readPosition{}
-	var events []myShareScanEvent
+	events := make([]myShareScanEvent, 0, len(raw))
 	for _, row := range raw {
 		if row.Kind != "event" {
 			continue
@@ -194,6 +225,9 @@ func (s *Service) readPageEvents(ctx context.Context, scope Scope, actor int64, 
 	}); err != nil {
 		return nil, nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	if len(related) > metricLimit {
 		// Do not present partial progress. Check only the original binding
 		// when a few long sessions exceed the optional metrics budget.
@@ -213,18 +247,26 @@ func (s *Service) readPageEvents(ctx context.Context, scope Scope, actor int64, 
 			return nil, nil, err
 		}
 	}
+	events = slices.Grow(events, len(related))
+	metrics := events[len(events):]
 	for _, row := range related {
-		if _, ok := keys[row.ID]; ok {
-			continue
+		if _, ok := keys[row.ID]; !ok {
+			metrics = append(metrics, myShareScanEvent{row: row})
 		}
-		var ev Event
-		if json.Unmarshal(row.Payload, &ev) != nil {
-			return nil, nil, ErrUnavailable
+	}
+	if err := decodeReadMetrics(ctx, metrics); err != nil {
+		return nil, nil, err
+	}
+	// Compact in place. At most one event survives per input, so appending
+	// never overwrites a metric that has not yet been checked.
+	for i := range metrics {
+		m := &metrics[i]
+		if selected[binding{m.row.Owner, m.row.Session, m.row.Share, m.ev.View}] && eligibleWorkbenchEvent(m.row, m.ev, f.AsOf) {
+			events = append(events, *m)
 		}
-		if !selected[binding{row.Owner, row.Session, row.Share, ev.View}] || !eligibleWorkbenchEvent(row, ev, f.AsOf) {
-			continue
-		}
-		events = append(events, myShareScanEvent{row: row, ev: ev})
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	kept, shares, err := s.resolveWorkbenchEvents(ctx, scope, actor, f, prepared, nil, events)
 	if err != nil {
@@ -274,7 +316,13 @@ func (s *Service) myReadPage(ctx context.Context, scope Scope, actor int64, f Fi
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
-		rows, projects, more, err := s.readOpenBatch(ctx, scope, actor, f, queries, before)
+		// Avoid loading progress for 64 sessions before showing 20 rows.
+		// After a sparse batch, resume the larger scan through hidden rows.
+		batchSize := readBatchSize
+		if batch == 1 {
+			batchSize = max(24, f.Limit)
+		}
+		rows, projects, more, err := s.readOpenBatch(ctx, scope, actor, f, queries, before, batchSize)
 		if err != nil {
 			return out, err
 		}

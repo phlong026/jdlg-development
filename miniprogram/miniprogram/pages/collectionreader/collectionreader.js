@@ -35,7 +35,7 @@ function readableChapters(ranges, items) {
 }
 
 Page({
-  data: { webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, items: [], chapters: [], chapterStart: -1, columns: [[], []], availableCount: 0, typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
+  data: { webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, chapters: [], chapterStart: -1, columns: [[], []], availableCount: 0, typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
   onLoad(options) {
     this.options = options || {};
     this.loadSequence = (this.loadSequence || 0) + 1;
@@ -51,17 +51,50 @@ Page({
     if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isInteger(version) || version < 1) { this.setData({ loading: false, error: '合集入口不完整' }); return; }
     const sequence = ++this.loadSequence;
     const verifyingItem = Number.isInteger(refreshPosition) && this.data.contentReady;
-    if (!verifyingItem) {
+    const account = String(wx.getStorageSync('token') || '');
+    const returning = this.data.contentReady && account === this.directoryAccount &&
+      this.data.collection?.collection_id === id && Number(this.data.collection.version) === version;
+    if (!returning) {
+      this.lastOpened = null;
+      this.directorySnapshot = null;
+      this.directoryTag = null;
       this.sourceItems = [];
-      this.setData({ contentReady: false, loading: true, error: '', collection: null, items: [], chapters: [], columns: [[], []], availableCount: 0, opening: -1 });
+      this.directoryItems = [];
+      this.setData({ contentReady: false, loading: true, error: '', collection: null, chapters: [], columns: [[], []], availableCount: 0, opening: -1 });
     }
     try {
-      const result = await api.readPublishedCollection(id, version);
+      // Re-read on every show. A partial item failure or unresolved hero needs
+      // the complete projection even when the authorized directory is unchanged.
+      const needHero = this.data.collection?.cover && !this.data.collection.cover.url;
+      const tag = returning && !verifyingItem && !needHero ? this.directoryTag : null;
+      const result = await api.readPublishedCollection(id, version, { reader: true, tag });
       if (sequence !== this.loadSequence) return;
-      if (result.collection_id !== id || Number(result.version) !== version) throw new Error('合集版本不匹配');
+      if (account !== String(wx.getStorageSync('token') || '') || result.collection_id !== id || Number(result.version) !== version) {
+        throw Object.assign(new Error('合集版本不匹配'), { statusCode: 404 });
+      }
+      if (result.reader_unchanged && (!tag || result.reader_tag !== tag || this.directoryTag !== tag)) {
+        throw Object.assign(new Error('合集目录不匹配'), { statusCode: 404 });
+      }
+      this.directoryAccount = account;
+      // Legacy responses have no server-provided tag. Compare them only locally.
+      const snapshot = result.reader_tag ? null : JSON.stringify(result);
+      const unchanged = result.reader_unchanged || (returning && snapshot && snapshot === this.directorySnapshot);
+      this.directorySnapshot = snapshot;
+      this.directoryTag = result.reader_tag || null;
+      this.coverQueue = { sequence, pending: [], active: 0, states: {}, retries: new Map(), heroRetry: false };
+      if (unchanged && !verifyingItem) {
+        this.queueCovers(this.directoryItems.filter(item => this.visiblePositions[item.index]));
+        if (!result.cover?.url || this.data.collection.cover?.url) return;
+      }
       // Keep immutable source positions even when the view is sorted or filtered.
       this.sourceItems = result.items || [];
-      const items = this.sourceItems.map((item, index) => ({ index, available: item.available === true, title: item.available ? item.title : '', published_at: item.published_at, format_label: formatLabel(item), date_label: dateLabel(item.published_at), category: itemType(item), cover_height: coverHeight(item.cover), cover_url: item.available && item.cover?.url ? nativeListThumbnail(api.mediaURL(item.cover.url, 'cover')) : '' }));
+      // Keep the complete sort/filter index off the native data bridge.
+      // Only prepare display fields (including the cover URL) for visible cards.
+      const items = this.sourceItems.map((item, index) => ({
+        index, available: item.available === true, title: item.available ? item.title : '',
+        published_at: item.published_at, category: itemType(item),
+      }));
+      this.directoryItems = items;
       const chapterLayout = result.layout === 'chapters';
       const chapters = chapterLayout ? readableChapters(result.chapters, items) : [];
       const active = chapters.find(chapter => chapter.start === this.data.chapterStart) || chapters[0];
@@ -71,11 +104,13 @@ Page({
         : items.filter(item => item.available).length;
       const collection = Object.assign({}, result);
       delete collection.items;
+      delete collection.reader_tag;
       delete collection.chapters;
       if (collection.cover) collection.cover = Object.assign({}, collection.cover, { url: '' });
-      this.coverQueue = { sequence, pending: [], active: 0, states: {}, retries: new Map(), heroRetry: false };
-      this.setData({ collection, items, chapters, chapterStart, availableCount, contentReady: true, loading: false, opening: -1, error: '' });
-      this.applyView();
+      const previous = this.lastOpened;
+      const position = returning && previous != null && !items[previous]?.available ? previous : null;
+      this.lastOpened = null;
+      this.applyView({ collection, chapters, chapterStart, availableCount, contentReady: true, loading: false, opening: -1, error: '' }, position);
       if (verifyingItem) {
         const title = items[refreshPosition]?.available ? '作品暂时无法打开，请重试' : '这条作品已失效';
         wx.showToast({ title, icon: 'none' });
@@ -92,13 +127,16 @@ Page({
       if (sequence !== this.loadSequence) return;
       // Older servers use the same 404 for an expired share and a missing item.
       // Keep the already loaded directory if its recheck fails temporarily.
-      if (verifyingItem && !accessError(error)) {
+      if (returning && !accessError(error) && account === String(wx.getStorageSync('token') || '')) {
         this.setData({ opening: -1 });
-        wx.showToast({ title: '暂时无法确认这条作品，请稍后重试', icon: 'none' });
+        wx.showToast({ title: verifyingItem ? '暂时无法确认这条作品，请稍后重试' : '合集更新失败，已保留原列表', icon: 'none' });
         return;
       }
       this.sourceItems = [];
-      this.setData({ contentReady: false, loading: false, collection: null, items: [], chapters: [], chapterStart: -1, columns: [[], []], availableCount: 0, opening: -1, error: collectionErrorMessage(error) });
+      this.directoryItems = [];
+      this.directoryTag = null;
+      this.directorySnapshot = null;
+      this.setData({ contentReady: false, loading: false, collection: null, chapters: [], chapterStart: -1, columns: [[], []], availableCount: 0, opening: -1, error: collectionErrorMessage(error) });
     }
   },
   selectedChapter() {
@@ -125,14 +163,14 @@ Page({
   },
   loadMoreItems() {
     if (!this.data.contentReady || !this.data.hasMore) return;
-    this.setData({ visibleLimit: this.data.visibleLimit + PAGE_SIZE });
-    this.applyView();
+    this.applyView({ visibleLimit: this.data.visibleLimit + PAGE_SIZE }, null, true);
   },
   onReachBottom() { this.loadMoreItems(); },
-  applyView() {
-    let items = this.data.items;
-    if (this.data.collection?.layout === 'chapters') {
-      const chapter = this.selectedChapter();
+  applyView(patch = {}, removed = null, append = false) {
+    const view = { ...this.data, ...patch };
+    let items = this.directoryItems || [];
+    if (view.collection?.layout === 'chapters') {
+      const chapter = view.chapters.find(row => row.start === view.chapterStart);
       items = chapter ? items.slice(chapter.start, chapter.start + chapter.count) : [];
     }
     const filtered = items.filter(item => item.available && (this.data.typeFilter === 'all' || item.category === this.data.typeFilter));
@@ -144,16 +182,40 @@ Page({
         return direction * (left - right) || a.index - b.index;
       });
     }
-    const visible = filtered.slice(0, this.data.visibleLimit), columns = [[], []], heights = [0, 0];
+    const visible = filtered.slice(0, view.visibleLimit), columns = [[], []], heights = [0, 0];
     this.visiblePositions = {};
-    visible.forEach(item => {
+    visible.forEach((item, order) => {
+      if (item.cover_url === undefined) {
+        const source = this.sourceItems[item.index];
+        item.cover_height = coverHeight(source.cover);
+        item.cover_url = source.cover?.url ? nativeListThumbnail(api.mediaURL(source.cover.url, 'cover')) : '';
+        item.date_label = dateLabel(source.published_at);
+        item.format_label = formatLabel(source);
+      }
       const column = heights[0] <= heights[1] ? 0 : 1;
       this.visiblePositions[item.index] = [column, columns[column].length];
       // Card data excludes source assets and duplicate metadata in setData.
-      columns[column].push({ index: item.index, title: item.title, available: item.available, format_label: item.format_label, date_label: item.date_label, cover_url: item.cover_url, cover_height: item.cover_height });
+      columns[column].push({ index: item.index, eagerCover: order < 4, title: item.title, available: item.available, format_label: item.format_label, date_label: item.date_label, cover_url: item.cover_url, cover_height: item.cover_height });
       heights[column] += item.cover_height + 142;
     });
-    this.setData({ columns, matchingCount: filtered.length, hasMore: visible.length < filtered.length });
+    // A pure limit increase preserves both column prefixes. Other view changes
+    // replace both columns, including revoked rows and chapter/filter changes.
+    const update = { ...patch, matchingCount: filtered.length, hasMore: visible.length < filtered.length };
+    if (append) {
+      columns.forEach((cards, col) => {
+        for (let i = this.data.columns[col].length; i < cards.length; i += 1) {
+          update['columns[' + col + '][' + i + ']'] = cards[i];
+        }
+      });
+    } else {
+      update.columns = columns;
+    }
+    this.setData(update, () => {
+      if (removed == null) return;
+      const nearest = visible.reduce((best, item) => !best || Math.abs(item.index - removed) < Math.abs(best.index - removed) ? item : best, null);
+      if (nearest) wx.pageScrollTo?.({ selector: '#collection-card-' + nearest.index, duration: 0, offsetTop: -100 });
+      wx.showToast({ title: '原作品已失效', icon: 'none' });
+    });
     this.queueCovers(visible);
   },
   queueCovers(items) {
@@ -181,18 +243,17 @@ Page({
         const url = item.cover?.url && api.mediaURL(item.cover.url, 'cover');
         return url ? resolveProtectedMediaURL(url) : '';
       }).catch(() => '').then(url => {
-        if (queue.sequence !== this.loadSequence || !this.data.items[index]?.available) return;
-        const patch = { ['items[' + index + '].cover_url']: url };
+        if (queue.sequence !== this.loadSequence || !this.directoryItems[index]?.available) return;
+        this.directoryItems[index].cover_url = url;
         const slot = this.visiblePositions[index];
-        if (slot) patch['columns[' + slot[0] + '][' + slot[1] + '].cover_url'] = url;
-        this.setData(patch);
+        if (slot) this.setData({ ['columns[' + slot[0] + '][' + slot[1] + '].cover_url']: url });
       }).finally(() => { queue.active -= 1; queue.states[index] = 'done'; this.pumpCovers(queue); });
     }
   },
   coverFailed(event) {
     const { index: itemIndex, src } = event.currentTarget.dataset;
     const index = Number(itemIndex), slot = this.visiblePositions[index], queue = this.coverQueue;
-    if (!queue || queue.sequence !== this.loadSequence || this.data.items[index]?.cover_url !== src || !src) return;
+    if (!queue || queue.sequence !== this.loadSequence || this.directoryItems[index]?.cover_url !== src || !src) return;
     if (nativeListThumbnail(src) && !queue.retries.has(index)) {
       queue.retries.set(index, src);
       queue.pending.push(index);
@@ -200,9 +261,8 @@ Page({
       return;
     }
     if (queue.retries.get(index) === src) return; // The same remote error can arrive twice.
-    const patch = { ['items[' + index + '].cover_url']: '' };
-    if (slot) patch['columns[' + slot[0] + '][' + slot[1] + '].cover_url'] = '';
-    this.setData(patch);
+    this.directoryItems[index].cover_url = '';
+    if (slot) this.setData({ ['columns[' + slot[0] + '][' + slot[1] + '].cover_url']: '' });
   },
   async heroFailed(event) {
     const src = event.currentTarget.dataset.src, queue = this.coverQueue;
@@ -226,7 +286,9 @@ Page({
       const chapter = this.selectedChapter();
       if (!chapter || position < chapter.start || position >= chapter.start + chapter.count) return;
     }
-    const item = this.data.items[position];
+    // Older page instances can still carry their index on data.
+    this.directoryItems ||= this.data.items || [];
+    const item = this.directoryItems[position];
     if (!item || !item.available) return;
     const id = this.data.collection.collection_id, version = Number(this.data.collection.version);
     const sequence = this.loadSequence, sameIdentity = tracking.captureEntryValidity();
@@ -257,7 +319,8 @@ Page({
       const path = target.path + (plain ? '&untracked_share=1' : token ? '&st=' + encodeURIComponent(token) + (handoff ? '&ht=' + encodeURIComponent(handoff) : '') : '');
       this.setData({ opening: -1 });
       tracking.emit(this, 'content_click', { target_content_id: query.content_id, component_key: 'collection_item', action_key: 'open_content' });
-      wx.navigateTo({ url: path, fail: () => this.setData({ error: '作品打开失败，请重试' }) });
+      this.lastOpened = position;
+      wx.navigateTo({ url: path, fail: () => { this.lastOpened = null; this.setData({ error: '作品打开失败，请重试' }); } });
     } catch (error) {
       if (sequence !== this.loadSequence) return;
       if (error.data?.reason === 'project_collection_item_unavailable') {
@@ -266,12 +329,14 @@ Page({
           return;
         }
         const coverID = this.sourceItems[position]?.cover?.media_id;
+        this.directorySnapshot = null;
+        this.directoryTag = null;
         this.sourceItems[position] = { available: false };
-        const patch = { opening: -1, ['items[' + position + ']']: { index: position, available: false, title: '', cover_url: '', cover_height: item.cover_height } };
+        this.directoryItems[position] = { index: position, available: false, title: '', cover_url: '', cover_height: item.cover_height };
+        const patch = { opening: -1 };
         if (coverID && this.data.collection?.cover?.media_id === coverID) patch['collection.cover'] = null;
-        patch.availableCount = this.data.items.filter((candidate, index) => index !== position && candidate.available).length;
-        this.setData(patch);
-        this.applyView();
+        patch.availableCount = this.directoryItems.filter((candidate, index) => index !== position && candidate.available).length;
+        this.applyView(patch);
         wx.showToast({ title: '这条作品已失效', icon: 'none' });
       } else if (accessError(error)) {
         await this.loadCollection(position);

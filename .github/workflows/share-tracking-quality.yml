@@ -11,6 +11,12 @@ name: Share tracking quality
       - 'miniprogram/**'
       - 'third_party/eventsource-parser/**'
       - 'docs/share-tracking/**'
+      - '.github/scripts/test-p2-gate.py'
+      - '.github/scripts/check-p2.py'
+      - '.github/scripts/p2-cases.txt'
+      - 'ops/**'
+      - 'docs/*.tsv'
+      - 'customer-management/phase1/**'
   workflow_dispatch:
 
 permissions:
@@ -116,6 +122,24 @@ jobs:
           grep -F -- '--- PASS: TestVisitOpenHintOnlyForUnfilteredContinuation ' "$log"
           if grep -F -- '--- SKIP:' "$log"; then exit 1; fi
 
+      - name: Require every hosted P2 Go case and subtest with the race detector
+        env:
+          # Reuse the million-event fixture, with a separate schema for tracking writes.
+          JDLG_OPEN_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/visit_open?parseTime=true'
+          JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_p2_test?parseTime=true'
+          JDLG_TEMPLATE_VIEWS_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_p2_test?parseTime=true'
+          TEMPLATE_BUDGET_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_template_test?parseTime=true'
+          JDLG_TEMPLATE_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_template_test?parseTime=true'
+          JDLG_WALLET_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_wallet_test?parseTime=true'
+          JDLG_PAYMENT_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_payment_test?parseTime=true'
+        run: |
+          set -euo pipefail
+          client=(mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root)
+          "${client[@]}" -e 'CREATE DATABASE jdlg_p2_test CHARACTER SET utf8mb4'
+          "${client[@]}" jdlg_p2_test < sql/share_tracking_up.sql
+          python3 -B ../.github/scripts/test-p2-gate.py
+          python3 -B ../.github/scripts/check-p2.py go
+
   recovery-consistency-mysql:
     name: Recovery, pricing and consent checks
     runs-on: ubuntu-24.04
@@ -168,7 +192,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y python3-venv poppler-utils poppler-data fonts-wqy-zenhei
+          sudo apt-get install --no-install-recommends -y python3-venv poppler-utils poppler-data fonts-wqy-zenhei ffmpeg libjpeg-turbo-progs
           /usr/bin/python3 -m venv "$RUNNER_TEMP/page-book"
           source "$RUNNER_TEMP/page-book/bin/activate"
           # Match the existing page_book.py dependencies used in the local replay.
@@ -185,6 +209,33 @@ jobs:
         run: |
           source "$RUNNER_TEMP/page-book/bin/activate"
           bash scripts/check-p1-recovery.sh
+
+      - name: Verify historical mappings and lossless image processing
+        run: |
+          set -euo pipefail
+          ffmpeg -version
+          jpegtran -version
+          python3 -B ../.github/scripts/check-p2.py python
+
+      - name: Require all dashboard cases on disposable MySQL and verify 30 paired samples
+        working-directory: customer-management/phase1
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:?JDK 17 is required}"
+          test -x "$JAVA_HOME/bin/java"
+          DASHBOARD_MYSQL_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$DASHBOARD_MYSQL_PASSWORD"
+          export DASHBOARD_MYSQL_PASSWORD DASHBOARD_MYSQL_PORT=3306
+          mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root <<SQL
+          CREATE DATABASE dashboard_test CHARACTER SET utf8mb4;
+          CREATE USER 'fixture'@'%' IDENTIFIED BY '$DASHBOARD_MYSQL_PASSWORD';
+          GRANT ALL ON dashboard_test.* TO 'fixture'@'%';
+          SQL
+          log="$RUNNER_TEMP/p2-dashboard.log"
+          mvn -B -ntp -Dtest=DashboardQueryTest -Ddashboard.pairs=30 test | tee "$log"
+          python3 -B ../../.github/scripts/check-p2.py crm "$log"
+          test "$(grep -c '^DASHBOARD,' "$log")" -eq 480
+          bash scripts/dashboard-mysql.sh report "$log"
 
   tracking-backend:
     name: Tracking backend tests and race checks

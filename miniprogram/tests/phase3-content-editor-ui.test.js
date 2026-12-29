@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const applyPageData = require('./apply-page-data');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -69,7 +70,7 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}, timerOverrides = {}) {
     _token: 'session-token',
     _epoch: 1,
     _visible: true,
-    setData(values) { Object.assign(this.data, values); },
+    setData(values) { applyPageData(this.data, values); },
   };
   return { page, navigations, navigationOptions, toasts, modals, backs, actionSheets, mediaChoosers, clipboards, imagePreviews, mediaPreviews, scrolls, aiStream: () => aiStreamOptions, token(value) { sessionToken = value; } };
 }
@@ -1013,7 +1014,7 @@ test('video owner stays available in content settings and validation opens the a
   page.setData({ presentation: 'video', context: { media_upload_configured: true, video_resumable_upload: true, owner_choices: [{ owner_id: 'one' }, { owner_id: 'two' }] }, owner_id: '' });
   page.chooseMedia();
   assert.equal(page.data.settingsExpanded, true);
-  assert.equal(page.data['fieldErrors.owner_id'], '请选择内容归属');
+  assert.equal(page.data.fieldErrors.owner_id, '请选择内容归属');
   assert.equal(scrolls.at(-1).scrollTop, 0);
 
   page.setData({ owner_id: 'one', title: '', blocks: [], context: { presentation_formats: ['video'], video_editor_fields: true } });
@@ -2902,4 +2903,24 @@ test('an account switch clears the prior editor resource denial before loading t
   assert.equal(page.data.authorization.allowed, true);
   assert.equal(page.data.owner_id, 'owner-b');
   assert.equal(page.data.title, '');
+});
+
+test('编辑预览滑动沿用媒体列表和输入，忽略滑动后的程序回写', async () => {
+  const {page} = loadEditor();
+  const media = ['picture-one','picture-two'].map(media_id => ({kind:'image', media_id, url:'wxfile://'+media_id}));
+  const content = {presentation:'gallery', title:'九图排版', media};
+  const presentationView = require('../miniprogram/utils/content-presentation').buildContentPresentation(content, media, {});
+  page.setData({title:'正在编辑',preview:{content}, presentationView});
+  page.onContentGalleryChange({detail:{current:1,source:'touch'}});
+  page.onContentGalleryChange({detail:{current:0,source:''}});
+  assert.equal(page.data.presentationView.galleryIndex,1);
+  assert.equal(page.data.presentationView.media,presentationView.media);
+  assert.equal(page.data.title,'正在编辑');
+  page.setData({preview:null});
+  page.openGalleryPreview(media.map(row=>({mediaID:row.media_id, path:row.url})),0);
+  const slots = page.data.galleryImagePreview.images;
+  await page.onGalleryPreviewChange({detail:{current:1,source:'touch'}});
+  page.onGalleryPreviewChange({detail:{current:0,source:''}});
+  assert.equal(page.data.galleryImagePreview.index,1);
+  assert.equal(page.data.galleryImagePreview.images,slots);
 });

@@ -233,6 +233,14 @@ func useSessionTable(kind string, ids []string) bool {
 // scopedRecordSelection only interpolates fixed column names. Every caller value,
 // including limits, is bound. Identity aliases remain tenant/session scoped.
 func scopedRecordSelection(tenant, kind string, q RecordQuery, limit int) (string, []any) {
+	if q.Limit > 0 && q.Limit < limit {
+		limit = q.Limit
+	}
+	where, args := scopedRecordPredicate(tenant, kind, q)
+	return " FROM tracking_records r WHERE " + where, append(args, limit)
+}
+
+func scopedRecordPredicate(tenant, kind string, q RecordQuery) (string, []any) {
 	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.999999") }
 	where := []string{"r.tenant_id=?", "r.kind=?"}
 	args := []any{tenant, kind}
@@ -471,9 +479,6 @@ func scopedRecordSelection(tenant, kind string, q RecordQuery, limit int) (strin
 		where = append(where, "(r.occurred_at<? OR (r.occurred_at=? AND BINARY r.record_id<BINARY ?))")
 		args = append(args, stamp(q.BeforeAt), stamp(q.BeforeAt), q.BeforeID)
 	}
-	if q.Limit > 0 && q.Limit < limit {
-		limit = q.Limit
-	}
 	if q.WithoutExactSummary {
 		where = append(where, "NOT EXISTS (SELECT 1 FROM tracking_records summary_state WHERE summary_state.tenant_id=r.tenant_id AND summary_state.kind='summary_state' AND summary_state.record_id="+recordSessionColumn(kind)+" AND JSON_UNQUOTE(JSON_EXTRACT(summary_state.payload,'$.complete'))='true' AND JSON_EXTRACT(summary_state.payload,'$.deferred_from') IS NULL)")
 	}
@@ -488,24 +493,64 @@ func scopedRecordSelection(tenant, kind string, q RecordQuery, limit int) (strin
 			args = append(args, eventType)
 		}
 	}
-	return " FROM tracking_records r WHERE " + strings.Join(where, " AND "), append(args, limit)
+	return strings.Join(where, " AND "), args
 }
 
-// Binary ID ordering requires a filesort. First locate the oldest timestamp
-// needed for one page using tracking_scope_time, then sort only that band.
-// Include all rows at the boundary so equal timestamps never split arbitrarily.
+// Probe timestamps and IDs only. The definitive read re-applies all
+// predicates, exact binary ordering, projections and payload budgets.
 func visitOpenFloorQuery(tenant string, q RecordQuery, limit int) (string, []any) {
 	from, args := scopedRecordSelection(tenant, "event", q, limit)
-	selectAt := "SELECT r.occurred_at"
+	selectAt := "SELECT "
 	// With prepared statements MySQL can scan back from the newest event
 	// instead of seeking to BeforeAt. Keep both owner/time indexes eligible.
 	// Other filters may have a more selective index; leave those plans alone.
 	if q.hasBeforeCursor() && q.Shares == nil && q.IDs == nil && q.Sessions == nil && q.VisitorKeys == nil &&
 		q.Content == "" && q.ContentIDs == nil && q.View == "" && q.RecordIDDigest == "" {
-		selectAt = "SELECT /*+ NO_INDEX(r PRIMARY) */ r.occurred_at"
+		selectAt = "SELECT /*+ NO_INDEX(r PRIMARY) */ "
 	}
-	return "SELECT DATE_FORMAT(MIN(recent.occurred_at),'%Y-%m-%d %H:%i:%s.%f') FROM (" + selectAt +
-		from + " ORDER BY r.occurred_at DESC LIMIT ?) recent", args
+	return selectAt + "DATE_FORMAT(r.occurred_at,'%Y-%m-%d %H:%i:%s.%f'),r.record_id" + from + " ORDER BY r.occurred_at DESC LIMIT ?", args
+}
+
+// visitOpenPage bounds the definitive fetch on this same repeatable-read
+// snapshot. One extra timestamp distinguishes a complete last group from a
+// cut through equal timestamps. In the latter case the index order may not
+// be binary, so read the full timestamp band and let MySQL resolve the tie.
+func (r *sqlRepo) visitOpenPage(q RecordQuery, limit int) (RecordQuery, bool, error) {
+	n := min(q.Limit, limit)
+	probe := q
+	probe.Limit = n + 1
+	query, args := visitOpenFloorQuery(r.tenant, probe, probe.Limit)
+	rows, err := r.tx.QueryContext(r.ctx, query, args...)
+	if err != nil {
+		return q, false, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0, n)
+	var floor, extra string
+	for rows.Next() {
+		var at, id string
+		if err := rows.Scan(&at, &id); err != nil {
+			return q, false, err
+		}
+		if len(ids) == n {
+			extra = at
+			continue
+		}
+		ids = append(ids, id)
+		floor = at
+	}
+	if err := rows.Err(); err != nil {
+		return q, false, err
+	}
+	if len(ids) == 0 {
+		return q, false, nil
+	}
+	if q.IDs == nil && floor != extra {
+		q.IDs = ids
+	} else {
+		q.AtFrom, err = time.ParseInLocation("2006-01-02 15:04:05.999999", floor, time.UTC)
+	}
+	return q, true, err
 }
 
 func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []any) {
@@ -523,6 +568,8 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 	switch {
 	case q.CatalogMetadata != fullCatalog && (kind == "content" || kind == "legacy_catalog"):
 		projection = contentMetadataSQL(q.CatalogMetadata)
+	case q.CollectionSourceMetadata && q.collectionSourceMaster && kind == "content":
+		projection = collectionSourceMasterSQL()
 	case q.CollectionSourceMetadata && kind == projectCollectionKind:
 		projection = projectCollectionIndexSQL()
 	case q.CollectionSourceMetadata && (kind == "content" || kind == "version"):
@@ -553,19 +600,15 @@ func (r *sqlRepo) ListScoped(kind string, q RecordQuery) ([]Record, error) {
 	// see exactly the same rows, including concurrent inserts and deletions.
 	if r.readOnly && kind == "event" && q.Descending && q.Limit > 0 && q.Limit <= 200 &&
 		len(q.Owners) == 1 && len(q.Types) == 1 && q.Types[0] == "page_view" {
-		probe, args := visitOpenFloorQuery(r.tenant, q, limit)
-		var floor sql.NullString
-		if err := r.tx.QueryRowContext(r.ctx, probe, args...).Scan(&floor); err != nil {
-			return nil, err
-		}
-		if !floor.Valid {
-			return []Record{}, nil
-		}
-		at, err := time.ParseInLocation("2006-01-02 15:04:05.999999", floor.String, time.UTC)
+		var ok bool
+		var err error
+		q, ok, err = r.visitOpenPage(q, limit)
 		if err != nil {
 			return nil, err
 		}
-		q.AtFrom = at
+		if !ok {
+			return []Record{}, nil
+		}
 	}
 	query, args := buildScopedQuery(r.tenant, kind, q, limit)
 	rows, err := r.tx.QueryContext(r.ctx, query, args...)
@@ -578,27 +621,8 @@ func (r *sqlRepo) ListScoped(kind string, q RecordQuery) ([]Record, error) {
 		if kind == "event" && len(out) == 0 && q.Limit > 0 {
 			out = make([]Record, 0, min(5000, q.Limit))
 		}
-		var row Record
-		var at string
-		var payload []byte
-		if err = rows.Scan(&row.Kind, &row.ID, &row.Owner, &row.Visitor, &row.Session, &row.Content, &row.Share, &at, &payload); err != nil {
-			return nil, err
-		}
-		row.Payload = payload
-		// Oversized JSON is never returned by the database into Go memory.
-		if row.Payload == nil {
-			return nil, r.budget.reject()
-		}
-		row.At, err = time.ParseInLocation("2006-01-02 15:04:05.999999", at, time.UTC)
+		row, err := r.scanScoped(rows, q, nil)
 		if err != nil {
-			return nil, err
-		}
-		row.Tenant = r.tenant
-		row, err = q.projectMetadata(row)
-		if err != nil {
-			return nil, err
-		}
-		if err = r.budget.consume(row); err != nil {
 			return nil, err
 		}
 		out = append(out, row)
@@ -608,6 +632,40 @@ func (r *sqlRepo) ListScoped(kind string, q RecordQuery) ([]Record, error) {
 	}
 	return out, nil
 }
+
+func (r *sqlRepo) scanScoped(rows *sql.Rows, q RecordQuery, group *int) (Record, error) {
+	var row Record
+	var at string
+	var payload []byte
+	dest := []any{&row.Kind, &row.ID, &row.Owner, &row.Visitor, &row.Session, &row.Content, &row.Share, &at, &payload}
+	if group != nil {
+		dest = append([]any{group}, dest...)
+	}
+	if err := rows.Scan(dest...); err != nil {
+		return Record{}, err
+	}
+	row.Payload = payload
+	// Oversized JSON is never returned by the database into Go memory.
+	if row.Payload == nil {
+		return Record{}, r.budget.reject()
+	}
+	var err error
+	row.At, err = time.ParseInLocation("2006-01-02 15:04:05.999999", at, time.UTC)
+	if err != nil {
+		return Record{}, err
+	}
+	row.Tenant = r.tenant
+	row, err = q.projectMetadata(row)
+	if err != nil {
+		return Record{}, err
+	}
+	if err = r.budget.consume(row); err != nil {
+		return Record{}, err
+	}
+
+	return row, nil
+}
+
 func (r *sqlRepo) write(v Record, upsert bool) error {
 	if r.readOnly {
 		return ErrReadOnly

@@ -1,10 +1,14 @@
 package route
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"image/jpeg"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"time"
@@ -26,6 +30,36 @@ func previewContentForPublish(c *gin.Context, svc *tracking.Service, scope track
 	ctx, cancel := context.WithTimeout(c.Request.Context(), documentPublishPreviewTimeout)
 	defer cancel()
 	return svc.Preview(ctx, scope, id, revision)
+}
+
+// Version and page count belong to the exact asset that was authorized and
+// rendered. Public links never receive workbench ownership or draft fields.
+func documentPageInfo(content tracking.Content, pages int, workbench bool) gin.H {
+	info := gin.H{"content_id": content.ID, "title": content.Title, "total_pages": pages, "version": content.Version}
+	if workbench {
+		info["revision"] = content.Revision
+		info["read_only"] = content.ReadOnly
+		if !content.ReadOnly {
+			info["owner_id"] = content.Owner
+			info["status"] = content.Status
+		}
+	}
+	return info
+}
+
+func describeFirstPage(c *gin.Context, content tracking.Content, data []byte, pages int, workbench bool) {
+	info := documentPageInfo(content, pages, workbench)
+	if size, err := jpeg.DecodeConfig(bytes.NewReader(data)); err == nil {
+		info["width"], info["height"] = size.Width, size.Height
+	}
+	encoded, err := json.Marshal(info)
+	if err == nil {
+		// Large legacy titles must not overflow proxy header limits. Old clients
+		// and clients behind a header-stripping proxy retain the metadata GET.
+		if value := url.PathEscape(string(encoded)); len(value) <= 4000 {
+			c.Header("X-Document-Preview", value)
+		}
+	}
 }
 
 func registerContentDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Service, scope func(*gin.Context) tracking.Scope) {
@@ -85,7 +119,7 @@ func registerContentDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Se
 			reportError(c, asset, 1, err)
 			return
 		}
-		trackingResponse(c, gin.H{"title": content.Title, "total_pages": pages}, nil)
+		trackingResponse(c, documentPageInfo(content, pages, true), nil)
 	})
 	g.GET("/contents/:id/document-preview/pages/:page", func(c *gin.Context) {
 		page, err := strconv.Atoi(c.Param("page"))
@@ -93,12 +127,13 @@ func registerContentDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Se
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "文档预览页码无效"})
 			return
 		}
-		_, asset, ok := loadDocument(c)
+		content, asset, ok := loadDocument(c)
 		if !ok {
 			return
 		}
 		ctx := c.Request.Context()
 		var image []byte
+		var pages int
 		if c.Query("variant") == "thumb" {
 			key := "document-page-" + workbenchCoverCacheVersion + "\x00" + svc.Config.Tenant + "\x00" + asset.ID + "\x00" + strconv.Itoa(page)
 			image, err = loadCachedContentCover(ctx, svc, key, func() ([]byte, error) {
@@ -109,11 +144,14 @@ func registerContentDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Se
 				return function.BuildWorkbenchCover(source)
 			})
 		} else {
-			image, _, err = svc.DocumentPreview.Page(ctx, asset, page)
+			image, pages, err = svc.DocumentPreview.Page(ctx, asset, page)
 		}
 		if err != nil {
 			reportError(c, asset, page, err)
 			return
+		}
+		if page == 1 && pages > 0 {
+			describeFirstPage(c, content, image, pages, true)
 		}
 		c.Header("Cache-Control", "private, no-store")
 		c.Data(http.StatusOK, "image/jpeg", image)
@@ -177,14 +215,17 @@ func registerPublicDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Ser
 			return
 		}
 		defer done()
-		_, asset, ok := loadDocument(ctx, c)
+		content, asset, ok := loadDocument(ctx, c)
 		if !ok {
 			return
 		}
-		image, _, err := svc.DocumentPreview.Page(ctx, asset, page)
+		image, pages, err := svc.DocumentPreview.Page(ctx, asset, page)
 		if err != nil {
 			reportError(c, asset, page, err)
 			return
+		}
+		if page == 1 && pages > 0 {
+			describeFirstPage(c, content, image, pages, false)
 		}
 		c.Header("Cache-Control", "no-store")
 		c.Data(http.StatusOK, "image/jpeg", image)

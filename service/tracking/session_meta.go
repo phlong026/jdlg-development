@@ -43,23 +43,22 @@ func loadSessionMeta(r Repository, sessions []string, identity, deleted, state b
 		}
 		chunk := sessions[:n]
 		sessions = sessions[n:]
+		var identities, tombstones []string
 		if identity {
-			rows, err := scopedRecords(r, "identity", RecordQuery{IDs: chunk})
-			if err != nil {
-				return meta, err
-			}
-			for _, row := range rows {
-				meta.identity[row.ID] = row
-			}
+			identities = chunk
 		}
 		if deleted {
-			rows, err := scopedRecords(r, "deletion_session", RecordQuery{IDs: chunk})
-			if err != nil {
-				return meta, err
-			}
-			for _, row := range rows {
-				meta.deleted[row.ID] = true
-			}
+			tombstones = chunk
+		}
+		groups, err := readIDGroups(r, idGroup{"identity", identities, nil}, idGroup{"deletion_session", tombstones, nil})
+		if err != nil {
+			return meta, err
+		}
+		for _, row := range groups[0] {
+			meta.identity[row.ID] = row
+		}
+		for _, row := range groups[1] {
+			meta.deleted[row.ID] = true
 		}
 		if state {
 			rows, err := scopedRecords(r, "summary_state", RecordQuery{IDs: chunk})

@@ -1424,7 +1424,7 @@ func (s *Service) projectCollectionItemContent(r Repository, id string, version,
 	if err = s.Config.validateRoute(item.RouteKey); err != nil {
 		return out, err
 	}
-	_, out, err = s.availablePublishedContent(r, item.ContentID, item.ContentVersion)
+	master, out, err := s.availablePublishedContent(r, item.ContentID, item.ContentVersion)
 	if err != nil {
 		var known *Error
 		if errors.As(err, &known) && (known.Status == 404 || known.Status == 410) {
@@ -1433,7 +1433,7 @@ func (s *Service) projectCollectionItemContent(r Repository, id string, version,
 		return Content{}, err
 	}
 	expectedOwner := collectionReferenceOwner(collection.Owner, collection.ReferenceOwners, contentKey(item.ContentID, item.ContentVersion))
-	if out.ID != item.ContentID || out.Version != item.ContentVersion || out.Owner != expectedOwner || out.Status != "published" {
+	if out.ID != item.ContentID || out.Version != item.ContentVersion || out.Owner != expectedOwner || !collectionMaster(master).allows(out) {
 		return Content{}, fail(404, "合集作品不可访问")
 	}
 	return out, nil
@@ -1471,6 +1471,19 @@ func (s *Service) ReadPublishedProjectCollectionItemContent(ctx context.Context,
 // ReadPublishedProjectCollectionItemMedia authorizes one stored asset through
 // the same current collection and fixed item checks used for the content body.
 func (s *Service) ReadPublishedProjectCollectionItemMedia(ctx context.Context, id string, version, position int, mediaID string) (Asset, error) {
+	return s.readCollectionMedia(ctx, id, version, position, "", 0, mediaID)
+}
+
+// ReadBoundProjectCollectionItemMedia also pins the exact work and version from
+// ticket issuance. Check them in the same transaction as the asset and revocation.
+func (s *Service) ReadBoundProjectCollectionItemMedia(ctx context.Context, id string, version, position int, contentID string, contentVersion int, mediaID string) (Asset, error) {
+	if !validID(contentID) || contentVersion < 1 {
+		return Asset{}, fail(404, "合集媒体不可访问")
+	}
+	return s.readCollectionMedia(ctx, id, version, position, contentID, contentVersion, mediaID)
+}
+
+func (s *Service) readCollectionMedia(ctx context.Context, id string, version, position int, contentID string, contentVersion int, mediaID string) (Asset, error) {
 	var out Asset
 	if !validID(mediaID) {
 		return out, fail(404, "合集媒体不可访问")
@@ -1479,6 +1492,9 @@ func (s *Service) ReadPublishedProjectCollectionItemMedia(ctx context.Context, i
 		content, err := s.projectCollectionItemContent(r, id, version, position)
 		if err != nil {
 			return err
+		}
+		if contentID != "" && (content.ID != contentID || content.Version != contentVersion || !ContentRequiresLogin(content)) {
+			return fail(404, "合集媒体不可访问")
 		}
 		assets := append([]Asset(nil), content.Media...)
 		if content.Cover != nil {

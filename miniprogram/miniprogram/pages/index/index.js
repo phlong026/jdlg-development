@@ -101,6 +101,9 @@ Page({
         introLogoImage: (0, asset_1.resolveAssetPath)('/assets/home/intro-logo.png'),
         mascotBouncing: false,
     },
+    onPageScroll(event) {
+        this.__tabScrollTop = event.scrollTop;
+    },
     syncTabBar() {
         const tabBar = typeof this.getTabBar === 'function' ? this.getTabBar() : null;
         if (tabBar && typeof tabBar.setCurrent === 'function') {
@@ -124,10 +127,10 @@ Page({
         this._agentHome?.show();
         void this.prepareHomeShareCovers();
         this.syncTabBar();
-        this.loadFeaturedGroups();
         this._unreadBannerPageVisible = true;
+        this.loadFeaturedGroups();
         if (typeof this.checkUnreadNotifications === 'function')
-            this.checkUnreadNotifications();
+            this.checkUnreadNotifications(true);
         this.scheduleUnreadRefresh();
     },
     initializeUnreadBannerLayout() {
@@ -139,7 +142,7 @@ Page({
         this._unreadRefreshTimer = setTimeout(async () => {
             this._unreadRefreshTimer = undefined;
             const cycle = this._unreadRefreshCycle;
-            await this.checkUnreadNotifications();
+            await this.checkUnreadNotifications(true);
             if (cycle === this._unreadRefreshCycle)
                 this.scheduleUnreadRefresh();
         }, UNREAD_REFRESH_INTERVAL_MS);
@@ -169,10 +172,13 @@ Page({
         this._unreadBannerDismissTimer = undefined;
     },
     // 关闭只隐藏当前这批未读消息。有新的未读时可以再次提醒。
-    async checkUnreadNotifications() {
+    async checkUnreadNotifications(automatic = false) {
+        const token = String(wx.getStorageSync('token') || '');
+        if (automatic && token && token === this._unreadBannerToken
+            && this._unreadPendingEpoch === this._unreadRequestEpoch)
+            return;
         const epoch = (this._unreadRequestEpoch || 0) + 1;
         this._unreadRequestEpoch = epoch;
-        const token = String(wx.getStorageSync('token') || '');
         if (token !== this._unreadBannerToken) {
             this.stopUnreadBannerDismiss();
             this._unreadBannerToken = token;
@@ -181,6 +187,7 @@ Page({
         if (!token) {
             return;
         }
+        this._unreadPendingEpoch = epoch;
         try {
             const result = await requestPhase3('/api/v1/miniprogram/notifications/unread-count');
             if (epoch !== this._unreadRequestEpoch
@@ -204,6 +211,10 @@ Page({
             if (epoch === this._unreadRequestEpoch && token === String(wx.getStorageSync('token') || '')) {
                 console.warn('读取未读消息失败', error);
             }
+        }
+        finally {
+            if (this._unreadPendingEpoch === epoch)
+                this._unreadPendingEpoch = undefined;
         }
     },
     dismissUnreadBanner() {
@@ -237,6 +248,7 @@ Page({
     },
     onHide() {
         this._agentHome?.hide();
+        this.stopMascotNavigation();
         this._unreadBannerPageVisible = false;
         this.stopUnreadRefresh();
         this.stopUnreadBannerDismiss();
@@ -246,7 +258,9 @@ Page({
     },
     onUnload() {
         this.shareCoversDestroyed = true;
+        this._homeUnloaded = true;
         this._agentHome?.destroy();
+        this.stopMascotNavigation();
         this._unreadBannerPageVisible = false;
         this.stopUnreadRefresh();
         this.stopUnreadBannerDismiss();
@@ -517,6 +531,8 @@ Page({
             url: `${API_BASE_URL}${apiPath}`,
             method: 'GET',
             success: (res) => {
+                if (this._homeUnloaded)
+                    return;
                 if (res.data && res.data.code === 0 && res.data.data && res.data.data.groups) {
                     const groups = Array.isArray(res.data.data.groups) ? res.data.data.groups : [];
                     this.setData({
@@ -524,7 +540,8 @@ Page({
                         featuredGroupsLoading: false,
                         lastFeaturedGroupsFetchTime: now,
                     });
-                    this.prefetchFeaturedGroups(groups);
+                    if (this._unreadBannerPageVisible !== false)
+                        this.prefetchFeaturedGroups(groups);
                     return;
                 }
                 this.setData({
@@ -533,6 +550,8 @@ Page({
                 });
             },
             fail: (_error) => {
+                if (this._homeUnloaded)
+                    return;
                 this.setData({
                     featuredGroups: hasFeaturedGroups ? this.data.featuredGroups : [],
                     featuredGroupsLoading: false,
@@ -803,7 +822,8 @@ Page({
             return;
         }
         this.setData({ mascotBouncing: true });
-        setTimeout(() => {
+        this._mascotTimer = setTimeout(() => {
+            this._mascotTimer = undefined;
             this.setData({ mascotBouncing: false });
             wx.navigateTo({
                 url: '/pages/customerservice/customerservice?source=home_mascot',
@@ -812,6 +832,13 @@ Page({
                 },
             });
         }, 400);
+    },
+    stopMascotNavigation() {
+        if (this._mascotTimer === undefined)
+            return;
+        clearTimeout(this._mascotTimer);
+        this._mascotTimer = undefined;
+        this.setData({ mascotBouncing: false });
     },
     noop() { },
 });

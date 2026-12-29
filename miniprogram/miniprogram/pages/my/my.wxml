@@ -65,7 +65,7 @@
       </view>
       </block>
       <block wx:elif="{{hasLoginToken}}">
-        <view class="menu-section-title">设计师工作台</view>
+        <view class="menu-section-title workbench-heading">设计师工作台</view>
         <view class="workbench-card workbench-gate">
           <text class="workbench-gate-title">{{workbenchAccessLoading ? '正在确认工作台授权…' : (workbenchAuthorizationError ? '工作台暂不可用' : (workbenchAuthorization.title || '设计师工作台未授权'))}}</text>
           <text class="workbench-gate-message" wx:if="{{!workbenchAccessLoading}}">{{workbenchAuthorizationError || workbenchAuthorization.message || '请联系平台管理员开通工作台授权。'}}</text>

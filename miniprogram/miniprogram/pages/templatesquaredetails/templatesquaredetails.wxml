@@ -13,12 +13,14 @@
           bindchange="onSwiperChange"
           style="height: {{heroHeight}}px;"
         >
-          <swiper-item wx:for="{{imageList}}" wx:key="index">
+          <swiper-item wx:for="{{imageList}}" wx:key="*this">
             <image
+              wx:if="{{index === currentImageIndex || (heroNeighborsReady && (index === heroPreviousIndex || index === heroNextIndex))}}"
               class="hero-image"
               src="{{item}}"
               mode="aspectFit"
-              lazy-load
+              bindload="onHeroImageLoad"
+              data-src="{{item}}"
               data-index="{{index}}"
               bindtap="onPreviewImage"
             />

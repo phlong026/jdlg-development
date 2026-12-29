@@ -293,10 +293,10 @@ test('a removed public item leaves the directory and remaining items available',
   assert.equal(directoryReads, 1);
   assert.equal(page.data.contentReady, true);
   assert.equal(page.data.collection.cover, null);
-  assert.equal(page.data.items[0].available, false);
-  assert.equal(page.data.items[0].title, '');
-  assert.equal(page.data.items[1].title, '案例乙');
-  assert.equal(page.data.items[1].available, true);
+  assert.equal(page.directoryItems[0].available, false);
+  assert.equal(page.directoryItems[0].title, '');
+  assert.equal(page.directoryItems[1].title, '案例乙');
+  assert.equal(page.directoryItems[1].available, true);
   assert.match(toasts[0], /这条作品已失效/);
 });
 
@@ -314,7 +314,7 @@ test('legacy item errors keep the directory on a temporary failure and close gen
   const item = { currentTarget: { dataset: { index: 0 } } };
   await page.openItem(item);
   assert.equal(page.data.contentReady, true);
-  assert.equal(page.data.items[0].title, '当前作品');
+  assert.equal(page.directoryItems[0].title, '当前作品');
   assert.match(toasts[0], /稍后重试/);
   status = 404;
   await page.openItem(item);
@@ -338,7 +338,7 @@ test('collection reader opens only the server-validated fixed child target and c
   assert.equal(navigations[0], '/pages/contentreader/contentreader?collection_id=collection-0001&collection_version=3&content_id=content-0001&content_version=2&item_position=0&st=verified-token-b');
   assert.equal(page.data.contentReady,true);
   assert.equal(page.data.collection.cover.url,'wxfile://tmp/cover-main');
-  assert.equal(page.data.items[0].cover_url,'wxfile://tmp/cover-item');
+  assert.equal(page.directoryItems[0].cover_url,'wxfile://tmp/cover-item');
   assert.equal(events[0][1],'content_click');
   assert.equal(page.getFriendSharePayload().path, '/pages/collectionreader/collectionreader?collection_id=collection-0001&collection_version=3');
 
@@ -448,7 +448,7 @@ test('a withdrawn chapter is removed on item recheck and whole collection withdr
   assert.deepEqual(Array.from(page.data.chapters, chapter => chapter.title), ['仍可查看']);
   assert.equal(page.data.chapterStart, 1);
   assert.equal(page.data.matchingCount, 1);
-  assert.equal(page.data.items[0].title, '');
+  assert.equal(page.directoryItems[0].title, '');
   assert.match(toasts[0], /作品已失效/);
   assert.equal(navigations.length, 0);
 
@@ -531,13 +531,13 @@ test('collection reader renders before optional covers, bounds downloads and iso
   await tick();
   assert.equal(page.data.contentReady, true);
   assert.equal(page.data.error, '');
-  assert.equal(page.data.items[0].cover_url, '');
-  assert.equal(page.data.items[1].cover_url, 'wxfile://cover-1');
+  assert.equal(page.directoryItems[0].cover_url, '');
+  assert.equal(page.directoryItems[1].cover_url, 'wxfile://cover-1');
   assert.equal(pending.length, 7, 'each settled cover advances one worker');
   page.onHide();
   pending.find(item => item.url === '/cover-2').resolve('wxfile://late-cover');
   await tick();
-  assert.equal(page.data.items[2].cover_url, '', 'late image results cannot revive a hidden load');
+  assert.equal(page.directoryItems[2].cover_url, '', 'late image results cannot revive a hidden load');
 });
 
 test('collection editor renders a large selection before cover resolution and enforces the advertised limit', async () => {
@@ -2095,7 +2095,7 @@ test('the shared collection retries a broken native image once with its thumbnai
   });
   page.onLoad({ collection_id: 'collection-thumb', collection_version: '1' });
   await tick();
-  assert.equal(page.data.items[0].cover_url, url);
+  assert.equal(page.directoryItems[0].cover_url, url);
   const fail = src => page.coverFailed({ currentTarget: { dataset: { index: 0, src } } });
   fail(url);
   fail(url);
@@ -2103,10 +2103,10 @@ test('the shared collection retries a broken native image once with its thumbnai
   assert.deepEqual(downloaded, [url]);
   assert.equal(page.data.columns.flat()[0].cover_url, 'wxfile://recovered-cover');
   fail(url);
-  assert.equal(page.data.items[0].cover_url, 'wxfile://recovered-cover');
+  assert.equal(page.directoryItems[0].cover_url, 'wxfile://recovered-cover');
   fail('wxfile://recovered-cover');
   await tick();
-  assert.equal(page.data.items[0].cover_url, '');
+  assert.equal(page.directoryItems[0].cover_url, '');
   assert.deepEqual(downloaded, [url]);
 });
 
@@ -2538,4 +2538,144 @@ test('a successful right swipe opens the row menu and retires the hint for good'
   page.startCollectionSwipe({ touches: [{ identifier: 2, clientX: 90, clientY: 100 }], currentTarget: { dataset: { id: 'root-a' } } });
   page.endCollectionSwipe({ changedTouches: [{ identifier: 2, clientX: 10, clientY: 102 }], currentTarget: { dataset: { id: 'root-a' } } });
   assert.equal(actionSheets.length, 1, '左滑不打开菜单');
+});
+
+test('collection list image failures preserve every other valid cover including one sharing the same source', () => {
+  const { page } = pageRuntime({});
+  Object.assign(page, { visible: true, epoch: 1, account: 'designer-session' });
+  for (const [list, field, src] of [
+    ['mine', 'directoryRows', 'wxfile://signed-cover'],
+    ['others', 'discoverItems', 'https://api.jiadilingguang.com/shared-cover'],
+  ]) {
+    const rows = [
+      { collection_id: 'peer', cover_url: src },
+      { collection_id: 'broken', cover_url: src },
+      { collection_id: 'different', cover_url: src + '-other' },
+    ];
+    page.setData({ collectionTab: list, [field]: rows });
+    const fail = value => page.onCollectionListCoverError({ currentTarget: { dataset: { list, id: 'broken', src: value } } });
+    fail(src + '-stale');
+    assert.equal(page.data[field][1].cover_url, src);
+    fail(src);
+    assert.deepEqual(page.data[field], [
+      { collection_id: 'peer', cover_url: src },
+      { collection_id: 'broken', cover_url: '', cover_failed: true },
+      { collection_id: 'different', cover_url: src + '-other' },
+    ]);
+  }
+});
+
+test('same public version keeps the visible waterfall during return and clears it on withdrawal', async () => {
+  const pending = [];
+  const { page } = readerRuntime({ readPublishedCollection: () => new Promise((resolve, reject) => pending.push({resolve, reject})) });
+  const source = { collection_id: 'public-collection', version: 1,
+    items: Array.from({ length: 30 }, (_, i) => ({ title: String(i), available: true, type: 'image' })) };
+  page.onLoad({collection_id: source.collection_id, collection_version: '1'});
+  page.onShow();
+  pending.shift().resolve(source);
+  await tick();
+  page.loadMoreItems();
+  const columns = page.data.columns;
+  page.onHide(); page.onShow();
+  assert.equal(page.data.columns.flat().length, 30);
+  assert.equal(page.data.loading, false);
+  pending.shift().resolve(JSON.parse(JSON.stringify(source)));
+  await tick();
+  assert.equal(page.data.columns, columns);
+  page.onHide(); page.onShow();
+  pending.shift().reject(Object.assign(new Error('withdrawn'), {statusCode:410}));
+  await tick();
+  assert.equal(page.data.collection, null);
+  assert.equal(page.data.columns.flat().length, 0);
+});
+
+test('a slow child never blanks the folder or wins over a later choice', async () => {
+  let finish;
+  const { page } = pageRuntime({getCollection: () => new Promise(resolve => {finish = resolve;})});
+  const parent = {collection_id:'parent',title:'父',items:[{content_id:'root',available:true,title:'上级'}]};
+  const child = {collection_id:'child',title:'子',parent_id:'parent',items:[{content_id:'other',available:true,title:'子级'}]};
+  Object.assign(page, {visible:true, epoch:1, account:'designer-session'});
+  page.setData({managing:true, managementCollection:parent, collections:[parent,child], managementScopes:[{id:'all'},{id:'child'}],
+    managementFilter:'all', managementItems:parent.items});
+  const change = id => page.selectManagementFilter({currentTarget:{dataset:{id}}});
+  const pending = change('child');
+  assert.equal(page.data.managementItems[0]?.content_id, 'root');
+  assert.equal(page.data.managementFilter,'all');
+  await change('all');
+  finish(child); await pending;
+  assert.equal(page.data.managementItems[0].content_id, 'root');
+  assert.equal(page.data.managementFilter,'all');
+  assert.equal(page.data.busy,false);
+});
+
+test('a 500-item public collection transfers only visible cards and resolves only their cover URLs', async () => {
+  const patches = [], urls = [];
+  const source = { collection_id: 'collection-fast', version: 1, items: Array.from({length:500}, (_, i) => ({
+    available: true, presentation: i % 2 ? 'video' : 'gallery', title: '作品-' + i, cover: {url: 'https://static.jiadilingguang.com/' + i + '.jpg'}
+  })) };
+  const { page } = readerRuntime({ readPublishedCollection: async () => source, mediaURL: url => { urls.push(url); return url; } });
+  const send = page.setData.bind(page);
+  page.setData = (patch, done) => { patches.push(JSON.parse(JSON.stringify(patch))); send(patch, done); };
+  page.onLoad({collection_id:source.collection_id,collection_version:'1'}); page.onShow();
+  await tick();
+  assert.equal(page.data.matchingCount, 500);
+  assert.equal(urls.length, 24);
+  assert.equal(page.data.columns.flat().length, 24);
+  assert.equal(page.data.columns.flat().filter(card => card.eagerCover).length, 4);
+  assert.ok(patches.every(p => !p.items?.length), 'the private index stays out of the native bridge');
+  assert.doesNotMatch(JSON.stringify(patches), /作品-499/);
+  page.loadMoreItems();
+  assert.equal(page.data.columns.flat().length, 48);
+  assert.equal(urls.length, 48);
+  page.setTypeFilter({currentTarget:{dataset:{type:'video'}}});
+  assert.equal(page.data.matchingCount, 250);
+  assert.ok(page.data.columns.flat().every(c => c.index % 2 === 1 && c.cover_url.endsWith('/' + c.index + '.jpg')));
+  page.onHide(); page.onShow(); await tick();
+  assert.equal(urls.length, 48, 'unchanged return does not restart cover preparation');
+});
+
+test('reader revalidates before matching a directory and never sends a previous account tag', async () => {
+  const pending = [], tag = 'a'.repeat(64);
+  let session = 'first';
+  const account = { toString: () => session };
+  const { page } = readerRuntime({readPublishedCollection: (id, version, options) => new Promise((resolve, reject) => pending.push({options,resolve,reject}))}, account);
+  const source = {collection_id:'collection-recheck', version:1, reader_tag:tag, items:[{available:true,title:'仅一篇'}]};
+  page.onLoad({collection_id:source.collection_id,collection_version:1}); page.onShow();
+  assert.equal(pending[0].options.reader, true);
+  assert.ok(!pending[0].options.tag);
+  pending.shift().resolve(source); await tick();
+  const columns = page.data.columns;
+  assert.ok(!page.data.collection.reader_tag);
+  page.onHide(); page.onShow();
+  assert.equal(pending[0].options.tag, tag);
+  pending.shift().resolve({collection_id:source.collection_id,version:1,reader_unchanged:true,reader_tag:tag}); await tick();
+  assert.equal(page.data.columns, columns);
+  page.onHide(); session = 'second'; page.onShow();
+  assert.ok(!pending[0].options.tag);
+  assert.equal(page.data.collection, null);
+  pending.shift().resolve({collection_id:source.collection_id,version:1,reader_unchanged:true,reader_tag:tag}); await tick();
+  assert.equal(page.data.collection, null);
+  assert.equal(page.data.contentReady, false);
+});
+
+test('reader sends each card once while scrolling, then replaces columns when filtering and sorting', async () => {
+  const source = {collection_id:'collection-browse',version:1,items:Array.from({length:500},(_,i)=>({
+    title:'作品'+i,available:i!==8,presentation:i%2?'video':'gallery',published_at:new Date(1700000000000+i*1000).toISOString()
+  }))};
+  const { page } = readerRuntime({readPublishedCollection:async()=>source});
+  page.onLoad({collection_id:source.collection_id,collection_version:1}); page.onShow(); await tick();
+  const send = page.setData.bind(page), patches = [];
+  page.setData = (patch, cb) => {patches.push(patch); send(patch, cb)};
+  while (page.data.hasMore) page.loadMoreItems();
+  assert.equal(page.data.columns.flat().length,499);
+  assert.equal(new Set(page.data.columns.flat().map(c => c.index)).size,499);
+  assert.equal(patches.filter(p => p.columns).length,0);
+  assert.equal(patches.flatMap(Object.keys).filter(k => k.startsWith('columns[')).length,475);
+  page.setTypeFilter({currentTarget:{dataset:{type:'video'}}});
+  page.setSort({detail:{value:'1'}});
+  assert.equal(page.data.matchingCount,250);
+  assert.equal(page.data.columns[0][0].index,499);
+  page.loadMoreItems();
+  assert.equal(page.data.columns.flat().length,48);
+  assert.ok(page.data.columns.flat().every(c => c.index%2===1));
 });

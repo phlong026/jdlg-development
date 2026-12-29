@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const { compileReader } = require('../scripts/compile-content-reader');
+const applyPageData = require('./apply-page-data');
 
 const square = path.join(__dirname, '../miniprogram/pages/template/template');
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -43,7 +44,7 @@ function harness(topic, tabs = config) {
       pageScrollTo: opts => scrolls.push(opts.scrollTop),
     },
   });
-  page.setData = (values, callback) => { Object.assign(page.data, values); callback?.(); };
+  page.setData = (values, callback) => { applyPageData(page.data, values); callback?.(); };
   function respond(req) {
     let data = tabs;
     if (!req.url.endsWith('/tab-config')) {

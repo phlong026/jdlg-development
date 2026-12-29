@@ -176,7 +176,7 @@ Page({
     this.visible = false; this.epoch = (this.epoch || 0) + 1;
     this._managementGeneration = (this._managementGeneration || 0) + 1;
     this._discoverRequest = null; this._discoverMemberRequest = null; this._copyRequest = null;
-    this.setData({ workPicker: null, filingWork: false, loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, discoverMembersLoading: false, discoverMemberPickerOpen: false, copyingCollectionID: '', publishRangeOpen: false, selectedChapterIDs: [], ...initialMovePicker(), ...dragPatch });
+    this.setData({ workPicker: null, filingWork: false, loadingMore: false, scopeLoading: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, discoverMembersLoading: false, discoverMemberPickerOpen: false, copyingCollectionID: '', publishRangeOpen: false, selectedChapterIDs: [], ...initialMovePicker(), ...dragPatch });
   },
   onUnload() { this.stopWorkPreviews(); this.cancelWorkDrag(); const dragPatch = this.finishAnyCollectionDrag(); this.cancelCollectionSwipe(); this.visible = false; this.epoch = (this.epoch || 0) + 1; this._managementGeneration = (this._managementGeneration || 0) + 1; this.setData({ workPicker: null, filingWork: false, quickBusy: false, ...initialMovePicker(), ...dragPatch }); },
   currentRequest(epoch) { return this.visible && epoch === this.epoch && this.account === String(wx.getStorageSync('token') || ''); },
@@ -2017,7 +2017,7 @@ Page({
           managementScopes.push({ id: folder.collection_id, label: path.slice(at + 1).map(row => row.title).join(' / ') });
         }
       }
-      this.setData({ managing: true, editing: false, workPicker: null, managementCollection, managementChildren, managementFolderRows: managementChildren, managementScopes, managementPublishTarget: managementTarget(collection, hierarchy), managementScopeIndex: 0, managementFilter: 'all', managementSearch: '', managementSourceItems: items, managementItems: items, ...(quiet ? {} : { busy: false }),
+      this.setData({ managing: true, editing: false, workPicker: null, managementCollection, managementChildren, managementFolderRows: managementChildren, managementScopes, managementPublishTarget: managementTarget(collection, hierarchy), managementScopeIndex: 0, managementFilter: 'all', managementSearch: '', scopeLoading: false, managementSourceItems: items, managementItems: items, ...(quiet ? {} : { busy: false }),
         workTargets: this.fileTargets(collection), canCreateChild: hierarchy.canCreate(collection) });
       this._scopeCollection = null;
       this.hydrateItems('managementItems', items, () => active() && this.data.managing && this.data.managementCollection?.collection_id === id);
@@ -2027,7 +2027,9 @@ Page({
     const { managementCollection, managementFilter } = this.data;
     if (!managementCollection) return;
     const epoch = this.epoch;
+    const generation = (this._managementGeneration || 0) + 1;
     await this.openManagement({ currentTarget: { dataset: { id: managementCollection.collection_id } } }, undefined, options);
+    if (generation !== this._managementGeneration) return;
     if (this.currentRequest(epoch) && this.data.managing && !this.data.error && managementFilter !== 'all') {
       await this.selectManagementFilter({ currentTarget: { dataset: { id: managementFilter } } });
     }
@@ -2254,36 +2256,35 @@ Page({
   async selectManagementFilter(event) {
     const id = String(event.currentTarget.dataset.id || 'all');
     const current = this.data.managementCollection;
-    if (!this.data.managing || !current || this.data.busy) return;
-    this.cancelWorkDrag();
-    if (id === 'all' || id === 'direct') {
-      this._scopeCollection = null;
-      const items = this.deferredItems(id === 'all' ? (current.aggregate_items || current.items) : current.items, true);
-      const hierarchy = collectionHierarchy(this.data.collections.slice().sort(newestCreated));
-      this.setData({ workPicker: null, managementFolderRows: this.data.managementChildren, workTargets: this.fileTargets(current), canCreateChild: hierarchy.canCreate(current), managementFilter: id, managementPublishTarget: managementTarget(current, hierarchy), managementScopeIndex: Math.max(0, this.data.managementScopes.findIndex(scope => scope.id === id)) });
-      this.setManagementItems(items);
-      this.hydrateItems('managementItems', items, () => this.data.managing && this.data.managementCollection?.collection_id === current.collection_id);
-      return;
-    }
+    if (!this.data.managing || !current || (this.data.busy && !this.data.scopeLoading) || this.data.filingWork) return;
+    const local = id === 'all' || id === 'direct';
     const index = this.data.managementScopes.findIndex(scope => scope.id === id);
-    if (index < 0) return;
+    if (!local && index < 0) return;
+    this.cancelWorkDrag();
     const epoch = this.epoch;
-    this._scopeCollection = null;
-    this.setData({ busy: true, error: '', workPicker: null, managementFilter: id, managementScopeIndex: index,
-      managementPublishTarget: { id, title: this.data.managementScopes[index].label, count: 0 },
-      managementSourceItems: [], managementItems: [], managementFolderRows: [], workTargets: [], canCreateChild: false });
+    const generation = this._managementGeneration = (this._managementGeneration || 0) + 1;
+    const active = () => this.currentRequest(epoch) && generation === this._managementGeneration &&
+      this.data.managing && this.data.managementCollection?.collection_id === current.collection_id;
+    // Keep the last complete folder, including its publish target, until the next one is ready.
+    if (!local) this.setData({ busy: true, scopeLoading: true, error: '', workPicker: null });
     try {
-      const collection = await api.getCollection(id);
-      if (!this.currentRequest(epoch) || this.data.managementCollection?.collection_id !== current.collection_id) return;
-      if (collection.collection_id !== id) throw new Error('子合集读取结果已变更，请重试');
-      this._scopeCollection = collection;
-      const items = this.deferredItems(collection.items, true);
+      const collection = local ? current : await api.getCollection(id);
+      if (!active()) return;
+      if (!local && collection.collection_id !== id) throw new Error('子合集读取结果已变更，请重试');
+      this._scopeCollection = local ? null : collection;
+      const items = this.deferredItems(id === 'all' ? (current.aggregate_items || current.items) : collection.items, true);
       const hierarchy = collectionHierarchy(this.data.collections.slice().sort(newestCreated));
-      this.setData({ managementPublishTarget: managementTarget(collection, hierarchy), managementFolderRows: (hierarchy.children.get(id) || []).map(row => ({ ...row, ...collectionCounts(row) })),
-        workTargets: this.fileTargets(collection), canCreateChild: hierarchy.canCreate(collection), busy: false });
-      this.setManagementItems(items);
-      this.hydrateItems('managementItems', items, () => this.currentRequest(epoch) && this.data.managing && this.data.managementCollection?.collection_id === current.collection_id);
-    } catch (error) { if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '子合集不可访问' }); }
+      this.setData({ busy: false, scopeLoading: false, error: '', workPicker: null, managementFilter: id, managementScopeIndex: Math.max(0, index),
+        managementPublishTarget: managementTarget(collection, hierarchy),
+        managementFolderRows: local ? this.data.managementChildren : (hierarchy.children.get(id) || []).map(row => ({ ...row, ...collectionCounts(row) })),
+        managementSourceItems: items, managementItems: this.filterManagementItems(items),
+        workTargets: this.fileTargets(collection), canCreateChild: hierarchy.canCreate(collection) });
+      this.hydrateItems('managementItems', items, active);
+    } catch (error) {
+      if (!active()) return;
+      this.setData({ scopeLoading: false, busy: false, managementPublishTarget: null, error: error.message || '子合集不可访问' });
+      if ([401, 403].includes(Number(error.statusCode))) return this.loadHome(epoch);
+    }
   },
   openManagedEditor(mode) {
     const target = this.data.managementPublishTarget;

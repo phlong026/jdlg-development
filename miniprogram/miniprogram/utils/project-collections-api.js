@@ -124,7 +124,12 @@ function removeTempFile(path) {
     if (manager && typeof manager.unlink === 'function') manager.unlink({ filePath: value, fail() {} });
   } catch (_) {}
 }
-// 团队目录始终属于私有工作台，媒体只能带签名下载，不能交给原生组件直接访问。
+function getTeamCollectionVideoPlayback(rootID, folderID, contentID, version, assetID) {
+  if (![rootID, folderID, contentID, assetID].every(validTeamID) || !Number.isSafeInteger(version) || version < 0)
+    return Promise.reject(Object.assign(new Error('团队视频地址无效'), { statusCode: 400 }));
+  return request(teamItemPath(rootID, folderID, contentID, version) + '/media/' + encodeURIComponent(assetID) + '/playback', 'POST');
+}
+// 图片及旧服务的视频走签名下载。私有工作台原始地址不可直接交给原生组件。
 function downloadTeamCollectionMedia(rootID, folderID, contentID, version, assetID, variant, onTask, options) {
   if (!validTeamID(assetID)) return Promise.reject(Object.assign(new Error('团队素材地址无效'), { statusCode: 400 }));
   const suffix = '/media/' + encodeURIComponent(String(assetID))
@@ -195,7 +200,43 @@ async function downloadItemPreview(item, onTask) {
     if (onTask) onTask(task);
   });
 }
-function readPublishedCollection(id, version) { return request(publicCollectionPath(id, version)); }
+async function readPublishedCollection(id, version, options) {
+  const base = publicCollectionPath(id, version);
+  if (!options?.reader) return request(base);
+  const headers = { 'X-Collection-Format': 'columns-v1' };
+  if (options.tag) headers['X-Collection-Tag'] = options.tag;
+  const result = await request(base + '?view=reader-v1', 'GET', {}, true, headers);
+  // Older servers can return reader_rows or the original full directory.
+  const { reader_columns: columns, reader_rows, ...book } = result;
+  const rows = columns ? columns.rows : reader_rows;
+  if (!Array.isArray(rows)) return result;
+  let millis = 0;
+  book.items = rows.map((row, position) => {
+    if (row === null) return { available: false };
+    let [title, presentation, published_at, media_id, width, height, explicitURL] = row;
+    let hasCover = row.length >= 6;
+    if (columns) {
+      const style = columns.styles[row[1]];
+      [presentation, width, height] = style;
+      hasCover = style.length === 3;
+      media_id = columns.media[position];
+      explicitURL = row[3];
+      if (published_at !== null) {
+        millis += published_at;
+        published_at = new Date(millis).toISOString();
+      }
+    }
+    const item = { available: true, title, presentation, published_at };
+    if (hasCover) {
+      // Keep the original item's scoped cover route. Build it only on display.
+      item.cover = { media_id, width, height, get url() {
+        return explicitURL ?? base + '/items/' + position + '/media/' + encodeURIComponent(media_id) + '/cover';
+      } };
+    }
+    return item;
+  });
+  return book;
+}
 function openPublishedItem(id, version, position) { return request(publicCollectionPath(id, version) + '/items/' + Number(position)); }
 function mutationKey(prefix) { return prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10); }
 function mediaURL(value, rendition) {
@@ -227,7 +268,7 @@ module.exports = {
   listContentTags, createContentTag, renameContentTag, deleteContentTag, contentTagAssignments, batchContentTags,
   previewCollection, publishCollection, revokeCollection, restoreCollection, moveCollectionItem, downloadItemPreview,
   previewCollectionChapters, publishCollectionChapters,
-  listTeamCollections, setCollectionTeamSharing, readTeamCollection, readTeamCollectionContent, downloadTeamCollectionMedia, copyTeamCollection, teamItemPath,
+  listTeamCollections, setCollectionTeamSharing, readTeamCollection, readTeamCollectionContent, getTeamCollectionVideoPlayback, downloadTeamCollectionMedia, copyTeamCollection, teamItemPath,
   downloadTeamCollectionCover, removeTempFile,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,
 };

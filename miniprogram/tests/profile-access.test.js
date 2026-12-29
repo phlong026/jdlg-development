@@ -539,3 +539,68 @@ test('unrelated protected pages keep their own login scene', () => {
   business.requests[0].success({ statusCode: 200, data: { code: 0, data: { id: 9, nickname: '', avatar: '' } } });
   assert.match(business.navigations[0].url, /from=profile-gate/);
 });
+
+test('history regression a hidden private card ignores a late 401 and rechecks the account on return', () => {
+  const h = harness(privateRoute);
+  h.storage.token = 'session-account';
+  h.mount({ pns: 'private-card' });
+  h.requests.at(-1).success({ statusCode: 200, data: { code: 0, data: completeReader } });
+  assert.equal(h.page.data.__profileAccessMounted, true);
+  h.page.onHide();
+  h.page.onShow();
+  const recheck = h.requests.at(-1);
+  h.page.onHide();
+  const before = h.calls.length;
+  recheck.success({ statusCode: 401, data: { code: 401 } });
+  assert.equal(h.calls.length, before);
+  assert.equal(h.page.data.__profileAccessMounted, false);
+  assert.equal(h.storage.token, 'session-account');
+  assert.deepEqual(h.navigations, []);
+  h.page.onShow();
+  const current = h.requests.at(-1);
+  assert.notEqual(current, recheck);
+  current.success({ statusCode: 401, data: { code: 401 } });
+  assert.equal(h.storage.token, undefined);
+  assert.equal(h.page.data.__profileAccessMounted, false);
+  assert.equal(h.calls.length, before);
+  assert.deepEqual(h.navigations.map(item => item.url), ['/pages/login/login?from=share-view']);
+});
+
+test('history regression an optimistic profile event cannot unlock a private note while its signed check is pending', () => {
+  const h = harness(privateRoute);
+  h.storage.token = 'session-account';
+  h.mount({ pns: 'private-card' });
+  h.page.onProfileAccessGranted({ detail: { token: h.storage.token, profile: completeReader, optimistic: true } });
+  assert.equal(h.page.data.__profileAccessReady, false);
+  assert.equal(h.page.data.__profileAccessMounted, false);
+  assert.deepEqual(h.calls, []);
+  h.requests.at(-1).success({ statusCode: 200, data: { code: 0, data: completeReader } });
+  assert.equal(h.page.data.__profileAccessReady, true);
+  assert.deepEqual(h.calls.map(call => call[0]), ['load', 'show', 'ready']);
+  assert.equal(h.calls[0][1].pns, 'private-card');
+});
+
+test('history regression only an explicit anonymous guard check hides the login overlay without a token', async () => {
+  let definition;
+  const events = [];
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'components/login-guard/login-guard.js'), 'utf8'), {
+    exports: {}, require: () => ({}), wx: { getStorageSync: () => '' },
+    Component(value) { definition = value; },
+  });
+  const guard = {
+    ...definition.methods, data: { ...definition.data },
+    selectComponent() { return null; },
+    setData(patch) { Object.assign(this.data, patch); },
+    triggerEvent(name) { events.push(name); },
+  };
+  assert.equal(await guard.check({}), false);
+  assert.equal(guard.data.visible, true);
+  assert.deepEqual(events, ['gated']);
+  assert.equal(await guard.check({ anonymous: true }), false);
+  assert.equal(guard.data.visible, false);
+  assert.equal(guard.data.checking, false);
+  assert.deepEqual(events, ['gated']);
+  assert.equal(await guard.check({ anonymous: false }), false);
+  assert.equal(guard.data.visible, true);
+  assert.deepEqual(events, ['gated', 'gated']);
+});
