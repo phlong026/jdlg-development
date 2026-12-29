@@ -8,15 +8,22 @@ import (
 )
 
 const (
-	templatePrefixUp        = "template_rank_prefix_up.sql"
-	templatePrefixDown      = "template_rank_prefix_down.sql"
-	templatePrefixMarker    = "template_rank_prefix_v1"
-	templatePagesUp         = "template_rank_pages_up.sql"
-	templatePagesDown       = "template_rank_pages_down.sql"
-	templateRankUp          = "template_public_tab_rank_up.sql"
-	templateRankDown        = "template_public_tab_rank_down.sql"
-	templateConsolidateUp   = "template_rank_consolidate_up.sql"
-	templateConsolidateDown = "template_rank_consolidate_down.sql"
+	templatePrefixUp          = "template_rank_prefix_up.sql"
+	templatePrefixDown        = "template_rank_prefix_down.sql"
+	templatePrefixMarker      = "template_rank_prefix_v1"
+	templatePagesUp           = "template_rank_pages_up.sql"
+	templatePagesDown         = "template_rank_pages_down.sql"
+	templateRankUp            = "template_public_tab_rank_up.sql"
+	templateRankDown          = "template_public_tab_rank_down.sql"
+	templateConsolidateUp     = "template_rank_consolidate_up.sql"
+	templateConsolidateDown   = "template_rank_consolidate_down.sql"
+	templateForwardUp         = "template_rank_forward_up.sql"
+	templateForwardDown       = "template_rank_forward_down.sql"
+	templateForwardPrefixUp   = "template_rank_forward_prefix_up.sql"
+	templateForwardPrefixDown = "template_rank_forward_prefix_down.sql"
+
+	templateForwardMarker       = "template_rank_forward_v1"
+	templateForwardPrefixMarker = "template_rank_prefix_forward_v1"
 )
 
 func oppositeTemplateRank(name string) string {
@@ -37,6 +44,14 @@ func oppositeTemplateRank(name string) string {
 		return templateConsolidateDown
 	case templateConsolidateDown:
 		return templateConsolidateUp
+	case templateForwardUp:
+		return templateForwardDown
+	case templateForwardDown:
+		return templateForwardUp
+	case templateForwardPrefixUp:
+		return templateForwardPrefixDown
+	case templateForwardPrefixDown:
+		return templateForwardPrefixUp
 	}
 	return ""
 }
@@ -85,10 +100,29 @@ func templateRankReady(ctx context.Context, conn *sql.Conn, name string) (bool, 
 	if err := rows.Err(); err != nil {
 		return false, err
 	}
+	// An existing ascending key stays valid for the original migrations.
+	// Only the explicit forward migration or a real rebuild changes it.
+	forward := actual["idx_public_download_rank"] == " status:A publish_scope:A download_count:D created_at:D id:D"
 	for key, columns := range actual {
-		if columns != want[key] {
+		if columns != want[key] && !(key == "idx_public_download_rank" && forward) {
 			return false, fmt.Errorf("unexpected template index columns: %s", key)
 		}
+	}
+	// Only an explicit conversion owns a rollback to ascending order. A fresh
+	// install or a later prefix rebuild must never inherit that authority
+	// from an old receipt. Preserve the separate status-prefix ownership.
+	converted := downloadNote == templateForwardMarker || downloadNote == templateForwardPrefixMarker
+	switch downloadNote {
+	case "", templatePrefixMarker:
+	case templateForwardMarker:
+		downloadNote = ""
+	case templateForwardPrefixMarker:
+		downloadNote = templatePrefixMarker
+	default:
+		return false, fmt.Errorf("unowned template download rank")
+	}
+	if converted && !forward {
+		return false, fmt.Errorf("template download rank direction disagrees with marker")
 	}
 	ranked := actual["idx_public_tab_rank"] != ""
 	oldLike, oldDownload := actual["idx_like_count"] != "", actual["idx_download_count"] != ""
@@ -100,7 +134,9 @@ func templateRankReady(ctx context.Context, conn *sql.Conn, name string) (bool, 
 	// consolidation. Legacy schemas never opted in and can still undo the
 	// original migrations, even if their status index was customized.
 	undoCoverage := name == templatePagesDown || name == templateConsolidateDown
-	if undoCoverage && downloadNote != templatePrefixMarker {
+	forwardPrefix := name == templateForwardPrefixUp || name == templateForwardPrefixDown
+	forwardChange := forwardPrefix || name == templateForwardUp || name == templateForwardDown
+	if (undoCoverage || forwardChange) && downloadNote != templatePrefixMarker {
 		var recorded bool
 		if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_data_migrations WHERE name=?)", templatePrefixUp).Scan(&recorded); err != nil {
 			return false, fmt.Errorf("inspect template status migration receipt: %w", err)
@@ -108,6 +144,22 @@ func templateRankReady(ctx context.Context, conn *sql.Conn, name string) (bool, 
 		if recorded {
 			return false, fmt.Errorf("template status migration marker missing")
 		}
+	}
+	if forwardChange {
+		latest := actual["idx_public_latest"] != ""
+		if !ranked || !consolidated || forwardPrefix != (downloadNote == templatePrefixMarker) || (forwardPrefix && !latest) {
+			return false, fmt.Errorf("unexpected template rank layout for %s", name)
+		}
+		if forward && !converted {
+			return false, fmt.Errorf("native forward download rank is not owned by %s", name)
+		}
+		if err := checkTemplateStatusPrefix(ctx, conn, downloadNote); err != nil {
+			return false, err
+		}
+		if _, err := templateRankPagesReady(ctx, conn, templatePagesUp, latest); err != nil {
+			return false, fmt.Errorf("verify download rank prerequisites: %w", err)
+		}
+		return forward == (name == templateForwardUp || name == templateForwardPrefixUp), nil
 	}
 	if prefixChange || downloadNote == templatePrefixMarker {
 		if !ranked || !consolidated || actual["idx_public_latest"] == "" {

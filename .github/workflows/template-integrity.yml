@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           tests=(
-            SevenRankMigrationMySQL EightRankPageMigrationMySQL NineRankPrefixMigrationMySQL
+            SevenRankMigrationMySQL EightRankPageMigrationMySQL NineRankPrefixMigrationMySQL TemplateRankForwardMySQL
             SevenLikeCounterAndRankMySQL SevenLikeFailureMustRollbackMySQL SevenLikeRankRoundTripMySQL
             SevenConcurrentFavoriteReusesReceiptMySQL SevenLikeExplicitAndLegacyRemainIndependentMySQL
             NineReactionCommitBoundary NineReactionDeadlockMySQL NineEightWritersAndRankMySQL PublicRankingTiesAcrossPagesMySQL

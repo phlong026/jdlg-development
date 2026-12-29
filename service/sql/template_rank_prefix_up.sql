@@ -3,6 +3,6 @@
 ALTER TABLE templates
   DROP INDEX idx_status,
   DROP INDEX idx_public_download_rank,
-  ADD INDEX idx_public_download_rank (status, publish_scope, download_count, created_at, id)
+  ADD INDEX idx_public_download_rank (status, publish_scope, download_count DESC, created_at DESC, id DESC)
     COMMENT 'template_rank_prefix_v1',
   ALGORITHM=INPLACE, LOCK=NONE;
