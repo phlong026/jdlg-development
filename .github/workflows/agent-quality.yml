@@ -103,6 +103,7 @@ jobs:
             TestNineReplayPageArchiveChecksPublishedBytesAndPin
             TestPageBookMySQLCrossNodeRecovery
             TestPageBookMySQLAdoptsLegacyDraftBeforeFailover
+            TestAgentPageBookMySQLPendingHandoff
             TestAgentPageBookMySQLWorkspaceLeaseAndRollback
             TestAgentPageBookMySQLEditionLifecycle
             TestAgentPageBookMySQLConcurrentEnsure

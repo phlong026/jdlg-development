@@ -34,12 +34,19 @@ func (m *TemplateModel) SetTemplateFavorite(ctx context.Context, likes *Template
 const (
 	// Preserve the detail reader's NULL and signed-integer checks without
 	// transferring private prompts, descriptions and media under the lock.
-	lockTemplate = `SELECT status,publish_scope,like_count,
+	templateCheck = `SELECT status,publish_scope,like_count,
 	      main_tab IS NOT NULL AND sub_tab IS NOT NULL AND third_tab IS NOT NULL
 	      AND description IS NOT NULL AND thumbnail IS NOT NULL AND preview_url IS NOT NULL
 	      AND images IS NOT NULL AND price <= 9223372036854775807 AND download_count <= 9223372036854775807
 	      AND (creator_user_id IS NULL OR creator_user_id <= 9223372036854775807)
 	      AND (original_task_id IS NULL OR original_task_id <= 9223372036854775807)
+	      AS valid`
+	lockTemplate = templateCheck + " FROM templates WHERE id=? FOR UPDATE"
+	// Correlate membership with the template being locked. A toggle still
+	// has to insert or delete exactly one row, then verify the stored count.
+	// Probing with DELETE instead would lock gaps on first-time likes.
+	lockAndReadLike = templateCheck + `,
+	      EXISTS(SELECT 1 FROM template_likes l WHERE l.user_id=? AND l.template_id=templates.id)
 	      FROM templates WHERE id=? FOR UPDATE`
 	lockCounter = "SELECT like_count FROM templates WHERE id=? FOR UPDATE"
 	hasLike     = "SELECT EXISTS(SELECT 1 FROM template_likes WHERE user_id=? AND template_id=?)"
@@ -54,7 +61,9 @@ func (m *TemplateModel) changeReaction(ctx context.Context, likes *TemplateLikeM
 		return false, 0, nil, errors.New("invalid template reaction or database")
 	}
 	lock, lookup := lockTemplate, hasLike
-	if desired != nil && !*desired {
+	if desired == nil {
+		lock, lookup = lockAndReadLike, ""
+	} else if !*desired {
 		lock = lockCounter
 		// A deleted template has no row to serialize concurrent removals.
 		// Lock the unique like itself and read its current state, not a snapshot.
@@ -62,6 +71,9 @@ func (m *TemplateModel) changeReaction(ctx context.Context, likes *TemplateLikeM
 	}
 	plans := make(map[string]*sql.Stmt, 7)
 	for _, q := range []string{lock, lockCounter, lookup, addLike, removeLike, incrementTemplateLikes, decrementTemplateLikes} {
+		if q == "" || plans[q] != nil {
+			continue
+		}
 		stmt, err := m.squareStmt(ctx, m.DB, q)
 		if err != nil {
 			return false, 0, nil, err
@@ -72,6 +84,7 @@ func (m *TemplateModel) changeReaction(ctx context.Context, likes *TemplateLikeM
 		var err error
 		stmt := func(query string) *sql.Stmt { return tx.StmtContext(ctx, plans[query]) }
 		var count int64
+		var liked bool
 		present := true
 		if lock == lockCounter {
 			// A withdrawn, deleted or legacy template with malformed media remains removable.
@@ -84,7 +97,11 @@ func (m *TemplateModel) changeReaction(ctx context.Context, likes *TemplateLikeM
 		} else {
 			var item Template
 			var valid bool
-			err := stmt(lockTemplate).QueryRowContext(ctx, id).Scan(&item.Status, &item.PublishScope, &count, &valid)
+			if desired == nil {
+				err = stmt(lock).QueryRowContext(ctx, userID, id).Scan(&item.Status, &item.PublishScope, &count, &valid, &liked)
+			} else {
+				err = stmt(lock).QueryRowContext(ctx, id).Scan(&item.Status, &item.PublishScope, &count, &valid)
+			}
 			if errors.Is(err, sql.ErrNoRows) {
 				return false, 0, nil, ErrTemplateNotPublic
 			}
@@ -98,12 +115,11 @@ func (m *TemplateModel) changeReaction(ctx context.Context, likes *TemplateLikeM
 				return false, 0, nil, ErrTemplateNotPublic
 			}
 		}
-		var liked bool
-		if err = stmt(lookup).QueryRowContext(ctx, userID, id).Scan(&liked); err != nil {
-			return false, 0, nil, err
-		}
 		active := !liked
 		if desired != nil {
+			if err = stmt(lookup).QueryRowContext(ctx, userID, id).Scan(&liked); err != nil {
+				return false, 0, nil, err
+			}
 			active = *desired
 		}
 		var receipt *UserFavorite
