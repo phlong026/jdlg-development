@@ -22,7 +22,7 @@ def cases():
         groups[group].add(name)
     sizes = {group: len(names) for group, names in groups.items()}
     require(sizes == {
-        "crm": 6, "ops": 41, "ops/template-images": 12,
+        "crm": 6, "ops": 42, "ops/template-images": 12,
         "service/agent": 1, "service/contentimport": 14, "service/contentstorage": 1,
         "service/documentpreview": 9, "service/model": 2, "service/route": 71,
         "service/tracking": 31,

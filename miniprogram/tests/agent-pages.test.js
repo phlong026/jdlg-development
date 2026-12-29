@@ -1979,7 +1979,7 @@ test('approved mobile design prioritizes the feature image and keeps reminder ac
   assert.doesNotMatch(screen(), /建筑设计方案册|工作流|整套出图|stop-square/);
 });
 
-test('completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible', { skip: !fs.existsSync(wcc) }, async () => {
+async function checkArchitecturalDelivery(check) {
   const file = './pages/agentdetail/agentdetail.wxml';
   const context = vm.createContext({ window: {}, console });
   vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
@@ -1995,6 +1995,12 @@ test('completed architectural PDFs take priority, previous files open in history
       { document_no: id('doc', 1), title: '过往版本' }];
     const visible = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
     await ready(h, s);
+    await check({ h, s, items, visible });
+  }
+}
+
+test('completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible', { skip: !fs.existsSync(wcc) }, async () => {
+  await checkArchitecturalDelivery(({ h, s, items, visible }) => {
     const text = visible();
     assert.ok(text.includes('本次交付文件') && text.includes('文档记录'));
     assert.doesNotMatch(text, /过往版本|design-hero/, 'only the new PDF is featured by default');
@@ -2006,7 +2012,26 @@ test('completed architectural PDFs take priority, previous files open in history
     assert.ok(visible().indexOf('本次交付文件') < visible().indexOf('design-hero'));
     h.deliver({ ...s, documents: s.documents.slice(1) });
     assert.ok(visible().indexOf('过往版本') > visible().indexOf('design-hero'));
-  }
+  });
+});
+
+test('completed architectural PDFs are visible above large renderings and older versions stay below', { skip: !fs.existsSync(wcc) }, async () => {
+  await checkArchitecturalDelivery(({ h, items, visible }) => {
+    h.page.openDesignList();
+    h.page.chooseDesignItem({ currentTarget: { dataset: { id: items[0].id } } });
+    const selected = visible();
+    assert.ok(selected.includes('本次交付文件') && selected.includes('design-hero'));
+    assert.ok(selected.lastIndexOf('本次交付文件') < selected.indexOf('design-hero'));
+    assert.doesNotMatch(selected, /过往版本/);
+
+    h.page.openVersions();
+    const history = visible();
+    assert.ok(history.includes('本次交付文件') && history.includes('design-hero'));
+    assert.ok(history.indexOf('本次交付文件') < history.indexOf('design-hero'));
+    assert.ok(history.indexOf('过往版本') > history.indexOf('design-hero'));
+    h.page.closeVersions();
+    assert.equal(visible(), selected);
+  });
 });
 
 for (const extension of ['ts', 'js']) {

@@ -6,6 +6,13 @@ import main_history as main
 
 
 class MainHistoryTests(unittest.TestCase):
+    def test_current_tree_preserves_all_required_historical_declarations(self):
+        originals = main.replay.origins()
+        selected = main.declarations(main.replay.ROOT, originals, main.bindings(originals), False)
+        self.assertEqual(len(selected), 189)
+        catalog = main.catalog
+        self.assertEqual(len(catalog.declarations(main.replay.ROOT, catalog.bindings(), False)), 364)
+
     def test_keep_original_bindings_and_only_remap_three_image_rules(self):
         originals = main.replay.origins()
         rows = main.bindings(originals)
