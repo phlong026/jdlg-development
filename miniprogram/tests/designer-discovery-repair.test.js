@@ -196,3 +196,22 @@ test('筛选箭头为固定大小三角形，长文字单独省略不挤压箭�
   assert.ok(wxml.includes('共 {{designerCountText}} 位设计师'));
   assert.ok(wxml.includes('bindtap="onLoadMoreDesigners"'));
 });
+
+test('设计师翻页保留原列表数量，离页后的旧协议回包不再补拉主页或弹提示', async () => {
+  const h = harness();
+  const first = h.page.loadDesigners(true);
+  h.respond(0, { list: [designer], total: 40 });
+  await first;
+  const pending = h.page.loadDesigners(false);
+  assert.equal(h.page.data.contentReady, true);
+  h.page.onHide();
+  h.respond(1, { list: [{ designer_user_id: 8 }], total: 40 });
+  await pending;
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.toasts.length, 0);
+  assert.equal(h.page.data.loading, false);
+  h.page.onShow();
+  h.page.onUnload();
+  h.page.onReachBottom();
+  assert.equal(h.requests.length, 2);
+});

@@ -46,6 +46,18 @@ function load(extension, { token = '', loginOk = true, profile = complete, statu
   return { instance, storage, toasts, events, requests, shows, navigations, nicknameGuard, modals, detach: () => definition.lifetimes.detached.call(instance) };
 }
 for (const ext of ['ts', 'js']) {
+  test(`${ext} 公开首页首次挂载不遮挡内容，身份操作仍要求登录`, async () => {
+    const f = load(ext);
+    // Public browsing skips check(). The first render uses the initial data.
+    assert.equal(f.instance.data.visible, false);
+    assert.equal(f.instance.data.checking, false);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.events.length, 0);
+    await f.instance.check();
+    assert.equal(f.instance.data.visible, true);
+    assert.equal(f.instance.data.needsLogin, true);
+    assert.equal(f.events.some(e => e.name === 'authenticated'), false);
+  });
   test(`${ext}: 拒绝登录关闭浮层并返回上一页（审核整改）`, async () => {
     const f = load(ext);
     await f.instance.check();

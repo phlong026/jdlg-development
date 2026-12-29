@@ -170,3 +170,51 @@ func TestProjectFeedbackProtectsStateAndOldConfirmationRetry(t *testing.T) {
 		})
 	}
 }
+
+// A fresh confirmation is different from a replay of an existing receipt.
+func TestProjectArchivedBeforeFirstOwnerConfirmation(t *testing.T) {
+	ctx := t.Context()
+	s, designer, project, _, current := projectPackageFixture(t)
+	if err := s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 101); err != nil {
+		t.Fatal(err)
+	}
+	share, err := s.ProjectNoteCreateShare(ctx, designer, current.ID, s.Now().Add(time.Hour), "archive-share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func() ProjectNoteProject {
+		t.Helper()
+		p, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	change := func(status string) {
+		t.Helper()
+		_, err := s.ProjectNoteUpdateProject(ctx, designer, project.ID, ProjectNoteProjectUpdate{ExpectedRevision: get().Revision, Status: stringPointer(status)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirm := func() error {
+		_, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "first-confirm", current.ID)
+		return err
+	}
+	change(ProjectNoteProjectStatusArchived)
+	archived := get()
+	if err := confirm(); trackingErrorStatus(err) != 409 {
+		t.Fatalf("expected archived conflict, got %v", err)
+	}
+	if p := get(); p.Status != ProjectNoteProjectStatusArchived || p.Revision != archived.Revision || p.CurrentVersionID != archived.CurrentVersionID {
+		t.Fatal("refused confirmation changed the archived project")
+	}
+	// A rejected transaction must not consume the request key.
+	change(ProjectNoteProjectStatusRevising)
+	if err := confirm(); err != nil {
+		t.Fatal(err)
+	}
+	if p := get(); p.Status != ProjectNoteProjectStatusConfirmed || p.CurrentVersionID != current.ID {
+		t.Fatal("a valid confirmation must be applied after reopening")
+	}
+}
