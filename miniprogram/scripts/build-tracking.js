@@ -12,6 +12,7 @@ const consultationSources=[
  'pages/generatedetails/generatedetails.ts', 'utils/consultation-navigation.ts',
 ];
 const typedSources = new Set([
+ 'pages/agentdetail/page-book.ts',
  ...consultationSources,
  'pages/my/my.ts', 'pages/chat/chat.ts',
  'utils/renovation-quota.ts', 'utils/renovation-itemized.ts', 'utils/renovation-v3.ts',
@@ -50,6 +51,7 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'pages/index/index.ts',
  'pages/agentdetail/agentdetail.ts',
  'pages/agentdetail/design-view.ts',
+ 'pages/agentdetail/page-book.ts',
  'pages/agentdetail/reply-reader.ts',
  'pages/agenthistory/agenthistory.ts',
  'utils/ai-stream.ts',
@@ -95,7 +97,7 @@ for (const source of sources) {
   // Native document preview is loaded as a page script without module exports.
   const pageScript = sourceText.replace(/\nexport \{\};\n?$/, '\n');
   const output = typedSources.has(source)
-    ? compileReader(source === 'pages/documentpreview/documentpreview.ts' ? pageScript : sourceText, file)
+    ? compileReader(['pages/documentpreview/documentpreview.ts', 'pages/agentdetail/page-book.ts'].includes(source) ? pageScript : sourceText, file)
     : pageScript.replace(/^\/\/ @ts-nocheck\n/, '');
   if (!process.argv.includes('--check')) {
     fs.writeFileSync(js, output);
@@ -106,8 +108,8 @@ for (const source of sources) {
 }
 // These native Agent styles intentionally use standard CSS in editable SCSS.
 // Keep checked-in WXSS deterministic without depending on an IDE compiler.
-for (const page of ['agentdetail', 'agenthistory']) {
-  const source = path.join(root, 'pages', page, page + '.scss');
+for (const page of ['agentdetail/agentdetail', 'agentdetail/page-book', 'agenthistory/agenthistory']) {
+  const source = path.join(root, 'pages', page + '.scss');
   const output = source.replace(/\.scss$/, '.wxss');
   const content = fs.readFileSync(source, 'utf8');
   if (process.argv.includes('--check')) {

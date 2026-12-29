@@ -192,6 +192,7 @@
             <button class="design-total" bindtap="openDesignList">
               <view class="layers"></view><text>整套出图  {{designView.completed}}/{{designView.total}} 张</text><text class="list-link">{{designBatch && !pendingSubmission && !pendingBlocked ? '安排出图' : '查看清单'}}  ›</text>
             </button>
+            <navigator wx:if="{{pageBookStatus}}" class="review-link" url="./page-book?task_no={{taskNo}}">{{pageBookStatus === 'completed' ? '查看逐页版 PDF' : pageBookStatus === 'outline' ? '逐页生成与预览方案册' : '继续查看逐页进度'}} ›</navigator>
             <view wx:if="{{pdfPending}}" class="batch-warning">PDF 待生成，发送“继续”可接着制作。</view>
             <button wx:if="{{pdfNeedsCheck}}" class="text-button" bindtap="refreshTask">文件暂不可用，点此核对 PDF</button>
             <view wx:if="{{designView.paused}}" class="batch-warning">自动出图已暂停，已生成的图片已保留。{{designBatch ? '请核对剩余清单和费用后再确认。' : '请先核对最新计划。'}}</view>
@@ -293,7 +294,7 @@
             <button class="batch-mode {{!designBatch.whole ? 'is-active' : ''}}" data-mode="single" bindtap="selectBatchMode">分批确认</button>
             <button class="batch-mode {{designBatch.whole ? 'is-active' : ''}}" data-mode="whole" bindtap="selectBatchMode">整套授权</button>
           </view>
-          <view wx:if="{{designBatch.whole}}" class="batch-options">剩余 {{designBatch.full.count}} 张，按清单顺序自动分批出图</view>
+          <view wx:if="{{designBatch.whole}}" class="batch-options">剩余 {{designBatch.full.count}} 张，按清单顺序自动分批出图。如需逐间识图和空间核对，模型用量另计。</view>
           <view wx:else class="batch-options">
             <text>本批最多选 3 张</text>
             <button class="batch-shortcut" bindtap="tryOneDesign">先试一张</button>
@@ -304,7 +305,13 @@
         <scroll-view class="history-scroll {{designBatch ? 'batch-scroll' : ''}}" scroll-y>
           <button class="drawing-row {{designView.feature.id === item.id ? 'drawing-row--current' : ''}} {{designBatch.whole ? '' : item.order ? 'drawing-row--chosen' : ''}}" wx:for="{{designRows}}" wx:key="id" data-id="{{item.id}}" disabled="{{!item.available && (!item.selectable || designBatch.whole || pendingSubmission || pendingBlocked)}}" bindtap="chooseDesignItem">
             <text wx:if="{{item.selectable && !pendingSubmission && !pendingBlocked}}" class="batch-number {{designBatch.whole ? 'batch-number--whole' : ''}}">{{designBatch.whole ? '✓' : item.order || ''}}</text>
-            <text class="drawing-label">{{item.label}}</text><text class="drawing-state drawing-state--{{item.status}}">{{item.state}}{{item.available ? '  ›' : ''}}</text>
+            <view class="drawing-main">
+              <view class="drawing-line"><text class="drawing-label">{{item.label}}</text><text class="drawing-state drawing-state--{{item.status}}">{{item.state}}{{item.available ? '  ›' : ''}}</text></view>
+              <view wx:if="{{item.roomCheck}}" class="room-check room-check--{{item.roomCheck}}">
+                <text class="room-check-label">{{item.roomCheckText}}</text>
+                <text wx:if="{{item.roomNotesText}}" class="room-check-notes">{{item.roomNotesText}}</text>
+              </view>
+            </view>
           </button>
         </scroll-view>
         <view wx:if="{{designBatch && !pendingSubmission && !pendingBlocked}}" class="batch-footer">
@@ -314,7 +321,7 @@
             <button class="text-button" wx:if="{{index}}" data-id="{{item.id}}" bindtap="moveDesignUp" aria-label="上移{{item.label}}">上移</button>
             <button class="text-button" data-id="{{item.id}}" bindtap="chooseDesignItem" aria-label="移除{{item.label}}">移除</button>
           </view>
-          <text wx:if="{{designBatch.whole}}" class="batch-note">每批最多 3 张，价格或范围变化时暂停。</text>
+          <text wx:if="{{designBatch.whole}}" class="batch-note">每批最多 3 张，价格或范围变化时暂停。问题图重绘需另行确认。</text>
           <text wx:else class="batch-note">仅执行本批，下一批等待确认。{{designView.unknown ? '待核实项不可补做。' : ''}}</text>
           <view class="batch-checkout">
             <view wx:if="{{designBatch.whole}}" class="batch-price">

@@ -18,7 +18,8 @@
     {
       "root": "pages/agentdetail",
       "pages": [
-        "agentdetail"
+        "agentdetail",
+        "page-book"
       ]
     },
     {

@@ -17,6 +17,7 @@ const { createReplyReader } = require('./reply-reader');
 // Read-only display window; does not change the per-request image limit.
 const ARTIFACT_WINDOW = 9;
 const RUN = /^run_[0-9a-f]{32}$/, CONV = /^conv_[0-9a-f]{32}$/, ART = /^art_[0-9a-f]{32}$/, ATT = /^att_[0-9a-f]{32}$/, DOC = /^doc_[0-9a-f]{32}$/;
+const PAGE_BOOK = new Set(['outline', 'running', 'paused', 'failed', 'ready', 'merging', 'completed']);
 const labels = { queued: '等待执行', validating: '正在校验资料', preparing_files: '正在读取资料', understanding: '正在理解需求', waiting_tool: '正在准备工具', executing_tool: '正在使用工具', waiting_child_task: '正在等待处理结果', finalizing: '正在整理结果', retry_waiting: '稍后继续处理', cancel_requested: '正在取消', completed: '已完成', failed: '任务未完成', cancelled: '已取消' };
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
 function runLabel(status, stage) {
@@ -30,7 +31,18 @@ function workMark(status, intent) {
 }
 const validURL = value => typeof value === 'string' && /^https:\/\//.test(value) && value.length <= 8192;
 const copy = value => JSON.parse(JSON.stringify(value));
-function textBytes(value) { try { return encodeURIComponent(value).replace(/%[A-F0-9]{2}|./g, 'x').length; } catch (_) { return Infinity; } }
+// Count UTF-8 bytes without allocating a percent-encoded copy of every reply.
+// Lone surrogates must still fail validation, just as with encodeURIComponent.
+function textBytes(value) {
+  let size = 0;
+  for (let i = 0; i < value.length; i++) {
+    const point = value.codePointAt(i);
+    if (point >= 0xd800 && point <= 0xdfff) return Infinity;
+    if (point > 0xffff) i++;
+    size += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+  }
+  return size;
+}
 function intentView(value, status) {
   const empty = { summary: '', notice: '', statusLabel: '', isArchitecture: false, textReply: false };
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1
@@ -91,6 +103,17 @@ function answerText(snapshot) {
     return text.slice(opening.length).trimStart();
   }
   return text;
+}
+
+// Match renderMarkdown's line-start fences. CR and LF are both boundaries;
+// counting an extra empty line for CRLF cannot change fence parity.
+function endsOutsideFence(block) {
+  if (!block.includes('```')) return true;
+  let inside = false;
+  for (const line of block.split('\r').join('\n').split('\n')) {
+    if (line.trimStart().startsWith('```')) inside = !inside;
+  }
+  return !inside;
 }
 
 // Only decorate a compact, standalone pair. Keep ordinary prose, formatted
@@ -165,7 +188,7 @@ Page({
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, answerHtml: '', answerPlain: '', usageText: '', taskError: '',
     turns: [], turnWorkOpen: {}, stepsOpen: false, expandedSteps: {}, stepsDone: 0, progressPercent: 0, currentStepLabel: '',
     taskNo: '', scrollAnchor: '', rating: '', readingTask: '', moreOpen: false, preferencesOpen: false, refreshing: false, reusableFiles: [],
-    designView: null, designRows: [], designBatch: null, designListOpen: false, locatorOpen: false, planWidth: 200, extraArtifacts: [],
+    designView: null, designRows: [], designBatch: null, pageBookStatus: '', designListOpen: false, locatorOpen: false, planWidth: 200, extraArtifacts: [],
     voiceStage: 'idle', voiceNeedsSettings: false, uploading: false, inputError: '',
     showRunReminder: false, reminderBusy: false, reminderSubscribed: false, reminderHint: '',
     compactReply: false, isArchitecture: false, workMark: '',
@@ -190,7 +213,7 @@ Page({
     }
     this._identity = next; this._taskNo = String(options && options.task_no || '');
     this._conversationID = String(options && options.conversation_id || '');
-    this._restoredKey = ''; this._pending = null; this._snapshot = null;
+    this._restoredKey = ''; this._pending = null; this._snapshot = null; this._renderedBlocks = null;
     this.resetProjectMemory();
     this.openInitial();
   },
@@ -205,7 +228,7 @@ Page({
     if (!this._visible || changed) this.releasePreview();
     if (changed || !this._visible) void previewFiles.sweep();
     if (!this._identity || !account || account.token !== this._identity.token || account.userID !== this._identity.userID) {
-      this.stopWork(); this._identity = account; this._pending = null; this._restoredKey = ''; this._snapshot = null; this._intentTaskNo = '';
+      this.stopWork(); this._identity = account; this._pending = null; this._restoredKey = ''; this._snapshot = null; this._renderedBlocks = null; this._intentTaskNo = '';
       this.clearConversation();
       this.setData({ hasSnapshot: false, title: '', artifacts: [], artifactsTruncated: false, documents: [], attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
         historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false, projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', projectMemoryError: '' });
@@ -225,7 +248,7 @@ Page({
     this._design = null; this._rejectedBatchToken = ''; this._selectedDesignID = ''; this._addedFiles = []; this._catalog = null;
     this.setData({ turns: [], turnWorkOpen: {}, answerPlain: '', answerHtml: '', hasAnswer: false,
       meeting: null, delivery: null, issue: null, promptLong: false, promptExpanded: false, usageText: '',
-      rating: '', designView: null, designRows: [], designBatch: null, extraArtifacts: [], taskNo: '', readingTask: '',
+      rating: '', designView: null, designRows: [], designBatch: null, pageBookStatus: '', extraArtifacts: [], taskNo: '', readingTask: '',
       historyOpen: false, preferencesOpen: false, designListOpen: false, locatorOpen: false, moreOpen: false, reusableFiles: [], models: [], modelLabels: [] });
   },
   resetProjectMemory() {
@@ -277,7 +300,7 @@ Page({
     this._intentTaskNo = taskNo; this._preserveIntent = preserveIntent;
     this.stopWork(continuation); this._visible = true; this._taskNo = taskNo;
     const epoch = this._epoch;
-    this._snapshot = null; this._previewRefreshes = new Set(); this._previewRequests = new Map(); this._previewFailures = new Map(); this._restoredKey = '';
+    this._snapshot = null; this._renderedBlocks = null; this._previewRefreshes = new Set(); this._previewRequests = new Map(); this._previewFailures = new Map(); this._restoredKey = '';
     this._design = null;
     if (!preserveIntent) { this._modelChosen = false; this._chosenModelCode = ''; this._selectedDesignID = ''; this._addedFiles = []; this._filesTouched = false; }
     if (continuation && this.data.hasSnapshot) {
@@ -285,7 +308,7 @@ Page({
         connectionText: '', error: '', taskError: '', submitError: '' });
     } else this.setData({ loading: true, error: '', hasSnapshot: false, answerChunks: [], answerExpanded: false, artifacts: [], artifactsTruncated: false, documents: [], attachments: [], steps: [],
       sourceArtifact: null, intentSummary: '', intentNotice: '', historyOpen: false, taskError: '', submitError: '',
-      taskNo, designView: null, designRows: [], designBatch: null, extraArtifacts: [], designListOpen: false, locatorOpen: false,
+      taskNo, designView: null, designRows: [], designBatch: null, pageBookStatus: '', extraArtifacts: [], designListOpen: false, locatorOpen: false,
       isArchitecture: false, rating: '', answerHtml: '', answerPlain: '', hasAnswer: false, canContinue: false,
       meeting: null, delivery: null, issue: null, promptLong: false, promptExpanded: preserveIntent && this.data.promptExpanded, usageText: '',
       stepsOpen: false, expandedSteps: {}, scrollAnchor: '', planWidth: 200 });
@@ -407,12 +430,13 @@ Page({
     const userPrompt = displayPrompt(snapshot.user_message.content_text, this._design);
     const issue = taskIssue(snapshot, intent, designView, documents);
     const unknown = snapshot.usage?.unknown || snapshot.error_code === 'provider_outcome_unknown';
-    const missingDelivery = !!intent.delivery && snapshot.status === 'completed' && !!designView && designView.completed === designView.total
+    const pageBookStatus = PAGE_BOOK.has(snapshot.design_progress?.page_book_status) ? snapshot.design_progress.page_book_status : '';
+    const missingDelivery = !pageBookStatus && !!intent.delivery && snapshot.status === 'completed' && !!designView && designView.completed === designView.total
       && !documents.some(doc => doc.featured) && !unknown;
     const compactReply = (awaitingIntent || intent.textReply) && !stepView.steps.some(step => step.isTool) && !artifacts.length && !documents.length
       && !snapshot.error_message && snapshot.status !== 'failed' && snapshot.status !== 'cancelled';
     this.setData({ loading: false, error: '', hasSnapshot: true, title: displayPrompt(snapshot.title), status: snapshot.status, imageQuote, statusLabel: imageQuote ? '待确认绘图' : missingReport ? '文件暂不可用' : intent.statusLabel || runLabel(snapshot.status, snapshot.current_stage), createdAt: formatNoteTime(snapshot.created_at),
-      designView, extraArtifacts, ...selection,
+      designView, extraArtifacts, ...selection, pageBookStatus,
       pdfPending: missingDelivery && snapshot.design_progress.pdf_state === 'pending',
       pdfNeedsCheck: missingDelivery && snapshot.design_progress.pdf_state !== 'pending',
       designListOpen: !!designView && this.data.designListOpen, planWidth: sameFeature ? this.data.planWidth : 200,
@@ -660,6 +684,8 @@ Page({
       return;
     }
     const code = full ? ['整套出图', full.token, full.count, full.cost].join(' ') : '按计划出图 ' + batch.token + ' ' + ids.join(' ');
+    const hasRooms = batch.eligible.some(row => row.kind === 'room_render' && (full || ids.includes(row.id)));
+    const reviewNote = hasRooms ? '\n如需逐间识图和空间核对，模型用量另计。问题图重绘需另行确认。' : '';
     const modal = this._confirmingBatch = {};
     const finish = approved => {
       if (this._confirmingBatch !== modal) return;
@@ -679,10 +705,10 @@ Page({
     try {
       wx.showModal({
         title: full ? '确认整套出图' : '确认本批出图',
-        content: full ? '剩余 ' + full.count + ' 张，每张 ' + batch.unit + ' 灵石，出图费用上限 ' + full.cost
+        content: (full ? '剩余 ' + full.count + ' 张，每张 ' + batch.unit + ' 灵石，出图费用上限 ' + full.cost
           + ' 灵石。\n按清单自动分批，每批最多 3 张。价格或范围变化时暂停。'
           : view.picks.map((pick, i) => (i + 1) + '. ' + pick.label).join('\n')
-          + '\n共 ' + ids.length + ' 张，预计 ' + view.cost + ' 灵石。仅执行本批，下一批等待确认。',
+          + '\n共 ' + ids.length + ' 张，预计 ' + view.cost + ' 灵石。仅执行本批，下一批等待确认。') + reviewNote,
         confirmText: full ? '确认整套' : '确认出图', confirmColor: '#724925', cancelText: '再调整',
         success: result => finish(result.confirm === true), fail: () => finish(false),
       });
@@ -774,20 +800,40 @@ Page({
     };
     const turns = this.data.turns.filter(value => value.taskNo !== turn.taskNo).concat([turn]).slice(-4);
     // Keep the bridge below WeChat's single-update limit for long reports.
-    while (turns.length && textBytes(JSON.stringify(turns)) > 760 * 1024) turns.shift();
+    // The JSON array costs two brackets plus one comma per additional turn.
+    // Measure each candidate once, starting with the suffix we must preserve.
+    let bytes = 2;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      bytes += textBytes(JSON.stringify(turns[i])) + (i === turns.length - 1 ? 0 : 1);
+      if (bytes > 760 * 1024) { turns.splice(0, i + 1); break; }
+    }
     this.setData({ turns, turnWorkOpen: {} });
   },
   artifactView(item, generalImage) { return { artifact_id: item.artifact_id, parent_artifact_id: item.parent_artifact_id || '', task_no: item.task_no, child_task_no: item.child_task_no,
     download_image_index: item.download_image_index, version_no: item.version_no,
     title: generalImage && item.title === '设计效果图' ? '生成图片' : item.title, description: item.description || '',
     preview_url: validURL(item.preview_url) ? item.preview_url : '', thumbnail_url: validURL(item.thumbnail_url) ? item.thumbnail_url : '', preview_unavailable: item.preview_unavailable }; },
-  renderAnswer() {
+  renderAnswer(validatedBytes) {
     const text = this._snapshot ? answerText(this._snapshot) : '';
-    // Markdown is rendered whole: splitting it into chunks would break tables
-    // and lists that span a chunk boundary. Collapsing happens in CSS.
     const meeting = this.data.compactReply && !this.data.isArchitecture && this.data.status === 'completed' ? meetingView(text) : null;
-    this.setData({ meeting, answerHtml: meeting ? '' : renderMarkdown(text), answerPlain: markdownToPlain(text),
-      answerHasMore: !this.data.answerExpanded && Array.from(text).length > 420, hasAnswer: !!text.trim() });
+    // Only a blank line outside a code fence closes all supported HTML blocks.
+    // Never reuse a prefix across snapshots or after stripping the legacy opening.
+    const append = typeof validatedBytes === 'number';
+    const previous = append && this._renderedBlocks;
+    let prefix = previous && text.startsWith(previous.text) ? previous : { text: '', html: '' };
+    let tail = text.slice(prefix.text.length);
+    if (append) {
+      const end = tail.lastIndexOf('\n\n');
+      const closed = end >= 0 ? tail.slice(0, end + 2) : '';
+      if (closed && endsOutsideFence(closed)) {
+        prefix = { text: prefix.text + closed, html: prefix.html + renderMarkdown(closed) };
+        tail = tail.slice(end + 2);
+      }
+    }
+    this._renderedBlocks = append ? { ...prefix, raw: this._snapshot.assistant_message.content_text, bytes: validatedBytes } : null;
+    // Plain-text patterns can span paragraphs. Keep the original whole-text conversion.
+    this.setData({ meeting, answerHtml: meeting ? '' : prefix.html + renderMarkdown(tail), answerPlain: markdownToPlain(text),
+      answerHasMore: !this.data.answerExpanded && (text.length > 840 || Array.from(text).length > 420), hasAnswer: !!text.trim() });
   },
   expandAnswer() { this.setData({ answerExpanded: true }); this.renderAnswer(); },
   replyFor(event) {
@@ -846,9 +892,14 @@ Page({
     if (data.task_no !== undefined && data.task_no !== this._taskNo) return false;
     if (frame.event === 'message.delta') {
       if (data.task_no !== this._taskNo || typeof data.delta !== 'string') return false;
-      const text = this._snapshot.assistant_message.content_text + data.delta;
-      if (textBytes(text) > 256 * 1024) return false;
-      this._snapshot.assistant_message.content_text = text; this.renderAnswer(); return true;
+      const current = this._snapshot.assistant_message.content_text;
+      const text = current + data.delta;
+      // A successfully validated immutable prefix ends on a complete code point.
+      // After a replaced snapshot, validate the entire joined string again.
+      const prior = this._renderedBlocks;
+      const bytes = prior && prior.raw === current ? prior.bytes + textBytes(data.delta) : textBytes(text);
+      if (bytes > 256 * 1024) return false;
+      this._snapshot.assistant_message.content_text = text; this.renderAnswer(bytes); return true;
     }
     if (frame.event === 'run.status') {
       if (data.task_no !== this._taskNo || typeof labels[data.status] !== 'string') return false;

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log"
@@ -12,7 +13,11 @@ import (
 // QueryDesignProgress counts only image deliveries. A proposal PDF is a
 // separate deliverable and an unavailable preview is not a failed drawing.
 type QueryDesignProgress struct {
-	PageBookStatus     string                     `json:"page_book_status,omitempty"`
+	PageBookStatus string `json:"page_book_status,omitempty"`
+	// Review eligibility is internal. The page-book reader is not a registered
+	// plan-review UI and must not receive a new action or sample prompt.
+	SamplePending      bool                       `json:"-"`
+	CanReviewPlan      bool                       `json:"-"`
 	PlanConfirmed      bool                       `json:"plan_confirmed,omitempty"`
 	Estimate           *model.AgentDesignEstimate `json:"estimate,omitempty"`
 	BatchToken         string                     `json:"batch_token,omitempty"`
@@ -71,15 +76,20 @@ func designQueryItem(g *designGoal, t DesignTarget) (QueryDesignItem, bool) {
 
 func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRunSnapshotRecord, view *RunSnapshotView) *QueryDesignProgress {
 	run := record.Run
-	var g designGoal
-	if !view.Intent.MayHaveDesignProgress() || len(record.DesignGoal) == 0 || len(record.DesignGoal) > model.AgentTaskSectionMaxBytes ||
-		json.Unmarshal(record.DesignGoal, &g) != nil || g.Version < 1 || g.Version > run.ID || g.LastRun != run.ID || !designWorkflow(g.Intent.Workflow) ||
+	if !view.Intent.MayHaveDesignProgress() || len(record.DesignGoal) == 0 || len(record.DesignGoal) > model.AgentTaskSectionMaxBytes {
+		return nil
+	}
+	// Only an allocation hint. Escaped or nested keys may make it inexact.
+	// Always decode and validate the entire record, including every target.
+	hint := min(bytes.Count(record.DesignGoal, []byte(`"id":`)), model.MaxAgentQueryDesignItems)
+	g := designGoal{Items: make([]DesignTarget, 0, hint)}
+	if json.Unmarshal(record.DesignGoal, &g) != nil || g.Version < 1 || g.Version > run.ID || g.LastRun != run.ID || !designWorkflow(g.Intent.Workflow) ||
 		g.SelectionPending || g.Intent.Domain == "general" || (view.Intent.Plan.Workflow != "image" && g.Intent.Workflow != view.Intent.Plan.Workflow) ||
 		len(g.Sources) > ResponsesMaxAttachments || len(g.Items) == 0 || len(g.Items) > model.MaxAgentQueryDesignItems {
 		return nil
 	}
 	p := &QueryDesignProgress{Total: len(g.Items), Items: make([]QueryDesignItem, len(g.Items))}
-	seen, used := map[string]bool{}, map[string]bool{}
+	seen, used := make(map[string]bool, len(g.Items)), map[string]bool{}
 	for i, t := range g.Items {
 		item, ok := designQueryItem(&g, t)
 		if !ok || seen[t.ID] || t.ArtifactID != "" && (used[t.ArtifactID] || !runArtifactID.MatchString(t.ArtifactID)) {
@@ -106,6 +116,8 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 		if p.BatchToken != "" {
 			p.UnitStones = g.Quote.Unit
 			if !run.UsageUnknown && run.ErrorCode != "provider_outcome_unknown" {
+				p.CanReviewPlan = run.Status == model.AgentRunStatusCompleted && g.canReviewPlanForRevision(p.BatchToken)
+				p.SamplePending = p.CanReviewPlan && g.samplePending()
 				// Ordinary progress reads do not need the owner’s drawing budget.
 				if repo, ok := s.repo.(interface {
 					DesignEstimate(context.Context, int64, int) (*model.AgentDesignEstimate, error)
@@ -158,6 +170,7 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 		}
 		if item.Artifact == nil {
 			item.Status = "unavailable"
+			p.CanReviewPlan, p.SamplePending = false, false
 			p.FullBatchToken, p.FullBatchCount, p.FullBatchMaxStones = "", 0, 0
 			continue
 		}
