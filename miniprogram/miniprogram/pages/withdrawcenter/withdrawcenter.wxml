@@ -1,7 +1,7 @@
 <block wx:if="{{__profileAccessMounted}}">
 <view class="page">
   <!-- 统一导航栏 -->
-  <navigation-bar title="提现中心" subtitle="{{canWithdraw ? '认证设计师 / 机构可申请微信提现' : '完成认证后即可开通提现能力'}}" background="#e6daca" />
+  <navigation-bar title="提现中心" subtitle="{{canWithdraw ? '认证设计师 / 机构可申请微信提现' : (reviewNotice ? '请核对认证资格' : '完成认证后即可开通提现能力')}}" background="#e6daca" />
 
   <view class="section designer-section">
     <view class="tip-card">
@@ -9,7 +9,8 @@
         <t-icon name="wallet" size="32rpx" color="#b79066" />
         <text class="tip-title">{{canWithdraw ? '提现资格已开通' : '提现资格说明'}}</text>
       </view>
-      <text class="tip-desc">{{canWithdraw ? '当前可按 10 灵石 ≈ 1 元人民币发起微信提现，请确认可提现余额后再提交。' : '当前仅认证设计师或机构可使用提现功能；完成认证后，这里会自动开通。'}}</text>
+      <text class="tip-desc" wx:if="{{reviewNotice}}">{{reviewNotice}}</text>
+      <text class="tip-desc" wx:if="{{canWithdraw || !reviewNotice}}">{{canWithdraw ? '当前可按 10 灵石 ≈ 1 元人民币发起微信提现，请确认可提现余额后再提交。' : '当前仅认证设计师或机构可使用提现功能；完成认证后，这里会自动开通。'}}</text>
       <button wx:if="{{canWithdraw}}" class="tip-btn" bindtap="onWithdrawRules">查看提现说明</button>
       <button wx:else class="tip-btn" bindtap="goToCertification">去认证中心</button>
     </view>

@@ -98,7 +98,7 @@ func publicDesignerOrderBy(value string) string {
 		return "(SELECT MAX(ts.created_at) FROM templates ts WHERE ts.creator_user_id = u.id AND ts.status = 'published') DESC, u.id DESC"
 	default:
 		return `EXISTS (SELECT 1 FROM templates ts WHERE ts.creator_user_id = u.id AND ts.status = 'published') DESC,
-			EXISTS (SELECT 1 FROM certification_applications ca WHERE ca.user_id = u.id AND ca.status = 'approved') DESC,
+			EXISTS (SELECT 1 FROM certification_applications ca WHERE ca.user_id = u.id AND ca.status = 'approved' AND ca.aliyun_passed = 1 AND ca.refund_review = 0) DESC,
 			COALESCE((SELECT SUM(ts.like_count) FROM templates ts WHERE ts.creator_user_id = u.id AND ts.status = 'published'), 0) DESC,
 			(SELECT MAX(ts.created_at) FROM templates ts WHERE ts.creator_user_id = u.id AND ts.status = 'published') DESC, u.id DESC`
 	}
@@ -215,7 +215,118 @@ func designerWorkPreviews(value interface{}, mainTab string, latest bool) []gin.
 		return ai > bi
 	})
 	if len(selected) > 2 {
-		selected = selected[:2]
+		// Do not retain all discarded maps through the backing array.
+		return []gin.H{selected[0], selected[1]}
 	}
 	return selected
+}
+
+func designerCard(designerUserID int64, profile gin.H, works []gin.H, mainTab string) gin.H {
+	representativeWork := pickRepresentativeDesignerWork(works, mainTab)
+	// The public directory must not disclose private refund or identity issues.
+	certStatus := profile["cert_status"]
+	switch certStatus {
+	case model.CertificationRefundReview, model.CertificationRefundResolved, model.CertificationVerificationRequired:
+		certStatus = ""
+	}
+	item := gin.H{
+		"designer_user_id": designerUserID,
+		"designer_name":    profile["name"],
+		"designer_avatar":  profile["avatar"],
+		"designer_title":   profile["title"],
+		"experience_text":  profile["experience_text"],
+		"specialties_text": profile["specialties_text"],
+		"designer_region":  profile["designer_region"],
+		"cert_status":      certStatus,
+		"designer_visible": profile["designer_visible"],
+		"work_previews": gin.H{
+			"popular": designerWorkPreviews(works, mainTab, false),
+			"latest":  designerWorkPreviews(works, mainTab, true),
+		},
+	}
+	if representativeWork != nil {
+		item["representative_work"] = representativeWork
+	} else {
+		item["representative_work"] = gin.H{
+			"id":    int64(0),
+			"title": "暂未上传代表作品",
+			"likes": int64(0),
+			"views": int64(0),
+		}
+	}
+	return item
+}
+
+// The directory should not read a designer's orders, earnings or reviews.
+// Keep the ID query's order, and repeat the visibility check after loading profiles.
+func publicDesignerCards(ctx context.Context, ids []int64, mainTab string, users *model.UserModel, templates *model.TemplateModel, profiles *model.UserProfileModel, certs *model.CertificationApplicationModel) ([]gin.H, error) {
+	list := make([]gin.H, 0, len(ids))
+	if len(ids) == 0 {
+		return list, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if templates != nil && profiles != nil && certs != nil && users.DB == templates.DB && users.DB == certs.DB {
+		page, err := users.DesignerPage(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		byID, err := profiles.ProfilesByUserID(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			row := page[id]
+			if row == nil || !isDesignerPublicVisible(&row.User, byID[id], row.Published) {
+				continue
+			}
+			profile := designerProfileFields(&row.User, byID[id], row.Certification)
+			works := designerWorks(&row.User, byID[id], row.Works)
+			if ambiguousRepresentative(works, mainTab) {
+				// The old SQL provides no secondary sort for this particular
+				// representative. Preserve its per-creator query and exact limit.
+				original, err := templates.ListPublishedByCreatorUserIDContext(ctx, id, "", int(row.Published), 0)
+				if err != nil {
+					return nil, err
+				}
+				works = designerWorks(&row.User, byID[id], original)
+			}
+			list = append(list, designerCard(id, profile, works, mainTab))
+		}
+		return list, nil
+	}
+	// Only installations without a shared model database use individual reads.
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		payload, err := buildDesignerCenterPayload(id, users, templates, profiles, certs, nil, nil, nil)
+		if err != nil || payload["public_visible"] != true {
+			continue
+		}
+		profile, _ := payload["profile"].(gin.H)
+		works, _ := payload["works"].([]gin.H)
+		list = append(list, designerCard(id, profile, works, mainTab))
+	}
+	return list, nil
+}
+
+// Previews have explicit ID tie-breakers. Only a tie for the first work
+// matching the category can affect the representative picked by the old page.
+func ambiguousRepresentative(works []gin.H, mainTab string) bool {
+	if len(works) < 2 {
+		return false
+	}
+	selected := pickRepresentativeDesignerWork(works, mainTab)
+	at := selected["created_at"].(time.Time)
+	match := designerWorkMatchesCategory(selected, mainTab)
+	for _, work := range works {
+		if work["created_at"].(time.Time).Before(at) {
+			break
+		}
+		if work["id"] != selected["id"] && work["created_at"].(time.Time).Equal(at) && (!match || designerWorkMatchesCategory(work, mainTab)) {
+			return true
+		}
+	}
+	return false
 }

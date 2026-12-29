@@ -40,18 +40,55 @@ func (m *UserRedisModel) GetStones(userID int64) (int64, error) {
 	err := m.DB.QueryRow("SELECT stones FROM users WHERE id=?", userID).Scan(&n)
 	return n, err
 }
+
+// Keep the wallet and its order, receipt and ledger on the same connection.
+// A missing or closed transaction must never fall back to the connection pool.
+type walletExecutor interface {
+	sqlExecutor
+	QueryRow(string, ...any) *sql.Row
+}
+
 func (m *UserRedisModel) DeductStones(userID, amount int64) error {
-	if amount < 0 {
-		return errors.New("deduction must be nonnegative")
-	}
 	if err := m.available(); err != nil {
 		return err
 	}
-	if amount == 0 {
-		_, err := m.GetStones(userID)
+	return deductStones(m.DB, userID, amount)
+}
+
+func (m *UserRedisModel) DeductStonesWithTx(tx *sql.Tx, userID, amount int64) error {
+	if tx == nil || m.available() != nil {
+		return ErrWalletUnavailable
+	}
+	return deductStones(tx, userID, amount)
+}
+
+func (m *UserRedisModel) AddStones(userID, amount int64) error {
+	if err := m.available(); err != nil {
 		return err
 	}
-	r, err := m.DB.Exec("UPDATE users SET stones=stones-? WHERE id=? AND stones>=? AND stones<=?", amount, userID, amount, int64(math.MaxInt64))
+	return addStones(m.DB, userID, amount)
+}
+
+func (m *UserRedisModel) AddStonesWithTx(tx *sql.Tx, userID, amount int64) error {
+	if tx == nil || m.available() != nil {
+		return ErrWalletUnavailable
+	}
+	return addStones(tx, userID, amount)
+}
+
+func checkWallet(db walletExecutor, userID int64) error {
+	var balance int64
+	return db.QueryRow("SELECT stones FROM users WHERE id=?", userID).Scan(&balance)
+}
+
+func deductStones(db walletExecutor, userID, amount int64) error {
+	if amount < 0 {
+		return errors.New("deduction must be nonnegative")
+	}
+	if amount == 0 {
+		return checkWallet(db, userID)
+	}
+	r, err := db.Exec("UPDATE users SET stones=stones-? WHERE id=? AND stones>=? AND stones<=?", amount, userID, amount, int64(math.MaxInt64))
 	if err != nil {
 		return err
 	}
@@ -64,18 +101,14 @@ func (m *UserRedisModel) DeductStones(userID, amount int64) error {
 	}
 	return nil
 }
-func (m *UserRedisModel) AddStones(userID, amount int64) error {
+func addStones(db walletExecutor, userID, amount int64) error {
 	if amount < 0 {
 		return errors.New("addition must be nonnegative")
 	}
-	if err := m.available(); err != nil {
-		return err
-	}
 	if amount == 0 {
-		_, err := m.GetStones(userID)
-		return err
+		return checkWallet(db, userID)
 	}
-	r, err := m.DB.Exec("UPDATE users SET stones=stones+? WHERE id=? AND stones<=?", amount, userID, int64(math.MaxInt64)-amount)
+	r, err := db.Exec("UPDATE users SET stones=stones+? WHERE id=? AND stones<=?", amount, userID, int64(math.MaxInt64)-amount)
 	if err != nil {
 		return err
 	}

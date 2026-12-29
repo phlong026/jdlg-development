@@ -81,7 +81,8 @@ function dismiss(page, method) {
       : button(dialog, '取消');
   click(page, target);
 }
-function mount({ deferDetails = false } = {}) {
+function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
+  const queries = [];
   const page = { slots: [], cursor: 0, pending: [], tree: null, dirty: false, mounted: true, afterUnmountWrites: 0 };
   const requests = [];
   const detailRequests = [];
@@ -127,7 +128,11 @@ function mount({ deferDetails = false } = {}) {
   react.default = react;
   react.__esModule = true;
   const api = {
-    getOrderList: async () => ({ list: orders, summary: { total_count: 2 }, total: 2, page: 1 }),
+    getOrderList: async params => {
+      queries.push(params);
+      const visible = !params.status || params.status === 'all' ? list : list.filter(o => o.status === params.status);
+      return { list: visible, summary: { total_count: visible.length }, total: visible.length, page: 1 };
+    },
     getOrderFundStats: async () => ({ wechat_mirror_total: 160, local_stones_total: 120 }),
     getOrderDetail: id => {
       if (!deferDetails) return Promise.resolve(detail(Number(id)));
@@ -162,7 +167,7 @@ function mount({ deferDetails = false } = {}) {
       if (name === 'react-icons/fi') return new Proxy({}, { get: (_, key) => key });
       if (name === '../api/orders') return api;
       if (name === '../api/virtualPay') return { getXPayLogs: async () => ({ list: [] }) };
-      if (name === '../component/useIsMobile') return { useIsMobile: () => false };
+      if (name === '../component/useIsMobile') return { useIsMobile: () => mobile };
       if (name === '../utils/pageLoadError') return { reportPageLoadError() {} };
       if (name === '../config/api') return { API_BASE_URL: '/fixture-only' };
       if (name.endsWith('.scss')) return {};
@@ -187,7 +192,7 @@ function mount({ deferDetails = false } = {}) {
   };
   page.setSearchParams = value => { searchParams = new URLSearchParams(value); page.commit(); };
   page.setPrompt = value => { promptResult = value; };
-  Object.assign(page, { requests, detailRequests, refunds, alerts, prompts, refundResult, refundResults });
+  Object.assign(page, { queries, requests, detailRequests, refunds, alerts, prompts, refundResult, refundResults });
   page.commit();
   return page;
 }
@@ -564,4 +569,40 @@ test('a failed refund releases the synchronous lock and permits one deliberate r
   assert.equal(page.prompts.length, 2);
   await settle(page, page.refundResults[1], { order_no: 'fixture-order-101', refund_amount: 50, old_stones: 80, new_stones: 30 });
   assert.equal(modal(page), undefined);
+});
+
+
+test('certification payment review is visible, filterable and never presented as a payable or refundable order', async () => {
+  const page = await boot({ list: [...orders, {
+    ...orders[0], id:303, order_no:'certification-review',type:'certification',order_category:'certification',
+    amount:0,amount_fen:375,status:'payment_review',pay_mode:'short_series_goods',
+  }] });
+  const review = row(page,303);
+  assert.match(textOf(review),/待人工核对/);
+  assert.match(textOf(review),/3[.]75/);
+  assert.doesNotMatch(textOf(review),/payment_review|退款|推进/);
+  const tab=byClass(page.tree,'status-tab').find(tab=>textOf(tab).includes('待人工核对'));
+  click(page,tab);
+  await flush(); page.commit();
+  assert.equal(page.queries.at(-1).status,'payment_review');
+  assert.ok(row(page,303));
+  assert.ok(!row(page,101));
+});
+
+test('历史充值在待资金核对期间，列表、卡片和新打开的详情都不能再次退款', async () => {
+  const held = { ...orders[0], settlement_version: 4 };
+  const page = await boot({ list: [held, orders[1]], deferDetails: true });
+  const phone = await boot({ list: [held, orders[1]], mobile: true });
+  const card = byClass(phone.tree, 'order-card').find(item => item.key === '101');
+  for (const view of [row(page, 101), card]) {
+    assert.ok(view);
+    assert.match(textOf(view), /待资金核对/);
+    assert.doesNotMatch(textOf(view), /退款|推进/);
+  }
+  assert.ok(button(row(page, 202), '退款'));
+  viewDetail(page, 101, 'list');
+  await settle(page, page.detailRequests[0], { ...detail(101), order: held });
+  assert.match(textOf(drawer(page)), /待资金核对/);
+  assert.doesNotMatch(textOf(drawer(page)), /虚拟支付退款/);
+  assert.equal(page.requests.length, 0);
 });

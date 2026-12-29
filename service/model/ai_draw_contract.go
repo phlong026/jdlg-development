@@ -39,11 +39,14 @@ type AIDrawAgentGuard struct {
 }
 
 type AIDrawCreateInput struct {
-	UserID int64
-	TaskNo string // legacy: random 32 hex; Agent: empty or AgentDrawTaskNo(ExecutionID)
-	Scene  string
-	ToolID int64
-	Agent  *AIDrawAgentGuard
+	UserID   int64
+	TaskNo   string // legacy: random 32 hex; Agent: empty or AgentDrawTaskNo(ExecutionID)
+	Scene    string
+	ToolID   int64
+	Agent    *AIDrawAgentGuard
+	Template *TemplateDrawIntent
+	// BindTemplate applies the verified locked template to the private payload copy.
+	BindTemplate func(*Template)
 }
 
 // Freeze is pure local work. The store supplies the locked current price and

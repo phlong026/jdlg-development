@@ -99,6 +99,10 @@ const ORDER_TYPE_MAP: Record<string, string> = {
 
 const ORDER_STATUS_MAP: Record<string, string> = {
     pending: '待处理',
+    payment_review: '支付待人工核对',
+    payment_closed: '支付已关闭',
+    refunding: '退款中',
+    refunded: '已退款',
     success: '成功',
     failed: '失败',
     cancelled: '已取消',
@@ -243,6 +247,7 @@ const UserWorkbench: React.FC = () => {
     const [certificationDetailError, setCertificationDetailError] = useState('');
     const [certificationDetailTarget, setCertificationDetailTarget] = useState<CertificationApplication | null>(null);
     const certificationDetailRequestId = useRef(0);
+    const renderedCertificationId = certificationDetailRequestId.current;
 
     const [showReviewModal, setShowReviewModal] = useState(false);
     const [reviewTarget, setReviewTarget] = useState<CertificationApplication | null>(null);
@@ -273,8 +278,15 @@ const UserWorkbench: React.FC = () => {
     }, [certifications]);
 
     const activeCertification = useMemo(() => {
-        return certifications.find((item) => item.status === 'approved' || item.status === 'pending_review' || item.status === 'pending_payment') || null;
+        return certifications.find((item) => !item.refund_review && (
+            (item.status === 'approved' && item.aliyun_passed) || item.status === 'pending_review' || item.status === 'pending_payment'
+        )) || null;
     }, [certifications]);
+
+    const refundReviews = useMemo(() => certifications.filter((item) => item.refund_review && !item.refund_resolved), [certifications]);
+    const inactiveStatus = refundReviews.length > 0 ? '退款待复核'
+        : currentCertification?.refund_resolved ? '退款已结案，原资格仍冻结'
+        : currentCertification?.status === 'approved' ? '原审核已通过，资格待核验' : '暂无认证';
 
     const actionableCertification = useMemo(() => {
         if (activeCertification?.status === 'pending_review' || activeCertification?.status === 'pending_payment') {
@@ -306,10 +318,24 @@ const UserWorkbench: React.FC = () => {
                 setEnterpriseWechatContact(result.enterprise_wechat_contact || '');
                 setEnterpriseWechatVerifiedAtText(result.enterprise_wechat_verified_at || '');
             } else if (module === 'certifications') {
-                const result = await getCertificationList({ limit: 100, offset: 0 });
-                if (!isCurrent()) return;
-                if (!result || !Array.isArray(result.list)) throw new Error('未返回认证资料');
-                setCertifications(sortCertifications(result.list.filter((item) => String(item.user_id) === id)));
+                // Apply the user filter at the server before pagination. Never infer
+                // absence of a qualification from a partial or changing set.
+                const records = new Map<number, CertificationApplication>();
+                let total: number | undefined;
+                do {
+                    const result = await getCertificationList({ user_id: id, limit: 100, offset: records.size });
+                    if (!isCurrent()) return;
+                    if (!Array.isArray(result?.list) || !Number.isSafeInteger(result.total) || result.total < 0 ||
+                        (total !== undefined && total !== result.total)) throw new Error('认证资料总数异常，请重新加载');
+                    total = result.total;
+                    if (records.size < total && !result.list.length) throw new Error('认证资料未完整返回');
+                    for (const item of result.list) {
+                        if (records.has(item.id)) throw new Error('认证资料已变化，请重新加载');
+                        records.set(item.id, item);
+                    }
+                    if (records.size > total) throw new Error('认证资料与总数不匹配');
+                } while (records.size < total);
+                setCertifications(sortCertifications([...records.values()].filter((item) => String(item.user_id) === id)));
             } else {
                 const result = await getUserWorkbenchSummary(id);
                 if (!isCurrent()) return;
@@ -338,6 +364,7 @@ const UserWorkbench: React.FC = () => {
         setShowStonesModal(false);
         setShowEnterpriseWechatModal(false);
         setShowAccountSecurityModal(false);
+        certificationDetailRequestId.current += 1;
         setShowCertificationDetailModal(false);
         setShowReviewModal(false);
         setReviewTarget(null);
@@ -610,6 +637,8 @@ const UserWorkbench: React.FC = () => {
             const detail = await getCertificationDetail(String(application.id));
             if (!isCurrent()) return;
             if (!detail || String(detail.application.user_id) !== id || detail.application.id !== application.id) throw new Error('认证资料与所选用户不一致');
+            if ((application.refund_review && !detail.application.refund_review) ||
+                (application.refund_resolved && !detail.application.refund_resolved)) throw new Error('退款复核状态已变化');
             setCertificationDetail(detail);
         } catch (error: any) {
             if (!isCurrent()) return;
@@ -633,8 +662,20 @@ const UserWorkbench: React.FC = () => {
         navigate('/certification');
     };
 
+    const canReviewApplication = (application: CertificationApplication, action: 'approve' | 'reject') =>
+        renderedCertificationId === certificationDetailRequestId.current && showCertificationDetailModal &&
+        certificationDetail?.application === application && String(application.user_id) === selectedUserIdRef.current &&
+        !application.refund_review && application.status === 'pending_review' && (action !== 'approve' || application.aliyun_passed);
+
+    const closeCertification = () => {
+        certificationDetailRequestId.current += 1;
+        setShowCertificationDetailModal(false);
+        setShowReviewModal(false);
+        setReviewTarget(null);
+    };
+
     const handleOpenReview = (application: CertificationApplication, action: 'approve' | 'reject') => {
-        if (String(application.user_id) !== selectedUserIdRef.current) return;
+        if (!canReviewApplication(application, action)) return;
         setReviewTarget(application);
         setReviewAction(action);
         setAdminRemark('');
@@ -643,6 +684,7 @@ const UserWorkbench: React.FC = () => {
 
     const handleSubmitReview = async () => {
         if (!reviewTarget || !selectedUser || !isCurrentUser(String(selectedUser.id)) || String(reviewTarget.user_id) !== String(selectedUser.id)) return;
+        if (!canReviewApplication(reviewTarget, reviewAction) || (reviewAction === 'reject' && !adminRemark.trim())) return;
         const requestId = userRequestId.current;
         const isCurrent = () => isCurrentUser(String(selectedUser.id), requestId);
         const actionKey = 'handleSubmitReview:' + selectedUser.id;
@@ -660,6 +702,12 @@ const UserWorkbench: React.FC = () => {
             if (!isCurrent()) return;
             console.error('提交审核失败:', error);
             alert(error?.message || '提交审核失败');
+            if ([400, 404, 409].includes(error?.status)) {
+                setShowReviewModal(false);
+                setReviewTarget(null);
+                void loadUserModule('certifications');
+                void openCertificationDetail(reviewTarget);
+            }
         } finally {
             actionLocks.current.delete(actionKey);
             if (isCurrent()) setReviewSubmitting(false);
@@ -680,6 +728,18 @@ const UserWorkbench: React.FC = () => {
                     void handleOpenEnterpriseWechatModal();
                 },
             });
+        }
+        if (moduleStates.certifications === 'success') {
+            for (const app of refundReviews) {
+                items.push({
+                    key: 'refund-review-' + app.id,
+                    title: '认证退款待复核 #' + app.id,
+                    description: '该申请对应的资格已冻结，原审核记录已保留。请核对退款凭据。',
+                    actionLabel: '查看退款资料',
+                    tone: 'danger',
+                    action: () => { void openCertificationDetail(app); },
+                });
+            }
         }
         if (moduleStates.certifications === 'success' && actionableCertification) {
             items.push({
@@ -704,7 +764,7 @@ const UserWorkbench: React.FC = () => {
             });
         }
         return items.slice(0, 3);
-    }, [actionableCertification, enterpriseWechatVerified, selectedUser, moduleStates.wechat, moduleStates.certifications, userStonesKnown]);
+    }, [actionableCertification, refundReviews, enterpriseWechatVerified, selectedUser, moduleStates.wechat, moduleStates.certifications, userStonesKnown]);
 
     const summaryCards = useMemo(() => {
         if (moduleStates.summary !== 'success') {
@@ -900,7 +960,7 @@ const UserWorkbench: React.FC = () => {
                                             {activeCertification?.status === 'pending_review' || activeCertification?.status === 'pending_payment' ? <FiAlertCircle /> : <FiShield />}
                                             {moduleStates.certifications !== 'success' ? '认证资料未加载' : activeCertification
                                                     ? CERT_STATUS_MAP[activeCertification.status] || activeCertification.status
-                                                    : '暂无认证'}
+                                                    : inactiveStatus}
                                         </span>
                                         {visibleUsername(selectedUser.username) ? (
                                             <span className="status-tag neutral">
@@ -1302,11 +1362,11 @@ const UserWorkbench: React.FC = () => {
                 )}
 
                 {showCertificationDetailModal && (
-                    <div className="modal-overlay" onClick={() => setShowCertificationDetailModal(false)}>
+                    <div className="modal-overlay" onClick={closeCertification}>
                         <div className="modal-content detail-modal" onClick={(e) => e.stopPropagation()}>
                             <div className="modal-header">
                                 <h3>认证详情</h3>
-                                <button className="modal-close" onClick={() => setShowCertificationDetailModal(false)}>
+                                <button className="modal-close" onClick={closeCertification}>
                                     ✕
                                 </button>
                             </div>
@@ -1359,11 +1419,20 @@ const UserWorkbench: React.FC = () => {
                                                 <span className="info-value">{certificationDetail.application.admin_remark}</span>
                                             </div>
                                         )}
-                                        {certificationDetail.application.status === 'pending_review' && (
+                                        {certificationDetail.application.refund_review && (
+                                            <div className="info-row full">
+                                                <span className="info-label">{certificationDetail.application.refund_resolved ? '退款已结案' : '退款待复核'}</span>
+                                                <span className="info-value">{certificationDetail.application.refund_resolved
+                                                    ? '原资格仍冻结，其他有效资格不受影响。' + (certificationDetail.application.refund_resolution_note || '')
+                                                    : '本申请对应的资格已冻结，其他有效资格不受影响。请在认证管理中核对原审批与退款凭据。'}</span>
+                                            </div>
+                                        )}
+                                        {!certificationDetail.application.refund_review && certificationDetail.application.status === 'pending_review' && (
                                             <div className="detail-actions">
                                                 <button
                                                     className="btn-primary"
                                                     onClick={() => handleOpenReview(certificationDetail.application, 'approve')}
+                                                    disabled={!certificationDetail.application.aliyun_passed}
                                                 >
                                                     通过认证
                                                 </button>
@@ -1381,7 +1450,7 @@ const UserWorkbench: React.FC = () => {
                                 )}
                             </div>
                             <div className="modal-footer">
-                                <button className="btn-secondary" onClick={() => setShowCertificationDetailModal(false)}>
+                                <button className="btn-secondary" onClick={closeCertification}>
                                     关闭
                                 </button>
                             </div>
@@ -1420,7 +1489,7 @@ const UserWorkbench: React.FC = () => {
                                 <button
                                     className={reviewAction === 'approve' ? 'btn-primary' : 'btn-danger'}
                                     onClick={handleSubmitReview}
-                                    disabled={reviewSubmitting}
+                                    disabled={reviewSubmitting || (reviewAction === 'reject' && !adminRemark.trim())}
                                 >
                                     {reviewSubmitting ? '提交中...' : reviewAction === 'approve' ? '通过' : '拒绝'}
                                 </button>

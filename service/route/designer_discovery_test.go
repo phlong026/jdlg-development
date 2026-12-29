@@ -71,7 +71,7 @@ func TestPublicDesignerCandidateScopeKeepsUnpublishedDesignersAndExcludesOrdinar
 	const schema = `
 CREATE TABLE users (id INTEGER PRIMARY KEY, user_type TEXT, can_withdraw INTEGER DEFAULT 0, username TEXT DEFAULT '');
 CREATE TABLE user_profiles (user_id INTEGER, designer_visible INTEGER, nickname TEXT DEFAULT '', avatar TEXT DEFAULT '', identity_type TEXT DEFAULT '', service_title TEXT DEFAULT '', designer_bio TEXT DEFAULT '', specialty_styles TEXT DEFAULT '');
-CREATE TABLE certification_applications (user_id INTEGER, type TEXT, identity_type TEXT, status TEXT);
+CREATE TABLE certification_applications (user_id INTEGER, type TEXT, identity_type TEXT, status TEXT, aliyun_passed INTEGER NOT NULL DEFAULT 0, refund_review INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE templates (creator_user_id INTEGER, status TEXT, main_tab TEXT, category TEXT DEFAULT '', sub_tab TEXT DEFAULT '');
 INSERT INTO users (id, user_type) VALUES (1,'miniprogram'),(2,'miniprogram'),(3,'miniprogram'),(4,'miniprogram'),(5,'miniprogram'),(6,'miniprogram'),(7,'miniprogram'),(8,'miniprogram'),(9,'miniprogram'),(10,'management'),(11,'miniprogram'),(12,'miniprogram'),(13,'miniprogram'),(14,'miniprogram'),(15,'miniprogram');
 UPDATE users SET can_withdraw=1 WHERE id=11;
@@ -81,7 +81,7 @@ INSERT INTO user_profiles (user_id, designer_visible, service_title) VALUES (2,1
 INSERT INTO user_profiles (user_id, designer_visible, designer_bio) VALUES (3,1,'乡墅项目设计与落地');
 INSERT INTO user_profiles (user_id, designer_visible, specialty_styles) VALUES (4,1,'庭院设计');
 UPDATE user_profiles SET avatar='https://cdn.example/avatar' || user_id || '.jpg';
-INSERT INTO certification_applications VALUES (5,'designer','施工队','approved'),(6,'designer','设计师','pending_review'),(13,'enterprise','企业主','approved'),(14,'enterprise','设计师','approved');
+INSERT INTO certification_applications VALUES (5,'designer','施工队','approved',1,0),(6,'designer','设计师','pending_review',1,0),(13,'enterprise','企业主','approved',1,0),(14,'enterprise','设计师','approved',1,0);
 INSERT INTO templates (creator_user_id,status,main_tab) VALUES (7,'published','template'),(9,'published','template'),(12,'draft','template'),(15,'published','scene');
 `
 	for _, test := range []struct{ name, category, want string }{

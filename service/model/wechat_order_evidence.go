@@ -25,7 +25,9 @@ type WechatOrderEvidence struct {
 	OrderNo        string    `json:"order_no"`
 	WechatState    string    `json:"wechat_state"`
 	OrderFeeFen    *int64    `json:"order_fee_fen"`
+	CouponFeeFen   *int64    `json:"coupon_fee_fen,omitempty"`
 	PaidFeeFen     *int64    `json:"paid_fee_fen"`
+	OrderType      *int64    `json:"order_type,omitempty"`
 	RefundFeeFen   *int64    `json:"refund_fee_fen"`
 	LeftFeeFen     *int64    `json:"left_fee_fen"`
 	WxpayOrderID   string    `json:"wxpay_order_id"`
@@ -167,6 +169,11 @@ func ParseWechatOrderEvidence(raw []byte) (*WechatOrderEvidence, error) {
 			ev.OrderFeeFen = &v
 		}
 	}
+	if n, ok := pickNumber(maps, "coupon_fee"); ok {
+		if v, ok := numToInt64(n); ok {
+			ev.CouponFeeFen = &v
+		}
+	}
 	if n, ok := pickNumber(maps, "paid_fee"); ok {
 		if v, ok := numToInt64(n); ok {
 			ev.PaidFeeFen = &v
@@ -175,6 +182,11 @@ func ParseWechatOrderEvidence(raw []byte) (*WechatOrderEvidence, error) {
 	if n, ok := pickNumber(maps, "refund_fee"); ok {
 		if v, ok := numToInt64(n); ok {
 			ev.RefundFeeFen = &v
+		}
+	}
+	if n, ok := pickNumber(maps, "order_type"); ok {
+		if v, ok := numToInt64(n); ok {
+			ev.OrderType = &v
 		}
 	}
 	if n, ok := pickNumber(maps, "left_fee"); ok {
@@ -204,10 +216,30 @@ func ParseWechatOrderEvidence(raw []byte) (*WechatOrderEvidence, error) {
 
 // ComparePaidAmount 应付 vs 实付比对（纯函数）。
 //
-// 仅当回包带 paid_fee 时给出确定性结论；否则 unknown（不误报）。
+// order_fee/paid_fee/coupon_fee are all in fen. A discount is accepted only
+// when the provider supplies coupon_fee and paid_fee+coupon_fee equals the
+// locally frozen amount; an unexplained lower paid_fee remains a mismatch.
 func ComparePaidAmount(expectedFen int64, ev *WechatOrderEvidence) string {
-	if ev == nil || ev.PaidFeeFen == nil {
+	if ev == nil || expectedFen <= 0 {
 		return AmountMatchUnknown
+	}
+	if ev.OrderType != nil && *ev.OrderType != 0 && *ev.OrderType != 7 {
+		return AmountMatchMismatch
+	}
+	if ev.OrderFeeFen != nil && *ev.OrderFeeFen != expectedFen {
+		return AmountMatchMismatch
+	}
+	if ev.PaidFeeFen == nil {
+		return AmountMatchUnknown
+	}
+	if *ev.PaidFeeFen <= 0 {
+		return AmountMatchMismatch
+	}
+	if ev.CouponFeeFen != nil {
+		if *ev.CouponFeeFen < 0 || *ev.PaidFeeFen+*ev.CouponFeeFen != expectedFen {
+			return AmountMatchMismatch
+		}
+		return AmountMatchMatch
 	}
 	if *ev.PaidFeeFen == expectedFen {
 		return AmountMatchMatch

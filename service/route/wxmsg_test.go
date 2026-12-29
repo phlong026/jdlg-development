@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"math"
 	"net/url"
 	"strings"
 	"testing"
@@ -64,6 +65,55 @@ func TestExtractInnerFields_PicksKnownKeys(t *testing.T) {
 	}
 	if got2.Event != "xpay_refund_notify" || got2.OutTradeNo != "VP-2" || got2.OpenID != "o2" {
 		t.Fatalf("fields2 wrong: %+v", got2)
+	}
+}
+
+func TestExtractInnerFields_RefundEvidence(t *testing.T) {
+	body := []byte(`{"Event":"xpay_refund_notify","MchOrderId":"VP-2","RetCode":0,"RetMsg":"ok","MchRefundId":"RFVP-2","WxRefundId":"wx-refund-2","RefundFee":100}`)
+	got, err := extractInnerFields(body)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if got.OutTradeNo != "VP-2" || got.MchOrderID != "VP-2" || got.RetCode == nil || *got.RetCode != 0 || got.RetMsg != "ok" || got.MchRefundID != "RFVP-2" || got.WxRefundID != "wx-refund-2" || got.RefundFee == nil || *got.RefundFee != 100 {
+		t.Fatalf("refund evidence wrong: %+v", got)
+	}
+
+	legacyCase, err := extractInnerFields([]byte(`{"event":"xpay_refund_notify","out_trade_no":"VP-3","ret_code":"5","mch_refund_id":"RFVP-3"}`))
+	if err != nil {
+		t.Fatalf("extract legacy case: %v", err)
+	}
+	if legacyCase.RetCode == nil || *legacyCase.RetCode != 5 || legacyCase.MchRefundID != "RFVP-3" {
+		t.Fatalf("legacy refund evidence wrong: %+v", legacyCase)
+	}
+}
+
+func TestInvalidCoinReceiptPrices(t *testing.T) {
+	price := func(v int64) *int64 { return &v }
+	valid := []*xpayCoinInfo{
+		{Quantity: 5000, OrigPrice: price(10), ActualPrice: price(50000)},
+		{Quantity: 100, OrigPrice: price(10), ActualPrice: price(1000)},
+		{Quantity: 100, OrigPrice: price(10), ActualPrice: price(900)},
+		{Quantity: 100},
+		{Quantity: 100, OrigPrice: price(10)},
+		{Quantity: 100, ActualPrice: price(1000)},
+	}
+	for _, info := range valid {
+		if invalidCoinReceiptPrices(info) {
+			t.Fatalf("valid coin receipt prices rejected: %+v", info)
+		}
+	}
+	invalid := []*xpayCoinInfo{
+		nil,
+		{Quantity: 5000, OrigPrice: price(10), ActualPrice: price(50001)},
+		{Quantity: 100, OrigPrice: price(0), ActualPrice: price(1000)},
+		{Quantity: 100, OrigPrice: price(10), ActualPrice: price(0)},
+		{Quantity: 100, OrigPrice: price(10), ActualPrice: price(-1)},
+		{Quantity: math.MaxInt64, OrigPrice: price(2), ActualPrice: price(1)},
+	}
+	for _, info := range invalid {
+		if !invalidCoinReceiptPrices(info) {
+			t.Fatalf("invalid coin receipt prices accepted: %+v", info)
+		}
 	}
 }
 

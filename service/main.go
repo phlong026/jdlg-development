@@ -245,6 +245,10 @@ func main() {
 		log.Fatalf("初始化 user_orders 表失败: %v", err)
 	}
 
+	if err := userOrderModel.InitWithdrawalTransfers(); err != nil {
+		log.Fatalf("初始化 withdrawal_transfers 表失败: %v", err)
+	}
+
 	// 10.8.1. 初始化虚拟支付消息推送日志表（推送幂等去重 + 道具发货异步重试追踪）
 	// 注：阶段 3.1 实现 /api/v1/wxmsg/push 路由时再注入到路由层使用
 	if err := model.NewXPayMessageLogModel(db).InitTable(); err != nil {

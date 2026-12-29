@@ -3,6 +3,7 @@ package virtualpay
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -80,4 +81,140 @@ func TestNotifyProvideGoods_PathAndBody(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
+}
+
+func TestQueryOrderUsesOriginalEnvironmentKeyAndExposesRefundEvidence(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key", AppKeySandbox: "sandbox-key", SandboxMode: true})
+
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if got, want := r.URL.Query().Get("pay_sig"), CalcPaySig("/xpay/query_order", string(body), "prod-key"); got != want {
+			t.Fatalf("query_order must use env=0 key: got %q want %q", got, want)
+		}
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","order":{"status":2,"order_type":0,"paid_time":1747000000,"paid_fee":900,"left_fee":700,"env_type":1,"order_id":"P2025","wx_order_id":"wx-payment"}}`))
+	}, func() {
+		got, err := QueryOrder(context.Background(), "token", QueryOrderRequest{OpenID: "payer", OutTradeNo: "P2025", Env: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.OrderType == nil || *got.OrderType != 0 || got.PaidFee == nil || *got.PaidFee != 900 || got.LeftFee == nil || *got.LeftFee != 700 {
+			t.Fatalf("missing refund evidence: %+v", got)
+		}
+	})
+}
+
+func TestQueryOrderPreservesOptionalCashAmountEvidence(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	cases := []struct {
+		name       string
+		order      string
+		wantNil    bool
+		wantPaid   int64
+		wantOrder  int64
+		wantCoupon int64
+		wantError  bool
+	}{
+		{name: "missing", order: `{"status":2,"order_type":0}`, wantNil: true},
+		{name: "explicit-zero", order: `{"status":2,"order_type":0,"paid_fee":0,"order_fee":0,"coupon_fee":0}`},
+		{name: "discounted", order: `{"status":2,"order_type":0,"paid_fee":900,"order_fee":1000,"coupon_fee":100}`, wantPaid: 900, wantOrder: 1000, wantCoupon: 100},
+		{name: "fractional-rejected", order: `{"status":2,"order_type":0,"paid_fee":9.5,"order_fee":10,"coupon_fee":0}`, wantError: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"errcode":0,"order":%s}`, tc.order)
+			}, func() {
+				got, err := QueryOrder(context.Background(), "token", QueryOrderRequest{OpenID: "payer", OutTradeNo: "P"})
+				if tc.wantError {
+					if err == nil {
+						t.Fatal("fractional cash evidence must fail")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.wantNil {
+					if got.PaidFee != nil || got.OrderFee != nil || got.CouponFee != nil {
+						t.Fatalf("missing fields must remain missing: %+v", got)
+					}
+					return
+				}
+				if got.PaidFee == nil || got.OrderFee == nil || got.CouponFee == nil || *got.PaidFee != tc.wantPaid || *got.OrderFee != tc.wantOrder || *got.CouponFee != tc.wantCoupon {
+					t.Fatalf("cash evidence mismatch: %+v", got)
+				}
+			})
+		})
+	}
+}
+
+func TestQueryOrderRejectsMalformedOrAmbiguousResponse(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	for _, response := range []string{`not-json`, `{"errmsg":"missing errcode","state":"PAID"}`} {
+		t.Run(response, func(t *testing.T) {
+			withTestServer(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(response)) }, func() {
+				if _, err := QueryOrder(context.Background(), "token", QueryOrderRequest{OpenID: "payer", OutTradeNo: "P"}); err == nil {
+					t.Fatal("ambiguous response must fail")
+				}
+			})
+		})
+	}
+}
+
+func TestQueryOrderReadsCashOrderEnvelope(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, OfferID: "offer", AppKeyProd: "test-key"})
+	for _, tc := range []struct {
+		status int
+		state  OrderState
+	}{
+		{0, OrderStateNotPay}, {1, OrderStatePaying}, {2, OrderStatePaid}, {3, "DELIVERING"}, {4, "DELIVERED"},
+		{5, "REFUND_RECORDED"}, {6, OrderStateClosed}, {7, "REFUND_FAILED"}, {8, "USER_REFUNDED"}, {9, "AD_RECOVERED"}, {10, "SHARE_REVERSED"}, {99, ""},
+	} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"errcode":0,"order":{"status":%d,"order_type":0,"paid_time":1747000000,"paid_fee":1000}}`, tc.status)
+			}, func() {
+				got, err := QueryOrder(context.Background(), "test", QueryOrderRequest{OpenID: "openid", OutTradeNo: "vp"})
+				if tc.state == "" {
+					if err == nil {
+						t.Fatal("unknown provider status must remain retryable")
+					}
+					return
+				}
+				if err != nil || got.State != tc.state || got.PayTime != 1747000000 || got.ProviderStatus == nil || *got.ProviderStatus != tc.status || got.OrderType == nil || *got.OrderType != 0 || len(got.Raw) == 0 {
+					t.Fatalf("want %s; response=%+v err=%v", tc.state, got, err)
+				}
+			})
+		})
+	}
+}
+
+func TestRefundAndDeliveryUseOriginalEnvironmentKey(t *testing.T) {
+	for _, env := range []int{0, 1} {
+		t.Run(fmt.Sprint(env), func(t *testing.T) {
+			resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-fixture", AppKeySandbox: "sandbox-fixture", SandboxMode: env == 0})
+			withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				key := []string{"prod-fixture", "sandbox-fixture"}[env]
+				var got struct {
+					Env *int `json:"env"`
+				}
+				if err := json.Unmarshal(body, &got); err != nil || got.Env == nil || *got.Env != env || r.URL.Query().Get("pay_sig") != CalcPaySig(r.URL.Path, string(body), key) {
+					t.Errorf("%s did not use original environment %d", r.URL.Path, env)
+				}
+				_, _ = w.Write([]byte(`{"errcode":0}`))
+			}, func() {
+				if _, err := RefundOrder(t.Context(), "fixture", RefundOrderRequest{OpenID: "payer", OutTradeNo: "original", OutRefundNo: "reversal", RefundAmount: 100, Env: env}); err != nil {
+					t.Error(err)
+				}
+				if err := NotifyProvideGoods(t.Context(), "fixture", NotifyProvideGoodsRequest{OpenID: "payer", OutTradeNo: "original", Env: env}); err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	}
 }

@@ -2,6 +2,7 @@ package route
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,6 +11,19 @@ import (
 
 	"service/model"
 )
+
+// Avoid a locking transaction per row on the normal list path. Never
+// repair from a stale snapshot: the repair rechecks under the account lock.
+func designerCertification(cert *model.CertificationApplicationModel, user *model.User) (*model.CertificationApplication, error) {
+	app, err := cert.GetLatestByUser(user.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if user.CanWithdraw != app.AllowsWithdrawal() {
+		return cert.LatestAndSync(user.ID)
+	}
+	return app, nil
+}
 
 type designerManagementFilters struct {
 	Keyword             string
@@ -22,17 +36,10 @@ type designerManagementFilters struct {
 const designerManagementJoins = `
 LEFT JOIN user_profiles p ON p.user_id = u.id
 LEFT JOIN certification_applications ca_latest ON ca_latest.id = (
-	SELECT ca2.id
-	FROM certification_applications ca2
-	WHERE ca2.user_id = u.id
-	ORDER BY CASE ca2.status
-		WHEN 'approved' THEN 0
-		WHEN 'pending_review' THEN 1
-		WHEN 'pending_payment' THEN 2
-		ELSE 3
-	END,
-	ca2.id DESC
-	LIMIT 1
+	SELECT id FROM certification_applications
+    WHERE user_id = u.id
+    ORDER BY ` + model.CertificationDisplayOrder + `
+    LIMIT 1
 )
 `
 
@@ -64,7 +71,8 @@ func buildDesignerManagementWhere(filters designerManagementFilters) (string, []
 		if certificationStatus == "none" {
 			where += ` AND ca_latest.id IS NULL`
 		} else {
-			where += ` AND COALESCE(ca_latest.status, '') = ?`
+			where += ` AND CASE WHEN ca_latest.refund_review=1 AND ca_latest.refund_resolved_by>0 THEN 'refund_resolved'
+              WHEN ca_latest.refund_review=1 THEN 'refund_review' WHEN ca_latest.status='approved' AND ca_latest.aliyun_passed=0 THEN 'verification_required' ELSE COALESCE(ca_latest.status,'') END = ?`
 			args = append(args, certificationStatus)
 		}
 	}
@@ -261,12 +269,12 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 			}
 			var latestCert *model.CertificationApplication
 			if certificationModel != nil {
-				latestCert, _ = certificationModel.GetLatestByUser(userID)
-			}
-			currentCanWithdraw := latestCert != nil && strings.TrimSpace(latestCert.Status) == model.CertificationStatusApproved
-			if user.CanWithdraw != currentCanWithdraw {
-				_ = userDBModel.UpdateCanWithdraw(user.ID, currentCanWithdraw)
-				user.CanWithdraw = currentCanWithdraw
+				latestCert, err = designerCertification(certificationModel, user)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取认证状态失败"})
+					return
+				}
+				user.CanWithdraw = latestCert.AllowsWithdrawal()
 			}
 			representativeWork := pickDesignerRepresentativeWork(templateModel, userID)
 			totalWorks := int64(0)
@@ -344,12 +352,12 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 		}
 		var latestCert *model.CertificationApplication
 		if certificationModel != nil {
-			latestCert, _ = certificationModel.GetLatestByUser(userID)
-		}
-		currentCanWithdraw := latestCert != nil && strings.TrimSpace(latestCert.Status) == model.CertificationStatusApproved
-		if user.CanWithdraw != currentCanWithdraw {
-			_ = userDBModel.UpdateCanWithdraw(user.ID, currentCanWithdraw)
-			user.CanWithdraw = currentCanWithdraw
+			latestCert, err = designerCertification(certificationModel, user)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取认证状态失败"})
+				return
+			}
+			user.CanWithdraw = latestCert.AllowsWithdrawal()
 		}
 		publicPreview, _ := buildDesignerCenterPayload(userID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
 		totalWorks := int64(0)

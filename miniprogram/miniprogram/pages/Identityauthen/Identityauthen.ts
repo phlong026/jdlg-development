@@ -1,12 +1,17 @@
 // pages/Identityauthen/Identityauthen.ts
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
+import { certificationReviewNotice } from '../../utils/virtualpay';
 
 const IDENTITY_AUTHEN_API_BASE_URL = 'https://api.jiadilingguang.com';
 const EXCHANGE_RATIO = 10;
 
 Page({
+  _statusVersion: 0,
+  _sessionToken: '',
+
   data: {
+    reviewNotice: '',
     // 顶部概览文案
     summaryText: '当前认证信息将用于展示在个人主页与作品中',
 
@@ -41,15 +46,19 @@ Page({
 
   // 拉取认证状态与实名详情（含脱敏）
   loadCertificationStatus() {
-    const token = wx.getStorageSync('token');
-    if (!token) {
+    const version = ++this._statusVersion;
+    const token = String(wx.getStorageSync('token') || '');
+    const current = () => version === this._statusVersion && token === wx.getStorageSync('token');
+    if (this._sessionToken !== token || !token) {
+      this._sessionToken = token;
       this.setData({
-        canWithdraw: false,
-        withdrawRmbAmount: '0.00',
-      })
+        realNameStatus: '未认证', designerStatus: 'none', contractorStatus: 'none', companyStatus: 'none',
+        certType: '', certIdentityType: '', certRealNameMasked: '', certIDCardMasked: '', reviewNotice: '',
+        canWithdraw: false, withdrawRmbAmount: '0.00',
+      });
       this.updateStatusClasses();
-      return;
     }
+    if (!token) return;
 
     const apiPath = '/api/v1/miniprogram/certification/status';
     const deviceID = getCachedDeviceFingerprint() || '';
@@ -63,7 +72,9 @@ Page({
       url: `${IDENTITY_AUTHEN_API_BASE_URL}${apiPath}`,
       method: 'GET',
       header: headers,
+      timeout: 30000,
       success: (resp) => {
+        if (!current()) return;
         if (resp.statusCode !== 200 || !resp.data) {
           this.updateStatusClasses();
           return;
@@ -77,35 +88,38 @@ Page({
         const status = data.status || '';
         const certType = data.cert_type || '';
         const identityType = data.identity_type || '';
-        const statusValue = status === 'approved' ? 'approved' : (status === 'pending_review' ? 'review' : 'none');
-        const isContractorCertification = certType === 'designer' && identityType === '施工队';
-
-        const realNameStatus = status === 'approved' ? '已认证' : (status ? '审核中' : '未认证');
-        const designerStatus = certType === 'designer' && !isContractorCertification
-          ? statusValue
-          : 'none';
-        const contractorStatus = isContractorCertification
-          ? statusValue
-          : 'none';
-        const companyStatus = certType === 'enterprise'
-          ? statusValue
-          : 'none';
+        const role = (type: string, identity: string) =>
+          type === 'designer' && identity === '施工队' ? 'contractor' : type;
+        const activeRole = role(certType, identityType);
+        const refundRole = data.has_refund_review ? role(data.refund_cert_type, data.refund_identity_type) : '';
+        const statusFor = (key: string) => {
+          if (key === 'designer' && status === 'approved' && data.can_use_designer === true) return 'approved';
+          if (activeRole === key && status === 'approved' && (key !== 'designer' || !('can_use_designer' in data))) return 'approved';
+          if (activeRole === key && status === 'refund_resolved') return 'refund_resolved';
+          if (refundRole === key || (activeRole === key && status === 'refund_review')) return 'refund_review';
+          if (activeRole === key && status === 'verification_required') return 'verification_required';
+          return activeRole === key && status === 'pending_review' ? 'review' : 'none';
+        };
 
         this.setData({
-          realNameStatus,
-          designerStatus,
-          contractorStatus,
-          companyStatus,
+          reviewNotice: certificationReviewNotice(data),
+          realNameStatus: status === 'approved' ? '已认证' : status === 'refund_resolved' ? '退款已结案' :
+            status === 'refund_review' ? '退款待复核' :
+            status === 'verification_required' ? '待核验' : (status ? '审核中' : '未认证'),
+          designerStatus: statusFor('designer'),
+          contractorStatus: statusFor('contractor'),
+          companyStatus: statusFor('enterprise'),
           certType,
           certIdentityType: identityType,
           certRealNameMasked: data.real_name_masked || '',
           certIDCardMasked: data.id_card_no_masked || '',
-          canWithdraw: !!data.can_withdraw,
+          canWithdraw: data.can_withdraw === true,
         });
         this.loadWalletPreview()
         this.updateStatusClasses();
       },
       fail: () => {
+        if (!current()) return;
         this.updateStatusClasses();
       },
     });
@@ -146,7 +160,9 @@ Page({
         token,
         'Content-Type': 'application/json',
       },
+      timeout: 30000,
       success: (resp) => {
+        if (token !== wx.getStorageSync('token')) return;
         const body = resp.data as any
         if (resp.statusCode !== 200 || !body || body.code !== 0) {
           return
@@ -161,7 +177,7 @@ Page({
 
   getStatusClass(status: string) {
     if (status === 'approved') return 'status-success'
-    if (status === 'review') return 'status-review'
+    if (status === 'review' || status === 'refund_review' || status === 'verification_required') return 'status-review'
     return ''
   },
 
@@ -169,6 +185,9 @@ Page({
     void prefix
     if (status === 'approved') return '已认证'
     if (status === 'review') return '审核中'
+    if (status === 'refund_review') return '退款待复核'
+    if (status === 'refund_resolved') return '退款已结案'
+    if (status === 'verification_required') return '待核验'
     return '未认证'
   },
 

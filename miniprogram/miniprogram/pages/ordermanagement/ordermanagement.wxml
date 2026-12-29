@@ -132,6 +132,8 @@
             <text class="time-text">下单 {{item.time}}</text>
             <text class="time-text" wx:if="{{item.completedAt}}">完成 {{item.completedAt}}</text>
           </view>
+          <text class="order-desc" wx:if="{{item.certificationFee}}">认证费用 {{item.certificationFee}} 元</text>
+          <text class="order-desc" wx:if="{{item.status === 'payment_review'}}">请联系客服核对认证订单，请勿重复支付。</text>
           <text class="order-desc" wx:if="{{item.description}}">{{item.description}}</text>
         </view>
 

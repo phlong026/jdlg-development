@@ -10,6 +10,7 @@ import (
 	"service/component/virtualpay"
 	"service/config"
 	"service/function"
+	"service/model"
 )
 
 // 补偿任务调参（按 TODO 阶段 2.3 约定，避免散落到 ENV）。
@@ -95,16 +96,9 @@ func (vc *VirtualPayCompensator) loop() {
 
 // tick 一轮补偿处理。
 //
-// 流程：
-//  1. 先把超 30 分钟仍 pending 的订单批量标 failed（数量通常很少）
-//  2. 再列出超 2 分钟仍 pending 的订单，逐条调 confirmVirtualPayOrder 推进
+// 流程：列出卡住的订单，逐条先查微信状态再推进。绝不能仅按本地年龄批量
+// 标 failed，否则微信已支付而本地结算失败的订单会丢失重试机会。
 func (vc *VirtualPayCompensator) tick() {
-	if expired, err := vc.deps.UserOrderModel.MarkVirtualPayPendingExpired(virtualpayCompensateExpireMinutes); err != nil {
-		log.Printf("[VirtualPay] mark expired err: %v", err)
-	} else if expired > 0 {
-		log.Printf("[VirtualPay] marked %d orders expired (>%dmin pending)", expired, virtualpayCompensateExpireMinutes)
-	}
-
 	orderNos, err := vc.deps.UserOrderModel.ListVirtualPayPendingForCompensation(
 		virtualpayCompensateStaleMinutes, virtualpayCompensateBatchLimit,
 	)
@@ -131,7 +125,7 @@ func (vc *VirtualPayCompensator) tick() {
 			log.Printf("[VirtualPay] compensate get meta err: orderNo=%s err=%v", orderNo, err)
 			continue
 		}
-		// platform 留空：补偿在服务端发起，按 SandboxMode 决定 env，不感知客户端平台。
+		// 补偿使用下单时记录的环境，可恢复的代币充值使用已验签的通知。
 		state, err := advanceVirtualPayOrder(ctx, vc.cfg, vc.deps, meta, "")
 		if err != nil {
 			log.Printf("[VirtualPay] compensate err: orderNo=%s state=%s err=%v", orderNo, state, err)
@@ -159,17 +153,34 @@ func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, 
 	if err != nil {
 		return "", err
 	}
+	if meta.Type == "certification" {
+		return "", model.ErrCertificationPaymentReview
+	}
+	if meta.Type == "withdraw" {
+		return "", model.ErrWithdrawalReview
+	}
 	if meta.OpenID == "" {
 		return "", errors.New("订单缺少 openid，无法核对微信侧状态")
 	}
-	accessToken, err := function.GetAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
+	if meta.Type == "recharge" && (!validXPayEnv(meta.XPayEnv) || meta.SettlementVersion == model.RechargeSettlementVersionManualReview) {
+		return "", model.ErrRechargeSettlementRequiresReview
+	}
+	getToken := deps.GetAccessToken
+	if getToken == nil {
+		getToken = func(appID, secret string) (string, error) { return function.GetAccessTokenContext(ctx, appID, secret) }
+	}
+	accessToken, err := getToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
 	if err != nil {
 		return "", err
 	}
-	resp, err := virtualpay.QueryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
+	query := deps.QueryVirtualPayOrder
+	if query == nil {
+		query = virtualpay.QueryOrder
+	}
+	resp, err := query(ctx, accessToken, virtualpay.QueryOrderRequest{
 		OpenID:     meta.OpenID,
 		OutTradeNo: orderNo,
-		Env:        pickXPayEnv(cfg, ""),
+		Env:        orderXPayEnv(cfg, meta, ""),
 	})
 	if err != nil {
 		return "", err
