@@ -30,11 +30,11 @@ function hasCertifiedDesignerAccess(options: {
   certStatus?: string;
   certType?: string;
   certIdentityType?: string;
+  certDesignerAccess?: boolean | null;
 }) {
   return !!options.hasLoginToken
     && options.certStatus === 'approved'
-    && options.certType === 'designer'
-    && options.certIdentityType === '设计师';
+    && (options.certDesignerAccess ?? (options.certType === 'designer' && options.certIdentityType === '设计师'));
 }
 
 // 格式化灵石显示：只保留前 6 位，后面加 ...
@@ -108,7 +108,10 @@ function buildCommonMenuItems(): MyMenuItem[] {
 
 function certificationMeta(hasLoginToken: boolean, certStatus = '') {
   if (!hasLoginToken) return '登录后查看';
-  return ({ approved: '已通过', pending_review: '审核中', pending_payment: '待支付', rejected: '未通过' } as Record<string, string>)[certStatus] || '可选认证';
+  return ({
+    approved: '已通过', pending_review: '审核中', pending_payment: '待支付', rejected: '未通过',
+    refund_review: '退款待复核', refund_resolved: '退款已结案', verification_required: '待核验',
+  } as Record<string, string>)[certStatus] || '可选认证';
 }
 
 function buildServiceMenuItems(options: { hasLoginToken?: boolean; certStatus?: string } = {}): MyMenuItem[] {
@@ -182,6 +185,7 @@ Page({
     certStage: '',           // 阶段文案
     certType: '',            // designer / enterprise
     certIdentityType: '',    // 设计师/施工队/企业主 等
+    certDesignerAccess: null as boolean | null, // 旧版服务端没有独立的设计师资格字段
     certRealName: '',        // 实名（个人：姓名，企业：企业名）
     certRealNameMasked: '',  // 脱敏后的实名
     vipLevelShortDisplay: '--',
@@ -288,6 +292,7 @@ Page({
       certStatus: this.data.certStatus,
       certType: this.data.certType,
       certIdentityType: this.data.certIdentityType,
+      certDesignerAccess: this.data.certDesignerAccess,
       hasContentWorkbenchAccess: this.data.hasContentWorkbenchAccess,
       hasShareVisitAccess: this.data.hasShareVisitAccess,
       workbenchAccessLoading: this.data.workbenchAccessLoading,
@@ -410,6 +415,7 @@ Page({
         certStage: accountChanged ? '' : this.data.certStage,
         certType,
         certIdentityType,
+        certDesignerAccess: accountChanged ? null : this.data.certDesignerAccess,
         certRealName: accountChanged ? '' : this.data.certRealName,
         certRealNameMasked: accountChanged ? '' : this.data.certRealNameMasked,
         isApprovedDesigner: accountChanged ? false : this.data.isApprovedDesigner,
@@ -461,6 +467,7 @@ Page({
         certStage: '',
         certType: '',
         certIdentityType: '',
+        certDesignerAccess: null,
         certRealName: '',
         certRealNameMasked: '',
         commonMenuItems: buildCommonMenuItems(),
@@ -551,6 +558,7 @@ Page({
         certStage: res.stage || '',
         certType: res.cert_type || '',
         certIdentityType: res.identity_type || '',
+        certDesignerAccess: res.can_use_designer === undefined ? null : res.can_use_designer === true,
         certRealName: res.real_name || '',
         certRealNameMasked: res.real_name_masked || '',
       });
@@ -572,6 +580,7 @@ Page({
         certStage: '',
         certType: '',
         certIdentityType: '',
+        certDesignerAccess: null,
         certRealName: '',
         certRealNameMasked: '',
       });
@@ -1204,13 +1213,7 @@ Page({
     }
 
     if (action === 'aiVideoStudio') {
-      const hasDesignerAccess = hasCertifiedDesignerAccess({
-        hasLoginToken: this.data.hasLoginToken,
-        certStatus: this.data.certStatus,
-        certType: this.data.certType,
-        certIdentityType: this.data.certIdentityType,
-      });
-      if (!hasDesignerAccess) {
+      if (!this.data.isApprovedDesigner) {
         wx.showToast({
           title: '仅已认证设计师可用',
           icon: 'none',

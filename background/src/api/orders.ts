@@ -13,6 +13,7 @@ export interface OrderListItem {
     order_category: string;
     amount: number;
     status: string;
+    settlement_version?: number;
     review_status: string;
     pay_channel: string;
     pay_mode: string;
@@ -75,6 +76,7 @@ export interface OrderDetail {
         order_category: string;
         amount: number;
         status: string;
+        settlement_version?: number;
         review_status: string;
         pay_channel: string;
         pay_mode: string;

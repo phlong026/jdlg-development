@@ -27,6 +27,13 @@
           {{order.amount > 0 ? '+' : ''}}{{order.amountText}} 灵石
         </text>
       </view>
+      <view class="detail-row" wx:if="{{order.certificationFee}}">
+        <text class="detail-label">认证费用</text>
+        <text class="detail-value">{{order.certificationFee}} 元</text>
+      </view>
+      <view class="continue-pay-panel" wx:if="{{order.status === 'payment_review'}}">
+        <text class="continue-pay-desc">请联系客服核对认证订单，请勿重复支付。</text>
+      </view>
       <view class="continue-pay-panel" wx:if="{{order.canContinuePay}}">
         <text class="continue-pay-title">这笔认证订单还没有完成支付</text>
         <text class="continue-pay-desc">点击下面按钮后，可继续拉起微信支付完成认证。</text>

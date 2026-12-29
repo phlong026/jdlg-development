@@ -259,3 +259,156 @@ test('用户详情：最近访问、同设备账号、头部标签不外露 wx_ 
     storedRecentUsers = null;
   }
 });
+
+test('认证分页按用户加载，第 101 条有效资格不被近期退款的原审批结果覆盖', async () => {
+  const queries = [];
+  const refunded = { ...cert(1), id: 901, type: 'enterprise', aliyun_passed: true, refund_review: true, admin_remark: '原审记录' };
+  const approved = { ...cert(1), id: 12, aliyun_passed: true, refund_review: false };
+  const old = Array.from({ length: 99 }, (_, i) => ({ ...cert(1), id: 800-i, status: 'rejected' }));
+  const detailIds = [];
+  setup({
+    getCertificationList: async params => {
+      queries.push(params);
+      return { list: params.offset === 0 ? [refunded, ...old] : [approved], total: 101 };
+    },
+    getCertificationDetail: async id => {
+      detailIds.push(String(id));
+      return { application: String(id) === '901' ? refunded : approved };
+    },
+  });
+  const page = boot();
+  primaryRequests[0].resolve(user(1)); await settle(page);
+  assert.deepEqual(queries.map(q => [String(q.user_id), q.limit, q.offset]), [['1',100,0], ['1',100,100]]);
+  assert.match(textOf(page.tree), /已通过/);
+  assert.match(textOf(page.tree), /退款待复核/);
+  click(page, '查看认证'); await settle(page);
+  assert.deepEqual(detailIds, ['12']);
+  click(page, '关闭');
+  click(page, '查看退款资料'); await settle(page);
+  assert.deepEqual(detailIds, ['12', '901']);
+  assert.match(textOf(page.tree), /资格已冻结/);
+  assert.match(textOf(page.tree), /原审记录/);
+  assert.doesNotMatch(textOf(page.tree), /通过认证|拒绝认证/);
+});
+
+test('用户详情不会把冻结中的待审核工单当作可审核资格', async () => {
+  const held = { ...cert(1), status: 'pending_review', aliyun_passed: true, refund_review: true };
+  setup({
+    getCertificationList: async () => ({ list: [held], total: 1 }),
+    getCertificationDetail: async () => ({ application: held }),
+  });
+  const page = boot();
+  primaryRequests[0].resolve(user(1)); await settle(page);
+  assert.match(textOf(page.tree), /退款待复核/);
+  assert.doesNotMatch(textOf(page.tree), /去审核|暂无认证/);
+  click(page, '查看认证'); await settle(page);
+  assert.match(textOf(page.tree), /待审核/);
+  assert.match(textOf(page.tree), /资格已冻结/);
+  assert.doesNotMatch(textOf(page.tree), /通过认证|拒绝认证/);
+});
+
+test('用户详情按最新核验结果限制通过，拒绝必须填写原因，旧按钮不能在退款后再次审核', async () => {
+  const app = { ...cert(1), status: 'pending_review', aliyun_passed: false, refund_review: false };
+  setup({
+    getCertificationList: async () => ({ list: [app], total: 1 }),
+    getCertificationDetail: async () => ({ application: { ...app } }),
+    reviewCertification: async (...args) => {
+      calls.push(args);
+      app.refund_review = true;
+      throw Object.assign(new Error('认证订单已退款'), { status: 400 });
+    },
+  });
+  const page = boot();
+  primaryRequests[0].resolve(user(1)); await settle(page);
+  click(page, '查看认证'); await settle(page);
+  const approve = button(page, '通过认证');
+  assert.equal(approve.props.disabled, true);
+  approve.props.onClick(); page.render();
+  assert.equal(nodes(page.tree, node=>node.type === 'textarea').length,0);
+  click(page, '拒绝认证');
+  const remark = nodes(page.tree, node => node.type === 'textarea')[0];
+  remark.props.onChange({ target: { value: '   ' } }); page.render();
+  const reject = button(page, '拒绝');
+  assert.equal(reject.props.disabled, true);
+  await reject.props.onClick();
+  assert.equal(calls.length,0);
+  remark.props.onChange({ target: { value: ' 核验未通过 ' } }); page.render();
+  const action = button(page, '拒绝').props.onClick;
+  await action(); await settle(page);
+  assert.match(textOf(page.tree), /资格已冻结/);
+  assert.doesNotMatch(textOf(page.tree), /通过认证|拒绝认证/);
+  await action();
+  assert.deepEqual(calls, [['10','reject','核验未通过']]);
+});
+
+test('用户资质分页中断时明确标记未知，不能用残缺页断定无资格', async () => {
+  setup({ getCertificationList: async () => ({ list: [], total: 1 }) });
+  const page = boot();
+  primaryRequests[0].resolve(user(1)); await settle(page);
+  assert.match(textOf(page.tree), /认证资料未加载/);
+  assert.doesNotMatch(textOf(page.tree), /暂无认证/);
+});
+
+test('认证资料接口向服务器传递精确用户和页码，普通队列不限定用户', async () => {
+  const file = path.join(appRoot,'src/api/certification.ts');
+  const code = ts.transpileModule(fs.readFileSync(file,'utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020},
+  }).outputText;
+  const api = {}, queries = [];
+  vm.runInNewContext(code, {
+    exports:api,
+    require(name) {
+      if(name==='../config/api')return {API_ENDPOINTS:{CERTIFICATION:{LIST:'/certification-applications'}}};
+      if(name==='../utils/request')return {get:async(url,q)=>{queries.push([url,{...q}]);return {data:[],total:0}}};
+      throw new Error(name);
+    },
+  });
+  await api.getCertificationList({user_id:'37',offset:100,limit:100});
+  await api.getCertificationList({status:'refund_review'});
+  assert.deepEqual(queries, [
+    ['/certification-applications',{user_id:'37',offset:'100',limit:'100'}],
+    ['/certification-applications',{status:'refund_review'}],
+  ]);
+});
+
+test('退款已结案的原审批在用户详情只读，不计待办，不覆盖其他有效资格',async()=>{
+  const closed={...cert(1),id:51,aliyun_passed:true,refund_review:true,refund_resolved:true,refund_resolution_note:'凭据已核对'};
+  const approved={...cert(1),id:10,aliyun_passed:true,refund_review:false,refund_resolved:false};
+  for(const list of [[closed],[closed,approved]]){
+    const requested=[];
+    setup({getCertificationList:async()=>({list,total:list.length}),getCertificationDetail:async id=>{
+      requested.push(id);return {application:list.find(item=>String(item.id)===id)};
+    }});
+    const page=boot();
+    primaryRequests[0].resolve(user(1));await settle(page);
+    assert.doesNotMatch(textOf(page.tree),/退款待复核|查看退款资料|去审核/);
+    if(list.length===1)assert.match(textOf(page.tree),/退款已结案/);
+    else assert.match(textOf(page.tree),/已通过/);
+    click(page,'查看认证');await settle(page);
+    assert.deepEqual(requested,[list.length===1?'51':'10']);
+    if(list.length===1){
+      assert.match(textOf(page.tree),/资格仍冻结/);
+      assert.match(textOf(page.tree),/凭据已核对/);
+    }
+    assert.doesNotMatch(textOf(page.tree),/确认结案|通过认证|拒绝认证/);
+  }
+});
+
+test('退款结案只提交目标申请和去除首尾空白的处理意见',async()=>{
+  const file=path.join(appRoot,'src/api/certification.ts');
+  const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020},
+  }).outputText;
+  const api={},writes=[];
+  vm.runInNewContext(code,{
+    exports:api,
+    require(name){
+      if(name==='../config/api')return {API_ENDPOINTS:{CERTIFICATION:{DETAIL:id=>'/certification-applications/'+id}}};
+      if(name==='../utils/request')return {post:async(url,body)=>{writes.push([url,{...body}]);return {code:0}}};
+      throw new Error(name);
+    },
+  });
+  await assert.rejects(api.resolveCertificationRefund('37','  '));
+  await api.resolveCertificationRefund('37',' 人工复核完成 ');
+  assert.deepEqual(writes,[['/certification-applications/37/resolve-refund',{resolution_note:'人工复核完成'}]]);
+});
