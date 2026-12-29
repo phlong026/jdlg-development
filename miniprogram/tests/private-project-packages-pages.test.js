@@ -246,6 +246,9 @@ test('package playback error is retryable only by tapping that video and issues 
   const invited = fs.readFileSync(path.join(root, 'pages/projectpackageview/projectpackageview.wxml'), 'utf8');
   assert.match(invited, /packageMedia: true/);
   assert.doesNotMatch(invited, /retryMediaDownloads/);
+  const asset = invited.split('<template name="package-note-asset">')[1].split('</template>')[0];
+  assert.match(asset, /loadReaderMediaItem/);
+  assert.doesNotMatch(asset, /retryMediaDownloads/);
 });
 
 test('project package playback helper uses the version-bound POST route', async () => {

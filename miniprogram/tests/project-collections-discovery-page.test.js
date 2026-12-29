@@ -1142,3 +1142,49 @@ test('native colleague cards separate a team V1 card with five readable notes fr
   assert.match(versionZero, /打开团队合集/);
   assert.doesNotMatch(versionZero, /查看公开合集/);
 });
+
+test('published discovery keeps the exact version item and media path of the bounded cover', async () => {
+  const { page } = runtime();
+  await page.onShow();
+  await page.switchCollectionTab(tabEvent('others'));
+  const [item] = page.data.discoverItems;
+  assert.equal(item.collection_id, 'public-source');
+  assert.equal(item.version, 4);
+  assert.equal(item.cover_url,
+    'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/project-collections/public-source/versions/4/items/0/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cover');
+});
+
+test('compiled root child and colleague cover errors dispatch the bound action and render a folder', { skip: !fs.existsSync(compiler) }, () => {
+  const file = pagePath + '.wxml';
+  const result = spawnSync(compiler, [file], { cwd: root, encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr);
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(result.stdout, context);
+  const render = context.$gwx(file);
+  const { page } = runtime();
+  Object.assign(page, { visible: true, epoch: 1, account: 'account-a' });
+  const rows = [
+    { collection_id: 'root', title: '根目录', depth: 1, cover_url: 'wxfile://root-cover' },
+    { collection_id: 'child', title: '子目录', depth: 2, cover_url: 'wxfile://child-cover' },
+  ];
+  const colleague = { ...published, cover_url: 'https://api.jiadilingguang.com' + published.cover.url };
+  page.setData({ collections: rows, directoryRows: rows, discoverItems: [colleague], ownerChoices: [{}] });
+  for (const [list, items] of [['mine', rows], ['others', [colleague]]]) {
+    page.setData({ collectionTab: list });
+    const nodes = () => allNodes(render(page.data));
+    const folderCount = () => nodes().filter(node => node.attr?.class === 'folder-icon').length;
+    assert.equal(folderCount(), 0);
+    for (const [index, row] of items.entries()) {
+      const image = nodes().find(node => node.tag === 'wx-image' && node.attr?.['data-id'] === row.collection_id);
+      assert.ok(image, row.title);
+      const attrs = image.attr;
+      assert.equal(attrs.src, row.cover_url);
+      assert.equal(attrs['data-src'], row.cover_url);
+      assert.equal(attrs['data-list'], list);
+      assert.equal(attrs.binderror, 'onCollectionListCoverError');
+      page[attrs.binderror]({ currentTarget: { dataset: { list: attrs['data-list'], id: attrs['data-id'], src: attrs['data-src'] } } });
+      assert.equal(folderCount(), index + 1);
+      assert.ok(!nodes().some(node => node.tag === 'wx-image' && node.attr?.['data-id'] === row.collection_id));
+    }
+  }
+});

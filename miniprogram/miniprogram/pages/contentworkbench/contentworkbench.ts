@@ -131,6 +131,7 @@ function resolveListCover(item, kind) {
 
 function previewSummary(item, kind) {
   if (kind !== 'article' || item.read_only) return '';
+  if (typeof item.preview_summary === 'string') return item.preview_summary.slice(0, 70);
   const body = String(item.body || '');
   if (item.body_format !== 'article_v2') return body.trim().slice(0, 70);
   try {
@@ -283,6 +284,18 @@ Page({
       if (!quiet) this._loadedPageCount = 0;
     } else this.setData({ loadingMore: true, error: '' });
     try {
+      const query = { limit: 20, sort: this.data.sort, cards: 1 };
+      if (this.data.unassignedOnly) query.unassigned_only = true;
+      if (this.data.tagFilter) query.tag_id = this.data.tagFilter;
+      if (this.data.category !== 'all') query.type = this.data.category;
+      if (this.data.searchTerm) query.content_q = this.data.searchTerm;
+      if (this.data.ownerFilter) query.owner = this.data.ownerFilter;
+      if (!reset && this.data.next_cursor) query.cursor = this.data.next_cursor;
+      if (!reset && this.data.snapshot) {
+        query.as_of = this.data.snapshot.as_of;
+        query.metric_version = this.data.snapshot.metric_version;
+      }
+      let initialCards, initialError;
       let context = this.data.context;
       if (reset || !context) {
         const authorization = await api.workbenchAuthorization();
@@ -292,7 +305,16 @@ Page({
           return;
         }
         this.setData({ authorization });
-        context = await api.workbenchContext();
+        // Ask for the first window only after the current account passes its
+        // grant check. A legacy service returns context alone; use /contents then.
+        const windowPages = Math.min(5, targetPages);
+        if (windowPages > 1 && this.data.items.length > query.limit) query.window_pages = windowPages;
+        const reply = await api.workbenchContext(this.data.view === 'import' ? undefined : { ...query });
+        if (!this.current(epoch)) return;
+        const { first_cards, first_cards_error, ...metadata } = reply;
+        initialError = first_cards_error;
+        context = metadata;
+        if (Array.isArray(first_cards?.items)) initialCards = first_cards;
       }
       if (!this.current(epoch)) return;
       if (!context.enabled || context.can_manage === false) {
@@ -308,18 +330,13 @@ Page({
         this.setData({ context, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null,
           ownerFilter: owners.includes(this.data.ownerFilter) ? this.data.ownerFilter : '' });
       }
-      this.setData({ authorizationLoading: false });
-      const query = { limit: 20, sort: this.data.sort };
-      if (this.data.unassignedOnly) query.unassigned_only = true;
-      if (this.data.tagFilter) query.tag_id = this.data.tagFilter;
-      if (this.data.category !== 'all') query.type = this.data.category;
-      if (this.data.searchTerm) query.content_q = this.data.searchTerm;
-      if (this.data.ownerFilter) query.owner = this.data.ownerFilter;
-      if (!reset && this.data.next_cursor) query.cursor = this.data.next_cursor;
-      if (!reset && this.data.snapshot) {
-        query.as_of = this.data.snapshot.as_of;
-        query.metric_version = this.data.snapshot.metric_version;
+      if (query.owner && Array.isArray(context.owners) && !owners.includes(query.owner)) {
+        initialCards = undefined;
+        delete query.owner;
+        if (this.data.ownerFilter) this.setData({ ownerFilter: '' });
       }
+      this.setData({ authorizationLoading: false });
+      if (initialError) throw Object.assign(new Error(initialError.msg || '内容列表暂不可用'), { statusCode: initialError.code });
       const selectedOwner = owners.includes(this.data.importOwner) ? this.data.importOwner : (owners[0] || '');
       if (this.data.view === 'import') {
         this.setData({ context, importOwner: selectedOwner, importOwnerIndex: Math.max(0, owners.indexOf(selectedOwner)), loading: false, loadingMore: false });
@@ -331,14 +348,18 @@ Page({
       const rows = reset ? [] : this.data.items.slice();
       const positions = new Map(rows.map((item, index) => [item.content_id, index]));
       const cursors = reset ? new Set() : new Set(this._pageCursors || []);
-      const coverRows = [];
       let snapshot = reset ? null : this.data.snapshot;
       let nextCursor = '', pagesLoaded = 0;
       // On return, refresh the complete browsed window while old cards stay visible.
       // Each subsequent request uses the new first page's snapshot, never the old cursor.
-      for (let pageIndex = 0; pageIndex < targetPages; pageIndex += 1) {
+      while (pagesLoaded < targetPages) {
+        // Older services ignore window_pages. Count only the pages actually received.
+        const batch = Math.min(5, targetPages - pagesLoaded);
+        if (batch > 1 && this.data.items.length > query.limit) query.window_pages = batch;
+        else delete query.window_pages;
         const cursor = query.cursor || '';
-        const page = await api.listContents({ ...query });
+        const page = initialCards || await api.listContents({ ...query });
+        initialCards = undefined;
         if (!this.current(epoch)) return;
         if ((query.unassigned_only && page.unassigned_only !== true) || (query.tag_id && page.tag_id !== query.tag_id)) {
           throw new Error('当前服务未返回所选分类，请刷新后重试');
@@ -351,9 +372,8 @@ Page({
           const row = contentRow(item, previousRows.get(item.content_id), context.can_manage === true);
           if (positions.has(row.content_id)) rows[positions.get(row.content_id)] = row;
           else { positions.set(row.content_id, rows.length); rows.push(row); }
-          coverRows.push(row);
         });
-        pagesLoaded += 1;
+        pagesLoaded += Math.max(1, Math.ceil((page.items || []).length / query.limit));
         if (!nextCursor) break;
         query.cursor = nextCursor;
         if (snapshot) { query.as_of = snapshot.as_of; query.metric_version = snapshot.metric_version; }
@@ -396,7 +416,11 @@ Page({
     const existing = this.data[field];
     // A shorter refreshed catalog must discard stale tail entries. Normal appends
     // and same-size refreshes only send changed card indices, not the entire feed.
-    if (rows.length < existing.length) this.setData({ [field]: [] });
+    if (rows.length < existing.length) {
+      // Replace a shortened visible list atomically while keeping large messages bounded.
+      if (rows.length <= 100) { this.setData({ [field]: rows }); return; }
+      this.setData({ [field]: rows.slice(0, 40) });
+    }
     for (let offset = 0; offset < rows.length; offset += 40) {
       const patch = {};
       rows.slice(offset, offset + 40).forEach((row, index) => {
@@ -516,7 +540,7 @@ Page({
     if (!this.current(epoch)) return;
     let result;
     try { result = await api.downloadWorkbenchContentPreviewCover?.(item.content_id, item.version, true); }
-    catch (_) { return; }
+    catch (error) { if (this.current(epoch)) this.handleAuthorizationFailure(error); return; }
     if (!this.current(epoch)) return;
     if (result?.state === 'ready') {
       this.applyCoverPath(epoch, item, result.path);
@@ -878,6 +902,10 @@ Page({
       return;
     }
     if (data.kind === 'document') {
+      // Start the protected first-page request before navigation. The preview
+      // page consumes this same promise so a cold conversion overlaps the
+      // page transition instead of beginning after it.
+      try { require('../../utils/document-preview-prefetch').start(id, api.getDocumentFirstPage); } catch (_) { /* Older bundles can still navigate normally. */ }
       this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id));
       return;
     }

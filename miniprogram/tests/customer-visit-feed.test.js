@@ -827,3 +827,211 @@ test('旧素材链接进入新版客户列表后，详情和下一页仅延续�
  assert.equal(queries[1].as_of,asOf);
  assert.equal(queries[1].channel,'timeline');
 });
+
+
+test('同账号同机构复核通过后，四个栏目在新列表到达前都保留原行和快照', async () => {
+ const wxml=fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8');
+ for(const [tab,mode,list,flag,asOf,method,row] of [
+  ['customers','visits','customerVisits','customerVisitLoading','customerVisitsAsOf','listMyVisits',feed[0]],
+  ['customers','people','customers','customerLoading','customers_as_of','listMyVisitors',feed[0].visitor],
+  ['materials','','materials','materialLoading','materials_as_of','listMyContentStats',feed[0]],
+  ['shares','','items','loading','as_of','listMyShares',{share_id:'old',status:'published'}],
+ ]) {
+  let finish, requests=0;
+  const {page}=runtime([],{[method]:async()=>++requests===1?{items:[row],as_of:snapshot,next_cursor:'old'}:new Promise(resolve=>{finish=resolve})});
+  page.onLoad({tab,view_mode:mode});await page.onShow();await settlePage();
+  const rows=page.data[list];
+  assert.equal(rows.length,1,list);
+  page.onHide();
+  const refresh=page.onShow();
+  assert.equal(page.data.authorizationLoading,true);
+  await refresh;
+  assert.equal(page.data[flag],true);
+  assert.equal(page.data[list],rows,list);
+  assert.equal(page.data[asOf],snapshot,list);
+  assert.ok(wxml.includes('{{'+flag+' && !'+list+'.length}}'),list);
+  finish({items:[],as_of:'2026-12-13T06:00:00Z'});await settlePage();
+  assert.equal(page.data[list].length,0,list);
+  assert.equal(page.data[asOf],'2026-12-13T06:00:00Z',list);
+ }
+});
+
+test('跟踪页更改查询、所属机构或失去权限时，旧行不能出现在新条件下', async () => {
+ let org=1, finish, requests=0;
+ const {page}=runtime([],{
+  workbenchAuthorization:async()=>({allowed:true,status:'active',organization_id:org}),
+  listMyVisits:async()=>++requests===1?{items:[feed[0]],as_of:snapshot}:new Promise((resolve,reject)=>{finish={resolve,reject}}),
+ });
+ page.onLoad({});await page.onShow();await settlePage();
+ const changed=page.selectSource({detail:{value:1}});
+ assert.equal(page.data.customerVisits.length,0);
+ finish.resolve({items:[feed[1]],as_of:snapshot});await changed;
+ assert.equal(page.data.customerVisits.length,1);
+ page.onHide();org=2;
+ const previous=page.setData.bind(page);
+ page.setData=patch=>{
+  previous(patch);
+  if(page.data.authorization?.organization_id===2&&page.data.customerVisitLoading)
+   assert.equal(page.data.customerVisits.length,0);
+ };
+ await page.onShow();assert.equal(page.data.customerVisits.length,0);
+ finish.resolve({items:[feed[1]],as_of:snapshot});await settlePage();
+ page.setData=previous;
+ const retry=page.reloadCustomerVisits();
+ finish.reject(Object.assign(new Error('授权已撤销'),{statusCode:403}));await retry;
+ assert.equal(page.data.customerVisits.length,0);
+ assert.equal(page.data.authorization,null);
+});
+
+test('四个跟踪首屏使用列表内的当前授权，查看汇总只接受相同截止时间',async()=>{
+ const grant={allowed:true,status:'active',organization_id:7};
+ for(const [tab,view,method] of [['customers','visits','listMyVisits'],['customers','people','listMyVisitors'],['materials','visits','listMyContentStats'],['shares','visits','listMyShares']]){
+  const calls=[];
+  const {page}=runtime([],{
+   presentWorkbenchAuthorization:v=>v,
+   workbenchAuthorization:async()=>{calls.push('authorization');return grant},
+   [method]:async q=>{
+    calls.push(q);
+    const summary={read_summary:true,as_of:snapshot,items:[feed[0]],view_count:7};
+    if(q.read_summary)return summary;
+    return {...readPage(method==='listMyVisits'?[feed[0]]:[]),workbench_authorization:grant,initial_summary:summary}
+   },
+  });
+  page.onLoad({tab,view_mode:view});
+  await page.onShow();await settlePage();
+  assert.equal(calls.length,1,method);
+  assert.equal(calls[0].with_authorization,1);
+  assert.equal(page.data.authorization.organization_id,7);
+  assert.equal(page.data.authorizationLoading,false);
+  if(method==='listMyVisits')assert.match(page.data.customerSummary,/查看 7 次/);
+ }
+});
+
+test('旧服务回退到独立鉴权，错期汇总重新取数，晚到的授权不能恢复已撤销的客户行',async()=>{
+ const grant={allowed:true,status:'active',organization_id:7};
+ const calls=[];let late,deny=false;
+ const {page}=runtime([],{
+  presentWorkbenchAuthorization:v=>v,
+  workbenchAuthorization:async()=>{calls.push('authorization');return grant},
+  listMyVisits:async q=>{
+   calls.push(q);
+   if(deny)throw Object.assign(new Error('授权已撤销'),{statusCode:403});
+   if(q.read_summary)return {read_summary:true,as_of:snapshot,items:[feed[0]],view_count:8};
+   if(late===null)return new Promise(resolve=>{late=resolve});
+   return {...readPage([feed[0]]),initial_summary:{read_summary:true,as_of:'other',view_count:100}}
+  },
+ });
+ page.onLoad({});await page.onShow();await settlePage();
+ assert.equal(calls[0].with_authorization,1);
+ assert.equal(calls[1],'authorization');
+ assert.equal(calls[2].read_page,1);
+ assert.equal(calls[3].as_of,snapshot);
+ assert.match(page.data.customerSummary,/查看 8 次/);
+ late=null;const first=page.onShow();await settlePage();
+ deny=true;await page.onShow();await settlePage();
+ late({...readPage([feed[0]]),workbench_authorization:grant});await first;await settlePage();
+ assert.equal(page.data.authorization,null);
+ assert.equal(page.data.customerVisits.length,0);
+ assert.equal(page.data.authorizationLoading,false);
+});
+
+test('可选客户接口关闭或暂时不可用仍能在核对授权后看分享，拒绝访问时禁止降级',async()=>{
+ for(const statusCode of [404,503,401,403,428]){
+  let verified=0,shares=0;
+  const grant={status:'active',organization_id:7,allowed:true};
+  const {page}=runtime([],{
+   presentWorkbenchAuthorization:v=>v,
+   workbenchAuthorization:async()=>{verified++;return grant},
+   listMyVisits:async()=>{throw Object.assign(new Error('不可用'),{statusCode})},
+   listMyShares:async()=>{shares++;return {items:[],workbench_authorization:grant}},
+  });
+  page.onLoad({});page.data.customerVisits=[feed[0]];
+  await page.onShow();await settlePage();
+  assert.equal(page.data.customerVisits.length,0);
+  switchTab(page,'shares');await settlePage();
+  const recover=statusCode===404||statusCode===503;
+  assert.equal(verified,recover?1:0,'secondary verification '+statusCode);
+  assert.equal(shares,recover?1:0,'shares '+statusCode);
+  assert.equal(page.data.activeTab,recover?'shares':'customers');
+  if(!recover)assert.equal(page.data.authorization,null);
+ }
+});
+
+test('同一机构切回栏目仍获取最新授权，拒绝后不能回显已收回的数据',async()=>{
+ const grant={allowed:true,status:'active',organization_id:7};
+ let count=0;
+ const {page}=runtime([],{
+  presentWorkbenchAuthorization:v=>v,
+  listMyVisits:async()=>{
+   if(++count>1)throw Object.assign(new Error('已撤权'),{statusCode:403});
+   return {items:[feed[0]],workbench_authorization:grant,as_of:snapshot}
+  },
+  listMyShares:async()=>({items:[{share_id:'first'}],workbench_authorization:grant,as_of:snapshot}),
+ });
+ page.onLoad({});await page.onShow();await settlePage();
+ assert.equal(page.data.customerVisits.length,1);
+ switchTab(page,'shares');await settlePage();
+ assert.equal(page.data.items.length,1);
+ switchTab(page,'customers');
+ assert.equal(page.data.customerVisits.length,0);
+ await settlePage();
+ assert.equal(count,2);
+ assert.equal(page.data.items.length,0);
+ assert.equal(page.data.authorization,null);
+});
+
+test('换号期间旧请求迟到，不能显示其授权、人数或访问明细',async()=>{
+ let finish;
+ const {page,setToken}=runtime([],{
+  presentWorkbenchAuthorization:v=>v,
+  listMyVisits:async()=>new Promise(resolve=>{finish=resolve}),
+ });
+ page.onLoad({});const load=page.onShow();await settlePage();setToken('new-account');
+ finish({...readPage([feed[0]]),workbench_authorization:{allowed:true,status:'active',organization_id:7}});
+ await load;await settlePage();
+ assert.equal(page.data.customerVisits.length,0);
+ assert.equal(page.data.authorization,null);
+ assert.equal(page.data.customerSummary,'');
+});
+
+test('素材带入首次统计和封面，同账号同机构权限收窄后空列表不显示旧汇总或迟到事件',async()=>{
+ let send,visible=true;
+ const grant={allowed:true,status:'active',organization_id:7};
+ const {page}=runtime([],{
+  presentWorkbenchAuthorization:v=>v,
+  listMyVisitors:async()=>({items:visible?[feed[0].visitor]:[],workbench_authorization:grant,as_of:snapshot}),
+ });
+ page.getOpenerEventChannel=()=>({on(name,handler){send=handler}});
+ page.onLoad({content_id:'content-one',content_version:1,route_key:'',title:'原方案',view_mode:'people',as_of:snapshot});
+ const summary={content_id:'content-one',content_version:1,route_key:'',summary_as_of:snapshot,summary_start:page.data.filterStart,summary_end:page.data.filterEnd,visitor_count:12,views:35,cover:'wxfile://original'};
+ send(summary);
+ await page.onShow();await settlePage();
+ assert.equal(page.data.materialSummary.visitor_count,12);
+ assert.equal(page.data.materialSummary.views,35);
+ assert.equal(page.data.materialSummary.cover,'wxfile://original');
+ page.onHide();visible=false;
+ await page.onShow();await settlePage();
+ send(summary);
+ assert.equal(page.data.customers.length,0);
+ assert.equal(page.data.materialSummary,null);
+ assert.equal(page.data.contentTitle,'');
+});
+
+test('栏目切换把新标题和加载状态同步提交，不让原栏目闪过空列表',async()=>{
+ const grant={allowed:true,status:'active',organization_id:7};
+ const {page}=runtime([],{
+  presentWorkbenchAuthorization:v=>v,
+  listMyVisits:async()=>({items:[feed[0]],workbench_authorization:grant,as_of:snapshot}),
+  listMyShares:async()=>({items:[{share_id:'new'}],workbench_authorization:grant,as_of:snapshot}),
+ });
+ page.onLoad({});await page.onShow();await settlePage();
+ const set=page.setData.bind(page),blank=[];
+ page.setData=patch=>{
+  set(patch);
+  const d=page.data;
+  if(d.activeTab==='customers'&&!d.customerVisits.length&&!d.customerVisitLoading)blank.push('customers');
+  if(d.activeTab==='shares'&&!d.items.length&&!d.loading)blank.push('shares');
+ };
+ switchTab(page,'shares');await settlePage();
+ assert.deepEqual(blank,[]);
+});

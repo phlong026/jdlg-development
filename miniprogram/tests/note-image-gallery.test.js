@@ -25,16 +25,7 @@ function loadDefinition(t) {
   return definition;
 }
 
-function setDataPath(target, key, value) {
-  const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.');
-  let cursor = target;
-  for (let index = 0; index < parts.length - 1; index += 1) {
-    const name = parts[index];
-    if (cursor[name] === undefined || cursor[name] === null) cursor[name] = {};
-    cursor = cursor[name];
-  }
-  cursor[parts[parts.length - 1]] = value;
-}
+const applyPageData = require('./apply-page-data');
 
 function createGallery(t) {
   const definition = loadDefinition(t);
@@ -44,13 +35,7 @@ function createGallery(t) {
     setData(values, callback) {
       const keys = Object.keys(values);
       setDataCalls.push(keys);
-      for (const key of keys) {
-        if (key.includes('.') || key.includes('[')) {
-          setDataPath(this.data, key, values[key]);
-        } else {
-          this.data[key] = values[key];
-        }
-      }
+      applyPageData(this.data, values);
       if (callback) callback();
     },
     ...definition.methods,
@@ -988,4 +973,40 @@ test('component exposes the stable fullscreen contract and the current image is 
   assert.equal(json.component, true);
   const wxss = fs.readFileSync(componentRoot + '.wxss', 'utf8');
   assert.match(wxss, /background:\s*#000/);
+});
+
+test('九图从第五张快滑时只铺相邻预览，切换首帧和回滑不露空图或邻页原图', { skip: !fs.existsSync(compiler) }, async t => {
+  const { instance } = createGallery(t);
+  const file = './components/note-image-gallery/note-image-gallery';
+  const runtime = vm.createContext({ window: {}, console });
+  vm.runInContext(execFileSync(compiler, [file + '.wxml', file + '.wxs'], {
+    cwd: path.join(__dirname, '../miniprogram'), encoding: 'utf8', timeout: 10000,
+  }), runtime);
+  const render = runtime.$gwx(file + '.wxml');
+  function sources(node = render(instance.data)) {
+    if (node.tag === 'wx-image') return [node.attr.src];
+    return Array.from(node.children || []).flatMap(sources);
+  }
+  const input = images(9).map(({ id }) => ({ id, preview: 'wxfile://' + id, original: 'wxfile://large-' + id }));
+  const recorder = loadRecorder();
+  await instance.open({ images: input, currentID: 'image-4', load: recorder.load });
+  const frames = [];
+  const write = instance.setData.bind(instance);
+  instance.setData = (values, done) => {
+    write(values, done);
+    frames.push(sources());
+  };
+  for (const index of [4, 5, 6, 5, 4, 3]) {
+    frames.length = 0;
+    await instance.onChange({ detail: { current: index, source: 'touch' } });
+    const target = input.slice(index - 1, index + 2).map(image => image.preview);
+    assert.deepEqual(sources(), target);
+    for (const frame of frames) assert.ok(frame.includes(input[index].preview), '切换索引和挂载已就绪图片必须同步');
+  }
+  await instance.viewOriginal();
+  await instance.onChange({ detail: { current: 4, source: 'touch' } });
+  assert.deepEqual(sources(), input.slice(3, 6).map(image => image.preview));
+  await instance.onChange({ detail: { current: 3, source: '' } });
+  assert.equal(instance.data.index, 4, '旧的程序回写事件不能重置手势位置');
+  assert.deepEqual(recorder.calls, []);
 });

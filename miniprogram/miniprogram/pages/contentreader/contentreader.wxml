@@ -25,7 +25,8 @@
    <view class="document-reader-heading"><text class="document-reader-title">{{documentTitle}}</text><text class="document-reader-count">共 {{documentTotalPages}} 页</text></view>
    <view class="document-reader-pages">
     <view wx:for="{{documentPages}}" wx:key="page" class="document-reader-page">
-     <image src="{{item.local_path}}" mode="widthFix" lazy-load="{{true}}" data-page="{{item.page}}" bindtap="enlargeDocumentPage" aria-label="放大第 {{item.page}} 页" />
+     <button wx:if="{{item.error}}" data-page="{{item.page}}" bindtap="retryDocumentImage">第 {{item.page}} 页加载失败，点击重试</button>
+     <image wx:else src="{{item.local_path}}" style="{{item.width && item.height ? 'aspect-ratio:' + item.width + '/' + item.height : ''}}" mode="widthFix" lazy-load="{{true}}" bindload="documentImageLoaded" binderror="documentImageError" data-src="{{item.local_path}}" data-page="{{item.page}}" bindtap="enlargeDocumentPage" aria-label="放大第 {{item.page}} 页" />
      <text>{{item.page}} / {{documentTotalPages}}</text>
     </view>
    </view>
@@ -36,7 +37,7 @@
   </view>
   <view wx:else class="article-paper article-paper-{{presentationView.kind}} {{videoCommentsOpen ? 'is-compact' : ''}} {{presentationView.landscape ? 'is-landscape' : ''}}"
     style="{{videoCommentsOpen ? 'top:'+noteNav.height+'px;' : ''}}">
-   <template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoLoading: videoLoading, hideAuthor: true, readerGallery: presentationView.kind === 'gallery', readerStage: presentationView.kind === 'video', readerActions: !managementPreview, compact: videoCommentsOpen}}"/>
+   <template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoFrameReady: videoFrameReady, videoLoading: videoLoading, hideAuthor: true, readerGallery: presentationView.kind === 'gallery', readerStage: presentationView.kind === 'video', readerActions: !managementPreview, compact: videoCommentsOpen}}"/>
   </view>
 
   <view wx:if="{{presentationView.kind === 'video' && !videoCommentsOpen}}" class="stage-caption {{presentationView.landscape ? 'stage-caption-wide' : ''}} {{presentationView.descriptionExpanded ? 'is-expanded' : ''}}">
@@ -201,12 +202,12 @@
     <view wx:if="{{!readerStage}}" class="presentation-video-brand"><text class="presentation-video-brand-mark">甲</text><text>甲第灵光</text><text class="presentation-video-brand-type">{{view.videoLayout === 'douyin' ? '沉浸视频' : '视频号作品'}}</text></view>
     <image wx:if="{{readerStage && view.poster && (view.landscape || compact)}}" class="stage-backdrop" src="{{view.poster}}" mode="aspectFill" aria-hidden="{{true}}" />
     <view wx:if="{{view.media[0]}}" class="presentation-media presentation-video-shell" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px">
-     <view wx:if="{{(view.poster || view.media[0].playback_source && !view.media[0].url) && !videoStarted[view.media[0].playerKey]}}" class="presentation-video-poster" data-dom-id="{{view.media[0].domId}}" data-player-key="{{view.media[0].playerKey}}" bindtap="playContentVideo">
+     <view wx:if="{{(view.poster || view.media[0].playback_source && !view.media[0].url) && (!videoStarted[view.media[0].playerKey] || readerStage && !videoFrameReady)}}" class="presentation-video-poster" style="{{videoStarted[view.media[0].playerKey] ? 'pointer-events:none' : ''}}" data-dom-id="{{view.media[0].domId}}" data-player-key="{{view.media[0].playerKey}}" bindtap="playContentVideo">
       <image wx:if="{{readerStage && (view.landscape || compact) && view.poster}}" class="stage-poster" src="{{view.poster}}" mode="aspectFit" style="{{compact ? '' : 'height:' + view.media[0].height + 'px'}}" />
       <image wx:elif="{{view.poster}}" src="{{view.poster}}" mode="aspectFill" />
-      <text class="presentation-video-play" aria-label="{{videoLoading && videoLoading[view.media[0].playerKey] ? '视频加载中' : '播放视频'}}">{{videoLoading && videoLoading[view.media[0].playerKey] ? (view.teamVideoProgress && view.teamVideoProgress[view.media[0].playerKey] || '…') : '▶'}}</text>
+      <text wx:if="{{!videoStarted[view.media[0].playerKey]}}" class="presentation-video-play" aria-label="{{videoLoading && videoLoading[view.media[0].playerKey] ? '视频加载中' : '播放视频'}}">{{videoLoading && videoLoading[view.media[0].playerKey] ? (view.teamVideoProgress && view.teamVideoProgress[view.media[0].playerKey] || '…') : '▶'}}</text>
      </view>
-     <article-video-player wx:else id="{{view.media[0].domId}}" class="presentation-video"
+     <article-video-player wx:if="{{videoStarted[view.media[0].playerKey] || !view.poster && (!view.media[0].playback_source || view.media[0].url)}}" id="{{view.media[0].domId}}" class="presentation-video"
       asset="{{view.media[0]}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}"
       note-stage="{{!!readerStage}}" note-compact="{{!!compact}}" note-landscape="{{!!view.landscape}}" note-landscape-height="{{view.media[0].height}}"
       tap-to-toggle="{{true}}" show-mute-button="{{readerStage || view.immersiveVideo}}" object-fit="{{compact ? 'contain' : view.media[0].fitMode || 'contain'}}"

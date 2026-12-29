@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const applyPageData = require('./apply-page-data');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -53,7 +54,7 @@ function pageHarness(name, api, wxOverrides = {}) {
     if (id === '../../utils/gallery-strip') return require('./load-page-mixin')(path.join(root, 'utils/gallery-strip.js'), { wx });
     throw new Error(`unexpected require ${id}`);
   }, console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent });
-  const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { Object.assign(this.data, values); if (callback) callback.call(this); } }, definition);
+  const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { applyPageData(this.data, values); if (callback) callback.call(this); } }, definition);
   return page;
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));

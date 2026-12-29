@@ -16,7 +16,7 @@
     <block wx:else>
       <view class="document-pages">
         <view wx:for="{{pages}}" wx:key="page" class="document-page">
-          <image wx:if="{{!item.error}}" src="{{item.local_path}}" mode="widthFix" lazy-load="{{true}}" data-page="{{item.page}}" data-src="{{item.local_path}}" bindtap="previewPage" bindload="pageImageLoaded" binderror="pageImageError" />
+          <image wx:if="{{!item.error}}" src="{{item.local_path}}" style="{{item.width && item.height ? 'aspect-ratio:' + item.width + '/' + item.height : ''}}" mode="widthFix" lazy-load="{{true}}" data-page="{{item.page}}" data-src="{{item.local_path}}" bindtap="previewPage" bindload="pageImageLoaded" binderror="pageImageError" />
           <view wx:else class="page-error"><text>第 {{item.page}} 页显示失败</text><button class="secondary compact" data-page="{{item.page}}" bindtap="retryPreviewPage" disabled="{{loadingPage}}">重新加载</button></view>
           <view class="page-footer">
             <text class="page-number">{{item.page}} / {{totalPages}}</text>

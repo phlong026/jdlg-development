@@ -169,9 +169,9 @@ test('shared presentation template keeps swiper, video tracking hooks and profil
   assert.match(template, /src="\{\{readerGallery \? item\.reader_url : item\.url\}\}"/);
   assert.match(template, /data-gallery-index="\{\{index\}\}"/);
   assert.match(template, /\{\{view\.galleryIndex \+ 1\}\}\/\{\{view\.media\.length\}\}/);
-  assert.match(template, /<article-video-player wx:else[^>]*autoplay="\{\{videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*bindplay="videoState"[^>]*bindfullscreenchange="videoFullscreen"/s);
+  assert.match(template, /<article-video-player wx:if[^>]*autoplay="\{\{videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*bindplay="videoState"[^>]*bindfullscreenchange="videoFullscreen"/s);
   assert.match(template, /poster="\{\{view\.nativePoster\}\}"/);
-  assert.match(template, /wx:if="\{\{\(view\.poster \|\| view\.media\[0\]\.playback_source && !view\.media\[0\]\.url\) && !videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*bindtap="playContentVideo"[\s\S]*<article-video-player wx:else/);
+  assert.match(template, /wx:if="\{\{\(view\.poster \|\| view\.media\[0\]\.playback_source && !view\.media\[0\]\.url\) && \(!videoStarted\[view\.media\[0\]\.playerKey\] \|\| readerStage && !videoFrameReady\)\}\}"[^>]*bindtap="playContentVideo"[\s\S]*<article-video-player wx:if/);
   assert.match(template, /<button wx:elif="\{\{item\.playback_source && !item\.url\}\}"[^>]*bindtap="playContentVideo"/);
   assert.match(template, /presentation-video-shell" style="width:\{\{view\.media\[0\]\.width\}\}px;height:\{\{view\.media\[0\]\.height\}\}px"/);
   assert.match(template, /<image[^>]*src="\{\{view\.poster\}\}"[^>]*mode="aspectFill"/s);

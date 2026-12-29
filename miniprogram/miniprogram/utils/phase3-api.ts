@@ -87,8 +87,8 @@ async function workbenchAuthorization() {
   return presentWorkbenchAuthorization(await request('/api/v1/miniprogram/workbench-authorization'));
 }
 
-async function workbenchContext() {
-  const context = await request(WORKBENCH + '/context');
+async function workbenchContext(query) {
+  const context = await request(WORKBENCH + '/context', 'GET', {}, query);
   const owners = context.owners || [];
   const labels = new Map((context.owner_choices || []).map(item => [item.owner_id, String(item.display_name || '').trim()]));
   // Keep presentation aligned with authorized IDs, including during a staged server rollout.
@@ -304,16 +304,24 @@ function downloadWorkbenchContentPreviewCover(id, version, defer = false) {
   }));
 }
 
-function downloadDocumentPreviewPage(id, page, rendition) {
+function downloadDocumentPreviewPage(id, page, rendition, receiveHeaders) {
   const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page) + (rendition === 'thumb' ? '?variant=thumb' : '');
-  return new Promise((resolve, reject) => wx.downloadFile({
-    url: ORIGIN + path, header: authHeaders(path, {}), timeout: 60000,
-    success(response) {
-      if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
-      else reject(responseError(response, '文档预览页加载失败'));
-    },
-    fail() { reject(new Error('文档预览页加载失败，请检查网络后重试')); },
-  }));
+  return new Promise((resolve, reject) => {
+    const task = wx.downloadFile({
+      url: ORIGIN + path, header: authHeaders(path, {}), timeout: 60000,
+      success(response) {
+        if (receiveHeaders && response.header) receiveHeaders(response.header);
+        if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
+        else reject(responseError(response, '文档预览页加载失败'));
+      },
+      fail() { reject(new Error('文档预览页加载失败，请检查网络后重试')); },
+    });
+    if (receiveHeaders && task?.onHeadersReceived) task.onHeadersReceived(event => receiveHeaders(event.header));
+  });
+}
+
+function getDocumentFirstPage(id) {
+  return require('./document-first-page').readFirstPage(receive => downloadDocumentPreviewPage(id, 1, undefined, receive), id);
 }
 
 function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName, coverBase64, onProgress) {
@@ -378,7 +386,7 @@ async function writingPrompts() {
 
 module.exports = {
   workbenchAuthorization, presentWorkbenchAuthorization, authorizationDate,
-  downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, listWorkbenchMedia,
+  downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, getDocumentFirstPage, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, deleteMyShare, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, reuseContent, getImport, retryImport, deleteImport,
   downloadWorkbenchMedia, workbenchVideoPlayback, videoCoverFrames, downloadWorkbenchCover, downloadWorkbenchContentPreviewCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,

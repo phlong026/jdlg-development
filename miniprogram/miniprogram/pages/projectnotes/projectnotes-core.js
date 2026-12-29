@@ -4,7 +4,7 @@ const api = require('../../utils/phase3-api');
 const { renderArticleDocument } = require('../../utils/article-document');
 const { textBlock, editableBlocks, articleBody, meaningfulBlocks, canonicalNotesEqual, canonicalNoteSignature } = require('../../utils/article-editor');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata, portraitVideo } = require('../../utils/project-note-media');
-const { buildContentPresentation } = require('../../utils/content-presentation');
+const { buildContentPresentation, galleryChangePatch } = require('../../utils/content-presentation');
 const { buildProjectNoteMenu, noteReadableText } = require('../../utils/project-note-actions');
 const { pickProjectNoteUpload } = require('../../utils/project-note-upload-picker');
 const { noteLayoutOf, layoutDocument, noteDescription, layoutSendBlocked, layoutMediaIds, layoutCoverId, layoutMedia, galleryImages, layoutVideo } = require('../../utils/project-note-layout');
@@ -1561,12 +1561,8 @@ Page({
     this.setData({ galleryPositions: Object.assign({}, this.data.galleryPositions, { [event.currentTarget.dataset.key]: Number(event.detail.current) || 0 }) });
   },
   onContentGalleryChange(event) {
-    const view = this.data.previewPresentation;
-    if (!view) return;
-    const galleryIndex = Number(event.detail.current) || 0;
-    if (galleryIndex === view.galleryIndex) return;
-    const sourceMedia = (view.media || []).map(item => ({ ...item, width: Number(item.intrinsicWidth) || Number(item.width) || 0, height: Number(item.intrinsicHeight) || Number(item.height) || 0 }));
-    this.rebuildContentPreview(sourceMedia, galleryIndex);
+    const patch = galleryChangePatch(this.data.previewPresentation, event.detail, 'previewPresentation');
+    if (patch) this.setData(patch);
   },
   playContentVideo(event) {
     const key = String(event.currentTarget.dataset.playerKey || '');
@@ -1601,6 +1597,17 @@ Page({
     const width = Number(detail.width || detail.videoWidth || 0), height = Number(detail.height || detail.videoHeight || 0);
     const id = String(event && event.currentTarget && event.currentTarget.dataset.mediaId || '');
     if (!view || !id || width <= 0 || height <= 0) return;
+    if (view.kind === 'gallery') {
+      // 保留真实像素尺寸供本地预览使用，画框沿用首屏尺寸。
+      const patch = {};
+      view.media.forEach((item, index) => {
+        if (item.media_id !== id || item.intrinsicWidth === width && item.intrinsicHeight === height) return;
+        patch['previewPresentation.media[' + index + '].intrinsicWidth'] = width;
+        patch['previewPresentation.media[' + index + '].intrinsicHeight'] = height;
+      });
+      if (Object.keys(patch).length) this.setData(patch);
+      return;
+    }
     const seen = new Set();
     const sourceMedia = (view.media || []).concat(view.blocks || []).filter(item => item && ['image', 'video'].includes(item.kind) && !seen.has(item.media_id) && seen.add(item.media_id)).map(item => ({
       ...item,
