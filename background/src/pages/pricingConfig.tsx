@@ -19,6 +19,7 @@ const yuanToFen = (yuan: string): number | null => {
 };
 
 interface PlanRow {
+    type?: string;
     title: string;
     amountYuan: string;
     recommended: boolean;
@@ -39,12 +40,15 @@ const PricingConfig: React.FC = () => {
     const [plans, setPlans] = useState<PlanRow[]>([]);
     const [certs, setCerts] = useState<CertRow[]>([]);
     const [dirty, setDirty] = useState(false);
+    const [revision, setRevision] = useState('');
 
     const hydrate = (data: PricingConfigResponse) => {
+        setRevision(data.revision);
         setSource(data.source);
         setCoinRatio(data.coin_ratio);
         setMembershipNote(data.membership_note || '');
         setPlans((data.recharge_plans || []).map((plan: PricingRechargePlan) => ({
+            type: plan.type,
             title: plan.title,
             amountYuan: fenToYuan(plan.amount_fen),
             recommended: !!plan.recommended,
@@ -96,6 +100,10 @@ const PricingConfig: React.FC = () => {
     };
 
     const handleSave = async () => {
+        if (!revision) {
+            alert('定价版本缺失，请刷新页面后重新确认');
+            return;
+        }
         // 组装并本地预校验（服务端为最终校验方）
         const planPayload: PricingRechargePlan[] = [];
         for (let i = 0; i < plans.length; i++) {
@@ -109,7 +117,7 @@ const PricingConfig: React.FC = () => {
                 alert(`档位「${row.title}」金额需为 ≥1 元的整数元`);
                 return;
             }
-            planPayload.push({ title: row.title.trim(), amount_fen: fen, recommended: row.recommended });
+            planPayload.push({ type: row.type, title: row.title.trim(), amount_fen: fen, recommended: row.recommended });
         }
         if (planPayload.length < 1) {
             alert('至少保留 1 个充值档位');
@@ -135,10 +143,12 @@ const PricingConfig: React.FC = () => {
         }
         setSaving(true);
         try {
-            await savePricingConfig({ recharge_plans: planPayload, cert_prices: certPayload });
-            alert('定价已保存并生效（最长 30 秒内全量生效）。');
+            const saved = await savePricingConfig({ expected_revision: revision, recharge_plans: planPayload, cert_prices: certPayload });
+            setRevision(saved.revision);
+            alert('定价已保存并生效。');
             await loadConfig();
         } catch (error: any) {
+            if (error?.status === 409) setRevision('');
             console.error('保存定价配置失败:', error);
             alert(error?.message || '保存定价配置失败');
         } finally {
@@ -157,7 +167,7 @@ const PricingConfig: React.FC = () => {
                     <span className={`source-badge ${source === 'db' ? 'is-db' : ''}`}>
                         {source === 'db' ? '后台配置生效中' : '默认值（尚未在后台配置过）'}
                     </span>
-                    <button className="btn-secondary" onClick={() => void loadConfig()} disabled={loading}>
+                    <button className="btn-secondary" onClick={() => void loadConfig()} disabled={loading || saving}>
                         <FiRefreshCw />
                         {loading ? '加载中...' : '刷新'}
                     </button>

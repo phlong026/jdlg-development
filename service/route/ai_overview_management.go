@@ -153,17 +153,17 @@ func aiMarginRate(stones int64, costYuan float64) float64 {
 }
 
 type aiOverviewKPI struct {
-	Total        int64   `json:"total"`
-	Failed       int64   `json:"failed"`
-	SuccessRate  float64 `json:"success_rate"`
-	StonesRevenue int64  `json:"stones_revenue"`
-	CostYuan     float64 `json:"cost_yuan"`
+	Total         int64   `json:"total"`
+	Failed        int64   `json:"failed"`
+	SuccessRate   float64 `json:"success_rate"`
+	StonesRevenue int64   `json:"stones_revenue"`
+	CostYuan      float64 `json:"cost_yuan"`
 }
 
 func buildAIOverviewKPI(imageKPI model.DayKPI, videoKPI model.DayKPI, videoCostYuan float64) aiOverviewKPI {
 	k := aiOverviewKPI{
-		Total:  imageKPI.Total + videoKPI.Total,
-		Failed: imageKPI.Failed + videoKPI.Failed,
+		Total:         imageKPI.Total + videoKPI.Total,
+		Failed:        imageKPI.Failed + videoKPI.Failed,
 		StonesRevenue: imageKPI.Stones,
 	}
 	if k.Total > 0 {
@@ -178,12 +178,12 @@ func buildAIOverviewKPI(imageKPI model.DayKPI, videoKPI model.DayKPI, videoCostY
 // 且 平均耗时更短，且两者 7 日调用量都 ≥30（样本可信），建议对调。
 func aiChainSuggestion(suppliers []gin.H) *gin.H {
 	type node struct {
-		role        string
-		model       string
-		name        string
-		total       int64
-		failedRate  float64
-		avgSeconds  float64
+		role       string
+		model      string
+		name       string
+		total      int64
+		failedRate float64
+		avgSeconds float64
 	}
 	byRole := make(map[string]node)
 	for _, s := range suppliers {
@@ -447,10 +447,10 @@ func RegisterAIOverviewManagementRoutes(
 			suppliers = append(suppliers, gin.H{
 				"role": node.Role, "model": node.Model, "provider_name": node.ProviderName,
 				"provider_code": node.ProviderCode, "protocol": node.Protocol, "protocol_label": node.ProtocolLabel,
-				"note": node.Note,
+				"note":     node.Note,
 				"total_7d": stat.Total, "failed_rate_7d": stat.FailedRate, "avg_seconds_7d": stat.AvgSeconds,
 				"window_total_1h": window.Total, "window_failed_rate_1h": window.FailedRate,
-				"alerting": alerting,
+				"alerting":           alerting,
 				"cost_yuan_per_unit": model.AIModelUnitCostYuan(node.Model),
 			})
 		}
@@ -464,12 +464,12 @@ func RegisterAIOverviewManagementRoutes(
 				suppliers = append(suppliers, gin.H{
 					"role": "other", "model": stat.Model, "provider_name": stat.Model,
 					"provider_code": "", "protocol": "", "protocol_label": "历史/其他",
-					"note": "近7日有执行记录，但不在当前降级链描述中",
+					"note":     "近7日有执行记录，但不在当前降级链描述中",
 					"total_7d": stat.Total, "failed_rate_7d": stat.FailedRate, "avg_seconds_7d": stat.AvgSeconds,
-					"window_total_1h": windowByModel[strings.ToLower(stat.Model)].Total,
+					"window_total_1h":       windowByModel[strings.ToLower(stat.Model)].Total,
 					"window_failed_rate_1h": windowByModel[strings.ToLower(stat.Model)].FailedRate,
-					"alerting": false,
-					"cost_yuan_per_unit": model.AIModelUnitCostYuan(stat.Model),
+					"alerting":              false,
+					"cost_yuan_per_unit":    model.AIModelUnitCostYuan(stat.Model),
 				})
 			}
 		}
@@ -540,34 +540,33 @@ func RegisterAIOverviewManagementRoutes(
 
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{
 			"kpi": gin.H{
-				"today":     gin.H{"total": kpiToday.Total, "failed": kpiToday.Failed, "success_rate": kpiToday.SuccessRate, "stones_revenue": stonesToday, "cost_yuan": kpiToday.CostYuan, "margin_rate": aiMarginRate(stonesToday, kpiToday.CostYuan)},
-				"yesterday": gin.H{"total": kpiYesterday.Total, "failed": kpiYesterday.Failed, "success_rate": kpiYesterday.SuccessRate},
+				"today":             gin.H{"total": kpiToday.Total, "failed": kpiToday.Failed, "success_rate": kpiToday.SuccessRate, "stones_revenue": stonesToday, "cost_yuan": kpiToday.CostYuan, "margin_rate": aiMarginRate(stonesToday, kpiToday.CostYuan)},
+				"yesterday":         gin.H{"total": kpiYesterday.Total, "failed": kpiYesterday.Failed, "success_rate": kpiYesterday.SuccessRate},
 				"cost_note":         "成本口径：已落库任务用精确值（api_cost），历史任务按模型单价估算（图片 ¥0.05~0.20/张、对话 ¥0.01/次、视频 ¥0.60/段）",
 				"cost_landed_ratio": costLandedRatio,
 			},
-			"trend":        trend,
-			"scenes":       scenes,
-			"video_7d":     videoStats7d,
-			"suppliers":    suppliers,
-			"chain":        chain,
-			"fallback_out_7d": fallbackOut,
-			"fail_reasons": failReasons,
-			"tools_top":    toolsTop,
-			"queues":       queues,
-			"alerts":       alerts,
+			"trend":            trend,
+			"scenes":           scenes,
+			"video_7d":         videoStats7d,
+			"suppliers":        suppliers,
+			"chain":            chain,
+			"fallback_out_7d":  fallbackOut,
+			"fail_reasons":     failReasons,
+			"tools_top":        toolsTop,
+			"queues":           queues,
+			"alerts":           alerts,
 			"chain_suggestion": aiChainSuggestion(suppliers),
 		}})
 	})
 
 	// 定价运营视角：定价 × 成本估算 × 毛利 × 7日调用量 × 最近调价
 	ai.GET("/pricing/ops", func(c *gin.Context) {
-		if pricingModel == nil {
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": []gin.H{}})
+		if !pricingModelsReady(c, pricingModel, pricingVersionModel) {
 			return
 		}
-		pricings, err := pricingModel.GetAll()
+		pricings, err := pricingModel.ManagementSnapshots(c.Request.Context())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取定价失败: " + err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取定价版本失败，请稍后刷新"})
 			return
 		}
 		since7d := time.Now().AddDate(0, 0, -7)
@@ -599,11 +598,6 @@ func RegisterAIOverviewManagementRoutes(
 			dominantModel[scene] = best
 		}
 
-		var latestVersions map[string]*model.AIPricingVersion
-		if pricingVersionModel != nil {
-			latestVersions, _ = pricingVersionModel.LatestVersionMap()
-		}
-
 		list := make([]gin.H, 0, len(pricings))
 		for _, p := range pricings {
 			stat := statByScene[p.Scene]
@@ -615,14 +609,14 @@ func RegisterAIOverviewManagementRoutes(
 			cost := float64(stat.CostFen)/100 + aiEstimateSceneCostYuan(p.Scene, residualStones, p.Stones, dominantModel[p.Scene])
 			item := gin.H{
 				"scene": p.Scene, "label": aiSceneLabel(p.Scene),
-				"stones": p.Stones,
+				"stones": p.Stones, "revision": p.Revision,
 				"usage_7d": stat.Total, "success_7d": stat.Success, "failed_rate_7d": stat.FailedRate,
 				"stones_revenue_7d": stat.Stones,
-				"cost_yuan_est": cost,
-				"margin_rate": aiMarginRate(stat.Stones, cost),
-				"updated_at": p.UpdatedAt,
+				"cost_yuan_est":     cost,
+				"margin_rate":       aiMarginRate(stat.Stones, cost),
+				"updated_at":        p.UpdatedAt,
 			}
-			if v, ok := latestVersions[p.Scene]; ok {
+			if v := p.Latest; v != nil {
 				item["latest_version"] = gin.H{
 					"old_stones": v.OldStones, "new_stones": v.NewStones,
 					"operator": v.Operator, "note": v.Note, "created_at": v.CreatedAt,
@@ -635,8 +629,7 @@ func RegisterAIOverviewManagementRoutes(
 
 	// 调价历史
 	ai.GET("/pricing/versions", func(c *gin.Context) {
-		if pricingVersionModel == nil {
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": []gin.H{}})
+		if !pricingModelsReady(c, pricingModel, pricingVersionModel) {
 			return
 		}
 		scene := strings.TrimSpace(c.Query("scene"))
@@ -647,7 +640,7 @@ func RegisterAIOverviewManagementRoutes(
 		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
 		versions, err := pricingVersionModel.ListByScene(scene, limit)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取调价历史失败: " + err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取调价历史失败，请稍后刷新"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": versions})

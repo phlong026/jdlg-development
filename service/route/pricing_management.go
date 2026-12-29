@@ -1,8 +1,11 @@
 package route
 
 import (
+	"errors"
+	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -17,7 +20,25 @@ import (
 //   - 认证道具价格可配（道具模式纯本地定价）
 //   - 兑换比例只读展示：必须与微信 mp 后台「代币兑换比例」一致，改它需两边同步，
 //     后台不提供修改入口，避免标价与实付不符
-//   - 保存经管理端审计中间件留痕，pricing_configs.updated_by 记录修改人
+//   - 修订和操作人随定价在同一事务写入，保留原有管理端操作审计
+
+func pricingOperator(c *gin.Context) (string, bool) {
+	operator := strings.TrimSpace(GetUsername(c))
+	if GetUserID(c) <= 0 || operator == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "无法确认操作人，请重新登录"})
+		return "", false
+	}
+	return operator, true
+}
+
+func pricingSaveError(c *gin.Context, err error) {
+	if errors.Is(err, model.ErrPricingRevisionConflict) {
+		c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": model.ErrPricingRevisionConflict.Error()})
+		return
+	}
+	log.Printf("[定价] 保存或校验版本失败，需核对最新记录，错误类型 %T", err)
+	c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "定价保存未确认，请刷新并核对版本记录"})
+}
 
 // RegisterPricingManagementRoutes 注册定价配置管理路由。
 func RegisterPricingManagementRoutes(r *gin.RouterGroup, pricingModel *model.PricingConfigModel, cfg *config.Config) {
@@ -29,9 +50,9 @@ func RegisterPricingManagementRoutes(r *gin.RouterGroup, pricingModel *model.Pri
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "定价配置服务不可用"})
 			return
 		}
-		data, err := pricingModel.Get()
+		data, revision, err := pricingModel.ManagementSnapshot(c.Request.Context())
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取定价配置失败: " + err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取定价配置失败，请稍后刷新"})
 			return
 		}
 		source := "default"
@@ -46,6 +67,7 @@ func RegisterPricingManagementRoutes(r *gin.RouterGroup, pricingModel *model.Pri
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{
 			"source":          source,
+			"revision":        strconv.FormatInt(revision, 10),
 			"coin_ratio":      ratio,
 			"recharge_plans":  data.RechargePlans,
 			"cert_prices":     data.CertPrices,
@@ -54,35 +76,39 @@ func RegisterPricingManagementRoutes(r *gin.RouterGroup, pricingModel *model.Pri
 		}})
 	})
 
-	// 保存配置：服务端校验（白名单/整数元/数量上限），立即生效（30 秒缓存失效）
+	// 保存配置：继续校验白名单、整数元、数量上限，旧版本必须重新确认。
 	group.PUT("", func(c *gin.Context) {
 		if pricingModel == nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "定价配置服务不可用"})
 			return
 		}
-		var req model.PricingData
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
+		operator, ok := pricingOperator(c)
+		if !ok {
 			return
 		}
-		// 先显式校验给 400 语义；Save 内部会再校验一次兜底并发
-		if err := model.ValidatePricingData(&req); err != nil {
+		var req struct {
+			model.PricingData
+			ExpectedRevision *int64 `json:"expected_revision,string" binding:"required,gte=0"`
+		}
+		if err := bindPaymentJSON(c, &req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "定价参数或版本无效，请刷新后重新确认"})
+			return
+		}
+		if err := model.ValidatePricingData(&req.PricingData); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
 			return
 		}
-		if err := pricingModel.Save(&req, GetUsername(c)); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "保存定价配置失败: " + err.Error()})
-			return
-		}
-		saved, err := pricingModel.Get()
+		revision, err := pricingModel.SaveRevision(c.Request.Context(), &req.PricingData, *req.ExpectedRevision, operator)
 		if err != nil {
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "已保存（回读失败，请刷新查看）"})
+			pricingSaveError(c, err)
 			return
 		}
+		// 返回本次实际提交的内容。提交后再次查询可能读到另一位运营的新修订。
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{
 			"source":         "db",
-			"recharge_plans": saved.RechargePlans,
-			"cert_prices":    saved.CertPrices,
+			"revision":       strconv.FormatInt(revision, 10),
+			"recharge_plans": req.RechargePlans,
+			"cert_prices":    req.CertPrices,
 		}})
 	})
 }
