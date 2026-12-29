@@ -38,8 +38,12 @@ func (m *AgentPageBookModel) ClaimWorker(ctx context.Context, run AgentQueryRun)
 	// A pooled connection must never retain an orphaned or recursive lock.
 	discard := func() { _ = conn.Raw(func(any) error { return driver.ErrBadConn }); _ = conn.Close() }
 	const name = "SHA2(CONCAT(DATABASE(),'.agent_page_book.',?),256)"
+	// The prior client may have closed its socket while MySQL still owns
+	// its session lock. Queue once on the server for at most one second.
+	// Only a grant on this connection permits work. A live owner retains
+	// the lock, and caller cancellation can still terminate the wait.
 	var got int
-	if err = conn.QueryRowContext(ctx, "SELECT GET_LOCK("+name+",0)", run.ID).Scan(&got); err != nil {
+	if err = conn.QueryRowContext(ctx, "SELECT GET_LOCK("+name+",1)", run.ID).Scan(&got); err != nil {
 		discard()
 		return nil, nil, err
 	}
