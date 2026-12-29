@@ -265,6 +265,9 @@ func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps
 		return nil, err
 	}
 	a, err := m.ReserveVirtualPayRefund(ctx, orderID, id, raw, model.VirtualPayRefundReserveOptions{PreviousRefundID: input.PreviousRefundID, ProviderOrderID: quote.wxOrderID, ExpectedOrder: order})
+	if errors.Is(err, model.ErrVirtualPayRefundConflict) {
+		return nil, errVirtualPayRefundBadRequest("退款凭据已变化，请核对订单和回执后再操作")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -388,12 +391,21 @@ func settleAdminRefundReceipt(ctx context.Context, m *model.UserOrderModel, a *m
 	if err != nil {
 		return err
 	}
+	if r.OpenID != req.OpenID || a.ProviderOrderID == "" || r.WxOrderID != a.ProviderOrderID ||
+		(r.Env != nil && *r.Env != req.Env) || r.RefundFee == nil || *r.RefundFee != req.RefundFee {
+		log.Printf("[VirtualPay] 退款回执与原支付或实付金额不符，留存待核对 orderID=%d", a.OrderID)
+		return nil
+	}
 	merchantMatch := r.MchRefundID != "" && r.MchRefundID == a.RefundID
 	providerMatch := r.WxRefundID != "" && a.ProviderRefundID != "" && r.WxRefundID == a.ProviderRefundID
 	if (!merchantMatch && !providerMatch) || (r.MchRefundID != "" && !merchantMatch) ||
-		(r.WxRefundID != "" && a.ProviderRefundID != "" && !providerMatch) || r.OpenID != req.OpenID || (a.ProviderOrderID == "" || r.WxOrderID != a.ProviderOrderID) ||
-		(r.Env != nil && *r.Env != req.Env) || r.RefundFee == nil || *r.RefundFee != req.RefundFee {
-		log.Printf("[VirtualPay] 退款回执与原申请不符，留存待核对 orderID=%d", a.OrderID)
+		(r.WxRefundID != "" && a.ProviderRefundID != "" && !providerMatch) {
+		log.Printf("[VirtualPay] 退款号与当前申请不符，留存待核对 orderID=%d", a.OrderID)
+		// A freshly acquired hold can own the order by the time the earlier
+		// success is dispatched. It cannot consume that success or ACK it.
+		if *r.RetCode == 0 && (r.MchRefundID != "" || r.WxRefundID != "") {
+			return model.ErrVirtualPayRefundConflict
+		}
 		return nil
 	}
 	providerID := r.WxRefundID
@@ -420,6 +432,11 @@ func settleAdminRefundReceipt(ctx context.Context, m *model.UserOrderModel, a *m
 	}
 	if errors.Is(err, model.ErrVirtualPayRefundConflict) || errors.Is(err, model.ErrVirtualPayRefundStaleAttempt) {
 		log.Printf("[VirtualPay] 退款回执已过期或与已处理记录冲突 orderID=%d", a.OrderID)
+		// A release won the order lock after the initial read. Retry the
+		// signed success against the new state instead of losing its proof.
+		if *r.RetCode == 0 {
+			return err
+		}
 		return nil
 	}
 	return err

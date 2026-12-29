@@ -610,3 +610,71 @@ func TestAdminRefundRechecksEntitlementAfterPreviewAndPersistsOneReview(t *testi
 	}
 	requireRefundWallet(t, deps, order.UserID, 100)
 }
+
+func TestAdminRefundSuccessCannotDisappearAcrossReleaseHandoff(t *testing.T) {
+	for _, newOwner := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newOwner=%t", newOwner), func(t *testing.T) {
+			deps, o, _ := adminRefundFixture(t)
+			submits := 0
+			deps.SubmitVirtualPayRefund = func(_ context.Context, _ string, r virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+				submits++
+				return &virtualpay.RefundOrderResponse{RefundOrderID: r.RefundOrderID, RefundWxOrderID: fmt.Sprintf("vendor-%d", submits), PayOrderID: r.OrderID, PayWxOrderID: "wx-payment"}, nil
+			}
+			first := callRefundData(t, deps, o.ID, http.MethodPost, "refund", `{"expected_refund_fee_fen":1350}`)
+			id := first["out_refund_no"].(string)
+			m := deps.UserOrderModel
+			prior, err := m.GetVirtualPayRefundAttempt(t.Context(), o.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			success := fmt.Sprintf(`{"Event":"xpay_refund_notify","MchOrderId":%q,"OpenId":%q,"MchRefundId":%q,"WxRefundId":"vendor-1","WxOrderId":"wx-payment","RefundFee":1350,"RetCode":0,"Env":1}`, o.OrderNo, o.OpenID, id)
+			failure := strings.Replace(success, `"RetCode":0`, `"RetCode":5`, 1)
+			r, err := extractInnerFields([]byte(success))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Interleave the two callbacks after success was received but before
+			// it takes the order lock. The failed callback commits a release first.
+			if err := deps.XPayMessageLogModel.SaveVerifiedRefundReceipt(o.OrderNo, o.OpenID, success); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.FailVirtualPayRefund(t.Context(), o.ID, id, "vendor-1", "verified failure", failure); err != nil {
+				t.Fatal(err)
+			}
+			if newOwner {
+				next := callRefundData(t, deps, o.ID, http.MethodPost, "refund", fmt.Sprintf(`{"previous_refund_id":%q,"expected_refund_fee_fen":1350}`, id))
+				if next["out_refund_no"] == id {
+					t.Fatal("failed to install next owner")
+				}
+				// This callback fetched the order after the new attempt won the lock.
+				err = dispatchXPayEvent(t.Context(), r, &config.Config{}, deps)
+			} else {
+				// This callback fetched the original, active attempt before release.
+				err = settleAdminRefundReceipt(t.Context(), m, prior, r)
+			}
+			if err == nil || r.RefundProcessed {
+				t.Errorf("acknowledged conflicting success with no durable record: %v", err)
+			}
+			var raw string
+			if err = m.DB.QueryRow("SELECT failure_receipt FROM virtualpay_refund_attempts WHERE refund_id=?", id).Scan(&raw); err != nil || raw != failure {
+				t.Fatalf("lost prior evidence %v", err)
+			}
+			if newOwner {
+				requireRefundWallet(t, deps, o.UserID, 100)
+				latest, err := m.GetVirtualPayRefundAttempt(t.Context(), o.ID)
+				if err != nil || latest.RefundID == id || latest.Status != model.VirtualPayRefundStatusAccepted {
+					t.Fatalf("new owner changed %+v %v", latest, err)
+				}
+				return
+			}
+			if err := dispatchXPayEvent(t.Context(), r, &config.Config{}, deps); err != nil {
+				t.Fatal(err)
+			}
+			var pending int
+			if err := m.DB.QueryRow("SELECT COUNT(*) FROM xpay_message_logs WHERE raw_payload=? AND processed=0 AND pinned_success=1", success).Scan(&pending); err != nil || pending != 1 {
+				t.Fatalf("retry failed to retain archived success %d %v", pending, err)
+			}
+			requireRefundWallet(t, deps, o.UserID, 220)
+		})
+	}
+}

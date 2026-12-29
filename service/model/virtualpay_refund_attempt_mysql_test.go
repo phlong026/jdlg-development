@@ -746,3 +746,23 @@ func TestRefundCannotCompleteOrReleaseMismatchedDebitProof(t *testing.T) {
 		})
 	}
 }
+
+func TestVirtualPayRefundStaleInitialPreviewCannotDebitAfterExternalSuccess(t *testing.T) {
+	m := resetVirtualPayRefundAttemptTables(t)
+	id := insertRefundableVirtualPayOrder(t, m, "external-before-debit", 72, 250, 100)
+	// The operator already has a valid preview. While its form is open an
+	// authenticated external refund is pinned and is awaiting settlement.
+	logs := NewXPayMessageLogModel(m.DB)
+	const raw = `{"Event":"xpay_refund_notify","RetCode":0,"MchOrderId":"external-before-debit","MchRefundId":"direct","RefundFee":1000}`
+	if err := logs.PinVerifiedRefundReceipt("external-before-debit", "payer", raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ReserveVirtualPayRefund(t.Context(), id, "RF-new", virtualPayRefundRequest("external-before-debit", "RF-new", 1000), virtualPayRefundReserveOptions("wx-pay")); !errors.Is(err, ErrVirtualPayRefundConflict) {
+		t.Errorf("accepted stale reservation %v", err)
+	}
+	var stones, attempts, ledger, pending int
+	if err := m.DB.QueryRow(`SELECT (SELECT stones FROM users WHERE id=72),(SELECT COUNT(*) FROM virtualpay_refund_attempts),
+  (SELECT COUNT(*) FROM stone_records),(SELECT COUNT(*) FROM xpay_message_logs WHERE pinned_success=1 AND processed=0 AND raw_payload=?)`, raw).Scan(&stones, &attempts, &ledger, &pending); err != nil || stones != 250 || attempts != 0 || ledger != 0 || pending != 1 {
+		t.Fatalf("wallet=%d attempts=%d ledger=%d pending=%d err=%v", stones, attempts, ledger, pending, err)
+	}
+}

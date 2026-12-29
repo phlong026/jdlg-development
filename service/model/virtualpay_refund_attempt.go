@@ -242,6 +242,18 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 		if err = resetVerifiedRefundLogForNextAttempt(ctx, tx, order.OrderNo, latest.FailureReceipt); err != nil {
 			return nil, err
 		}
+	} else if errors.Is(latestErr, sql.ErrNoRows) {
+		// A first preview can become stale too. An externally initiated
+		// refund may already be pinned while its business settlement retries.
+		var pinned bool
+		readErr := tx.QueryRowContext(ctx, `SELECT pinned_success FROM xpay_message_logs
+            WHERE event='xpay_refund_notify' AND out_trade_no=? FOR UPDATE`, order.OrderNo).Scan(&pinned)
+		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+			return nil, readErr
+		}
+		if pinned {
+			return nil, ErrVirtualPayRefundConflict
+		}
 	}
 
 	var previous int64
