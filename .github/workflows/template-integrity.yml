@@ -59,6 +59,7 @@ jobs:
             SevenLikeCounterAndRankMySQL SevenLikeFailureMustRollbackMySQL SevenLikeRankRoundTripMySQL
             SevenConcurrentFavoriteReusesReceiptMySQL SevenLikeExplicitAndLegacyRemainIndependentMySQL
             NineReactionCommitBoundary NineReactionDeadlockMySQL NineEightWritersAndRankMySQL PublicRankingTiesAcrossPagesMySQL PublicSearchForwardMySQL
+            TemplateToggleDifferentRowsMySQL TemplateToggleAfterLockWaitMySQL TemplateStandaloneCounterWaveMySQL
             FavoritePageMySQLBenchmark FavoritePageMySQLQueryBound FavoriteExtremePagesAndReadErrorsMySQL
             FavoriteLegacyCreatorSchemaMySQL DesignerCenterReadFailuresKeepSessionMySQL
             FavoriteAndSearchPlanReuseMySQL NineFavoriteAuthorAndLegacySlotsMySQL
