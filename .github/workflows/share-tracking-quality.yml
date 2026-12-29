@@ -107,6 +107,7 @@ jobs:
       - name: Require wallet, template, certification and payment recovery checks
         env:
           JDLG_TEST_MYSQL_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_transactions_test?parseTime=true'
+          AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
         run: bash scripts/check-p0-transactions.sh
 
       - name: Check deep-page reads on one million synthetic events
