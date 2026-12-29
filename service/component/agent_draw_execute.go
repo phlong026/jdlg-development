@@ -413,10 +413,10 @@ func (p *RequestPool) buildAgentDrawRequest(task *AITaskContext) (*agentDrawRequ
 			return nil, err
 		}
 	}
-	native := isRunningHubAsyncConfig(task.APIConfig) || isSeedreamAPIConfig(task.APIConfig) && task.agentTask.RequestedCount > 1
-	if isSeedreamAPIConfig(task.APIConfig) && native {
-		body["sequential_image_generation"] = "auto"
-		body["sequential_image_generation_options"] = map[string]interface{}{"max_images": task.agentTask.RequestedCount}
+	seedreamBatch := canUseNativeBatchImageRequest(task, int(task.agentTask.RequestedCount))
+	native := isRunningHubAsyncConfig(task.APIConfig) || seedreamBatch
+	if seedreamBatch {
+		enableNativeImageBatch(body, int(task.agentTask.RequestedCount))
 	} else if !isRunningHubAsyncConfig(task.APIConfig) && !isGeminiGenerateContentConfig(task.APIConfig) && body["messages"] == nil {
 		body["n"] = 1
 	}

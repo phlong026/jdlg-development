@@ -22,6 +22,7 @@ type imageReceipt struct {
 	retryable, rejected           bool
 	reserveUnknown, finishUnknown bool
 	externalID                    string
+	extraImages                   int // unquoted provider outputs on this POST, never delivered
 }
 
 func currentImageReceipt(ctx context.Context) *imageReceipt {
@@ -172,6 +173,11 @@ func (r *imageReceipt) setOutcome(delivered bool, err error) {
 	a := &r.row
 	a.Delivered = delivered
 	a.State = "pending"
+	if r.extraImages > 0 {
+		// Keep the delivered bit for valid outputs, but do not resolve the
+		// provider charge until the surplus has been investigated.
+		return
+	}
 	switch {
 	case delivered:
 		a.State = "delivered"

@@ -462,7 +462,7 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 		p.handleTaskResult(task, &AITaskResult{TaskNo: task.TaskNo, AgentOutcome: "failed", AgentErrorCode: "provider_config_invalid", Error: "绘图配置暂不可用", PreDispatchFailure: true})
 		return nil
 	}
-	requestedGenerateCount := getRequestedGenerateCountFromTask(task)
+	requestedGenerateCount := bound.RequestedCount
 	primaryModel := resolveConfiguredModel(apiConfigData)
 	log.Printf("[AITaskProcessor] 任务执行计划: requested_generate_count=%d, has_reference_images=%t, primary_model=%s, fallback_count=%d", requestedGenerateCount, hasImage, primaryModel, len(fallbackConfigs))
 
@@ -478,6 +478,7 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 		imageURLs,
 	)
 	taskCtx.imageStore = p.taskModel
+	taskCtx.frozenImageCount = int(requestedGenerateCount)
 	taskCtx.providerCurrent = providerCurrent
 	taskCtx.agentDispatch = func(ctx context.Context) error {
 		_, err := p.drawService.store.BeginDispatch(ctx, task.TaskNo)
@@ -1124,26 +1125,6 @@ func (p *AITaskProcessor) getToAPIsAPIKey() string {
 	return apiKey
 }
 
-func getRequestedGenerateCountFromTask(task *model.AITask) int64 {
-	if task == nil || strings.TrimSpace(task.RequestPayload) == "" {
-		return 1
-	}
-	var requestBody map[string]interface{}
-	if err := json.Unmarshal([]byte(task.RequestPayload), &requestBody); err != nil {
-		return 1
-	}
-	if payload, ok := requestBody["payload"].(map[string]interface{}); ok {
-		if value, exists := payload["generate_count"]; exists {
-			return normalizeRequestedGenerateCount(value)
-		}
-	}
-	value, ok := requestBody["generate_count"]
-	if !ok {
-		return 1
-	}
-	return normalizeRequestedGenerateCount(value)
-}
-
 func getGeneratedImageCountFromResult(result *AITaskResult) int64 {
 	if result == nil {
 		return 0
@@ -1221,6 +1202,9 @@ func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskRes
 			safeMessage = "部分生图结果待核对，请勿重复提交"
 			payload["pending_image_slots"] = result.pendingImageSlots
 			payload["image_review_pending"] = true
+			if result.extraImageCount > 0 {
+				payload["extra_image_count"] = result.extraImageCount
+			}
 		}
 		if len(result.ImageModels) > 0 {
 			payload["image_models"] = result.ImageModels

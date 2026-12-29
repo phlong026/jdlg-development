@@ -146,6 +146,53 @@ func imageReceiptsAt(req *HTTPRequest, index int) []*imageReceipt {
 	return req.imageReceipts[index : index+1]
 }
 
+// An extra output is not a new slot. Hold the real POST's receipt (the
+// first member of a native batch) and keep its valid, quoted deliveries.
+func (task *AITaskContext) recordExtraImages(n int) {
+	if n > 0 && len(task.imageReceipts) > 0 {
+		task.imageReceipts[0].extraImages += n
+	}
+}
+
+// The caller has already validated the full envelope. Never let an extra
+// image or an unfiltered nested response reach storage or result metadata.
+func (task *AITaskContext) constrainSingleImageReply(reply map[string]any) {
+	count := 0
+	candidates, _ := reply["candidates"].([]any)
+	for _, raw := range candidates {
+		candidate, _ := raw.(map[string]any)
+		content, _ := candidate["content"].(map[string]any)
+		parts, _ := content["parts"].([]any)
+		for _, element := range parts {
+			part, _ := element.(map[string]any)
+			if part["thought"] == true {
+				continue
+			}
+			for _, key := range []string{"inlineData", "inline_data"} {
+				inline, _ := part[key].(map[string]any)
+				if data, _ := inline["data"].(string); data != "" {
+					count++
+					if count > 1 {
+						delete(part, key)
+					}
+				}
+			}
+		}
+	}
+	if items, ok := reply["data"].([]any); ok && len(items) > 0 {
+		if count > 0 {
+			delete(reply, "data")
+		} else if len(items) > 1 {
+			reply["data"] = items[:1]
+		}
+		count += len(items)
+	}
+	if count > 1 {
+		delete(reply, "raw_response")
+		task.recordExtraImages(count - 1)
+	}
+}
+
 func markImageSaved(task *AITaskContext, index int, preview string) {
 	if index < len(task.imageReceipts) && preview != "" {
 		task.imageReceipts[index].row.Delivered = true
@@ -186,6 +233,7 @@ func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result 
 		current := *task
 		current.APIConfig = cloneAIAPIConfigData(cfg)
 		current.AttemptIndex = index
+		current.frozenImageCount = len(slots)
 		if len(slots) != count && task.Payload != nil {
 			// Some templates merge the task payload into the provider body.
 			// Never let the original batch size escape into a smaller retry.
@@ -225,8 +273,9 @@ func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result 
 				result.imageTaskIDs = appendUniqueNonEmpty(result.imageTaskIDs, r.externalID)
 				result.ExternalTaskID = result.imageTaskIDs[0]
 			}
+			result.extraImageCount += r.extraImages
 			switch {
-			case r.reserveUnknown || r.finishUnknown || r.sent && !r.row.Delivered && !r.rejected:
+			case r.extraImages > 0 || r.reserveUnknown || r.finishUnknown || r.sent && !r.row.Delivered && !r.rejected:
 				result.ImagePending = true
 				result.pendingImageSlots = append(result.pendingImageSlots, r.row.Slot)
 			case r.sent && r.retryable && !r.row.Delivered:

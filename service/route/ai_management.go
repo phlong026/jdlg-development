@@ -59,10 +59,25 @@ func validateAIEndpointSecurity(rawEndpoint string) string {
 }
 
 func validateAIAPIConfigRequest(taskType, apiEndpoint, protocolType string, bodyTemplate map[string]interface{}) string {
+	protocolType = strings.TrimSpace(protocolType)
+	if protocolType == "openai_image_sync" {
+		if taskType != "ai_draw" {
+			return "OpenAI Image 同步协议仅适用于 AI 绘画"
+		}
+		u, err := url.Parse(strings.TrimSpace(apiEndpoint))
+		if err != nil || u.User != nil || u.Fragment != "" ||
+			(!strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/images/generations") &&
+				!strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/images/edits")) {
+			return "OpenAI Image 同步协议需要图片生成或编辑接口"
+		}
+		name, _ := bodyTemplate["model"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name || len(name) > 128 || strings.Contains(name, "{{") {
+			return "生图模板必须指定有效的模型"
+		}
+	}
 	if strings.TrimSpace(taskType) != "ai_draw" {
 		return ""
 	}
-	protocolType = strings.TrimSpace(protocolType)
 	lowerEndpoint := strings.ToLower(strings.TrimSpace(apiEndpoint))
 	if protocolType == "toapis_async" {
 		if !strings.Contains(lowerEndpoint, "/v1/images/generations") {
@@ -349,6 +364,11 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 			}
 		}
 		switch req.ProtocolType {
+		case "openai_image_sync":
+			if !strings.EqualFold(req.Method, http.MethodPost) {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": FormatValidationError("OpenAI Image 同步协议必须使用 POST", "Method")})
+				return
+			}
 		case "gemini_sync", "toapis_async", "chat_sync", "sync":
 		default:
 			c.JSON(http.StatusBadRequest, gin.H{
