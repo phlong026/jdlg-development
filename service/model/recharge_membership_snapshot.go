@@ -68,13 +68,16 @@ func saveRechargeMembershipSnapshot(ctx context.Context, tx *sql.Tx, order recha
 	}
 	var source string
 	if before == nil {
-		// A managed row masks legacy access. Remember whether the user had a
-		// credential before this first grant, never create one from the new order.
-		eligible, _, err := legacyDownloadEntitlement(ctx, tx, order.UserID)
+		// Save the existence of a previous source, never an authorization.
+		// A refund in progress can still fail after this grant is rolled back.
+		frozen, err := legacyDownloadSnapshotReady(ctx, tx)
 		if err != nil {
 			return err
 		}
-		s.PreviousLegacy = eligible
+		s.PreviousLegacy, err = legacyRechargeSourceExists(ctx, tx, order.UserID, frozen, order.ID)
+		if err != nil {
+			return err
+		}
 	} else {
 		source = before.SourceOrderNo
 		if source != "" {

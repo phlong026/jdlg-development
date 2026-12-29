@@ -519,3 +519,131 @@ func TestRechargeMembershipSnapshotRollbackOnlyDropsEmptyTable(t *testing.T) {
 	}
 	snapshotRefund(t, m, "A")
 }
+
+func seedLegacyMembershipSource(t *testing.T, m *UserOrderModel, mode string) {
+	t.Helper()
+	if _, err := m.DB.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,amount_fen,status,pay_channel,pay_mode,settlement_version)
+     VALUES(41,'in-flight-A','recharge','recharge',100,1000,'refunding','virtualpay','short_series_coin',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if mode == "absent" {
+		return
+	}
+	for _, stmt := range []string{
+		"CREATE TABLE legacy_download_entitlement_snapshots(snapshot_key VARCHAR(64) PRIMARY KEY,completed_at DATETIME NULL)",
+		"CREATE TABLE legacy_download_entitlements(order_id BIGINT UNSIGNED PRIMARY KEY,order_no VARCHAR(64),user_id BIGINT,snapshot_key VARCHAR(64))",
+		"INSERT INTO legacy_download_entitlement_snapshots VALUES('pre_managed_membership_v1',NULL)",
+	} {
+		if _, err := m.DB.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mode == "incomplete" {
+		return
+	}
+	for _, stmt := range []string{
+		"INSERT INTO legacy_download_entitlements SELECT id,order_no,user_id,'pre_managed_membership_v1' FROM user_orders WHERE order_no='in-flight-A'",
+		"UPDATE legacy_download_entitlement_snapshots SET completed_at=NOW()",
+	} {
+		if _, err := m.DB.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRechargeMembershipSnapshotPendingLegacySourceFollowsFinalOrder(t *testing.T) {
+	for _, mode := range []string{"absent", "incomplete", "frozen"} {
+		for _, outcome := range []string{"released-first", "released-last", "refunded-first", "refunded-last"} {
+			t.Run(mode+"/"+outcome, func(t *testing.T) {
+				m, now := snapshotFixture(t)
+				seedLegacyMembershipSource(t, m, mode)
+				released := strings.HasPrefix(outcome, "released")
+				check := func(want bool) {
+					t.Helper()
+					active, ready, err := m.LegacyDownloadEntitlement(41)
+					if err != nil || active != want || ready != (mode == "frozen") {
+						t.Fatalf("legacy eligible=%v ready=%v want=%v err=%v", active, ready, want, err)
+					}
+				}
+				check(false)
+				snapshotGrant(t, m, "B", 1100, now)
+				finish := func() {
+					state := "refunded"
+					if released {
+						state = "success"
+					}
+					if _, err := m.DB.Exec("UPDATE user_orders SET status=? WHERE order_no='in-flight-A' AND status='refunding'", state); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if strings.HasSuffix(outcome, "-first") {
+					finish()
+				}
+				snapshotRefund(t, m, "B")
+				if _, err := NewUserMembershipModel(m.DB).GetByUserID(41); !errors.Is(err, sql.ErrNoRows) {
+					t.Errorf("new row masks historical grant: %v", err)
+				}
+				if strings.HasSuffix(outcome, "-last") {
+					check(false)
+					finish()
+				}
+				check(released)
+			})
+		}
+	}
+}
+
+func TestRechargeMembershipSnapshotPendingSourceCannotPromoteUnrelatedGrant(t *testing.T) {
+	for _, tc := range []struct{ mode, sql string }{
+		{"absent", "UPDATE user_orders SET user_id=99"},
+		{"incomplete", "UPDATE user_orders SET type='certification'"},
+		{"absent", "UPDATE user_orders SET amount=0"},
+		{"incomplete", "UPDATE user_orders SET order_category='enterprise_recharge'"},
+		{"absent", "UPDATE user_orders SET settlement_version=4"},
+		{"frozen", "UPDATE user_orders SET settlement_version=4"},
+		{"frozen", "UPDATE user_orders SET user_id=91"},
+		{"frozen", "UPDATE user_orders SET amount=0"},
+		{"frozen", "UPDATE user_orders SET order_category='enterprise_recharge'"},
+		{"frozen", "UPDATE legacy_download_entitlements SET order_no='not-a-match'"},
+		{"frozen", "UPDATE legacy_download_entitlements SET order_no='in-flight-a'"},
+		{"frozen", "UPDATE legacy_download_entitlements SET snapshot_key='unknown'"},
+		{"frozen", "DELETE FROM legacy_download_entitlements"},
+	} {
+		t.Run(tc.mode+"/"+tc.sql, func(t *testing.T) {
+			m, now := snapshotFixture(t)
+			seedLegacyMembershipSource(t, m, tc.mode)
+			if _, err := m.DB.Exec(tc.sql); err != nil {
+				t.Fatal(err)
+			}
+			b := snapshotGrant(t, m, "B", 1100, now)
+			if _, err := m.DB.Exec("UPDATE user_orders SET status='success' WHERE order_no='in-flight-A'"); err != nil {
+				t.Fatal(err)
+			}
+			snapshotRefund(t, m, "B")
+			b.Status = "revoked"
+			assertCurrentMembership(t, m, b)
+		})
+	}
+}
+
+func TestRechargeMembershipSnapshotManagedDenialOverridesPendingLegacySource(t *testing.T) {
+	m, now := snapshotFixture(t)
+	seedLegacyMembershipSource(t, m, "frozen")
+	if _, err := m.DB.Exec(`INSERT INTO user_memberships(user_id,plan_code,status,template_download_enabled,started_at,granted_at,expired_at)
+     VALUES(41,'staff-denial','active',0,?,?,?)`, now.Add(-time.Hour), now.Add(-time.Hour), now.AddDate(0, 0, 7)); err != nil {
+		t.Fatal(err)
+	}
+	before, err := NewUserMembershipModel(m.DB).GetByUserID(41)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshotGrant(t, m, "B", 1000, now)
+	if _, err := m.DB.Exec("UPDATE user_orders SET status='success' WHERE order_no='in-flight-A'"); err != nil {
+		t.Fatal(err)
+	}
+	snapshotRefund(t, m, "B")
+	if active, ready, err := m.LegacyDownloadEntitlement(41); err != nil || !active || !ready {
+		t.Fatalf("bad historical proof %v %v %v", active, ready, err)
+	}
+	assertCurrentMembership(t, m, before)
+}

@@ -892,20 +892,7 @@ func (m *UserOrderModel) SummaryByDesignerUserID(designerUserID int64) (totalOrd
 }
 
 func (m *UserOrderModel) HasSuccessfulRecharge(userID int64) (bool, error) {
-	return hasSuccessfulRecharge(context.Background(), m.DB, userID)
-}
-
-func hasSuccessfulRecharge(ctx context.Context, db SQLRowQueryer, userID int64) (bool, error) {
-	var count int64
-	err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM user_orders
-		WHERE user_id = ? AND type = 'recharge' AND status = 'success' AND settlement_version <> 4 AND amount > 0 AND COALESCE(order_category, '') IN ('', 'recharge')
-	`, userID).Scan(&count)
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
+	return legacyRechargeSourceExists(context.Background(), m.DB, userID, false, 0)
 }
 
 const LegacyDownloadEntitlementSnapshotKey = "pre_managed_membership_v1"
@@ -919,56 +906,50 @@ func (m *UserOrderModel) LegacyDownloadEntitlement(userID int64) (eligible bool,
 	if m == nil || m.DB == nil || userID <= 0 {
 		return false, false, nil
 	}
-	return legacyDownloadEntitlement(context.Background(), m.DB, userID)
-}
-
-func legacyDownloadEntitlement(ctx context.Context, db SQLRowQueryer, userID int64) (eligible bool, snapshotReady bool, err error) {
-	var ready int
-	err = db.QueryRowContext(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM legacy_download_entitlement_snapshots
-			WHERE snapshot_key = ? AND completed_at IS NOT NULL
-		)
-	`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
+	snapshotReady, err = m.LegacyDownloadEntitlementSnapshotReady()
 	if err != nil {
-		var mysqlErr *mysql.MySQLError
-		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {
-			eligible, err = hasSuccessfulRecharge(ctx, db, userID)
-			return eligible, false, err
-		}
 		return false, false, err
 	}
-	if ready == 0 {
-		eligible, err = hasSuccessfulRecharge(ctx, db, userID)
-		return eligible, false, err
-	}
+	eligible, err = legacyRechargeSourceExists(context.Background(), m.DB, userID, snapshotReady, 0)
+	return eligible, snapshotReady, err
+}
 
-	var count int64
-	err = db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM legacy_download_entitlements entitlement
-		JOIN user_orders source_order ON source_order.id = entitlement.order_id
-		WHERE entitlement.user_id = ?
-		  AND entitlement.snapshot_key = ?
-		  AND source_order.user_id = entitlement.user_id
-		  AND source_order.order_no = entitlement.order_no
-		  AND source_order.type = 'recharge'
-		  AND source_order.status = 'success' AND source_order.settlement_version <> 4
-		  AND source_order.amount > 0
-		  AND COALESCE(source_order.order_category, '') IN ('', 'recharge')
-	`, userID, LegacyDownloadEntitlementSnapshotKey).Scan(&count)
-	if err != nil {
-		return false, true, err
+// Only the first managed grant supplies grantingOrderID. It must remember a
+// historical source that may be restored on refund failure. Access checks
+// always supply zero and require a successful source, even during a refund.
+func legacyRechargeSourceExists(ctx context.Context, db SQLRowQueryer, userID int64, frozen bool, grantingOrderID int64) (bool, error) {
+	from := "user_orders o"
+	args := []any{}
+	if frozen {
+		from += ` JOIN legacy_download_entitlements e
+		   ON e.order_id=o.id AND e.user_id=o.user_id
+		  AND CAST(e.order_no AS BINARY)=CAST(o.order_no AS BINARY) AND e.snapshot_key=?`
+		args = append(args, LegacyDownloadEntitlementSnapshotKey)
 	}
-	return count > 0, true, nil
+	args = append(args, userID)
+	status := "o.status='success'"
+	if grantingOrderID > 0 {
+		status = "o.status IN ('success','refunding') AND o.id<>?"
+		args = append(args, grantingOrderID)
+	}
+	var exists bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+from+`
+		WHERE o.user_id=? AND o.type='recharge' AND o.settlement_version<>4
+		  AND o.amount>0 AND COALESCE(o.order_category,'') IN ('','recharge')
+		  AND `+status+")", args...).Scan(&exists)
+	return exists, err
 }
 
 func (m *UserOrderModel) LegacyDownloadEntitlementSnapshotReady() (bool, error) {
 	if m == nil || m.DB == nil {
 		return false, nil
 	}
+	return legacyDownloadSnapshotReady(context.Background(), m.DB)
+}
+
+func legacyDownloadSnapshotReady(ctx context.Context, db SQLRowQueryer) (bool, error) {
 	var ready int
-	err := m.DB.QueryRow(`SELECT EXISTS(
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM legacy_download_entitlement_snapshots
 		WHERE snapshot_key = ? AND completed_at IS NOT NULL
 	)`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
