@@ -394,6 +394,8 @@ AI_VIDEO_MODEL=veo-3.1-landscape-fast-fl
 
 ### 生图模型与派发保护
 
+启用新版本前请先核对旧库是否已有批次列，见[单次请求覆盖多张图的记账、迁移与回退](docs/IMAGE_BATCH_RECEIPTS.md)。历史缺少批次证据的记录保持待核。
+
 在生产服务的 `service/bin/.env` 维护一份 `LAOZHANG_API_KEY`，启动时通过 `export AGENT_PROVIDER_KEY_LAOZHANG="$LAOZHANG_API_KEY"` 供智能体使用。智能体保存 `env:AGENT_PROVIDER_KEY_LAOZHANG` 引用，生图和聊天配置的 `api_key` 留空。修改后重新加载环境并重启 API。仅向老张官方 HTTPS 网关派发。
 
 默认 `LAOZHANG_IMAGE_ROUTE_POLICY=fixed`。未配置、值不支持或带额外空格时均保持固定策略。普通生图和甲第 AI 助手使用下表。

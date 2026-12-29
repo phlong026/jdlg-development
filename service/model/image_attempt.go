@@ -12,71 +12,80 @@ import (
 
 // Only provider metadata belongs here. References, prompts and image bytes never enter the ledger.
 type ImageAttempt struct {
-	TaskNo        string    `json:"task_no"`
-	Slot          int       `json:"slot"`
-	Attempt       int       `json:"attempt"`
-	Model         string    `json:"model"`
-	Quality       string    `json:"quality"`
-	Agent         bool      `json:"agent"`
-	RequestedSize string    `json:"requested_size"`
-	RequestID     string    `json:"request_id,omitempty"`
-	HTTPStatus    int       `json:"http_status,omitempty"`
-	State         string    `json:"state"`
-	Delivered     bool      `json:"delivered"`
-	EstimatedUSD  float64   `json:"estimated_usd"`
-	ActualUSD     *float64  `json:"actual_usd"`
+	TaskNo        string   `json:"task_no"`
+	Slot          int      `json:"slot"`
+	Attempt       int      `json:"attempt"`
+	Model         string   `json:"model"`
+	Quality       string   `json:"quality"`
+	Agent         bool     `json:"agent"`
+	RequestedSize string   `json:"requested_size"`
+	RequestID     string   `json:"request_id,omitempty"`
+	HTTPStatus    int      `json:"http_status,omitempty"`
+	State         string   `json:"state"`
+	Delivered     bool     `json:"delivered"`
+	EstimatedUSD  float64  `json:"estimated_usd"`
+	ActualUSD     *float64 `json:"actual_usd"`
+	BatchSlots    *uint8   `json:"batch_slots,omitempty"` // Actual POST membership. NULL has no cross-slot evidence.
+	Reconciled    bool     `json:"reconciled"`
+	finished      bool
+	actualMicros  sql.NullInt64
 	DispatchedAt  time.Time `json:"dispatched_at"`
 }
 
 // Reserve before network I/O. A duplicate assignment, missing record or unavailable
 // database blocks dispatch. The second attempt also requires durable proof of rejection.
 func (m *AITaskModel) ReserveImageAttempt(ctx context.Context, a ImageAttempt) error {
-	if a.Slot < 1 || a.Slot > 3 || a.Attempt < 1 || a.Attempt > 2 || (a.Agent && a.Attempt != 1) {
+	if a.BatchSlots != nil || a.Slot < 1 || a.Slot > 3 || a.Attempt < 1 || a.Attempt > 2 || (a.Agent && a.Attempt != 1) {
 		return ErrAIDrawInvalid
 	}
-	return m.reserveImageAttempt(ctx, a)
+	return m.reserveImageGroup(ctx, []ImageAttempt{a}, nil)
 }
 
 // The configured ordinary image chain has up to four routes. Beyond the
 // primary and first backup, require a running task and proof for every prior
 // slot assignment. The single-attempt Agent contract does not change.
 func (m *AITaskModel) ReserveLaterImageFallback(ctx context.Context, a ImageAttempt) error {
-	if a.Agent || a.Slot < 1 || a.Slot > 3 || a.Attempt < 3 || a.Attempt > 4 || a.Model == "" {
+	if a.BatchSlots != nil || a.Agent || a.Slot < 1 || a.Slot > 3 || a.Attempt < 3 || a.Attempt > 4 || a.Model == "" {
 		return ErrAIDrawInvalid
 	}
-	return m.reserveImageAttempt(ctx, a)
+	return m.reserveImageGroup(ctx, []ImageAttempt{a}, nil)
 }
 
-func (m *AITaskModel) reserveImageAttempt(ctx context.Context, a ImageAttempt) error {
-	q := `INSERT INTO ai_image_attempts (task_no,slot,attempt,model,quality,agent,estimated_usd,requested_size) SELECT ?,?,?,?,?,?,?,?`
-	args := []any{a.TaskNo, a.Slot, a.Attempt, a.Model, a.Quality, a.Agent, a.EstimatedUSD, a.RequestedSize}
-	if a.Attempt > 1 {
-		previous := a.Attempt - 1
-		// The composite primary key plus count/min/max proves no assignment
-		// was skipped. A later bill on ANY predecessor vetoes another POST.
-		q += ` FROM ai_image_attempts
-            WHERE task_no=? AND slot=? AND EXISTS (SELECT 1 FROM ai_tasks WHERE task_no=? AND status='running')
-            GROUP BY task_no,slot
-            HAVING COUNT(*)=? AND MIN(attempt)=1 AND MAX(attempt)=?
-            AND SUM(IF(state='unbilled' AND finished_at IS NOT NULL AND delivered=0
-                       AND (actual_usd IS NULL OR actual_usd=0) AND http_status IN (429,503)
-                       AND agent=0 AND model<>?,1,0))=?`
-		args = append(args, a.TaskNo, a.Slot, a.TaskNo, previous, previous, a.Model, previous)
+type imageAttemptWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func insertImageAttempts(ctx context.Context, db imageAttemptWriter, group []ImageAttempt, mask *uint8) error {
+	const prefix = `INSERT INTO ai_image_attempts (task_no,slot,attempt,model,quality,agent,estimated_usd,requested_size,batch_slots) VALUES `
+	const row = "(?,?,?,?,?,?,?,?,?)"
+	// A single statement gives a native batch one dispatch timestamp, even
+	// when a reporting time boundary falls between two output slots.
+	args := make([]any, 0, 9*len(group))
+	for _, a := range group {
+		args = append(args, a.TaskNo, a.Slot, a.Attempt, a.Model, a.Quality, a.Agent, a.EstimatedUSD, a.RequestedSize, mask)
 	}
-	result, err := m.DB.ExecContext(ctx, q, args...)
+	result, err := db.ExecContext(ctx, prefix+row+strings.Repeat(","+row, len(group)-1), args...)
 	if err != nil {
 		return fmt.Errorf("reserve image attempt: %w", err)
 	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
+	if n, err := result.RowsAffected(); err != nil || n != int64(len(group)) {
 		return ErrAIDrawConflict
 	}
 	return nil
 }
 
 func (m *AITaskModel) FinishImageAttempt(ctx context.Context, a ImageAttempt) error {
-	result, err := m.DB.ExecContext(ctx, `UPDATE ai_image_attempts SET requested_size=?,request_id=NULLIF(?,''),http_status=NULLIF(?,0),
+	if a.BatchSlots != nil {
+		return ErrAIDrawInvalid
+	}
+	return finishImageAttempt(ctx, m.DB, a, nil)
+}
+
+func finishImageAttempt(ctx context.Context, db imageAttemptWriter, a ImageAttempt, mask *uint8) error {
+	result, err := db.ExecContext(ctx, `UPDATE ai_image_attempts SET requested_size=?,request_id=NULLIF(?,''),http_status=NULLIF(?,0),
  state=?,delivered=?,estimated_usd=?,finished_at=CURRENT_TIMESTAMP(3)
- WHERE task_no=? AND slot=? AND attempt=? AND finished_at IS NULL`, a.RequestedSize, a.RequestID, a.HTTPStatus, a.State, a.Delivered, a.EstimatedUSD, a.TaskNo, a.Slot, a.Attempt)
+ WHERE task_no=? AND slot=? AND attempt=? AND finished_at IS NULL AND BINARY model=? AND batch_slots <=> ?`,
+		a.RequestedSize, a.RequestID, a.HTTPStatus, a.State, a.Delivered, a.EstimatedUSD, a.TaskNo, a.Slot, a.Attempt, a.Model, mask)
 	if err != nil {
 		return fmt.Errorf("finish image attempt: %w", err)
 	}
@@ -86,10 +95,16 @@ func (m *AITaskModel) FinishImageAttempt(ctx context.Context, a ImageAttempt) er
 	return nil
 }
 
-const imageAttemptsQuery = `SELECT task_no,slot,attempt,model,quality,agent,requested_size,COALESCE(request_id,''),COALESCE(http_status,0),state,delivered,estimated_usd,actual_usd,dispatched_at FROM ai_image_attempts WHERE task_no=? ORDER BY slot,attempt`
+const imageAttemptsQuery = `SELECT task_no,slot,attempt,model,quality,agent,requested_size,COALESCE(request_id,''),COALESCE(http_status,0),state,delivered,estimated_usd,CAST(actual_usd*1000000 AS SIGNED),dispatched_at,finished_at IS NOT NULL,reconciled_at IS NOT NULL,batch_slots FROM ai_image_attempts WHERE task_no=? ORDER BY slot,attempt`
 
 func (m *AITaskModel) ImageAttempts(ctx context.Context, no string) ([]ImageAttempt, error) {
-	return scanImageAttempts(m.DB.QueryContext(ctx, imageAttemptsQuery+" LIMIT 12", no))
+	rows, err := m.DB.QueryContext(ctx, imageAttemptsQuery+" LIMIT 12", no)
+	if aiDrawMissingColumn(err) {
+		// Read-only compatibility before the manual migration. Never infer a group.
+		legacy := strings.Replace(imageAttemptsQuery, ",batch_slots FROM", ",NULL FROM", 1)
+		rows, err = m.DB.QueryContext(ctx, legacy+" LIMIT 12", no)
+	}
+	return scanImageAttempts(rows, err)
 }
 
 func scanImageAttempts(rows *sql.Rows, err error) ([]ImageAttempt, error) {
@@ -100,8 +115,12 @@ func scanImageAttempts(rows *sql.Rows, err error) ([]ImageAttempt, error) {
 	var list []ImageAttempt
 	for rows.Next() {
 		var a ImageAttempt
-		if err := rows.Scan(&a.TaskNo, &a.Slot, &a.Attempt, &a.Model, &a.Quality, &a.Agent, &a.RequestedSize, &a.RequestID, &a.HTTPStatus, &a.State, &a.Delivered, &a.EstimatedUSD, &a.ActualUSD, &a.DispatchedAt); err != nil {
+		if err := rows.Scan(&a.TaskNo, &a.Slot, &a.Attempt, &a.Model, &a.Quality, &a.Agent, &a.RequestedSize, &a.RequestID, &a.HTTPStatus, &a.State, &a.Delivered, &a.EstimatedUSD, &a.actualMicros, &a.DispatchedAt, &a.finished, &a.Reconciled, &a.BatchSlots); err != nil {
 			return nil, err
+		}
+		if a.actualMicros.Valid {
+			usd := float64(a.actualMicros.Int64) / 1_000_000
+			a.ActualUSD = &usd
 		}
 		list = append(list, a)
 	}
@@ -124,37 +143,14 @@ func (m *AITaskModel) ImageSpendSince(ctx context.Context, since time.Time) (*Im
 	err := m.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(a.n),0),COALESCE(SUM(a.done),0),COALESCE(SUM(a.pending),0),COALESCE(SUM(a.checked),0),
  COALESCE(SUM(IF(JSON_VALID(t.result_payload),CAST(JSON_UNQUOTE(JSON_EXTRACT(t.result_payload,'$.refunded_stones')) AS UNSIGNED),0)),0),
  COALESCE(SUM(a.estimate),0),SUM(a.actual)
- FROM (SELECT task_no,COUNT(*) n,SUM(delivered) done,SUM(state='pending' AND actual_usd IS NULL) pending,
- COUNT(actual_usd) checked,SUM(estimated_usd) estimate,SUM(actual_usd) actual
+ FROM (SELECT task_no,COUNT(*) n,SUM(delivered) done,SUM(state='pending' AND actual_usd IS NULL AND reconciled_at IS NULL) pending,
+ SUM(actual_usd IS NOT NULL OR reconciled_at IS NOT NULL) checked,SUM(estimated_usd) estimate,SUM(actual_usd) actual
  FROM ai_image_attempts WHERE dispatched_at>=? GROUP BY task_no) a LEFT JOIN ai_tasks t ON t.task_no=a.task_no`, since).
 		Scan(&v.Attempts, &v.Delivered, &v.Pending, &v.Reconciled, &v.RefundedStones, &v.EstimatedUSD, &v.ActualUSD)
 	if err != nil {
 		return nil, fmt.Errorf("aggregate image spend: %w", err)
 	}
 	return &v, nil
-}
-
-// Apply only an exact provider request ID + model match. Never infer charges from timestamps.
-func (m *AITaskModel) ReconcileImageAttempt(ctx context.Context, id, name string, micros int64) error {
-	if id == "" || name == "" || micros < 0 || micros > 999999999999 {
-		return ErrAIDrawInvalid
-	}
-	result, err := m.DB.ExecContext(ctx, `UPDATE ai_image_attempts SET actual_usd=? * 0.000001,reconciled_at=CURRENT_TIMESTAMP(3)
- WHERE request_id=? AND BINARY model=? AND finished_at IS NOT NULL AND actual_usd IS NULL`, micros, id, name)
-	if err != nil {
-		return fmt.Errorf("reconcile image attempt: %w", err)
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		var current sql.NullInt64
-		err = m.DB.QueryRowContext(ctx, `SELECT CAST(actual_usd*1000000 AS SIGNED) FROM ai_image_attempts WHERE request_id=? AND BINARY model=?`, id, name).Scan(&current)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if !current.Valid || current.Int64 != micros {
-			return ErrAIDrawConflict
-		}
-	}
-	return nil
 }
 
 // LaoZhang default group cost per requested output, USD, checked 2026-12-11.
@@ -187,7 +183,21 @@ func ImageEstimateUSD(name, quality string, references int) float64 {
 // a verified zero charge. A delivered slot must never be replayed in a batch.
 func ImageRetryBlocked(rows []ImageAttempt) bool {
 	for _, a := range rows {
-		if a.Delivered || (a.ActualUSD != nil && *a.ActualUSD > 0) || (a.ActualUSD == nil && a.State != "unbilled") {
+		if a.Delivered || (a.ActualUSD != nil && *a.ActualUSD > 0) {
+			return true
+		}
+		if a.BatchSlots != nil {
+			group, ok := imageBillGroup(rows, a)
+			if !ok {
+				return true
+			}
+			// Zero on the sole invoice is proof for the whole batch only
+			// when every member was verified in the same transaction.
+			if group[0].Reconciled && group[0].ActualUSD != nil && *group[0].ActualUSD == 0 {
+				continue
+			}
+		}
+		if a.ActualUSD == nil && a.State != "unbilled" {
 			return true
 		}
 	}

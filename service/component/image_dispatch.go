@@ -218,9 +218,9 @@ func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result 
 		if len(current.imageReceipts) == 1 && len(previews) > 0 {
 			markImageSaved(&current, 0, previews[0])
 		}
+		finishImagePost(current.imageReceipts, err)
 		slots = slots[:0]
 		for _, r := range current.imageReceipts {
-			r.finish(r.row.Delivered, err)
 			if r.externalID != "" {
 				result.imageTaskIDs = appendUniqueNonEmpty(result.imageTaskIDs, r.externalID)
 				result.ExternalTaskID = result.imageTaskIDs[0]

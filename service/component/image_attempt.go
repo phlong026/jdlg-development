@@ -18,7 +18,7 @@ type imageReceipt struct {
 	row                           model.ImageAttempt
 	store                         *model.AITaskModel
 	parent                        context.Context
-	sent                          bool
+	sent, nativeBatch             bool
 	retryable, rejected           bool
 	reserveUnknown, finishUnknown bool
 	externalID                    string
@@ -112,6 +112,43 @@ func (r *imageReceipt) reserve(ctx context.Context) error {
 	return nil
 }
 
+func reserveImagePost(ctx context.Context, receipts []*imageReceipt, native bool) error {
+	if !native {
+		for _, r := range receipts {
+			if err := r.reserve(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	store := receipts[0].store
+	rows := make([]model.ImageAttempt, len(receipts))
+	for i, r := range receipts {
+		if r.sent || r.store != store {
+			return model.ErrAIDrawInvalid
+		}
+		if !hasImageAttemptBudget(r.parent) {
+			return context.DeadlineExceeded
+		}
+		rows[i] = r.row
+	}
+	if store != nil {
+		dbctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := store.ReserveImageBatch(dbctx, rows); err != nil {
+			for _, r := range receipts {
+				r.reserveUnknown = true
+			}
+			log.Printf("[AI任务] 批量回执预留失败，停止派发 task=%s attempt=%d", rows[0].TaskNo, rows[0].Attempt)
+			return model.ErrAIDrawUnavailable
+		}
+	}
+	for _, r := range receipts {
+		r.sent, r.nativeBatch = true, true
+	}
+	return nil
+}
+
 func recordImageResponse(ctx context.Context, resp *http.Response) {
 	r := currentImageReceipt(ctx)
 	if r == nil || resp == nil {
@@ -131,10 +168,7 @@ func (r *imageReceipt) recordResponse(resp *http.Response) {
 	}
 }
 
-func (r *imageReceipt) finish(delivered bool, err error) {
-	if !r.sent {
-		return
-	}
+func (r *imageReceipt) setOutcome(delivered bool, err error) {
 	a := &r.row
 	a.Delivered = delivered
 	a.State = "pending"
@@ -147,12 +181,46 @@ func (r *imageReceipt) finish(delivered bool, err error) {
 	case a.HTTPStatus == 200 && err != nil:
 		a.State = "undelivered"
 	}
+}
+
+func (r *imageReceipt) finish(delivered bool, err error) {
+	if !r.sent {
+		return
+	}
+	r.setOutcome(delivered, err)
+	a := &r.row
 	if r.store != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if e := r.store.FinishImageAttempt(ctx, *a); e != nil {
 			r.finishUnknown = true
 			log.Printf("[AI任务] 生图回执写入失败，保留待核记录 task=%s slot=%d attempt=%d status=%d", a.TaskNo, a.Slot, a.Attempt, a.HTTPStatus)
+		}
+	}
+}
+
+// Failure of any member leaves the complete provider request pending.
+// In particular, do not replay one slot using a partially saved rejection.
+func finishImagePost(receipts []*imageReceipt, err error) {
+	if len(receipts) == 0 || !receipts[0].nativeBatch {
+		for _, r := range receipts {
+			r.finish(r.row.Delivered, err)
+		}
+		return
+	}
+	rows := make([]model.ImageAttempt, len(receipts))
+	for i, r := range receipts {
+		r.setOutcome(r.row.Delivered, err)
+		rows[i] = r.row
+	}
+	if store := receipts[0].store; store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if e := store.FinishImageBatch(ctx, rows); e != nil {
+			for _, r := range receipts {
+				r.finishUnknown = true
+			}
+			log.Printf("[AI任务] 批量生图回执写入失败，整批待核 task=%s attempt=%d", rows[0].TaskNo, rows[0].Attempt)
 		}
 	}
 }

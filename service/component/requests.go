@@ -135,14 +135,15 @@ func CalculateOptimalPoolSize() (maxWorkers int, queueSize int) {
 
 // HTTPRequest HTTP请求配置
 type HTTPRequest struct {
-	URL           string            `json:"url"`          // 请求地址
-	Method        string            `json:"method"`       // 请求方法：GET, POST, PUT, DELETE
-	Headers       map[string]string `json:"headers"`      // 请求头
-	Body          interface{}       `json:"body"`         // 请求体（会被序列化为JSON）
-	Timeout       time.Duration     `json:"timeout"`      // 超时时间
-	ContentType   string            `json:"content_type"` // 内容类型，默认 application/json
-	imageReceipts []*imageReceipt
-	imagePoll     bool
+	URL              string            `json:"url"`          // 请求地址
+	Method           string            `json:"method"`       // 请求方法：GET, POST, PUT, DELETE
+	Headers          map[string]string `json:"headers"`      // 请求头
+	Body             interface{}       `json:"body"`         // 请求体（会被序列化为JSON）
+	Timeout          time.Duration     `json:"timeout"`      // 超时时间
+	ContentType      string            `json:"content_type"` // 内容类型，默认 application/json
+	imageReceipts    []*imageReceipt
+	imagePoll        bool
+	nativeImageBatch bool
 }
 
 // HTTPResponse HTTP响应
@@ -563,6 +564,14 @@ func canUseNativeBatchImageRequest(taskCtx *AITaskContext, generateCount int) bo
 }
 
 func (p *RequestPool) executeNativeBatchImageRequest(taskCtx *AITaskContext, httpReq *HTTPRequest, generateCount int) (map[string]interface{}, []string, []string, error) {
+	// Only a native generation POST can attest that several slots share a
+	// single provider invoice. Parallel generation and polling stay separate.
+	if len(httpReq.imageReceipts) != 0 {
+		if len(httpReq.imageReceipts) != generateCount || !strings.EqualFold(httpReq.Method, http.MethodPost) {
+			return nil, nil, nil, model.ErrAIDrawInvalid
+		}
+		httpReq.nativeImageBatch = true
+	}
 	apiStartTime := time.Now()
 	httpResp := DoHTTPRequest(taskCtx.ctx, httpReq)
 	apiDuration := time.Since(apiStartTime)
@@ -831,7 +840,20 @@ func stripGPTImage2VipDrawTopLevelFields(body map[string]interface{}) {
 	delete(body, "reference_images")
 }
 
+// One native POST is billed against the configured model and reserved slots.
+// Custom providers may still accept unrelated request options such as seed.
+func seedreamDispatchField(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "model", "n", "batch_size", "generate_count", "sequential_image_generation", "sequential_image_generation_options":
+		return true
+	}
+	return false
+}
+
 func shouldMergePayloadFieldToRequestBody(taskCtx *AITaskContext, key string) bool {
+	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && seedreamDispatchField(key) && isSeedreamAPIConfig(taskCtx.APIConfig) {
+		return false
+	}
 	switch key {
 	case "prompt", "image", "image_url", "images", "image_urls", "reference_images", "original_image_urls", "reference_image_urls", "ordered_image_urls", "source_width", "source_height":
 		return false
@@ -1734,6 +1756,10 @@ func collectImageURLsFromDataValue(value interface{}) []string {
 }
 
 func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]interface{}, error) {
+	cfg := taskCtx.APIConfig
+	if taskCtx.TaskType == "ai_draw" && cfg.APIKey != "" && cfg.APIKeyLocation == "body" && seedreamDispatchField(cfg.APIKeyName) && isSeedreamAPIConfig(cfg) {
+		return nil, errors.New("凭据字段与生图模型或数量冲突")
+	}
 	var body map[string]interface{}
 	var aspectRatio string
 	var normalizedImageSize string
@@ -3160,12 +3186,10 @@ func DoHTTPRequest(ctx context.Context, req *HTTPRequest) *HTTPResponse {
 		// Only the generation call carries these receipts. Polling, reference
 		// downloads and uploads cannot issue or replace a paid assignment.
 		httpReq.GetBody = nil
-		for _, r := range receipts {
-			if err := r.reserve(ctx); err != nil {
-				resp.Error = err
-				resp.Duration = time.Since(startTime)
-				return resp
-			}
+		if err := reserveImagePost(ctx, receipts, req.nativeImageBatch); err != nil {
+			resp.Error = err
+			resp.Duration = time.Since(startTime)
+			return resp
 		}
 	}
 	httpResp, err := client.Do(httpReq)
