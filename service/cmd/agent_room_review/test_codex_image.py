@@ -49,6 +49,26 @@ class NativeResult(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.verify(self.root,row,receipt)
 
+
+    def test_receipt_reference_hash_is_reverified(self):
+        from harness import digest,write
+        from whitebox import encode
+        row = dict(id="R",whitebox_sha256="abc",job_sha256="123")
+        log = self.root/"R-events.jsonl"
+        log.write_bytes(b"".join(encode(e)+b"\n" for e in self.events))
+        import struct
+        ref = self.root/"ref.png"
+        ref.write_bytes(b"\x89PNG\r\n\x1a\n"+struct.pack(">I",13)+b"IHDR"+struct.pack(">II",400,300))
+        refs = [dict(file="ref.png",sha256=digest(ref))]
+        write(self.root/"R-claim.json",dict(row,state="claimed",engine="codex-imagegen",references=refs))
+        receipt = dict(row,engine="codex-imagegen",events_sha256=digest(log),thread=self.session,references=refs)
+        ci.verify(self.root,row,receipt)
+        with self.assertRaises(ValueError):
+            ci.verify(self.root,row,dict(receipt,references=[]))
+        ref.write_bytes(ref.read_bytes()+b"changed")
+        with self.assertRaises(ValueError):
+            ci.verify(self.root,row,receipt)
+
     def test_native_round_trip_reserves_exact_source_once(self):
         from unittest.mock import patch
         from harness import digest,write

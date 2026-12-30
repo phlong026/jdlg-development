@@ -1,0 +1,61 @@
+# 建筑构件语义控制、装修一致性与自动纠错
+
+这是工作流二在冻结白模与联合镜头之后的可选出图门禁。它把“看起来像窗”与“物理上是外窗”分开，把同房间跨镜头的装修材料绑定到同一物理构件，并在成图后自动审查与最多一次定向纠错。实现与具体项目、坐标、房名无关；限制和实测结果随验收记录保存。
+
+## 1. 冻结语义控制单
+
+先由整层联合摄影报告和 `agent_whitebox_semantics` 得到每镜实际入镜构件，再冻结一个全新输出目录：
+
+```sh
+python3 -m finish_control freeze SOURCE OUT --rooms R1 R2 --count 6 \
+  --style '整套住宅共用装修描述' --semantic-tool /path/to/agent_whitebox_semantics
+```
+
+`SOURCE` 必须包含与白模清单摘要一致的 `report.json` 和冻结镜头 PNG。控制单记录：
+
+- `window` 是唯一允许表现外窗、窗框、窗台、窗帘和室外景物的构件类型。
+- `virtual` / `open_boundary` 是室内开放空间或通口，明确禁止画成外窗或玻璃隔断。
+- 每个构件的物理编号、类别、占屏比例、投影区域、是否必需以及固定 `finish_id`。
+- 同房间跨镜头重复出现的构件编号和同类别物件的统一装修台账。
+- 白模中未列入外窗的亮白区域按室内空间或中性表面处理。
+- 投影包围框只是可能包含遮挡的投影范围，实体轮廓以白模实际入镜部分为准。
+
+`batch.json`、每镜作业和控制单均按 SHA-256 绑定；`jobs()` 在后续读取时重新核对，摘要或文件被改动即拒绝继续。同一输入重复冻结应产生相同 `batch.json`。
+
+## 2. 调用本机 Codex ImageGen
+
+```sh
+python3 -m finish_control codex FOLDER DIGEST --execute-shot SHOT
+```
+
+只调用本机 Codex CLI 的内置 `image_generation`，不接第三方接口、老张接口、客户余额或自动回退。每个镜头有独占占位，已有结果、占位或事件文件时不覆盖。同一房间的后续镜头在上一镜通过自动审计并生成 `-accepted.json` 后才把它作为装修一致性参考；白模始终是第一张附件和唯一几何基准，参考图不得复制机位、遮挡和画外内容。
+
+## 3. 自动视觉审计
+
+```sh
+python3 -m finish_control audit FOLDER DIGEST --shot SHOT --projection /path/to/agent_projection_check
+```
+
+把白模与待审图同时交给本机视觉模型，并用冻结控制单核对开口数量、室内开放边界是否误画为外窗、必需与可见构件、装修台账和多镜共享构件。程序还会以独立轮廓工具检查画幅与主要轮廓吻合。
+
+模型答复不能自证通过：程序会根据 `observed` 与 `expected` 重新计算门窗状态，根据 `appearance` 重新计算开放边界状态，遗漏项按 `unknown` 保留。阻断项决定 `correct`，只有非阻断差异或未知比例过高决定 `review`，没有阻断项且未知比例在界内才是 `pass`。`pass` 才写出接受回执。
+
+自动审计是模型复核，不等同于真实建筑尺寸验收；遮挡、未入镜区域、画外空间和小软装差异仍可能未知。
+
+## 4. 最多一次定向纠错
+
+```sh
+python3 -m finish_control correct FOLDER DIGEST --shot SHOT --projection /path/to/agent_projection_check
+```
+
+只有 `decision=correct` 的镜头才进入纠错。程序把白模、当前图和具体阻断问题作为附件，要求一次局部修正，保留原图、纠错目录、修正回执、源审计与修正后复审。修正后只复审一次，不自动循环、重试或再次修正。
+
+## 5. 状态与验证
+
+```sh
+python3 -m finish_control status FOLDER DIGEST
+cd service/cmd/agent_room_review
+python3 -B -m unittest test_finish_control test_finish_audit test_codex_image
+```
+
+`status` 列出每镜初始审计、修正后审计和已接受文件。自动审计的未知项、非阻断装修差异和任何未执行步骤应如实随交付报告列出。
