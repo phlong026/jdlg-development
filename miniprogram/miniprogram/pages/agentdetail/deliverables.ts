@@ -1,5 +1,6 @@
 // @ts-nocheck
 'use strict';
+const { validDelivery } = require('./design-view');
 const api = require('../../utils/agent-api');
 const { generateRequestParams, paramsToHeaders } = require('../../utils/parameter');
 const ORIGIN = 'https://api.jiadilingguang.com';
@@ -20,7 +21,7 @@ function manifest(snapshot, task) {
   const pages = new Map(), seen = new Set(), rows = [];
   for (const item of items) {
     const art = item?.artifact;
-    if (item?.status !== 'completed' || typeof item.id !== 'string' || !/^D[1-9][0-9]{0,2}P[1-9][0-9]{0,2}(R[1-9][0-9]{0,2})?$/.test(item.id)
+    if (item?.status !== 'completed' || typeof item.id !== 'string' || !validDelivery(item)
         || !/^art_[0-9a-f]{32}$/.test(art?.artifact_id) || !Number.isSafeInteger(art.version_no) || art.version_no < 1
         || seen.has(item.id) || seen.has(art.artifact_id)) return null;
     seen.add(item.id); seen.add(art.artifact_id);
@@ -29,6 +30,13 @@ function manifest(snapshot, task) {
     if (!pages.has(page)) pages.set(page, { page, label: item.floor || '图纸', count: 0 });
     pages.get(page).count++;
     rows.push({ id: item.id, page, label: String(item.label || item.room || '图纸').slice(0, 100), version: art.version_no });
+  }
+  for (const item of items) {
+    if (!item.view_count) continue;
+    const base = item.id.slice(0, -2);
+    for (let i = 1; i <= item.view_count; i++) {
+      if (!items.some(other => other.id === base + 'V' + i && other.view_count === item.view_count)) return null;
+    }
   }
   const floors = [...pages.values()];
   for (const entry of floors) {

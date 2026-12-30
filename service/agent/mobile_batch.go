@@ -36,14 +36,14 @@ func modelBatchText(text string) string {
 // This fingerprint is a revision check, never an access credential. The
 // receipt omits PageAssets; their immutable fingerprints are already quoted.
 func (g designGoal) batchToken() string {
-	if g.Version < 1 || g.LastRun < g.Version || g.SelectionPending || g.Note != "" || !designWorkflow(g.Intent.Workflow) ||
+	if !g.validViews() || g.Version < 1 || g.LastRun < g.Version || g.SelectionPending || g.Note != "" || !designWorkflow(g.Intent.Workflow) ||
 		g.Intent.Domain == "general" || g.Quote.IssuedRun <= 0 || g.Quote.IssuedRun > g.LastRun || len(g.Quote.Code) != 10 ||
 		g.Quote.Unit < 0 || g.Quote.Unit > 9007199254740991/3 || len(g.Items) == 0 || len(g.Items) > model.MaxAgentQueryDesignItems {
 		return ""
 	}
 	available := false
 	for _, t := range g.Items {
-		if t.ArtifactID == "" && t.ExecutionID == "" {
+		if t.Question == "" && t.ArtifactID == "" && t.ExecutionID == "" {
 			available = true
 			break
 		}
@@ -71,7 +71,7 @@ func parseBatch(prompt string) (string, []string) {
 		return "", nil
 	}
 	for i, id := range parts[1:] {
-		if !designSelectionID(id) || slices.Contains(parts[1:i+1], id) {
+		if !deliveryID(id) || slices.Contains(parts[1:i+1], id) {
 			return "", nil
 		}
 	}
@@ -87,7 +87,7 @@ func (g designGoal) acceptsBatch(prompt string, previous int64) bool {
 		found := false
 		for _, t := range g.Items {
 			if t.ID == id {
-				if found || t.ArtifactID != "" || t.ExecutionID != "" {
+				if found || t.Question != "" || t.ArtifactID != "" || t.ExecutionID != "" {
 					return false
 				}
 				found = true

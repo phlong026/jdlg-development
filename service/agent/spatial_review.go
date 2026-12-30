@@ -337,7 +337,7 @@ func (g *designGoal) applySpatialCandidates() error {
 		t := &items[j]
 		// A manual crop is sealed by the approved source, not by the old render.
 		ref := g.PageAssets[t.pageKey()]
-		if g.PlanRevision == 0 || t.InputHash != reviewedRoomHash(*t, ref) {
+		if t.ViewCount == 0 && (g.PlanRevision == 0 || t.InputHash != reviewedRoomHash(*t, ref)) {
 			t.InputHash = ""
 		}
 		t.Previous, t.ArtifactID, t.Revision = t.ArtifactID, i.Candidate, t.Revision+1

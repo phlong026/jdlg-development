@@ -482,7 +482,7 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 		if x.state.FullBatch && (!g.validFullBatch(x.lease.claim.Run.ID) || g.imagesReady() && !designPDF(g.Intent)) {
 			return true, x.endDesignTurn()
 		}
-		waiting := strings.Contains(g.Note, "请回复「采用 ") || strings.HasPrefix(g.Note, "请指定本次交付项") || strings.HasPrefix(g.Note, "请提供需要处理的户型图") || strings.HasPrefix(g.Note, "当前绘图价格")
+		waiting := strings.HasPrefix(g.Note, "房间结构") || strings.HasPrefix(g.Note, "单册可容纳") || strings.HasPrefix(g.Note, "分镜清单不完整") || strings.HasPrefix(g.Note, "交付清单超过") || strings.Contains(g.Note, "请回复「采用 ") || strings.HasPrefix(g.Note, "请指定本次交付项") || strings.HasPrefix(g.Note, "请提供需要处理的户型图") || strings.HasPrefix(g.Note, "当前绘图价格")
 		if x.state.DesignDraft && (x.state.DraftDocumentNo != "" || x.state.ToolFailures > 0) {
 			return true, x.endDesignTurn()
 		}

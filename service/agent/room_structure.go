@@ -21,9 +21,10 @@ type roomStructureControl struct {
 	Unresolved []string        `json:"unresolved,omitempty"`
 }
 type structureView struct {
-	Camera    roomCameraResult       `json:"camera"`
-	Reference model.AgentPlanControl `json:"reference"`
-	Guidance  string                 `json:"guidance"`
+	FloorAtRailing bool                   `json:"floor_at_railing,omitempty"`
+	Camera         roomCameraResult       `json:"camera"`
+	Reference      model.AgentPlanControl `json:"reference"`
+	Guidance       string                 `json:"guidance"`
 }
 
 func (r preflightRoom) reference(c roomCameraResult) (model.AgentPlanControl, bool) {
@@ -65,7 +66,7 @@ func (v *RoomPreflightReport) withStructure(ctx context.Context, r preflightRoom
 			return nil
 		}
 		c.Mode = "single"
-		c.Views = append(c.Views, structureView{*v.Camera, ref, v.Guidance})
+		c.Views = append(c.Views, structureView{Camera: *v.Camera, Reference: ref, Guidance: v.Guidance})
 		return nil
 	}
 	equipment := slices.ContainsFunc(v.Issues, func(i RoomPreflightIssue) bool { return i.Code == "order_boundary" })
@@ -141,7 +142,7 @@ func (v *RoomPreflightReport) withStructure(ctx context.Context, r preflightRoom
 				guide += "隔断材质待核，不指定玻璃或实体做法。"
 			}
 		}
-		frames = append(frames, structureView{view, ref, guide})
+		frames = append(frames, structureView{Camera: view, Reference: ref, Guidance: guide})
 	}
 	c.Views = frames
 	if len(views) == 1 {
@@ -196,7 +197,7 @@ func (v *RoomPreflightReport) planEquipment(r preflightRoom) error {
 		v.orders = r.Orders
 		v.Guidance = r.guidance() + r.sharedGuidance() + "台面独立落地，不得固定于护栏，不推断洗烘上下关系。" + v.Camera.guidance()
 		c.Mode = "single"
-		c.Views = []structureView{{*v.Camera, ref, v.Guidance}}
+		c.Views = []structureView{{Camera: *v.Camera, Reference: ref, Guidance: v.Guidance, FloorAtRailing: true}}
 		return nil
 	}
 	// Do not repeat the coarse wall classifier's railing label in a detail
@@ -205,7 +206,7 @@ func (v *RoomPreflightReport) planEquipment(r preflightRoom) error {
 	names := map[string]string{"left": "左", "right": "右"}
 	b := band.Bounds
 	detail := fmt.Sprintf("仅核对图纸设备台面范围（%d，%d）至（%d，%d），分格横坐标%d。水槽在图纸%s格，洗衣机和烘干机共用另一格。不得推断上下安装顺序、支承或围护做法。", b[0], b[1], b[2], b[3], band.Split, names[band.SinkSide])
-	c.Views = []structureView{{*v.Camera, ref, detail + v.Camera.guidance()}}
+	c.Views = []structureView{{Camera: *v.Camera, Reference: ref, Guidance: detail + v.Camera.guidance()}}
 	c.Mode = "detail"
 	if band.Support == "unknown" {
 		c.Unresolved = []string{"installation_support"}
@@ -224,16 +225,18 @@ func (gate *RoomPreflightGate) bindStructure(t *DesignTarget) {
 	if gate == nil || !t.roomGuidanceRequired || t.Kind != "room_render" {
 		return
 	}
-	v := gate.reports[t.ID]
-	c := v.Control
-	if c == nil {
+	r := gate.reports[t.roomID()]
+	if r.Control == nil {
 		return
 	}
-	if c.Mode != "single" || len(c.Views) != 1 || v.Status != "ready" || v.Guidance == "" || !strings.HasSuffix(t.roomGuidance, v.Guidance) {
+	v, ok := gate.forTarget(r, *t)
+	if !ok || !strings.HasSuffix(t.roomGuidance, v.Guidance) {
 		t.roomGuidance = ""
 		return
 	}
-	ref := c.Views[0].Reference
+	frame := v.Control.Views[max(t.ViewIndex-1, 0)]
+	t.Structure = frame.snapshot()
+	ref := frame.Reference
 	ref.Visible = slices.Clone(ref.Visible)
 	ref.Blockers = slices.Clone(ref.Blockers)
 	if !ref.Valid(model.AgentImageRegion(t.Box)) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"math"
 	"slices"
-	"strings"
 
 	"service/model"
 )
@@ -12,6 +11,8 @@ import (
 // RoomPreflightGate is a read-only server binding for one conversation.
 // No payload, guidance or capability comes from the model's tool arguments.
 type RoomPreflightGate struct {
+	payload                               []byte
+	evidence                              []RoomEvidence
 	userID, conversationID, designVersion int64
 	sources                               []string
 	reports                               map[string]RoomPreflightReport
@@ -32,7 +33,7 @@ func NewRoomPreflightGate(ctx context.Context, userID, conversationID, designVer
 	if err != nil {
 		return nil, err
 	}
-	gate := &RoomPreflightGate{userID: userID, conversationID: conversationID, designVersion: designVersion,
+	gate := &RoomPreflightGate{payload: slices.Clone(payload), userID: userID, conversationID: conversationID, designVersion: designVersion,
 		sources: slices.Clone(sources), reports: make(map[string]RoomPreflightReport, len(reports))}
 	for _, r := range reports {
 		if _, duplicate := gate.reports[r.ID]; duplicate {
@@ -51,20 +52,24 @@ func (gate *RoomPreflightGate) guidance(run model.AgentRun, s *model.AgentTaskSt
 
 // Only the first durable claim may save a previously absent brief.
 func (gate *RoomPreflightGate) checkRoom(run model.AgentRun, s *model.AgentTaskState, g *designGoal, t DesignTarget, firstClaim bool) (string, bool) {
-	if gate == nil || gate.conversationID != run.ConversationID || g.Intent.Workflow != "design_document" || t.Kind != "room_render" {
+	if g.Intent.Workflow != "design_document" || t.Kind != "room_render" {
 		return "", false
 	}
-	r, ok := gate.reports[t.ID]
-	ref := g.PageAssets[t.pageKey()]
-	item, valid := designQueryItem(g, t)
-	if !ok || r.Status != "ready" || strings.TrimSpace(r.Guidance) == "" || run.UserID != gate.userID ||
-		r.PlanRevision != g.PlanRevision || r.LabelSHA256 != bookHash([]byte(t.Label)) ||
-		g.Version != gate.designVersion || !slices.Equal(g.Sources, gate.sources) || !valid || item.Box == nil ||
-		r.PlanID != item.PlanID || r.PageSHA256 != ref.SHA256 || !samePreflightBox(r.Box, *item.Box) ||
-		model.ValidateAgentInternalObject(ref, run.UserID, run.ConversationID) != nil ||
-		s == nil || len(s.Plan) == 0 || !spatialSourceMatches(g, s, t, ref) {
+	if gate == nil || gate.conversationID != run.ConversationID {
+		return "", t.ViewKey != "" || t.Structure != nil || t.ViewCount != 0 || t.Question != ""
+	}
+	r, ok := gate.sourceReport(run, s, g, t)
+	if !ok || !g.validViews() {
 		return "", true
 	}
+	if r.Control != nil && !g.Intent.PreserveStructure {
+		return "", true
+	}
+	r, ok = gate.forTarget(r, t)
+	if !ok {
+		return "", true
+	}
+	ref := g.PageAssets[t.pageKey()]
 	if g.RoomChecks || len(s.Counters) > 0 {
 		snapshot, compatible := r.briefSnapshot(s, t, ref, g.RoomChecks)
 		if !compatible {
@@ -85,7 +90,7 @@ func samePreflightBox(a, b analyzePlanBox) bool {
 }
 
 func (gate *RoomPreflightGate) permitsBatch(run model.AgentRun, s *model.AgentTaskState, g *designGoal) bool {
-	if gate == nil || !g.allowsDrawing(run.ID) {
+	if !g.allowsDrawing(run.ID) {
 		return true
 	}
 	for _, t := range g.Items {
@@ -103,7 +108,7 @@ func (gate *RoomPreflightGate) permitsBatch(run model.AgentRun, s *model.AgentTa
 // Do not let a later chapter describe a room using a conflicting old brief.
 func (x *runProcessorExecution) roomWritingGuide(s *model.AgentTaskState, title string) string {
 	g := x.design
-	if g.RoomChecks && x.p != nil && x.p.RoomPreflight != nil {
+	if g.RoomChecks && x.p != nil {
 		for _, t := range g.Items {
 			if title == t.ID+" "+t.Label {
 				if guide, required := x.p.RoomPreflight.guidance(x.lease.claim.Run, s, g, t); required && guide == "" {

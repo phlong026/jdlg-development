@@ -1377,6 +1377,80 @@ function quotedDesign() {
 }
 
 for (const extension of ['ts', 'js']) {
+  test(`${extension}: each camera has a separate quote and held rooms ask for evidence outside the order`, async () => {
+    const design = quotedDesign(), { items } = design.design_progress;
+    const h = harness('agentdetail', extension), modals = [];
+    h.wx.showModal = options => modals.push(options);
+    for (const i of [1, 2]) {
+      const room = '主卫（镜头 ' + i + '/2）';
+      Object.assign(items[i + 4], { id: 'D1P1R2V' + i, room, label: '1层·' + room, view_index: i, view_count: 2 });
+    }
+    const question = '请补充本层生活阳台的围护类型和设备支承做法。';
+    Object.assign(items[7], { status: 'unavailable', question });
+    await ready(h, design);
+    const p = h.page;
+    p.openDesignList();
+    assert.ok(p.data.designBatch);
+    assert.equal(p.data.designBatch.full, null);
+    const blocked = p.data.designRows[7];
+    assert.equal(blocked.state, '待补资料');
+    const view = p.data.designView;
+    assert.equal(view.total, items.length);
+    assert.equal(view.imageTotal, items.length - 1);
+    assert.equal(p.data.designPercent, Math.floor(view.completed * 100 / view.imageTotal));
+    assert.equal(view.imageCount, view.completed + '/' + view.imageTotal + ' 张');
+    assert.ok(view.summary.includes('还剩 ' + (items.length - 1 - view.completed) + ' 张'));
+    assert.ok(view.summary.includes('另有 1 间待补资料'));
+    assert.ok(view.stages.find(stage => stage.label === '生成空间效果图').value.endsWith('/' + (items.filter(item => item.kind === 'room_render').length - 1)));
+    assert.equal(blocked.question, question);
+    assert.equal(blocked.selectable, false);
+    assert.ok(fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8').includes('{{item.question}}'));
+    p.chooseDesignItem(tapRow(blocked.id));
+    p.chooseDesignItem(tapRow('D1P1R2V2'));
+    assert.equal(p.data.designBatch.cost, 8);
+    p.chooseDesignItem(tapRow('D1P1R2V1'));
+    assert.equal(p.data.designBatch.cost, 16);
+    p.chooseDesignItem(tapRow('D1P1R2V1'));
+    p.confirmDesignBatch();
+    assert.ok(modals[0].content.includes('镜头 2/2'));
+    assert.ok(!modals[0].content.includes('镜头 1/2'));
+    modals[0].success({ confirm: true });
+    await tick();
+    assert.equal(h.calls.create.length, 1);
+    assert.equal(h.calls.create[0].prompt, '按计划出图 ' + design.design_progress.batch_token + ' D1P1R2V2');
+  });
+
+  test(`${extension}: a checklist of held rooms has no image denominator or export`, async () => {
+    const h = harness('agentdetail', extension), design = quotedDesign();
+    const room = design.design_progress.items[5];
+    Object.assign(room, { status: 'unavailable', question: '请补充本层设备支承做法。' });
+    Object.assign(design.design_progress, { items: [room], completed: 0, total: 1 });
+    await ready(h, design);
+    const { designView, designPercent, canExportDesign } = h.page.data;
+    assert.equal(designView.imageCount, '待补资料');
+    assert.equal(designPercent, 0);
+    assert.equal(canExportDesign, false);
+  });
+
+  test(`${extension}: camera suffixes cannot name another view, a floor, or an unquoted extra image`, async () => {
+    const h = harness('agentdetail', extension), design = quotedDesign();
+    const item = design.design_progress.items[5];
+    Object.assign(item, { id: 'D1P1R2V3', view_index: 3, view_count: 3 });
+    await ready(h, design);
+    assert.ok(h.page.data.designBatch);
+    for (const id of ['D1P1V3', 'D1P1R2V1', 'D1P1R2V03', 'D1P1R2V3V3', 'D1P1R2']) {
+      item.id = id;
+      h.deliver(design);
+      assert.ok(!h.page.data.designBatch, id);
+    }
+    Object.assign(item, { id: 'D1P1R2V3', view_count: 2 });
+    h.deliver(design);
+    assert.ok(!h.page.data.designBatch);
+    Object.assign(item, { id: 'D1P1R2V4', view_index: 4, view_count: 4 });
+    h.deliver(design);
+    assert.ok(!h.page.data.designBatch);
+  });
+
   test(`${extension}: completed room rows distinguish spatial checks from drawing completion`, async () => {
     const h = harness('agentdetail', extension), design = wholeDesign();
     const room = design.design_progress.items[4];
@@ -2958,3 +3032,21 @@ test('native detail does not fill a missing PDF cover with an empty page or show
   assert.match(screen(), /公开材料/);
 
 });
+
+for (const ext of ['ts','js']) {
+  test(ext + ': a controlled frame must have image input at confirmation', async () => {
+    const design = quotedDesign(), item = design.design_progress.items[5];
+    item.requires_structure_review = true;
+    const h = harness('agentdetail',ext), modals = [];
+    h.wx.showModal = options => modals.push(options);
+    await ready(h,design);
+    const p=h.page;
+    p.openDesignList();
+    p.chooseDesignItem(tapRow(item.id));
+    p.data.models[p.data.modelIndex].capabilities = ['text','function_call'];
+    p.confirmDesignBatch();
+    assert.equal(modals.length,0);
+    assert.ok(p.data.submitError.includes('读图'));
+    assert.equal(h.calls.create.length,0);
+  });
+}

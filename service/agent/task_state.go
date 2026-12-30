@@ -34,7 +34,7 @@ func taskProgressInput(state *model.AgentTaskState) json.RawMessage {
 				done++
 				continue
 			}
-			if len(next) < 3 {
+			if len(next) < 3 && t.Question == "" && t.ExecutionID == "" {
 				next = append(next, t.ID+" "+t.Label)
 			}
 		}

@@ -107,6 +107,7 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 			return ToolOutcome{}, ctx.Err()
 		}
 		review.Evidence = note
+		review.fitStructureReceipt(target)
 		return review.outcome()
 	}
 	style, valid := spatialStyle(g.StyleHash, state.Style)
@@ -157,7 +158,11 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 		return ToolOutcome{}, err
 	}
 	info := json.RawMessage(`{"type":"input_text","text":` + mustJSONString("以下是待核对的定位数据。"+string(meta)) + `}`)
-	answer, err := in.Model.JSON(ctx, ModelJSONCall{Purpose: "review_spatial", SchemaName: "spatial_check", Schema: json.RawMessage(spatialVisionSchema), Instructions: spatialVisionInstructions, UserContent: []json.RawMessage{info, source, render}, MaxOutputTokens: 1400})
+	call := ModelJSONCall{Purpose: "review_spatial", SchemaName: "spatial_check", Schema: json.RawMessage(spatialVisionSchema), Instructions: spatialVisionInstructions, UserContent: []json.RawMessage{info, source, render}, MaxOutputTokens: 1400}
+	if !prepareStructureReview(&call, target) {
+		return failClosed("该镜头结构依据失效，请核对原图和出图版本。")
+	}
+	answer, err := in.Model.JSON(ctx, call)
 	if errors.Is(err, ErrModelCallLimit) {
 		return analyzePlanFailure("model_call_limit"), nil
 	}
@@ -170,7 +175,7 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err := ctx.Err(); err != nil {
 		return ToolOutcome{}, err
 	}
-	review.assess(answer, target, style != nil)
+	review.assessStructure(answer, target, style != nil)
 	if review.Verdict == SpatialRepair {
 		if ratio == "" {
 			review.Verdict, review.Issue, review.Correction, review.Box = SpatialReviewNeeded, "uncertain", "", nil
@@ -179,6 +184,7 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 			review.AspectRatio = ratio
 		}
 	}
+	review.fitStructureReceipt(target)
 	return review.outcome()
 }
 

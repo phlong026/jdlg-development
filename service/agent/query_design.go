@@ -34,21 +34,25 @@ type QueryDesignProgress struct {
 }
 
 type QueryDesignItem struct {
-	RoomCheck string             `json:"room_check,omitempty"`
-	RoomNotes []string           `json:"room_notes,omitempty"`
-	ID        string             `json:"id"`
-	Kind      string             `json:"kind"`
-	Label     string             `json:"label"`
-	Floor     string             `json:"floor"`
-	Room      string             `json:"room,omitempty"`
-	Status    string             `json:"status"`
-	PlanID    string             `json:"plan_id,omitempty"`
-	Box       *analyzePlanBox    `json:"box,omitempty"`
-	Artifact  *QueryArtifactView `json:"artifact,omitempty"`
+	RequiresStructureReview bool               `json:"requires_structure_review,omitempty"`
+	ViewIndex               int                `json:"view_index,omitempty"`
+	ViewCount               int                `json:"view_count,omitempty"`
+	Question                string             `json:"question,omitempty"`
+	RoomCheck               string             `json:"room_check,omitempty"`
+	RoomNotes               []string           `json:"room_notes,omitempty"`
+	ID                      string             `json:"id"`
+	Kind                    string             `json:"kind"`
+	Label                   string             `json:"label"`
+	Floor                   string             `json:"floor"`
+	Room                    string             `json:"room,omitempty"`
+	Status                  string             `json:"status"`
+	PlanID                  string             `json:"plan_id,omitempty"`
+	Box                     *analyzePlanBox    `json:"box,omitempty"`
+	Artifact                *QueryArtifactView `json:"artifact,omitempty"`
 }
 
 func designQueryItem(g *designGoal, t DesignTarget) (QueryDesignItem, bool) {
-	item := QueryDesignItem{ID: t.ID, Label: t.Label, Kind: t.Kind, Status: "pending"}
+	item := QueryDesignItem{RequiresStructureReview: t.Structure != nil, ViewIndex: t.ViewIndex, ViewCount: t.ViewCount, Question: t.Question, ID: t.ID, Label: t.Label, Kind: t.Kind, Status: "pending"}
 	if !t.matchesSource(g.Sources) || !queryText(t.Label, 1024) || strings.TrimSpace(t.Label) == "" {
 		return item, false
 	}
@@ -57,6 +61,9 @@ func designQueryItem(g *designGoal, t DesignTarget) (QueryDesignItem, bool) {
 		item.Floor = strings.TrimSuffix(t.Label, "彩平")
 		return item, item.Floor != ""
 	case "room_render":
+		if t.Question != "" {
+			item.Status = "unavailable"
+		}
 		item.Floor, item.Room, _ = strings.Cut(t.Label, "·")
 		item.PlanID = t.pageKey()
 		if v := t.currentInspection(); v != nil {
@@ -82,7 +89,7 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 	// Always decode and validate the entire record, including every target.
 	hint := min(bytes.Count(record.DesignGoal, []byte(`"id":`)), model.MaxAgentQueryDesignItems)
 	g := designGoal{Items: make([]DesignTarget, 0, hint)}
-	if json.Unmarshal(record.DesignGoal, &g) != nil || g.Version < 1 || g.Version > run.ID || g.LastRun != run.ID || !designWorkflow(g.Intent.Workflow) ||
+	if json.Unmarshal(record.DesignGoal, &g) != nil || !g.validViews() || g.Version < 1 || g.Version > run.ID || g.LastRun != run.ID || !designWorkflow(g.Intent.Workflow) ||
 		g.SelectionPending || g.Intent.Domain == "general" || (view.Intent.Plan.Workflow != "image" && g.Intent.Workflow != view.Intent.Plan.Workflow) ||
 		len(g.Sources) > ResponsesMaxAttachments || len(g.Items) == 0 || len(g.Items) > model.MaxAgentQueryDesignItems {
 		return nil
@@ -149,6 +156,9 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 	}
 	for i, t := range g.Items {
 		item := &p.Items[i]
+		if t.Question != "" {
+			continue
+		}
 		if t.ArtifactID == "" {
 			if (run.Status == model.AgentRunStatusWaitingChildTask || run.Status == model.AgentRunStatusExecutingTool) && !run.CancelRequested &&
 				g.Quote.ApprovedRun > 0 && g.BatchRun == run.ID && t.RunID == run.ID && t.ExecutionID != "" && containsDesignID(g.BatchTargets, t.ID) {

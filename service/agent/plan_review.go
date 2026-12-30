@@ -118,13 +118,16 @@ func (g designGoal) reviewForm(s *model.AgentTaskState) (PlanReview, error) {
 			return f, model.ErrAgentRunConflict
 		}
 		done := t.ArtifactID != ""
+		if t.ViewCount > 0 {
+			floor.Locked = true
+		}
 		if done {
 			floor.Locked = true
 			delivered++
 			f.Sample = t.ArtifactID
 		}
 		if t.Room > 0 {
-			floor.Rooms = append(floor.Rooms, PlanRoom{ID: t.ID, Name: item.Room, Box: validProposalRoomBox(t.RoomBox), Locked: done})
+			floor.Rooms = append(floor.Rooms, PlanRoom{ID: t.ID, Name: item.Room, Box: validProposalRoomBox(t.RoomBox), Locked: done || t.ViewCount > 0})
 		}
 	}
 	f.StyleLocked = delivered > 0
@@ -138,7 +141,7 @@ func (g designGoal) reviewForm(s *model.AgentTaskState) (PlanReview, error) {
 }
 
 func reviewedRoomHash(t DesignTarget, ref model.AgentInternalObject) string {
-	raw, _ := json.Marshal([]any{t.Source, t.Page, ref.SHA256, t.Label, t.RoomBox})
+	raw, _ := json.Marshal([]any{t.Source, t.Page, ref.SHA256, t.baseLabel(), t.RoomBox})
 	return fmt.Sprintf("%x", sha256.Sum256(raw))[:32]
 }
 
@@ -240,7 +243,7 @@ func (g designGoal) applyPlanReview(s *model.AgentTaskState, f PlanReview) error
 			used[t.ID] = true
 			label := floor.Name + "·" + room.Name
 			if label != t.Label || t.RoomBox == nil || *t.RoomBox != *room.Box {
-				if t.ArtifactID != "" {
+				if t.ArtifactID != "" || t.ViewCount > 0 {
 					return model.ErrAgentRunConflict
 				}
 				t.Label, t.RoomBox = label, room.Box
@@ -253,7 +256,7 @@ func (g designGoal) applyPlanReview(s *model.AgentTaskState, f PlanReview) error
 	}
 	for _, t := range g.Items {
 		if t.Room > 0 && !used[t.ID] {
-			if t.ArtifactID != "" {
+			if t.ArtifactID != "" || t.ViewCount > 0 {
 				return model.ErrAgentRunConflict
 			}
 			changed = true
@@ -268,11 +271,23 @@ func (g designGoal) applyPlanReview(s *model.AgentTaskState, f PlanReview) error
 	g.PlanRevision++
 	g.PlanEditedRun = g.LastRun
 	g.AcceptedSample = f.AcceptSample
-	if g.capacityNote(g.Items) != "" || len(g.Items) > model.MaxAgentQueryDesignItems {
+	if !g.validViews() || g.capacityNote(g.Items) != "" || len(g.Items) > model.MaxAgentQueryDesignItems {
 		return model.ErrAgentRunInvalid
 	}
 	g.StyleHash = fmt.Sprintf("%x", sha256.Sum256(s.Style))[:16]
 	g.refreshQuote(g.Quote.Unit, g.StyleHash, g.LastRun)
+	for i, t := range g.Items {
+		if t.ViewKey != "" && t.ArtifactID == "" {
+			g.Items[i].Question = ""
+			g.Note = "房间结构资料需要按新版本重新核对。请在核对完成后回复「继续」获取新报价。"
+		}
+	}
+	if g.Note != "" {
+		g.Quote = designQuote{}
+		g.BatchRun, g.Attempts, g.BatchTargets, g.OrderedBatch = 0, 0, nil, false
+		g.FullBatch = nil
+		return g.store(s)
+	}
 	if !g.imagesReady() && g.batchToken() == "" || g.Quote.ApprovedRun != 0 {
 		return model.ErrAgentRunConflict
 	}

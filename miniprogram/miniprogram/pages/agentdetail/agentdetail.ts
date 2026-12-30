@@ -501,7 +501,7 @@ Page({
         && selection.designRows.every(row => row.available && row.status === 'completed'),
       designHeading: activeDrawing ? (activeDrawing.state === '修改中' ? '正在修改' : '正在生成')
         + (activeDrawing.room ? activeDrawing.floor + activeDrawing.room : activeDrawing.label) : designView?.summary || '',
-      designPercent: designView ? Math.floor(designView.completed * 100 / designView.total) : 0,
+      designPercent: designView?.imageTotal ? Math.floor(designView.completed * 100 / designView.imageTotal) : 0,
       spatialOpen: !!spatialReview && this.data.spatialOpen, repairLimit: sameReview ? this.data.repairLimit : 0,
       pdfPending: !pageBookStatus && missingDelivery && snapshot.design_progress.pdf_state === 'pending',
       pdfNeedsCheck: !pageBookStatus && missingDelivery && snapshot.design_progress.pdf_state !== 'pending',
@@ -857,7 +857,12 @@ Page({
     }
     const code = full ? ['整套出图', full.token, full.count, full.cost].join(' ') : '按计划出图 ' + batch.token + ' ' + ids.join(' ');
     const hasRooms = batch.eligible.some(row => row.kind === 'room_render' && (full || ids.includes(row.id)));
-    const reviewNote = hasRooms ? '\n如需逐间识图和空间核对，模型用量另计。问题图重绘需另行确认。' : '';
+    const controlled = batch.eligible.some(row => row.requiresStructureReview && (full || ids.includes(row.id)));
+    if (controlled && Array.isArray(model.capabilities) && !model.capabilities.includes('image_input')) {
+      this.setData({ designListOpen: false, submitError: '请选择支持读图的模型，出图后需要逐镜复核结构。' });
+      return;
+    }
+    const reviewNote = controlled ? '\n出图后将按镜头自动复核结构，模型用量另计。问题图重绘需另行确认。' : hasRooms ? '\n如需逐间识图和空间核对，模型用量另计。问题图重绘需另行确认。' : '';
     const modal = this._confirmingBatch = {};
     const finish = approved => {
       if (this._confirmingBatch !== modal) return;

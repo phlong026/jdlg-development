@@ -97,6 +97,9 @@ type savedSection struct {
 var roomTargetTitle = regexp.MustCompile(`^(D[0-9]+P[0-9]+R[0-9]+)\s+`)
 
 func roomTargetID(title string) string {
+	if id, _, ok := strings.Cut(title, " "); ok && strings.Contains(id, "V") && deliveryID(id) {
+		return id
+	}
 	match := roomTargetTitle.FindStringSubmatch(title)
 	if len(match) == 2 {
 		return match[1]

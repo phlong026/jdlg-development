@@ -170,7 +170,7 @@
             <text wx:if="{{!issue && !taskError && (status === 'cancelled' || status === 'failed')}}" class="work-error">{{statusLabel}}</text>
             <view wx:if="{{!documents[0].featured}}" class="design-head">
               <view class="design-summary">{{spatialReview.running ? spatialReview.title : designHeading}}</view>
-              <text class="progress-count">{{designView.completed}}/{{designView.total}} 张</text>
+              <text class="progress-count">{{designView.imageCount}}</text>
             </view>
             <view wx:if="{{!documents[0].featured}}" class="progress-track"><view class="progress-done" style="width:{{designPercent}}%"></view></view>
             <view wx:if="{{!documents[0].featured || stepsOpen}}" class="stage-list {{canCancel ? 'stage-list--active' : ''}}" bindtap="toggleSteps" aria-label="查看执行步骤" aria-role="button">
@@ -215,7 +215,7 @@
               <view class="layers"></view>
               <view class="spatial-content">
                 <text class="spatial-label">{{documents[0].featured ? '全部图纸' : '整套出图'}}</text>
-                <text wx:if="{{!documents[0].featured}}" class="spatial-detail">{{designView.completed}} 张已完成 · 共 {{designView.total}} 张</text>
+                <text wx:if="{{!documents[0].featured}}" class="spatial-detail">{{designView.imageTotal ? designView.completed + ' 张已完成 · 共 ' + designView.imageTotal + ' 张' : '待补资料'}}</text>
               </view>
               <text class="list-link">{{documents[0].featured ? designView.completed + ' 张' : designBatch && !pendingSubmission && !pendingBlocked ? '安排出图' : '查看清单'}} ›</text>
             </button>
@@ -461,7 +461,7 @@
     </view>
     <view wx:if="{{designListOpen && designView}}" class="overlay" catchtap="closeDesignList" catchtouchmove="noop">
       <view class="sheet {{designBatch ? 'batch-sheet' : ''}}" catchtap="noop">
-        <view class="sheet-heading"><text class="section-title">出图清单  {{designView.completed}}/{{designView.total}} 张</text><button class="text-button" bindtap="closeDesignList">{{designBatch ? '稍后再做' : '关闭'}}</button></view>
+        <view class="sheet-heading"><text class="section-title">出图清单  {{designView.imageCount}}</text><button class="text-button" bindtap="closeDesignList">{{designBatch ? '稍后再做' : '关闭'}}</button></view>
         <navigator wx:if="{{designView.canReviewPlan && designView.completed < designView.total && !pendingSubmission && !pendingBlocked}}" class="review-link" url="./plan-review?task={{taskNo}}">{{designView.samplePending ? '确认样图与风格' : (designView.planConfirmed ? '已核对 · 查看清单与风格' : '核对图纸、房间与风格')}} ›</navigator>
         <block wx:if="{{designBatch && !pendingSubmission && !pendingBlocked && !galleryOpen}}">
           <text wx:if="{{designBatch.estimate}}" class="list-note">{{designBatch.estimate}}</text>
@@ -504,6 +504,7 @@
             <text wx:if="{{item.selectable && !pendingSubmission && !pendingBlocked}}" class="batch-number {{designBatch.whole ? 'batch-number--whole' : ''}}">{{designBatch.whole ? '✓' : item.order || ''}}</text>
             <view class="drawing-main">
               <view class="drawing-line"><text class="drawing-label">{{item.label}}</text><text class="drawing-state drawing-state--{{item.status}}">{{item.state}}{{item.available ? '  ›' : ''}}</text></view>
+              <view wx:if="{{item.question}}" class="room-check"><text class="room-check-notes">{{item.question}}</text></view>
               <view wx:if="{{item.roomCheck}}" class="room-check room-check--{{item.roomCheck}}">
                 <text class="room-check-label">{{item.roomCheckText}}</text>
                 <text wx:if="{{item.roomNotesText}}" class="room-check-notes">{{item.roomNotesText}}</text>

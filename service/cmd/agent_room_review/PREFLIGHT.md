@@ -70,11 +70,11 @@ python3 -B cmd/agent_room_review/preflight.py "$CASE" "$OUT/spatial" "$OUT/check
 
 ## 受控运行时
 
-仅限服务端在创建执行器时注入。默认 `RunProcessor.RoomPreflight == nil`。用可信快照的用户、会话、设计版本、有序附件 ID 和结果中的 `payload` 数组原始 JSON 调用 `agent.NewRoomPreflightGate(ctx, userID, conversationID, designVersion, sources, payload)`，构造错误必须中止。构造器重新计算判定，不接受外部传入的状态、指引或模型参数。摘要仅用于防错配，不能认证来源。
+由受信服务端装载。默认 `RunProcessor.RoomPreflight == nil`。用可信快照的用户、会话、设计版本、有序附件 ID 和结果中的 `payload` 数组原始 JSON 调用 `agent.NewRoomPreflightGate(ctx, userID, conversationID, designVersion, sources, payload)`，构造错误必须中止。构造器重新计算判定，不接受外部传入的状态、指引或模型参数。摘要仅用于防错配，不能认证来源。
 
 绑定同一会话的工作流二新房间。严格模式先核对获批批次，再在首次申领前核对当前房间。房名、原图、房间框、人工校对版本或既有可信约束变动需重新预检。失败沿用 `room_plan_unclear`。保留第一阶段的授权、已提交子任务对账和绘后检查。回执丢失时不能补造遗失的证据。
 
-当前只支持单会话内存注入，未配置线上装载或跨进程同步。所有处理该会话的工作进程都需加载同一可信快照，禁止运行中替换指针。停用时先完成在途任务对账，再用未注入的执行器接收新任务。无数据库迁移。
+支持单会话内存注入，带 control 的批次也可按[分镜交付与成图复核](DELIVERY.md)配置服务端目录。目录默认关闭，需由宿主维护跨进程一致性。所有处理该会话的工作进程都需加载同一可信快照，禁止运行中替换指针。停用时先完成在途任务对账，再用未注入的执行器接收新任务。无数据库迁移。
 
 ```sh
 go test -mod=readonly ./agent ./cmd/agent_room_review -run '^TestRoomPreflight'
