@@ -225,6 +225,8 @@
 }
 
 .aip-route-card {
+    min-width: 0;
+    overflow-wrap: anywhere;
     border: 1px solid var(--admin-border);
     border-radius: 10px;
     padding: 10px 12px;
