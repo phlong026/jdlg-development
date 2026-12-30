@@ -58,7 +58,7 @@ cd service/cmd/agent_room_review
 python3 -B -m unittest test_finish_control test_finish_audit test_codex_image
 ```
 
-`status` 列出每镜初始审计、修正后审计和已接受文件。自动审计的未知项、非阻断装修差异和任何未执行步骤应如实随交付报告列出。
+`status` 列出每镜初始审计、修正后审计、局部复核、已接受文件和后续补证任务摘要。自动审计的未知项、非阻断装修差异和任何未执行步骤应如实随交付报告列出。
 
 ## 6. 裁切或遮挡后的数量核实
 
@@ -74,3 +74,21 @@ python3 -m finish_control resolve FOLDER DIGEST --shot SHOT \
 局部复核只判断画内可见片段，不要求推断画外或被遮挡的完整形状。输出保留每个构件的 `confirmed / contradicted / unknown`、可见范围、证据区域和原始答复。程序只采信 `confirmed`，将 `contradicted` 设为冲突，`unknown` 继续保留未知，不改写为通过。随后按物理构件清单回算所有类别的 `expected / confirmed / contradicted / unknown`，其中门窗结果同步进入 `opening_counts`。
 
 `agent_whitebox_semantics` 同时为实际入镜构件输出 `isolated_pixels`、`occluded_fraction` 和 `touches_frame`。新冻结批次会在 `masks/` 生成精确可见像素掩膜；旧冻结批次在掩膜缺失时仍可运行局部包围框核实。结果写入 `partial/SHOT/` 和 `SHOT-resolved-audit.json`，只有最终仍为 `pass` 才写 `SHOT-resolved-accepted.json`。
+
+## 7. 证据不足后的主动补拍与重绘建议
+
+`resolve` 完成后会自动为每个仍未确认的物理构件写 `SHOT-followup-plan.json`。已有 `resolve` 结果也可在不重新读图、不调用视觉模型的情况下补生成：
+
+```sh
+python3 -m finish_control followup FOLDER DIGEST --shot SHOT
+```
+
+补证计划按构件编号生成，不依赖项目或房名：
+
+- `capture_request` 是主动补拍请求。目标触边时记录它所贴靠的画幅边，要求重规划时向该侧收拢视线并移入 10%–90% 安全区；该方向不表示直接平移相机。占比过小时给出达到至少 2% 入镜面积的规划目标，并要求目标完整入镜、可见比例达到 75% 以上。程序同时纳入附近可能造成混淆的同材质或同结构构件，要求补拍时保留可辨边界。该字段是给白模机位规划器的输入条件，当前不会直接改相机，也不会渲染新镜头。
+- `redraw_option` 是受控的局部重绘方案，记录原画幅区域、构件编号、固定饰面、相邻区分对象、精确掩膜及其 SHA-256、保留项和复验条件。局部结论为 `unknown` 时必须先补拍或核对源几何证据；只有几何确认且用户另行授权后，才可把该方案交给生图步骤。提示词禁止补造画外、遮挡后或没有证据的部分。
+- 旧冻结批次没有精确掩膜时，重绘与复验范围明确退回白模投影区域，不声称拥有像素级掩膜。
+- 没有可用投影框的构件生成源图、建筑资料或白模几何补查请求，不伪造局部重绘区域。
+- 计划绑定 `SHOT-resolved-audit.json` 的 SHA-256，明确记录 `imagegen_calls=0`、`whitebox_render_calls=0` 和 `automatic_actions=0`。它不修改已接受图片，也不把待核构件升级为已确认。
+
+补拍完成后应重新冻结镜头、运行轮廓预检和局部复核。只有新证据返回 `confirmed` 才计入数量。若选择重绘，仍须重新运行同一掩膜局部复核和构件数量回算，不能以重绘说明代替验收。

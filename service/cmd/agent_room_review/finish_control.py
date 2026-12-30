@@ -393,6 +393,41 @@ def native(folder, digest, shot):
     return codex_image.generate(folder, row, job, references=refs)
 
 
+def followup_plan(folder, digest, shot):
+    import finish_followup as ff
+    frozen = [(row, job) for row, job in jobs(folder, digest) if row["id"] == shot]
+    require(len(frozen) == 1, "shot not in controlled batch")
+    row, _ = frozen[0]
+    contract = parse(read_file(folder/"contracts"/(shot+".json")))
+    require(wb.sha(read_file(folder/"contracts"/(shot+".json"))) == row["contract_sha256"], "contract changed")
+    resolved_path = folder/(shot+"-resolved-audit.json")
+    require(resolved_path.is_file() and not resolved_path.is_symlink(), "resolved audit required")
+    resolution = parse(read_file(resolved_path))
+    require(resolution.get("shot") == shot and
+            resolution.get("contract_sha256") == row["contract_sha256"] and
+            resolution.get("whitebox_sha256") == row["whitebox_sha256"], "resolved audit uses another batch")
+    image_name = resolution.get("image")
+    base_name = resolution.get("base_audit")
+    require(isinstance(image_name, str) and Path(image_name).name == image_name and
+            isinstance(base_name, str) and Path(base_name).name == base_name, "invalid audit references")
+    require(wb.sha(read_file(folder/image_name)) == resolution.get("image_sha256"), "resolved image changed")
+    require(wb.sha(read_file(folder/base_name)) == resolution.get("base_audit_sha256"), "base audit changed")
+    masks = {}
+    mask_hashes = {}
+    for item in contract["components"]:
+        cid = item["id"]
+        mask = folder/"masks"/(shot+"__"+cid+".png")
+        if mask.is_file() and not mask.is_symlink():
+            masks[cid] = str(mask.relative_to(folder))
+            mask_hashes[cid] = wb.sha(read_file(mask))
+    plan = ff.build_plan(row, contract, resolution, masks=masks, mask_hashes=mask_hashes,
+                         resolved_audit_sha256=wb.sha(read_file(resolved_path)))
+    target = folder/(shot+"-followup-plan.json")
+    require(not target.exists() and not target.is_symlink(), "followup plan already exists")
+    write(target, plan)
+    return plan
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="cmd", required=True)
@@ -422,6 +457,10 @@ def main():
     resolved.add_argument("--projection", type=Path, required=True)
     resolved.add_argument("--crop-tool", type=Path)
     resolved.add_argument("--codex-bin", default="codex")
+    followup = commands.add_parser("followup")
+    followup.add_argument("folder", type=Path)
+    followup.add_argument("digest")
+    followup.add_argument("--shot", required=True)
     correct = commands.add_parser("correct")
     correct.add_argument("folder", type=Path)
     correct.add_argument("digest")
@@ -445,6 +484,8 @@ def main():
             import finish_resolve
             print(wb.encode(finish_resolve.resolve(args.folder, args.digest, args.shot, args.projection,
                                                    crop_tool=args.crop_tool, codex_bin=args.codex_bin)).decode())
+        elif args.cmd == "followup":
+            print(wb.encode(followup_plan(args.folder, args.digest, args.shot)).decode())
         elif args.cmd == "correct":
             print(wb.encode(finish_audit.correct_shot(args.folder, args.digest, args.shot, args.projection,
                                                       codex_bin=args.codex_bin)).decode())

@@ -8,6 +8,7 @@ import tempfile
 from harness import parse, require, write
 import finish_audit as fa
 import finish_control as fc
+import finish_followup as ff
 from order_review import read_file
 import whitebox as wb
 
@@ -227,6 +228,8 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
     audit_components = {x["component_id"]: x for x in base["result"]["components"]}
     focused = {}
     target_rows = []
+    mask_files = {}
+    mask_hashes = {}
     for target in targets:
         cid = target["id"]
         white_crop, image_crop = out/(cid+"-white.png"), out/(cid+"-image.png")
@@ -239,6 +242,8 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
         exact_mask = mask.is_file() and not mask.is_symlink()
         if exact_mask:
             cmd.extend(["-mask", str(mask.resolve())])
+            mask_files[cid] = str(mask.relative_to(folder))
+            mask_hashes[cid] = wb.sha(read_file(mask))
         crop = subprocess.run(cmd, capture_output=True, timeout=120)
         require(crop.returncode == 0, "evidence crop failed: " + crop.stderr.decode(errors="replace")[-300:])
         crop_meta = parse(crop.stdout)
@@ -261,6 +266,10 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
                       decision=decision, focused=target_rows, component_counts=_count_rows(contract, result))
     write(out/"resolution.json", resolution)
     write(resolved_path, resolution)
+    followup = ff.build_plan(row, contract, resolution, masks=mask_files, mask_hashes=mask_hashes,
+                             resolved_audit_sha256=wb.sha(read_file(resolved_path)))
+    write(out/"followup-plan.json", followup)
+    write(folder/(shot+"-followup-plan.json"), followup)
     if decision == "pass":
         write(accepted_path, dict(id=shot, file=image.name, sha256=base["image_sha256"],
                                   audit_sha256=wb.sha(read_file(resolved_path))))

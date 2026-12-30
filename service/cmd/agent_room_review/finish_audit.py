@@ -371,7 +371,10 @@ def status(folder, digest):
             if (folder/(key+"-resolved-audit.json")).is_file() else None
         resolved_accepted = parse(read_file(folder/(key+"-resolved-accepted.json"))) \
             if (folder/(key+"-resolved-accepted.json")).is_file() else None
+        followup = parse(read_file(folder/(key+"-followup-plan.json"))) \
+            if (folder/(key+"-followup-plan.json")).is_file() else None
         rows.append(dict(id=key, initial=audit and audit["decision"], corrected=corrected and corrected["decision"],
                          accepted=accepted and accepted["file"], resolved=resolved and resolved["decision"],
-                         resolved_accepted=resolved_accepted and resolved_accepted["file"]))
+                         resolved_accepted=resolved_accepted and resolved_accepted["file"],
+                         followup=followup and followup["summary"]))
     return rows
