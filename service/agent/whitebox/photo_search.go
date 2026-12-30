@@ -117,7 +117,7 @@ func (p *photoSearch) shortlist(ctx context.Context) ([]photoCandidate, error) {
 		best := photoCandidate{rank: math.Inf(-1)}
 		for _, height := range []float64{1.4, 1.16, 1.58} {
 			eye[2] = height
-			if !photoStanding(p.scene, p.room, p.scale, eye) {
+			if !photoStanding(p.scene, p.room, p.scale, eye) || !p.through(eye) {
 				continue
 			}
 			cand := p.aim(eye)
@@ -252,7 +252,7 @@ func (p *photoSearch) evaluate(ctx context.Context, pool []photoCandidate, limit
 		if limit == 0 {
 			break
 		}
-		if !photoPreserves(result.Original, cand.quality) {
+		if p.portal == nil && !photoPreserves(result.Original, cand.quality) {
 			continue
 		}
 		q, e := p.measure(ctx, cand.camera, 960)
@@ -263,7 +263,7 @@ func (p *photoSearch) evaluate(ctx context.Context, pool []photoCandidate, limit
 		if !result.Original.Standing && q.Visible != len(p.subjects) {
 			continue
 		}
-		if q.Standing && photoPreserves(result.Original, q) && betterPhoto(q, result.Selected) {
+		if q.Standing && (p.portal != nil || photoPreserves(result.Original, q)) && betterPhoto(q, result.Selected) {
 			result.Camera, result.Selected = cand.camera, q
 		}
 		if result.Selected.Pass {

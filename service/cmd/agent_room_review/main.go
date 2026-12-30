@@ -67,10 +67,12 @@ func main() {
 		execute = runFloorbox
 	} else if len(os.Args) == 2 && os.Args[1] == "--studio" {
 		execute = func(in io.Reader, out io.Writer) error { return stream(in, out, agent.ReviewRoomStudio) }
+	} else if len(os.Args) == 2 && os.Args[1] == "--joint" {
+		execute = func(in io.Reader, out io.Writer) error { return stream(in, out, agent.ReviewRoomJoint) }
 	} else if len(os.Args) == 2 && os.Args[1] == "--profiles" {
 		execute = runProfiles
 	} else if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight|--delivery|--visual|--whitebox|--floorbox|--studio|--profiles]")
+		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight|--delivery|--visual|--whitebox|--floorbox|--studio|--joint|--profiles]")
 		os.Exit(2)
 	}
 	if err := execute(os.Stdin, os.Stdout); err != nil {

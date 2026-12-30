@@ -17,6 +17,7 @@ import (
 // Diagnostic only. The plan owns the camera, identity, polygon and blockers.
 // Supplemental measurements may define openings and furniture, never jobs.
 type modelReading struct {
+	Apron     *apronReading   `json:"apron,omitempty"`
 	ID        string          `json:"id"`
 	ReviewKey string          `json:"review_key"`
 	Scale     float64         `json:"scale"`
@@ -195,7 +196,7 @@ func ReviewRoomWhiteboxes(ctx context.Context, input []byte, emit func(RoomWhite
 	if emit == nil {
 		return ErrToolResultInvalid
 	}
-	plans, readings, err := verifiedReadings(ctx, input, nil, nil)
+	plans, readings, err := verifiedReadings(ctx, input, nil, nil, false)
 	if err != nil {
 		return err
 	}
@@ -221,7 +222,7 @@ func ReviewRoomWhiteboxes(ctx context.Context, input []byte, emit func(RoomWhite
 	return nil
 }
 
-func verifiedReadings(ctx context.Context, input []byte, landing *[]landingReading, changes *[]whitebox.Change) ([]RoomDeliveryPlan, []modelReading, error) {
+func verifiedReadings(ctx context.Context, input []byte, landing *[]landingReading, changes *[]whitebox.Change, joint bool) ([]RoomDeliveryPlan, []modelReading, error) {
 	var req struct {
 		Delivery json.RawMessage   `json:"delivery"`
 		Edits    []whitebox.Change `json:"changes,omitempty"`
@@ -256,6 +257,19 @@ func verifiedReadings(ctx context.Context, input []byte, landing *[]landingReadi
 		}
 		if s, ok := scales[r.Room.PlanID]; ok && s != x.Scale {
 			return nil, nil, ErrToolResultInvalid
+		}
+		if a := x.Apron; a != nil {
+			if !joint || r.Room.Control == nil || len(r.Room.Control.Views) == 0 {
+				return nil, nil, ErrToolResultInvalid
+			}
+			ref := r.Room.Control.Views[0].Reference
+			for _, poly := range [][]whitebox.Point{a.First, a.Second} {
+				for _, pt := range poly {
+					if pt[0] < 0 || pt[0] >= ref.Width || pt[1] < 0 || pt[1] >= ref.Height {
+						return nil, nil, ErrToolResultInvalid
+					}
+				}
+			}
 		}
 		scales[r.Room.PlanID] = x.Scale
 	}

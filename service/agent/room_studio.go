@@ -8,9 +8,10 @@ import (
 )
 
 type StudioReport struct {
-	Decisions []whitebox.Decision         `json:"decisions"`
-	Photos    map[string][]StudioView     `json:"photos"`
-	Outlines  map[string][]whitebox.Point `json:"outlines"`
+	Joint     map[string][]whitebox.JointPlan `json:"joint,omitempty"`
+	Decisions []whitebox.Decision             `json:"decisions"`
+	Photos    map[string][]StudioView         `json:"photos"`
+	Outlines  map[string][]whitebox.Point     `json:"outlines"`
 }
 type StudioView struct {
 	whitebox.PhotoPlan

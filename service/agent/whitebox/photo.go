@@ -107,6 +107,29 @@ func photoStanding(scene *Scene, room int, s float64, eye Vec) bool {
 			return false
 		}
 	}
+	// Orthogonal slabs are disjoint. Test the full 24 cm support square:
+	// point samples alone can miss a thin unmeasured strip anywhere inside it.
+	covered := 0.
+	rectangular := true
+	for i, cell := range scene.Cells {
+		if scene.Owners[i] != room {
+			continue
+		}
+		q := cell.Polygon
+		if len(q) != 4 || q[0][1] != q[1][1] || q[1][0] != q[2][0] || q[2][1] != q[3][1] || q[3][0] != q[0][0] {
+			rectangular = false
+			break
+		}
+		area := 1.
+		for k := 0; k < 2; k++ {
+			a, b := float64(q[0][k])*s, float64(q[2][k])*s
+			area *= max(0, min(max(a, b), eye[k]+pad)-max(min(a, b), eye[k]-pad))
+		}
+		covered += area
+	}
+	if rectangular && math.Abs(covered-4*pad*pad) > 1e-8 {
+		return false
+	}
 	for _, offset := range [][2]float64{{0, 0}, {pad, 0}, {-pad, 0}, {0, pad}, {0, -pad}, {pad, pad}, {pad, -pad}, {-pad, pad}, {-pad, -pad}} {
 		x, y := (eye[0]+offset[0])/s, (eye[1]+offset[1])/s
 		ok := false
@@ -170,6 +193,7 @@ func heading(c Camera) float64    { return math.Atan2(c.Look[1]-c.Eye[1], c.Look
 func turnAngle(a float64) float64 { return math.Remainder(a, 2*math.Pi) }
 
 type photoSearch struct {
+	portal   *photoPortal
 	scene    *Scene
 	room     int
 	scale    float64

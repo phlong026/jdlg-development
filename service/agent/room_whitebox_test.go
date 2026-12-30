@@ -100,6 +100,16 @@ func TestRoomFloorboxUsesVerifiedDelivery(t *testing.T) {
 	if q.Selected.Pass || q.Tried != 0 || len(q.Selected.Reasons) != 1 || q.Selected.Reasons[0] != "unbound" {
 		t.Fatal("silently dropped subject")
 	}
+	if e := ReviewRoomJoint(t.Context(), raw, emit); e != nil || len(result) != 4 || len(result[3].Studio.Joint[row.Room.ID]) != 1 || result[1].Studio.Joint != nil {
+		t.Fatal("joint path", e)
+	}
+	if e := ReviewRoomJoint(t.Context(), mustJSON(t, missing), emit); e != nil || len(result) != 5 || result[4].Studio.Joint[row.Room.ID][0].Pass {
+		t.Fatal("unbound passed", e)
+	}
+	missing["rooms"].([]any)[0].(map[string]any)["apron"] = map[string]any{"first": [][]int{{10, 10}, {60, 10}, {60, 60}, {10, 60}}, "second": [][]int{{10, 10}, {20, 10}, {20, 20000}, {10, 20}}}
+	if ReviewRoomJoint(t.Context(), mustJSON(t, missing), emit) == nil || ReviewRoomStudio(t.Context(), mustJSON(t, missing), emit) == nil {
+		t.Fatal("accepted invalid evidence")
+	}
 	result = result[:1]
 	if first.ID != row.Room.PlanID || len(first.Views) != 1 || len(first.Views[0].Frames) != 1 || first.Views[0].Key != row.ReviewKey || len(first.OBJ) == 0 || len(first.Components) == 0 || len(first.Cells) == 0 {
 		t.Fatal("incomplete floor")

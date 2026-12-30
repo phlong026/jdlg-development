@@ -28,14 +28,18 @@ type FloorWhiteModel struct {
 // ReviewFloorWhiteboxes reuses the bound delivery and the room measurements.
 // Each page is rendered in isolation, even when two drawings look identical.
 func ReviewFloorWhiteboxes(ctx context.Context, input []byte, emit func(FloorWhiteModel) error) error {
-	return reviewFloor(ctx, input, emit, false)
+	return reviewFloor(ctx, input, emit, false, false)
 }
 
 func ReviewRoomStudio(ctx context.Context, input []byte, emit func(FloorWhiteModel) error) error {
-	return reviewFloor(ctx, input, emit, true)
+	return reviewFloor(ctx, input, emit, true, false)
 }
 
-func reviewFloor(ctx context.Context, input []byte, emit func(FloorWhiteModel) error, studio bool) error {
+func ReviewRoomJoint(ctx context.Context, input []byte, emit func(FloorWhiteModel) error) error {
+	return reviewFloor(ctx, input, emit, true, true)
+}
+
+func reviewFloor(ctx context.Context, input []byte, emit func(FloorWhiteModel) error, studio, joint bool) error {
 	if emit == nil {
 		return ErrToolResultInvalid
 	}
@@ -44,7 +48,7 @@ func reviewFloor(ctx context.Context, input []byte, emit func(FloorWhiteModel) e
 	if studio {
 		edits = new([]whitebox.Change)
 	}
-	plans, readings, err := verifiedReadings(ctx, input, &landings, edits)
+	plans, readings, err := verifiedReadings(ctx, input, &landings, edits, joint)
 	if err != nil {
 		return err
 	}
@@ -88,6 +92,9 @@ func reviewFloor(ctx context.Context, input []byte, emit func(FloorWhiteModel) e
 		var report *StudioReport
 		if studio {
 			report = &StudioReport{Photos: map[string][]StudioView{}, Outlines: map[string][]whitebox.Point{}}
+			if joint {
+				report.Joint = map[string][]whitebox.JointPlan{}
+			}
 			var changes []whitebox.Change
 			for _, c := range *edits {
 				if slices.ContainsFunc(spaces, func(sp whitebox.Space) bool { return sp.ID == c.Room }) {
@@ -145,6 +152,11 @@ func reviewFloor(ctx context.Context, input []byte, emit func(FloorWhiteModel) e
 			}
 			if studio {
 				if err := report.plan(ctx, scene, readings[i].Scale, r, views); err != nil {
+					return fmt.Errorf("%s: %w", r.Room.ID, err)
+				}
+			}
+			if joint {
+				if err := report.sequence(ctx, scene, readings[i], r, views); err != nil {
 					return fmt.Errorf("%s: %w", r.Room.ID, err)
 				}
 			}

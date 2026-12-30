@@ -148,11 +148,12 @@ def score(folder, floor, model, view, entry, prev, reading, controls):
     return row
 
 
-def render(tool, tool_sha, data, pages, tmp):
+def render(tool, tool_sha, data, pages, tmp, mode="--studio"):
+    require(mode in ("--studio","--joint"),"invalid render mode")
     encoded = wb.encode(data)
     require(len(encoded)<=1<<20, "oversize model batch")
     with tempfile.TemporaryFile(dir=tmp) as stream:
-        subprocess.run([str(tool.resolve()),"--studio"],input=encoded,stdout=stream,check=True,timeout=900)
+        subprocess.run([str(tool.resolve()),mode],input=encoded,stdout=stream,check=True,timeout=900)
         require(wb.sha(read_file(tool))==tool_sha,"renderer changed")
         stream.seek(0)
         for key,ids in pages.items():
