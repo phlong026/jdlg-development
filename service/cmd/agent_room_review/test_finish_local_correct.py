@@ -8,10 +8,12 @@ import zlib
 from pathlib import Path
 from unittest.mock import patch
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 
 from harness import digest, write
 import finish_local_correct as local
+import finish_local_geometry as geometry
+import finish_local_offline as offline
 import whitebox as wb
 
 
@@ -43,6 +45,10 @@ def full_contract(shot):
 
 
 def supplement():
+    target_box = (1, 57, 15, 78)
+    mask = Image.new("L", (100, 80), 0)
+    mask.paste(255, target_box)
+    pixels = geometry.mask_metrics(mask)["pixels"]
     review = dict(
         status="geometry_evidence_ready", sufficient=True,
         original_effect_evidence=dict(status="unchanged_unknown"),
@@ -51,7 +57,13 @@ def supplement():
         masks=[])
     meta = dict(
         directory=Path("supplement"),
-        capture=dict(evidence=dict(file="evidence.png", sha256=wb.sha(b"evidence"))),
+        capture=dict(
+            evidence=dict(file="evidence.png", sha256=wb.sha(b"evidence")),
+            selected=dict(
+                target=dict(index=42),
+                planner=dict(original=dict(targets=[dict(
+                    index=42, pixels=pixels, fraction=pixels/(100*80),
+                    in_frame=.96, unoccluded=.92)])))),
         review_sha256=wb.sha(b"review"))
     return review, meta
 
@@ -81,7 +93,10 @@ def fixture(folder, source_bytes=None):
     current = source_bytes or png_bytes((100, 80), (20, 40, 60))
     (folder/(shot+".png")).write_bytes(whitebox)
     (folder/(shot+"-result.png")).write_bytes(current)
-    (folder/"masks"/(shot+"__"+component+".png")).write_bytes(b"mask")
+    component_mask = Image.new("L", (100, 80), 0)
+    component_mask.paste(255, (1, 57, 15, 78))
+    (folder/"masks"/(shot+"__"+component+".png")).write_bytes(
+        geometry.encode_mask(component_mask))
     contract = full_contract(shot)
     write(folder/"contracts"/(shot+".json"), contract)
     contract_sha = digest(folder/"contracts"/(shot+".json"))
@@ -118,10 +133,15 @@ def fixture(folder, source_bytes=None):
     meta["directory"] = supplement_dir
     return dict(
         shot=shot, component=component, whitebox=whitebox, current=current,
-        row=row, plan=plan, review=review, meta=meta,
-        confirmation_id=local._confirmation_id(
-            shot, component, digest(folder/(shot+"-followup-plan.json")),
-            digest(folder/(shot+"-resolved-audit.json"))))
+        row=row, plan=plan, review=review, meta=meta)
+
+
+def prepared(folder, data):
+    with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
+            patch.object(local.finish_capture, "load_supplemental_review",
+                         return_value=(data["review"], data["meta"])):
+        return local.confirmation(
+            folder, "digest", data["shot"], data["component"])
 
 
 class FinishLocalCorrect(unittest.TestCase):
@@ -129,29 +149,52 @@ class FinishLocalCorrect(unittest.TestCase):
         text = local._prompt(
             prompt_contract(), plan_item(), supplement()[0])
         self.assertIn("第一张是原始冻结白模", text)
+        self.assertIn("第三张是原镜头控制图", text)
+        self.assertIn("洋红色是唯一目标掩膜", text)
         self.assertIn("第三、第四张的机位", text)
         self.assertIn("不得复制", text)
         self.assertNotIn("重绘必须等待", text)
-        self.assertIn("唯一允许修改的归一化区域", text)
+        self.assertIn("只是粗略上下文，不是修改权限", text)
+        self.assertIn("目标掩膜和与其相接的绿色窄边界带", text)
 
-    def test_one_local_edit_records_three_references_without_touching_source(self):
+    def test_one_local_edit_uses_masks_control_map_and_structural_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             data = fixture(folder)
             shot, component = data["shot"], data["component"]
             whitebox, current = data["whitebox"], data["current"]
+            prepared_confirmation = prepared(folder, data)
+            self.assertEqual(
+                prepared_confirmation["status"], "ready_for_bounded_local_edit")
 
             def generate(attempt, image_row, job, references=None):
                 self.assertEqual(len(references), 3)
+                self.assertEqual(
+                    [ref["file"] for ref in references],
+                    ["current.png", "original-control.png",
+                     "supplemental-whitebox.png"])
                 self.assertNotIn("用户已明确授权一次受控局部修正", job["prompt"])
                 self.assertEqual(job["authorization_note"], "用户已明确授权一次受控局部修正")
                 self.assertEqual(Path(attempt/(shot+".png")).read_bytes(), whitebox)
                 self.assertEqual(Path(attempt/"current.png").read_bytes(), current)
+                self.assertTrue((attempt/"original-control.png").is_file())
+                self.assertTrue((attempt/"permission-allowed.png").is_file())
                 self.assertEqual(Path(attempt/"supplemental-whitebox.png").read_bytes(), b"white")
                 self.assertEqual(Path(attempt/"supplemental-evidence.png").read_bytes(), b"evidence")
                 generated = png_bytes((200, 160), (220, 180, 120))
+                with Image.open(BytesIO(generated)) as canvas:
+                    edited = canvas.copy()
+                ImageDraw.Draw(edited).rectangle(
+                    (10, 128, 23, 147), fill=(20, 20, 20))
+                stream = BytesIO()
+                edited.save(stream, format="PNG")
+                generated = stream.getvalue()
                 (attempt/(shot+"-result.png")).write_bytes(generated)
-                receipt = dict(output_sha256=digest_bytes(generated))
+                receipt = dict(
+                    id=shot, job_sha256=image_row["job_sha256"],
+                    whitebox_sha256=image_row["whitebox_sha256"],
+                    output_sha256=digest_bytes(generated),
+                    file=shot+"-result.png", references=references)
                 write(attempt/(shot+"-receipt.json"), receipt)
                 return receipt
 
@@ -161,19 +204,20 @@ class FinishLocalCorrect(unittest.TestCase):
                     patch.object(local.codex_image, "generate", side_effect=generate) as called:
                 result = local.correct(
                     folder, "digest", shot, component,
-                    "用户已明确授权一次受控局部修正", data["confirmation_id"])
+                    "用户已明确授权一次受控局部修正",
+                    prepared_confirmation["confirmation_id"])
             self.assertEqual(called.call_count, 1)
             self.assertEqual((folder/(shot+"-result.png")).read_bytes(), current)
             output = (folder/(shot+"-local-corrected.png")).read_bytes()
             self.assertEqual(result["output_sha256"], digest_bytes(output))
             with Image.open(BytesIO(output)) as final, Image.open(BytesIO(current)) as source:
                 self.assertEqual(final.size, source.size)
-                region = data["plan"]["items"][0]["redraw_option"]["region"]
-                box = local._allowed_box(source.width, source.height, region)
-                outside = sum(
-                    ImageChops.difference(source.crop(area), final.crop(area)).getbbox() is not None
-                    for area in local._outside_regions(source.width, source.height, box)
-                    if area[2] > area[0] and area[3] > area[1])
+                allowed = geometry.decode_mask(
+                    (folder/"local-corrections"/shot/"permission-allowed.png").read_bytes())
+                outside_mask = ImageChops.multiply(
+                    geometry.changed_mask(source, final),
+                    ImageChops.invert(allowed))
+                outside = outside_mask.getbbox() is not None
                 self.assertEqual(outside, 0)
             self.assertEqual(result["imagegen_calls"], 1)
             self.assertFalse(result["original_image_modified"])
@@ -182,12 +226,49 @@ class FinishLocalCorrect(unittest.TestCase):
             self.assertGreater(result["composite"]["changed_pixels"], 0)
             self.assertEqual(result["raw_generated_sha256"],
                              digest(folder/"local-corrections"/shot/(shot+"-result.png")))
+            self.assertEqual(result["version"], "local-supplemental-correction-v2")
+            self.assertTrue(
+                result["structural_check"]["pass"], result["structural_check"])
+            self.assertEqual(
+                result["permission"]["artifacts"]["allowed_mask"]["pixels"],
+                result["composite"]["allowed_pixels"])
+
+            with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture, "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])), \
+                    patch.object(local.codex_image, "verify") as verify:
+                gate = local.evaluate_structural_gate(
+                    folder, "digest", shot, result)
+            self.assertTrue(gate["pass"])
+            verify.assert_called_once()
+            for summary in (
+                    "followup_plan_sha256", "resolved_audit_sha256",
+                    "contract_sha256", "source_whitebox_sha256",
+                    "supplemental_whitebox_sha256",
+                    "supplemental_evidence_sha256",
+                    "supplemental_review_sha256",
+                    "job_sha256", "receipt_sha256"):
+                with self.subTest(summary=summary):
+                    tampered = json.loads(json.dumps(result))
+                    tampered[summary] = "0" * 64
+                    with patch.object(
+                            local.fc, "jobs",
+                            return_value=[(data["row"], {})]), \
+                            patch.object(
+                                local.finish_capture,
+                                "load_supplemental_review",
+                                return_value=(data["review"], data["meta"])), \
+                            patch.object(local.codex_image, "verify"):
+                        with self.assertRaises(ValueError):
+                            local.evaluate_structural_gate(
+                                folder, "digest", shot, tampered)
 
     def test_tampered_plan_region_or_mask_is_rejected_before_generation(self):
         for target in ("plan", "mask"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 data = fixture(folder)
+                prepared_confirmation = prepared(folder, data)
                 if target == "plan":
                     path = folder/(data["shot"]+"-followup-plan.json")
                     plan = json.loads(path.read_text(encoding="utf-8"))
@@ -202,18 +283,22 @@ class FinishLocalCorrect(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         local.correct(
                             folder, "digest", data["shot"], data["component"],
-                            "用户已明确授权一次受控局部修正", data["confirmation_id"])
+                            "用户已明确授权一次受控局部修正",
+                            prepared_confirmation["confirmation_id"])
                 called.assert_not_called()
 
     def test_note_alone_or_wrong_confirmation_cannot_generate(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             data = fixture(folder)
-            with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]):
+            with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture, "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])):
                 prepared = local.confirmation(
                     folder, "digest", data["shot"], data["component"])
             self.assertEqual(prepared["imagegen_calls"], 0)
-            self.assertEqual(prepared["confirmation_id"], data["confirmation_id"])
+            self.assertTrue(prepared["confirmation_id"].startswith("LC-"))
+            self.assertEqual(prepared["status"], "ready_for_bounded_local_edit")
             with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
                     patch.object(local.finish_capture, "load_supplemental_review",
                                  return_value=(data["review"], data["meta"])), \
@@ -227,7 +312,10 @@ class FinishLocalCorrect(unittest.TestCase):
     def test_pixel_composite_is_bounded_and_records_change(self):
         source = png_bytes((100, 80), (10, 20, 30))
         generated = png_bytes((200, 160), (200, 150, 100))
-        output, meta = local._composite_local(source, generated, [20, 20, 80, 80])
+        allowed = Image.new("L", (100, 80), 0)
+        allowed.paste(255, (20, 20, 80, 80))
+        output, meta = local._composite_local(
+            source, generated, allowed, [20, 25, 80, 100])
         self.assertEqual(meta["outside_changed_pixels"], 0)
         self.assertGreater(meta["changed_pixels"], 0)
         self.assertEqual(meta["resized_to"], [100, 80])
@@ -236,9 +324,7 @@ class FinishLocalCorrect(unittest.TestCase):
             changed = 0
             for y in range(80):
                 for x in range(100):
-                    inside = (
-                        20 <= (x + .5) * 100 / 100 <= 80 and
-                        20 <= (y + .5) * 100 / 80 <= 80)
+                    inside = allowed.getpixel((x, y)) == 255
                     different = final.getpixel((x, y)) != original.getpixel((x, y))
                     if different:
                         self.assertTrue(inside)
@@ -249,10 +335,181 @@ class FinishLocalCorrect(unittest.TestCase):
 
     def test_pixel_composite_rejects_aspect_change_or_noop(self):
         source = png_bytes((100, 80), (10, 20, 30))
+        allowed = Image.new("L", (100, 80), 0)
+        allowed.paste(255, (20, 20, 80, 80))
         with self.assertRaises(ValueError):
-            local._composite_local(source, png_bytes((100, 100), (90, 90, 90)), [20, 20, 80, 80])
+            local._composite_local(
+                source, png_bytes((100, 100), (90, 90, 90)), allowed)
         with self.assertRaises(ValueError):
-            local._composite_local(source, source, [20, 20, 80, 80])
+            local._composite_local(source, source, allowed)
+
+    def test_blocked_original_view_never_issues_confirmation_or_calls_imagegen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            data = fixture(folder)
+            data["meta"]["capture"]["selected"]["planner"]["original"][
+                "targets"][0]["in_frame"] = .50
+            with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture, "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])), \
+                    patch.object(local.codex_image, "generate") as called:
+                prepared_confirmation = local.confirmation(
+                    folder, "digest", data["shot"], data["component"])
+                self.assertEqual(
+                    prepared_confirmation["status"],
+                    "blocked_original_view_insufficient")
+                self.assertIsNone(prepared_confirmation["confirmation_id"])
+                self.assertIn(
+                    "target_in_frame", prepared_confirmation["reasons"])
+                with self.assertRaisesRegex(
+                        ValueError, "original view is not editable"):
+                    local.correct(
+                        folder, "digest", data["shot"], data["component"],
+                        "用户已明确授权一次受控局部修正", "LC-any")
+            called.assert_not_called()
+
+    def test_structural_failure_is_preserved_as_evidence_but_never_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            data = fixture(folder)
+            prepared_confirmation = prepared(folder, data)
+
+            def generate(attempt, image_row, job, references=None):
+                generated = png_bytes((200, 160), (230, 190, 130))
+                (attempt/(data["shot"]+"-result.png")).write_bytes(generated)
+                receipt = dict(
+                    id=data["shot"], job_sha256=image_row["job_sha256"],
+                    whitebox_sha256=image_row["whitebox_sha256"],
+                    output_sha256=digest_bytes(generated),
+                    file=data["shot"]+"-result.png",
+                    references=references)
+                write(attempt/(data["shot"]+"-receipt.json"), receipt)
+                return receipt
+
+            with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture, "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])), \
+                    patch.object(local.codex_image, "generate", side_effect=generate):
+                result = local.correct(
+                    folder, "digest", data["shot"], data["component"],
+                    "用户已明确授权一次受控局部修正",
+                    prepared_confirmation["confirmation_id"])
+            self.assertTrue((folder/(data["shot"]+"-local-corrected.png")).is_file())
+            self.assertFalse(result["structural_check"]["pass"])
+            self.assertIn(
+                "new_structural_edge_support",
+                result["structural_check"]["reasons"])
+            with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture, "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])), \
+                    patch.object(local.codex_image, "verify"):
+                gate = local.evaluate_structural_gate(
+                    folder, "digest", data["shot"], result)
+            self.assertFalse(gate["pass"])
+
+    def test_offline_replay_is_read_only_and_reports_all_requested_shots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root/"run"
+            folder.mkdir()
+            data = fixture(folder)
+            prepared_confirmation = prepared(folder, data)
+
+            def generate(attempt, image_row, job, references=None):
+                generated = png_bytes((200, 160), (220, 180, 120))
+                with Image.open(BytesIO(generated)) as canvas:
+                    edited = canvas.copy()
+                ImageDraw.Draw(edited).rectangle(
+                    (10, 128, 23, 147), fill=(20, 20, 20))
+                stream = BytesIO()
+                edited.save(stream, format="PNG")
+                generated = stream.getvalue()
+                (attempt/(data["shot"]+"-result.png")).write_bytes(generated)
+                receipt = dict(
+                    id=data["shot"], job_sha256=image_row["job_sha256"],
+                    whitebox_sha256=image_row["whitebox_sha256"],
+                    output_sha256=digest_bytes(generated),
+                    file=data["shot"]+"-result.png",
+                    references=references)
+                write(attempt/(data["shot"]+"-receipt.json"), receipt)
+                return receipt
+
+            with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture, "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])), \
+                    patch.object(local.codex_image, "generate", side_effect=generate):
+                local.correct(
+                    folder, "digest", data["shot"], data["component"],
+                    "用户已明确授权一次受控局部修正",
+                    prepared_confirmation["confirmation_id"])
+
+            with patch.object(local.fc, "jobs",
+                              return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture,
+                                 "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])):
+                report = offline.run_report(
+                    folder, root/"report",
+                    [data["shot"], "S-V1-J2"],
+                    [(data["shot"], data["component"])], protected=[folder])
+
+            self.assertTrue(report["original_trees_unchanged"])
+            self.assertEqual(report["policy"]["imagegen_calls"], 0)
+            self.assertEqual(report["policy"]["effect_images_written"], 0)
+            self.assertEqual(
+                report["shots"][1]["status"],
+                "not_applicable_no_local_edit_case")
+            case = report["shots"][0]
+            self.assertTrue(
+                case["existing_raw_output"]["structural_check"]["pass"])
+            self.assertEqual(
+                case["legacy_corrected_final"]["permission"][
+                    "changed_outside_allowed_pixels"], 0)
+            self.assertTrue((root/"report"/"report.json").is_file())
+            self.assertTrue(
+                (root/"report"/"cases"/(data["shot"]+"__"+
+                                      data["component"])/
+                 "original-control.png").is_file())
+            manifest = json.loads(
+                (folder/(data["shot"]+"-local-correction.json")).read_text(
+                    encoding="utf-8"))
+            (folder/"local-corrections"/data["shot"]/
+             "permission-allowed.png").write_bytes(geometry.encode_mask(
+                 Image.new("L", (100, 80), 0)))
+            with patch.object(local.fc, "jobs",
+                              return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture,
+                                 "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])):
+                with self.assertRaisesRegex(
+                        ValueError, "permission artifact changed"):
+                    local.evaluate_structural_gate(
+                        folder, "digest", data["shot"], manifest)
+
+    def test_offline_output_rejects_case_insensitive_path_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)/"protectedCase"
+            folder.mkdir()
+            alias = Path(str(folder).upper())/"report"
+            if not alias.parent.exists():
+                self.skipTest("filesystem is case-sensitive")
+            with self.assertRaisesRegex(ValueError, "outside protected"):
+                offline.run_report(
+                    folder, alias, ["S-V1-J1"], [], protected=[folder])
+            self.assertFalse((folder/"report").exists())
+
+    def test_offline_output_rejects_symlinked_parent_of_protected_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root/"protectedCase"
+            folder.mkdir()
+            alias = root/"alias"
+            alias.symlink_to(folder, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "outside protected"):
+                offline.run_report(
+                    folder, alias/"report", ["S-V1-J1"], [],
+                    protected=[folder])
+            self.assertFalse((folder/"report").exists())
 
     def test_transparent_or_16bit_source_is_rejected_before_generation(self):
         rgba_stream = BytesIO()
@@ -263,6 +520,7 @@ class FinishLocalCorrect(unittest.TestCase):
             with self.subTest(kind=name), tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 data = fixture(folder, source_bytes=source)
+                prepared_confirmation = prepared(folder, data)
                 with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
                         patch.object(local.finish_capture, "load_supplemental_review",
                                      return_value=(data["review"], data["meta"])), \
@@ -270,7 +528,8 @@ class FinishLocalCorrect(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         local.correct(
                             folder, "digest", data["shot"], data["component"],
-                            "用户明确授权本次受控局部修正", data["confirmation_id"])
+                            "用户明确授权本次受控局部修正",
+                            prepared_confirmation["confirmation_id"])
                 called.assert_not_called()
 
     def test_not_ready_supplement_cannot_generate(self):
@@ -278,6 +537,7 @@ class FinishLocalCorrect(unittest.TestCase):
             folder = Path(tmp)
             data = fixture(folder)
             shot, review = data["shot"], data["review"]
+            prepared_confirmation = prepared(folder, data)
             review["status"] = "needs_replan"
             with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
                     patch.object(local.finish_capture, "load_supplemental_review",
@@ -286,7 +546,8 @@ class FinishLocalCorrect(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     local.correct(
                         folder, "digest", shot, "D-1",
-                        "用户已明确授权一次受控局部修正", data["confirmation_id"])
+                        "用户已明确授权一次受控局部修正",
+                        prepared_confirmation["confirmation_id"])
             called.assert_not_called()
 
 

@@ -9,6 +9,7 @@ import tempfile
 from harness import parse, require, write
 import codex_image
 import finish_control as fc
+import finish_local_correct as local_correct
 from order_review import read_file
 import whitebox as wb
 import whitebox_draw as draw
@@ -272,6 +273,35 @@ def _accepted(folder, row, file_name, audit_name, accepted_name=None):
           sha256=wb.sha(read_file(folder/file_name)), audit_sha256=wb.sha(read_file(folder/audit_name))))
 
 
+def force_structural_unknown(contract, result, component_id, structural):
+    """Let a failed deterministic construction gate veto visual confirmation."""
+    if structural.get("pass") is True:
+        return
+    target = next(
+        (row for row in result.get("components", [])
+         if row.get("component_id") == component_id), None)
+    require(target is not None, "local correction target missing from audit result")
+    target["visible"] = "unknown"
+    target["status"] = "unknown"
+    target["evidence"] = (
+        target.get("evidence", "") +
+        "｜确定性构造检查未通过：" + "、".join(structural.get("reasons", []))
+    ).strip("｜")
+    component = next(
+        (row for row in contract.get("components", [])
+         if row.get("id") == component_id), None)
+    if component is not None:
+        for opening in result.get("opening_counts", []):
+            if opening.get("kind") == component.get("kind"):
+                opening["observed"] = -1
+                opening["status"] = "unknown"
+                opening["evidence"] = (
+                    opening.get("evidence", "") +
+                    "｜目标构件的确定性构造检查未通过，数量不能确认"
+                ).strip("｜")
+                break
+
+
 def audit_shot(folder, digest, shot, projection_tool, image=None, label="initial", codex_bin="codex"):
     frozen = fc.jobs(folder, digest)
     requests = [(r, j) for r, j in frozen if r["id"] == shot]
@@ -291,7 +321,9 @@ def audit_shot(folder, digest, shot, projection_tool, image=None, label="initial
         require(local_manifest_path.is_file() and not local_manifest_path.is_symlink(),
                 "local correction manifest must be a regular file")
         local_manifest = parse(read_file(local_manifest_path))
-        require(local_manifest.get("version") == "local-supplemental-correction-v1" and
+        require(local_manifest.get("version") in (
+            "local-supplemental-correction-v1",
+            "local-supplemental-correction-v2") and
                 local_manifest.get("shot") == shot, "local correction manifest mismatch")
         require(local_manifest.get("output_file") == shot+"-local-corrected.png",
                 "local correction manifest output mismatch")
@@ -305,13 +337,36 @@ def audit_shot(folder, digest, shot, projection_tool, image=None, label="initial
         require(image.name == local_manifest["output_file"] and
                 image_sha == local_manifest.get("output_sha256"),
                 "local-corrected audit must inspect the images bound by its manifest")
+        structural = local_correct.evaluate_structural_gate(
+            folder, digest, shot, local_manifest)
+    else:
+        structural = None
     white = folder/(shot+".png")
     result = _vision(folder, white, image, contract, codex_bin)
     metrics = projection_check(projection_tool, white, image)
     decision, violations, gate = _blocking(contract, result, metrics)
+    if structural is not None:
+        gate["deterministic_structural_check"] = structural.get("pass") is True
+        if structural.get("pass") is not True:
+            force_structural_unknown(
+                contract, result, local_manifest["component_id"], structural)
+            decision, violations, gate = _blocking(contract, result, metrics)
+            gate["deterministic_structural_check"] = False
+            violations.append(dict(
+                code="deterministic_structural_check_failed",
+                component_id=local_manifest["component_id"],
+                evidence=("确定性构造检查未通过：" +
+                          "、".join(structural.get("reasons", []))),
+                correction="保留未知，重新规划原镜头或补充几何证据，不据此签发接受回执。",
+                region=local_manifest.get("redraw_option", {}).get(
+                    "region", [0, 0, 100, 100]),
+                blocking=False))
+            if decision == "pass":
+                decision = "review"
     audit = dict(version="finish-audit-v1", shot=shot, label=label, contract_sha256=row["contract_sha256"],
                  whitebox_sha256=row["whitebox_sha256"], image=image.name, image_sha256=image_sha,
-                 projection=metrics, result=result, violations=violations, gate=gate, decision=decision)
+                 projection=metrics, result=result, violations=violations, gate=gate,
+                 structural_check=structural, decision=decision)
     name = shot+("-audit.json" if label == "initial" else "-"+label+"-audit.json")
     write(folder/name, audit)
     if decision == "pass" and label != "local-corrected":

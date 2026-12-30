@@ -9,6 +9,7 @@ from harness import parse, require, write
 import finish_audit as fa
 import finish_control as fc
 import finish_followup as ff
+import finish_local_correct as local_correct
 from order_review import read_file
 import whitebox as wb
 
@@ -200,7 +201,9 @@ def _local_manifest(folder, shot):
     require(path.is_file() and not path.is_symlink(),
             "local correction manifest must be a regular file")
     manifest = parse(read_file(path))
-    require(manifest.get("version") == "local-supplemental-correction-v1" and
+    require(manifest.get("version") in (
+        "local-supplemental-correction-v1",
+        "local-supplemental-correction-v2") and
             manifest.get("shot") == shot, "local correction manifest mismatch")
     output = manifest.get("output_file")
     require(output == shot+"-local-corrected.png",
@@ -268,14 +271,11 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
     resolved_path = folder/(prefix+"-resolved-audit.json")
     accepted_path = folder/(prefix+"-resolved-accepted.json")
     require(not resolved_path.exists() and not accepted_path.exists(), "resolved audit already exists")
-    partial_root = folder/"partial"
-    require(not partial_root.is_symlink(), "linked partial evidence")
-    partial_root.mkdir(mode=0o700, exist_ok=True)
-    out = partial_root/(shot+("-local-corrected" if review_scope == "local-corrected" else ""))
-    require(not out.exists() and not out.is_symlink(), "focused evidence directory already exists")
-    out.mkdir(mode=0o700)
     targets = _targets(contract, base["result"])
     local_manifest = _local_manifest(folder, shot) if review_scope == "local-corrected" else None
+    structural = (local_correct.evaluate_structural_gate(
+        folder, digest, shot, local_manifest)
+        if local_manifest is not None else None)
     if local_manifest:
         require(local_manifest.get("contract_sha256") == row["contract_sha256"] and
                 local_manifest.get("source_whitebox_sha256") == row["whitebox_sha256"],
@@ -295,6 +295,12 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
         targets = [target] + [row for row in targets if row["id"] != target["id"]]
     if targets:
         require(crop_tool is not None and Path(crop_tool).resolve().is_file(), "crop tool required")
+    partial_root = folder/"partial"
+    require(not partial_root.is_symlink(), "linked partial evidence")
+    partial_root.mkdir(mode=0o700, exist_ok=True)
+    out = partial_root/(shot+("-local-corrected" if review_scope == "local-corrected" else ""))
+    require(not out.exists() and not out.is_symlink(), "focused evidence directory already exists")
+    out.mkdir(mode=0o700)
     by_id = {x["id"]: x for x in contract["components"]}
     audit_components = {x["component_id"]: x for x in base["result"]["components"]}
     focused = {}
@@ -328,13 +334,31 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
                                 white_crop=str(white_crop.relative_to(folder)),
                                 image_crop=str(image_crop.relative_to(folder))))
     result = _apply(contract, base["result"], focused)
+    if local_manifest is not None and structural.get("pass") is not True:
+        fa.force_structural_unknown(
+            contract, result, local_manifest["component_id"], structural)
     decision, violations, gate = fa._blocking(contract, result, base["projection"])
+    if structural is not None:
+        gate["deterministic_structural_check"] = structural.get("pass") is True
+        if structural.get("pass") is not True:
+            violations.append(dict(
+                code="deterministic_structural_check_failed",
+                component_id=local_manifest["component_id"],
+                evidence=("确定性构造检查未通过：" +
+                          "、".join(structural.get("reasons", []))),
+                correction="保留未知，重新规划原镜头或补充几何证据，不签发接受回执。",
+                region=local_manifest.get("redraw_option", {}).get(
+                    "region", [0, 0, 100, 100]),
+                blocking=False))
+            if decision == "pass":
+                decision = "review"
     resolution = dict(version="partial-evidence-v1", shot=shot, label="resolved",
                       review_scope=review_scope,
                       contract_sha256=row["contract_sha256"], whitebox_sha256=row["whitebox_sha256"],
                       image=image.name, image_sha256=base["image_sha256"], base_audit=base_name,
                       base_audit_sha256=wb.sha(read_file(folder/base_name)),
                       projection=base["projection"], result=result, violations=violations, gate=gate,
+                      structural_check=structural,
                       decision=decision, focused=target_rows, component_counts=_count_rows(contract, result))
     write(out/"resolution.json", resolution)
     write(resolved_path, resolution)
@@ -351,7 +375,8 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
                               if row["component_id"] == target_id), None)
         accepted = (target is not None and target["visible"] == "yes" and
                     target["status"] == "matched" and focused_reply is not None and
-                    focused_reply.get("present") == "confirmed")
+                    focused_reply.get("present") == "confirmed" and
+                    structural.get("pass") is True)
     if accepted:
         write(accepted_path, dict(id=shot, file=image.name, sha256=base["image_sha256"],
                                   audit_sha256=wb.sha(read_file(resolved_path))))

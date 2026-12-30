@@ -286,6 +286,56 @@ class FinishAudit(unittest.TestCase):
                         image=folder/(shot+"-result.png"), label="local-corrected")
             vision.assert_not_called()
 
+    def test_deterministic_gate_vetoes_visual_confirmation_for_local_target(self):
+        for structural_pass in (False, True):
+            with self.subTest(structural_pass=structural_pass), \
+                    tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                shot = "S-V1-J1"
+                c = contract()
+                (folder/"contracts").mkdir()
+                write(folder/"contracts"/(shot+".json"), c)
+                (folder/(shot+".png")).write_bytes(b"whitebox")
+                image_name = shot+"-local-corrected.png"
+                (folder/image_name).write_bytes(b"local image")
+                row = dict(id=shot, contract_sha256=digest(
+                    folder/"contracts"/(shot+".json")),
+                    whitebox_sha256=digest(folder/(shot+".png")))
+                write(folder/(shot+"-local-correction.json"), dict(
+                    version="local-supplemental-correction-v2", shot=shot,
+                    component_id="F-1", output_file=image_name,
+                    output_sha256=digest(folder/image_name)))
+                structural = dict(
+                    version="local-structural-check-v1",
+                    **{"pass": structural_pass},
+                    reasons=[] if structural_pass else [
+                        "new_structural_edge_support"])
+                with patch.object(fa.fc, "jobs", return_value=[(row, {})]), \
+                        patch.object(
+                            fa.local_correct, "evaluate_structural_gate",
+                            return_value=structural), \
+                        patch.object(fa, "_vision", return_value=reply()), \
+                        patch.object(fa, "projection_check", return_value=dict(
+                            samples=1, after=.9, after_lift=.6,
+                            aspect_changed=False)), \
+                        patch.object(fa, "_blocking",
+                                     return_value=("pass", [], dict())):
+                    audit = fa.audit_shot(
+                        folder, "digest", shot, "/tmp/projection",
+                        image=folder/image_name, label="local-corrected")
+                target = next(row for row in audit["result"]["components"]
+                              if row["component_id"] == "F-1")
+                self.assertEqual(
+                    audit["gate"]["deterministic_structural_check"],
+                    structural_pass)
+                self.assertEqual(audit["decision"],
+                                 "pass" if structural_pass else "review")
+                self.assertEqual(target["status"],
+                                 "matched" if structural_pass else "unknown")
+                self.assertEqual(audit["structural_check"], structural)
+                self.assertFalse(
+                    (folder/(shot+"-local-corrected-resolved-accepted.json")).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

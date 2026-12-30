@@ -129,14 +129,18 @@ python3 -m finish_control capture FOLDER DIGEST --shot SHOT --component COMPONEN
 
 ## 9. 补充白模驱动的受控局部修正
 
-补充白模复核达到 `geometry_evidence_ready`、原效果图证据仍为 `unchanged_unknown`，且用户明确授权后，先为冻结范围生成独立的确认码：
+补充白模复核达到 `geometry_evidence_ready`、原效果图证据仍为 `unchanged_unknown` 后，先做原镜头可编辑性预检。程序从补充拍摄的 `selected.planner.original.targets` 读取目标原始规划值，核对像素数、面积占比、比例范围和冻结目标掩膜一致。面积占比直接用真实掩膜计算并要求不低于 `0.0015`，不能用规划值覆盖；入画比例不低于 `0.88`、未遮挡比例不低于 `0.60`，目标掩膜内至少有 16 个真实边界像素。掩膜向内收缩后还必须保留至少 16 个可用于梯度计算的中心点，与强边像素门槛一致，避免极窄目标表面通过面积门槛却无法执行构造检查。相邻区分构件的冻结掩膜也必须齐全。
+
+预检不通过时，确认命令只返回 `blocked_original_view_insufficient`、具体原因、权限和控制图摘要，`confirmation_id` 为 `null`，后续动作固定为 `requires_new_camera_shot_or_keep_unknown`。此时继续使用原镜头会放大被裁切、贴边或被遮挡的目标，不能靠一次局部重绘把它变成真实可见证据。生成入口会再次执行同一预检，即使绕过确认命令直接调用也不会调用 ImageGen。
+
+预检通过后再为冻结范围生成独立确认码：
 
 ```sh
 python3 -m finish_control local-confirm FOLDER DIGEST \
   --shot SHOT --component COMPONENT
 ```
 
-命令只读并返回绑定镜头、构件、后续计划和局部复核摘要有独立 `confirmation_id`，不调用 ImageGen。用户明确确认后，才把该确认码与授权备注一起传入：
+命令只读并返回绑定镜头、构件、后续计划、局部复核、预检结果、像素权限和原镜头控制图的独立 `confirmation_id`，不调用 ImageGen。用户明确确认后，才把该确认码与授权备注一起传入：
 
 ```sh
 python3 -m finish_control local-correct FOLDER DIGEST \
@@ -145,15 +149,33 @@ python3 -m finish_control local-correct FOLDER DIGEST \
   --confirm 'LC-返回的确认码'
 ```
 
-授权备注只用于留档，单独传入不会触发或放行生成。程序只接受控制单、后续计划、局部复核和补充白模均已通过哈希核验的构件。它会把后续计划重新绑定到已冻结的 `resolved-audit`，并依据合同构件框和白模掩模重新计算，核对构件身份、区分对象、重绘区域、指令和掩模摘要，防止通过改写计划扩大修改范围。源效果图和模型输出都必须是透明通道以外的 8 位 RGB PNG，避免转换时静默丢失透明度或高位深。它把原白模、当前效果图、补充白模和补充白模的精确边界图绑定到一次独立 ImageGen 作业。补充白模只用于理解目标构造，原白模仍是唯一的相机、透视、画幅和几何基准，当前效果图是最终底图。每镜独占创建补正目录，已有输出或尝试目录时拒绝再次生成，不自动重试。
+授权备注只用于留档，单独传入不会触发或放行生成。程序只接受控制单、后续计划、局部复核和补充白模均已通过哈希核验的构件。它会把后续计划重新绑定到已冻结的 `resolved-audit`，并依据合同构件框和冻结掩膜重新计算，核对构件身份、区分对象、重绘区域、指令和掩膜摘要，防止通过改写计划扩大修改范围。源效果图和模型输出都必须是透明通道以外的 8 位 RGB PNG，避免转换时静默丢失透明度或高位深。
 
-模型返回值不能直接成为交付图。程序先把生成图等比缩放到原效果图尺寸，再只允许 `redraw_option.region` 内、且像素中心落在该归一化矩形内的像素进入最终 PNG。渐变只向批准区域内部收缩，不向区域外扩散；区域外像素在合成后和 PNG 编码回读后都逐像素核对，差异必须为 0。批准区域内至少有一个像素发生改变，否则拒绝交付。
+`redraw_option.region` 只是寻找上下文和核对覆盖范围的归一化外框，不授予整块矩形的修改权。真正权限来自原镜头冻结掩膜：
+
+- 洋红色目标掩膜是必须补足的构件像素。
+- 目标是边界时，程序在目标外沿生成默认 4 像素宽的绿色边界带，用于保留收口和抗锯齿，带宽和像素数写入确认摘要。
+- `allowed_mask = target_mask + boundary_band`，只有这部分像素能够进入最终图。
+- 相邻区分构件的精确掩膜去掉与边界带重叠的部分后成为 `protected_mask`；相邻构件主体不能在本次作业中改写。
+
+控制图由原始冻结白模按原机位绘制：洋红表示目标，其他固定颜色逐一表示相邻区分构件，绿色表示边界带。一次 ImageGen 作业绑定三张参考附件，加上作为主输入的原白模：当前效果图、原镜头控制图、补充白模。补充白模的精确边界图仍保存在补正目录并校验哈希，但不再作为第四张参考发送，避免超过本机适配器的三张参考上限。控制图只说明权限，其颜色和描边不得被画进装修效果图；补充白模只用于理解构造，原白模仍是相机、透视、画幅和几何基准。每镜独占创建补正目录，已有输出或尝试目录时拒绝再次生成，不自动重试。
+
+模型返回值不能直接成为交付图。程序先把生成图等比缩放到原效果图尺寸，再把冻结权限掩膜按最近邻映射到该尺寸，只允许 `allowed_mask` 内像素进入最终 PNG。硬权限不放宽、不羽化到边界带外；权限外像素在合成后和 PNG 编码回读后都逐像素核对，差异必须为 0。允许区至少有一个像素发生改变，否则记为无修改。
+
+同时执行确定性构造检查，不以视觉模型的“确认”替代像素证据：
+
+- 最终图在权限外差异必须为 0。
+- 允许区必须有明显变化。
+- 把目标掩膜向内收缩，避开目标自身轮廓和掩膜边界；在目标内部寻找相对源图新增、连续且达到阈值的 Sobel 强边。至少要有 16 个强边像素、12 个同一连通分量内的连续像素，新增连续分量本身也至少要有 12 个像素，不能用旧边承担连续性后只追加一个噪点。只改变亮度、纯色覆盖、低对比纹理或彼此孤立的散点不算新增构造边。
+- 原始模型输出在权限外的改动数单独记录，用于追溯模型是否试图扩大修改，不以裁切后的零差异掩盖原始行为。
+
+构造检查失败时仍保留原始模型输出、最终裁切图和完整数值，便于追查，但清单写入 `structural_check.pass=false`，状态为 `insufficient_structural_evidence`。`audit` 和 `resolve` 会重新读取冻结权限、控制图和图像并重算，不信任清单里的布尔值；同时核对计划、resolved audit、合同、补拍白模、补拍证据、补拍复核、作业、回执和原始输出的摘要，以及作业里的提示词、三张参考、权限绑定和回执与原始输出的对应关系，并把最终图重算为同一权限掩膜裁切结果。失败会把目标强制降为 `visible=unknown`、`status=unknown`，整体不能签发接受回执，即使视觉局部复核回复 `confirmed` 也一样。旧的 `local-supplemental-correction-v1` 清单没有新确定性门禁，仍保留原文件不改写，但重新进入审计或签发流程时按未通过处理。
 
 输出写入独立文件：
 
 - `SHOT-local-corrected.png`：最终受控合成图，不覆盖原 `SHOT-result.png`。
-- `SHOT-local-correction.json`：记录原图、合同、后续计划、补充白模、授权、模型原始输出和最终合成图的 SHA-256，以及像素区域、变更像素数、平均通道变化和区域外差异数。
-- `local-corrections/SHOT/`：保存原始 ImageGen 输出、附件、作业、事件和回执，用于追溯模型是否企图改动区域外内容。
+- `SHOT-local-correction.json`：`local-supplemental-correction-v2`，记录原图、合同、后续计划、预检结果、权限与控制图摘要、确定性构造检查、授权、模型原始输出和最终合成图的 SHA-256。
+- `local-corrections/SHOT/`：保存原始 ImageGen 输出、当前图、原镜头控制图、补充白模及边界图、四张权限掩膜、作业、事件和回执，用于追溯模型是否企图改动权限外内容。
 
 随后在原目录用独立的 `local-corrected` 标签复审，不需要移动原审计：
 
@@ -167,3 +189,13 @@ python3 -m finish_control resolve FOLDER DIGEST --shot SHOT \
 ```
 
 上述步骤写入 `SHOT-local-corrected-audit.json`、`SHOT-local-corrected-resolved-audit.json` 和 `partial/SHOT-local-corrected/`，不会占用原来的 `SHOT-audit.json`、`SHOT-resolved-audit.json` 或原确认记录。局部修正图只能使用 `local-corrected` 标签审计，错误标成 `corrected` 或 `initial` 会在视觉复核前被拒绝。`resolve` 核对局部修正清单后显式选择新图审计，不假定文件名一定是原图或自动纠错图。局部修正主审只记录阶段结果，不签发最终接受回执；`resolve` 对本轮局部修正目标强制再做独立局部复核，即使主审已经写为 `matched`，也不会跳过。只有整体门禁通过、本次目标构件最终为 `visible=yes` 且 `status=matched`，并且本次局部复核回复明确为 `present=confirmed` 时，才写 `SHOT-local-corrected-resolved-accepted.json`；目标仍是 `unknown` 或 `contradicted` 时不签发接受回执。其他镜头的原图、审计和确认记录不改写。
+
+纯离线复验使用现有冻结图、掩膜和原始 ImageGen 输出，不调用模型、不写效果图，并在前后对保护目录做文件哈希快照：
+
+```sh
+python3 -m finish_local_offline FOLDER NEW_REPORT_DIR \
+  --shot SHOT1 --shot SHOT2 \
+  --case SHOT1:COMPONENT1 --protect FROZEN_TREE
+```
+
+报告逐镜区分 `blocked_original_view_insufficient`、可编辑目标与 `not_applicable_no_local_edit_case`。对存在旧原始 ImageGen 输出的目标，程序同时记录当前后续计划源图与历史清单源图的名称、摘要和是否一致，以历史清单实际使用的源图为基准，在内存中按新权限裁切并运行构造检查，再单独统计旧交付图超出新权限的像素数；诊断合成图只记录哈希，不落盘。输出目录在创建前按文件系统真实目录身份检查，落入保护目录的大小写路径别名也会被拒绝。命令返回 `imagegen_calls=0`、`vision_model_calls=0`、`effect_images_written=0` 和 `original_trees_unchanged=true` 后才可用于本轮验收。

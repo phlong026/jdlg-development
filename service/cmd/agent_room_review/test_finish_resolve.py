@@ -201,7 +201,7 @@ class FinishResolve(unittest.TestCase):
                 output = shot+"-local-corrected.png"
                 (folder/output).write_bytes(b"local image")
                 write(folder/(shot+"-local-correction.json"), dict(
-                    version="local-supplemental-correction-v1", shot=shot,
+                    version="local-supplemental-correction-v2", shot=shot,
                     component_id="D-1", output_file=output,
                     output_sha256=digest(folder/output),
                     contract_sha256=contract_sha,
@@ -222,6 +222,10 @@ class FinishResolve(unittest.TestCase):
                         patch.object(fr, "_focused_vision", return_value=focused(
                             present="confirmed" if confirmed else "unknown",
                             match="yes" if confirmed else "unknown")), \
+                        patch.object(
+                            fr.local_correct, "evaluate_structural_gate",
+                            return_value={"version": "local-structural-check-v1",
+                                          "pass": True, "reasons": []}), \
                         patch.object(fr.fa, "_blocking", return_value=("pass", [], dict())):
                     resolution = fr.resolve(
                         folder, "digest", shot, "/tmp/projection", crop_tool=Path(__file__))
@@ -231,6 +235,60 @@ class FinishResolve(unittest.TestCase):
                 self.assertFalse((folder/(shot+"-resolved-audit.json")).exists())
                 self.assertEqual(
                     (folder/(shot+"-local-corrected-resolved-accepted.json")).is_file(), confirmed)
+
+    def test_failed_deterministic_gate_vetoes_confirmed_local_focus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            shot = "S-V1-J1"
+            c = contract()
+            (folder/"contracts").mkdir()
+            write(folder/"contracts"/(shot+".json"), c)
+            contract_sha = digest(folder/"contracts"/(shot+".json"))
+            (folder/(shot+".png")).write_bytes(b"whitebox")
+            whitebox_sha = digest(folder/(shot+".png"))
+            row = dict(id=shot, contract_sha256=contract_sha,
+                       whitebox_sha256=whitebox_sha)
+            output = shot+"-local-corrected.png"
+            (folder/output).write_bytes(b"local image")
+            write(folder/(shot+"-local-correction.json"), dict(
+                version="local-supplemental-correction-v2", shot=shot,
+                component_id="D-1", output_file=output,
+                output_sha256=digest(folder/output),
+                contract_sha256=contract_sha,
+                source_whitebox_sha256=whitebox_sha))
+            write(folder/(shot+"-local-corrected-audit.json"), dict(
+                version="finish-audit-v1", shot=shot, label="local-corrected",
+                contract_sha256=contract_sha, whitebox_sha256=whitebox_sha,
+                image=output, image_sha256=digest(folder/output),
+                projection=dict(samples=1, after=.9, after_lift=.6,
+                                aspect_changed=False),
+                result=base_result(), violations=[], gate=dict(blocking=0),
+                decision="review"))
+            failed_gate = dict(
+                version="local-structural-check-v1",
+                **{"pass": False},
+                reasons=["new_structural_edge_support"])
+            with patch.object(fr.fc, "jobs", return_value=[(row, {})]), \
+                    patch.object(fr.subprocess, "run", return_value=type(
+                        "Done", (), {"returncode": 0, "stdout": b"{}",
+                                     "stderr": b""})()), \
+                    patch.object(fr, "_focused_vision", return_value=focused()), \
+                    patch.object(
+                        fr.local_correct, "evaluate_structural_gate",
+                        return_value=failed_gate), \
+                    patch.object(fr.fa, "_blocking",
+                                 return_value=("pass", [], dict())):
+                resolution = fr.resolve(
+                    folder, "digest", shot, "/tmp/projection",
+                    crop_tool=Path(__file__))
+            target = next(row for row in resolution["result"]["components"]
+                          if row["component_id"] == "D-1")
+            self.assertEqual((target["visible"], target["status"]),
+                             ("unknown", "unknown"))
+            self.assertFalse(resolution["gate"]["deterministic_structural_check"])
+            self.assertEqual(resolution["decision"], "review")
+            self.assertFalse(
+                (folder/(shot+"-local-corrected-resolved-accepted.json")).is_file())
 
 
 if __name__ == "__main__":
