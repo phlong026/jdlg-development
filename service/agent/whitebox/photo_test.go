@@ -186,3 +186,37 @@ func TestPhotoLocalAdjustmentRetainsLensAndWalkablePosition(t *testing.T) {
 		t.Fatal(neighbors)
 	}
 }
+
+func TestPhotoMeasuresNearClippedSubjectWithoutCallingItWhole(t *testing.T) {
+	scene, ids := studioScene(t, Part{"bed", Point{80, 20}, Point{260, 210}, "a"})
+	cam := Camera{Eye: Vec{1.7, 2, 1.4}, Look: Vec{1.7, 1, 1.4}, FOV: 90}
+	subjects, err := photoSubjects(scene, "unit", ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := photoSearch{scene: scene, room: 0, scale: .01, original: cam, subjects: subjects}
+	q, err := search.measure(t.Context(), cam, 160)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := q.Targets[0]
+	if target.Pixels == 0 || !target.NearClipped || target.InFrame <= 0 || target.InFrame >= .88 || target.Pass {
+		t.Fatalf("expected visible but cropped fragment, got %+v", target)
+	}
+}
+
+func TestNearClippedSubjectCannotImproveFramingRank(t *testing.T) {
+	// A disconnected piece behind the camera can leave the remaining
+	// projection entirely within the image. That is not a complete subject.
+	cam := Camera{Look: Vec{0, -1, 0}, FOV: 90}
+	faces := append(renderPanel(-2, 2), renderPanel(1, 2)...)
+	fraction, clipped := ProjectedFraming(cam, 160, 120, faces)
+	if fraction != 1 || !clipped {
+		t.Fatal("crop evidence lost", fraction, clipped)
+	}
+	a := PhotoQuality{Standing: true, Visible: 1, Score: 99, Targets: []PhotoTarget{{NearClipped: clipped, InFrame: fraction, Visible: true, Unoccluded: 1, Fraction: .15}}}
+	b := PhotoQuality{Standing: true, Visible: 1, Score: 80, Targets: []PhotoTarget{{InFrame: .8, Visible: true, Unoccluded: 1, Fraction: .15}}}
+	if betterPhoto(a, b) {
+		t.Fatal("near clipping counted as full coverage")
+	}
+}

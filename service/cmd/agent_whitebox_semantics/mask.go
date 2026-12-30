@@ -45,7 +45,7 @@ func writeMasks(dir string, raw []byte, req request) error {
 		if !safeMaskName(shot.ID) {
 			return errors.New("unsafe mask shot name")
 		}
-		frame, err := whitebox.Render(ctx, faces, shot.Camera, width, height)
+		frame, err := whitebox.RenderSurfaces(ctx, faces, shot.Camera, width, height)
 		if err != nil {
 			return err
 		}

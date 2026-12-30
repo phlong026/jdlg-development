@@ -42,26 +42,30 @@ func (r *raster) draw(f Face, index int32) {
 		tone = 255
 	}
 	r.materials[index] = material{id: f.ID, normal: nc, tone: tone}
-	// Clip before division. A wall crossing the camera plane may still
-	// cover most of the image. The clipped triangle has at most four corners.
-	var poly [4]Vec
-	k := 0
-	prev := r.view(f.C)
-	for _, v := range [3]Vec{r.view(f.A), r.view(f.B), prev} {
-		if (prev[2] < nearPlane) != (v[2] < nearPlane) {
-			t := (nearPlane - prev[2]) / (v[2] - prev[2])
-			poly[k] = r.screen(Vec{prev[0] + (v[0]-prev[0])*t, prev[1] + (v[1]-prev[1])*t, nearPlane})
-			k++
-		}
-		if v[2] >= nearPlane {
-			poly[k] = r.screen(v)
-			k++
-		}
-		prev = v
-	}
+	poly, k, _ := r.clipFace(f)
 	for i := 2; i < k; i++ {
 		r.triangle(poly[0], poly[i-1], poly[i], index)
 	}
+}
+
+func (p projection) clipFace(f Face) (poly [4]Vec, k int, clipped bool) {
+	// Clip before division. A wall crossing the camera plane may still
+	// cover most of the image. The clipped triangle has at most four corners.
+	prev := p.view(f.C)
+	for _, v := range [3]Vec{p.view(f.A), p.view(f.B), prev} {
+		if (prev[2] < nearPlane) != (v[2] < nearPlane) {
+			t := (nearPlane - prev[2]) / (v[2] - prev[2])
+			poly[k] = p.screen(Vec{prev[0] + (v[0]-prev[0])*t, prev[1] + (v[1]-prev[1])*t, nearPlane})
+			k++
+		}
+		if v[2] >= nearPlane {
+			poly[k] = p.screen(v)
+			k++
+		}
+		clipped = clipped || v[2] < nearPlane
+		prev = v
+	}
+	return poly, k, clipped
 }
 
 func (r *raster) triangle(a, b, c Vec, index int32) {
@@ -80,6 +84,9 @@ func (r *raster) triangle(a, b, c Vec, index int32) {
 	for scale := 1; scale <= 2; scale++ {
 		buffer := r.center
 		if scale == 2 {
+			if r.samples == nil {
+				break
+			}
 			buffer = r.samples
 		}
 		step := 1 / float64(scale)

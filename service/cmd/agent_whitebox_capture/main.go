@@ -38,8 +38,9 @@ const (
 )
 
 type subject struct {
-	ID    string `json:"id"`
-	Index int    `json:"index"`
+	RequiredSurface string `json:"required_surface,omitempty"`
+	ID              string `json:"id"`
+	Index           int    `json:"index"`
 }
 
 type request struct {
@@ -61,17 +62,19 @@ type request struct {
 }
 
 type exactMetric struct {
-	ID           string     `json:"id"`
-	Index        int        `json:"index"`
-	Pixels       int        `json:"pixels"`
-	Fraction     float64    `json:"fraction"`
-	Unoccluded   float64    `json:"unoccluded"`
-	Visible      bool       `json:"visible"`
-	Box          [4]float64 `json:"box"`
-	TouchesFrame []string   `json:"touches_frame"`
+	Surface      *whitebox.SurfaceEvidence `json:"surface,omitempty"`
+	ID           string                    `json:"id"`
+	Index        int                       `json:"index"`
+	Pixels       int                       `json:"pixels"`
+	Fraction     float64                   `json:"fraction"`
+	Unoccluded   float64                   `json:"unoccluded"`
+	Visible      bool                      `json:"visible"`
+	Box          [4]float64                `json:"box"`
+	TouchesFrame []string                  `json:"touches_frame"`
 }
 
 type candidate struct {
+	requestedSurface     string
 	ViewingRoom          string             `json:"viewing_room"`
 	Camera               whitebox.Camera    `json:"camera"`
 	SeedCamera           whitebox.Camera    `json:"seed_camera"`
@@ -182,6 +185,7 @@ func parseRequest(path string) (request, []byte, error) {
 		!filepath.IsAbs(req.Report) || !filepath.IsAbs(req.OBJ) || !safeName(req.Floor) ||
 		!safeName(req.OriginalRoom) || !seenRoom[req.OriginalRoom] ||
 		req.Target.Index <= 0 || !safeName(req.Target.ID) ||
+		!slices.Contains([]string{"", "front", "opening"}, req.Target.RequiredSurface) ||
 		!(req.TargetFractionGoal >= .0015 && req.TargetFractionGoal <= 1) ||
 		req.TargetFractionCurrent < 0 || req.TargetFractionCurrent > 1 ||
 		req.TargetFractionCurrent > req.TargetFractionGoal ||
@@ -192,7 +196,7 @@ func parseRequest(path string) (request, []byte, error) {
 	seen := map[int]bool{req.Target.Index: true}
 	seenID := map[string]bool{req.Target.ID: true}
 	for _, item := range req.Discriminators {
-		if item.Index <= 0 || !safeName(item.ID) || seen[item.Index] || seenID[item.ID] {
+		if item.RequiredSurface != "" || item.Index <= 0 || !safeName(item.ID) || seen[item.Index] || seenID[item.ID] {
 			return req, nil, errors.New("invalid discriminator")
 		}
 		seen[item.Index] = true
@@ -330,10 +334,14 @@ func measureID(frame whitebox.Frame, imageWidth, imageHeight int, id string, ind
 
 func assessCandidate(candidate *candidate, req request) {
 	candidate.Reasons = []string{}
+	candidate.requestedSurface = req.Target.RequiredSurface
 	add := func(reason string) {
 		if !slices.Contains(candidate.Reasons, reason) {
 			candidate.Reasons = append(candidate.Reasons, reason)
 		}
+	}
+	if !meetsSurface(candidate.Target.Surface, req.Target.RequiredSurface) {
+		add("required_surface_missing")
 	}
 	if candidate.Target.Fraction < req.TargetFractionGoal {
 		add("target_too_small")
@@ -415,7 +423,16 @@ func betterCandidate(a, b candidate) bool {
 	if a.Accepted != b.Accepted {
 		return a.Accepted
 	}
-	return candidateScore(a) > candidateScore(b)
+	if a.Accepted && a.requestedSurface == "opening" && b.requestedSurface == "opening" {
+		if aFull, bFull := completeFrame(a.Target.Surface), completeFrame(b.Target.Surface); aFull != bFull {
+			return aFull
+		}
+	}
+	as, bs := candidateScore(a), candidateScore(b)
+	if as == bs && a.Accepted && a.requestedSurface != "" && a.requestedSurface == b.requestedSurface {
+		return a.Target.Surface.InFrame > b.Target.Surface.InFrame
+	}
+	return as > bs
 }
 
 func cameraAngles(camera whitebox.Camera) (float64, float64) {
@@ -492,9 +509,17 @@ func refinementCameras(scene *whitebox.Scene, req request, plan whitebox.PhotoPl
 		if !ok {
 			continue
 		}
-		add(aimCamera(plan.Camera.Eye, center, originalHeading, plan.Camera.FOV))
-		for _, fov := range []float64{96, plan.Camera.FOV} {
-			add(aimCamera(plan.Camera.Eye, center, originalHeading, fov))
+		for _, fov := range []float64{plan.Camera.FOV, 96} {
+			view := aimCamera(plan.Camera.Eye, center, originalHeading, fov)
+			add(view)
+			if req.Target.RequiredSurface == "opening" {
+				// A door's centre may expose only one vertical edge. Inspect
+				// both ends of the vertical field for a header or sill.
+				yaw, _ := cameraAngles(view)
+				for _, pitch := range []float64{0, -10, 10, -20, 20} {
+					add(cameraAtAngles(view.Eye, yaw, pitch*math.Pi/180, fov))
+				}
+			}
 		}
 	}
 	seedYaw, seedPitch := cameraAngles(plan.Camera)
@@ -512,8 +537,8 @@ func refinementCameras(scene *whitebox.Scene, req request, plan whitebox.PhotoPl
 }
 
 func measureCandidate(ctx context.Context, scene *whitebox.Scene, req request, room string,
-	plan whitebox.PhotoPlan, camera whitebox.Camera, imageWidth, imageHeight int) (candidate, error) {
-	frame, err := whitebox.Render(ctx, scene.Mesh.Faces, camera, imageWidth, imageHeight)
+	plan whitebox.PhotoPlan, camera whitebox.Camera, imageWidth, imageHeight int, target targetGeometry) (candidate, error) {
+	frame, err := whitebox.RenderSurfaces(ctx, scene.Mesh.Faces, camera, imageWidth, imageHeight)
 	if err != nil {
 		return candidate{}, err
 	}
@@ -529,8 +554,11 @@ func measureCandidate(ctx context.Context, scene *whitebox.Scene, req request, r
 	}
 	subjects := append([]subject{req.Target}, req.Discriminators...)
 	for _, item := range subjects {
-		alone, err := whitebox.Render(
-			ctx, facesByID(scene.Mesh.Faces, item.Index), camera, imageWidth, imageHeight)
+		group := target.faces
+		if item.Index != req.Target.Index {
+			group = facesByID(scene.Mesh.Faces, item.Index)
+		}
+		alone, err := whitebox.RenderSurfaces(ctx, group, camera, imageWidth, imageHeight)
 		if err != nil {
 			return candidate{}, err
 		}
@@ -541,8 +569,9 @@ func measureCandidate(ctx context.Context, scene *whitebox.Scene, req request, r
 			}
 		}
 		metric := measureID(
-			frame, imageWidth, imageHeight, item.ID, item.Index, isolated)
+			whitebox.Frame{IDs: frame.IDs}, imageWidth, imageHeight, item.ID, item.Index, isolated)
 		if item.Index == req.Target.Index {
+			metric.Surface = target.measure(frame, camera, imageWidth, imageHeight)
 			result.Target = metric
 		} else {
 			result.Discriminators = append(result.Discriminators, metric)
@@ -565,10 +594,14 @@ func candidateForRoom(ctx context.Context, scene *whitebox.Scene, scale float64,
 	if err != nil {
 		return candidate{}, err
 	}
+	target, err := prepareTarget(scene, scale, req.Target)
+	if err != nil {
+		return candidate{}, err
+	}
 	cameras := refinementCameras(scene, req, plan)
 	previews := make([]candidate, 0, len(cameras))
 	for _, camera := range cameras {
-		item, err := measureCandidate(ctx, scene, req, room, plan, camera, 320, 240)
+		item, err := measureCandidate(ctx, scene, req, room, plan, camera, 320, 240, target)
 		if err != nil {
 			return candidate{}, err
 		}
@@ -586,7 +619,7 @@ func candidateForRoom(ctx context.Context, scene *whitebox.Scene, scale float64,
 	limit := min(6, len(previews))
 	finals := make([]candidate, 0, limit)
 	for _, preview := range previews[:limit] {
-		item, err := measureCandidate(ctx, scene, req, room, plan, preview.Camera, width, height)
+		item, err := measureCandidate(ctx, scene, req, room, plan, preview.Camera, width, height, target)
 		if err != nil {
 			return candidate{}, err
 		}

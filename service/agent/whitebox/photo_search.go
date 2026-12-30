@@ -157,7 +157,7 @@ func photoMargin(q PhotoQuality) float64 {
 		margin = .30 / q.Blank
 	}
 	for _, t := range q.Targets {
-		margin = min(margin, t.Fraction/.0015, t.InFrame/.88, t.Unoccluded/.60)
+		margin = min(margin, t.Fraction/.0015, t.framingScore()/.88, t.Unoccluded/.60)
 		biggest = max(biggest, t.Fraction)
 	}
 	return min(margin, biggest/.02)
@@ -290,7 +290,7 @@ func (p *photoSearch) refine(pool []photoCandidate) []photoCandidate {
 			continue
 		}
 		dx, dy := math.Cos(heading(v.camera)), math.Sin(heading(v.camera))
-		clipped := slices.ContainsFunc(v.quality.Targets, func(t PhotoTarget) bool { return t.InFrame < .88 })
+		clipped := slices.ContainsFunc(v.quality.Targets, func(t PhotoTarget) bool { return t.framingScore() < .88 })
 		zoom := slices.Contains(v.quality.Reasons, "subject_size") || slices.Contains(v.quality.Reasons, "blank")
 		// As the eye rises, aim further down at the same subject depth.
 		dist := math.Inf(1)

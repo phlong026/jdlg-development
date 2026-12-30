@@ -28,13 +28,23 @@ type PhotoQuality struct {
 }
 
 type PhotoTarget struct {
-	Index      int     `json:"index"`
-	Pixels     int     `json:"pixels"`
-	Fraction   float64 `json:"fraction"`
-	InFrame    float64 `json:"in_frame"`   // fraction of projected rectangle inside image
-	Unoccluded float64 `json:"unoccluded"` // visible / isolated in-frame silhouette
-	Visible    bool    `json:"visible"`    // historical threshold
-	Pass       bool    `json:"pass"`
+	Index       int     `json:"index"`
+	Pixels      int     `json:"pixels"`
+	Fraction    float64 `json:"fraction"`
+	InFrame     float64 `json:"in_frame"` // projected rectangle after clipping to the near plane
+	NearClipped bool    `json:"near_clipped,omitempty"`
+	Unoccluded  float64 `json:"unoccluded"` // visible / isolated in-frame silhouette
+	Visible     bool    `json:"visible"`    // historical threshold
+	Pass        bool    `json:"pass"`
+}
+
+// Keep the clipped projection as evidence without ranking a surviving
+// fragment as if the entire object were in front of the camera.
+func (t PhotoTarget) framingScore() float64 {
+	if t.NearClipped {
+		return 0
+	}
+	return t.InFrame
 }
 
 const degrees = 180 / math.Pi
@@ -173,12 +183,41 @@ func (b *pictureBounds) include(p projection, v Vec) bool {
 	if q[2] < nearPlane {
 		return false
 	}
-	xy := p.screen(q)
+	b.includeScreen(p, p.screen(q))
+	return true
+}
+
+func (b *pictureBounds) includeScreen(p projection, xy Vec) {
 	x, y := xy[0]/float64(p.width), xy[1]/float64(p.height)
 	b.l, b.r = min(b.l, x), max(b.r, x)
 	b.t, b.b = min(b.t, y), max(b.b, y)
-	return true
 }
+
+func (b *pictureBounds) includeFace(p projection, f Face) bool {
+	poly, n, clipped := p.clipFace(f)
+	for _, xy := range poly[:n] {
+		b.includeScreen(p, xy)
+	}
+	return clipped
+}
+
+// ProjectedFraming reports the fraction of a subject's projected bounding
+// rectangle within the image and whether any geometry was near-clipped.
+// A clipped fraction describes only the surviving portion of the subject.
+func ProjectedFraming(camera Camera, width, height int, faces []Face) (fraction float64, nearClipped bool) {
+	p, ok := newProjection(camera, width, height)
+	if !ok {
+		return 0, false
+	}
+	box := emptyBounds()
+	for _, f := range faces {
+		if box.includeFace(p, f) {
+			nearClipped = true
+		}
+	}
+	return box.fraction(), nearClipped
+}
+
 func (b pictureBounds) fraction() float64 {
 	if b.l >= b.r || b.t >= b.b {
 		return 0
@@ -216,7 +255,7 @@ func (p *photoSearch) measure(ctx context.Context, c Camera, width int) (PhotoQu
 	q.YawDeltaDeg = turnAngle(heading(c)-heading(p.original)) * degrees
 	faces := p.scene.Mesh.Faces
 	n := width * h
-	r := raster{projection: proj, center: make([]hit, n), samples: make([]hit, 4*n), materials: make([]material, len(faces)+1)}
+	r := raster{projection: proj, center: make([]hit, n), materials: make([]material, len(faces)+1)}
 	for j, f := range faces {
 		if err := ctx.Err(); err != nil {
 			return q, err
@@ -245,14 +284,12 @@ func (p *photoSearch) measure(ctx context.Context, c Camera, width int) (PhotoQu
 		}
 		clear(r.center)
 		box := emptyBounds()
-		front := true
+		nearClipped := false
 		for _, j := range obj.faces {
 			f := faces[j]
 			r.draw(f, int32(j+1))
-			for _, v := range []Vec{f.A, f.B, f.C} {
-				if !box.include(proj, v) {
-					front = false
-				}
+			if box.includeFace(proj, f) {
+				nearClipped = true
 			}
 		}
 		isolated := 0
@@ -263,9 +300,8 @@ func (p *photoSearch) measure(ctx context.Context, c Camera, width int) (PhotoQu
 		}
 		t := PhotoTarget{Index: obj.id, Pixels: counts[obj.id]}
 		t.Fraction = float64(t.Pixels) / float64(n)
-		if front {
-			t.InFrame = box.fraction()
-		}
+		t.NearClipped = nearClipped
+		t.InFrame = box.fraction()
 		if isolated > 0 {
 			t.Unoccluded = float64(t.Pixels) / float64(isolated)
 		}
@@ -273,13 +309,13 @@ func (p *photoSearch) measure(ctx context.Context, c Camera, width int) (PhotoQu
 		if t.Visible {
 			q.Visible++
 		}
-		t.Pass = t.Fraction >= .0015 && t.InFrame >= .88 && t.Unoccluded >= .60
+		t.Pass = t.Fraction >= .0015 && t.framingScore() >= .88 && t.Unoccluded >= .60
 		if !t.Pass {
 			q.Reasons = append(q.Reasons, "subject")
 		}
 		q.Targets = append(q.Targets, t)
 		best = max(best, t.Fraction)
-		subjectScore += .38*t.InFrame + .38*t.Unoccluded + .24*min(1, t.Fraction/.025)
+		subjectScore += .38*t.framingScore() + .38*t.Unoccluded + .24*min(1, t.Fraction/.025)
 	}
 	if best < .02 {
 		q.Reasons = append(q.Reasons, "subject_size")

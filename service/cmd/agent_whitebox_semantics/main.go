@@ -25,6 +25,7 @@ const (
 )
 
 type component struct {
+	Back  string   `json:"back,omitempty"`
 	ID    string   `json:"id"`
 	Kind  string   `json:"kind"`
 	Rooms []string `json:"rooms"`
@@ -46,6 +47,7 @@ type request struct {
 }
 
 type visible struct {
+	Surface          surface    `json:"surface"`
 	ID               string     `json:"id"`
 	Index            int        `json:"index"`
 	Kind             string     `json:"kind"`
@@ -121,6 +123,7 @@ func measure(raw []byte, req request) ([]result, error) {
 		return nil, err
 	}
 	byIndex := map[int]component{}
+	seen := map[string]bool{}
 	facesById := map[int][]whitebox.Face{}
 	for _, c := range req.Components {
 		if c.ID == "" || c.Kind == "" || c.Index < 0 {
@@ -129,13 +132,22 @@ func measure(raw []byte, req request) ([]result, error) {
 		if c.Index == 0 {
 			continue
 		}
-		if byIndex[c.Index].ID != "" {
+		if byIndex[c.Index].ID != "" || seen[c.ID] {
 			return nil, errors.New("repeated component identity")
 		}
+		seen[c.ID] = true
 		byIndex[c.Index] = c
 	}
-	for _, face := range faces {
+	indices := map[int][]int{}
+	for i, face := range faces {
 		facesById[face.ID] = append(facesById[face.ID], face)
+		indices[face.ID] = append(indices[face.ID], i)
+	}
+	parts := make([]string, len(faces))
+	for id, group := range facesById {
+		for j, part := range surfaceParts(byIndex[id], group, req.Scale) {
+			parts[indices[id][j]] = part
+		}
 	}
 	out := make([]result, 0, len(req.Shots))
 	ctx := context.Background()
@@ -143,10 +155,11 @@ func measure(raw []byte, req request) ([]result, error) {
 		if s.ID == "" || s.Camera.Eye == s.Camera.Look {
 			return nil, errors.New("invalid semantic camera")
 		}
-		frame, err := whitebox.Render(ctx, faces, s.Camera, width, height)
+		frame, err := whitebox.RenderSurfaces(ctx, faces, s.Camera, width, height)
 		if err != nil {
 			return nil, err
 		}
+		surfaces := visibleSurfaces(frame, parts, byIndex)
 		counts := map[int]int{}
 		points := map[int][][2]float64{}
 		background := 0
@@ -170,7 +183,7 @@ func measure(raw []byte, req request) ([]result, error) {
 			if !ok || c.Index == 0 {
 				continue
 			}
-			alone, err := whitebox.Render(ctx, facesById[id], s.Camera, width, height)
+			alone, err := whitebox.RenderSurfaces(ctx, facesById[id], s.Camera, width, height)
 			if err != nil {
 				return nil, err
 			}
@@ -194,8 +207,10 @@ func measure(raw []byte, req request) ([]result, error) {
 			if isolatedPixels > 0 {
 				occludedFraction = float64(occluded) / float64(isolatedPixels)
 			}
+			surface := surfaces[id]
+			surface.InFrame, surface.NearClipped = whitebox.ProjectedFraming(s.Camera, width, height, facesById[id])
 			row.Visible = append(row.Visible, visible{
-				ID: c.ID, Index: id, Kind: c.Kind, Pixels: n,
+				Surface: *surface, ID: c.ID, Index: id, Kind: c.Kind, Pixels: n,
 				Fraction: float64(n) / float64(width*height), Box: boxOf(points[id]),
 				IsolatedPixels: isolatedPixels, OccludedFraction: occludedFraction, TouchesFrame: touchesFrame,
 			})

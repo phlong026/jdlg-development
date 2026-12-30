@@ -132,3 +132,101 @@ func TestAssessCandidateHonorsPlanMinimumScaleWithoutBadEdges(t *testing.T) {
 		t.Fatalf("rejected already-large target at planned scale: %#v", c)
 	}
 }
+
+func TestCaptureRequiresVisibleSurfacesWhenRequested(t *testing.T) {
+	for _, tc := range []struct {
+		need           string
+		parts          map[string]int
+		near, accepted bool
+	}{
+		{"", map[string]int{"jamb_a": 9000}, true, true},
+		{"opening", map[string]int{"jamb_a": 9000}, false, false},
+		{"opening", map[string]int{"jamb_a": 9000, "jamb_b": 1}, false, false},
+		{"opening", map[string]int{"jamb_a": 9000, "jamb_b": 2}, false, true},
+		{"opening", map[string]int{"jamb_b": 2, "header": 83}, false, true},
+		{"opening", map[string]int{"jamb_a": 2, "bottom": 19}, false, true},
+		{"opening", map[string]int{"jamb_a": 12, "header": 83}, true, false},
+		{"opening", map[string]int{"other": 921, "header": 21}, false, false},
+		{"front", map[string]int{"side": 6000}, false, false},
+		{"front", map[string]int{"front": 1}, false, false},
+		{"front", map[string]int{"front": 2}, false, true},
+		{"front", map[string]int{"front": 9000}, true, false},
+	} {
+		c := candidate{Camera: whitebox.Camera{Eye: whitebox.Vec{1, 1, 1.4}, Look: whitebox.Vec{2, 1, 1.4}, FOV: 90},
+			Standing: true, WithinLensAndAngle: true,
+			Target: exactMetric{Fraction: .09, Unoccluded: 1, Surface: &whitebox.SurfaceEvidence{Parts: tc.parts, NearClipped: tc.near, InFrame: .7}}}
+		req := request{Target: subject{RequiredSurface: tc.need}, TargetFractionCurrent: .005, TargetFractionGoal: .02, MinimumFrameScale: 1}
+		assessCandidate(&c, req)
+		if c.Accepted != tc.accepted || slices.Contains(c.Reasons, "required_surface_missing") == tc.accepted {
+			t.Fatalf("surface %+v -> %+v", tc, c)
+		}
+	}
+}
+
+func TestCaptureSearchChecksHeaderFromTheSameLegalEye(t *testing.T) {
+	scene := &whitebox.Scene{Mesh: &whitebox.Mesh{Faces: []whitebox.Face{
+		{ID: 8, A: whitebox.Vec{1, -.5, 0}, B: whitebox.Vec{1, .5, 0}, C: whitebox.Vec{1, .5, 2.2}},
+	}}}
+	pose := whitebox.Camera{Eye: whitebox.Vec{0, 0, 1.1}, Look: whitebox.Vec{1, 0, 1.1}, FOV: 90}
+	plan := whitebox.PhotoPlan{Camera: pose}
+	req := request{Original: pose, Target: subject{Index: 8, RequiredSurface: "opening"}}
+	seen := false
+	for _, cam := range refinementCameras(scene, req, plan) {
+		_, pitch := cameraAngles(cam)
+		if cam.Eye != pose.Eye || math.Abs(pitch) > 20.0001*math.Pi/180 {
+			t.Fatal("invalid pose", cam)
+		}
+		if pitch < -15*math.Pi/180 {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatal("search never looked up at the lintel")
+	}
+}
+
+func TestOpeningCandidatePrefersMoreVisibleFrameForEqualEvidence(t *testing.T) {
+	req := request{Target: subject{RequiredSurface: "opening"}, TargetFractionCurrent: .005, TargetFractionGoal: .02, MinimumFrameScale: 1}
+	c := candidate{Camera: whitebox.Camera{Eye: whitebox.Vec{1, 1, 1.4}, Look: whitebox.Vec{2, 1, 1.4}, FOV: 90},
+		Standing: true, WithinLensAndAngle: true,
+		Target: exactMetric{Fraction: .09, Unoccluded: 1, TouchesFrame: []string{"bottom"},
+			Surface: &whitebox.SurfaceEvidence{Parts: map[string]int{"jamb_a": 40, "jamb_b": 30, "header": 80}, InFrame: .06}}}
+	assessCandidate(&c, req)
+	wide := c
+	wide.Target.Surface = &whitebox.SurfaceEvidence{Parts: c.Target.Surface.Parts, InFrame: .51}
+	if !betterCandidate(wide, c) || betterCandidate(c, wide) {
+		t.Fatal("narrow crop won against a wider view of all three strips")
+	}
+}
+
+func TestCandidateSurfaceCountsOnlyNearestVisibleMeshFaces(t *testing.T) {
+	// The front and back of a cabinet share an ID. A thin occluder covers
+	// the left half of its front, and cannot be counted as panel evidence.
+	panel := func(y, x1 float64, id int) []whitebox.Face {
+		a, b, c, d := whitebox.Vec{-1, y, 0}, whitebox.Vec{x1, y, 0}, whitebox.Vec{x1, y, 2}, whitebox.Vec{-1, y, 2}
+		return []whitebox.Face{{ID: id, A: a, B: b, C: c}, {ID: id, A: a, B: c, C: d}}
+	}
+	faces := append(panel(2, 1, 3), panel(1, 0, 7)...)
+	faces = append(faces, panel(3, 1, 3)...)
+	scene := &whitebox.Scene{Mesh: &whitebox.Mesh{Faces: faces}, Components: []whitebox.Component{
+		{Part: whitebox.Part{Kind: "cabinet", Back: "c"}, ID: "panel", Index: 3},
+	}}
+	target := subject{ID: "panel", Index: 3, RequiredSurface: "front"}
+	g, err := prepareTarget(scene, .01, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cam := whitebox.Camera{Eye: whitebox.Vec{0, 0, 1}, Look: whitebox.Vec{0, 1, 1}, OrthoWidth: 4}
+	frame, err := whitebox.RenderSurfaces(t.Context(), faces, cam, 100, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := g.measure(frame, cam, 100, 100)
+	if actual.Parts["front"] != 1250 || len(actual.Parts) != 1 || actual.NearClipped || actual.InFrame != 1 {
+		t.Fatal("occluded panel contributed false evidence", actual)
+	}
+	target.ID = "different"
+	if _, err := prepareTarget(scene, .01, target); err == nil {
+		t.Fatal("target ID mismatch was accepted")
+	}
+}

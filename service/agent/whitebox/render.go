@@ -119,25 +119,62 @@ func Project(camera Camera, width, height int, point Vec) (x, y, depth float64, 
 // Render measures surfaces at pixel centres. Supersampled colour is computed
 // separately, so edge antialiasing cannot invent a visible object or depth.
 func Render(ctx context.Context, faces []Face, camera Camera, width, height int) (Frame, error) {
+	r, err := rasterize(ctx, faces, camera, width, height, true)
+	if err != nil {
+		return Frame{}, err
+	}
+	return r.finish(ctx)
+}
+
+// SurfaceFrame records the actual first surface along each centre ray.
+// Triangles holds zero-based indices into the supplied faces, -1 for background.
+// IDs and Depth have the same meaning as in Frame.
+type SurfaceFrame struct {
+	IDs       []int
+	Depth     []float64
+	Triangles []int
+}
+
+// RenderSurfaces skips supersampled colour and shading. It uses the same
+// near-plane clipping, tie breaking and depth precision as Render.
+func RenderSurfaces(ctx context.Context, faces []Face, camera Camera, width, height int) (SurfaceFrame, error) {
+	r, err := rasterize(ctx, faces, camera, width, height, false)
+	if err != nil {
+		return SurfaceFrame{}, err
+	}
+	n := len(r.center)
+	out := SurfaceFrame{IDs: make([]int, n), Depth: make([]float64, n), Triangles: make([]int, n)}
+	for i, h := range r.center {
+		out.IDs[i] = r.materials[h.triangle].id
+		out.Depth[i] = float64(h.depth)
+		out.Triangles[i] = int(h.triangle) - 1
+	}
+	return out, ctx.Err()
+}
+
+func rasterize(ctx context.Context, faces []Face, camera Camera, width, height int, color bool) (raster, error) {
 	p, ok := newProjection(camera, width, height)
 	if !ok || ctx == nil || len(faces) > 1<<17 {
-		return Frame{}, errors.New("invalid white model camera, resolution or triangle count")
+		return raster{}, errors.New("invalid white model camera, resolution or triangle count")
 	}
 	if err := ctx.Err(); err != nil {
-		return Frame{}, err
+		return raster{}, err
 	}
 	for _, f := range faces {
 		if f.ID <= 0 || !validPosition(f.A) || !validPosition(f.B) || !validPosition(f.C) {
-			return Frame{}, errors.New("invalid white model triangle")
+			return raster{}, errors.New("invalid white model triangle")
 		}
 	}
 	n := width * height
-	r := raster{projection: p, center: make([]hit, n), samples: make([]hit, 4*n), materials: make([]material, len(faces)+1)}
+	r := raster{projection: p, center: make([]hit, n), materials: make([]material, len(faces)+1)}
+	if color {
+		r.samples = make([]hit, 4*n)
+	}
 	for i, face := range faces {
 		if err := ctx.Err(); err != nil {
-			return Frame{}, err
+			return raster{}, err
 		}
 		r.draw(face, int32(i+1))
 	}
-	return r.finish(ctx)
+	return r, ctx.Err()
 }

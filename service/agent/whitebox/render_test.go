@@ -161,3 +161,38 @@ func TestRenderBrightWindowRemainsOpaqueToMeasurements(t *testing.T) {
 		t.Fatal("window lost or darkened", frame.IDs[mid], frame.Depth[mid], c)
 	}
 }
+
+func TestRenderSurfacesMatchesUnshadedCentreHits(t *testing.T) {
+	cam := Camera{Look: Vec{0, -1, 0}, FOV: 90}
+	faces := append(renderPanel(-3, 12), renderPanel(-2, 7)...)
+	faces = append(faces, Face{Vec{-2, 1, -.4}, Vec{2, 1, -.4}, Vec{0, -5, -.4}, 9, 200})
+	want, err := Render(t.Context(), faces, cam, 113, 87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := RenderSurfaces(t.Context(), faces, cam, 113, 87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.IDs, want.IDs) || !slices.Equal(got.Depth, want.Depth) ||
+		len(got.Triangles) != len(want.IDs) {
+		t.Fatal("centre measurements diverged")
+	}
+	seen := map[int]bool{}
+	for i, tri := range got.Triangles {
+		seen[tri] = true
+		if want.IDs[i] == 0 {
+			if tri != -1 {
+				t.Fatal("background mislabeled", tri)
+			}
+		} else if tri < 0 || tri >= len(faces) || faces[tri].ID != want.IDs[i] {
+			t.Fatal("wrong visible triangle", tri)
+		}
+	}
+	if !seen[-1] || !seen[2] || !seen[3] || !seen[4] || seen[0] || seen[1] {
+		t.Fatal("wrong visibility", seen)
+	}
+	if _, err := RenderSurfaces(t.Context(), faces, Camera{}, 1, 1); err == nil {
+		t.Fatal("invalid camera")
+	}
+}
