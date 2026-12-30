@@ -70,6 +70,9 @@ def _targets(contract, result):
 
 
 def _nearby(contract, target):
+    item = next(c for c in contract["components"] if c["id"] == target["id"])
+    if "contacts" in item:
+        return item["contacts"][:16]
     tb = target["box"]
     x0, y0, x1, y1 = max(0, tb[0] - 12), max(0, tb[1] - 12), min(100, tb[2] + 12), min(100, tb[3] + 12)
     rows = []
@@ -93,12 +96,14 @@ def _focused_prompt(contract, target, base_component, nearby, exact_mask=False):
         room=contract["room"], shot=contract["shot"], component_id=target["id"], kind=target["kind"],
         finish=base_component.get("finish", ""), finish_id=base_component.get("finish_id", ""),
         box=target["box"], visible_fraction=target["fraction"],
+        visible_surface=base_component.get("surface"), scope=base_component.get("scope"),
         occluded_fraction=target.get("occluded_fraction", 0.0), clipped=target["partial"],
         same_kind_expected_count=len(same), same_kind_ids=same, nearby=nearby,
         main_audit_evidence=base_component.get("evidence", ""), exact_mask=exact_mask,
     ), ensure_ascii=False, separators=(",", ":")) + """
 
 判定规则：
+0. 若有 visible_surface，仅核对 parts 中的实际可见面。单侧门框不要求对边，柜体端面不要求正面或分缝。nearby 是同画面相邻边，不能据此断言实物相接。确认局部片段不证明完整构件。
 1. present=confirmed 仅当效果图洋红区域及紧邻位置出现与白模目标一致的可见片段，位置、材质构造、轮廓延续和构件类型相符。有像素掩膜时优先核对掩膜覆盖区域；只有包围框时按框内白模所示形状判断。掩膜是白模投影范围，并非效果图的像素级精确分割，允许少量透视或渲染偏差。对被裁切或遮挡的片段，只要位置、可见材质构造和延续关系与目标一致，且清单内其他构件不能更好解释该片段，即可 confirmed，不要求完整轮廓都落在掩膜内。门洞核对门框、门套或开放通口片段；窗核对窗框、玻璃或洞口片段；家具家电核对白模所示位置与轮廓的可见部分。
 2. 对白模标为被画面边界裁切或被其他物体遮挡的目标，只核对画内可见片段。不得要求看到画外或遮挡后的完整形状，也不得仅因不可见部分无法观察而否认目标存在；但若画内连与目标一致的材质或构造也不存在，不能仅凭白模清单填 confirmed。
 3. 若相邻隔断、墙面、柜体使用相近或相同饰面，必须结合各自的 finish_id、finish 描述以及白模中的边界转折、厚度、开口位置和延续关系区分。颜色或木纹相近但构造描述不同（例如平滑门套与竖向格栅隔断）时，以画内可见构造更吻合哪一项为依据。区域被另一清单构件的完整饰面连续覆盖且没有目标构造证据时填 unknown；明确被不相容构造替代时填 contradicted。
@@ -118,6 +123,9 @@ def _validate_focused(reply, target):
             isinstance(reply["region"], list) and len(reply["region"]) == 4 and
             all(type(x) in (int, float) and -1 <= x <= 101 for x in reply["region"]),
             "invalid focused audit")
+    if reply["present"] == "confirmed":
+        require(reply["fragment_match"] == "yes" and reply["extent"] != "unknown",
+                "confirmation must identify a matching fragment")
     return reply
 
 
@@ -140,6 +148,7 @@ def _focused_vision(white_crop, image_crop, prompt, target, codex_bin="codex"):
 
 
 def _count_rows(contract, result):
+    partial = {x["id"] for x in contract["components"] if x.get("scope") in ("fragment", "unobservable")}
     kinds = list(contract["counts"])
     for row in contract["components"]:
         if row["kind"] not in kinds:
@@ -148,7 +157,8 @@ def _count_rows(contract, result):
     for kind in kinds:
         components = [row for row in result["components"] if row["kind"] == kind]
         expected = sum(1 for row in contract["components"] if row["kind"] == kind)
-        confirmed = sum(row["visible"] == "yes" and row["status"] == "matched" for row in components)
+        confirmed = sum(row["visible"] == "yes" and row["status"] == "matched" and
+                        row["component_id"] not in partial for row in components)
         contradicted = sum(row["status"] == "conflict" or row["visible"] == "no" for row in components)
         unknown = len(components) - confirmed - contradicted
         status = "conflict" if contradicted else ("matched" if confirmed == expected and not unknown else "unknown")
@@ -162,6 +172,9 @@ def _apply(contract, base_result, focused):
     by_id = {row["component_id"]: row for row in result["components"]}
     for component_id, reply in focused.items():
         row = by_id[component_id]
+        if row["status"] == "conflict" or row["visible"] == "no":
+            row["evidence"] += "｜主审与局部证据需复核，保留原冲突。"
+            continue
         if reply["present"] == "confirmed":
             row["visible"], row["status"] = "yes", "matched"
         elif reply["present"] == "contradicted":
@@ -175,6 +188,10 @@ def _apply(contract, base_result, focused):
         if opening["status"] == "conflict":
             continue
         rows = [row for row in result["components"] if row["kind"] == kind]
+        limited = {x["id"] for x in contract["components"] if x["kind"] == kind and
+                   x.get("scope") in ("fragment", "unobservable")}
+        if not any(r["component_id"] in focused for r in rows):
+            continue
         expected = fa._opening_expected(contract, kind)
         confirmed = [row["component_id"] for row in rows
                      if row["visible"] == "yes" and row["status"] == "matched"]
@@ -185,12 +202,12 @@ def _apply(contract, base_result, focused):
         if contradicted:
             opening.update(observed=len(confirmed), status="conflict",
                            evidence="局部复核确认冲突：" + "、".join(contradicted))
-        elif len(confirmed) == expected and not unresolved:
+        elif len(confirmed) == expected and not unresolved and not limited:
             opening.update(observed=expected, status="matched",
                            evidence="按白模入镜构件逐项核实，共确认 " + str(expected) + " 个：" + "、".join(confirmed))
         else:
             opening.update(observed=-1, status="unknown",
-                           evidence="仍有构件无法确认：" + ("、".join(unresolved) or "数量与白模清单不一致"))
+                           evidence="仍有构件无法确认：" + ("、".join(sorted(limited.union(unresolved))) or "数量与白模清单不一致"))
     return result
 
 
@@ -263,10 +280,12 @@ def _base_audit(folder, shot):
 def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="codex"):
     frozen = [(row, job) for row, job in fc.jobs(folder, digest) if row["id"] == shot]
     require(len(frozen) == 1, "shot not in controlled batch")
-    row, _ = frozen[0]
+    row, job = frozen[0]
     contract = parse(read_file(folder/"contracts"/(shot+".json")))
     require(wb.sha(read_file(folder/"contracts"/(shot+".json"))) == row["contract_sha256"], "contract changed")
     base, image, base_name, review_scope = _base_audit(folder, shot)
+    if "material_passes" in job:
+        require(image == fc.material.validate_enhancement(folder, job), "unprotected material input")
     prefix = shot+("-local-corrected" if review_scope == "local-corrected" else "")
     resolved_path = folder/(prefix+"-resolved-audit.json")
     accepted_path = folder/(prefix+"-resolved-accepted.json")
@@ -341,6 +360,7 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
     if structural is not None:
         gate["deterministic_structural_check"] = structural.get("pass") is True
         if structural.get("pass") is not True:
+            gate.update(view_compatible=False, full_evidence=False)
             violations.append(dict(
                 code="deterministic_structural_check_failed",
                 component_id=local_manifest["component_id"],

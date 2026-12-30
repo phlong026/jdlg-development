@@ -99,7 +99,7 @@ class FinishLocalGeometry(unittest.TestCase):
             result["structural_capacity_pixels"],
             geometry.MIN_STRUCTURAL_CAPACITY_PIXELS)
 
-    def test_permissions_are_target_plus_boundary_band_not_whole_rectangular_context(self):
+    def test_permissions_exclude_neighboring_surfaces_even_in_the_boundary_band(self):
         size = (80, 70)
         target = rectangular_mask(size, [(20, 18, 44, 42)])
         discriminator = rectangular_mask(size, [(44, 20, 56, 38)])
@@ -112,15 +112,33 @@ class FinishLocalGeometry(unittest.TestCase):
         protected = permission["protected_mask"]
 
         self.assertEqual(allowed.getpixel((30, 30)), 255)
-        self.assertEqual(allowed.getpixel((44, 30)), 255)
+        self.assertEqual(allowed.getpixel((44, 30)), 0)
         self.assertEqual(allowed.getpixel((50, 30)), 0)
-        self.assertEqual(band.getpixel((44, 30)), 255)
+        self.assertEqual(band.getpixel((44, 30)), 0)
+        self.assertEqual(band.getpixel((19, 30)), 255)
         self.assertEqual(band.getpixel((30, 30)), 0)
         self.assertEqual(protected.getpixel((52, 30)), 255)
-        self.assertEqual(protected.getpixel((44, 30)), 0)
+        self.assertEqual(protected.getpixel((44, 30)), 255)
         self.assertEqual(
             ImageChops.difference(
                 allowed, ImageChops.lighter(target, band)).getbbox(), None)
+
+    def test_wall_outside_discriminator_list_is_protected_and_overlap_is_ambiguous(self):
+        size = (80, 70)
+        target = rectangular_mask(size, [(20, 18, 44, 42)])
+        wall = rectangular_mask(size, [(44, 0, 80, 70)])
+        permission = geometry.build_edit_permissions(
+            target, {}, [10, 10, 80, 80], other_masks=[wall])
+        self.assertIsNone(ImageChops.multiply(wall, permission["allowed_mask"]).getbbox())
+        self.assertIsNone(ImageChops.difference(wall, permission["protected_mask"]).getbbox())
+        thin_wall = rectangular_mask(size, [(44, 0, 45, 70)])
+        permission = geometry.build_edit_permissions(
+            target, {}, [10, 10, 80, 80], other_masks=[thin_wall])
+        self.assertEqual(permission["allowed_mask"].getpixel((45, 30)), 0)
+        wall.putpixel((43, 30), 255)
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            geometry.build_edit_permissions(
+                target, {}, [10, 10, 80, 80], other_masks=[wall])
 
     def test_permissions_reject_a_region_that_does_not_cover_the_target(self):
         target = rectangular_mask((40, 30), [(20, 10, 35, 25)])
@@ -203,6 +221,91 @@ class FinishLocalGeometry(unittest.TestCase):
         self.assertIn("new_structural_edge_support", result["reasons"])
         self.assertGreater(
             result["permission"]["strong_changed_inside_allowed_pixels"], 0)
+
+    def test_structural_edges_use_projection_pixels_at_multiple_output_sizes(self):
+        size = (96, 72)
+        target = rectangular_mask(size, [(17, 8, 82, 64)])
+        boundary = Image.new("L", size, 0)
+        for kind in ("edge", "texture", "flat"):
+            edit = Image.new("L", size, 90 if kind == "edge" else 135)
+            if kind == "edge":
+                # A soft edge spans three projection pixels in every view.
+                for x in range(48, size[0]):
+                    edit.paste(90 + min(40, 40*(x-48)//3), (x, 0, x+1, size[1]))
+            if kind == "texture":
+                for x in range(0, size[0], 4):
+                    edit.paste(140, (x, 0, x+2, size[1]))
+            for output in (size, (144, 108), (192, 144)):
+                with self.subTest(kind=kind, output=output):
+                    source = Image.new("RGB", output, (90, 90, 90))
+                    generated = edit.resize(output, geometry._LANCZOS).convert("RGB")
+                    final = Image.composite(
+                        generated, source, geometry.fit_mask(target, output))
+                    result = geometry.structural_check(
+                        source, generated, final, target, target, boundary)
+                    self.assertEqual(result["pass"], kind == "edge")
+                    self.assertEqual(result["target_core"]["pixels"], 61 * 52)
+                    # Restrict the equality check to the native output, even
+                    # when the single changed pixel would vanish in resampling.
+                    final.putpixel((0, 0), (91, 90, 90))
+                    changed = geometry.structural_check(
+                        source, generated, final, target, target, boundary)
+                    self.assertEqual(
+                        changed["permission"]["outside_allowed_changed_pixels"], 1)
+                    self.assertFalse(changed["pass"])
+
+    def test_structure_never_borrows_a_line_from_pixels_outside_permissions(self):
+        target = rectangular_mask((96, 72), [(17, 8, 82, 64)])
+        source = Image.new("RGB", (192, 144), (128, 128, 128))
+        generated = Image.new("RGB", source.size, (255, 255, 255))
+        generated.paste((145, 145, 145), mask=geometry.fit_mask(target, source.size))
+        final = Image.composite(generated, source, geometry.fit_mask(target, source.size))
+        boundary = Image.new("L", target.size)
+        result = geometry.structural_check(
+            source, generated, final, target, target, boundary)
+        self.assertFalse(result["pass"])
+        self.assertEqual(result["target_core"]["after"]["strong_pixels"], 0)
+        with self.assertRaisesRegex(ValueError, "aspect"):
+            geometry.structural_check(
+                source, generated.resize((192, 155)), final, target, target, boundary)
+        with self.assertRaisesRegex(ValueError, "mask"):
+            geometry.structural_check(
+                source, generated, final, boundary, target, boundary)
+        with self.assertRaisesRegex(ValueError, "mask"):
+            geometry.structural_check(
+                source, generated, final, target, target, boundary.resize((80, 60)))
+
+    def test_raw_edge_must_reach_final_and_cannot_be_magnified_beyond_native_resolution(self):
+        target = rectangular_mask((96, 72), [(17, 8, 82, 64)])
+        source = Image.new("RGB", target.size, (85, 85, 85))
+        generated = source.copy()
+        generated.paste((235, 235, 235), (30, 20, 60, 46))
+        boundary = Image.new("L", source.size)
+        tampered = source.copy()
+        tampered.paste((145, 145, 145), mask=target)
+        mismatch = geometry.structural_check(
+            source, generated, tampered, target, target, boundary)
+        self.assertFalse(mismatch["pass"])
+        self.assertIn("final_matches_approved_raw_edit", mismatch["reasons"])
+        tiny = generated.resize((48, 36))
+        scaled = geometry.approved_composite(source, tiny, target)
+        result = geometry.structural_check(source, tiny, scaled, target, target, boundary)
+        self.assertFalse(result["pass"])
+        self.assertIn("native_projection_resolution", result["reasons"])
+
+    def test_reference_probe_distinguishes_resolution_change_from_new_work(self):
+        size = (96, 72)
+        image = Image.new("L", size, 90)
+        for x in range(48, size[0]):
+            image.paste(90 + min(40, 40*(x-48)//3), (x, 0, x+1, size[1]))
+        target = rectangular_mask(size, [(17, 8, 82, 64)])
+        rows = geometry.whitebox_scale_probe(image.convert("RGB"), target, (144, 108))
+        self.assertEqual([r["size"] for r in rows],
+                         [[96, 72], [144, 108], [192, 144]])
+        self.assertGreaterEqual(rows[0]["native_largest_pixels"], 12)
+        self.assertTrue(all(r["native_largest_pixels"] < 12 for r in rows[1:]))
+        self.assertTrue(all(r["projection_largest_pixels"] >= 12 for r in rows))
+        self.assertTrue(all(not r["unchanged_edit_pass"] for r in rows))
 
     def test_isolated_high_contrast_specks_are_not_a_continuous_edge(self):
         size = (90, 80)

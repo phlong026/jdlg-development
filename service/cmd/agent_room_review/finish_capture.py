@@ -6,6 +6,7 @@ from pathlib import Path
 
 from harness import parse, require, write
 from order_review import read_file
+import finish_surface
 import whitebox as wb
 
 
@@ -74,6 +75,13 @@ def _floor_for(report, room):
     return matches[0]
 
 
+def capture_rooms(floor, room, owners):
+    connected = {other for link in floor.get("links", []) if link.get("passage")
+                 and link["kind"] in ("door", "virtual") and room in link["rooms"]
+                 for other in link["rooms"] if other != room}
+    return [room] + sorted(connected.intersection(owners))
+
+
 def build_capture_request(plan_item, contract, batch, report_path, obj_path,
                           standing_rooms=None, shot_id=None):
     """Build the complete geometry-only request from frozen, hashed evidence."""
@@ -121,6 +129,12 @@ def build_capture_request(plan_item, contract, batch, report_path, obj_path,
     require(len(by_id) == len(floor.get("components", [])), "repeated floor component id")
     target = by_id.get(component_id)
     require(target and target.get("index", 0) > 0, "target missing from floor geometry")
+    required_surface = request.get("required_surface")
+    if contract.get("version") == "finish-contract-v2":
+        require(batch["meshes"][floor["id"]] == wb.sha(obj_raw), "capture mesh changed")
+        expected = ("opening" if target["kind"] in finish_surface.OPENINGS else
+                    "front" if target["kind"] in finish_surface.PANELS else None)
+        require(required_surface == expected, "capture surface requirement changed")
     discriminator_ids = request.get("discriminator_ids", [])
     require(isinstance(discriminator_ids, list) and len(discriminator_ids) <= 7 and
             len(discriminator_ids) == len(set(discriminator_ids)) and
@@ -135,6 +149,8 @@ def build_capture_request(plan_item, contract, batch, report_path, obj_path,
         discriminators.append(dict(id=identifier, index=row["index"]))
 
     rooms = list(standing_rooms) if standing_rooms is not None else [room]
+    if required_surface and standing_rooms is None:
+        rooms = capture_rooms(floor, room, target.get("rooms", []))
     require(rooms and len(rooms) == len(set(rooms)) and
             all(_safe_token(value) for value in rooms) and
             all(value in floor.get("rooms", []) for value in rooms) and room in rooms,
@@ -148,7 +164,8 @@ def build_capture_request(plan_item, contract, batch, report_path, obj_path,
         floor=floor["id"],
         original_room=room,
         original_camera=contract["camera"],
-        target=dict(id=component_id, index=target["index"]),
+        target=dict(id=component_id, index=target["index"],
+                    **({"required_surface": required_surface} if required_surface else {})),
         discriminators=discriminators,
         standing_rooms=rooms,
         target_fraction_current=float(current),
@@ -316,6 +333,18 @@ def review_capture(plan_item, capture):
                     reported_within_lens_and_angle=selected.get("within_lens_and_angle"),
                     **pose_detail)),
     ]
+    if request.get("required_surface"):
+        surface = target.get("surface") or {}
+        kind = plan_item["kind"]
+        parts = surface.get("parts") or {}
+        valid = (surface.get("near_clipped") is False and bool(parts) and
+                 set(parts) <= finish_surface.PARTS and
+                 all(type(n) is int and n > 0 for n in parts.values()) and
+                 sum(parts.values()) == target.get("pixels") and
+                 finish_surface.scope(kind, surface) == "identifiable" and
+                 selected.get("accepted", True) is True)
+        checks.append(_check("required_surface", valid,
+                             dict(required=request["required_surface"], observed=parts)))
     sufficient = all(row["pass"] for row in checks)
     box = target.get("box")
     safe_area = (isinstance(box, list) and len(box) == 4 and

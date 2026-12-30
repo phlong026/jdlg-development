@@ -98,11 +98,8 @@ def _composite_local(source_raw, generated_raw, allowed_mask, region=None):
     require(generated.width * source.height == generated.height * source.width,
             "generated local edit changed aspect ratio")
     width, height = source.size
-    resampling = getattr(Image, "Resampling", Image)
-    resized = generated.resize((width, height), resampling.LANCZOS)
     mask = geometry.fit_mask(allowed_mask, (width, height))
-    final = source.copy()
-    final.paste(resized, (0, 0), mask)
+    final = geometry.approved_composite(source, generated, allowed_mask)
 
     changed = geometry.changed_mask(source, final)
     outside = ImageChops.multiply(changed, ImageChops.invert(mask))
@@ -143,7 +140,8 @@ def _load_plan(folder, digest, shot, component):
     folder = Path(folder)
     frozen = [(row, job) for row, job in fc.jobs(folder, digest) if row["id"] == shot]
     require(len(frozen) == 1, "shot not in controlled batch")
-    row, _ = frozen[0]
+    row, job = frozen[0]
+    require("material_passes" not in job, "material batches only allow masked texture enhancement")
     contract_path = folder/"contracts"/(shot+".json")
     contract_raw = read_file(contract_path)
     contract = parse(contract_raw)
@@ -219,20 +217,38 @@ def _load_plan(folder, digest, shot, component):
         item=item, redraw=redraw)
 
 
-def _mask_member(folder, shot, component_id, missing_ok=False):
+def _mask_member(folder, shot, component_id):
     require(isinstance(component_id, str) and component_id.isascii() and
             all(ch.isalnum() or ch in "_-" for ch in component_id),
             "unsafe component identifier")
     folder = Path(folder)
     relative = "masks/" + shot + "__" + component_id + ".png"
     path = folder/relative
-    if not path.is_file() or path.is_symlink():
-        if missing_ok:
-            return None
-        require(False, "frozen component mask required")
+    require(path.is_file() and not path.is_symlink(), "frozen component mask required")
     raw = read_file(path)
     return relative, raw, geometry.decode_mask(
         raw, "component mask " + component_id)
+
+
+def _view_masks(folder, shot, row, size):
+    """Collect all projected surfaces, including walls omitted from the audit."""
+    directory = Path(folder)/"masks"
+    require(directory.is_dir() and not directory.is_symlink(), "invalid mask directory")
+    prefix = shot + "__"
+    masks, hashes = {}, {}
+    for path in sorted(directory.iterdir()):
+        if not path.name.startswith(prefix) or path.suffix != ".png":
+            continue
+        identifier = path.stem[len(prefix):]
+        _, raw, mask = _mask_member(folder, shot, identifier)
+        require(mask.size == size and mask.getbbox(),
+                "invalid original camera component mask")
+        masks[identifier] = mask
+        hashes[identifier] = wb.sha(raw)
+    if "mask_sha256" in row:
+        require(row["mask_sha256"] == hashes,
+                "frozen view mask inventory changed")
+    return masks, hashes
 
 
 def _geometry_context(context):
@@ -260,38 +276,36 @@ def _geometry_context(context):
     require(wb.sha(whitebox_raw) == row["whitebox_sha256"],
             "source whitebox changed")
     whitebox = _decode_rgb(whitebox_raw, "source whitebox")
-    target_relative, target_raw, target_mask = _mask_member(
-        folder, shot, component)
-    require(target_mask.size == whitebox.size,
-            "target mask and original whitebox sizes differ")
+    masks, hashes = _view_masks(folder, shot, row, whitebox.size)
+    require(component in masks, "frozen target mask required")
+    target_mask = masks.pop(component)
+    target_relative = "masks/" + shot + "__" + component + ".png"
     planned_mask = redraw.get("mask")
     planned_mask_sha = redraw.get("mask_sha256")
     if isinstance(planned_mask, str):
         require(planned_mask == target_relative and
-                planned_mask_sha == wb.sha(target_raw),
+                planned_mask_sha == hashes[component],
                 "followup target mask no longer matches frozen geometry")
 
     discriminator_ids = list(
         item["capture_request"].get("discriminator_ids", []))
-    discriminator_masks = {}
-    for identifier in discriminator_ids:
-        member = _mask_member(folder, shot, identifier, missing_ok=True)
-        if member is None:
-            continue
-        _, _, mask = member
-        require(mask.size == whitebox.size,
-                "discriminator mask and original whitebox sizes differ")
-        discriminator_masks[identifier] = mask
+    discriminator_masks = {key: masks.pop(key) for key in discriminator_ids if key in masks}
+    target = next(c for c in contract["components"] if c["id"] == component)
     feasibility = geometry.edit_feasibility(
         shot, component, supplemental_meta["capture"], target_mask,
-        discriminator_masks, expected_discriminator_ids=discriminator_ids)
+        discriminator_masks, expected_discriminator_ids=discriminator_ids,
+        surface=target.get("surface"))
+    # Older batches did not freeze the full surface inventory. A missing
+    # neighboring mask cannot establish that any boundary pixel is free.
     permission = geometry.build_edit_permissions(
-        target_mask, discriminator_masks, redraw["region"])
+        target_mask, discriminator_masks, redraw["region"], other_masks=masks.values(),
+        band_radius=geometry.BOUNDARY_BAND_RADIUS if "mask_sha256" in row else 0)
     permission_meta, permission_blobs = geometry.permission_artifacts(permission)
     control_raw, control_meta = geometry.render_control_map(
         whitebox, component, target_mask, discriminator_masks,
         permission["boundary_band"])
     binding = {
+        "view_masks_sha256": geometry.digest_json(hashes),
         "original_view_editability_sha256": geometry.digest_json(feasibility),
         "permission_sha256": geometry.digest_json(permission_meta),
         "control_map_sha256": geometry.digest_json(control_meta),
@@ -383,6 +397,10 @@ def correct(folder, digest, shot, component, authorization_note, confirmation_id
     require(wb.sha(source_data) == plan.get("image_sha256"),
             "source effect image changed")
     source_image = _decode_rgb(source_data, "source effect image")
+    projection = geometry_context["target_mask"]
+    require(source_image.width * projection.height == source_image.height * projection.width
+            and source_image.width >= projection.width,
+            "source effect image must cover the camera projection at its original aspect")
     original_whitebox = folder/(shot+".png")
     whitebox_data = geometry_context["whitebox_raw"]
     capture = supplemental_meta["capture"]
@@ -474,6 +492,9 @@ def correct(folder, digest, shot, component, authorization_note, confirmation_id
             "source effect image changed during local correction")
     require(wb.sha(read_file(original_whitebox)) == row["whitebox_sha256"],
             "source whitebox changed during local correction")
+    _, hashes = _view_masks(folder, shot, row, projection.size)
+    require(geometry.digest_json(hashes) == geometry_context["binding"]["view_masks_sha256"],
+            "view masks changed during local correction")
     require(wb.sha(read_file(supplement_whitebox)) == whitebox_meta["sha256"],
             "supplemental whitebox changed during local correction")
     require(wb.sha(read_file(supplement_evidence)) == evidence_meta["sha256"],
@@ -659,6 +680,12 @@ def evaluate_structural_gate(folder, digest, shot, manifest):
             reasons=["legacy_manifest_without_deterministic_structural_check"])
     require(version == "local-supplemental-correction-v2",
             "unsupported local correction manifest version")
+    if (manifest.get("permission") or {}).get("version") == "local-edit-permission-v1":
+        return dict(
+            version="local-structural-gate-v2",
+            **{"pass": False},
+            status="legacy_permission_requires_projection_replay",
+            reasons=["legacy_permission_requires_projection_replay"])
 
     folder = Path(folder)
     component = manifest.get("component_id")

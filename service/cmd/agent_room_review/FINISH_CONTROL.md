@@ -2,6 +2,27 @@
 
 这是工作流二在冻结白模与联合镜头之后的可选出图门禁。它把“看起来像窗”与“物理上是外窗”分开，把同房间跨镜头的装修材料绑定到同一物理构件，并在成图后自动审查与最多一次定向纠错。实现与具体项目、坐标、房名无关；限制和实测结果随验收记录保存。
 
+## 三维材质与可见面复核
+
+使用同一整层网格、固定机位和世界坐标材质生成工程底图。先在 service 目录编译 `agent_whitebox_semantics`、`agent_material_render`、`agent_projection_check`、`agent_whitebox_capture` 四个同名命令，再从本目录运行下列离线流程。每个输出使用源目录之外的全新目录。
+
+```sh
+python3 -B -m finish_route "$SOURCE" "$ALL" "$SEMANTICS" "$MATERIAL"
+python3 -B -m finish_control freeze "$SOURCE" "$PREPARED" --rooms "$ROOM_A" "$ROOM_B" \
+  --count "$COUNT" --style "$STYLE" --semantic-tool "$SEMANTICS" --material-tool "$MATERIAL"
+python3 -B -m finish_replay "$OLD" "$OLD_SHA" "$PREPARED" "$PREPARED_SHA" "$PROJECTION" "$REPLAY" \
+  --capture-source "$SOURCE" --capture-tool "$CAPTURE"
+```
+
+- `finish_route` 保留全部存档机位，含失败的尝试。比较原主体投影与 OBJ 重投影的面积，容许 1 像素舍入差，不能让主体消失。逐像素比对可见构件掩膜与实例图。只有原联合摄影和上下文达标、没有未确认围护、原主体可辨且投影复现的房间才记为 `eligible`。图纸尺寸、构造含义与现场一致性需另验。
+- `freeze` 输出 `finish-contract-v2`。可辨面记为 `identifiable`，近裁剪、单侧框边或缺少正面的面板记为 `fragment`，无投影主体记为 `unobservable`。只有实际相接的像素才算屏幕邻接。物理清单 `counts` 与可辨数量 `identifiable_counts` 分开。不可辨或未通过重投影的必需主体须重选机位。
+- 指定 `--material-tool` 后，五个通道见 [材质工具](../agent_material_render/README.md)。额外的 `__detail.png` 只允许清单内可辨家具与指定设施的表面内部增强。保护轮廓、深度、材质及法线突变区域。两个入口对非必需构件采用相同的千分之一画面占比下限。墙、门窗和画面外始终无增强权限。
+- `finish_replay` 用于带有冻结掩膜、审计及局部复核档案的历史批次。房间、顺序、风格、清单及相机须与新批次一致。两个 SHA 分别是原批次和新批次 `batch.json` 的摘要。复用旧视觉观察，重算轮廓、可见性和判定，按物理编号汇总多镜证据。可选的两个 `--capture-*` 参数须成对使用。优先列出其他镜头已有的可辨证据，仍缺证时才规划补充白模。三条命令均不调用视觉模型或生图服务，不签收，不覆盖原件。
+
+核验时分开读取三个结果。`view_compatible` 表示主体与当前可见范围相容。`decision` 决定单镜是否放行，单侧门框即使模型报全数也须复核。`full_evidence` 还要求无片段、未知项或未核开口。其他镜头确认的构件可计入全屋清单，无法据此改变当前镜头判定。
+
+只有另行确认生成时才运行下文的 `codex` 命令。材质批次各镜共用三维材质，附件固定为白模、材质底图和增强权限图，无需前一镜放行。保留原始候选，程序只从授权区内部取高频亮度，每个颜色通道最多改变 12 级。审计与局部核实只接受按冻结输入复算一致的 `-enhanced.png`。旧版整图纠错及局部重绘不能用于此模式，结构冲突应回到三维场景处理。省略 `--material-tool` 时沿用下文原有出图链路。已有批次和回执不迁移。
+
 ## 1. 冻结语义控制单
 
 先由整层联合摄影报告和 `agent_whitebox_semantics` 得到每镜实际入镜构件，再冻结一个全新输出目录：
@@ -38,7 +59,7 @@ python3 -m finish_control audit FOLDER DIGEST --shot SHOT --projection /path/to/
 
 把白模与待审图同时交给本机视觉模型，并用冻结控制单核对开口数量、室内开放边界是否误画为外窗、必需与可见构件、装修台账和多镜共享构件。程序还会以独立轮廓工具检查画幅与主要轮廓吻合。
 
-模型答复不能自证通过：程序会根据 `observed` 与 `expected` 重新计算门窗状态，根据 `appearance` 重新计算开放边界状态，遗漏项按 `unknown` 保留。阻断项决定 `correct`，只有非阻断差异或未知比例过高决定 `review`，没有阻断项且未知比例在界内才是 `pass`。`pass` 才写出接受回执。
+程序根据实际观察数量与清单重新计算门窗状态，按 `appearance` 核对开放边界，遗漏项保留为 `unknown`。阻断冲突优先判 `correct`。必需主体无法确认、开口只见片段、数量未知、有非阻断差异或未知比例超限时判 `review`。仅 `pass` 可以写接受回执。
 
 自动审计是模型复核，不等同于真实建筑尺寸验收；遮挡、未入镜区域、画外空间和小软装差异仍可能未知。
 

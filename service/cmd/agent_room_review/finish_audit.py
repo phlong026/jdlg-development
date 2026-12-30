@@ -9,6 +9,7 @@ import tempfile
 from harness import parse, require, write
 import codex_image
 import finish_control as fc
+import finish_surface
 import finish_local_correct as local_correct
 from order_review import read_file
 import whitebox as wb
@@ -90,6 +91,8 @@ def _contract_json(contract):
     keys = ("room", "label", "shot", "style", "camera", "required_ids", "components", "boundaries",
             "counts", "finish_ledger", "consistency", "floor_finish", "floor_description")
     data = {k: contract[k] for k in keys}
+    if "identifiable_counts" in contract:
+        data["identifiable_counts"] = contract["identifiable_counts"]
     data["opening_counts"] = {kind: _opening_expected(contract, kind) for kind in ("window", "door")}
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
@@ -101,7 +104,8 @@ def _prompt(contract):
 """ + _contract_json(contract) + """
 
 判定规则：
-1. opening_counts 只核对 window 和 door。expected 取控制单元数据 opening_counts 的对应值；observed 填图中能明确数出的数量，无法确认填 -1 且 status=unknown。相等为 matched，明确不相等为 conflict。
+1. opening_counts 只核对 window 和 door。expected 取控制单 opening_counts。数量包含局部入镜的物理编号。仅能证明单框边的片段不要求出现整门洞。无法核实全部开口填 observed=-1 且 status=unknown。明确增删才判 conflict。
+   有 surface 时按 parts 和真实相邻边 contacts 复核。scope=fragment 只考察可见面和材质延续，不因没有露出正面、分缝、对侧门框而判缺失。片段匹配不证明完整形态，不能凭几何或其他视角替当前效果图确认。
 2. virtual_openings 必须覆盖控制单 boundaries 的每个编号。appearance=interior 表示确实作为室内开放空间、通口或连续墙面处理；window 表示被画成外窗、玻璃、窗框、窗台、窗帘、天空或树影；other 表示明显画成别的构造；无法辨认填 unknown。interior 才可 matched，window 必须 conflict。
 3. components 必须覆盖控制单 components 的每个编号。visible 填 yes/no/unknown；status 仅在图中能明确判断缺失、位置/依附面错误、数量错误或主要材质违背台账时填 conflict，遮挡或小面积无法确认填 unknown。finish 填看到的主材观感；同一 finish_id 的细微纹理、明暗和品牌差异不算冲突。
 4. violations 只报告有明确画面证据的问题。大型固定物、家电、门窗和清单外家具的额外出现必须报告 extra_component；清单内必需主体明显缺失报告 missing_component；开放边界被画成外窗报告 misclassified_boundary；位置或依附面明显偏离报告 position_drift/wrong_mount；主要装修材料与同一 finish_id 明显不符报告 finish_mismatch。小软装、器物和自然光影差异不报。
@@ -130,8 +134,11 @@ def _validate_reply(reply, contract):
         else:
             counts[kind]["expected"] = expected
             observed = counts[kind]["observed"]
-            counts[kind]["status"] = ("unknown" if observed < 0 else
-                                      "matched" if observed == expected else "conflict")
+            partial = contract.get("identifiable_counts", {}).get(kind, expected)
+            if observed < 0 or (partial <= observed < expected and counts[kind]["status"] != "conflict"):
+                counts[kind].update(status="unknown", observed=-1)
+            else:
+                counts[kind]["status"] = "matched" if observed == expected else "conflict"
     reply["opening_counts"] = [counts["window"], counts["door"]]
     expected_boundaries = {b["id"] for b in contract["boundaries"]}
     seen = {}
@@ -161,6 +168,12 @@ def _validate_reply(reply, contract):
                 "invalid component audit")
         seen[row["component_id"]] = row
     for cid, expected in expected_components.items():
+        if cid in seen:
+            require(seen[cid]["kind"] == expected["kind"], "component kind changed")
+            if seen[cid]["visible"] == "no":
+                seen[cid]["status"] = "conflict"
+            elif seen[cid]["visible"] == "unknown" and seen[cid]["status"] == "matched":
+                seen[cid]["status"] = "unknown"
         if cid not in seen:
             seen[cid] = dict(component_id=cid, kind=expected["kind"], visible="unknown", status="unknown",
                              finish="unknown", evidence="自动复核未返回该构件")
@@ -254,17 +267,25 @@ def _blocking(contract, result, projection):
               sum(x["status"] == "unknown" for x in result["virtual_openings"])
     total = len(result["components"]) + len(result["virtual_openings"])
     unknown_ratio = unknown / total if total else 0.0
+    scope = finish_surface.assessment(contract, result)
+    compatible = (not violations and scope["subjects"]["pass"] and not scope["opening_needs_review"]
+                  and unknown_ratio <= .65 and all(x["status"] != "conflict" for x in result["components"]))
+    scope["view_compatible"] = compatible
+    scope["full_evidence"] = (compatible and not scope["unresolved"] and not unknown
+                              and not scope["fragment_ids"] and
+                              all(x["status"] == "matched" for x in result["opening_counts"]))
     if blocking:
         decision = "correct"
     elif any(not v["blocking"] for v in violations) or any(
             x["status"] == "conflict" for x in result["components"] + result["virtual_openings"]):
         decision = "review"
-    elif unknown_ratio > 0.65 or any(x["status"] == "unknown" for x in result["opening_counts"]):
+    elif not compatible or scope["limited_openings"] or any(
+            x["status"] == "unknown" for x in result["opening_counts"]):
         decision = "review"
     else:
         decision = "pass"
     return decision, violations, dict(unknown_ratio=unknown_ratio, blocking=len(blocking),
-                                      projection_ok=not aspect_bad)
+                                      projection_ok=not aspect_bad, **scope)
 
 
 def _accepted(folder, row, file_name, audit_name, accepted_name=None):
@@ -281,6 +302,8 @@ def force_structural_unknown(contract, result, component_id, structural):
         (row for row in result.get("components", [])
          if row.get("component_id") == component_id), None)
     require(target is not None, "local correction target missing from audit result")
+    if target.get("visible") == "no" or target.get("status") == "conflict":
+        return
     target["visible"] = "unknown"
     target["status"] = "unknown"
     target["evidence"] = (
@@ -292,7 +315,7 @@ def force_structural_unknown(contract, result, component_id, structural):
          if row.get("id") == component_id), None)
     if component is not None:
         for opening in result.get("opening_counts", []):
-            if opening.get("kind") == component.get("kind"):
+            if opening.get("kind") == component.get("kind") and opening["status"] != "conflict":
                 opening["observed"] = -1
                 opening["status"] = "unknown"
                 opening["evidence"] = (
@@ -309,6 +332,11 @@ def audit_shot(folder, digest, shot, projection_tool, image=None, label="initial
     row, job = requests[0]
     contract = parse(read_file(folder/"contracts"/(shot+".json")))
     require(wb.sha(read_file(folder/"contracts"/(shot+".json"))) == row["contract_sha256"], "contract changed")
+    if "material_passes" in job:
+        protected = fc.material.validate_enhancement(folder, job)
+        require(label == "initial" and (image is None or Path(image) == protected),
+                "audit requires the protected material composite")
+        image = protected
     if image is None:
         image = folder/(shot+"-result.png")
     else:
@@ -352,6 +380,7 @@ def audit_shot(folder, digest, shot, projection_tool, image=None, label="initial
                 contract, result, local_manifest["component_id"], structural)
             decision, violations, gate = _blocking(contract, result, metrics)
             gate["deterministic_structural_check"] = False
+            gate.update(view_compatible=False, full_evidence=False)
             violations.append(dict(
                 code="deterministic_structural_check_failed",
                 component_id=local_manifest["component_id"],
@@ -393,6 +422,7 @@ def correct_shot(folder, digest, shot, projection_tool, codex_bin="codex"):
     requests = [(r, j) for r, j in frozen if r["id"] == shot]
     require(len(requests) == 1, "shot not in controlled batch")
     row, job = requests[0]
+    require("material_passes" not in job, "geometry corrections require a new 3D baseline")
     audit_path = folder/(shot+"-audit.json")
     audit = parse(read_file(audit_path))
     require(audit["decision"] == "correct", "only a clear conflict can enter automatic correction")

@@ -140,7 +140,8 @@ def _original_target_metrics(capture, index):
 
 
 def edit_feasibility(shot, component_id, capture, target_mask,
-                     discriminator_masks, expected_discriminator_ids=None):
+                     discriminator_masks, expected_discriminator_ids=None,
+                     surface=None):
     """Block local edits when the original camera lacks usable target evidence."""
     binary_target = binary_mask(target_mask)
     visible = mask_metrics(binary_target)
@@ -152,6 +153,11 @@ def edit_feasibility(shot, component_id, capture, target_mask,
         name in original and type(original[name]) in (int, float) and math.isfinite(original[name])
         for name in ("pixels", "fraction", "in_frame", "unoccluded"))
     checks = []
+    if surface is not None:
+        require(isinstance(surface, dict) and type(surface.get("near_clipped")) is bool,
+                "invalid original projection near-plane flag")
+        checks.append(_check("target_clear_of_near_plane",
+                             not surface["near_clipped"]))
     if not numeric:
         checks.append(_check("original_view_metrics", False,
                              {"required_fields": ["pixels", "fraction", "in_frame", "unoccluded"]}))
@@ -249,13 +255,18 @@ def normalized_region_box(width, height, region):
 
 def build_edit_permissions(target_mask, discriminator_masks, region,
                            other_masks=None, band_radius=BOUNDARY_BAND_RADIUS):
-    """Allow target pixels plus only a narrow band around the target boundary."""
-    require(type(band_radius) is int and 1 <= band_radius <= 32,
-            "boundary band radius must be between 1 and 32 pixels")
+    """Exclude all other visible instances, even within the candidate band."""
+    require(type(band_radius) is int and 0 <= band_radius <= 32,
+            "boundary band radius must be between 0 and 32 pixels")
     target = binary_mask(target_mask)
+    require(target.getbbox(), "empty target mask")
     width, height = target.size
+    protected = Image.new("L", target.size)
     for mask in list((discriminator_masks or {}).values()) + list(other_masks or []):
         require(mask.size == target.size, "component masks must share the original view size")
+        protected = ImageChops.lighter(protected, binary_mask(mask))
+    require(not ImageChops.multiply(target, protected).getbbox(),
+            "target and protected surface masks overlap")
     box = normalized_region_box(width, height, region)
     context = Image.new("L", (width, height), 0)
     context.paste(255, box)
@@ -263,14 +274,12 @@ def build_edit_permissions(target_mask, discriminator_masks, region,
     require(_mask_pixels(target_in_context) == _mask_pixels(target),
             "redraw region does not cover the target mask")
     target_edge = _inner_edge(target)
-    dilated = target_edge.filter(ImageFilter.MaxFilter(2 * band_radius + 1))
-    boundary_band = ImageChops.multiply(
-        ImageChops.subtract(dilated, target), context)
-    allowed = ImageChops.lighter(target_in_context, boundary_band)
-    others = Image.new("L", (width, height), 0)
-    for mask in (list((discriminator_masks or {}).values()) + list(other_masks or [])):
-        others = ImageChops.lighter(others, binary_mask(mask))
-    protected = ImageChops.subtract(others, allowed)
+    # Grow one step at a time so a thin protected wall cannot be crossed.
+    eligible = ImageChops.subtract(context, protected)
+    allowed = target_in_context
+    for _ in range(band_radius):
+        allowed = ImageChops.multiply(allowed.filter(ImageFilter.MaxFilter(3)), eligible)
+    boundary_band = ImageChops.subtract(allowed, target)
     return {
         "target_mask": target,
         "target_edge": target_edge,
@@ -297,7 +306,7 @@ def permission_artifacts(permission):
             "bbox": list(image.getbbox()) if image.getbbox() else None,
         }
     meta = {
-        "version": "local-edit-permission-v1",
+        "version": "local-edit-permission-v2",
         "mask_size": list(permission["target_mask"].size),
         "normalized_region": permission["region"],
         "pixel_region": permission["pixel_region"],
@@ -481,32 +490,83 @@ def changed_mask(first, second, threshold=1):
     return _changed_mask(first, second, threshold)
 
 
+def whitebox_scale_probe(whitebox, target_mask, output_size):
+    """Use identical before/after reference images to isolate scale sensitivity."""
+    require(whitebox.size == target_mask.size,
+            "reference and projection mask sizes differ")
+    rows = []
+    boundary = Image.new("L", whitebox.size)
+    sizes = (whitebox.size, tuple(output_size), (whitebox.width * 2, whitebox.height * 2))
+    for size in dict.fromkeys(sizes):
+        reference = whitebox.resize(size, _LANCZOS)
+        native_core = fit_mask(target_mask, size).filter(ImageFilter.MinFilter(5))
+        if not native_core.getbbox():
+            native_core = fit_mask(target_mask, size)
+        native = _edge_stats(reference.convert("L"), native_core)
+        gate = structural_check(reference, reference, reference,
+                                target_mask, target_mask, boundary)
+        projected = gate["target_core"]["after"]
+        rows.append(dict(
+            size=list(size),
+            native_largest_pixels=native["largest_coherent_component_pixels"],
+            projection_largest_pixels=projected["largest_coherent_component_pixels"],
+            unchanged_edit_pass=gate["pass"]))
+    return rows
+
+
+def approved_composite(source, generated, allowed_mask):
+    """Mask before interpolation and enforce exact output permissions afterwards."""
+    require(generated.width * source.height == generated.height * source.width,
+            "generated local edit changed aspect ratio")
+    allowed = fit_mask(allowed_mask, source.size)
+    if generated.size != source.size:
+        # Pillow resizes RGBA with premultiplied alpha. Raw pixels on a
+        # neighbor must not contribute to a filtered pixel on the target.
+        masked = generated.copy()
+        masked.putalpha(fit_mask(allowed_mask, generated.size))
+        masked = masked.resize(source.size, _LANCZOS)
+        covered = masked.getchannel("A").point(lambda v: 255 if v else 0)
+        allowed = ImageChops.multiply(allowed, covered)
+        generated = masked.convert("RGB")
+    return Image.composite(generated, source, allowed)
+
+
 def structural_check(source, generated, final, allowed_mask, target_mask, boundary_mask):
-    """Require new coherent edges in the raw edit while preserving final permissions."""
+    """Measure geometry on the camera grid and permissions on every output pixel."""
     require(isinstance(source, Image.Image) and source.mode == "RGB" and
             isinstance(final, Image.Image) and final.mode == "RGB" and
             isinstance(generated, Image.Image) and generated.mode == "RGB",
             "structural check requires RGB images")
     require(source.size == final.size, "source and final size mismatch")
-    if generated.size != source.size:
-        generated = generated.resize(source.size, _LANCZOS)
+    target = binary_mask(target_mask)
+    boundary = binary_mask(boundary_mask)
+    require(allowed_mask.size == target.size == boundary.size and target.getbbox(),
+            "invalid projection mask sizes or empty target")
+    require(not ImageChops.multiply(target, boundary).getbbox() and
+            not ImageChops.difference(binary_mask(allowed_mask),
+                                      ImageChops.lighter(target, boundary)).getbbox(),
+            "inconsistent edit permission masks")
+    require(source.width * target.height == source.height * target.width,
+            "source and projection aspect ratios differ")
+    approved = approved_composite(source, generated, allowed_mask)
     allowed = fit_mask(allowed_mask, source.size)
-    target = fit_mask(target_mask, source.size)
-    boundary = fit_mask(boundary_mask, source.size)
 
     changed = _changed_mask(source, final, 1)
     strong_changed = _changed_mask(source, final, STRONG_DIFFERENCE)
     outside = ImageChops.multiply(changed, ImageChops.invert(allowed))
     inside = ImageChops.multiply(changed, allowed)
     strong_inside = ImageChops.multiply(strong_changed, allowed)
-    raw_changed = _changed_mask(source, generated, 1)
+    raw_changed = _changed_mask(source, generated.resize(source.size, _LANCZOS), 1)
     raw_outside = ImageChops.multiply(raw_changed, ImageChops.invert(allowed))
 
     core = target.filter(ImageFilter.MinFilter(5))
     core_fallback = _mask_pixels(core) == 0
     if core_fallback:
         core = target
-    before_gray, generated_gray = source.convert("L"), generated.convert("L")
+    # Resampling the mask to arbitrary output sizes changes the physical
+    # width of a Sobel step, the erosion and connected-component thresholds.
+    before_gray = source.convert("L").resize(target.size, _LANCZOS)
+    generated_gray = approved.convert("L").resize(target.size, _LANCZOS)
     (_, before_coherent, before_values, before_ordered,
      before_strong_count, before_coherent_count,
      before_largest_component) = _edge_masks(before_gray, core)
@@ -542,6 +602,10 @@ def structural_check(source, generated, final, allowed_mask, target_mask, bounda
                    new_largest_component >=
                    MIN_NEW_STRUCTURAL_COHERENT_PIXELS)
     checks = [
+        _check("native_projection_resolution",
+               min(source.width, generated.width) >= target.width),
+        _check("final_matches_approved_raw_edit",
+               ImageChops.difference(final, approved).getbbox() is None),
         _check("final_unchanged_outside_allowed",
                _mask_pixels(outside) == 0,
                {"observed": _mask_pixels(outside), "required": 0}),
@@ -555,7 +619,9 @@ def structural_check(source, generated, final, allowed_mask, target_mask, bounda
     reasons = [row["name"] for row in checks if not row["pass"]]
     passed = not reasons
     return {
-        "version": "local-structural-check-v1",
+        "version": "local-structural-check-v2",
+        "projection_size": list(target.size),
+        "output_size": list(source.size),
         "pass": passed,
         "status": ("structural_evidence_present" if passed
                    else "insufficient_structural_evidence"),

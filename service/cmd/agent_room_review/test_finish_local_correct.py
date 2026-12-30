@@ -287,6 +287,84 @@ class FinishLocalCorrect(unittest.TestCase):
                             prepared_confirmation["confirmation_id"])
                 called.assert_not_called()
 
+    def test_protects_unlisted_same_camera_surfaces_and_checks_the_full_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            data = fixture(folder)
+            prefix = data["shot"] + "__"
+            target = folder/"masks"/(prefix+"D-1.png")
+            wall = folder/"masks"/(prefix+"W-4.png")
+            unknown = Image.new("L", (100, 80))
+            unknown.paste(255, (15, 0, 100, 80))
+            wall.write_bytes(geometry.encode_mask(unknown))
+            (folder/"masks"/"other__wall.png").write_bytes(b"unrelated")
+            result = prepared(folder, data)
+            self.assertEqual(result["permission"]["protected_pixels"], 85 * 80)
+            self.assertEqual(result["permission"]["boundary_pixels"], 0)
+            data["row"]["mask_sha256"] = {
+                "D-1": digest(target), "W-4": digest(wall)}
+            bound = prepared(folder, data)
+            self.assertEqual(bound["permission"]["protected_pixels"], 85 * 80)
+            self.assertGreater(bound["permission"]["boundary_pixels"], 0)
+            self.assertNotEqual(result["confirmation_id"], bound["confirmation_id"])
+            wall.write_bytes(geometry.encode_mask(Image.new("L", (100, 80))))
+            with self.assertRaisesRegex(ValueError, "mask"):
+                prepared(folder, data)
+            wall.unlink()
+            with self.assertRaisesRegex(ValueError, "mask"):
+                prepared(folder, data)
+
+    def test_legacy_permission_is_retained_without_issuing_new_acceptance(self):
+        manifest = dict(shot="S", version="local-supplemental-correction-v2",
+                        permission=dict(version="local-edit-permission-v1"))
+        result = local.evaluate_structural_gate(None, "digest", "S", manifest)
+        self.assertFalse(result["pass"])
+        self.assertEqual(result["status"], "legacy_permission_requires_projection_replay")
+
+    def test_near_clipped_surface_is_not_editable_even_with_optimistic_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            data = fixture(folder)
+            target = folder/"masks"/(data["shot"]+"__D-1.png")
+            data["row"]["mask_sha256"] = {"D-1": digest(target)}
+            with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture, "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])):
+                context = local._load_plan(folder, "digest", data["shot"], data["component"])
+                context["contract"]["components"][0]["surface"] = {"near_clipped": True}
+                result = local._geometry_context(context)
+            self.assertFalse(result["feasibility"]["feasible"])
+            self.assertIn("target_clear_of_near_plane", result["feasibility"]["reasons"])
+
+    def test_below_projection_size_source_never_calls_imagegen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            data = fixture(folder, png_bytes((50, 40), (120, 65, 30)))
+            confirmation = prepared(folder, data)
+            with patch.object(local.fc, "jobs", return_value=[(data["row"], {})]), \
+                    patch.object(local.finish_capture, "load_supplemental_review",
+                                 return_value=(data["review"], data["meta"])), \
+                    patch.object(local.codex_image, "generate") as generate:
+                with self.assertRaisesRegex(ValueError, "camera projection"):
+                    local.correct(folder, "digest", data["shot"], data["component"],
+                                  "approve once", confirmation["confirmation_id"])
+                generate.assert_not_called()
+
+    def test_downsampling_cannot_blend_neighbor_colors_into_the_approved_mask(self):
+        size = (100, 80)
+        source = png_bytes(size, (70, 70, 70))
+        allowed = Image.new("L", size)
+        allowed.paste(255, (20, 20, 80, 65))
+        outputs = []
+        for outside in ((255, 255, 255), (0, 0, 0)):
+            raw = Image.new("RGB", (200, 160), outside)
+            raw.paste((112, 88, 68), mask=geometry.fit_mask(allowed, raw.size))
+            encoded = BytesIO()
+            raw.save(encoded, format="PNG")
+            output, _ = local._composite_local(source, encoded.getvalue(), allowed)
+            outputs.append(output)
+        self.assertEqual(digest_bytes(outputs[0]), digest_bytes(outputs[1]))
+
     def test_note_alone_or_wrong_confirmation_cannot_generate(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -460,6 +538,9 @@ class FinishLocalCorrect(unittest.TestCase):
                 report["shots"][1]["status"],
                 "not_applicable_no_local_edit_case")
             case = report["shots"][0]
+            probe = case["whitebox_scale_probe"]
+            self.assertEqual([row["size"] for row in probe], [[100, 80], [200, 160]])
+            self.assertFalse(any(row["unchanged_edit_pass"] for row in probe))
             self.assertTrue(
                 case["existing_raw_output"]["structural_check"]["pass"])
             self.assertEqual(

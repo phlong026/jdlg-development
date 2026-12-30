@@ -3,6 +3,7 @@ from copy import deepcopy
 import math
 
 from harness import require
+from finish_surface import OPENINGS
 
 
 DESIRED_FRACTION = .02
@@ -38,6 +39,8 @@ def _material_tokens(finish_id):
 
 
 def _discriminators(contract, target, context):
+    if "contacts" in target:
+        return target["contacts"][:4]
     shared_tokens = _material_tokens(target.get("finish_id", ""))
     rows = []
     for item in contract["components"]:
@@ -109,6 +112,11 @@ def _redraw_instruction(component, box, discriminators, present, has_mask):
 def _capture(contract, component, focus, discriminators):
     box = component.get("box")
     kinds = _evidence_needs(component["kind"])
+    required_surface = None
+    if component.get("surface") and component["kind"] in ("door", "window", "cabinet", "wardrobe", "fridge"):
+        required_surface = "opening" if component["kind"] in ("door", "window") else "front"
+        kinds = (["能辨认两侧立框，或立框与顶框或窗台的交接"] if required_surface == "opening"
+                 else ["从可见正面核实面板与收口"])
     if not _box(box):
         return dict(
             type="source_or_geometry_evidence_check",
@@ -130,6 +138,7 @@ def _capture(contract, component, focus, discriminators):
     directions = _directions(box)
     return dict(
         type="additional_whitebox_shot",
+        **({"required_surface": required_surface} if required_surface else {}),
         active=True,
         status="proposed_not_rendered",
         subject_ids=[component["id"]],
@@ -165,6 +174,8 @@ def _capture(contract, component, focus, discriminators):
 
 def _redraw(component, focus, discriminators, mask, mask_sha256=None):
     box = component.get("box")
+    if component.get("scope") in ("fragment", "unobservable"):
+        return None
     if not _box(box) or component["kind"] in ("virtual", "open_boundary"):
         return None
     present = (focus or {}).get("reply", {}).get("present", "unknown")
@@ -204,11 +215,16 @@ def build_plan(row, contract, resolution, masks=None, mask_hashes=None,
             "followup needs frozen contract and result")
     require(row.get("id") == resolution.get("shot"), "followup shot mismatch")
     result_by_id = {item["component_id"]: item for item in resolution["result"]["components"]}
+    violations = {v["component_id"] for v in resolution["result"].get("violations", [])}
     focused = {item["component_id"]: item for item in resolution.get("focused", [])}
     items = []
     for component in contract["components"]:
         result = result_by_id.get(component["id"])
-        if result and result.get("visible") == "yes" and result.get("status") == "matched":
+        missing_scope = (component.get("scope") == "unobservable" or
+                         (component.get("scope") == "fragment" and
+                          (component.get("required") or component["kind"] in OPENINGS)))
+        if (not missing_scope and component["id"] not in violations and result
+                and result.get("visible") == "yes" and result.get("status") == "matched"):
             continue
         focus = focused.get(component["id"])
         discriminators = []
@@ -220,7 +236,8 @@ def build_plan(row, contract, resolution, masks=None, mask_hashes=None,
         if "main_audit_unknown" not in reasons and not reply:
             reasons.append("main_audit_unknown")
         if discriminators:
-            reasons.append("nearby_material_or_structure_overlap")
+            reasons.append("projected_surface_contact" if "contacts" in component
+                           else "nearby_material_or_structure_overlap")
         impact = ("blocks_full_pass" if resolution.get("decision") != "pass"
                   else "disclosed_unknown_needs_followup")
         items.append(dict(
@@ -246,6 +263,13 @@ def build_plan(row, contract, resolution, masks=None, mask_hashes=None,
             redraw_option=_redraw(component, focus, discriminators, masks.get(component["id"]),
                                   mask_hashes.get(component["id"])),
         ))
+        if component.get("scope") == "fragment":
+            items[-1].update(surface=component["surface"], owner_rooms=component["rooms"],
+                             recommended_sequence=["check_same_id_in_other_views",
+                                                   "request_distinguishing_surface_if_needed"])
+            items[-1]["reason_codes"].append("insufficient_visible_surface")
+        elif component.get("scope") == "unobservable":
+            items[-1]["recommended_sequence"] = ["check_source_geometry", "replan_original_camera"]
     capture_count = sum(bool(item["capture_request"]) for item in items)
     redraw_count = sum(bool(item["redraw_option"]) for item in items)
     plan = dict(

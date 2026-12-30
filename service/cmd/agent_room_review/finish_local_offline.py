@@ -75,11 +75,8 @@ def _diagnostic_composite(source_data, generated_data, allowed_mask):
     require(generated.width * source.height ==
             generated.height * source.width,
             "old raw ImageGen output changed aspect ratio")
-    resampling = getattr(Image, "Resampling", Image)
-    resized = generated.resize(source.size, resampling.LANCZOS)
     allowed = geometry.fit_mask(allowed_mask, source.size)
-    final = source.copy()
-    final.paste(resized, (0, 0), allowed)
+    final = geometry.approved_composite(source, generated, allowed_mask)
     changed = geometry.changed_mask(source, final)
     inside = ImageChops.multiply(changed, allowed)
     outside = ImageChops.multiply(changed, ImageChops.invert(allowed))
@@ -199,6 +196,9 @@ def _case_report(folder, digest, shot, component, case_out):
         next_action=feasibility["next_action"],
         reasons=feasibility["reasons"],
         original_view_editability=feasibility,
+        whitebox_scale_probe=geometry.whitebox_scale_probe(
+            prepared["whitebox"], prepared["target_mask"],
+            local._png_header(source_data, "source effect image")),
         permission=prepared["permission_meta"],
         original_camera_control_map=prepared["control_meta"],
         geometry_binding=prepared["binding"],

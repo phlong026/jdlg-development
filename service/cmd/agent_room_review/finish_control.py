@@ -8,6 +8,8 @@ import tempfile
 
 from harness import parse, require, write
 import codex_image
+import finish_material as material
+import finish_surface as surfaces
 import joint
 from order_review import read_file
 import whitebox as wb
@@ -104,7 +106,21 @@ def _floor_context(components, rid):
 
 
 def _clean_components(components):
-    return [{k: c[k] for k in ("id", "kind", "rooms", "index", "a", "b") if k in c} for c in components]
+    return [{k: c[k] for k in ("id", "kind", "rooms", "index", "a", "b", "back") if k in c} for c in components]
+
+
+def physical_finishes(components):
+    """A shared physical object keeps its owner finish in every camera."""
+    wet = {rid for c in components if c["kind"] in ("basin", "toilet", "shower")
+           for rid in c.get("rooms", [])}
+    table = _finish_table()
+    lookup = {}
+    for c in components:
+        kind = c["kind"]
+        finish_id = _finish_for(kind, bool(wet.intersection(c.get("rooms", []))))
+        lookup[c["id"]] = dict(finish_id=finish_id, finish=table[finish_id][0], kind=kind,
+                               category=CATEGORIES.get(kind, "other"))
+    return lookup
 
 
 def _semantic_rows(source, report, selected):
@@ -117,7 +133,10 @@ def _semantic_rows(source, report, selected):
         floor = floors[rid]
         fid = floor["id"]
         if fid not in requests:
-            requests[fid] = dict(obj=str((source/(fid+"-floor.obj")).resolve()), scale=floor["scale"],
+            name = fid+"-floor.obj"
+            require(fid.isascii() and fid.isalnum() and floor["obj"] == name and
+                    manifest.get(name) == wb.sha(read_file(source/name)), "floor mesh changed")
+            requests[fid] = dict(obj=str((source/name).resolve()), scale=floor["scale"],
                                  components=_clean_components(floor["components"]), shots=[])
         for i, group in enumerate(row["joint"], 1):
             for j, shot in enumerate(group["shots"], 1):
@@ -134,6 +153,8 @@ def _semantic_rows(source, report, selected):
 def _run_semantics(tool, requests, mask_dir=None):
     out = {}
     for fid, req in requests.items():
+        if not req["shots"]:
+            continue
         cmd = [str(tool)]
         if mask_dir is not None:
             cmd.extend(["-mask-dir", str(mask_dir)])
@@ -174,11 +195,17 @@ def _contract_text(c):
     lines.append(f"  - 地面：{c['floor_finish']}｜{c['floor_description']}")
     lines.append("  - 顶面：ceiling_ivory｜" + _finish_table()["ceiling_ivory"][0])
     for x in c["components"]:
-        lines.append(f"  - {x['id']}｜{x['kind']}｜{x['category']}｜{x['finish_id']}｜{x['finish']}｜"
+        lines.append(f"  - {x['id']}｜{x['kind']}｜{x['category']}｜{x['finish_id']}｜{surfaces.visible_finish(x)}｜"
                      f"{_box_text(x.get('box'))}｜{'必需主体' if x['required'] else '可见构件'}")
+        if x.get("surface"):
+            lines.append("    实际可见部位 " + "、".join(x["surface"]["parts"]) +
+                         ("，仅可保留片段，禁止补成完整物体。" if x["scope"] == "fragment" else "。"))
     lines.append("C. 数量与禁止项：")
     counts = "、".join(f"{k}={v}" for k, v in c["counts"].items())
     lines.append("  - 白模可见的门窗、固定物、家具和家电数量：" + (counts or "均为0") + "。")
+    if c.get("identifiable_counts"):
+        lines.append("  - 数量包含被裁切的物理编号，不能按此数量补画完整构件。可辨认数量上限为" +
+                     "、".join(f"{k}={v}" for k, v in c["identifiable_counts"].items() if c["counts"][k]) + "。")
     lines.append("  - 除清单和少量不遮住结构、不改变空间关系的日常小软装外，不得新增任何固定物、家具、家电、门、窗、柜体或大型物件。")
     lines.append("  - 不得补画画外物件，不得把画外房间的床、柜或设备移入本镜；不得把相邻空间误认为室外。")
     lines.append("D. 多镜头装修一致性：")
@@ -199,34 +226,40 @@ def _visibility_geometry(raw, box):
                 occluded_fraction=float(occluded))
 
 
+def detail_inventory(visible, targets):
+    """Apply the same visible-area cutoff to inspection and frozen jobs."""
+    needed = {t["index"] for t in targets}
+    return [v for v in visible if v["kind"] != "wall" and
+            (v["fraction"] >= MIN_VISIBLE or v["index"] in needed)]
+
+
 def _build_contract(row, shot, raw, design, style, sequence):
     by_index = {c["index"]: c for c in design["all_components"] if c["index"] > 0}
+    by_id = wb.index(design["all_components"])
     required_ids = set()
     for p in shot["quality"]["targets"]:
         c = by_index.get(p["index"])
-        if c:
-            required_ids.add(c["id"])
+        require(c is not None, "unknown required physical subject")
+        required_ids.add(c["id"])
     visible = []
-    for v in raw["visible"]:
+    for v in detail_inventory(raw["visible"], shot["quality"]["targets"]):
         c = by_index.get(v["index"])
-        if not c or c["kind"] == "wall":
-            continue
-        if v["fraction"] < MIN_VISIBLE and c["id"] not in required_ids:
-            continue
+        require(c is not None, "unknown visible component")
         f = design["components"].get(c["id"], {})
         geometry = _visibility_geometry(v, v.get("box"))
         visible.append(dict(id=c["id"], kind=c["kind"], category=CATEGORIES.get(c["kind"], "other"),
                             finish_id=f.get("finish_id", _finish_for(c["kind"], design["wet"], design["bedroom"])),
                             finish=f.get("finish", _finish_table()[_finish_for(c["kind"], design["wet"], design["bedroom"])][0]),
                             fraction=v["fraction"], box=v.get("box"), required=c["id"] in required_ids,
-                            **geometry))
+                            **geometry, **surfaces.observation(v, c, by_id)))
     seen = {x["id"] for x in visible}
     for cid in required_ids - seen:
         c = next(c for c in design["all_components"] if c["id"] == cid)
         f = design["components"][cid]
         visible.append(dict(id=cid, kind=c["kind"], category=CATEGORIES.get(c["kind"], "other"),
                             finish_id=f["finish_id"], finish=f["finish"], fraction=0.0, box=None,
-                            required=True, partial=True, touches_frame=False, occluded_fraction=0.0))
+                            required=True, partial=True, touches_frame=False, occluded_fraction=0.0,
+                            scope="unobservable"))
     boundaries = []
     for b in raw["boundaries"]:
         if row["id"] not in b.get("rooms", []):
@@ -236,17 +269,21 @@ def _build_contract(row, shot, raw, design, style, sequence):
             continue
         boundaries.append(dict(id=b["id"], kind=b["kind"], rooms=b["rooms"], box=box))
     counts = {k: 0 for k in SALIENT + ("window", "door")}
+    identifiable_counts = counts.copy()
     for x in visible:
         if x["kind"] in counts:
             counts[x["kind"]] += 1
+            if x["scope"] == "identifiable":
+                identifiable_counts[x["kind"]] += 1
     finish_ledger = {design["floor_finish"]: _finish_table()[design["floor_finish"]][0],
                      "ceiling_ivory": _finish_table()["ceiling_ivory"][0]}
     for x in visible:
         finish_ledger[x["finish_id"]] = x["finish"]
     for b in boundaries:
         finish_ledger["open_interior"] = _finish_table()["open_interior"][0]
-    return dict(version="finish-contract-v1", room=row["id"], label=row["label"], shot=row["id"],
+    return dict(version="finish-contract-v2", room=row["id"], label=row["label"], shot=row["id"],
                 sequence=sequence, style=style, camera=shot["camera"], required_ids=sorted(required_ids),
+                identifiable_counts=identifiable_counts,
                 components=visible, boundaries=boundaries, counts=counts, finish_ledger=finish_ledger,
                 floor_finish=design["floor_finish"], floor_description=design["floor_description"],
                 consistency=dict(shared_component_ids=[], shared_kinds=[], room_shot_count=1),
@@ -254,7 +291,18 @@ def _build_contract(row, shot, raw, design, style, sequence):
                              "禁止新增清单外的固定物、家具和家电", "同一物理编号跨镜头保持同一 finish_id"])
 
 
-def freeze(source, rooms, count, style, out, semantic_tool):
+def _material_request(req, floor, rows):
+    table = physical_finishes(req["components"])
+    regions = [dict(polygon=rows[rid]["polygon"],
+                    finish_id=_floor_finish(*_floor_context(req["components"], rid)))
+               for rid in sorted(floor["rooms"])]
+    # Use one neutral fallback for corridors and unresolved floor areas.
+    return dict(req, floor_regions=regions,
+                components=[dict(c, finish_id=table[c["id"]]["finish_id"]) for c in req["components"]],
+                shots=[dict(s, floor_finish="floor_common_oak") for s in req["shots"]])
+
+
+def freeze(source, rooms, count, style, out, semantic_tool, material_tool=None):
     draw.scope(rooms, count)
     require(isinstance(style, str) and 0 < len(style.strip()) <= 1500, "supply one shared style")
     require(not out.exists() and not out.is_symlink(), "new output directory required")
@@ -279,14 +327,7 @@ def freeze(source, rooms, count, style, out, semantic_tool):
         floor = floors[rid]
         allc = _clean_components(floor["components"])
         wet, bedroom = _floor_context(allc, rid)
-        finish_components = {}
-        for c in allc:
-            if rid not in c.get("rooms", []):
-                continue
-            fid = _finish_for(c["kind"], wet, bedroom)
-            desc = _finish_table()[fid][0]
-            finish_components[c["id"]] = dict(finish_id=fid, finish=desc, kind=c["kind"],
-                                              category=CATEGORIES.get(c["kind"], "other"))
+        finish_components = physical_finishes(allc)
         floor_finish = _floor_finish(wet, bedroom)
         designs[rid] = dict(version="finish-design-v1", room=rid, label=row["label"], wet=wet,
                             bedroom=bedroom, floor_finish=floor_finish,
@@ -302,6 +343,8 @@ def freeze(source, rooms, count, style, out, semantic_tool):
                 base = base.replace("有窗时窗外可见柔焦树影。",
                                     "只有语义控制单明确列为外窗的构件才允许表现柔焦树影；其余亮白区域不得出现天空、树木或室外景物。")
                 contract = _build_contract(row, shot, raw[key], designs[rid], style, sequence)
+                require(all(surfaces.reprojected(t, raw[key]["visible"]) for t in shot["quality"]["targets"]),
+                        "required subject needs another view: " + key)
                 group_contracts.append((key, shot, base, subjects, parts, contract))
         visible_by_shot = [{x["id"] for x in g[5]["components"]} for g in group_contracts]
         shared_ids = sorted({x for s in visible_by_shot for x in s if sum(x in t for t in visible_by_shot) > 1})
@@ -311,6 +354,10 @@ def freeze(source, rooms, count, style, out, semantic_tool):
             contract["consistency"] = dict(shared_component_ids=shared_ids, shared_kinds=shared_kinds,
                                            room_shot_count=len(group_contracts))
             contract["prompt"] = base + "\n\n" + _contract_text(contract)
+            if material_tool:
+                contract["prompt"] += ("\n第二张附件为同一三维场景的材质底图，第三张为允许增强的白色区域。"
+                                       "仅为这些区域提供表面细节，保持底图构造与全屋材质。"
+                                       "其他区域将由程序锁定，禁止把掩膜画入成图。同一构件跨镜头共用三维表面的材质。")
             contracts[key] = contract
             entries.append((rid, key, shot, subjects, parts, contract))
     require(len(entries) == count, "unexpected number of requested drawings")
@@ -320,7 +367,13 @@ def freeze(source, rooms, count, style, out, semantic_tool):
         (stage/"designs").mkdir(mode=0o700)
         (stage/"contracts").mkdir(mode=0o700)
         (stage/"masks").mkdir(mode=0o700)
-        _run_semantics(semantic_tool, requests, stage/"masks")
+        require(_run_semantics(semantic_tool, requests, stage/"masks") == raw, "semantic projections changed")
+        rendered = {}
+        if material_tool:
+            for floor in report["floors"]:
+                if floor["id"] in requests:
+                    req = _material_request(requests[floor["id"]], floor, rows)
+                    rendered.update(material.render(material_tool, req, stage, raw, contracts))
         for rid, design in designs.items():
             write(stage/"designs"/(rid+".json"), design)
         batch_rows = []
@@ -334,17 +387,36 @@ def freeze(source, rooms, count, style, out, semantic_tool):
             job = dict(id=key, prompt=contract["prompt"], whitebox=name,
                        whitebox_sha256=wb.sha(image),
                        contract_sha256=wb.sha(read_file(stage/"contracts"/(key+".json"))))
+            if material_tool:
+                job["material_passes"] = rendered[key]["passes"]
+                job["references"] = [job["material_passes"][k] for k in ("base", "detail")]
+                job["material_summary"] = {k: v for k, v in rendered[key].items() if k != "passes"}
             write(stage/(key+".json"), job)
             job_sha = wb.sha(read_file(stage/(key+".json")))
+            mask_hashes = {c["id"]: wb.sha(read_file(stage/"masks"/(key+"__"+c["id"]+".png")))
+                           for c in raw[key]["visible"]}
             batch_rows.append(dict(id=key, room=rid, label=contract["label"], subjects=subjects, parts=parts,
+                                   mask_sha256=mask_hashes,
                                    camera=shot["camera"], source=shot["source"], portal=shot.get("portal"),
                                    whitebox_sha256=job["whitebox_sha256"], job_sha256=job_sha,
                                    contract_sha256=job["contract_sha256"], sequence=contract["sequence"]))
         write(stage/"batch.json", dict(version="finish-control-v1", review_sha256=wb.sha(data),
+                                       material_tool_sha256=wb.sha(read_file(Path(material_tool))) if material_tool else None,
+                                       meshes={fid: manifest[fid+"-floor.obj"] for fid in requests},
                                        semantic_tool_sha256=wb.sha(read_file(semantic_tool)),
                                        count=count, style=style, rows=batch_rows))
         stage.rename(out)
     return wb.sha(read_file(out/"batch.json"))
+
+
+def verify_masks(folder, row):
+    if "mask_sha256" not in row:
+        return
+    masks = folder/"masks"
+    require(masks.is_dir() and not masks.is_symlink(), "invalid mask folder")
+    prefix = row["id"]+"__"
+    bound = {f.stem[len(prefix):]: wb.sha(read_file(f)) for f in masks.glob(prefix+"*.png")}
+    require(bound == row["mask_sha256"], "frozen view mask inventory changed")
 
 
 def jobs(folder, digest):
@@ -365,6 +437,9 @@ def jobs(folder, digest):
                 wb.sha(read_file(folder/job["whitebox"])) == job["whitebox_sha256"] == row["whitebox_sha256"] and
                 wb.sha(read_file(folder/"contracts"/(key+".json"))) == job["contract_sha256"] == row["contract_sha256"],
                 "shot, reference or contract changed")
+        verify_masks(folder, row)
+        if "material_passes" in job:
+            material.verify(folder, job)
         result.append((row, job))
     return result
 
@@ -389,6 +464,16 @@ def native(folder, digest, shot):
     requests = [(row, job) for row, job in frozen if row["id"] == shot]
     require(len(requests) == 1, "shot not in approved batch")
     row, job = requests[0]
+    if "material_passes" in job:
+        require(job["material_summary"]["eligible_pixels"] > 0, "no eligible material interiors")
+        enhanced_path = folder/(shot+"-enhanced.png")
+        require(not enhanced_path.exists() and not enhanced_path.is_symlink(), "already enhanced")
+        receipt = codex_image.generate(folder, row, job, references=job["references"])
+        result = material.compose(folder, job, receipt)
+        with enhanced_path.open("xb") as stream:
+            result.save(stream, format="PNG")
+        return dict(candidate_receipt=receipt, enhanced=enhanced_path.name,
+                    enhanced_sha256=wb.sha(read_file(enhanced_path)))
     refs = _prior_references(folder, parse(read_file(folder/"batch.json"))["rows"], row)
     return codex_image.generate(folder, row, job, references=refs)
 
@@ -477,6 +562,7 @@ def main():
     frozen.add_argument("--count", type=int, required=True)
     frozen.add_argument("--style", required=True)
     frozen.add_argument("--semantic-tool", type=Path, required=True)
+    frozen.add_argument("--material-tool", type=Path, help="render a locked 3D base and material channels")
     codex = commands.add_parser("codex")
     codex.add_argument("folder", type=Path)
     codex.add_argument("digest")
@@ -533,7 +619,8 @@ def main():
     status.add_argument("digest")
     args = parser.parse_args()
     if args.cmd == "freeze":
-        print(freeze(args.source, args.rooms, args.count, args.style, args.out, args.semantic_tool))
+        print(freeze(args.source, args.rooms, args.count, args.style, args.out, args.semantic_tool,
+                     material_tool=args.material_tool))
     elif args.cmd == "codex":
         print(wb.encode(native(args.folder, args.digest, args.execute_shot)).decode())
     else:
