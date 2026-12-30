@@ -428,6 +428,45 @@ def followup_plan(folder, digest, shot):
     return plan
 
 
+def capture_plan(folder, digest, shot, component, report, obj, tool, out=None,
+                 standing_rooms=None):
+    """Render and locally review one planned supplementary whitebox shot."""
+    import finish_capture as fc
+    frozen = [(row, job) for row, job in jobs(folder, digest) if row["id"] == shot]
+    require(len(frozen) == 1, "shot not in controlled batch")
+    row, _ = frozen[0]
+    plan_path = folder/(shot+"-followup-plan.json")
+    plan = parse(read_file(plan_path))
+    require(plan.get("version") == "evidence-followup-v1" and plan.get("shot") == shot and
+            plan.get("contract_sha256") == row["contract_sha256"],
+            "followup plan uses another shot or contract")
+    resolved_path = folder/(shot+"-resolved-audit.json")
+    require(resolved_path.is_file() and not resolved_path.is_symlink() and
+            plan.get("resolved_audit_sha256") == wb.sha(read_file(resolved_path)),
+            "followup plan no longer matches the resolved audit")
+    image_name = plan.get("image")
+    require(isinstance(image_name, str) and Path(image_name).name == image_name and
+            wb.sha(read_file(folder/image_name)) == plan.get("image_sha256"),
+            "original effect image changed after followup planning")
+    contract = parse(read_file(folder/"contracts"/(shot+".json")))
+    require(contract.get("shot") in (row["room"], shot) and
+            contract.get("room") == row["room"],
+            "contract does not match controlled shot")
+    matches = [item for item in plan.get("items", []) if item.get("component_id") == component]
+    require(len(matches) == 1, "planned capture component not found")
+    item = matches[0]
+    require((item.get("capture_request") or {}).get("type") == "additional_whitebox_shot",
+            "component does not have an additional whitebox capture request")
+    require(component.isascii() and
+            all(ch.isalnum() or ch in "_-" for ch in component),
+            "unsafe component identifier")
+    out = Path(out) if out is not None else folder/"supplemental"/component
+    review = fc.execute_capture(
+        item, contract, parse(read_file(folder/"batch.json")), report, obj, tool, out,
+        standing_rooms=standing_rooms, shot_id=shot)
+    return out, review
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="cmd", required=True)
@@ -461,6 +500,16 @@ def main():
     followup.add_argument("folder", type=Path)
     followup.add_argument("digest")
     followup.add_argument("--shot", required=True)
+    capture = commands.add_parser("capture")
+    capture.add_argument("folder", type=Path)
+    capture.add_argument("digest")
+    capture.add_argument("--shot", required=True)
+    capture.add_argument("--component", required=True)
+    capture.add_argument("--report", type=Path, required=True)
+    capture.add_argument("--obj", type=Path, required=True)
+    capture.add_argument("--tool", type=Path, required=True)
+    capture.add_argument("--out", type=Path)
+    capture.add_argument("--standing-room", dest="standing_rooms", action="append")
     correct = commands.add_parser("correct")
     correct.add_argument("folder", type=Path)
     correct.add_argument("digest")
@@ -486,6 +535,11 @@ def main():
                                                    crop_tool=args.crop_tool, codex_bin=args.codex_bin)).decode())
         elif args.cmd == "followup":
             print(wb.encode(followup_plan(args.folder, args.digest, args.shot)).decode())
+        elif args.cmd == "capture":
+            out, review = capture_plan(
+                args.folder, args.digest, args.shot, args.component, args.report, args.obj,
+                args.tool, out=args.out, standing_rooms=args.standing_rooms)
+            print(json.dumps(dict(output=str(out), review=review), ensure_ascii=False, indent=2))
         elif args.cmd == "correct":
             print(wb.encode(finish_audit.correct_shot(args.folder, args.digest, args.shot, args.projection,
                                                       codex_bin=args.codex_bin)).decode())

@@ -144,6 +144,7 @@ def _capture(contract, component, focus, discriminators):
             target_fraction_goal=round(goal, 4),
             minimum_frame_scale=scale,
             require_unclipped=True,
+            allow_directional_fallback=True,
             require_visible_boundary_with=[row["id"] for row in discriminators],
         ),
         planner_inputs=dict(
@@ -152,7 +153,9 @@ def _capture(contract, component, focus, discriminators):
             context_ids=[row["id"] for row in discriminators],
         ),
         acceptance_criteria=[
-            f"目标入镜占比达到 {goal:.1%} 以上，外接框位于 10%–90% 安全区域且不触及四边。",
+            (f"优先把目标入镜占比提升到 {goal:.1%} 以上并移入 10%–90% 安全区域；"
+             "如果受房间、站姿、镜头或角度约束无法完整移入，至少解除一个原始问题边，"
+             "并显式记录尚未满足的严格安全区条件，只作为受限几何证据。"),
             "目标可见比例达到 75% 以上，至少有一项能够与相邻构件区分的构造边界清楚可见。",
             "遵守原白模可站立机位、墙体和门洞通行约束，重新规划后必须重新验算，不直接修改现有相机。",
         ],

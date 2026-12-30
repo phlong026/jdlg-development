@@ -373,8 +373,46 @@ def status(folder, digest):
             if (folder/(key+"-resolved-accepted.json")).is_file() else None
         followup = parse(read_file(folder/(key+"-followup-plan.json"))) \
             if (folder/(key+"-followup-plan.json")).is_file() else None
+        supplemental = []
+        for item in (followup or {}).get("items", []):
+            if (item.get("capture_request") or {}).get("type") != "additional_whitebox_shot":
+                continue
+            component = item["component_id"]
+            base = folder/"supplemental"/component
+            review_path = base/"capture-review.json"
+            if review_path.is_file() and not review_path.is_symlink():
+                import finish_capture as supplemental_evidence
+                request_raw = read_file(base/"capture-request.json")
+                request = parse(request_raw)
+                expected_request = supplemental_evidence.build_capture_request(
+                    item, parse(read_file(folder/"contracts"/(key+".json"))),
+                    parse(read_file(folder/"batch.json")), request.get("report"),
+                    request.get("obj"), standing_rooms=request.get("standing_rooms"),
+                    shot_id=key)
+                require(request == expected_request,
+                        "supplemental request no longer matches the frozen shot")
+                capture = parse(read_file(base/"capture.json"))
+                supplemental_evidence.validate_capture(capture, item, request_raw, base)
+                review = parse(read_file(review_path))
+                require(review.get("component_id") == component,
+                        "supplemental review belongs to another component")
+                tool_sha = review.get("capture_tool_sha256")
+                require(isinstance(tool_sha, str) and len(tool_sha) == 64 and
+                        all(ch in "0123456789abcdef" for ch in tool_sha),
+                        "invalid supplemental capture tool digest")
+                expected = supplemental_evidence.review_capture(item, capture)
+                expected["request_sha256"] = wb.sha(request_raw)
+                expected["capture_tool_sha256"] = tool_sha
+                require(review == expected, "supplemental review no longer matches capture")
+                supplemental.append(dict(
+                    component_id=component, status=review["status"],
+                    sufficient=review["sufficient"]))
+            else:
+                supplemental.append(dict(
+                    component_id=component, status="not_rendered", sufficient=False))
         rows.append(dict(id=key, initial=audit and audit["decision"], corrected=corrected and corrected["decision"],
                          accepted=accepted and accepted["file"], resolved=resolved and resolved["decision"],
                          resolved_accepted=resolved_accepted and resolved_accepted["file"],
-                         followup=followup and followup["summary"]))
+                         followup=followup and followup["summary"],
+                         supplemental=supplemental))
     return rows
