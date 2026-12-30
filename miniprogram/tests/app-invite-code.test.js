@@ -15,19 +15,22 @@ function loadApp(extension) {
   const code = extension === 'ts'
     ? ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText
     : source;
+  const wx = {
+    getStorageSync: key => storage[key],
+    setStorageSync: (key, value) => { storage[key] = value; },
+    removeStorageSync: key => { delete storage[key]; },
+    getImageInfo() {},
+  };
+  const invites = require('./pending-invite-runtime')(wx);
   vm.runInNewContext(code, {
     exports: {},
-    require: name => name.endsWith('promptReview')
+    require: name => name.endsWith('pending-invite') ? invites
+      : name.endsWith('promptReview')
       ? { blockUnsafeText: () => '', initPromptReview: () => Promise.resolve() }
       : name.endsWith('homeAssets') ? { HOME_ASSETS }
       : { install() {} },
     App: value => { definition = value; },
-    wx: {
-      getStorageSync: key => storage[key],
-      setStorageSync: (key, value) => { storage[key] = value; },
-      removeStorageSync: key => { delete storage[key]; },
-      getImageInfo() {},
-    },
+    wx,
     console,
   });
   return { definition, storage };

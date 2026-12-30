@@ -8,6 +8,7 @@ const asset_1 = require("../../utils/asset");
 const wechat_login_agreement_1 = require("../../utils/wechat-login-agreement");
 const profile_validation_1 = require("../../components/nickname-guard/profile-validation");
 const { beginBusinessWechatLogin } = require('../../utils/tracking/index');
+const pendingInvite = require('../../utils/pending-invite');
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
 const LOGIN_PRIVACY_AGREEMENT_STORAGE_KEY = 'login_privacy_agreement';
@@ -73,9 +74,9 @@ Page({
             return;
         }
         // 邀请码：优先从本页参数，否则从全局缓存（分享进入首页后跳转登录时带过来）
-        const inviteCode = options.invite_code || wx.getStorageSync('pending_invite_code') || '';
+        const inviteCode = options.invite_code || pendingInvite.read();
         if (options.invite_code) {
-            wx.setStorageSync('pending_invite_code', inviteCode);
+            pendingInvite.remember(inviteCode);
         }
         if (options.type === 'password') {
             this.setData({
@@ -417,9 +418,8 @@ Page({
             const token = loginResult.token;
             if (!token)
                 throw new Error('登录结果缺少 token');
-            if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
-                wx.removeStorageSync('pending_invite_code');
-            }
+            if (inviteCode)
+                pendingInvite.consume(inviteCode);
             wx.setStorageSync('token', token);
             wx.setStorageSync('userInfo', {
                 id: loginResult.id,
@@ -773,9 +773,8 @@ Page({
             if (!token) {
                 throw new Error('登录结果缺少 token');
             }
-            if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
-                wx.removeStorageSync('pending_invite_code');
-            }
+            if (inviteCode)
+                pendingInvite.consume(inviteCode);
             wx.setStorageSync('token', token);
             wx.setStorageSync('userInfo', {
                 id: loginResult.id,
@@ -871,9 +870,8 @@ Page({
             const token = loginResult.token;
             if (!token)
                 throw new Error('登录结果缺少 token');
-            if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
-                wx.removeStorageSync('pending_invite_code');
-            }
+            if (inviteCode)
+                pendingInvite.consume(inviteCode);
             wx.setStorageSync('token', token);
             wx.setStorageSync('userInfo', loginResult);
             context.token = token;
