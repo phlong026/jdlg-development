@@ -24,12 +24,12 @@
   color: #b97d22;
 }
 
-.total text:first-child {
+.total .total-text:first-child {
   font-size: 68rpx;
   font-weight: 800;
 }
 
-.total text:last-child {
+.total .total-text:last-child {
   font-size: 34rpx;
   font-weight: 700;
 }
@@ -66,7 +66,7 @@
   font-size: 24rpx;
 }
 
-.ring-hole text:last-child {
+.ring-hole .ring-amount:last-child {
   margin-top: 6rpx;
   font-size: 27rpx;
   font-weight: 800;
@@ -78,7 +78,7 @@
   margin-left: 30rpx;
 }
 
-.legend > view {
+.legend > .legend-row {
   display: grid;
   grid-template-columns: 20rpx 1fr auto;
   align-items: center;
@@ -170,7 +170,7 @@
   font-weight: 700;
 }
 
-.group-head > view {
+.group-head > .group-amount {
   display: flex;
   align-items: center;
   gap: 20rpx;
@@ -201,7 +201,7 @@
   background: #faf2e8;
 }
 
-.table-head text:first-child {
+.table-head .item-heading:first-child {
   text-align: left;
 }
 
@@ -295,7 +295,7 @@
     margin-left: 20rpx;
   }
 
-  .legend > view {
+  .legend > .legend-row {
     gap: 8rpx;
     margin: 14rpx 0;
     font-size: 25rpx;
@@ -317,12 +317,12 @@
   width: 100%;
 }
 
-.info-item text:first-child {
+.info-item .info-text:first-child {
   color: #8a735d;
   font-size: 22rpx;
 }
 
-.info-item text:last-child {
+.info-item .info-text:last-child {
   color: #553927;
   font-size: 25rpx;
   font-weight: 650;
