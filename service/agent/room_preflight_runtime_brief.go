@@ -54,7 +54,11 @@ func (r RoomPreflightReport) matchesBrief(b roomBrief) bool {
 				continue
 			}
 			first, second := r.singleWall(relation.First), r.singleWall(relation.Second)
-			if !slices.Contains(paperSides, first) || !slices.Contains(paperSides, second) || (first == second) != (relation.Kind == "same_wall") {
+			same := first == second
+			if r.Replan != nil && r.Replan.Door != nil && r.Replan.Door.Offset && (relation.First == "door" || relation.Second == "door") && relation.First != relation.Second {
+				same = false
+			}
+			if !slices.Contains(paperSides, first) || !slices.Contains(paperSides, second) || same != (relation.Kind == "same_wall") {
 				return false
 			}
 		}

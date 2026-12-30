@@ -16,6 +16,8 @@ import (
 // The box identifies a room on a page. Never infer a wall, a dimension or
 // a connection from it. Only a quarter-turn is supported, not perspective.
 type preflightRoom struct {
+	Replan       *roomReplanInput `json:"replan,omitempty"`
+	resolved     resolvedLayout
 	Camera       *roomCamera     `json:"camera,omitempty"`
 	Shared       []sharedRun     `json:"shared,omitempty"`
 	LabelSHA256  string          `json:"label_sha256"`
@@ -53,6 +55,7 @@ type pageDimensionChain struct {
 }
 
 type RoomPreflightReport struct {
+	Replan       *roomReplanReport `json:"replan,omitempty"`
 	Camera       *roomCameraResult `json:"camera,omitempty"`
 	orders       []roomWallOrder
 	facing       string
@@ -146,6 +149,9 @@ func (l roomLayout) valid(room preflightRoom, sides []string) bool {
 }
 
 func (r preflightRoom) valid() bool {
+	if r.Replan != nil && (!r.Replan.Locate.valid() || !r.Replan.Confirm.valid()) {
+		return false
+	}
 	b := r.Box
 	if !validPreflightID(r.ID, r.PlanID) || validProposalRoomBox(&b) == nil || b.X+b.Width > 1.000001 || b.Y+b.Height > 1.000001 ||
 		r.PlanRevision < 0 ||
@@ -192,6 +198,14 @@ func CheckRoomPreflight(ctx context.Context, payload []byte) ([]RoomPreflightRep
 	if err != nil || json.Unmarshal(encoded, &canonical) != nil || !reflect.DeepEqual(raw, canonical) {
 		return nil, ErrToolResultInvalid
 	}
+	reports, err := evaluateRooms(ctx, rooms)
+	if err != nil || !slices.ContainsFunc(rooms, func(r preflightRoom) bool { return r.Replan != nil }) {
+		return reports, err
+	}
+	return replanRooms(ctx, rooms, reports)
+}
+
+func evaluateRooms(ctx context.Context, rooms []preflightRoom) ([]RoomPreflightReport, error) {
 	byID := map[string]preflightRoom{}
 	pages := map[string]string{}
 	measurements := map[string]preflightRoom{}
@@ -258,6 +272,9 @@ func (v *RoomPreflightReport) checkMeasurements(a, b *pageDimensionChain) {
 
 func (v *RoomPreflightReport) checkLayout(r preflightRoom, rotation int, confirmed map[string]bool) {
 	for i, observed := range r.Shot.Walls {
+		if r.resolved.mixed[(i+rotation)%4] || r.resolved.study && (i+rotation)%4 == 3 {
+			continue
+		}
 		expected := r.Plan.Walls[(i+rotation)%4]
 		if expected == "unknown" || observed == "unknown" {
 			v.flag("review", "wall_unknown", shotSides[i], expected, observed)
@@ -265,7 +282,7 @@ func (v *RoomPreflightReport) checkLayout(r preflightRoom, rotation int, confirm
 			v.flag("conflict", "wall_type", shotSides[i], expected, observed)
 		}
 	}
-	access := slices.Contains(r.Plan.Walls, "open")
+	access := slices.Contains(r.Plan.Walls, "open") || slices.Contains(r.resolved.mixed[:], true)
 	fixture, visibleFixture := false, false
 	occupied := map[[2]string]string{}
 	visible := map[string]bool{}
@@ -304,7 +321,7 @@ func (v *RoomPreflightReport) checkLayout(r preflightRoom, rotation int, confirm
 			visible[a.Kind] = true
 		}
 		if oneOf(a.Kind, "door", "window") && expected != "unknown" {
-			if w := r.Plan.Walls[slices.Index(paperSides, a.Wall)]; w != "unknown" && w != "solid" {
+			if w := r.Plan.Walls[slices.Index(paperSides, a.Wall)]; w != "unknown" && w != "solid" && !(r.resolved.wet && a.Kind == "door" && a.Wall == "c") {
 				v.flag("conflict", "opening_boundary", a.Kind, "solid", w)
 			}
 		}
@@ -327,6 +344,9 @@ func (v *RoomPreflightReport) checkLayout(r preflightRoom, rotation int, confirm
 			v.flag("conflict", "anchor_count", a.Kind, strconv.Itoa(a.Count), strconv.Itoa(s.Count))
 		}
 		shared := slices.Contains(paperSides, a.Wall) && slices.ContainsFunc(plan, func(b roomAnchor) bool { return a.Wall == b.Wall && b.Kind != a.Kind })
+		if r.resolved.offset && a.Kind == "door" && a.Wall == r.resolved.portal {
+			continue
+		}
 		if !confirmed[a.Wall] && (shared || a.Position != "" || s.Position != "") {
 			if oneOf(a.Position, "", "unknown") || oneOf(s.Position, "", "unknown") {
 				v.flag("review", "position_unknown", a.Kind, a.Position, s.Position)
@@ -346,9 +366,9 @@ func (v *RoomPreflightReport) checkLayout(r preflightRoom, rotation int, confirm
 	if !access {
 		v.flag("review", "access_unknown", "door", "", "")
 	}
-	if !fixture {
+	if !fixture && !r.resolved.empty {
 		v.flag("review", "fixture_unknown", "anchors", "", "")
-	} else if !visibleFixture {
+	} else if fixture && !visibleFixture {
 		v.flag("review", "camera_away", "anchors", "visible", "")
 	}
 	for _, k := range r.MustShow {
@@ -379,8 +399,9 @@ func (r preflightRoom) confirmsPassage(wall string) bool {
 		return false
 	}
 	side := shotSide(wall, rotation)
-	edge := r.Plan.Walls[slices.Index(paperSides, wall)]
-	if edge != r.Shot.Walls[slices.Index(shotSides, side)] {
+	edge := r.passageEdge(wall)
+	verifiedPart := r.resolved.portal == wall && r.resolved.mixed[slices.Index(paperSides, wall)]
+	if !verifiedPart && edge != r.Shot.Walls[slices.Index(shotSides, side)] {
 		return false
 	}
 	count := 0
@@ -405,7 +426,7 @@ func (r preflightRoom) confirmsPassage(wall string) bool {
 		return false
 	}
 	a, b := r.Plan.Anchors[i], r.Shot.Anchors[j]
-	if a.Count != b.Count || a.Position != b.Position || a.Position == "unknown" {
+	if a.Count != b.Count || a.Position != b.Position || a.Position == "unknown" && !(r.resolved.offset && r.resolved.portal == wall) {
 		return false
 	}
 	return count <= a.Count
@@ -433,7 +454,7 @@ func (v *RoomPreflightReport) checkNeighbors(r preflightRoom, rotation int, byID
 		if otherFacing < 0 || neighborWall(other.Shot, r.ID) != shotSide(back, otherFacing) {
 			v.flag("review", "neighbor_reverse", n.ID, "", "")
 		}
-		a, b := r.Plan.Walls[i], other.Plan.Walls[opposite]
+		a, b := r.passageEdge(n.Wall), other.passageEdge(back)
 		if a == "unknown" || b == "unknown" {
 			v.flag("review", "neighbor_unknown", n.ID, a, b)
 		} else if a != b {
@@ -449,6 +470,14 @@ func (v *RoomPreflightReport) checkNeighbors(r preflightRoom, rotation int, byID
 	}
 }
 
+func (r preflightRoom) passageEdge(wall string) string {
+	i := slices.Index(paperSides, wall)
+	if r.resolved.portal == wall && r.resolved.mixed[i] {
+		return "solid"
+	}
+	return r.Plan.Walls[i]
+}
+
 func (r preflightRoom) guidance() string {
 	sides := map[string]string{"front": "正前", "right": "右侧", "back": "身后", "left": "左侧", "center": "中间"}
 	walls := map[string]string{"solid": "实体分隔", "open": "敞开相连", "void": "室内挑空", "railing": "室外护栏"}
@@ -461,9 +490,33 @@ func (r preflightRoom) guidance() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "从房内面向图纸%s方。按镜头方位保留边界及设施，身后物品不得移至画面前方。", []string{"上", "右", "下", "左"}[slices.Index(paperSides, r.Facing)])
 	for i, w := range r.Shot.Walls {
-		fmt.Fprintf(&b, "%s%s。", sides[shotSides[i]], walls[w])
+		desc := walls[w]
+		if r.resolved.mixed[(i+slices.Index(paperSides, r.Facing))%4] {
+			desc = "局部隔挡与通道并存，按原图保留开口，禁止整面封墙或拆空"
+		}
+		if r.resolved.study && (i+slices.Index(paperSides, r.Facing))%4 == 3 {
+			desc = "书桌区与过道由实线隔断分开，套门在过道外侧，绕隔断图纸下端通行，不得在隔断上凿门"
+		}
+		fmt.Fprintf(&b, "%s%s。", sides[shotSides[i]], desc)
+	}
+	if r.resolved.empty {
+		b.WriteString("按原图保留空置空间和门窗，不新增固定设施。")
+	}
+	if r.resolved.corridor {
+		b.WriteString("套门在相邻过道内，保留图纸左侧衣柜，卧室内不得重复开门。")
+	}
+	if r.resolved.offset {
+		b.WriteString("私卫门位于图纸下方内退短墙，在外窗右上方，不得与窗拉直成同一面墙。")
 	}
 	for _, s := range r.Shot.Anchors {
+		if r.resolved.study && s.Kind == "door" && s.Wall == shotSide("d", slices.Index(paperSides, r.Facing)) {
+			fmt.Fprintf(&b, "%s过道外侧套门×1。", sides[s.Wall])
+			continue
+		}
+		if r.resolved.wet && s.Kind == "door" && s.Wall == shotSide("c", slices.Index(paperSides, r.Facing)) {
+			fmt.Fprintf(&b, "%s干湿分区内隔门×1，保留两侧隔墙，门不在最外沿。", sides[s.Wall])
+			continue
+		}
 		fmt.Fprintf(&b, "%s%s%s×%d。", sides[s.Wall], pos[s.Wall][s.Position], roomObjectLabels[s.Kind], s.Count)
 	}
 	for _, o := range r.Orders {
