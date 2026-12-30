@@ -131,10 +131,13 @@ def _semantic_rows(source, report, selected):
     return result, shot_floor, manifest
 
 
-def _run_semantics(tool, requests):
+def _run_semantics(tool, requests, mask_dir=None):
     out = {}
     for fid, req in requests.items():
-        proc = subprocess.run([str(tool),], input=wb.encode(req), capture_output=True, timeout=120)
+        cmd = [str(tool)]
+        if mask_dir is not None:
+            cmd.extend(["-mask-dir", str(mask_dir)])
+        proc = subprocess.run(cmd, input=wb.encode(req), capture_output=True, timeout=120)
         require(proc.returncode == 0, "semantic geometry failed: " + proc.stderr.decode(errors="replace")[:300])
         rows = parse(proc.stdout)
         require([r["id"] for r in rows] == [s["id"] for s in req["shots"]], "semantic shot coverage")
@@ -188,6 +191,14 @@ def _contract_text(c):
     return "\n".join(lines)
 
 
+def _visibility_geometry(raw, box):
+    edge = bool(box and (min(box[:2]) <= 2 or max(box[2:]) >= 98))
+    occluded = raw.get("occluded_fraction", 0.0)
+    require(type(occluded) in (int, float) and 0 <= occluded <= 1, "invalid occlusion fraction")
+    return dict(partial=edge, touches_frame=bool(raw.get("touches_frame", edge)),
+                occluded_fraction=float(occluded))
+
+
 def _build_contract(row, shot, raw, design, style, sequence):
     by_index = {c["index"]: c for c in design["all_components"] if c["index"] > 0}
     required_ids = set()
@@ -203,18 +214,19 @@ def _build_contract(row, shot, raw, design, style, sequence):
         if v["fraction"] < MIN_VISIBLE and c["id"] not in required_ids:
             continue
         f = design["components"].get(c["id"], {})
+        geometry = _visibility_geometry(v, v.get("box"))
         visible.append(dict(id=c["id"], kind=c["kind"], category=CATEGORIES.get(c["kind"], "other"),
                             finish_id=f.get("finish_id", _finish_for(c["kind"], design["wet"], design["bedroom"])),
                             finish=f.get("finish", _finish_table()[_finish_for(c["kind"], design["wet"], design["bedroom"])][0]),
                             fraction=v["fraction"], box=v.get("box"), required=c["id"] in required_ids,
-                            partial=bool(v.get("box") and (min(v["box"][:2]) <= 2 or max(v["box"][2:]) >= 98))))
+                            **geometry))
     seen = {x["id"] for x in visible}
     for cid in required_ids - seen:
         c = next(c for c in design["all_components"] if c["id"] == cid)
         f = design["components"][cid]
         visible.append(dict(id=cid, kind=c["kind"], category=CATEGORIES.get(c["kind"], "other"),
                             finish_id=f["finish_id"], finish=f["finish"], fraction=0.0, box=None,
-                            required=True, partial=True))
+                            required=True, partial=True, touches_frame=False, occluded_fraction=0.0))
     boundaries = []
     for b in raw["boundaries"]:
         if row["id"] not in b.get("rooms", []):
@@ -307,6 +319,8 @@ def freeze(source, rooms, count, style, out, semantic_tool):
         stage.mkdir(mode=0o700)
         (stage/"designs").mkdir(mode=0o700)
         (stage/"contracts").mkdir(mode=0o700)
+        (stage/"masks").mkdir(mode=0o700)
+        _run_semantics(semantic_tool, requests, stage/"masks")
         for rid, design in designs.items():
             write(stage/"designs"/(rid+".json"), design)
         batch_rows = []
@@ -401,6 +415,13 @@ def main():
     audit.add_argument("--image", type=Path)
     audit.add_argument("--label", default="initial")
     audit.add_argument("--codex-bin", default="codex")
+    resolved = commands.add_parser("resolve")
+    resolved.add_argument("folder", type=Path)
+    resolved.add_argument("digest")
+    resolved.add_argument("--shot", required=True)
+    resolved.add_argument("--projection", type=Path, required=True)
+    resolved.add_argument("--crop-tool", type=Path)
+    resolved.add_argument("--codex-bin", default="codex")
     correct = commands.add_parser("correct")
     correct.add_argument("folder", type=Path)
     correct.add_argument("digest")
@@ -420,6 +441,10 @@ def main():
         if args.cmd == "audit":
             print(wb.encode(finish_audit.audit_shot(args.folder, args.digest, args.shot, args.projection,
                                                    image=args.image, label=args.label, codex_bin=args.codex_bin)).decode())
+        elif args.cmd == "resolve":
+            import finish_resolve
+            print(wb.encode(finish_resolve.resolve(args.folder, args.digest, args.shot, args.projection,
+                                                   crop_tool=args.crop_tool, codex_bin=args.codex_bin)).decode())
         elif args.cmd == "correct":
             print(wb.encode(finish_audit.correct_shot(args.folder, args.digest, args.shot, args.projection,
                                                       codex_bin=args.codex_bin)).decode())

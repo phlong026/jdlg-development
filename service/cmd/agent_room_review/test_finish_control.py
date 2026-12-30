@@ -7,6 +7,16 @@ import finish_control as fc
 
 
 class FinishControl(unittest.TestCase):
+
+    def test_visibility_geometry_records_crop_and_occlusion(self):
+        self.assertEqual(fc._visibility_geometry(
+            dict(touches_frame=True, occluded_fraction=.625), [0, 80, 8, 100]),
+            dict(partial=True, touches_frame=True, occluded_fraction=.625))
+        self.assertEqual(fc._visibility_geometry(dict(), [20, 20, 50, 60]),
+                         dict(partial=False, touches_frame=False, occluded_fraction=0.0))
+        with self.assertRaises(ValueError):
+            fc._visibility_geometry(dict(occluded_fraction=1.2), None)
+
     def test_semantics_distinguish_exterior_window_from_open_interior(self):
         table = fc._finish_table()
         self.assertEqual(fc._finish_for("window", True), "window_champagne")

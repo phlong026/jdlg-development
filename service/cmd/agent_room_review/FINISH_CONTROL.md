@@ -59,3 +59,18 @@ python3 -B -m unittest test_finish_control test_finish_audit test_codex_image
 ```
 
 `status` 列出每镜初始审计、修正后审计和已接受文件。自动审计的未知项、非阻断装修差异和任何未执行步骤应如实随交付报告列出。
+
+## 6. 裁切或遮挡后的数量核实
+
+主审计仍有未确认构件时，运行独立局部证据核实：
+
+```sh
+python3 -m finish_control resolve FOLDER DIGEST --shot SHOT \
+  --projection /path/to/agent_projection_check --crop-tool /path/to/agent_evidence_crop
+```
+
+`resolve` 只读取已冻结白模、最终效果图和主审计，不调用 ImageGen、不改图。它按构件编号找出 `visible/status` 未同时为 `yes/matched` 的构件，也会对主审计已匹配、但投影面积过小且被画框裁切，或白模遮挡比例过高的构件做几何风险复验。随后使用 `agent_evidence_crop` 从白模与效果图截取同一归一化区域。若冻结目录的 `masks/` 中存在 `SHOT__COMPONENT.png`，裁剪工具会把白模实际入镜像素的精确掩膜按画幅叠加到两张局部图；没有掩膜时退回投影包围框。
+
+局部复核只判断画内可见片段，不要求推断画外或被遮挡的完整形状。输出保留每个构件的 `confirmed / contradicted / unknown`、可见范围、证据区域和原始答复。程序只采信 `confirmed`，将 `contradicted` 设为冲突，`unknown` 继续保留未知，不改写为通过。随后按物理构件清单回算所有类别的 `expected / confirmed / contradicted / unknown`，其中门窗结果同步进入 `opening_counts`。
+
+`agent_whitebox_semantics` 同时为实际入镜构件输出 `isolated_pixels`、`occluded_fraction` 和 `touches_frame`。新冻结批次会在 `masks/` 生成精确可见像素掩膜；旧冻结批次在掩膜缺失时仍可运行局部包围框核实。结果写入 `partial/SHOT/` 和 `SHOT-resolved-audit.json`，只有最终仍为 `pass` 才写 `SHOT-resolved-accepted.json`。

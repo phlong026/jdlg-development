@@ -49,12 +49,15 @@ type request struct {
 }
 
 type visible struct {
-	ID       string     `json:"id"`
-	Index    int        `json:"index"`
-	Kind     string     `json:"kind"`
-	Pixels   int        `json:"pixels"`
-	Fraction float64    `json:"fraction"`
-	Box      [4]float64 `json:"box"`
+	ID               string     `json:"id"`
+	Index            int        `json:"index"`
+	Kind             string     `json:"kind"`
+	Pixels           int        `json:"pixels"`
+	Fraction         float64    `json:"fraction"`
+	Box              [4]float64 `json:"box"`
+	IsolatedPixels   int        `json:"isolated_pixels"`
+	OccludedFraction float64    `json:"occluded_fraction"`
+	TouchesFrame     bool       `json:"touches_frame"`
 }
 
 type boundary struct {
@@ -185,6 +188,7 @@ func measure(raw []byte, req request) ([]result, error) {
 		return nil, err
 	}
 	byIndex := map[int]component{}
+	facesById := map[int][]whitebox.Face{}
 	for _, c := range req.Components {
 		if c.ID == "" || c.Kind == "" || c.Index < 0 {
 			return nil, errors.New("invalid component identity")
@@ -196,6 +200,9 @@ func measure(raw []byte, req request) ([]result, error) {
 			return nil, errors.New("repeated component identity")
 		}
 		byIndex[c.Index] = c
+	}
+	for _, face := range faces {
+		facesById[face.ID] = append(facesById[face.ID], face)
 	}
 	out := make([]result, 0, len(req.Shots))
 	ctx := context.Background()
@@ -230,7 +237,35 @@ func measure(raw []byte, req request) ([]result, error) {
 			if !ok || c.Index == 0 {
 				continue
 			}
-			row.Visible = append(row.Visible, visible{ID: c.ID, Index: id, Kind: c.Kind, Pixels: n, Fraction: float64(n) / float64(width*height), Box: boxOf(points[id])})
+			alone, err := whitebox.Render(ctx, facesById[id], s.Camera, width, height)
+			if err != nil {
+				return nil, err
+			}
+			isolatedPixels := 0
+			touchesFrame := false
+			for i, isolatedId := range alone.IDs {
+				if isolatedId != id {
+					continue
+				}
+				isolatedPixels++
+				x, y := i%width, i/width
+				if x == 0 || x == width-1 || y == 0 || y == height-1 {
+					touchesFrame = true
+				}
+			}
+			occluded := isolatedPixels - n
+			if occluded < 0 {
+				occluded = 0
+			}
+			occludedFraction := 0.0
+			if isolatedPixels > 0 {
+				occludedFraction = float64(occluded) / float64(isolatedPixels)
+			}
+			row.Visible = append(row.Visible, visible{
+				ID: c.ID, Index: id, Kind: c.Kind, Pixels: n,
+				Fraction: float64(n) / float64(width*height), Box: boxOf(points[id]),
+				IsolatedPixels: isolatedPixels, OccludedFraction: occludedFraction, TouchesFrame: touchesFrame,
+			})
 		}
 		for _, c := range req.Components {
 			if c.Index != 0 || c.Kind != "virtual" && c.Kind != "open_boundary" {
@@ -245,7 +280,7 @@ func measure(raw []byte, req request) ([]result, error) {
 	return out, nil
 }
 
-func run(in io.Reader, out io.Writer) error {
+func run(in io.Reader, out io.Writer, maskDir string) error {
 	raw, err := io.ReadAll(io.LimitReader(in, 4<<20+1))
 	if err != nil || len(raw) > 4<<20 {
 		return errors.New("semantic request too large")
@@ -267,16 +302,22 @@ func run(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if maskDir != "" {
+		if err := writeMasks(maskDir, obj, req); err != nil {
+			return err
+		}
+	}
 	return json.NewEncoder(out).Encode(rows)
 }
 
 func main() {
+	maskDir := flag.String("mask-dir", "", "optional directory for exact component visibility masks")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(os.Stdin, os.Stdout); err != nil {
+	if err := run(os.Stdin, os.Stdout, *maskDir); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
