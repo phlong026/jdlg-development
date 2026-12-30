@@ -23,6 +23,35 @@ python3 -B -m finish_replay "$OLD" "$OLD_SHA" "$PREPARED" "$PREPARED_SHA" "$PROJ
 
 只有另行确认生成时才运行下文的 `codex` 命令。材质批次各镜共用三维材质，附件固定为白模、材质底图和增强权限图，无需前一镜放行。保留原始候选，程序只从授权区内部取高频亮度，每个颜色通道最多改变 12 级。审计与局部核实只接受按冻结输入复算一致的 `-enhanced.png`。旧版整图纠错及局部重绘不能用于此模式，结构冲突应回到三维场景处理。省略 `--material-tool` 时沿用下文原有出图链路。已有批次和回执不迁移。
 
+## 同机位写实试生成与前后对照
+
+要单独评估整图的装修表现，可沿用上面的材质批次和同一份联合摄影报告。先在本机生成独立的三维参考。目录 `STUDIO` 和 `COMPARISON` 必须是尚不存在的新目录，放在输入之外。
+
+```sh
+STUDIO_SHA=$(python3 -B -m finish_studio prepare "$SOURCE" "$PREPARED" "$PREPARED_SHA" "$MATERIAL" "$STUDIO")
+```
+
+`prepare` 核对原始楼层网格、相机、白模、构件清单及五张工程图摘要。用同机位细化家具并计算整层遮挡和窗光，要求必需主体仍有可见重叠，检查静态构件之间的替换和同一静态表面的深度变化。新增三张图及三维差异统计见[材质工具](../agent_material_render/README.md)。`studio.json` 将作业绑定到原批次与工具。上述步骤不调用模型。
+
+仅对获得生成授权的单个镜号执行下行命令。输入为该镜白模、同机位三维光照图和从可见构件与装修台账派生的提示词。使用本机 Codex 内置 ImageGen，需要可用的 Codex 登录环境。每镜只允许发起一次。超时或中断保留原始尝试，先核对事件与本机原件，不自动重发或切换供应商。
+
+```sh
+python3 -B -m finish_studio codex "$STUDIO" "$STUDIO_SHA" --execute-shot "$SHOT"
+```
+
+全部镜头完成后，在保留原生输出的同一环境中核验。最后一行同时需要上文 `finish_replay` 的历史报告、其对应的原批次及投影工具。以下命令不调用模型。
+
+```sh
+python3 -B -m finish_studio verify "$STUDIO" "$STUDIO_SHA"
+python3 -B -m finish_comparison "$PREPARED" "$PREPARED_SHA" "$REPLAY/report.json" "$OLD" "$STUDIO" "$PROJECTION" "$COMPARISON" --studio-sha "$STUDIO_SHA"
+```
+
+- `verify` 回查原生生成事件、附件、独立会话、回执、原文件和 PNG 解码。清理本机 Codex 原件后无法重新证明来源。对照时以历史复核实际使用的版本为准，包括已选择的纠错图。存在 `studio.json` 时必须传入其摘要。普通目录的同名图只能作文件级诊断。
+- `comparison/report.json`（目录名由 `COMPARISON` 决定）同时记录逐镜、可见构件和必需主体的数据。新旧图均以同一冻结白模或同一可见掩膜作参照，按参照锚点加权。全幅归一化，不裁切、不配准。画幅误差超过 1% 的镜头从 `same_aspect` 排除。缺少轮廓的条目单独列出，不按零分或通过计算。
+- `before` 和 `after` 是邻域方向轮廓命中比例，`chance` 表示随机位置同方向命中的背景覆盖率，`lift` 是两者之差。变化以百分点报告。匹配可能来自相邻边缘，无法独立证明构件身份、门洞数、尺度或实际机位。
+- 写实批次另存每镜 `studio_projection` 和汇总 `summary.studio_reference`。使用同一张新版三维参考分别测量旧图和新图。这张图参与了本轮生成，只能判断对参考的跟随程度。主结果 `summary.all` 始终沿用冻结白模，两种基准不混算。
+- 整图 `-result.png` 仅为试生成候选。原工程批次的增强权限、签收条件和旧回执保持原样。整图试验不写接受回执，不进入自动交付。
+
 ## 1. 冻结语义控制单
 
 先由整层联合摄影报告和 `agent_whitebox_semantics` 得到每镜实际入镜构件，再冻结一个全新输出目录：
