@@ -1,6 +1,6 @@
 # 工作流二出图前空间预检
 
-这个入口只读原始平面图和两份独立答卷。它不读取效果图或绘后结论，也没有模型、绘图、入队或扣费接口。已有图片另走[成图复核](README.md)。两项检查必须分别报告。
+第一次预检读取原始平面图和两份独立答卷。遇到同墙位置估读分歧，可以追加两份独立的局部读图记录。它不读取效果图或绘后结论，也没有模型、绘图、入队或扣费接口。已有图片另走[成图复核](README.md)。两项检查必须分别报告。
 
 ## 运行一批
 
@@ -18,6 +18,28 @@ python3 -B cmd/agent_room_review/preflight.py "$CASE" "$OUT/spatial" "$OUT/resul
 2. 按[项目复核流程](../../../.agents/skills/jdlg-room-review/SKILL.md)分开读取原图。两份答卷分别写到 `CASE/plan.answers.json` 和 `CASE/shot.answers.json`。绑定清单原始字节的 SHA-256。答卷必须逐间同序，无法确定要标明。
 3. 宿主检查页图、清单、角色及覆盖范围，用房名摘要代替原文，剥离说明。仅将结构化数据传给禁止联网的 Codex 沙箱中的 `agent_room_review --preflight`。结果存有材料和工具摘要、两份证据、规范输入 `payload` 与逐间报告 `rooms`。不执行任务返回的代码。重复计算时使用相同输入和不同输出文件。
 4. 需要修改镜头时另开一批，重新绑定清单和答卷。先冻结结论，再对照历史效果图。业务照片和答卷均不入库。
+
+### 可选的同墙顺序复核
+
+仅在原结果为待核且全部原因属于 `position_estimate` 或 `order_unknown` 时出题。初次核对若已发现墙体、数量、邻接或总尺寸异常，先处理原有问题。以下命令使用前面构建的二进制与新输出路径。
+
+```sh
+python3 -B cmd/agent_room_review/preflight.py "$CASE" "$OUT/spatial" "$OUT/base.json" --prepare-orders "$OUT/order"
+# 两名读图者按下面的规则分别交回答卷
+python3 -B cmd/agent_room_review/preflight.py "$CASE" "$OUT/spatial" "$OUT/checked.json" --orders "$OUT/order"
+```
+
+1. 备题命令保存普通结果，新建 `order/layout` 和 `order/verify`。两份题包通过 `sources` 绑定整份房间清单、镜头、校对版本及两份初读答卷的原始文件摘要。任何文件变动都要重新备题，旧题包不能沿用。读图内容只列出相关的房名、定位框、页图及摘要、墙面和待查物件。两次预检结果都要保存在题包目录以外。角色目录只允许有指定的页图、题包和答卷。每位读图者只读自己目录内的 `packet.json` 及其原图。两端独立执行，互不交换结论。没有问题时可直接使用普通结果。
+2. 逐行按纸面顺时针读图。上墙从左到右，右墙从上到下，下墙从右到左，左墙从下到上。只有同一实际直墙上的顺序可以确认时才填 `ordered`。每件只出现一次。通常一个物件一组，洗衣机和烘干机明确共用一个机位时可合成 `["washer","dryer"]`，不能据此推断上下安装或尺寸。走道短墙与平行但内退的床头墙填 `offset`，证据不足填 `unknown`，二者的 `groups` 都填空数组。
+3. 在各自目录提交 `answers.json`。下例为 layout，另一份使用 verify 及其自身题包的 SHA-256。每条证据为 4 至 256 个可打印字符。题包、图片、角色、摘要、顺序、字段和覆盖范围均须通过校验。不得把同一份答案复制给另一角色。
+
+```json
+{"role":"layout","packet_sha256":"本角色题包原始字节摘要","rows":[{"id":"D1P1R1","wall":"a","relation":"ordered","groups":[["window"],["cooktop"]],"evidence":"上墙窗线的右端紧邻灶台。"}]}
+```
+
+宿主重新计算原结果和题包，把两份原始依据写入 `evidence[].orders`，摘要写入 `manifest`。同类物件在多面墙出现时，可能同时复查多面墙。只要有一面被任一读图者标为错位或未知，整间维持原待核结果。所有候选墙都得到两份可排序证据后才以 `orders` 传给 Go。每面墙只传 `wall` 及 `layout`、`verify` 两个分组数组，文字证据不能进入指令。两人有分歧时保留待核。
+
+几何核验要求实体分隔、同一面墙、每种物件只有一件、全墙覆盖且两次顺序相同。顺序还须与原图和镜头两套位置估读均相容。门位必须一致，缺件、换墙、未知位置、首尾对调、尺寸矛盾和邻接异常仍然阻断。原来分段有差异的物件仅输出沿墙相对顺序，存入房间概要的位置为 `unknown`。若有相冲突的旧概要仍阻断。补充证据不证明其他房间、墙外邻接、柜体延伸范围或成图符合要求。未提供选项时沿用原预检。
 
 ### 最小示例
 
@@ -54,5 +76,5 @@ python3 -B cmd/agent_room_review/preflight.py "$CASE" "$OUT/spatial" "$OUT/resul
 
 ```sh
 go test -mod=readonly ./agent ./cmd/agent_room_review -run '^TestRoomPreflight'
-(cd cmd/agent_room_review && python3 -B -m unittest -v test_harness test_preflight)
+(cd cmd/agent_room_review && python3 -B -m unittest -v test_harness test_preflight test_order_review)
 ```

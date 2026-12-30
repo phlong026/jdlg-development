@@ -47,6 +47,9 @@ func (r RoomPreflightReport) matchesBrief(b roomBrief) bool {
 	}
 	if b.Evidence.Relations.trusted() {
 		for _, relation := range b.Relations {
+			if !r.orderAllows(relation) {
+				return false
+			}
 			if !oneOf(relation.Kind, "same_wall", "different_wall") {
 				continue
 			}

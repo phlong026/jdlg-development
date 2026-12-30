@@ -16,16 +16,17 @@ import (
 // The box identifies a room on a page. Never infer a wall, a dimension or
 // a connection from it. Only a quarter-turn is supported, not perspective.
 type preflightRoom struct {
-	LabelSHA256  string         `json:"label_sha256"`
-	PlanRevision int            `json:"plan_revision,omitempty"`
-	ID           string         `json:"id"`
-	PlanID       string         `json:"plan_id"`
-	PageSHA256   string         `json:"page_sha256"`
-	Box          analyzePlanBox `json:"box"`
-	Facing       string         `json:"facing"`
-	MustShow     []string       `json:"must_show,omitempty"`
-	Plan         roomLayout     `json:"plan"`
-	Shot         roomLayout     `json:"shot"`
+	LabelSHA256  string          `json:"label_sha256"`
+	PlanRevision int             `json:"plan_revision,omitempty"`
+	ID           string          `json:"id"`
+	PlanID       string          `json:"plan_id"`
+	PageSHA256   string          `json:"page_sha256"`
+	Box          analyzePlanBox  `json:"box"`
+	Facing       string          `json:"facing"`
+	MustShow     []string        `json:"must_show,omitempty"`
+	Plan         roomLayout      `json:"plan"`
+	Shot         roomLayout      `json:"shot"`
+	Orders       []roomWallOrder `json:"orders,omitempty"`
 }
 
 type roomLayout struct {
@@ -50,6 +51,7 @@ type pageDimensionChain struct {
 }
 
 type RoomPreflightReport struct {
+	orders       []roomWallOrder
 	facing       string
 	plan         roomLayout
 	LabelSHA256  string               `json:"label_sha256"`
@@ -160,7 +162,7 @@ func (r preflightRoom) valid() bool {
 			return false
 		}
 	}
-	return r.Plan.valid(r, paperSides) && r.Shot.valid(r, shotSides)
+	return r.Plan.valid(r, paperSides) && r.Shot.valid(r, shotSides) && r.validOrders()
 }
 
 // CheckRoomPreflight consumes trusted, frozen inputs, never a model's verdict.
@@ -217,7 +219,8 @@ func CheckRoomPreflight(ctx context.Context, payload []byte) ([]RoomPreflightRep
 		if rotation < 0 {
 			v.flag("review", "camera_unknown", "facing", "", "")
 		} else {
-			v.checkLayout(r, rotation)
+			confirmed := r.applyOrders(&v, rotation)
+			v.checkLayout(r, rotation, confirmed)
 			v.checkNeighbors(r, rotation, byID)
 		}
 		if v.Status == "ready" {
@@ -242,7 +245,7 @@ func (v *RoomPreflightReport) checkMeasurements(a, b *pageDimensionChain) {
 	}
 }
 
-func (v *RoomPreflightReport) checkLayout(r preflightRoom, rotation int) {
+func (v *RoomPreflightReport) checkLayout(r preflightRoom, rotation int, confirmed map[string]bool) {
 	for i, observed := range r.Shot.Walls {
 		expected := r.Plan.Walls[(i+rotation)%4]
 		if expected == "unknown" || observed == "unknown" {
@@ -278,7 +281,7 @@ func (v *RoomPreflightReport) checkLayout(r preflightRoom, rotation int) {
 			if expected != "back" && expected != "unknown" {
 				visibleFixture = true
 			}
-			if !oneOf(a.Position, "", "unknown") {
+			if !confirmed[a.Wall] && !oneOf(a.Position, "", "unknown") {
 				key := [2]string{a.Wall, a.Position}
 				if other := occupied[key]; other != "" {
 					v.flag("review", "order_unknown", other+"/"+a.Kind, expected, a.Position)
@@ -313,7 +316,7 @@ func (v *RoomPreflightReport) checkLayout(r preflightRoom, rotation int) {
 			v.flag("conflict", "anchor_count", a.Kind, strconv.Itoa(a.Count), strconv.Itoa(s.Count))
 		}
 		shared := slices.Contains(paperSides, a.Wall) && slices.ContainsFunc(plan, func(b roomAnchor) bool { return a.Wall == b.Wall && b.Kind != a.Kind })
-		if shared || a.Position != "" || s.Position != "" {
+		if !confirmed[a.Wall] && (shared || a.Position != "" || s.Position != "") {
 			if oneOf(a.Position, "", "unknown") || oneOf(s.Position, "", "unknown") {
 				v.flag("review", "position_unknown", a.Kind, a.Position, s.Position)
 			} else if a.Position != s.Position {
@@ -451,6 +454,10 @@ func (r preflightRoom) guidance() string {
 	}
 	for _, s := range r.Shot.Anchors {
 		fmt.Fprintf(&b, "%s%s%s×%d。", sides[s.Wall], pos[s.Wall][s.Position], roomObjectLabels[s.Kind], s.Count)
+	}
+	for _, o := range r.Orders {
+		side := shotSide(o.Wall, slices.Index(paperSides, r.Facing))
+		b.WriteString(o.guidance(side, sides[side]))
 	}
 	for _, n := range r.Shot.Neighbors {
 		fmt.Fprintf(&b, "%s通向%s。", sides[n.Wall], n.ID)

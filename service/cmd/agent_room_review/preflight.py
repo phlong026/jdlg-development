@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 
 from harness import digest, parse, require, sandbox, valid_box, write
+from order_review import order_rows, prepare_packets, with_orders
 
 
 def load_preflight(folder):
@@ -62,12 +63,11 @@ def load_preflight(folder):
     return payload, evidence, manifest
 
 
-def run(folder, binary, out):
-    rooms, evidence, manifest = load_preflight(folder)
-    sha = digest(binary)
+def checked_reports(binary, sha, rooms):
     reports = sandbox(binary, rooms, "--preflight")
-    require(len(reports) == len(rooms) and sha == digest(binary), "incomplete run")
+    require(isinstance(reports, list) and len(reports) == len(rooms) and sha == digest(binary), "incomplete run")
     for original, report in zip(rooms, reports):
+        require(isinstance(report, dict), "invalid report")
         status, issues = report.get("status"), report.get("issues")
         if status == "ready":
             require(isinstance(report.get("guidance"), str) and report["guidance"].strip()
@@ -79,8 +79,26 @@ def run(folder, binary, out):
                             for i in issues)
                     and status == ("conflict" if any(i["status"] == "conflict" for i in issues)
                                    else "review"), "invalid issues")
-        require(all(report[k] == original[k] for k in ("id", "plan_id", "box", "page_sha256", "label_sha256"))
+        require(all(report.get(k) == original[k] for k in ("id", "plan_id", "box", "page_sha256", "label_sha256"))
                 and report.get("plan_revision", 0) == original.get("plan_revision", 0), "invalid result")
+    return reports
+
+
+def run(folder, binary, out, prepare_orders=None, orders=None):
+    require(prepare_orders is None or orders is None, "choose only one order review mode")
+    rooms, evidence, manifest = load_preflight(folder)
+    sha = digest(binary)
+    reports = checked_reports(binary, sha, rooms)
+    if prepare_orders is not None or orders is not None:
+        packet_root = (prepare_orders or orders).resolve()
+        require(out.parent.is_dir() and not out.exists() and not out.is_symlink() and
+                not out.resolve().is_relative_to(packet_root), "output must be outside reader packets")
+        rows = order_rows(rooms, reports, evidence, manifest)
+        if prepare_orders is not None:
+            prepare_packets(folder / "inputs", prepare_orders, rows, manifest)
+        else:
+            rooms = with_orders(orders, rows, rooms, evidence, manifest)
+            reports = checked_reports(binary, sha, rooms)
     write(out, dict(manifest=manifest, tool_sha256=sha, payload=rooms, evidence=evidence, rooms=reports))
 
 
@@ -88,4 +106,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("folder", "binary", "out"):
         parser.add_argument(arg, type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare-orders", type=Path, metavar="DIR", help="create independent order packets")
+    mode.add_argument("--orders", type=Path, metavar="DIR", help="verify both order readings and recheck")
     run(**vars(parser.parse_args()))
