@@ -4,6 +4,7 @@ from collections import Counter
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 import codex_image
@@ -21,6 +22,96 @@ FURNITURE = {"bed", "basin", "sink", "sofa", "toilet", "table", "desk", "chair",
              "cabinet", "wardrobe", "fridge", "appliance", "counter", "island", "cooktop", "washer", "dryer"}
 NAMES = dict(_KINDS, counter="地柜与台面", fridge="冰箱", chair="座椅", bench="长凳",
              partition="隔断", column="柱", door="门洞", appliance="电器")
+
+
+def screen_conflicts(floors):
+    """Find inferred sight blockers rendered through the front edge of a fitted unit."""
+    # Forward depth axes of whitebox.fixture / cabinetParts. A floating item
+    # has no defensible front. Only line blockers become +/-26 mm strips in
+    # whitebox.Assemble. A measured partition with a footprint is different.
+    fronts = {"a": (1, "b"), "b": (0, "a"), "c": (1, "a"), "d": (0, "b")}
+    # Only types whose front is identified by whitebox.SurfaceParts.
+    panels = surfaces.PANELS | {"appliance"}
+    hits = []
+    for floor in floors:
+        blockers = [c for c in floor["components"] if c["kind"] == "partition" and not c.get("back")]
+        for part in floor["components"]:
+            if part["kind"] not in panels or part.get("back") not in fronts:
+                continue
+            axis, corner = fronts[part["back"]]
+            u = 1 - axis
+            low, high = part["a"][u], part["b"][u]
+            require(high > low and floor["scale"] > 0, "invalid fixture width or floor scale")
+            for edge in blockers:
+                a, b = edge["a"], edge["b"]
+                gap = abs(a[axis] - part[corner][axis]) * floor["scale"]
+                if a[axis] != b[axis] or gap > .026:
+                    continue
+                overlap = min(high, max(a[u], b[u])) - max(low, min(a[u], b[u]))
+                if overlap > 0:
+                    hits.append(dict(floor=floor["id"], rooms=part["rooms"], fixture=part["id"],
+                                     kind=part["kind"], blocker=edge["id"], front_coverage=overlap/(high-low)))
+    return hits
+
+
+def _without_screen(raw, component):
+    require(component["kind"] == "partition" and not component.get("back") and component["index"] > 0,
+            "can only test an inferred screen")
+    target = ("partition_" + str(component["index"])).encode()
+    inside = False
+    kept = bytearray()
+    for line in raw.splitlines(keepends=True):
+        fields = line.split()
+        if fields[:1] == [b"g"]:
+            inside = fields[1:] == [target]
+        # Retain every vertex and group so all other face indices stay valid.
+        if not (inside and fields[:1] == [b"f"]):
+            kept.extend(line)
+    require(len(kept) < len(raw), "missing screen mesh")
+    return bytes(kept)
+
+
+def probe_screens(requests, hits, tool):
+    def fronts(frames):
+        return {key: {v["id"]: v["surface"]["parts"].get("front", 0) for v in frame["visible"]}
+                for key, frame in frames.items()}
+
+    grouped = {}
+    for h in hits:
+        grouped.setdefault(h["floor"], {}).setdefault(h["blocker"], []).append(h)
+    for fid, groups in grouped.items():
+        req = requests[fid]
+        parts = wb.index(req["components"])
+        raw = read_file(Path(req["obj"]))
+        before = fronts(control._run_semantics(tool, {fid: req}))
+        for blocker, candidates in groups.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)/"probe.obj"
+                path.write_bytes(_without_screen(raw, parts[blocker]))
+                after = fronts(control._run_semantics(tool, {fid: dict(req, obj=str(path))}))
+            for hit in candidates:
+                cid = hit["fixture"]
+                hit["projections"] = [dict(shot=k, front_before=before[k].get(cid, 0),
+                                           front_without_blocker=after[k].get(cid, 0)) for k in before]
+        require(raw == read_file(Path(req["obj"])), "mesh changed during diagnostic")
+
+
+def inspect(source, review_sha, semantic_tool=None):
+    data = read_file(Path(source)/"report.json")
+    require(wb.sha(data) == review_sha, "different joint report")
+    report = parse(data)
+    require(report["version"] == "joint-v1" and report["policy"] == wb.POLICY, "invalid joint report")
+    hits = screen_conflicts(report["floors"])
+    result = dict(review_sha256=review_sha, floors=len(report["floors"]), diagnostic_only=True,
+                  screen_conflicts=hits)
+    if semantic_tool:
+        tool = Path(semantic_tool).resolve()
+        requests, _, manifest = control._semantic_rows(Path(source), report, wb.index(report["rows"]))
+        require(manifest["report.json"] == review_sha, "unbound joint review")
+        result["semantic_tool_sha256"] = wb.sha(read_file(tool))
+        probe_screens(requests, hits, tool)
+        require(wb.sha(read_file(tool)) == result["semantic_tool_sha256"], "projection tool changed")
+    return result
 
 
 def prompt(contract):
@@ -146,6 +237,9 @@ def prepare(source, prepared, prepared_sha, tool, out):
     check_meshes(requests, batch, manifest)
     require(mapping.keys() == frozen.keys(), "different view set")
     require(wb.sha(data) == manifest["report.json"] and report["policy"] == wb.POLICY, "unbound report")
+    for hit in screen_conflicts(report["floors"]):
+        if hit["floor"] in requests:
+            print("复核遮挡线与设备或柜体正面重叠", wb.encode(hit).decode(), file=sys.stderr)
     tool_sha = wb.sha(read_file(tool))
     items = {}
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
@@ -253,6 +347,10 @@ def verify(folder, sha):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(dest="action", required=True)
+    audit = cmds.add_parser("inspect")
+    audit.add_argument("source")
+    audit.add_argument("review_sha")
+    audit.add_argument("--semantic-tool")
     prep = cmds.add_parser("prepare")
     for name in ("source", "prepared", "prepared_sha", "tool", "out"):
         prep.add_argument(name)
@@ -266,5 +364,7 @@ if __name__ == "__main__":
     action = args.pop("action")
     if action == "prepare":
         print(prepare(**args))
+    elif action == "inspect":
+        print(wb.encode(inspect(**args)).decode())
     else:
         print(wb.encode(dispatch(**args) if action == "codex" else verify(**args)).decode())

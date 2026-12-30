@@ -9,6 +9,69 @@ import finish_studio as studio
 
 
 class StudioTests(unittest.TestCase):
+    def test_projected_screen_over_panel_front_uses_all_four_back_directions(self):
+        for back, a, b in [("a", [50, 60], [10, 60]), ("b", [10, 20], [10, 60]),
+                           ("c", [10, 20], [50, 20]), ("d", [50, 60], [50, 20])]:
+            with self.subTest(back=back):
+                unit = dict(id="unit", rooms=["north"], a=[10, 20], b=[50, 60],
+                            kind="fridge", back=back)
+                screen = dict(id="edge", kind="partition", a=a, b=b)
+                floor = dict(id="plan", components=[screen, unit], scale=.01)
+                hit, = studio.screen_conflicts([floor])
+                self.assertEqual((hit["fixture"], hit["blocker"], hit["front_coverage"]),
+                                 ("unit", "edge", 1))
+                unit["back"] = {"a":"c", "c":"a", "b":"d", "d":"b"}[back]
+                self.assertEqual(studio.screen_conflicts([floor]), [])
+
+    def test_only_overlapping_generated_screens_are_flagged_without_changing_geometry(self):
+        import copy
+        units = [dict(id=str(y), rooms=["room"], kind="wardrobe", back="d",
+                      a=[0,y], b=[55,y+50]) for y in (0,50,100)]
+        edge = dict(id="blocker", kind="partition", a=[56,25], b=[56,100])
+        floor = dict(id="L", components=units+[edge], scale=.01)
+        before = copy.deepcopy(floor)
+        hits = studio.screen_conflicts([floor])
+        self.assertEqual([h["front_coverage"] for h in hits],[.5,1])
+        self.assertEqual(floor,before)
+        for change in (dict(kind="virtual"), dict(back="m"), dict(a=[0,0],b=[55,0]),
+                       dict(a=[58,0],b=[58,100]), dict(b=[60,100])):
+            floor["components"] = units+[dict(edge,**change)]
+            self.assertEqual(studio.screen_conflicts([floor]),[])
+        floor["components"] = [edge,dict(units[0],back="m"),dict(units[1],kind="bed")]
+        self.assertEqual(studio.screen_conflicts([floor]),[])
+
+    def test_probe_removes_only_inferred_screen_faces_in_temporary_mesh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = Path(tmp)/"room.obj"
+            original = (b"g partition_2\nv 1 0 0\nv 0 0 0\nv 0 1 0\nf 1 2 3\n"
+                        b"g fridge_20\nf 3 2 1\n")
+            obj.write_bytes(original)
+            edge = dict(id="screen", kind="partition", index=2)
+            req = dict(obj=str(obj), components=[edge], shots=[dict(id="shot")])
+            hit = dict(blocker="screen", floor="floor", fixture="panel")
+            def project(tool, requests):
+                trial = requests["floor"]
+                self.assertEqual(trial["shots"], req["shots"])
+                mesh = Path(trial["obj"])
+                if mesh == obj:
+                    return {"shot": {"visible": []}}
+                self.assertEqual(mesh.read_bytes(),original.replace(b"f 1 2 3\n", b""))
+                return {"shot": {"visible": [dict(id="panel", surface=dict(parts=dict(front=137)))]}}
+            with patch("finish_control._run_semantics", side_effect=project):
+                studio.probe_screens({"floor":req}, [hit], Path("semantic-tool"))
+                self.assertFalse(hit["projections"][0]["front_before"])
+                self.assertEqual(hit["projections"][0]["front_without_blocker"],137)
+                self.assertEqual(obj.read_bytes(),original)
+                edge["kind"]="wall"
+                with self.assertRaises(ValueError):
+                    studio.probe_screens({"floor":req}, [hit], Path("semantic-tool"))
+
+    def test_rejects_unbound_inspection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp)/"report.json",dict(floors=[]))
+            with self.assertRaisesRegex(ValueError,"different joint report"):
+                studio.inspect(tmp,"0"*64)
+
     def test_native_prompt_uses_the_second_view_as_the_same_camera(self):
         import codex_image
         job = dict(version=studio.VERSION, prompt="铅垂线", references=[{"file":"view.png"}])
