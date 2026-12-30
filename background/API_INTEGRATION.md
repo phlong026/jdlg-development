@@ -24,6 +24,7 @@
 | 前缀 | 用途 | 后端 |
 | --- | --- | --- |
 | `/api/v1/management/users|orders|stats|...` | 原平台模块（订单、会员、AI 等） | Go 直连数据库 |
+| `GET /api/v1/management/ai/agent/models` | 平台管理员在「AI 运营 → 定价与供应商 → 供应商管理」只读查看甲第 AI 助手模型、默认项、启停状态与能力。实际可用项还取决于服务及附件要求。 | Go `route/agent_models.go` |
 | `/api/v1/management/customer-leads/*` | 小程序咨询线索工作台（CRM 启用后仅只读） | Go `route/customer_service.go` |
 | `/api/v1/management/crm/*` | 客户管理（驾驶舱、客户档案、公海、待办、附件、审批、同步、导出、账号权限、来源接入） | Go 网关按白名单代理到 Java `/internal/management/v1/*`（HMAC 签名） |
 

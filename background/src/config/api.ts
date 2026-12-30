@@ -105,6 +105,7 @@ export const API_ENDPOINTS = {
     },
     // AI配置
     AI: {
+        AGENT_MODELS: '/api/v1/management/ai/agent/models',
         PRICING: '/api/v1/management/ai/pricing',
         API_CONFIG: '/api/v1/management/ai/api/config',
         API_CONFIG_TEST: '/api/v1/management/ai/api/config/test',

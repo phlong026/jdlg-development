@@ -2,9 +2,10 @@ import { reportPageLoadError } from '../utils/pageLoadError';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getAIOverview, getAIOpsSettings, getAIPricingOpsList, getAIPricingVersions, saveAIOpsSettings, type AIOpsSettings, type AIImageRoute, type AIPricingOpsItem, type AIPricingVersion, type AIOverviewData } from '../api/aiOverview';
-import { getAIAPIConfigList, saveAIAPIConfig, saveAIPricing, testAIAPIConfig, type AIAPIConfig, type AIAPIConfigTestResult } from '../api/ai';
+import { getAgentModels, type AgentModel, getAIAPIConfigList, saveAIAPIConfig, saveAIPricing, testAIAPIConfig, type AIAPIConfig, type AIAPIConfigTestResult } from '../api/ai';
 import './aiPricing.scss';
 import PageTitle from '../component/PageTitle';
+import { useManagementSession } from '../component/ManagementSession';
 import { formatImageProviderName } from '../utils/displayLabels';
 
 const formatPercent = (value: number, digits = 1) => `${(value * 100).toFixed(digits)}%`;
@@ -21,6 +22,10 @@ const protocolLabels: Record<string, string> = {
     toapis_async: '异步任务返回（ToAPIs）',
     chat_sync: '聊天同步返回',
     sync: '通用同步返回',
+};
+
+const capabilityLabels: Record<string, string> = {
+    text: '文本', image_input: '图片', pdf_input: 'PDF', function_call: '工具调用',
 };
 
 const taskTypeLabels: Record<string, string> = {
@@ -262,6 +267,24 @@ const AIPricing: React.FC = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const activeTab = searchParams.get('tab') === 'provider' ? 'provider' : 'pricing';
 
+    const session = useManagementSession();
+    const catalogAdmin = activeTab === 'provider' && !session.loading && session.user?.scope === 'platform_admin' ? session.user.id : 0;
+    const [catalog, setCatalog] = useState<{ admin: number; models: AgentModel[] | 'error' } | null>(null);
+    const [catalogVersion, setCatalogVersion] = useState(0);
+    const models = catalog && catalog.admin === catalogAdmin ? catalog.models : null;
+    const refreshCatalog = () => setCatalogVersion(value => value + 1);
+
+    useEffect(() => {
+        setCatalog(null);
+        if (!(catalogAdmin > 0)) return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        getAgentModels(signal)
+            .then(items => { if (!signal.aborted) setCatalog({ admin: catalogAdmin, models: items }); })
+            .catch(() => { if (!signal.aborted) setCatalog({ admin: catalogAdmin, models: 'error' }); });
+        return () => controller.abort();
+    }, [catalogAdmin, catalogVersion]);
+
     const [pricingList, setPricingList] = useState<AIPricingOpsItem[]>([]);
     const [overview, setOverview] = useState<AIOverviewData | null>(null);
     const [apiConfigs, setApiConfigs] = useState<AIAPIConfig[]>([]);
@@ -359,7 +382,7 @@ const AIPricing: React.FC = () => {
                         供应商管理
                     </button>
                 </div>
-                <button type="button" className="aip-refresh" onClick={() => void loadData()} disabled={loading}>
+                <button type="button" className="aip-refresh" onClick={() => { void loadData(); refreshCatalog(); }} disabled={loading}>
                     {loading ? '刷新中…' : '刷新'}
                 </button>
             </PageTitle>
@@ -499,6 +522,27 @@ const AIPricing: React.FC = () => {
                             <div className="aip-empty">加载中…</div>
                         )}
                     </section>
+
+                    {catalogAdmin > 0 && (
+                        <section className="section-card aip-card">
+                            <div className="aip-card-head"><h3>甲第AI助手模型</h3></div>
+                            {models === 'error' ? (
+                                <div className="aip-empty" role="alert">助手模型加载失败，<button type="button" className="aip-link" onClick={refreshCatalog}>重试</button></div>
+                            ) : !models ? <div className="aip-empty" role="status">正在加载助手模型…</div>
+                                : !models.length ? <div className="aip-empty">暂无助手模型</div>
+                                : <div className="aip-route-grid">
+                                    {models.map(model => (
+                                        <div key={model.id} className="aip-route-card">
+                                            <h4>{model.display_name}</h4>
+                                            <div><span>型号</span><b>{model.model_id}</b></div>
+                                            <div><span>配置状态</span><b>{model.is_enabled ? '已启用' : '已停用'}{model.is_default && ' · 默认'}</b></div>
+                                            <div><span>支持能力</span><b>{model.capabilities?.map(key => capabilityLabels[key]).filter(Boolean).join('、') || '未配置'}</b></div>
+                                        </div>
+                                    ))}
+                                </div>}
+                            <div className="aip-foot-note">仅显示配置。首页会根据所选资料和服务可用性自动匹配模型。</div>
+                        </section>
+                    )}
 
                     <section className="section-card aip-card">
                         <div className="aip-card-head"><h3>生图路线（当前只读）</h3></div>
