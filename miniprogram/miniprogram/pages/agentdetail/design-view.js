@@ -2,6 +2,27 @@
 
 const statuses = { completed: '已出图', running: '生成中', pending: '待生成', unavailable: '暂不可用', failed: '可补做', unknown: '待核实' };
 const roomChecks = { pass: '空间已核对', review: '空间待核实', repair: '发现空间问题' };
+const visualGrades = { A: '视觉通过', B: '基本符合，需复核', C: '视觉待核', D: '结构冲突' };
+const facingLabels = { a: '面向图上', b: '面向图右', c: '面向图下', d: '面向图左', unknown: '朝向待核' };
+const frameLabels = { match: '镜头符合规划', different: '镜头与规划不同', uncertain: '镜头待核' };
+const dimensionLabels = { checked: '原图尺寸链已核对', unverified: '原图尺寸链未核实', conflict: '原图尺寸链冲突' };
+const jointLabels = { pass: '联合通过', review: '联合待核', conflict: '联合冲突' };
+
+function visualDisplay(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { grade, score, coverage, facing, framing, dimensions, joint } = raw;
+  const known = (options, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(options, key);
+  if (![score, coverage].every(n => Number.isInteger(n) && n >= 0 && n <= 100)
+    || !known(visualGrades, grade) || !known(facingLabels, facing) || !known(frameLabels, framing)
+    || !known(dimensionLabels, dimensions) || (joint !== undefined && !known(jointLabels, joint))) return null;
+  return {
+    grade: grade + ' · ' + visualGrades[grade],
+    metrics: '一致性 ' + score + ' 分 · 证据覆盖 ' + coverage + '%',
+    camera: facingLabels[facing] + ' · ' + frameLabels[framing],
+    checks: dimensionLabels[dimensions] + (joint ? ' · ' + jointLabels[joint] : ''),
+  };
+}
+
 const secure = url => typeof url === 'string' && url.startsWith('https://') && url.length <= 8192 ? url : '';
 function title(item) {
   const name = item.room && item.floor ? item.floor + ' · ' + item.room : item.label;
@@ -163,20 +184,26 @@ function prepareDesign(snapshot, artifactView) {
   const rows = items.map(item => {
     const question = item.kind === 'room_render' && item.status === 'unavailable' && typeof item.question === 'string'
       ? item.question.trim().slice(0, 512) : '';
-    const checked = item.kind === 'room_render' && item.status === 'completed'
-      && Object.prototype.hasOwnProperty.call(roomChecks, item.room_check) ? item.room_check : '';
-    const notes = checked && Array.isArray(item.room_notes) ? item.room_notes.slice(0, 8).filter(note => {
+    let checked = item.kind === 'room_render' && item.status === 'completed' && item !== revising
+      && typeof item.room_check === 'string' && Object.prototype.hasOwnProperty.call(roomChecks, item.room_check) ? item.room_check : '';
+    const raw = item.room_visual;
+    const visual = checked ? visualDisplay(raw) : null;
+    // Never infer delivery approval from an individual rendering's score.
+    if (checked === 'pass' && raw != null && (!visual || raw.grade !== 'A' || raw.framing !== 'match'
+      || raw.dimensions === 'conflict' || raw.facing === 'unknown' || (raw.joint && raw.joint !== 'pass'))) checked = 'review';
+    const notes = checked ? [visual && raw.notes, item.room_notes].flatMap(list => Array.isArray(list) ? list.slice(0, 8) : []).filter(note => {
       if (typeof note !== 'string') return false;
       const value = note.trim();
       return value && Array.from(value).length <= 60 && !/[\u0000-\u001f\u007f]/.test(value);
-    }).slice(0, 3).map(note => note.trim()) : [];
+    }).map(note => note.trim()) : [];
     return {
       floor: item.floor || '', room: item.room || '', kind: item.kind,
       id: item.id, label: title(item), status: item === revising ? 'running' : item.status,
       available: !!(item.status === 'completed' && item.artifact && artifacts.has(item.artifact.artifact_id)),
       requiresStructureReview: item.requires_structure_review === true,
       question, state: question ? '待补资料' : item === revising ? '修改中' : terminal && item.status === 'running' ? '未完成' : statuses[item.status],
-      roomCheck: checked, roomCheckText: checked ? roomChecks[checked] : '', roomNotesText: notes.join(' · '),
+      visual, roomCheck: checked, roomCheckText: checked ? roomChecks[checked] : '',
+      roomNotesText: [...new Set(notes)].slice(0, 3).join(' · '),
     };
   });
   const stages = [{ label: '解析图纸', value: floors.size + ' 层', status: 'completed' }];
@@ -219,7 +246,9 @@ function prepareDesign(snapshot, artifactView) {
     const source = samePage && secure(progress.plans && progress.plans[item.plan_id]);
     const pairedURL = pair && (pair.preview_url || pair.thumbnail_url);
     const planURL = pairedURL || source || '';
+    const check = rows.find(row => row.id === id);
     return { id, label: title(item), room: item.room || '', artifact: art, planURL,
+      visual: check.visual, roomCheck: check.roomCheck, roomCheckText: check.roomCheckText, roomNotesText: check.roomNotesText,
       planID: pairedURL ? pair.artifact_id : '', planTask: pairedURL ? pair.task_no : '',
       boxStyle: planURL ? marker(item.box) : '' };
   }

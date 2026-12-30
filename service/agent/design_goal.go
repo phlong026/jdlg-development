@@ -613,7 +613,7 @@ func (g *designGoal) capacityNote(items []DesignTarget) string {
 			rooms++
 		}
 		if t.Structure != nil {
-			reserve += structureReceiptBytes + len(t.Label)
+			reserve += t.receiptBudget() + len(t.Label)
 			t.Inspection = nil
 		}
 		t.ArtifactID = "art_" + strings.Repeat("a", 32)

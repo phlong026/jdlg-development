@@ -18,9 +18,10 @@ import (
 // RoomDeliveryPlan is a read-only projection. It contains no approval,
 // rates or task credentials. The runtime repeats all ownership checks.
 type RoomDeliveryPlan struct {
-	Room     RoomPreflightReport `json:"room"`
-	Targets  []string            `json:"targets"`
-	Question *RoomClarification  `json:"question,omitempty"`
+	ReviewKey string              `json:"review_key"`
+	Room      RoomPreflightReport `json:"room"`
+	Targets   []string            `json:"targets"`
+	Question  *RoomClarification  `json:"question,omitempty"`
 }
 
 type roomDeliveryRequest struct {
@@ -43,7 +44,7 @@ func ReviewRoomDelivery(ctx context.Context, input []byte) ([]RoomDeliveryPlan, 
 	for _, id := range slices.Sorted(maps.Keys(gate.reports)) {
 		r := gate.reports[id]
 
-		row := RoomDeliveryPlan{Room: r, Targets: []string{}}
+		row := RoomDeliveryPlan{ReviewKey: gate.reviewKey(r), Room: r, Targets: []string{}}
 		if q, ok := gate.clarification(id); ok {
 			row.Question = &q
 		} else {

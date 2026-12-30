@@ -24,17 +24,18 @@ const (
 // SpatialReview is an observation of one immutable result. Box, when present,
 // is a percentage of the result image, never of the original drawing.
 type SpatialReview struct {
-	TargetID    string          `json:"target_id"`
-	ArtifactID  string          `json:"artifact_id"`
-	Verdict     string          `json:"verdict"`
-	Issue       string          `json:"issue"`
-	Evidence    string          `json:"evidence"`
-	Unverified  []string        `json:"unverified,omitempty"`
-	Conflicts   []string        `json:"conflicts,omitempty"`
-	Confidence  float64         `json:"confidence"`
-	Box         *analyzePlanBox `json:"box,omitempty"`
-	Correction  string          `json:"correction,omitempty"`
-	AspectRatio string          `json:"aspect_ratio,omitempty"`
+	Visual      *RoomVisualAssessment `json:"visual,omitempty"`
+	TargetID    string                `json:"target_id"`
+	ArtifactID  string                `json:"artifact_id"`
+	Verdict     string                `json:"verdict"`
+	Issue       string                `json:"issue"`
+	Evidence    string                `json:"evidence"`
+	Unverified  []string              `json:"unverified,omitempty"`
+	Conflicts   []string              `json:"conflicts,omitempty"`
+	Confidence  float64               `json:"confidence"`
+	Box         *analyzePlanBox       `json:"box,omitempty"`
+	Correction  string                `json:"correction,omitempty"`
+	AspectRatio string                `json:"aspect_ratio,omitempty"`
 }
 
 // SpatialReviewTool compares a rendered source PDF page to an owned image.

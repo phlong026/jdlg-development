@@ -44,6 +44,15 @@ type spatialIssue struct {
 
 func cloneSpatialReview(v SpatialReview) *SpatialReview {
 	copy := v
+	if v.Visual != nil {
+		visual := *v.Visual
+		visual.Notes = append([]string(nil), v.Visual.Notes...)
+		if v.Visual.Origin != nil {
+			point := *v.Visual.Origin
+			visual.Origin = &point
+		}
+		copy.Visual = &visual
+	}
 	copy.Unverified = append([]string(nil), v.Unverified...)
 	copy.Conflicts = append([]string(nil), v.Conflicts...)
 	if v.Box != nil {
@@ -54,6 +63,12 @@ func cloneSpatialReview(v SpatialReview) *SpatialReview {
 }
 
 func strongSpatialPass(v *SpatialReview, target, artifact string) bool {
+	if v != nil && v.Visual != nil {
+		a := v.Visual
+		if a.Grade != "A" || a.Score < 90 || a.Score > 100 || a.Coverage < 80 || a.Coverage > 100 || !oneOf(a.Dimensions, "checked", "unverified") || !oneOf(a.Facing, "a", "b", "c", "d") || a.Framing != "match" || strings.Contains(a.Shared, "n") {
+			return false
+		}
+	}
 	return v != nil && v.TargetID == target && v.ArtifactID == artifact && v.Verdict == SpatialPass && v.Issue == "none" &&
 		v.Confidence >= .8 && v.Confidence <= 1 && strings.TrimSpace(v.Evidence) != "" && len(v.Evidence) <= 1024 &&
 		v.Box == nil && len(v.Unverified) == 0 && len(v.Conflicts) == 0
@@ -194,7 +209,7 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 	}
 	switch v.Verdict {
 	case SpatialPass:
-		if !strongSpatialPass(&v, t.ID, t.ArtifactID) {
+		if !strongSpatialPass(&v, t.ID, t.ArtifactID) || t.Structure != nil && t.Structure.DimensionStatus != "" && (v.Visual == nil || v.Visual.Dimensions != t.Structure.DimensionStatus) {
 			return errDesignNotAllowed
 		}
 	case SpatialRepair:
@@ -261,6 +276,9 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 			issue.Status, issue.Reason, issue.Inspection = "unresolved", v.Evidence, nil
 		}
 	}
+	if s.Status == "checking" && s.Checked == s.Total {
+		g.addJointIssues()
+	}
 	s.advance()
 	return nil
 }
@@ -296,7 +314,7 @@ func (g *designGoal) pendingSpatialReview() bool {
 		}
 	}
 	s := g.Spatial
-	return rooms > 0 && (s == nil || (s.Status != "completed" && s.Status != "publishing") || s.Total != rooms || s.Checked != rooms || len(s.Issues) != s.Repaired)
+	return rooms > 0 && (s == nil || (s.Status != "completed" && s.Status != "publishing") || s.Total != rooms || s.Checked != rooms || len(s.Issues) != s.Repaired || blockedJointReview(g.Items))
 }
 
 // Use the same projected list for rendering and committing the new receipt.
@@ -352,6 +370,9 @@ func (g *designGoal) applySpatialCandidates() error {
 		delete(rooms, i.TargetID)
 		used[i.Candidate] = true
 		executions[i.Execution] = true
+	}
+	if blockedJointReview(items) {
+		return errDesignNotAllowed
 	}
 	g.Items = items
 	return nil

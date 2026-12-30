@@ -180,7 +180,18 @@ func roomModelFailure(err error) string {
 // A document may be complete in length but still be a private review copy.
 // The paged edition and the single-pass renderer must label it alike.
 func (g *designGoal) editionReviewNote(unmeasured bool) string {
+	for _, t := range g.Items {
+		if t.Structure != nil && t.Structure.DimensionStatus == "unverified" {
+			unmeasured = true
+		}
+	}
 	rooms := g.Intent.Workflow == "design_document" && g.pendingSpatialReview()
+	if rooms && blockedJointReview(g.Items) {
+		if unmeasured {
+			return "设计参考 · 原图尺寸与空间布局待核"
+		}
+		return "设计参考 · 空间布局及尺寸待核"
+	}
 	if rooms && g.RoomChecks {
 		for _, t := range g.Items {
 			if t.Kind != "room_render" {
@@ -213,7 +224,7 @@ func (g *designGoal) roomWritingGuide(s *model.AgentTaskState, title string) str
 			return "该房间原图约束待核，不得按房名推断家具与设备。"
 		}
 		guide := b.guidance()
-		if v := t.currentInspection(); v == nil || v.Verdict != SpatialPass {
+		if v := t.currentInspection(); v == nil || v.Verdict != SpatialPass || jointRoomReviews(g.Items)[t.roomID()].blocked() {
 			return "仅按原图说明设计意图，布局与尺寸待核，不承诺图中已实现。" + guide
 		}
 		return guide

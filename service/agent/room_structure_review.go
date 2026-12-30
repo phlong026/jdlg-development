@@ -89,7 +89,15 @@ func prepareStructureReview(call *ModelJSONCall, t DesignTarget) bool {
 	if !slices.Equal(visible, ref.Visible) {
 		return false
 	}
-	data, err := json.Marshal(map[string]any{"frame": structureFrame(t), "width": ref.Width, "height": ref.Height, "points": points, "blockers": ref.Blockers})
+	meta := map[string]any{"frame": structureFrame(t), "width": ref.Width, "height": ref.Height, "points": points, "blockers": ref.Blockers}
+	if len(t.Structure.Shared) > 0 {
+		var runs []map[string]any
+		for i, s := range t.Structure.Shared {
+			runs = append(runs, map[string]any{"no": i + 1, "name": sharedLabels[s.Kind], "start": s.Start, "end": s.End})
+		}
+		meta["runs"] = runs
+	}
+	data, err := json.Marshal(meta)
 	if err != nil {
 		return false
 	}
@@ -100,8 +108,15 @@ func prepareStructureReview(call *ModelJSONCall, t DesignTarget) bool {
 		call.Schema = json.RawMessage(constructionSchema)
 		call.Instructions += " 将上述整份判断放在 frame_check。另从成图独立记录设备后方围护 enclosure（护栏 railing、封窗 glazing、实墙 solid），安装支承 support（有独立落地支撑 floor、墙挂 wall），看不清写 unknown。用 evidence 写明可见依据，设备在台面下方不能证明支承方式。"
 	}
+	if t.Structure.DimensionStatus != "" {
+		call.Instructions += " 本次为室内透视图的视觉核对。尺寸链由原图侧独立验算，成图不得按透视估算标注数值，无法量测时 dimensions 如实填 not_visible。镜头角度不同不代表空间镜像，先对齐实物相对墙位再判断布局。"
+	}
+	if len(t.Structure.Shared) > 0 {
+		call.Schema = json.RawMessage(sharedReviewSchema(string(call.Schema)))
+		call.Instructions += " 把以上整份回答放在 image。按照 runs 顺序逐条核对共享构件到两端参照物的连续性。原样返回 no。两端及中段均可见且连续填 continuous，明确截断填 interrupted，未入镜填 not_visible，遮挡或端点不清填 unknown。evidence 填具体画面依据，不得从原图补成图答案。"
+	}
 	// Keep the same model call and checkpoint, including for a retry.
-	call.MaxOutputTokens = max(call.MaxOutputTokens, 900+int64(64*len(points)))
+	call.MaxOutputTokens = max(call.MaxOutputTokens, 900+int64(64*(len(points)+len(t.Structure.Shared))))
 	return true
 }
 
@@ -110,7 +125,18 @@ func (v *SpatialReview) assessStructure(raw json.RawMessage, t DesignTarget, has
 		v.assess(raw, t, hasStyle)
 		return
 	}
+	v.assessBoundStructure(raw, t, hasStyle, structureFrame(t))
+}
+
+// The return value distinguishes an invalid binding or answer from a valid
+// observation that lacks enough evidence to score. It is never a pass flag.
+func (v *SpatialReview) assessBoundStructure(raw json.RawMessage, t DesignTarget, hasStyle bool, frame string) bool {
 	c := t.Structure.Camera
+	raw, shared, ok := readSharedRuns(raw, t.Structure)
+	if !ok {
+		v.Evidence = "共享构件与成图证据不匹配，请复核。"
+		return false
+	}
 	var construction struct {
 		Check     json.RawMessage `json:"frame_check"`
 		Enclosure string          `json:"enclosure"`
@@ -120,17 +146,20 @@ func (v *SpatialReview) assessStructure(raw json.RawMessage, t DesignTarget, has
 	if t.Structure.FloorAtRailing {
 		if !decodeDesignOutput(raw, constructionSchema, &construction) || !spatialEvidenceOK(construction.Evidence) {
 			v.Evidence = "镜头未核实设备支承和围护，请核对安装节点。"
-			return
+			return false
 		}
 		raw = construction.Check
 	}
 	var answer structureObservation
-	if !decodeDesignOutput(raw, structureReviewSchema, &answer) || answer.Frame != structureFrame(t) ||
+	if !decodeDesignOutput(raw, structureReviewSchema, &answer) || frame == "" || answer.Frame != frame ||
 		v.TargetID != t.ID || v.ArtifactID != t.ArtifactID || len(answer.Observations) != len(c.Targets) {
 		v.Evidence = "镜头、成图版本或逐点证据无法核实，请人工核对。"
-		return
+		return false
 	}
 	v.assess(answer.Spatial, t, hasStyle)
+	if t.Structure.DimensionStatus != "" {
+		return v.assessVisual(t, answer, hasStyle, construction.Enclosure, construction.Support, shared)
+	}
 	// Only a single bounded defect is eligible for the pre-existing repair
 	// path. An unverified shot or a second conflict always removes that option.
 	var conflicts, pending []string
@@ -180,7 +209,7 @@ func (v *SpatialReview) assessStructure(raw json.RawMessage, t DesignTarget, has
 		if v.Verdict == SpatialPass {
 			v.Evidence = fmt.Sprintf("镜头及%d处目标与原图一致。", len(c.Targets)) + v.Evidence
 		}
-		return
+		return true
 	}
 	v.Unverified = append(v.Unverified, pending...)
 	v.Conflicts = append(v.Conflicts, conflicts...)
@@ -201,6 +230,7 @@ func (v *SpatialReview) assessStructure(raw json.RawMessage, t DesignTarget, has
 		}
 		v.Evidence = v.Evidence[:end] + "…"
 	}
+	return true
 }
 
 const constructionSchema = `{"type":"object","additionalProperties":false,
@@ -215,6 +245,13 @@ const constructionSchema = `{"type":"object","additionalProperties":false,
 // overflow the task after the image has already been paid for.
 const structureReceiptBytes = 1200
 
+func (t DesignTarget) receiptBudget() int {
+	if t.Structure != nil && t.Structure.DimensionStatus != "" {
+		return 1024
+	}
+	return structureReceiptBytes
+}
+
 func (v *SpatialReview) fitStructureReceipt(t DesignTarget) {
 	if t.Structure == nil {
 		return
@@ -222,13 +259,16 @@ func (v *SpatialReview) fitStructureReceipt(t DesignTarget) {
 	fits := func() bool {
 		issue := spatialIssue{TargetID: t.ID, Label: t.Label, Reason: v.Evidence, Status: "uncertain", Box: v.Box, Correction: v.Correction, AspectRatio: v.AspectRatio}
 		b, err := json.Marshal([]any{v, issue})
-		return err == nil && len(b)+32 <= structureReceiptBytes+len(t.Label)
+		return err == nil && len(b)+32 <= t.receiptBudget()+len(t.Label)
 	}
 	if fits() {
 		return
 	}
 	// The raw result is still available to the current review call. Persist
 	// a compact reason in both places while retaining the verdict and flags.
+	if v.Visual != nil {
+		v.Visual.Notes = v.Visual.Notes[:min(3, len(v.Visual.Notes))]
+	}
 	reason := []rune(v.Evidence)
 	for n := min(len(reason), 80); n > 0; n /= 2 {
 		v.Evidence = string(reason[:n]) + "…"
@@ -242,5 +282,49 @@ func (v *SpatialReview) fitStructureReceipt(t DesignTarget) {
 	if !fits() {
 		v.Verdict, v.Issue, v.Evidence = SpatialReviewNeeded, "uncertain", "结构核对记录超出限制，请人工复核。"
 		v.Correction, v.Box, v.AspectRatio = "", nil, ""
+		if v.Visual != nil {
+			v.Visual.Notes = nil
+		}
+		if !fits() {
+			v.Visual = nil
+			v.Unverified = []string{"复核记录超限"}
+			v.Conflicts = nil
+		}
 	}
+}
+
+// Shared endpoints are explicit plan geometry. They are read independently
+// on both sides, not reconstructed from a room name or adjacency alone.
+func sharedReviewSchema(base string) string {
+	return `{"type":"object","additionalProperties":false,"properties":{"image":` + base + `,"runs":{"type":"array","items":{
+ "type":"object","additionalProperties":false,"properties":{"no":{"type":"number"},"state":{"type":"string","enum":["continuous","interrupted","unknown","not_visible"]},"evidence":{"type":"string"}},"required":["no","state","evidence"]}}},"required":["image","runs"]}`
+}
+
+func readSharedRuns(raw json.RawMessage, view *structureView) (json.RawMessage, string, bool) {
+	if len(view.Shared) == 0 {
+		return raw, "", true
+	}
+	var answer struct {
+		Image json.RawMessage `json:"image"`
+		Runs  []struct {
+			No       int    `json:"no"`
+			State    string `json:"state"`
+			Evidence string `json:"evidence"`
+		} `json:"runs"`
+	}
+	schema := structureReviewSchema
+	if view.FloorAtRailing {
+		schema = constructionSchema
+	}
+	if !decodeDesignOutput(raw, sharedReviewSchema(schema), &answer) || len(answer.Runs) != len(view.Shared) {
+		return nil, "", false
+	}
+	states := make([]byte, len(answer.Runs))
+	for i, x := range answer.Runs {
+		if x.No != i+1 || !spatialEvidenceOK(x.Evidence) {
+			return nil, "", false
+		}
+		states[i] = map[string]byte{"continuous": 'y', "interrupted": 'n', "unknown": '?', "not_visible": '-'}[x.State]
+	}
+	return answer.Image, string(states), true
 }

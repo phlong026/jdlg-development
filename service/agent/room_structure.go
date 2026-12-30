@@ -21,10 +21,16 @@ type roomStructureControl struct {
 	Unresolved []string        `json:"unresolved,omitempty"`
 }
 type structureView struct {
-	FloorAtRailing bool                   `json:"floor_at_railing,omitempty"`
-	Camera         roomCameraResult       `json:"camera"`
-	Reference      model.AgentPlanControl `json:"reference"`
-	Guidance       string                 `json:"guidance"`
+	Inventory       uint8                  `json:"inventory,omitempty"`
+	DimensionStatus string                 `json:"dimensions,omitempty"`
+	Origins         []cameraPoint          `json:"origins,omitempty"`
+	Polygon         []cameraPoint          `json:"polygon,omitempty"`
+	Shared          []sharedRun            `json:"shared,omitempty"`
+	MustShow        []string               `json:"must_show,omitempty"`
+	FloorAtRailing  bool                   `json:"floor_at_railing,omitempty"`
+	Camera          roomCameraResult       `json:"camera"`
+	Reference       model.AgentPlanControl `json:"reference"`
+	Guidance        string                 `json:"guidance"`
 }
 
 func (r preflightRoom) reference(c roomCameraResult) (model.AgentPlanControl, bool) {

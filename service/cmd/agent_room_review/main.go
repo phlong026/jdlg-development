@@ -35,14 +35,18 @@ func runDelivery(in io.Reader, out io.Writer) error {
 	return evaluate(in, out, agent.ReviewRoomDelivery)
 }
 
+func runVisual(in io.Reader, out io.Writer) error { return evaluate(in, out, agent.ReviewRoomVisuals) }
+
 func main() {
 	execute := run
 	if len(os.Args) == 2 && os.Args[1] == "--preflight" {
 		execute = runPreflight
 	} else if len(os.Args) == 2 && os.Args[1] == "--delivery" {
 		execute = runDelivery
+	} else if len(os.Args) == 2 && os.Args[1] == "--visual" {
+		execute = runVisual
 	} else if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight|--delivery]")
+		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight|--delivery|--visual]")
 		os.Exit(2)
 	}
 	if err := execute(os.Stdin, os.Stdout); err != nil {

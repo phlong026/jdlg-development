@@ -87,6 +87,10 @@ func (gate *RoomPreflightGate) viewKey(r RoomPreflightReport) string {
 func (v structureView) snapshot() *structureView {
 	v.Guidance = "" // The prompt is recomputed from the trusted snapshot on claim.
 	v.Camera.Targets = slices.Clone(v.Camera.Targets)
+	v.Polygon = slices.Clone(v.Polygon)
+	v.Origins = slices.Clone(v.Origins)
+	v.Shared = slices.Clone(v.Shared)
+	v.MustShow = slices.Clone(v.MustShow)
 	v.Reference.Visible = slices.Clone(v.Reference.Visible)
 	v.Reference.Blockers = slices.Clone(v.Reference.Blockers)
 	return &v
@@ -218,10 +222,14 @@ func (gate *RoomPreflightGate) forTarget(r RoomPreflightReport, t DesignTarget) 
 }
 
 func (g *designGoal) deliveryNotes() string {
+	joint := jointRoomReviews(g.Items)
 	var notes []string
 	for _, t := range g.Items {
 		if t.Question != "" {
 			notes = append(notes, t.Label+" "+t.Question)
+		}
+		if status := joint[t.roomID()]; t.ViewIndex <= 1 && status.blocked() && t.ArtifactID != "" {
+			notes = append(notes, t.baseLabel()+" 联合待核。"+status.Notes[0])
 		}
 		if t.ViewIndex == 1 {
 			complete, checked := 0, 0
@@ -233,7 +241,7 @@ func (g *designGoal) deliveryNotes() string {
 					}
 				}
 			}
-			notes = append(notes, fmt.Sprintf("%s 多镜头按张计价，已出图 %d/%d，结构复核通过 %d/%d。", t.baseLabel(), complete, t.ViewCount, checked, t.ViewCount))
+			notes = append(notes, fmt.Sprintf("%s 多镜头按张计价，已出图 %d/%d，单镜复核通过 %d/%d。", t.baseLabel(), complete, t.ViewCount, checked, t.ViewCount))
 		}
 	}
 	if len(notes) == 0 {

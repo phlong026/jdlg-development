@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"slices"
 
@@ -31,6 +32,9 @@ func NewRoomPreflightGate(ctx context.Context, userID, conversationID, designVer
 	}
 	reports, err := CheckRoomPreflight(ctx, payload)
 	if err != nil {
+		return nil, err
+	}
+	if err := bindRoomVisualInputs(reports, payload); err != nil {
 		return nil, err
 	}
 	gate := &RoomPreflightGate{payload: slices.Clone(payload), userID: userID, conversationID: conversationID, designVersion: designVersion,
@@ -119,4 +123,48 @@ func (x *runProcessorExecution) roomWritingGuide(s *model.AgentTaskState, title 
 		}
 	}
 	return g.roomWritingGuide(s, title)
+}
+
+// Only the delivery gate attaches review inputs. Geometry-only replays and
+// existing unbound receipts keep their original wire format. A chain belongs
+// to a page, not to the particular room carrying the two readings.
+func bindRoomVisualInputs(reports []RoomPreflightReport, payload []byte) error {
+	var rooms []preflightRoom
+	if json.Unmarshal(payload, &rooms) != nil || len(rooms) != len(reports) {
+		return ErrToolResultInvalid
+	}
+	measured := map[string]bool{}
+	for _, r := range rooms {
+		if r.Plan.Chain != nil && r.Shot.Chain != nil {
+			measured[r.PlanID] = true
+		}
+	}
+	for i, r := range rooms {
+		report := reports[i]
+		if r.ID != report.ID {
+			return ErrToolResultInvalid
+		}
+		if report.Control == nil {
+			continue
+		}
+		status := "unverified"
+		if measured[r.PlanID] {
+			status = "checked"
+		}
+		for _, issue := range report.Issues {
+			if oneOf(issue.Code, "dimension_disagreement", "dimension_sum") {
+				status = "conflict"
+			}
+		}
+		for j := range report.Control.Views {
+			v := &report.Control.Views[j]
+			v.DimensionStatus = status
+			v.Inventory = trackedRoomInventory(r.Plan.Anchors, v.Camera.Targets)
+			v.Origins = append(slices.Clone(r.Camera.Origins), report.Control.Extra...)
+			v.Polygon = report.Control.Polygon
+			v.Shared = r.Shared
+			v.MustShow = r.MustShow
+		}
+	}
+	return nil
 }

@@ -1,4 +1,14 @@
 <block wx:if="{{__profileAccessMounted}}">
+<template name="room-visual">
+  <view class="room-check">
+    <text class="room-check-label">{{visual.grade}}</text>
+    <text class="room-check-notes">{{visual.metrics}}</text>
+  </view>
+  <view class="room-check">
+    <text class="room-check-notes">{{visual.camera}}</text>
+    <text class="room-check-notes">{{visual.checks}}</text>
+  </view>
+</template>
 <template name="meeting-rows">
   <rich-text wx:if="{{meeting.before}}" nodes="{{meeting.before}}" selectable="{{true}}" />
   <view class="meeting-rows">
@@ -208,6 +218,13 @@
                 </view>
                 <text wx:elif="{{designView.feature.room}}" class="muted">同层平面暂不可用</text>
               </view>
+              <block wx:if="{{designView.feature.visual}}">
+                <view class="room-check room-check--{{designView.feature.roomCheck}}">
+                  <text class="room-check-label">{{designView.feature.roomCheckText}}</text>
+                  <text wx:if="{{designView.feature.roomNotesText}}" class="room-check-notes">{{designView.feature.roomNotesText}}</text>
+                </view>
+                <template is="room-visual" data="{{visual:designView.feature.visual}}" />
+              </block>
             </block>
             <view wx:if="{{designView.unknown && canContinue}}" class="batch-warning">{{designView.unknown}} 张结果待核实，请先查看原任务，避免重复扣费。</view>
             <navigator wx:if="{{designView.canReviewPlan && designView.completed < designView.total && !pendingSubmission && !pendingBlocked}}" class="review-link" url="./plan-review?task={{taskNo}}">{{designView.samplePending ? '确认样图与风格' : (designView.planConfirmed ? '已核对 · 查看清单与风格' : '核对图纸、房间与风格')}} ›</navigator>
@@ -509,6 +526,7 @@
                 <text class="room-check-label">{{item.roomCheckText}}</text>
                 <text wx:if="{{item.roomNotesText}}" class="room-check-notes">{{item.roomNotesText}}</text>
               </view>
+              <template wx:if="{{item.visual}}" is="room-visual" data="{{visual:item.visual}}" />
             </view>
           </button>
         </scroll-view>

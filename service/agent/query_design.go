@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"slices"
 	"strings"
 
 	"service/model"
@@ -34,6 +35,7 @@ type QueryDesignProgress struct {
 }
 
 type QueryDesignItem struct {
+	RoomVisual              *QueryRoomVisual   `json:"room_visual,omitempty"`
 	RequiresStructureReview bool               `json:"requires_structure_review,omitempty"`
 	ViewIndex               int                `json:"view_index,omitempty"`
 	ViewCount               int                `json:"view_count,omitempty"`
@@ -104,6 +106,7 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 		seen[t.ID], used[t.ArtifactID] = true, true
 		p.Items[i] = item
 	}
+	p.attachRoomVisuals(g.Items)
 	if run.IsCurrent && !run.CancelRequested && !model.AgentRunTerminal(run.Status) {
 		p.FullBatchActive = g.validFullBatch(run.ID)
 	}
@@ -195,4 +198,34 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 	p.SpatialReview = s.spatialView(ctx, record, &g, p)
 	p.Plans = s.planPreviewURLs(ctx, record, &g, p)
 	return p
+}
+
+// A projection does not expose individual internal anchor masks or source
+// coordinates. Keep the per-frame grade separate from the group verdict.
+type QueryRoomVisual struct {
+	Grade      string   `json:"grade"`
+	Score      int      `json:"score"`
+	Coverage   int      `json:"coverage"`
+	Facing     string   `json:"facing"`
+	Framing    string   `json:"framing"`
+	Dimensions string   `json:"dimensions"`
+	Joint      string   `json:"joint,omitempty"`
+	Notes      []string `json:"notes,omitempty"`
+}
+
+func (p *QueryDesignProgress) attachRoomVisuals(items []DesignTarget) {
+	joint := jointRoomReviews(items)
+	for i, t := range items {
+		r := t.currentInspection()
+		if r == nil || r.Visual == nil {
+			continue
+		}
+		a := r.Visual
+		row := &p.Items[i]
+		result := joint[t.roomID()]
+		row.RoomVisual = &QueryRoomVisual{Grade: a.Grade, Score: a.Score, Coverage: a.Coverage, Facing: a.Facing, Framing: a.Framing, Dimensions: a.Dimensions, Joint: result.Status, Notes: append(slices.Clone(result.Notes), a.Notes...)}
+		if row.RoomCheck == SpatialPass && (result.blocked() || !strongSpatialPass(r, t.ID, t.ArtifactID)) {
+			row.RoomCheck = SpatialReviewNeeded
+		}
+	}
 }

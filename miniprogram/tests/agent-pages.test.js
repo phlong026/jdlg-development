@@ -1283,6 +1283,11 @@ for (const extension of ['ts', 'js']) {
 }
 
 const wcc = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+const visualCheck = () => ({
+  grade: 'A', score: 94, coverage: 83, facing: 'b', framing: 'different', dimensions: 'unverified', joint: 'review',
+  notes: ['入口被右侧立柱遮挡'],
+});
+
 test('compiled assistant keeps content behind the profile gate and switches from live design to everyday replies', { skip: !fs.existsSync(wcc) }, async () => {
   const file = './pages/agentdetail/agentdetail.wxml';
   const context = vm.createContext({ window: {}, console });
@@ -1303,6 +1308,12 @@ test('compiled assistant keeps content behind the profile gate and switches from
   assert.match(screen(), /出图清单/);
   assert.match(screen(), /空间待核实/);
   assert.match(screen(), /尺寸链未标清 · 入口未入镜/);
+  checkedDesign.design_progress.items[4].room_visual = visualCheck();
+  h.deliver(checkedDesign);
+  for (const label of ['A · 视觉通过', '一致性 94 分', '证据覆盖 83%', '面向图右', '镜头与规划不同', '原图尺寸链未核实', '联合待核', '入口被右侧立柱遮挡']) {
+    assert.ok(screen().includes(label), label);
+  }
+  assert.doesNotMatch(screen(), /空间已核对/);
   h.page.startRun(run(9));
   h.deliver(snapshot(9, { user_message: { content_text: '周六的活动改成三点' }, attachments: [], artifacts: [],
     intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer') }));
@@ -1471,6 +1482,64 @@ for (const extension of ['ts', 'js']) {
     room.room_notes = [];
     h.deliver(design);
     assert.equal(h.page.data.designRows[4].roomCheckText, '空间已核对');
+  });
+
+  test(`${extension}: visual evidence remains separate from delivery, framing and joint consistency`, async () => {
+    const h = harness('agentdetail', extension), design = wholeDesign();
+    const room = design.design_progress.items[4];
+    Object.assign(room, { room_check: 'review', room_visual: visualCheck() });
+    await ready(h, design);
+    const row = () => h.page.data.designRows[4];
+    assert.equal(row().state, '已出图');
+    assert.equal(row().roomCheck, 'review');
+    assert.equal(row().visual.grade, 'A · 视觉通过');
+    assert.equal(row().visual.metrics, '一致性 94 分 · 证据覆盖 83%');
+    assert.equal(row().visual.camera, '面向图右 · 镜头与规划不同');
+    assert.equal(row().visual.checks, '原图尺寸链未核实 · 联合待核');
+    assert.equal(row().roomNotesText, '入口被右侧立柱遮挡');
+    assert.equal(h.page.data.designView.feature.visual.metrics, row().visual.metrics);
+    room.room_check = 'pass';
+    Object.assign(room.room_visual, { framing: 'match', dimensions: 'checked', joint: 'pass', notes: [] });
+    h.deliver(design);
+    assert.equal(row().roomCheck, 'pass');
+    assert.equal(row().visual.checks, '原图尺寸链已核对 · 联合通过');
+    room.room_visual.joint = 'conflict';
+    h.deliver(design);
+    assert.equal(row().roomCheck, 'review');
+    assert.ok(row().visual.checks.includes('联合冲突'));
+    for (const [grade, label] of [['B', '基本符合，需复核'], ['C', '视觉待核'], ['D', '结构冲突']]) {
+      room.room_visual = { ...visualCheck(), grade, score: 0, coverage: 0, facing: 'unknown', framing: 'uncertain', dimensions: 'conflict', joint: undefined };
+      h.deliver(design);
+      assert.equal(row().roomCheck, 'review');
+      assert.equal(row().visual.grade, grade + ' · ' + label);
+      assert.equal(row().visual.metrics, '一致性 0 分 · 证据覆盖 0%');
+      assert.equal(row().visual.camera, '朝向待核 · 镜头待核');
+      assert.equal(row().visual.checks, '原图尺寸链冲突');
+    }
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(`${extension}: malformed or stale visual ratings cannot promote a row or leak untrusted labels`, async () => {
+    const h = harness('agentdetail', extension), design = wholeDesign();
+    const [floor, , , , room, next] = design.design_progress.items;
+    for (const item of [floor, room, next]) Object.assign(item, { room_check: 'pass', room_visual: { ...visualCheck(), notes: ['PRIVATE_MARK'] } });
+    room.room_visual.grade = 'constructor';
+    await ready(h, design);
+    for (const bad of [{ score: -1 }, { grade: 'constructor' }, { facing: ['a'] }, { coverage: 101 }, { framing: 'internal' }, { joint: 'other' }, { dimensions: false }, { score: 1.1 }]) {
+      room.room_visual = { ...visualCheck(), ...bad, notes: ['PRIVATE_MARK'] };
+      h.deliver(design);
+      for (const i of [0, 4, 5]) assert.ok(!h.page.data.designRows[i].visual);
+      assert.notEqual(h.page.data.designRows[4].roomCheck, 'pass');
+      assert.ok(!JSON.stringify(h.page.data.designRows).includes('PRIVATE_MARK'));
+    }
+    room.room_visual = { ...visualCheck(), notes: ['说明', 9, 'x'.repeat(100), '说明'] };
+    room.room_notes = ['说明', '缺镜头'];
+    h.deliver(design);
+    assert.equal(h.page.data.designRows[4].roomNotesText, '说明 · 缺镜头');
+    delete room.room_visual;
+    h.deliver(design);
+    assert.ok(!h.page.data.designView.feature.visual);
+    assert.equal(h.page.data.designRows[4].roomCheck, 'pass');
   });
 
   test(`${extension}: old, unfinished and malformed room checks keep the legacy row`, async () => {
