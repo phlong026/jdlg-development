@@ -16,6 +16,7 @@ import (
 // The box identifies a room on a page. Never infer a wall, a dimension or
 // a connection from it. Only a quarter-turn is supported, not perspective.
 type preflightRoom struct {
+	Structure    *structureInput  `json:"structure,omitempty"`
 	Replan       *roomReplanInput `json:"replan,omitempty"`
 	resolved     resolvedLayout
 	Camera       *roomCamera     `json:"camera,omitempty"`
@@ -55,8 +56,9 @@ type pageDimensionChain struct {
 }
 
 type RoomPreflightReport struct {
-	Replan       *roomReplanReport `json:"replan,omitempty"`
-	Camera       *roomCameraResult `json:"camera,omitempty"`
+	Control      *roomStructureControl `json:"control,omitempty"`
+	Replan       *roomReplanReport     `json:"replan,omitempty"`
+	Camera       *roomCameraResult     `json:"camera,omitempty"`
 	orders       []roomWallOrder
 	facing       string
 	plan         roomLayout
@@ -199,21 +201,48 @@ func CheckRoomPreflight(ctx context.Context, payload []byte) ([]RoomPreflightRep
 		return nil, ErrToolResultInvalid
 	}
 	reports, err := evaluateRooms(ctx, rooms)
-	if err != nil || !slices.ContainsFunc(rooms, func(r preflightRoom) bool { return r.Replan != nil }) {
-		return reports, err
+	if err != nil {
+		return nil, err
 	}
-	return replanRooms(ctx, rooms, reports)
+	if slices.ContainsFunc(rooms, func(r preflightRoom) bool { return r.Replan != nil }) {
+		reports, err = replanRooms(ctx, rooms, reports)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if rooms[0].Structure != nil {
+		for i, r := range rooms {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := reports[i].withStructure(ctx, r); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return reports, nil
 }
 
 func evaluateRooms(ctx context.Context, rooms []preflightRoom) ([]RoomPreflightReport, error) {
 	byID := map[string]preflightRoom{}
 	pages := map[string]string{}
+	sizes := map[string][2]int{}
 	measurements := map[string]preflightRoom{}
 	for i, r := range rooms {
 		_, duplicate := byID[r.ID]
 		sha := pages[r.PlanID]
 		if duplicate || r.PlanRevision != rooms[0].PlanRevision || !r.valid() || (sha != "" && sha != r.PageSHA256) {
 			return nil, fmt.Errorf("%w: preflight room %d", ErrToolResultInvalid, i+1)
+		}
+		if (r.Structure == nil) != (rooms[0].Structure == nil) {
+			return nil, ErrToolResultInvalid
+		}
+		if s := r.Structure; s != nil {
+			size := [2]int{s.Width, s.Height}
+			if old, ok := sizes[r.PlanID]; !s.valid(r) || ok && size != old {
+				return nil, ErrToolResultInvalid
+			}
+			sizes[r.PlanID] = size
 		}
 		pages[r.PlanID] = r.PageSHA256
 		byID[r.ID] = r

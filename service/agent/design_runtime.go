@@ -625,6 +625,10 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 				bound.Box = *t.RoomBox
 				bound.previewPage = g.needsPlanPreview(*t)
 			}
+			x.p.RoomPreflight.bindStructure(&bound)
+			if !own && required && bound.roomGuidance == "" {
+				return errRoomPlanUnclear
+			}
 			result = &bound
 			if own {
 				return nil

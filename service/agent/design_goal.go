@@ -15,6 +15,7 @@ import (
 // DesignTarget identifies one deliverable independently of model call IDs and
 // the display name. The quoted page and room geometry stay fixed across turns.
 type DesignTarget struct {
+	planControl          *model.AgentPlanControl
 	roomGuidance         string
 	roomGuidanceRequired bool
 	Inspection           *SpatialReview            `json:"inspection,omitempty"`
