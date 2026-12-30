@@ -195,7 +195,7 @@ func ReviewRoomWhiteboxes(ctx context.Context, input []byte, emit func(RoomWhite
 	if emit == nil {
 		return ErrToolResultInvalid
 	}
-	plans, readings, err := verifiedReadings(ctx, input, nil)
+	plans, readings, err := verifiedReadings(ctx, input, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -221,11 +221,12 @@ func ReviewRoomWhiteboxes(ctx context.Context, input []byte, emit func(RoomWhite
 	return nil
 }
 
-func verifiedReadings(ctx context.Context, input []byte, landing *[]landingReading) ([]RoomDeliveryPlan, []modelReading, error) {
+func verifiedReadings(ctx context.Context, input []byte, landing *[]landingReading, changes *[]whitebox.Change) ([]RoomDeliveryPlan, []modelReading, error) {
 	var req struct {
-		Delivery json.RawMessage  `json:"delivery"`
-		Landings []landingReading `json:"landings,omitempty"`
-		Rooms    []modelReading   `json:"rooms"`
+		Delivery json.RawMessage   `json:"delivery"`
+		Edits    []whitebox.Change `json:"changes,omitempty"`
+		Landings []landingReading  `json:"landings,omitempty"`
+		Rooms    []modelReading    `json:"rooms"`
 	}
 	if ctx == nil || len(input) > 1<<20 || !utf8.Valid(input) || !json.Valid(input) {
 		return nil, nil, ErrToolResultInvalid
@@ -262,6 +263,31 @@ func verifiedReadings(ctx context.Context, input []byte, landing *[]landingReadi
 		*landing = req.Landings
 	} else if len(req.Landings) > 0 {
 		return nil, nil, ErrToolResultInvalid
+	}
+	if len(req.Edits) > 0 {
+		if changes == nil || len(req.Edits) > 128 {
+			return nil, nil, ErrToolResultInvalid
+		}
+		for _, edit := range req.Edits {
+			found := false
+			for _, p := range plans {
+				if edit.Room != p.Room.ID || p.Room.Control == nil || len(p.Room.Control.Views) == 0 {
+					continue
+				}
+				ref := p.Room.Control.Views[0].Reference
+				for _, point := range []whitebox.Point{edit.To.A, edit.To.B} {
+					if point[0] < 0 || point[0] >= ref.Width || point[1] < 0 || point[1] >= ref.Height {
+						return nil, nil, ErrToolResultInvalid
+					}
+				}
+				found = true
+				break
+			}
+			if !found {
+				return nil, nil, ErrToolResultInvalid
+			}
+		}
+		*changes = req.Edits
 	}
 	return plans, req.Rooms, nil
 }

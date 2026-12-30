@@ -30,6 +30,7 @@ type Link struct {
 	Passage bool     `json:"passage"`
 }
 type Scene struct {
+	Retained   [][]Point   `json:"retained,omitempty"`
 	Landing    [][]Point   `json:"landing"`
 	Mesh       *Mesh       `json:"-"`
 	Rooms      []string    `json:"rooms"`
@@ -358,6 +359,10 @@ func Assemble(page string, spaces []Space) (*Scene, error) {
 	b.Owners = ZoneOwners(cells, plans)
 	p := plans[0]
 	p.Furniture = furniture
+	p.round = nil
+	for _, space := range spaces {
+		p.round = append(p.round, space.Plan.round...)
+	}
 	edges = realignOpen(edges, b.Cells, b.Owners)
 	edges, apertureNotes := reconcileApertures(edges, b.Rooms, p.Scale)
 	b.Warnings = append(b.Warnings, apertureNotes...)
@@ -385,6 +390,11 @@ func Assemble(page string, spaces []Space) (*Scene, error) {
 		b.record(Component{Part: f, Rooms: objects[f], Index: len(b.Mesh.Parts)})
 		if len(b.Mesh.Faces) > 1<<17 {
 			return nil, fmt.Errorf("%w: floor triangle limit", errInput)
+		}
+	}
+	for _, space := range spaces {
+		if err := b.interior(space.ID, space.Plan); err != nil {
+			return nil, err
 		}
 	}
 	b.checkPassages(p.Scale)

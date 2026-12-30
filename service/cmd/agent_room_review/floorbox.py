@@ -169,9 +169,10 @@ def check_export(data, floor):
             require(group and len(ids)==3 and all(1<=i<=len(verts) for i in ids),"invalid face")
             tri = [verts[i-1] for i in ids]
             found[group].append(tri)
-            if group.startswith(("floor_","landing_")):
+            if group.startswith(("floor_","landing_","retained_")):
                 require(all(q[2]==0 for q in tri),"non-level ground")
-    for g,polys in [("floor",[c["polygon"] for c in floor["cells"]]),("landing",floor["landing"] or [])]:
+    for g,polys in [("floor",[c["polygon"] for c in floor["cells"]]),("landing",floor["landing"] or []),
+                    ("retained",floor.get("retained",[]))]:
         tris = [t for k,v in found.items() for t in v if k.startswith(g+"_")]
         vertices = {(x,y) for p in polys for x,y in p}
         exported = {(round(x/s),round(y/s)) for t in tris for x,y,z in t}

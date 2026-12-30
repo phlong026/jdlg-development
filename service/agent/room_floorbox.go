@@ -17,6 +17,7 @@ type landingReading struct {
 
 type FloorWhiteModel struct {
 	*whitebox.Scene
+	Studio   *StudioReport    `json:"studio,omitempty"`
 	ID       string           `json:"id"`
 	Overview []byte           `json:"overview"`
 	OBJ      []byte           `json:"obj"`
@@ -27,11 +28,23 @@ type FloorWhiteModel struct {
 // ReviewFloorWhiteboxes reuses the bound delivery and the room measurements.
 // Each page is rendered in isolation, even when two drawings look identical.
 func ReviewFloorWhiteboxes(ctx context.Context, input []byte, emit func(FloorWhiteModel) error) error {
+	return reviewFloor(ctx, input, emit, false)
+}
+
+func ReviewRoomStudio(ctx context.Context, input []byte, emit func(FloorWhiteModel) error) error {
+	return reviewFloor(ctx, input, emit, true)
+}
+
+func reviewFloor(ctx context.Context, input []byte, emit func(FloorWhiteModel) error, studio bool) error {
 	if emit == nil {
 		return ErrToolResultInvalid
 	}
 	var landings []landingReading
-	plans, readings, err := verifiedReadings(ctx, input, &landings)
+	var edits *[]whitebox.Change
+	if studio {
+		edits = new([]whitebox.Change)
+	}
+	plans, readings, err := verifiedReadings(ctx, input, &landings, edits)
 	if err != nil {
 		return err
 	}
@@ -70,7 +83,24 @@ func ReviewFloorWhiteboxes(ctx context.Context, input []byte, emit func(FloorWhi
 			}
 			spaces = append(spaces, whitebox.Space{ID: r.ID, Plan: p})
 		}
-		scene, e := whitebox.Assemble(page, spaces)
+		var scene *whitebox.Scene
+		var e error
+		var report *StudioReport
+		if studio {
+			report = &StudioReport{Photos: map[string][]StudioView{}, Outlines: map[string][]whitebox.Point{}}
+			var changes []whitebox.Change
+			for _, c := range *edits {
+				if slices.ContainsFunc(spaces, func(sp whitebox.Space) bool { return sp.ID == c.Room }) {
+					changes = append(changes, c)
+				}
+			}
+			scene, spaces, report.Decisions, e = whitebox.Repair(ctx, page, spaces, changes)
+			for _, sp := range spaces {
+				report.Outlines[sp.ID] = sp.Plan.Outline
+			}
+		} else {
+			scene, e = whitebox.Assemble(page, spaces)
+		}
 		if e != nil {
 			return fmt.Errorf("%s: %w", page, e)
 		}
@@ -100,7 +130,7 @@ func ReviewFloorWhiteboxes(ctx context.Context, input []byte, emit func(FloorWhi
 		if e = m.OBJ(&buf); e != nil {
 			return e
 		}
-		out := FloorWhiteModel{Scene: scene, ID: page, Parts: m.Parts, Overview: overview.PNG, OBJ: buf.Bytes()}
+		out := FloorWhiteModel{Scene: scene, Studio: report, ID: page, Parts: m.Parts, Overview: overview.PNG, OBJ: buf.Bytes()}
 		for _, i := range group {
 			r := plans[i]
 			local := make([]whitebox.Part, len(m.Parts))
@@ -112,6 +142,11 @@ func ReviewFloorWhiteboxes(ctx context.Context, input []byte, emit func(FloorWhi
 			views, e := renderRoomViews(ctx, r, readings[i].Scale, m, local, RoomWhiteModel{ID: r.Room.ID, Key: r.ReviewKey})
 			if e != nil {
 				return e
+			}
+			if studio {
+				if err := report.plan(ctx, scene, readings[i].Scale, r, views); err != nil {
+					return fmt.Errorf("%s: %w", r.Room.ID, err)
+				}
 			}
 			out.Views = append(out.Views, views)
 		}

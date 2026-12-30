@@ -22,6 +22,7 @@ type Part struct {
 }
 
 type Plan struct {
+	interior, round []Part
 	Outline         []Point
 	Cuts, Furniture []Part
 	Blockers        [][2]Point

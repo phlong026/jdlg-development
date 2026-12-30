@@ -77,6 +77,30 @@ func TestRoomFloorboxUsesVerifiedDelivery(t *testing.T) {
 		t.Fatal(e)
 	}
 	first := result[0]
+	if e := ReviewRoomStudio(t.Context(), raw, emit); e != nil || len(result) != 2 {
+		t.Fatalf("studio: %v", e)
+	}
+	photos := result[1].Studio.Photos[row.Room.ID]
+	if first.Studio != nil || len(photos) != 1 || len(photos[0].PNG) == 0 || len(photos[0].Original.Targets) == 0 || !bytes.Equal(first.Views[0].Frames[0].PNG, result[1].Views[0].Frames[0].PNG) {
+		t.Fatal("missing control or planned view")
+	}
+	wrong := append([]byte(`{"changes":[{"room":"foreign","action":"internal","from":{"kind":"","a":[0,0],"b":[0,0]},"to":{"kind":"door","a":[0,0],"b":[200,0]}}],`), raw[1:]...)
+	if ReviewRoomStudio(t.Context(), wrong, emit) == nil || ReviewFloorWhiteboxes(t.Context(), wrong, emit) == nil {
+		t.Fatal("unbound edit accepted")
+	}
+	var missing map[string]any
+	if err := json.Unmarshal(raw, &missing); err != nil {
+		t.Fatal(err)
+	}
+	missing["rooms"].([]any)[0].(map[string]any)["furniture"] = []whitebox.Part{{Kind: "bed", A: whitebox.Point{10, 30}, B: whitebox.Point{65, 80}, Back: "b"}}
+	if e := ReviewRoomStudio(t.Context(), mustJSON(t, missing), emit); e != nil || len(result) != 3 {
+		t.Fatal("missing instance must not discard floor", e)
+	}
+	q := result[2].Studio.Photos[row.Room.ID][0]
+	if q.Selected.Pass || q.Tried != 0 || len(q.Selected.Reasons) != 1 || q.Selected.Reasons[0] != "unbound" {
+		t.Fatal("silently dropped subject")
+	}
+	result = result[:1]
 	if first.ID != row.Room.PlanID || len(first.Views) != 1 || len(first.Views[0].Frames) != 1 || first.Views[0].Key != row.ReviewKey || len(first.OBJ) == 0 || len(first.Components) == 0 || len(first.Cells) == 0 {
 		t.Fatal("incomplete floor")
 	}

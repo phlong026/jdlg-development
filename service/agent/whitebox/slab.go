@@ -278,6 +278,9 @@ func (m *Scene) AddLanding(spaces []Space, a, b []Point) error {
 	}
 	s := spaces[0].Plan.Scale
 	plans := []Plan{{Outline: a, Scale: s}, {Outline: b, Scale: s}}
+	for _, poly := range m.Retained {
+		plans = append(plans, Plan{Outline: poly, Scale: s})
+	}
 	for _, r := range spaces {
 		plans = append(plans, r.Plan)
 	}

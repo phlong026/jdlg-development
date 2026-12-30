@@ -52,6 +52,9 @@ def _drawing(floor, rooms):
     for poly in floor.get("landing") or []:
         pts = " ".join(f"{_number(x)},{_number(y)}" for x,y in poly)
         lines.append(f'<polygon class="zone" points="{pts}" fill="#267499" fill-opacity=".18"><title>两份读图共同确认的公共地面</title></polygon>')
+    for poly in floor.get("retained",[]):
+        pts = " ".join(f"{_number(x)},{_number(y)}" for x,y in poly)
+        lines.append(f'<polygon class="zone" points="{pts}" fill="#b41c79" fill-opacity=".24"><title>保留地面，归属与站位待核</title></polygon>')
     points = [p for rid in floor["rooms"] for p in rooms[rid]["polygon"]]
     parts = [c for c in floor["components"] if _layer(c) in _LAYERS]
     for c in parts:
@@ -129,6 +132,8 @@ def _floor(floor, rooms, n):
     landing = ""
     if floor.get("landing"):
         landing = f'<span>蓝色公共地面 <b>{_number(floor["landing_m2"]):.2f} m²</b></span>'
+    if floor.get("retained"):
+        landing += f'<span>粉色待定地面 <b>{_number(floor["retained_m2"]):.2f} m²</b></span>'
     return f"""<article id="{key}" class="floor">
 <header><span class="num">{n:02}</span><h2>{name}整层白模</h2><small>{key}</small>
 <strong>{len(floor["rooms"])} 间 · {len(floor["components"])} 个构件记录</strong></header>

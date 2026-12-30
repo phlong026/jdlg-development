@@ -109,6 +109,11 @@ func (m *Mesh) fixture(f Part, p Plan) bool {
 			block(u, .085, u+.395, .28, .49, .60, 250)
 		}
 	case "desk", "table":
+		if slices.Contains(p.round, f) {
+			oval(.5, .5, .12, .12, 0, .71, 197, false)
+			oval(.5, .5, .5, .5, .71, tableTop, 238, false)
+			break
+		}
 		legs(.71)
 		block(0, 0, 1, 1, .71, tableTop, 238)
 	case "chair", "bench", "sofa":
