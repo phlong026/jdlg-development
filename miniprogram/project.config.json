@@ -86,7 +86,7 @@
     "include": [
       {
         "type": "folder",
-        "value": "assets/team-share"
+        "value": "pages/contentreader/assets/team-share"
       },
       {
         "type": "file",

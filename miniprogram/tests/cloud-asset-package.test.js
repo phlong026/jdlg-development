@@ -32,10 +32,10 @@ test('两个工程入口保留导航图和本地分享图，并排除云图', ()
     const config = JSON.parse(fs.readFileSync(path.join(root, file)));
     const shareImages = ['pages/renovationbudget/assets/invite-chat.jpg', 'pages/renovationbudget/assets/invite-timeline.jpg'];
     assert.deepEqual(config.packOptions.include, [
-      { type: 'folder', value: 'assets/team-share' },
+      { type: 'folder', value: 'pages/contentreader/assets/team-share' },
       ...['components/content-presentation/content-presentation.wxml', ...shareImages].map(value => ({ type: 'file', value })),
     ]);
-    for (const name of ['assets/team-share/note-chat.jpg', 'assets/team-share/note-timeline.jpg']) {
+    for (const name of ['pages/contentreader/assets/team-share/note-chat.jpg', 'pages/contentreader/assets/team-share/note-timeline.jpg']) {
       assert.equal(isIgnored(config, name), false);
       assert.ok(fs.statSync(path.join(runtimeRoot, name)).size < 160 * 1024);
     }
@@ -46,6 +46,21 @@ test('两个工程入口保留导航图和本地分享图，并排除云图', ()
     for (const item of manifest.assets) {
       assert.equal(isIgnored(config, item.path), !nativeIcons.has(item.path), `${file}: ${item.path}`);
     }
+  }
+});
+
+test('团队转发的两张本地封面与 8.0.140 逐字节相同，仅由阅读分包携带', () => {
+  const app = require('../miniprogram/app.json');
+  const reader = app.subPackages.find(pkg => pkg.root === 'pages/contentreader');
+  assert.ok(reader?.pages.includes('contentreader'));
+  for (const [name, sha256] of [
+    ['note-chat.jpg', '8446dcde63cac7cd2ccb2a96d126c308637ec3368d935c1285f15ccd7ffce54f'],
+    ['note-timeline.jpg', 'b9f7d4db56dbd2a351fec50c1d34c65110b6f53f95ea9aa913ad9b06501e9e99'],
+  ]) {
+    const file = path.join('assets/team-share', name);
+    assert.equal(fs.existsSync(path.join(runtimeRoot, file)), false);
+    const bytes = fs.readFileSync(path.join(runtimeRoot, reader.root, file));
+    assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), sha256);
   }
 });
 

@@ -1122,16 +1122,18 @@ test('team reader shares the native card without publishing private media or inv
  const friend=t.page.onShareAppMessage(),timeline=t.page.onShareTimeline();
  assert.equal(friend.path,'/'+route+'?'+query);
  assert.equal(timeline.query,query);
+ assert.equal(friend.imageUrl,'/pages/contentreader/assets/team-share/note-chat.jpg');
+ assert.equal(timeline.imageUrl,'/pages/contentreader/assets/team-share/note-timeline.jpg');
  assert.doesNotMatch(JSON.stringify({friend,timeline}),/私有笔记标题|只给同事阅读|never-forward/);
  assert.equal(t.page.data.trackedFriendReady,true);
  assert.equal(t.page.data.likeCount,4);
  assert.equal(t.entries.length,0);assert.equal(t.shares.length,0);
  t.storage.token='different-account';
  assert.equal(t.page.onShareAppMessage().path,'/pages/index/index');
- assert.equal(t.page.onShareAppMessage().imageUrl,'/assets/team-share/note-chat.jpg');
+ assert.equal(t.page.onShareAppMessage().imageUrl,'/pages/contentreader/assets/team-share/note-chat.jpg');
  t.hide();
  assert.equal(t.page.onShareTimeline().query,'');
- assert.equal(t.page.onShareTimeline().imageUrl,'/assets/team-share/note-timeline.jpg');
+ assert.equal(t.page.onShareTimeline().imageUrl,'/pages/contentreader/assets/team-share/note-timeline.jpg');
 });
 
 test('an unsigned team card stays behind the private login guard', async()=>{
@@ -1140,7 +1142,7 @@ test('an unsigned team card stays behind the private login guard', async()=>{
  assert.equal(t.page.data.__profileAccessMounted,false);
  assert.equal(t.page.data.contentReady,false);
  assert.equal(t.page.onShareAppMessage().path,'/pages/index/index');
- assert.equal(t.page.onShareAppMessage().imageUrl,'/assets/team-share/note-chat.jpg');
+ assert.equal(t.page.onShareAppMessage().imageUrl,'/pages/contentreader/assets/team-share/note-chat.jpg');
  assert.equal(t.entries.length,0);
 });
 
