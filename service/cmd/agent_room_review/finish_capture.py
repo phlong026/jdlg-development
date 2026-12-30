@@ -354,3 +354,35 @@ def review_capture(plan_item, capture):
                      else "replan_supplementary_whitebox"),
         execution=dict(effect_imagegen_calls=0, original_effect_modified=False),
     )
+
+
+def load_supplemental_review(folder, plan_item, contract, batch, shot):
+    """Reload and recompute one stored supplemental capture and its review."""
+    component = plan_item["component_id"]
+    base = Path(folder)/"supplemental"/component
+    review_path = base/"capture-review.json"
+    if not review_path.is_file() or review_path.is_symlink():
+        return None
+    request_raw = read_file(base/"capture-request.json")
+    request = parse(request_raw)
+    expected_request = build_capture_request(
+        plan_item, contract, batch, request.get("report"), request.get("obj"),
+        standing_rooms=request.get("standing_rooms"), shot_id=shot)
+    require(request == expected_request,
+            "supplemental request no longer matches the frozen shot")
+    capture = parse(read_file(base/"capture.json"))
+    validate_capture(capture, plan_item, request_raw, base)
+    review = parse(read_file(review_path))
+    require(review.get("component_id") == component,
+            "supplemental review belongs to another component")
+    tool_sha = review.get("capture_tool_sha256")
+    require(isinstance(tool_sha, str) and len(tool_sha) == 64 and
+            all(ch in "0123456789abcdef" for ch in tool_sha),
+            "invalid supplemental capture tool digest")
+    expected = review_capture(plan_item, capture)
+    expected["request_sha256"] = wb.sha(request_raw)
+    expected["capture_tool_sha256"] = tool_sha
+    require(review == expected, "supplemental review no longer matches capture")
+    return review, dict(
+        directory=base, request=request, capture=capture, request_sha256=wb.sha(request_raw),
+        review_sha256=wb.sha(read_file(review_path)))

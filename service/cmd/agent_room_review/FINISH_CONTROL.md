@@ -126,3 +126,44 @@ python3 -m finish_control capture FOLDER DIGEST --shot SHOT --component COMPONEN
 - `capture-review.json`：补拍后的局部证据复核、安全区限制、原效果图状态和执行计数。
 
 复核成功只说明新白模视角已经具备足够的几何与构件边界证据。原效果图中的同一构件仍保持 `unchanged_unknown`，不会因为补充白模成功而被改写为 `confirmed`。后续若要生成或局部修正装修效果图，需要另行授权并重新执行原图复核和数量回算。
+
+## 9. 补充白模驱动的受控局部修正
+
+补充白模复核达到 `geometry_evidence_ready`、原效果图证据仍为 `unchanged_unknown`，且用户明确授权后，先为冻结范围生成独立的确认码：
+
+```sh
+python3 -m finish_control local-confirm FOLDER DIGEST \
+  --shot SHOT --component COMPONENT
+```
+
+命令只读并返回绑定镜头、构件、后续计划和局部复核摘要有独立 `confirmation_id`，不调用 ImageGen。用户明确确认后，才把该确认码与授权备注一起传入：
+
+```sh
+python3 -m finish_control local-correct FOLDER DIGEST \
+  --shot SHOT --component COMPONENT \
+  --authorization '用户授权的原文或留档说明' \
+  --confirm 'LC-返回的确认码'
+```
+
+授权备注只用于留档，单独传入不会触发或放行生成。程序只接受控制单、后续计划、局部复核和补充白模均已通过哈希核验的构件。它会把后续计划重新绑定到已冻结的 `resolved-audit`，并依据合同构件框和白模掩模重新计算，核对构件身份、区分对象、重绘区域、指令和掩模摘要，防止通过改写计划扩大修改范围。源效果图和模型输出都必须是透明通道以外的 8 位 RGB PNG，避免转换时静默丢失透明度或高位深。它把原白模、当前效果图、补充白模和补充白模的精确边界图绑定到一次独立 ImageGen 作业。补充白模只用于理解目标构造，原白模仍是唯一的相机、透视、画幅和几何基准，当前效果图是最终底图。每镜独占创建补正目录，已有输出或尝试目录时拒绝再次生成，不自动重试。
+
+模型返回值不能直接成为交付图。程序先把生成图等比缩放到原效果图尺寸，再只允许 `redraw_option.region` 内、且像素中心落在该归一化矩形内的像素进入最终 PNG。渐变只向批准区域内部收缩，不向区域外扩散；区域外像素在合成后和 PNG 编码回读后都逐像素核对，差异必须为 0。批准区域内至少有一个像素发生改变，否则拒绝交付。
+
+输出写入独立文件：
+
+- `SHOT-local-corrected.png`：最终受控合成图，不覆盖原 `SHOT-result.png`。
+- `SHOT-local-correction.json`：记录原图、合同、后续计划、补充白模、授权、模型原始输出和最终合成图的 SHA-256，以及像素区域、变更像素数、平均通道变化和区域外差异数。
+- `local-corrections/SHOT/`：保存原始 ImageGen 输出、附件、作业、事件和回执，用于追溯模型是否企图改动区域外内容。
+
+随后在原目录用独立的 `local-corrected` 标签复审，不需要移动原审计：
+
+```sh
+python3 -m finish_control audit FOLDER DIGEST --shot SHOT \
+  --projection /path/to/agent_projection_check \
+  --image FOLDER/SHOT-local-corrected.png --label local-corrected
+python3 -m finish_control resolve FOLDER DIGEST --shot SHOT \
+  --projection /path/to/agent_projection_check \
+  --crop-tool /path/to/agent_evidence_crop
+```
+
+上述步骤写入 `SHOT-local-corrected-audit.json`、`SHOT-local-corrected-resolved-audit.json` 和 `partial/SHOT-local-corrected/`，不会占用原来的 `SHOT-audit.json`、`SHOT-resolved-audit.json` 或原确认记录。局部修正图只能使用 `local-corrected` 标签审计，错误标成 `corrected` 或 `initial` 会在视觉复核前被拒绝。`resolve` 核对局部修正清单后显式选择新图审计，不假定文件名一定是原图或自动纠错图。局部修正主审只记录阶段结果，不签发最终接受回执；`resolve` 对本轮局部修正目标强制再做独立局部复核，即使主审已经写为 `matched`，也不会跳过。只有整体门禁通过、本次目标构件最终为 `visible=yes` 且 `status=matched`，并且本次局部复核回复明确为 `present=confirmed` 时，才写 `SHOT-local-corrected-resolved-accepted.json`；目标仍是 `unknown` 或 `contradicted` 时不签发接受回执。其他镜头的原图、审计和确认记录不改写。

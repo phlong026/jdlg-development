@@ -193,16 +193,68 @@ def _apply(contract, base_result, focused):
     return result
 
 
+def _local_manifest(folder, shot):
+    path = folder/(shot+"-local-correction.json")
+    if not path.exists() and not path.is_symlink():
+        return None
+    require(path.is_file() and not path.is_symlink(),
+            "local correction manifest must be a regular file")
+    manifest = parse(read_file(path))
+    require(manifest.get("version") == "local-supplemental-correction-v1" and
+            manifest.get("shot") == shot, "local correction manifest mismatch")
+    output = manifest.get("output_file")
+    require(output == shot+"-local-corrected.png",
+            "local correction output name mismatch")
+    image = folder/output
+    require(image.is_file() and not image.is_symlink(), "local corrected image missing")
+    require(wb.sha(read_file(image)) == manifest.get("output_sha256"),
+            "local corrected image changed")
+    require(isinstance(manifest.get("component_id"), str) and manifest["component_id"],
+            "local correction target missing")
+    return manifest
+
+
 def _base_audit(folder, shot):
+    local_manifest = _local_manifest(folder, shot)
+    if local_manifest:
+        name = shot+"-local-corrected-audit.json"
+        path = folder/name
+        require(path.is_file() and not path.is_symlink(),
+                "local correction audit for the corrected image is required")
+        audit = parse(read_file(path))
+        require(audit.get("version") == "finish-audit-v1" and
+                audit.get("shot") == shot and audit.get("label") == "local-corrected",
+                "local correction audit identity mismatch")
+        require(audit.get("image") == local_manifest["output_file"] and
+                audit.get("image_sha256") == local_manifest["output_sha256"],
+                "local correction audit does not match manifest")
+        image = folder/local_manifest["output_file"]
+        require(wb.sha(read_file(image)) == audit["image_sha256"],
+                "base audit image changed")
+        return audit, image, name, "local-corrected"
     corrected = folder/(shot+"-corrected-audit.json")
-    if corrected.exists():
+    if corrected.exists() or corrected.is_symlink():
+        require(corrected.is_file() and not corrected.is_symlink(),
+                "corrected audit must be a regular file")
         audit = parse(read_file(corrected))
-        image = folder/(shot+"-corrected.png")
+        base_name = corrected.name
+        expected_label = "corrected"
     else:
-        audit = parse(read_file(folder/(shot+"-audit.json")))
-        image = folder/(shot+"-result.png")
+        base = folder/(shot+"-audit.json")
+        audit = parse(read_file(base))
+        base_name = base.name
+        expected_label = "initial"
+    require(audit.get("version") == "finish-audit-v1" and audit.get("shot") == shot and
+            audit.get("label") == expected_label, "base audit identity mismatch")
+    image_name = audit.get("image")
+    require(isinstance(image_name, str) and Path(image_name).name == image_name
+            and image_name.endswith(".png") and
+            not image_name.casefold().endswith("-local-corrected.png"),
+            "base audit has invalid image")
+    image = folder/image_name
+    require(image.is_file() and not image.is_symlink(), "base audit image missing")
     require(image.is_file() and wb.sha(read_file(image)) == audit["image_sha256"], "base audit image changed")
-    return audit, image, corrected.name if corrected.exists() else shot+"-audit.json"
+    return audit, image, base_name, "standard"
 
 
 def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="codex"):
@@ -211,17 +263,36 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
     row, _ = frozen[0]
     contract = parse(read_file(folder/"contracts"/(shot+".json")))
     require(wb.sha(read_file(folder/"contracts"/(shot+".json"))) == row["contract_sha256"], "contract changed")
-    base, image, base_name = _base_audit(folder, shot)
-    resolved_path = folder/(shot+"-resolved-audit.json")
-    accepted_path = folder/(shot+"-resolved-accepted.json")
+    base, image, base_name, review_scope = _base_audit(folder, shot)
+    prefix = shot+("-local-corrected" if review_scope == "local-corrected" else "")
+    resolved_path = folder/(prefix+"-resolved-audit.json")
+    accepted_path = folder/(prefix+"-resolved-accepted.json")
     require(not resolved_path.exists() and not accepted_path.exists(), "resolved audit already exists")
     partial_root = folder/"partial"
     require(not partial_root.is_symlink(), "linked partial evidence")
     partial_root.mkdir(mode=0o700, exist_ok=True)
-    out = partial_root/shot
+    out = partial_root/(shot+("-local-corrected" if review_scope == "local-corrected" else ""))
     require(not out.exists() and not out.is_symlink(), "focused evidence directory already exists")
     out.mkdir(mode=0o700)
     targets = _targets(contract, base["result"])
+    local_manifest = _local_manifest(folder, shot) if review_scope == "local-corrected" else None
+    if local_manifest:
+        require(local_manifest.get("contract_sha256") == row["contract_sha256"] and
+                local_manifest.get("source_whitebox_sha256") == row["whitebox_sha256"],
+                "local correction manifest does not match frozen shot")
+        component = next((row for row in contract["components"]
+                          if row["id"] == local_manifest["component_id"]), None)
+        box = (component or {}).get("box")
+        require(component is not None and isinstance(box, list) and len(box) == 4 and
+                box[2] > box[0] and box[3] > box[1],
+                "local correction target lacks a projected review region")
+        target = dict(
+            id=component["id"], kind=component["kind"], box=box,
+            fraction=component.get("fraction", 0.0),
+            occluded_fraction=component.get("occluded_fraction", 0.0),
+            partial=bool(component.get("partial") or component.get("touches_frame")),
+            reasons=["local_correction_target_verification"])
+        targets = [target] + [row for row in targets if row["id"] != target["id"]]
     if targets:
         require(crop_tool is not None and Path(crop_tool).resolve().is_file(), "crop tool required")
     by_id = {x["id"]: x for x in contract["components"]}
@@ -259,6 +330,7 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
     result = _apply(contract, base["result"], focused)
     decision, violations, gate = fa._blocking(contract, result, base["projection"])
     resolution = dict(version="partial-evidence-v1", shot=shot, label="resolved",
+                      review_scope=review_scope,
                       contract_sha256=row["contract_sha256"], whitebox_sha256=row["whitebox_sha256"],
                       image=image.name, image_sha256=base["image_sha256"], base_audit=base_name,
                       base_audit_sha256=wb.sha(read_file(folder/base_name)),
@@ -269,8 +341,18 @@ def resolve(folder, digest, shot, projection_tool, crop_tool=None, codex_bin="co
     followup = ff.build_plan(row, contract, resolution, masks=mask_files, mask_hashes=mask_hashes,
                              resolved_audit_sha256=wb.sha(read_file(resolved_path)))
     write(out/"followup-plan.json", followup)
-    write(folder/(shot+"-followup-plan.json"), followup)
-    if decision == "pass":
+    write(folder/(prefix+"-followup-plan.json"), followup)
+    accepted = decision == "pass"
+    if accepted and review_scope == "local-corrected":
+        target_id = local_manifest["component_id"]
+        target = next((item for item in result["components"]
+                       if item["component_id"] == target_id), None)
+        focused_reply = next((row.get("reply") for row in target_rows
+                              if row["component_id"] == target_id), None)
+        accepted = (target is not None and target["visible"] == "yes" and
+                    target["status"] == "matched" and focused_reply is not None and
+                    focused_reply.get("present") == "confirmed")
+    if accepted:
         write(accepted_path, dict(id=shot, file=image.name, sha256=base["image_sha256"],
                                   audit_sha256=wb.sha(read_file(resolved_path))))
     return resolution

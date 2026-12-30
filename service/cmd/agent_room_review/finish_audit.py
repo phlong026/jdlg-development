@@ -266,8 +266,9 @@ def _blocking(contract, result, projection):
                                       projection_ok=not aspect_bad)
 
 
-def _accepted(folder, row, file_name, audit_name):
-    write(folder/(row["id"]+"-accepted.json"), dict(id=row["id"], file=file_name,
+def _accepted(folder, row, file_name, audit_name, accepted_name=None):
+    accepted_name = accepted_name or (row["id"]+"-accepted.json")
+    write(folder/accepted_name, dict(id=row["id"], file=file_name,
           sha256=wb.sha(read_file(folder/file_name)), audit_sha256=wb.sha(read_file(folder/audit_name))))
 
 
@@ -284,6 +285,26 @@ def audit_shot(folder, digest, shot, projection_tool, image=None, label="initial
         image = Path(image)
     require(image.is_file() and not image.is_symlink() and image.parent == folder, "image outside batch")
     image_sha = wb.sha(read_file(image))
+    local_manifest_path = folder/(shot+"-local-correction.json")
+    local_manifest = None
+    if local_manifest_path.exists() or local_manifest_path.is_symlink():
+        require(local_manifest_path.is_file() and not local_manifest_path.is_symlink(),
+                "local correction manifest must be a regular file")
+        local_manifest = parse(read_file(local_manifest_path))
+        require(local_manifest.get("version") == "local-supplemental-correction-v1" and
+                local_manifest.get("shot") == shot, "local correction manifest mismatch")
+        require(local_manifest.get("output_file") == shot+"-local-corrected.png",
+                "local correction manifest output mismatch")
+    if label != "local-corrected":
+        require(not image.name.casefold().endswith("-local-corrected.png") and
+                not (local_manifest is not None and
+                     image.name == local_manifest.get("output_file")),
+                "local corrected image requires local-corrected label")
+    if label == "local-corrected":
+        require(local_manifest is not None, "local correction manifest required")
+        require(image.name == local_manifest["output_file"] and
+                image_sha == local_manifest.get("output_sha256"),
+                "local-corrected audit must inspect the images bound by its manifest")
     white = folder/(shot+".png")
     result = _vision(folder, white, image, contract, codex_bin)
     metrics = projection_check(projection_tool, white, image)
@@ -293,7 +314,7 @@ def audit_shot(folder, digest, shot, projection_tool, image=None, label="initial
                  projection=metrics, result=result, violations=violations, gate=gate, decision=decision)
     name = shot+("-audit.json" if label == "initial" else "-"+label+"-audit.json")
     write(folder/name, audit)
-    if decision == "pass":
+    if decision == "pass" and label != "local-corrected":
         _accepted(folder, row, image.name, name)
     return audit
 
@@ -373,6 +394,14 @@ def status(folder, digest):
             if (folder/(key+"-resolved-accepted.json")).is_file() else None
         followup = parse(read_file(folder/(key+"-followup-plan.json"))) \
             if (folder/(key+"-followup-plan.json")).is_file() else None
+        local_manifest = parse(read_file(folder/(key+"-local-correction.json"))) \
+            if (folder/(key+"-local-correction.json")).is_file() else None
+        local_audit = parse(read_file(folder/(key+"-local-corrected-audit.json"))) \
+            if (folder/(key+"-local-corrected-audit.json")).is_file() else None
+        local_resolved = parse(read_file(folder/(key+"-local-corrected-resolved-audit.json"))) \
+            if (folder/(key+"-local-corrected-resolved-audit.json")).is_file() else None
+        local_accepted = parse(read_file(folder/(key+"-local-corrected-resolved-accepted.json"))) \
+            if (folder/(key+"-local-corrected-resolved-accepted.json")).is_file() else None
         supplemental = []
         for item in (followup or {}).get("items", []):
             if (item.get("capture_request") or {}).get("type") != "additional_whitebox_shot":
@@ -382,37 +411,31 @@ def status(folder, digest):
             review_path = base/"capture-review.json"
             if review_path.is_file() and not review_path.is_symlink():
                 import finish_capture as supplemental_evidence
-                request_raw = read_file(base/"capture-request.json")
-                request = parse(request_raw)
-                expected_request = supplemental_evidence.build_capture_request(
-                    item, parse(read_file(folder/"contracts"/(key+".json"))),
-                    parse(read_file(folder/"batch.json")), request.get("report"),
-                    request.get("obj"), standing_rooms=request.get("standing_rooms"),
-                    shot_id=key)
-                require(request == expected_request,
-                        "supplemental request no longer matches the frozen shot")
-                capture = parse(read_file(base/"capture.json"))
-                supplemental_evidence.validate_capture(capture, item, request_raw, base)
-                review = parse(read_file(review_path))
-                require(review.get("component_id") == component,
-                        "supplemental review belongs to another component")
-                tool_sha = review.get("capture_tool_sha256")
-                require(isinstance(tool_sha, str) and len(tool_sha) == 64 and
-                        all(ch in "0123456789abcdef" for ch in tool_sha),
-                        "invalid supplemental capture tool digest")
-                expected = supplemental_evidence.review_capture(item, capture)
-                expected["request_sha256"] = wb.sha(request_raw)
-                expected["capture_tool_sha256"] = tool_sha
-                require(review == expected, "supplemental review no longer matches capture")
+                review, _ = supplemental_evidence.load_supplemental_review(
+                    folder, item, parse(read_file(folder/"contracts"/(key+".json"))),
+                    parse(read_file(folder/"batch.json")), key)
                 supplemental.append(dict(
                     component_id=component, status=review["status"],
                     sufficient=review["sufficient"]))
             else:
                 supplemental.append(dict(
                     component_id=component, status="not_rendered", sufficient=False))
-        rows.append(dict(id=key, initial=audit and audit["decision"], corrected=corrected and corrected["decision"],
+        row = dict(id=key, initial=audit and audit["decision"], corrected=corrected and corrected["decision"],
                          accepted=accepted and accepted["file"], resolved=resolved and resolved["decision"],
                          resolved_accepted=resolved_accepted and resolved_accepted["file"],
                          followup=followup and followup["summary"],
-                         supplemental=supplemental))
+                         supplemental=supplemental)
+        if local_manifest:
+            target_id = local_manifest.get("component_id")
+            target = next((item for item in (local_resolved or {}).get("result", {}).get(
+                "components", []) if item["component_id"] == target_id), None)
+            row["local_correction"] = dict(
+                component_id=target_id,
+                image=local_manifest.get("output_file"),
+                audit=local_audit and local_audit["decision"],
+                resolved=local_resolved and local_resolved["decision"],
+                accepted=local_accepted and local_accepted["file"],
+                target_visible=target and target["visible"],
+                target_status=target and target["status"])
+        rows.append(row)
     return rows

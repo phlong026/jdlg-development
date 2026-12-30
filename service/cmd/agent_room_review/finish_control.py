@@ -516,6 +516,18 @@ def main():
     correct.add_argument("--shot", required=True)
     correct.add_argument("--projection", type=Path, required=True)
     correct.add_argument("--codex-bin", default="codex")
+    local_correct = commands.add_parser("local-correct")
+    local_correct.add_argument("folder", type=Path)
+    local_correct.add_argument("digest")
+    local_correct.add_argument("--shot", required=True)
+    local_correct.add_argument("--component", required=True)
+    local_correct.add_argument("--authorization", required=True)
+    local_correct.add_argument("--confirm", required=True)
+    local_confirm = commands.add_parser("local-confirm")
+    local_confirm.add_argument("folder", type=Path)
+    local_confirm.add_argument("digest")
+    local_confirm.add_argument("--shot", required=True)
+    local_confirm.add_argument("--component", required=True)
     status = commands.add_parser("status")
     status.add_argument("folder", type=Path)
     status.add_argument("digest")
@@ -543,6 +555,15 @@ def main():
         elif args.cmd == "correct":
             print(wb.encode(finish_audit.correct_shot(args.folder, args.digest, args.shot, args.projection,
                                                       codex_bin=args.codex_bin)).decode())
+        elif args.cmd == "local-correct":
+            import finish_local_correct
+            print(wb.encode(finish_local_correct.correct(
+                args.folder, args.digest, args.shot, args.component,
+                args.authorization, args.confirm)).decode())
+        elif args.cmd == "local-confirm":
+            import finish_local_correct
+            print(wb.encode(finish_local_correct.confirmation(
+                args.folder, args.digest, args.shot, args.component)).decode())
         elif args.cmd == "status":
             print(json.dumps(finish_audit.status(args.folder, args.digest), ensure_ascii=False, indent=2))
 

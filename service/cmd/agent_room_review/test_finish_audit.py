@@ -1,7 +1,10 @@
 import copy
+from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from harness import digest, write
 import finish_audit as fa
 import finish_control as fc
 
@@ -150,6 +153,138 @@ class FinishAudit(unittest.TestCase):
         self.assertEqual(decision, "correct")
         self.assertTrue(any(v["code"] == "projection_drift" and v["blocking"] for v in violations))
         self.assertFalse(gate["projection_ok"])
+
+    def test_local_audit_never_issues_final_acceptance(self):
+        for matched in (False, True):
+            with self.subTest(matched=matched), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                shot = "S-V1-J1"
+                c = contract()
+                (folder/"contracts").mkdir()
+                write(folder/"contracts"/(shot+".json"), c)
+                contract_sha = digest(folder/"contracts"/(shot+".json"))
+                (folder/(shot+".png")).write_bytes(b"whitebox")
+                image_name = shot+"-local-corrected.png"
+                (folder/image_name).write_bytes(b"local image")
+                row = dict(id=shot, contract_sha256=contract_sha,
+                           whitebox_sha256=digest(folder/(shot+".png")))
+                write(folder/(shot+"-local-correction.json"), dict(
+                    version="local-supplemental-correction-v1", shot=shot,
+                    component_id="F-1", output_file=image_name,
+                    output_sha256=digest(folder/image_name)))
+                result = reply()
+                if not matched:
+                    next(row for row in result["components"]
+                         if row["component_id"] == "F-1").update(
+                             visible="unknown", status="unknown")
+                with patch.object(fa.fc, "jobs", return_value=[(row, {})]), \
+                        patch.object(fa, "_vision", return_value=result), \
+                        patch.object(fa, "projection_check", return_value=dict(
+                            samples=1, after=.9, after_lift=.6, aspect_changed=False)), \
+                        patch.object(fa, "_blocking", return_value=("pass", [], dict())):
+                    fa.audit_shot(
+                        folder, "digest", shot, "/tmp/projection",
+                        image=folder/image_name, label="local-corrected")
+                self.assertTrue((folder/(shot+"-local-corrected-audit.json")).is_file())
+                self.assertFalse((folder/(shot+"-local-corrected-resolved-accepted.json")).exists())
+
+    def test_local_corrected_image_cannot_be_relabeled_as_ordinary_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            shot = "S-V1-J1"
+            c = contract()
+            (folder/"contracts").mkdir()
+            write(folder/"contracts"/(shot+".json"), c)
+            (folder/(shot+".png")).write_bytes(b"whitebox")
+            image_name = shot+"-local-corrected.png"
+            (folder/image_name).write_bytes(b"local image")
+            row = dict(id=shot, contract_sha256=digest(folder/"contracts"/(shot+".json")),
+                       whitebox_sha256=digest(folder/(shot+".png")))
+            write(folder/(shot+"-local-correction.json"), dict(
+                version="local-supplemental-correction-v1", shot=shot,
+                component_id="F-1", output_file=image_name,
+                output_sha256=digest(folder/image_name)))
+            with patch.object(fa.fc, "jobs", return_value=[(row, {})]), \
+                    patch.object(fa, "_vision", return_value=reply()) as vision, \
+                    patch.object(fa, "projection_check", return_value=dict(
+                        samples=1, after=.9, after_lift=.6, aspect_changed=False)), \
+                    patch.object(fa, "_blocking", return_value=("pass", [], dict())):
+                with self.assertRaisesRegex(ValueError, "local corrected image requires"):
+                    fa.audit_shot(
+                        folder, "digest", shot, "/tmp/projection",
+                        image=folder/image_name, label="corrected")
+            vision.assert_not_called()
+            self.assertFalse((folder/(shot+"-accepted.json")).exists())
+
+    def test_other_shot_local_corrected_image_cannot_be_relabeled_as_ordinary_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            shot = "S-V1-J1"
+            (folder/"contracts").mkdir()
+            write(folder/"contracts"/(shot+".json"), contract())
+            (folder/(shot+".png")).write_bytes(b"whitebox")
+            foreign = "S-V2-J2-local-corrected.png"
+            (folder/foreign).write_bytes(b"another shot local image")
+            row = dict(id=shot, contract_sha256=digest(folder/"contracts"/(shot+".json")),
+                       whitebox_sha256=digest(folder/(shot+".png")))
+            with patch.object(fa.fc, "jobs", return_value=[(row, {})]), \
+                    patch.object(fa, "_vision", return_value=reply()) as vision, \
+                    patch.object(fa, "projection_check", return_value=dict(
+                        samples=1, after=.9, after_lift=.6, aspect_changed=False)), \
+                    patch.object(fa, "_blocking", return_value=("pass", [], dict())):
+                with self.assertRaisesRegex(ValueError, "local corrected image requires"):
+                    fa.audit_shot(
+                        folder, "digest", shot, "/tmp/projection",
+                        image=folder/foreign, label="corrected")
+            vision.assert_not_called()
+            self.assertFalse((folder/(shot+"-accepted.json")).exists())
+
+    def test_case_variant_local_corrected_image_cannot_be_relabeled_as_ordinary_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            shot = "S-V1-J1"
+            (folder/"contracts").mkdir()
+            write(folder/"contracts"/(shot+".json"), contract())
+            (folder/(shot+".png")).write_bytes(b"whitebox")
+            variant = shot+"-LOCAL-CORRECTED.png"
+            (folder/variant).write_bytes(b"case variant local image")
+            row = dict(id=shot, contract_sha256=digest(folder/"contracts"/(shot+".json")),
+                       whitebox_sha256=digest(folder/(shot+".png")))
+            with patch.object(fa.fc, "jobs", return_value=[(row, {})]), \
+                    patch.object(fa, "_vision", return_value=reply()) as vision, \
+                    patch.object(fa, "projection_check", return_value=dict(
+                        samples=1, after=.9, after_lift=.6, aspect_changed=False)), \
+                    patch.object(fa, "_blocking", return_value=("pass", [], dict())):
+                with self.assertRaisesRegex(ValueError, "local corrected image requires"):
+                    fa.audit_shot(
+                        folder, "digest", shot, "/tmp/projection",
+                        image=folder/variant, label="corrected")
+            vision.assert_not_called()
+            self.assertFalse((folder/(shot+"-accepted.json")).exists())
+
+    def test_local_audit_rejects_an_unbound_image_before_vision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            shot = "S-V1-J1"
+            (folder/"contracts").mkdir()
+            write(folder/"contracts"/(shot+".json"), contract())
+            (folder/(shot+".png")).write_bytes(b"whitebox")
+            (folder/(shot+"-result.png")).write_bytes(b"original")
+            local_name = shot+"-local-corrected.png"
+            (folder/local_name).write_bytes(b"local")
+            row = dict(id=shot, contract_sha256=digest(folder/"contracts"/(shot+".json")),
+                       whitebox_sha256=digest(folder/(shot+".png")))
+            write(folder/(shot+"-local-correction.json"), dict(
+                version="local-supplemental-correction-v1", shot=shot,
+                component_id="F-1", output_file=local_name,
+                output_sha256=digest(folder/local_name)))
+            with patch.object(fa.fc, "jobs", return_value=[(row, {})]), \
+                    patch.object(fa, "_vision") as vision:
+                with self.assertRaises(ValueError):
+                    fa.audit_shot(
+                        folder, "digest", shot, "/tmp/projection",
+                        image=folder/(shot+"-result.png"), label="local-corrected")
+            vision.assert_not_called()
 
 
 if __name__ == "__main__":
