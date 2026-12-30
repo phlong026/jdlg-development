@@ -592,8 +592,8 @@ const AITaskCenter: React.FC = () => {
     };
 
     const handleRetryTask = async () => {
-        if (!isCurrentTaskDetail() || selectedDetail?.type !== 'image' || selectedDetail.status !== 'failed' || detailActionInFlight.current) return;
-        if (!window.confirm(`重新执行任务 ${selectedTaskItem!.task_no}？\n\n将以当前启用配置重新入队，不重复扣费（管理员补偿动作）。`)) {
+        if (!isCurrentTaskDetail() || selectedDetail?.type !== 'image' || selectedDetail.status !== 'failed' || selectedDetail.image_retry_blocked || detailActionInFlight.current) return;
+        if (!window.confirm(`重新执行任务 ${selectedTaskItem!.task_no}？\n\n请确认原任务未被供应商扣费。补偿不扣用户灵石，供应商可能收取新的生成费用。`)) {
             return;
         }
         const context = startDetailAction();
@@ -601,7 +601,7 @@ const AITaskCenter: React.FC = () => {
         try {
             const result = await retryAITask(context.item.id);
             if (!isCurrentTaskRequest(context.requestId, context.target)) return;
-            alert(`重试任务已入队：${result.new_task_no}（不重复扣费），稍后可在队列中查看进度。`);
+            alert(`补偿任务编号为 ${result.new_task_no}（不扣用户灵石），稍后可在队列中查看进度。`);
             handleCloseDetail();
             void loadData(activeTab, queue, keyword, status, scene, 1, pageSize);
         } catch (error: any) {
@@ -898,6 +898,22 @@ const AITaskCenter: React.FC = () => {
                                             </div>
                                         </div>
 
+                                        {selectedDetail.image_attempts?.length ? (
+                                            <div className="task-detail-card full-width">
+                                                <h4>逐张生图记录</h4>
+                                                {selectedDetail.image_attempts.map(item => (
+                                                    <div className="task-detail-list" key={`${item.slot}-${item.attempt}`}>
+                                                        <div><span>第 {item.slot} 张 · 第 {item.attempt} 次</span><strong>{item.model} · {item.requested_size || item.quality}</strong></div>
+                                                        <div><span>上游响应</span><strong>{item.http_status ?? '未收到状态码'} · {({ delivered: '已保存', pending: '结果待确认', unbilled: '明确拒绝', undelivered: '未交付' })[item.state]}</strong></div>
+                                                        <div><span>请求 ID</span><strong>{item.request_id || '上游未返回'}</strong></div>
+                                                        <div><span>派发时间</span><strong>{new Date(item.dispatched_at).toLocaleString('zh-CN')}</strong></div>
+                                                        <div><span>供应商费用</span><strong>{item.actual_usd == null ? (item.state === 'unbilled' ? '预计未扣费' : `待核账 · 预估 $${item.estimated_usd.toFixed(3)}`) : `已核实 $${item.actual_usd.toFixed(6)}`}</strong></div>
+                                                    </div>
+                                                ))}
+                                                {selectedDetail.status === 'failed' && selectedDetail.image_retry_blocked ? <p>请先核对上游账单和交付记录，已停用整单重发。</p> : null}
+                                            </div>
+                                        ) : null}
+
                                         {selectedDetail.prompt ? (
                                             <div className="task-detail-card full-width">
                                                 <h4>生成要求</h4>
@@ -974,9 +990,9 @@ const AITaskCenter: React.FC = () => {
                                 )}
                             </div>
                             <div className="modal-footer">
-                                {isCurrentTaskDetail() && selectedDetail?.type === 'image' && selectedDetail.status === 'failed' ? (
+                                {isCurrentTaskDetail() && selectedDetail?.type === 'image' && selectedDetail.status === 'failed' && !selectedDetail.image_retry_blocked ? (
                                     <button className="btn-secondary" onClick={() => void handleRetryTask()} disabled={detailActionBusy}>
-                                        重新执行（不扣费）
+                                        重新执行（不扣灵石）
                                     </button>
                                 ) : null}
                                 {isCurrentTaskDetail() && selectedTaskItem && selectedDetail && (

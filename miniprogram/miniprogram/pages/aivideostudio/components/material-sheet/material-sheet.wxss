@@ -59,7 +59,7 @@
   font-size: 26rpx;
 }
 
-.sheet-action[disabled], .sheet-item[disabled], .sheet-tab[disabled] { opacity: 0.55; }
+.sheet-action.is-disabled, .sheet-item.is-disabled, .sheet-tab.is-disabled { opacity: 0.55; }
 .sheet-feedback { margin: 4rpx 0 10rpx; color: #5d4736; font-size: 25rpx; }
 
 .sheet-library {

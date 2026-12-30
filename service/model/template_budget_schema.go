@@ -1,6 +1,6 @@
 package model
 
-// InitBudgetTable builds the isolated integration test schema. The main service never calls it on startup.
+// InitBudgetTable 只建空表。草稿及发布版本都追加快照，便于咨询按当时的版本核价。
 func (m *TemplateModel) InitBudgetTable() error {
 	_, err := m.DB.Exec(`CREATE TABLE IF NOT EXISTS template_budget_revisions (
   revision BIGINT UNSIGNED NOT NULL PRIMARY KEY COMMENT '乐观锁，每次保存、发布和回退递增',

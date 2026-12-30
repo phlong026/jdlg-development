@@ -506,3 +506,18 @@ func TestAgentRunServiceDependencyFailureRaceReplayAndCancellation(t *testing.T)
 		t.Fatalf("cancel did not preserve worker disposition: %+v %v", cancelled, err)
 	}
 }
+
+// New tasks must never inherit the direct draw contract, even if a caller
+// constructed the request in Go instead of decoding an HTTP body.
+func TestAgentNewRunNeverInheritsDirectImageRelease(t *testing.T) {
+	s, repo, _, _, _ := newRunServiceFixture(t)
+	in := runServiceInputFixture()
+	in.DirectImageRelease = model.AgentDirectImageRelease125
+	receipt, err := s.Create(context.Background(), 1, in)
+	if err != nil || receipt.Reused || repo.spec.Run.TaskNo == "" {
+		t.Fatalf("create fresh request: reused=%v error=%v", receipt.Reused, err)
+	}
+	if repo.spec.Request.DirectImageRelease != "" || repo.spec.Request.DirectImageFlow() || repo.spec.Request.ImageApproval != nil {
+		t.Fatal("new request inherited a legacy paid-draw exemption")
+	}
+}

@@ -5,6 +5,8 @@ import { clearPageCache, getPageCache, prefetchImages, setPageCache } from '../.
 import { contentShareFallbackImage } from '../../utils/shareImage';
 const { hasCompleteProfile } = require('../../components/nickname-guard/profile-validation');
 
+import { budgetBadge, openTemplateReference } from '../../utils/templateBudget';
+
 export {};
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
@@ -36,6 +38,7 @@ type TemplateListItem = {
   imageHeight?: number;
   mediaHeightRpx?: number;
   displayTitle: string;
+  budget?: ReturnType<typeof budgetBadge>;
   tags: string[];
   targetType: 'template' | 'inspiration';
   localDemo?: boolean;
@@ -56,6 +59,7 @@ type SubTabItem = {
 };
 
 type TemplateApiListItem = {
+  budget_reference?: unknown;
   id?: number | string;
   name?: string;
   category?: string;
@@ -520,6 +524,7 @@ function buildTemplateCard(item: TemplateApiListItem, currentMainLabel: string, 
     id,
     image: normalizeImageUrl(String(item?.thumbnail || item?.preview_url || '')),
     displayTitle: truncate(title, 14),
+    budget: item.budget_reference ? budgetBadge(item.budget_reference) : null,
     tags: buildTags(item, currentMainLabel, currentSubLabel),
     targetType: 'template',
     cardKey: `template-${id}-${index}`,
@@ -698,11 +703,11 @@ async function requestInspirationListBySubTab(keyword: string, page: number, pag
 function splitWaterfallColumns(cards: TemplateListItem[], left: TemplateListItem[], right: TemplateListItem[]) {
   const leftColumnCards: TemplateListItem[] = [];
   const rightColumnCards: TemplateListItem[] = [];
-  let leftWeight = left.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18, 0);
-  let rightWeight = right.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18, 0);
+  let leftWeight = left.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + (item.budget ? 112 : 0) + 18, 0);
+  let rightWeight = right.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + (item.budget ? 112 : 0) + 18, 0);
 
   cards.forEach((item, index) => {
-    const weight = Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18 + item.displayTitle.length * 1.6 + item.tags.length * 4 + (index % 3) * 8;
+    const weight = Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + (item.budget ? 112 : 0) + 18 + item.displayTitle.length * 1.6 + item.tags.length * 4 + (index % 3) * 8;
     if (leftWeight <= rightWeight) {
       leftColumnCards.push(item);
       leftWeight += weight;
@@ -794,6 +799,7 @@ Page({
     searchInputValue: '',
     searchKeyword: '',
     resultSummaryText: buildSummaryText('场景', '乡墅外观', ''),
+    hasBuildingBudget: false,
     displayCards: [] as TemplateListItem[],
     leftColumnCards: [] as TemplateListItem[],
     rightColumnCards: [] as TemplateListItem[],
@@ -904,7 +910,7 @@ Page({
       currentMainTabIndex: index, subTabs, currentSubTabIndex: subIndex,
       thirdTabs, currentThirdTabIndex: thirdTabs.length ? 0 : -1,
       searchKeyword: '', searchInputValue: '', page: 1, hasMore: true, loading: false,
-      displayCards: [], leftColumnCards: [], rightColumnCards: [],
+      displayCards: [], leftColumnCards: [], rightColumnCards: [], hasBuildingBudget: false,
     });
     wx.pageScrollTo?.({ scrollTop: 0, duration: 0 });
     void this.loadTemplates(true);
@@ -1002,13 +1008,15 @@ Page({
         }
       }
     }
+    const hasBuildingBudget = displayCards.some(item => item.budget?.label === '参考价');
     if (!append) {
-      this.setData({ displayCards, ...columns });
+      this.setData({ displayCards, ...columns, hasBuildingBudget });
       this.prepareThumbnails(pending, 'mount');
       return;
     }
     // Keep every existing card in its original column, including after an image load.
-    const patch: Record<string, TemplateListItem> = {};
+    const patch: Record<string, TemplateListItem | boolean> = {};
+    if (hasBuildingBudget && !this.data.hasBuildingBudget) patch.hasBuildingBudget = true;
     const additions = { displayCards, ...columns };
     for (const field of ['displayCards', 'leftColumnCards', 'rightColumnCards'] as const) {
       const start = this.data[field].length;
@@ -1197,7 +1205,7 @@ Page({
     this.loadingTabConfig = true;
     const serial = ++this.requestSerial;
     if (this.data.listRetryMode || this.data.displayCards.length) {
-      this.setData({ loading: true, listRetryMode: '', displayCards: [], leftColumnCards: [], rightColumnCards: [] });
+      this.setData({ loading: true, listRetryMode: '', displayCards: [], leftColumnCards: [], rightColumnCards: [], hasBuildingBudget: false });
     }
     const global = getApp<any>().globalData;
     const entry = this.pendingHomeTopic || global?.homeTemplateEntry || global?.designerTemplateEntry;
@@ -1542,6 +1550,21 @@ Page({
       resultSummaryText: buildSummaryText(currentMainLabel, currentThirdLabel || currentSubLabel, keyword),
       emptyTipText: keyword ? buildSearchEmptyTip(currentMainLabel, keyword) : buildEmptyTip(currentMainLabel, currentSubLabel),
     });
+  },
+
+  showBudgetScope() {
+    wx.showModal({
+      title: '建房参考价包含哪些费用？',
+      content: '按每套方案的默认面积和工艺，估算主体、屋顶、门窗、外墙、水电及选配地下室。桩基须按图纸核算，装修和庭院另计。图册精装交付价单列。点金额可查看明细、按自家需求调整。',
+      showCancel: false, confirmText: '知道了',
+    });
+  },
+
+  onBudgetTap(e: CardTapEvent) {
+    const id = Number(e.currentTarget.dataset.id);
+    if (this.data.displayCards.some(item => item.id === id && item.targetType === 'template' && item.budget)) {
+      openTemplateReference(id);
+    }
   },
 
   onCardTap(e: CardTapEvent) {

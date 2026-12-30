@@ -13,6 +13,7 @@ func TestValidateAIRequestSourceCanvas(t *testing.T) {
 		{"missing width", "ai_draw_single", "source", "https://example.com/main.png", nil, 900.0, true},
 		{"fractional width", "ai_draw_single", "source", "https://example.com/main.png", 1200.5, 900.0, true},
 		{"size outside limit", "ai_draw_single", "source", "https://example.com/main.png", 100000.0, 100000.0, true},
+		{"large photo without common divisor", "ai_draw_single", "source", "https://example.com/main.png", 7777.0, 6008.0, false},
 		{"manual", "ai_draw_single", "4:3", "", nil, nil, false},
 		{"new minnan source", "new_minnan_tool_image_to_image", "source", "https://example.com/main.png", 1200.0, 900.0, false},
 		{"new minnan manual exact size", "new_minnan_tool_image_to_image", "manual", "https://example.com/main.png", 1200.0, 900.0, false},

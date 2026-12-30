@@ -68,7 +68,7 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
   const source = fs.readFileSync(path.join(root, 'pages/templatesquaredetails/templatesquaredetails.js'), 'utf8');
   vm.runInNewContext(source, {
     exports: {},
-    require: () => dependency,
+    require: id => id.endsWith('/templateBudget') ? require('../miniprogram/utils/templateBudget') : dependency,
     Page(value) { definition = value; },
     wx,
     console: { log() {}, warn() {}, error(...args) { errors.push(args); } },

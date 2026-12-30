@@ -376,10 +376,12 @@ async function prepareShare(page, original, channel, cacheKey, emitIntent = true
   const state=s && s.get(page);
   const accountAtStart=safely(()=>String(wx.getStorageSync('token')||''),'');
   const validityAtStart=entryInvalidation;
-  if (!enabledConsent() || !s?.diagnostics().enabled) return original;
   const sourceRoute=state ? state.route : String(page.route||'').replace(/^\//,'');
-  const target=splitPath(channel==='timeline'?'/'+sourceRoute+'?'+(original.query||''):original.path,sourceRoute);
-  if (!routes.policy(target.route).collect) return original;
+  const target=splitPath(channel==='timeline'?'/'+sourceRoute+'?'+(original?.query||''):original?.path,sourceRoute);
+  // 页面可记录访问，并不代表允许转发。按来源和目标校验，避免未授权时退回原始链接。
+  const targetPolicy=routes.policy(target.route);
+  if (routes.policy(sourceRoute).shareable===false || targetPolicy.shareable===false) return {};
+  if (!enabledConsent() || !s?.diagnostics().enabled || !targetPolicy.collect) return original;
   const content=routes.binding(target.route,target.query);
   const pageContext=state && state.context;
   const bindingAtStart=state && state.content;
@@ -605,14 +607,16 @@ function wrapPage(definition) {
   };
   const payloadFor=(page,channel)=>{
     const data=page.data||{}, policy=routes.policy(routeFor(page));
-    if (!trackedPage(page) || !page.__trackingRendered || page.__trackingManagementPreview ||
+    if (policy.shareable===false || !trackedPage(page) || !page.__trackingRendered || page.__trackingManagementPreview ||
         data.contentReady===false || data.videoSharePreparing || data.videoShareUnavailable ||
         (policy.excludeSelf&&data.isSelfHomepage)) return null;
     if (page.__trackingPlainShare && page.__trackingLegacyShareOptions!==page.__trackingOptions) return null;
     if (channel===FRIEND) {
       if (policy.kind==='collection' && !sessionToken()) return null;
       const payload=friendValue(page);
-      return typeof payload?.path==='string' && routes.policy(splitPath(payload.path,'').route).collect ? payload : null;
+      if (typeof payload?.path!=='string') return null;
+      const target=routes.policy(splitPath(payload.path,'').route);
+      return target.collect && target.shareable!==false ? payload : null;
     }
     if (!policy.collect || data.isDocument || data.timelineShareReady===false) return null;
     const payload=timelineValue(page);
@@ -660,7 +664,7 @@ function wrapPage(definition) {
     }
   };
   result.retryTrackedSharing=async function(){
-    if (!trackedPage(this)) return;
+    if (!trackedPage(this) || routes.policy(routeFor(this)).shareable===false) return;
     if(this.__trackingTeamReader){safely(()=>syncShareMenus(this));return;}
     if (!config.enabled) await refreshConfig();
     if (routes.policy(routeFor(this)).kind==='collection' && !sessionToken()) {

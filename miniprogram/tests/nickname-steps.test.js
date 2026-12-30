@@ -34,6 +34,8 @@ function loadCustomerService(extension, { token = 'tk', leadOk = true } = {}) {
     showToast() {}, navigateTo() {},
   };
   const dependencies = {
+    '../../utils/templateBudget': require('../miniprogram/utils/templateBudget'),
+    '../../utils/buildingEstimate': require('../miniprogram/utils/buildingEstimate'),
     '../../utils/asset': { resolveAssetPath: value => value },
     '../../utils/parameter': { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) },
     '../../utils/deviceFingerprint': { getCachedDeviceFingerprint: () => '' },

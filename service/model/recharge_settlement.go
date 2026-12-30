@@ -35,13 +35,8 @@ const (
 )
 
 type rechargeSettlementOrder struct {
-	UserID            int64
-	Type              string
-	OrderCategory     string
-	Amount            int64
+	rechargeMembershipOrder
 	Status            string
-	PayChannel        string
-	AmountFen         int64
 	SettlementVersion int
 }
 
@@ -65,17 +60,17 @@ func SettleRechargeOrder(db *sql.DB, input RechargeSettlementInput, now time.Tim
 
 	order := rechargeSettlementOrder{}
 	err = tx.QueryRowContext(ctx, `
-		SELECT user_id, type, order_category, amount, status,
+		SELECT id, order_no, user_id, type, order_category, amount, status,
 		       COALESCE(pay_channel, 'wechatpay'), COALESCE(amount_fen, 0),
 		       COALESCE(settlement_version, 0)
 		FROM user_orders WHERE order_no = ? FOR UPDATE`, input.OrderNo).Scan(
-		&order.UserID, &order.Type, &order.OrderCategory, &order.Amount,
+		&order.ID, &order.OrderNo, &order.UserID, &order.Type, &order.OrderCategory, &order.Amount,
 		&order.Status, &order.PayChannel, &order.AmountFen, &order.SettlementVersion,
 	)
 	if err != nil {
 		return RechargeSettlementResult{}, err
 	}
-	if order.Type != "recharge" || order.PayChannel != input.PayChannel {
+	if order.OrderNo != input.OrderNo || order.Type != "recharge" || order.PayChannel != input.PayChannel {
 		return RechargeSettlementResult{}, fmt.Errorf("recharge settlement order mismatch: type=%q channel=%q", order.Type, order.PayChannel)
 	}
 	if order.AmountFen > 0 && input.AmountFen != order.AmountFen {
@@ -162,7 +157,8 @@ func SettleRechargeOrder(db *sql.DB, input RechargeSettlementInput, now time.Tim
 		); err != nil {
 			return RechargeSettlementResult{}, err
 		}
-		if err = settleRechargeMembership(ctx, tx, order.UserID, input.OrderNo, input.AmountFen, now); err != nil {
+		order.AmountFen = input.AmountFen
+		if err = settleRechargeMembership(ctx, tx, order.rechargeMembershipOrder, now); err != nil {
 			return RechargeSettlementResult{}, err
 		}
 	}
@@ -234,35 +230,22 @@ func inspectLegacyRechargeEvidence(ctx context.Context, tx *sql.Tx, userID int64
 	return legacyRechargeEvidenceNone, nil
 }
 
-type rechargeMembershipState struct {
-	Status    string
-	PlanCode  string
-	StartedAt time.Time
-	ExpiredAt time.Time
-}
-
-func settleRechargeMembership(ctx context.Context, tx *sql.Tx, userID int64, orderNo string, amountFen int64, now time.Time) error {
-	plan, err := findRechargeMembershipPlanTx(ctx, tx, amountFen)
-	if err != nil && err != sql.ErrNoRows {
-		return fmt.Errorf("find recharge membership plan: %w", err)
+func settleRechargeMembership(ctx context.Context, tx *sql.Tx, order rechargeMembershipOrder, now time.Time) error {
+	plan, err := findRechargeMembershipPlanTx(ctx, tx, order.AmountFen)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
-
-	existing := rechargeMembershipState{}
-	existingErr := tx.QueryRowContext(ctx, `
-		SELECT status, plan_code, started_at, expired_at
-		FROM user_memberships WHERE user_id=? FOR UPDATE`, userID).Scan(
-		&existing.Status, &existing.PlanCode, &existing.StartedAt, &existing.ExpiredAt,
-	)
-	if existingErr != nil && existingErr != sql.ErrNoRows {
-		return existingErr
+	existing, err := readRechargeMembership(ctx, tx, order.UserID, true)
+	if err != nil {
+		return err
 	}
-	if existingErr == nil && existing.Status == "active" && IsLifetimeMembership(&UserMembership{PlanCode: existing.PlanCode, ExpiredAt: existing.ExpiredAt}) {
-		return nil
+	if existing != nil && existing.Status == "active" && IsLifetimeMembership(existing) {
+		return saveRechargeMembershipSnapshot(ctx, tx, order, existing, existing)
 	}
 
 	item := &UserMembership{
-		UserID:                  userID,
-		SourceOrderNo:           orderNo,
+		UserID:                  order.UserID,
+		SourceOrderNo:           order.OrderNo,
 		Status:                  "active",
 		TemplateDownloadEnabled: true,
 		StartedAt:               now,
@@ -274,7 +257,7 @@ func settleRechargeMembership(ctx context.Context, tx *sql.Tx, userID int64, ord
 		item.PlanTitle = plan.Title
 		item.TemplateDownloadEnabled = plan.TemplateDownloadEnabled
 		item.ExpiredAt = now.AddDate(0, 0, plan.DurationDays)
-		if existingErr == nil && existing.Status == "active" && existing.ExpiredAt.After(now) {
+		if existing != nil && existing.Status == "active" && existing.ExpiredAt.After(now) {
 			item.StartedAt = existing.StartedAt
 			item.ExpiredAt = existing.ExpiredAt.AddDate(0, 0, plan.DurationDays)
 			previous := existing.ExpiredAt
@@ -284,13 +267,24 @@ func settleRechargeMembership(ctx context.Context, tx *sql.Tx, userID int64, ord
 		item.PlanCode = DefaultRechargePermanentPlanCode
 		item.PlanTitle = DefaultRechargePermanentPlanTitle
 		item.ExpiredAt = LifetimeMembershipExpiredAt()
-		if existingErr == nil && existing.Status == "active" && existing.StartedAt.Before(now) {
+		if existing != nil && existing.Status == "active" && existing.StartedAt.Before(now) {
 			item.StartedAt = existing.StartedAt
 			previous := existing.ExpiredAt
 			item.PrevExpiredAt = &previous
 		}
 	}
-	return upsertRechargeMembershipTx(ctx, tx, item)
+	if existing != nil {
+		item.ID = existing.ID
+	}
+	if err = persistRechargeMembershipTx(ctx, tx, item); err != nil {
+		return err
+	}
+	// Capture the persisted precision, database id and both timestamps.
+	granted, err := readRechargeMembership(ctx, tx, order.UserID, true)
+	if err != nil {
+		return err
+	}
+	return saveRechargeMembershipSnapshot(ctx, tx, order, existing, granted)
 }
 
 func findRechargeMembershipPlanTx(ctx context.Context, tx *sql.Tx, amountFen int64) (*MembershipPlan, error) {
@@ -308,28 +302,30 @@ func findRechargeMembershipPlanTx(ctx context.Context, tx *sql.Tx, amountFen int
 	return plan, nil
 }
 
-func upsertRechargeMembershipTx(ctx context.Context, tx *sql.Tx, item *UserMembership) error {
-	var previous interface{}
-	if item.PrevExpiredAt != nil {
-		previous = *item.PrevExpiredAt
+// A missing row is not gap-locked under READ COMMITTED. An intervening
+// administrative insert must abort this settlement so it can reread and
+// snapshot that row on retry, never silently overwrite the grant.
+func persistRechargeMembershipTx(ctx context.Context, tx *sql.Tx, item *UserMembership) error {
+	if item.ID == 0 {
+		_, err := tx.ExecContext(ctx, `INSERT INTO user_memberships
+        (user_id,plan_id,plan_code,plan_title,source_order_no,status,template_download_enabled,
+         started_at,granted_at,expired_at,prev_expired_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			item.UserID, item.PlanID, item.PlanCode, item.PlanTitle, item.SourceOrderNo, item.Status,
+			item.TemplateDownloadEnabled, item.StartedAt, item.GrantedAt, item.ExpiredAt, item.PrevExpiredAt)
+		return err
 	}
-	enabled := 0
-	if item.TemplateDownloadEnabled {
-		enabled = 1
+	result, err := tx.ExecContext(ctx, `UPDATE user_memberships SET plan_id=?,plan_code=?,plan_title=?,
+     source_order_no=?,status=?,template_download_enabled=?,started_at=?,granted_at=?,expired_at=?,
+     prev_expired_at=?,updated_at=NOW() WHERE id=? AND user_id=?`,
+		item.PlanID, item.PlanCode, item.PlanTitle, item.SourceOrderNo, item.Status, item.TemplateDownloadEnabled,
+		item.StartedAt, item.GrantedAt, item.ExpiredAt, item.PrevExpiredAt, item.ID, item.UserID)
+	if err != nil {
+		return err
 	}
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO user_memberships
-			(user_id, plan_id, plan_code, plan_title, source_order_no, status,
-			 template_download_enabled, started_at, granted_at, expired_at, prev_expired_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)
-		ON DUPLICATE KEY UPDATE
-			plan_id=VALUES(plan_id), plan_code=VALUES(plan_code), plan_title=VALUES(plan_title),
-			source_order_no=VALUES(source_order_no), status=VALUES(status),
-			template_download_enabled=VALUES(template_download_enabled),
-			started_at=VALUES(started_at), granted_at=VALUES(granted_at),
-			expired_at=VALUES(expired_at), prev_expired_at=VALUES(prev_expired_at), updated_at=NOW()`,
-		item.UserID, item.PlanID, item.PlanCode, item.PlanTitle, item.SourceOrderNo,
-		item.Status, enabled, item.StartedAt, item.GrantedAt, item.ExpiredAt, previous,
-	)
-	return err
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errors.New("membership row did not change under lock")
+	}
+	return nil
 }

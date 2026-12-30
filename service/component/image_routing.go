@@ -10,11 +10,21 @@ import (
 )
 
 const (
-	agentWebImageModel = "gpt-image-2.5-web"
+	agentWebImageModel = config.LaoZhangWebImageModel
 	nanoBanana21       = "gemini-nano-banana-2.1"
 	nanoBanana3        = "gemini-nano-banana-3"
 	sunburst26         = "gpt-image-2.6-sunburst"
 )
+
+type ImageRouteInfo struct {
+	Quality        string `json:"quality"`
+	Agent          bool   `json:"agent"`
+	Primary        string `json:"primary"`
+	Secondary      string `json:"secondary"`
+	Manual         string `json:"manual"`
+	RolloutPercent int    `json:"rollout_percent"`
+	LegacyModel    string `json:"legacy_model"`
+}
 
 func imageTaskQuality(payload map[string]interface{}) string {
 	size := strings.ToUpper(GetImageSizeFromPayload(payload))
@@ -63,6 +73,19 @@ func isLaoZhangImageRoute(cfg *AIAPIConfigData) bool {
 	return false
 }
 
+func imageRouteFor(quality string, agent bool) ImageRouteInfo {
+	// 老部署的灰度比例和备用模型可能指向 VIP。两种入口只按分辨率选模。
+	route := ImageRouteInfo{Quality: "2K", Agent: agent, Primary: config.LaoZhangWebImageModel, RolloutPercent: 100}
+	if quality == "4K" {
+		route.Quality, route.Primary = "4K", nanoBanana3
+	}
+	return route
+}
+
+func ImageRoutes() []ImageRouteInfo {
+	return []ImageRouteInfo{imageRouteFor("2K", false), imageRouteFor("4K", false), imageRouteFor("2K", true), imageRouteFor("4K", true)}
+}
+
 func (p *AITaskProcessor) imageConfigFor(name string, refs bool) *AIAPIConfigData {
 	cfg := &AIAPIConfigData{TaskType: "ai_draw", ProviderName: name, ProviderCode: "laozhang", ProtocolType: "openai_image_sync", Method: "POST",
 		APIEndpoint: p.laoZhangImageGenerationEndpoint(), APIKey: p.getLaoZhangAPIKey(), APIKeyLocation: "header_bearer", APIKeyName: "Authorization", Headers: `{"Content-Type":"application/json"}`}
@@ -72,28 +95,40 @@ func (p *AITaskProcessor) imageConfigFor(name string, refs bool) *AIAPIConfigDat
 		cfg.ProtocolType = "gemini_sync"
 		cfg.APIEndpoint = p.laoZhangImageBaseURL() + "/v1beta/models/" + name + ":generateContent"
 		cfg.BodyTemplate = getGeminiDrawBodyTemplate(refs)
-	case agentWebImageModel:
+	case config.LaoZhangWebImageModel:
 		cfg.ProviderCode = "gpt-image-2-web"
-		cfg.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(name, "", refs)
+		cfg.BodyTemplate = getLaoZhangGPTImageDrawBodyTemplate(name, "", refs)
 	default:
 		return nil
 	}
 	return cfg
 }
 
-func (p *AITaskProcessor) resolveAgentImagePlan(primary *AIAPIConfigData, refs bool, payload map[string]interface{}) *AIAPIConfigData {
+func (p *AITaskProcessor) configuredImageChain() bool {
+	return p != nil && p.cfg != nil && p.cfg.AI.LaoZhangConfiguredChain
+}
+
+// Only a server-side opt-in may select the configured plan. Legacy model
+// overrides in DB records and request payloads cannot enable a paid retry.
+func (p *AITaskProcessor) resolveImagePlan(primary *AIAPIConfigData, refs, agent bool, payload map[string]interface{}) (*AIAPIConfigData, []*AIAPIConfigData) {
 	if !isLaoZhangImageRoute(primary) {
-		return primary
+		if primary != nil && !agent && p.configuredImageChain() && isToAPIsAsyncConfig(primary) {
+			return primary, p.getToAPIsFallbackAIConfigs(primary)
+		}
+		return primary, nil
 	}
-	// A stripped key alone would still leave private reference images exposed.
+	// Do not send private inputs to an untrusted destination even if the
+	// deployment key would be stripped from the request.
 	if config.LaoZhangEnvKey(p.laoZhangImageGenerationEndpoint(), "configured") == "" {
-		return nil
+		return nil, nil
 	}
-	name := agentWebImageModel
-	if imageTaskQuality(payload) == "4K" {
-		name = nanoBanana3
+	if !agent && p.configuredImageChain() {
+		return primary, p.getFallbackAIConfigs("ai_draw", refs, primary)
 	}
-	first := p.imageConfigFor(name, refs)
-	first.EnablePromptOptimization = primary.EnablePromptOptimization
-	return first
+	route := imageRouteFor(imageTaskQuality(payload), agent)
+	first := p.imageConfigFor(route.Primary, refs)
+	if first != nil {
+		first.EnablePromptOptimization = primary.EnablePromptOptimization
+	}
+	return first, nil
 }

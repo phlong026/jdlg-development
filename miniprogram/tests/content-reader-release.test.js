@@ -17,8 +17,8 @@ test('reader release carries its shared template with the page', () => {
   for (const file of ['../project.config.json', 'project.config.json']) {
     const config = JSON.parse(fs.readFileSync(path.join(root, file)));
     assert.ok(config.packOptions.include.some(rule => rule.type === 'file' && rule.value === 'components/content-presentation/content-presentation.wxml'));
-    assert.ok(config.packOptions.include.some(rule => rule.type === 'folder' && rule.value === 'assets/team-share'));
-    for (const asset of ['note-chat.jpg','note-timeline.jpg']) assert.ok(fs.existsSync(path.join(root,'assets/team-share',asset)));
+    assert.ok(config.packOptions.include.some(rule => rule.type === 'folder' && rule.value === 'pages/contentreader/assets/team-share'));
+    for (const asset of ['note-chat.jpg','note-timeline.jpg']) assert.ok(fs.existsSync(path.join(root,'pages/contentreader/assets/team-share',asset)));
   }
 });
 

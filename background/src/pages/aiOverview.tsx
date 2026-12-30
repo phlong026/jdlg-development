@@ -1,13 +1,19 @@
 import { reportPageLoadError, reportPageLoadRecovered } from '../utils/pageLoadError';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getAIOverview, type AIOverviewData, type AIOverviewScene, type AIOverviewSupplier } from '../api/aiOverview';
+import { getAIOverview, type AIImageRoute, type AIImageSpend, type AIOverviewData, type AIOverviewScene, type AIOverviewSupplier } from '../api/aiOverview';
 import './aiOverview.scss';
 import PageTitle from '../component/PageTitle';
 
 const formatPercent = (value: number, digits = 1) => `${(value * 100).toFixed(digits)}%`;
 
-const formatYuan = (value: number) => `¥${value.toFixed(1)}`;
+const formatYuan = (value: number) => `¥${value.toFixed(2)}`;
+const formatUSD = (value: number) => `$${value.toFixed(2)}`;
+
+const imageRouteTitle = (route: AIImageRoute) => {
+    if (!route.agent) return `普通生图 ${route.quality}`;
+    return route.quality === '4K' ? '智能体 4K 服务端指定' : '智能体 2K 默认';
+};
 
 const formatDelta = (today: number, yesterday: number) => {
     if (yesterday <= 0) return null;
@@ -17,10 +23,10 @@ const formatDelta = (today: number, yesterday: number) => {
 };
 
 const supplierRoleLabel: Record<string, string> = {
-    primary: '主力',
-    fallback_1: '备用 1',
-    fallback_2: '备用 2',
-    fallback_3: '备用 3',
+    primary: '主模型',
+    fallback_1: '次模型',
+    fallback_2: '手工备选',
+    fallback_3: '手工备选',
     other: '历史/其他',
 };
 
@@ -107,10 +113,10 @@ const SupplierCard: React.FC<{ supplier: AIOverviewSupplier; onManage: () => voi
             <small>{supplier.protocol_label}</small>
         </h4>
         <div className="aio-prov-stats">
-            <div><span>7日调用</span><b>{supplier.total_7d.toLocaleString()}</b></div>
+            <div><span>7日任务数</span><b>{supplier.total_7d.toLocaleString()}</b></div>
             <div><span>失败率</span><b className={failedRateTone(supplier.failed_rate_7d)}>{formatPercent(supplier.failed_rate_7d)}</b></div>
             <div><span>平均耗时</span><b>{supplier.avg_seconds_7d > 0 ? `${supplier.avg_seconds_7d.toFixed(1)}s` : '—'}</b></div>
-            <div><span>估算成本</span><b>{formatYuan(supplier.cost_yuan_per_unit)}/张</b></div>
+            <div><span>内部估算</span><b>{formatYuan(supplier.cost_yuan_per_unit)}/张</b></div>
         </div>
         <div className="aio-prov-foot">
             {supplier.note ? <span className="aio-prov-note">{supplier.note}</span> : <span />}
@@ -118,6 +124,37 @@ const SupplierCard: React.FC<{ supplier: AIOverviewSupplier; onManage: () => voi
         </div>
     </div>
 );
+
+const ImageRouteCard: React.FC<{ route: AIImageRoute }> = ({ route }) => {
+    return <div className="aio-route-card">
+        <h4>{imageRouteTitle(route)}</h4>
+        <dl>
+            <div><dt>主模型</dt><dd>{route.primary}</dd></div>
+            {route.secondary ? <div><dt>次模型</dt><dd>{route.secondary}</dd></div> : null}
+            {route.manual ? <div><dt>手工备选</dt><dd>{route.manual}</dd></div> : null}
+            {route.rollout_percent != null && route.rollout_percent < 100 && route.legacy_model ? <div><dt>灰度比例</dt><dd>{route.rollout_percent}% 新路线，{100 - route.rollout_percent}% 使用 {route.legacy_model}</dd></div> : null}
+        </dl>
+    </div>;
+};
+
+const ImageSpendSummary: React.FC<{ spend: AIImageSpend }> = ({ spend }) => {
+    const actual = spend.actual_usd;
+    const unreconciled = Math.max(0, spend.attempts - spend.reconciled);
+    const fullyReconciled = spend.attempts > 0 && spend.reconciled >= spend.attempts && actual != null;
+    const actualPerDelivered = fullyReconciled && spend.delivered > 0 ? actual! / spend.delivered : null;
+    return (
+        <div className="aio-spend-summary">
+            <div><span>上游尝试</span><b>{spend.attempts}</b></div>
+            <div><span>已交付</span><b>{spend.delivered}</b></div>
+            <div><span>待确认结果</span><b className={spend.pending > 0 ? 'bad' : ''}>{spend.pending}</b></div>
+            <div><span>未对账</span><b className={unreconciled > 0 ? 'bad' : ''}>{unreconciled}</b></div>
+            <div><span>已退灵石</span><b>{spend.refunded_stones}</b></div>
+            <div><span>{fullyReconciled ? '实扣合计' : `已核 ${spend.reconciled}/${spend.attempts} 笔`}</span><b>{actual == null ? '待对账' : formatUSD(actual)}</b></div>
+            {actualPerDelivered != null ? <div><span>实扣/交付张</span><b>{formatUSD(actualPerDelivered)}</b></div> : null}
+            <div><span>内部估算</span><b>{formatUSD(spend.estimated_usd)}</b></div>
+        </div>
+    );
+};
 
 const AIOverview: React.FC = () => {
     const navigate = useNavigate();
@@ -160,7 +197,7 @@ const AIOverview: React.FC = () => {
         lines.push(['今日调用', todayKPI?.total ?? ''].map(esc).join(','));
         lines.push(['今日成功率', todayKPI ? formatPercent(todayKPI.success_rate) : ''].map(esc).join(','));
         lines.push(['今日灵石收入', todayKPI?.stones_revenue ?? ''].map(esc).join(','));
-        lines.push(['今日服务成本估算(元)', todayKPI?.cost_yuan?.toFixed(2) ?? ''].map(esc).join(','));
+        lines.push(['今日内部成本估算(元)', todayKPI?.cost_yuan?.toFixed(2) ?? ''].map(esc).join(','));
         lines.push(['今日毛利率', todayKPI?.margin_rate != null ? formatPercent(todayKPI.margin_rate) : ''].map(esc).join(','));
         lines.push(['成本口径', data.kpi.cost_note].map(esc).join(','));
         lines.push('');
@@ -170,7 +207,7 @@ const AIOverview: React.FC = () => {
         lines.push(['场景', '调用量', '成功率', '收入灵石', '成本估算(元)', '毛利率'].map(esc).join(','));
         data.scenes.forEach((scene) => lines.push([scene.label, scene.total, formatPercent(1 - scene.failed_rate), scene.stones, scene.cost_yuan.toFixed(2), formatPercent(scene.margin_rate)].map(esc).join(',')));
         lines.push('');
-        lines.push(['供应商', '角色', '7日调用', '失败率', '平均耗时(s)', '估算成本(元/张)'].map(esc).join(','));
+        lines.push(['供应商', '角色', '7日任务数', '失败率', '平均耗时(s)', '内部估算(元/张)'].map(esc).join(','));
         data.suppliers.forEach((s) => lines.push([s.provider_name || s.model, supplierRoleLabel[s.role] || s.role, s.total_7d, formatPercent(s.failed_rate_7d), s.avg_seconds_7d.toFixed(1), s.cost_yuan_per_unit.toFixed(2)].map(esc).join(',')));
         lines.push('');
         lines.push(['失败原因', '件数'].map(esc).join(','));
@@ -233,11 +270,11 @@ const AIOverview: React.FC = () => {
                     <small>≈ {formatYuan((todayKPI?.stones_revenue ?? 0) / 10)}（10 灵石 = ¥1）</small>
                 </div>
                 <div className="aio-kpi warn">
-                    <span>今日服务成本</span>
+                    <span>今日内部成本估算</span>
                     <b>{formatYuan(todayKPI?.cost_yuan ?? 0)}</b>
                     <small>
                         {data?.kpi.cost_landed_ratio != null && data.kpi.cost_landed_ratio > 0
-                            ? `${Math.round(data.kpi.cost_landed_ratio * 100)}% 使用任务记录成本，其余按模型单价估算`
+                            ? `${Math.round(data.kpi.cost_landed_ratio * 100)}% 有任务记录，其余按模型单价估算`
                             : '按模型单价估算'}
                     </small>
                 </div>
@@ -288,8 +325,8 @@ const AIOverview: React.FC = () => {
 
             <section className="section-card aio-card">
                 <div className="aio-card-head">
-                    <h3>供应商健康度（近 7 日）</h3>
-                    <button type="button" className="aio-link-btn" onClick={() => navigate('/ai-pricing?tab=provider')}>管理供应商与备用服务</button>
+                    <h3>供应商健康度（近 7 日任务数）</h3>
+                    <button type="button" className="aio-link-btn" onClick={() => navigate('/ai-pricing?tab=provider')}>管理供应商</button>
                 </div>
                 <div className="aio-prov-grid">
                     {data?.suppliers?.length ? (
@@ -300,20 +337,15 @@ const AIOverview: React.FC = () => {
                         <div className="aio-empty">近 7 日暂无执行记录</div>
                     )}
                 </div>
-                {data?.chain?.length ? (
-                    <div className="aio-chain">
-                        <b>图片生成服务顺序</b>
-                        {data.chain.map((node, index) => (
-                            <React.Fragment key={node.model}>
-                                {index > 0 ? <span className="aio-chain-arrow">→</span> : null}
-                                <span className="aio-chain-node">
-                                    {node.provider_name}
-                                </span>
-                            </React.Fragment>
-                        ))}
-                        <span className="aio-chain-note">主力服务失败时，系统按此顺序尝试备用服务。</span>
-                    </div>
+                {data?.image_routes?.length ? (
+                    <>
+                        <div className="aio-route-grid">
+                            {data.image_routes.map((route) => <ImageRouteCard key={`${route.agent}-${route.quality}`} route={route} />)}
+                        </div>
+                        <div className="aio-foot-note">按分辨率选择生图模型。遇到超时、断开或图片未保存时，先核对账单，不自动重复提交。</div>
+                    </>
                 ) : null}
+                {data?.image_spend_7d ? <ImageSpendSummary spend={data.image_spend_7d} /> : null}
             </section>
 
             <div className="aio-grid-eq">

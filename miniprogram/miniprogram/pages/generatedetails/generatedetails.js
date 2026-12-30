@@ -14,7 +14,9 @@ function isDrawTask(data) {
 function getTaskDisplayStatus(data) {
     if (!isDrawTask(data))
         return data.status;
-    if (data.result?.settlement_status === 'uncertain')
+    // 旧任务也可能在结算后保留供应商待核标记。此时仍按原订单展示已交付图片和结算金额。
+    if (data.result?.settlement_status === 'uncertain'
+        || (data.status === 'running' && data.result?.image_review_pending === true))
         return 'uncertain';
     return data.status === 'running' ? 'processing' : data.status;
 }
@@ -972,7 +974,7 @@ Page({
     },
     buildResultSummary(data) {
         if (data.status === 'uncertain')
-            return '生成结果待核对，请稍后查看当前任务。';
+            return '生成结果待核对，请稍后刷新当前任务，请勿重复提交。';
         if (isDrawTask(data) && data.status === 'success' && !data.resultImages?.length) {
             return '效果图正在同步，可以稍后刷新查看。';
         }

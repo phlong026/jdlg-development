@@ -89,7 +89,7 @@ func resolveUserMembershipAccess(userMembershipModel *model.UserMembershipModel,
 		}
 	}
 	if userOrderModel != nil {
-		legacyRecharge, err := userOrderModel.HasSuccessfulRecharge(userID)
+		legacyRecharge, _, err := userOrderModel.LegacyDownloadEntitlement(userID)
 		if err != nil {
 			return access, err
 		}

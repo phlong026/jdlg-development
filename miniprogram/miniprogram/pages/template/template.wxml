@@ -69,7 +69,8 @@
 
     <view class="template-panel-shell">
       <view class="template-list-shell">
-        <view class="template-result-summary" wx:if="{{resultSummaryText}}">
+        <view class="budget-scope" wx:if="{{hasBuildingBudget && displayCards.length}}" bindtap="showBudgetScope" aria-role="button">参考价按主要工程试算，未含桩基、装修和庭院<text>›</text></view>
+        <view class="template-result-summary" wx:if="{{resultSummaryText && (!hasBuildingBudget || searchKeyword)}}">
           <text class="template-result-summary-text">{{resultSummaryText}}</text>
         </view>
 
@@ -91,10 +92,17 @@
                 <image wx:elif="{{!item.thumbPending}}" class="template-card-image" src="{{item.thumbPath || item.image}}" mode="aspectFit" lazy-load="{{!item.thumbEager}}" data-eager="{{item.thumbEager}}" bindload="onCardImageLoad"
                   binderror="onThumbnailError" data-local="{{item.thumbPath}}"
                   data-column="leftColumnCards" data-index="{{index}}" data-key="{{item.cardKey}}" data-src="{{item.image}}" />
+                <view class="template-card-badge" wx:if="{{item.tags.length > 0}}">{{item.tags[0]}}</view>
+                <view class="template-card-overlay">
+                  <view class="template-title-text">{{item.displayTitle}}</view>
+                </view>
               </view>
-              <view class="template-card-badge" wx:if="{{item.tags.length > 0}}">{{item.tags[0]}}</view>
-              <view class="template-card-overlay">
-                <view class="template-title-text">{{item.displayTitle}}</view>
+              <view wx:if="{{item.budget}}" class="card-budget" catchtap="onBudgetTap" data-id="{{item.id}}" aria-role="button" aria-label="查看{{item.budget.label}}{{item.budget.amount}}万明细">
+                <view class="card-budget-line">
+                  <text class="card-budget-number">{{item.budget.amount}}</text><text>万</text>
+                  <text class="card-budget-label">{{item.budget.label}}</text><text class="card-budget-arrow">›</text>
+                </view>
+                <text class="card-budget-hint">{{item.budget.hint}}</text>
               </view>
             </view>
           </view>
@@ -116,10 +124,17 @@
                 <image wx:elif="{{!item.thumbPending}}" class="template-card-image" src="{{item.thumbPath || item.image}}" mode="aspectFit" lazy-load="{{!item.thumbEager}}" data-eager="{{item.thumbEager}}" bindload="onCardImageLoad"
                   binderror="onThumbnailError" data-local="{{item.thumbPath}}"
                   data-column="rightColumnCards" data-index="{{index}}" data-key="{{item.cardKey}}" data-src="{{item.image}}" />
+                <view class="template-card-badge" wx:if="{{item.tags.length > 0}}">{{item.tags[0]}}</view>
+                <view class="template-card-overlay">
+                  <view class="template-title-text">{{item.displayTitle}}</view>
+                </view>
               </view>
-              <view class="template-card-badge" wx:if="{{item.tags.length > 0}}">{{item.tags[0]}}</view>
-              <view class="template-card-overlay">
-                <view class="template-title-text">{{item.displayTitle}}</view>
+              <view wx:if="{{item.budget}}" class="card-budget" catchtap="onBudgetTap" data-id="{{item.id}}" aria-role="button" aria-label="查看{{item.budget.label}}{{item.budget.amount}}万明细">
+                <view class="card-budget-line">
+                  <text class="card-budget-number">{{item.budget.amount}}</text><text>万</text>
+                  <text class="card-budget-label">{{item.budget.label}}</text><text class="card-budget-arrow">›</text>
+                </view>
+                <text class="card-budget-hint">{{item.budget.hint}}</text>
               </view>
             </view>
           </view>

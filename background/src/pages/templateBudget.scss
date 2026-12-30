@@ -1,0 +1,143 @@
+:where(.layout-content[data-admin-page="/templates"]) .template-budget {
+  color: var(--admin-text);
+  font-size: var(--admin-font-body);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+
+  h4, strong {
+    margin: 0;
+    font-size: var(--admin-font-section);
+  }
+
+  p {
+    color: #65584b;
+    line-height: 1.65;
+    margin: 10px 0;
+  }
+
+  [role="alert"] { color: #b42318; }
+  strong, summary { color: var(--admin-accent-hover); }
+  summary { cursor: pointer; padding: 8px 0; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--admin-accent); outline-offset: 2px; }
+
+  .budget-bar, .budget-actions, .budget-choose, .budget-nav, .budget-ids {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .budget-bar {
+    justify-content: space-between;
+    padding: 6px 0;
+  }
+
+  .budget-nav {
+    margin: 8px 0 20px;
+    border-bottom: 1px solid var(--admin-border);
+    gap: 20px;
+
+    button {
+      border: 0;
+      border-bottom: 2px solid transparent;
+      padding: 10px 2px;
+      background: none;
+      font-size: inherit;
+      font-weight: 600;
+      color: #65584b;
+      cursor: pointer;
+
+      &[aria-pressed="true"] {
+        color: var(--admin-accent-hover);
+        border-color: var(--admin-accent);
+      }
+    }
+  }
+
+  fieldset { padding: 0; border: 0; margin: 0; min-width: 0; }
+  .budget-choose {
+    padding-bottom: 16px;
+    align-items: end;
+    label { width: min(100%, 360px); }
+    span { line-height: var(--admin-control-height); }
+  }
+
+  .budget-fields, .budget-templates {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+    gap: 14px;
+    margin-bottom: 12px;
+  }
+
+  .budget-fields, .budget-choose {
+    label { display: grid; gap: 6px; min-width: 0; }
+    input, select {
+      box-sizing: border-box;
+      min-width: 0;
+      width: 100%;
+      height: var(--admin-control-height);
+      padding: 0 10px;
+      font-size: inherit;
+      color: inherit;
+      background-color: var(--admin-surface);
+      border: 1px solid #d9cfc5;
+      border-radius: var(--admin-radius-control);
+    }
+  }
+
+  .budget-rates {
+    padding: 12px 0 0;
+    border-top: 1px solid var(--admin-border);
+    b { display: block; margin-bottom: 10px; }
+  }
+
+  .budget-templates {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 272px), 1fr));
+    gap: 10px;
+    label {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      padding: 10px;
+      border: 1px solid var(--admin-border);
+      border-radius: var(--admin-radius-control);
+      cursor: pointer;
+      &:has(:checked) { border-color: var(--admin-accent); background: var(--admin-surface-muted); }
+      &:has(:disabled) { cursor: not-allowed; color: #746f68; }
+    }
+    input { flex-shrink: 0; accent-color: var(--admin-accent); }
+    img { width: 88px; height: 66px; border-radius: 6px; object-fit: cover; }
+    small { display: block; font-size: var(--admin-font-caption); color: var(--admin-accent-hover); margin-top: 4px; }
+  }
+
+  .budget-ids {
+    max-height: 240px;
+    overflow: auto;
+    button {
+      padding: 8px;
+      cursor: pointer;
+      font-size: inherit;
+      color: var(--admin-accent-hover);
+      background: var(--admin-surface-muted);
+      border: 1px solid var(--admin-border);
+      border-radius: var(--admin-radius-control);
+    }
+  }
+
+  .budget-summary {
+    margin-top: 18px;
+    padding-top: 12px;
+    border-top: 1px solid var(--admin-border);
+    details[open] { max-height: 320px; overflow: auto; }
+  }
+
+  @media (max-width: 640px) {
+    padding: 14px;
+    .budget-nav { gap: 4px; justify-content: space-between; }
+    .budget-nav button { padding-inline: 0; }
+    .budget-choose label, .budget-actions { width: 100%; }
+    .budget-actions button { flex: 1 1 auto; width: auto; padding: 10px 12px; }
+    .budget-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr)); }
+  }
+}

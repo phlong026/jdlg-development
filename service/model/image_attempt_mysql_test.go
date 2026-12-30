@@ -2,6 +2,9 @@ package model
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -155,5 +158,88 @@ func TestImageAttemptPositiveBillOverridesRejection(t *testing.T) {
 	a.Model = "gemini-nano-banana-3"
 	if err := m.ReserveImageAttempt(ctx, a); err == nil {
 		t.Fatal("a confirmed charge cannot permit another generation")
+	}
+}
+
+func TestImageCompensationAtMostOnceMySQL(t *testing.T) {
+	db := agentDrawTestDB(t, false)
+	tasks := NewAITaskModel(db)
+	failed := &AITask{TaskNo: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", UserID: 1, Scene: "ai_draw_single", Status: "failed", RequestPayload: "{}"}
+	if err := tasks.Create(failed); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	ids := make(chan int64, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			task, err := tasks.CreateImageCompensation(failed)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			ids <- task.ID
+		}()
+	}
+	wg.Wait()
+	close(ids)
+	var id int64
+	for current := range ids {
+		if current == 0 || (id != 0 && id != current) {
+			t.Fatal("multiple compensation tasks")
+		}
+		id = current
+	}
+	if id == 0 || agentDrawCount(t, db, "ai_tasks") != 2 {
+		t.Fatal("expected original plus one compensation")
+	}
+}
+
+func TestImageCompensationRechecksLatestEvidenceMySQL(t *testing.T) {
+	db := agentDrawTestDB(t, false)
+	tasks := NewAITaskModel(db)
+	for i, change := range []string{"billed", "delivered", "pending", "status", "same_user_other_payload", "verified_zero"} {
+		t.Run(change, func(t *testing.T) {
+			original := &AITask{TaskNo: fmt.Sprintf("%032x", i+8), UserID: 1, Scene: "ai_draw_single", Status: "failed", RequestPayload: "{}"}
+			if err := tasks.Create(original); err != nil {
+				t.Fatal(err)
+			}
+			reqID := "before-retry-" + change
+			if _, err := db.Exec(`INSERT INTO ai_image_attempts (task_no,slot,attempt,model,quality,agent,state,request_id,finished_at,estimated_usd) VALUES (?,1,1,'gpt-image-2.5-web','2K',0,'unbilled',?,NOW(3),0)`, original.TaskNo, reqID); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := tasks.ImageAttempts(t.Context(), original.TaskNo)
+			if err != nil || ImageRetryBlocked(rows) {
+				t.Fatalf("preflight must initially allow compensation: %v", err)
+			}
+			switch change {
+			case "billed":
+				err = tasks.ReconcileImageAttempt(t.Context(), reqID, "gpt-image-2.5-web", 30000)
+			case "delivered":
+				_, err = db.Exec("UPDATE ai_image_attempts SET state='delivered', delivered=1 WHERE request_id=?", reqID)
+			case "pending", "verified_zero":
+				_, err = db.Exec("UPDATE ai_image_attempts SET state='pending' WHERE request_id=?", reqID)
+				if err == nil && change == "verified_zero" {
+					err = tasks.ReconcileImageAttempt(t.Context(), reqID, "gpt-image-2.5-web", 0)
+				}
+			case "status":
+				_, err = db.Exec("UPDATE ai_tasks SET status='running' WHERE task_no=?", original.TaskNo)
+			case "same_user_other_payload":
+				original.RequestPayload = `{"changed":true}`
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := agentDrawCount(t, db, "ai_tasks")
+			got, err := tasks.CreateImageCompensation(original)
+			if change == "verified_zero" {
+				if err != nil || got == nil || got.ID == 0 || got.StonesUsed != 0 || agentDrawCount(t, db, "ai_tasks") != before+1 {
+					t.Fatalf("zero bill should permit one compensation: %v", err)
+				}
+			} else if !errors.Is(err, ErrAIDrawConflict) || got != nil || agentDrawCount(t, db, "ai_tasks") != before {
+				t.Fatal("stale compensation was not blocked after " + change)
+			}
+		})
 	}
 }

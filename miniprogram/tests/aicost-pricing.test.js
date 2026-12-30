@@ -7,6 +7,7 @@ const costRegions = require('../miniprogram/utils/costRegions');
 function form(overrides = {}, storageFails = false) {
   let config, saved, toast, route;
   vm.runInNewContext(source, { exports: {}, require(request) {
+    if (request === '../../utils/buildingEstimate') return require('../miniprogram/utils/buildingEstimate');
     if (request === '../../utils/costRegions') return costRegions;
     if (request === '../../utils/asset') return { resolveAssetPath: value => `https://cdn.test${value}` };
     if (request === '../../utils/cloudImage') return { prepareCloudImage: async () => '' };

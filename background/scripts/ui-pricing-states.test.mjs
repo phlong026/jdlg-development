@@ -23,6 +23,8 @@ let api = {};
 let calls = [];
 let alerts = [];
 let navigations = [];
+let search = '';
+let user = { id: 17, scope: 'platform_admin' };
 const fakeReact = {
   ...React,
   useState(initial) {
@@ -57,7 +59,8 @@ const context = vm.createContext({
   module: moduleRef, exports: moduleRef.exports,
   require(name) {
     if (name === 'react') return fakeReact;
-    if (name === 'react-router-dom') return { useNavigate: () => target => navigations.push(target), useSearchParams: () => [new URLSearchParams(), () => {}] };
+    if (name === '../component/ManagementSession') return { useManagementSession: () => ({ user, loading: false }) };
+    if (name === 'react-router-dom') return { useNavigate: () => target => navigations.push(target), useSearchParams: () => [new URLSearchParams(search), () => {}] };
     if (name.includes('useIsMobile')) return {useIsMobile:()=>false};
   if (name.endsWith('.scss')) return {};
     if (name === '../utils/pageLoadError') return { reportPageLoadError: () => {} };
@@ -65,7 +68,7 @@ const context = vm.createContext({
     if (requireDisplayUtil(name)) return requireDisplayUtil(name);
     throw new Error(`Unexpected import: ${name}`);
   },
-  console: { ...console, error() {} }, URLSearchParams,
+  console: { ...console, error() {} }, URLSearchParams, AbortController,
   alert: message => alerts.push(message), window: { confirm: () => true },
 });
 vm.runInContext(sourceJs, context, { filename: sourcePath });
@@ -77,6 +80,7 @@ function resetApi(overrides = {}) {
     getAIPricingVersions: async () => [version],
     getAIPricingOpsList: async () => [baseItem],
     getAIOverview: async () => ({ suppliers: [], chain: [] }),
+    getAgentModels: async () => [],
     ...overrides,
   };
 }
@@ -366,4 +370,92 @@ test('高级计费配置仅提交改动的原文，大整数不经过浮点转�
     assert.equal(writes.at(-1).extra_config, undefined);
     assert.equal(writes.at(-1).expected_revision, baseItem.revision);
   }
+});
+
+test('供应商管理按固定分辨率显示模型，旧配置入口不冒充 VIP 线路', async () => {
+  resetApi({
+    getAIOverview: async () => ({ suppliers: [], image_routes: [
+      { quality: '2K', primary: 'gpt-image-2.5-web', agent: false, rollout_percent: 100 },
+      { quality: '4K', primary: 'gemini-nano-banana-3', agent: true, rollout_percent: 100 },
+    ] }),
+    getAIAPIConfigList: async () => [{ id: 1, task_type: 'ai_draw', provider_code: 'gpt-image-2-vip', provider_name: 'GPT-Image-2 VIP', is_active: true }],
+    getAIOpsSettings: async () => null,
+  });
+  search = 'tab=provider';
+  try {
+    const page = mount(Pricing, {}); page.effects(); await flush(); page.render();
+    const copy = textOf(page.tree);
+    assert.match(copy, /gpt-image-2\.5-web/);
+    assert.match(copy, /gemini-nano-banana-3/);
+    assert.doesNotMatch(copy, /手工备选|灰度比例|次模型|VIP/);
+  } finally { search = ''; }
+});
+
+test('仅平台管理员在供应商页读取助手模型，目录失败时可单独重试且不影响生图路线', async () => {
+  let requests = 0, overviewReads = 0;
+  resetApi({
+    getAIOverview: async () => {
+      overviewReads++;
+      return { suppliers: [], image_routes: [{ quality: '2K', primary: 'image-primary' }] };
+    },
+    getAIAPIConfigList: async () => [],
+    getAIOpsSettings: async () => null,
+    getAgentModels: async () => { requests++; throw new Error('private failure'); },
+  });
+  const page = mount(Pricing, {});
+  const refresh = async () => { page.render(); page.effects(); await flush(); page.render(); };
+  try {
+    await refresh();
+    assert.equal(requests, 0);
+    search = 'tab=provider';
+    user.scope = 'crm_only';
+    await refresh();
+    assert.equal(requests, 0);
+    assert.doesNotMatch(textOf(page.tree), /甲第AI助手模型/);
+    user.scope = 'platform_admin';
+    await refresh();
+    assert.equal(requests, 1);
+    assert.match(textOf(page.tree), /助手模型加载失败/);
+    assert.match(textOf(page.tree), /image-primary/);
+    assert.doesNotMatch(textOf(page.tree), /private failure|暂无助手模型/);
+    const readsBeforeRetry = overviewReads;
+    api.getAgentModels = async () => [
+      { id: 1, display_name: '设计助手', model_id: 'design-v2', is_enabled: true, is_default: true, capabilities: ['text', 'image_input', 'pdf_input', 'function_call'], api_key: 'private-field' },
+      { id: 2, display_name: '旧版助手', model_id: 'legacy', is_enabled: false, is_default: false, capabilities: null },
+    ];
+    click(page, '重试'); await refresh();
+    const section = nodes(page.tree, n => n.type === 'section' && textOf(n).includes('甲第AI助手模型'))[0];
+    assert.match(textOf(section), /设计助手.*design-v2.*已启用.*默认.*文本.*图片.*PDF.*工具调用.*旧版助手.*已停用/);
+    assert.doesNotMatch(textOf(section), /private-field|加载失败/);
+    assert.equal(nodes(section, n => ['button', 'input', 'select'].includes(n.type)).length, 0);
+    assert.equal(overviewReads, readsBeforeRetry);
+    assert.deepEqual(calls, []);
+    api.getAgentModels = async () => [];
+    click(page, '刷新'); await refresh();
+    assert.match(textOf(page.tree), /暂无助手模型/);
+    assert.doesNotMatch(textOf(page.tree), /design-v2/);
+  } finally { page.unmount(); user.scope = 'platform_admin'; search = ''; }
+});
+
+test('切换管理员时中止旧目录请求，迟到结果不能替换新账号的模型', async () => {
+  let finish, oldSignal;
+  resetApi({
+    getAIAPIConfigList: async () => [],
+    getAIOpsSettings: async () => null,
+    getAgentModels: signal => new Promise(resolve => { finish = resolve; oldSignal = signal; }),
+  });
+  search = 'tab=provider';
+  const page = mount(Pricing, {});
+  try {
+    page.effects(); await flush(); page.render();
+    assert.match(textOf(page.tree), /正在加载助手模型/);
+    api.getAgentModels = async () => [];
+    user.id++;
+    page.render(); page.effects(); await flush(); page.render();
+    assert.equal(oldSignal.aborted, true);
+    finish([{ id: 3, display_name: '旧账号模型' }]);
+    await flush(); page.render();
+    assert.doesNotMatch(textOf(page.tree), /旧账号模型/);
+    assert.match(textOf(page.tree), /暂无助手模型/);
+  } finally { page.unmount(); user.id = 17; search = ''; }
 });

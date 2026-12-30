@@ -1,5 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+const buildingEstimate_1 = require("../../utils/buildingEstimate");
+const templateBudget_1 = require("../../utils/templateBudget");
 const asset_1 = require("../../utils/asset");
 const parameter_1 = require("../../utils/parameter");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
@@ -239,7 +241,26 @@ function currentConsultationAccount() {
     const id = Number(profile?.id);
     return { token, id: token && profile?.token === token && Number.isSafeInteger(id) && id > 0 ? id : 0 };
 }
+function previewConsultation({ context, input }) {
+    const { templateId, image, imageIndex, title } = context;
+    const source = { templateId, image, title, number: imageIndex + 1, amount: '', summary: '', version: 0, adjusted: !!input };
+    if (!(0, templateBudget_1.isTemplateBudgetContext)(context))
+        return source;
+    const form = input || (0, templateBudget_1.referenceInput)(context);
+    const location = [form.province, form.city].filter(Boolean).join(' ');
+    return {
+        ...source,
+        version: context.reference.version,
+        amount: (0, buildingEstimate_1.formatYuan)((0, buildingEstimate_1.estimateTotalCost)(form, context.reference.rates).totalCost),
+        summary: [location, `占地 ${form.footprintArea}㎡`, `地上 ${form.buildingArea}㎡`, form.floorCount + ' 层',
+            form.basementType, form.roofType, form.facadeStyle, form.windowStandard].filter(Boolean).join(' · '),
+    };
+}
 Page({
+    designerRequest: null,
+    designerRequestId: 0,
+    templateConsultation: null,
+    stopTemplateChannel: null,
     readerEntryToken: '',
     closeReaderEntry: null,
     consultationAccount: null,
@@ -247,6 +268,20 @@ Page({
     consultationClosed: false,
     data: {
         consultationAccountChanged: false,
+        templatePreview: null,
+        templateExpired: false,
+        templateReceipt: 0,
+        includeBudget: false,
+        templatePending: false,
+        preferredDesigner: null,
+        designerPicker: false,
+        designerList: [],
+        designerKeyword: '',
+        designerSearch: '',
+        designerPage: 1,
+        designerHasMore: false,
+        designerLoading: false,
+        designerError: '',
         sendIcon: (0, asset_1.resolveAssetPath)('/assets/icons/send-plane.svg'),
         sessionNo: '',
         source: 'home',
@@ -299,6 +334,16 @@ Page({
         }
         this.consultationAccount = currentConsultationAccount();
         const source = String(options?.source || 'home');
+        if (source === 'template_budget') {
+            this.setData({ source, sessionNo: buildSessionNo(), inputText: '我喜欢这套外观，想请设计师看看我家的地块是否适合。' });
+            this.stopTemplateChannel = (0, templateBudget_1.receiveTemplateConsultation)(this, item => {
+                if (!this.ownsConsultation())
+                    return;
+                this.templateConsultation = item;
+                this.setData({ templateExpired: !item, templatePreview: item ? previewConsultation(item) : null, includeBudget: !!item?.input });
+            });
+            return;
+        }
         const sourceTaskNo = String(options?.task_no || '');
         const consultationPlan = buildConsultationPlan(options || {});
         this.closeReaderEntry?.();
@@ -353,6 +398,9 @@ Page({
     },
     onUnload() {
         this.consultationClosed = true;
+        this.cancelDesignerSearch();
+        this.stopTemplateChannel?.();
+        this.templateConsultation = null;
         this.closeReaderEntry?.();
         this.closeReaderEntry = null;
         this.readerEntryToken = '';
@@ -390,11 +438,16 @@ Page({
         if (this.consultationClosed)
             return;
         this.consultationClosed = true;
+        this.cancelDesignerSearch();
+        this.stopTemplateChannel?.();
+        this.templateConsultation = null;
         this.closeReaderEntry?.();
         this.closeReaderEntry = null;
         this.readerEntryToken = '';
         this.clearSilenceTimers();
         this.setData({
+            templatePreview: null, includeBudget: false, templateReceipt: 0,
+            preferredDesigner: null, designerList: [], designerSearch: '', designerKeyword: '', designerPicker: false,
             consultationAccountChanged: true, sessionNo: '', source: 'home', sourceTaskNo: '',
             messages: [], inputText: '', demandText: '', demandForm: { ...emptyDemandForm }, demandSummary: '',
             consultationPlan: buildConsultationPlan({}), contactPhoneConsent: false, selectedStyleReference: null,
@@ -417,6 +470,8 @@ Page({
     },
     resetSilenceTimers() {
         this.clearSilenceTimers();
+        if (this.data.source === 'template_budget')
+            return;
         const page = this;
         page._csSilence30Timer = setTimeout(() => {
             if (!this.ownsConsultation())
@@ -827,9 +882,106 @@ Page({
             fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }),
         });
     },
+    openDesignerPicker() {
+        if (!this.templateConsultation || !this.ownsConsultation() || this.handoffPending || this.data.templateReceipt)
+            return;
+        this.setData({ designerPicker: true });
+        this.searchPreferredDesigner();
+    },
+    cancelDesignerSearch() {
+        this.designerRequestId++;
+        this.designerRequest?.abort();
+        this.designerRequest = null;
+    },
+    closeDesignerPicker() {
+        this.cancelDesignerSearch();
+        this.setData({ designerPicker: false, designerLoading: false });
+    },
+    onDesignerKeyword(e) {
+        this.setData({ designerKeyword: String(e.detail.value || '') });
+    },
+    searchPreferredDesigner() {
+        this.loadDesigners(1, this.data.designerKeyword.trim());
+    },
+    changeDesignerPage(e) {
+        const delta = Number(e.currentTarget.dataset.delta);
+        if (delta !== 1 && delta !== -1 || delta > 0 && !this.data.designerHasMore)
+            return;
+        this.loadDesigners(this.data.designerPage + delta, this.data.designerSearch);
+    },
+    loadDesigners(page, keyword) {
+        if (page < 1 || !this.data.designerPicker || !this.ownsConsultation() || this.data.designerLoading)
+            return;
+        const requestId = ++this.designerRequestId;
+        const current = () => this.designerRequestId === requestId && this.ownsConsultation();
+        this.setData({ designerLoading: true, designerList: [], designerError: '', designerHasMore: false });
+        const fail = () => {
+            if (current())
+                this.setData({ designerLoading: false, designerError: '暂时无法读取名录，请重新搜索或由平台安排。' });
+        };
+        this.designerRequest = wx.request({
+            url: API_BASE_URL + '/api/v1/miniprogram/designers',
+            data: { keyword, page, page_size: 10 }, method: 'GET', timeout: 15000,
+            success: res => {
+                if (!current())
+                    return;
+                const body = res.data;
+                if (res.statusCode !== 200 || body?.code !== 0 || !Array.isArray(body.data?.list))
+                    return fail();
+                const list = [];
+                for (const row of body.data.list) {
+                    const id = Number(row?.designer_user_id);
+                    const name = String(row?.designer_name || '').trim();
+                    if (Number.isSafeInteger(id) && id > 0 && name && row.designer_visible !== false) {
+                        list.push({ id, name, title: [row.designer_region, row.designer_title].filter(Boolean).join(' · ') });
+                    }
+                }
+                this.setData({ designerLoading: false, designerList: list, designerSearch: keyword, designerPage: page,
+                    designerHasMore: page * 10 < Number(body.data.total) });
+            },
+            fail,
+        });
+    },
+    choosePreferredDesigner(e) {
+        if (!this.ownsConsultation() || !this.data.designerPicker)
+            return;
+        const id = Number(e.currentTarget.dataset.id);
+        const selected = this.data.designerList.find(row => row.id === id);
+        if (id !== 0 && !selected)
+            return;
+        this.setData({ preferredDesigner: selected || null });
+        this.closeDesignerPicker();
+    },
+    viewPreferredDesigner(e) {
+        const id = Number(e.currentTarget.dataset.id);
+        if (this.data.designerList.some(row => row.id === id)) {
+            wx.navigateTo({ url: '/pages/designerhome/designerhome?userId=' + id,
+                fail: () => wx.showToast({ title: '打开设计师主页失败', icon: 'none' }) });
+        }
+    },
+    toggleTemplateBudget() {
+        if (!this.ownsConsultation() || this.handoffPending || this.data.templateReceipt || !this.data.templatePreview?.version)
+            return;
+        this.setData({ includeBudget: !this.data.includeBudget });
+    },
+    returnToTemplate() {
+        wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/template/template' }) });
+    },
     async handoffHuman() {
         if (this.handoffPending || !this.ownsConsultation())
             return;
+        const fromTemplate = this.data.source === 'template_budget';
+        if (fromTemplate) {
+            if (!this.templateConsultation || this.data.templateReceipt || this.data.designerPicker)
+                return;
+            const question = this.data.inputText.trim();
+            if (!question || question.length > 300) {
+                wx.showToast({ title: '请填写 1 至 300 字的问题', icon: 'none' });
+                return;
+            }
+            if ((0, promptReview_1.blockUnsafeText)(question, { scene: 'chat' }))
+                return;
+        }
         const account = wx.getStorageSync('token');
         if (!account) {
             wx.showToast({ title: '请先登录后咨询', icon: 'none' });
@@ -837,6 +989,8 @@ Page({
         }
         const current = () => this.ownsConsultation() && account === wx.getStorageSync('token');
         this.handoffPending = true;
+        if (fromTemplate)
+            this.setData({ templatePending: true });
         try {
             const method = await chooseConsultationMethod();
             if (!method || !current())
@@ -854,6 +1008,8 @@ Page({
             try {
                 const saved = await this.createLead('handoff_human', { contactMethod: method, phone });
                 leadSaved = !!saved?.id;
+                if (fromTemplate && saved?.id && current())
+                    this.setData({ templateReceipt: saved.id });
                 onlineFallback = method === 'account_phone' && saved?.contact_method === 'online';
             }
             catch (error) {
@@ -861,6 +1017,16 @@ Page({
                 rejected = [400, 401, 403, 404, 409, 422].includes(status);
                 if (status !== 404)
                     console.warn('创建客服线索失败', status);
+                if (fromTemplate && rejected && current()) {
+                    wx.showModal({
+                        title: '咨询未提交', showCancel: false,
+                        content: status === 401 ? '请重新登录后再提交。'
+                            : status === 409 ? '此咨询可能已保存。请先联系平台顾问核实，避免重复提交。'
+                                : status === 400 && error instanceof Error && error.message.includes('意向设计师')
+                                    ? '意向设计师已不可选，请重新选择或由平台安排。' : '请返回核对效果图和预算是否仍可用，再重新选择联系方式。',
+                    });
+                    return;
+                }
             }
             if (!current())
                 return;
@@ -878,7 +1044,7 @@ Page({
                 if (!continueChat || !current())
                     return;
             }
-            if (leadSaved) {
+            if (leadSaved && !fromTemplate) {
                 this.recordEvent('human_handoff_triggered', {
                     source_task_no: this.data.sourceTaskNo,
                     demand_form: this.data.demandForm,
@@ -906,6 +1072,8 @@ Page({
         }
         finally {
             this.handoffPending = false;
+            if (fromTemplate && this.ownsConsultation())
+                this.setData({ templatePending: false });
         }
     },
     async createLead(reason, options = {}) {
@@ -926,6 +1094,26 @@ Page({
             return;
         }
         const apiPath = reason === 'handoff_human' ? require('../../utils/tracking/consultation').REQUEST_PATH : '/api/v1/miniprogram/customer-service/leads';
+        if (this.data.source === 'template_budget') {
+            const item = this.templateConsultation;
+            if (!item || reason !== 'handoff_human' || !options.contactMethod || this.data.templateReceipt)
+                return;
+            const { context, input } = item;
+            const question = this.data.inputText.trim();
+            if (!question || (this.data.includeBudget && !(0, templateBudget_1.isTemplateBudgetContext)(context)))
+                return;
+            const budget = this.data.includeBudget && (0, templateBudget_1.isTemplateBudgetContext)(context)
+                ? { version: context.reference.version, input: input || (0, templateBudget_1.referenceInput)(context) } : {};
+            return this.postCustomerService(apiPath, {
+                session_no: this.data.sessionNo, source: 'template_budget', demand_summary: question,
+                contact_method: options.contactMethod,
+                ...(options.contactMethod === 'provided_phone' ? { phone: options.phone } : {}),
+                payload: { template_budget: {
+                        template_id: context.templateId, image_index: context.imageIndex, image_url: context.image, question, ...budget,
+                        ...(this.data.preferredDesigner ? { preferred_designer_id: this.data.preferredDesigner.id } : {}),
+                    } },
+            });
+        }
         const body = {
             ...(reason === 'handoff_human' ? { contact_method: options.contactMethod || 'online' } : {}),
             ...(reason === 'handoff_human' && options.contactMethod === 'provided_phone' ? { phone: options.phone } : {}),
@@ -1094,6 +1282,7 @@ Page({
             wx.request({
                 url: `${API_BASE_URL}${apiPath}`,
                 method,
+                timeout: 15000,
                 header: require('../../utils/tracking/consultation').optionalConsultationHeaders(apiPath, {
                     ...(0, parameter_1.paramsToHeaders)(params),
                     'Content-Type': 'application/json',

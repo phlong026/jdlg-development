@@ -3,15 +3,11 @@ import { prepareCostEstimateShareImage } from '../../utils/costEstimateShareImag
 import { cityOptionsMap } from '../../utils/costRegions';
 import { resolveAssetPath } from '../../utils/asset';
 import { prepareCloudImage } from '../../utils/cloudImage';
-
-type CostBreakdownItem = {
-  name: string;
-  amount: number;
-  amountText?: string;
-  percent?: number;
-  estimable: boolean;
-  note: string;
-};
+import { EstimateInput, estimateComparison, estimateTotalCost, formatWan, validEstimateOptions } from '../../utils/buildingEstimate';
+import {
+  TemplateBudgetContext, consultTemplate, receiveTemplateBudget, referenceInput,
+  isTemplateEstimateInput, rememberTemplateEstimate, savedTemplateEstimate,
+} from '../../utils/templateBudget';
 
 const RESULT_STORAGE_KEY = 'aicostEstimateResult';
 const BUDGET_TIMELINE_COVER = resolveAssetPath('/assets/share/budget-timeline-v2.jpg');
@@ -33,75 +29,6 @@ function toPositiveInteger(value: string): number {
   return Number.isInteger(num) && num > 0 && num <= 20 ? num : 0;
 }
 
-function formatWan(amount: number): string {
-  return `${(amount / 10000).toFixed(2)}万元`;
-}
-
-// 已有成本单价直接使用；新表未覆盖的形式只借用旧规则的相对比例。
-const foundationPrices: Record<string, number> = {
-  '独立基础': 650, '条形基础': 900, '筏板基础': 1200,
-};
-const basementPrices: Record<string, number> = { '无地下室': 0, '半地下室': 850, '全地下室': 1700 };
-const structurePrices: Record<string, number> = {
-  '砖混结构': 685, '框架结构': 735, '钢结构': 830,
-};
-const roofPrices: Record<string, number> = {
-  '平屋顶': 105, '组合屋顶': 145, '坡屋顶': 185, '燕尾脊': 185 * (1.15 / 1.05),
-};
-const facadePrices: Record<string, number> = {
-  '涂料外墙': 430, '真石漆': 430, '陶瓷砖外墙': 450,
-  '石材外墙': 750, '铝板/金属外立面': 750,
-};
-const windowPrices: Record<string, number> = { '经济型': 530, '标准型': 680, '品质型': 1000 };
-
-type EstimateInput = {
-  footprintArea: number;
-  buildingArea: number;
-  foundationType: string;
-  basementType: string;
-  structureType: string;
-  roofType: string;
-  facadeStyle: string;
-  windowStandard: string;
-};
-
-function estimateTotalCost(input: EstimateInput) {
-  const { footprintArea, buildingArea, foundationType, structureType, roofType, facadeStyle, windowStandard, basementType } = input;
-  const estimable = foundationType !== '桩基础';
-  const breakdown: CostBreakdownItem[] = [
-    { name: '地基工程', amount: estimable ? Math.round(footprintArea * foundationPrices[foundationType]) : 0,
-      note: '土方、垫层、钢筋砼基础、地梁、地下挡墙', estimable },
-    { name: '主体工程', amount: Math.round(buildingArea * structurePrices[structureType]),
-      note: '梁板柱、砌体、楼梯、钢筋模板（含脚手架等施工措施）', estimable: true },
-    { name: '屋顶工程', amount: Math.round(buildingArea * roofPrices[roofType]),
-      note: '防水、保温、找平、瓦/砖面层', estimable: true },
-    { name: '门窗工程', amount: Math.round(buildingArea * 0.25 * windowPrices[windowStandard]),
-      note: '门窗面积按总建筑面积的25%估算，具体做法以设计方案为准', estimable: true },
-    { name: '外墙装饰', amount: Math.round(buildingArea * facadePrices[facadeStyle]),
-      note: '粉刷、真石漆/瓷砖/石材饰面、线条', estimable: true },
-    { name: '水电及其它费用', amount: Math.round(buildingArea * 100),
-      note: '水电管线预埋、控制箱、雨水管', estimable: true },
-  ];
-  if (basementPrices[basementType] > 0) {
-    breakdown.push({ name: '地下室工程', amount: Math.round(footprintArea * basementPrices[basementType]),
-      note: '不同地下室因方案不同，价格不同。', estimable: true });
-  }
-  // 在现行九折建房报价上统一上调 5%，按分项舍入后再汇总。
-  const adjustedBreakdown = breakdown.map(item => ({ ...item, amount: Math.round(item.amount * 94.5) / 100 }));
-  const totalCost = Math.round(adjustedBreakdown.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
-  return {
-    totalCost,
-    unitCost: (totalCost / buildingArea).toFixed(2),
-    totalLabel: estimable ? '参考总造价' : '已测算部分合计',
-    unitLabel: estimable ? '参考单价' : '已测算部分单价',
-    breakdown: adjustedBreakdown.map(item => ({ ...item,
-      amountText: item.estimable ? formatWan(item.amount) : '按图纸核算',
-      percent: totalCost > 0 ? Math.round(item.amount / totalCost * 100) : 0,
-    })),
-    dynamicNotes: ['不同地基因方案不同，价格不同。', '不同屋顶因做法不同，价格不同。'],
-  };
-}
-
 function prepareBudgetFriendCover() {
   // The form has no estimate yet. Use an invitation without a report amount.
   return prepareCostEstimateShareImage({ city: '', buildingArea: '', structureType: '', windowStandard: '' });
@@ -118,7 +45,17 @@ function getTimelineSharePayload(this: any) {
 
 Page({
   shareCoverDestroyed: false,
+  templateContext: null as TemplateBudgetContext | null,
+  cancelTemplateReceive: null as (() => void) | null,
+  pendingGuestEstimate: null as EstimateInput | null,
   data: {
+    templateMode: false,
+    templateUnavailable: false,
+    templateTitle: '',
+    templateImage: '',
+    templateVersion: 0,
+    templateCatalog: false,
+    templatePreview: null as ReturnType<typeof estimateComparison> | null,
     province: '福建',
     provinceIndex: 0,
     city: '泉州',
@@ -169,6 +106,27 @@ Page({
     void prepareBudgetFriendCover().then(budgetFriendCover => {
       if (!this.shareCoverDestroyed && budgetFriendCover) this.setData({ budgetFriendCover });
     });
+    if (options.source === 'template_budget') {
+      this.setData({ templateMode: true });
+      // The profile guard may remount the page after login. The opener only
+      // emits once, and its public configuration is safe to reuse.
+      if (this.templateContext) {
+        this.restoreGuestEstimate();
+        this.applyTemplateEstimate(savedTemplateEstimate(this.templateContext) || referenceInput(this.templateContext));
+        return;
+      }
+      this.cancelTemplateReceive = receiveTemplateBudget(this, context => {
+        if (this.shareCoverDestroyed) return;
+        if (!context) {
+          this.setData({ templateUnavailable: true });
+          return;
+        }
+        this.templateContext = context;
+        this.applyTemplateEstimate(savedTemplateEstimate(context) || referenceInput(context));
+      });
+      return;
+    }
+    this.templateContext = null;
     const updates: Record<string, unknown> = {};
     const provinceIndex = provinceOptions.indexOf(options.province || '');
     const cityOptions = provinceIndex >= 0 ? getCityOptions(provinceOptions[provinceIndex]) : [];
@@ -195,8 +153,96 @@ Page({
     }
   },
 
+  onShow() {
+    this.restoreGuestEstimate();
+  },
+
+  restoreGuestEstimate() {
+    // Only an anonymous visitor who chose to consult or log in can carry
+    // their draft through that navigation. Signed-in drafts stay account-bound.
+    const input = this.pendingGuestEstimate;
+    this.pendingGuestEstimate = null;
+    if (input && this.templateContext && wx.getStorageSync('token')) {
+      rememberTemplateEstimate(this.templateContext, input);
+    }
+  },
+
+  applyTemplateEstimate(input: EstimateInput, remember = false) {
+    const context = this.templateContext;
+    if (!context) return;
+    const area = input.province && provinceOptions.includes(input.province) ? input.province : '福建';
+    const cities = getCityOptions(area);
+    const city = input.city && cities.includes(input.city) ? input.city : cities[0];
+    const provinceIndex = provinceOptions.indexOf(area);
+    const cityIndex = cities.indexOf(city);
+    const floorCount = input.floorCount || context.reference.master.floorCount;
+    const style = this.data.buildingStyleOptions.find(item =>
+      context.reference.master.name.includes(item) || context.title.includes(item)) || '待设计确认';
+    this.setData({
+      templateTitle: context.title || context.reference.master.name, templateImage: context.image,
+      templateVersion: context.reference.version,
+      templateCatalog: Boolean(context.reference.master.catalogPrice),
+      province: area, provinceIndex, city, cityIndex, cityOptions: cities,
+      regionOptions: [provinceOptions, cities], regionIndex: [provinceIndex, cityIndex],
+      footprintArea: String(input.footprintArea), buildingArea: String(input.buildingArea),
+      floorCount: String(floorCount), hasUpperFloorHeight: floorCount > 1,
+      buildingStyle: style,
+      foundationType: '桩基础', foundationIndex: this.data.foundationOptions.indexOf('桩基础'),
+      structureType: '框架结构', structureIndex: this.data.structureOptions.indexOf('框架结构'),
+      basementType: input.basementType, basementIndex: this.data.basementOptions.indexOf(input.basementType),
+      roofType: input.roofType, roofIndex: this.data.roofOptions.indexOf(input.roofType),
+      facadeStyle: input.facadeStyle, facadeIndex: this.data.facadeOptions.indexOf(input.facadeStyle),
+      windowStandard: input.windowStandard, windowIndex: this.data.windowOptions.indexOf(input.windowStandard),
+    });
+    this.refreshTemplatePreview(remember);
+  },
+
+  onResetTemplate() {
+    if (!this.templateContext) return;
+    this.applyTemplateEstimate(referenceInput(this.templateContext), true);
+  },
+
+  estimateInput(): EstimateInput {
+    const data = this.data;
+    return {
+      footprintArea: toPositiveNumber(data.footprintArea),
+      buildingArea: toPositiveNumber(data.buildingArea),
+      floorCount: toPositiveInteger(data.floorCount),
+      city: data.city, province: data.province,
+      foundationType: data.foundationType, basementType: data.basementType,
+      structureType: data.structureType, roofType: data.roofType,
+      facadeStyle: data.facadeStyle, windowStandard: data.windowStandard,
+    };
+  },
+
+  refreshTemplatePreview(remember = true) {
+    const context = this.templateContext;
+    if (!context) return;
+    const input = this.estimateInput();
+    if (!isTemplateEstimateInput(input) || !input.floorCount) {
+      this.setData({ templatePreview: null });
+      return;
+    }
+    const preview = estimateComparison(input, referenceInput(context), context.reference.rates);
+    this.setData({ templatePreview: preview });
+    if (remember) rememberTemplateEstimate(context, input);
+  },
+
+  onTemplateConsult() {
+    const context = this.templateContext;
+    const input = this.estimateInput();
+    if (!context || !input.floorCount || !isTemplateEstimateInput(input)) {
+      wx.showToast({ title: '请核对面积和楼层参数', icon: 'none' });
+      return;
+    }
+    if (!wx.getStorageSync('token')) this.pendingGuestEstimate = input;
+    consultTemplate(context, input, this.data.province + ' · ' + this.data.city);
+  },
+
   onUnload() {
     this.shareCoverDestroyed = true;
+    this.cancelTemplateReceive?.();
+    this.cancelTemplateReceive = null;
   },
 
   async prepareBudgetTimelineCover() {
@@ -229,10 +275,12 @@ Page({
 
   onFootprintAreaInput(e: any) {
     this.setData({ footprintArea: e.detail.value });
+    this.refreshTemplatePreview();
   },
 
   onBuildingAreaInput(e: any) {
     this.setData({ buildingArea: e.detail.value });
+    this.refreshTemplatePreview();
   },
 
   onFloorCountInput(e: any) {
@@ -243,6 +291,7 @@ Page({
       floorCount,
       hasUpperFloorHeight: count > 1,
     });
+    this.refreshTemplatePreview();
   },
 
   onFirstFloorHeightInput(e: any) {
@@ -308,6 +357,7 @@ Page({
       regionOptions: [options, cityOptions],
       regionIndex: [provinceIndex, cityIndex],
     });
+    this.refreshTemplatePreview();
   },
 
   onRegionCancel() {
@@ -324,6 +374,7 @@ Page({
     const field = String(e.currentTarget.dataset.field || '');
     const optionsKey = String(e.currentTarget.dataset.options || '');
     const indexField = String(e.currentTarget.dataset.indexField || '');
+    if (this.data.templateMode && (field === 'structureType' || field === 'foundationType')) return;
     const options = ((this.data as any)[optionsKey] || []) as string[];
     const selectedIndex = Number(e.detail.value);
     const selectedValue = options[selectedIndex];
@@ -336,13 +387,14 @@ Page({
       [field]: selectedValue,
       [indexField]: selectedIndex,
     });
+    this.refreshTemplatePreview();
   },
 
   onEstimateCost() {
     const data = this.data;
-    const footprintArea = toPositiveNumber(data.footprintArea);
-    const buildingArea = toPositiveNumber(data.buildingArea);
-    const floorCount = toPositiveInteger(data.floorCount);
+    const context = this.templateContext;
+    const input = this.estimateInput();
+    const { footprintArea, buildingArea, floorCount } = input;
     const firstFloorHeight = toPositiveNumber(data.firstFloorHeight);
     const upperFloorHeight = toPositiveNumber(data.upperFloorHeight);
     let error = '';
@@ -351,12 +403,10 @@ Page({
     else if (!buildingArea) error = '请填写总建筑面积';
     else if (buildingArea < footprintArea) error = '总建筑面积不能小于占地面积';
     else if (!floorCount) error = '楼层数请填写1至20的整数';
-    else if (!firstFloorHeight) error = '请填写首层高度';
-    else if (floorCount > 1 && !upperFloorHeight) error = '请填写其他楼层高度';
-    else if ((data.foundationType !== '桩基础' && !foundationPrices[data.foundationType]) ||
-      !structurePrices[data.structureType] || !roofPrices[data.roofType] ||
-      !facadePrices[data.facadeStyle] || !windowPrices[data.windowStandard] ||
-      basementPrices[data.basementType] === undefined) error = '请重新选择建筑参数';
+    else if (!context && !firstFloorHeight) error = '请填写首层高度';
+    else if (!context && floorCount > 1 && !upperFloorHeight) error = '请填写其他楼层高度';
+    else if (data.templateMode && (!context || !isTemplateEstimateInput(input))) error = '请核对模板与面积参数';
+    else if (!validEstimateOptions(input)) error = '请重新选择建筑参数';
     if (error) {
       wx.showToast({ title: error, icon: 'none' });
       return;
@@ -371,43 +421,44 @@ Page({
         content: '登录后可保存本次测算结果',
         confirmText: '去登录',
         success: (res) => {
-          if (res.confirm) wx.navigateTo({ url: '/pages/login/login?from=ai-action' });
+          if (!res.confirm) return;
+          if (context && !token) this.pendingGuestEstimate = input;
+          wx.navigateTo({ url: '/pages/login/login?from=ai-action' });
         },
       });
       return;
     }
-    const result = estimateTotalCost({
-      footprintArea, buildingArea, foundationType: data.foundationType, basementType: data.basementType,
-      structureType: data.structureType, roofType: data.roofType,
-      facadeStyle: data.facadeStyle, windowStandard: data.windowStandard,
-    });
+    const result = estimateTotalCost(input, context?.reference.rates);
     // 保存本次提交的信息快照，避免再次编辑表单后报告内容与金额不一致。
     const basicInfo = [
       { label: '所在地区', value: `${data.province} / ${data.city}`, fullWidth: true },
       { label: '建筑占地面积', value: `${footprintArea}㎡` },
       { label: '总建筑面积', value: `${buildingArea}㎡` },
       { label: '楼层数', value: `${floorCount}层` },
-      { label: '首层高度', value: `${firstFloorHeight}m` },
-      { label: '其他楼层高度', value: floorCount > 1 ? `${upperFloorHeight}m` : '不适用' },
+      { label: '首层高度', value: context ? '待设计确认' : `${firstFloorHeight}m` },
+      { label: '其他楼层高度', value: floorCount > 1 ? (context ? '待设计确认' : `${upperFloorHeight}m`) : '不适用' },
       { label: '地下室形式', value: data.basementType },
       { label: '建筑风格', value: data.buildingStyle },
       { label: '结构形式', value: data.structureType },
       { label: '屋顶形式', value: data.roofType },
       { label: '外立面样式', value: data.facadeStyle },
       { label: '建筑基础', value: data.foundationType },
-      { label: '装修标准', value: data.decorationStyle },
+      { label: '装修标准', value: context ? '室内装修另计' : data.decorationStyle },
       { label: '门窗标准', value: data.windowStandard },
     ];
     try {
       wx.setStorageSync(`${RESULT_STORAGE_KEY}:${userID}`, {
         version: 4,
+        ...(context ? { templateEstimate: { context, input } } : {}),
         estimatedTotalCost: formatWan(result.totalCost),
         estimatedUnitCost: `${result.unitCost}元/㎡`,
         totalLabel: result.totalLabel,
         unitLabel: result.unitLabel,
         basicInfo,
         costBreakdown: result.breakdown,
-        dynamicNotes: result.dynamicNotes,
+        dynamicNotes: context
+          ? [...result.dynamicNotes, '计价面积为地上建面。地下室单列，桩基待核，未含室内装修和庭院。']
+          : result.dynamicNotes,
       });
     } catch (error) {
       console.error('保存造价测算报告失败:', error);

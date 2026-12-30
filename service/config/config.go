@@ -100,8 +100,9 @@ type Config struct {
 }
 
 const (
-	LaoZhangWebImageModel         = "gpt-image-2.6-web"
-	LaoZhangVIPFallbackImageModel = "gpt-image-2.5-sunburst-vip"
+	LaoZhangWebImageModel           = "gpt-image-2.5-web"
+	LaoZhangConfiguredWebImageModel = "gpt-image-2.6-web"
+	LaoZhangVIPFallbackImageModel   = "gpt-image-2.5-sunburst-vip"
 )
 
 // AIConfig AI服务配置
@@ -114,7 +115,8 @@ type AIConfig struct {
 	LaoZhangAPIKey                string // 老张平台 Key
 	LaoZhangImageBaseURL          string // 老张生图网关，默认 api2.laozhang.ai
 	LaoZhangImageModel            string // 老张生图模型
-	LaoZhangImageQuality          string // 老张生图渲染质量档，默认 high；具体档位由所选模型决定
+	LaoZhangConfiguredChain       bool   // 仅部署环境显式选择 configured 时普通绘图才可使用备用链
+	LaoZhangImageQuality          string // 仅用于 configured 模式
 	ToAPIsAPIKey                  string // ToAPIs Key
 	FastGPTBaseURL                string // FastGPT 服务地址
 	FastGPTAPIKey                 string // FastGPT API Key
@@ -203,6 +205,10 @@ type VirtualPayConfig struct {
 	// 未配置时认证道具下单接口会返回 400，避免静默使用错误金额导致签名/对账问题。
 	CertDesignerFen   int64
 	CertEnterpriseFen int64
+	// 管理端主动退款会预扣灵石并向微信发起真实退款。整套流程在真实渠道验证、
+	// 已知问题修复之前保持关闭（VIRTUAL_PAY_ADMIN_REFUND_ENABLED=true 才开放）。
+	// 关闭不影响微信侧发起的退款回执的收尾。
+	AdminRefundEnabled bool
 }
 
 func initVirtualPayConfig() VirtualPayConfig {
@@ -270,6 +276,7 @@ func initVirtualPayConfig() VirtualPayConfig {
 		CoinRatio:             getEnvInt64("VIRTUAL_PAY_COIN_RATIO", 10),
 		CertDesignerFen:       getEnvInt64("VIRTUAL_PAY_CERT_DESIGNER_FEN", 0),
 		CertEnterpriseFen:     getEnvInt64("VIRTUAL_PAY_CERT_ENTERPRISE_FEN", 0),
+		AdminRefundEnabled:    getEnvBool("VIRTUAL_PAY_ADMIN_REFUND_ENABLED", false),
 	}
 }
 
@@ -328,8 +335,13 @@ func Init() *Config {
 	toapisKey := getEnv("TOAPIS_API_KEY", "")
 	laozhangImageBaseURL := normalizeStringSetting(getEnv("LAOZHANG_IMAGE_BASE_URL", ""), "https://api2.laozhang.ai")
 	laozhangImageBaseURL = strings.TrimRight(laozhangImageBaseURL, "/")
-	laozhangImageModel := normalizeStringSetting(getEnv("LAOZHANG_IMAGE_MODEL", ""), "gpt-image-2-vip")
-	laozhangImageQuality := normalizeStringSetting(getEnv("LAOZHANG_IMAGE_QUALITY", ""), "")
+	// 历史模型、灰度和质量配置都不能自动开启其他收费线路。
+	configuredChain := os.Getenv("LAOZHANG_IMAGE_ROUTE_POLICY") == "configured"
+	defaultImageModel := LaoZhangWebImageModel
+	if configuredChain {
+		defaultImageModel = "gpt-image-2-vip"
+	}
+	laozhangImageModel := normalizeStringSetting(getEnv("LAOZHANG_IMAGE_MODEL", ""), defaultImageModel)
 	globalConfig = &Config{
 		MySQL: MySQLConfig{
 			DSN: getEnv("MYSQL_DSN", "root:@tcp(127.0.0.1:3306)/jiadilinguang?charset=utf8mb4&parseTime=True&loc=Local"),
@@ -379,7 +391,8 @@ func Init() *Config {
 			LaoZhangAPIKey:                laozhangKey,
 			LaoZhangImageBaseURL:          laozhangImageBaseURL,
 			LaoZhangImageModel:            laozhangImageModel,
-			LaoZhangImageQuality:          laozhangImageQuality,
+			LaoZhangConfiguredChain:       configuredChain,
+			LaoZhangImageQuality:          strings.TrimSpace(getEnv("LAOZHANG_IMAGE_QUALITY", "")),
 			ToAPIsAPIKey:                  toapisKey,
 			FastGPTBaseURL:                strings.TrimRight(getEnv("FASTGPT_BASE_URL", ""), "/"),
 			FastGPTAPIKey:                 getEnv("FASTGPT_API_KEY", ""),

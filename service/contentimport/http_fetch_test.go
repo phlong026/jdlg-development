@@ -13,6 +13,81 @@ import (
 type importRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f importRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestWorkbenchImageImportUsesProjectCDN(t *testing.T) {
+	const origin = "https://jiadilingguangcos-1393500756.cos.ap-chongqing.myqcloud.com"
+	const cdn = "https://static.jiadilingguang.com"
+	const path = "/templates/one%2Ftwo%20three.jpg"
+	const redirect = cdn + "/redirect.jpg"
+	const signed = path + "?q-header-list=host&q-signature=example"
+	for _, tc := range []struct {
+		name     string
+		platform Platform
+		source   string
+		want     string
+	}{
+		{"legacy template", "square_template", origin + path, cdn + path},
+		{"redirect to legacy template", "square_template", redirect, cdn + path},
+		{"current template", "square_template", cdn + path, cdn + path},
+		{"generated image", "ai_generation", cdn + path, cdn + path},
+		{"legacy generated image", "ai_generation", origin + path, cdn + path},
+		{"signed source keeps its host", "square_template", origin + signed, origin + signed},
+		{"empty query keeps its host", "square_template", origin + path + "?", origin + path + "?"},
+		{"existing AI provider", "ai_generation", "https://images.byteimg.com" + path, "https://images.byteimg.com" + path},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := NewHTTPFetcher()
+			f.client.Transport = importRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == redirect {
+					return &http.Response{StatusCode: 302, Header: http.Header{"Location": {origin + path}}, Body: http.NoBody}, nil
+				}
+				if req.Host != "" && req.Host != req.URL.Host {
+					t.Fatalf("unexpected Host %q for %s", req.Host, req.URL)
+				}
+				if got := req.URL.String(); got != tc.want {
+					t.Fatalf("requested %s, want %s", got, tc.want)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/jpeg"}}, Body: io.NopCloser(strings.NewReader("jpeg")), ContentLength: 4}, nil
+			})
+			body, mime, err := f.FetchMedia(context.Background(), tc.platform, tc.source, 10<<20)
+			if err != nil || mime != "image/jpeg" || string(body) != "jpeg" {
+				t.Fatalf("fetch: mime=%s bytes=%d error=%v", mime, len(body), err)
+			}
+		})
+	}
+}
+
+func TestWorkbenchImageImportKeepsHostChecks(t *testing.T) {
+	f := NewHTTPFetcher()
+	requests := 0
+	f.client.Transport = importRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.URL.Host != "static.jiadilingguang.com" {
+			t.Fatalf("unexpected host %q", req.URL.Host)
+		}
+		return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"https://other.jiadilingguang.com/image.jpg"}}, Body: http.NoBody}, nil
+	})
+	for _, platform := range []Platform{"square_template", "ai_generation"} {
+		for _, host := range []string{"other.jiadilingguang.com", "sub.static.jiadilingguang.com", "static.jiadilingguang.com.invalid", "user@static.jiadilingguang.com", "static.jiadilingguang.com:8443"} {
+			if _, _, err := f.FetchMedia(context.Background(), platform, "https://"+host+"/image.jpg", 100); errorCode(err) != "media_host_not_allowed" {
+				t.Fatalf("unexpected result for %s on %q: %v", platform, host, err)
+			}
+		}
+		if _, _, err := f.FetchMedia(context.Background(), platform, "https://static.jiadilingguang.com/image.jpg", 100); err == nil {
+			t.Fatalf("%s followed a redirect to an unexpected host", platform)
+		}
+	}
+	if _, _, err := f.FetchMedia(context.Background(), Douyin, "https://static.jiadilingguang.com/image.jpg", 100); errorCode(err) != "media_host_not_allowed" {
+		t.Fatalf("unrelated platform accepted project CDN: %v", err)
+	}
+	if _, _, err := f.FetchMedia(context.Background(), "square_template", "https://other.myqcloud.com/image.jpg", 100); errorCode(err) != "media_host_not_allowed" {
+		t.Fatalf("template accepted another bucket: %v", err)
+	}
+	if requests != 2 {
+		t.Fatalf("expected one initial request per platform, got %d", requests)
+	}
+}
+
 func TestImportFetcherRejectsDangerousHostsAndNeverSendsCredentials(t *testing.T) {
 	f := NewHTTPFetcher()
 	calls := 0

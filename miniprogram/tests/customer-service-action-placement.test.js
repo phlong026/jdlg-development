@@ -19,6 +19,8 @@ function loadCustomerServicePage() {
     },
   };
   const dependencies = {
+    '../../utils/templateBudget': require('../miniprogram/utils/templateBudget'),
+    '../../utils/buildingEstimate': require('../miniprogram/utils/buildingEstimate'),
     '../../utils/asset': { resolveAssetPath: value => value },
     '../../utils/parameter': {
       generateRequestParams: () => ({}),

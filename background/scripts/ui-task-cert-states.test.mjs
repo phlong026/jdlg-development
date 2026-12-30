@@ -140,7 +140,7 @@ test('task response identity includes both type and id before any detail action'
     const page = await boot('task'); viewTask(page, 101);
     await settle(page, page.detailRequests[0], wrong);
     assert.match(textOf(taskModal(page)), /失败|不一致/);
-    const controls = nodes(taskModal(page), node => node.type === 'button' && /^(转异常工单|重新执行（不扣费）|标记已)/.test(textOf(node)));
+    const controls = nodes(taskModal(page), node => node.type === 'button' && /^(转异常工单|重新执行（不扣灵石）|标记已)/.test(textOf(node)));
     assert.ok(controls.every(node => node.props.disabled));
     controls.forEach(node => node.props.onClick()); await flush();
     assert.equal(page.actions.length, 0);
@@ -241,7 +241,7 @@ test('URL selection with the same numeric task ID still isolates image from vide
   await settle(page, page.detailRequests[1], taskDetail(101, 'video'));
   await settle(page, page.detailRequests[0], taskDetail(101));
   assert.match(textOf(taskModal(page)), /video-101/);
-  assert.doesNotMatch(textOf(taskModal(page)), /image-101|重新执行（不扣费）/);
+  assert.doesNotMatch(textOf(taskModal(page)), /image-101|重新执行（不扣灵石）/);
   click(page, button(taskModal(page), '转异常工单'));
   assert.deepEqual(page.actions, [{ method: 'video-ticket', args: ['101'] }]);
 });
@@ -275,7 +275,7 @@ test('stale task action callbacks cannot write after switching or reopening the 
   for (const next of [101, 202]) {
     const page = await boot('task'); viewTask(page, 101);
     await settle(page, page.detailRequests[0], taskDetail(101));
-    const callbacks = ['转异常工单', '标记已排查', '重新执行（不扣费）'].map(label => button(taskModal(page), label).props.onClick);
+    const callbacks = ['转异常工单', '标记已排查', '重新执行（不扣灵石）'].map(label => button(taskModal(page), label).props.onClick);
     click(page, button(taskModal(page), '关闭')); viewTask(page, next);
     await settle(page, page.detailRequests[1], taskDetail(next));
     callbacks.forEach(callback => callback()); await flush(); page.commit();
@@ -334,7 +334,7 @@ test('quick disposition locks same-frame calls and keeps the original ticket pro
 test('retry retains its original image task payload, is single-flight, and never closes newer task B', async () => {
   const page = await boot('task'); viewTask(page, 101);
   await settle(page, page.detailRequests[0], taskDetail(101));
-  const retry = button(taskModal(page), '重新执行（不扣费）').props.onClick;
+  const retry = button(taskModal(page), '重新执行（不扣灵石）').props.onClick;
   retry(); retry(); page.commit();
   assert.deepEqual(page.actions, [{ method: 'retry', args: [101] }]);
   page.setSearch('tab=video&taskId=202');
@@ -821,4 +821,17 @@ test('the actual resolved record needs no duplicate support ticket data to indic
   assert.match(textOf(certDrawer(page)),/资格仍冻结/);
   assert.match(textOf(certDrawer(page)),/原退款工单/);
   assert.doesNotMatch(textOf(certDrawer(page)),/确认结案|通过认证/);
+});
+
+test('unresolved image attempt displays its provider receipt and cannot be retried', async () => {
+  const page = await boot('task');
+  viewTask(page, 101);
+  await settle(page, page.detailRequests[0], {
+    ...taskDetail(101), status: 'failed', image_retry_blocked: true,
+    image_attempts: [{ slot: 1, attempt: 1, model: 'gpt-image-2.6-web', requested_size: '2048x1536', state: 'pending', request_id: 'fixture-provider-id', estimated_usd: 0.03, actual_usd: null }],
+  });
+  const modal = taskModal(page);
+  assert.match(textOf(modal), /fixture-provider-id/);
+  assert.match(textOf(modal), /待核账/);
+  assert.doesNotMatch(textOf(modal), /重新执行（/);
 });

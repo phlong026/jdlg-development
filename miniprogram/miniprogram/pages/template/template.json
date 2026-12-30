@@ -3,5 +3,6 @@
     "navigation-bar": "/components/navigation-bar/navigation-bar",
     "login-guard": "/components/login-guard/login-guard"
   },
+  "enablePullDownRefresh": true,
   "navigationStyle": "custom"
 }

@@ -165,12 +165,19 @@ func (p *RequestPool) executeAgentDrawSlot(task *AITaskContext, request *agentDr
 		if err != nil {
 			return err
 		}
-		defer func() { finish(delivered, err) }()
+		defer func() {
+			finish(delivered, err)
+			// The provider may have generated an image even when the receipt
+			// could not be committed. Keep any private output for review.
+			if receipt := currentImageReceipt(ctx); receipt != nil && (receipt.reserveUnknown || receipt.finishUnknown) {
+				err = &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
+			}
+		}()
 		recordImageSize(ctx, request.size)
 	}
 
 	status, body, err := p.agentDo(ctx, request.HTTPRequest, agentDrawResponseLimit)
-	if err = agentDrawHTTPFailure(status, err); err != nil {
+	if err = agentDrawHTTPFailure(ctx, status, body, err); err != nil {
 		return err
 	}
 	if isToAPIsAsyncConfig(task.APIConfig) || isRunningHubAsyncConfig(task.APIConfig) {
@@ -406,10 +413,10 @@ func (p *RequestPool) buildAgentDrawRequest(task *AITaskContext) (*agentDrawRequ
 			return nil, err
 		}
 	}
-	native := isRunningHubAsyncConfig(task.APIConfig) || isSeedreamAPIConfig(task.APIConfig) && task.agentTask.RequestedCount > 1
-	if isSeedreamAPIConfig(task.APIConfig) && native {
-		body["sequential_image_generation"] = "auto"
-		body["sequential_image_generation_options"] = map[string]interface{}{"max_images": task.agentTask.RequestedCount}
+	seedreamBatch := canUseNativeBatchImageRequest(task, int(task.agentTask.RequestedCount))
+	native := isRunningHubAsyncConfig(task.APIConfig) || seedreamBatch
+	if seedreamBatch {
+		enableNativeImageBatch(body, int(task.agentTask.RequestedCount))
 	} else if !isRunningHubAsyncConfig(task.APIConfig) && !isGeminiGenerateContentConfig(task.APIConfig) && body["messages"] == nil {
 		body["n"] = 1
 	}

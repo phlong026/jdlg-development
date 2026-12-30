@@ -11,6 +11,13 @@
 - [模板解锁、分账和历史核对](docs/模板解锁与分账-20261227.md)
 - [同款出图和重试规则](docs/模板同款生成交易-20261227.md)
 - [认证、退款与提现的接口、迁移和回退](docs/认证审核与支付一致性-20261227.md)
+- [充值会员的逐单凭据、退款复核与独立迁移](docs/RECHARGE_MEMBERSHIP_SNAPSHOTS.md)
+
+## 模板建房预算的发布与历史咨询
+
+只有正版本号且操作精确为 `publish` 或 `rollback` 的快照可供公开查询、咨询和历史回退。咨询按照客户实际查看的历史版本重新核对当前模板可见性、绑定和母版唯一性，不能取得已下架图片的最新报价。缺少绑定、母版编号冲突及其他无效报价均不生成线索。客户只咨询图片时仍可不带预算。
+
+误占版本号的草稿原样留存，不作为已发布报价，也不能直接发布或回退到该行。管理员须明确保存新草稿后再发布。新版本使用已占用的最大编号加一，保持历史引用和并发保存冲突检查。正常保存的草稿沿用空版本号。
 
 ## 灵光助手附件
 
@@ -201,7 +208,7 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 ### 助手与主线绘图的兼容约定
 
-- 普通绘图继续读取主线配置及备用模型。数据库绑定的助手任务按冻结请求选择绘图规格。默认使用 `gpt-image-2.5-web`，请求已指定 4K 时使用 `gemini-nano-banana-3`。同一出图位置只提交一次，结果未知时保留记录供核对。
+- 普通绘图默认使用生产的固定模型。仅普通绘图可由服务端显式启用已配置的备用线路，助手任务始终按冻结请求的规格单发。所有新任务先确认报价，8.0.125 可在原任务使用文字确认单。历史任务按已存回执恢复。见[价格确认与旧版兼容](../docs/agent/image-confirmation-20261217.md)。
 - 用户灵石按确认的报价结算。后台模型成本为估算值，出图回执表 `ai_image_attempts` 由原有任务表初始化程序创建。旧客户端新发的绘图需求也必须确认。已入队的历史任务沿用冻结的数据。
 - 接入顺序、可选开关与回退见 [8.0.134 主线合入清单](../docs/miniprogram-8.0.134-main.md)。
 
@@ -336,6 +343,7 @@ service/
 - 其中 `售后 / 异常工单中心` 当前会优先调用 `/api/v1/management/support-tickets/overview`、`/support-tickets`、`/:id`、`/:id/assign`、`/:id/status`、`/sync-system-exceptions` 做工单收口、分配和关闭
 - 其中 `报表导出中心` 当前会优先调用 `/api/v1/management/report-center/overview`、`/reports`、`/export` 做报表预览与 CSV 导出
 - 其中 `用户会员运营` 当前会优先调用 `/api/v1/management/membership-operations/overview`、`/users` 做会员用户总览、快到期/已过期筛选和来源订单排查
+- 历史模板下载按[冻结和切换步骤](docs/LEGACY_DOWNLOAD_ENTITLEMENTS.md)准备表与水位。全部写入入口接管并核实在途订单后再单独冻结。受管会员到期、停用或退款不会回退到任意充值记录。
 - 其中 `AI任务中心` 当前会优先调用 `/api/v1/management/ai/tasks`、`/ai/tasks/:id`、`/ai/video-tasks`、`/ai/video-tasks/:id` 做任务列表、详情和异常排查
 - 其中 `用户360工作台` 当前会优先调用 `/api/v1/management/users/:id/workbench` 做单用户聚合展示，避免前端分别拼多段接口；本轮已补充设备风险信息、同设备账号识别和风险标签返回
 
@@ -358,6 +366,10 @@ REDIS_PASSWORD=
 WECHAT_APPID=your_appid
 WECHAT_APPSECRET=your_appsecret
 
+# 小程序虚拟支付
+# VIRTUAL_PAY_ADMIN_REFUND_ENABLED 管理端主动退款开关，默认关闭：发起退款会预扣灵石并向微信真实退款，
+# 需先在沙箱走通一笔完整退款再设为 true。关闭不影响微信侧发起的退款回执的收尾。
+
 # 企业客服配置
 ENTERPRISE_WECHAT_SERVICE_PHONE=13959877676
 ENTERPRISE_WECHAT_CUSTOMER_SERVICE_CORP_ID=ww673b3a4edf114110
@@ -372,24 +384,49 @@ SESSION_SECRET=REPLACE_WITH_LOCAL_SESSION_SECRET
 # AI 生图配置
 LAOZHANG_API_KEY=your_laozhang_api_key
 LAOZHANG_IMAGE_BASE_URL=https://api2.laozhang.ai
-LAOZHANG_IMAGE_MODEL=gpt-image-2-vip
+# 生图按分辨率固定选模，以下值供生产配置核对与真实测试检查使用
+LAOZHANG_IMAGE_MODEL=gpt-image-2.5-web
 
 # AI 视频配置（与生图网关独立）
 AI_VIDEO_API_BASE_URL=https://api.laozhang.ai
 AI_VIDEO_MODEL=veo-3.1-landscape-fast-fl
 ```
 
-生图兼容 provider code 继续使用 `gpt-image-2-vip`，实际请求网关和模型由 `LAOZHANG_IMAGE_BASE_URL` 与 `LAOZHANG_IMAGE_MODEL` 决定；未配置或仅包含空白时使用上述默认值。数据库中的历史 Gemini 生图模板仍会经过兼容转换，后台修改普通生图地址不会覆盖这两项环境变量。修改后需重启 Go 服务生效。
+### 生图模型与派发保护
 
-线上将 `LAOZHANG_IMAGE_MODEL` 设为 `gpt-image-2.6-web`。老张绘图主链失败时依次尝试 `gpt-image-2.5-sunburst-vip`、Gemini 3 Pro Image 和 Seedream 4.5。2.6 Web 成功出图按老张公开价为 0.03 美元/张，原生细节约 2K，4K 输出由约 2K 放大。[老张 GPT Image 2.6 文档](https://docs.laozhang.ai/en/api-capabilities/gpt-image-2-6)
+启用新版本前请先核对旧库是否已有批次列，见[单次请求覆盖多张图的记账、迁移与回退](docs/IMAGE_BATCH_RECEIPTS.md)。历史缺少批次证据的记录保持待核。
+
+在生产服务的 `service/bin/.env` 维护一份 `LAOZHANG_API_KEY`，启动时通过 `export AGENT_PROVIDER_KEY_LAOZHANG="$LAOZHANG_API_KEY"` 供智能体使用。智能体保存 `env:AGENT_PROVIDER_KEY_LAOZHANG` 引用，生图和聊天配置的 `api_key` 留空。修改后重新加载环境并重启 API。仅向老张官方 HTTPS 网关派发。
+
+默认 `LAOZHANG_IMAGE_ROUTE_POLICY=fixed`。未配置、值不支持或带额外空格时均保持固定策略。普通生图和甲第 AI 助手使用下表。
+
+| 分辨率 | 生图模型 | 参考图传输 |
+| --- | --- | --- |
+| 1K、2K、未指定 | `gpt-image-2.5-web` | 编辑接口按顺序上传图片文件 |
+| 4K | `gemini-nano-banana-3` | Gemini 原生接口内嵌图片，指定 4K |
+
+固定策略下不读取旧比例、次模型和手工备用配置。已有 `gpt-image-2-vip` 行按兼容编号读取，不重复启用。仅服务端明确填写 `LAOZHANG_IMAGE_ROUTE_POLICY=configured` 时，普通生图才可使用主线的模型配置与备用链，可能新增供应商请求。助手仍按规格单发。任务详情记录实际使用的模型和协议，历史账单保持原值。
+
+Nano Banana 的 4K 原始回图须满足长边至少 3840 像素且总像素至少 8294400，调整画布前检查。像素达标不能代替画质验收。智能体工具参数不能指定供应商，私有参考图按文件或内嵌字节上传。新闽南 RunningHub 与 ToAPIs 继续使用各自接口，不跨供应商补发。
+
+- 派发前写入 `ai_image_attempts`。只有明确的容量拒绝才允许按已配置的普通生图链路切换该图。空响应、受理不明、断线、超时、回执写入失败或存储结果不明时保留待核，不重发已成功的图，不整单重试。仅在确认未交付且结算证据充分后退还相应灵石。
+- 常规请求上限 300 秒，4K 或多参考图上限 540 秒，总任务上限 600 秒。剩余时间不足 330 秒时不再派发，留出保存时间。上游可能已对断线或无图响应收费，参见[老张计费与失败说明](https://docs.laozhang.ai/api-capabilities/image-billing-and-failures)。
+- `GET /api/v1/management/ai/overview` 返回 `image_routes` 和 `image_spend_7d`。仅当该窗口已全部对账且存在交付时，才显示每张交付实扣。内部估值、上游实扣与灵石退款分别统计。
+- `GET /api/v1/management/ai/tasks/:id` 增加 `image_attempts` 和 `image_retry_blocked`。有交付、实扣或费用未明的记录时，`POST /api/v1/management/ai/tasks/:id/retry` 拒绝整单补偿。明确未扣费的失败单可补偿一次。智能体子任务须回所属会话处理。没有记录的历史任务先人工核账。
+
+**离线对账**　用独立只读权限导出并核实老张账单，转换为表头为 `request_id,model,usd_micros` 的 CSV，0.03 美元填写 `30000`。在 `service` 目录使用已配置的 `MYSQL_DSN` 运行 `go run ./cmd/image_reconcile -apply < verified.csv`。工具逐行写入，只接受上游请求 ID 和模型完全匹配的已结束请求。重复导入相同金额无副作用。遇到错误停止，之前成功的记录保留。未取得请求 ID 的记录留待人工核查，禁止按时间猜配。此工具不拉取账单，不操作用户钱包。
+
+**上线与回退**　先核查两档模型和参考图传输。经授权可用 `live_smoke` 构建的 `TestLiveImageSmoke` 做付费验证。设置 `JDLG_LIVE_IMAGE_SMOKE=1` 和 `JDLG_DRAW_SMOKE_TIER=2K` 或 `4K`，每次执行仅生成一张合成参考图的结果并回读原图和预览。回退前需注意旧版本可能恢复 VIP 和 2.6，先核对当时的模型及分流配置，保留逐张记录，禁止重放已提交的任务。
+
+### 参考图和输出画布
 
 图生图的「跟随原图」请求使用 `canvas: "source"`。普通 `/ai/draw` 将 `original_image_url`、`source_width`、`source_height` 放在 `payload` 内。综合设计、亲子设计、乡村别墅和建筑换新使用顶层 `canvas` 与尺寸字段，后端从原有图片字段选出主图。首张用户上传的参考图可作为海报、文创和亲子模式的主图。宽高为主图按正确方向显示的整数像素尺寸。通用手动比例继续使用 `16:9`、`1:1`、`9:16`。
 
 新闽派图生图沿用相同的自动比例字段，手动时使用 `canvas: "manual"` 和整数 `width`、`height`。它的 RunningHub 图生图工作流在生成后校正输出画布，文生图仍通过工作流的尺寸节点接收宽高。
 
-服务端优先请求合法的同比例尺寸。上游只能接近目标比例时，结果在存储前等比缩放并居中补白，原图下载和水印预览都使用修正后的画布。来源尺寸单边上限为 16384 像素，约分后的最小同比例画布超过 16777216 像素时，接口提示手动选择比例。上游成图另按 33554432 像素（8192×4096）设上限，只拦截失控的图：gemini 的 4K 成图约 1690 万像素，高于画布上限，不能沿用画布上限校验。
+服务端优先请求合法的同比例尺寸。上游只能接近目标比例时，结果在存储前等比缩放并居中补白，原图下载和水印预览都使用修正后的画布。超高清档放不下同比例尺寸时按比例缩短长边，不压缩短边，避免成图被大面积补白。来源尺寸单边上限为 16384 像素。约分后的最小同比例画布超过 16777216 像素时（像素多且宽高没有公约数的大图，例如 7777×6008），逐级缩小取偏差 0.5% 以内的近似比例，接口不再要求手动选择比例。上游成图另按 33554432 像素（8192×4096）设上限，只拦截失控的图：gemini 的 4K 成图约 1690 万像素，高于画布上限，不能沿用画布上限校验。
 
-流式聊天的老张默认接口为 `https://api2.laozhang.ai/v1/chat/completions`（[官方备用域名公告](https://www.laozhang.ai/zh-cn)），模型仍为 `gpt-5.5`。`ai_api_config` 中启用的 `ai_chat` 配置可覆盖接口和密钥；修改数据库后需失效 Redis 的 `ai_api_config:task_type:ai_chat` 缓存。供应商决定模型及环境密钥，接口路径决定 Completions 或 Responses 协议；二者独立，不能根据 Completions 路径推断为老张。显式供应商与已知接口主机冲突时会拒绝请求。未配置老张密钥时继续沿用方舟默认；后台明确配置的原域名不会被强制替换。
+流式聊天的老张默认接口为 `https://api2.laozhang.ai/v1/chat/completions`（[官方备用域名公告](https://www.laozhang.ai/zh-cn)），模型仍为 `gpt-5.5`。`ai_api_config` 中启用的 `ai_chat` 配置可覆盖接口和密钥。付费任务以当前数据库的启用状态为准。无任何配置记录才沿用内置默认，全部停用或读取失败时不发单。旧缓存不能授予调度权限。供应商决定模型及环境密钥，接口路径决定 Completions 或 Responses 协议；二者独立，不能根据 Completions 路径推断为老张。显式供应商与已知接口主机冲突时会拒绝请求。未配置老张密钥时继续沿用方舟默认；后台明确配置的原域名不会被强制替换。
 
 ## 数据库表结构
 
@@ -480,7 +517,7 @@ go build -o service.exe .
 ```
 
 - 迁移记录会写入数据库表 `app_data_migrations`
-- 同一个迁移文件名只会成功执行一次，重复执行会自动跳过
+- 普通数据迁移按文件名登记。模板排序和逐页方案册由结构迁移器核对现场状态。表结构变更不能依赖事务回滚，执行前要备份，并按[模板索引顺序](../docs/模板公开排序与计数迁移-20261228.md)演练正向与逆向操作。
 - 适合这种“上线时顺手清理一批线上配置数据”的场景
 
 ## 扩展新的登录策略
@@ -584,7 +621,7 @@ DAJIALA_VERIFYCODE=
 
 启用同一配置后，只有一个 MP4 且尚无独立封面图的已发布内容也能使用服务端分享封面。好友与朋友圈的衍生图按发布版本共用一张视频帧，保存在现有私有封面缓存中。每个后端进程同时只为一个冷缓存版本取帧，繁忙时立即返回 429。 [分享封面接口](../docs/api/public-reading-access.md)
 
-`POST /api/v1/miniprogram/workbench/media/:id/video-cover-frames` 验证工作台写权限和同归属的 MP4 素材。请求体包含必填的 `owner_id` 和可选的整型 `time_ms`，时间从 0 开始且须小于视频时长。返回的 `data` 为 `{duration_ms, frames:[{time_ms,jpeg_base64,recommended}]}`。省略时间时从视频内取 3–5 个候选，其中一个带推荐标记。自动候选不足时保留时长并返回空数组，仍可尝试手动指定时间。指定时间成功时返回单张 JPEG。响应不缓存，单张最大 768 KiB，云端操作与本地回退共用 15 秒超时，数据万象最多占用其中 5 秒。单实例同时处理最多 2 批，单账号每分钟最多 20 次请求。本地只处理最大 500 MiB、宽和高各不超过 4096 像素的 MP4，在私有临时文件中逐帧处理并在结束后清理。用户确认后，小程序使用现有媒体上传与草稿保存接口完成封面更新。
+`POST /api/v1/miniprogram/workbench/media/:id/video-cover-frames` 验证工作台写权限和同归属的 MP4 素材。请求体包含必填的 `owner_id` 和可选的整型 `time_ms`，时间从 0 开始且须小于视频时长。返回的 `data` 为 `{duration_ms, frames:[{time_ms,jpeg_base64,recommended}]}`。省略时间时从视频内取五个候选时间点。数据万象未能截取的画面尝试由本地解码补齐，其中一帧标记为推荐。候选仍少于五张时，已取得的 3–4 张继续可用。少于三张时保留时长并返回空数组，可重试或手动指定时间。指定时间成功时返回单张 JPEG。响应不缓存，单张最大 768 KiB，云端操作与本地回退共用 15 秒超时，数据万象最多占用其中 5 秒。单实例同时处理最多 4 批，单账号每分钟最多 20 次请求。本地只处理最大 500 MiB、宽和高各不超过 4096 像素的 MP4，在私有临时文件中逐帧处理并在结束后清理。用户选择候选帧或确认手动截取帧后可立即预览。保存时小程序使用现有媒体上传与草稿保存接口完成封面更新。
 
 
 ### 固定版本内容海报

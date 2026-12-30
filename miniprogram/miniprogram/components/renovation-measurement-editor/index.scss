@@ -140,13 +140,13 @@
   background: #fff;
 }
 
-.input-field input {
+.input-field .measure-input {
   min-width: 0;
   flex: 1;
   font-size: 28rpx;
 }
 
-.input-field text {
+.input-field .measure-value {
   color: #9b6a24;
 }
 
@@ -166,7 +166,7 @@
   font-weight: 650;
 }
 
-.advanced-link > view {
+.advanced-link > .advanced-state {
   display: flex;
   align-items: center;
   gap: 6rpx;

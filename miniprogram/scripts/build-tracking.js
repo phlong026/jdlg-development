@@ -8,6 +8,8 @@ const fs=require('node:fs'),path=require('node:path');
 const root=path.join(__dirname,'../miniprogram');
 const {compileReader}=require('./compile-content-reader');
 const consultationSources=[
+ 'pages/aicost/reference.ts', 'pages/aicost/aicost.ts', 'pages/aicostresult/aicostresult.ts',
+ 'utils/buildingEstimate.ts', 'utils/templateBudget.ts',
  'pages/customerservice/customerservice.ts', 'pages/aigenerate/aigenerate.ts',
  'pages/generatedetails/generatedetails.ts', 'utils/consultation-navigation.ts',
 ];

@@ -23,6 +23,7 @@ function harness(name) {
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages', name, name + '.js'), 'utf8'), {
     ...timers, wx, exports: {},
     require(id) {
+      if (id.endsWith('/pending-invite')) return require('./pending-invite-runtime')(wx);
       if (id.endsWith('/sms-countdown')) {
         const exports = {};
         vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/sms-countdown.js'), 'utf8'), { ...timers, exports });

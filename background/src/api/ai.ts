@@ -1,5 +1,26 @@
-import { get, post } from '../utils/request';
+import { get, post, request } from '../utils/request';
 import { API_ENDPOINTS } from '../config/api';
+
+export interface AgentModel {
+    id: number;
+    display_name: string;
+    model_id: string;
+    capabilities: string[] | null;
+    is_enabled: boolean;
+    is_default: boolean;
+}
+
+export const getAgentModels = async (signal: AbortSignal): Promise<AgentModel[]> => {
+    const { data } = await request<AgentModel[]>(API_ENDPOINTS.AI.AGENT_MODELS, {
+        method: 'GET', signal, shouldExpireSession: () => !signal.aborted,
+    });
+    if (!Array.isArray(data) || data.some(model => !model || typeof model.display_name !== 'string'
+        || typeof model.model_id !== 'string' || typeof model.is_enabled !== 'boolean' || typeof model.is_default !== 'boolean'
+        || !(model.capabilities === null || Array.isArray(model.capabilities)))) {
+        throw new Error('助手模型目录格式异常');
+    }
+    return data;
+};
 
 // AI计费配置
 export interface AIPricing {

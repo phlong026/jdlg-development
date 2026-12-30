@@ -1997,3 +1997,33 @@ test('正文已显示时切换账号，首图迟到须同步撤下旧账号正�
   assert.equal(page.data.presentationView,null);
   assert.deepEqual(signedMediaCalls,['photo-a1','photo-a2']);
 });
+
+for (const poster of [false, true]) test('旧分享卡仅在点击时请求原视频票据，仍从原视频地址播放，预制标记缺失且声明海报为' + poster, async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const video = origin + '/api/v1/shared-video/video-ticket?exp=9&sig=ticket';
+  const { page, signedMediaCalls, plays } = harness({
+    confirmedAccess:true, storage:{token:'reader-account'}, apiOrigin:origin,
+    signedMedia:{'video-one':video},
+    firstContent:{
+      title:'旧版视频', presentation:'video', body:'保留正文', requires_login:true,
+      ...(poster ? {reader_poster_video_id:'video-one'} : {}),
+      media:[{kind:'video', media_id:'video-one', url:origin+'/api/v1/miniprogram/tracking/media/video-one'}],
+    },
+    readVideoPoster:() => assert.fail('旧版任务没有预制海报，不应在打开时提取原片'),
+    shareCover:() => assert.fail('展示旧卡不生成新的转发封面'),
+  });
+  page.pageVisible=true;
+  page.options.st='older-card-token';
+  await page.loadContent(); await tick();
+  assert.equal(page.data.contentReady,true);
+  assert.equal(page.data.content.body,'保留正文');
+  assert.deepEqual(signedMediaCalls,[]);
+  assert.equal(plays(),0);
+  const primary=page.mainVideo();
+  assert.equal(primary.url,'');
+  await page.playContentVideo({currentTarget:{dataset:{domId:primary.domId,playerKey:primary.playerKey}}});
+  await tick();
+  assert.deepEqual(signedMediaCalls,['video-one']);
+  assert.equal(page.mainVideo().url,video);
+  assert.equal(plays(),1);
+});

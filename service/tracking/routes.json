@@ -155,6 +155,12 @@
     "Public": false,
     "Audience": "neutral"
   },
+  "pages/aicost/reference": {
+    "Title": "建房参考价",
+    "Type": "detail",
+    "Public": true,
+    "Audience": "customer"
+  },
   "pages/aicost/aicost": {
     "Title": "pages/aicost/aicost",
     "Type": "form",

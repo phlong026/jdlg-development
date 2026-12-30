@@ -81,15 +81,6 @@
             <view class="assistant-add-button {{assistantLocked || assistantVoiceStage !== 'idle' ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件" aria-disabled="{{assistantLocked || assistantVoiceStage !== 'idle'}}">
               <mini-icon name="plus" size="50rpx" aria-hidden="true" />
             </view>
-            <picker wx:if="{{assistantModels.length && !assistantLocked}}" mode="selector" range="{{assistantModelLabels}}" value="{{assistantModelIndex}}" bindchange="onAssistantModelChange">
-              <view class="assistant-model-button {{assistantLocked ? 'assistant-control-disabled' : ''}}" role="button" aria-label="选择模型">
-                <text>{{assistantModelLabel}}</text>
-                <view class="assistant-model-chevron" aria-hidden="true"></view>
-              </view>
-            </picker>
-            <view wx:else class="assistant-model-button {{assistantLocked ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantModelTap" role="button" aria-label="选择模型" aria-disabled="{{assistantLocked}}">
-              <text>{{assistantModelLabel === '选择模型' ? '模型' : assistantModelLabel}}</text><view class="assistant-model-chevron" aria-hidden="true"></view>
-            </view>
           </view>
           <view class="assistant-toolbar-right">
             <view class="assistant-mic-button {{assistantVoiceStage === 'recording' ? 'assistant-mic-recording' : ''}} {{assistantLocked || (assistantVoiceStage !== 'idle' && assistantVoiceStage !== 'recording') ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantVoiceTap" role="button" aria-label="{{assistantVoiceStage === 'recording' ? '结束录音' : '语音输入'}}" aria-pressed="{{assistantVoiceStage === 'recording'}}" aria-disabled="{{assistantLocked || (assistantVoiceStage !== 'idle' && assistantVoiceStage !== 'recording')}}">
@@ -101,8 +92,8 @@
             </view>
           </view>
         </view>
-        <view wx:if="{{assistantModelError}}" class="assistant-feedback assistant-feedback-error">
-          <text>{{assistantModelError}}</text><text class="assistant-feedback-action" bindtap="onAssistantRetryModels" role="button">重试</text>
+        <view wx:if="{{assistantServiceError && !assistantLocked}}" class="assistant-feedback assistant-feedback-error">
+          <text>{{assistantServiceError}}</text><text class="assistant-feedback-action" bindtap="onAssistantRetryService" role="button">重试</text>
         </view>
         <view wx:if="{{assistantVoiceStage !== 'idle'}}" class="assistant-feedback" aria-live="polite">
           <text wx:if="{{assistantVoiceStage === 'authorizing'}}">正在请求麦克风权限…</text>

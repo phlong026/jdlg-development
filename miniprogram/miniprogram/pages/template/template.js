@@ -5,6 +5,7 @@ const asset_1 = require("../../utils/asset");
 const perf_1 = require("../../utils/perf");
 const shareImage_1 = require("../../utils/shareImage");
 const { hasCompleteProfile } = require('../../components/nickname-guard/profile-validation');
+const templateBudget_1 = require("../../utils/templateBudget");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const TEMPLATE_CARD_COLUMN_WIDTH_RPX = 347;
 const DEFAULT_CARD_MEDIA_HEIGHT_RPX = 320;
@@ -382,6 +383,7 @@ function buildTemplateCard(item, currentMainLabel, currentSubLabel, index) {
         id,
         image: normalizeImageUrl(String(item?.thumbnail || item?.preview_url || '')),
         displayTitle: truncate(title, 14),
+        budget: item.budget_reference ? (0, templateBudget_1.budgetBadge)(item.budget_reference) : null,
         tags: buildTags(item, currentMainLabel, currentSubLabel),
         targetType: 'template',
         cardKey: `template-${id}-${index}`,
@@ -565,10 +567,10 @@ async function requestInspirationListBySubTab(keyword, page, pageSize, subTab) {
 function splitWaterfallColumns(cards, left, right) {
     const leftColumnCards = [];
     const rightColumnCards = [];
-    let leftWeight = left.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18, 0);
-    let rightWeight = right.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18, 0);
+    let leftWeight = left.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + (item.budget ? 112 : 0) + 18, 0);
+    let rightWeight = right.reduce((sum, item) => sum + Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + (item.budget ? 112 : 0) + 18, 0);
     cards.forEach((item, index) => {
-        const weight = Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + 18 + item.displayTitle.length * 1.6 + item.tags.length * 4 + (index % 3) * 8;
+        const weight = Number(item.mediaHeightRpx || DEFAULT_CARD_MEDIA_HEIGHT_RPX) + (item.budget ? 112 : 0) + 18 + item.displayTitle.length * 1.6 + item.tags.length * 4 + (index % 3) * 8;
         if (leftWeight <= rightWeight) {
             leftColumnCards.push(item);
             leftWeight += weight;
@@ -652,6 +654,7 @@ Page({
         searchInputValue: '',
         searchKeyword: '',
         resultSummaryText: buildSummaryText('场景', '乡墅外观', ''),
+        hasBuildingBudget: false,
         displayCards: [],
         leftColumnCards: [],
         rightColumnCards: [],
@@ -760,7 +763,7 @@ Page({
             currentMainTabIndex: index, subTabs, currentSubTabIndex: subIndex,
             thirdTabs, currentThirdTabIndex: thirdTabs.length ? 0 : -1,
             searchKeyword: '', searchInputValue: '', page: 1, hasMore: true, loading: false,
-            displayCards: [], leftColumnCards: [], rightColumnCards: [],
+            displayCards: [], leftColumnCards: [], rightColumnCards: [], hasBuildingBudget: false,
         });
         wx.pageScrollTo?.({ scrollTop: 0, duration: 0 });
         void this.loadTemplates(true);
@@ -854,13 +857,16 @@ Page({
                 }
             }
         }
+        const hasBuildingBudget = displayCards.some(item => item.budget?.label === '参考价');
         if (!append) {
-            this.setData({ displayCards, ...columns });
+            this.setData({ displayCards, ...columns, hasBuildingBudget });
             this.prepareThumbnails(pending, 'mount');
             return;
         }
         // Keep every existing card in its original column, including after an image load.
         const patch = {};
+        if (hasBuildingBudget && !this.data.hasBuildingBudget)
+            patch.hasBuildingBudget = true;
         const additions = { displayCards, ...columns };
         for (const field of ['displayCards', 'leftColumnCards', 'rightColumnCards']) {
             const start = this.data[field].length;
@@ -1070,7 +1076,7 @@ Page({
         this.loadingTabConfig = true;
         const serial = ++this.requestSerial;
         if (this.data.listRetryMode || this.data.displayCards.length) {
-            this.setData({ loading: true, listRetryMode: '', displayCards: [], leftColumnCards: [], rightColumnCards: [] });
+            this.setData({ loading: true, listRetryMode: '', displayCards: [], leftColumnCards: [], rightColumnCards: [], hasBuildingBudget: false });
         }
         const global = getApp().globalData;
         const entry = this.pendingHomeTopic || global?.homeTemplateEntry || global?.designerTemplateEntry;
@@ -1399,6 +1405,19 @@ Page({
             resultSummaryText: buildSummaryText(currentMainLabel, currentThirdLabel || currentSubLabel, keyword),
             emptyTipText: keyword ? buildSearchEmptyTip(currentMainLabel, keyword) : buildEmptyTip(currentMainLabel, currentSubLabel),
         });
+    },
+    showBudgetScope() {
+        wx.showModal({
+            title: '建房参考价包含哪些费用？',
+            content: '按每套方案的默认面积和工艺，估算主体、屋顶、门窗、外墙、水电及选配地下室。桩基须按图纸核算，装修和庭院另计。图册精装交付价单列。点金额可查看明细、按自家需求调整。',
+            showCancel: false, confirmText: '知道了',
+        });
+    },
+    onBudgetTap(e) {
+        const id = Number(e.currentTarget.dataset.id);
+        if (this.data.displayCards.some(item => item.id === id && item.targetType === 'template' && item.budget)) {
+            (0, templateBudget_1.openTemplateReference)(id);
+        }
     },
     onCardTap(e) {
         const id = Number(e.currentTarget.dataset.id);

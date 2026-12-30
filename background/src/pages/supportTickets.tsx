@@ -17,7 +17,7 @@ import {
     type SupportTicketOverview,
 } from '../api/supportTickets';
 import { formatUserName } from '../utils/displayName';
-import { humanizeTaskText, shortCode } from '../utils/displayLabels';
+import { humanizeTaskText, membershipReviewLabel, shortCode } from '../utils/displayLabels';
 import './supportTickets.scss';
 
 const FiSearchIcon = FiSearch as unknown as React.ComponentType<any>;
@@ -36,6 +36,8 @@ const typeLabelMap: Record<string, string> = {
 const sourceTypeLabelMap: Record<string, string> = {
     manual: '人工录入',
     order: '订单同步',
+    external_refund: '外部退款',
+    membership_refund: '会员退款核对',
     task: '任务同步',
 };
 
@@ -65,14 +67,35 @@ const getDisplayName = (item?: SupportTicketItem | null) => {
 
 // 任务来源 image-10308 显示成「图片任务 #10308」，订单号等长编号只留尾号
 const formatSourceId = (item: SupportTicketItem) => {
+    if (typeof item.source_id !== 'string' || !item.source_id.trim()) return '待核对';
     const matched = item.source_id.match(/^(image|video)-(\d+)$/);
     if (item.source_type === 'task' && matched) return `${matched[1] === 'video' ? '视频任务' : '图片任务'} #${matched[2]}`;
     return shortCode(item.source_id);
 };
 
+// 外部退款按商户订单号关联，不能把它当作订单表的数字主键。
+const refundSourceConflict = (item: SupportTicketItem, payload: ReturnType<typeof parseSourcePayload>) => {
+    if (typeof item.source_id !== 'string' || !item.source_id.trim()) return '退款凭据不完整';
+    if (payload?.order_no !== undefined && payload.order_no !== item.source_id) return '订单号与退款凭证不一致';
+    if (payload?.user_id !== undefined && payload.user_id !== item.user_id) return '用户与退款凭证不一致';
+    if (item.source_type === 'external_refund' && payload?.review_reason === 'refund_during_hold'
+        && (payload.order_no !== item.source_id || !Number.isSafeInteger(item.user_id)
+            || item.user_id <= 0 || payload.user_id !== item.user_id)) return '退款凭据不完整';
+    if (item.source_type === 'membership_refund'
+        && (payload?.order_no !== item.source_id
+            || !Number.isSafeInteger(item.user_id) || item.user_id <= 0 || payload.user_id !== item.user_id)) {
+        return '会员核对凭据不完整';
+    }
+    return '';
+};
+
 const getSourceTarget = (item?: SupportTicketItem | null) => {
-    if (!item?.source_type || !item.source_id) {
+    if (!item?.source_type || typeof item.source_id !== 'string' || !item.source_id.trim()) {
         return null;
+    }
+    if (item.source_type === 'external_refund' || item.source_type === 'membership_refund') {
+        if (refundSourceConflict(item, parseSourcePayload(item.source_payload))) return null;
+        return { path: '/recharge?orderNo=' + encodeURIComponent(item.source_id), label: '查看原订单' };
     }
     if (item.source_type === 'order') {
         return {
@@ -125,6 +148,51 @@ const getSourceSummaryItems = (item?: SupportTicketItem | null) => {
         return [] as Array<{ label: string; value: string }>;
     }
     const payload = parseSourcePayload(item.source_payload);
+    if (item.source_type === 'external_refund' || item.source_type === 'membership_refund') {
+        const orderNo = typeof item.source_id === 'string' ? item.source_id.trim() : '';
+        const items = [{ label: '商户订单号', value: orderNo || '待核对' }];
+        const conflict = refundSourceConflict(item, payload);
+        if (conflict) return [...items, { label: '待核对', value: conflict }];
+        if (!orderNo || payload?.order_no !== item.source_id) return items;
+        const add = (label: string, value: unknown, unit: string, allowZero = false) => {
+            if (typeof value === 'number' && Number.isSafeInteger(value) && (value > 0 || (allowZero && value === 0))) {
+                items.push({ label, value: String(value) + unit });
+            }
+        };
+        if (item.source_type === 'membership_refund') {
+            items.push({ label: '核对原因', value: membershipReviewLabel(payload.review_reason) });
+            items.push({ label: '处理范围', value: '仅核对本单会员权益，请勿再次扣款或退款。关闭工单不会变更会员权益。' });
+            return items;
+        }
+        if (payload.review_reason === 'refund_during_hold') {
+            const receiptID = (value: unknown) =>
+                typeof value === 'string' && value.trim() && value === value.trim() && value.length <= 128
+                    ? value : '待核对';
+            items.push(
+                { label: '核对原因', value: '收到另一退款号的成功回执，当前预扣已冻结待核。' },
+                { label: '当前退款号', value: receiptID(payload.current_refund_id) },
+                { label: '回执商户退款号', value: receiptID(payload.mch_refund_id) },
+                { label: '微信退款号', value: receiptID(payload.wx_refund_id) },
+            );
+            add('成功回执金额', payload.refund_fee_fen, ' 分');
+            add('待核对灵石', payload.stones, ' 枚');
+            items.push({ label: '处理范围', value: '请逐笔核对两笔退款与钱包流水，勿重复扣款或重发退款。关闭工单不会释放预扣或再次退款。' });
+            return items;
+        }
+        if (payload.review_reason === 'refund_after_release') {
+            items.push({ label: '核对原因', value: '预扣已返还后又收到成功回执。请核对原申请与微信流水，暂停再次退款。' });
+            add('成功回执金额', payload.refund_fee_fen, ' 分');
+            add('已返还灵石', payload.stones, ' 枚');
+            return items;
+        }
+        if (payload.review_reason) items.push({ label: '核对原因', value: membershipReviewLabel(payload.review_reason) });
+        add('认证申请', payload.application_id, '');
+        add('原订单金额', payload.order_fee_fen, ' 分');
+        add('优惠金额', payload.coupon_fee_fen, ' 分', true);
+        add('现金实退', payload.refund_fee_fen, ' 分');
+        add('待核对灵石', payload.stones, ' 枚');
+        return items;
+    }
     if (item.source_type === 'order') {
         return [
             { label: '订单号', value: String(payload?.order_no || item.source_id || '-') },
@@ -439,6 +507,7 @@ const SupportTickets: React.FC = () => {
                             </select>
                             <select className="management-search-select" value={typeFilter} onChange={(e) => changeScope(() => setTypeFilter(e.target.value))}>
                                 <option value="all">全部类型</option>
+                                <option value="certification">认证工单</option>
                                 <option value="complaint">用户投诉</option>
                                 <option value="order">异常订单</option>
                                 <option value="task">失败任务</option>
@@ -447,6 +516,8 @@ const SupportTickets: React.FC = () => {
                                 <option value="all">全部来源</option>
                                 <option value="manual">人工录入</option>
                                 <option value="order">订单同步</option>
+                                <option value="external_refund">外部退款</option>
+                                <option value="membership_refund">会员退款核对</option>
                                 <option value="task">任务同步</option>
                             </select>
                             <button className="btn-primary" onClick={() => changeScope(() => setKeyword(searchInput.trim()))}>搜索工单</button>

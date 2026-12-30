@@ -45,7 +45,7 @@ func setRepairCanvas(clean *AITaskContext) (string, error) {
 	var ratio, pixels string
 	cfg := clean.APIConfig
 	name := resolveConfiguredModel(cfg)
-	if isGPTImage2VipConfig(cfg) && (name == agentWebImageModel || name == config.LaoZhangWebImageModel || name == config.LaoZhangVIPFallbackImageModel || name == "gpt-image-2.5-flare-vip") {
+	if isGPTImage2VipConfig(cfg) && (name == agentWebImageModel || name == config.LaoZhangConfiguredWebImageModel || name == config.LaoZhangVIPFallbackImageModel || name == "gpt-image-2.5-flare-vip") {
 		_, edge := drawSourceQuality(imageSizePayload(clean))
 		requested = drawSourceProviderSize(source.aspect(), edge)
 		pixels = fmt.Sprintf("%dx%d", requested.width, requested.height)

@@ -10,11 +10,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"service/config"
 	"service/model"
-	"strings"
 )
 
 // validateAIEndpointSecurity 校验 AI 接口地址的安全性。
@@ -56,10 +59,25 @@ func validateAIEndpointSecurity(rawEndpoint string) string {
 }
 
 func validateAIAPIConfigRequest(taskType, apiEndpoint, protocolType string, bodyTemplate map[string]interface{}) string {
+	protocolType = strings.TrimSpace(protocolType)
+	if protocolType == "openai_image_sync" {
+		if taskType != "ai_draw" {
+			return "OpenAI Image 同步协议仅适用于 AI 绘画"
+		}
+		u, err := url.Parse(strings.TrimSpace(apiEndpoint))
+		if err != nil || u.User != nil || u.Fragment != "" ||
+			(!strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/images/generations") &&
+				!strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/images/edits")) {
+			return "OpenAI Image 同步协议需要图片生成或编辑接口"
+		}
+		name, _ := bodyTemplate["model"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name || len(name) > 128 || strings.Contains(name, "{{") {
+			return "生图模板必须指定有效的模型"
+		}
+	}
 	if strings.TrimSpace(taskType) != "ai_draw" {
 		return ""
 	}
-	protocolType = strings.TrimSpace(protocolType)
 	lowerEndpoint := strings.ToLower(strings.TrimSpace(apiEndpoint))
 	if protocolType == "toapis_async" {
 		if !strings.Contains(lowerEndpoint, "/v1/images/generations") {
@@ -147,18 +165,20 @@ func lookupAIAPIConfig(m *model.AIAPIConfigModel, id int64, taskType, providerCo
 	return nil, nil
 }
 
-// probeAIEndpoint 向配置的接口地址发一个最小 POST 并按响应分类。
-// 无论 2xx/4xx/5xx，只要拿到 HTTP 响应就证明"地址与 TLS 正确"；401/403 说明
-// 地址对但密钥/鉴权方式配置有误——这正是测试要抓的东西。
-func probeAIEndpoint(ctx context.Context, config *model.AIAPIConfig) aiConfigTestResult {
+func newAIAPIConfigProbeRequest(ctx context.Context, config *model.AIAPIConfig) (*http.Request, error) {
 	payload := []byte(`{}`)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, config.APIEndpoint, bytes.NewReader(payload))
 	if err != nil {
-		return aiConfigTestResult{Category: "network_error", Message: "构造请求失败: " + err.Error()}
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	// 与真实调用一致的鉴权头注入（api_key_location）
+	if key := adminLaoZhangEnvKey(config.APIEndpoint); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+		return req, nil
+	}
+
+	// 其他供应商沿用配置的鉴权方式。
 	key := config.APIKey
 	switch config.APIKeyLocation {
 	case "header_bearer":
@@ -173,6 +193,18 @@ func probeAIEndpoint(ctx context.Context, config *model.AIAPIConfig) aiConfigTes
 		// 空 JSON 探测即可，不注入（body 模式的真实模板各供应商不同）
 	}
 
+	return req, nil
+}
+
+// probeAIEndpoint 向配置的接口地址发一个最小 POST 并按响应分类。
+// 无论 2xx/4xx/5xx，只要拿到 HTTP 响应就证明"地址与 TLS 正确"；401/403 说明
+// 地址对但密钥/鉴权方式配置有误——这正是测试要抓的东西。
+func probeAIEndpoint(ctx context.Context, config *model.AIAPIConfig) aiConfigTestResult {
+	req, err := newAIAPIConfigProbeRequest(ctx, config)
+	if err != nil {
+		return aiConfigTestResult{Category: "network_error", Message: "无法构造接口探测请求，请检查接口地址"}
+	}
+
 	// 禁止跟随重定向：公网端点可 302 到内网/http 地址，跟随会绕过 endpoint 校验
 	// 形成 SSRF 探测，且自定义 Header 形态的 API Key 会被带往重定向目标。
 	// ErrUseLastResponse 让 client 直接返回 3xx 响应，由下方状态分支归类提示。
@@ -185,7 +217,7 @@ func probeAIEndpoint(ctx context.Context, config *model.AIAPIConfig) aiConfigTes
 		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "timeout") {
 			return aiConfigTestResult{Category: "timeout", Message: "10 秒内无响应，请检查地址是否正确"}
 		}
-		return aiConfigTestResult{Category: "network_error", Message: "网络错误: " + err.Error()}
+		return aiConfigTestResult{Category: "network_error", Message: "网络错误，请检查接口地址与连接"}
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
@@ -202,6 +234,17 @@ func probeAIEndpoint(ctx context.Context, config *model.AIAPIConfig) aiConfigTes
 	default:
 		return aiConfigTestResult{HTTPStatus: resp.StatusCode, Category: "server_error", Message: fmt.Sprintf("对端服务错误（HTTP %d）：稍后重试或检查供应商状态", resp.StatusCode)}
 	}
+}
+
+func adminLaoZhangEnvKey(endpoint string) string {
+	return config.LaoZhangEnvKey(endpoint, os.Getenv("LAOZHANG_API_KEY"))
+}
+
+func aiAPIConfigKeyDisplay(config *model.AIAPIConfig) (string, bool) {
+	if adminLaoZhangEnvKey(config.APIEndpoint) != "" {
+		return "", true
+	}
+	return model.MaskAPIKey(config.APIKey), config.APIKey != ""
 }
 
 func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricingModel, apiConfigModel *model.AIAPIConfigModel, pricingVersionModel *model.AIPricingVersionModel) {
@@ -234,6 +277,7 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 				json.Unmarshal([]byte(config.BodyTemplate), &bodyTemplate)
 			}
 
+			maskedKey, keyConfigured := aiAPIConfigKeyDisplay(config)
 			configsWithParsedJSON = append(configsWithParsedJSON, gin.H{
 				"id":            config.ID,
 				"task_type":     config.TaskType,
@@ -243,9 +287,9 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 				"is_active":     config.IsActive,
 				"api_endpoint":  config.APIEndpoint,
 				"method":        config.Method,
-				// 密钥只返回掩码与是否已配置，明文进出浏览器会被内存/缓存/截屏带出
-				"api_key":                    model.MaskAPIKey(config.APIKey),
-				"api_key_configured":         config.APIKey != "",
+				// 环境变量凭据只返回配置状态。
+				"api_key":                    maskedKey,
+				"api_key_configured":         keyConfigured,
 				"api_key_location":           config.APIKeyLocation,
 				"api_key_name":               config.APIKeyName,
 				"headers":                    headers,
@@ -320,6 +364,11 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 			}
 		}
 		switch req.ProtocolType {
+		case "openai_image_sync":
+			if !strings.EqualFold(req.Method, http.MethodPost) {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": FormatValidationError("OpenAI Image 同步协议必须使用 POST", "Method")})
+				return
+			}
 		case "gemini_sync", "toapis_async", "chat_sync", "sync":
 		default:
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -329,6 +378,12 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 			return
 		}
 
+		useEnvKey := adminLaoZhangEnvKey(req.APIEndpoint) != ""
+		if useEnvKey {
+			req.APIKey = ""
+			req.APIKeyLocation = "header_bearer"
+			req.APIKeyName = "Authorization"
+		}
 		if req.APIKeyLocation == "" {
 			req.APIKeyLocation = "none"
 		}
@@ -395,7 +450,7 @@ func RegisterAIManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPricin
 
 		// 空密钥不覆盖：列表接口只返回掩码，前端编辑时留空表示"保持原密钥不变"，
 		// 此处回填数据库中的原值，避免掩码或空串被写回配置
-		if strings.TrimSpace(req.APIKey) == "" {
+		if !useEnvKey && strings.TrimSpace(req.APIKey) == "" {
 			existing, err := apiConfigModel.GetExistingAPIKey(req.ID, req.TaskType, req.ProviderCode)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{

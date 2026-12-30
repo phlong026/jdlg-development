@@ -128,6 +128,9 @@ test('app.json declares the WechatSI speech plugin and wxml wires the voice butt
   const appJson = fs.readFileSync(path.join(root, 'app.json'), 'utf8');
   assert.match(appJson, /"WechatSI"/);
   assert.match(appJson, /wx069ba97219f66d99/);
+  assert.deepEqual(JSON.parse(appJson).plugins.WechatSI, {
+    provider: 'wx069ba97219f66d99', version: '0.3.10',
+  });
   const writingWxml = fs.readFileSync(path.join(root, 'pages/contentwriting/contentwriting.wxml'), 'utf8');
   assert.match(writingWxml, /bindtouchstart="startVoiceInput"/);
   assert.match(writingWxml, /bindtouchend="stopVoiceInput"/);

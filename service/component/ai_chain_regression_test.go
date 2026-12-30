@@ -29,7 +29,7 @@ func TestLaoZhangDrawFallbackChainRegression(t *testing.T) {
 		BodyTemplate:   `{"model":"gpt-image-2-vip","prompt":"{{prompt}}","size":"{{image_size}}","quality":"high","n":1}`,
 	}
 	// 约定修正：降级配置的密钥来自服务端配置（getLaoZhangAPIKey），不继承主配置的密钥
-	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "chain-key"}})
+	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{AI: config.AIConfig{LaoZhangConfiguredChain: true, LaoZhangAPIKey: "chain-key"}})
 	for _, hasImage := range []bool{true, false} {
 		fallbacks := processor.getFallbackAIConfigs("ai_draw", hasImage, primary)
 		if len(fallbacks) != 2 {
@@ -75,7 +75,7 @@ func TestLaoZhangDrawFallbackChainRegression(t *testing.T) {
 }
 
 func TestLaoZhangWebUsesPreviousVIPAsFirstFallback(t *testing.T) {
-	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{AI: config.AIConfig{
+	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{AI: config.AIConfig{LaoZhangConfiguredChain: true,
 		LaoZhangAPIKey:     "chain-key",
 		LaoZhangImageModel: "gpt-image-2.6-web",
 	}})
@@ -125,8 +125,8 @@ func TestChatTaskHasNoFallbackRegression(t *testing.T) {
 }
 
 // 内置兜底配置：无 DB 配置时的主力行为
-func TestHardcodedDrawConfigRegression(t *testing.T) {
-	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "regression-key"}})
+func TestConfiguredHardcodedDrawConfigRegression(t *testing.T) {
+	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{AI: config.AIConfig{LaoZhangConfiguredChain: true, LaoZhangAPIKey: "regression-key"}})
 	for _, hasImage := range []bool{true, false} {
 		cfg := processor.getHardcodedAIConfig("ai_draw", hasImage)
 		if cfg == nil {
@@ -191,3 +191,55 @@ func TestToAPIsFallbackDedupKeepsDistinctModelsRegression(t *testing.T) {
 // 需要集成环境：构造 ai_tasks 行 + mock 上游全败 → 断言 stones 退还与灵石明细。
 // 批次 3 改造动工前，先在测试环境补齐该集成用例（排期 3c）。
 // ─────────────────────────────────────────────────────────────────────────────
+
+func TestLaoZhangWebHasNoFallback(t *testing.T) {
+	p := &AITaskProcessor{cfg: &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "chain-key", LaoZhangImageModel: config.LaoZhangWebImageModel}}}
+	for _, refs := range []bool{false, true} {
+		primary, backups := p.resolveImagePlan(p.getHardcodedAIConfig("ai_draw", refs), refs, false, nil)
+		if len(backups) != 0 {
+			t.Fatal("Web should not switch models")
+		}
+		if resolveConfiguredModel(primary) != config.LaoZhangWebImageModel || strings.Contains(primary.BodyTemplate, `"quality"`) {
+			t.Fatal("Web should omit unsupported quality field")
+		}
+		if strings.Contains(primary.BodyTemplate, "{{image_url}}") != refs {
+			t.Fatal("Web reference presence changed")
+		}
+	}
+}
+
+func TestFixedChatTaskHasNoFallbackRegression(t *testing.T) {
+	primary := &AIAPIConfigData{TaskType: "ai_chat", ProviderCode: "default", ProtocolType: "chat_sync", APIEndpoint: "https://api.laozhang.ai/v1/chat/completions"}
+	if got, fallbacks := (&AITaskProcessor{}).resolveImagePlan(primary, false, false, nil); got != primary || fallbacks != nil {
+		t.Fatalf("聊天任务不应有降级链，got %d 条", len(fallbacks))
+	}
+}
+
+func TestHardcodedDrawConfigRegression(t *testing.T) {
+	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{AI: config.AIConfig{LaoZhangAPIKey: "regression-key"}})
+	for _, hasImage := range []bool{true, false} {
+		cfg := processor.getHardcodedAIConfig("ai_draw", hasImage)
+		if cfg == nil {
+			t.Fatalf("hasImage=%v 内置配置不应为空", hasImage)
+		}
+		if cfg.ProviderCode != "gpt-image-2-web" {
+			t.Errorf("hasImage=%v ProviderCode = %q, want gpt-image-2-web", hasImage, cfg.ProviderCode)
+		}
+		if got := resolveConfiguredModel(cfg); got != "gpt-image-2.5-web" {
+			t.Errorf("hasImage=%v model = %q, want gpt-image-2.5-web", hasImage, got)
+		}
+		if cfg.APIKey != "regression-key" {
+			t.Errorf("内置配置未读取 LAOZHANG_API_KEY")
+		}
+		if hasImage && !strings.Contains(cfg.BodyTemplate, "image") {
+			t.Errorf("图生图内置模板缺图片字段")
+		}
+	}
+	chat := processor.getHardcodedAIConfig("ai_chat", false)
+	if chat == nil {
+		t.Fatal("聊天内置配置不应为空")
+	}
+	if chat.ProtocolType != "chat_sync" || !strings.Contains(chat.BodyTemplate, "messages") {
+		t.Errorf("聊天内置配置应为 chat_sync + messages 模板, got %s / %s", chat.ProtocolType, chat.BodyTemplate)
+	}
+}

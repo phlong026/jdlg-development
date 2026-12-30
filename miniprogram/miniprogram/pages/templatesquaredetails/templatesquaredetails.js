@@ -8,6 +8,7 @@ const asset_1 = require("../../utils/asset");
 const perf_1 = require("../../utils/perf");
 const shareImage_1 = require("../../utils/shareImage");
 const favoriteApi_1 = require("../../utils/favoriteApi");
+const templateBudget_1 = require("../../utils/templateBudget");
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
 const LOCAL_ENTERPRISE_WECHAT_QRCODE = (0, asset_1.resolveAssetPath)('/assets/企业微信二维码.png');
@@ -58,6 +59,7 @@ Page({
     data: {
         templateId: 0,
         template: null,
+        budget: null,
         contentReady: false,
         timelineShareReady: false,
         publicShareImages: [],
@@ -172,6 +174,7 @@ Page({
      */
     onLoad(options) {
         const token = wx.getStorageSync('token') || '';
+        this.publicTemplate = null;
         this.requestedShareImageRef = String(options.image_ref || '').trim().slice(0, 64);
         this.setData({
             token,
@@ -180,6 +183,7 @@ Page({
             timelineShareReady: false,
             publicShareImages: [],
             template: null,
+            budget: null,
             templateName: '',
             mainImage: '',
             imageList: [],
@@ -1112,14 +1116,10 @@ Page({
                 return;
             if (Number(res.id) !== this.data.templateId)
                 throw new Error('模板标识不匹配');
-            let imageList = [];
+            // 账号资料中的损坏响应仍需进入可重试状态，不能覆盖已加载的公开图。
             const images = typeof res.images === 'string' ? JSON.parse(res.images || '[]') : res.images;
-            if (Array.isArray(images)) {
-                imageList = images.map((item) => (0, asset_1.normalizeCosUrl)(typeof item === 'string' ? item : (item?.image || item?.url || item?.preview_url || ''))).filter(Boolean);
-            }
-            const mainImage = (0, asset_1.normalizeCosUrl)(res.preview_url || res.thumbnail || '') || imageList[0] || this.data.mainImage || '';
-            if (mainImage)
-                imageList = [mainImage, ...imageList.filter((item) => item !== mainImage)];
+            const imageList = (0, templateBudget_1.templateGallery)({ ...res, images });
+            const mainImage = imageList[0] || this.data.mainImage || '';
             const currentImageIndex = Math.max(0, imageList.indexOf(this.getCurrentShareSourceUrl()));
             this.viewerBlocked = false;
             this.setData({
@@ -1239,42 +1239,9 @@ Page({
                 throw new Error('获取模板详情失败');
             if (!cached && !prefetched)
                 (0, perf_1.setPageCache)(cacheKey, res, TEMPLATE_DETAIL_CACHE_TTL);
-            let imageList = [];
-            if (res.images) {
-                try {
-                    const images = typeof res.images === 'string' ? JSON.parse(res.images) : res.images;
-                    if (Array.isArray(images)) {
-                        images.forEach((img) => {
-                            if (typeof img === 'string' && img) {
-                                imageList.push(img);
-                                return;
-                            }
-                            if (img && typeof img === 'object') {
-                                const imageUrl = (0, asset_1.normalizeCosUrl)(img.image || img.url || img.preview_url || '');
-                                if (typeof imageUrl === 'string' && imageUrl) {
-                                    imageList.push(imageUrl);
-                                }
-                            }
-                        });
-                    }
-                }
-                catch (error) {
-                    console.error('解析图片列表失败:', error);
-                }
-            }
-            const publicThumbnail = (0, asset_1.normalizeCosUrl)(res.thumbnail || '');
-            let mainImage = (0, asset_1.normalizeCosUrl)(res.preview_url || '') || publicThumbnail;
-            if (!mainImage && imageList.length > 0) {
-                mainImage = imageList[0];
-            }
-            if (mainImage) {
-                if (!imageList.includes(mainImage)) {
-                    imageList.unshift(mainImage);
-                }
-                else {
-                    imageList = [mainImage, ...imageList.filter((item) => item !== mainImage)];
-                }
-            }
+            const imageList = (0, templateBudget_1.templateGallery)(res);
+            const publicThumbnail = (0, templateBudget_1.templateImageURL)(res.thumbnail);
+            const mainImage = imageList[0] || '';
             const requestedImageRef = String(this.requestedShareImageRef || '').trim();
             const currentSourceUrl = this.getCurrentShareSourceUrl();
             let currentImageIndex = 0;
@@ -1314,6 +1281,7 @@ Page({
             this.publicTemplate = Number(res.id) === this.data.templateId ? res : null;
             this.viewerBlocked = false;
             this.setData({
+                budget: this.publicTemplate?.budget_reference ? (0, templateBudget_1.budgetBadge)(res.budget_reference) : null,
                 template: { ...res, like_count: likeCount },
                 contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
                 publicShareImages: Array.from(new Set([...imageList.map(asset_1.normalizeCosUrl), publicThumbnail].filter(Boolean))),
@@ -1378,6 +1346,7 @@ Page({
                 timelineShareReady: false,
                 publicShareImages: [],
                 template: null,
+                budget: null,
                 templateName: '',
                 mainImage: '',
                 imageList: [],
@@ -1884,6 +1853,41 @@ Page({
             if (!this.viewerHidden && !this.viewerBlocked)
                 void this.prepareCurrentShareImages();
         }, SWIPE_COVER_SETTLE_MS);
+    },
+    selectedPublicSource() {
+        const detail = this.publicTemplate;
+        if (!detail || Number(detail.id) !== this.data.templateId)
+            return null;
+        const index = (0, templateBudget_1.templateGallery)(detail).indexOf((0, templateBudget_1.templateImageURL)(this.getCurrentShareSourceUrl()));
+        return index >= 0 ? (0, templateBudget_1.templateSource)(detail, index) : null;
+    },
+    onBudgetTap() {
+        if (!this.data.budget)
+            return;
+        const source = this.selectedPublicSource();
+        if (!source)
+            wx.showToast({ title: '此视角未公开，展示公开封面', icon: 'none' });
+        (0, templateBudget_1.openTemplateReference)(this.data.templateId, source?.imageIndex || 0);
+    },
+    onTemplateConsult() {
+        const source = this.selectedPublicSource();
+        if (source) {
+            (0, templateBudget_1.consultTemplate)(source, (0, templateBudget_1.isTemplateBudgetContext)(source) ? (0, templateBudget_1.savedTemplateEstimate)(source) : undefined);
+            return;
+        }
+        const detail = this.publicTemplate;
+        const cover = detail && Number(detail.id) === this.data.templateId && (0, templateBudget_1.templateSource)(detail, 0);
+        if (!cover) {
+            wx.showToast({ title: '暂无可咨询的公开图片', icon: 'none' });
+            return;
+        }
+        wx.showModal({
+            title: '使用公开封面咨询？', content: '当前图片仅对你可见，可改用该模板的公开封面。',
+            confirmText: '用封面', success: result => {
+                if (result.confirm && detail === this.publicTemplate && cover.templateId === this.data.templateId)
+                    (0, templateBudget_1.consultTemplate)(cover);
+            },
+        });
     },
     getCurrentShareSourceUrl() {
         const imageList = Array.isArray(this.data.imageList) ? this.data.imageList : [];

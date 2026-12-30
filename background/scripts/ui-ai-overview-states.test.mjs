@@ -94,3 +94,49 @@ test('AI overview refresh hides the previous report until current data is known'
   page.unmount(); page.requests[1].reject(new Error('late failure')); await flush();
   assert.equal(page.reports.length, 0, 'a departed page cannot surface a late error');
 });
+
+test('AI overview separates 2K, 4K and agent routes and marks unsettled spend as pending reconciliation', async () => {
+  const page = mount();
+  page.requests[0].resolve({
+    ...fixture,
+    image_routes: [
+      { quality: '2K', primary: 'gpt-image-2.6-web', secondary: 'gemini-nano-banana-3', manual: 'seedream-5-5-261028', agent: false, rollout_percent: 10, legacy_model: 'gpt-image-2.6-sunburst' },
+      { quality: '4K', primary: 'gemini-nano-banana-3', secondary: 'gemini-nano-banana-2.1', manual: 'gpt-image-2.6-sunburst', agent: false },
+      { quality: '2K', primary: 'gpt-image-2.6-web', secondary: 'gemini-nano-banana-3', manual: '人工复核后补图', agent: true },
+      { quality: '4K', primary: 'gemini-nano-banana-2.1', secondary: '', manual: '', agent: true },
+    ],
+    image_spend_7d: { attempts: 4, delivered: 2, pending: 1, reconciled: 3, refunded_stones: 20, estimated_usd: 0.12, actual_usd: null },
+  });
+  await flush(); page.render();
+  const copy = textOf(page.tree);
+  const routeCards = nodes(page.tree, node => node.type?.name === 'ImageRouteCard');
+  assert.equal(routeCards.length, 4);
+  assert.deepEqual(routeCards.map(node => node.props.route.quality), ['2K', '4K', '2K', '4K']);
+  assert.deepEqual(routeCards.map(node => node.props.route.agent), [false, false, true, true]);
+  assert.equal(routeCards[0].props.route.rollout_percent, 10);
+  const ordinary4K = textOf(routeCards[1].type(routeCards[1].props));
+  assert.match(ordinary4K, /主模型.*gemini-nano-banana-3.*次模型.*gemini-nano-banana-2\.1.*手工备选.*gpt-image-2\.6-sunburst/);
+  const spend = nodes(page.tree, node => node.type?.name === 'ImageSpendSummary')[0];
+  assert.equal(spend.props.spend.pending, 1);
+  assert.equal(spend.props.spend.actual_usd, null);
+  assert.match(copy, /不自动重复提交/);
+  assert.doesNotMatch(copy, /主力服务失败时，系统按此顺序尝试备用服务/);
+});
+
+test('全量分辨率分流只展示普通与智能体实际使用的模型，不提示切换或补图', async () => {
+  const page = mount();
+  const image_routes = [false, true].flatMap(agent => [
+    { agent, quality: '2K', primary: 'gpt-image-2.5-web', rollout_percent: 100 },
+    { agent, quality: '4K', primary: 'gemini-nano-banana-3', rollout_percent: 100 },
+  ]);
+  page.requests[0].resolve({ ...fixture, image_routes });
+  await flush(); page.render();
+  const cards = nodes(page.tree, n => n.type?.name === 'ImageRouteCard').map(n => textOf(n.type(n.props)));
+  assert.equal(cards.length, 4);
+  for (const [index, card] of cards.entries()) {
+    assert.ok(card.includes(image_routes[index].primary));
+    assert.doesNotMatch(card, /手工备选|人工对账后补图|灰度比例|次模型/);
+  }
+  assert.doesNotMatch(textOf(page.tree), /切换次模型|备用服务/);
+  assert.match(textOf(page.tree), /不自动重复提交/);
+});

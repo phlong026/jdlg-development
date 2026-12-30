@@ -3,6 +3,7 @@ package route
 import (
 	"bufio"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,6 +101,17 @@ func handleChatStreamWithEntitlement(c *gin.Context, userModel *model.UserRedisM
 
 // pricing is resolved before entering the shared wallet and streaming path.
 func serveChatStream(c *gin.Context, req ChatStreamRequest, codeSession *model.CodeSession, userModel *model.UserRedisModel, pricing *model.AIPricing, apiConfigModel *model.AIAPIConfigModel, cfg *config.Config) {
+	// Resolve the administrative switch before touching the wallet. Only
+	// an entirely unconfigured installation may use environment defaults.
+	var providerConfig *model.AIAPIConfig
+	if apiConfigModel != nil {
+		selected, err := apiConfigModel.GetByTaskType("ai_chat")
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "AI 接口暂不可用，请稍后再试"})
+			return
+		}
+		providerConfig = selected
+	}
 	if pricing.Stones > 0 {
 		if err := userModel.DeductStones(codeSession.UserID, pricing.Stones); err != nil {
 			if errors.Is(err, model.ErrInsufficientStones) {
@@ -127,32 +139,28 @@ func serveChatStream(c *gin.Context, req ChatStreamRequest, codeSession *model.C
 	}
 
 	// 支持数据库动态配置覆盖
-	var providerConfig *model.AIAPIConfig
 	method := http.MethodPost
 	headers := map[string]string{
 		"Content-Type": "application/json",
 	}
 	apiKeyLocation := "header_bearer"
 	apiKeyName := "Authorization"
-	if apiConfigModel != nil {
-		if cfgData, err := apiConfigModel.GetByTaskType("ai_chat"); err == nil && cfgData != nil {
-			providerConfig = cfgData
-			if strings.TrimSpace(cfgData.Method) != "" {
-				method = strings.ToUpper(strings.TrimSpace(cfgData.Method))
-			}
-			if strings.TrimSpace(cfgData.APIKeyLocation) != "" {
-				apiKeyLocation = strings.TrimSpace(cfgData.APIKeyLocation)
-			}
-			if strings.TrimSpace(cfgData.APIKeyName) != "" {
-				apiKeyName = strings.TrimSpace(cfgData.APIKeyName)
-			}
-			if cfgData.Headers != "" {
-				var extraHeaders map[string]string
-				if err := json.Unmarshal([]byte(cfgData.Headers), &extraHeaders); err == nil {
-					for key, value := range extraHeaders {
-						if strings.TrimSpace(key) != "" {
-							headers[key] = value
-						}
+	if cfgData := providerConfig; cfgData != nil {
+		if strings.TrimSpace(cfgData.Method) != "" {
+			method = strings.ToUpper(strings.TrimSpace(cfgData.Method))
+		}
+		if strings.TrimSpace(cfgData.APIKeyLocation) != "" {
+			apiKeyLocation = strings.TrimSpace(cfgData.APIKeyLocation)
+		}
+		if strings.TrimSpace(cfgData.APIKeyName) != "" {
+			apiKeyName = strings.TrimSpace(cfgData.APIKeyName)
+		}
+		if cfgData.Headers != "" {
+			var extraHeaders map[string]string
+			if err := json.Unmarshal([]byte(cfgData.Headers), &extraHeaders); err == nil {
+				for key, value := range extraHeaders {
+					if strings.TrimSpace(key) != "" {
+						headers[key] = value
 					}
 				}
 			}
@@ -168,6 +176,9 @@ func serveChatStream(c *gin.Context, req ChatStreamRequest, codeSession *model.C
 		return
 	}
 	endpoint, apiKey := provider.endpoint, provider.apiKey
+	if provider.usesEnvKey {
+		apiKeyLocation, apiKeyName = "header_bearer", "Authorization"
+	}
 
 	if apiKey == "" {
 		if pricing.Stones > 0 {
@@ -309,23 +320,25 @@ func serveChatStream(c *gin.Context, req ChatStreamRequest, codeSession *model.C
 	}
 
 	client := &http.Client{Timeout: 120 * time.Second}
+	if provider.usesEnvKey {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		log.Printf("[ChatStream] API 请求失败: %v", err)
+		log.Printf("[ChatStream] API 请求失败: %T", err)
 		if pricing.Stones > 0 {
 			userModel.AddStones(codeSession.UserID, pricing.Stones)
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code": 500,
-			"msg":  "AI服务请求失败: " + err.Error(),
+			"msg":  "AI服务请求失败，请稍后重试",
 		})
 		return
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		log.Printf("[ChatStream] API 返回错误: %d, %s", resp.StatusCode, string(bodyBytes))
+		log.Printf("[ChatStream] API 返回错误: %d", resp.StatusCode)
 		if pricing.Stones > 0 {
 			userModel.AddStones(codeSession.UserID, pricing.Stones)
 		}

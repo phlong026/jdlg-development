@@ -154,6 +154,13 @@ const ROUTES = {
     "collect": false,
     "exclusionReason": "private-account"
   },
+  "pages/aicost/reference": {
+    "kind": "detail",
+    "readiness": "explicit",
+    "collect": true,
+    "shareable": false,
+    "idKey": "id"
+  },
   "pages/aicost/aicost": {
     "kind": "form",
     "readiness": "rendered",

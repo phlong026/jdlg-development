@@ -1,12 +1,28 @@
 <block wx:if="{{__profileAccessMounted}}">
 <!--pages/aicost/aicost.wxml-->
-<view class="page">
+<view class="page {{templateMode ? 'template-mode' : ''}}">
   <navigation-bar title="造价测算" background="#e6daca" style="flex-shrink: 0;" />
 
   <view class="cost-scroll-wrap">
     <scroll-view class="content-scroll" scroll-y enhanced show-scrollbar="{{false}}">
-      <view class="form-section">
-        <view class="section-title">基础地区信息</view>
+      <view wx:if="{{templateMode && !templateTitle}}" class="form-section template-state">
+        <text>{{templateUnavailable ? '这份参考价已失效，请返回模板重新查看。' : '正在读取模板参考价…'}}</text>
+      </view>
+      <view class="form-section" wx:else>
+        <view class="template-reference" wx:if="{{templateMode}}">
+          <view class="template-heading">
+            <image wx:if="{{templateImage}}" class="template-thumbnail" src="{{templateImage}}" mode="aspectFill" />
+            <view class="template-origin">
+              <text class="template-title">{{templateTitle}}</text>
+              <text class="template-hint" wx:if="{{templatePreview}}">参考已计 {{templatePreview.original}}</text>
+              <text class="template-hint">价格版本 V{{templateVersion}}</text>
+            </view>
+            <button class="template-reset" bindtap="onResetTemplate">恢复参考</button>
+          </view>
+          <text class="template-hint">框架结构固定，桩基待核。地下室单列，未含室内装修和庭院。</text>
+          <text class="template-hint" wx:if="{{templateCatalog}}">图册精装价与本次建房试算分开，差额按建房参考价计算。</text>
+        </view>
+        <view class="section-title" wx:else>基础地区信息</view>
         <view class="section-content">
           <view class="form-group">
             <view class="form-row">
@@ -33,7 +49,7 @@
                 </view>
               </view>
               <view class="form-item half">
-                <text class="form-label">总建筑面积</text>
+                <text class="form-label">{{templateMode ? '地上计价建面' : '总建筑面积'}}</text>
                 <view class="form-input-group">
                   <input class="form-input" type="digit" value="{{buildingArea}}" bindinput="onBuildingAreaInput" placeholder="如 320" />
                   <text class="form-unit">㎡</text>
@@ -44,46 +60,49 @@
 
           <view class="form-group">
             <view class="form-group-title">楼层参数</view>
-            <view class="form-row">
-              <view class="form-item half">
-                <text class="form-label">楼层数</text>
-                <view class="form-input-group">
-                  <input class="form-input" type="number" value="{{floorCount}}" bindinput="onFloorCountInput" placeholder="3" />
-                  <text class="form-unit">层</text>
-                </view>
-              </view>
-              <view class="form-item half">
-                <text class="form-label">首层高度</text>
-                <view class="form-input-group">
-                  <input class="form-input" type="digit" value="{{firstFloorHeight}}" bindinput="onFirstFloorHeightInput" placeholder="3.6" />
-                  <text class="form-unit">m</text>
-                </view>
-              </view>
-            </view>
-
-            <view class="form-row">
-              <view class="form-item half" wx:if="{{hasUpperFloorHeight}}">
-                <text class="form-label">其他楼层高度</text>
-                <view class="form-input-group">
-                  <input class="form-input" type="digit" value="{{upperFloorHeight}}" bindinput="onUpperFloorHeightInput" placeholder="3.3" />
-                  <text class="form-unit">m</text>
-                </view>
-              </view>
-              <view class="form-item half">
-                <text class="form-label">地下室形式</text>
-                <picker mode="selector" range="{{basementOptions}}" value="{{basementIndex}}" data-field="basementType" data-options="basementOptions" data-index-field="basementIndex" bindchange="onOptionChange">
-                  <view class="form-select">
-                    <text class="select-text">{{basementType}}</text>
-                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
+            <view class="{{templateMode ? 'template-floors' : ''}}">
+              <view class="form-row">
+                <view class="form-item half">
+                  <text class="form-label">楼层数</text>
+                  <view class="form-input-group">
+                    <input class="form-input" type="number" value="{{floorCount}}" bindinput="onFloorCountInput" placeholder="3" />
+                    <text class="form-unit">层</text>
                   </view>
-                </picker>
+                </view>
+                <view class="form-item half" wx:if="{{!templateMode}}">
+                  <text class="form-label">首层高度</text>
+                  <view class="form-input-group">
+                    <input class="form-input" type="digit" value="{{firstFloorHeight}}" bindinput="onFirstFloorHeightInput" placeholder="3.6" />
+                    <text class="form-unit">m</text>
+                  </view>
+                </view>
+              </view>
+
+              <view class="form-row">
+                <view class="form-item half" wx:if="{{!templateMode && hasUpperFloorHeight}}">
+                  <text class="form-label">其他楼层高度</text>
+                  <view class="form-input-group">
+                    <input class="form-input" type="digit" value="{{upperFloorHeight}}" bindinput="onUpperFloorHeightInput" placeholder="3.3" />
+                    <text class="form-unit">m</text>
+                  </view>
+                </view>
+                <view class="form-item half">
+                  <text class="form-label">地下室形式</text>
+                  <picker mode="selector" range="{{basementOptions}}" value="{{basementIndex}}" data-field="basementType" data-options="basementOptions" data-index-field="basementIndex" bindchange="onOptionChange">
+                    <view class="form-select">
+                      <text class="select-text">{{basementType}}</text>
+                      <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
+                    </view>
+                  </picker>
+                </view>
               </view>
             </view>
+            <text class="template-hint" wx:if="{{templateMode}}">地区和层数供设计师参考。调整层数后，请同步修改地上计价建面。</text>
           </view>
 
           <view class="form-group">
-            <view class="form-group-title">建筑核心属性 / 外观装修标准</view>
-            <view class="form-row">
+            <view class="form-group-title">{{templateMode ? '外观与门窗' : '建筑核心属性 / 外观装修标准'}}</view>
+            <view class="form-row" wx:if="{{!templateMode}}">
               <view class="form-item half">
                 <text class="form-label">建筑风格</text>
                 <picker mode="selector" range="{{buildingStyleOptions}}" value="{{buildingStyleIndex}}" data-field="buildingStyle" data-options="buildingStyleOptions" data-index-field="buildingStyleIndex" bindchange="onOptionChange">
@@ -125,7 +144,7 @@
               </view>
             </view>
 
-            <view class="form-row">
+            <view class="form-row" wx:if="{{!templateMode}}">
               <view class="form-item half">
                 <text class="form-label">建筑基础</text>
                 <picker mode="selector" range="{{foundationOptions}}" value="{{foundationIndex}}" data-field="foundationType" data-options="foundationOptions" data-index-field="foundationIndex" bindchange="onOptionChange">
@@ -155,7 +174,7 @@
                   </view>
                 </picker>
               </view>
-              <view class="form-item half"></view>
+              <view class="form-item half" wx:if="{{!templateMode}}"></view>
             </view>
           </view>
         </view>
@@ -164,8 +183,25 @@
     </scroll-view>
   </view>
 
-  <view class="bottom-action">
+  <view class="bottom-action" wx:if="{{!templateMode}}">
     <button class="submit-btn" bindtap="onEstimateCost"><text>生成参考造价</text></button>
+  </view>
+  <view class="bottom-action" wx:elif="{{templateTitle}}">
+    <view class="template-totals" wx:if="{{templatePreview}}">
+      <view>
+        <text class="template-hint">已测算部分合计</text>
+        <text class="template-amount">{{templatePreview.amount}}</text>
+      </view>
+      <view class="template-difference">
+        <text class="template-hint">较模板建房参考价</text>
+        <text class="template-delta">{{templatePreview.change}}</text>
+      </view>
+    </view>
+    <text class="template-error" wx:else>面积须大于 0 且不超过 10 万㎡，最多两位小数。地上建面不能小于占地，层数限 1 至 20 层。</text>
+    <view class="template-actions">
+      <button class="submit-btn template-secondary" disabled="{{!templatePreview}}" bindtap="onEstimateCost">查看造价报告</button>
+      <button class="submit-btn" disabled="{{!templatePreview}}" bindtap="onTemplateConsult">咨询设计师</button>
+    </view>
   </view>
 </view>
 </block>

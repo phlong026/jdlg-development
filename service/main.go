@@ -161,7 +161,7 @@ func main() {
 		log.Fatalf("初始化 ai_api_config 表失败: %v", err)
 	}
 	// 插入默认AI API配置（如果不存在），Key 来自各供应商专用环境变量
-	if err := apiConfigModel.InitDefaultConfigs(cfg.AI.LaoZhangAPIKey, cfg.AI.ToAPIsAPIKey); err != nil {
+	if err := apiConfigModel.InitDefaultConfigs(cfg.AI.ToAPIsAPIKey); err != nil {
 		log.Printf("初始化默认AI API配置失败: %v", err)
 	}
 
@@ -199,6 +199,9 @@ func main() {
 	}()
 	if err := templateModel.InitTable(); err != nil {
 		log.Fatalf("初始化 templates 表失败: %v", err)
+	}
+	if err := templateModel.InitBudgetTable(); err != nil {
+		log.Fatalf("初始化 template_budget_revisions 表失败: %v", err)
 	}
 	// 10.5.1. 初始化模板分类表
 	templateCategoryModel := model.NewTemplateCategoryModel(db)

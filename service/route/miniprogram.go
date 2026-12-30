@@ -3455,46 +3455,9 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		})
 	})
 
-	// 充值（灵石）
+	// Older clients use this path. Only an independently confirmed payment may credit a wallet.
 	r.POST("/user/recharge", simpleTokenAuth, func(c *gin.Context) {
-		codeSession := GetTokenCodeSession(c)
-		if codeSession == nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
-			return
-		}
-		var req struct {
-			Amount int64 `json:"amount" binding:"required,min=1"` // 充值灵石数量
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误"})
-			return
-		}
-		userID := codeSession.UserID
-		amount := req.Amount
-		if amount <= 0 || amount%10 != 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "充值金额需为整数元，按 1 元 = 10 灵石换算"})
-			return
-		}
-		if userModel == nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "服务不可用"})
-			return
-		}
-		if err := userModel.AddStones(userID, amount); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "充值失败: " + err.Error()})
-			return
-		}
-		if stoneRecordModel != nil {
-			_ = stoneRecordModel.Create(userID, "recharge", amount, "充值", "")
-		}
-		if userOrderModel != nil {
-			orderNo := model.GenerateOrderNo("ORD")
-			_ = userOrderModel.Create(userID, orderNo, "recharge", amount, "success", "充值", "")
-		}
-		c.JSON(http.StatusOK, gin.H{
-			"code": 0,
-			"msg":  "充值成功",
-			"data": gin.H{"amount": amount},
-		})
+		c.JSON(http.StatusGone, gin.H{"code": http.StatusGone, "msg": "请前往充值中心通过微信支付完成充值"})
 	})
 
 	// 获取用户任务历史（含 AI 绘画与 AI 生成视频，按创建时间倒序合并分页）
@@ -4284,16 +4247,13 @@ func RegisterCheckinRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessi
 	r.POST("/checkin", simpleTokenAuth, func(c *gin.Context) {
 		userID := c.GetInt64("userID")
 
-		// 检查今天是否已签到
-		todayCheckin, err := checkinModel.GetTodayCheckin(userID)
+		record, created, err := checkinModel.CheckinWithReward(userID)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "检查签到状态失败: " + err.Error(),
-			})
+			log.Printf("[Checkin] daily reward not settled: userID=%d err=%v", userID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "签到失败，请稍后重试"})
 			return
 		}
-		if todayCheckin != nil {
+		if !created {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"code": 400,
 				"msg":  "今天已经签到过了",
@@ -4301,72 +4261,12 @@ func RegisterCheckinRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessi
 			return
 		}
 
-		// 获取当前连续签到天数
-		consecutiveDays, err := checkinModel.GetConsecutiveDays(userID)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "获取连续签到天数失败: " + err.Error(),
-			})
-			return
-		}
-
-		// 计算新的连续天数（今天签到后）
-		newConsecutiveDays := consecutiveDays + 1
-
-		// 根据连续天数计算奖励
-		// 规则：
-		// 第1天 5，第2天 10，第3天 20，第4天 25，第5天 30，第6天 35，第7天及以后 40
-		var reward int64
-		switch {
-		case newConsecutiveDays == 1:
-			reward = 5
-		case newConsecutiveDays == 2:
-			reward = 10
-		case newConsecutiveDays == 3:
-			reward = 20
-		case newConsecutiveDays == 4:
-			reward = 25
-		case newConsecutiveDays == 5:
-			reward = 30
-		case newConsecutiveDays == 6:
-			reward = 35
-		case newConsecutiveDays == 7:
-			reward = 40
-		case newConsecutiveDays >= 8:
-			reward = 40
-		default:
-			reward = 5
-		}
-
-		// 创建签到记录
-		if err := checkinModel.CreateCheckin(userID, newConsecutiveDays, reward); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "创建签到记录失败: " + err.Error(),
-			})
-			return
-		}
-
-		// 增加用户灵石
-		if err := userModel.AddStones(userID, reward); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "增加灵石失败: " + err.Error(),
-			})
-			return
-		}
-		// 写入灵石明细（签到）
-		if stoneRecordModel != nil {
-			_ = stoneRecordModel.Create(userID, "checkin", reward, "每日签到", "")
-		}
-
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
 			"msg":  "签到成功",
 			"data": gin.H{
-				"consecutive_days": newConsecutiveDays,
-				"reward":           reward,
+				"consecutive_days": record.ConsecutiveDays,
+				"reward":           record.Reward,
 			},
 		})
 	})

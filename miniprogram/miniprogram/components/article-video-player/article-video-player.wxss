@@ -44,7 +44,7 @@
   border: 0;
 }
 
-.article-player--note button.article-player__action {
+.article-player.article-player--note .article-player__action {
   display: flex;
   padding: 0;
 }
@@ -239,7 +239,7 @@
   pointer-events: none;
 }
 
-.article-player--stage button.article-player__watch {
+.article-player.article-player--stage .article-player__watch {
   box-sizing: border-box;
   min-width: 190rpx;
   font-weight: 400;

@@ -1,13 +1,20 @@
 import { reportPageLoadError } from '../utils/pageLoadError';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { getAIOverview, getAIOpsSettings, getAIPricingOpsList, getAIPricingVersions, saveAIOpsSettings, type AIOpsSettings, type AIPricingOpsItem, type AIPricingVersion, type AIOverviewData } from '../api/aiOverview';
-import { getAIAPIConfigList, saveAIAPIConfig, saveAIPricing, testAIAPIConfig, type AIAPIConfig, type AIAPIConfigTestResult } from '../api/ai';
+import { getAIOverview, getAIOpsSettings, getAIPricingOpsList, getAIPricingVersions, saveAIOpsSettings, type AIOpsSettings, type AIImageRoute, type AIPricingOpsItem, type AIPricingVersion, type AIOverviewData } from '../api/aiOverview';
+import { getAgentModels, type AgentModel, getAIAPIConfigList, saveAIAPIConfig, saveAIPricing, testAIAPIConfig, type AIAPIConfig, type AIAPIConfigTestResult } from '../api/ai';
 import './aiPricing.scss';
 import PageTitle from '../component/PageTitle';
+import { useManagementSession } from '../component/ManagementSession';
+import { formatImageProviderName } from '../utils/displayLabels';
 
 const formatPercent = (value: number, digits = 1) => `${(value * 100).toFixed(digits)}%`;
 const formatYuan = (value: number) => `¥${value.toFixed(2)}`;
+
+const imageRouteTitle = (route: AIImageRoute) => {
+    if (!route.agent) return `普通生图 ${route.quality}`;
+    return route.quality === '4K' ? '智能体 4K 服务端指定' : '智能体 2K 默认';
+};
 
 const protocolLabels: Record<string, string> = {
     openai_image_sync: '同步返回（OpenAI Image）',
@@ -15,6 +22,10 @@ const protocolLabels: Record<string, string> = {
     toapis_async: '异步任务返回（ToAPIs）',
     chat_sync: '聊天同步返回',
     sync: '通用同步返回',
+};
+
+const capabilityLabels: Record<string, string> = {
+    text: '文本', image_input: '图片', pdf_input: 'PDF', function_call: '工具调用',
 };
 
 const taskTypeLabels: Record<string, string> = {
@@ -256,6 +267,24 @@ const AIPricing: React.FC = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const activeTab = searchParams.get('tab') === 'provider' ? 'provider' : 'pricing';
 
+    const session = useManagementSession();
+    const catalogAdmin = activeTab === 'provider' && !session.loading && session.user?.scope === 'platform_admin' ? session.user.id : 0;
+    const [catalog, setCatalog] = useState<{ admin: number; models: AgentModel[] | 'error' } | null>(null);
+    const [catalogVersion, setCatalogVersion] = useState(0);
+    const models = catalog && catalog.admin === catalogAdmin ? catalog.models : null;
+    const refreshCatalog = () => setCatalogVersion(value => value + 1);
+
+    useEffect(() => {
+        setCatalog(null);
+        if (!(catalogAdmin > 0)) return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        getAgentModels(signal)
+            .then(items => { if (!signal.aborted) setCatalog({ admin: catalogAdmin, models: items }); })
+            .catch(() => { if (!signal.aborted) setCatalog({ admin: catalogAdmin, models: 'error' }); });
+        return () => controller.abort();
+    }, [catalogAdmin, catalogVersion]);
+
     const [pricingList, setPricingList] = useState<AIPricingOpsItem[]>([]);
     const [overview, setOverview] = useState<AIOverviewData | null>(null);
     const [apiConfigs, setApiConfigs] = useState<AIAPIConfig[]>([]);
@@ -319,20 +348,21 @@ const AIPricing: React.FC = () => {
     };
 
     const suppliers = overview?.suppliers ?? [];
-    const chain = overview?.chain ?? [];
+    const imageRoutes = overview?.image_routes ?? [];
+    const imageSpend = overview?.image_spend_7d;
     const lowMarginRows = useMemo(() => pricingList.filter((item) => item.usage_7d > 0 && item.margin_rate < 0.3), [pricingList]);
 
     /** 启用/停用切换：复用保存接口，密钥留空由后端回填原值；切换只影响新任务，停用后执行链路回落到内置配置 */
     const [togglingConfigId, setTogglingConfigId] = useState<number | null>(null);
     const handleToggleConfigActive = async (config: AIAPIConfig) => {
         const action = config.is_active ? '停用' : '启用';
-        if (!window.confirm(`确认${action}「${config.provider_name || config.provider_code}」配置？\n\n切换只影响新任务，在途任务不受影响；停用后该场景将按内置默认配置执行。`)) {
+        if (!window.confirm(`确认${action}「${formatImageProviderName(config)}」配置？\n\n切换只影响新任务，在途任务不受影响；停用后该场景将按内置默认配置执行。`)) {
             return;
         }
         setTogglingConfigId(config.id ?? null);
         try {
             await saveAIAPIConfig({ ...config, is_active: !config.is_active, api_key: '' });
-            setFeedback(`已${action}「${config.provider_name || config.provider_code}」，只影响新任务。`);
+            setFeedback(`已${action}「${formatImageProviderName(config)}」，只影响新任务。`);
             await loadData();
         } catch (error: any) {
             alert(`${action}失败: ${error?.message || '未知错误'}`);
@@ -352,7 +382,7 @@ const AIPricing: React.FC = () => {
                         供应商管理
                     </button>
                 </div>
-                <button type="button" className="aip-refresh" onClick={() => void loadData()} disabled={loading}>
+                <button type="button" className="aip-refresh" onClick={() => { void loadData(); refreshCatalog(); }} disabled={loading}>
                     {loading ? '刷新中…' : '刷新'}
                 </button>
             </PageTitle>
@@ -428,8 +458,8 @@ const AIPricing: React.FC = () => {
             ) : (
                 <>
                     <div className="aip-notice">
-                        本页面向<b>技术人员</b>（协议、请求模板、密钥）。降级顺序由后端执行链路决定，本页只读展示健康度与承接量；
-                        调整降级顺序需修改服务端配置并发版。协议与模板的完整表单在「AI 配置（旧版）」（⌘K 可达）。
+                        本页面面向<b>技术人员</b>，展示当前生图路由与近 7 日执行记录。超时、断开和未落盘结果先对账，不会自动按旧顺序重发。
+                        协议与模板的完整表单在「AI 配置（旧版）」（⌘K 可达）。
                     </div>
 
                     <section className="section-card aip-card">
@@ -493,24 +523,48 @@ const AIPricing: React.FC = () => {
                         )}
                     </section>
 
+                    {catalogAdmin > 0 && (
+                        <section className="section-card aip-card">
+                            <div className="aip-card-head"><h3>甲第AI助手模型</h3></div>
+                            {models === 'error' ? (
+                                <div className="aip-empty" role="alert">助手模型加载失败，<button type="button" className="aip-link" onClick={refreshCatalog}>重试</button></div>
+                            ) : !models ? <div className="aip-empty" role="status">正在加载助手模型…</div>
+                                : !models.length ? <div className="aip-empty">暂无助手模型</div>
+                                : <div className="aip-route-grid">
+                                    {models.map(model => (
+                                        <div key={model.id} className="aip-route-card">
+                                            <h4>{model.display_name}</h4>
+                                            <div><span>型号</span><b>{model.model_id}</b></div>
+                                            <div><span>配置状态</span><b>{model.is_enabled ? '已启用' : '已停用'}{model.is_default && ' · 默认'}</b></div>
+                                            <div><span>支持能力</span><b>{model.capabilities?.map(key => capabilityLabels[key]).filter(Boolean).join('、') || '未配置'}</b></div>
+                                        </div>
+                                    ))}
+                                </div>}
+                            <div className="aip-foot-note">仅显示配置。首页会根据所选资料和服务可用性自动匹配模型。</div>
+                        </section>
+                    )}
+
                     <section className="section-card aip-card">
-                        <div className="aip-card-head"><h3>生图降级链（只读展示）</h3></div>
-                        <div className="aip-chain">
-                            {chain.map((node, index) => (
-                                <React.Fragment key={node.model}>
-                                    {index > 0 ? <span className="aip-chain-arrow">→</span> : null}
-                                    <span className="aip-chain-node">
-                                        <b>{node.provider_name}</b>
-                                        <small>{node.protocol_label}</small>
-                                    </span>
-                                </React.Fragment>
+                        <div className="aip-card-head"><h3>生图路线（当前只读）</h3></div>
+                        {imageRoutes.length ? <div className="aip-route-grid">
+                            {imageRoutes.map((route) => (
+                                <div key={`${route.agent}-${route.quality}`} className="aip-route-card">
+                                    <h4>{imageRouteTitle(route)}</h4>
+                                    <div><span>主模型</span><b>{route.primary}</b></div>
+                                    {route.secondary ? <div><span>次模型</span><b>{route.secondary}</b></div> : null}
+                                    {route.manual ? <div><span>手工备选</span><b>{route.manual}</b></div> : null}
+                                    {route.rollout_percent != null && route.rollout_percent < 100 && route.legacy_model ? <div><span>灰度比例</span><b>{route.rollout_percent}% 新路线，{100 - route.rollout_percent}% 使用 {route.legacy_model}</b></div> : null}
+                                </div>
                             ))}
-                            <span className="aip-chain-note">主力失败自动切换备用；近 7 日各节点承接量见下方卡片</span>
-                        </div>
-                        {overview?.chain_suggestion ? (
-                            <div className={`aip-suggestion ${overview.chain_suggestion.suggested ? 'on' : ''}`}>
-                                <b>{overview.chain_suggestion.suggested ? '⚙ 调序建议' : '调序检查'}</b>
-                                <span>{overview.chain_suggestion.reason}</span>
+                        </div> : <div className="aip-empty">当前未返回生图路线</div>}
+                        {imageSpend ? (
+                            <div className="aip-spend-note">
+                                近 7 日上游尝试 {imageSpend.attempts} 次，已交付 {imageSpend.delivered} 张，待确认结果 {imageSpend.pending} 次，未对账 {Math.max(0, imageSpend.attempts - imageSpend.reconciled)} 次，已退 {imageSpend.refunded_stones} 灵石。
+                                {imageSpend.reconciled >= imageSpend.attempts && imageSpend.attempts > 0 && imageSpend.actual_usd != null
+                                    ? ` 实扣合计 $${imageSpend.actual_usd.toFixed(2)}，每交付张 $${(imageSpend.delivered > 0 ? imageSpend.actual_usd / imageSpend.delivered : 0).toFixed(4)}。`
+                                    : imageSpend.actual_usd == null
+                                        ? ` 尚无逐笔实扣对账，内部估算 $${imageSpend.estimated_usd.toFixed(2)}。`
+                                        : ` 已核 ${imageSpend.reconciled}/${imageSpend.attempts} 笔，已核实金额 $${imageSpend.actual_usd.toFixed(2)}，内部估算 $${imageSpend.estimated_usd.toFixed(2)}。`}
                             </div>
                         ) : null}
                     </section>
@@ -520,16 +574,16 @@ const AIPricing: React.FC = () => {
                             <div key={`${supplier.role}-${supplier.model}`} className={`aip-prov-card ${supplier.role === 'primary' ? 'primary' : ''} ${supplier.alerting ? 'alerting' : ''}`}>
                                 <div className="aip-prov-tags">
                                     <span className={`aip-prov-tag ${supplier.role === 'primary' ? 'main' : ''}`}>
-                                        {supplier.role === 'primary' ? '主力' : supplier.role === 'fallback_1' ? '备用 1' : supplier.role === 'fallback_2' ? '备用 2' : supplier.role === 'fallback_3' ? '备用 3' : '历史/其他'}
+                                        {supplier.role === 'primary' ? '主模型' : supplier.role === 'fallback_1' ? '次模型' : supplier.role === 'fallback_2' || supplier.role === 'fallback_3' ? '手工备选' : '历史/其他'}
                                     </span>
                                     {supplier.alerting ? <span className="aip-prov-tag alert">近1小时失败率超标</span> : null}
                                 </div>
                                 <h4>{supplier.provider_name || supplier.model}<small>{supplier.protocol_label}</small></h4>
                                 <div className="aip-prov-stats">
-                                    <div><span>7日调用</span><b>{supplier.total_7d.toLocaleString()}</b></div>
+                                    <div><span>7日任务数</span><b>{supplier.total_7d.toLocaleString()}</b></div>
                                     <div><span>失败率</span><b className={supplier.failed_rate_7d >= 0.1 ? 'bad' : supplier.failed_rate_7d >= 0.05 ? 'mid' : 'good'}>{formatPercent(supplier.failed_rate_7d)}</b></div>
                                     <div><span>平均耗时</span><b>{supplier.avg_seconds_7d > 0 ? `${supplier.avg_seconds_7d.toFixed(1)}s` : '—'}</b></div>
-                                    <div><span>估算成本</span><b>{formatYuan(supplier.cost_yuan_per_unit)}/张</b></div>
+                                    <div><span>内部估算</span><b>{formatYuan(supplier.cost_yuan_per_unit)}/张</b></div>
                                 </div>
                                 {supplier.note ? <div className="aip-prov-note">{supplier.note}</div> : null}
                             </div>
@@ -549,7 +603,7 @@ const AIPricing: React.FC = () => {
                                     <tr><td colSpan={7} className="aip-empty">暂无接口配置</td></tr>
                                 ) : apiConfigs.map((config) => (
                                     <tr key={config.id}>
-                                        <td><b>{config.provider_name || config.provider_code}</b></td>
+                                        <td><b>{formatImageProviderName(config)}</b></td>
                                         <td>{taskTypeLabels[config.task_type] || config.task_type}</td>
                                         <td>{protocolLabels[config.protocol_type || ''] || config.protocol_type}</td>
                                         <td>

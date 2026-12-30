@@ -14,6 +14,12 @@ import {
   sanitizeCostEstimateShareResult,
 } from '../../utils/costEstimateShare';
 
+import { EstimateInput, estimateComparison } from '../../utils/buildingEstimate';
+import {
+  TemplateBudgetContext, consultTemplate, isTemplateBudgetContext, isTemplateEstimateInput, referenceInput,
+} from '../../utils/templateBudget';
+
+type TemplateEstimate = { context: TemplateBudgetContext; input: EstimateInput };
 const RESULT_STORAGE_KEY = 'aicostEstimateResult';
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const chartColors = ['#c39b65', '#ab8154', '#d0af7b', '#94704d', '#bc9362', '#d7b989'];
@@ -42,7 +48,12 @@ Page({
   requestedReportId: '',
   requestedShareToken: '',
   reportSnapshot: null as CostEstimateShareResult | null,
+  templateEstimate: null as TemplateEstimate | null,
   data: {
+    templatePreview: null as ReturnType<typeof estimateComparison> | null,
+    templateTitle: '',
+    templateImage: '',
+    templateVersion: 0,
     estimatedTotalCost: '',
     estimatedUnitCost: '',
     totalLabel: '参考总造价',
@@ -91,8 +102,19 @@ Page({
       setTimeout(() => wx.navigateBack(), 800);
       return;
     }
+    // Only the local, account-scoped copy has a template and the selected image.
+    const snapshot = (result as { templateEstimate?: TemplateEstimate }).templateEstimate;
     this.applyResult(sanitizeCostEstimateShareResult(result));
-    this.loadEnterpriseWechatServiceConfig();
+    if (snapshot && isTemplateBudgetContext(snapshot.context) && isTemplateEstimateInput(snapshot.input)) {
+      const { context, input } = snapshot;
+      this.templateEstimate = snapshot;
+      this.setData({
+        templateTitle: context.title, templateImage: context.image, templateVersion: context.reference.version,
+        templatePreview: estimateComparison(input, referenceInput(context), context.reference.rates),
+      });
+    } else {
+      this.loadEnterpriseWechatServiceConfig();
+    }
   },
 
   onReady() {
@@ -106,6 +128,8 @@ Page({
 
   onUnload() {
     this.pageDestroyed = true;
+    this.templateEstimate = null;
+    this.reportSnapshot = null;
   },
 
   applyResult(result: CostEstimateShareResult) {
@@ -171,16 +195,17 @@ Page({
       wx.showToast({ title: '请先登录后公开分享', icon: 'none' });
       return;
     }
+    const snapshot = this.reportSnapshot;
     this.setData({ sharePreparing: true });
     try {
       const identity = this.data.shareReportId
         ? { report_id: this.data.shareReportId }
-        : await createCostEstimateShare(this.reportSnapshot);
-      if (this.pageDestroyed) return;
+        : await createCostEstimateShare(snapshot);
+      if (this.pageDestroyed || this.reportSnapshot !== snapshot) return;
       this.setData({ shareReportId: identity.report_id, sharePreparing: false });
       wx.navigateTo({ url: `/pages/aicostshare/aicostshare?report_id=${encodeURIComponent(identity.report_id)}` });
     } catch (error) {
-      if (this.pageDestroyed) return;
+      if (this.pageDestroyed || this.reportSnapshot !== snapshot) return;
       this.setData({ sharePreparing: false });
       if (Number((error as any)?.statusCode || (error as any)?.code || 0) === 428) {
         this.requestFullProfileForShare();
@@ -243,6 +268,11 @@ Page({
   },
 
   async onContactService() {
+    if (this.templateEstimate) {
+      const { context, input } = this.templateEstimate;
+      consultTemplate(context, input, [input.province, input.city].filter(Boolean).join(' · '));
+      return;
+    }
     const opened = await tryOpenCustomerServiceDirect({
       customerServiceCorpId: this.data.enterpriseWechatCustomerServiceCorpId,
       customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl,

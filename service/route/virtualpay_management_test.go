@@ -62,8 +62,8 @@ func TestValidateVirtualPayRechargeRefundRejectsInsufficientBalance(t *testing.T
 		PayMode:    "short_series_coin",
 		Type:       "recharge",
 		Status:     "success",
-		Amount:     500,
-		OpenID:     "openid-1",
+		Amount:     500, AmountFen: 1000, OrderCategory: "recharge", SettlementVersion: model.RechargeSettlementVersionAtomic,
+		OpenID: "openid-1",
 	}
 
 	err := validateVirtualPayRechargeRefund(order, 499)
@@ -81,11 +81,30 @@ func TestValidateVirtualPayRechargeRefundAcceptsSuccessfulCoinRecharge(t *testin
 		PayMode:    "short_series_coin",
 		Type:       "recharge",
 		Status:     "success",
-		Amount:     500,
-		OpenID:     "openid-1",
+		Amount:     500, AmountFen: 1000, OrderCategory: "recharge", SettlementVersion: model.RechargeSettlementVersionAtomic,
+		OpenID: "openid-1",
 	}
 
 	if err := validateVirtualPayRechargeRefund(order, 500); err != nil {
 		t.Fatalf("expected refund to be allowed: %v", err)
+	}
+}
+
+func TestValidateRefundRequiresAnAuditedFullCashRecharge(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int
+		fen     int64
+	}{
+		{"unreviewed history", model.RechargeSettlementVersionUnknown, 300},
+		{"manual reconciliation", model.RechargeSettlementVersionManualReview, 300},
+		{"missing cash amount", model.RechargeSettlementVersionAtomic, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			order := &model.UserOrder{PayChannel: "virtualpay", PayMode: "short_series_coin", Type: "recharge", OrderCategory: "recharge", Status: "success", Amount: 40, AmountFen: tc.fen, SettlementVersion: tc.version, OpenID: "payer"}
+			if err := validateVirtualPayRechargeRefund(order, 100); err == nil {
+				t.Fatal("admin refund accepted without an audited original cash recharge")
+			}
+		})
 	}
 }

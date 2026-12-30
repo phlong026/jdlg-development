@@ -77,6 +77,39 @@ function harness(extension, context, useProfileGuard = false, realDownloadConfig
 }
 
 for (const extension of ['js', 'ts']) {
+  test(extension + ': 待核图片只查原单，旧任务已结算图片与核对后的实际灵石仍可查看', async context => {
+    const { page, requests, open } = harness(extension, context);
+    open();
+    await settle();
+    const pending = { image_review_pending: true, requested_count: 2, generated_count: 1,
+      images: images.slice(0, 1), charged_stones: 40 };
+    for (const result of [
+      pending,
+      { ...pending, pending_image_slots: [2], error_code: 'provider_outcome_unknown', settlement_status: 'uncertain' },
+    ]) {
+      requests.at(-1).success(ok('running', result));
+      await settle();
+      assert.equal(page.data.statusText, '结果待核对');
+      assert.equal(page.data.stonesLabel, '已先扣，待结算');
+      assert.match(page.data.resultSummary, /待核对.*请勿重复提交/);
+      assert.doesNotMatch(page.data.resultSummary, /实际扣费|已退回|再试一次/);
+      assert.deepEqual(Array.from(page.data.taskData.resultImages), images.slice(0, 1));
+      context.mock.timers.tick(3000);
+      await settle();
+    }
+    assert.equal(requests.length, 3);
+    for (const request of requests) {
+      assert.ok(request.url.endsWith('/ai/task/status'));
+      assert.equal(request.data.task_no, taskNo);
+    }
+    requests[2].success(ok('success', { ...pending, refunded_stones: 20, stones_used: 20 }));
+    await settle();
+    assert.equal(page.data.statusText, '已完成');
+    assert.equal(page.data.displayStones, 20);
+    assert.match(page.data.resultSummary, /成功生成1张，已退回20灵石，实际扣费20灵石/);
+    assert.deepEqual(Array.from(page.data.taskData.resultImages), images.slice(0, 1));
+  });
+
   test(`${extension}: draw running and uncertain statuses never display final consumption`, async context => {
     const { page, requests, open } = harness(extension, context);
     open();

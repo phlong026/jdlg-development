@@ -280,7 +280,19 @@ func TestProfileAvatarReviewCallbackDoesNotChangePaymentAcknowledgements(t *test
 		}
 		for _, event := range []string{"xpay_coin_pay_notify", "xpay_goods_deliver_notify", "xpay_refund_notify", "xpay_complaint_notify"} {
 			w := send(`{"Event":"` + event + `","OutTradeNo":"isolated-no-order"}`)
-			if w.Code != http.StatusOK || w.Body.String() != `{"errcode":0,"errmsg":"ok"}` || calls != 2 {
+			// Production only acknowledges a verified payment after settlement.
+			// This fixture has no order store. Complaints do not require one.
+			want := http.StatusServiceUnavailable
+			if !enabled {
+				want = http.StatusBadRequest
+			} else if event == "xpay_complaint_notify" {
+				want = http.StatusOK
+			}
+			var ack struct {
+				Code *int `json:"ErrCode"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &ack); err != nil || ack.Code == nil ||
+				w.Code != want || (*ack.Code == 0) != (want == http.StatusOK) || calls != 2 {
 				t.Fatalf("payment ACK or dispatch changed: enabled=%t event=%s status=%d calls=%d", enabled, event, w.Code, calls)
 			}
 		}

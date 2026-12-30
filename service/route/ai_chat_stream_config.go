@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	appconfig "service/config"
 	"service/model"
 )
 
@@ -13,6 +14,7 @@ type chatStreamProvider struct {
 	model       string
 	endpoint    string
 	apiKey      string
+	usesEnvKey  bool
 	completions bool
 }
 
@@ -54,7 +56,8 @@ func resolveChatStreamProvider(config *model.AIAPIConfig, laozhangKey, arkKey st
 	// 自定义主机无法推断供应商，保留显式供应商或原环境默认；路径仅决定协议。
 	selected.completions = selected.provider == "laozhang"
 	if selected.provider == "laozhang" {
-		selected.apiKey, selected.model = laozhangKey, laozhangChatModel
+		// Resolve the deployment credential only after validating the final URL.
+		selected.model = laozhangChatModel
 	} else {
 		selected.apiKey, selected.model = arkKey, arkModel
 	}
@@ -72,7 +75,10 @@ func resolveChatStreamProvider(config *model.AIAPIConfig, laozhangKey, arkKey st
 			selected.completions = false
 		}
 	}
-	if config != nil && strings.TrimSpace(config.APIKey) != "" {
+	if key := appconfig.LaoZhangEnvKey(selected.endpoint, laozhangKey); key != "" && selected.provider == "laozhang" {
+		selected.apiKey = key
+		selected.usesEnvKey = true
+	} else if config != nil && strings.TrimSpace(config.APIKey) != "" {
 		selected.apiKey = strings.TrimSpace(config.APIKey)
 	}
 	return selected, nil

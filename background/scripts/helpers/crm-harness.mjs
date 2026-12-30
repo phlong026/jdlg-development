@@ -58,7 +58,7 @@ function environment() {
     const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
     const module = { exports: {} };
     vm.runInNewContext(code, {
-      module, exports: module.exports, Error, AbortController, URLSearchParams, console, window, setTimeout, setInterval:()=>0, clearInterval(){}, document:{activeElement:{focus(){}},visibilityState:'visible'}, Date:class extends Date {constructor(...args){super(...(args.length?args:[env.now??Date.now()]))}static now(){return env.now??Date.now()}},
+      module, exports: module.exports, Error, AbortController, URL, URLSearchParams, console, window, setTimeout, setInterval:()=>0, clearInterval(){}, document:{activeElement:{focus(){}},visibilityState:'visible'}, Date:class extends Date {constructor(...args){super(...(args.length?args:[env.now??Date.now()]))}static now(){return env.now??Date.now()}},
       require(name) {
         if (name === 'react') return react;
         if (name === 'react/jsx-runtime') return require(name);

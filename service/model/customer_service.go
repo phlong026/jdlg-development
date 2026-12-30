@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1358,7 +1359,7 @@ func (m *CustomerServiceModel) ListEventsForLead(lead *CustomerLead, limit int) 
 		       intent_level, COALESCE(demand_summary, ''), COALESCE(CAST(payload AS CHAR), ''), created_at
 		FROM customer_service_events
 		WHERE lead_id = ? AND user_id = ?
-		ORDER BY created_at ASC, id ASC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ?`
 	args := []interface{}{lead.ID, lead.UserID, limit}
 	rows, err := m.DB.Query(query, args...)
@@ -1367,6 +1368,16 @@ func (m *CustomerServiceModel) ListEventsForLead(lead *CustomerLead, limit int) 
 	}
 	defer rows.Close()
 
+	events, err := scanCustomerServiceEvents(rows)
+	if err != nil {
+		return nil, err
+	}
+	// 复用旧线索时先取最近的事件，时间线仍按从早到晚展示。
+	slices.Reverse(events)
+	return events, nil
+}
+
+func scanCustomerServiceEvents(rows *sql.Rows) ([]*CustomerServiceEvent, error) {
 	events := make([]*CustomerServiceEvent, 0)
 	for rows.Next() {
 		item := &CustomerServiceEvent{}
@@ -1853,5 +1864,7 @@ func unmarshalCustomerServicePayload(raw string) map[string]interface{} {
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		return nil
 	}
+	// 仅供服务端核对重试，时间线与咨询历史不下发内部请求摘要。
+	delete(payload, "_template_command_digest")
 	return payload
 }

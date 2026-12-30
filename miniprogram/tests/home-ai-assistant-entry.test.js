@@ -22,7 +22,6 @@ test('the unified assistant replaces the old graphic and sits before the service
   for (const source of [wxml, ts, js]) assert.doesNotMatch(source, /甲地AI助手/);
   for (const source of [ts, js]) assert.match(source, /onAssistantSubmit\(\) \{ return this\._agentHome\?\.submit\(\); \}/);
   assert.match(wxml, /历史记录/);
-  assert.match(wxml, /assistantModelLabel/);
   assert.match(wxml, /onAssistantSubmit/);
   assert.doesNotMatch(wxml, /class="workbench-entry"|source=index_entry/);
   const order = ['assistant-entry', 'assistant-composer', 'assistant-shortcuts', 'service-cards', 'cost-estimator'];
@@ -55,10 +54,23 @@ test('assistant layout styles are present in editable SCSS and runtime WXSS', ()
   }
 });
 
-test('the input uses the approved copy and groups add/model on the left, voice/send on the right', () => {
+test('the homepage has no model control, placeholder, hidden picker or separator', () => {
+  for (const token of ['模型', 'assistantModel', 'assistant-model-', 'onAssistantModel']) {
+    assert.ok(!wxml.includes(token), 'unexpected model control: ' + token);
+  }
+  for (const source of [ts, js]) {
+    assert.ok(!source.includes('onAssistantModelChange') && !source.includes('onAssistantModelTap'));
+  }
+  for (const source of [scss, wxss]) {
+    assert.ok(!source.includes('.assistant-model-') && !source.includes('.assistant-add-button::after'));
+  }
+});
+
+test('the input keeps add on the left and voice/send on the right', () => {
   assert.match(wxml, /class="assistant-input-placeholder" wx:if="\{\{!assistantPrompt\}\}" aria-hidden="true">\s*<text>想设计什么？<\/text>\s*<text>一键生成设计文案<\/text>/);
   assert.doesNotMatch(wxml, /[1一]分钟|问问甲第AI助手/);
-  assert.match(wxml, /class="assistant-toolbar-left">\s*<view class="assistant-add-button[\s\S]+?onAssistantModelChange[\s\S]+?class="assistant-toolbar-right">\s*<view class="assistant-mic-button[\s\S]+?class="assistant-send-button/);
+  assert.match(wxml, /class="assistant-toolbar-left">\s*<view class="assistant-add-button[\s\S]+?class="assistant-toolbar-right">\s*<view class="assistant-mic-button[\s\S]+?class="assistant-send-button/);
+  assert.ok(!wxml.split('class="assistant-toolbar"')[1].split('class="assistant-toolbar-right"')[0].includes('<picker'));
   assert.match(wxml, /class="assistant-input"[\s\S]*?disable-default-padding[\s\S]*?bindinput="onAssistantPromptInput"/);
   assert.match(wxml, /onAssistantAttach[^>]*>\s*<mini-icon name="plus"[^>]*\/>\s*<\/view>/);
   const styleBlock = (source, selector) => source.split(selector + ' {')[1]?.split('}')[0];
@@ -75,7 +87,7 @@ test('TypeScript source and runtime JavaScript both provide the assistant handle
   for (const method of [
     'onAssistantPromptInput',
     'onAssistantHistoryTap',
-    'onAssistantModelTap',
+    'onAssistantRetryService',
     'onAssistantVoiceTap',
     'onAssistantAttach',
     'appendAssistantAttachments',

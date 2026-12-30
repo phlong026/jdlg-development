@@ -25,6 +25,7 @@ function loadLoginPage(extension, {
   deferLogin = false,
   deferProfile = false,
   deferIdentity = false,
+  inviteQuotaExceeded = false,
 } = {}) {
   let definition;
   const storage = {};
@@ -45,7 +46,10 @@ function loadLoginPage(extension, {
 
   const wx = {
     getStorageSync: key => storage[key],
-    setStorageSync: (key, value) => { storage[key] = value; },
+    setStorageSync(key, value) {
+      if (key === 'pending_invite_code' && inviteQuotaExceeded) throw new Error('quota');
+      storage[key] = value;
+    },
     removeStorageSync: key => { delete storage[key]; },
     login: options => options.success({ code: 'wx-login-code' }),
     hideShareMenu({ menus }) { hiddenMenus.push(...menus); },
@@ -80,9 +84,11 @@ function loadLoginPage(extension, {
     navigateBack: options => navigation.push({ method: 'navigateBack', delta: options.delta }),
   };
 
+  const invites = require('./pending-invite-runtime')(wx);
   vm.runInNewContext(code, {
     exports: {},
-    require: name => name.endsWith('wechat-login-agreement')
+    require: name => name.endsWith('pending-invite') ? invites
+      : name.endsWith('wechat-login-agreement')
       ? vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/utils/wechat-login-agreement.js'), 'utf8') + '\nexports;', { exports: {}, wx, Promise })
       : name.endsWith('profile-validation')
       ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js'))
@@ -125,6 +131,7 @@ function loadLoginPage(extension, {
 
   return {
     page,
+    invites,
     storage,
     requests, downloads, hiddenMenus,
     toasts, modals,
@@ -442,6 +449,25 @@ for (const extension of ['ts', 'js']) {
       assert.equal(retry.storage.pending_invite_code, undefined);
     });
   }
+  test(`${extension}: 邀请码存储写满时保留本次归因，迟到登录成功不清后来的邀请`, async () => {
+    const f = loadLoginPage(extension, { inviteQuotaExceeded: true });
+    f.storage.pending_invite_code = 'OLD123';
+    f.page.onLoad({ invite_code: 'NEW123' });
+    assert.equal(f.page.data.inviteCode, 'NEW123');
+    f.page.setData({ agreedPrivacy: true });
+    f.invites.remember('ABC789');
+    await f.page.handleWechatLogin();
+    assert.equal(f.requests.find(r => r.url.includes('/login')).data.invite_code, 'NEW123');
+    assert.equal(f.storage.token, 'login-token');
+    assert.equal(f.invites.read(), 'ABC789');
+    delete f.storage.token;
+    f.page.onLoad({});
+    assert.equal(f.page.data.inviteCode, 'ABC789');
+    f.page.setData({ agreedPrivacy: true });
+    await f.page.handleWechatLogin();
+    assert.equal(f.invites.read(), '');
+    assert.equal(f.storage.pending_invite_code, undefined);
+  });
   test(`${extension}: 密码登录成功只清本次邀请，避免换号时误领`, async () => {
     for (const cachedCode of ['AB23CD', 'NEW123']) {
       const f = loadLoginPage(extension);

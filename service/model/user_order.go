@@ -1,14 +1,15 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"errors"
-
 	"fmt"
-	"github.com/go-sql-driver/mysql"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // UserOrder 用户订单（充值/消费/文创/提现）
@@ -166,6 +167,7 @@ CREATE TABLE IF NOT EXISTS user_orders (
 	// pay_channel：支付通道，wechatpay（旧 JSAPI）/ virtualpay（新虚拟支付）
 	// pay_mode：虚拟支付下单模式，short_series_goods（道具）/ short_series_coin（代币）
 	// xpay_attach：透传业务参数，便于追溯
+	// xpay_env：下单时冻结的微信虚拟支付环境，0=正式、1=沙箱；历史订单为 NULL
 	// amount_fen：原始充值/支付金额（分）。代币单 amount 存的是灵石数，会员匹配/对账需要原始分数
 	// deliver_reported / deliver_report_attempts：道具模式 notify_provide_goods 上报状态与重试次数（D5）
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN product_id VARCHAR(64) NULL DEFAULT NULL COMMENT '虚拟支付道具ID'`)
@@ -189,7 +191,7 @@ CREATE TABLE IF NOT EXISTS user_orders (
 		return fmt.Errorf("add user_orders.xpay_refund_wx_id: %w", alterErr)
 	}
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD INDEX idx_pay_channel_status (pay_channel, status)`)
-	return nil
+	return m.InitVirtualPayRefundAttemptTable()
 }
 
 // Create 插入一条订单
@@ -357,6 +359,60 @@ func (m *UserOrderModel) GetVirtualPayOrderMeta(orderNo string) (*VirtualPayOrde
 		meta.XPayEnv = &env
 	}
 	return meta, nil
+}
+
+// VirtualPayRefundIdentity is the locally persisted evidence that binds a
+// refund callback to the refund request initiated for one order.
+type VirtualPayRefundIdentity struct {
+	OrderNo     string
+	Status      string
+	MchRefundID string
+	WxRefundID  string
+	AmountFen   int64
+}
+
+// ClaimVirtualPayRefunding persists the merchant refund ID before the remote
+// request. A callback can therefore be authenticated against local intent even
+// when the refund_order HTTP response is lost.
+func (m *UserOrderModel) ClaimVirtualPayRefunding(orderID int64, mchRefundID string) (bool, error) {
+	mchRefundID = strings.TrimSpace(mchRefundID)
+	if mchRefundID == "" {
+		return false, errors.New("virtualpay refund id is empty")
+	}
+	result, err := m.DB.Exec(
+		`UPDATE user_orders
+		 SET status = 'refunding', xpay_refund_id = ?, xpay_refund_wx_id = NULL
+		 WHERE id = ? AND pay_channel = 'virtualpay' AND type = 'recharge' AND status = 'success'
+ AND settlement_version<>4 AND NOT EXISTS (SELECT 1 FROM virtualpay_refund_attempts WHERE order_id=?)`,
+		mchRefundID, orderID, orderID,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+func (m *UserOrderModel) GetVirtualPayRefundIdentity(orderNo string) (*VirtualPayRefundIdentity, error) {
+	identity := &VirtualPayRefundIdentity{OrderNo: orderNo}
+	err := m.DB.QueryRow(
+		`SELECT status, COALESCE(xpay_refund_id, ''), COALESCE(xpay_refund_wx_id, ''), COALESCE(amount_fen, 0)
+		 FROM user_orders WHERE order_no = ? AND pay_channel = 'virtualpay' AND type = 'recharge'`,
+		orderNo,
+	).Scan(&identity.Status, &identity.MchRefundID, &identity.WxRefundID, &identity.AmountFen)
+	if err != nil {
+		return nil, err
+	}
+	return identity, nil
+}
+
+// MatchesRefundIDs rejects every conflicting identifier. A legacy row
+// may only have one side of the original merchant/provider pair.
+func (i *VirtualPayRefundIdentity) MatchesRefundIDs(merchantID, providerID string) bool {
+	if i.MchRefundID != "" && merchantID != "" && i.MchRefundID != merchantID || i.WxRefundID != "" && providerID != "" && i.WxRefundID != providerID {
+		return false
+	}
+	return merchantID != "" && merchantID == i.MchRefundID || providerID != "" && providerID == i.WxRefundID
 }
 
 // MarkDeliverReported 标记一条订单的微信侧 notify_provide_goods 上报状态。
@@ -623,20 +679,22 @@ func (m *UserOrderModel) GetPendingCertificationOrderByUserAndApplication(userID
 
 // UpdateStatus 更新订单状态
 func (m *UserOrderModel) UpdateStatus(orderNo, status string) error {
-	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() ELSE completed_at END WHERE order_no = ? AND type NOT IN ('certification','withdraw')`
-	result, err := m.DB.Exec(query, status, status, orderNo)
-	return m.checkStatusWrite(result, err, "SELECT type FROM user_orders WHERE order_no=?", orderNo)
+	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() ELSE completed_at END WHERE order_no = ? AND type NOT IN ('certification','withdraw')
+    AND NOT (type='recharge' AND COALESCE(pay_channel,'')='virtualpay' AND (status IN ('refunding','refunded') OR ? IN ('refunding','refunded')))`
+	result, err := m.DB.Exec(query, status, status, orderNo, status)
+	return m.checkStatusWrite(result, err, "SELECT type,status,COALESCE(pay_channel,'') FROM user_orders WHERE order_no=?", orderNo, status)
 }
 
 func (m *UserOrderModel) UpdateStatusByID(id int64, status string) error {
-	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() WHEN ? = 'cancelled' THEN NULL ELSE completed_at END WHERE id = ? AND type NOT IN ('certification','withdraw')`
-	result, err := m.DB.Exec(query, status, status, status, id)
-	return m.checkStatusWrite(result, err, "SELECT type FROM user_orders WHERE id=?", id)
+	query := `UPDATE user_orders SET status = ?, completed_at = CASE WHEN ? = 'success' THEN NOW() WHEN ? = 'cancelled' THEN NULL ELSE completed_at END WHERE id = ? AND type NOT IN ('certification','withdraw')
+    AND NOT (type='recharge' AND COALESCE(pay_channel,'')='virtualpay' AND (status IN ('refunding','refunded') OR ? IN ('refunding','refunded')))`
+	result, err := m.DB.Exec(query, status, status, status, id, status)
+	return m.checkStatusWrite(result, err, "SELECT type,status,COALESCE(pay_channel,'') FROM user_orders WHERE id=?", id, status)
 }
 
 // MySQL can also return zero for an unchanged, non-certification order.
 // Preserve that idempotent behavior while reporting rejected direct writes.
-func (m *UserOrderModel) checkStatusWrite(result sql.Result, err error, lookup string, key any) error {
+func (m *UserOrderModel) checkStatusWrite(result sql.Result, err error, lookup string, key any, requested string) error {
 	if err != nil {
 		return err
 	}
@@ -644,9 +702,12 @@ func (m *UserOrderModel) checkStatusWrite(result sql.Result, err error, lookup s
 	if err != nil || affected != 0 {
 		return err
 	}
-	var typ string
-	if err := m.DB.QueryRow(lookup, key).Scan(&typ); err != nil {
+	var typ, current, channel string
+	if err := m.DB.QueryRow(lookup, key).Scan(&typ, &current, &channel); err != nil {
 		return err
+	}
+	if typ == "recharge" && channel == "virtualpay" && (current == "refunding" || current == "refunded" || requested == "refunding" || requested == "refunded") {
+		return ErrVirtualPayRefundConflict
 	}
 	if typ == "withdraw" {
 		return ErrWithdrawalReview
@@ -831,25 +892,83 @@ func (m *UserOrderModel) SummaryByDesignerUserID(designerUserID int64) (totalOrd
 }
 
 func (m *UserOrderModel) HasSuccessfulRecharge(userID int64) (bool, error) {
-	var count int64
-	err := m.DB.QueryRow(`
-		SELECT COUNT(*)
-		FROM user_orders
-		WHERE user_id = ? AND type = 'recharge' AND status = 'success' AND amount > 0 AND (order_category = '' OR order_category = 'recharge')
-	`, userID).Scan(&count)
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
+	return legacyRechargeSourceExists(context.Background(), m.DB, userID, false, 0)
 }
 
-// WechatCoinMirrorByUsers 批量计算用户"微信侧代币在账"本地镜像。
-//
-// 口径：Σ(虚拟支付代币充值订单) − Σ(已退款)，只统计已结算状态：
-//   - success：已发货到账，微信侧代币已入账
-//   - refunded：退款已完成，微信侧代币已扣回
-//   - refunding（退款流转中）不计入：灵石已本地扣回但微信侧尚在退回途中，
-//     该窗口内镜像略高于微信真值，属可接受的分钟级误差（卡单由补偿任务收敛）
+const LegacyDownloadEntitlementSnapshotKey = "pre_managed_membership_v1"
+
+// LegacyDownloadEntitlement resolves the finite, order-backed compatibility
+// grant for customers who predate managed memberships. Until the explicit
+// snapshot migration has completed, it retains the old strict recharge check
+// so a code-first deployment cannot accidentally deny existing customers.
+// Once complete, later orders can never enter through this read path.
+func (m *UserOrderModel) LegacyDownloadEntitlement(userID int64) (eligible bool, snapshotReady bool, err error) {
+	if m == nil || m.DB == nil || userID <= 0 {
+		return false, false, nil
+	}
+	snapshotReady, err = m.LegacyDownloadEntitlementSnapshotReady()
+	if err != nil {
+		return false, false, err
+	}
+	eligible, err = legacyRechargeSourceExists(context.Background(), m.DB, userID, snapshotReady, 0)
+	return eligible, snapshotReady, err
+}
+
+// Only the first managed grant supplies grantingOrderID. It must remember a
+// historical source that may be restored on refund failure. Access checks
+// always supply zero and require a successful source, even during a refund.
+func legacyRechargeSourceExists(ctx context.Context, db SQLRowQueryer, userID int64, frozen bool, grantingOrderID int64) (bool, error) {
+	from := "user_orders o"
+	args := []any{}
+	if frozen {
+		from += ` JOIN legacy_download_entitlements e
+		   ON e.order_id=o.id AND e.user_id=o.user_id
+		  AND CAST(e.order_no AS BINARY)=CAST(o.order_no AS BINARY) AND e.snapshot_key=?`
+		args = append(args, LegacyDownloadEntitlementSnapshotKey)
+	}
+	args = append(args, userID)
+	status := "o.status='success'"
+	if grantingOrderID > 0 {
+		status = "o.status IN ('success','refunding') AND o.id<>?"
+		args = append(args, grantingOrderID)
+	}
+	var exists bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+from+`
+		WHERE o.user_id=? AND o.type='recharge' AND o.settlement_version<>4
+		  AND o.amount>0 AND COALESCE(o.order_category,'') IN ('','recharge')
+		  AND `+status+")", args...).Scan(&exists)
+	return exists, err
+}
+
+func (m *UserOrderModel) LegacyDownloadEntitlementSnapshotReady() (bool, error) {
+	if m == nil || m.DB == nil {
+		return false, nil
+	}
+	return legacyDownloadSnapshotReady(context.Background(), m.DB)
+}
+
+func legacyDownloadSnapshotReady(ctx context.Context, db SQLRowQueryer) (bool, error) {
+	var ready int
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM legacy_download_entitlement_snapshots
+		WHERE snapshot_key = ? AND completed_at IS NOT NULL
+	)`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
+	if err != nil {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {
+			return false, nil
+		}
+		return false, err
+	}
+	return ready == 1, nil
+}
+
+// 退款在同一笔充值原单上改状态。只累计仍成功的原单，整笔退款净额为零。
+// 保留按用户分组的零值，只有退款记录的用户也能在批量核对中查到。
+const wechatCoinMirrorSum = "COALESCE(SUM(CASE WHEN status = 'success' THEN amount ELSE 0 END), 0)"
+
+// WechatCoinMirrorByUsers 批量计算微信侧代币在账的本地镜像。
+// 退款中、待核及失败订单均不计入。渠道实测以独立的余额回读为准。
 //
 // 消费类订单不参与：AI 消费只扣本地灵石，不动微信代币账本；
 // 道具模式（认证费/报告）走 goodsPrice 直接扣钱，同样不占代币账本。
@@ -865,7 +984,7 @@ func (m *UserOrderModel) WechatCoinMirrorByUsers(userIDs []int64) (map[int64]int
 	for _, id := range userIDs {
 		args = append(args, id)
 	}
-	query := `SELECT user_id, COALESCE(SUM(CASE WHEN status = 'success' THEN amount WHEN status = 'refunded' THEN -amount ELSE 0 END), 0)
+	query := `SELECT user_id, ` + wechatCoinMirrorSum + `
 	          FROM user_orders
 	          WHERE pay_channel = ? AND pay_mode = ? AND type = ? AND user_id IN (` + placeholders + `)
 	          GROUP BY user_id`
@@ -899,11 +1018,11 @@ type OrderFundStats struct {
 	TodayRechargeFen    int64 `json:"today_recharge_fen"`
 	TodayRechargeCount  int64 `json:"today_recharge_count"`
 	TodayRechargeStones int64 `json:"today_recharge_stones"`
-	// 全站微信侧代币在账合计 = Σ成功充值 − Σ已退款（所有用户，本地镜像口径）
+	// 全站微信侧代币在账合计 = 所有用户仍处于成功状态的虚拟代币充值之和
 	WechatMirrorTotal int64 `json:"wechat_mirror_total"`
 	// 全站本地灵石余额合计（小程序用户）
 	LocalStonesTotal int64 `json:"local_stones_total"`
-	// 待处理异常（口径同"仅看异常单"：失败+待处理+卡发货+卡退款）
+	// 待处理异常（口径同"仅看异常单"：待资金核对+失败+待处理+卡发货+卡退款）
 	ExceptionCount int64 `json:"exception_count"`
 }
 
@@ -921,7 +1040,7 @@ func (m *UserOrderModel) FundStatsForManagement() (*OrderFundStats, error) {
 		return nil, err
 	}
 	err = m.DB.QueryRow(`
-		SELECT COALESCE(SUM(CASE WHEN status = 'success' THEN amount WHEN status = 'refunded' THEN -amount ELSE 0 END), 0)
+		SELECT ` + wechatCoinMirrorSum + `
 		FROM user_orders
 		WHERE type = 'recharge' AND pay_channel = 'virtualpay' AND pay_mode = 'short_series_coin'
 	`).Scan(&stats.WechatMirrorTotal)

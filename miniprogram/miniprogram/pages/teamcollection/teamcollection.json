@@ -1,8 +1,6 @@
 {
   "navigationBarTitleText": "团队合集",
   "navigationStyle": "custom",
-  "enableShareAppMessage": false,
-  "enableShareTimeline": false,
   "usingComponents": {
     "login-guard": "/components/login-guard/login-guard",
     "navigation-bar": "/components/navigation-bar/navigation-bar"

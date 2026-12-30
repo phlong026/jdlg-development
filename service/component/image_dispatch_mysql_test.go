@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	cos "github.com/tencentyun/cos-go-sdk-v5"
 	"service/config"
@@ -44,7 +45,9 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 		{"redirect", 1, [4]int32{1}, 0, 1, 0, "running"},
 		{"last_slot", 3, [4]int32{3, 1, 1, 1}, 3, 6, 0, "success"},
 		{"native_error_slot", 3, [4]int32{1}, 2, 3, 0, "running"},
+		{"native_receipt_fault", 3, [4]int32{1}, 0, 3, 0, "running"},
 		{"native_partial", 3, [4]int32{1}, 2, 3, 0, "running"},
+		{"native_custom", 3, [4]int32{1}, 2, 3, 0, "running"},
 		{"chain", 1, [4]int32{1, 1, 1, 1}, 1, 4, 0, "success"},
 		{"receipt_fault", 1, [4]int32{1}, 0, 1, 0, "running"},
 		{"reserve_fault", 1, [4]int32{}, 0, 0, 0, "running"},
@@ -66,6 +69,9 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 			}
 			if err := model.NewStoneRecordModel(db).InitTable(); err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "native_receipt_fault" {
+				exec("ALTER TABLE ai_image_attempts ADD CONSTRAINT reject_middle_slot CHECK (slot<>2 OR finished_at IS NULL)")
 			}
 			if tc.name == "receipt_fault" {
 				exec("CREATE TRIGGER fail_receipt BEFORE UPDATE ON ai_image_attempts FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='receipt fault'")
@@ -110,13 +116,20 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 				}
 				if i == 3 || strings.HasPrefix(tc.name, "native_") {
 					var body struct {
-						Count   int `json:"generate_count"`
+						Count   int    `json:"generate_count"`
+						Model   string `json:"model"`
+						N       int    `json:"n"`
+						Batch   int    `json:"batch_size"`
+						Seed    int    `json:"seed"`
 						Options struct {
 							Max int `json:"max_images"`
 						} `json:"sequential_image_generation_options"`
 					}
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 						t.Error(err)
+					}
+					if tc.name == "native_custom" && (body.Model != "seedream-4-5-251128" || body.N > 1 || body.Batch > 1 || body.Seed != 77) {
+						t.Errorf("custom payload changed billed model or quantity, or lost seed: %+v", body)
 					}
 					if tc.name == "last_slot" && (body.Count > 1 || body.Options.Max > 1) {
 						t.Errorf("replacement requested the original batch: %+v", body)
@@ -130,6 +143,10 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 				switch {
 				case i == 0 && (tc.name == "unknown" || tc.name == "mixed" && n == 2):
 					panic(http.ErrAbortHandler)
+				case i == 0 && tc.name == "native_receipt_fault":
+					w.WriteHeader(http.StatusTooManyRequests)
+					fmt.Fprint(w, `{"error":{"code":"rate_limit_exceeded"}}`)
+					return
 				case i == 0 && tc.name == "native_error_slot":
 					data := base64.StdEncoding.EncodeToString(img)
 					fmt.Fprintf(w, `{"data":[{"b64_json":"%s"},{"error":"rejected","b64_json":"%s"},{"b64_json":"%s"}]}`, data, data, data)
@@ -169,7 +186,7 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 					return
 				case (tc.name == "chain" || tc.name == "last_slot") && i > 0 && i < 3 || i == 1 && (tc.name == "changed_bill" || tc.name == "chain_three_slots"):
 					if tc.name == "changed_bill" {
-						if err := tasks.ReconcileImageAttempt(t.Context(), "provider-0-1", config.LaoZhangWebImageModel, 30017); err != nil {
+						if err := tasks.ReconcileImageAttempt(t.Context(), "provider-0-1", config.LaoZhangConfiguredWebImageModel, 30017); err != nil {
 							t.Errorf("reconcile: %v", err)
 						}
 					}
@@ -191,7 +208,7 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 			}
 			client := cos.NewClient(&cos.BaseURL{BucketURL: u}, server.Client())
 			client.Conf.EnableCRC = false
-			cfg := &config.Config{AI: config.AIConfig{LaoZhangImageModel: config.LaoZhangWebImageModel}, COS: config.COSConfig{Domain: server.URL}}
+			cfg := &config.Config{AI: config.AIConfig{LaoZhangConfiguredChain: true, LaoZhangImageModel: config.LaoZhangConfiguredWebImageModel}, COS: config.COSConfig{Domain: server.URL}}
 			pool := &RequestPool{cfg: cfg, cosClient: client, running: true, taskQueue: make(chan *aiTaskWrapper, 1)}
 			proc := NewAITaskProcessor(tasks, nil, nil, nil, nil, nil, nil, pool, cfg)
 			task := &model.AITask{TaskNo: strings.Repeat("d", 32), UserID: 1, Scene: "ai_draw_multi", RequestPayload: fmt.Sprintf(`{"prompt":"villa","generate_count":%d}`, tc.count), Status: "processing", StonesUsed: int64(20 * tc.count)}
@@ -215,6 +232,14 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 			if strings.HasPrefix(tc.name, "native_") {
 				work.taskCtx.APIConfig = cloneAIAPIConfigData(routes[3])
 				work.taskCtx.APIConfig.APIEndpoint = server.URL + "/web"
+			}
+			if tc.name == "native_custom" {
+				work.taskCtx.APIConfig.ProviderCode = "seedream"
+				work.taskCtx.APIConfig.ProtocolType = "sync"
+				work.taskCtx.Payload["model"] = "another-model"
+				work.taskCtx.Payload["n"] = 9
+				work.taskCtx.Payload["batch_size"] = 9
+				work.taskCtx.Payload["seed"] = 77
 			}
 			if pollCase || tc.name == "async_timeout" || tc.name == "async_three" {
 				work.taskCtx.APIConfig.ProtocolType = "toapis_async"
@@ -259,7 +284,7 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 				t.Fatalf("lost conflicted second slot: %v", payload.Pending)
 			}
 			wantPending := 1
-			if tc.name == "async_three" {
+			if tc.name == "async_three" || tc.name == "native_receipt_fault" {
 				wantPending = 3
 			}
 			if tc.status == "running" && (payload.Settlement != "uncertain" || payload.Code != "provider_outcome_unknown" || len(payload.Pending) != wantPending) {
@@ -268,6 +293,28 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 			receipts, err := tasks.ImageAttempts(t.Context(), task.TaskNo)
 			if err != nil || len(receipts) != tc.attempts {
 				t.Errorf("attempts=%d want=%d err=%v", len(receipts), tc.attempts, err)
+			}
+			if tc.name == "native_receipt_fault" {
+				for _, r := range receipts {
+					if r.State != "pending" || r.RequestID != "" || r.Reconciled || r.BatchSlots == nil || *r.BatchSlots != 7 {
+						t.Fatal("a partial native rejection was committed")
+					}
+				}
+			}
+			if tc.name == "native_partial" || tc.name == "native_custom" {
+				if len(receipts) != 3 || receipts[0].RequestID != "provider-0-1" {
+					t.Fatal("native batch is missing the provider receipt")
+				}
+				const micros = 67123
+				for i := 0; i < 2; i++ {
+					if err := tasks.ReconcileImageAttempt(t.Context(), "provider-0-1", receipts[0].Model, micros); err != nil {
+						t.Fatal(err)
+					}
+				}
+				report, err := tasks.ImageSpendSince(t.Context(), time.Now().Add(-time.Hour))
+				if err != nil || report.Attempts != 3 || report.Reconciled != 3 || report.ActualUSD == nil || *report.ActualUSD != .067123 {
+					t.Errorf("one bill must cover three slots exactly once: %+v, err=%v", report, err)
+				}
 			}
 			if tc.name == "last_slot" && row.APICost.Int64 != 50 {
 				t.Errorf("expected two web images and one Seedream image, cost=%d", row.APICost.Int64)
@@ -317,5 +364,26 @@ func TestImageDispatchSettlementMySQL(t *testing.T) {
 				t.Error("duplicate dispatch accepted")
 			}
 		})
+	}
+}
+
+func TestImageSeedreamDispatchFields(t *testing.T) {
+	cfg := &AIAPIConfigData{TaskType: "ai_draw", ProviderCode: "seedream", ProtocolType: "sync", BodyTemplate: getLaoZhangSeedreamDrawBodyTemplate(false)}
+	task := &AITaskContext{TaskType: "ai_draw", APIConfig: cfg, Payload: map[string]any{
+		"model": "other", "N": 9, "batch_size": 9, "generate_count": 1, "seed": 77, "sequential_image_generation": "auto", "sequential_image_generation_options": map[string]any{"max_images": 9},
+	}}
+	pool := &RequestPool{}
+	body, err := pool.buildRequestBody(task)
+	if err != nil || body["model"] != resolveConfiguredModel(cfg) || body["N"] != nil || body["batch_size"] != nil || body["generate_count"] != nil ||
+		body["sequential_image_generation"] != "disabled" || body["sequential_image_generation_options"] != nil || body["seed"] != 77 {
+		t.Errorf("single request must preserve selected model, one image and custom seed: %v", err)
+	}
+	cfg.APIKeyLocation, cfg.APIKeyName, cfg.APIKey = "body", "model", "fixture"
+	if _, err := pool.buildRequestBody(task); err == nil {
+		t.Error("provider credential would replace the billed model")
+	}
+	cfg.APIKeyName = "custom_key"
+	if _, err := pool.buildRequestBody(task); err != nil {
+		t.Error("rejected an independent provider credential")
 	}
 }

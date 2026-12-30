@@ -23,6 +23,7 @@ import (
 
 func setupPaymentRouteTables(t *testing.T, db *sql.DB) {
 	t.Helper()
+	testmysql.InstallRechargeMembershipSnapshots(t, db)
 	statements := []string{
 		`CREATE TABLE users (id BIGINT UNSIGNED PRIMARY KEY, stones BIGINT UNSIGNED NOT NULL) ENGINE=InnoDB`,
 		`CREATE TABLE user_orders (
@@ -56,7 +57,7 @@ func setupPaymentRouteTables(t *testing.T, db *sql.DB) {
 			plan_title VARCHAR(128) NOT NULL DEFAULT '', source_order_no VARCHAR(64) NOT NULL DEFAULT '',
 			status VARCHAR(32) NOT NULL DEFAULT 'inactive', template_download_enabled TINYINT(1) NOT NULL DEFAULT 1,
 			started_at DATETIME NOT NULL, granted_at DATETIME NOT NULL, expired_at DATETIME NOT NULL,
-			prev_expired_at DATETIME NULL, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+			prev_expired_at DATETIME NULL,created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 		) ENGINE=InnoDB`,
 		`INSERT INTO users(id,stones) VALUES(41,10)`,
 	}
@@ -470,6 +471,15 @@ func TestPaymentPushFirstChecksProviderBeforeDelivery(t *testing.T) {
 }
 
 func TestEncryptedRechargePushAcknowledgesOnlyCommittedDelivery(t *testing.T) {
+	testRechargeAndAvatarAcknowledgements(t, false)
+}
+
+func TestEncryptedRechargeAndAvatarShareListenerWithoutCrossAcknowledgement(t *testing.T) {
+	testRechargeAndAvatarAcknowledgements(t, true)
+}
+
+func testRechargeAndAvatarAcknowledgements(t *testing.T, withAvatar bool) {
+	t.Helper()
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	insertVirtualRecharge(t, db, "notify-retry", time.Now())
@@ -490,6 +500,16 @@ func TestEncryptedRechargePushAcknowledgesOnlyCommittedDelivery(t *testing.T) {
 		Wechat:     config.WechatConfig{AppID: keys.AppID},
 		VirtualPay: config.VirtualPayConfig{Enabled: true, MessageToken: keys.CallbackToken, MessageEncodingAESKey: keys.EncodingAESKey},
 	}
+	mediaCalls := 0
+	if withAvatar {
+		deps.ReceiveAvatarReview = func(ctx context.Context, plain []byte) error {
+			mediaCalls++
+			if _, ok := ctx.Deadline(); !ok || !bytes.Contains(plain, []byte("wxa_media_check")) {
+				t.Fatal("unexpected callback delivered to avatar review")
+			}
+			return nil
+		}
+	}
 	router := gin.New()
 	RegisterWXMsgRoutes(router.Group("/api/v1"), cfg, deps)
 	plain := []byte(`{"Event":"xpay_coin_pay_notify","OutTradeNo":"notify-retry","OpenId":"openid-41","Env":0,"CoinInfo":{"Quantity":100,"OrigPrice":10,"ActualPrice":1000}}`)
@@ -500,11 +520,35 @@ func TestEncryptedRechargePushAcknowledgesOnlyCommittedDelivery(t *testing.T) {
 	}
 	signature := officialaccount.SignCallback(keys.CallbackToken, "1700000000", "nonce", encrypted)
 	path := "/api/v1/wxmsg/push?timestamp=1700000000&nonce=nonce&msg_signature=" + signature
+	if withAvatar {
+		media := encryptOfficialRouteEvent(t, keys, []byte(`{"Event":"wxa_media_check","trace_id":"receipt-listener"}`))
+		envelope, err := json.Marshal(map[string]string{"Encrypt": media})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mediaSig := officialaccount.SignCallback(keys.CallbackToken, "1700000000", "nonce", media)
+		mediaPath := "/api/v1/wxmsg/push?timestamp=1700000000&nonce=nonce&msg_signature=" + mediaSig
+		for _, tc := range []struct {
+			path string
+			body []byte
+		}{{mediaPath, body}, {path, envelope}} {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(tc.body)))
+			if w.Code != http.StatusBadRequest || mediaCalls != 0 || !bytes.Contains(w.Body.Bytes(), []byte(`"ErrCode":1`)) {
+				t.Fatalf("invalid signature acknowledged: %d %s", w.Code, w.Body)
+			}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, mediaPath, bytes.NewReader(envelope)))
+		if w.Code != http.StatusOK || w.Body.String() != "success" || mediaCalls != 1 {
+			t.Fatalf("avatar acknowledgement: %d %s", w.Code, w.Body)
+		}
+	}
 	for i := 0; i < 3; i++ {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body)))
 		var ack struct {
-			Code int `json:"errcode"`
+			Code int `json:"ErrCode"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &ack); err != nil {
 			t.Fatal(err)
@@ -520,9 +564,12 @@ func TestEncryptedRechargePushAcknowledgesOnlyCommittedDelivery(t *testing.T) {
 			if _, err := db.Exec("DROP TRIGGER reject_incoming"); err != nil {
 				t.Fatal(err)
 			}
-		} else if w.Code != http.StatusOK || ack.Code != 0 || balance != 110 || entries != 1 {
+		} else if w.Code != http.StatusOK || ack.Code != 0 || w.Body.String() != `{"ErrCode":0,"ErrMsg":"ok"}` || balance != 110 || entries != 1 {
 			t.Fatalf("delivery %d: http=%d ack=%d wallet=%d entries=%d", i, w.Code, ack.Code, balance, entries)
 		}
+	}
+	if withAvatar && mediaCalls != 1 {
+		t.Fatalf("payment reached avatar review %d times", mediaCalls-1)
 	}
 	var processed int
 	if err := db.QueryRow("SELECT processed FROM xpay_message_logs WHERE out_trade_no='notify-retry'").Scan(&processed); err != nil || processed != 1 {
@@ -685,6 +732,11 @@ func refundReviewFixture(t *testing.T, version int) (VirtualPayDeps, int64) {
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	insertVirtualRecharge(t, db, "guard-refund", time.Now())
+	for _, init := range []func() error{model.NewSupportTicketModel(db).InitTable, model.NewUserOrderModel(db).InitTable, model.NewXPayMessageLogModel(db).InitTable} {
+		if err := init(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, stmt := range []string{
 		"UPDATE users SET stones=250",
 		"UPDATE user_orders SET status='success', pay_mode='short_series_coin', xpay_env=1",
@@ -701,9 +753,15 @@ func refundReviewFixture(t *testing.T, version int) (VirtualPayDeps, int64) {
 	if err := db.QueryRow("SELECT id FROM user_orders").Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	return VirtualPayDeps{UserOrderModel: model.NewUserOrderModel(db), UserModel: model.NewUserRedisModel(db, nil), GetAccessToken: func(string, string) (string, error) { return "fixture", nil }, RefundVirtualPayOrder: func(context.Context, string, virtualpay.RefundOrderRequest) (json.RawMessage, error) {
-		return nil, fmt.Errorf("unexpected provider request")
-	}}, id
+	return VirtualPayDeps{UserOrderModel: model.NewUserOrderModel(db), UserModel: model.NewUserRedisModel(db, nil),
+		QueryVirtualPayOrder: func(_ context.Context, _ string, r virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+			if r.OpenID != "openid-41" || r.OutTradeNo != "guard-refund" {
+				return nil, fmt.Errorf("wrong original payment: %+v", r)
+			}
+			return &virtualpay.QueryOrderResponse{State: virtualpay.OrderStateDelivered, ProviderStatus: refundNumber(4), EnvType: refundNumber(r.Env + 1), OrderType: refundNumber(0), OrderID: r.OutTradeNo, WxOrderID: "wx-guard-payment", PayTime: time.Now().Add(-time.Hour).Unix(), OpenID: r.OpenID, OrderFee: refundNumber[int64](1000), PaidFee: refundNumber[int64](1000), LeftFee: refundNumber[int64](1000)}, nil
+		}, GetAccessToken: func(string, string) (string, error) { return "fixture", nil }, SubmitVirtualPayRefund: func(context.Context, string, virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+			return nil, fmt.Errorf("unexpected provider request")
+		}}, id
 }
 
 func checkRefundGuard(t *testing.T, deps VirtualPayDeps) {
@@ -732,10 +790,10 @@ func TestRechargeRefundManualReviewMySQL(t *testing.T) {
 			t.Errorf("review marker hidden in detail: order=%+v err=%v", order, err)
 		}
 	}
-	if p, err := buildVirtualPayRefundPreview(deps, id); p != nil || !isVirtualPayRefundBadRequest(err) || !strings.Contains(err.Error(), "人工对账") {
+	if p, err := buildVirtualPayRefundPreview(t.Context(), adminRefundEnabledConfig(), deps, id); p != nil || !isVirtualPayRefundBadRequest(err) || !strings.Contains(err.Error(), "人工对账") {
 		t.Errorf("preview=%v err=%v", p, err)
 	}
-	if _, err := refundVirtualPayRechargeOrder(t.Context(), &config.Config{}, deps, id, "", ""); !isVirtualPayRefundBadRequest(err) || !strings.Contains(err.Error(), "人工对账") {
+	if _, err := refundVirtualPayRechargeOrder(t.Context(), adminRefundEnabledConfig(), deps, id, adminRefundInput{}); !isVirtualPayRefundBadRequest(err) || !strings.Contains(err.Error(), "人工对账") {
 		t.Errorf("refund not stopped before debit: %v", err)
 	}
 	checkRefundGuard(t, deps)
@@ -744,7 +802,13 @@ func TestRechargeRefundManualReviewMySQL(t *testing.T) {
 func TestRechargeRefundConcurrentReviewMySQL(t *testing.T) {
 	deps, id := refundReviewFixture(t, 0)
 	db := deps.UserOrderModel.DB
-	if _, err := buildVirtualPayRefundPreview(deps, id); err != nil {
+	if _, err := buildVirtualPayRefundPreview(t.Context(), adminRefundEnabledConfig(), deps, id); !isVirtualPayRefundBadRequest(err) {
+		t.Fatalf("unreconciled preview unexpectedly available: %v", err)
+	}
+	if _, err := db.Exec("UPDATE user_orders SET settlement_version=?", model.RechargeSettlementVersionLegacyVerified); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildVirtualPayRefundPreview(t.Context(), adminRefundEnabledConfig(), deps, id); err != nil {
 		t.Fatal(err)
 	}
 	// Hold the order lock while the request reads the last committed order.
@@ -759,13 +823,13 @@ func TestRechargeRefundConcurrentReviewMySQL(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := refundVirtualPayRechargeOrder(t.Context(), &config.Config{}, deps, id, "", "")
+		_, err := refundVirtualPayRechargeOrder(t.Context(), adminRefundEnabledConfig(), deps, id, adminRefundInput{})
 		done <- err
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var waiting int
-		if err := tx.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE db=DATABASE() AND id<>CONNECTION_ID() AND LOWER(info) LIKE '%user_orders%refunding%'").Scan(&waiting); err != nil {
+		if err := tx.QueryRow("SELECT COUNT(*) FROM information_schema.processlist WHERE db=DATABASE() AND id<>CONNECTION_ID() AND LOWER(info) LIKE '%user_orders%for update%'").Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting > 0 {
@@ -916,10 +980,10 @@ func TestRechargeRefundOriginalEnvironmentMySQL(t *testing.T) {
 		if _, err := db.Exec("UPDATE user_orders SET xpay_env=?", value); err != nil {
 			t.Fatal(err)
 		}
-		if preview, err := buildVirtualPayRefundPreview(deps, id); preview != nil || !isVirtualPayRefundBadRequest(err) || !strings.Contains(err.Error(), "环境") {
+		if preview, err := buildVirtualPayRefundPreview(t.Context(), adminRefundEnabledConfig(), deps, id); preview != nil || !isVirtualPayRefundBadRequest(err) || !strings.Contains(err.Error(), "环境") {
 			t.Errorf("env=%v preview=%v err=%v", value, preview, err)
 		}
-		if _, err := refundVirtualPayRechargeOrder(t.Context(), &config.Config{}, deps, id, "", ""); !isVirtualPayRefundBadRequest(err) || !strings.Contains(err.Error(), "环境") {
+		if _, err := refundVirtualPayRechargeOrder(t.Context(), adminRefundEnabledConfig(), deps, id, adminRefundInput{}); !isVirtualPayRefundBadRequest(err) || !strings.Contains(err.Error(), "环境") {
 			t.Errorf("env=%v refund reached wallet: %v", value, err)
 		}
 	}
@@ -927,23 +991,28 @@ func TestRechargeRefundOriginalEnvironmentMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, env := range []int{1, 0} {
+		deps, id := refundReviewFixture(t, model.RechargeSettlementVersionAtomic)
+		db := deps.UserOrderModel.DB
+		if _, err := db.Exec("DROP TRIGGER prohibit_debit"); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := db.Exec("UPDATE user_orders SET status='success', xpay_env=?", env); err != nil {
 			t.Fatal(err)
 		}
-		if p, err := buildVirtualPayRefundPreview(deps, id); err != nil || p["xpay_env"] != env {
+		if p, err := buildVirtualPayRefundPreview(t.Context(), adminRefundEnabledConfig(), deps, id); err != nil || p["xpay_env"] != env {
 			t.Fatalf("env=%d preview=%v err=%v", env, p, err)
 		}
-		cfg := &config.Config{VirtualPay: config.VirtualPayConfig{Enabled: true, SandboxMode: env == 0}}
+		cfg := &config.Config{VirtualPay: config.VirtualPayConfig{Enabled: true, AdminRefundEnabled: true, SandboxMode: env == 0}}
 		deps.GetAccessToken = func(string, string) (string, error) { return "fixture", nil }
 		calls := 0
-		deps.RefundVirtualPayOrder = func(_ context.Context, _ string, req virtualpay.RefundOrderRequest) (json.RawMessage, error) {
+		deps.SubmitVirtualPayRefund = func(_ context.Context, _ string, req virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
 			calls++
-			if req.Env != env || req.OpenID != "openid-41" || req.OutTradeNo != "guard-refund" || req.RefundAmount != 100 {
+			if req.Env != env || req.OpenID != "openid-41" || req.OrderID != "guard-refund" || req.RefundFee != 1000 || req.LeftFee != 1000 || req.RefundOrderID == "" {
 				t.Errorf("wrong refund request: %+v", req)
 			}
-			return json.RawMessage(`{"errcode":0}`), nil
+			return &virtualpay.RefundOrderResponse{RefundOrderID: req.RefundOrderID, RefundWxOrderID: "wx-guard-refund", PayOrderID: req.OrderID, PayWxOrderID: "wx-guard-payment"}, nil
 		}
-		if _, err := refundVirtualPayRechargeOrder(t.Context(), cfg, deps, id, "", "android"); err != nil || calls != 1 {
+		if _, err := refundVirtualPayRechargeOrder(t.Context(), cfg, deps, id, adminRefundInput{ExpectedFee: refundNumber[int64](1000)}); err != nil || calls != 1 {
 			t.Fatalf("calls=%d err=%v", calls, err)
 		}
 		deps.QueryVirtualPayOrder = func(_ context.Context, _ string, req virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
@@ -967,11 +1036,11 @@ func TestRechargeRefundWalletRollbackMySQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	deps.RefundVirtualPayOrder = func(context.Context, string, virtualpay.RefundOrderRequest) (json.RawMessage, error) {
+	deps.SubmitVirtualPayRefund = func(context.Context, string, virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
 		t.Fatal("called provider before committing the debit and ledger")
 		return nil, nil
 	}
-	if _, err := refundVirtualPayRechargeOrder(t.Context(), &config.Config{}, deps, id, "", ""); err == nil || !strings.Contains(err.Error(), "ledger unavailable") {
+	if _, err := refundVirtualPayRechargeOrder(t.Context(), adminRefundEnabledConfig(), deps, id, adminRefundInput{}); err == nil || !strings.Contains(err.Error(), "ledger unavailable") {
 		t.Fatalf("wallet failure=%v", err)
 	}
 	var status string
@@ -1003,13 +1072,13 @@ func TestRechargeRefundUnavailableChannelMySQL(t *testing.T) {
 				t.Fatal(err)
 			}
 			virtualpay.Init(tc.channel)
-			deps.RefundVirtualPayOrder = nil
+			deps.SubmitVirtualPayRefund = nil
 			tokenCalls := 0
 			deps.GetAccessToken = func(string, string) (string, error) {
 				tokenCalls++
 				return "fixture", nil
 			}
-			if _, err := refundVirtualPayRechargeOrder(t.Context(), &config.Config{}, deps, id, "", ""); err == nil {
+			if _, err := refundVirtualPayRechargeOrder(t.Context(), adminRefundEnabledConfig(), deps, id, adminRefundInput{}); err == nil {
 				t.Fatal("refund accepted despite unavailable channel")
 			}
 			var status string

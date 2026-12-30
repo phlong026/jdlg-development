@@ -26,6 +26,8 @@ function createHarness(cachedResult, userID = 17) {
     exports: {},
     Page(value) { definition = value; },
     require(request) {
+      if (request === '../../utils/buildingEstimate') return require('../miniprogram/utils/buildingEstimate');
+      if (request === '../../utils/templateBudget') return {};
       if (request === '../../utils/enterpriseWechat') return {
         DEFAULT_CUSTOMER_SERVICE_CORP_ID: 'corp',
         DEFAULT_CUSTOMER_SERVICE_URL: 'service-url',

@@ -26,6 +26,10 @@ func supportTicketPriorityByOrderStatus(status string) string {
 	}
 }
 
+func orderNeedsFundReview(order *model.UserOrder) bool {
+	return order != nil && order.Type == "recharge" && order.SettlementVersion == model.RechargeSettlementVersionManualReview
+}
+
 func RegisterOrderManagementRoutes(r *gin.RouterGroup, userOrderModel *model.UserOrderModel, userDBModel *model.UserModel, certificationModel *model.CertificationApplicationModel, userMembershipModel *model.UserMembershipModel, supportTicketModel *model.SupportTicketModel, wechatCoinCalibrationModel *model.WechatCoinCalibrationModel, wechatOrderEvidenceModel *model.WechatOrderEvidenceModel) {
 	orders := r.Group("/orders")
 
@@ -220,21 +224,11 @@ func RegisterOrderManagementRoutes(r *gin.RouterGroup, userOrderModel *model.Use
 		if userMembershipModel != nil {
 			membership, membershipErr := userMembershipModel.GetByUserID(order.UserID)
 			if membershipErr == nil && membership != nil {
-				membershipPayload = gin.H{
-					"plan_code":                 membership.PlanCode,
-					"plan_title":                membership.PlanTitle,
-					"status":                    membership.Status,
-					"template_download_enabled": membership.TemplateDownloadEnabled,
-					"started_at":                membership.StartedAt,
-					"granted_at":                membership.GrantedAt,
-					"expired_at":                membership.ExpiredAt,
-					"source_order_no":           membership.SourceOrderNo,
-					"is_lifetime":               model.IsLifetimeMembership(membership),
-				}
+				membershipPayload = buildOrderDetailMembershipPayload(membership, time.Now())
 			}
 		}
 		// 资金视图（T3）：虚拟支付用户的"微信侧在账 / 本地可用 / 已消费"三数。
-		// 微信侧在账 = 本地镜像（Σ成功充值 − Σ已退款，见 WechatCoinMirrorByUsers）；
+		// 微信侧在账 = 本地镜像（仅累计仍为成功状态的代币充值单，见 WechatCoinMirrorByUsers）；
 		// consumed_net 为两账净差额，含邀请/签到/手工调整等非虚拟支付来源灵石的净影响，
 		// 前端口径说明必须注明。校准字段来自最近一次实测（可能无记录）。
 		fundView := gin.H{}
@@ -312,26 +306,37 @@ func RegisterOrderManagementRoutes(r *gin.RouterGroup, userOrderModel *model.Use
 			return
 		}
 
+		fundReview := orderNeedsFundReview(order)
+		title := fmt.Sprintf("订单异常待跟进：%s", order.OrderNo)
+		content := fmt.Sprintf("订单状态：%s；类型：%s；分类：%s；数值：%d；标题：%s；说明：%s", order.Status, order.Type, order.OrderCategory, order.Amount, order.Title, order.Description)
+		priority := supportTicketPriorityByOrderStatus(order.Status)
+		if fundReview {
+			title = fmt.Sprintf("充值待资金核对：%s", order.OrderNo)
+			content = fmt.Sprintf("该充值单 settlement_version=4，需人工核对历史结算证据；订单当前状态：%s；数值：%d；标题：%s；说明：%s。关闭工单只结束跟进，不会自动发放灵石、会员或退款。", order.Status, order.Amount, order.Title, order.Description)
+			priority = "high"
+		}
 		ticketID, createErr := supportTicketModel.Create(&model.SupportTicketCreateInput{
 			UserID:     order.UserID,
 			Type:       "order",
 			SourceType: "order",
 			SourceID:   sourceID,
-			Title:      fmt.Sprintf("订单异常待跟进：%s", order.OrderNo),
-			Content:    fmt.Sprintf("订单状态：%s；类型：%s；分类：%s；数值：%d；标题：%s；说明：%s", order.Status, order.Type, order.OrderCategory, order.Amount, order.Title, order.Description),
-			Priority:   supportTicketPriorityByOrderStatus(order.Status),
+			Title:      title,
+			Content:    content,
+			Priority:   priority,
 			CreatedBy:  GetUsername(c),
 			SourcePayload: map[string]interface{}{
-				"order_id":       order.ID,
-				"order_no":       order.OrderNo,
-				"status":         order.Status,
-				"type":           order.Type,
-				"order_category": order.OrderCategory,
-				"amount":         order.Amount,
-				"title":          order.Title,
-				"description":    order.Description,
-				"completed_at":   order.CompletedAt,
-				"created_at":     order.CreatedAt,
+				"order_id":             order.ID,
+				"order_no":             order.OrderNo,
+				"status":               order.Status,
+				"type":                 order.Type,
+				"order_category":       order.OrderCategory,
+				"amount":               order.Amount,
+				"settlement_version":   order.SettlementVersion,
+				"fund_review_required": fundReview,
+				"title":                order.Title,
+				"description":          order.Description,
+				"completed_at":         order.CompletedAt,
+				"created_at":           order.CreatedAt,
 			},
 		})
 		if createErr != nil {

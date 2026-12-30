@@ -3,6 +3,7 @@ package virtualpay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,15 +43,15 @@ func TestQueryOrder_ParsesPaidState(t *testing.T) {
 
 // TestRefundOrder_RequiresOutRefundNo 锁定退款接口对必填字段的本地校验。
 //
-// 这条测试存在的意义：微信侧若 out_refund_no 为空会以 -xxxxx 错误码返回，
+// 这条测试存在的意义：微信侧若 refund_order_id 为空会以 -xxxxx 错误码返回，
 // 但发货侧此时已经发完货、若本地未先校验就发请求，会误把网络往返计入失败重试，浪费配额且日志噪音。
 // 在客户端侧先做必填校验，能让"参数错误"立即可见。
 func TestRefundOrder_RequiresOutRefundNo(t *testing.T) {
 	resetCfg(t, Config{Enabled: true, OfferID: "o", AppKeyProd: "k", MessageToken: "t", MessageEncodingAESKey: "x", CoinRatio: 10})
 
-	_, err := RefundOrder(context.Background(), "atk", RefundOrderRequest{OpenID: "o1", OutTradeNo: "T1"})
-	if err == nil || !strings.Contains(err.Error(), "out_refund_no") {
-		t.Fatalf("expected out_refund_no validation error, got: %v", err)
+	_, err := SubmitRefundOrder(context.Background(), "atk", RefundOrderRequest{OpenID: "o1", OrderID: "T1"})
+	if err == nil || !strings.Contains(err.Error(), "refund_order_id") {
+		t.Fatalf("expected refund_order_id validation error, got: %v", err)
 	}
 }
 
@@ -206,9 +207,9 @@ func TestRefundAndDeliveryUseOriginalEnvironmentKey(t *testing.T) {
 				if err := json.Unmarshal(body, &got); err != nil || got.Env == nil || *got.Env != env || r.URL.Query().Get("pay_sig") != CalcPaySig(r.URL.Path, string(body), key) {
 					t.Errorf("%s did not use original environment %d", r.URL.Path, env)
 				}
-				_, _ = w.Write([]byte(`{"errcode":0}`))
+				_, _ = w.Write([]byte(`{"errcode":0,"refund_order_id":"reversal","pay_order_id":"original","pay_wx_order_id":"wx","refund_wx_order_id":"wxrefund"}`))
 			}, func() {
-				if _, err := RefundOrder(t.Context(), "fixture", RefundOrderRequest{OpenID: "payer", OutTradeNo: "original", OutRefundNo: "reversal", RefundAmount: 100, Env: env}); err != nil {
+				if _, err := SubmitRefundOrder(t.Context(), "fixture", RefundOrderRequest{OpenID: "payer", OrderID: "original", RefundOrderID: "reversal", LeftFee: 100, RefundFee: 100, ReqFrom: 1, Env: env}); err != nil {
 					t.Error(err)
 				}
 				if err := NotifyProvideGoods(t.Context(), "fixture", NotifyProvideGoodsRequest{OpenID: "payer", OutTradeNo: "original", Env: env}); err != nil {
@@ -216,5 +217,107 @@ func TestRefundAndDeliveryUseOriginalEnvironmentKey(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestSubmitRefundOrderUsesOfficialFieldsAndOriginalEnvironmentKey(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key", AppKeySandbox: "sandbox-key", SandboxMode: false})
+
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if got, want := r.URL.Query().Get("pay_sig"), CalcPaySig("/xpay/refund_order", string(body), "sandbox-key"); got != want {
+			t.Fatalf("refund_order must use env=1 key: got %q want %q", got, want)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{
+			"openid": "payer", "order_id": "P2025", "refund_order_id": "R20250001",
+			"left_fee": float64(900), "refund_fee": float64(900), "biz_meta": "admin-refund",
+			"refund_reason": "2", "req_from": "1", "env": float64(1),
+		}
+		if len(got) != len(want) {
+			t.Fatalf("unexpected refund fields: %#v", got)
+		}
+		for key, value := range want {
+			if got[key] != value {
+				t.Fatalf("field %s=%v want %v; body=%s", key, got[key], value, body)
+			}
+		}
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","refund_order_id":"R20250001","refund_wx_order_id":"WR1","pay_order_id":"P2025","pay_wx_order_id":"WP1"}`))
+	}, func() {
+		got, err := SubmitRefundOrder(context.Background(), "token", RefundOrderRequest{
+			OpenID: "payer", OrderID: "P2025", RefundOrderID: "R20250001", LeftFee: 900, RefundFee: 900,
+			BizMeta: "admin-refund", RefundReason: 2, ReqFrom: 1, Env: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RefundOrderID != "R20250001" || got.RefundWxOrderID != "WR1" || got.PayOrderID != "P2025" || got.PayWxOrderID != "WP1" {
+			t.Fatalf("response evidence missing: %+v", got)
+		}
+	})
+}
+
+func TestSubmitRefundOrderReturnsTypedProviderError(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":268490014,"errmsg":"processing"}`))
+	}, func() {
+		_, err := SubmitRefundOrder(context.Background(), "token", RefundOrderRequest{OpenID: "payer", OrderID: "P", RefundOrderID: "R12345678", LeftFee: 100, RefundFee: 100, ReqFrom: 1})
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != 268490014 {
+			t.Fatalf("expected typed provider error, got %T %v", err, err)
+		}
+	})
+}
+
+func TestSubmitRefundOrderRejectsMismatchedAcceptanceEvidence(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","refund_order_id":"OTHER001","refund_wx_order_id":"WR1","pay_order_id":"P"}`))
+	}, func() {
+		_, err := SubmitRefundOrder(context.Background(), "token", RefundOrderRequest{
+			OpenID: "payer", OrderID: "P", RefundOrderID: "R12345678", LeftFee: 100, RefundFee: 100, ReqFrom: 1,
+		})
+		if err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+			t.Fatalf("mismatched acceptance evidence must remain unknown: %v", err)
+		}
+	})
+}
+
+func TestSubmitRefundOrder_RequiresRefundOrderID(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, OfferID: "o", AppKeyProd: "k", MessageToken: "t", MessageEncodingAESKey: "x", CoinRatio: 10})
+
+	_, err := SubmitRefundOrder(context.Background(), "atk", RefundOrderRequest{OpenID: "o1", OrderID: "T1"})
+	if err == nil || !strings.Contains(err.Error(), "refund_order_id") {
+		t.Fatalf("expected refund_order_id validation error, got: %v", err)
+	}
+}
+
+func TestSubmitRefundOrderRequiresOriginalProviderPaymentID(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"refund_order_id":"R12345678","refund_wx_order_id":"WR1","pay_order_id":"P"}`))
+	}, func() {
+		_, err := SubmitRefundOrder(context.Background(), "token", RefundOrderRequest{OpenID: "payer", OrderID: "P", RefundOrderID: "R12345678", LeftFee: 100, RefundFee: 100, ReqFrom: 1})
+		if err == nil {
+			t.Fatal("accepted response omitted original WeChat payment ID")
+		}
+	})
+}
+
+func TestEmptyRefundBizMetaStillAppearsOnWire(t *testing.T) {
+	body, err := json.Marshal(RefundOrderRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["biz_meta"] != "" {
+		t.Fatal("empty biz_meta is a required signed field")
 	}
 }

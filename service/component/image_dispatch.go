@@ -2,6 +2,7 @@ package component
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -17,7 +18,7 @@ import (
 // JSON's default last-key-wins decoding would lose the earlier receipt.
 func imageRefusalFields(status int, body []byte) (map[string]string, bool) {
 	if len(body) == 0 {
-		return nil, true
+		return nil, status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable
 	}
 	if len(body) > 64<<10 || !utf8.Valid(body) || !json.Valid(body) {
 		return nil, false
@@ -83,7 +84,9 @@ func imageRefusalFields(status int, body []byte) (map[string]string, bool) {
 				!isImageCapacityCode(strings.ReplaceAll(strings.ToLower(text), "-", "_")) {
 				return nil, false
 			}
-			fields["message"] = text
+			// Keep this legacy Agent signal separate from a normal message.
+			// It does not authorize a paid retry on any route.
+			return map[string]string{"legacy_capacity": text}, true
 		}
 	}
 }
@@ -99,14 +102,16 @@ func classifyImageRejection(status int, body []byte) (rejected, retryable bool) 
 	if !ok {
 		return false, false
 	}
+	return classifyImageRefusalFields(status, fields)
+}
+
+func classifyImageRefusalFields(status int, fields map[string]string) (rejected, retryable bool) {
 	switch status {
 	case 400, 401, 403, 404, 405, 413, 415, 422, 451:
 		return true, false
-	case http.StatusTooManyRequests:
-		if len(body) == 0 {
-			return true, true
-		}
-	case http.StatusServiceUnavailable:
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		// Even a 429 can be an empty proxy response. Only a complete
+		// capacity refusal from the upstream permits a paid retry.
 	default:
 		return false, false
 	}
@@ -141,6 +146,53 @@ func imageReceiptsAt(req *HTTPRequest, index int) []*imageReceipt {
 	return req.imageReceipts[index : index+1]
 }
 
+// An extra output is not a new slot. Hold the real POST's receipt (the
+// first member of a native batch) and keep its valid, quoted deliveries.
+func (task *AITaskContext) recordExtraImages(n int) {
+	if n > 0 && len(task.imageReceipts) > 0 {
+		task.imageReceipts[0].extraImages += n
+	}
+}
+
+// The caller has already validated the full envelope. Never let an extra
+// image or an unfiltered nested response reach storage or result metadata.
+func (task *AITaskContext) constrainSingleImageReply(reply map[string]any) {
+	count := 0
+	candidates, _ := reply["candidates"].([]any)
+	for _, raw := range candidates {
+		candidate, _ := raw.(map[string]any)
+		content, _ := candidate["content"].(map[string]any)
+		parts, _ := content["parts"].([]any)
+		for _, element := range parts {
+			part, _ := element.(map[string]any)
+			if part["thought"] == true {
+				continue
+			}
+			for _, key := range []string{"inlineData", "inline_data"} {
+				inline, _ := part[key].(map[string]any)
+				if data, _ := inline["data"].(string); data != "" {
+					count++
+					if count > 1 {
+						delete(part, key)
+					}
+				}
+			}
+		}
+	}
+	if items, ok := reply["data"].([]any); ok && len(items) > 0 {
+		if count > 0 {
+			delete(reply, "data")
+		} else if len(items) > 1 {
+			reply["data"] = items[:1]
+		}
+		count += len(items)
+	}
+	if count > 1 {
+		delete(reply, "raw_response")
+		task.recordExtraImages(count - 1)
+	}
+}
+
 func markImageSaved(task *AITaskContext, index int, preview string) {
 	if index < len(task.imageReceipts) && preview != "" {
 		task.imageReceipts[index].row.Delivered = true
@@ -163,7 +215,12 @@ func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result 
 	for i := range slots {
 		slots[i] = i + 1
 	}
-	configs := append([]*AIAPIConfigData{task.APIConfig}, task.FallbackConfigs...)
+	configs := []*AIAPIConfigData{task.APIConfig}
+	// A queued task can still contain an old list of backups. Never let
+	// those override a deployment that has disabled paid fallback.
+	if p.cfg != nil && p.cfg.AI.LaoZhangConfiguredChain && task.agentTask == nil {
+		configs = append(configs, task.FallbackConfigs...)
+	}
 	attempt := 0
 	for index, cfg := range configs {
 		if len(slots) == 0 || task.ctx.Err() != nil {
@@ -176,6 +233,7 @@ func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result 
 		current := *task
 		current.APIConfig = cloneAIAPIConfigData(cfg)
 		current.AttemptIndex = index
+		current.frozenImageCount = len(slots)
 		if len(slots) != count && task.Payload != nil {
 			// Some templates merge the task payload into the provider body.
 			// Never let the original batch size escape into a smaller retry.
@@ -193,6 +251,11 @@ func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result 
 		for i, slot := range slots {
 			current.imageReceipts[i] = newImageReceipt(&current, slot, attempt)
 		}
+		if len(slots) == 1 {
+			// Carry the same receipt through reference preparation, generation
+			// and storage. Only the provider POST is allowed to reserve it.
+			current.ctx = context.WithValue(task.ctx, imageReceiptKey{}, current.imageReceipts[0])
+		}
 		data, previews, raw, name, endpoint, err := p.executeImageTaskAttempt(&current, len(slots))
 		result.AttemptedModels = appendUniqueNonEmpty(result.AttemptedModels, name)
 		result.AttemptedEndpoints = appendUniqueNonEmpty(result.AttemptedEndpoints, endpoint)
@@ -203,15 +266,17 @@ func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result 
 		if len(current.imageReceipts) == 1 && len(previews) > 0 {
 			markImageSaved(&current, 0, previews[0])
 		}
+		finishImagePost(current.imageReceipts, err)
 		slots = slots[:0]
 		for _, r := range current.imageReceipts {
-			r.finish(r.row.Delivered, err)
 			if r.externalID != "" {
 				result.imageTaskIDs = appendUniqueNonEmpty(result.imageTaskIDs, r.externalID)
 				result.ExternalTaskID = result.imageTaskIDs[0]
 			}
+			result.extraImageCount += r.extraImages
 			switch {
-			case r.reserveUnknown || r.finishUnknown || r.sent && !r.row.Delivered && !r.rejected:
+			case r.extraImages > 0 || r.reserveUnknown || r.finishUnknown || r.sent && !r.row.Delivered && !r.rejected:
+				result.ImagePending = true
 				result.pendingImageSlots = append(result.pendingImageSlots, r.row.Slot)
 			case r.sent && r.retryable && !r.row.Delivered:
 				slots = append(slots, r.row.Slot)
@@ -223,7 +288,7 @@ func (p *RequestPool) executeImageTaskWithFallbacks(task *AITaskContext, result 
 			result.ResultURLsRaw = append(result.ResultURLsRaw, raw...)
 			result.ThumbnailURLs = append(result.ThumbnailURLs, extractThumbnailURLsFromResponse(data)...)
 			for range previews {
-				result.imageModels = append(result.imageModels, name)
+				result.ImageModels = append(result.ImageModels, name)
 			}
 			if status, _ := data["external_status"].(string); status != "" {
 				result.ExternalStatus = status

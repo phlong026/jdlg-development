@@ -1,4 +1,4 @@
-import { get, post } from '../utils/request';
+import { get, post, request } from '../utils/request';
 import { API_ENDPOINTS } from '../config/api';
 
 export interface CustomerLeadOverview {
@@ -90,6 +90,7 @@ export interface CustomerIntentAnalysis {
 export interface CustomerLeadListParams {
     keyword?: string;
     status?: string;
+    source?: string;
     intent_level?: string;
     queue?: string;
     assigned_to?: string;
@@ -146,6 +147,16 @@ export const getCustomerLeadDetail = async (id: string): Promise<CustomerLeadDet
     if (!response.data) {
         throw new Error('获取客服线索详情失败');
     }
+    return response.data;
+};
+
+export const getCustomerTemplateConsultations = async (id: string, beforeId?: number, current?: () => boolean) => {
+    const response = await request<{ list: CustomerServiceEventItem[]; next_before_id: number }>(
+        API_ENDPOINTS.CUSTOMER_LEADS.TEMPLATE_CONSULTATIONS(id), {
+            method: 'GET', params: beforeId ? { before_id: beforeId } : undefined,
+            signal: AbortSignal.timeout(15000), shouldExpireSession: current,
+        });
+    if (!response.data) throw new Error('获取历次看图咨询失败');
     return response.data;
 };
 

@@ -24,12 +24,18 @@ const orders = [101, 202].map(id => ({
   id, user_id: id, username: `fixture-user-${id}`, order_no: `fixture-order-${id}`,
   type: 'recharge', order_category: 'recharge', status: 'success',
   pay_channel: 'virtualpay', pay_mode: 'short_series_coin',
-  amount: 50, amount_fen: 500, wechat_coin_mirror: 80,
+  amount: 50, amount_fen: 500, settlement_version: 1, wechat_coin_mirror: 80,
 }));
 const preview = (id, sufficient = true) => ({
   order_id: id, order_no: `fixture-order-${id}`, user_id: id,
   stones_to_deduct: 50, current_stones: 80, amount_fen: 500, sufficient,
   membership: { plan_title: 'fixture membership', recover_detail: 'fixture recovery plan' },
+});
+const refundResponse = (id, overrides = {}) => ({
+  order_no: `fixture-order-${id}`, out_refund_no: `RF-fixture-${id}`,
+  refund_amount: 50, refund_fee_fen: 500, old_stones: 80, new_stones: 30,
+  status: 'refunding', request_status: 'accepted', message: '微信已受理，等待退款结果回执',
+  ...overrides,
 });
 const detail = id => ({
   order: orders.find(order => order.id === id),
@@ -81,17 +87,22 @@ function dismiss(page, method) {
       : button(dialog, '取消');
   click(page, target);
 }
-function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
+function mount({ deferDetails = false, list = orders, mobile = false, paymentMonitor = false, paymentAPI } = {}) {
   const queries = [];
   const page = { slots: [], cursor: 0, pending: [], tree: null, dirty: false, mounted: true, afterUnmountWrites: 0 };
   const requests = [];
   const detailRequests = [];
   const refunds = [];
+  const retries = [];
+  const verifications = [];
   const alerts = [];
   const prompts = [];
   const refundResult = deferred();
   const refundResults = [refundResult];
+  const retryResults = [];
+  const verifyResults = [];
   let promptResult = null;
+  let confirmResult = false;
   let searchParams = new URLSearchParams();
   const stateChanged = () => {
     if (!page.mounted) page.afterUnmountWrites += 1;
@@ -123,7 +134,16 @@ function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
         });
       }
     },
-    useCallback(fn) { return fn; },
+    useCallback(fn, deps) {
+      // Preserve React's identity across renders so the log-loading effect
+      // can distinguish a new detail view from a response for the same one.
+      const index = page.cursor++;
+      const previous = page.slots[index];
+      if (!previous || !deps || previous.deps?.length !== deps.length || deps.some((value, i) => !Object.is(value, previous.deps[i]))) {
+        page.slots[index] = { deps, fn };
+      }
+      return page.slots[index].fn;
+    },
   };
   react.default = react;
   react.__esModule = true;
@@ -151,13 +171,29 @@ function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
       refunds.push(args);
       return result.promise;
     },
+    retryVirtualPayRefund: (...args) => {
+      const result = retryResults[retries.length] || deferred();
+      retryResults[retries.length] = result;
+      retries.push(args);
+      return result.promise;
+    },
+    verifyRefundAgainstWechat: (...args) => {
+      const result = verifyResults[verifications.length] || deferred();
+      verifyResults[verifications.length] = result;
+      verifications.push(args);
+      return result.promise;
+    },
   };
   const module = { exports: {} };
   const context = vm.createContext({
     module, exports: module.exports, URLSearchParams,
     console: { ...console, error() {} },
     alert: message => alerts.push(message),
-    window: { prompt: (...args) => { prompts.push(args); return typeof promptResult === 'function' ? promptResult() : promptResult; } },
+    window: {
+      location: { pathname: paymentMonitor ? '/virtual-pay' : '/recharge' },
+      prompt: (...args) => { prompts.push(args); return typeof promptResult === 'function' ? promptResult() : promptResult; },
+      confirm: () => confirmResult,
+    },
     require(name) {
       if (name === 'react') return react;
       if (name === 'react-router-dom') return {
@@ -166,16 +202,20 @@ function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
       };
       if (name === 'react-icons/fi') return new Proxy({}, { get: (_, key) => key });
       if (name === '../api/orders') return api;
-      if (name === '../api/virtualPay') return { getXPayLogs: async () => ({ list: [] }) };
+      if (name === '../api/virtualPay') return paymentAPI ?? { getXPayLogs: async () => ({ list: [] }) };
       if (name === '../component/useIsMobile') return { useIsMobile: () => mobile };
-      if (name === '../utils/pageLoadError') return { reportPageLoadError() {} };
+      if (name === '../utils/pageLoadError') return { reportPageLoadError() {}, reportPageLoadRecovered() {} };
       if (name === '../config/api') return { API_BASE_URL: '/fixture-only' };
       if (name.endsWith('.scss')) return {};
       if (requireDisplayUtil(name)) return requireDisplayUtil(name);
       throw new Error(`Unexpected import: ${name}`);
     },
   });
-  vm.runInContext(javascript, context, { filename: sourcePath });
+  const file = paymentMonitor ? path.join(root, 'src/pages/virtualPay.tsx') : sourcePath;
+  const code = paymentMonitor ? ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+  }).outputText : javascript;
+  vm.runInContext(code, context, { filename: file });
   page.commit = () => {
     let cycles = 0;
     do {
@@ -192,7 +232,8 @@ function mount({ deferDetails = false, list = orders, mobile = false } = {}) {
   };
   page.setSearchParams = value => { searchParams = new URLSearchParams(value); page.commit(); };
   page.setPrompt = value => { promptResult = value; };
-  Object.assign(page, { queries, requests, detailRequests, refunds, alerts, prompts, refundResult, refundResults });
+  page.setConfirm = value => { confirmResult = value; };
+  Object.assign(page, { queries, requests, detailRequests, refunds, retries, verifications, alerts, prompts, refundResult, refundResults, retryResults, verifyResults });
   page.commit();
   return page;
 }
@@ -208,7 +249,7 @@ async function settle(page, request, value, reject = false) {
 function assertReady(page, id) {
   assert.ok(modal(page));
   assert.match(textOf(modal(page)), new RegExp(`退款确认 · fixture-order-${id}`));
-  assert.match(textOf(modal(page)), /扣回灵石：50/);
+  assert.match(textOf(modal(page)), /预扣灵石：50/);
   assert.equal(button(modal(page), '确认发起退款').props.disabled, false);
 }
 
@@ -239,7 +280,7 @@ test('loaded preview cancellation is read-only, and reopening starts a fresh pre
   open(page, 101);
   assert.equal(page.requests.length, 2);
   assert.equal(button(modal(page), '确认发起退款').props.disabled, true);
-  assert.doesNotMatch(textOf(modal(page)), /扣回灵石/);
+  assert.doesNotMatch(textOf(modal(page)), /预扣灵石/);
   await settle(page, page.requests[1], preview(101));
   assertReady(page, 101);
 });
@@ -326,13 +367,13 @@ test('existing balance eligibility, reason prompt, membership impact, and submis
   open(page, 202);
   await settle(page, page.requests[1], preview(202));
   assert.match(textOf(modal(page)), /fixture membership（fixture recovery plan）/);
-  assert.match(textOf(modal(page)), /先扣回灵石 → 发起微信退款 → 微信确认后订单落"已退款"并自动回收会员/);
+  assert.match(textOf(modal(page)), /先原子预扣灵石并保存退款单 → 微信受理后等待匹配的退款结果回执/);
   click(page, button(modal(page), '确认发起退款'));
   assert.equal(page.refunds.length, 0, 'Canceling the existing reason prompt sends nothing');
   assert.deepEqual(page.prompts[0], ['请填写退款原因（记入审计日志）', '运营后台退款']);
   page.setPrompt('fixture operator reason');
   click(page, button(modal(page), '确认发起退款'));
-  assert.deepEqual(page.refunds, [['202', 'fixture operator reason']]);
+  assert.deepEqual(page.refunds, [['202', 'fixture operator reason', 500, undefined]]);
   assert.equal(button(modal(page), '退款提交中...').props.disabled, true);
   assert.equal(button(modal(page), '取消').props.disabled, true);
   assert.equal(byClass(modal(page), 'modal-close')[0].props.disabled, true);
@@ -340,7 +381,9 @@ test('existing balance eligibility, reason prompt, membership impact, and submis
   byClass(page.tree, 'modal-overlay')[0].props.onClick();
   button(modal(page), '取消').props.onClick(); page.commit();
   assert.ok(modal(page));
-  await settle(page, page.refundResult, { order_no: 'fixture-order-202', refund_amount: 50, old_stones: 80, new_stones: 30 });
+  await settle(page, page.refundResult, refundResponse(202));
+  assert.match(page.alerts.at(-1), /微信已受理，等待退款结果回执/);
+  assert.match(page.alerts.at(-1), /申请退款金额：¥5.00/);
   assert.equal(modal(page), undefined);
   assert.equal(page.refunds.length, 1);
 });
@@ -362,6 +405,11 @@ test('financial explanations are native touch/keyboard disclosures with original
     // 只约束 finance-help 口径说明（必须默认收起）；fund-kpi-wrap 是整段 KPI 的折叠壳，桌面端常开
     const matches = nodes(page.tree, node => node.type === 'details' && String(node.props?.className || '').includes('finance-help') && textOf(node).includes(explanation));
     assert.ok(matches.length > 0, explanation);
+    if (explanation.includes('累计成功充值')) {
+      for (const match of matches) {
+        assert.ok(textOf(match).includes('整笔退款按原单净计 0，退款中暂不计入'), 'Each mirror disclosure must explain the two states');
+      }
+    }
     for (const disclosure of matches) {
       assert.equal(nodes(disclosure, node => node.type === 'summary').length, 1);
       assert.equal(disclosure.props.open, undefined, 'Native disclosure is initially collapsed');
@@ -433,12 +481,51 @@ test('two calls to the same refund handler before any render submit exactly once
   // Deliberately no commit between invocations: useState alone cannot guard this.
   assert.equal(page.refunds.length, 1);
   assert.equal(page.prompts.length, 1);
-  assert.deepEqual(page.refunds[0], ['101', 'fixture single-flight reason']);
+  assert.deepEqual(page.refunds[0], ['101', 'fixture single-flight reason', 500, undefined]);
   page.commit();
   assert.ok(modal(page));
   assert.equal(button(modal(page), '退款提交中...').props.disabled, true);
-  await settle(page, page.refundResult, { order_no: 'fixture-order-101', refund_amount: 50, old_stones: 80, new_stones: 30 });
+  await settle(page, page.refundResult, refundResponse(101));
   assert.equal(modal(page), undefined);
+});
+
+test('only audited settlement versions one and two expose the refund action', async () => {
+  const original = orders[0].settlement_version;
+  try {
+    for (const [version, visible] of [[0, false], [1, true], [2, true], [3, false], ['1', false], [true, false], [undefined, false], [4, false], [5, false], [6, false]]) {
+      orders[0].settlement_version = version;
+      const page = await boot();
+      const actions = nodes(row(page, 101), node => node.type === 'button' && textOf(node) === '退款');
+      assert.equal(actions.length, visible ? 1 : 0, `settlement version ${version}`);
+    }
+  } finally {
+    orders[0].settlement_version = original;
+  }
+});
+
+test('only manual-review settlement version four is flagged for fund review and hides the advance action', async () => {
+  const original = { version: orders[0].settlement_version, status: orders[0].status };
+  const fundReviewBadges = page => nodes(row(page, 101), node => textOf(node) === '待资金核对').length;
+  const advanceButtons = page => nodes(row(page, 101), node => node.type === 'button' && /立即推进/.test(textOf(node))).length;
+  try {
+    // Unpaid (5), timed-out (6) and unclassified legacy (0) orders never settled
+    // anything. Flagging them buries the version 4 orders that need a person.
+    for (const [version, status, flagged] of [[0, 'success', false], [3, 'failed', false], [4, 'success', true], [5, 'pending', false], [5, 'failed', false], [6, 'failed', false]]) {
+      orders[0].settlement_version = version;
+      orders[0].status = status;
+      const page = await boot();
+      assert.equal(fundReviewBadges(page), flagged ? 1 : 0, `settlement version ${version}, ${status}`);
+    }
+    for (const [version, advancable] of [[4, false], [5, true]]) {
+      orders[0].settlement_version = version;
+      orders[0].status = 'pending';
+      const page = await boot();
+      assert.equal(advanceButtons(page), advancable ? 1 : 0, `settlement version ${version} stuck order`);
+    }
+  } finally {
+    orders[0].settlement_version = original.version;
+    orders[0].status = original.status;
+  }
 });
 
 function drawer(page) { return byClass(page.tree, 'order-drawer')[0]; }
@@ -538,10 +625,10 @@ test('finishing refund A cannot refresh A over a newly selected detail B', async
   page.setPrompt('fixture refund reason'); click(page, button(modal(page), '确认发起退款'));
   viewDetail(page, 202, 'URL'); await settle(page, page.detailRequests[1], detail(202));
   assertDetail(page, 202);
-  await settle(page, page.refundResult, { order_no: 'fixture-order-101', refund_amount: 50, old_stones: 80, new_stones: 30 });
+  await settle(page, page.refundResult, refundResponse(101));
   assertDetail(page, 202);
   assert.deepEqual(page.detailRequests.map(request => request.id), ['101', '202']);
-  assert.deepEqual(page.refunds, [['101', 'fixture refund reason']]);
+  assert.deepEqual(page.refunds, [['101', 'fixture refund reason', 500, undefined]]);
 });
 
 test('slow detail A cannot replace fast detail B after both production handlers have completed', async () => {
@@ -559,15 +646,15 @@ test('a failed refund releases the synchronous lock and permits one deliberate r
   open(page, 101); await settle(page, page.requests[0], preview(101));
   page.setPrompt('fixture first reason');
   click(page, button(modal(page), '确认发起退款'));
-  await settle(page, page.refundResults[0], new Error('fixture refund failed'), true);
+  await settle(page, page.refundResults[0], Object.assign(new Error('fixture refund failed'), { status: 400 }), true);
   assertReady(page, 101);
   assert.deepEqual(page.alerts, ['fixture refund failed']);
   page.setPrompt('fixture retry reason');
   const retry = button(modal(page), '确认发起退款').props.onClick;
   retry(); retry(); page.commit();
-  assert.deepEqual(page.refunds, [['101', 'fixture first reason'], ['101', 'fixture retry reason']]);
+  assert.deepEqual(page.refunds, [['101', 'fixture first reason', 500, undefined], ['101', 'fixture retry reason', 500, undefined]]);
   assert.equal(page.prompts.length, 2);
-  await settle(page, page.refundResults[1], { order_no: 'fixture-order-101', refund_amount: 50, old_stones: 80, new_stones: 30 });
+  await settle(page, page.refundResults[1], refundResponse(101));
   assert.equal(modal(page), undefined);
 });
 
@@ -609,6 +696,7 @@ test('历史充值在待资金核对期间，列表、卡片和新打开的详�
 
 test('an unknown submit failure closes the stale preview and does not create a new refund intent', async () => {
   for (const failure of [
+    new Error('fixture refund failed'),
     new TypeError('Failed to fetch'),
     Object.assign(new Error('确认中'), { status: 500 }),
     Object.assign(new Error('网关超时'), { status: 504 }),
@@ -623,7 +711,7 @@ test('an unknown submit failure closes the stale preview and does not create a n
     assert.equal(modal(page), undefined);
     assert.deepEqual(page.alerts, [failure.message]);
     submit(); page.commit();
-    assert.deepEqual(page.refunds, [['101', 'fixture first reason']]);
+    assert.deepEqual(page.refunds, [['101', 'fixture first reason', 500, undefined]]);
     assert.equal(page.prompts.length, 1);
   }
 });
@@ -633,7 +721,7 @@ test('refund adapter only treats an explicit rejection as retryable and requires
   const code = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText;
-  const receipt = { order_no: 'order-1', out_refund_no: 'refund-1', status: 'refunding',
+  const receipt = { order_no: 'order-1', out_refund_no: 'refund-1', status: 'refunding', request_status: 'accepted', refund_fee_fen: 500,
     refund_amount: 50, old_stones: 80, new_stones: 30 };
   let outcome = receipt;
   let calls = 0;
@@ -641,6 +729,7 @@ test('refund adapter only treats an explicit rejection as retryable and requires
     calls++;
     assert.equal(url, '/order/101');
     assert.equal(body.reason, 'approved');
+    assert.equal(body.expected_refund_fee_fen, 500);
     if (outcome instanceof Error) throw outcome;
     return { data: outcome };
   };
@@ -653,7 +742,7 @@ test('refund adapter only treats an explicit rejection as retryable and requires
       return { API_ENDPOINTS: { ORDERS: { VIRTUAL_PAY_REFUND: id => '/order/' + id } } };
     },
   });
-  const submit = () => api.refundVirtualPayOrder('101', 'approved');
+  const submit = () => api.refundVirtualPayOrder('101', 'approved', 500);
   assert.equal(await submit(), receipt);
   outcome = Object.assign(new Error('rejected'), { status: 400 });
   await assert.rejects(submit, e => e === outcome && !e.refundOutcomeUnknown);
@@ -663,6 +752,9 @@ test('refund adapter only treats an explicit rejection as retryable and requires
     null, {}, { ...receipt, order_no: '' }, { ...receipt, status: 'success' },
     { ...receipt, new_stones: 80 }, { ...receipt, out_refund_no: '' },
     { ...receipt, refund_amount: 0, new_stones: 80 },
+    { ...receipt, refund_fee_fen: 0 }, { ...receipt, refund_fee_fen: 499 }, { ...receipt, refund_fee_fen: '500' },
+    { ...receipt, request_status: 'unknown' }, { ...receipt, request_status: 'released' },
+    { ...receipt, request_status: 'completed' }, { ...receipt, status: 'refunded' },
   ];
   for (outcome of unknown) await assert.rejects(submit, { refundOutcomeUnknown: true });
   assert.equal(calls, 2 + unknown.length);
@@ -758,9 +850,17 @@ test('a previously rendered refund handler rechecks the full impact and invalida
   }
 });
 
-test('insufficient balance blocks a direct handler while an exact balance and legacy zero fen still work', async () => {
-  const page = await boot({ list: [{ ...orders[0], user_id: 73, amount_fen: 0 }] });
-  const impact = { ...preview(101), user_id: 73, amount_fen: 0 };
+test('insufficient balance blocks a direct handler while an exact balance still works and unverified legacy zero fen cannot be debited', async () => {
+  const legacy = await boot({ list: [{ ...orders[0], user_id: 73, amount_fen: 0 }] });
+  open(legacy, 101);
+  await settle(legacy, legacy.requests[0], { ...preview(101), user_id: 73, amount_fen: 0, current_stones: 50 });
+  assert.match(textOf(modal(legacy)), /未核价/);
+  assert.equal(button(modal(legacy), '确认发起退款').props.disabled, true);
+  button(modal(legacy), '确认发起退款').props.onClick(); legacy.commit(); await flush();
+  assert.equal(legacy.prompts.length, 0);
+  assert.equal(legacy.refunds.length, 0);
+  const page = await boot({ list: [{ ...orders[0], user_id: 73 }] });
+  const impact = { ...preview(101), user_id: 73 };
   open(page, 101);
   await settle(page, page.requests[0], { ...impact, current_stones: 49, sufficient: false });
   assert.match(textOf(modal(page)), /余额不足，无法发起/);
@@ -773,10 +873,10 @@ test('insufficient balance blocks a direct handler while an exact balance and le
   await settle(page, page.requests[1], { ...impact, current_stones: 50 });
   assertReady(page, 101);
   click(page, button(modal(page), '确认发起退款'));
-  assert.deepEqual(page.refunds, [['101', 'approved']]);
+  assert.deepEqual(page.refunds, [['101', 'approved', 500, undefined]]);
   // A different deposit can land after the preview and before the server locks the wallet.
   await settle(page, page.refundResult, { order_no: impact.order_no, out_refund_no: 'fixture-refund-101',
-    status: 'refunding', refund_amount: 50, old_stones: 62, new_stones: 12 });
+    status: 'refunding', request_status: 'accepted', refund_fee_fen: 500, refund_amount: 50, old_stones: 62, new_stones: 12 });
   assert.match(page.alerts[0], /退款已提交.*fixture-order-101/);
 });
 
@@ -791,11 +891,11 @@ test('same-order receipt with a different debit is held for review and never ann
   // The receipt is arithmetically valid. Match the debit confirmed at submit time.
   impact.stones_to_deduct = 5;
   await settle(page, page.refundResult, { order_no: 'fixture-order-101', out_refund_no: 'fixture-refund-101',
-    status: 'refunding', refund_amount: 5, old_stones: 80, new_stones: 75 });
+    status: 'refunding', request_status: 'accepted', refund_fee_fen: 500, refund_amount: 5, old_stones: 80, new_stones: 75 });
   assert.equal(modal(page), undefined);
   assert.deepEqual(page.alerts, ['退款回执与订单不一致，请刷新订单核对进度']);
   submit(); page.commit();
-  assert.deepEqual(page.refunds, [['101', 'approved']]);
+  assert.deepEqual(page.refunds, [['101', 'approved', 500, undefined]]);
   assert.equal(page.prompts.length, 1);
 });
 
@@ -818,5 +918,319 @@ test('a changed or superseded refund preview cannot send when the reason prompt 
       await settle(page, page.requests[1], preview(202));
       assertReady(page, 202);
     }
+  }
+});
+
+test('a released attempt is identity-bound to the fresh preview and explains that the debit was restored', async () => {
+  const page = await boot();
+  open(page, 101);
+  await settle(page, page.requests[0], { ...preview(101), previous_refund_id: 'RF-released-101' });
+  page.setPrompt('fresh reviewed request');
+  click(page, button(modal(page), '确认发起退款'));
+  assert.deepEqual(page.refunds, [['101', 'fresh reviewed request', 500, 'RF-released-101']]);
+  await settle(page, page.refundResult, refundResponse(101, {
+    status: 'success', request_status: 'released', message: '',
+  }));
+  assert.match(page.alerts.at(-1), /微信已明确拒绝，本次预扣已返还/);
+  assert.equal(modal(page), undefined);
+});
+
+test('a matched success receipt is shown as confirmed and never as completed or retryable', async () => {
+  const page = await boot();
+  open(page, 101);
+  await settle(page, page.requests[0], preview(101));
+  page.setPrompt('confirmed fixture');
+  click(page, button(modal(page), '确认发起退款'));
+  await settle(page, page.refundResult, refundResponse(101, {
+    request_status: 'confirmed', message: '',
+  }));
+  assert.match(page.alerts.at(-1), /微信成功退款回执已匹配，本地订单与会员正在结算。请勿再次申请退款/);
+  assert.doesNotMatch(page.alerts.at(-1), /已确认完成|可在核对后重试/);
+  assert.equal(page.refunds.length, 1);
+  assert.equal(page.retries.length, 0);
+  assert.equal(modal(page), undefined);
+});
+
+test('verification retries only the same explicitly retryable refund after operator confirmation', async () => {
+  orders[0].status = 'refunding';
+  try {
+    const page = await boot();
+    page.setConfirm(true);
+    click(page, button(row(page, 101), '核对微信侧'));
+    assert.deepEqual(page.verifications, [['101']]);
+    await settle(page, page.verifyResults[0], {
+      order_no: 'fixture-order-101', wechat_state: 'PROCESSING', settled: false,
+      message: '微信明确返回退款处理中', can_retry: true, out_refund_no: 'RF-fixture-101',
+    });
+    assert.deepEqual(page.retries, [['101', 'RF-fixture-101']]);
+    await settle(page, page.retryResults[0], refundResponse(101, { request_status: 'retryable', message: '已用原退款单重试' }));
+    assert.deepEqual(page.alerts, ['微信明确返回退款处理中', '已用原退款单重试']);
+  } finally {
+    orders[0].status = 'success';
+  }
+});
+
+test('verification without retry authority remains read-only and never claims completion', async () => {
+  orders[0].status = 'refunding';
+  try {
+    const page = await boot();
+    page.setConfirm(true);
+    click(page, button(row(page, 101), '核对微信侧'));
+    await settle(page, page.verifyResults[0], {
+      order_no: 'fixture-order-101', wechat_state: 'PAID', settled: false,
+      message: '原支付单仍为已支付，退款结果待回执核对', can_retry: false,
+    });
+    assert.deepEqual(page.retries, []);
+    assert.deepEqual(page.alerts, ['原支付单仍为已支付，退款结果待回执核对']);
+  } finally {
+    orders[0].status = 'success';
+  }
+});
+
+test('原价、微信实付、优惠与前次退款身份完整绑定，点击后被替换的预览不能再次生效', async () => {
+  const discounted = { ...preview(101), order_amount_fen: 500, amount_fen: 400, coupon_fee_fen: 100, previous_refund_id: 'RF-prev-101' };
+  for (const change of [
+    { order_amount_fen: 501 }, { order_amount_fen: undefined }, { coupon_fee_fen: undefined },
+    { coupon_fee_fen: 99 }, { coupon_fee_fen: '100' }, { amount_fen: 0, coupon_fee_fen: 500 },
+    { amount_fen: 550, coupon_fee_fen: -50 }, { amount_fen: 400.5, coupon_fee_fen: 99.5 },
+    { previous_refund_id: 7 }, { previous_refund_id: '   ' },
+  ]) {
+    const page = await boot();
+    open(page, 101);
+    await settle(page, page.requests[0], { ...discounted, ...change });
+    assert.equal(button(modal(page), '确认发起退款').props.disabled, true, JSON.stringify(change));
+    assert.equal(page.refunds.length, 0);
+  }
+  for (const change of [{ previous_refund_id: 'RF-other-101' }, { amount_fen: 300, coupon_fee_fen: 200 }]) {
+    const impact = { ...discounted };
+    const page = await boot();
+    open(page, 101);
+    await settle(page, page.requests[0], impact);
+    assertReady(page, 101);
+    assert.match(textOf(modal(page)), /渠道实付可退.*4.00/);
+    page.setPrompt(() => { Object.assign(impact, change); return 'changed'; });
+    click(page, button(modal(page), '确认发起退款'));
+    assert.equal(page.refunds.length, 0);
+    assert.match(textOf(modal(page)), /退款预览与当前订单不一致/);
+  }
+  const page = await boot();
+  open(page, 101);
+  await settle(page, page.requests[0], discounted);
+  page.setPrompt('approved');
+  click(page, button(modal(page), '确认发起退款'));
+  assert.deepEqual(page.refunds, [['101', 'approved', 400, 'RF-prev-101']]);
+  await settle(page, page.refundResult, refundResponse(101, { refund_fee_fen: 500 }));
+  assert.deepEqual(page.alerts, ['退款回执与订单不一致，请刷新订单核对进度']);
+  assert.equal(modal(page), undefined);
+});
+
+test('核对结果错单、未明确授权或重复点击时不能发起第二笔退款', async () => {
+  for (const change of [{ order_no: 'other' }, { can_retry: 'true' }, { settled: null }, { out_refund_no: '  ' }, {}]) {
+    const page = await boot({ list: [{ ...orders[0], status: 'refunding' }] });
+    page.setConfirm(true);
+    const verify = button(row(page, 101), '核对微信侧').props.onClick;
+    verify(); verify(); page.commit();
+    assert.deepEqual(page.verifications, [['101']]);
+    await settle(page, page.verifyResults[0], {
+      order_no: 'fixture-order-101', settled: false, message: '处理中', can_retry: true, out_refund_no: 'RF-fixture-101', ...change,
+    });
+    if (Object.keys(change).length) {
+      assert.deepEqual(page.retries, []);
+    } else {
+      assert.deepEqual(page.retries, [['101', 'RF-fixture-101']]);
+      await settle(page, page.retryResults[0], refundResponse(101, { out_refund_no: 'RF-other-101' }));
+      assert.match(page.alerts.at(-1), /退款回执与订单不一致/);
+    }
+  }
+});
+
+test('会员退款预览区分本单授予、精确回退、永久权益、后续有效资格和旧版空计划', async () => {
+  for (const [plan, expected] of [
+    ['revoke', /仅撤销本单授予的会员权益/],
+    ['restored_prev', /按本单快照回退到授予前的权益/],
+    ['unchanged', /原有永久会员未被本单覆盖/],
+    ['skipped_superseded', /后续有效权益.*保留.*人工核对/],
+    ['none', /本单无会员权益需要处理/],
+  ]) {
+    const member = plan === 'none' ? undefined : {
+      plan_title: '权益示例', recover_plan: plan,
+      source_order_no: ['revoke','restored_prev'].includes(plan) ? 'fixture-order-101' : 'other',
+    };
+    // 旧预览顶层固定为 none，实际计划只在子项上。
+    for (const header of new Set([plan, 'none'])) {
+      const page = await boot();
+      open(page, 101);
+      await settle(page, page.requests[0], { ...preview(101), membership_recover_plan: header, membership: member });
+      assertReady(page, 101);
+      const view = textOf(modal(page));
+      assert.match(view, expected);
+      assert.doesNotMatch(view, /并回收会员|将自动回收|自动恢复会员/);
+      if (member) assert.match(view, /权益示例/);
+      assert.deepEqual(page.refunds, []);
+    }
+  }
+});
+
+test('无会员子项仍提示退款后人工核对，核对原因不泄漏代码或承诺恢复资格', async () => {
+  for (const [code, expected] of [
+    ['membership_snapshot_missing', /缺少本单权益快照/],
+    ['membership_snapshot_mismatch', /权益快照与原单不符/],
+    ['membership_changed', /当前会员权益已变更/],
+    ['membership_superseded', /后续有效权益/],
+    ['membership_previous_unverified', /无法核实授予前的权益/],
+    ['future_reason', /权益依据待核实/],
+    [undefined, /权益依据待核实/],
+  ]) {
+    for (const nested of [true,false]) {
+      const page = await boot();
+      open(page, 101);
+      await settle(page, page.requests[0], {
+        ...preview(101), membership_recover_plan: 'manual_review',
+        membership_review_reason: nested ? undefined : code,
+        membership: nested ? { plan_title: '旧会员', recover_plan: 'manual_review',
+          review_reason: code, recover_detail: '本单首次授予，退款后整段撤销' } : undefined,
+      });
+      assertReady(page, 101);
+      const view = textOf(modal(page));
+      assert.match(view, expected);
+      assert.match(view, /人工核对/);
+      assert.match(view, /保留现有权益/);
+      assert.doesNotMatch(view, /会员，无需处理|整段撤销|并回收会员|自动恢复会员|future_reason|membership_/);
+      assert.deepEqual(page.refunds, []);
+    }
+  }
+});
+
+test('会员计划冲突、错单或确认期间权益变化均阻止发起退款，不能沿用旧预览', async () => {
+  const member = { plan_title: '月卡', source_order_no: 'fixture-order-101', recover_plan: 'revoke' };
+  for (const change of [
+    {membership_recover_plan:'unknown'},
+    {membership_recover_plan:'manual_review',membership:member},
+    {membership_review_reason:'membership_snapshot_missing',membership:member},
+    {membership_recover_plan:'manual_review',membership_review_reason:'membership_snapshot_missing',
+      membership:{recover_plan:'manual_review',review_reason:'membership_changed'}},
+    {membership_recover_plan:'revoke',membership:{...member,source_order_no:'other'}},
+    {membership:[]}, {membership:{...member,plan_title:{}}}, {membership:{recover_plan:false}},
+  ]) {
+    const page = await boot();
+    open(page, 101);
+    await settle(page, page.requests[0], { ...preview(101), ...change });
+    assert.match(textOf(modal(page)), /会员.*核对/);
+    assert.equal(button(modal(page), '确认发起退款').props.disabled, true);
+    button(modal(page),'确认发起退款').props.onClick(); page.commit();
+    assert.deepEqual(page.prompts, []);
+    assert.deepEqual(page.refunds, []);
+  }
+  for (const change of [{recover_plan:'restored_prev'}, {source_order_no:'other'}, {plan_title:'不同的权益'}]) {
+    const page = await boot();
+    const quote = {...preview(101), membership:{...member}};
+    open(page, 101);
+    await settle(page, page.requests[0], quote);
+    page.setPrompt(() => { Object.assign(quote.membership,change); return '旧计划'; });
+    click(page,button(modal(page),'确认发起退款'));
+    assert.match(textOf(modal(page)), /退款预览与当前订单不一致/);
+    assert.deepEqual(page.refunds, []);
+  }
+});
+
+test('会员需人工核对并不重复提交已核实的退款，也不提示会员已回收', async () => {
+  const page = await boot();
+  open(page,101);
+  await settle(page,page.requests[0],{ ...preview(101), membership:undefined,
+    membership_recover_plan:'manual_review', membership_review_reason:'membership_snapshot_missing' });
+  page.setPrompt('核对订单');
+  const submit=button(modal(page),'确认发起退款').props.onClick;
+  submit(); submit(); page.commit();
+  await settle(page,page.refundResult,refundResponse(101,{status:'refunded',request_status:'completed',message:'微信退款已完成'}));
+  submit(); page.commit();
+  assert.deepEqual(page.refunds,[['101','核对订单',500,undefined]]);
+  assert.match(page.alerts.at(-1),/微信退款已完成.*会员.*核对/s);
+  assert.doesNotMatch(page.alerts.at(-1),/会员已回收|自动恢复会员|重新申请退款/);
+});
+
+test('旧版会员预览保留可复核的续期前到期时间和后续授予订单，缺计划不能伪装成无会员',async()=>{
+  for (const [member, expected] of [
+    [{recover_plan:'restored_prev',recover_detail:'回滚到期时间 2026-11-01 18:35（本单续期前快照）',source_order_no:'fixture-order-101'}, /2026-11-01 18:35/],
+    [{recover_plan:'skipped_superseded',source_order_no:'fixture-later-201'}, /fixture-later-201/],
+  ]) {
+    const page=await boot();
+    open(page,101);
+    await settle(page,page.requests[0],{...preview(101),membership_recover_plan:'none',membership:member});
+    assertReady(page,101);
+    assert.match(textOf(modal(page)),expected);
+    assert.doesNotMatch(textOf(modal(page)),/并回收会员|本单无会员权益/);
+  }
+  const page=await boot();
+  open(page,101);
+  await settle(page,page.requests[0],{...preview(101),membership:{plan_title:'旧版权益'}});
+  assert.doesNotMatch(textOf(modal(page)),/本单无会员权益/);
+  assert.equal(button(modal(page),'确认发起退款').props.disabled,true);
+  assert.deepEqual(page.refunds,[]);
+});
+
+test('微信成功回执与本次申请冲突时核查结果只提示人工核对，不重发或释放预扣',async()=>{
+  orders[0].status='refunding';
+  try {
+    const page=await boot();
+    page.setConfirm(true);
+    click(page,button(row(page,101),'核对微信侧'));
+    const message='退款号冲突，预扣已冻结待核，请核对两笔退款和流水';
+    await settle(page,page.verifyResults[0],{order_no:'fixture-order-101',wechat_state:'REFUNDED',settled:false,can_retry:false,out_refund_no:'RF-old',message});
+    assert.deepEqual(page.retries,[]);
+    assert.deepEqual(page.alerts,[message]);
+  }finally{
+    orders[0].status='success';
+  }
+});
+
+test('支付监控可独立筛选冲突回执，只允许重放正常的未处理通知', async () => {
+  const logs = ['xpay_refund_conflict', 'xpay_refund_notify', 'xpay_goods_deliver_notify'].map((event, i) =>
+    ({ id: i + 11, user_id: 101, event, out_trade_no: orders[0].order_no, processed: i === 2 }));
+  const queries = [], replays = [];
+  const page = await boot({ paymentMonitor: true, paymentAPI: {
+    getVirtualPayHealth: async () => null,
+    getCalibrationSummary: async () => null,
+    getXPayLogs: async params => { queries.push(params); return { list: logs, total: logs.length, page: 1 }; },
+    replayXPayLog: async id => { replays.push(id); },
+  } });
+  const rows = nodes(page.tree, node => node.type === 'tr' && ['11','12','13'].includes(node.key));
+  assert.equal(rows.length, 3);
+  assert.match(textOf(rows[0]), /退款号冲突/);
+  assert.doesNotMatch(textOf(rows[0]), /重放处理|xpay_refund_conflict/);
+  assert.doesNotMatch(textOf(rows[2]), /重放处理/);
+  page.setConfirm(true);
+  click(page, button(rows[1], '重放处理'));
+  await flush(); page.commit();
+  assert.deepEqual(replays, [12]);
+  const filter = nodes(page.tree, node => node.type === 'select' && textOf(node).includes('退款号冲突'))[0];
+  assert.ok(filter);
+  filter.props.onChange({ target: { value: 'xpay_refund_conflict' } }); page.commit();
+  click(page, button(page.tree, '查询'));
+  await flush(); page.commit();
+  assert.equal(queries.at(-1).event, 'xpay_refund_conflict');
+  assert.deepEqual(replays, [12]);
+});
+
+test('订单推送明细拒绝相似单号，切换订单后旧响应或报错都不能污染本单', async () => {
+  for (const lateFailure of [false, true]) {
+    const requests = [];
+    const page = await boot({ paymentAPI: { getXPayLogs: query => {
+      const data = deferred(); requests.push({ query, data }); return data.promise;
+    } } });
+    for (const id of [101, 202]) {
+      click(page, byClass(row(page, id), 'btn-view')[0]);
+      await flush(); page.commit();
+    }
+    assert.equal(requests.length, 2);
+    const current = { id: 99, event: 'xpay_refund_conflict', out_trade_no: orders[1].order_no, processed: false };
+    await settle(page, requests[1].data, { list: [current, { ...current, id: 98, event: 'xpay_coin_pay_notify', out_trade_no: current.out_trade_no + '-other' }] });
+    const events = () => byClass(page.tree, 'related-log-event').map(textOf);
+    assert.deepEqual(events(), ['退款号冲突']);
+    await settle(page, requests[0].data, lateFailure ? new Error('旧单失败') : {
+      list: [{ ...current, id: 76, event: 'xpay_refund_notify', out_trade_no: orders[0].order_no }],
+    }, lateFailure);
+    assert.deepEqual(events(), ['退款号冲突']);
+    assert.doesNotMatch(textOf(page.tree), /旧单失败/);
+    assert.deepEqual(requests.map(r => r.query.order_no), orders.map(o => o.order_no));
   }
 });

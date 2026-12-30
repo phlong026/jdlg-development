@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"service/agent"
+	"service/config"
 	"service/model"
 )
 
@@ -388,6 +389,45 @@ func TestAgentRunAllClientsRequireImageConfirmation(t *testing.T) {
 		assertAgentHTTPResponse(t, rec, expected)
 		if len(svc.calls) != before {
 			t.Fatal("untrusted release reached create")
+		}
+	}
+}
+
+// The exact production app and legacy runtime still reach the text confirmation
+// path. Headers cannot authorize a new paid draw, even on a signed request.
+func TestAgentRunRelease125Selection(t *testing.T) {
+	fixture := newAgentAuthFixture(t, "on")
+	cfg := config.Get()
+	old := cfg.Wechat.AppID
+	cfg.Wechat.AppID = "wx94fdc48861913ede"
+	t.Cleanup(func() { cfg.Wechat.AppID = old })
+	svc := &agentRunAPIFixture{}
+	registerAgentRunRoutes(fixture.agent, svc)
+	for _, confirm := range []bool{false, true} {
+		body := agentRunValidJSON()
+		if confirm {
+			var fields map[string]any
+			if err := json.Unmarshal([]byte(body), &fields); err != nil {
+				t.Fatal(err)
+			}
+			fields["prompt"] = "【绘图确认单】最多 1 张\n绘图确认编号：" + agentRunTestTask + "/bbbb"
+			raw, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = string(raw)
+		}
+		req := httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Referer", "https://servicewechat.com/wx94fdc48861913ede/21/page-frame.html")
+		req.Header.Set("User-Agent", "Mozilla/5.0 MicroMessenger/8.0.64")
+		fixture.sign(t, req, []byte(body))
+		out := httptest.NewRecorder()
+		n := len(svc.calls)
+		fixture.router.ServeHTTP(out, req)
+		assertAgentHTTPResponse(t, out, http.StatusOK)
+		if len(svc.calls) != n+1 || svc.calls[n].input.DirectImageRelease != "" || agent.IsLegacyImageConfirmation(svc.calls[n].input.Prompt) != confirm {
+			t.Fatalf("legacy request changed confirmation policy, confirmation=%v", confirm)
 		}
 	}
 }

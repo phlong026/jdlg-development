@@ -33,6 +33,7 @@ func RegisterTemplateManagementRoutes(r *gin.RouterGroup, templateModel *model.T
 	templates := r.Group("/templates")
 	{
 		registerTemplateCommentManagementRoutes(templates, templateCommentModel)
+		registerTemplateBudgetRoutes(templates, templateModel)
 		// ---------- 双重 Tab 配置（需在 /:id 之前注册）----------
 		templates.GET("/tab-config", func(c *gin.Context) {
 			if templateSquareConfigModel == nil {

@@ -139,6 +139,7 @@ func RegisterCustomerServiceRoutes(r *gin.RouterGroup, customerServiceModel *mod
 func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel customerLeadStore, confirmed consultationConfirmed, phoneLookup leadPhoneLookup, contentValidators ...publishedContentValidator) {
 	contactConsent, _ := customerServiceModel.(businessContactConsentStore)
 	contactLeadStore, _ := customerServiceModel.(businessContactLeadStore)
+	templateStore, _ := customerServiceModel.(templateConsultationStore)
 	_ = phoneLookup // kept only for source-compatible route fixtures; never used for account-phone access.
 	var validateContent publishedContentValidator
 	if len(contentValidators) > 0 {
@@ -218,6 +219,10 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": FormatValidationError("参数错误: " + err.Error())})
+			return
+		}
+		if usesTemplateBudget(req.Source, req.Payload) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "模板咨询只能通过咨询入口提交"})
 			return
 		}
 		// 这些事件只由对应的服务端接口写入。客户端自报不仅会污染线索排序，
@@ -321,6 +326,17 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 			if (path == contactChoicePath && req.ContactMethod == "") ||
 				(isConsultation && !validConsultationMethod(req.ContactMethod, req.Phone)) {
 				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请选择有效的咨询联系方式"})
+				return
+			}
+			if usesTemplateBudget(source, req.Payload) {
+				if source != templateBudgetSource || path != contactChoicePath {
+					c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请通过模板咨询入口选择联系方式"})
+					return
+				}
+				packet, _ := req.Payload[templateBudgetSource].(map[string]any)
+				submitTemplateConsultation(c, templateStore, model.TemplateConsultationCommand{
+					UserID: codeSession.UserID, SessionNo: req.SessionNo, ContactMethod: req.ContactMethod, Phone: req.Phone, Request: packet,
+				}, confirmed)
 				return
 			}
 			leadInput := &model.CustomerLeadCreateInput{
@@ -449,6 +465,10 @@ func RegisterPublicCustomerServiceRoutes(r *gin.RouterGroup, customerServiceMode
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": FormatValidationError("参数错误: " + err.Error())})
+			return
+		}
+		if usesTemplateBudget(req.Source, req.Payload) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "模板咨询只能通过咨询入口提交"})
 			return
 		}
 		if strings.TrimSpace(req.EventType) != "welcome_shown" {
@@ -581,6 +601,7 @@ func RegisterCustomerLeadManagementRoutes(r *gin.RouterGroup, customerServiceMod
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"updated": updated}})
 	})
+	leads.GET("/:id/template-consultations", templateConsultationHistory(customerServiceModel))
 	leads.GET("/:id", func(c *gin.Context) {
 		if customerServiceModel == nil || customerServiceModel.DB == nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "客服线索服务不可用"})

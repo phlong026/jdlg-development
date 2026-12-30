@@ -45,7 +45,7 @@
 .result-collapse, .result-detail-link { padding: 8rpx 12rpx; background: transparent; }
 .result-detail-link { color: #965a32; font-weight: 600; }
 .result-collapse::after, .result-detail-link::after, .result-button::after { border: 0; }
-.result-button[disabled] { color: #827062; background: #efe8de; }
+.result-button.is-disabled { color: #827062; background: #efe8de; }
 .result-message, .result-item-state, .result-charge { color: #776959; font-size: 24rpx; line-height: 1.5; }
 .result-message { display: block; margin-top: 12rpx; overflow-wrap: anywhere; }
 .result-error { color: #942f23; }

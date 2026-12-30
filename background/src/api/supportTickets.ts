@@ -18,7 +18,7 @@ export interface SupportTicketItem {
     username: string;
     nickname?: string;
     type: 'complaint' | 'order' | 'task' | 'certification' | string;
-    source_type: 'manual' | 'order' | 'task' | string;
+    source_type: 'manual' | 'order' | 'task' | 'external_refund' | 'membership_refund' | string;
     source_id: string;
     title: string;
     content: string;

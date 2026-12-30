@@ -73,7 +73,7 @@ async function page(overrides = {}) {
     },
   };
   const module = { exports: {} };
-  const code = ts.transpileModule(fs.readFileSync(path.join(root, 'src/pages/templates.tsx'), 'utf8'), {
+  const code = ts.transpileModule(fs.readFileSync(path.join(root, overrides.budget ? 'src/pages/templateBudget.tsx' : 'src/pages/templates.tsx'), 'utf8'), {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
   vm.runInNewContext(code, {
@@ -85,6 +85,7 @@ async function page(overrides = {}) {
       if (name === 'react/jsx-runtime') return require(name);
       if (name === 'react-router-dom') return { useLocation: () => location };
       if (name === 'react-icons/fi') return new Proxy({}, { get: () => () => null });
+      if (name === './templateBudget') return { __esModule: true, default: () => null };
       if (name === '../api/templates') return api;
       if (name === '../config/api') return { API_BASE_URL: '/fake-api', API_ENDPOINTS: { OSS: { UPLOAD: '/upload' } } };
       if (name === '../utils/pageLoadError') return { reportPageLoadError: error => alerts.push(error.message) };
@@ -92,10 +93,10 @@ async function page(overrides = {}) {
       if (requireDisplayUtil(name)) return requireDisplayUtil(name);
       throw new Error(`Unexpected dependency: ${name}`);
     },
-    URLSearchParams, FormData,
+    URLSearchParams, FormData, AbortSignal,
     fetch: async (...args) => { uploads.push(args); return overrides.upload ? overrides.upload(...args) : { ok: true, json: async () => ({ code: 0, data: { url: '/uploaded.jpg' } }) }; },
     alert: message => alerts.push(message),
-    window: { location, setTimeout(callback) { const id = ++timerId; timers.set(id, callback); return id; }, clearTimeout(id) { timers.delete(id); }, confirm: () => true, prompt: () => '', open() {} },
+    window: { location, setTimeout(callback) { const id = ++timerId; timers.set(id, callback); return id; }, clearTimeout(id) { timers.delete(id); }, confirm: overrides.confirm || (() => true), prompt: () => '', open() {} },
     console: { error() {} },
   });
   const h = {
@@ -103,7 +104,7 @@ async function page(overrides = {}) {
     render() {
       cursor = 0;
       dirty = false;
-      tree = module.exports.default();
+      tree = module.exports.default(overrides.budget);
       for (const node of nodes(tree)) if (node.type === 'input' && node.props.type === 'file' && node.ref) {
         node.ref.current = { clicks: 0, click() { this.clicks++; } };
       }

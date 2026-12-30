@@ -2,10 +2,8 @@ package route
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -42,12 +40,13 @@ type VirtualPayDeps struct {
 	WechatOrderEvidenceModel *model.WechatOrderEvidenceModel
 	// Query adapters default to the production WeChat implementations. Tests
 	// inject deterministic fakes without replacing package globals.
-	GetAccessToken        func(appID, appSecret string) (string, error)
-	ReceiveAvatarReview   func(context.Context, []byte) error
-	Code2Session          func(context.Context, string, string, string) (*function.WechatCode2SessionResponse, error)
-	RefundVirtualPayOrder func(context.Context, string, virtualpay.RefundOrderRequest) (json.RawMessage, error)
-	NotifyProvideGoods    func(context.Context, string, virtualpay.NotifyProvideGoodsRequest) error
-	QueryVirtualPayOrder  func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error)
+	GetAccessToken      func(appID, appSecret string) (string, error)
+	ReceiveAvatarReview func(context.Context, []byte) error
+	Code2Session        func(context.Context, string, string, string) (*function.WechatCode2SessionResponse, error)
+
+	SubmitVirtualPayRefund func(context.Context, string, virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error)
+	NotifyProvideGoods     func(context.Context, string, virtualpay.NotifyProvideGoodsRequest) error
+	QueryVirtualPayOrder   func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error)
 }
 
 // ErrOrderNotFound 订单不存在。
@@ -177,46 +176,25 @@ func parseAppIDFromDescription(desc string) int64 {
 	return id
 }
 
-// SettleVirtualPayRefundCompleted 退款在微信侧确认完成后的本地收尾（推送与补偿任务共用）。
-//
-//  1. 核实订单渠道与类型，并整单回收该订单授予的会员（T8 策略：整单回收——首次授予撤销、续期回滚到快照、
-//     已被后续订单续期则跳过转人工）。
-//  2. 订单落 refunded 终态。
-//
-// 收尾放在"退款确认完成"而非"发起退款"时点：若退款中途失败回滚（灵石已退还、
-// 状态回 success），会员未被回收，无需补偿；反之在确认完成时回收，不会冤枉用户。
-func SettleVirtualPayRefundCompleted(deps VirtualPayDeps, orderNo string) error {
-	if deps.UserOrderModel == nil {
-		return errors.New("virtualpay: UserOrderModel 未注入")
+// SettleVirtualPayRefundCompleted is the legacy receipt path only.
+// A payment query or an order number alone cannot prove a refund.
+func SettleVirtualPayRefundCompleted(ctx context.Context, deps VirtualPayDeps, order *model.UserOrder, receipt *xpayInnerFields) error {
+	if deps.UserOrderModel == nil || order == nil {
+		return errors.New("virtualpay: missing refund order")
 	}
-	order, err := deps.UserOrderModel.GetByOrderNo(orderNo)
-	if err != nil {
-		return err
-	}
-	// A historical source_order_no can collide with an unrelated receipt.
-	// Keep certification and withdrawal out of membership mutation entirely.
 	switch order.Type {
 	case "certification":
 		return model.ErrCertificationPaymentReview
 	case "withdraw":
 		return model.ErrWithdrawalReview
 	}
-	if order.OrderNo != orderNo || order.PayChannel != "virtualpay" {
-		return errors.New("virtualpay: refund order mismatch")
+	if receipt == nil || receipt.Event != "xpay_refund_notify" || receipt.OrderIDConflict ||
+		receipt.RetCode == nil || *receipt.RetCode != 0 || order.OrderNo != receipt.OutTradeNo ||
+		receipt.RefundFee == nil || *receipt.RefundFee != order.AmountFen ||
+		(receipt.OpenID != "" && order.OpenID != "" && receipt.OpenID != order.OpenID) ||
+		(order.Status == "success" && (order.OpenID == "" || receipt.OpenID != order.OpenID)) ||
+		(order.XPayEnv != nil && receipt.Env != nil && *order.XPayEnv != *receipt.Env) {
+		return model.ErrVirtualPayRefundConflict
 	}
-	// Reclaim the exact entitlement before publishing the refunded terminal
-	// state. If this write fails, the verified callback must remain retryable;
-	// otherwise an order could say refunded while its membership stays active.
-	if deps.UserMembershipModel != nil {
-		action, err := deps.UserMembershipModel.RevokeMembershipBySourceOrderNo(orderNo)
-		if err != nil {
-			log.Printf("[VirtualPay][资金] 退款收尾-会员回收失败，需人工核对: orderNo=%s action=%s err=%v", orderNo, action, err)
-			return fmt.Errorf("revoke refund membership: %w", err)
-		}
-		log.Printf("[VirtualPay][资金] 退款收尾-会员回收: orderNo=%s action=%s", orderNo, action)
-	}
-	if err := deps.UserOrderModel.UpdateStatus(orderNo, "refunded"); err != nil {
-		return err
-	}
-	return nil
+	return deps.UserOrderModel.CompleteLegacyVirtualPayRefund(ctx, order, receipt.MchRefundID, receipt.WxRefundID)
 }

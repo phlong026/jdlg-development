@@ -18,6 +18,7 @@ func TestChatStreamProviderFollowsEffectiveConfiguration(t *testing.T) {
 		{"environment fallback", nil, "", "ark-test", "ark", false, arkBaseURL + "/responses", "ark-test"},
 		{"empty database keeps environment", &model.AIAPIConfig{}, "", "ark-test", "ark", false, arkBaseURL + "/responses", "ark-test"},
 		{"database default with no environment key", &model.AIAPIConfig{ProviderCode: "default", ProtocolType: "chat_sync", APIEndpoint: laozhangChatBaseURL + "/chat/completions", APIKey: "db-test"}, "", "", "laozhang", true, laozhangChatBaseURL + "/chat/completions", "db-test"},
+		{"official endpoint prefers environment key", &model.AIAPIConfig{APIEndpoint: laozhangChatBaseURL + "/chat/completions", APIKey: "db-test"}, "lao-test", "ark-test", "laozhang", true, laozhangChatBaseURL + "/chat/completions", "lao-test"},
 		{"database primary overrides ark environment", &model.AIAPIConfig{APIEndpoint: laozhangChatBaseURL + "/chat/completions", APIKey: "db-test"}, "", "ark-test", "laozhang", true, laozhangChatBaseURL + "/chat/completions", "db-test"},
 		{"database ark overrides primary environment", &model.AIAPIConfig{APIEndpoint: arkBaseURL + "/responses"}, "lao-test", "ark-test", "ark", false, arkBaseURL + "/responses", "ark-test"},
 		{"never use ark credential for primary", &model.AIAPIConfig{APIEndpoint: laozhangChatBaseURL + "/chat/completions"}, "", "ark-test", "laozhang", true, laozhangChatBaseURL + "/chat/completions", ""},
@@ -77,5 +78,17 @@ func TestChatStreamOfficialBackupDomain(t *testing.T) {
 	got, err = resolveChatStreamProvider(&model.AIAPIConfig{APIEndpoint: "https://api.laozhang.ai/v1/chat/completions", APIKey: "db-test"}, "", "ark-test")
 	if err != nil || got.provider != "laozhang" || got.endpoint != "https://api.laozhang.ai/v1/chat/completions" {
 		t.Fatal("explicit original domain remains supported")
+	}
+}
+
+func TestChatStreamLaoZhangCredentialRequiresOfficialHTTPS(t *testing.T) {
+	for _, endpoint := range []string{"https://proxy.example/v1/chat/completions", "https://api.laozhang.ai.example/v1/chat/completions", "https://api2.laozhang.ai:8443/v1/chat/completions", "http://api2.laozhang.ai/v1/chat/completions", "https://user@api2.laozhang.ai/v1/chat/completions"} {
+		for _, stored := range []string{"", "custom-key"} {
+			c := &model.AIAPIConfig{ProviderCode: "laozhang", APIEndpoint: endpoint, APIKey: stored}
+			got, err := resolveChatStreamProvider(c, "deployment-only", "ark-test")
+			if err != nil || got.usesEnvKey || got.apiKey != stored || got.endpoint != endpoint || got.provider != "laozhang" {
+				t.Errorf("unexpected credential source or endpoint for %s (has stored key=%t)", endpoint, stored != "")
+			}
+		}
 	}
 }

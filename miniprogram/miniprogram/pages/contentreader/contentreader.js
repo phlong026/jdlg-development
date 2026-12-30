@@ -2234,7 +2234,7 @@ Page({
         if (!query && !fallback)
             return {};
         // WeChat can show and forward the card before the recipient's team permission is verified.
-        const title = '团队笔记', imageUrl = timeline ? '/assets/team-share/note-timeline.jpg' : '/assets/team-share/note-chat.jpg';
+        const title = '团队笔记', imageUrl = timeline ? '/pages/contentreader/assets/team-share/note-timeline.jpg' : '/pages/contentreader/assets/team-share/note-chat.jpg';
         return timeline ? { title, query, imageUrl } : { title, path: query ? '/' + ROUTE + '?' + query : '/pages/index/index', imageUrl };
     },
     directVideoShareAuthorized() {

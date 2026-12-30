@@ -483,7 +483,11 @@ func TestCertificationGenericRefundCannotRevokeMembershipMySQL(t *testing.T) {
 	if _, err := deps.UserMembershipModel.GrantPermanentDownloadMembership(1, "cert-vp", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := SettleVirtualPayRefundCompleted(deps, "cert-vp"); !errors.Is(err, model.ErrCertificationPaymentReview) {
+	order, err := deps.UserOrderModel.GetByOrderNo("cert-vp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SettleVirtualPayRefundCompleted(t.Context(), deps, order, certificationRefund()); !errors.Is(err, model.ErrCertificationPaymentReview) {
 		t.Errorf("generic refund accepted certification: %v", err)
 	}
 	f.check(t, "SELECT status FROM user_memberships WHERE source_order_no='cert-vp'", "active")

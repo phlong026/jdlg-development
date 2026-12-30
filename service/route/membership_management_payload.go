@@ -29,3 +29,7 @@ func buildUserWorkbenchMembershipPayload(membership *model.UserMembership, now t
 		"is_lifetime":               active && model.IsLifetimeMembership(membership),
 	}
 }
+
+func buildOrderDetailMembershipPayload(membership *model.UserMembership, now time.Time) gin.H {
+	return buildUserWorkbenchMembershipPayload(membership, now)
+}

@@ -55,6 +55,23 @@ jobs:
         run: |
           set -euo pipefail
           tests=(
+            TemplateBudgetAdminRequiresLogin
+            TemplateBudgetConsultation
+            TemplateBudgetConsultationNormalizesPublicImages
+            TemplateBudgetEstimate
+            TemplateBudgetMySQLAtomicConsultation
+            TemplateBudgetMySQLBindingVisibility
+            TemplateBudgetMySQLConcurrentSave
+            TemplateBudgetMySQLConsultationConsent
+            TemplateBudgetMySQLConsultationHistory
+            TemplateBudgetMySQLConsultationTimeline
+            TemplateBudgetMySQLHTTP
+            TemplateBudgetMySQLIdempotentConsultation
+            TemplateBudgetMySQLPublicationBoundary
+            TemplateBudgetMySQLPublicationHistory
+            TemplateBudgetMySQLReceiptIsolation
+            TemplateBudgetSingleRead
+            TemplateBudgetValidation
             SevenRankMigrationMySQL EightRankPageMigrationMySQL NineRankPrefixMigrationMySQL TemplateRankForwardMySQL TemplateRankPrefixRebuildMySQL
             SevenLikeCounterAndRankMySQL SevenLikeFailureMustRollbackMySQL SevenLikeRankRoundTripMySQL
             SevenConcurrentFavoriteReusesReceiptMySQL SevenLikeExplicitAndLegacyRemainIndependentMySQL

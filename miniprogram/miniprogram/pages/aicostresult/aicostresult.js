@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 // pages/aicostresult/aicostresult.ts
 const enterpriseWechat_1 = require("../../utils/enterpriseWechat");
 const costEstimateShare_1 = require("../../utils/costEstimateShare");
+const buildingEstimate_1 = require("../../utils/buildingEstimate");
+const templateBudget_1 = require("../../utils/templateBudget");
 const RESULT_STORAGE_KEY = 'aicostEstimateResult';
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const chartColors = ['#c39b65', '#ab8154', '#d0af7b', '#94704d', '#bc9362', '#d7b989'];
@@ -26,7 +28,12 @@ Page({
     requestedReportId: '',
     requestedShareToken: '',
     reportSnapshot: null,
+    templateEstimate: null,
     data: {
+        templatePreview: null,
+        templateTitle: '',
+        templateImage: '',
+        templateVersion: 0,
         estimatedTotalCost: '',
         estimatedUnitCost: '',
         totalLabel: '参考总造价',
@@ -75,8 +82,20 @@ Page({
             setTimeout(() => wx.navigateBack(), 800);
             return;
         }
+        // Only the local, account-scoped copy has a template and the selected image.
+        const snapshot = result.templateEstimate;
         this.applyResult((0, costEstimateShare_1.sanitizeCostEstimateShareResult)(result));
-        this.loadEnterpriseWechatServiceConfig();
+        if (snapshot && (0, templateBudget_1.isTemplateBudgetContext)(snapshot.context) && (0, templateBudget_1.isTemplateEstimateInput)(snapshot.input)) {
+            const { context, input } = snapshot;
+            this.templateEstimate = snapshot;
+            this.setData({
+                templateTitle: context.title, templateImage: context.image, templateVersion: context.reference.version,
+                templatePreview: (0, buildingEstimate_1.estimateComparison)(input, (0, templateBudget_1.referenceInput)(context), context.reference.rates),
+            });
+        }
+        else {
+            this.loadEnterpriseWechatServiceConfig();
+        }
     },
     onReady() {
         this.pageReady = true;
@@ -87,6 +106,8 @@ Page({
     },
     onUnload() {
         this.pageDestroyed = true;
+        this.templateEstimate = null;
+        this.reportSnapshot = null;
     },
     applyResult(result) {
         this.reportSnapshot = result;
@@ -144,21 +165,22 @@ Page({
             wx.showToast({ title: '请先登录后公开分享', icon: 'none' });
             return;
         }
+        const snapshot = this.reportSnapshot;
         this.setData({ sharePreparing: true });
         try {
             const identity = this.data.shareReportId
                 ? { report_id: this.data.shareReportId }
-                : await (0, costEstimateShare_1.createCostEstimateShare)(this.reportSnapshot);
-            if (this.pageDestroyed)
+                : await (0, costEstimateShare_1.createCostEstimateShare)(snapshot);
+            if (this.pageDestroyed || this.reportSnapshot !== snapshot)
                 return;
             this.setData({ shareReportId: identity.report_id, sharePreparing: false });
             wx.navigateTo({ url: `/pages/aicostshare/aicostshare?report_id=${encodeURIComponent(identity.report_id)}` });
         }
         catch (error) {
-            if (this.pageDestroyed)
+            if (this.pageDestroyed || this.reportSnapshot !== snapshot)
                 return;
             this.setData({ sharePreparing: false });
-            if (Number((error === null || error === void 0 ? void 0 : error.statusCode) || (error === null || error === void 0 ? void 0 : error.code) || 0) === 428) {
+            if (Number(error?.statusCode || error?.code || 0) === 428) {
                 this.requestFullProfileForShare();
                 return;
             }
@@ -217,6 +239,11 @@ Page({
         }
     },
     async onContactService() {
+        if (this.templateEstimate) {
+            const { context, input } = this.templateEstimate;
+            (0, templateBudget_1.consultTemplate)(context, input, [input.province, input.city].filter(Boolean).join(' · '));
+            return;
+        }
         const opened = await (0, enterpriseWechat_1.tryOpenCustomerServiceDirect)({
             customerServiceCorpId: this.data.enterpriseWechatCustomerServiceCorpId,
             customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl,

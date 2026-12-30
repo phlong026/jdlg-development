@@ -147,7 +147,8 @@ func runEmbeddedDataMigration(ctx context.Context, db *sql.DB, name string) (boo
 	bookTable, _ := pageBookMigration(migrationName)
 	if bookTable != "" || oppositeTemplateRank(migrationName) != "" || migrationName == agentSchemaUpFile || migrationName == agentSchemaDownFile || migrationName == agentDrawUpFile || migrationName == agentDrawDownFile ||
 		migrationName == agentToolsUpFile || migrationName == agentToolsDownFile || migrationName == agentProjectContextUpFile || migrationName == agentProjectContextDownFile ||
-		migrationName == agentRunSubscriptionsUpFile || migrationName == agentRunSubscriptionsDownFile {
+		migrationName == agentRunSubscriptionsUpFile || migrationName == agentRunSubscriptionsDownFile ||
+		migrationName == legacyDownloadEntitlementsSchemaUpFile || migrationName == legacyDownloadEntitlementsWatermarkUpFile {
 		return runAgentSchemaMigration(ctx, db, migrationName, statements)
 	}
 

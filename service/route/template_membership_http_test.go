@@ -15,6 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"service/component"
+	"service/config"
 	"service/function"
 	"service/model"
 )
@@ -72,6 +73,9 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 	putMembership(t, db, 76, "active", true, now.Add(time.Hour), "month")
 	putMembership(t, db, 77, "revoked", true, now.Add(time.Hour), "month")
 
+	applyMembershipSQLFile(t, db, "legacy_download_entitlements_schema_up.sql")
+	applyMembershipSQLFile(t, db, "legacy_download_entitlements_snapshot.sql")
+
 	if err := function.InitCrypto("", "", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +86,7 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 	orders := model.NewUserOrderModel(db)
 	router := gin.New()
 	group := router.Group("/api/v1/miniprogram")
+	RegisterUserDataRoutes(group, sessions, nil, nil, nil, nil, nil, orders, nil, nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{})
 	RegisterMembershipRoutes(group, sessions, nil, memberships, orders)
 	RegisterTemplateRoutes(group, templates, nil, nil, nil, nil, nil, nil, sessions, nil, nil, nil, orders, model.NewUserProfileModel(db), memberships, nil, nil, nil, nil)
 	for _, tc := range []struct {
@@ -130,6 +135,9 @@ func TestTemplateMembershipDownloadHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				return envelope.Data
+			}
+			if tc.name == "legacy" {
+				request(http.MethodPost, "/user/recharge", http.StatusGone)
 			}
 			membership := data(request(http.MethodGet, "/user/membership", 200))
 			if membership["status"] != tc.status || membership["template_download_enabled"] != tc.entitled {

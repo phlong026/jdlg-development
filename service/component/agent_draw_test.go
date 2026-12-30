@@ -422,6 +422,11 @@ func TestAgentDrawKnownFailureAndUnknownOutcomeNeverFallback(t *testing.T) {
 		network bool
 		want    string
 	}{
+		{"empty_429", 429, "", false, "uncertain"},
+		{"missing_capacity_code", 429, `{"error":{"message":"too many requests"}}`, false, "uncertain"},
+		{"quota_not_capacity", 429, `{"error":{"code":"insufficient_user_quota"}}`, false, "uncertain"},
+		{"conflicting_capacity", 429, `{"error":{"code":"rate_limit_exceeded","message":"insufficient balance"}}`, false, "uncertain"},
+		{"capacity_refused", 429, `{"error":{"code":"rate_limit_exceeded"}}`, false, "failed"},
 		{"ambiguous_task_text", 429, `{"task_id":"rate-limit"}`, false, "uncertain"},
 		{"timeout_after_accept", 429, `{"error":{"code":"rate_limit_error","message":"upstream timed out"}}`, false, "uncertain"},
 		{"conflicting_receipt", 429, `{"task_id":"job1","error":{"code":"rate_limit_exceeded"}}`, false, "uncertain"},

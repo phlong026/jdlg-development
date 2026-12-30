@@ -8,9 +8,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	_ "golang.org/x/image/webp"
 	"image"
-	_ "image/jpeg"
+	"image/draw"
+	"image/jpeg"
 	_ "image/png"
 	"io"
 	"net/http"
@@ -21,11 +21,36 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
+	_ "golang.org/x/image/webp"
 
 	"service/config"
 )
 
-const liveImageSmokePrompt = "A clean architectural concept sketch of a small modern courtyard house, white background, simple black lines, no text, no logo"
+const liveImageSmokePrompt = "Render this simple house as an architectural sketch. Keep the 4:3 composition, door and window positions. No text or logos."
+
+// Generate the same non-customer reference for both tiers. Only its GET is
+// served in memory; generation, storage and both result reads use real services.
+func liveImageSmokeReference(t *testing.T) ([]byte, image.Point) {
+	t.Helper()
+	house := image.NewGray(image.Rect(0, 0, 800, 600))
+	fill := func(r image.Rectangle, c image.Image) {
+		draw.Draw(house, r, c, image.Point{}, draw.Src)
+	}
+	fill(house.Bounds(), image.White)
+	fill(image.Rect(150, 240, 650, 500), image.Black)
+	fill(image.Rect(158, 248, 642, 492), image.White)
+	for y := 90; y < 250; y++ {
+		dx := (y - 90) * 2
+		fill(image.Rect(400-dx, y, 401+dx, y+1), image.Black)
+	}
+	fill(image.Rect(220, 295, 385, 410), image.Black)
+	fill(image.Rect(470, 295, 570, 500), image.Black)
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, house, nil); err != nil {
+		t.Fatal(err)
+	}
+	return encoded.Bytes(), house.Bounds().Size()
+}
 
 type liveImageSmokeSummary struct {
 	Model            string   `json:"model"`
@@ -51,10 +76,26 @@ func TestLiveImageSmoke(t *testing.T) {
 	}
 
 	cfg := config.Init()
+	wantConfiguredModel := config.LaoZhangWebImageModel
+	if cfg.AI.LaoZhangConfiguredChain {
+		wantConfiguredModel = config.LaoZhangConfiguredWebImageModel
+	}
+	tier := os.Getenv("JDLG_DRAW_SMOKE_TIER")
+	quality, wantModel, wantPath := "hd", "gpt-image-2.5-web", "/v1/images/generations"
+	if !cfg.AI.LaoZhangConfiguredChain {
+		switch tier {
+		case "2K":
+		case "4K":
+			quality, wantModel, wantPath = "uhd", "gemini-nano-banana-3", "/v1beta/models/gemini-nano-banana-3:generateContent"
+		default:
+			t.Fatal("set JDLG_DRAW_SMOKE_TIER to exactly one of 2K or 4K")
+		}
+
+	}
 	if cfg.AI.LaoZhangImageBaseURL != defaultLaoZhangImageBaseURL {
 		t.Fatalf("image gateway safety gate rejected host %q", hostname(cfg.AI.LaoZhangImageBaseURL))
 	}
-	if cfg.AI.LaoZhangImageModel != config.LaoZhangWebImageModel {
+	if cfg.AI.LaoZhangImageModel != wantConfiguredModel {
 		t.Fatalf("image model safety gate rejected %q", cfg.AI.LaoZhangImageModel)
 	}
 	if strings.TrimSpace(cfg.AI.LaoZhangAPIKey) == "" {
@@ -85,9 +126,121 @@ func TestLiveImageSmoke(t *testing.T) {
 	cancelDB()
 
 	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, cfg)
+	if cfg.AI.LaoZhangConfiguredChain {
+		liveConfiguredImageSmoke(t, cfg, processor, dbConfig)
+		return
+	}
+	const referenceURL = "https://reference.example.test/house.jpg"
+	reference, source := liveImageSmokeReference(t)
+	payload := map[string]interface{}{
+		"generate_count": 1, "quality": quality, "canvas": DrawCanvasFollowSource,
+		"original_image_url": referenceURL, "source_width": source.X, "source_height": source.Y,
+	}
+	runtimeConfig := processor.applyRuntimeAIDrawProviderDefaults(dbConfig, "ai_draw", true)
+	runtimeConfig = processor.normalizeRuntimeAIConfigData(runtimeConfig, "ai_draw", true)
+	runtimeConfig, backups := processor.resolveImagePlan(runtimeConfig, true, false, payload)
+	if runtimeConfig == nil || len(backups) != 0 || runtimeConfig.APIEndpoint != defaultLaoZhangImageBaseURL+wantPath ||
+		resolveConfiguredModel(runtimeConfig) != wantModel || runtimeConfig.APIKey != cfg.AI.LaoZhangAPIKey {
+		t.Fatalf("runtime safety gate rejected %s route or fallback configuration", tier)
+	}
+
+	cosClient, err := InitCOSClient(cfg, nil)
+	if err != nil {
+		t.Fatalf("initialize COS client: %v", err)
+	}
+	pool := &RequestPool{cfg: cfg, cosClient: cosClient}
+	var receipt *imageReceipt
+	client := *pool.agentHTTPClient()
+	transport := client.Transport
+	client.Transport = agentDrawRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != referenceURL {
+			return transport.RoundTrip(r)
+		}
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || receipt != nil {
+			return nil, fmt.Errorf("unexpected or repeated synthetic reference request")
+		}
+		receipt = currentImageReceipt(r.Context())
+		if receipt == nil {
+			return nil, fmt.Errorf("missing generation receipt")
+		}
+		return agentDrawHTTPResponse(http.StatusOK, reference), nil
+	})
+	pool.AgentHTTPClient = &client
+	taskCtx := CreateAITaskContext(
+		fmt.Sprintf("draw-live-smoke-%s-%d", tier, time.Now().UnixNano()),
+		0,
+		"ai_draw",
+		runtimeConfig,
+		nil,
+		payload,
+		liveImageSmokePrompt,
+		referenceURL,
+		nil,
+	)
+	defer taskCtx.Cancel()
+
+	result := pool.executeAITask(taskCtx)
+	if !result.Success {
+		t.Fatalf("image pipeline failed; inspect the private smoke log")
+	}
+	if receipt == nil || !receipt.row.Delivered || receipt.row.HTTPStatus != http.StatusOK || receipt.row.Quality != tier ||
+		result.UsedModel != wantModel || len(result.AttemptedModels) != 1 || len(result.ImageModels) != 1 {
+		t.Fatalf("unexpected delivery receipt for %s", tier)
+	}
+	if len(result.ResultURLs) != 1 || result.ResultURL == "" || result.ResultURLRaw == "" || result.ResultURLRaw == result.ResultURL {
+		t.Fatalf("expected exactly one generated image, got %d", len(result.ResultURLs))
+	}
+
+	preview, err := readLiveImageFile(taskCtx.ctx, result.ResultURL)
+	if err != nil {
+		t.Fatalf("read stored preview: %v", err)
+	}
+	raw, err := readLiveImageFile(taskCtx.ctx, result.ResultURLRaw)
+	if err != nil {
+		t.Fatalf("read stored original: %v", err)
+	}
+	for _, file := range []liveImageFile{preview, raw} {
+		if ratioDeviation(file.Width, file.Height, source.X, source.Y) > 0.005 {
+			t.Fatalf("stored dimensions %dx%d differ from reference ratio %d:%d", file.Width, file.Height, source.X, source.Y)
+		}
+	}
+	if tier == "4K" && (raw.Width < 3840 || raw.Width*raw.Height < 3840*2160) {
+		t.Fatalf("stored 4K original too small: %dx%d", raw.Width, raw.Height)
+	}
+	if tier == "2K" && (raw.Width != 2048 || raw.Height != 1536) {
+		t.Fatalf("stored 2K original %dx%d, want 2048x1536", raw.Width, raw.Height)
+	}
+
+	summaryJSON, err := json.Marshal(liveImageSmokeSummary{
+		Model:            result.UsedModel,
+		EndpointHost:     hostname(result.APIEndpoint),
+		GeneratedCount:   len(result.ResultURLs),
+		Kind:             "image-to-image",
+		Width:            preview.Width,
+		Height:           preview.Height,
+		RawWidth:         raw.Width,
+		RawHeight:        raw.Height,
+		SourceWidth:      source.X,
+		SourceHeight:     source.Y,
+		RequestedSize:    receipt.row.RequestedSize,
+		FallbackModels:   []string{},
+		ImageBytes:       preview.Bytes,
+		StorageHost:      preview.Host,
+		StorageGETStatus: preview.Status,
+	})
+	if err != nil {
+		t.Fatalf("marshal smoke summary: %v", err)
+	}
+	fmt.Printf("LIVE_IMAGE_SMOKE_RESULT %s\n", summaryJSON)
+}
+
+// Verify the complete configured plan, but never send a paid fallback from a smoke test.
+func liveConfiguredImageSmoke(t *testing.T, cfg *config.Config, processor *AITaskProcessor, dbConfig *AIAPIConfigData) {
+	t.Helper()
+	var err error
 	referenceURL := os.Getenv("JDLG_DRAW_SMOKE_REFERENCE")
 	hasReference := referenceURL != ""
-	kind, prompt := "text-to-image", liveImageSmokePrompt
+	kind, prompt := "text-to-image", "A clean architectural concept sketch of a small modern courtyard house, white background, simple black lines, no text, no logo"
 	payload := map[string]interface{}{"generate_count": 1, "canvas": "1:1", "quality": "hd"}
 	var source liveImageFile
 	if hasReference {
@@ -103,18 +256,19 @@ func TestLiveImageSmoke(t *testing.T) {
 	}
 	runtimeConfig := processor.applyRuntimeAIDrawProviderDefaults(dbConfig, "ai_draw", hasReference)
 	runtimeConfig = processor.normalizeRuntimeAIConfigData(runtimeConfig, "ai_draw", hasReference)
+	runtimeConfig, backups := processor.resolveImagePlan(runtimeConfig, hasReference, false, payload)
 	if runtimeConfig == nil {
 		t.Fatal("production image config resolved to nil")
 	}
 
 	model := resolveConfiguredModel(runtimeConfig)
 	endpointHost := hostname(runtimeConfig.APIEndpoint)
-	if endpointHost != "api2.laozhang.ai" || model != config.LaoZhangWebImageModel {
+	if endpointHost != "api2.laozhang.ai" || model != config.LaoZhangConfiguredWebImageModel || runtimeConfig.APIEndpoint != laoZhangImageGenerationEndpoint || runtimeConfig.APIKey != cfg.AI.LaoZhangAPIKey {
 		t.Fatalf("runtime route safety gate rejected model=%q host=%q", model, endpointHost)
 	}
 
 	fallbackModels := make([]string, 0, 3)
-	for _, fallback := range processor.getFallbackAIConfigs("ai_draw", hasReference, runtimeConfig) {
+	for _, fallback := range backups {
 		fallbackModels = append(fallbackModels, resolveConfiguredModel(fallback))
 	}
 	if len(fallbackModels) != 3 || fallbackModels[0] != config.LaoZhangVIPFallbackImageModel ||
@@ -251,7 +405,7 @@ func readLiveImageFile(ctx context.Context, imageURL string) (liveImageFile, err
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "image/") {
 		return liveImageFile{}, fmt.Errorf("image download returned HTTP %d or non-image content", resp.StatusCode)
 	}
-	const maxImageBytes = int64(32 << 20)
+	const maxImageBytes = int64(64 << 20)
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
 	if err != nil || int64(len(data)) > maxImageBytes {
 		return liveImageFile{}, fmt.Errorf("unexpected image download size")
@@ -259,6 +413,12 @@ func readLiveImageFile(ctx context.Context, imageURL string) (liveImageFile, err
 	header, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return liveImageFile{}, fmt.Errorf("read image dimensions: %w", err)
+	}
+	if !validDrawGeneratedImageSize(header.Width, header.Height) {
+		return liveImageFile{}, fmt.Errorf("unexpected stored image dimensions")
+	}
+	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+		return liveImageFile{}, fmt.Errorf("decode stored image: %w", err)
 	}
 	return liveImageFile{
 		Width: header.Width, Height: header.Height, Bytes: int64(len(data)),

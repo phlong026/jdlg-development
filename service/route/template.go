@@ -883,6 +883,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				fillTemplateStats(item, template.ID, templateCommentModel, templateShareModel)
 				respList = append(respList, item)
 			}
+			appendTemplateBudgets(c, templateModel, respList...)
 			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"list": respList, "total": total, "page": page, "page_size": pageSize}})
 		})
 
@@ -921,6 +922,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 			creatorInfo := buildTemplateCreatorInfo(template.CreatorUserID, userProfileModel, userDBModel)
 
 			data := templateToResponse(template, paidLocked, creatorInfo, taskModel)
+			appendTemplateBudgets(c, templateModel, data)
 			fillTemplateStats(data, template.ID, templateCommentModel, templateShareModel)
 			fillTemplateEngagement(c, data, templateModel, 0, template.ID)
 			appendTemplateDownloadState(data, false, false, false, nil, false)
@@ -1059,6 +1061,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 			creatorInfo := buildTemplateCreatorInfo(template.CreatorUserID, userProfileModel, userDBModel)
 
 			data := templateToResponse(template, paidLocked, creatorInfo, taskModel)
+			appendTemplateBudgets(c, templateModel, data)
 			fillTemplateStats(data, template.ID, templateCommentModel, templateShareModel)
 			fillTemplateEngagement(c, data, templateModel, codeSession.UserID, template.ID)
 			phoneVerified, rechargeMember, canDownload, activeMembership, legacyRecharge, accessErr := resolveTemplateDownloadAccess(userOrderModel, userProfileModel, userMembershipModel, codeSession.UserID)

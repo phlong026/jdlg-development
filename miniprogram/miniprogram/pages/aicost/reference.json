@@ -1,0 +1,10 @@
+{
+  "usingComponents": {
+    "navigation-bar": "/components/navigation-bar/navigation-bar",
+    "login-guard": "/components/login-guard/login-guard",
+    "mini-icon": "/components/mini-icon/mini-icon"
+  },
+  "navigationBarTitleText": "建房参考价",
+  "navigationStyle": "custom",
+  "enablePullDownRefresh": false
+}

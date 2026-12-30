@@ -66,3 +66,16 @@ func TestManagementMembershipKeepsActiveTimedAndPermanentAccess(t *testing.T) {
 	timed.ExpiredAt = now
 	assertManagementMembershipContract(t, buildUserWorkbenchMembershipPayload(timed, now), "expired", false, false)
 }
+
+func TestOrderDetailMembershipRespectsRevocationAndClosedPermission(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	for _, status := range []string{"revoked", "inactive", "disabled"} {
+		t.Run(status, func(t *testing.T) {
+			membership := &model.UserMembership{
+				PlanCode: model.DefaultRechargePermanentPlanCode, PlanTitle: "长期会员", Status: status, TemplateDownloadEnabled: true,
+				StartedAt: now.Add(-48 * time.Hour), GrantedAt: now.Add(-48 * time.Hour), ExpiredAt: model.LifetimeMembershipExpiredAt(), SourceOrderNo: "managed-order",
+			}
+			assertManagementMembershipContract(t, buildOrderDetailMembershipPayload(membership, now), status, false, false)
+		})
+	}
+}

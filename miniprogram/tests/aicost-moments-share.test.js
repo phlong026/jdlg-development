@@ -98,6 +98,8 @@ function createResultHarness({ cached = currentResult, options = {}, token = 'to
   vm.runInNewContext(transpile(resultPath), {
     exports: {}, Page(value) { definition = value; },
     require(request) {
+      if (request === '../../utils/buildingEstimate') return require('../miniprogram/utils/buildingEstimate');
+      if (request === '../../utils/templateBudget') return {};
       if (request === '../../utils/enterpriseWechat') return {
         DEFAULT_CUSTOMER_SERVICE_CORP_ID: 'corp', DEFAULT_CUSTOMER_SERVICE_URL: 'service',
         resolveEnterpriseWechatServiceConfig: value => value, tryOpenCustomerServiceDirect: async () => true,
