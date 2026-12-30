@@ -69,3 +69,7 @@ description: 甲第工作流二出图前用独立的图纸与镜头读数预检�
 ## 跨空间与联合摄影
 
 按[构造复读与联合摄影](../../../service/cmd/agent_room_review/JOINT.md)运行 joint.py。原构造和整层结果须保留。对非空题包分别启动不继承历史的 outline 和 section 两个视觉任务，各自只读自己的原页、局部图和题包，只写自己的 answers.json。对比上轮、本轮限本房和联合结果，分开汇报跨空间、分镜、局部补镜、仍待核构造及回退。不能依据试算触发重绘。
+
+## 白模与装修效果图对照
+
+只对已授权且已生成的图按[白模驱动效果图与自动对照](../../../service/cmd/agent_room_review/WHITEBOX_DRAW.md)运行 contours、blind 和 score。first 和 second 为互不继承历史的原生视觉任务，各自只读取本题包与匿名图片，逐张看图且只写自己的 answers.json。单列白模投影吻合、共同可判断项、未知项、同房多镜差异和原图待核构造。复核本身不授权生成或重试。
