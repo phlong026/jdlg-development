@@ -5,10 +5,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { stripVTControlCharacters } = require('node:util');
+const { crc32 } = require('node:zlib');
 
 const schema = 'jdlg.agent_release_evidence.v1';
 const shaPattern = /^[a-f0-9]{40}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
+const mainLimit = 2 * 1024 * 1024;
+const mainReserve = 224 * 1024;
 
 function fail(message) {
   throw new Error(message);
@@ -64,6 +68,20 @@ function validateOfficialReceipt(receipt) {
   const total = size.packages.find(item => item.name === 'TOTAL');
   if (!total || total.size !== size.total) fail('微信官方上传回执的总大小不一致');
   return { total: size.total, packages: size.packages.length };
+}
+
+// 工程预算只约束新上传，历史 v1 证明仍按创建时的结构复核。
+function validatePackageBudget(receipt, app) {
+  const { total } = validateOfficialReceipt(receipt);
+  const sizes = new Map(receipt.size.packages.map(item => [item.name, item.size]));
+  const roots = app.subPackages ?? app.subpackages ?? [];
+  const expected = ['main', ...roots.map(item => '/' + item.root + '/')];
+  if (new Set(expected).size !== expected.length || sizes.size !== expected.length + 1 ||
+    expected.some(name => !sizes.has(name) || sizes.get(name) <= 0)) fail('微信回执必须包含主包及 app.json 声明的全部分包，大小均须为正数');
+  if (expected.reduce((sum, name) => sum + sizes.get(name), 0) !== total) fail('微信回执的主包与分包大小之和不等于总大小');
+  const remaining = mainLimit - sizes.get('main');
+  if (remaining < mainReserve) fail('主包仅剩 ' + remaining + ' 字节，工程预算要求至少预留 224 KiB（229376 字节）');
+  return sizes;
 }
 
 function validateCommit(value, label) {
@@ -166,8 +184,15 @@ function verifyReleaseEvidence(manifest, receipt, input, expected) {
 }
 
 function run(command, args, options = {}) {
-  const result = spawnSync(command, args, { encoding: 'utf8', stdio: options.capture ? 'pipe' : 'inherit', timeout: options.timeout || 180000, cwd: options.cwd, env: options.env || process.env });
+  const result = spawnSync(command, args, { encoding: 'utf8', stdio: options.capture || options.wechat ? 'pipe' : 'inherit', timeout: options.timeout || 180000, cwd: options.cwd, env: options.env || process.env });
   if (result.error) throw result.error;
+  if (options.wechat) {
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    // 开发者工具可能打印错误后仍以 0 退出。
+    const log = stripVTControlCharacters(result.stdout + '\n' + result.stderr).toLowerCase();
+    if (log.includes('✖') || log.includes('[error]') || log.includes('error:')) fail(options.message);
+  }
   if (result.status !== 0) fail(options.message || command + ' 执行失败');
   return (result.stdout || '').trim();
 }
@@ -215,6 +240,94 @@ function stageUploadProject(paths) {
   fs.cpSync(paths.miniprogramRoot, target, { recursive: true, filter: source => !['.DS_Store', 'node_modules'].includes(path.basename(source)) });
   const staged = projectPaths(directory);
   return { ...staged, cleanup: () => fs.rmSync(directory, { recursive: true, force: true }) };
+}
+
+function readCliOutput(file) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat || !stat.isFile() || !stat.size) fail('微信 CLI 未生成有效文件 ' + path.basename(file));
+  return fs.readFileSync(file);
+}
+
+function requireUnusedUploadPaths(output, receiptFile) {
+  if (fs.lstatSync(receiptFile, { throwIfNoEntry: false })) fail('微信回执文件已存在，拒绝把旧回执绑定到本次上传');
+  if (fs.lstatSync(output, { throwIfNoEntry: false })) fail('发布证明文件已存在，拒绝覆盖历史证据');
+}
+
+// 校验容器结构，不解码像素或判断二维码能否扫描。
+function hasPngData(image) {
+  if (image.length < 33 || image.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return false;
+  let dataBytes = 0;
+  for (let p = 8; p + 12 <= image.length;) {
+    const size = image.readUInt32BE(p);
+    const type = image.toString('latin1', p + 4, p + 8);
+    const end = p + 8 + size;
+    if (end + 4 > image.length || crc32(image.subarray(p + 4, end)) !== image.readUInt32BE(end)) return false;
+    if (p === 8) {
+      if (type !== 'IHDR' || size !== 13 || image.readInt32BE(16) <= 0 || image.readInt32BE(20) <= 0) return false;
+    } else if (type === 'IHDR') return false;
+    if (type === 'IDAT') dataBytes += size;
+    if (type === 'IEND') return size === 0 && dataBytes > 0 && end + 4 === image.length;
+    p = end + 4;
+  }
+  return false;
+}
+
+function hasJpegData(image) {
+  if (image.length < 4 || image.readUInt16BE(0) !== 0xffd8) return false;
+  let components = 0, scanned = false;
+  for (let p = 2; p < image.length;) {
+    if (image[p++] !== 0xff) return false;
+    while (image[p] === 0xff) p++;
+    const marker = image[p++];
+    if (marker === 0xd9) return scanned && p === image.length;
+    if (p + 2 > image.length) return false;
+    const length = image.readUInt16BE(p);
+    if (length < 2 || p + length > image.length) return false;
+    if (marker >= 0xc0 && marker <= 0xc2) { // SOF，顺序或渐进编码
+      components = image[p + 7];
+      if (!components || length !== 8 + components * 3 || !image.readUInt16BE(p + 3) || !image.readUInt16BE(p + 5)) return false;
+    }
+    if (marker !== 0xda) { p += length; continue; }
+    const count = image[p + 2]; // SOS 之后必须有图像数据，再到下一标记
+    if (!count || count > components || length !== 6 + count * 2) return false;
+    p += length;
+    let hasData = false;
+    while (p < image.length) {
+      if (image[p] !== 0xff) { hasData = true; p++; }
+      else if (image[p + 1] === 0) { hasData = true; p += 2; }
+      else if (image[p + 1] >= 0xd0 && image[p + 1] <= 0xd7) p += 2;
+      else break;
+    }
+    if (!hasData) return false;
+    scanned = true;
+  }
+  return false;
+}
+
+function previewPackages(cli, staged, app) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jdlg-agent-preview-'));
+  try {
+    const qr = path.join(directory, 'preview.png');
+    const info = path.join(directory, 'preview.json');
+    run(cli, ['preview', '--project', staged.projectDir, '--qr-format', 'image', '--qr-output', qr, '--info-output', info],
+      { wechat: true, timeout: 600000, message: '微信开发者工具预览失败' });
+    // 官方 CLI 即便指定 .png 也可能输出 JPEG。
+    const image = readCliOutput(qr);
+    if (!hasPngData(image) && !hasJpegData(image)) fail('微信预览二维码图片格式无效或不完整');
+    const sizes = validatePackageBudget(JSON.parse(readCliOutput(info).toString('utf8')), app);
+    process.stdout.write('官方预览主包 ' + sizes.get('main') + ' 字节，剩余 ' + (mainLimit - sizes.get('main')) + ' 字节\n');
+    return sizes;
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function checkedFrozenInput(staged, pending) {
+  const input = digestUploadInput(staged.miniprogramRoot, staged.configFile);
+  if (input.sha256 !== pending.upload_input.sha256 || fs.existsSync(path.join(staged.projectDir, 'project.private.config.json'))) {
+    fail('冻结上传目录与发布前检查摘要不匹配');
+  }
+  return input;
 }
 
 function compilerEvidence() {
@@ -279,24 +392,38 @@ function main(argv) {
   if (!options.receipt) fail('上传必须用 --receipt 指定仓库外的微信官方回执');
   const receiptFile = path.resolve(options.receipt);
   if (receiptFile === repo || receiptFile.startsWith(repo + path.sep)) fail('微信回执必须写到 Git 仓库之外');
-  if (fs.existsSync(receiptFile)) fail('微信回执文件已存在，拒绝把旧回执绑定到本次上传');
+  requireUnusedUploadPaths(output, receiptFile);
   const cli = options.cli || '/Applications/wechatwebdevtools.app/Contents/MacOS/cli';
+  const temporary = fs.realpathSync(os.tmpdir());
+  if (temporary === repo || temporary.startsWith(repo + path.sep)) fail('预览和冻结目录必须位于 Git 仓库之外');
   const staged = stageUploadProject(paths);
   try {
-    const stagedInput = digestUploadInput(staged.miniprogramRoot, staged.configFile);
-    if (stagedInput.sha256 !== pending.upload_input.sha256) fail('冻结上传目录与发布前检查摘要不匹配');
-    run(cli, ['upload', '--project', staged.projectDir, '--version', pending.version, '--desc', pending.description, '--info-output', receiptFile], { timeout: 600000, message: '微信开发者工具上传失败' });
-    const receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
-    const done = finalizeReleaseManifest(pending, receipt);
-    verifyReleaseEvidence(done, receipt, stagedInput, releaseExpectation(pending));
-    atomicWrite(output, done);
+    checkedFrozenInput(staged, pending);
+    const app = JSON.parse(fs.readFileSync(path.join(staged.miniprogramRoot, 'app.json'), 'utf8'));
+    const preview = previewPackages(cli, staged, app);
+    checkedFrozenInput(staged, pending);
+    requireUnusedUploadPaths(output, receiptFile);
+    try {
+      run(cli, ['upload', '--project', staged.projectDir, '--version', pending.version, '--desc', pending.description, '--info-output', receiptFile],
+        { wechat: true, timeout: 600000, message: '微信开发者工具上传失败' });
+      const receipt = JSON.parse(readCliOutput(receiptFile).toString('utf8'));
+      const uploaded = validatePackageBudget(receipt, app);
+      for (const [name, size] of preview) {
+        if (uploaded.get(name) !== size) fail('微信上传与预览的分包大小不一致 ' + name);
+      }
+      const done = finalizeReleaseManifest(pending, receipt);
+      verifyReleaseEvidence(done, receipt, checkedFrozenInput(staged, pending), releaseExpectation(pending));
+      atomicWrite(output, done);
+    } catch (error) {
+      fail(error.message + '。已调用上传，请核对微信后台与回执，勿自动重试');
+    }
   } finally {
     staged.cleanup();
   }
   process.stdout.write('上传并绑定发布证明成功 ' + output + '\n');
 }
 
-module.exports = { digestUploadInput, validateOfficialReceipt, createReleaseManifest, finalizeReleaseManifest, verifyReleaseEvidence, projectPaths, stageUploadProject, releaseExpectation };
+module.exports = { digestUploadInput, validateOfficialReceipt, validatePackageBudget, createReleaseManifest, finalizeReleaseManifest, verifyReleaseEvidence, projectPaths, stageUploadProject, releaseExpectation };
 
 if (require.main === module) {
   try { main(process.argv.slice(2)); }
