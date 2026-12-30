@@ -37,13 +37,20 @@ func runDelivery(in io.Reader, out io.Writer) error {
 
 func runVisual(in io.Reader, out io.Writer) error { return evaluate(in, out, agent.ReviewRoomVisuals) }
 
-func runWhitebox(in io.Reader, out io.Writer) error {
+func stream[T any](in io.Reader, out io.Writer, review func(context.Context, []byte, func(T) error) error) error {
 	data, err := io.ReadAll(io.LimitReader(in, (1<<20)+1))
 	if err != nil {
 		return err
 	}
 	enc := json.NewEncoder(out)
-	return agent.ReviewRoomWhiteboxes(context.Background(), data, func(result agent.RoomWhiteModel) error { return enc.Encode(result) })
+	return review(context.Background(), data, func(result T) error { return enc.Encode(result) })
+}
+
+func runWhitebox(in io.Reader, out io.Writer) error {
+	return stream(in, out, agent.ReviewRoomWhiteboxes)
+}
+func runFloorbox(in io.Reader, out io.Writer) error {
+	return stream(in, out, agent.ReviewFloorWhiteboxes)
 }
 
 func main() {
@@ -56,8 +63,10 @@ func main() {
 		execute = runVisual
 	} else if len(os.Args) == 2 && os.Args[1] == "--whitebox" {
 		execute = runWhitebox
+	} else if len(os.Args) == 2 && os.Args[1] == "--floorbox" {
+		execute = runFloorbox
 	} else if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight|--delivery|--visual|--whitebox]")
+		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight|--delivery|--visual|--whitebox|--floorbox]")
 		os.Exit(2)
 	}
 	if err := execute(os.Stdin, os.Stdout); err != nil {

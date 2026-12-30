@@ -150,6 +150,10 @@ func (m *Mesh) Intersects(p Vec) bool {
 }
 
 func (m *Mesh) boundary(a, b Point, cuts []Part, p Plan) error {
+	return m.boundaryDepth(a, b, cuts, p, .12)
+}
+
+func (m *Mesh) boundaryDepth(a, b Point, cuts []Part, p Plan, depth float64) error {
 	dist := func(q Point) float64 { return math.Hypot(float64(q[0]-a[0]), float64(q[1]-a[1])) }
 	slices.SortFunc(cuts, func(f, g Part) int {
 		if dist(f.A) < dist(g.A) {
@@ -165,7 +169,7 @@ func (m *Mesh) boundary(a, b Point, cuts []Part, p Plan) error {
 			return
 		}
 		m.part(Part{Kind: "wall", A: x, B: y})
-		m.strip(metric(x, p.Scale), metric(y, p.Scale), -.12, 0, low, high, 240)
+		m.strip(metric(x, p.Scale), metric(y, p.Scale), -depth, 0, low, high, 240)
 	}
 	last := a
 	for _, c := range cuts {
@@ -194,12 +198,12 @@ func (m *Mesh) boundary(a, b Point, cuts []Part, p Plan) error {
 			m.part(c)
 			// Only a frame for doors. An unmeasured door leaf would invent an obstruction.
 			for _, t := range []float64{0, l - .028} {
-				m.strip(at(t), at(t+.028), -.121, .012, sill, head, 188)
+				m.strip(at(t), at(t+.028), -depth-.001, .012, sill, head, 188)
 			}
-			m.strip(x, y, -.12, .013, head-.03, head, 187)
+			m.strip(x, y, -depth, .013, head-.03, head, 187)
 			if c.Kind == "window" {
-				m.strip(x, y, -.11, .042, sill, sill+.038, 196)
-				m.strip(x, y, -.09, -.085, sill+.038, head-.03, 254)
+				m.strip(x, y, -depth+.01, .042, sill, sill+.038, 196)
+				m.strip(x, y, -.75*depth, -.75*depth+.005, sill+.038, head-.03, 254)
 			}
 		default:
 			return errInput

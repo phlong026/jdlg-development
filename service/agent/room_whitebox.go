@@ -154,13 +154,17 @@ func makeWhiteModel(ctx context.Context, r RoomDeliveryPlan, p whitebox.Plan) (R
 		return result, err
 	}
 	result.Overview = overview.PNG
+	return renderRoomViews(ctx, r, p.Scale, m, m.Parts, result)
+}
+
+func renderRoomViews(ctx context.Context, r RoomDeliveryPlan, scale float64, m *whitebox.Mesh, local []whitebox.Part, result RoomWhiteModel) (RoomWhiteModel, error) {
 	for _, view := range r.Room.Control.Views {
 		c := view.Camera
 		front, ok := map[string][2]float64{"a": {0, -1}, "b": {1, 0}, "c": {0, 1}, "d": {-1, 0}}[c.Facing]
 		if !ok {
 			return result, ErrToolResultInvalid
 		}
-		eye := whitebox.Vec{float64(c.Origin[0]) * p.Scale, float64(c.Origin[1]) * p.Scale, 1.5}
+		eye := whitebox.Vec{float64(c.Origin[0]) * scale, float64(c.Origin[1]) * scale, 1.5}
 		cam := whitebox.Camera{Eye: eye, Look: whitebox.Vec{eye[0] + front[0], eye[1] + front[1], eye[2]}, FOV: float64(c.FOV)}
 		frame, e := renderModel(ctx, m, cam)
 		if e != nil {
@@ -168,7 +172,7 @@ func makeWhiteModel(ctx context.Context, r RoomDeliveryPlan, p whitebox.Plan) (R
 		}
 		// The level shot always remains the benchmark. Pitch trials do not
 		// move the camera through a wall or change the horizontal field of view.
-		if !frame.EyeBlocked && needsTilt(c, m.Parts, frame.Pixels) {
+		if !frame.EyeBlocked && needsTilt(c, local, frame.Pixels) {
 			for _, angle := range []int{15, 30, 45} {
 				trial := cam
 				trial.Look[2] -= math.Tan(float64(angle) * math.Pi / 180)
@@ -188,40 +192,12 @@ func makeWhiteModel(ctx context.Context, r RoomDeliveryPlan, p whitebox.Plan) (R
 // ReviewRoomWhiteboxes streams one diagnostic per room, never opening an image
 // or contacting a model. A consumer must discard the whole stream on error.
 func ReviewRoomWhiteboxes(ctx context.Context, input []byte, emit func(RoomWhiteModel) error) error {
-	var req struct {
-		Delivery json.RawMessage `json:"delivery"`
-		Rooms    []modelReading  `json:"rooms"`
-	}
-	if ctx == nil || emit == nil || len(input) > 1<<20 || !utf8.Valid(input) || !json.Valid(input) {
+	if emit == nil {
 		return ErrToolResultInvalid
 	}
-	nodes := 0
-	raw, err := responsesJSONValue(json.NewDecoder(bytes.NewReader(input)), 0, &nodes)
-	if err != nil || json.Unmarshal(input, &req) != nil || len(req.Rooms) == 0 {
-		return ErrToolResultInvalid
-	}
-	b, err := json.Marshal(req)
-	var canonical any
-	if err != nil || json.Unmarshal(b, &canonical) != nil || !reflect.DeepEqual(raw, canonical) {
-		return ErrToolResultInvalid
-	}
-	plans, err := ReviewRoomDelivery(ctx, req.Delivery)
+	plans, readings, err := verifiedReadings(ctx, input, nil)
 	if err != nil {
 		return err
-	}
-	if len(plans) != len(req.Rooms) {
-		return ErrToolResultInvalid
-	}
-	scales := map[string]float64{}
-	for i, r := range plans {
-		x := req.Rooms[i]
-		if x.ID != r.Room.ID || x.ReviewKey != r.ReviewKey || x.Cuts == nil || x.Furniture == nil || !(x.Scale >= .0001 && x.Scale <= 1) {
-			return ErrToolResultInvalid
-		}
-		if s, ok := scales[r.Room.PlanID]; ok && s != x.Scale {
-			return ErrToolResultInvalid
-		}
-		scales[r.Room.PlanID] = x.Scale
 	}
 	for i, r := range plans {
 		if err := ctx.Err(); err != nil {
@@ -229,7 +205,7 @@ func ReviewRoomWhiteboxes(ctx context.Context, input []byte, emit func(RoomWhite
 		}
 		result := RoomWhiteModel{ID: r.Room.ID, Key: r.ReviewKey}
 		if r.Room.Control.Mode != "hold" {
-			p, err := modelPlan(r.Room, req.Rooms[i])
+			p, err := modelPlan(r.Room, readings[i])
 			if err != nil {
 				return err
 			}
@@ -243,6 +219,51 @@ func ReviewRoomWhiteboxes(ctx context.Context, input []byte, emit func(RoomWhite
 		}
 	}
 	return nil
+}
+
+func verifiedReadings(ctx context.Context, input []byte, landing *[]landingReading) ([]RoomDeliveryPlan, []modelReading, error) {
+	var req struct {
+		Delivery json.RawMessage  `json:"delivery"`
+		Landings []landingReading `json:"landings,omitempty"`
+		Rooms    []modelReading   `json:"rooms"`
+	}
+	if ctx == nil || len(input) > 1<<20 || !utf8.Valid(input) || !json.Valid(input) {
+		return nil, nil, ErrToolResultInvalid
+	}
+	nodes := 0
+	raw, err := responsesJSONValue(json.NewDecoder(bytes.NewReader(input)), 0, &nodes)
+	if err != nil || json.Unmarshal(input, &req) != nil || len(req.Rooms) == 0 {
+		return nil, nil, ErrToolResultInvalid
+	}
+	b, err := json.Marshal(req)
+	var canonical any
+	if err != nil || json.Unmarshal(b, &canonical) != nil || !reflect.DeepEqual(raw, canonical) {
+		return nil, nil, ErrToolResultInvalid
+	}
+	plans, err := ReviewRoomDelivery(ctx, req.Delivery)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(plans) != len(req.Rooms) {
+		return nil, nil, ErrToolResultInvalid
+	}
+	scales := map[string]float64{}
+	for i, r := range plans {
+		x := req.Rooms[i]
+		if x.ID != r.Room.ID || x.ReviewKey != r.ReviewKey || x.Cuts == nil || x.Furniture == nil || !(x.Scale >= .0001 && x.Scale <= 1) {
+			return nil, nil, ErrToolResultInvalid
+		}
+		if s, ok := scales[r.Room.PlanID]; ok && s != x.Scale {
+			return nil, nil, ErrToolResultInvalid
+		}
+		scales[r.Room.PlanID] = x.Scale
+	}
+	if landing != nil {
+		*landing = req.Landings
+	} else if len(req.Landings) > 0 {
+		return nil, nil, ErrToolResultInvalid
+	}
+	return plans, req.Rooms, nil
 }
 
 // Supplementary shots are useful when even the silhouette is small.

@@ -380,8 +380,7 @@ def score(out, entry, model, inputs, names):
     return row
 
 
-def run(request, labels, source, tool, baseline, out):
-    from whitebox_gallery import gallery
+def verified_inputs(request, labels, source, tool, baseline):
     raw = read_file(request)
     names = parse(read_file(labels))
     locked = parse(read_file(baseline))
@@ -397,6 +396,12 @@ def run(request, labels, source, tool, baseline, out):
         inputs[role] = readings(source/role,role,raw,plans,names,answers)
     trace,scales,_ = inputs["trace"]
     rows = [reading_row(e,trace[e["room"]["id"]],scales[e["room"]["plan_id"]+".png"]) for e in plans]
+    return raw, names, locked, tool_sha, plans, inputs, rows
+
+
+def run(request, labels, source, tool, baseline, out):
+    from whitebox_gallery import gallery
+    raw, names, locked, tool_sha, plans, inputs, rows = verified_inputs(request, labels, source, tool, baseline)
     require(not out.exists() and not out.is_symlink(),"new output directory required")
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         folder = Path(tmp)/"bundle"

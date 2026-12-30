@@ -77,3 +77,5 @@ go test -mod=readonly ./agent/... ./cmd/agent_room_review -run '^Test(RoomWhiteb
 ```
 
 不调用该离线入口即停止生成白模。没有新增数据库、服务配置或第三方包。
+
+按图纸页合并房间、核对共享门窗和虚拟分区时，使用[整层白模与构件复核](FLOORBOX.md)。该入口保留单间报告及固定基准。

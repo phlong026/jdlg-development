@@ -57,3 +57,30 @@ func TestRoomWhiteboxProposesDownwardViewForLowTarget(t *testing.T) {
 		t.Fatal("unplanned")
 	}
 }
+
+func TestRoomFloorboxUsesVerifiedDelivery(t *testing.T) {
+	room := withStructureFixture(withRoomCamera(strings.Replace(preflightExample, `"x":0,"y":0.2,"width":0.3,"height":0.4`, `"x":0,"y":0,"width":0.75,"height":0.75`, 1), strings.Replace(cameraExample, `"fov"`, `"blockers":[],"fov"`, 1)), "{}")
+	d := mustJSON(t, roomDeliveryRequest{UserID: 77, ConversationID: 55, DesignVersion: 2, Sources: []string{"att_" + strings.Repeat("e", 32)}, Payload: json.RawMessage("[" + room + "]")})
+	plans, e := ReviewRoomDelivery(t.Context(), d)
+	if e != nil {
+		t.Fatal(e)
+	}
+	row := plans[0]
+	raw := mustJSON(t, map[string]any{"delivery": json.RawMessage(d), "rooms": []any{modelReading{
+		ID: row.Room.ID, ReviewKey: row.ReviewKey, Scale: .035,
+		Cuts:      []whitebox.Part{{Kind: "window", A: whitebox.Point{65, 0}, B: whitebox.Point{95, 0}}, {Kind: "open", A: whitebox.Point{0, 0}, B: whitebox.Point{0, 100}}},
+		Furniture: []whitebox.Part{{Kind: "bed", A: whitebox.Point{65, 30}, B: whitebox.Point{120, 80}, Back: "b"}},
+	}}})
+	var result []FloorWhiteModel
+	emit := func(r FloorWhiteModel) error { result = append(result, r); return nil }
+	if e := ReviewFloorWhiteboxes(t.Context(), raw, emit); e != nil || len(result) != 1 {
+		t.Fatal(e)
+	}
+	first := result[0]
+	if first.ID != row.Room.PlanID || len(first.Views) != 1 || len(first.Views[0].Frames) != 1 || first.Views[0].Key != row.ReviewKey || len(first.OBJ) == 0 || len(first.Components) == 0 || len(first.Cells) == 0 {
+		t.Fatal("incomplete floor")
+	}
+	if e := ReviewFloorWhiteboxes(t.Context(), bytes.Replace(raw, []byte(row.ReviewKey), []byte("bad"), 1), emit); e == nil || len(result) > 1 {
+		t.Fatal("stale plan")
+	}
+}
