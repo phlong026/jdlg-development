@@ -26,6 +26,7 @@ const (
 )
 
 type request struct {
+	Studio     bool    `json:"studio"`
 	OBJ        string  `json:"obj"`
 	Scale      float64 `json:"scale"`
 	Components []struct {
@@ -48,6 +49,12 @@ type result struct {
 	NormalSpace string            `json:"normal_space"`
 	Materials   map[uint16]string `json:"materials"`
 	Background  int               `json:"background_pixels"`
+	Studio      *studioSummary    `json:"studio,omitempty"`
+}
+
+type imagePass struct {
+	name string
+	img  image.Image
 }
 
 func (req *request) load() ([]whitebox.Face, whitebox.MaterialSpec, error) {
@@ -149,19 +156,31 @@ func run(in io.Reader, out io.Writer, dir string) (err error) {
 		}
 	}()
 	var results []result
+	var detailed []whitebox.Face
+	refined := 0
+	if req.Studio {
+		detailed, refined = whitebox.RefineFurniture(faces, spec)
+	}
 	for _, s := range req.Shots {
 		spec.FloorFinish = s.FloorFinish
 		frame, err := whitebox.RenderMaterials(context.Background(), faces, s.Camera, width, height, spec)
 		if err != nil {
 			return fmt.Errorf("shot %s: %w", s.ID, err)
 		}
-		for _, pass := range []struct {
-			name string
-			img  image.Image
-		}{
+		passes := []imagePass{
 			{"base", frame.Base}, {"depth", frame.Depth}, {"normal", frame.Normal},
 			{"material", frame.Material}, {"instance", frame.Instance},
-		} {
+		}
+		meta := result{s.ID, width, height, "mm", "world_xyz_viewer_facing", frame.Materials, frame.Background, nil}
+		if req.Studio {
+			additional, studio, err := renderStudio(context.Background(), detailed, s.Camera, spec, frame, len(faces), refined)
+			if err != nil {
+				return fmt.Errorf("studio %s: %w", s.ID, err)
+			}
+			passes = append(passes, additional...)
+			meta.Studio = studio
+		}
+		for _, pass := range passes {
 			path := filepath.Join(dir, s.ID+"__"+pass.name+".png")
 			file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 			if err != nil {
@@ -172,7 +191,7 @@ func run(in io.Reader, out io.Writer, dir string) (err error) {
 				return err
 			}
 		}
-		results = append(results, result{s.ID, width, height, "mm", "world_xyz_viewer_facing", frame.Materials, frame.Background})
+		results = append(results, meta)
 	}
 	return json.NewEncoder(out).Encode(results)
 }
