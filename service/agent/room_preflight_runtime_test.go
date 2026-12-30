@@ -428,3 +428,45 @@ func TestRoomPreflightRuntimeBriefBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestRoomPreflightRuntimeCameraEvidence(t *testing.T) {
+	for _, mode := range []string{"visible", "blocked", "old-must-show"} {
+		t.Run(mode, func(t *testing.T) {
+			f, draw, g := preflightBatchFixture(t)
+			camera := strings.Replace(cameraExample, "bed", "sink", 1)
+			switch mode {
+			case "blocked":
+				camera = strings.Replace(camera, `"fov":90`, `"fov":90,"blockers":[[[50,1],[50,99]]]`, 1)
+			case "old-must-show":
+				camera = strings.Replace(camera, `"fov":90`, `"fov":30`, 1)
+			}
+			gate := preflightGateFixture(t, g, `"facing":"b"`, `"facing":"b","camera":`+camera)
+			f.p.RoomPreflight = gate
+			if mode == "old-must-show" {
+				target := g.Items[1]
+				report := gate.reports[target.ID]
+				if report.Status != "ready" || report.Camera.visible("window") {
+					t.Fatal(report)
+				}
+				old := report.planBrief(target, g.PageAssets["D1P1"])
+				old.Camera.MustShow = []string{"window"}
+				old.Camera.Origin = "entrance"
+				old.Evidence.Camera = old.Evidence.FixedFeatures
+				if !old.valid() {
+					t.Fatal("fixture lacks trusted camera")
+				}
+				f.p.Tasks.(*taskStateFake).state.Counters = mustJSON(t, map[string]any{"room_briefs": roomBriefEnvelope{Version: 1, Items: map[string]roomBrief{target.ID: old}}})
+			}
+			designTestRun(t, f)
+			rec, _, _ := f.repo.snapshot()
+			if mode == "visible" {
+				prompt, _ := draw.last.Payload["prompt"].(string)
+				if draw.newTasks != 1 || !strings.Contains(prompt, "水平视场角90°") {
+					t.Fatal(prompt, rec.Run.ErrorCode)
+				}
+			} else if f.responder.calls.Load() != 0 || draw.createCalls != 0 || rec.Run.ErrorCode != "room_plan_unclear" {
+				t.Fatal("unexpected side effects", rec.Run.ErrorCode)
+			}
+		})
+	}
+}

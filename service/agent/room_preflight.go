@@ -16,6 +16,8 @@ import (
 // The box identifies a room on a page. Never infer a wall, a dimension or
 // a connection from it. Only a quarter-turn is supported, not perspective.
 type preflightRoom struct {
+	Camera       *roomCamera     `json:"camera,omitempty"`
+	Shared       []sharedRun     `json:"shared,omitempty"`
 	LabelSHA256  string          `json:"label_sha256"`
 	PlanRevision int             `json:"plan_revision,omitempty"`
 	ID           string          `json:"id"`
@@ -51,6 +53,7 @@ type pageDimensionChain struct {
 }
 
 type RoomPreflightReport struct {
+	Camera       *roomCameraResult `json:"camera,omitempty"`
 	orders       []roomWallOrder
 	facing       string
 	plan         roomLayout
@@ -162,7 +165,8 @@ func (r preflightRoom) valid() bool {
 			return false
 		}
 	}
-	return r.Plan.valid(r, paperSides) && r.Shot.valid(r, shotSides) && r.validOrders()
+	return r.Plan.valid(r, paperSides) && r.Shot.valid(r, shotSides) && r.validOrders() &&
+		r.validShared() && (r.Camera == nil || r.Camera.valid(r))
 }
 
 // CheckRoomPreflight consumes trusted, frozen inputs, never a model's verdict.
@@ -222,9 +226,16 @@ func CheckRoomPreflight(ctx context.Context, payload []byte) ([]RoomPreflightRep
 			confirmed := r.applyOrders(&v, rotation)
 			v.checkLayout(r, rotation, confirmed)
 			v.checkNeighbors(r, rotation, byID)
+			if r.Camera != nil {
+				v.checkCamera(r)
+			}
 		}
+		v.checkShared(r, byID)
 		if v.Status == "ready" {
-			v.Guidance = r.guidance()
+			v.Guidance = r.guidance() + r.sharedGuidance()
+			if v.Camera != nil {
+				v.Guidance += v.Camera.guidance()
+			}
 		}
 		reports = append(reports, v)
 	}

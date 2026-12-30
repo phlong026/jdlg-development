@@ -60,12 +60,12 @@ func (r RoomPreflightReport) matchesBrief(b roomBrief) bool {
 		}
 	}
 	if b.Evidence.Camera.trusted() {
-		if k := b.Camera.LooksToward; roomBriefObject(k) && !oneOf(r.singleWall(k), r.facing, "center") {
+		if k := b.Camera.LooksToward; roomBriefObject(k) && (!oneOf(r.singleWall(k), r.facing, "center") || r.Camera != nil && !r.Camera.visible(k)) {
 			return false
 		}
 		for _, k := range b.Camera.MustShow {
 			w := r.singleWall(k)
-			if w == "" || shotSide(w, slices.Index(paperSides, r.facing)) == "back" {
+			if w == "" || shotSide(w, slices.Index(paperSides, r.facing)) == "back" || r.Camera != nil && !r.Camera.visible(k) {
 				return false
 			}
 		}

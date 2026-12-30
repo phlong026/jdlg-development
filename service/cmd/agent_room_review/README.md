@@ -1,5 +1,7 @@
 # 工作流二已有成图复核
 
+需要按候选机位计算视场或联查跨房间构件时，参见[镜头、共享构件和遮挡复核](VIEWS.md)。
+
 只有原图或需要提前检查镜头方案时，请走[出图前空间预检](PREFLIGHT.md)。
 
 这是面向本地复核人员的第二阶段入口。用 [Codex 项目内的复核流程](../../../.agents/skills/jdlg-room-review/SKILL.md)安排独立视觉角色，Python 负责拆页、材料绑定和读取结构化答卷。Go 在甲第独立的 `ToolRegistry` 中只注册 `review_room_geometry`，每次调用限定一个已冻结房间。当前命令不接线上任务、支付、修图或发布流程，也不覆盖第一阶段的 `room_check`。

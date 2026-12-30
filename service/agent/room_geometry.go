@@ -23,14 +23,16 @@ type geometryRoom struct {
 }
 
 type geometryFact struct {
-	Key    string        `json:"key"`
-	Kind   string        `json:"kind"`
-	Facing string        `json:"facing"` // direction toward the fixture, in drawing coordinates
-	Plan   string        `json:"plan"`
-	Survey string        `json:"survey"`
-	Render string        `json:"render"`
-	Review string        `json:"review"`
-	Edge   *geometryEdge `json:"edge,omitempty"`
+	SharedID string         `json:"shared_id,omitempty"`
+	Sight    *geometrySight `json:"sight,omitempty"`
+	Key      string         `json:"key"`
+	Kind     string         `json:"kind"`
+	Facing   string         `json:"facing"` // direction toward the fixture, in drawing coordinates
+	Plan     string         `json:"plan"`
+	Survey   string         `json:"survey"`
+	Render   string         `json:"render"`
+	Review   string         `json:"review"`
+	Edge     *geometryEdge  `json:"edge,omitempty"`
 }
 
 type geometryCheck struct {
@@ -42,6 +44,7 @@ type geometryCheck struct {
 }
 
 type RoomGeometryReport struct {
+	Shared     []sharedCheck   `json:"shared,omitempty"`
 	ID         string          `json:"id"`
 	Verdict    string          `json:"verdict"`
 	Checks     []geometryCheck `json:"checks"`
@@ -106,6 +109,19 @@ func contradictsSurface(value, surface string) bool {
 }
 
 func compareGeometry(f geometryFact) geometryCheck {
+	c := compareSurface(f)
+	if f.Sight != nil {
+		// Seeing a window can prove it exists without exposing the full
+		// wall. Its absence or extent still requires both ends.
+		if f.Sight.Topic == "span" && f.Edge != nil && f.Edge.Kind == "span" && f.Edge.Edge == "window" && c.Status == "match" && oneOf(f.Render, "有窗", "有") && slices.Contains(f.Sight.Inspect, "surface") && slices.Contains(f.Sight.Verify, "surface") {
+			return c
+		}
+		return f.Sight.constrain(c)
+	}
+	return c
+}
+
+func compareSurface(f geometryFact) geometryCheck {
 	c := compareReadings(f)
 	e := f.Edge
 	if e == nil {
@@ -207,6 +223,9 @@ func validGeometryRoom(r geometryRoom) bool {
 	}
 	seen := make(map[string]bool)
 	for _, f := range r.Facts {
+		if f.Sight != nil && !f.Sight.valid() {
+			return false
+		}
 		if f.Edge != nil && (f.Kind != "structure" || !f.Edge.valid()) {
 			return false
 		}
@@ -298,8 +317,9 @@ func ReviewRoomGeometry(ctx context.Context, payload []byte) ([]RoomGeometryRepo
 	check := json.NewDecoder(bytes.NewReader(payload))
 	check.UseNumber()
 	nodes := 0
-	if _, err := responsesJSONValue(check, 0, &nodes); err != nil {
-		return nil, err
+	raw, err := responsesJSONValue(check, 0, &nodes)
+	if err != nil || !validGeometryKeys(raw) {
+		return nil, ErrToolResultInvalid
 	}
 	var rooms []geometryRoom
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -337,6 +357,9 @@ func ReviewRoomGeometry(ctx context.Context, payload []byte) ([]RoomGeometryRepo
 			return nil, ErrToolResultInvalid
 		}
 		reports = append(reports, report)
+	}
+	if err := checkSharedGeometry(rooms, reports); err != nil {
+		return nil, err
 	}
 	return reports, nil
 }
