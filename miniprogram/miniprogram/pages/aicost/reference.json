@@ -6,7 +6,5 @@
   },
   "navigationBarTitleText": "建房参考价",
   "navigationStyle": "custom",
-  "enablePullDownRefresh": false,
-  "enableShareAppMessage": false,
-  "enableShareTimeline": false
+  "enablePullDownRefresh": false
 }

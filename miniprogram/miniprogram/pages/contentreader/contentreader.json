@@ -2,8 +2,6 @@
   "navigationBarTitleText": "内容阅读",
   "navigationStyle": "custom",
   "onReachBottomDistance": 400,
-  "enableShareAppMessage": true,
-  "enableShareTimeline": true,
   "usingComponents": {
     "article-layout-part": "/components/article-layout-part/article-layout-part",
     "article-video-player": "/components/article-video-player/article-video-player",

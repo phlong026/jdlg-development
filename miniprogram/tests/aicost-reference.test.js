@@ -14,7 +14,7 @@ const input = {
 
 function setup(options = { id: '987', imageIndex: '1', buildingArea: '888' }) {
   let page, saved;
-  const requests = [], consultations = [], adjustments = [];
+  const requests = [], consultations = [], adjustments = [], hiddenMenus = [];
   const source = fs.readFileSync(file + '.js', 'utf8');
   vm.runInNewContext(source, {
     exports: {}, Page(config) { page = config; },
@@ -34,7 +34,8 @@ function setup(options = { id: '987', imageIndex: '1', buildingArea: '888' }) {
         requests.push(task);
         return task;
       },
-      hideShareMenu() {},
+      hideShareMenu(options) { hiddenMenus.push(Array.from(options.menus)); },
+      showShareMenu() { assert.fail('参考价页不应开启分享'); },
     },
   });
   page = { ...page, data: structuredClone(page.data), setData(patch) { Object.assign(this.data, patch); } };
@@ -44,7 +45,7 @@ function setup(options = { id: '987', imageIndex: '1', buildingArea: '888' }) {
     budget_reference: { version: 6, master: { id: 'J02', name: '三层参考', ...input }, rates: {} },
   };
   const resolve = (data = detail) => requests.at(-1).success({ statusCode: 200, data: { code: 0, data } });
-  return { page, requests, consultations, adjustments, detail, resolve, remember(value) { saved = value; } };
+  return { page, requests, consultations, adjustments, hiddenMenus, detail, resolve, remember(value) { saved = value; } };
 }
 
 test('参考价页按模板 ID 重新取价，保留选中图片且从不使用 URL 中的金额或面积', () => {
@@ -115,10 +116,18 @@ test('未关联、下架、错图或请求失败时不报虚价，支持重试�
 });
 
 test('参考价页提供价格范围与明细，禁用转发，微信运行文件来自同一 TS 源码', () => {
-  const json = JSON.parse(fs.readFileSync(file + '.json', 'utf8'));
-  assert.equal(json.enableShareAppMessage, false);
-  assert.equal(json.enableShareTimeline, false);
+  const h = setup();
+  h.page.onShow();
+  h.resolve();
+  h.page.onShow();
+  assert.deepEqual(h.hiddenMenus, [
+    ['shareAppMessage', 'shareTimeline'],
+    ['shareAppMessage', 'shareTimeline'],
+  ]);
+  assert.equal(h.page.onShareAppMessage, undefined);
+  assert.equal(h.page.onShareTimeline, undefined);
   const wxml = fs.readFileSync(file + '.wxml', 'utf8');
+  assert.doesNotMatch(wxml, /open-type\s*=\s*["']share["']/);
   for (const phrase of ['桩基待核', '精装交付价', '主要工程参考价', '查看费用明细', '按我家调整预算', '咨询设计师', '室内装修', '庭院']) {
     assert.ok(wxml.includes(phrase), phrase);
   }

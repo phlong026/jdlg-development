@@ -1,8 +1,6 @@
 {
   "navigationBarTitleText": "私密方案",
   "navigationStyle": "custom",
-  "enableShareAppMessage": true,
-  "enableShareTimeline": false,
   "usingComponents": {
     "mini-icon": "/components/mini-icon/mini-icon",
     "login-guard": "/components/login-guard/login-guard",

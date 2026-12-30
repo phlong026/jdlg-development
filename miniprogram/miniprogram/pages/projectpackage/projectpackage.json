@@ -4,7 +4,5 @@
   "usingComponents": {
     "login-guard": "/components/login-guard/login-guard",
     "navigation-bar": "/components/navigation-bar/navigation-bar"
-  },
-  "enableShareAppMessage": true,
-  "enableShareTimeline": false
+  }
 }

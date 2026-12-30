@@ -8,6 +8,5 @@
     "navigation-bar": "/components/navigation-bar/navigation-bar",
     "mini-icon": "/components/mini-icon/mini-icon"
   },
-  "enablePullDownRefresh": false,
-  "enableShareAppMessage": false
+  "enablePullDownRefresh": false
 }

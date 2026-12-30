@@ -159,6 +159,7 @@ const ROUTES = {
     "kind": "detail",
     "readiness": "explicit",
     "collect": true,
+    "shareable": false,
     "idKey": "id"
   },
   "pages/aicost/aicost": {
