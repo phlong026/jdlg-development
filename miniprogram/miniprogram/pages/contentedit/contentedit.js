@@ -13,7 +13,7 @@ const AI_WRITING_FIELDS = {
 let presentationTools;
 let videoUploadTools;
 function contentPresentation() { if (!presentationTools) presentationTools = require('../../utils/content-presentation'); return presentationTools; }
-function resumableVideoUpload() { if (!videoUploadTools) videoUploadTools = require('../../utils/resumable-video-upload'); return videoUploadTools; }
+function resumableVideoUpload() { if (!videoUploadTools) videoUploadTools = require('./resumable-video-upload'); return videoUploadTools; }
 
 function writingFacts(blocks) {
   return blocks.map(block => {

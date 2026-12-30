@@ -69,7 +69,7 @@ function pageRuntime(name, authorization) {
       // 纯函数模块按真实实现加载；接口与流式通道仍走上面的桩，页面在授权通过前不该调用它们。
     if (['../../utils/article-document', '../../utils/content-presentation', '../../utils/project-note-media', '../../utils/writing-policy',
       '../../utils/article-editor', '../../utils/customer-link-api', '../../utils/project-note-actions', '../../utils/project-note-upload-picker',
-      '../../utils/document-customer-share', '../../utils/resumable-video-upload', '../../utils/asset', '../../utils/tracking/routes',
+      '../../utils/document-customer-share', './resumable-video-upload', '../../utils/asset', '../../utils/tracking/routes',
       '../../utils/workbench-organization', '../../utils/wechat-voice', '../../utils/project-note-layout', '../../utils/gallery-strip',
       './visitor-presentation'].includes(id)) return require(path.resolve(root, 'pages', name, id));
       if (id === '../../utils/protected-media') return {};

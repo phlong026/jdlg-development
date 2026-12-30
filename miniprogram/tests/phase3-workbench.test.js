@@ -47,7 +47,7 @@ function pageHarness(name, api, wxOverrides = {}) {
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
     if (id === '../../utils/article-editor') return require(path.join(root, 'utils/article-editor.js'));
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
-    if (id === '../../utils/resumable-video-upload') return require(path.join(root, 'utils/resumable-video-upload.js'));
+    if (id === './resumable-video-upload') return require(path.join(root, 'pages/contentedit/resumable-video-upload.js'));
     if (id === '../../utils/ai-stream') return { startAIStream: () => ({ abort() {} }) };
     if (id === '../../utils/writing-policy') return require(path.join(root, 'utils/writing-policy.js'));
     if (id === '../../utils/document-customer-share') return require(path.join(root, 'utils/document-customer-share.js'));

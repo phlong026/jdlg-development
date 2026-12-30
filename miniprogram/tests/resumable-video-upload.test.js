@@ -3,7 +3,21 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { uploadResumableVideo } = require('../miniprogram/utils/resumable-video-upload');
+const { uploadResumableVideo } = require('../miniprogram/pages/contentedit/resumable-video-upload');
+
+test('视频续传实现随内容编辑分包按需加载，主包没有重复拷贝', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const app = require('../miniprogram/app.json');
+  const root = path.resolve(__dirname, '../miniprogram');
+  const editor = app.subPackages.find(pkg => pkg.root === 'pages/contentedit');
+  assert.ok(editor?.pages.includes('contentedit'));
+  assert.equal(fs.existsSync(path.join(root, 'utils/resumable-video-upload.js')), false);
+  for (const ext of ['js', 'ts']) {
+    const src = fs.readFileSync(path.join(root, editor.root, 'contentedit.' + ext), 'utf8');
+    assert.match(src, /function resumableVideoUpload\(\)\s*\{\s*if \(!videoUploadTools\) videoUploadTools = require\('\.\/resumable-video-upload'\)/);
+  }
+});
 
 test('video upload reads and sends only the missing server part', async () => {
   const calls = [];
