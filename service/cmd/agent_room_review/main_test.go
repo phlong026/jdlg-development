@@ -20,3 +20,15 @@ func TestInputIsAllOrNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestRoomPreflightMode(t *testing.T) {
+	const room = `[{"id":"D1P1R1","plan_id":"D1P1","label_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","page_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","facing":"c","box":{"x":0,"y":0,"width":1,"height":1},"plan":{"walls":["solid","open","solid","solid"],"anchors":[{"kind":"desk","wall":"c","count":1}]},"shot":{"walls":["solid","solid","solid","open"],"anchors":[{"kind":"desk","wall":"front","count":1}]}}]`
+	var out bytes.Buffer
+	if err := runPreflight(strings.NewReader(room), &out); err != nil || !strings.Contains(out.String(), `"status":"ready"`) {
+		t.Fatal(err, out.String())
+	}
+	out.Reset()
+	if err := runPreflight(strings.NewReader(room+"{}"), &out); err == nil || out.Len() != 0 {
+		t.Fatal(err, out.String())
+	}
+}

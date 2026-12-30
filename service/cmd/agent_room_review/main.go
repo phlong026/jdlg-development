@@ -11,19 +11,35 @@ import (
 	"service/agent"
 )
 
-func run(in io.Reader, out io.Writer) error {
+func evaluate[T any](in io.Reader, out io.Writer, check func(context.Context, []byte) ([]T, error)) error {
 	data, err := io.ReadAll(io.LimitReader(in, (1<<20)+1))
 	if err != nil {
 		return err
 	}
-	results, err := agent.ReviewRoomGeometry(context.Background(), data)
+	results, err := check(context.Background(), data)
 	if err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(results)
 }
+
+func run(in io.Reader, out io.Writer) error {
+	return evaluate(in, out, agent.ReviewRoomGeometry)
+}
+
+func runPreflight(in io.Reader, out io.Writer) error {
+	return evaluate(in, out, agent.CheckRoomPreflight)
+}
+
 func main() {
-	if err := run(os.Stdin, os.Stdout); err != nil {
+	execute := run
+	if len(os.Args) == 2 && os.Args[1] == "--preflight" {
+		execute = runPreflight
+	} else if len(os.Args) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight]")
+		os.Exit(2)
+	}
+	if err := execute(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

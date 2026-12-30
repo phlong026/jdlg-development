@@ -206,7 +206,7 @@ enabled = false
 """
 
 
-def geometry(binary, rooms):
+def sandbox(binary, rooms, *args):
     codex = shutil.which("codex")
     require(codex, "Codex CLI required")
     with tempfile.TemporaryDirectory() as tmp:
@@ -216,17 +216,21 @@ def geometry(binary, rooms):
         (config/"config.toml").write_text(PROFILE)
         executable = job/"geometry"
         shutil.copy(binary, executable)
-        command = [codex, "sandbox", "-P", "geometry", "-C", str(job), "--", str(executable)]
+        command = [codex, "sandbox", "-P", "geometry", "-C", str(job), "--", str(executable), *args]
         result = subprocess.run(command, cwd=job, env={"CODEX_HOME": str(config), "HOME": str(job),
                                 "PATH": "/usr/bin:/bin"}, timeout=45, check=True,
                                 input=json.dumps(rooms, ensure_ascii=False, allow_nan=False).encode(),
                                 stdout=subprocess.PIPE)
-        reports = parse(result.stdout)
-        require([r["id"] for r in reports] == [r["id"] for r in rooms], "result coverage")
-        for room, report in zip(rooms, reports):
-            require([c["key"] for c in report["checks"]] == [f["key"] for f in room["facts"]],
-                    "result order")
-        return reports
+        return parse(result.stdout)
+
+
+def geometry(binary, rooms):
+    reports = sandbox(binary, rooms)
+    require([r["id"] for r in reports] == [r["id"] for r in rooms], "result coverage")
+    for room, report in zip(rooms, reports):
+        require([c["key"] for c in report["checks"]] == [f["key"] for f in room["facts"]],
+                "result order")
+    return reports
 
 
 def review(case, folder, binary, out, compare=False):

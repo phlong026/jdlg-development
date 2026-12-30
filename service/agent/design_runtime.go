@@ -283,6 +283,10 @@ func (x *runProcessorExecution) currentDesign(ctx context.Context) (*model.Agent
 }
 
 func (x *runProcessorExecution) refreshDesign(ctx context.Context) error {
+	return x.refreshDesignWithPreflight(ctx, nil)
+}
+
+func (x *runProcessorExecution) refreshDesignWithPreflight(ctx context.Context, gate *RoomPreflightGate) error {
 	if x.state.DesignVersion == 0 {
 		return nil
 	}
@@ -362,6 +366,9 @@ func (x *runProcessorExecution) refreshDesign(ctx context.Context) error {
 		}
 		g.sectionsReady = len(missing) == 0
 	}
+	if x.state.RevisionTarget == "" && !gate.permitsBatch(x.lease.claim.Run, s, &g) {
+		return errRoomPlanUnclear
+	}
 	x.design = &g
 	return nil
 }
@@ -407,7 +414,7 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 					}
 					rows = append(rows, fmt.Sprintf("kind=%s title=%s", kind, title))
 					if kind == "room_note" {
-						if guide := g.roomWritingGuide(state, title); guide != "" {
+						if guide := x.roomWritingGuide(state, title); guide != "" {
 							rows = append(rows, guide)
 						}
 					}
@@ -585,6 +592,16 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 					return errDesignNotAllowed
 				}
 			}
+			// Recheck the locked snapshot even on a restored pending tool.
+			// A lost Create response can leave an owned claim without a child number.
+			var guide string
+			var required bool
+			if !revision {
+				guide, required = x.p.RoomPreflight.checkRoom(in.Claim.Run, s, &g, *t, !own)
+				if !own && required && guide == "" {
+					return errRoomPlanUnclear
+				}
+			}
 			page, ok := g.PageAssets[t.pageKey()]
 			if !ok || t.Room > 0 && t.RoomBox == nil {
 				return errDesignNotAllowed
@@ -602,6 +619,7 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 				}
 			}
 			bound := *t
+			bound.roomGuidance, bound.roomGuidanceRequired = guide, required
 			bound.Reference, bound.Previous, bound.Style, bound.UnitStones = page, in.SourceArtifactID, s.Style, t.ClaimUnit
 			if t.RoomBox != nil {
 				bound.Box = *t.RoomBox

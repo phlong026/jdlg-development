@@ -30,6 +30,8 @@ type RunProcessor struct {
 	ProjectContext func(context.Context, int64, int64) (json.RawMessage, error)
 	Tasks          TaskStore
 	DesignPrice    func(context.Context, string) (int64, error)
+	// Optional per-conversation gate. Leave nil for the established workflow.
+	RoomPreflight *RoomPreflightGate
 	// Assets, when set, lets tools store files and show them to the model.
 	Assets        InternalAssetStore
 	Workers       int

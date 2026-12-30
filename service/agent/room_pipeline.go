@@ -17,6 +17,14 @@ func bindRoomGuidance(ctx context.Context, in ToolInvocation, call *RunToolCall)
 	if t == nil || t.Kind != "room_render" || in.CancelRequested {
 		return nil
 	}
+	// A gated claim checked or stored its matching brief in the claim
+	// transaction. Never ask a model for a second version of this layout.
+	if t.roomGuidanceRequired {
+		if call.RoomPhase != "review" {
+			call.roomReady()
+		}
+		return nil
+	}
 	var b *roomBrief
 	if (call.RoomPhase == "brief" && len(call.RoomReply) == 0) || call.RoomPhase == "ready" || call.RoomPhase == "review" || in.ChildTaskNo != "" {
 		s, err := in.Tasks.Load(ctx, in.Claim.Run.UserID, in.Claim.Run.ConversationID)
@@ -86,7 +94,7 @@ func (g *designGoal) collectRoomChecks() {
 // The successful image was committed first. Reopening this step polls the
 // same child, never a new draw. All reads remain scoped to its conversation.
 func (x *runProcessorExecution) inspectRoom(ctx context.Context, in ToolInvocation, call *RunToolCall) error {
-	_, g, err := x.currentDesign(ctx)
+	s, g, err := x.currentDesign(ctx)
 	if err != nil {
 		return err
 	}
@@ -100,6 +108,15 @@ func (x *runProcessorExecution) inspectRoom(ctx context.Context, in ToolInvocati
 	}
 	if target.ArtifactID == "" || g.PageAssets[target.pageKey()] != t.Reference {
 		return ErrImageToolInvalid
+	}
+	// Settlement already retained this image. If a recovered claim no
+	// longer has matching facts, leave it unverified rather than billing
+	// a review against a different room layout.
+	if t.roomGuidanceRequired {
+		guide, required := x.p.RoomPreflight.guidance(in.Claim.Run, s, &g, target)
+		if !required || guide == "" || savedRoomBrief(s, target, t.Reference) == nil {
+			return nil
+		}
 	}
 	if target.currentInspection() != nil {
 		return nil

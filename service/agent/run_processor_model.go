@@ -465,7 +465,11 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	}
 	if x.state.DesignVersion != 0 {
 		ctx, done := x.lease.operation(true, runTaskStateTimeout)
-		err := x.refreshDesign(ctx)
+		err := x.refreshDesignWithPreflight(ctx, x.p.RoomPreflight)
+		if errors.Is(err, errRoomPlanUnclear) {
+			done()
+			return true, x.finish(model.AgentRunStatusFailed, "room_plan_unclear", runStandardStep(x.modelStage(), "failed"))
+		}
 		if err == nil && x.state.FullBatch && x.state.RequestSeq == 0 && !x.sameBatchModel(ctx) {
 			done()
 			return true, x.finish(model.AgentRunStatusFailed, "workflow_unavailable", nil)
