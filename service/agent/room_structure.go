@@ -34,20 +34,32 @@ type structureView struct {
 }
 
 func (r preflightRoom) reference(c roomCameraResult) (model.AgentPlanControl, bool) {
-	ref := model.AgentPlanControl{Width: r.Structure.Width, Height: r.Structure.Height, Origin: c.Origin, Facing: c.Facing, FOV: c.FOV,
+	return r.referenceAt(c, 0)
+}
+
+// A small discrepancy between the two measured endpoints must not make a
+// blocked ray usable as evidence, even for an optional background object.
+func (r preflightRoom) partitionBlocks(origin, point cameraPoint) bool {
+	for _, read := range []structureReading{r.Structure.Detail, r.Structure.Survey} {
+		for _, line := range read.Partitions {
+			if cameraTouch(origin, point, line[0], line[1]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r preflightRoom) referenceAt(c roomCameraResult, yaw int) (model.AgentPlanControl, bool) {
+	ref := model.AgentPlanControl{YawMilli: yaw, Width: r.Structure.Width, Height: r.Structure.Height, Origin: c.Origin, Facing: c.Facing, FOV: c.FOV,
 		Blockers: make([][2][2]int, 0, len(r.Camera.blockers())), Visible: make([][2]int, 0, len(c.Targets))}
 	for _, b := range r.Camera.blockers() {
 		ref.Blockers = append(ref.Blockers, [2][2]int{b[0], b[1]})
 	}
 	for _, t := range c.Targets {
 		if t.Visibility == "visible" && !slices.Contains(ref.Visible, [2]int(t.Point)) {
-			// Do not expose a ray through a reader's slightly longer endpoint.
-			for _, read := range []structureReading{r.Structure.Detail, r.Structure.Survey} {
-				for _, line := range read.Partitions {
-					if cameraTouch(c.Origin, t.Point, line[0], line[1]) {
-						return ref, false
-					}
-				}
+			if r.partitionBlocks(c.Origin, t.Point) {
+				return ref, false
 			}
 			ref.Visible = append(ref.Visible, t.Point)
 		}
@@ -249,5 +261,9 @@ func (gate *RoomPreflightGate) bindStructure(t *DesignTarget) {
 		t.roomGuidance = ""
 		return
 	}
-	t.planControl = &ref
+	// The immutable crop overlay is only for the initial plan reference.
+	// Revisions use the previous image plus a second, unmarked plan crop.
+	if t.Previous == "" {
+		t.planControl = &ref
+	}
 }

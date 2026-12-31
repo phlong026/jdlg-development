@@ -2722,6 +2722,136 @@ function reviewedBook(patch = {}) {
 }
 const chooseLimit = (page, count) => page.selectRepairLimit({ currentTarget: { dataset: { count } } });
 
+const spaceResult = (status, patch = {}) => ({ status, required: 4, covered: 4, views: 1, verified: 1, ...patch });
+for (const ext of ['js', 'ts']) {
+  test(ext + ': automatic room acceptance stays separate from image delivery and legacy visual ratings', async () => {
+    const h = harness('agentdetail', ext), q = reviewedBook(), progress = q.design_progress;
+    const [floor, , , , first, second] = progress.items;
+    progress.room_workflow = 'controlled';
+    floor.room_acceptance = spaceResult('pass', { notes: ['PRIVATE_MARK'] });
+    first.room_check = 'pass';
+    first.room_acceptance = spaceResult('review', { covered: 3, notes: ['入口被遮挡', '入口被遮挡', 9, 'x'.repeat(300)] });
+    second.room_acceptance = spaceResult('conflict', { notes: ['门洞位置冲突'] });
+    await ready(h, q);
+    const data = h.page.data;
+    assert.equal(data.designRows[4].state, '已出图');
+    assert.equal(data.designRows[4].roomCheckText, '证据不足，需补充');
+    assert.equal(data.designRows[4].roomNotesText, '入口被遮挡');
+    assert.equal(data.designRows[4].roomEvidence, '构件覆盖 3/4 · 镜头通过 1/1');
+    assert.equal(data.designRows[5].roomCheckText, '空间冲突');
+    assert.equal(data.designRows[0].roomCheckText, '');
+    assert.ok(!JSON.stringify(data).includes('PRIVATE_MARK'));
+    assert.equal(data.designView.referenceOnly, true);
+    h.page.openDesignList();
+    assert.equal(data.galleryRows[5].roomCheckText, '空间冲突');
+    h.page.chooseDesignItem(refEvent('id', second.id));
+    assert.equal(data.designView.feature.roomCheckText, '空间冲突');
+    assert.equal(data.designView.feature.roomEvidence, '构件覆盖 4/4 · 镜头通过 1/1');
+    first.room_acceptance = second.room_acceptance = spaceResult('pass');
+    h.deliver(q);
+    assert.equal(data.designView.referenceOnly, false);
+    assert.equal(data.designRows[4].roomCheckText, '空间验收通过');
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(ext + ': automatic room acceptance cannot be inferred from incomplete, stale or malformed data', async () => {
+    const h = harness('agentdetail', ext), q = reviewedBook(), progress = q.design_progress;
+    progress.room_workflow = 'controlled';
+    const first = progress.items[4], second = progress.items[5];
+    first.room_check = 'pass';
+    second.room_acceptance = spaceResult('pass');
+    await ready(h, q);
+    for (const patch of [null, { status: 'constructor' }, { covered: 3 }, { covered: 5 }, { views: 2 }, { verified: -1 }, { required: 0, covered: 0 },
+      { views: 0, verified: 0 }, { required: 4.1 }, { required: '4' }]) {
+      first.room_acceptance = patch && spaceResult('pass', { notes: ['PRIVATE_MARK'], ...patch });
+      h.deliver(q);
+      assert.equal(h.page.data.designView.referenceOnly, true);
+      assert.notEqual(h.page.data.designRows[4].roomCheck, 'pass');
+      assert.ok(!JSON.stringify(h.page.data.designRows).includes('PRIVATE_MARK'));
+    }
+    first.room_acceptance = spaceResult('pass');
+    first.room_visual = visualCheck();
+    h.deliver(q);
+    assert.equal(h.page.data.designView.referenceOnly, true);
+    first.room_visual = { ...visualCheck(), joint: 'conflict' };
+    h.deliver(q);
+    assert.equal(h.page.data.designView.referenceOnly, true);
+    const pending = wholeDesign();
+    pending.design_progress.items[5].room_acceptance = spaceResult('pass', { notes: ['PRIVATE_MARK'] });
+    h.deliver(pending);
+    assert.equal(h.page.data.designRows[5].roomCheck, '');
+    assert.ok(!JSON.stringify(h.page.data.designRows).includes('PRIVATE_MARK'));
+    assert.equal(h.calls.create.length, 0);
+  });
+
+  test(ext + ': automatic room acceptance groups camera evidence without changing an authorized partial quote', async () => {
+    const h = harness('agentdetail', ext), q = quotedDesign(), p = q.design_progress;
+    p.room_workflow = 'awaiting_evidence';
+    p.room_workflow_note = '请补充阳台栏板结构。';
+    const [first, next, held] = p.items.slice(4, 7);
+    Object.assign(first, { id: 'D1P1R1V1', view_index: 1, view_count: 2, room_acceptance: spaceResult('review', { views: 2 }) });
+    Object.assign(next, { id: 'D1P1R1V2', view_index: 2, view_count: 2, requires_structure_review: true });
+    Object.assign(held, { status: 'unavailable', question: p.room_workflow_note });
+    await ready(h, q);
+    const page = h.page;
+    page.openDesignList();
+    assert.equal(page.data.designRows[4].roomEvidence, '构件覆盖 4/4 · 镜头通过 1/2');
+    assert.equal(page.data.designRows[6].selectable, false);
+    page.chooseDesignItem(tapRow(held.id));
+    page.chooseDesignItem(tapRow(next.id));
+    assert.deepEqual(plain(page.data.designBatch.picks.map(item => item.id)), [next.id]);
+    assert.equal(page.data.designBatch.cost, 8);
+    assert.equal(page.data.designBatch.full, null);
+    delete p.batch_token;
+    h.deliver(q);
+    assert.equal(page.data.designBatch, null);
+    assert.ok(!page.data.designRows[5].selectable);
+    assert.equal(h.calls.create.length, 0);
+  });
+}
+
+test('compiled automatic room acceptance shows missing evidence, checks, and conflicts even on a complete reference book', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml', context = vm.createContext({ window: {}, console });
+  vm.runInContext(require('node:child_process').execFileSync(wcc, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const render = context.$gwx(file), h = harness('agentdetail', 'js');
+  const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
+  const q = wholeDesign();
+  Object.assign(q.design_progress, { room_workflow: 'awaiting_evidence', room_workflow_note: '请补充有门窗标注的原始平面图。' });
+  await ready(h, q);
+  assert.match(screen(), /待补资料/);
+  assert.match(screen(), /请补充有门窗标注的原始平面图/);
+  Object.assign(q.design_progress, { room_workflow: 'controlled', room_workflow_note: '已完成客厅的机位预检。' });
+  h.deliver(q);
+  assert.match(screen(), /已完成客厅的机位预检/);
+  assert.doesNotMatch(screen(), /请补充有门窗标注的原始平面图/);
+  const quote = quotedDesign();
+  quote.design_progress.room_workflow = 'controlled';
+  quote.design_progress.items[5].requires_structure_review = true;
+  h.deliver(quote);
+  h.page.openDesignList();
+  chooseFull(h.page);
+  assert.match(screen(), /按镜头自动复核结构/);
+  assert.doesNotMatch(screen(), /如需逐间识图/);
+  h.page.closeDesignList();
+  const book = reviewedBook(), p = book.design_progress;
+  p.room_workflow = 'controlled';
+  p.items[4].room_acceptance = spaceResult('conflict', { notes: ['门窗错位'] });
+  p.items[5].room_acceptance = spaceResult('review', { covered: 2 });
+  h.deliver(book);
+  assert.match(screen(), /参考册/);
+  assert.match(screen(), /空间冲突/);
+  assert.doesNotMatch(screen(), /已签收|空间验收通过/);
+  h.page.openDesignList();
+  assert.match(screen(), /证据不足，需补充/);
+  h.page.chooseDesignItem(refEvent('id', p.items[4].id));
+  assert.match(screen(), /门窗错位/);
+  assert.match(screen(), /构件覆盖 4\/4/);
+  p.items[4].room_acceptance = p.items[5].room_acceptance = spaceResult('pass');
+  h.deliver(book);
+  assert.match(screen(), /空间验收通过/);
+  assert.doesNotMatch(screen(), /已签收|空间冲突|证据不足，需补充/);
+});
+
 for (const extension of ['ts', 'js']) {
   test(extension + ': space review bounds automatic redraw, reconfirms the live offer and never displays its token', async () => {
     const h = harness('agentdetail', extension), modals = [], p = h.page;

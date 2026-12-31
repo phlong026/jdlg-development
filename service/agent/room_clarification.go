@@ -59,6 +59,10 @@ func (gate *RoomPreflightGate) Clarifications() []RoomClarification {
 func (gate *RoomPreflightGate) clarification(id string) (RoomClarification, bool) {
 	r, ok := gate.reports[id]
 	c := r.Control
+	if question := gate.holds[id]; ok && question != "" && (r.Status == "ready" || c != nil && c.Mode == "joint") {
+		return RoomClarification{ID: r.ID, PlanID: r.PlanID, PageSHA256: r.PageSHA256, PlanRevision: r.PlanRevision,
+			Kind: "scene", Fields: []string{"scene"}, Question: question, Token: gate.reviewKey(r)}, true
+	}
 	if !ok || r.Status == "ready" || c != nil && c.Mode == "joint" {
 		return RoomClarification{}, false
 	}

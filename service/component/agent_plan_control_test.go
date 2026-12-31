@@ -13,6 +13,21 @@ import (
 	"service/model"
 )
 
+func TestAgentPlanControlYawMarksSlopedArrow(t *testing.T) {
+	c := model.AgentPlanControl{Width: 100, Height: 100, Origin: [2]int{9, 32}, Facing: "b", YawMilli: 26565, FOV: 90, Blockers: [][2][2]int{}, Visible: [][2]int{}}
+	box := model.AgentImageRegion{X: 25, Y: 25, Width: 50, Height: 50}
+	bounds, start, direction, ok := c.Project(box)
+	dst := image.NewRGBA(image.Rect(0, 0, 50, 50))
+	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
+	if !ok || !drawAgentPlanMarks(dst, bounds, start, direction, c) {
+		t.Fatal("missing diagonal arrow")
+	}
+	blue := func(x, y int) bool { col := dst.RGBAAt(x, y); return col.B > col.R && col.B > col.G }
+	if !blue(0, 15) || !blue(2, 16) || !blue(4, 17) || !blue(8, 19) || blue(8, 15) || blue(0, 23) {
+		t.Fatal("arrow failed to follow the original ray into the viewport")
+	}
+}
+
 // Fractional percentages floor to the half-open page rectangle [25,76) × [20,60).
 func planControlFixture(t *testing.T) (*RequestPool, *AITaskContext, []byte) {
 	t.Helper()

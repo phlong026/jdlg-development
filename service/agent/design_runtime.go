@@ -231,7 +231,8 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 			if len(sources) == 0 && len(x.state.Attachments) == 0 {
 				sources = g.Sources
 			}
-			g = designGoal{Version: c.RunID, Intent: record.Plan, Sources: sources, RoomChecks: x.state.RoomChecks}
+			g = designGoal{Version: c.RunID, Intent: record.Plan, Sources: sources, RoomChecks: x.state.RoomChecks,
+				RoomWorkflowRequired: x.p.RequireRoomWorkflow && oneOf(record.Plan.Workflow, "design_document", "room_render")}
 			if designPDF(record.Plan) {
 				g.StyleRefs = x.state.designStyleReferences(record.Plan)
 			}
@@ -307,8 +308,13 @@ func (x *runProcessorExecution) refreshDesignWithPreflight(ctx context.Context, 
 		}
 		g.SelectionPending = note != ""
 	}
+	if note == "" && g.RoomWorkflowRequired {
+		x.resolveWorkflow(ctx, &g)
+		gate = x.p.RoomPreflight
+	}
 	if note == "" && x.state.RevisionTarget == "" {
 		note = x.p.RoomPreflight.prepareDelivery(x.lease.claim.Run, s, &g)
+		g.haltWorkflow(note)
 	}
 	if note == "" && g.needsStyleName(s) {
 		note = "当前会话还没有可沿用的风格卡。请回复「风格 新宋式」，把新宋式换成您需要的风格。"
@@ -539,6 +545,15 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 	}
 	var result *DesignTarget
 	run := in.Claim.Run.ID
+	// A pending tool can be restored without a model turn. Read outside
+	// the task transaction and revalidate its original under the lock.
+	if args.Purpose == "room_render" && x.p.canResolveWorkflow() {
+		_, prior, err := x.currentDesign(ctx)
+		if err != nil {
+			return nil, err
+		}
+		x.resolveWorkflow(ctx, &prior)
+	}
 	var revisionPrice int64
 	if x.state.RevisionTarget != "" {
 		_, prior, err := x.currentDesign(ctx)
@@ -603,7 +618,7 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 			// A lost Create response can leave an owned claim without a child number.
 			var guide string
 			var required bool
-			if !revision {
+			if !revision || g.RoomWorkflowRequired {
 				guide, required = x.p.RoomPreflight.checkRoom(in.Claim.Run, s, &g, *t, !own)
 				if !own && required && guide == "" {
 					return errRoomPlanUnclear

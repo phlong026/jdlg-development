@@ -56,6 +56,9 @@ type pageDimensionChain struct {
 }
 
 type RoomPreflightReport struct {
+	// The resolved two-reading layout is private to this replay. A new camera
+	// needs the same topology and anchor order, rotated into its own frame.
+	layout       *preflightRoom
 	Control      *roomStructureControl `json:"control,omitempty"`
 	Replan       *roomReplanReport     `json:"replan,omitempty"`
 	Camera       *roomCameraResult     `json:"camera,omitempty"`
@@ -215,6 +218,7 @@ func CheckRoomPreflight(ctx context.Context, payload []byte) ([]RoomPreflightRep
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			reports[i].layout = &r
 			if err := reports[i].withStructure(ctx, r); err != nil {
 				return nil, err
 			}

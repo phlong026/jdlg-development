@@ -95,7 +95,7 @@ function designIntro(view, rows, featured, intent, review, status) {
     const counts = [plans, rooms].map(group => group.filter(row => row.status === 'completed').length);
     const images = [counts[0] && counts[0] + ' 张彩平图', counts[1] && counts[1] + ' 张效果图'].filter(Boolean).join('和 ');
     if (intent.comparison && counts[0] && view.planTabs.length > 1) return counts[0] + ' 层彩平都做好了。切换楼层就能看图，原户型和彩平已排进同一份对照册。';
-    const book = intent.comparison ? '平面对照册' : '设计方案册';
+    const book = intent.comparison ? '平面对照册' : view.referenceOnly ? '参考册' : '设计方案册';
     const action = view.planTabs.length > 1 ? '可以切换楼层看图。' : '可以查看或下载。';
     return (images ? images + '已完成。' : '') + book + '已生成，' + action;
   }
@@ -833,6 +833,7 @@ Page({
       const art = this._design.feature(row.id).artifact;
       const label = floor && row.room && row.label === floor + ' · ' + row.room ? row.room : row.label;
       return { id: row.id, label, plan: row.kind === 'color_plan', version: art.version_no,
+        roomCheckText: row.acceptance ? row.roomCheckText : '',
         task: art.task_no, artifact: art.artifact_id, url: art.thumbnail_url || art.preview_url };
     });
     return { galleryRows, galleryPage, galleryPages };

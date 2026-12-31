@@ -123,15 +123,26 @@ func drawAgentPlanMarks(dst draw.Image, bounds image.Rectangle, start, direction
 			}
 		}
 	}
+	// Round the complete displacement, never a single step that would
+	// collapse a shallow camera bearing to a horizontal or vertical arrow.
+	dx, dy := float64(direction.X), float64(direction.Y)
+	norm := math.Hypot(dx, dy)
+	if norm == 0 {
+		return false
+	}
+	offset := func(length int) image.Point {
+		t := float64(length) / norm
+		return image.Pt(int(math.Round(t*dx)), int(math.Round(t*dy)))
+	}
 	length := 9 * scale
-	for length > 0 && !start.Add(direction.Mul(length)).In(bounds) {
+	for length > 0 && !start.Add(offset(length)).In(bounds) {
 		length--
 	}
-	tip := start.Add(direction.Mul(length))
+	tip := start.Add(offset(length))
 	shaft := line(start, tip, blue, false)
-	wing := min(3*scale, max(1, length/2))
-	base := tip.Sub(direction.Mul(wing))
-	side := image.Pt(-direction.Y, direction.X).Mul(wing)
+	wing := offset(min(3*scale, max(1, length/2)))
+	base := tip.Sub(wing)
+	side := image.Pt(-wing.Y, wing.X)
 	wings := line(tip, base.Add(side), blue, false) + line(tip, base.Sub(side), blue, false)
 	return shaft >= 2 && wings >= 2
 }

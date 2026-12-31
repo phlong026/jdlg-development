@@ -12,6 +12,9 @@ import (
 // RoomPreflightGate is a read-only server binding for one conversation.
 // No payload, guidance or capability comes from the model's tool arguments.
 type RoomPreflightGate struct {
+	fromFile                              bool
+	scene                                 *roomSceneEvidence
+	holds                                 map[string]string
 	payload                               []byte
 	evidence                              []RoomEvidence
 	userID, conversationID, designVersion int64
@@ -56,14 +59,14 @@ func (gate *RoomPreflightGate) guidance(run model.AgentRun, s *model.AgentTaskSt
 
 // Only the first durable claim may save a previously absent brief.
 func (gate *RoomPreflightGate) checkRoom(run model.AgentRun, s *model.AgentTaskState, g *designGoal, t DesignTarget, firstClaim bool) (string, bool) {
-	if g.Intent.Workflow != "design_document" || t.Kind != "room_render" {
+	if !g.usesRoomGate() || t.Kind != "room_render" {
 		return "", false
 	}
 	if gate == nil || gate.conversationID != run.ConversationID {
-		return "", t.ViewKey != "" || t.Structure != nil || t.ViewCount != 0 || t.Question != ""
+		return "", g.RoomWorkflowRequired || t.ViewKey != "" || t.Structure != nil || t.ViewCount != 0 || t.Question != ""
 	}
 	r, ok := gate.sourceReport(run, s, g, t)
-	if !ok || !g.validViews() {
+	if !ok || !g.validViews() || g.RoomWorkflowRequired && (gate.scene == nil || r.Control == nil || !g.RoomChecks) {
 		return "", true
 	}
 	if r.Control != nil && !g.Intent.PreserveStructure {

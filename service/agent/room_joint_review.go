@@ -57,8 +57,7 @@ func inspectJointFrames(frames []DesignTarget, copies map[string]int) jointEvide
 			return e
 		}
 		for _, earlier := range frames[:i] {
-			a, b := t.Structure.Camera, earlier.Structure.Camera
-			if a.Origin == b.Origin && a.Facing == b.Facing && a.FOV == b.FOV {
+			if samePlannedCamera(t.Structure, earlier.Structure) {
 				e.flag("review", "分镜清单重复使用同一机位和朝向")
 				return e
 			}
@@ -81,6 +80,11 @@ func inspectJointFrames(frames []DesignTarget, copies map[string]int) jointEvide
 		check := t.currentInspection()
 		if check == nil || copies[t.ArtifactID] != 1 || check.Visual == nil || check.Confidence < .8 || check.Confidence > 1 {
 			e.flag("review", "缺少独立且与当前图片绑定的复核证据")
+			continue
+		}
+		if (view.DimensionStatus != "" || check.ImageSHA256 != "" || check.RoomBinding != "") &&
+			(copies[check.ImageSHA256] != 1 || !check.boundToRoom(t)) {
+			e.flag("review", "分镜图片重复或版本与复核记录不一致")
 			continue
 		}
 		v := check.Visual
@@ -147,9 +151,8 @@ func inspectJointFrames(frames []DesignTarget, copies map[string]int) jointEvide
 // replacement image invalidates both ends until its receipt is available.
 func jointRoomReviews(items []DesignTarget) map[string]roomJointResult {
 	rooms := map[string][]DesignTarget{}
-	copies := map[string]int{}
+	copies := roomEvidenceCopies(items)
 	for _, t := range items {
-		copies[t.ArtifactID]++
 		if t.Kind == "room_render" {
 			rooms[t.roomID()] = append(rooms[t.roomID()], t)
 		}
@@ -195,21 +198,29 @@ func (r roomJointResult) blocked() bool { return r.Status != "" && r.Status != "
 // Keep the single-frame receipts intact. Group defects do not authorize edits.
 func (g *designGoal) addJointIssues() {
 	s := g.Spatial
-	joint := jointRoomReviews(g.Items)
+	// A single-frame defect already blocks the room. Marking its passing
+	// siblings as separate defects would outlive a successful correction.
+	reported := map[string]bool{}
+	for _, issue := range s.Issues {
+		room, _, _ := strings.Cut(issue.TargetID, "V")
+		reported[room] = true
+	}
+	acceptance := roomAcceptances(g.Items)
 	for _, t := range g.Items {
-		result := joint[t.roomID()]
-		if !result.blocked() {
+		result := acceptance[t.roomID()]
+		if !result.blocked() || reported[t.roomID()] {
 			continue
 		}
 		// Preserve existing per-shot failures and their issue details.
 		if r := t.currentInspection(); r != nil && r.Verdict == SpatialPass {
-			s.Issues = append(s.Issues, spatialIssue{TargetID: t.ID, Label: t.Label, Status: "uncertain", Reason: "联合复核待确认。" + result.Notes[0]})
+			s.Issues = append(s.Issues, spatialIssue{TargetID: t.ID, Label: t.Label, Status: "uncertain", Reason: "房间验收待确认。" + result.Notes[0]})
+			reported[t.roomID()] = true
 		}
 	}
 }
 
 func blockedJointReview(items []DesignTarget) bool {
-	for _, result := range jointRoomReviews(items) {
+	for _, result := range roomAcceptances(items) {
 		if result.blocked() {
 			return true
 		}

@@ -22,6 +22,7 @@
     </view>
     <view wx:if="{{item.roomCheck}}" class="rs-note">
       <text class="rs-attention">{{item.roomCheckText}}</text>
+      <text wx:if="{{item.roomEvidence}}"> · {{item.roomEvidence}}</text>
       <text wx:if="{{item.roomNotesText}}"> · {{item.roomNotesText}}</text>
     </view>
     <block wx:if="{{item.visual}}">
@@ -78,7 +79,7 @@
     <view class="file-leaf"><mini-icon name="file" size="42rpx" color="#744125" /></view>
     <view class="file-info">
       <text class="doc-name">{{doc.title}}</text>
-      <text class="doc-meta">{{busy ? '正在打开…' : 'PDF'}}{{floors ? ' · ' + floors + ' 层' : doc.version_no ? ' · 第 ' + doc.version_no + ' 版' : ''}}</text>
+      <text class="doc-meta">{{busy ? '正在打开…' : referenceOnly ? '参考册 PDF' : 'PDF'}}{{floors ? ' · ' + floors + ' 层' : doc.version_no ? ' · 第 ' + doc.version_no + ' 版' : ''}}</text>
     </view>
     <mini-icon name="download" size="32rpx" color="#744125" />
   </button>
@@ -248,6 +249,10 @@
           <block wx:if="{{designView}}">
             <text wx:if="{{!issue && !taskError && (status === 'cancelled' || status === 'failed')}}" class="work-error">{{statusLabel}}</text>
             <text wx:if="{{designIntro && !(designView.feature.visual && hasAnswer) && status !== 'cancel_requested'}}" class="reply-lead">{{designIntro}}</text>
+            <view wx:if="{{designView.roomWorkflow}}" class="room-check room-check--{{designView.roomWorkflow.status}}" aria-live="polite">
+              <text class="room-check-label">{{designView.roomWorkflow.label}}</text>
+              <text wx:if="{{designView.roomWorkflow.note}}" class="room-check-notes">{{designView.roomWorkflow.note}}</text>
+            </view>
             <view wx:if="{{designView.unknown && !taskError && !issue}}" class="reply-lead">{{designView.unknown}} 张结果待核实，已完成的图片会保留。请先查询状态，避免重复提交。</view>
             <button wx:if="{{designView.unknown}}" class="activity" bindtap="refreshChat" disabled="{{refreshing}}"><mini-icon name="refresh" size="32rpx" aria-hidden="true" />{{refreshing ? '正在查询…' : '更新出图状态'}}<mini-icon wx:if="{{!refreshing}}" name="chevron-right" size="28rpx" aria-hidden="true" /></button>
             <view wx:elif="{{!usageText && !issue && !canRetry && status !== 'cancel_requested' && !(canContinue && (designView.planTabs.length > 1 || designView.feature.visual))}}" class="activity-line">
@@ -288,13 +293,18 @@
                   <mini-icon name="image" size="32rpx" aria-hidden="true" />全部 {{designView.available}} 张<mini-icon name="chevron-right" size="28rpx" aria-hidden="true" />
                 </button>
               </view>
+              <view wx:if="{{designView.feature.roomCheck && (!designView.feature.visual || designView.feature.roomEvidence)}}" class="room-check room-check--{{designView.feature.roomCheck}}">
+                <text class="room-check-label">{{designView.feature.roomCheckText}}</text>
+                <text wx:if="{{designView.feature.roomEvidence}}" class="room-check-notes">{{designView.feature.roomEvidence}}</text>
+                <text wx:if="{{designView.feature.roomNotesText}}" class="room-check-notes">{{designView.feature.roomNotesText}}</text>
+              </view>
               <view wx:if="{{designView.feature.visual}}" class="room-evidence">
                 <button class="evidence-heading" bindtap="toggleRoomReview" aria-expanded="{{roomReviewOpen}}">
                   <text>空间复核</text><view class="fold-label">{{designView.feature.visual.grade}}<mini-icon name="{{roomReviewOpen ? 'chevron-up' : 'chevron-down'}}" size="28rpx" aria-hidden="true" /></view>
                 </button>
                 <block wx:if="{{roomReviewOpen}}">
                   <template is="room-visual" data="{{visual:designView.feature.visual}}" />
-                  <text class="room-check-notes">{{designView.feature.roomCheckText}}{{designView.feature.roomNotesText ? ' · ' + designView.feature.roomNotesText : ''}}</text>
+                  <text wx:if="{{!designView.feature.roomEvidence}}" class="room-check-notes">{{designView.feature.roomCheckText}}{{designView.feature.roomNotesText ? ' · ' + designView.feature.roomNotesText : ''}}</text>
                 </block>
               </view>
             </block>
@@ -304,7 +314,7 @@
               <text class="reply-lead">正在停止出图。已经生成的 {{designView.completed}} 张图会保留。</text>
               <view class="activity"><view class="activity-spinner"></view>正在更新任务状态</view>
             </view>
-            <template wx:if="{{documents[0].featured}}" is="delivery-file" data="{{doc:documents[0], busy:documentBusy, floors:comparisonFloors}}" />
+            <template wx:if="{{documents[0].featured}}" is="delivery-file" data="{{doc:documents[0], busy:documentBusy, floors:comparisonFloors, referenceOnly:designView.referenceOnly}}" />
           </block>
           <template wx:if="{{hasAnswer && !designView.feature.visual}}" is="current-answer" data="{{meeting:meeting, answerHtml:answerHtml, answerHasMore:answerHasMore, canContinue:canContinue, designView:designView}}" />
           <view wx:if="{{referenceSources.length || (hasAnswer && status === 'completed')}}" class="reply-footer">
@@ -667,6 +677,7 @@
             <block wx:elif="{{designBatch}}">
               <block wx:if="{{designBatch.whole}}">
                 <text class="rs-prose">{{designView.completed ? '前 ' + designView.completed + ' 张已经保留。' : ''}}剩余 {{designBatch.full.count}} 张将按清单顺序自动生成，每批最多 3 张。</text>
+                <text wx:if="{{designBatch.fullReview}}" class="rs-note">出图后将按镜头自动复核结构，模型用量另计。</text>
                 <view class="rs-row" wx:for="{{designBatch.full.groups}}" wx:key="floor">
                   <image wx:if="{{batchPlans[index] >= 0 && artifacts[batchPlans[index]].thumbnail_url && !artifacts[batchPlans[index]].preview_unavailable}}" class="rs-cover" mode="aspectFit" src="{{artifacts[batchPlans[index]].thumbnail_url}}" data-kind="artifact" data-task="{{artifacts[batchPlans[index]].task_no}}" data-id="{{artifacts[batchPlans[index]].artifact_id}}" data-url="{{artifacts[batchPlans[index]].thumbnail_url}}" bindload="previewLoaded" binderror="previewFailed" />
                   <view wx:else class="rs-cover rs-placeholder"><mini-icon name="image" size="40rpx" color="#744125" /></view>
@@ -714,6 +725,7 @@
                   <image wx:if="{{item.url}}" src="{{item.url}}" class="rs-tile-photo" mode="{{item.plan ? 'aspectFit' : 'aspectFill'}}" data-task="{{item.task}}" data-id="{{item.artifact}}" data-kind="artifact" data-url="{{item.url}}" data-gallery="{{true}}" bindload="previewLoaded" binderror="previewFailed" />
                   <view wx:else class="rs-tile-photo rs-placeholder">点此查看</view>
                   <text class="rs-tile-caption">{{item.label}}{{item.version > 1 ? ' · v' + item.version : ''}}</text>
+                  <text wx:if="{{item.roomCheckText}}" class="rs-note">{{item.roomCheckText}}</text>
                 </button>
               </view>
               <button wx:if="{{designFloor}}" class="rs-link rs-wide" bindtap="chooseFloor" data-floor="">查看全部楼层<mini-icon name="chevron-right" size="28rpx" color="#744125" /></button>
