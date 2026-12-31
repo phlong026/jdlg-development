@@ -1,6 +1,8 @@
 import copy
 import math
 import unittest
+import tempfile
+from pathlib import Path
 
 import room_workflow as wf
 
@@ -13,6 +15,31 @@ class WorkflowTest(unittest.TestCase):
         self.floor = dict(scale=.01, links=[dict(kind="door", id="opening", rooms=["left", "right"], passage=True)])
         self.points = [dict(kind="sink", point=[142, 123], part=5, instance_ok=True, semantic_ok=True)]
         self.targets = [dict(kind="sink", point=[142, 123])]
+
+    def test_worker_pages_must_be_the_same_frozen_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            page = root / "D2P5.png"
+            page.write_bytes(b"page bytes")
+            row = dict(room=dict(plan_id="D2P5", page_sha256=wf.wb.sha(page.read_bytes())))
+            wf.verify_worker_pages(root, [row, row])
+            for failure in ["other", "missing", "link", "ambiguous", "changed"]:
+                page.unlink(missing_ok=True)
+                (root / "D2P5.jpg").unlink(missing_ok=True)
+                if failure == "other":
+                    page.write_bytes(b"same plan, different renderer")
+                elif failure == "link":
+                    (root / "other").write_bytes(b"page bytes")
+                    page.symlink_to(root / "other")
+                elif failure in ("ambiguous", "changed"):
+                    page.write_bytes(b"page bytes")
+                    if failure == "ambiguous":
+                        (root / "D2P5.jpg").write_bytes(b"page bytes")
+                rows = [row]
+                if failure == "changed":
+                    rows.append(dict(room=dict(plan_id="D2P5", page_sha256="d"*64)))
+                with self.assertRaises(ValueError, msg=failure):
+                    wf.verify_worker_pages(root, rows)
 
     def test_project_oblique_view(self):
         result = wf.pose("right", self.shot, self.floor, self.points, self.targets)

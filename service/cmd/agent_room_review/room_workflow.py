@@ -127,11 +127,32 @@ def review(tool, flag, request):
     return parse(result.stdout)
 
 
-def prepare(delivery_path, joint_dir, scene_dir, scene_sha, geometry_tool, review_tool, out):
+def verify_worker_pages(directory, plans):
+    """Never relabel observations after a different PDF split or re-encoding."""
+    require(directory.is_dir() and not directory.is_symlink() and plans, "missing frozen worker pages")
+    expected = {}
+    for plan in plans:
+        room = plan["room"]
+        page, sha = room["plan_id"], room["page_sha256"]
+        doc, _, number = page.partition("P")
+        require(page.isascii() and doc.startswith("D") and doc[1:].isdigit() and number.isdigit(),
+                "invalid plan key")
+        require(expected.setdefault(page, sha) == sha, "different sources for " + page)
+    for page, sha in expected.items():
+        choices = [directory / (page + ext) for ext in (".png", ".jpg")]
+        files = [f for f in choices if f.exists() or f.is_symlink()]
+        require(len(files) == 1, "missing or ambiguous worker page " + page)
+        require(wb.sha(read_file(files[0])) == sha,
+                "worker page differs: " + page + ". Use its original bytes for a new survey.")
+
+
+def prepare(delivery_path, joint_dir, scene_dir, scene_sha, geometry_tool, review_tool, out, worker_pages=None):
     raw = read_file(delivery_path)
     delivery = parse(raw)
     before = wb.sha(read_file(review_tool))
     plans = review(review_tool, "--delivery", delivery)
+    if worker_pages is not None:
+        verify_worker_pages(worker_pages, plans)
     audit = scene_recheck.recheck(joint_dir, scene_dir, scene_sha, geometry_tool)
     report = read_file(joint_dir / "report.json")
     require(wb.sha(report) == audit["review_sha256"], "report changed during preflight")
@@ -141,6 +162,8 @@ def prepare(delivery_path, joint_dir, scene_dir, scene_sha, geometry_tool, revie
     require(read_file(delivery_path) == raw and wb.sha(read_file(review_tool)) == before and result["packet"]["scene"] == scene and
             Path(name).name == name and name.startswith("rooms-") and name.endswith(".json"),
             "invalid compiled packet")
+    if worker_pages is not None:
+        verify_worker_pages(worker_pages, plans)
     out.mkdir(mode=0o700)
     write(out / "preflight.json", audit)
     write(out / "plans.json", result["plans"])
@@ -157,6 +180,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("delivery_path", "joint_dir", "scene_dir", "out"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--worker-pages", type=Path, help="Exact selected pages from read_document")
     parser.add_argument("--scene-sha", required=True)
     parser.add_argument("--geometry-tool", required=True, type=Path)
     parser.add_argument("--review-tool", required=True, type=Path)

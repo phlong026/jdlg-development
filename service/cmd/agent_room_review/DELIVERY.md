@@ -67,7 +67,9 @@ PY
 
 ### 离线准备可信资料
 
-受信宿主先核实用户和资料归属，冻结原图及逐房读数、联合摄影归档和同版整层场景。上一节的交付请求用于提取原始构造事实，不携带过去的补证授权。新会话须在当前版本核对补充原件。宿主从独立归档记录取得 `SCENE_SHA`，不要从未验证的上传重新计算后直接信任。下列命令在 `service` 目录执行，四个环境变量 `DELIVERY`、`JOINT_DIR`、`SCENE_DIR` 和 `SCENE_SHA` 分别对应冻结请求的绝对路径、联合摄影目录、三维场景目录和 `scene.json` 已登记的 SHA-256。
+受信宿主先核实用户和资料归属，冻结原图及逐房读数、联合摄影归档和同版整层场景。上一节的交付请求用于提取原始构造事实，不携带过去的补证授权。新会话须在当前版本核对补充原件。宿主从独立归档记录取得 `SCENE_SHA`，不要从未验证的上传重新计算后直接信任。下列命令在 `service` 目录执行，环境变量 `DELIVERY`、`JOINT_DIR`、`SCENE_DIR` 和 `SCENE_SHA` 分别对应冻结请求的绝对路径、联合摄影目录、三维场景目录和 `scene.json` 已登记的 SHA-256。
+
+供新任务使用时，先从受信宿主取得当前会话 `read_document` 保存的原页字节，以 `D1P1.png` 等页码命名，绝对目录记作 `WORKER_PAGES`。校验用户、附件、会话归属后，从这些原页开始[预检](PREFLIGHT.md)。重新拆 PDF、改分辨率或转码都可能改变摘要。编译器在几何复算前和输出前均核查页图。发现变化须以新页重新采集构造证据，不要改摘要或迁移旧确认。旧档案可以省略这个可选参数做独立复算，但这不能证明能挂到当前任务上。
 
 ```sh
 set -eu
@@ -77,7 +79,7 @@ go build -mod=readonly -o "$WORK/review" ./cmd/agent_room_review
 go build -mod=readonly -o "$WORK/sight" ./cmd/agent_visibility_check
 cd cmd/agent_room_review
 python3 -B -m room_workflow "$DELIVERY" "$JOINT_DIR" "$SCENE_DIR" "$WORK/checked" \
-  --scene-sha "$SCENE_SHA" --geometry-tool "$WORK/sight" --review-tool "$WORK/review"
+  --scene-sha "$SCENE_SHA" --worker-pages "$WORKER_PAGES" --geometry-tool "$WORK/sight" --review-tool "$WORK/review"
 ```
 
 1. [统一命令](room_workflow.py) 复算原始分镜和冻结策略，交叉核对两次独立读数、楼层网格、页摘要和每个主体实例。[几何复验](scene_recheck.py) 只做可见性计算。检查站位可达性、取景范围和遮挡，必要时搜索独立机位或联合分镜。未知围护不会自动变成开口，无法绑定的主体也不能放行。
