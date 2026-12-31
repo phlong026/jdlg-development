@@ -589,8 +589,9 @@
               </view>
             </block>
           </block>
-          <text class="rs-prose" wx:elif="{{spatialReview.status === 'needs_review'}}">核对了 {{spatialReview.checked}} 个空间，有 {{spatialReview.issues.length}} 处需要再看一下。{{spatialReview.repaired ? '已修正 ' + spatialReview.repaired + ' 张。' : ''}}</text>
-          <text class="rs-prose" wx:else>已核对 {{spatialReview.checked}} / {{spatialReview.total}} 个空间，已修正 {{spatialReview.repaired}} 张。{{spatialReview.published ? '新版 PDF 已生成，可在历史版本中查看旧版。' : spatialReview.running ? '可离开页面，稍后回到任务查看进度。' : '原方案册已保留。'}}</text>
+          <text class="rs-prose" wx:elif="{{spatialReview.status === 'needs_review' && !spatialReview.checked && !spatialReview.issues.length}}">当前版本需要重新核对，请检查现有效果图。</text>
+          <text class="rs-prose" wx:elif="{{spatialReview.status === 'needs_review'}}">核对了 {{spatialReview.checked}} 张效果图，有 {{spatialReview.issues.length}} 处需要再看一下。{{spatialReview.repaired ? '已修正 ' + spatialReview.repaired + ' 张。' : ''}}</text>
+          <text class="rs-prose" wx:else>已核对 {{spatialReview.checked}} / {{spatialReview.total}} 张效果图，已修正 {{spatialReview.repaired}} 张。{{spatialReview.published ? '新版 PDF 已生成，可在历史版本中查看旧版。' : spatialReview.running ? '可离开页面，稍后回到任务查看进度。' : '原方案册已保留。'}}</text>
           <view wx:if="{{spatialReview.issues.length && spatialReview.status !== 'needs_review'}}" class="rs-counts">
             <text class="rs-note" wx:for="{{spatialReview.counts}}" wx:key="label">{{item.label}} {{item.count}} 处</text>
           </view>
@@ -635,7 +636,7 @@
             </block>
             <text wx:if="{{repairLimit || spatialReview.status === 'stopped'}}" class="rs-note">{{repairLimit ? '仅重绘有明确问题的空间，复核全部通过后自动重排 PDF，旧版会保留。模型用量另计。' : spatialReview.zeroHint}}</text>
             <view wx:if="{{repairLimit}}" class="rs-line rs-bill"><text>重绘费上限 · {{repairLimit}} 张 × {{spatialReview.unit}} 灵石</text><text class="rs-cost">{{repairLimit * spatialReview.unit}} 灵石</text></view>
-            <button class="primary rs-primary" bindtap="confirmSpatialReview" disabled="{{submitting || uploading || voiceStage !== 'idle'}}">{{repairLimit ? '检查并修复' : spatialReview.status === 'ready' ? '检查 ' + spatialReview.total + ' 个空间' : spatialReview.zeroAction}}</button>
+            <button class="primary rs-primary" bindtap="confirmSpatialReview" disabled="{{submitting || uploading || voiceStage !== 'idle'}}">{{repairLimit ? '检查并修复' : spatialReview.status === 'ready' ? '检查 ' + spatialReview.total + ' 张效果图' : spatialReview.zeroAction}}</button>
           </block>
         </scroll-view>
         <template wx:if="{{canContinue && !pendingSubmission && !pendingBlocked && !submitting && !uploading && voiceStage === 'idle'}}" is="review-chat" data="{{draft:draft}}" />

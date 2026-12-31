@@ -85,7 +85,7 @@ test('11–12 默认只检查，按所选上限列重绘费，问题对应原空
   const review = { title: '空间一致性检查', status: 'ready', total: 9, canStart: true, unit: 16, limits: [0,1,2],
     issues: [], zeroAction: '仅检查', zeroHint: '不重绘，不更改现有方案册。' };
   const check = (patch = {}) => sheet('closeSpatialReview', { spatialOpen: true, repairLimit: 0, spatialReview: review, ...patch });
-  assert.match(check().text, /仅检查，不改图.*不收重绘费.*检查 9 个空间/);
+  assert.match(check().text, /仅检查，不改图.*不收重绘费.*检查 9 张效果图/);
   assert.equal(check().controls('selectRepairLimit').length, 1);
   assert.equal(check().controls('toggleRepairOptions').length, 1);
   assert.equal(check({repairOptions:true}).controls('selectRepairLimit').length, 3);
@@ -93,7 +93,12 @@ test('11–12 默认只检查，按所选上限列重绘费，问题对应原空
   assert.equal(check({ pendingSubmission: true }).controls('confirmSpatialReview').length, 0);
   const issue = check({ spatialReview: { ...review, status: 'needs_review', checked: 9, repaired: 0,
     issues: [{ id: 'r1', label: '厨房', available: true, reason: '窗位待核实', state: '待核实' }] } });
-  assert.match(issue.text, /厨房.*窗位待核实/);
+  assert.match(issue.text, /核对了 9 张效果图.*厨房.*窗位待核实/);
+  const stale = check({ spatialReview: { ...review, status: 'needs_review', checked: 0, limits: [0] } });
+  assert.match(stale.text, /当前版本需要重新核对.*再次检查/);
+  assert.doesNotMatch(stale.text, /核对了 0|0 处|完成复核/);
+  const twoViews = check({ spatialReview: { ...review, status: 'checking', checked: 1, total: 2, repaired: 0 } });
+  assert.match(twoViews.text, /已核对 1 \/ 2 张效果图/);
   assert.match(issue.text, /查看重绘报价/);
   assert.equal(issue.controls('confirmSpatialReview').length, 0);
   assert.equal(issue.controls('chooseDesignItem')[0]['data-id'], 'r1');

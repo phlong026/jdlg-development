@@ -88,7 +88,8 @@ function intentView(value, status) {
 // Use counted deliveries only, never an image prompt or a model-suggested file.
 function designIntro(view, rows, featured, intent, review, status) {
   if (!view || view.paused || view.unknown || status === 'cancel_requested' || status === 'cancelled' || status === 'failed') return '';
-  if (review && review.status !== 'ready') return review.title + '，已核对 ' + review.checked + ' / ' + review.total + ' 处空间。';
+  if (review && review.status === 'needs_review' && !review.checked && !review.issues.length) return '当前版本需要重新核对，原方案册已保留。';
+  if (review && review.status !== 'ready') return review.title + '，已核对 ' + review.checked + ' / ' + review.total + ' 张效果图。';
   const plans = rows.filter(item => item.kind === 'color_plan');
   const rooms = rows.filter(item => item.kind === 'room_render' && !item.question);
   if (featured) {

@@ -2724,6 +2724,19 @@ const chooseLimit = (page, count) => page.selectRepairLimit({ currentTarget: { d
 
 const spaceResult = (status, patch = {}) => ({ status, required: 4, covered: 4, views: 1, verified: 1, ...patch });
 for (const ext of ['js', 'ts']) {
+  test(ext + ': a two-view room counts as two images in the spatial review', async () => {
+    const h = harness('agentdetail', ext), q = reviewedBook({ status: 'needs_review', checked: 2 });
+    for (const n of [1, 2]) Object.assign(q.design_progress.items[3+n], {
+      id: 'D1P1R1V' + n, view_index: n, view_count: 2, room: '书房', label: '一层·书房',
+    });
+    await ready(h, q);
+    assert.match(h.page.data.designIntro, /已核对 2 \/ 2 张效果图/);
+    q.design_progress.spatial_review.checked = 0;
+    h.deliver(q);
+    assert.match(h.page.data.designIntro, /当前版本需要重新核对/);
+    assert.equal(h.calls.create.length, 0);
+  });
+
   test(ext + ': automatic room acceptance stays separate from image delivery and legacy visual ratings', async () => {
     const h = harness('agentdetail', ext), q = reviewedBook(), progress = q.design_progress;
     const [floor, , , , first, second] = progress.items;
