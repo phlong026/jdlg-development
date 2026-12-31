@@ -27,18 +27,20 @@ type roomWorkflowPacket struct {
 	Scene   roomSceneEvidence `json:"scene"`
 }
 type roomSceneEvidence struct {
-	Version     string         `json:"version"`
-	Digest      string         `json:"scene_sha256"`
-	PayloadHash string         `json:"payload_sha256"`
-	Rooms       []roomSceneRow `json:"rooms"`
+	Documents   map[string]string `json:"documents,omitempty"`
+	Version     string            `json:"version"`
+	Digest      string            `json:"scene_sha256"`
+	PayloadHash string            `json:"payload_sha256"`
+	Rooms       []roomSceneRow    `json:"rooms"`
 }
 type roomSceneRow struct {
-	Poses    []roomScenePose `json:"poses,omitempty"`
-	ID       string          `json:"id"`
-	Page     string          `json:"plan_id"`
-	PageHash string          `json:"page_sha256"`
-	Frames   int             `json:"frames"`
-	Blockers []string        `json:"blockers"`
+	Details  []roomSceneDetail `json:"details,omitempty"`
+	Poses    []roomScenePose   `json:"poses,omitempty"`
+	ID       string            `json:"id"`
+	Page     string            `json:"plan_id"`
+	PageHash string            `json:"page_sha256"`
+	Frames   int               `json:"frames"`
+	Blockers []string          `json:"blockers"`
 }
 
 func (g *designGoal) usesRoomGate() bool {
@@ -81,15 +83,38 @@ func strictWorkflowJSON(data []byte, dst any) bool {
 	return err == nil && json.Unmarshal(b, &canonical) == nil && reflect.DeepEqual(raw, canonical)
 }
 
+// Legacy manifests bind the original page. Recompiled surveys also pin the
+// source PDF, so changing a document cannot silently reuse equal page images.
+func (scene roomSceneEvidence) validDocuments() bool {
+	if scene.Version == "scene-gate-v1" {
+		return scene.Documents == nil
+	}
+	if scene.Version != "scene-gate-v2" || len(scene.Documents) == 0 {
+		return false
+	}
+	used := map[string]bool{}
+	for _, row := range scene.Rooms {
+		key, _, ok := strings.Cut(row.Page, "P")
+		if !ok || !evidenceDigest(scene.Documents[key]) {
+			return false
+		}
+		used[key] = true
+	}
+	return len(used) == len(scene.Documents)
+}
+
 func (gate *RoomPreflightGate) bindScene(scene roomSceneEvidence) error {
 	payload, err := json.Marshal(json.RawMessage(gate.payload))
-	if err != nil || scene.Version != "scene-gate-v1" || !evidenceDigest(scene.Digest) || scene.PayloadHash != bookHash(payload) || len(scene.Rooms) != len(gate.reports) {
+	if err != nil || !scene.validDocuments() || !evidenceDigest(scene.Digest) || scene.PayloadHash != bookHash(payload) || len(scene.Rooms) != len(gate.reports) {
 		return ErrToolResultInvalid
 	}
 	holds := map[string]string{}
 	seen := map[string]bool{}
 	for _, row := range scene.Rooms {
 		r, ok := gate.reports[row.ID]
+		if len(row.Details) > 0 && scene.Version != "scene-gate-v2" {
+			return ErrToolResultInvalid
+		}
 		if !ok || seen[row.ID] || r.Control == nil || r.PlanID != row.Page || row.PageHash != r.PageSHA256 || row.Blockers == nil || row.Frames < 0 || len(row.Blockers) > 32 || row.Frames > 128 {
 			return ErrToolResultInvalid
 		}
@@ -120,8 +145,11 @@ func (gate *RoomPreflightGate) bindScene(scene roomSceneEvidence) error {
 			holds[row.ID] = "三维机位数与原分镜不一致，请按新分镜核对覆盖范围后重新确认报价。"
 		case len(r.Control.Views) > 0 && len(r.Control.Views[0].MustShow) == 0 && !slices.ContainsFunc(r.Control.Views[0].Camera.Targets, func(t cameraObservation) bool { return t.Required }):
 			holds[row.ID] = "请标注本房间至少一个必须入镜的门窗或固定设施，以便成图后核实。"
-		case !r.useScenePoses(row.Poses):
+		case !r.useScenePoses(row.Poses, row.Details...):
 			holds[row.ID] = "原图与三维机位、遮挡或必看构件未对齐，请重新核对分镜和门洞范围。"
+			if len(row.Details) > 0 {
+				holds[row.ID] = "补充构造与图纸或机位未对齐，请核对墙线、隔断材质、尺寸和开口范围。"
+			}
 		default:
 			gate.reports[row.ID] = r
 		}

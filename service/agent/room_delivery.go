@@ -77,6 +77,9 @@ func (gate *RoomPreflightGate) viewKey(r RoomPreflightReport) string {
 	binding := []any{r.ID, r.LabelSHA256, r.PlanID, r.PageSHA256, r.Box, r.Control}
 	if gate.scene != nil {
 		binding = append(binding, gate.scene.Digest, gate.scene.PayloadHash, gate.holds[r.ID])
+		if gate.scene.Documents != nil {
+			binding = append(binding, gate.scene.Documents)
+		}
 	}
 	for _, record := range gate.evidence {
 		if record.ID == r.ID {
@@ -101,12 +104,20 @@ func (v structureView) snapshot() *structureView {
 
 func (gate *RoomPreflightGate) sourceReport(run model.AgentRun, s *model.AgentTaskState, g *designGoal, t DesignTarget) (RoomPreflightReport, bool) {
 	r, ok := gate.reports[t.roomID()]
+	document := ""
+	if gate.scene != nil && gate.scene.Documents != nil {
+		key, _, _ := strings.Cut(r.PlanID, "P")
+		document = gate.scene.Documents[key]
+		if !evidenceDigest(document) {
+			return r, false
+		}
+	}
 	ref := g.PageAssets[t.pageKey()]
 	item, valid := designQueryItem(g, t)
 	return r, ok && run.UserID == gate.userID && run.ConversationID == gate.conversationID && r.PlanRevision == g.PlanRevision &&
 		r.LabelSHA256 == bookHash([]byte(t.baseLabel())) && g.Version == gate.designVersion && slices.Equal(g.Sources, gate.sources) &&
 		valid && item.Box != nil && r.PlanID == item.PlanID && r.PageSHA256 == ref.SHA256 && samePreflightBox(r.Box, *item.Box) &&
-		model.ValidateAgentInternalObject(ref, run.UserID, run.ConversationID) == nil && s != nil && len(s.Plan) > 0 && spatialSourceMatches(g, s, t, ref)
+		model.ValidateAgentInternalObject(ref, run.UserID, run.ConversationID) == nil && s != nil && len(s.Plan) > 0 && spatialSourceDocumentMatches(g, s, t, ref, document)
 }
 
 // A legacy single-image grant must never expand into two paid requests.

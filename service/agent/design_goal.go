@@ -87,6 +87,7 @@ type designPage struct {
 	ReviewSpaces      []analyzePlanRoom         `json:"review_spaces,omitempty"`
 	NotFloorPlan      bool                      `json:"not_floor_plan,omitempty"`
 	sourceIndex       int
+	documentSHA256    string // From the server-owned PDF, never the page analysis.
 	dimensionChains   int
 	dimensionConflict bool // Derived only from the matching server-rendered source.
 }
@@ -803,6 +804,7 @@ func (g *designGoal) designPages(state *model.AgentTaskState) ([]designPage, str
 			}
 			p := *match
 			p.sourceIndex = docIndex
+			p.documentSHA256 = source.DocumentSHA256
 			p.dimensionConflict = conflict
 			p.dimensionChains = chains
 			out = append(out, p)

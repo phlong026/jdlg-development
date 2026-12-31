@@ -102,9 +102,13 @@ func (p roomScenePose) project(base structureView, layout *preflightRoom) (struc
 // Materialise the measured sequence before quoting. A valid single room can
 // become a pair, but only after independent visibility and union checks. A
 // missing target never disappears just because it is absent from the new shot.
-func (r *RoomPreflightReport) useScenePoses(poses []roomScenePose) bool {
+func (r *RoomPreflightReport) useScenePoses(poses []roomScenePose, details ...roomSceneDetail) bool {
 	ctrl := r.Control
 	if r.layout == nil || !slices.Contains(paperSides, r.layout.Facing) || ctrl == nil || !oneOf(ctrl.Mode, "single", "joint") || len(ctrl.Views) == 0 || len(poses) < 1 || len(poses) > 3 {
+		return false
+	}
+	construction, verifiedDividers, ok := r.detailGuide(details)
+	if !ok {
 		return false
 	}
 	base := ctrl.Views[0]
@@ -130,6 +134,13 @@ func (r *RoomPreflightReport) useScenePoses(poses []roomScenePose) bool {
 			return false
 		}
 		for _, n := range pose.Visible {
+			// A measured gap is not authority to look through an opaque
+			// segment, including the extended endpoint of a short blocker.
+			for _, d := range details {
+				if cameraTouch(pose.Origin, frame.Camera.Targets[n].Point, d.A, d.B) {
+					return false
+				}
+			}
 			seen[n] = true
 		}
 		// Only the checked visible points are promoted to a framing request.
@@ -151,11 +162,13 @@ func (r *RoomPreflightReport) useScenePoses(poses []roomScenePose) bool {
 		case "opaque":
 			location += "按明确标注保留不透光隔屏。"
 		default:
-			if len(frame.Reference.Blockers) > 0 {
+			if verifiedDividers > 0 && verifiedDividers < len(frame.Reference.Blockers) {
+				location += "其余隔断按原线保留，不推断材质。"
+			} else if verifiedDividers == 0 && len(frame.Reference.Blockers) > 0 {
 				location += "隔断材质待核，不指定玻璃或实体做法。"
 			}
 		}
-		frame.Guidance = location + frame.Camera.guidance() + fmt.Sprintf("实际视轴相对上述图纸主方向顺时针偏转 %.3f°，机高 %.3f 米，仰角 %.3f°。负值分别表示逆时针和俯拍。", float64(pose.YawMilli)/1000, float64(pose.Height)/1000, float64(pose.PitchMilli)/1000)
+		frame.Guidance = location + construction + frame.Camera.guidance() + fmt.Sprintf("实际视轴相对上述图纸主方向顺时针偏转 %.3f°，机高 %.3f 米，仰角 %.3f°。负值分别表示逆时针和俯拍。", float64(pose.YawMilli)/1000, float64(pose.Height)/1000, float64(pose.PitchMilli)/1000)
 		if len(frame.Reference.Blockers) > 0 {
 			frame.Guidance += "保留图纸隔断、端点和过道。"
 		}
