@@ -172,6 +172,7 @@ test('站内提醒：失权空标识不提供查档，授权记录仍能查看�
  env.crm=async()=>[null,'','  ','../other','bad\\path','C8'].map((customerId,i)=>({id:String(i),customerId,content:'站内提醒',seen:false}));
  const h=await env.mount('customerWorkflow.tsx','NoticePanel',{open:id=>opened.push(id)});
  assert.equal(h.all(n=>n.type==='button'&&textOf(n)==='查看客户').length,1);
+ assert.match(h.text(),/已读.*不代表.*跟进/);assert.match(h.text(),/当前不可查档.*权限/);
  h.button('查看客户').props.onClick();assert.deepEqual(opened,['C8']);
  assert.equal(h.all(n=>n.type==='button'&&textOf(n)==='已读').length,6);
 });

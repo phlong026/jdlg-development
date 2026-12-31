@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FiAlertCircle, FiClock, FiFileText, FiRefreshCw, FiSearch, FiUser } from 'react-icons/fi';
-import ManagementSearchPanel from '../component/managementSearchPanel';
+import { FiAlertCircle, FiClock, FiFileText, FiRefreshCw, FiSearch, FiFilter, FiLock, FiEye, FiChevronRight, FiChevronDown, FiBarChart2 } from 'react-icons/fi';
 import { useManagementSession } from '../component/ManagementSession';
 import { useIsMobile } from '../component/useIsMobile';
 import {
@@ -33,7 +32,7 @@ import {
     canRouteToOrganization,
     consultationCallbackInput,
     consultationCallbackResult,
-    consultationContextRows,
+    consultationProfileRows,
     consultationCustomerName,
     consultationEventRows,
     consultationTimelineAttachments,
@@ -41,10 +40,17 @@ import {
     consultationMutation,
     consultationQueueParams,
     consultationQueues,
+    consultationQueueGroups,
+    consultationContactLabel,
+    consultationPane,
+    latestConsultationReply,
+    type ConsultationPane,
     consultationPublicTimeline,
     consultationSourceLabels,
     consultationStaffName,
-    consultationStatusLabels,
+    consultationBadge,
+    hasRestrictedConsultation,
+    awaitingFirstConsultationReply,
     consultationAttachmentStatus,
     formatConsultationAttachmentSize,
     formatConsultationTime,
@@ -58,7 +64,7 @@ import './consultationRequests.scss';
 
 const SearchIcon = FiSearch as unknown as React.ComponentType<any>;
 const RefreshIcon = FiRefreshCw as unknown as React.ComponentType<any>;
-const UserIcon = FiUser as unknown as React.ComponentType<any>;
+
 const ClockIcon = FiClock as unknown as React.ComponentType<any>;
 const MessageIcon = FiFileText as unknown as React.ComponentType<any>;
 const AlertIcon = FiAlertCircle as unknown as React.ComponentType<any>;
@@ -81,6 +87,10 @@ interface ConsultationAttachmentPreview {
 const ConsultationRequests: React.FC = () => {
     const isMobile = useIsMobile();
     const { user } = useManagementSession();
+    const [showStats, setShowStats] = useState(false);
+    const [showFilters, setShowFilters] = useState(false);
+    const [selectedPane, setSelectedPane] = useState<ConsultationPane>('conversation');
+    const detailBody = useRef<HTMLDivElement>(null);
     const [overview, setOverview] = useState<ConsultationOverview | null>(null);
     const [items, setItems] = useState<ConsultationRequest[]>([]);
     const [total, setTotal] = useState(0);
@@ -113,6 +123,11 @@ const ConsultationRequests: React.FC = () => {
     const mounted = useRef(true);
     const listRequest = useRef(0);
     const detailSession = useRef(0);
+    const revealView = useRef(0);
+    const hideCallbackPhone = () => {
+        revealView.current++;
+        setCallbackPhone('');
+    };
     const detailRequest = useRef(0);
     const detailTarget = useRef<number | null>(null);
     const actionLock = useRef('');
@@ -127,7 +142,12 @@ const ConsultationRequests: React.FC = () => {
 
     useEffect(() => {
         mounted.current = true;
+        // 取号审计仍完成。失焦或离页后，迟到的响应不得再次展示号码。
+        document.addEventListener('visibilitychange', hideCallbackPhone);
+        window.addEventListener('blur', hideCallbackPhone);
         return () => {
+            document.removeEventListener('visibilitychange', hideCallbackPhone);
+            window.removeEventListener('blur', hideCallbackPhone);
             mounted.current = false;
             listRequest.current += 1;
             detailSession.current += 1;
@@ -242,6 +262,12 @@ const ConsultationRequests: React.FC = () => {
         closeAttachmentPreview();
         const session = ++detailSession.current;
         detailTarget.current = item.id;
+        setSelectedPane(queue === 'callback' || queue === 'callback_unassigned' || item.callback_needs_seat
+            ? 'callback' : 'conversation');
+        setTargetReceiver('');
+        setCallbackRecipient('');
+        setCallbackDueAt('');
+        setCallbackOutcome('connected');
         setDetail(item);
         setDraft(emptyDraft());
         setDetailOpen(true);
@@ -360,11 +386,25 @@ const ConsultationRequests: React.FC = () => {
     const canServe = active && !!detail?.owner_id && detail.owner_id === user?.id;
     const returned = detail?.events?.slice().reverse().find(event => event.action === 'return_platform');
     const disabled = !!busyAction || detailLoading || !!detailError;
-    const requiresFirstResponse = detail?.status === 'accepted' || !detail?.first_response_at;
+    const requiresFirstResponse = !!detail && awaitingFirstConsultationReply(detail);
     const callbackScheduled = !!detail?.callback_due_at && ['scheduled', 'in_progress'].includes(detail.callback_status || '');
     const hasCallbackTask = !!detail?.callback_due_at;
     const canCompleteCallback = !!detail && !!user?.id && user.id === detail.callback_recipient_id && !detail.callback_needs_seat;
     const scheduleRecipient = canServe ? callbackRecipient : canCompleteCallback ? String(user?.id) : '';
+    const callbackOnly = !!detail && hasRestrictedConsultation(detail, user?.id);
+    const pane = callbackOnly ? 'callback' : consultationPane(selectedPane, canServe, isMobile);
+    const switchPane = (next: ConsultationPane) => {
+        if (next !== 'callback') hideCallbackPhone();
+        setSelectedPane(next);
+        if (detailBody.current) detailBody.current.scrollTop = 0;
+    };
+    const { primary, more } = consultationQueueGroups(isMobile);
+    const firstReplyTotal = queue === 'accepted' && !loading && !loadError ? total : undefined;
+    const activeQueue = consultationQueues.find(item => item.key === queue)!;
+    const extraQueue = more.find(item => item.key === queue);
+    const customer = callbackOnly ? '回电任务' : detail ? consultationCustomerName(detail) : '';
+    const selectedReceiver = receivers.find(item => String(item.id) === targetReceiver);
+    const latestReply = latestConsultationReply(detail?.messages);
     const service = overview?.service;
     const firstResponseSeconds = service?.avg_first_response_seconds;
     const firstResponseLabel = typeof firstResponseSeconds !== 'number' || !Number.isFinite(firstResponseSeconds)
@@ -397,21 +437,18 @@ const ConsultationRequests: React.FC = () => {
             } catch { if (!stopped) clear(); }
             finally { reading = false; }
         }, 3000);
-        document.addEventListener('visibilitychange', clear);
-        window.addEventListener('blur', clear);
         return () => {
             stopped = true;
             clearInterval(poll);
             clearTimeout(timeout);
-            document.removeEventListener('visibilitychange', clear);
-            window.removeEventListener('blur', clear);
         };
     }, [callbackPhone, detail, user?.id]);
 
     const revealCallback = async () => {
-        if (!detail || actionLock.current || !canCompleteCallback || !active
+        if (pane !== 'callback' || document.hidden || !detail || actionLock.current || !canCompleteCallback || !active
             || !['scheduled', 'in_progress'].includes(detail.callback_status || '') || !detail.callback_due_at) return;
         const session = detailSession.current;
+        const view = ++revealView.current;
         actionLock.current = 'callback_reveal';
         setBusyAction('callback_reveal');
         setCallbackPhone('');
@@ -421,14 +458,18 @@ const ConsultationRequests: React.FC = () => {
             const result = await revealConsultationCallback(detail.id, actionKey('callback_reveal', dueVersion));
             if (!mounted.current || session !== detailSession.current || detailTarget.current !== detail.id) return;
             const fresh = await readDetail(detail.id, session);
-            if (!mounted.current || session !== detailSession.current || detailTarget.current !== detail.id || document.hidden) return;
+            if (!mounted.current || session !== detailSession.current || detailTarget.current !== detail.id) return;
+            if (document.hidden || view !== revealView.current) {
+                await listLatest.current();
+                return;
+            }
             const phone = authorizedCallbackPhone(fresh, result, user?.id, Date.now());
             if (!phone) throw new Error('本次回电授权已失效，请刷新');
             setCallbackPhone(phone);
             setNotice(`咨询 ${detail.consultation_no}：号码最多显示 15 秒，离开窗口后隐藏，不会自动拨号。`);
             await listLatest.current();
         } catch (error) {
-            if (mounted.current && session === detailSession.current) {
+            if (mounted.current && session === detailSession.current && view === revealView.current) {
                 setNotice(`${errorMessage(error, '取号结果暂未确认')}。请核对预约时段和接收人。`);
             }
         } finally {
@@ -439,89 +480,93 @@ const ConsultationRequests: React.FC = () => {
 
     return (
         <div className="consultation-page">
-            <ManagementSearchPanel
-                title="统一咨询接待"
-                description="设计咨询、售后支持与预约回电都回到同一张咨询主单。首答只认首条成功公开回复。"
-                actions={(
-                    <>
-                        <button type="button" className="btn-secondary" onClick={resetFilters}>重置筛选</button>
-                        <button type="button" className="btn-secondary" onClick={() => void loadList()} disabled={loading}>
-                            <RefreshIcon />{loading ? '刷新中…' : '刷新'}
-                        </button>
-                    </>
-                )}
-                controls={(
-                    <>
-                        <div className="management-search-searchbox">
-                            <SearchIcon className="management-search-searchicon" />
-                            <input
-                                className="management-search-input"
-                                value={searchInput}
-                                placeholder="搜索咨询编号、原问题、昵称或人工登录名"
-                                onChange={event => setSearchInput(event.target.value)}
-                                onKeyDown={event => {
-                                    if (event.key === 'Enter') changeFilter(() => setKeyword(searchInput.trim()));
-                                }}
-                            />
-                        </div>
-                        <select className="management-search-select" aria-label="来源" value={source}
-                            onChange={event => changeFilter(() => setSource(event.target.value))}>
+            {!isMobile && overview && (
+                <section className="consultation-metrics" aria-label="接待重点">
+                    <div className="consultation-focus">
+                        <MessageIcon aria-hidden="true" />
+                        <div><strong>{activeQueue.label} · {loading ? '读取中' : total + ' 张咨询'}</strong>
+                            <span>{activeQueue.hint}</span></div>
+                    </div>
+                    {['accepted', 'callback_unassigned', 'overdue'].map(key => {
+                        const item = consultationQueues.find(option => option.key === key)!;
+                        const count = queueCount(overview, key, firstReplyTotal);
+                        return <button type="button" key={key} className={count ? 'is-' + key : ''}
+                            onClick={() => changeFilter(() => setQueue(key))}>
+                            <span>{key === 'overdue' ? '超过 48 小时' : item.label}</span>
+                            {count === undefined ? <strong className="consultation-view-queue">查看队列 ›</strong> : <strong>{count}</strong>}
+                        </button>;
+                    })}
+                </section>
+            )}
+            <div className="consultation-toolbar">
+                <nav className="consultation-queues" aria-label="咨询队列">
+                    {primary.map(item => {
+                        const count = overview && queueCount(overview, item.key, firstReplyTotal);
+                        return <button key={item.key} type="button" aria-current={queue === item.key ? 'true' : undefined}
+                            title={item.hint} onClick={() => changeFilter(() => setQueue(item.key))}>
+                            {item.label}
+                            {count != null && count > 0 && item.key !== 'all' &&
+                                <span>{count > 99 && isMobile ? '99+' : count}</span>}
+                        </button>;
+                    })}
+                    <label className="consultation-more" data-active={!!extraQueue}>
+                        <span>{extraQueue?.label || '更多'}</span><FiChevronDown aria-hidden="true" />
+                        <select aria-label="更多咨询队列" value={extraQueue?.key || ''}
+                            onChange={event => changeFilter(() => setQueue(event.target.value))}>
+                            <option disabled value="">更多队列</option>
+                            {more.map(item => <option key={item.key} value={item.key}>{item.label}
+                                {overview && item.key !== 'support' ? ' ' + queueCount(overview, item.key) : ''}
+                            </option>)}
+                        </select>
+                    </label>
+                </nav>
+                <div className="consultation-tools">
+                    <form className="consultation-search" role="search" onSubmit={event => {
+                        event.preventDefault();
+                        changeFilter(() => setKeyword(searchInput.trim()));
+                    }}>
+                        <button aria-label="搜索咨询" type="submit"><SearchIcon /></button>
+                        <input aria-label="搜索咨询编号、原问题、昵称或登录名" value={searchInput} type="search"
+                            placeholder={isMobile ? '搜索咨询号、客户或问题' : '搜索客户、问题或咨询编号'}
+                            onChange={event => setSearchInput(event.target.value)} />
+                        {isMobile && <button type="button" aria-label="展开或收起筛选" aria-expanded={showFilters}
+                            className={source !== 'all' ? 'is-filtered' : ''} onClick={() => setShowFilters(!showFilters)}><FiFilter /></button>}
+                    </form>
+                    {(!isMobile || showFilters) && <div className="consultation-filters">
+                        <select aria-label="来源" value={source} onChange={event => changeFilter(() => setSource(event.target.value))}>
                             <option value="all">全部来源</option>
                             {Object.entries(consultationSourceLabels).map(([value, label]) =>
                                 <option key={value} value={value}>{label}</option>)}
                         </select>
-                    </>
-                )}
-                summary={loading ? '正在读取最新咨询…' : `当前条件共 ${total} 张咨询。接单、公开回复、转交和解决都会保留操作依据。`}
-            />
-
-            {overview && (
-                <section className="consultation-metrics" aria-label="咨询概览">
-                    {[
-                        ['待分配', overview.pending, 'pending'],
-                        ['待首答', overview.accepted, 'accepted'],
-                        ['处理中', overview.processing, 'processing'],
-                        ['待客户补充', overview.awaiting_customer, 'awaiting_customer'],
-                        ['回电任务', queueCount(overview, 'callback'), 'callback'],
-                        ['超过 48 小时', overview.overdue, 'overdue'],
-                    ].map(([label, count, key]) => (
-                        <button key={String(key)} type="button" className={`consultation-metric${queue === key ? ' is-active' : ''}`}
-                            onClick={() => changeFilter(() => setQueue(String(key)))}>
-                            <span>{label}</span><strong>{String(count)}</strong>
+                        <button type="button" onClick={resetFilters}>重置</button>
+                        <button type="button" onClick={() => void loadList()} disabled={loading}>
+                            <RefreshIcon />{loading ? '刷新中' : '刷新'}
                         </button>
-                    ))}
-                </section>
-            )}
+                    </div>}
+                    {isMobile && <strong className="consultation-filter-label">{activeQueue.label}
+                        {source !== 'all' && ' · ' + consultationSourceLabels[source]}{!loading && !loadError && ' (' + total + ')'}</strong>}
+                    {service && <button type="button" className="consultation-stats-toggle" aria-expanded={showStats}
+                        onClick={() => setShowStats(!showStats)}><FiBarChart2 />{showStats ? '收起统计' : '服务统计'}</button>}
+                </div>
+                {showStats && service && (
+                    <section className="consultation-service-metrics" aria-label="服务效果">
+                        <div><span>明确咨询</span><strong>{service.submitted}</strong></div>
+                        <div><span>接单次数</span><strong>{service.accepted}</strong></div>
+                        <div><span>公开回复</span><strong>{service.public_replied}</strong></div>
+                        <div><span>平均首答</span><strong>{firstResponseLabel}</strong></div>
+                        <div><span>回电完成 / 待处理</span><strong>{service.callback_completed} / {service.callback_due}</strong></div>
+                        <div><span>CRM 回执</span><strong>{service.crm_received}</strong></div>
+                        {(service.source_distribution || []).length > 0 && (
+                            <div className="consultation-source-distribution">
+                                {(service.source_distribution || []).map(item => (
+                                    <span key={item.source}>{consultationSourceLabels[item.source] || item.source} {item.total}</span>
+                                ))}
+                            </div>
+                        )}
+                    </section>
+                )}
 
-            {service && (
-                <section className="consultation-service-metrics" aria-label="服务效果">
-                    <div><span>明确咨询</span><strong>{service.submitted}</strong></div>
-                    <div><span>接单次数</span><strong>{service.accepted}</strong></div>
-                    <div><span>公开回复</span><strong>{service.public_replied}</strong></div>
-                    <div><span>平均首答</span><strong>{firstResponseLabel}</strong></div>
-                    <div><span>回电完成 / 到期</span><strong>{service.callback_completed} / {service.callback_due}</strong></div>
-                    <div><span>CRM 回执</span><strong>{service.crm_received}</strong></div>
-                    {(service.source_distribution || []).length > 0 && (
-                        <div className="consultation-source-distribution">
-                            {(service.source_distribution || []).map(item => (
-                                <span key={item.source}>{consultationSourceLabels[item.source] || item.source} {item.total}</span>
-                            ))}
-                        </div>
-                    )}
-                </section>
-            )}
-
-            <nav className="consultation-queues" aria-label="咨询队列">
-                {consultationQueues.map(item => (
-                    <button key={item.key} type="button" className={queue === item.key ? 'is-active' : ''}
-                        aria-current={queue === item.key ? 'true' : undefined} title={item.hint}
-                        onClick={() => changeFilter(() => setQueue(item.key))}>
-                        {item.label}
-                        {overview && item.key !== 'support' ? <span>{queueCount(overview, item.key)}</span> : null}
-                    </button>
-                ))}
-            </nav>
-
+            </div>
             {notice && <div className={`consultation-notice${busyAction ? ' is-loading' : ''}`} role="status">
                 <AlertIcon /><span>{notice}</span>
             </div>}
@@ -532,24 +577,29 @@ const ConsultationRequests: React.FC = () => {
                 ) : items.length === 0 ? <div className="consultation-empty">当前队列暂无咨询</div> : isMobile ? (
                     <div className="consultation-card-list">
                         {items.map(item => <ConsultationCard key={item.id} item={item}
-                            disabled={!mayOpenConsultation(item, user?.id)} onOpen={() => void openDetail(item)} />)}
+                            restricted={hasRestrictedConsultation(item, user?.id)} disabled={!mayOpenConsultation(item, user?.id)} onOpen={() => void openDetail(item)} />)}
                     </div>
                 ) : (
                     <div className="consultation-table-wrap">
                         <table className="consultation-table">
-                            <thead><tr><th>咨询 / 原问题</th><th>客户</th><th>类型 / 来源</th><th>状态</th><th>负责人</th><th>首答 / 提交时间</th><th>操作</th></tr></thead>
-                            <tbody>{items.map(item => (
-                                <tr key={item.id}>
-                                    <td><strong>{item.consultation_no}</strong><span className="consultation-question">{item.question}</span></td>
-                                    <td>{consultationCustomerName(item)}<small>用户 #{item.user_id}</small></td>
-                                    <td>{consultationKindLabels[item.kind] || item.kind}<small>{consultationSourceLabels[item.source] || item.source}</small></td>
-                                    <td><StatusBadge item={item} /></td>
-                                    <td>{consultationStaffName(item.owner_name)}</td>
-                                    <td>{item.first_response_at ? formatConsultationTime(item.first_response_at) : '尚未首答'}<small>{formatConsultationTime(item.created_at)}</small></td>
-                                    <td><button type="button" className="btn-inline" disabled={!mayOpenConsultation(item, user?.id)}
-                                        onClick={() => void openDetail(item)}>{!mayOpenConsultation(item, user?.id) ? '他人接待中' : '接待详情'}</button></td>
-                                </tr>
-                            ))}</tbody>
+                            <thead><tr><th>客户原话 / 咨询编号</th><th>类型 / 来源</th><th>状态 / 接待人</th><th>首答 / 提交时间</th><th>操作</th></tr></thead>
+                            <tbody>{items.map(item => {
+                                const allowed = mayOpenConsultation(item, user?.id);
+                                const restricted = hasRestrictedConsultation(item, user?.id);
+                                return <tr key={item.id}>
+                                    <td>{restricted ? <span>{allowed ? '仅可办理回电' : '已由其他人员接待'}</span>
+                                        : <strong className="consultation-question" title={item.question}>{item.question}</strong>}
+                                        <small>{!restricted && consultationCustomerName(item) + ' · '}{consultationContactLabel(item)} · {item.consultation_no}</small></td>
+                                    <td><span className={'consultation-kind is-' + item.kind}>{consultationKindLabels[item.kind] || item.kind}</span>
+                                        <small>{consultationSourceLabels[item.source] || item.source}</small></td>
+                                    <td><StatusBadge item={item} restricted={restricted} /><small>{item.owner_id ? consultationStaffName(item.owner_name) : '尚未接单'}</small></td>
+                                    <td>{!restricted && <span className={!item.first_response_at && canMutateConsultation(item) ? 'consultation-unanswered' : ''}>
+                                        {item.first_response_at ? formatConsultationTime(item.first_response_at) : '尚未首答'}</span>}
+                                        <small>{formatConsultationTime(item.created_at)}</small></td>
+                                    <td><button type="button" className="consultation-open" disabled={!allowed}
+                                        onClick={() => void openDetail(item)}>{allowed ? '接待详情' : '他人接待中'}</button></td>
+                                </tr>;
+                            })}</tbody>
                         </table>
                     </div>
                 )}
@@ -566,181 +616,213 @@ const ConsultationRequests: React.FC = () => {
                 }}>
                     <section className="consultation-modal" role="dialog" aria-modal="true" aria-labelledby="consultation-detail-title">
                         <header className="consultation-modal-header">
-                            <div><h2 id="consultation-detail-title">咨询接待详情</h2><span>{detail?.consultation_no} · 版本 {detail?.version}</span></div>
+                            <div className="consultation-identity">
+                                <strong aria-hidden="true">{Array.from(customer)[0]}</strong>
+                                <div>
+                                    <h2 id="consultation-detail-title">{customer} <span>咨询接待详情</span></h2>
+                                    {detail && <small>{detail.owner_id ? consultationStaffName(detail.owner_name) + '接待' : '尚未接单'}
+                                        {detail.source && ' · ' + (consultationSourceLabels[detail.source] || detail.source)}
+                                        {detail.source_version > 0 && ' V' + detail.source_version}</small>}
+                                </div>
+                            </div>
+                            {detail && <div className="consultation-meta">
+                                <StatusBadge item={detail} restricted={callbackOnly} />
+                                <span className="consultation-contact">{consultationContactLabel(detail)}</span>
+                                {!callbackOnly && <button type="button" aria-pressed={pane === 'profile'} onClick={() => switchPane('profile')}>完整资料 ›</button>}
+                            </div>}
                             <button type="button" className="consultation-modal-close" aria-label="关闭咨询详情" onClick={closeDetail} disabled={!!busyAction}>关闭</button>
                         </header>
-                        <div className="consultation-modal-body">
+                        {detail && !callbackOnly && <>
+                            <nav className="consultation-panes" aria-label="接待任务">
+                                <button type="button" aria-pressed={pane === 'conversation'} onClick={() => switchPane('conversation')}>客户对话</button>
+                                {isMobile && <button type="button" aria-pressed={pane === 'internal'} onClick={() => switchPane('internal')}>内部记录</button>}
+                                <button type="button" aria-pressed={pane === 'callback'} onClick={() => switchPane('callback')}>
+                                    {detail.callback_needs_seat ? '回电补派' : '回电安排'}</button>
+                                {canServe && <button type="button" aria-pressed={pane === 'handoff'} onClick={() => switchPane('handoff')}>
+                                    转交与结果</button>}
+                            </nav>
+                        </>}
+                        <div className="consultation-modal-body" ref={detailBody}>
                             {detailLoading && <div className="consultation-loading" role="status">正在读取最新咨询…</div>}
                             {detailError && <div className="consultation-error" role="alert">
                                 {detailError}<button type="button" className="btn-inline" onClick={() => detail && void readDetail(detail.id, detailSession.current)}>重新读取详情</button>
                             </div>}
                             {detail && (
                                 <>
-                                    <div className="consultation-detail-summary">
-                                        <div><span>当前状态</span><strong><StatusBadge item={detail} /></strong></div>
-                                        <div><span>咨询类型</span><strong>{consultationKindLabels[detail.kind] || detail.kind}</strong></div>
-                                        <div><span>原单接待</span><strong>{consultationStaffName(detail.owner_name)}</strong></div>
-                                        <div><span>责任类型</span><strong>{detail.owner_id ? (detail.platform_owner || detail.assigned_by ? '平台接待' : '专业处理') : '待平台接单'}</strong></div>
-                                        <div><span>联系偏好</span><strong>{detail.contact_method === 'online' ? '仅在线' : detail.contact_method === 'account_phone' ? '账号绑定号码回电' : '本次填写号码回电'}</strong></div>
-                                        <div><span>提交时间</span><strong>{formatConsultationTime(detail.created_at)}</strong></div>
-                                        <div><span>首条公开回复</span><strong>{formatConsultationTime(detail.first_response_at)}</strong></div>
-                                        <div><span>客户最近阅读</span><strong>{formatConsultationTime(detail.last_customer_read_at)}</strong></div>
-                                        <div><span>解决时间</span><strong>{formatConsultationTime(detail.resolved_at)}</strong></div>
-                                    </div>
                                     {returned && <p className="consultation-hint">设计师交回平台 · {formatConsultationTime(returned.created_at)} · {returned.note}</p>}
                                     {detail.routing_state === 'manual_review' && <div className="consultation-warning" role="alert">
                                         路由依据存在冲突，请先核对来源，不能自动归入机构。
                                     </div>}
                                     {notice && <p className="consultation-hint" role="status">{notice}</p>}
-                                    {detail.organization_id ? <p className="consultation-hint">受理机构 #{detail.organization_id}
-                                        {detail.organization_group_id && ` · 组标识 ${detail.organization_group_id}`}，客户负责人请以客户档案为准。</p> : null}
-                                    {canRouteToOrganization(detail, user) && <ConsultationOrganization
-                                        key={`${user?.id}:${detail.id}:${detail.version}`} number={detail.consultation_no} disabled={disabled}
-                                        onConfirm={input => void mutate('organization',
-                                            (key, item) => confirmConsultationOrganization(item.id, consultationMutation(item, key, { ...input })),
-                                            '已确认受理机构，待同步后由机构负责人分配。咨询接待人保持不变。')} />}
-                                    {needsClaim && <div className="consultation-action-bar">
+                                    {!callbackOnly && needsClaim && <div className="consultation-action-bar">
                                         <button type="button" className="btn-primary" disabled={disabled} onClick={() => void mutate('claim',
                                             (key, item) => claimConsultation(item.id, consultationMutation(item, key)), '已接单，公开回复后才计算首答。')}>
                                             {busyAction === 'claim' ? '正在接单…' : '接单并开始接待'}
                                         </button>
                                     </div>}
 
-                                    <section className="consultation-section">
-                                        <h3><MessageIcon />客户原话与来源版本</h3>
-                                        <blockquote>{detail.question}</blockquote>
-                                        <div className="consultation-source-version">来源 {consultationSourceLabels[detail.source] || detail.source} · 素材版本 V{detail.source_version}</div>
-                                        <dl className="consultation-context">
-                                            {consultationContextRows(detail.context).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-                                        </dl>
-                                    </section>
+                                    {!callbackOnly && <>
+                                    <div hidden={pane !== 'profile'}>
+                                        <section className="consultation-section consultation-profile">
+                                            <h3><MessageIcon />客户原话与来源</h3>
+                                            {detail.question && <blockquote>{detail.question}</blockquote>}
+                                            <dl className="consultation-context">
+                                                <div><dt>咨询类型</dt><dd>{consultationKindLabels[detail.kind] || detail.kind}</dd></div>
+                                                <div><dt>责任类型</dt><dd>{detail.owner_id ? (detail.platform_owner || detail.assigned_by ? '平台接待' : '专业处理') : '待平台接单'}</dd></div>
+                                                {consultationProfileRows(detail).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+                                            </dl>
+                                        </section>
+                                        {detail.organization_id ? <p className="consultation-hint">受理机构 #{detail.organization_id}
+                                            {detail.organization_group_id && ` · 组标识 ${detail.organization_group_id}`}，客户负责人请以客户档案为准。</p> : null}
+                                        {canRouteToOrganization(detail, user) && <ConsultationOrganization
+                                            key={`${user?.id}:${detail.id}:${detail.version}`} number={detail.consultation_no} disabled={disabled}
+                                            receptionist={detail.owner_id ? consultationStaffName(detail.owner_name) : '尚未接单'}
+                                            onConfirm={input => void mutate('organization',
+                                                (key, item) => confirmConsultationOrganization(item.id, consultationMutation(item, key, { ...input })),
+                                                '已确认受理机构，待同步后由机构负责人分配。咨询接待人保持不变。')} />}
+                                        <section className="consultation-section consultation-event-history">
+                                            <h3><ClockIcon />内部操作与回电审计</h3>
+                                            <p>按服务端实际发生顺序展示。内部记录、取号和回电结果与客户可见时间线分开保存。</p>
+                                            <ol className="consultation-timeline">
+                                                {consultationEventRows(detail.events).map(event => <li key={event.id}>
+                                                    <span>{event.actor} · {event.label}</span>
+                                                    {event.note && <p>{event.note}</p>}
+                                                    <time>{formatConsultationTime(event.created_at)}</time>
+                                                </li>)}
+                                                {consultationEventRows(detail.events).length === 0 && <li><span>暂无操作事件</span></li>}
+                                            </ol>
+                                        </section>
+                                    </div>
 
-                                    <section className="consultation-section">
-                                        <h3><ClockIcon />客户可见时间线</h3>
-                                        {visibilityMissing && <p className="consultation-warning">部分消息未返回可见性标记，已暂按内部记录处理。请更新接口后再公开，避免泄露内部备注。</p>}
-                                        <ol className="consultation-timeline">
-                                            {publicTimeline.map(entry => <li key={entry.key}>
-                                                <span>{entry.label}</span>
-                                                {entry.body && <p>{entry.body}</p>}
-                                                {entry.attachments && entry.attachments.length > 0 && <ConsultationAttachmentGrid
-                                                    requestId={detail.id} attachments={entry.attachments}
-                                                    onOpen={attachment => void previewAttachment(attachment)} />}
-                                                <time>{formatConsultationTime(entry.at)}</time>
-                                                {entry.readAt && <small>客户已读 {formatConsultationTime(entry.readAt)}</small>}
-                                            </li>)}
-                                        </ol>
-                                    </section>
-
-                                    <section className="consultation-section consultation-event-history">
-                                        <h3><ClockIcon />内部操作与回电审计</h3>
-                                        <p>按服务端实际发生顺序展示。内部记录、取号和回电结果与客户可见时间线分开保存。</p>
-                                        <ol className="consultation-timeline">
-                                            {consultationEventRows(detail.events).map(event => <li key={event.id}>
-                                                <span>{event.actor} · {event.label}</span>
-                                                {event.note && <p>{event.note}</p>}
-                                                <time>{formatConsultationTime(event.created_at)}</time>
-                                            </li>)}
-                                            {consultationEventRows(detail.events).length === 0 && <li><span>暂无操作事件</span></li>}
-                                        </ol>
-                                    </section>
-
-                                    <section className="consultation-section consultation-public-compose">
-                                        <h3>公开回复</h3>
-                                        <p>回复会发送到客户“我的咨询”，首条成功公开回复才记为首答。</p>
-                                        <textarea aria-label="公开回复内容" maxLength={4000} value={draft.publicReply}
-                                            placeholder={requiresFirstResponse ? '针对原问题给出首条公开回复…' : '继续回复客户…'}
-                                            onChange={event => updateDraft('publicReply', event.target.value)} disabled={disabled || !canServe} />
-                                        <button type="button" className="btn-primary" disabled={disabled || !canServe || !draft.publicReply.trim()}
-                                            onClick={() => void mutate('public_reply', (key, item) => replyConsultation(item.id,
-                                                consultationMutation(item, key, { body: draft.publicReply, visibility: 'public' })),
-                                            '公开回复已发送。', 'publicReply')}>
-                                            {busyAction === 'public_reply' ? '正在发送…' : '发送公开回复'}
-                                        </button>
-                                    </section>
-
-                                    <section className="consultation-section consultation-internal">
-                                        <h3>内部记录</h3>
-                                        <p>仅管理端可见，不计首答，不改变客户是否已解决。</p>
-                                        <textarea aria-label="内部记录内容" maxLength={4000} value={draft.internalNote}
-                                            placeholder="核对过程、责任说明或待办，客户不可见…"
-                                            onChange={event => updateDraft('internalNote', event.target.value)} disabled={disabled || !canServe} />
-                                        <button type="button" className="btn-secondary" disabled={disabled || !canServe || !draft.internalNote.trim()}
-                                            onClick={() => void mutate('internal_note', (key, item) => replyConsultation(item.id,
-                                                consultationMutation(item, key, { body: draft.internalNote, visibility: 'internal' })),
-                                            '内部记录已保存，未计首答。', 'internalNote')}>
-                                            {busyAction === 'internal_note' ? '正在保存…' : '保存内部记录'}
-                                        </button>
-                                        {split.internal.length > 0 && <ul className="consultation-internal-list">
-                                            {split.internal.map(message => <li key={message.id}>
-                                                <span>{consultationStaffName(message.sender_name)} · 内部记录</span>
-                                                <p>{message.body}</p>
-                                                {consultationTimelineAttachments(message).length > 0 && <ConsultationAttachmentGrid
-                                                    requestId={detail.id} attachments={consultationTimelineAttachments(message)}
-                                                    onOpen={attachment => void previewAttachment(attachment)} />}
-                                                <time>{formatConsultationTime(message.created_at)}</time>
-                                            </li>)}
-                                        </ul>}
-                                    </section>
-
-                                    <section className="consultation-section">
-                                        <h3>回电安排与结果</h3>
-                                        <p>这里只登记站内回电任务，不会自动拨号，也不展示完整电话号码。客户撤回后不得继续联系。</p>
-                                        <dl className="consultation-callback-status">
-                                          <div><dt>任务状态</dt><dd>{callbackStatusLabels[detail.callback_status || 'none'] || '未安排'}</dd></div>
-                                          <div><dt>计划时间</dt><dd>{formatConsultationTime(detail.callback_due_at)}</dd></div>
-                                          <div><dt>接收人</dt><dd>{detail.callback_recipient_name?.trim() || '未指定'}</dd></div>
-                                          <div><dt>回电结果</dt><dd>{detail.callback_result ? callbackOutcomeLabels[detail.callback_result] || detail.callback_result : '暂无'}</dd></div>
-                                          <div><dt>结果说明</dt><dd>{detail.callback_result_note || '暂无'}</dd></div>
-                                          <div><dt>完成时间</dt><dd>{formatConsultationTime(detail.callback_completed_at)}</dd></div>
-                                        </dl>
-                                        {hasCallbackTask && !canCompleteCallback && <p className="consultation-hint">只有指定回电接收人可以取号和登记结果。</p>}
-                                        {hasCallbackTask && canCompleteCallback && ['scheduled', 'in_progress'].includes(detail.callback_status || '') && (
-                                            <div className="consultation-reveal">
-                                                <button type="button" className="btn-secondary" disabled={disabled} onClick={() => void revealCallback()}>
-                                                    {busyAction === 'callback_reveal' ? '正在取号…' : '在预约时段内取号'}
+                                    <div className="consultation-conversation" hidden={pane !== 'conversation' && pane !== 'internal'}>
+                                        <section className="consultation-section consultation-public" hidden={pane === 'internal'}>
+                                            {!isMobile && <h3><MessageIcon />客户可见时间线</h3>}
+                                            {visibilityMissing && <p className="consultation-warning">部分消息未返回可见性标记，已暂按内部记录处理。请更新接口后再公开，避免泄露内部备注。</p>}
+                                            <ol className="consultation-thread">
+                                                {publicTimeline.map(entry => <li key={entry.key} className={entry.order === 3 ? 'is-sent' : entry.order === 0 || entry.order === 2 ? 'is-customer' : 'is-event'}>
+                                                    <span>{entry.label}<time>{formatConsultationTime(entry.at)}</time></span>
+                                                    {entry.body && <p>{entry.body}</p>}
+                                                    {entry.attachments && entry.attachments.length > 0 && <ConsultationAttachmentGrid
+                                                        requestId={detail.id} attachments={entry.attachments}
+                                                        onOpen={attachment => void previewAttachment(attachment)} />}
+                                                    {entry.readAt && <small>客户已读 {formatConsultationTime(entry.readAt)}</small>}
+                                                </li>)}
+                                            </ol>
+                                            {canServe && <div className="consultation-public-compose">
+                                                <strong>公开回复 · 客户可见</strong>
+                                                <textarea aria-label="公开回复内容" maxLength={4000} value={draft.publicReply}
+                                                    placeholder={requiresFirstResponse ? '针对原问题给出首条公开回复…' : '继续回复客户…'}
+                                                    onChange={event => updateDraft('publicReply', event.target.value)} disabled={disabled || !canServe} />
+                                                <div className="consultation-compose-actions">
+                                                    <small>{requiresFirstResponse ? '首条成功公开回复才计首答' : '发送到客户的“我的咨询”'}</small>
+                                                    <button type="button" className="btn-primary consultation-send" disabled={disabled || !canServe || !draft.publicReply.trim()}
+                                                        onClick={() => void mutate('public_reply', (key, item) => replyConsultation(item.id,
+                                                            consultationMutation(item, key, { body: draft.publicReply, visibility: 'public' })),
+                                                        '公开回复已发送。', 'publicReply')}>
+                                                        <FiEye aria-hidden="true" />{busyAction === 'public_reply' ? '正在发送…' : '发送给' + customer}
+                                                    </button>
+                                                </div>
+                                            </div>}
+                                        </section>
+                                        <section className="consultation-section consultation-internal" hidden={isMobile && pane !== 'internal'}>
+                                            <h3><FiLock aria-hidden="true" />内部记录</h3>
+                                            <p>仅管理端可见，不发给客户，不计首答。</p>
+                                            {split.internal.length > 0 && <ul className="consultation-internal-list">
+                                                {split.internal.map(message => <li key={message.id}>
+                                                    <span>{consultationStaffName(message.sender_name)} · 内部记录</span>
+                                                    <p>{message.body}</p>
+                                                    {consultationTimelineAttachments(message).length > 0 && <ConsultationAttachmentGrid
+                                                        requestId={detail.id} attachments={consultationTimelineAttachments(message)}
+                                                        onOpen={attachment => void previewAttachment(attachment)} />}
+                                                    <time>{formatConsultationTime(message.created_at)}</time>
+                                                </li>)}
+                                            </ul>}
+                                            {canServe && <>
+                                                <textarea aria-label="内部记录内容" maxLength={4000} value={draft.internalNote}
+                                                    placeholder="核对过程、责任说明或待办，客户不可见…"
+                                                    onChange={event => updateDraft('internalNote', event.target.value)} disabled={disabled || !canServe} />
+                                                <button type="button" className="btn-secondary" disabled={disabled || !canServe || !draft.internalNote.trim()}
+                                                    onClick={() => void mutate('internal_note', (key, item) => replyConsultation(item.id,
+                                                        consultationMutation(item, key, { body: draft.internalNote, visibility: 'internal' })),
+                                                    '内部记录已保存，未计首答。', 'internalNote')}>
+                                                    {busyAction === 'internal_note' ? '正在保存…' : '保存内部记录'}
                                                 </button>
-                                                {callbackPhone && <div><span>本次授权号码</span><strong>{callbackPhone}</strong></div>}
-                                            </div>
-                                        )}
-                                        {detail.contact_method === 'online' && <p className="consultation-hint">客户当前仅授权在线联系，不能新建回电任务。</p>}
-                                        {active && detail.callback_needs_seat && <div className="consultation-form-grid">
-                                            <label>回电待补派<select value={callbackRecipient} onChange={event => setCallbackRecipient(event.target.value)} disabled={disabled || receiversLoading}>
-                                                <option value="">请选择有效坐席</option>
-                                                {receivers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-                                            </select></label>
-                                            <button type="button" className="btn-secondary" disabled={disabled || !callbackRecipient || !!receiversError}
-                                                onClick={() => void mutate('callback_assign', (key, item) => assignConsultationCallback(item.id,
-                                                    consultationMutation(item, key, {recipient_id: Number(callbackRecipient)})), '回电已补派，原预约时间和接待人不变。')}>按原预约补派</button>
-                                        </div>}
-                                        {active && !detail.callback_needs_seat && (canServe || canCompleteCallback) && (callbackScheduled || detail.callback_status === 'no_answer') && detail.contact_method !== 'online' && <div className="consultation-form-grid">
-                                            <label>回电接收人<select value={scheduleRecipient} onChange={event => setCallbackRecipient(event.target.value)} disabled={disabled || receiversLoading || !canServe}>
-                                                <option value="">{receiversLoading ? '正在读取…' : '请选择'}</option>
-                                                {receivers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-                                            </select></label>
-                                            <label>计划回电时间<input type="datetime-local" value={callbackDueAt}
-                                                onChange={event => setCallbackDueAt(event.target.value)} disabled={disabled} /></label>
-                                            <label>改约依据<input value={draft.scheduleNote} maxLength={500}
-                                                onChange={event => updateDraft('scheduleNote', event.target.value)} disabled={disabled} /></label>
-                                            <button type="button" className="btn-secondary" disabled={disabled || !scheduleRecipient || !callbackDueAt || !draft.scheduleNote.trim() || !!receiversError}
-                                                onClick={() => {
-                                                    if (!detail) return;
-                                                    try {
-                                                        const input = consultationCallbackInput(detail, actionKey('callback', detail.version), {
-                                                            due_at: new Date(callbackDueAt).toISOString(), recipient_id: Number(scheduleRecipient), note: draft.scheduleNote,
-                                                        });
-                                                        void mutate('callback', () => scheduleConsultationCallback(detail.id, input), '回电任务已安排。', 'scheduleNote');
-                                                    } catch (error) { setNotice(errorMessage(error, '回电安排无效')); }
-                                                }}>{busyAction === 'callback' ? '正在安排…' : callbackScheduled ? '修改回电安排' : '安排回电'}</button>
-                                        </div>}
-                                        {receiversError && <p className="consultation-error" role="alert">{receiversError}</p>}
-                                        {active && callbackScheduled && canCompleteCallback && <div className="consultation-form-grid consultation-callback-result">
+                                            </>}
+                                            <button type="button" className="btn-inline" onClick={() => switchPane('profile')}>查看操作与回电记录 ›</button>
+                                        </section>
+                                    </div>
+
+                                    </>}
+                                    <div className="consultation-callback" hidden={pane !== 'callback'}>
+                                        <section className="consultation-section">
+                                            <h3><FiClock aria-hidden="true" />预约回电</h3>
+                                            {detail.callback_due_at && <strong className="consultation-due">{formatConsultationTime(detail.callback_due_at)}</strong>}
+                                            {callbackOnly ? <p className="consultation-hint">仅可办理回电，原咨询由其他人员接待。咨询编号 {detail.consultation_no}</p>
+                                                : detail.question && <blockquote>{detail.question}</blockquote>}
+                                            <dl className="consultation-callback-status">
+                                                <div><dt>任务状态</dt><dd>{detail.callback_needs_seat ? '回电待补派' : callbackStatusLabels[detail.callback_status || 'none'] || '待核对'}</dd></div>
+                                                {(hasCallbackTask || detail.callback_needs_seat) && <div><dt>指定接收人</dt><dd>{detail.callback_needs_seat ? '待补派' : detail.callback_recipient_name?.trim() || '未指定'}</dd></div>}
+                                                <div><dt>授权方式</dt><dd>{consultationContactLabel(detail)}</dd></div>
+                                                {detail.callback_result && <div><dt>回电结果</dt><dd>{callbackOutcomeLabels[detail.callback_result] || detail.callback_result}</dd></div>}
+                                                {detail.callback_result_note && <div><dt>结果说明</dt><dd>{detail.callback_result_note}</dd></div>}
+                                                {detail.callback_completed_at && <div><dt>完成时间</dt><dd>{formatConsultationTime(detail.callback_completed_at)}</dd></div>}
+                                            </dl>
+                                            <p className="consultation-hint">仅登记回电，不自动拨号。客户撤回授权后请停止联系。</p>
+                                            {hasCallbackTask && !canCompleteCallback && <p className="consultation-hint">只有指定回电接收人可以取号和登记结果。</p>}
+                                            {hasCallbackTask && canCompleteCallback && !detail.contact_revoked_at && detail.contact_method !== 'online' && ['scheduled', 'in_progress'].includes(detail.callback_status || '') && (
+                                                <div className="consultation-reveal">
+                                                    <button type="button" className="btn-secondary" disabled={disabled} onClick={() => void revealCallback()}>
+                                                        {busyAction === 'callback_reveal' ? '正在取号…' : '在预约时段内取号'}
+                                                    </button>
+                                                    {callbackPhone && <div><span>本次授权号码</span><strong>{callbackPhone}</strong></div>}
+                                                </div>
+                                            )}
+                                            {detail.contact_revoked_at && <p className="consultation-warning" role="alert">客户已撤回回电授权，请停止电话联系。</p>}
+                                            {detail.contact_method === 'online' && <p className="consultation-hint">客户当前仅授权在线联系，不能新建回电任务。</p>}
+                                            {active && detail.callback_needs_seat && <div className="consultation-form-grid">
+                                                <label>回电待补派<select value={callbackRecipient} onChange={event => setCallbackRecipient(event.target.value)} disabled={disabled || receiversLoading}>
+                                                    <option value="">请选择有效坐席</option>
+                                                    {receivers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                                                </select></label>
+                                                <button type="button" className="btn-secondary" disabled={disabled || !callbackRecipient || !!receiversError}
+                                                    onClick={() => void mutate('callback_assign', (key, item) => assignConsultationCallback(item.id,
+                                                        consultationMutation(item, key, {recipient_id: Number(callbackRecipient)})), '回电已补派，原预约时间和接待人不变。')}>按原预约补派</button>
+                                            </div>}
+                                            {active && !detail.callback_needs_seat && !detail.contact_revoked_at && (canServe || canCompleteCallback) && (callbackScheduled || detail.callback_status === 'no_answer') && detail.contact_method !== 'online' && <details className="consultation-reschedule">
+                                                <summary>{callbackScheduled ? '修改回电安排' : '安排回电'}</summary>
+                                                <div className="consultation-form-grid">
+                                                    <label>回电接收人<select value={scheduleRecipient} onChange={event => setCallbackRecipient(event.target.value)} disabled={disabled || receiversLoading || !canServe}>
+                                                        <option value="">{receiversLoading ? '正在读取…' : '请选择'}</option>
+                                                        {receivers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                                                    </select></label>
+                                                    <label>计划回电时间<input type="datetime-local" value={callbackDueAt}
+                                                        onChange={event => setCallbackDueAt(event.target.value)} disabled={disabled} /></label>
+                                                    <label>改约依据<input value={draft.scheduleNote} maxLength={500}
+                                                        onChange={event => updateDraft('scheduleNote', event.target.value)} disabled={disabled} /></label>
+                                                    <button type="button" className="btn-secondary" disabled={disabled || !scheduleRecipient || !callbackDueAt || !draft.scheduleNote.trim() || !!receiversError}
+                                                        onClick={() => {
+                                                            if (!detail) return;
+                                                            try {
+                                                                const input = consultationCallbackInput(detail, actionKey('callback', detail.version), {
+                                                                    due_at: new Date(callbackDueAt).toISOString(), recipient_id: Number(scheduleRecipient), note: draft.scheduleNote,
+                                                                });
+                                                                void mutate('callback', () => scheduleConsultationCallback(detail.id, input), '回电任务已安排。', 'scheduleNote');
+                                                            } catch (error) { setNotice(errorMessage(error, '回电安排无效')); }
+                                                        }}>{busyAction === 'callback' ? '正在安排…' : callbackScheduled ? '修改回电安排' : '安排回电'}</button>
+                                                </div>
+                                            </details>}
+                                            {receiversError && <p className="consultation-error" role="alert">{receiversError}</p>}
+                                        </section>
+                                        {active && callbackScheduled && canCompleteCallback && <div className="consultation-section consultation-callback-result">
+                                            <h3>登记真实回电结果</h3>
                                             <label>真实回电结果<select value={callbackOutcome} onChange={event => setCallbackOutcome(event.target.value as CallbackOutcome)} disabled={disabled}>
                                                 {Object.entries(callbackOutcomeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                                             </select></label>
-                                            <label>结果说明<input value={draft.callbackNote} maxLength={1000} onChange={event => updateDraft('callbackNote', event.target.value)} disabled={disabled} /></label>
-                                            {canServe && <label>客户可见结果（可选）<textarea maxLength={2000} value={draft.publicNote}
+                                            <label>结果说明 · 仅内部可见<textarea aria-label="结果说明" value={draft.callbackNote} maxLength={1000} onChange={event => updateDraft('callbackNote', event.target.value)} disabled={disabled} /></label>
+                                            {canServe && <label className="consultation-external-label">客户可见结果（可选）<textarea maxLength={2000} value={draft.publicNote}
                                                 onChange={event => updateDraft('publicNote', event.target.value)} disabled={disabled} /></label>}
-                                            <button type="button" className="btn-secondary" disabled={disabled || !draft.callbackNote.trim()}
+                                            {callbackOutcome === 'no_answer' && <p className="consultation-hint">仅登记未接通，咨询仍需跟进。</p>}
+                                            <button type="button" className="btn-primary" disabled={disabled || !draft.callbackNote.trim()}
                                                 onClick={() => {
                                                     if (!detail) return;
                                                     try {
@@ -752,38 +834,53 @@ const ConsultationRequests: React.FC = () => {
                                                     } catch (error) { setNotice(errorMessage(error, '回电结果无效')); }
                                                 }}>{busyAction === 'callback_result' ? '正在保存…' : '登记回电结果'}</button>
                                         </div>}
-                                    </section>
+                                    </div>
 
-                                    {canServe && <section className="consultation-section">
-                                        <h3>转交接待</h3>
-                                        <div className="consultation-form-grid">
-                                            <label>接手人<select value={targetReceiver} onChange={event => setTargetReceiver(event.target.value)} disabled={disabled || receiversLoading}>
-                                                <option value="">{receiversLoading ? '正在读取…' : '请选择接手人'}</option>
-                                                {receivers.filter(item => item.id !== detail.owner_id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-                                            </select></label>
-                                            <label>转交原因<input value={draft.transferReason} maxLength={500} onChange={event => updateDraft('transferReason', event.target.value)} disabled={disabled} /></label>
-                                            <button type="button" className="btn-secondary" disabled={disabled || !targetReceiver || !draft.transferReason.trim()}
-                                                onClick={() => void mutate('transfer', (key, item) => transferConsultation(item.id, {
-                                                    ...consultationMutation(item, key), target_user_id: Number(targetReceiver), reason: draft.transferReason,
-                                                }), '咨询已转交，双方操作依据已保留。', 'transferReason')}>
-                                                {busyAction === 'transfer' ? '正在转交…' : '确认转交'}
-                                            </button>
+                                    {!callbackOnly && <div className="consultation-handoff" hidden={pane !== 'handoff'}>
+                                        {canServe && <section className="consultation-section">
+                                            <h3>转交接待</h3>
+                                            <div className="consultation-route">
+                                                <div>当前接待人<strong>{consultationStaffName(detail.owner_name)}</strong></div>
+                                                <FiChevronRight aria-hidden="true" />
+                                                <div>接手人<strong>{selectedReceiver?.name || '待选择'}</strong></div>
+                                            </div>
+                                            <div className="consultation-form-grid">
+                                                <label>接手人<select value={targetReceiver} onChange={event => setTargetReceiver(event.target.value)} disabled={disabled || receiversLoading}>
+                                                    <option value="">{receiversLoading ? '正在读取…' : '请选择接手人'}</option>
+                                                    {receivers.filter(item => item.id !== detail.owner_id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                                                </select></label>
+                                                <label>转交原因<textarea value={draft.transferReason} maxLength={500} onChange={event => updateDraft('transferReason', event.target.value)} disabled={disabled} /></label>
+                                                <p className="consultation-hint">接手人将继续处理原咨询，转交不会提交处理结果。</p>
+                                                {receiversError && <p className="consultation-error" role="alert">{receiversError}</p>}
+                                                <button type="button" className="btn-primary" disabled={disabled || !targetReceiver || !draft.transferReason.trim()}
+                                                    onClick={() => void mutate('transfer', (key, item) => transferConsultation(item.id, {
+                                                        ...consultationMutation(item, key), target_user_id: Number(targetReceiver), reason: draft.transferReason,
+                                                    }), '咨询已转交，双方操作依据已保留。', 'transferReason')}>
+                                                    {busyAction === 'transfer' ? '正在转交…' : selectedReceiver ? '确认转交给' + selectedReceiver.name : '确认转交'}
+                                                </button>
+                                            </div>
+                                        </section>}
+                                        <div>
+                                            <section className="consultation-section">
+                                                <h3>原咨询</h3>
+                                                {detail.question && <blockquote>{detail.question}</blockquote>}
+                                                {latestReply?.body && <><small>最近一次公开回复</small><strong>{latestReply.body}</strong></>}
+                                            </section>
+                                            {canServe && <details className="consultation-resolve">
+                                                <summary>提交处理结果 · 客户可见</summary>
+                                                <p>处理结果对客户可见。提交后请等待客户确认，客户重新打开时回到同一张咨询。</p>
+                                                {callbackScheduled && <p className="consultation-warning">请先由指定坐席登记回电处置结果。</p>}
+                                                <textarea aria-label="客户可见的处理结果" maxLength={2000} value={draft.resolutionNote}
+                                                    placeholder="说明已完成的处理和客户下一步…"
+                                                    onChange={event => updateDraft('resolutionNote', event.target.value)} disabled={disabled} />
+                                                <button type="button" className="btn-primary consultation-send" disabled={disabled || callbackScheduled || !draft.resolutionNote.trim()}
+                                                    onClick={() => void mutate('resolve', (key, item) => resolveConsultation(item.id,
+                                                        consultationMutation(item, key, { note: draft.resolutionNote })), '处理结果已提交，等待客户确认。', 'resolutionNote')}>
+                                                    {busyAction === 'resolve' ? '正在提交…' : '提交处理结果'}
+                                                </button>
+                                            </details>}
                                         </div>
-                                    </section>}
-
-                                    {canServe && <section className="consultation-section consultation-resolve">
-                                        <h3>提交处理结果</h3>
-                                        <p>处理结果对客户可见。提交后请等待客户确认，客户重新打开时回到同一张咨询。</p>
-                                        {callbackScheduled && <p className="consultation-warning">请先由指定坐席登记回电处置结果。</p>}
-                                        <textarea aria-label="客户可见的处理结果" maxLength={2000} value={draft.resolutionNote}
-                                            placeholder="说明已完成的处理和客户下一步…"
-                                            onChange={event => updateDraft('resolutionNote', event.target.value)} disabled={disabled} />
-                                        <button type="button" className="btn-primary" disabled={disabled || callbackScheduled || !draft.resolutionNote.trim()}
-                                            onClick={() => void mutate('resolve', (key, item) => resolveConsultation(item.id,
-                                                consultationMutation(item, key, { note: draft.resolutionNote })), '处理结果已提交，等待客户确认。', 'resolutionNote')}>
-                                            {busyAction === 'resolve' ? '正在提交…' : '提交处理结果'}
-                                        </button>
-                                    </section>}
+                                    </div>}
                                 </>
                             )}
                         </div>
@@ -795,7 +892,7 @@ const ConsultationRequests: React.FC = () => {
                 <div className="consultation-attachment-preview-overlay" onMouseDown={event => {
                     if (event.target === event.currentTarget) closeAttachmentPreview();
                 }}>
-                    <section className="consultation-attachment-preview" role="dialog" aria-modal="true" aria-label="咨询附件原图">
+                    <section className="consultation-modal consultation-attachment-preview" role="dialog" aria-modal="true" aria-label="咨询附件原图">
                         <header>
                             <div>
                                 <strong>{attachmentPreview?.name || '咨询附件原图'}</strong>
@@ -868,33 +965,34 @@ const ConsultationAttachmentCard: React.FC<{
         </span>
         <span className="consultation-attachment-meta">
             <strong>{attachment.name}</strong>
-            <small>{formatConsultationAttachmentSize(attachment.file_size)} · {attachment.width} × {attachment.height}</small>
+            {attachment.file_size > 0 && <small className="consultation-attachment-size">{formatConsultationAttachmentSize(attachment.file_size)}
+                {attachment.width > 0 && attachment.height > 0 && ' · ' + attachment.width + ' × ' + attachment.height}</small>}
             <small>{consultationAttachmentStatus(attachment.status)}</small>
             {thumbnailError && <small className="is-error" role="alert">{thumbnailError}</small>}
         </span>
     </button>;
 };
 
-const StatusBadge: React.FC<{ item: ConsultationRequest }> = ({ item }) => (
-    <span className={`consultation-status is-${item.status}`}>
-        {item.status === 'resolved' ? (item.resolution_confirmed_at ? '客户已确认解决' : '结果待确认') : consultationStatusLabels[item.status] || '待人工核对'}
-    </span>
-);
+const StatusBadge: React.FC<{ item: ConsultationRequest; restricted?: boolean }> = ({ item, restricted }) => {
+    const { key, label } = consultationBadge(item, restricted);
+    return <span className={'consultation-status is-' + key}>{label}</span>;
+};
 
-const ConsultationCard: React.FC<{ item: ConsultationRequest; onOpen: () => void; disabled?: boolean }> = ({ item, onOpen, disabled }) => (
+const ConsultationCard: React.FC<{ item: ConsultationRequest; onOpen: () => void; disabled?: boolean; restricted: boolean }> = ({ item, onOpen, disabled, restricted }) => (
     <article className="consultation-card">
-        <header><strong>{item.consultation_no}</strong><StatusBadge item={item} /></header>
-        <p>{item.question}</p>
-        <div><UserIcon />{consultationCustomerName(item)}<small>用户 #{item.user_id}</small></div>
-        <dl>
-            <div><dt>来源</dt><dd>{consultationSourceLabels[item.source] || item.source}</dd></div>
-            <div><dt>负责人</dt><dd>{consultationStaffName(item.owner_name)}</dd></div>
-            <div><dt>提交时间</dt><dd>{formatConsultationTime(item.created_at)}</dd></div>
-            <div><dt>首答</dt><dd>{formatConsultationTime(item.first_response_at)}</dd></div>
-        </dl>
-        <button type="button" className="btn-secondary" onClick={onOpen} disabled={disabled}>
-            {disabled ? '他人接待中' : '接待详情'}
-        </button>
+        <header><StatusBadge item={item} restricted={restricted} />
+            <span>{!restricted && consultationCustomerName(item) + ' · '}{consultationContactLabel(item)}</span></header>
+        {restricted ? <span>{disabled ? '已由其他人员接待' : '仅可办理回电'}</span>
+            : <strong className="consultation-question">{item.question}</strong>}
+        <small>{consultationSourceLabels[item.source] || item.source} · {item.consultation_no}</small>
+        <footer>
+            <div>{item.owner_id ? consultationStaffName(item.owner_name) + '接待' : '尚未接单'}
+                <small>{!restricted && item.first_response_at ? '首答 ' + formatConsultationTime(item.first_response_at) : '提交 ' + formatConsultationTime(item.created_at)}</small>
+            </div>
+            <button type="button" className="consultation-open" onClick={onOpen} disabled={disabled}>
+                {disabled ? '他人接待中' : '查看详情'}
+            </button>
+        </footer>
     </article>
 );
 

@@ -21,7 +21,7 @@ const CustomerLeadsPage: React.FC = () => {
 
     return (
         <div className="sx-leads">
-            <PageTitle title="线索" className="sx-page-head">
+            <PageTitle title={session.user?.crmEnabled === true ? '历史线索 · 只读' : '线索'} className="sx-page-head">
                 <span className="sx-page-head-gap" aria-hidden />
                 {canReport && <button type="button" className="sx-lead-add" onClick={() => { setCreatedId(''); setReporting(true); }}>＋ 新增线索</button>}
             </PageTitle>

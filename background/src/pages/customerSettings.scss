@@ -1,5 +1,19 @@
 // 客户系统设置：手机是顶部分段，电脑是左侧竖向菜单。
 .crm-page.sx-settings {
+  .crm-push-history [data-alert="true"] { color: #973824; font-weight: 600; }
+  [aria-label="设计师小程序绑定"] > .crm-form { margin-top: 16px; gap: 12px; }
+  .crm-binding-preview {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+    gap: 1px;
+    padding: 1px;
+    background: var(--admin-border);
+    margin-block: 16px;
+    > div { display: grid; align-content: start; gap: 6px; padding: 14px; background: var(--admin-surface-muted); overflow-wrap: anywhere; }
+    > div:last-child { background: #fff; }
+    span { color: var(--admin-text-muted); font-size: var(--admin-font-caption); }
+    strong { color: var(--admin-accent); font-size: var(--admin-font-section); }
+  }
   .sx-settings-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px; align-items: start; }
   .sx-settings-nav {
     display: flex;
@@ -18,7 +32,7 @@
       background: transparent;
       color: var(--admin-text);
       font-weight: 500;
-      &.active { background: #f0e1cf; color: #7a5335; font-weight: 700; }
+      &.active { background: #f3efe9; color: #744125; font-weight: 700; }
     }
   }
   .sx-settings-body { display: flex; flex-direction: column; gap: 16px; min-width: 0; }

@@ -18,6 +18,7 @@ test('designer binding requires current preview, explicit confirmation and curre
  h.change('设计师小程序用户 ID','42');
  await h.button('核对设计师').props.onClick();await h.flush();
  assert.match(h.text(),/甲设计院/);assert.equal(writes.length,0);
+ assert.match(h.text(),/顾问账号.*managed account.*小程序设计师.*设计师甲.*42/);
  env.confirmResult=false;await h.button('确认绑定').props.onClick();assert.equal(writes.length,0);
  env.confirmResult=true;await h.button('确认绑定').props.onClick();await h.flush();
  assert.deepEqual(JSON.parse(JSON.stringify(writes)),[{action:'bind',userId:12,version:5,designerUserId:42,organizationId:3}]);

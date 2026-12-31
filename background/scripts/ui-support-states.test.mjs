@@ -317,3 +317,10 @@ test('退款号冲突工单区分当前预扣和外部成功回执，关闭跟�
     assert.deepEqual(h.writes,[]);
   }
 });
+
+test('工单详情将关闭的影响放在处理记录旁，工单统计默认收起', async () => {
+  const h=await ready();
+  assert.notEqual(h.find(n=>n.type==='details' && n.props.className==='support-overview').props.open,true);
+  await h.open(1);
+  assert.match(text(h.dialog()), /关闭工单.*不会自动退款或变更权益/);
+});

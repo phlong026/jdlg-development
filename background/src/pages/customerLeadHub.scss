@@ -8,7 +8,7 @@
 }
 
 .lead-hub-card {
-    border: 1px solid var(--admin-border, #eadfce);
+    border: 1px solid var(--admin-border, #dfd4c7);
     border-radius: 16px;
     background: #fff;
     box-shadow: 0 2px 10px rgba(80, 60, 40, 0.05);
@@ -20,9 +20,9 @@
     align-items: center;
     gap: 12px;
     padding: 16px 20px;
-    border-bottom: 1px solid #f1ebe2;
+    border-bottom: 1px solid #f3efe9;
 
-    h2 { margin: 0; font-size: var(--admin-font-section); color: #1f2937; }
+    h2 { margin: 0; font-size: var(--admin-font-section); color: #302923; }
 }
 
 .lead-hub-refresh {
@@ -31,10 +31,10 @@
     align-items: center;
     gap: 6px;
     padding: 6px 12px;
-    border: 1px solid #e0d2bf;
+    border: 1px solid #dfd4c7;
     border-radius: 10px;
     background: #fff;
-    color: #5b4a3b;
+    color: #5f564e;
     font-size: var(--admin-font-body);
     cursor: pointer;
 
@@ -45,11 +45,11 @@
     display: inline-flex;
     align-items: center;
     margin-left: auto;
-    color: #8b8f99;
+    color: #5f564e;
     font-size: var(--admin-font-body);
     text-decoration: none;
 
-    &:hover { color: #8b5e3c; }
+    &:hover { color: #744125; }
 }
 
 // 线索队列格子：数字即入口，点击切换下方列表。3 列 × 2 行，桌面半宽卡片与手机都不用横滑。
@@ -67,10 +67,10 @@
     gap: 4px;
     min-width: 0;
     padding: 12px 12px 10px;
-    border: 1px solid #efe6da;
+    border: 1px solid #f3efe9;
     border-radius: 12px;
-    background: #fcfaf7;
-    color: #6b5a48;
+    background: #f3efe9;
+    color: #5f564e;
     text-decoration: none;
     transition: border-color 0.15s ease, background 0.15s ease;
 
@@ -82,7 +82,7 @@
     }
 
     strong {
-        color: #1f2937;
+        color: #302923;
         font-size: var(--admin-font-stat);
         font-weight: 600;
         line-height: 1.1;
@@ -90,7 +90,7 @@
     }
 
     // 需要人处理且有积压：数字转为警示色，左上角加一个小圆点
-    &.is-alert strong { color: #c2410c; }
+    &.is-alert strong { color: #973824; }
     &.is-alert span::before {
         content: '';
         display: inline-block;
@@ -98,21 +98,21 @@
         height: 6px;
         margin-right: 6px;
         border-radius: 50%;
-        background: #c2410c;
+        background: #973824;
         vertical-align: 2px;
     }
 
-    &:hover { border-color: #d9c4a8; }
+    &:hover { border-color: #dfd4c7; }
 
-    &:focus-visible { outline: 2px solid #8b5e3c; outline-offset: 2px; }
+    &:focus-visible { outline: 2px solid #744125; outline-offset: 2px; }
 
     &.is-active {
-        border-color: #8b5e3c;
-        background: #8b5e3c;
-        color: #f6e9da;
+        border-color: #744125;
+        background: #744125;
+        color: #f3efe9;
 
         strong { color: #fff; }
-        span::before { background: #ffd2b0; }
+        span::before { background: #f3efe9; }
     }
 }
 
@@ -143,8 +143,8 @@
     align-items: center;
     justify-content: center;
 
-    strong { font-size: var(--admin-font-stat); font-weight: 500; color: #111827; line-height: 1.1; }
-    span { margin-top: 4px; color: #4b5563; font-size: var(--admin-font-body); }
+    strong { font-size: var(--admin-font-stat); font-weight: 500; color: #302923; line-height: 1.1; }
+    span { margin-top: 4px; color: #5f564e; font-size: var(--admin-font-body); }
 }
 
 .lead-hub-legend {
@@ -156,10 +156,10 @@
     flex-direction: column;
     gap: 14px;
 
-    li { display: flex; align-items: center; gap: 12px; font-size: var(--admin-font-body); color: #1f2937; }
+    li { display: flex; align-items: center; gap: 12px; font-size: var(--admin-font-body); color: #302923; }
     i { width: 16px; height: 16px; border-radius: 4px; flex: none; }
     span { flex: 1; }
-    b { font-weight: 400; color: #4b5563; }
+    b { font-weight: 400; color: #5f564e; }
 }
 
 @media (max-width: 1100px) {
@@ -189,7 +189,7 @@
     .lead-hub-funnel { padding: 12px 16px 0; }
 }
 .lead-hub-funnel { list-style: none; margin: 0; padding: 0 4px; display: grid; gap: 6px; }
-.lead-hub-funnel li { display: grid; grid-template-columns: minmax(72px, 1fr) auto auto; gap: 12px; align-items: center; padding: 7px 12px; border: 1px solid #ece7e1; border-radius: 8px; background: #faf8f5; font-size: var(--admin-font-body); }
+.lead-hub-funnel li { display: grid; grid-template-columns: minmax(72px, 1fr) auto auto; gap: 12px; align-items: center; padding: 7px 12px; border: 1px solid #dfd4c7; border-radius: 8px; background: #f3efe9; font-size: var(--admin-font-body); }
 .lead-hub-funnel b { font-size: var(--admin-font-body); }
-.lead-hub-funnel small { color: #8a7d6d; min-width: 38px; text-align: right; }
-.lead-hub-funnel-note { color: #8a7d6d; font-size: var(--admin-font-caption); margin: 8px 4px 0; }
+.lead-hub-funnel small { color: #5f564e; min-width: 38px; text-align: right; }
+.lead-hub-funnel-note { color: #5f564e; font-size: var(--admin-font-caption); margin: 8px 4px 0; }

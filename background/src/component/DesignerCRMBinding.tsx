@@ -120,7 +120,14 @@ export default function DesignerCRMBinding({ userId, username, version, canBind 
       <button type="button" disabled={!value || busy} onClick={() => act('preview')}>核对设计师</button>
     </div>}
     {person && <>
-      <p>{binding ? '已关联' : '待确认'}　<strong>{person.nickname || '未设置昵称'}</strong>（ID {person.designerUserId}） · {person.organizationName || '原机构不可用'}（机构 ID {person.organizationId}）</p>
+      <div className="crm-binding-preview" role="status">
+        <div><span>顾问账号</span><strong>{username}</strong><span>管理用户 ID {userId}</span></div>
+        <div>
+          <span>小程序设计师 · {binding ? '已关联' : '待确认'}</span>
+          <strong>{person.nickname || '未设置昵称'}（ID {person.designerUserId}）</strong>
+          <span>{person.organizationName || '原机构不可用'}（机构 ID {person.organizationId}）</span>
+        </div>
+      </div>
       <div className="crm-form-footer">
         {binding
           ? <button type="button" disabled={busy} onClick={() => act('unbind')}>解除绑定</button>

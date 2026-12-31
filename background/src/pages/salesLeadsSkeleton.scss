@@ -4,8 +4,8 @@
   .sx-page-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .sx-page-head h1 { margin: 0; font-size: 20px; font-weight: 700; color: var(--admin-text); }
   .sx-page-head-gap { flex: 1; }
-  .sx-lead-add { height: 40px; padding: 0 16px; border: 0; border-radius: 12px; background: #8b5e3c; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; }
-  .sx-lead-created { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 10px 14px; border-radius: 12px; background: #e8f1ea; color: #3d7a4f; font-size: var(--admin-font-body); a { color: inherit; font-weight: 600; } }
+  .sx-lead-add { height: 40px; padding: 0 16px; border: 0; border-radius: 12px; background: #744125; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .sx-lead-created { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 10px 14px; border-radius: 12px; background: #f3efe9; color: #744125; font-size: var(--admin-font-body); a { color: inherit; font-weight: 600; } }
   // 报备抽屉复用客户页样式（都限定在 .crm-page 下），外层容器不占版面
   .crm-page.sx-lead-report { display: contents; }
 
@@ -17,10 +17,10 @@
     gap: 12px;
     padding: 10px 14px;
     border-radius: 12px;
-    background: #fcf5ea;
-    border: 1px solid #f0e4d0;
+    background: #f3efe9;
+    border: 1px solid #dfd4c7;
     box-shadow: none;
-    p { margin: 0; font-size: 12px; line-height: 1.5; color: #866341; }
+    p { margin: 0; font-size: 12px; line-height: 1.5; color: #744125; }
     a { flex-shrink: 0; min-height: 36px; padding: 0 14px; font-size: 14px; border-radius: 12px; }
   }
 

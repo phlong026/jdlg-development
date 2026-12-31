@@ -24,6 +24,7 @@ test('平台核实 · 只列本机构有效组，确认前展示原单、机构�
   assert.match(h.text(),/设计一组/); assert.doesNotMatch(h.text(),/已停组|别家组/);
   assert.ok(h.button('确认受理机构').props.disabled);
   h.change('受理组','11'); h.change('核实依据',' 业主确认所在区域 ');
+  assert.match(h.text(),/本次受理组.*机构7.*设计一组/);
   env.confirmResult=false;h.button('确认受理机构').props.onClick();assert.equal(actions.length,0);
   env.confirmResult=true;h.button('确认受理机构').props.onClick();
   assert.match(env.confirmations.at(-1),/ZX-001.*机构7.*设计一组/);

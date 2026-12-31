@@ -193,6 +193,7 @@ test('YJ111 old customer WebView and bookmarks show upgrade help after 401 witho
     assert.equal(guard.tree.type, 'main');
     assert.match(guard.text(), /更新小程序/);
     assert.match(guard.text(), /我的.*工作台.*客户管理/);
+    assert.match(guard.text(), /未看到入口.*核对授权/);
     assert.equal(guard.find('a', '管理人员登录').props.href, '/admin/login');
     assert.doesNotMatch(JSON.stringify(guard.tree), /protected-content|fixture-C1|fixture-fragment|share-tracking|unassigned/);
   }

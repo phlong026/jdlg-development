@@ -75,7 +75,36 @@ export function WorkflowDetails({governance=false,detail,poolEvidence,supervisor
 interface WorkbenchData{totals:Record<string,number>;pending:Customer[];historical:Customer[];handover:Customer[];duplicates:Customer[][];cases:ReviewCase[];sourceCount:number;customerCount:number}
 export function WorkflowWorkbench({open}:{open:(id:string)=>void}){
  const [data,setData]=useState<WorkbenchData|null>(null),[error,setError]=useState('');useEffect(()=>{const ctl=new AbortController();crm<WorkbenchData>('/workbench',{signal:ctl.signal}).then(value=>{if(!ctl.signal.aborted)setData(value)}).catch(e=>{if(!ctl.signal.aborted)setError(message(e))});return()=>ctl.abort()},[]);
- return <section className="crm-panel"><h2>主管待处理</h2>{error&&<p role="alert">{error}</p>}{!data&&!error?<p>正在汇总…</p>:data&&<><p className="crm-caption">客户主档 {data.customerCount} 位 · 来源记录 {data.sourceCount} 条</p>{(['pending','historical','handover'] as const).map(k=><details key={k} open={k==='pending'}><summary>{{pending:'待完善与分配',historical:'历史客户核实',handover:'负责人停用 / 交接'}[k]}（{data.totals[k]}，本批最多 200 条）</summary>{data[k].map(c=><button className="crm-account-row" key={c.id} onClick={()=>open(c.id)}>{c.name||'档案 '+c.id} · {c.phone||'电话待补充'} · {c.ownerUsername||c.ownerId||'未分配'}</button>)}</details>)}<details><summary>疑似重复客户（{data.totals.duplicates} 组，本批最多 100 组）</summary><p>按电话或微信提示，每组最多展示 20 位；核实姓名、地址和归属后再关联；相同电话不会自动抢占归属。</p>{data.duplicates.map((group,i)=><div className="crm-source-row" key={i}>{group.map(c=><button className="crm-account-row" key={c.id} onClick={()=>open(c.id)}>{c.name} · {c.phone} · {lifecycleNames[c.lifecycle]} · {c.id}</button>)}</div>)}</details><details open><summary>待审核申请（{data.cases.length}，最多展示 200 条）</summary>{data.cases.map(r=><button className="crm-account-row" key={r.id} onClick={()=>open(r.customerId)}>#{r.id} {caseNames[r.kind]} · {r.content}</button>)}</details></>}</section>;
+ const first=data&&(['pending','historical','handover','duplicates','cases'] as const).find(k=>data[k].length>0);
+ return <section className="crm-panel crm-exception-workbench">
+  <h2>主管待处理</h2>
+  {error&&<p role="alert">{error}</p>}
+  {!data&&!error?<p>正在汇总…</p>:data&&<>
+   <p className="crm-caption">客户主档 {data.customerCount} 位 · 来源记录 {data.sourceCount} 条</p>
+   {(['pending','historical','handover'] as const).map(k=>
+    <details key={k} open={first===k} data-has-items={data[k].length>0}>
+     <summary>{{pending:'待完善与分配',historical:'历史客户核实',handover:'负责人停用 / 交接'}[k]}
+      <strong>{data.totals[k]}</strong><small>本批最多 200 条</small>
+     </summary>
+     {data[k].map(c=><button className="crm-account-row" key={c.id} onClick={()=>open(c.id)}>
+      <strong>{c.name||'档案 '+c.id}</strong>
+      <span>{c.phone||'电话待补充'} · {c.ownerUsername||c.ownerId||'未分配'}</span>
+      <span className="crm-open-record">核对档案</span>
+     </button>)}
+    </details>)}
+   <details open={first==='duplicates'} data-has-items={data.duplicates.length>0}>
+    <summary>疑似重复客户<strong>{data.totals.duplicates} 组</strong><small>本批最多 100 组</small></summary>
+    <p>按电话或微信提示，每组最多展示 20 位。核实姓名、地址和归属后再关联，相同电话不会自动抢占归属。</p>
+    {data.duplicates.map((group,i)=><div className="crm-source-row" key={i}>
+     {group.map(c=><button className="crm-account-row" key={c.id} onClick={()=>open(c.id)}>{c.name} · {c.phone} · {lifecycleNames[c.lifecycle]} · {c.id}</button>)}
+    </div>)}
+   </details>
+   <details open={first==='cases'} data-has-items={data.cases.length>0}>
+    <summary>待审核申请<strong>{data.cases.length}</strong><small>最多展示 200 条</small></summary>
+    {data.cases.map(r=><button className="crm-account-row" key={r.id} onClick={()=>open(r.customerId)}>#{r.id} {caseNames[r.kind]} · {r.content}</button>)}
+   </details>
+  </>}
+ </section>;
 }
 
 export function validCustomerID(id:unknown):id is string {
@@ -88,7 +117,21 @@ export function NoticePanel({open}:{open:(id:string)=>void}){
  const load=async()=>{const id=++state.current.request;setLoading(true);setError('');try{const result=await crm<Notice[]>('/notices');if(state.current.alive&&id===state.current.request)setItems(result.map(n=>state.current.seen.has(n.id)?{...n,seen:true}:n))}catch(e){if(state.current.alive&&id===state.current.request)setError(message(e))}finally{if(state.current.alive&&id===state.current.request)setLoading(false)}};
  useEffect(()=>{state.current.alive=true;load();return()=>{state.current.alive=false;state.current.request++}},[]);
  const seen=async(id:string)=>{if(!state.current.alive||state.current.pending.has(id)||state.current.seen.has(id))return;state.current.pending.add(id);setPending([...state.current.pending]);setError('');try{await crm('/notices/'+encodeURIComponent(id)+'/seen',{method:'POST',body:{}});if(!state.current.alive)return;state.current.seen.add(id);setItems(v=>v.map(i=>i.id===id?{...i,seen:true}:i))}catch(e){if(state.current.alive)setError(message(e))}finally{state.current.pending.delete(id);if(state.current.alive)setPending([...state.current.pending])}};
- return <section className="crm-panel"><h2>我的提醒</h2><p className="crm-caption">显示最近 100 条通知；客户移交或进入公海后，以当前权限为准。</p>{error&&<p role="alert">{error}<button disabled={loading} onClick={load}>重新读取提醒</button></p>}{loading?<p>正在读取提醒…</p>:items.length?items.map(n=><div key={n.id} className="crm-action-row"><div><strong>{n.seen?'':'● '}{n.content}</strong><p>{dateTime(n.createdAt)}</p></div>{validCustomerID(n.customerId)?<button onClick={()=>{if(validCustomerID(n.customerId))open(n.customerId)}}>查看客户</button>:<span className="crm-caption">当前不可查档</span>}{!n.seen&&<button disabled={pending.includes(n.id)} onClick={()=>seen(n.id)}>已读</button>}</div>):!error&&<p>暂无提醒</p>}</section>;
+ return <section className="crm-panel crm-notice-panel">
+  <h2>我的提醒</h2>
+  <p className="crm-caption">最近 100 条通知。已读仅标记阅读，不代表已完成跟进。</p>
+  {error&&<p role="alert">{error}<button disabled={loading} onClick={load}>重新读取提醒</button></p>}
+  {loading?<p>正在读取提醒…</p>:items.length?items.map(n=>
+   <div key={n.id} className="crm-action-row" data-unread={!n.seen}>
+    <div><strong>{n.seen?'':'● '}{n.content}</strong><p>{dateTime(n.createdAt)}</p>
+     {!validCustomerID(n.customerId)&&<p className="crm-notice-locked">
+      <strong>当前不可查档</strong> · 客户移交或进入公海后，以当前权限为准。
+     </p>}
+    </div>
+    {validCustomerID(n.customerId)&&<button onClick={()=>{if(validCustomerID(n.customerId))open(n.customerId)}}>查看客户</button>}
+    {!n.seen&&<button disabled={pending.includes(n.id)} onClick={()=>seen(n.id)}>已读</button>}
+   </div>):!error&&<p>暂无提醒</p>}
+ </section>;
 }
 
 export function SourceSyncStatus(){const [data,setData]=useState<{total:number;delivered:number;failed:number;pending:number;historyPending:number;messagePending:number;enabled:boolean}|null>(null),[error,setError]=useState('');useEffect(()=>{const ctl=new AbortController();crm<any>('/source-sync',{signal:ctl.signal}).then(value=>{if(!ctl.signal.aborted)setData(value)}).catch(e=>{if(!ctl.signal.aborted)setError(message(e))});return()=>ctl.abort()},[]);return <section className="crm-panel"><h2>小程序来源接入</h2>{error?<p role="alert">{error}</p>:data?<p>原始线索 {data.total} · 已接入 {data.delivered} · 待接入 {data.pending} · 失败 {data.failed} · 待导入历史跟进 {data.historyPending} · 待同步公开消息 {data.messagePending}。{data.enabled?'系统自动补接历史跟进、公开咨询及新增线索，失败后自动重试。':'尚未启用统一接入。'}</p>:<p>正在读取…</p>}<p>原始咨询记录保留供核对，分配、跟进和成交请统一在客户档案中处理。</p></section>}
@@ -115,12 +158,14 @@ export function PushStatus(){
   }
  };
  useEffect(()=>{load();return()=>{pending.current?.abort();pending.current=null}},[]);
- return <section className="crm-panel">
+ return <section className="crm-panel crm-push-history">
   <div className="crm-section-heading"><h2>客户提醒</h2><button type="button" disabled={loading} onClick={load}>刷新提醒状态</button></div>
   <p className="crm-note">当前版本仅站内提醒，未开启企业微信消息推送。</p>
   <p className="crm-caption">企微历史记录仅供核对。本批次展示历史失败和待核实记录，最多各 20 条。</p>
   {loading&&<p>正在读取历史状态…</p>}
   {failed&&<p role="alert">历史状态读取失败，请刷新核对。</p>}
-  {counts&&<p role="status">历史失败 {counts.failures} 条 · 待核实 {counts.uncertain} 条</p>}
+  {counts&&<p role="status">
+   <span data-alert={counts.failures>0}>历史失败 {counts.failures} 条</span> · <span data-alert={counts.uncertain>0}>待核实 {counts.uncertain} 条</span>
+  </p>}
  </section>;
 }

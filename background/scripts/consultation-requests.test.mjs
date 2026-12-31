@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
+import { environment, deferred } from './helpers/crm-harness.mjs';
 
 const compile = path => ts.transpileModule(fs.readFileSync(new URL(path, import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
@@ -267,4 +268,126 @@ test('GV007 取号后再读校验，撤销、改约、坐席变化、迟到和�
   }
   assert.equal(logic.authorizedCallbackPhone(fresh,receipt,41,now+62000),'');
   assert.equal(logic.authorizedCallbackPhone(undefined,receipt,41,now),'');
+});
+
+test('咨询队列在窄屏提供三个常用入口和其余队列，支持全部与补派且保留原默认筛选', () => {
+  const mobile = logic.consultationQueueGroups(true);
+  assert.deepEqual(plain(mobile.primary.map(item => item.key)), ['all', 'pending', 'accepted']);
+  assert.equal(logic.consultationQueueParams('all').status, 'all');
+  assert.equal(logic.consultationQueueParams('unknown').status, 'pending');
+  assert.equal(logic.queueCount({ total: 8 }, 'all'), 8);
+  for (const compact of [true, false]) {
+    const { primary, more } = logic.consultationQueueGroups(compact);
+    const keys = [...primary, ...more].map(item => item.key);
+    assert.equal(keys.length, new Set(keys).size);
+    assert.deepEqual(plain(keys.sort()), plain(logic.consultationQueues.map(item => item.key).sort()));
+    assert.ok(keys.includes('callback_unassigned'));
+  }
+});
+
+test('接待摘要优先提示撤回，未知授权不推断为填写号码，首答与内部记录分开', () => {
+  assert.equal(logic.consultationContactLabel({ contact_method: 'account_phone', contact_revoked_at: 'revoked' }), '回电授权已撤回');
+  assert.equal(logic.consultationContactLabel({ contact_method: 'online' }), '仅在线');
+  assert.equal(logic.consultationContactLabel({ contact_method: 'account_phone' }), '账号绑定号码回电');
+  assert.equal(logic.consultationContactLabel({ contact_method: 'provided_phone' }), '本次填写号码回电');
+  assert.equal(logic.consultationContactLabel({ contact_method: 'unknown' }), '联系偏好待核对');
+  const messages = [
+    { id: 1, sender_type: 'customer', visibility: 'public', body: '客户原话' },
+    { id: 2, sender_type: 'staff', visibility: 'public', body: '公开内容' },
+    { id: 3, sender_type: 'staff', visibility: 'internal', body: '仅内部' },
+    { id: 4, sender_type: 'staff', body: '未核实' },
+  ];
+  assert.equal(logic.latestConsultationReply(messages)?.body, '公开内容');
+  assert.equal(logic.latestConsultationReply([messages[0], messages[2]]), undefined);
+});
+
+test('接待详情只有负责人能进入转交与结果页，手机与桌面切换不会把内部草稿切成公开回复', () => {
+  assert.equal(logic.consultationPane('handoff', false, true), 'conversation');
+  assert.equal(logic.consultationPane('handoff', true, true), 'handoff');
+  assert.equal(logic.consultationPane('internal', true, true), 'internal');
+  assert.equal(logic.consultationPane('internal', true, false), 'conversation');
+  assert.equal(logic.consultationPane('callback', false, true), 'callback');
+});
+
+test('接待详情仅保留有值的档案和时间，不把单号放在客户原话前面', () => {
+  const item = { consultation_no: 'ZX123', version: 3, source_version: 0, context: { title: ' ', content_id: 'A12' } };
+  assert.deepEqual(plain(logic.consultationProfileRows(item)), [['咨询编号', 'ZX123'], ['咨询版本', '3'], ['内容编号', 'A12']]);
+  const full = logic.consultationProfileRows({ ...item, first_response_at: '2026-12-30T10:00:00+08:00' });
+  assert.ok(full.some(([key, value]) => key === '首条公开回复' && value.includes('2026')));
+  assert.ok(!full.some(([key]) => key === '解决时间'));
+});
+
+test('时间线首问只显示一次，保留附件和另发的补充，内部记录不带入', () => {
+  const created_at = '2026-12-30T10:00:00+08:00';
+  const first = { id: 1, sender_type: 'customer', visibility: 'public', body: '窗户调整', created_at, attachments: [{ name: '现场.png' }] };
+  const more = { id: 2, sender_type: 'customer', visibility: 'public', body: '补充尺寸', created_at: '2026-12-30T10:03:00+08:00' };
+  const internal = { ...more, id: 3, visibility: 'internal', body: '内部记录' };
+  const item = { question: first.body, created_at, messages: [first, more, internal] };
+  const entries = logic.consultationPublicTimeline(item);
+  assert.deepEqual(plain(entries.map(entry => entry.body)), ['窗户调整','补充尺寸']);
+  assert.equal(entries[0].attachments[0].name, '现场.png');
+  assert.deepEqual(plain(logic.consultationPublicTimeline({...item, messages:[more,internal]}).map(entry=>entry.body)), ['窗户调整','补充尺寸']);
+});
+
+test('待首答按已分配、处理中或已接单且没有首答时间判断，转交不重复首答', () => {
+  const assigned = { status: 'processing', owner_id: 8, first_response_at: null };
+  const transferred = { ...assigned, status: 'accepted', first_response_at: '2026-12-30T10:00:00+08:00' };
+  assert.equal(logic.awaitingFirstConsultationReply(assigned), true);
+  assert.equal(logic.consultationBadge(assigned).label, '待首答');
+  assert.equal(logic.awaitingFirstConsultationReply(transferred), false);
+  assert.equal(logic.consultationBadge(transferred).label, '已接单');
+  assert.equal(logic.awaitingFirstConsultationReply({ ...assigned, owner_id: 0 }), false);
+  assert.equal(logic.awaitingFirstConsultationReply({ ...assigned, status: 'resolved' }), false);
+  assert.equal(logic.consultationBadge({ ...assigned, callback_needs_seat: true }).label, '回电待补派');
+});
+
+test('待首答不能使用概览已接单计数，仅选中并读到本次列表总数时显示', () => {
+  const overview = { accepted: 6, processing: 3 };
+  assert.equal(logic.queueCount(overview, 'accepted'), undefined);
+  assert.equal(logic.queueCount(overview, 'accepted', 2), 2);
+  assert.equal(logic.queueCount(overview, 'accepted', 0), 0);
+  assert.equal(logic.queueCount(overview, 'processing', 2), 3);
+});
+
+
+const callbackView = async (owner=7) => {
+  const env=environment(), receipt=deferred();
+  const item={id:8,version:1,owner_id:owner,user_id:10,callback_recipient_id:7,status:'processing',contact_method:'provided_phone',
+    callback_status:'in_progress',callback_due_at:new Date().toISOString(),consultation_no:'ZX-8',created_at:new Date().toISOString(),
+    question:owner===7?'图纸咨询':'仅可办理回电，原咨询由其他人员接待',messages:[]};
+  env.consultationApi={
+    getConsultationOverview:async()=>({total:1}),getConsultationList:async()=>({list:[item],total:1}),
+    getConsultationDetail:async()=>item,getConsultationReceivers:async()=>[],
+    revealConsultationCallback:async()=>receipt.promise
+  };
+  const h=await env.mount('consultationRequests.tsx');
+  h.button('接待详情').props.onClick();await h.flush();
+  return {h,env,reveal:()=>receipt.resolve({request_id:item.id,station_only:true,due_at:item.callback_due_at,
+    expires_at:new Date(Date.now()+60000).toISOString(),phone:'测试号码'})};
+};
+
+for (const action of ['切换面板','blur','visibilitychange','保持当前页']) test('回电号码在途时'+action+'，返回后只在连续可见时展示',async()=>{
+  const {h,env,reveal}=await callbackView();
+  try {
+    h.button('回电安排').props.onClick();h.render();
+    h.button('在预约时段内取号').props.onClick();h.render();
+    if(action==='切换面板'){
+      h.button('客户对话').props.onClick();h.render();
+      h.button('回电安排').props.onClick();h.render();
+    }else if(action!=='保持当前页')env.dispatch(action);
+    reveal();await h.flush();
+    assert.equal(h.text().includes('测试号码'),action==='保持当前页');
+    env.dispatch('blur');await h.flush();
+    assert.doesNotMatch(h.text(),/测试号码/);
+  }finally{h.unmount()}
+});
+
+test('纯回电坐席只显示回电，脱敏说明不能当作客户提问和待首答',async()=>{
+  const {h}=await callbackView(10);
+  try {
+    assert.equal(h.find(n=>n.props?.className==='consultation-callback').props.hidden,false);
+    assert.doesNotMatch(h.text(),/内部记录|客户提交咨询|尚未首答|完整资料|客户对话/);
+    assert.match(h.text(),/仅可办理回电/);
+    assert.equal(h.all(n=>n.type==='blockquote').length,0);
+  }finally{h.unmount()}
 });

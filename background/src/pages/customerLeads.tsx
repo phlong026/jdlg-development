@@ -550,7 +550,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
     return (
         <>
             <div className="customer-lead-page">
-                {snapshot && <p className="customer-lead-userfilter" role="status">线索历史快照 · 队列与数量按原线索记录统计，当前归属及跟进以客户档案为准。</p>}
+                {snapshot && <p className="customer-lead-userfilter customer-lead-snapshot" role="status"><strong>历史只读</strong> 线索历史快照 · 队列与数量按原线索记录统计，当前归属及跟进以客户档案为准。</p>}
                 {saveNotice && <section className="customer-lead-panel" role="status">{saveNotice}</section>}
                 {loadError && <section className="customer-lead-panel" role="alert">读取失败：{loadError}。{updatedAt ? '当前显示上次成功读取的数据。' : '统计与列表尚未确认。'}<button type="button" disabled={loading} onClick={resetToFirstPage}>重新读取</button></section>}
                 {!canWrite && !handedOff && <section className="customer-lead-panel" role="status">

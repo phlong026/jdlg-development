@@ -214,6 +214,7 @@ function routeDecision(scope, pathname, crmNative=false) {
     if (name === 'react/jsx-runtime') return nodeRequire(name);
     if (name === 'react-router-dom') return { Navigate: 'Navigate', useLocation: () => ({ pathname }) };
     if (name === '../api/auth') return {logout(){}};
+    if (name === './customerMigration.scss') return {};
     if (name === './ManagementSession') return { useManagementSession: () => ({ loading: false, error: '', user: { id: 1, scope, crmNative } }) };
     throw new Error(name);
   } });

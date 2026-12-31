@@ -54,6 +54,7 @@ for(const lookup of [false,true])test('首次分配 · '+(lookup?'核实单查�
  assert.doesNotMatch(panel.text()+drawer.text(),/分配 \/ 交接|新增客户|查看客户公海|导出/);
  assert.ok(h.button('核对设计师').props.disabled);
  fill(h);await preview(h);
+ assert.match(h.text(),/分配前.*未分配.*拟分配给.*陈设计师/);assert.match(h.text(),/分配后.*跟进/);
  assert.equal(env.posts()[0][0],base+'/preview');assert.deepEqual(structuredClone(env.posts()[0][1].body),fields);
  assert.match(h.text(),/陈设计师/);assert.match(h.text(),/甲机构/);assert.match(h.text(),/一组/);assert.doesNotMatch(h.text(),/link-37/);
  env.confirmResult=false;await h.button('确认首次分配').props.onClick();assert.equal(env.posts().length,1);
@@ -170,4 +171,16 @@ test('首次分配 · 预览返回冲突需重读档案且不保留确认',async
  assert.equal(button(h,'确认首次分配'),undefined);
  assert.equal(env.calls.filter(([p])=>p==='/customers/mini-%3A18').length,2);
  assert.equal(env.posts().length,1);
+});
+
+test('主管队列优先展开第一个有数据的分类，空分类仍可手动打开',async()=>{
+ const env=fixture();
+ env.crm=async()=>({pending:[],historical:[env.customer],handover:[],duplicates:[],cases:[],totals:{pending:0,historical:1,handover:0,duplicates:0}});
+ const opened=[];
+ const h=await env.mount('customerWorkflow.tsx','WorkflowWorkbench',{open:id=>opened.push(id)});
+ const rows=h.all(n=>n.type==='details');
+ assert.equal(rows.length,5);
+ assert.deepEqual(rows.filter(n=>n.props.open).map(n=>textOf(n).includes('历史客户核实')),[true]);
+ h.find(n=>n.type==='button'&&textOf(n).includes('待核实客户')).props.onClick();
+ assert.deepEqual(opened,[customer.id]);
 });

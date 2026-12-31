@@ -4,11 +4,12 @@ import type { ConsultationOrganizationInput } from '../api/consultationRequests'
 
 interface Props {
     number: string;
+    receptionist?: string;
     disabled: boolean;
     onConfirm: (input: ConsultationOrganizationInput) => void;
 }
 
-export function ConsultationOrganization({ number, disabled, onConfirm }: Props) {
+export function ConsultationOrganization({ number, receptionist, disabled, onConfirm }: Props) {
     const [id, setId] = useState('');
     const [detail, setDetail] = useState<OrganizationGovernanceDetail | null>(null);
     const [group, setGroup] = useState('');
@@ -58,7 +59,7 @@ export function ConsultationOrganization({ number, disabled, onConfirm }: Props)
         onConfirm({ organization_id: orgId, group_id: selected.id, expected_organization_version: detail.organization.governance_version,
             reason: reason.trim() });
     };
-    return <section className="consultation-section">
+    return <section className="consultation-section consultation-organization">
         <h3>核实受理机构</h3>
         <p className="consultation-hint">请按核实记录填写机构编号。客户同步后由机构负责人分配，咨询接待人保持不变。</p>
         <div className="consultation-form-grid">
@@ -78,7 +79,13 @@ export function ConsultationOrganization({ number, disabled, onConfirm }: Props)
                     </select></label>
                     <label>核实依据<input value={reason} maxLength={200} disabled={disabled} placeholder="填写核实记录，请勿填写联系方式"
                         onChange={e => setReason(e.target.value)} /></label>
+                    {selected && <div role="status" className="consultation-organization-preview">
+                        <span>原接待人 · {receptionist || '保持不变'}</span>
+                        <strong>本次受理组 · {detail.organization.name} / {selected.name}</strong>
+                        <span>同步后由机构负责人分配客户，接待人不变。</span>
+                    </div>}
                     <button type="button" className="btn-primary" onClick={confirm}
+                        aria-label={selected ? '确认受理机构，交由' + selected.name + '受理' : undefined}
                         disabled={disabled || !selected || !reason.trim()}>确认受理机构</button>
                 </div>}
         </>}

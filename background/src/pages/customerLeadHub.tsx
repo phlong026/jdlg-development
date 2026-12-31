@@ -8,12 +8,12 @@ import { leadQueues } from '../component/navConfig';
 import { funnelStepLabel } from './salesFormat';
 import './customerLeadHub.scss';
 
-// 线索阶段：与 customer_leads.status 的四个取值一一对应，颜色沿用常见销售看板的蓝 / 黄 / 绿 / 灰
+// 线索阶段沿用品牌棕和暖灰，并列出各阶段名称、数量和占比。
 const STAGES: { key: keyof CustomerLeadOverview; label: string; color: string }[] = [
-    { key: 'new_count', label: '新线索', color: '#2f6bff' },
-    { key: 'contacted_count', label: '跟进中', color: '#fbc02d' },
-    { key: 'converted_count', label: '已成交', color: '#16b8a6' },
-    { key: 'invalid_count', label: '无效', color: '#aab8e0' },
+    { key: 'new_count', label: '新线索', color: '#744125' },
+    { key: 'contacted_count', label: '跟进中', color: '#ba967a' },
+    { key: 'converted_count', label: '已成交', color: '#5f564e' },
+    { key: 'invalid_count', label: '无效', color: '#dfd4c7' },
 ];
 
 const RADIUS = 52;
@@ -126,7 +126,7 @@ const CustomerLeadHub: React.FC<HubProps> = ({ overview, loading, updatedAt, onR
                 <div className="lead-hub-stage">
                     <div className="lead-hub-donut">
                         <svg viewBox="0 0 140 140" role="img" aria-label={`线索共 ${total} 条`}>
-                            <circle cx="70" cy="70" r={RADIUS} fill="none" stroke="#e8e8ee" strokeWidth="14" />
+                            <circle cx="70" cy="70" r={RADIUS} fill="none" stroke="#f3efe9" strokeWidth="14" />
                             {arcs.map((arc) => (
                                 <circle
                                     key={arc.key}

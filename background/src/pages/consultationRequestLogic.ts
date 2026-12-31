@@ -11,6 +11,7 @@ export interface ConsultationQueue {
 
 export const consultationQueues: ConsultationQueue[] = [
     { key: 'pending', label: '待分配', status: 'pending', hint: '尚未明确接待负责人' },
+    { key: 'all', label: '全部', status: 'all', hint: '所有可见咨询' },
     { key: 'accepted', label: '待首答', status: 'awaiting_first', hint: '已接单，首条公开回复尚未发出' },
     { key: 'processing', label: '处理中', status: 'processing', hint: '工作人员正在处理' },
     { key: 'awaiting_customer', label: '待补充', status: 'awaiting_customer', hint: '等待客户补充或确认' },
@@ -23,9 +24,49 @@ export const consultationQueues: ConsultationQueue[] = [
     { key: 'manual_review', label: '待人工核对', status: 'manual_review', hint: '路由信息冲突，需要人工判断' },
 ];
 
+export const consultationQueueGroups = (mobile: boolean) => {
+    const keys = mobile ? ['all', 'pending', 'accepted']
+        : ['all', 'pending', 'accepted', 'processing', 'awaiting_customer', 'callback', 'overdue'];
+    return {
+        primary: keys.map(key => consultationQueues.find(item => item.key === key)!),
+        more: consultationQueues.filter(item => !keys.includes(item.key)),
+    };
+};
+
+export type ConsultationPane = 'conversation' | 'internal' | 'callback' | 'handoff' | 'profile';
+
+export const consultationPane = (pane: ConsultationPane, canServe: boolean, mobile: boolean) =>
+    (pane === 'handoff' && !canServe) || (pane === 'internal' && !mobile) ? 'conversation' : pane;
+
+export const consultationContactLabel = (item: Pick<ConsultationRequest, 'contact_method' | 'contact_revoked_at'>) => {
+    if (item.contact_revoked_at) return '回电授权已撤回';
+    if (item.contact_method === 'online') return '仅在线';
+    if (item.contact_method === 'account_phone') return '账号绑定号码回电';
+    if (item.contact_method === 'provided_phone') return '本次填写号码回电';
+    return '联系偏好待核对';
+};
+
+export const latestConsultationReply = (messages: ConsultationMessage[] = []) =>
+    splitConsultationMessages(messages).public.reverse().find(message => message.sender_type === 'staff');
+
 export const consultationStatusLabels: Record<string, string> = {
-    pending: '待分配', accepted: '待首答', processing: '处理中', awaiting_customer: '待客户补充',
+    pending: '待分配', accepted: '已接单', awaiting_first: '待首答', processing: '处理中', awaiting_customer: '待客户补充',
     resolved: '已解决', cancelled: '已取消', manual_review: '待人工核对',
+};
+
+// 与管理端 awaiting_first 队列条件一致。转交会把状态改回 accepted，首答时间仍保留。
+export const awaitingFirstConsultationReply = (item: Pick<ConsultationRequest, 'status' | 'owner_id' | 'first_response_at'>) =>
+    (item.owner_id ?? 0) > 0 && !item.first_response_at && ['accepted', 'processing'].includes(item.status);
+
+export const hasRestrictedConsultation = (item: ConsultationRequest, actor?: number) =>
+    !!item.owner_id && item.owner_id !== actor;
+
+export const consultationBadge = (item: ConsultationRequest, restricted = false) => {
+    if (item.callback_needs_seat) return { key: 'unassigned', label: '回电待补派' };
+    if (restricted) return { key: 'restricted', label: '他人接待' };
+    if (item.status === 'resolved') return { key: item.status, label: item.resolution_confirmed_at ? '客户已确认解决' : '结果待确认' };
+    const key = awaitingFirstConsultationReply(item) ? 'awaiting_first' : item.status;
+    return { key, label: consultationStatusLabels[key] || '待人工核对' };
 };
 
 export const consultationKindLabels: Record<string, string> = {
@@ -74,8 +115,10 @@ export const consultationQueueParams = (key: string) => {
     return { status: queue.status, ...(queue.kind ? { kind: queue.kind } : {}) };
 };
 
-export const queueCount = (overview: ConsultationOverview, key: string): number => {
-    const value = key === 'callback'
+export const queueCount = (overview: ConsultationOverview, key: string, firstReplyTotal?: number): number | undefined => {
+    // 概览 accepted 只汇总当前已接单的状态，不能推算待首答的咨询量。
+    if (key === 'accepted') return firstReplyTotal;
+    const value = key === 'all' ? overview.total : key === 'callback'
         ? overview.callback ?? overview.service?.callback_due
         : (overview as unknown as Record<string, unknown>)[key];
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
@@ -115,7 +158,10 @@ export const formatConsultationAttachmentSize = (size: number) => {
 
 export const consultationPublicTimeline = (item: ConsultationRequest) => {
     const split = splitConsultationMessages(item.messages);
-    const firstCustomer = split.public.find(message => message.sender_type === 'customer');
+    const earliest = split.public.find(message => message.sender_type === 'customer');
+    // 部分历史单只有补充消息，原问题在主单中。首条已有相同原话时保留消息及其附件即可。
+    const firstCustomer = item.question?.trim() && earliest?.body?.trim() && earliest.body.trim() !== item.question.trim()
+        ? undefined : earliest;
     const entries: Array<{
         key: string; label: string; at: string; body?: string; readAt?: string | null; order: number;
         attachments?: ConsultationAttachment[];
@@ -124,7 +170,8 @@ export const consultationPublicTimeline = (item: ConsultationRequest) => {
     split.public.forEach(message => entries.push({
         key: `message-${message.id}`,
         label: message.sender_type === 'customer' ? message === firstCustomer ? '客户提交咨询' : '客户补充' : `${consultationStaffName(message.sender_name)}公开回复`,
-        at: message.created_at, body: message.body, readAt: message.read_at, attachments: consultationTimelineAttachments(message),
+        at: message.created_at, body: message === firstCustomer && !message.body?.trim() ? item.question : message.body,
+        readAt: message.read_at, attachments: consultationTimelineAttachments(message),
         order: message === firstCustomer ? 0 : message.sender_type === 'customer' ? 2 : 3,
     }));
     if (item.accepted_at) entries.push({ key: 'accepted', label: '工作人员接单', at: item.accepted_at, order: 1 });
@@ -190,7 +237,7 @@ export const consultationContextRows = (context?: Record<string, unknown>): Arra
     };
     return Object.entries(labels).flatMap(([key, label]) => {
         const value = context[key];
-        if (value === undefined || value === null || value === '') return [];
+        if (value === undefined || value === null || String(value).trim() === '') return [];
         const text = key.endsWith('version') && typeof value === 'number' ? `V${value}` : String(value);
         return [[label, text] as [string, string]];
     });
@@ -205,6 +252,17 @@ export const formatConsultationTime = (value?: string | null) => {
     if (!value) return '暂无';
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
+};
+
+export const consultationProfileRows = (item: ConsultationRequest) => {
+    const rows: Array<[string, string]> = [];
+    if (item.consultation_no) rows.push(['咨询编号', item.consultation_no]);
+    if (item.version > 0) rows.push(['咨询版本', String(item.version)]);
+    if (item.created_at) rows.push(['提交时间', formatConsultationTime(item.created_at)]);
+    if (item.first_response_at) rows.push(['首条公开回复', formatConsultationTime(item.first_response_at)]);
+    if (item.last_customer_read_at) rows.push(['客户最近阅读', formatConsultationTime(item.last_customer_read_at)]);
+    if (item.resolved_at) rows.push(['解决时间', formatConsultationTime(item.resolved_at)]);
+    return rows.concat(consultationContextRows(item.context));
 };
 
 export const newConsultationKey = (prefix: string) => {

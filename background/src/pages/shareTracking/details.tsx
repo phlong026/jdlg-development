@@ -59,7 +59,10 @@ export function VisitorDetails({ visitor, query, contentId, ...governance }: { v
     const contactLabel = contactStatus === 'ready' ? '已授权使用账号手机号联系' : contactStatus === 'not_ready' ? '尚不能用账号手机号联系' : '联系资格未核实';
     return <section><h3>{visitorName(visitor)} · 访问详情</h3><p className="st-muted">{showingEvidence ? `意向评估时间：${time(visitor.intent.window_start)} 至 ${time(visitor.intent.window_end)}（这段时间内该访客看过的全部素材）` : `统计范围：${query.start ? time(String(query.start)) : '全部保留数据'} 至 ${query.end ? time(String(query.end)) : '现在'}`}</p><VisitorSummary visitor={visitor} />
         {scopedContactLoaded && <>
-            <p className="st-muted">{contactLabel}</p>
+            <aside className="st-contact-status" data-state={contactStatus || 'unknown'}>
+                <strong>联系授权 · {contactLabel}</strong>
+                <span>访问次数与停留时长仅反映浏览行为。</span>
+            </aside>
             <div className="st-detail-actions">
                 {contactStatus !== 'not_ready' && <ConvertLeadButton visitor={visitor} canCRM />}
                 <CRMTargetButton visitor={visitor} canCRM owner={owner || undefined} />

@@ -63,6 +63,7 @@ test('only identified visitor details with CRM permission display the returned c
  const answer=status=>({data:{items:[],contact_status:status},loading:false,error:''});
  assert.match(render(answer('ready')),/已授权使用账号手机号联系/);
  assert.match(render(answer('not_ready')),/尚不能用账号手机号联系/);
+ assert.match(render(answer('not_ready')),/访问次数与停留时长仅反映浏览行为/);
  assert.match(render(answer(undefined)),/联系资格未核实/);
  assert.match(render(answer('ready')),/转为销售线索/);
  assert.doesNotMatch(render(answer('not_ready')),/转为销售线索/);

@@ -539,7 +539,7 @@ const SupportTickets: React.FC = () => {
                 />
 
                 {notice ? <div className="support-feedback" role="status">{notice}</div> : null}
-                <p className="support-scope-note">以下概览为全部工单，不随列表筛选变化；今日与超时队列以服务端时间为准。</p>
+                <p className="support-scope-note">以下概览为全部工单，不随列表筛选变化。今日与超时队列以服务端时间为准。</p>
                 {/* 队列筛选条（B2）：对齐销售线索页的模式，客服上班先看队列而不是先想筛选条件 */}
                 <div className="ticket-queues" role="group" aria-label="工单队列">
                     {([
@@ -560,28 +560,31 @@ const SupportTickets: React.FC = () => {
                     ))}
                 </div>
 
-                <div className="support-stats-grid">
-                    <div className="stat-card section-card">
-                        <div className="stat-icon"><FiClipboardIcon /></div>
-                        <div className="stat-label">工单总数</div>
-                        <div className="stat-value">{overview?.total_count ?? '—'}</div>
+                <details className="support-overview">
+                    <summary>高优先级 {overview?.high_priority_count ?? '—'} · 查看工单统计</summary>
+                    <div className="support-stats-grid">
+                        <div className="stat-card section-card">
+                            <div className="stat-icon"><FiClipboardIcon /></div>
+                            <div className="stat-label">工单总数</div>
+                            <div className="stat-value">{overview?.total_count ?? '—'}</div>
+                        </div>
+                        <div className="stat-card section-card">
+                            <div className="stat-icon"><FiAlertCircleIcon /></div>
+                            <div className="stat-label">待处理 / 处理中</div>
+                            <div className="stat-value">{overview?.open_count ?? '—'} / {overview?.in_progress_count ?? '—'}</div>
+                        </div>
+                        <div className="stat-card section-card">
+                            <div className="stat-icon"><FiToolIcon /></div>
+                            <div className="stat-label">高优先级</div>
+                            <div className="stat-value">{overview?.high_priority_count ?? '—'}</div>
+                        </div>
+                        <div className="stat-card section-card">
+                            <div className="stat-icon"><FiRefreshCwIcon /></div>
+                            <div className="stat-label">已关闭</div>
+                            <div className="stat-value">{overview?.closed_count ?? '—'}</div>
+                        </div>
                     </div>
-                    <div className="stat-card section-card">
-                        <div className="stat-icon"><FiAlertCircleIcon /></div>
-                        <div className="stat-label">待处理 / 处理中</div>
-                        <div className="stat-value">{overview?.open_count ?? '—'} / {overview?.in_progress_count ?? '—'}</div>
-                    </div>
-                    <div className="stat-card section-card">
-                        <div className="stat-icon"><FiToolIcon /></div>
-                        <div className="stat-label">高优先级</div>
-                        <div className="stat-value">{overview?.high_priority_count ?? '—'}</div>
-                    </div>
-                    <div className="stat-card section-card">
-                        <div className="stat-icon"><FiRefreshCwIcon /></div>
-                        <div className="stat-label">已关闭</div>
-                        <div className="stat-value">{overview?.closed_count ?? '—'}</div>
-                    </div>
-                </div>
+                </details>
 
                 <div className="support-panel section-card">
                     {isMobile ? (
@@ -594,10 +597,10 @@ const SupportTickets: React.FC = () => {
                             ) : list.length === 0 ? (
                                 <div className="empty-state">暂无工单数据</div>
                             ) : list.map((item) => (
-                                <article key={item.id} className="ticket-card">
+                                <article key={item.id} className="ticket-card" data-urgent={item.priority === 'high' && item.status !== 'closed'}>
                                     <div className="ticket-card-head">
                                         <span className={`inline-tag ${item.status === 'closed' ? '' : item.status === 'in_progress' ? 'warning' : 'danger'}`}>{statusLabelMap[item.status] || item.status}</span>
-                                        <span className={`inline-tag ${item.priority === 'high' ? 'danger' : ''}`}>{priorityLabelMap[item.priority] || item.priority}</span>
+                                        <span className={`inline-tag ${item.priority === 'high' && item.status !== 'closed' ? 'danger' : ''}`}>{priorityLabelMap[item.priority] || item.priority}</span>
                                         <span className="ticket-card-type">{typeLabelMap[item.type] || item.type}</span>
                                     </div>
                                     <div className="ticket-card-title">
@@ -620,7 +623,7 @@ const SupportTickets: React.FC = () => {
                                         {getSourceTarget(item) ? <button className="btn-inline" onClick={() => navigate(getSourceTarget(item)!.path)}>{getSourceTarget(item)!.label}</button> : null}
                                         {!item.assignee_name && item.status !== 'closed' ? <button className="btn-inline" onClick={() => void handleAssign(item)} disabled={pendingIds.includes(item.id)}>分配给我</button> : null}
                                         {item.status === 'open' ? <button className="btn-inline" onClick={() => void handleUpdateStatus(item, 'in_progress')} disabled={pendingIds.includes(item.id)}>开始处理</button> : null}
-                                        {item.status !== 'closed' ? <button className="btn-inline danger" onClick={() => void handleUpdateStatus(item, 'closed')} disabled={pendingIds.includes(item.id)}>关闭</button> : null}
+                                        {item.status !== 'closed' ? <button className="btn-inline danger" title="关闭工单只结束跟进，不会自动退款或变更权益" onClick={() => void handleUpdateStatus(item, 'closed')} disabled={pendingIds.includes(item.id)}>关闭</button> : null}
                                     </div>
                                 </article>
                             ))}
@@ -650,7 +653,7 @@ const SupportTickets: React.FC = () => {
                                         <td colSpan={8} className="empty-state">暂无工单数据</td>
                                     </tr>
                                 ) : list.map((item) => (
-                                    <tr key={item.id}>
+                                    <tr key={item.id} data-urgent={item.priority === 'high' && item.status !== 'closed'}>
                                         <td>
                                             <div className="identity-cell">
                                                 <strong>{humanizeTaskText(item.title)}</strong>
@@ -669,7 +672,7 @@ const SupportTickets: React.FC = () => {
                                                 <span>{sourceTypeLabelMap[item.source_type] || item.source_type}{item.source_id ? ` · 来源 ${formatSourceId(item)}` : ''}</span>
                                             </div>
                                         </td>
-                                        <td><span className={`inline-tag ${item.priority === 'high' ? 'danger' : ''}`}>{priorityLabelMap[item.priority] || item.priority}</span></td>
+                                        <td><span className={`inline-tag ${item.priority === 'high' && item.status !== 'closed' ? 'danger' : ''}`}>{priorityLabelMap[item.priority] || item.priority}</span></td>
                                         <td><span className={`inline-tag ${item.status === 'closed' ? '' : item.status === 'in_progress' ? 'warning' : 'danger'}`}>{statusLabelMap[item.status] || item.status}</span></td>
                                         <td>{item.assignee_name || '未分配'}</td>
                                         <td>
@@ -684,7 +687,7 @@ const SupportTickets: React.FC = () => {
                                                 {getSourceTarget(item) ? <button className="btn-inline" onClick={() => navigate(getSourceTarget(item)!.path)}>{getSourceTarget(item)!.label}</button> : null}
                                                 {!item.assignee_name && item.status !== 'closed' ? <button className="btn-inline" onClick={() => void handleAssign(item)} disabled={pendingIds.includes(item.id)}>分配给我</button> : null}
                                                 {item.status === 'open' ? <button className="btn-inline" onClick={() => void handleUpdateStatus(item, 'in_progress')} disabled={pendingIds.includes(item.id)}>开始处理</button> : null}
-                                                {item.status !== 'closed' ? <button className="btn-inline danger" onClick={() => void handleUpdateStatus(item, 'closed')} disabled={pendingIds.includes(item.id)}>关闭</button> : null}
+                                                {item.status !== 'closed' ? <button className="btn-inline danger" title="关闭工单只结束跟进，不会自动退款或变更权益" onClick={() => void handleUpdateStatus(item, 'closed')} disabled={pendingIds.includes(item.id)}>关闭</button> : null}
                                             </div>
                                         </td>
                                     </tr>
@@ -764,7 +767,7 @@ const SupportTickets: React.FC = () => {
                                     <div><label>用户</label><span>{getDisplayName(detail)}{detail.user_id ? `（ID ${detail.user_id}）` : ''}</span></div>
                                     <div><label>类型</label><span>{typeLabelMap[detail.type] || detail.type}</span></div>
                                     <div><label>来源</label><span>{sourceTypeLabelMap[detail.source_type] || detail.source_type}{detail.source_id ? ` / ${formatSourceId(detail)}` : ''}</span></div>
-                                    <div><label>优先级</label><span>{priorityLabelMap[detail.priority] || detail.priority}</span></div>
+                                    <div><label>优先级</label><span data-urgent={detail.priority === 'high' && detail.status !== 'closed'}>{priorityLabelMap[detail.priority] || detail.priority}</span></div>
                                     <div><label>状态</label><span>{statusLabelMap[detail.status] || detail.status}</span></div>
                                     <div><label>负责人</label><span>{detail.assignee_name || '未分配'}</span></div>
                                     <div><label>创建人</label><span>{detail.created_by || '未知'}</span></div>
@@ -788,25 +791,28 @@ const SupportTickets: React.FC = () => {
                                     <pre>{detail.source_payload || '暂无'}</pre>
                                 </details>
                                 <div className="detail-block">
-                                    <label>处理备注</label>
+                                    <label htmlFor="ticket-resolution-note">处理备注</label>
                                     <textarea
-                                        className="detail-note-textarea"
+                                        id="ticket-resolution-note" className="detail-note-textarea"
                                         value={resolutionNote}
                                         onChange={(e) => editNote(e.target.value)}
                                         disabled={detailLoading || !!detailError}
                                         rows={4}
                                         placeholder="记录处理过程、补偿结果、结论说明，方便后续追踪"
                                     />
+                                    {detail.status !== 'closed' && <p id="ticket-close-impact" className="ticket-close-impact">
+                                        关闭工单只结束跟进，不会自动退款或变更权益。
+                                    </p>}
                                 </div>
                             </div>
                             <div className="modal-footer">
                                 {detailSourceTarget ? <button className="btn-secondary" onClick={() => { if (canLeaveDetail()) navigate(detailSourceTarget.path); }}>{detailSourceTarget.label}</button> : null}
-                                <button className="btn-secondary" onClick={() => void handleSaveResolutionNote()} disabled={pendingIds.includes(detail.id) || detailLoading || !!detailError}>
+                                <button className="btn-primary" onClick={() => void handleSaveResolutionNote()} disabled={pendingIds.includes(detail.id) || detailLoading || !!detailError}>
                                     {resolutionSubmitting ? '保存中...' : '保存备注'}
                                 </button>
                                 {!detail.assignee_name && detail.status !== 'closed' ? <button className="btn-secondary" onClick={() => void handleAssign(detail)} disabled={pendingIds.includes(detail.id) || detailLoading || !!detailError}>分配给我</button> : null}
                                 {detail.status === 'open' ? <button className="btn-secondary" onClick={() => void handleUpdateStatus(detail, 'in_progress')} disabled={pendingIds.includes(detail.id) || detailLoading || !!detailError}>开始处理</button> : null}
-                                {detail.status !== 'closed' ? <button className="btn-primary" onClick={() => void handleUpdateStatus(detail, 'closed')} disabled={pendingIds.includes(detail.id) || detailLoading || !!detailError}>关闭工单</button> : null}
+                                {detail.status !== 'closed' ? <button className="btn-secondary ticket-close" aria-describedby="ticket-close-impact" onClick={() => void handleUpdateStatus(detail, 'closed')} disabled={pendingIds.includes(detail.id) || detailLoading || !!detailError}>关闭工单</button> : null}
                             </div>
                         </div>
                     </div>

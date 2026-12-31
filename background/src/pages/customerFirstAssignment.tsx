@@ -102,17 +102,21 @@ export function FirstAssignment({customer,review='',beginMutation,parentPending,
  if(!current())return null;
  const locked=parentPending||phase==='save';
  return <section className="crm-form crm-workflow-form" aria-label="首次分配">
-  <h3>首次分配</h3>
+  <h3>首次分配{customer.name && ' · ' + customer.name}</h3>
   <p className="crm-caption">小程序咨询 · 档案 {customer.id}。请按核实单核对接收人和所属机构。</p>
   <label>核实单号<input required maxLength={64} disabled={locked} value={draft.ref} onChange={e=>change({ref:e.target.value})}/><small>以字母开头，限 3 至 64 位字母、数字、下划线或短横线。请勿填写联系方式。</small></label>
   <label>设计师小程序用户 ID<input required inputMode="numeric" maxLength={16} disabled={locked} value={draft.designer} onChange={e=>change({designer:e.target.value})}/></label>
   <label>分配原因<textarea required rows={2} maxLength={500} disabled={locked} value={draft.reason} onChange={e=>change({reason:e.target.value})}/></label>
   {error&&<p role="alert" className="crm-error">{error}</p>}
-  {target&&<dl className="crm-profile" aria-live="polite">
-   <dt>设计师昵称</dt><dd>{target.designerName} · ID {target.designerUserId}</dd>
+  {target&&<div className="crm-assignment-preview" aria-live="polite">
+   <dl className="crm-profile">
+   <dt>分配前</dt><dd>未分配</dd>
+   <dt>拟分配给</dt><dd><strong>{target.designerName}</strong> · ID {target.designerUserId}</dd>
    <dt>所属机构</dt><dd>{target.organizationName} · ID {target.organizationId}</dd>
    <dt>所属组</dt><dd>{target.groupId}</dd>
-  </dl>}
+   </dl>
+   <p className="crm-caption">分配后，请接收人到小程序跟进客户。分配本身不计为已联系。</p>
+  </div>}
   <div className="crm-actions">{target?<button type="button" className="crm-primary" disabled={locked} onClick={confirm}>确认首次分配</button>
     :<button type="button" className="crm-primary" disabled={!valid||locked||phase==='preview'} onClick={preview}>{phase==='preview'?'正在核对…':phase==='save'?'正在分配…':'核对设计师'}</button>}
    {(target||phase==='preview')&&<button type="button" disabled={locked} onClick={()=>change({})}>取消核对</button>}</div>

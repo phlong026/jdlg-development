@@ -190,6 +190,7 @@ for(const [mobile,embedded] of [[true,false],[false,true],[false,false]])test('�
  env.leadApi.getCustomerLeadDetail=async()=>({lead,events:[],followups:[]});
  const h=await env.mount('customerLeads.tsx','default',{embedded});
  assert.match(h.text(),/线索历史快照/);assert.match(h.text(),/归属.*以客户档案为准/);
+ assert.match(h.text(),/历史只读/);
  assert.match(h.text(),/原归属为空/);assert.match(h.text(),/原顾问/);
  assert.doesNotMatch(h.text(),/未分配|去客户档案跟进|已投递|已同步|优先电话|该联系但|还没有负责人/);
  assert.equal(links(h,CUSTOMERS+'&customer=mini-19&from=customer-leads').length,1);

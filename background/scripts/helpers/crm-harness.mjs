@@ -58,13 +58,16 @@ function environment() {
     const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
     const module = { exports: {} };
     vm.runInNewContext(code, {
-      module, exports: module.exports, Error, AbortController, URL, URLSearchParams, console, window, setTimeout, clearTimeout, setInterval:()=>0, clearInterval(){}, document:{activeElement:{focus(){}},visibilityState:'visible'}, Date:class extends Date {constructor(...args){super(...(args.length?args:[env.now??Date.now()]))}static now(){return env.now??Date.now()}},
+      module, exports: module.exports, Error, AbortController, URL, URLSearchParams, console, window, setTimeout, clearTimeout, setInterval:()=>0, clearInterval(){}, document:{activeElement:{focus(){}},visibilityState:'visible',hidden:false,addEventListener:window.addEventListener,removeEventListener:window.removeEventListener}, Date:class extends Date {constructor(...args){super(...(args.length?args:[env.now??Date.now()]))}static now(){return env.now??Date.now()}},
       require(name) {
         if (name === 'react') return react;
         if (name === 'react/jsx-runtime') return require(name);
         if (name === 'react-router-dom') return { Link: 'a', Navigate: 'Navigate', useSearchParams: () => [env.params || new URLSearchParams(), (next, options) => { env.paramChanges ||= []; env.paramChanges.push({ params: new URLSearchParams(next).toString(), options }); env.params = new URLSearchParams(next); }] };
         if (name === 'react-icons/fi') return new Proxy({}, { get: () => 'icon' });
         if (name === '../component/ManagementSession') return { useManagementSession: () => env.session };
+        if (name === '../api/consultationRequests') return env.consultationApi;
+        if (name === './consultationRequestLogic') return load('consultationRequestLogic.ts');
+        if (name === './consultationOrganization') return load('consultationOrganization.tsx');
         if (name === '../api/organizationGovernance') return env.organizationApi;
         if (name === '../api/customerLeads') return env.leadApi;
         if (name === '../api/wecomCustomers') return {crm:(...args)=>env.crm(...args),CRMError,dateTime:value=>value||'未安排',stages:{new:'新客户',following:'跟进中',won:'已成交',paused:'暂缓',invalid:'无效'},categories:['待确认','建房咨询'],intents:{high:'高',medium:'中',low:'低',unknown:'待判断'},lifecycleNames:{pending:'待完善报备',legacy:'历史客户',protected:'专属保护',pool:'客户公海',won:'成交已确认',archived:'已归档'},sourceNames:{manual:'手动报备'},activityNames:{followup:'跟进'}};
@@ -72,7 +75,7 @@ function environment() {
         if (name === '../utils/token') return {tokenUtils:{setToken(){},removeToken(){}}};
         if (name === '../component/navConfig') return { DEFAULT_LEAD_QUEUE: 'all', leadQueues: env.leadQueues || [{ key: 'all', label: '全部', countKey: 'total_count' }] };
         if (name === '../component/leadOverviewStore' || name === './leadOverviewStore') return load('component/leadOverviewStore.ts');
-        if (name === '../utils/pageLoadError') return { reportPageLoadError: (...args) => env.reports.push(args) };
+        if (name === '../utils/pageLoadError') return { reportPageLoadRecovered() {}, reportPageLoadError: (...args) => env.reports.push(args) };
         if (name === './customerLeads') return load('customerLeads.tsx');
         if (name === './customerLeadTrail') return { CustomerLeadTrail: 'CustomerLeadTrail' };
         if (name === '../component/SalesFunnel' || name === '../component/SalesDonut') return { __esModule: true, default: name.split('/').pop() };

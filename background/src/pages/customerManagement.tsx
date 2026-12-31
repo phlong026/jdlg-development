@@ -31,7 +31,8 @@ export function CRMExceptionLookup({open,initialID=''}:{open:(id:string,ref:stri
  const [id,setID]=useState(validCustomerID(initialID)?initialID:'');
  const [ref,setRef]=useState('');
  const valid=validCustomerID(id.trim())&&validReviewRef(ref.trim());
- return <div className="crm-actions">
+ return <div className="crm-actions crm-exception-lookup">
+   <strong>按核实单查档</strong>
    <label>档案 ID <input value={id} maxLength={128} onChange={e=>setID(e.target.value)}/></label>
    <label>核实单号 <input value={ref} maxLength={64} placeholder="字母开头，勿填联系方式" onChange={e=>setRef(e.target.value)}/></label>
    <button disabled={!valid} onClick={()=>{if(valid)open(id.trim(),ref.trim())}}>按单核对</button>
@@ -176,7 +177,7 @@ function CustomerDrawer({id,review,reopenMaster,poolEvidence,supervisor,close,ch
     beginMutation={beginMutation} parentPending={mutationPending} starting={()=>{setClaimError('');setSavedNotice('')}}
     saved={saved} refresh={error=>{setClaimError(error);resource.reload();changed()}}/>}
   {c.customerNumber&&<dl className="crm-profile"><dt>客户编号</dt><dd className="crm-customer-number">{c.customerNumber}</dd><dt>微信</dt><dd>{c.wechat||'未填写'}</dd><dt>镇村地址</dt><dd>{c.address}</dd><dt>面积 / 需求</dt><dd>{c.buildingArea} ㎡ · {c.buildingType}</dd><dt>预计建房</dt><dd>{c.expectedBuildTime}</dd><dt>其他补充</dt><dd>{c.remark||'无'}</dd></dl>}
-  <dl className="crm-profile"><dt>业务负责人</dt><dd>{customerOwner(c,employees.data||[],account)}</dd><dt>添加时间</dt><dd>{c.addedTimeSource==='unknown'?'待核实':dateTime(c.createdAt)}</dd><dt>下次跟进</dt><dd>{dateTime(c.nextFollowupAt)}</dd><dt>最近跟进</dt><dd>{c.lastFollowupAt?dateTime(c.lastFollowupAt):'尚未跟进'}</dd></dl>
+  <dl className="crm-profile"><dt>{governance&&resource.data&&needsFirstAssignment(resource.data)?'分配前负责人':'业务负责人'}</dt><dd>{customerOwner(c,employees.data||[],account)}</dd><dt>添加时间</dt><dd>{c.addedTimeSource==='unknown'?'待核实':dateTime(c.createdAt)}</dd><dt>下次跟进</dt><dd>{dateTime(c.nextFollowupAt)}</dd><dt>最近跟进</dt><dd>{c.lastFollowupAt?dateTime(c.lastFollowupAt):'尚未跟进'}</dd></dl>
   <h3>需求摘要</h3><p className="crm-demand">{c.demand||'待补充客户需求'}</p>
   <h3>企微好友关系</h3>{resource.data?.relations.length?resource.data.relations.map(r=><div className="crm-relation" key={r.eId}><span>{name(r.userId)}</span><span className={'crm-badge '+(r.status===0?'won':'paused')}>{({0:'正常',1:'客户已删除员工',2:'员工已删除客户'} as Record<number,string>)[r.status]||'关系待核实'}</span></div>):<p className="crm-caption">{c.customerNumber?'手动报备客户，尚未关联企微好友':'好友关系待同步'}</p>}
   {!governance&&<p className="crm-caption">负责人调整由主管在「分配 / 交接」处理。</p>}

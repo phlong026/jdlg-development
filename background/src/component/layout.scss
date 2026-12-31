@@ -78,3 +78,30 @@
     padding: 12px;
   }
 }
+
+// 仅接待与客户管理路由使用这一组色值，侧栏和顶栏随当前页面切换。
+.layout-container:has(.layout-content:is(
+  [data-admin-page="/consultation-requests"], [data-admin-page="/support-tickets"],
+  [data-admin-page="/customer-management"], [data-admin-page="/customer-settings"],
+  [data-admin-page="/customer-leads"], [data-admin-page="/share-tracking"]
+)) {
+  --admin-accent: #744125;
+  --admin-accent-hover: #5b331e;
+  --admin-border: #dfd4c7;
+  --admin-text-muted: #5f564e;
+  --admin-surface-muted: #f3efe9;
+  --admin-bg: #f3efe9;
+  .layout-content, .layout-subnav-cards { background: var(--admin-bg); }
+  .topbar-avatar, .logo-mark { background: var(--admin-accent); color: white; }
+  .topbar-menu-btn, .topbar-username, .topbar-search, .sidebar-item, .sidebar-hint, .sidebar-mode-toggle, .sidebar-section-title { color: var(--admin-text-muted); }
+  .sidebar-item.active, .sidebar-item:hover, .topbar-user:hover, .topbar-menu-btn:hover, .topbar-search:hover {
+    background: var(--admin-surface-muted); color: var(--admin-accent);
+  }
+  .layout-content :is(button, a, input, textarea, select, summary):focus-visible { outline-color: var(--admin-accent); }
+  .layout-content :is(input, select, textarea) { accent-color: var(--admin-accent); }
+  .layout-content .btn-secondary { color: var(--admin-text-muted); border-color: var(--admin-border); background: white; }
+  .layout-content .btn-secondary:hover:not(:disabled) { background: var(--admin-surface-muted); color: var(--admin-accent); }
+  .layout-content button:disabled { color: var(--admin-text-muted); background: var(--admin-surface-muted); border-color: var(--admin-border); }
+  .layout-content .crm-page :is(.crm-caption, .crm-action-row p, .crm-account-row span) { color: var(--admin-text-muted); }
+  .layout-content .crm-page .crm-account-row .crm-open-record { color: var(--admin-accent); }
+}
