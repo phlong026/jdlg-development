@@ -209,6 +209,7 @@ func (g designGoal) applyPlanReview(s *model.AgentTaskState, f PlanReview) error
 	var plans, rooms []DesignTarget
 	floorNames, used := map[string]bool{}, map[string]bool{}
 	changed := styleChanged
+	sameOrder := true
 	for i, floor := range f.Floors {
 		prior := before.Floors[i]
 		if floor.ID != prior.ID || floor.Page != prior.Page || !validPlanLabel(floor.Name) || prior.Locked && floor.Name != prior.Name || floorNames[floor.Name] || len(prior.Rooms) > 0 && len(floor.Rooms) == 0 {
@@ -226,7 +227,13 @@ func (g designGoal) applyPlanReview(s *model.AgentTaskState, f PlanReview) error
 		} else if len(prior.Rooms) > 0 {
 			base = known[prior.Rooms[0].ID]
 		}
-		for _, room := range floor.Rooms {
+		if len(floor.Rooms) != len(prior.Rooms) {
+			sameOrder = false
+		}
+		for j, room := range floor.Rooms {
+			if j >= len(prior.Rooms) || room.ID != prior.Rooms[j].ID {
+				sameOrder = false
+			}
 			if !validPlanLabel(room.Name) || !usablePlanBox(prior, room.Box) {
 				return model.ErrAgentRunInvalid
 			}
@@ -261,6 +268,16 @@ func (g designGoal) applyPlanReview(s *model.AgentTaskState, f PlanReview) error
 			}
 			changed = true
 		}
+	}
+	// Accepting one sample does not change the frozen cameras or authorize
+	// its siblings. Only a real plan edit should invalidate their version.
+	if g.RoomWorkflowRequired && before.Sample != "" && g.samplePending() && !changed && sameOrder && len(before.Uncertain) == 0 {
+		g.AcceptedSample = f.AcceptSample
+		g.PlanEditedRun = g.LastRun
+		g.Quote.ApprovedRun, g.Quote.IssuedRun = 0, g.LastRun
+		g.FullBatch = nil
+		g.BatchRun, g.BatchTargets, g.Attempts, g.OrderedBatch = 0, nil, 0, false
+		return g.store(s)
 	}
 	if changed {
 		s.Document = nil

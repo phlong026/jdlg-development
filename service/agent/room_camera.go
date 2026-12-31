@@ -321,6 +321,10 @@ func (c *roomCameraResult) guidance() string {
 	fmt.Fprintf(&b, "机位参考原图像素（%d，%d），不代表实测尺寸。面向图纸%s方，水平视场角%d°。以下为目标点相对镜头的投影，保留原墙位和顺序。", c.Origin[0], c.Origin[1], direction, c.FOV)
 	for _, t := range c.Targets {
 		fmt.Fprintf(&b, "%s（%d，%d）", roomObjectLabels[t.Kind], t.Point[0], t.Point[1])
+		if t.Visibility == "incidental" {
+			b.WriteString("可自然入镜，不强制展示，保留原位置。")
+			continue
+		}
 		if t.Visibility != "visible" {
 			fmt.Fprintf(&b, "%s，不得强行入镜。", hidden[t.Visibility])
 			continue

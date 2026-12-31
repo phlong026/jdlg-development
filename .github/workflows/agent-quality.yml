@@ -80,9 +80,9 @@ jobs:
           export PYTHONPATH="$RUNNER_TEMP/reader"
           export PATH="$RUNNER_TEMP/page-tools:$PATH"
           go test -mod=readonly -race -count=1 ./agent/whitebox ./cmd/agent_whitebox_semantics \
-            ./cmd/agent_material_render ./cmd/agent_whitebox_capture ./cmd/agent_room_review \
+            ./cmd/agent_visibility_check ./cmd/agent_material_render ./cmd/agent_whitebox_capture ./cmd/agent_room_review \
             ./cmd/agent_projection_check ./cmd/agent_evidence_crop ./cmd/agent_whitebox_draw
-          go test -mod=readonly -race -count=1 ./agent ./component -run '^Test(Room|Whitebox|Spatial)'
+          go test -mod=readonly -race -count=1 ./agent ./component -run '^Test(Room|Whitebox|Spatial|Joint|Shared|ReframeRoom)'
           cd cmd/agent_room_review
           /usr/bin/python3 -B -m unittest discover
       - name: Verify the PDF suite without private replay inputs

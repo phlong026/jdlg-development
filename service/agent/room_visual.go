@@ -142,7 +142,7 @@ func outsideView(view *structureView, v roomViewEstimate, group uint8) bool {
 			continue
 		}
 		found = true
-		if p.Visibility == "visible" || v.Seen&(1<<i) != 0 {
+		if p.Visibility == "visible" || p.Visibility == "incidental" || v.Seen&(1<<i) != 0 {
 			return false
 		}
 	}

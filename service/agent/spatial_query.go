@@ -50,7 +50,11 @@ func (s *QueryService) spatialView(ctx context.Context, record *model.AgentRunSn
 				p.FullBatchActive = true
 			}
 		}
-		if r.Status == "completed" {
+		if g.staleRoomRepair() || r.Status == "completed" && blockedJointReview(g.Items) {
+			// Old measurements and budgets grant no rights on this version.
+			v.Issues, limit = []QuerySpatialIssue{}, 0
+			v.Status, v.Checked, v.Repaired, v.Attempts = "needs_review", 0, 0, 0
+		} else if r.Status == "completed" {
 			return v
 		}
 		if r.Checked == total {

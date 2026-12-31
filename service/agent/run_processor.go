@@ -30,9 +30,11 @@ type RunProcessor struct {
 	ProjectContext func(context.Context, int64, int64) (json.RawMessage, error)
 	Tasks          TaskStore
 	DesignPrice    func(context.Context, string) (int64, error)
-	// Optional per-conversation gate. Leave nil for the established workflow.
-	RoomPreflight   *RoomPreflightGate
-	RoomDeliveryDir string
+	// Set only on creation of new interior proposals. Persist the policy with
+	// the task, including when the evidence directory is unavailable.
+	RequireRoomWorkflow bool
+	RoomPreflight       *RoomPreflightGate
+	RoomDeliveryDir     string
 	// Assets, when set, lets tools store files and show them to the model.
 	Assets        InternalAssetStore
 	Workers       int

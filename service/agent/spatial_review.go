@@ -121,6 +121,52 @@ func (g designGoal) spatialOffer() (string, int) {
 	return hex.EncodeToString(digest[:16]), total
 }
 
+// Inspect stored issue terms as well as the image. An old receipt is not
+// authority to charge for a different version or a changed correction.
+func (g *designGoal) staleRoomRepair() bool {
+	if g.Spatial == nil || g.Spatial.Status == "completed" {
+		return false
+	}
+	controlled := g.RoomWorkflowRequired
+	targets := make(map[string]DesignTarget, len(g.Items))
+	for _, t := range g.Items {
+		targets[t.ID] = t
+		controlled = controlled || t.controlledRoom()
+	}
+	if controlled && g.Spatial.Status == "publishing" {
+		items, blocked := g.projectSpatialCandidates()
+		if items == nil || len(blocked) > 0 {
+			return true
+		}
+	}
+	copies := roomEvidenceCopies(g.Items)
+	for _, issue := range g.Spatial.Issues {
+		if issue.Status != "repair" && issue.Status != "repaired" {
+			continue
+		}
+		t, ok := targets[issue.TargetID]
+		if !ok {
+			return true
+		}
+		if !t.controlledRoom() && !g.RoomWorkflowRequired {
+			continue
+		}
+		if issue.Status == "repaired" {
+			if !strongSpatialPass(issue.Inspection, t.ID, issue.Candidate) || !g.freshRoomCandidate(t, issue.Inspection) {
+				return true
+			}
+			continue
+		}
+		v := t.currentInspection()
+		if v == nil || !v.boundToRoom(t) || v.Verdict != SpatialRepair || v.Confidence < .9 || v.Confidence > 1 ||
+			copies[v.ImageSHA256] != 1 || v.Correction == "" || v.Correction != issue.Correction || v.AspectRatio != issue.AspectRatio ||
+			(v.Box == nil) != (issue.Box == nil) || v.Box != nil && *v.Box != *issue.Box {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *designGoal) approveSpatial(prompt string, previous, run, unit int64) error {
 	token, n, stones := parseSpatial(prompt)
 	offer, total := g.spatialOffer()
@@ -128,9 +174,13 @@ func (g *designGoal) approveSpatial(prompt string, previous, run, unit int64) er
 		return errDesignNotAllowed
 	}
 	s := g.Spatial
+	stale := g.staleRoomRepair()
+	if n > 0 && (stale || s != nil && s.Status == "completed" && blockedJointReview(g.Items)) {
+		return errDesignNotAllowed
+	}
 	// A new explicit budget may continue unattempted rooms. Never retry a
 	// rejected candidate or spend twice on an interrupted request automatically.
-	if s == nil || s.Status == "completed" || s.Total != total || s.Status == "needs_review" && (n == 0 || s.pendingRepairs() == 0) {
+	if s == nil || stale && s.Status != "rechecking" || s.Status == "completed" || s.Total != total || s.Status == "needs_review" && (n == 0 || s.pendingRepairs() == 0) {
 		s = &spatialState{Total: total, Status: "checking"}
 	}
 	// A previously cancelled child belongs to that run, even when we can
@@ -267,7 +317,9 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 		}
 	} else {
 		s.Status = "checked"
-		if v.Verdict == SpatialPass {
+		if v.Verdict == SpatialPass && !g.freshRoomCandidate(t, &v) {
+			issue.Status, issue.Reason, issue.Inspection = "unresolved", "候选图片重复或版本无法核实，已保留原图。", nil
+		} else if v.Verdict == SpatialPass {
 			issue.Inspection = cloneSpatialReview(v)
 			s.InspectionBound = true
 			issue.Status = "repaired"
@@ -280,6 +332,14 @@ func (g *designGoal) acceptSpatialReview(v SpatialReview) error {
 		g.addJointIssues()
 	}
 	s.advance()
+	if issue != nil && s.Status == "publishing" {
+		// Recompute the whole proposed delivery before queuing a PDF. The
+		// public goal must retain every original image until publication.
+		items, blocked := g.projectSpatialCandidates()
+		if items == nil || len(blocked) > 0 {
+			s.holdSpatialCandidates(items, blocked)
+		}
+	}
 	return nil
 }
 
@@ -317,19 +377,29 @@ func (g *designGoal) pendingSpatialReview() bool {
 	return rooms > 0 && (s == nil || (s.Status != "completed" && s.Status != "publishing") || s.Total != rooms || s.Checked != rooms || len(s.Issues) != s.Repaired || blockedJointReview(g.Items))
 }
 
+// The candidate's inspection belongs to its post-publication revision.
+// A manual crop is sealed by the approved source, not by the old render.
+func (g *designGoal) advanceCandidateVersion(t *DesignTarget) {
+	ref := g.PageAssets[t.pageKey()]
+	if t.ViewCount == 0 && (g.PlanRevision == 0 || t.InputHash != reviewedRoomHash(*t, ref)) {
+		t.InputHash = ""
+	}
+	t.Revision++
+}
+
 // Use the same projected list for rendering and committing the new receipt.
 // The live goal and its previous PDF stay intact until publication succeeds.
-func (g *designGoal) applySpatialCandidates() error {
+func (g *designGoal) projectSpatialCandidates() ([]DesignTarget, map[string]bool) {
 	s := g.Spatial
 	if s == nil || s.Status != "publishing" || s.Total == 0 || s.Checked != s.Total || s.Repaired == 0 || s.Repaired != len(s.Issues) {
-		return errDesignNotAllowed
+		return nil, nil
 	}
 	items := append([]DesignTarget(nil), g.Items...)
 	rooms := map[string]int{}
 	used := map[string]bool{}
 	for j, t := range items {
 		if used[t.ArtifactID] || !runArtifactID.MatchString(t.ArtifactID) {
-			return errDesignNotAllowed
+			return nil, nil
 		}
 		used[t.ArtifactID] = true
 		if t.Previous != "" {
@@ -337,28 +407,27 @@ func (g *designGoal) applySpatialCandidates() error {
 		}
 		if t.Kind == "room_render" {
 			if _, ok := rooms[t.ID]; ok || t.ID == "" {
-				return errDesignNotAllowed
+				return nil, nil
 			}
 			rooms[t.ID] = j
 		}
 	}
 	if len(rooms) != s.Total {
-		return errDesignNotAllowed
+		return nil, nil
 	}
 	executions := map[string]bool{}
 	for _, i := range s.Issues {
 		j, found := rooms[i.TargetID]
 		if !found || i.Status != "repaired" || !runArtifactID.MatchString(i.Candidate) || used[i.Candidate] || i.RunID <= 0 || i.Execution == "" || executions[i.Execution] ||
 			s.InspectionBound && !strongSpatialPass(i.Inspection, i.TargetID, i.Candidate) {
-			return errDesignNotAllowed
+			return nil, nil
 		}
 		t := &items[j]
-		// A manual crop is sealed by the approved source, not by the old render.
-		ref := g.PageAssets[t.pageKey()]
-		if t.ViewCount == 0 && (g.PlanRevision == 0 || t.InputHash != reviewedRoomHash(*t, ref)) {
-			t.InputHash = ""
+		if !g.freshRoomCandidate(*t, i.Inspection) {
+			return nil, nil
 		}
-		t.Previous, t.ArtifactID, t.Revision = t.ArtifactID, i.Candidate, t.Revision+1
+		g.advanceCandidateVersion(t)
+		t.Previous, t.ArtifactID = t.ArtifactID, i.Candidate
 		t.RunID, t.ExecutionID = i.RunID, i.Execution
 		if i.Inspection != nil {
 			t.Inspection = cloneSpatialReview(*i.Inspection)
@@ -371,11 +440,63 @@ func (g *designGoal) applySpatialCandidates() error {
 		used[i.Candidate] = true
 		executions[i.Execution] = true
 	}
-	if blockedJointReview(items) {
+	blocked := map[string]bool{}
+	for room, result := range roomAcceptances(items) {
+		if result.blocked() {
+			blocked[room] = true
+		}
+	}
+	return items, blocked
+}
+
+func (g *designGoal) applySpatialCandidates() error {
+	items, blocked := g.projectSpatialCandidates()
+	if items == nil || len(blocked) > 0 {
 		return errDesignNotAllowed
 	}
 	g.Items = items
 	return nil
+}
+
+// A failed room does not identify the most recently received candidate.
+// Attribute single-frame failures only where its own evidence is deficient.
+// Otherwise hold every candidate in that room, or the entire set when the
+// proposed manifest itself is invalid and cannot be mapped to a room.
+func (s *spatialState) holdSpatialCandidates(items []DesignTarget, blocked map[string]bool) {
+	copies := roomEvidenceCopies(items)
+	candidates := map[string]bool{}
+	for _, candidate := range s.Issues {
+		candidates[candidate.TargetID] = true
+	}
+	failed, localized := map[string]bool{}, map[string]bool{}
+	for _, t := range items {
+		if !candidates[t.ID] || !blocked[t.roomID()] {
+			continue
+		}
+		// Verified counts only this shot. Its siblings' mandatory targets
+		// are evaluated by the complete projected room above.
+		var single RoomAcceptance
+		if single.usableFrame(t, copies) {
+			single.checkViews([]DesignTarget{t})
+		}
+		failed[t.ID] = single.Verified != 1
+		localized[t.roomID()] = localized[t.roomID()] || failed[t.ID]
+	}
+	for i := range s.Issues {
+		candidate := &s.Issues[i]
+		room, _, _ := strings.Cut(candidate.TargetID, "V")
+		bad, affected := failed[candidate.TargetID]
+		if len(failed) > 0 && (!affected || localized[room] && !bad) {
+			continue
+		}
+		reason := "修正后的整组镜头仍需联合核验，已保留原图。"
+		if bad {
+			reason = "本镜修正图未通过机位或构件核验，已保留原图。"
+		}
+		candidate.Status, candidate.Reason, candidate.Inspection = "unresolved", reason, nil
+		s.Repaired--
+	}
+	s.advance()
 }
 
 type spatialPrice func(context.Context, string) (int64, error)

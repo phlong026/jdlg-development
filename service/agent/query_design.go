@@ -14,6 +14,8 @@ import (
 // QueryDesignProgress counts only image deliveries. A proposal PDF is a
 // separate deliverable and an unavailable preview is not a failed drawing.
 type QueryDesignProgress struct {
+	RoomWorkflow       string                     `json:"room_workflow,omitempty"`
+	RoomWorkflowNote   string                     `json:"room_workflow_note,omitempty"`
 	PageBookStatus     string                     `json:"page_book_status,omitempty"`
 	SamplePending      bool                       `json:"sample_pending,omitempty"`
 	CanReviewPlan      bool                       `json:"can_review_plan,omitempty"`
@@ -35,6 +37,7 @@ type QueryDesignProgress struct {
 }
 
 type QueryDesignItem struct {
+	RoomAcceptance          *RoomAcceptance    `json:"room_acceptance,omitempty"`
 	RoomVisual              *QueryRoomVisual   `json:"room_visual,omitempty"`
 	RequiresStructureReview bool               `json:"requires_structure_review,omitempty"`
 	ViewIndex               int                `json:"view_index,omitempty"`
@@ -107,6 +110,20 @@ func (s *QueryService) designProgress(ctx context.Context, record *model.AgentRu
 		p.Items[i] = item
 	}
 	p.attachRoomVisuals(g.Items)
+	if g.RoomWorkflowRequired && len(g.roomPages()) > 0 {
+		p.RoomWorkflow = "controlled"
+		for _, t := range g.Items {
+			if t.Kind == "room_render" && (t.Question != "" || t.Structure == nil || strings.HasPrefix(g.Note, "房间结构")) {
+				p.RoomWorkflow = "awaiting_evidence"
+				if strings.HasPrefix(g.Note, "房间结构") {
+					p.RoomWorkflowNote = g.Note
+				} else {
+					p.RoomWorkflowNote = "部分房间需核实构造或镜头，详见清单。"
+				}
+				break
+			}
+		}
+	}
 	if run.IsCurrent && !run.CancelRequested && !model.AgentRunTerminal(run.Status) {
 		p.FullBatchActive = g.validFullBatch(run.ID)
 	}
@@ -215,13 +232,24 @@ type QueryRoomVisual struct {
 
 func (p *QueryDesignProgress) attachRoomVisuals(items []DesignTarget) {
 	joint := jointRoomReviews(items)
+	accepted := roomAcceptances(items)
 	for i, t := range items {
+		row := &p.Items[i]
+		if a, ok := accepted[t.roomID()]; ok {
+			row.RoomAcceptance = &a
+			if a.blocked() && row.RoomCheck == SpatialPass {
+				row.RoomCheck = SpatialReviewNeeded
+			}
+		}
 		r := t.currentInspection()
+		if r != nil && t.controlledRoom() && !r.boundToRoom(t) {
+			row.RoomVisual, row.RoomCheck, row.RoomNotes = nil, SpatialReviewNeeded, nil
+			continue
+		}
 		if r == nil || r.Visual == nil {
 			continue
 		}
 		a := r.Visual
-		row := &p.Items[i]
 		result := joint[t.roomID()]
 		row.RoomVisual = &QueryRoomVisual{Grade: a.Grade, Score: a.Score, Coverage: a.Coverage, Facing: a.Facing, Framing: a.Framing, Dimensions: a.Dimensions, Joint: result.Status, Notes: append(slices.Clone(result.Notes), a.Notes...)}
 		if row.RoomCheck == SpatialPass && (result.blocked() || !strongSpatialPass(r, t.ID, t.ArtifactID)) {

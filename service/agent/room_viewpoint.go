@@ -153,10 +153,10 @@ func inferRoomView(view structureView, obs structureObservation) roomViewEstimat
 		default:
 			v.Covered |= bit
 		}
-		x, ok := roomProjection(c.Origin, t.Point, slices.Index(paperSides, c.Facing), c.FOV)
+		x, ok := sceneProjection(c.Origin, t.Point, slices.Index(paperSides, c.Facing), c.FOV, view.Reference.YawMilli)
 		if t.Visibility != "visible" {
 			clear := view.clearRay(c.Origin, t.Point)
-			if t.Visibility == "outside_fov" && ok && math.Abs(x) <= roomFrameEdge && clear && projectionMatches(x, o.Side) {
+			if (t.Visibility == "outside_fov" || t.Visibility == "incidental") && ok && math.Abs(x) <= roomFrameEdge && clear && projectionMatches(x, o.Side) {
 				continue
 			}
 			v.Framing = append(v.Framing, label+"超出视线")
@@ -178,7 +178,7 @@ func inferRoomView(view structureView, obs structureObservation) roomViewEstimat
 			v.RequiredMiss = true
 		}
 	}
-	v.checkWallOrder(c, obs)
+	v.checkWallOrder(c, obs, view.Reference.YawMilli)
 	if r >= 0 && len(v.Conflicts) == 0 && len(v.Pending) == 0 {
 		v.Origin, v.Located = locateRoomView(view, obs, v.Covered, r)
 	}
@@ -188,7 +188,7 @@ func inferRoomView(view structureView, obs structureObservation) roomViewEstimat
 // A change of camera cannot reverse the order of distinct installations on
 // one straight wall. Do not infer sequence from a center estimate, a stepped
 // wall or overlapping points. Identical fixtures may have ambiguous identity.
-func (v *roomViewEstimate) checkWallOrder(c roomCameraResult, o structureObservation) {
+func (v *roomViewEstimate) checkWallOrder(c roomCameraResult, o structureObservation, yaw int) {
 	var reversed uint32
 	for i, a := range c.Targets {
 		if v.Covered&(1<<i) == 0 || !slices.Contains(paperSides, a.Wall) || o.Observations[i].Side != "left" {
@@ -204,8 +204,8 @@ func (v *roomViewEstimate) checkWallOrder(c roomCameraResult, o structureObserva
 			}
 			reversed |= 1<<i | 1<<j
 			r := slices.Index(paperSides, c.Facing)
-			x, okA := roomProjection(c.Origin, a.Point, r, c.FOV)
-			y, okB := roomProjection(c.Origin, b.Point, r, c.FOV)
+			x, okA := sceneProjection(c.Origin, a.Point, r, c.FOV, yaw)
+			y, okB := sceneProjection(c.Origin, b.Point, r, c.FOV, yaw)
 			if a.Kind == b.Kind || (v.Facing == c.Facing && okA && okB && math.Abs(x) <= roomAxisBand && math.Abs(y) <= roomAxisBand) {
 				if !slices.Contains(v.Pending, "同墙设施顺序") {
 					v.Pending = append(v.Pending, "同墙设施顺序")
@@ -223,10 +223,15 @@ func (v *roomViewEstimate) checkWallOrder(c roomCameraResult, o structureObserva
 // Reject candidates that require crossing walls or partitions, even when the
 // point is near the image edge. Do not choose arbitrarily between ties.
 func locateRoomView(v structureView, o structureObservation, mask uint32, rotation int) (cameraPoint, bool) {
-	if len(v.Origins) < 2 || len(v.Origins) > 22 || !simpleCameraPolygon(v.Polygon) {
+	if len(v.Origins) < 2 || len(v.Origins) > 25 || !simpleCameraPolygon(v.Polygon) {
 		return cameraPoint{}, false
 	}
 	c := roomCamera{Polygon: v.Polygon}
+	// A cross-space camera is not among the in-room alternatives. Estimating
+	// it by voting only over those alternatives would guarantee a false match.
+	if c.location(v.Camera.Origin, v.Camera.Origin) != 1 {
+		return cameraPoint{}, false
+	}
 	var answer cameraPoint
 	found := false
 	candidates := 0
@@ -242,7 +247,7 @@ next:
 			if mask&(1<<i) == 0 {
 				continue
 			}
-			x, ok := roomProjection(p, t.Point, rotation, v.Camera.FOV)
+			x, ok := sceneProjection(p, t.Point, rotation, v.Camera.FOV, v.Reference.YawMilli)
 			if !ok || math.Abs(x) > roomFrameEdge || !v.clearRay(p, t.Point) {
 				continue next
 			}

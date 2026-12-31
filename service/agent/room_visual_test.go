@@ -121,6 +121,7 @@ func TestRoomVisualJointVerdictInProgressAndBook(t *testing.T) {
 		v.Visual.Framing = "match"
 		v.Visual.Score = 100
 		v.Visual.Coverage = 100
+		v.bindRoomImage(*t, bookHash([]byte(t.ID)))
 	}
 	g.collectRoomChecks()
 	if g.Spatial == nil || g.Spatial.Status != "completed" || g.pendingSpatialReview() || !strings.Contains(g.editionReviewNote(false), "原图尺寸待核") {

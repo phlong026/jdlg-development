@@ -24,6 +24,8 @@ const (
 // SpatialReview is an observation of one immutable result. Box, when present,
 // is a percentage of the result image, never of the original drawing.
 type SpatialReview struct {
+	ImageSHA256 string                `json:"image_sha256,omitempty"`
+	RoomBinding string                `json:"room_binding,omitempty"`
 	Visual      *RoomVisualAssessment `json:"visual,omitempty"`
 	TargetID    string                `json:"target_id"`
 	ArtifactID  string                `json:"artifact_id"`
@@ -142,6 +144,7 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 		return failClosed(note)
 	}
 	ratio := spatialAspectRatio(result)
+	receiptTarget := target
 	if g.Spatial != nil && g.Spatial.Status == "rechecking" {
 		current, issue := g.spatialTarget()
 		if issue == nil || current.ID != id || current.ArtifactID != target.ArtifactID {
@@ -150,6 +153,10 @@ func (t *SpatialReviewTool) Advance(ctx context.Context, in ToolInvocation) (Too
 		if issue.AspectRatio != "" && issue.AspectRatio != ratio {
 			return failClosed("候选图比例与原图不一致，已保留原图，请人工核对。")
 		}
+		g.advanceCandidateVersion(&receiptTarget)
+	}
+	if target.Structure != nil {
+		review.bindRoomImage(receiptTarget, bookHash(result))
 	}
 	meta, err := json.Marshal(map[string]any{"target_id": id, "kind": target.Kind, "page": target.Page, "label": target.Label, "room_box": target.RoomBox, "style_card": style, "room_constraints": constraints})
 	if err != nil {

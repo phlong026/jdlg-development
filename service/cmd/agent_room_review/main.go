@@ -53,12 +53,26 @@ func runFloorbox(in io.Reader, out io.Writer) error {
 	return stream(in, out, agent.ReviewFloorWhiteboxes)
 }
 
+func runWorkflow(in io.Reader, out io.Writer) error {
+	data, err := io.ReadAll(io.LimitReader(in, (1<<20)+1))
+	if err != nil {
+		return err
+	}
+	b, err := agent.PrepareRoomWorkflow(context.Background(), data)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(append(b, '\n'))
+	return err
+}
 func main() {
 	execute := run
 	if len(os.Args) == 2 && os.Args[1] == "--preflight" {
 		execute = runPreflight
 	} else if len(os.Args) == 2 && os.Args[1] == "--delivery" {
 		execute = runDelivery
+	} else if len(os.Args) == 2 && os.Args[1] == "--workflow" {
+		execute = runWorkflow
 	} else if len(os.Args) == 2 && os.Args[1] == "--visual" {
 		execute = runVisual
 	} else if len(os.Args) == 2 && os.Args[1] == "--whitebox" {
@@ -72,7 +86,7 @@ func main() {
 	} else if len(os.Args) == 2 && os.Args[1] == "--profiles" {
 		execute = runProfiles
 	} else if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight|--delivery|--visual|--whitebox|--floorbox|--studio|--joint|--profiles]")
+		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight|--delivery|--workflow|--visual|--whitebox|--floorbox|--studio|--joint|--profiles]")
 		os.Exit(2)
 	}
 	if err := execute(os.Stdin, os.Stdout); err != nil {

@@ -78,7 +78,7 @@ func prepareStructureReview(call *ModelJSONCall, t DesignTarget) bool {
 	var visible [][2]int
 	for i, a := range c.Targets {
 		if !roomBriefObject(a.Kind) || !oneOf(a.Wall, "a", "b", "c", "d", "center") || !oneOf(a.Side, "left", "center", "right") ||
-			!oneOf(a.Visibility, "visible", "occluded", "outside_fov", "behind") || !a.Point.valid() || a.Point[0] >= ref.Width || a.Point[1] >= ref.Height {
+			!oneOf(a.Visibility, "visible", "incidental", "occluded", "outside_fov", "behind") || !a.Point.valid() || a.Point[0] >= ref.Width || a.Point[1] >= ref.Height {
 			return false
 		}
 		if a.Visibility == "visible" && !slices.Contains(visible, [2]int(a.Point)) {

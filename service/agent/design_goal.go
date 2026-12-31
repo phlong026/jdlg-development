@@ -116,6 +116,8 @@ type designQuote struct {
 	ApprovedRun int64  `json:"approved_run,omitempty"`
 }
 type designGoal struct {
+	RoomWorkflowRequired bool `json:"room_workflow_required,omitempty"`
+
 	RoomChecks       bool                                 `json:"room_checks,omitempty"`
 	BookHeader       *bookHeader                          `json:"book_header,omitempty"`
 	PlanEditedRun    int64                                `json:"plan_edited_run,omitempty"`
