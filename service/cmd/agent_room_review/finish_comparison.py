@@ -140,8 +140,11 @@ def compare(prepared, prepared_sha, previous_report, old_dir, new_dir, projectio
         trial = wb.index(batch["rows"])
         require(batch["prepared_sha256"] == prepared_sha and native.keys() == current.keys() == trial.keys()
                 and all(trial[k][field] == row[field] for k, row in current.items()
-                        for field in ("room", "camera", "contract_sha256", "whitebox_sha256")),
+                        for field in ("room", "camera", "contract_sha256")),
                 "different studio controls")
+        baseline = "source_whitebox_sha256" if "scene_sha256" in batch else "whitebox_sha256"
+        require(all(trial[k][baseline] == row["whitebox_sha256"] for k, row in current.items()),
+                "different studio baseline")
     shots = [_shot(prepared, row, previous[k], old_dir, original[k], new_dir, tool)
              for k, row in current.items()]
     if studio_sha:
@@ -173,6 +176,9 @@ def compare(prepared, prepared_sha, previous_report, old_dir, new_dir, projectio
         summary=_summary(shots), shots=shots)
     if studio_sha:
         report["studio_sha256"] = studio_sha
+        if "scene_sha256" in batch:
+            report["scene_sha256"] = batch["scene_sha256"]
+            report["policy"]["scene"] = "revised geometry; primary scores still use the original frozen projection"
         report["policy"]["new_image_binding"] = "native studio originals"
         report["policy"]["studio_reference"] = "secondary comparison to current generation input only"
         report["summary"]["studio_reference"] = _aggregate(

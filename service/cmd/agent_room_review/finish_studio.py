@@ -137,17 +137,21 @@ def prompt(contract):
         if v["scope"] == "unobservable" or not v["box"]:
             continue
         box = ",".join(str(round(n, 1)) for n in v["box"])
-        name = NAMES.get(v["kind"], v["kind"])
+        name = v.get("display_name") or NAMES.get(v["kind"], v["kind"])
         desc = surfaces.visible_finish(v)
         if v["scope"] == "fragment":
             name += "局部"
         lines.append(f"{name} [{box}] {desc}")
-    lines.append("工艺与软装精致克制，只允许少量不遮挡的小件陈设。禁止新增门扇、玻璃隔断、家具、"
-                 "灯具和大面积装饰，禁止凭房间名称改变用途。输出单张照片，无人、无字、无边框、无拼图、无水印。")
+    if "decorations" in contract:
+        from finish_scene import decor_prompt
+        lines.extend(decor_prompt(contract["decorations"], any(c["kind"] == "basin" for c in visible)))
+    else:
+        lines.append("工艺与软装精致克制，只允许少量不遮挡的小件陈设。禁止新增门扇、玻璃隔断、家具、"
+                     "灯具和大面积装饰，禁止凭房间名称改变用途。输出单张照片，无人、无字、无边框、无拼图、无水印。")
     return "\n".join(lines)
 
 
-def geometry_check(ids, depth, refined, new_depth, kinds, required):
+def geometry_check(ids, depth, refined, new_depth, kinds, required, decorations=(), diagnostic=False):
     require(ids.size == depth.size == refined.size == new_depth.size, "different camera raster")
     original, updated, shared = Counter(), Counter(), Counter()
     changed_ids = changed_depth = 0
@@ -162,14 +166,14 @@ def geometry_check(ids, depth, refined, new_depth, kinds, required):
             require(not fixed or z == w, "static structure depth changed")
         else:
             changed_ids += 1
-            require(not fixed or (b != 0 and kinds.get(b) in FURNITURE),
+            require(not fixed or (b != 0 and (kinds.get(b) in FURNITURE or b in decorations)),
                     "static structure exchanged")
     subjects = {}
     for i in required:
-        require(original[i] and updated[i] and shared[i] > 0, "subject lost in detailed view")
+        require(diagnostic or (original[i] and updated[i] and shared[i] > 0), "subject lost in detailed view")
         union = original[i] + updated[i] - shared[i]
         subjects[str(i)] = dict(original=original[i], refined=updated[i], overlap=shared[i],
-                                iou=shared[i] / union)
+                                iou=shared[i] / union if union else 0.)
     return dict(changed_instance_pixels=changed_ids, changed_depth_pixels=changed_depth, subjects=subjects)
 
 
@@ -221,9 +225,15 @@ def check_meshes(requests, batch, manifest):
                 "indirect lighting requires the original floor")
 
 
-def prepare(source, prepared, prepared_sha, tool, out):
+def prepare(source, prepared, prepared_sha, tool, out, scene_semantic_tool=None):
     """Render from the original source and require the immutable control passes."""
     source, prepared, tool, out = map(Path, (source, prepared, tool, out))
+    if scene_semantic_tool:
+        from finish_scene import build
+        batch = read_file(prepared/"batch.json")
+        require(wb.sha(batch) == prepared_sha, "batch changed")
+        return build(source, parse(batch)["review_sha256"], scene_semantic_tool, tool, out,
+                     prepared, prepared_sha)
     require(not out.exists() and not out.is_symlink() and out.parent.is_dir() and
             not any(p.resolve() in out.resolve().parents for p in (source, prepared)), "new separate output required")
     frozen = {row["id"]: (row, job) for row, job in control.jobs(prepared, prepared_sha)}
@@ -298,6 +308,9 @@ def jobs(folder, sha):
             require(item["file"] == key+suffix+".png" and
                     wb.sha(read_file(folder/item["file"])) == item["sha256"], "changed studio reference")
         result[key] = row, job
+    if "scene_sha256" in batch:
+        from finish_scene import check_schedule
+        check_schedule(folder, batch, result)
     return result
 
 
@@ -306,6 +319,8 @@ def dispatch(folder, sha, shot):
     current = jobs(folder, sha)
     require(shot in current, "shot outside trial")
     row, job = current[shot]
+    # Receipts and comparisons are verified as a complete frozen batch.
+    require(all(r.get("scene_ready", True) for r, _ in current.values()), "scene needs review")
     for suffix in ("-claim.json", "-events.jsonl", "-receipt.json", "-result.png"):
         p = folder/(shot+suffix)
         require(not p.exists() and not p.is_symlink(), "trial already started")
@@ -354,6 +369,7 @@ if __name__ == "__main__":
     prep = cmds.add_parser("prepare")
     for name in ("source", "prepared", "prepared_sha", "tool", "out"):
         prep.add_argument(name)
+    prep.add_argument("--scene-semantic-tool")
     for action in ("codex", "verify"):
         execute = cmds.add_parser(action)
         execute.add_argument("folder", type=Path)

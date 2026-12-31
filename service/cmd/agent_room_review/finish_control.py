@@ -400,7 +400,9 @@ def freeze(source, rooms, count, style, out, semantic_tool, material_tool=None):
                                    camera=shot["camera"], source=shot["source"], portal=shot.get("portal"),
                                    whitebox_sha256=job["whitebox_sha256"], job_sha256=job_sha,
                                    contract_sha256=job["contract_sha256"], sequence=contract["sequence"]))
+        pages = {fid: manifest[fid+".png"] for fid in requests if fid+".png" in manifest}
         write(stage/"batch.json", dict(version="finish-control-v1", review_sha256=wb.sha(data),
+                                       plan_pages=pages,
                                        material_tool_sha256=wb.sha(read_file(Path(material_tool))) if material_tool else None,
                                        meshes={fid: manifest[fid+"-floor.obj"] for fid in requests},
                                        semantic_tool_sha256=wb.sha(read_file(semantic_tool)),
