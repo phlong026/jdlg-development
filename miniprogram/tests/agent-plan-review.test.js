@@ -53,6 +53,44 @@ function reviewPage(ext, sample = '', previous) {
 }
 const event=(index,field,value)=>({currentTarget:{dataset:{index,field}},detail:{value}});
 for (const ext of ['js','ts']) {
+  test(ext+' 从风格和样图可返回原视图，保留房间编辑，不代替用户保存或授权',async()=>{
+    const h=reviewPage(ext);
+    await h.page.onLoad({task:h.task});
+    h.page.selectFloor(event(1));
+    h.page.editRoom(event(0,'name','阅读室'));
+    h.page.selectTab(event(1));
+    h.page.showStyleField(event(0,'lighting'));
+    assert.equal(h.page.data.scrollTarget,'style-lighting');
+    h.page.backToEdit();
+    assert.equal(h.page.data.tab,0);
+    assert.equal(h.page.data.room.name,'阅读室');
+    assert.equal(h.backs.length,0);
+    h.page.backToEdit();
+    assert.equal(h.backs.length,1);
+    assert.equal(h.saved.length,0);
+    const sample=reviewPage(ext,'art_'+'8'.repeat(32));
+    await sample.page.onLoad({task:sample.task});
+    sample.page.selectTab(event(1));
+    sample.page.backToEdit();
+    assert.equal(sample.page.data.tab,2);
+    assert.ok(!sample.form.accept_sample);
+    assert.equal(sample.saved.length,0);
+  });
+  test(ext+' 空图纸可重读，风格直达仍须确认样图；无效楼层不进入空编辑器',async()=>{
+    const missing=reviewPage(ext);
+    missing.form.floors=[];
+    await missing.page.onLoad({task:missing.task});
+    assert.equal(missing.page.data.form,null);
+    assert.ok(missing.page.data.error.includes('图纸'));
+    assert.equal(missing.downloads.length,0);
+    const h=reviewPage(ext,'art_'+'7'.repeat(32));
+    await h.page.onLoad({task:h.task,tab:'style'});
+    assert.equal(h.page.data.tab,1);
+    await h.page.savePlan();
+    assert.equal(h.page.data.tab,2);
+    assert.equal(h.saved.length,0);
+    assert.equal(h.modals.length,0);
+  });
   test(ext+' 平面定位默认收起编辑；增删、切层和校验失败时定位到当前编辑项',async()=>{
     const {page,task,saved,modals}=reviewPage(ext);
     await page.onLoad({task});
@@ -83,6 +121,8 @@ for (const ext of ['js','ts']) {
     page.toggleUncertain();
     await page.savePlan();
     assert.equal(modals.length,1);
+    assert.equal(modals[0].confirmColor,'#744125');
+    assert.equal(modals[0].cancelColor,'#744125');
     assert.equal(saved.length,1);
     assert.equal(saved[0].reviewed_uncertain,true);
   });
@@ -233,6 +273,11 @@ test('核对页按需打开房间、风格编辑，保留场景专属操作和�
   assert.match(markup,/wx:if="\{\{editingRoom\}\}"[\s\S]*?bindinput="editRoom"/);
   assert.match(markup,/wx:if="\{\{editingStyle\}\}"[\s\S]*?bindinput="editStyle"/);
   assert.ok(markup.includes('style="{{marker}}"'));
+  assert.ok(markup.includes('name="chevron-left" size="48rpx" color="#744125"'));
+  for (const ext of ['scss','wxss']) {
+    assert.ok(read(ext).includes('background: #e8ded1; color: #796754;'));
+    assert.ok(read(ext).includes('button.button-hover'));
+  }
   assert.doesNotMatch(markup,/src="https?:|\/screens\/|\.png"/);
   assert.equal(read('ts').replace(/^\/\/ @ts-nocheck\n/,'').replace(/\nexport \{\};\n?$/,'\n'),read('js'));
   assert.equal(read('scss'),read('wxss'));
@@ -260,12 +305,17 @@ test('18–20 原生核对页按真实楼层、样图和风格锁定切换可用
   assert.ok(rooms.text.includes('2层 · 1 个空间'));
   assert.deepEqual(rooms.images,['floor-two']);
   assert.equal(rooms.actions('selectFloor').length,2);
+  assert.equal(rooms.actions('goHome').length,0);
+  assert.equal(rooms.actions('showOriginal').length,1);
+  assert.equal(rooms.actions('selectTab').length,0);
   assert.equal(rooms.edits('editRoom').length,0);
   h.page.toggleRoomEditor();
   assert.equal(screen(h.page).edits('editRoom').length,5);
+  assert.equal(screen(h.page).actions('selectTab').length,1);
   h.page.selectTab(event(1));
   assert.ok(screen(h.page).text.includes('木材'));
   assert.equal(screen(h.page).actions('toggleStyleEditor').length,1);
+  assert.equal(screen(h.page).actions('selectTab').length,0);
   h.page.toggleStyleEditor();
   assert.equal(screen(h.page).edits('editStyle').length,4);
   const a=reviewPage('js','art_'+'c'.repeat(32));

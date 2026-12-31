@@ -219,14 +219,17 @@ function prepareDesign(snapshot, artifactView) {
       roomNotesText: [...new Set(notes)].slice(0, 3).join(' · '),
     };
   });
-  const stages = [{ label: '解析图纸', value: floors.size + ' 层', status: 'completed' }];
-  for (const [kind, label] of [['color_plan', '生成彩平'], ['room_render', '生成空间效果图']]) {
+  // Each camera is billed as one drawing, but its room is counted only once.
+  const rooms = new Set(items.filter((item, i) => item.kind === 'room_render' && !rows[i].question)
+    .map(item => item.view_index && validDelivery(item) ? item.id.slice(0, -2) : item.id)).size;
+  const stages = [{ label: '识别户型', value: floors.size + ' 层' + (rooms ? '，' + rooms + ' 个空间' : ''), status: 'completed' }];
+  for (const [kind, label] of [['color_plan', '绘制彩平'], ['room_render', '生成效果图']]) {
     const group = items.filter((item, i) => item.kind === kind && !rows[i].question);
     if (!group.length) continue;
     const done = group.filter(item => item.status === 'completed').length;
     const running = !terminal && group.some(item => item === revising || item.status === 'running');
     const status = running ? 'running' : done === group.length ? 'completed' : 'pending';
-    stages.push({ label, value: done + '/' + group.length, status });
+    stages.push({ label, value: '已生成 ' + done + ' 张', status });
   }
   const waiting = rows.filter(row => row.question).length;
   // Keep held rooms in the delivery checklist, outside image counts and fees.

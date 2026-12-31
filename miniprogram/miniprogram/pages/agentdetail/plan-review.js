@@ -15,7 +15,7 @@ function release(filePath) {
   if (filePath) wx.getFileSystemManager().unlink({filePath, fail: () => console.warn('图纸预览临时文件清理失败')});
 }
 function confirm(title, content, confirmText) {
-  return new Promise(resolve => wx.showModal({ title, content, confirmText, confirmColor: '#8b532e',
+  return new Promise(resolve => wx.showModal({ title, content, confirmText, confirmColor: '#744125', cancelColor: '#744125',
     success: result => resolve(result.confirm), fail: () => resolve(false) }));
 }
 function detailPage() {
@@ -46,6 +46,8 @@ Page({
     this._gone = false;
     this._account = account();
     this._task = options.task;
+    this._entryTab = options.tab === 'style' ? 1 : 0;
+    this._tabStack = [];
     this._serial = 0;
     return this.reload();
   },
@@ -67,6 +69,10 @@ Page({
     try {
       const form = await api.reviewPlan(this._task);
       if (!this.current()) return;
+      if (!form?.floors?.length) {
+        this.setData({loading:false, form:null, error:'暂时没有可核对的图纸。'});
+        return;
+      }
       const overview = detailPage()?.getBookPresentation?.(this._task);
       const example = overview?.rows.find(r=>r.kind === 'room_render' && r.thumbnail?.startsWith('https://'));
       const presentation = { ...emptyPresentation, styleImage:example?.thumbnail || '',
@@ -90,7 +96,7 @@ Page({
       this._planToken = form.token;
       delete form.token;
       this._requiredRooms = form.floors.map(f => f.rooms.length > 0);
-      this.setData({ ...presentation, loading:false, form, sampleURL, index:0, roomIndex:0, tab:sampleURL ? 2 : 0,
+      this.setData({ ...presentation, loading:false, form, sampleURL, index:0, roomIndex:0, tab:this._entryTab || (sampleURL ? 2 : 0),
         editingRoom:false, editingStyle:false, scrollTarget:'' });
       this.refresh();
       this.loadPreview();
@@ -129,7 +135,9 @@ Page({
   styleImageFailed() { this.setData({styleImage:''}); },
   selectTab(e) {
     const tab = Number(e.currentTarget.dataset.index);
-    if (this.data.saving || ![0,1,2].includes(tab) || tab === 2 && !this.data.form.sample) return;
+    if (this.data.saving || this.data.tab === tab || ![0,1,2].includes(tab) || tab === 2 && !this.data.form.sample) return;
+    if (this._tabStack[this._tabStack.length-1] === tab) this._tabStack.pop();
+    else this._tabStack.push(this.data.tab);
     this.setData({tab, editingRoom:false, editingStyle:false, scrollTarget:''});
   },
   toggleRoomEditor() {
@@ -146,7 +154,10 @@ Page({
     if (!this.current() || this.data.saving) return;
     const row = this.data.styleRows.find(r=>r.key===e.currentTarget.dataset.field);
     if (!row) return;
-    if (row.key !== 'materials' && !this.data.form.style_locked) return this.toggleStyleEditor();
+    if (row.key !== 'materials' && !this.data.form.style_locked) {
+      this.setData({editingStyle:true, scrollTarget:'style-'+row.key});
+      return;
+    }
     const value = row.key === 'materials' ? this.data.materials : this.data.form.style[row.key];
     wx.showModal({title:row.label, content:value || '暂未指定', showCancel:false, confirmColor:'#744125'});
   },
@@ -228,11 +239,21 @@ Page({
     wx.navigateBack({fail:()=>{cancel?.();this.goHome();}});
   },
   goHome() { wx.switchTab({url:'/pages/index/index'}); },
-  backToEdit() { wx.navigateBack({fail:()=>this.goHome()}); },
+  leaveReview() { wx.navigateBack({fail:()=>this.goHome()}); },
+  backToEdit() {
+    if (this._tabStack.length) {
+      this.setData({tab:this._tabStack.pop(), editingRoom:false, editingStyle:false, scrollTarget:''});
+      return;
+    }
+    this.leaveReview();
+  },
   async savePlan() {
     if (this.data.saving || !this.current()) return;
     const form=this.data.form;
-    const warn=(error,tab)=>this.setData({error,tab});
+    const warn=(error,tab)=>{
+      if (this.data.tab !== tab) this._tabStack = [this.data.tab];
+      this.setData({error,tab});
+    };
     if (form.sample && (!this.data.sampleURL || form.accept_sample!==form.sample)) return warn('请先查看并确认样图，也可以返回详情修改。',2);
     if (form.uncertain?.length && !form.reviewed_uncertain) {
       this.setData({scrollTarget:'uncertain'});

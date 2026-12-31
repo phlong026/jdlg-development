@@ -51,6 +51,33 @@ test('login dismiss labels and profile buttons keep their distinct style and act
   assert.match(scss, /\.ng-note-button\s*\{[^}]*&::after\s*\{\s*border:\s*0/);
 });
 
+test('Agent 登录与资料表单编译后覆盖默认渐变、复选和禁用色，其他入口保留原渐变', () => {
+  const sass = require('./report-runtime')('sass');
+  function style(file) {
+    const css = sass.compile(path.join(root, 'components', file, file + '.scss'), { logger: sass.Logger.silent }).css;
+    const rules = new Map();
+    postcss.parse(css).walkRules(rule => {
+      for (const selector of rule.selectors) rules.set(selector, Object.fromEntries(rule.nodes.map(decl => [decl.prop, decl.value])));
+    });
+    return selector => rules.get(selector);
+  }
+  const login = style('login-guard');
+  const nickname = style('nickname-guard');
+  for (const [rule, base, themed, disabled] of [
+    [login, '.login-guard .lg-login', '.lg-agent .login-guard .lg-login', '.lg-agent .login-guard .lg-login-disabled'],
+    [nickname, '.nickname-guard-embedded .ng-confirm', '.ng-agent .nickname-guard .ng-confirm', '.ng-agent .nickname-guard .ng-confirm-disabled'],
+  ]) {
+    assert.ok(rule(base).background.startsWith('linear-gradient('));
+    assert.equal(rule(themed)?.background, '#744125');
+    assert.equal(rule(themed).color, '#fff');
+    assert.equal(rule(disabled).background, '#e8ded1');
+    assert.equal(rule(disabled).color, '#796754');
+  }
+  assert.equal(login('.lg-agent .lg-check-on').background, '#744125');
+  assert.equal(login('.lg-agent .login-guard .lg-login-plain').color, '#744125');
+  assert.equal(nickname('.ng-agent .ng-avatar-placeholder-icon').color, '#744125');
+});
+
 test('busy and unavailable buttons mirror native disabled conditions without removing the native guard', () => {
   const video = 'pages/aivideostudio/components/';
   for (const [component, selectors, count] of [

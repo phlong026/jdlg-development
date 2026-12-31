@@ -21,6 +21,7 @@ function harness(ext, q = fixture(), opts = {}) {
   const verified = {enterprise_wechat_verified:true,enterprise_wechat_contact:'contact'};
   const wx = {
     getStorageSync: key => storage[key],
+    navigateBack: opts.navigateBack,
     getDeviceInfo: () => ({platform:'windows'}),
     request(o) {
       calls.requests.push(o);
@@ -42,7 +43,7 @@ function harness(ext, q = fixture(), opts = {}) {
   };
   let src = fs.readFileSync(path.join(root,'pages/agentdetail/deliverables.'+ext),'utf8');
   src = src.replace(/^\/\/ @ts-nocheck\n/,'').replace(/\nexport \{\};\n?$/,'\n');
-  vm.runInNewContext(src, {wx, Page:x=>{def=x;}, console, setTimeout, clearTimeout,
+  vm.runInNewContext(src, {wx, getCurrentPages:()=>[opts.previous || {},{}], Page:x=>{def=x;}, console, setTimeout, clearTimeout,
     require(name) {
       if (name === './design-view') return require(path.join(root,'pages/agentdetail', name));
       if (name.endsWith('/agent-api')) return {getRun:async id=>{assert.equal(id,task);return q;}};
@@ -72,7 +73,7 @@ for (const ext of ['ts','js']) {
     assert.equal(p.data.packageName,calls.shares[0].fileName);
     assert.equal(p.data.packageName,calls.saves[0].fileName);
     p.selectFloor(event('D1P2'));assert.equal(p.data.rows.length,2);assert.equal(p.data.ready,false);
-    assert.equal(p.data.packageName,'甲第设计成果-D1P2.zip');
+    assert.equal(p.data.packageName,'二层图纸（方案 1）.zip');
     p.selectFloor(event('D1P2&task=other'));assert.equal(p.data.selectedPage,'D1P2');
     await p.preparePackage();await tick();
     assert.equal(calls.downloads[1].header.fullPath, url+'?page=D1P2');
@@ -222,4 +223,76 @@ test('folder covers prefer living spaces without borrowing a photo from a namesa
   assert.equal(h.p.data.floors[1].thumbnail,'');
   h.p.selectFloor(event('D1P2'));
   assert.equal(h.p.data.rows[1].thumbnail,'https://example.invalid/storage');
+});
+
+for (const ext of ['ts','js']) {
+  test(ext + ': use a readable safe archive name for both the verification sheet and the actual handoff', async () => {
+    const snap=fixture();
+    snap.design_progress.items.slice(2).forEach(item=>{item.floor='../bad/name';});
+    const {p,start,calls}=harness(ext,snap);
+    await start();
+    p.selectFloor(event('D1P2'));
+    assert.equal(p.data.packageName,'二层图纸.zip');
+    await p.preparePackage();
+    p.sharePackage();
+    assert.equal(calls.shares[0].fileName,'二层图纸.zip');
+    p.selectFloor(event('D1P3'));
+    assert.equal(p.data.packageName,'第 2 组图纸.zip');
+    assert.doesNotMatch(p.data.packageName,/D1P|\.\.|\//);
+  });
+}
+
+test('the composer returns only to this job after a valid ZIP and releases its pending focus if navigation fails', async () => {
+  const record = [];
+  const previous={route:'pages/agentdetail/agentdetail',queueBookComposer(id,action) {
+    record.push([id,action]); return () => record.push('cleared');
+  }};
+  const {p,start}=harness('js',fixture(),{previous,navigateBack:o=>{record.push(o.delta);o.fail();}});
+  await start();
+  const tap=action=>p.continueChat({currentTarget:{dataset:{action}}});
+  tap('focus');
+  assert.deepEqual(record,[]);
+  await p.preparePackage();
+  tap('focus');
+  assert.deepEqual(record,[[task,'focus'],1,'cleared']);
+  assert.equal(p.data.ready,true);
+  tap('submit');
+  assert.equal(record.length,3);
+});
+
+for (const file of ['deliverables','page-book']) {
+  test(file + ': native actions, including phone approval, use the brand theme for normal, pressed and disabled states', () => {
+    const base = path.join(root,'pages/agentdetail',file);
+    const markup = fs.readFileSync(base+'.wxml','utf8');
+    const styles = fs.readFileSync(base+'.wxss','utf8');
+    assert.equal(styles,fs.readFileSync(base+'.scss','utf8'));
+    assert.doesNotMatch(markup, /<button[^>]+\stype="primary"|home-icon/);
+    assert.match(markup, /class="primary" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone"/);
+    assert.match(markup, /class="nav-action"[^>]+bindtap="goBack" bindlongpress="goHome"/);
+    assert.match(styles, /button\.primary[^{}]*\.button-hover\s*\{[^}]*color: #fff; background: #744125;/);
+    assert.match(styles, /button\[disabled\][^{]*\{ color: #796754; background: #e8ded1;/);
+    assert.doesNotMatch(styles, /button[^{}]*\{[^}]*\bcolor: #(?:77604e|51381b|07c160|1aad19)\b/i);
+    assert.doesNotMatch(markup, /<mini-icon[^>]*color="(?!#744125)/);
+  });
+}
+
+test('a declined composer handoff keeps the ZIP open and the result gallery starts with the same floor’s living spaces', async () => {
+  const snap=fixture(), progress=snap.design_progress;
+  const first=progress.items[1];
+  first.room='公卫';
+  first.artifact.thumbnail_url='https://example.invalid/bath';
+  progress.items.push({...first,id:'D1P2R2',room:'书房',
+    artifact:{...first.artifact,artifact_id:'art_'+'c'.repeat(32),thumbnail_url:'https://example.invalid/study'}});
+  progress.total=progress.completed=5;
+  let navigated=false;
+  const previous={route:'pages/agentdetail/agentdetail',queueBookComposer(){return undefined;}};
+  const {p,start}=harness('js',snap,{previous,navigateBack(){navigated=true;}});
+  await start();
+  p.selectFloor(event('D1P2'));
+  await p.preparePackage();
+  assert.deepEqual(Array.from(p.data.gallery),['https://example.invalid/study','https://example.invalid/bath']);
+  p.continueChat({currentTarget:{dataset:{action:'voice'}}});
+  assert.equal(navigated,false);
+  assert.equal(p.data.ready,true);
+  assert.ok(p.data.error);
 });

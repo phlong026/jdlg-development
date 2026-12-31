@@ -6,7 +6,7 @@
 </view>
 <scroll-view hidden="{{!visible && !loggingIn && !completingProfile}}" class="login-guard-panel" scroll-y="{{true}}">
   <template is="auth-backdrop" />
-  <view class="aw-content">
+  <view class="{{agentTheme ? 'aw-content lg-agent' : 'aw-content'}}">
     <template is="auth-intro" data="{{motto: '乡村住宅AI设计与协作平台', headline: '建别墅'}}" />
     <view wx:if="{{!completingProfile}}" class="login-guard aw-card" catchtap="stopPropagation">
       <!-- 审核要求：登录环节提供显著的可取消/拒绝按钮 -->
@@ -16,13 +16,13 @@
       <text class="lg-title">{{needsLogin ? '免费开启您的理想家' : '重新连接，继续发现好设计'}}</text>
       <text class="lg-sub">海量乡墅案例 · AI设计体验 · 建房造价测算</text>
       <text wx:if="{{error}}" class="lg-error">{{error}}</text>
-      <button wx:if="{{!checking && needsLogin}}" class="lg-login {{loggingIn ? 'lg-login-disabled' : ''}}" loading="{{loggingIn}}" disabled="{{loggingIn}}" bindtap="onWxLogin">
+      <button wx:if="{{!checking && needsLogin}}" class="lg-login {{loggingIn ? 'lg-login-disabled' : ''}}" hover-class="{{agentTheme ? 'lg-agent-pressed' : 'button-hover'}}" loading="{{loggingIn}}" disabled="{{loggingIn}}" bindtap="onWxLogin">
         <view class="lg-login-inner">
           <image class="lg-wx-icon" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCAzNiI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xNiAzQzguMyAzIDIgOCAyIDE0LjJjMCAzLjYgMi4yIDYuOCA1LjcgOC45bC0xLjQgNC4zIDUtMi41YzEuNS40IDMuMS42IDQuNy42aDEuMWExMC42IDEwLjYgMCAwIDEtMS42LTUuNWMwLTYgNS42LTEwLjggMTIuNS0xMC44aC41QzI2LjIgNS41IDIxLjUgMyAxNiAzWiIvPjxwYXRoIGZpbGw9IndoaXRlIiBkPSJNMzggMjBjMC01LTQuNi05LTEwLjMtOXMtMTAuMyA0LTEwLjMgOSA0LjYgOSAxMC4zIDljMS4yIDAgMi40LS4yIDMuNS0uNWw0IDItMS0zLjRDMzYuNSAyNS41IDM4IDIyLjkgMzggMjBaIi8+PGcgZmlsbD0iI2FkODY0ZiI+PGNpcmNsZSBjeD0iMTEiIGN5PSIxMiIgcj0iMS41Ii8+PGNpcmNsZSBjeD0iMjAiIGN5PSIxMiIgcj0iMS41Ii8+PGNpcmNsZSBjeD0iMjQiIGN5PSIxOCIgcj0iMS4zIi8+PGNpcmNsZSBjeD0iMzIiIGN5PSIxOCIgcj0iMS4zIi8+PC9nPjwvc3ZnPg==" mode="aspectFit" />
           <text>{{loggingIn ? '登录中...' : '微信一键登录'}}</text>
         </view>
       </button>
-      <button wx:if="{{!checking && !needsLogin}}" class="lg-login lg-login-plain" bindtap="onRetry">重新检查资料</button>
+      <button wx:if="{{!checking && !needsLogin}}" class="lg-login lg-login-plain" hover-class="{{agentTheme ? 'lg-agent-pressed' : 'button-hover'}}" bindtap="onRetry">重新检查资料</button>
       <template is="auth-avatars" data="{{communityCopy: '一起开启理想家的设计之旅'}}" />
       <view wx:if="{{needsLogin && !checking}}" class="lg-agreement">
         <view class="lg-check {{agreedPrivacy ? 'lg-check-on' : ''}}" catchtap="onTogglePrivacy" catchtouchmove="true">
@@ -44,7 +44,7 @@
       <view class="lg-later" catchtap="onDismiss" hover-class="lg-skip-active">
         <text class="lg-later-text">稍后补充，继续浏览</text>
       </view>
-      <nickname-guard id="nicknameGuard" embedded="{{true}}" bind:completed="onProfileCompleted" bind:authrequired="onProfileAuthRequired" />
+      <nickname-guard id="nicknameGuard" embedded="{{true}}" agent-theme="{{agentTheme}}" bind:completed="onProfileCompleted" bind:authrequired="onProfileAuthRequired" />
     </view>
   </view>
 </scroll-view>

@@ -32,6 +32,28 @@ test('资料核验只显示业务色加载框架，真实登录需要时仍显�
   assert.ok(!approved.some(node => node.tag === 'wx-navigation-bar' || node.tag === 'wx-button'), '通过后加载框架不盖住业务页');
 });
 
+test('仅 Agent 登录与内嵌资料表单启用品牌色，头像授权、提交与禁用条件保持原样', { skip: !fs.existsSync(compiler) }, () => {
+  const files = ['./components/login-guard/login-guard.wxml', './components/nickname-guard/nickname-guard.wxml', './templates/auth-welcome.wxml'];
+  const context = vm.createContext({ window: {}, console });
+  vm.runInContext(execFileSync(compiler, files, { cwd: root, encoding: 'utf8', timeout: 10000 }), context);
+  const login = context.$gwx(files[0]);
+  const nickname = context.$gwx(files[1]);
+  const themed = (nodes, name) => nodes.some(node => node.attr?.class?.split(' ').includes(name));
+  for (const agentTheme of [true, false]) {
+    const nodes = visibleNodes(login({ visible: true, needsLogin: true, agentTheme, loggingIn: true }));
+    assert.equal(themed(nodes, 'lg-agent'), agentTheme);
+    assert.equal(nodes.find(node => node.attr?.bindtap === 'onWxLogin').attr.disabled, true);
+    const profile = visibleNodes(login({ visible: true, completingProfile: true, agentTheme }));
+    const guard = profile.find(node => node.tag === 'wx-nickname-guard');
+    assert.equal(guard.attr.agentTheme, agentTheme);
+    const form = visibleNodes(nickname({ ...guard.attr, visible: true, saving: true, required: true }));
+    assert.equal(themed(form, 'ng-agent'), agentTheme);
+    assert.equal(form.find(node => node.attr?.openType === 'chooseAvatar').attr.disabled, true);
+    assert.equal(form.find(node => node.attr?.formType === 'submit').attr.disabled, true);
+    assert.ok(!form.some(node => node.attr?.bindtap === 'onSkip'));
+  }
+});
+
 for (const extension of ['ts', 'js']) {
   test(`${extension}: 导航首帧已使用设备尺寸，挂载时不再先挤压页面`, () => {
     let definition;

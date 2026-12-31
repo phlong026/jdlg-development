@@ -182,7 +182,7 @@ test('native page-book view exposes stable controls, safe navigation and a full-
   assert.ok(app.subPackages.find(group=>group.root==='pages/agentdetail').pages.includes('page-book'));
   const markup=fs.readFileSync(path.join(root,'pages/agentdetail/page-book.wxml'),'utf8');
   for(const id of ['pageBookStart','pageBookPause','pageBookResume','pageBookRetry','pageBookLock','pageBookFinish','pageBookPreview','pageBookOutline','pageBookSaveEdit']) assert.match(markup,new RegExp('id="'+id+'"'));
-  assert.match(markup,/aria-label="返回上一页"/); assert.match(markup,/aria-label="返回首页"/);
+  assert.match(markup,/aria-label="返回上一页"/); assert.match(markup,/bindlongpress="goHome"/);
   assert.match(markup,/class="editor-text"/); assert.match(markup,/本页自检/); assert.match(markup,/固定页序/);
   const detail=fs.readFileSync(path.join(root,'pages/agentdetail/agentdetail.wxml'),'utf8');
   assert.match(detail,/page-book\?task_no=\{\{taskNo\}\}/);
@@ -639,4 +639,44 @@ test('a matching reception room may illustrate the outline, but editing still sh
   const direct = harness('js', value, false, {...detail,route:'pages/agentdetail/other'});
   await direct.page.onLoad({task_no:task});
   assert.equal(direct.page.data.coverThumbnail,'');
+});
+
+test('native book keeps confirmation in the activity line and reports only true running and merging states',
+  {skip:!fs.existsSync(readerCompiler)}, async () => {
+    const file = './pages/agentdetail/page-book.wxml', ctx = vm.createContext({window:{},console});
+    vm.runInContext(require('node:child_process').execFileSync(readerCompiler,[file],{cwd:root,encoding:'utf8',timeout:10000}), ctx);
+    const render = ctx.$gwx(file);
+    const value = book({status:'outline',current:0,done:0});
+    value.pages = value.pages.map(page => ({...page,status:'pending',version:0}));
+    const {page, calls} = harness('js',value,false,{route:'pages/agentdetail/agentdetail'});
+    await page.onLoad({task_no:task});
+    const screen = () => JSON.stringify(render({...page.data,__profileAccessMounted:true}));
+    assert.match(screen(), /确认并开始编排/);
+    assert.match(screen(), /继续提问/);
+    assert.doesNotMatch(screen(), /正在编排|正在生成|home-icon|确认目录并开始生成/);
+    page.openOutline();
+    assert.doesNotMatch(screen(), /查看逐页状态/);
+    page.closeOutline();
+    page.applyBook({...value,status:'ready',done:3,pages:value.pages.map(p=>({...p,status:'passed',version:1}))});
+    assert.match(screen(), /合并并检查 PDF/);
+    assert.doesNotMatch(screen(), /正在合并 PDF/);
+    assert.deepEqual(calls.actions,[]);
+    await page.finishBook();
+    assert.deepEqual(calls.actions,[{action:'finish',revision:3}]);
+  });
+
+test('leaving an outline for the composer never starts the book and cannot return across accounts', async () => {
+  const queued = [];
+  const detail = {route:'pages/agentdetail/agentdetail',queueBookComposer(id,action) {
+    queued.push([id,action]);return ()=>{};
+  }};
+  const {page,calls,storage}=harness('js',book({status:'outline'}),false,detail);
+  await page.onLoad({task_no:task});
+  page.continueChat({currentTarget:{dataset:{action:'attach'}}});
+  assert.deepEqual(queued,[[task,'attach']]);
+  assert.deepEqual(calls.navigation,[['back',1]]);
+  storage.userInfo.id=8;
+  page.continueChat({currentTarget:{dataset:{action:'voice'}}});
+  assert.equal(queued.length,1);
+  assert.deepEqual(calls.actions,[]);
 });

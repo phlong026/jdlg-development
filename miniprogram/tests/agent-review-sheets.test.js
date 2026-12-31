@@ -41,13 +41,22 @@ test('07–08 分批按真实顺序计价，整套展示逐层范围，待确认
     designListOpen: true, designView: { total: 5, imageTotal: 5, completed: 0 }, designBatch, ...patch });
   const one = draw(batch);
   assert.match(one.text, /衣帽间.*主卫.*生成这 2 张 · 34 灵石/);
-  assert.equal(one.controls('moveDesignUp')[0]['data-id'], 'a');
-  assert.equal(one.controls('selectDesignFailures').length, 1);
+  assert.doesNotMatch(one.text, /上移|移除|试一张|分批确认|整套授权/);
+  assert.equal(one.controls('toggleBatchEditor').length, 1);
+  const editing = draw(batch, { batchEditing:true });
+  assert.equal(editing.controls('moveDesignUp')[0]['data-id'], 'a');
+  assert.equal(editing.controls('selectDesignFailures').length, 1);
+  assert.equal(editing.controls('selectBatchMode').length, 2);
   assert.ok(draw({ ...batch, picks: [] }).controls('confirmDesignBatch')[0].disabled);
   const whole = draw({ ...batch, whole: true });
   assert.match(whole.text, /三层.*主卧、起居室等.*5 张.*85 灵石.*授权生成剩余 5 张/);
   assert.match(whole.text, /余额不足/);
   assert.equal(whole.controls('moveDesignUp').length, 0);
+  assert.equal(whole.controls('selectBatchMode').length, 0);
+  assert.equal(whole.controls('toggleBatchEditor').length, 1);
+  const plan = { artifact_id:'floor', task_no:'run', thumbnail_url:'verified-plan' };
+  assert.equal(draw({ ...batch, whole:true }, { batchPlans:[0], artifacts:[plan] }).images[0].src, 'verified-plan');
+  assert.equal(draw({ ...batch, whole:true }, { batchPlans:[-1], artifacts:[plan] }).images.length, 0);
   assert.equal(draw(batch, { pendingBlocked: true }).controls('confirmDesignBatch').length, 0);
 });
 
@@ -58,6 +67,8 @@ test('09–10 图集整幅展示彩平，定位大图与房间框沿用各自的
   const gallery = sheet('closeDesignList', { designListOpen: true, galleryOpen: true, designView,
     galleryRows: [{ id: 'a', url: 'plan', plan: true }, { id: 'b', url: 'room' }], galleryPage: 0, galleryPages: 2 });
   assert.match(gallery.text, /全部图片 · 2 张/);
+  assert.doesNotMatch(gallery.text, /出图清单/);
+  assert.equal(gallery.controls('toggleGallery').length, 1);
   assert.deepEqual(gallery.images.map(image => image.mode), ['aspectFit', 'aspectFill']);
   assert.ok(gallery.images.every(image => image['data-gallery'] && image.binderror === 'previewFailed'));
   assert.equal(gallery.controls('pageGallery').length, 2);
@@ -74,13 +85,17 @@ test('11–12 默认只检查，按所选上限列重绘费，问题对应原空
   const review = { title: '空间一致性检查', status: 'ready', total: 9, canStart: true, unit: 16, limits: [0,1,2],
     issues: [], zeroAction: '仅检查', zeroHint: '不重绘，不更改现有方案册。' };
   const check = (patch = {}) => sheet('closeSpatialReview', { spatialOpen: true, repairLimit: 0, spatialReview: review, ...patch });
-  assert.match(check().text, /仅检查.*不重绘.*检查 9 个空间/);
-  assert.equal(check().controls('selectRepairLimit').length, 4);
+  assert.match(check().text, /仅检查，不改图.*不收重绘费.*检查 9 个空间/);
+  assert.equal(check().controls('selectRepairLimit').length, 1);
+  assert.equal(check().controls('toggleRepairOptions').length, 1);
+  assert.equal(check({repairOptions:true}).controls('selectRepairLimit').length, 3);
   assert.match(check({ repairLimit: 2 }).text, /32 灵石/);
   assert.equal(check({ pendingSubmission: true }).controls('confirmSpatialReview').length, 0);
   const issue = check({ spatialReview: { ...review, status: 'needs_review', checked: 9, repaired: 0,
     issues: [{ id: 'r1', label: '厨房', available: true, reason: '窗位待核实', state: '待核实' }] } });
   assert.match(issue.text, /厨房.*窗位待核实/);
+  assert.match(issue.text, /查看重绘报价/);
+  assert.equal(issue.controls('confirmSpatialReview').length, 0);
   assert.equal(issue.controls('chooseDesignItem')[0]['data-id'], 'r1');
 });
 
@@ -108,6 +123,8 @@ test('16–17 预览须经核对，保存仍按权限显示，来源待核的版
   assert.equal(materials().controls('checkMaterials').length, 1);
   const ready = materials({ materialCanPreview: true, versionRows: [] });
   assert.match(ready.text, /一起预览 2 张图/);
+  assert.equal(ready.controls('removeMaterial').length, 0);
+  assert.equal(materials({ materialCanPreview:true, materialEditing:true }).controls('removeMaterial').length, 2);
   assert.equal(ready.controls('saveReviewedMaterialVersion').length, 0);
   assert.ok(ready.attrs.some(attr => attr.bindchange === 'changeMaterialNotes'));
   const history = sheet('closeMaterialVersions', { versionOpen: true, versionCanSave: true,
@@ -115,6 +132,14 @@ test('16–17 预览须经核对，保存仍按权限显示，来源待核的版
   assert.match(history.text, /第 3 版 · 最新.*第 1 版 · 原版.*来源待核/);
   assert.deepEqual(history.controls('readMaterialVersion').map(attr => attr['data-version']), [3]);
   assert.equal(history.controls('editLatestMaterialVersion').length, 1);
+  const photo = { room: '卧室', label: '二层 · 卧室', artifact:{artifact_id:'r',task_no:'t',preview_url:'p'} };
+  const version = sourceHeld => sheet('closeMaterialVersions', { versionOpen:true, versionRows:[{version:2,sourceHeld}],designView:{feature:photo} });
+  assert.equal(version(false).images[0].src, 'p');
+  assert.equal(version(true).images.length, 0);
+  const wrongSource = materials({materialCanPreview:true, materialSlots:[{id:'s1', selected:1, source:'original', imageIndex:0, name:'平面'}],
+    artifacts:[{artifact_id:'other', thumbnail_url:'wrong', version_no:4}] });
+  assert.equal(wrongSource.images.length, 0);
+  assert.doesNotMatch(wrongSource.text, /第 4 版/);
 });
 
 test('44–45 待补资料优先于楼层清单，数量分开，不能选入本批', native, () => {
@@ -127,12 +152,60 @@ test('44–45 待补资料优先于楼层清单，数量分开，不能选入本
   assert.equal(view.controls('focusMissingRoom')[0]['data-id'], 'hold');
   assert.match(view.text, /镜头 2\/3 · 二层 · 次卧.*B · 基本符合.*证据覆盖 78%/);
   assert.equal(view.controls('confirmDesignBatch').length, 0);
-  assert.ok(view.controls('chooseDesignItem').find(attr => attr['data-id'] === 'hold').disabled);
+  assert.ok(!view.controls('chooseDesignItem').some(attr => attr['data-id'] === 'hold'));
+  assert.ok(view.controls('chooseDesignItem').every(attr => !attr.disabled));
 });
 
 test('弹层样式源码和运行文件同步', () => {
   const style = ext => fs.readFileSync(path.join(root, 'pages/agentdetail/review-sheets.' + ext), 'utf8');
   assert.equal(style('scss'), style('wxss'));
+});
+
+test('展开设置不改变计费选择，返回提问不提交草稿，放弃图片清单需确认', () => {
+  const dir = path.join(root, 'pages/agentdetail');
+  let page, modal;
+  const actions = [];
+  vm.runInNewContext(fs.readFileSync(path.join(dir,'agentdetail.js'),'utf8'), {
+    Page(value) { page = value; },
+    require(name) {
+      return name.endsWith('agent-references') || name.endsWith('agent-material-version-panel')
+        ? require(path.join(dir, name + '.js')) : {};
+    },
+    wx: { showModal(options) { modal = options; } },
+  });
+  Object.assign(page, {
+    current: () => true, setData(patch) { Object.assign(this.data, patch); },
+    resumeComposer(action) { actions.push(action); },
+    _design: { batch: {}, review: { offer: {} } },
+  });
+  const tap = action => page.resumeReviewChat({currentTarget:{dataset:{action}}});
+  const batch = { whole:false, picks:[{id:'abc'}] };
+  page.setData({canContinue:true, designListOpen:true, designBatch:batch, draft:'我有一个问题'});
+  page.toggleBatchEditor();
+  assert.equal(page.data.batchEditing, true);
+  assert.equal(page.data.designBatch, batch);
+  tap('focus');
+  assert.equal(page.data.designListOpen, false);
+  assert.equal(page.data.draft, '我有一个问题');
+  page.setData({spatialReview:{canStart:true,limits:[0,1]}});
+  page.openSpatialReview();
+  page.toggleRepairOptions();
+  assert.equal(page.data.repairOptions, true);
+  assert.equal(page.data.repairLimit, 0);
+  page.selectRepairLimit({currentTarget:{dataset:{count:1}}});
+  assert.equal(page.data.repairLimit, 1);
+  tap('voice');
+  assert.equal(page.data.spatialOpen, false);
+  assert.equal(page.data.repairLimit, 0);
+  page.setData({materialOpen:true, materialSlots:[{id:'s1'}]});
+  tap('attach');
+  assert.equal(modal.confirmColor, '#744125');
+  modal.success({confirm:false});
+  assert.equal(page.data.materialSlots.length, 1);
+  tap('attach');
+  modal.success({confirm:true});
+  assert.equal(page.data.materialOpen, false);
+  assert.deepEqual(actions, ['focus','voice','attach']);
 });
 
 test('对照稿中的全屏图集和复核页返回原会话，只有缺资料清单使用半屏弹层', native, () => {
@@ -150,7 +223,10 @@ test('对照稿中的全屏图集和复核页返回原会话，只有缺资料�
     const page=draw(close,patch);
     assert.ok(page.attrs.some(attr=>String(attr.class).includes('rs-screen')),close);
     assert.ok(page.controls(close).some(control=>control.ariaLabel==='返回对话'),close);
-    if(patch.spatialOpen || patch.materialOpen || patch.designBatch) assert.match(page.text,/请核对这份方案/);
+    if(patch.spatialOpen || patch.materialOpen || patch.designBatch) {
+      assert.match(page.text,/请核对这份方案/);
+      assert.deepEqual(page.controls('resumeReviewChat').map(item => item['data-action']), ['attach','focus','voice']);
+    }
   }
   assert.ok(!draw('closeDesignList',{designListOpen:true}).attrs.some(attr=>String(attr.class).includes('rs-screen')));
 });

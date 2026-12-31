@@ -159,6 +159,12 @@ test('runtime and editable sources keep recent tasks, main action and active fil
   assert.match(read('pages/agenthistory/agenthistory.wxml'), /bindtap="filterTasks"/);
   const list = read('pages/agenthistory/agenthistory.wxml');
   assert.match(list, /<navigation-bar title="我的任务"[^>]*variant="note"/);
+  assert.ok(list.includes('name="chevron-left" size="48rpx" color="#744125"'));
+  for(const ext of ['scss','wxss']) {
+    const css=read('pages/agenthistory/agenthistory.'+ext);
+    assert.ok(css.includes('background: #e8ded1; color: #796754;'));
+    assert.ok(css.includes('button.button-hover'));
+  }
   assert.ok(list.indexOf('bindtap="filterTasks"') < list.indexOf('bindtap="refresh"'));
   assert.match(list, /class="conversation-title"[^>]*>\{\{item.title\}\}<\/text>\s*<text class="conversation-time"/);
   assert.match(list, /wx:if="\{\{item.showDay\}\}"[\s\S]*?\{\{item.day\}\}[\s\S]*?bindtap="refresh"/);
@@ -237,12 +243,28 @@ test('我的任务原生页面只在第一组显示刷新，封面失效时仍�
     };
   }
   h.page.onLoad();
+  assert.ok(screen().text.includes('正在读取任务'));
+  await h.deliver([]);
+  assert.equal(screen().actions('goHome').length,1);
+  assert.equal(screen().actions('openConversation').length,0);
+  h.page.refresh();
+  h.history.at(-1).reject(Error('PRIVATE_PROVIDER_ERROR'));
+  await tick();
+  assert.equal(screen().actions('refresh').length,1);
+  assert.equal(screen().actions('goHome').length,0);
+  assert.ok(!screen().text.includes('PRIVATE_PROVIDER_ERROR'));
+  h.page.refresh();
   await h.deliver([row(1,{task_state:'waiting', cover_artifact:{thumbnail_url:cover}}),
     row(2,{task_state:'unknown',last_message_at:'2000-01-01T01:01:01Z'})]);
   const initial = screen();
   assert.equal(initial.actions('refresh').length,1);
   assert.equal(initial.actions('filterTasks').length,5);
   assert.equal(initial.actions('openConversation').length,2);
+  h.page.refresh();
+  h.history.at(-1).reject(Error('PRIVATE_PROVIDER_ERROR'));
+  await tick();
+  assert.equal(screen().actions('refresh').length,1);
+  assert.equal(screen().actions('openConversation').length,2);
   for (const label of ['今天','更早','待确认','核对结果']) assert.ok(initial.text.includes(label),label);
   assert.deepEqual(initial.images,[cover]);
   h.page.coverFailed({currentTarget:{dataset:{id:id('conv',1),url:cover}}});

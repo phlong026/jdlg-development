@@ -137,6 +137,7 @@ Page({
     row.cover_failed = true;
     this.renderRows(this.data.filter);
   },
+  goBack() { wx.navigateBack({delta:1, fail:()=>this.goHome()}); },
   goHome() { wx.switchTab({ url: '/pages/index/index' }); },
 });
 export {};

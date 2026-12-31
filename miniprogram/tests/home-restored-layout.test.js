@@ -38,7 +38,7 @@ test('助手两个快捷入口只保留图标及居中主标题', () => {
   const buttons = [...markup.matchAll(/<view class="assistant-shortcut"[^>]*>([\s\S]*?)<\/view>/g)];
   assert.equal(buttons.length, 2);
   assert.deepEqual(buttons.map(([, content]) => content.replace(/<[^>]+>/g, '').trim()), ['拍照出方案', 'AI 生图工具']);
-  assert.match(buttons[0][1], /<image [^>]*src="\{\{homeAssets.camera\}\}"/);
+  assert.ok(buttons[0][1].includes('class="assistant-camera" aria-hidden="true"'));
   assert.match(buttons[1][1], /<mini-icon name="image"/);
   for (const ext of ['scss', 'wxss']) {
     const styles = fs.readFileSync(path.join(root, 'pages/index/index.' + ext), 'utf8');

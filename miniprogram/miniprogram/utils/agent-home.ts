@@ -533,7 +533,7 @@ function createAgentHomeController(page) {
     const valid = () => activeOwner(owner) && !locked() && entries.get(id) === item && item.pdfAttempt === attempt && !item.removed && ['ready', 'extracting'].includes(item.status);
     try {
       const answer = await nativeCall(wx.showModal.bind(wx), { title: '选一页代替原 PDF', editable: true,
-        placeholderText: '输入页码，只发送所选页作参考图', confirmText: '选此页' });
+        placeholderText: '输入页码，只发送所选页作参考图', confirmText: '选此页', confirmColor: '#744125', cancelColor: '#744125' });
       if (!answer.confirm || !valid()) return;
       const page = String(answer.content || '').trim();
       if (!/^[1-9][0-9]{0,2}$/.test(page) || Number(page) > 500) { error('请输入 1 至 500 的有效页码'); return; }
@@ -711,12 +711,12 @@ function createAgentHomeController(page) {
       try {
         const itemList = ['选择图片', '选择文件（PDF / TXT / MD）', '本次联网查证'];
         if (state.assistantWebQuery) itemList.push('移除联网查证');
-        const choice = await nativeCall(wx.showActionSheet.bind(wx), { itemList });
+        const choice = await nativeCall(wx.showActionSheet.bind(wx), { itemList, itemColor: '#744125' });
         if (!selectionCurrent(owner, generation)) return;
         if (choice.tapIndex === 3) { update({ assistantWebQuery: '', assistantError: '' }); return; }
         if (choice.tapIndex === 2) {
           const value = await nativeCall(wx.showModal.bind(wx), { title: '仅向搜索服务发送关键词', content: state.assistantWebQuery,
-            editable: true, placeholderText: '请输入公开关键词，勿填客户或项目资料', confirmText: '本次使用' });
+            editable: true, placeholderText: '请输入公开关键词，勿填客户或项目资料', confirmText: '本次使用', confirmColor: '#744125', cancelColor: '#744125' });
           if (!selectionCurrent(owner, generation) || !value.confirm) return;
           const query = String(value.content || '').trim();
           if (!validWebQuery(query)) { error('请输入一行公开关键词，最多 200 字节'); return; }

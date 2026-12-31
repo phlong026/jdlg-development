@@ -234,3 +234,31 @@
   color: #8a6d4b;
   text-decoration: underline;
 }
+
+// 仅独立助手页传入主题，首页和其他业务入口沿用欢迎页样式。
+.lg-agent {
+  .login-guard .lg-login {
+    background: #744125;
+    color: #fff;
+    box-shadow: none;
+  }
+  .login-guard .lg-login-plain {
+    background: #fff;
+    border-color: #744125;
+    color: #744125;
+  }
+  .lg-check { border-color: #744125; }
+  .lg-check-on { background: #744125; }
+  .lg-link,
+  .login-guard .lg-close-icon,
+  .login-guard .lg-skip .lg-skip-text,
+  .lg-profile-card .lg-later .lg-later-text { color: #744125; }
+  .login-guard .lg-close { background: rgba(116, 65, 37, 0.08); }
+  .login-guard .lg-close-active { background: rgba(116, 65, 37, 0.16); }
+  .lg-agent-pressed { opacity: 0.8; }
+  .login-guard .lg-login-disabled {
+    opacity: 1;
+    background: #e8ded1;
+    color: #796754;
+  }
+}

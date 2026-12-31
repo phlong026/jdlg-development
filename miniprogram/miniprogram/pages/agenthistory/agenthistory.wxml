@@ -1,15 +1,18 @@
 <block wx:if="{{__profileAccessMounted}}">
   <view class="history-page">
-    <navigation-bar title="我的任务" variant="note" background="#fbf9f5" color="#382619" />
+    <navigation-bar title="我的任务" variant="note" back="{{false}}" background="#fbf9f5" color="#382619">
+      <button slot="left" class="nav-back" aria-label="返回上一页" bindtap="goBack"><mini-icon name="chevron-left" size="48rpx" color="#744125" /></button>
+    </navigation-bar>
     <view class="history-body">
       <view class="task-filters" role="group" aria-label="筛选已加载的任务">
         <button wx:for="{{filters}}" wx:key="key" class="task-filter {{filter === item.key ? 'task-filter--active' : ''}}" bindtap="filterTasks" data-key="{{item.key}}" aria-pressed="{{filter === item.key}}">{{item.label}}</button>
       </view>
-      <view wx:if="{{error}}" class="error-card"><text>{{error}}</text><button class="text-button" bindtap="refresh">重新读取</button></view>
-      <view wx:if="{{loading && !loaded}}" class="state-card"><view class="loading-dot"></view><text>正在读取任务…</text></view>
+      <view wx:if="{{error}}" class="{{items.length ? 'error-card' : 'state-card'}}" aria-live="polite">
+        <text>{{error}}</text><button wx:if="{{!items.length}}" class="text-button" bindtap="refresh">重新读取</button>
+      </view>
+      <view wx:if="{{loading && !loaded}}" class="state-card" aria-live="polite"><view class="loading-dot"></view><text>正在读取任务…</text></view>
       <view wx:elif="{{!loaded && !error}}" class="state-card">
-        <view class="empty-mark">✧</view><text class="empty-title">还没有助手记录</text>
-        <text class="empty-description">回到首页，描述需求或上传资料，开始你的第一次创作。</text>
+        <text class="empty-title">还没有任务</text>
         <button class="gold-button" bindtap="goHome">回首页发起任务</button>
       </view>
       <text wx:if="{{windowed}}" class="window-note">正在查看更早记录，下拉刷新可返回最近任务。</text>
@@ -24,7 +27,7 @@
         </view>
         <view class="conversation-card" data-id="{{item.conversation_id}}" bindtap="openConversation" role="button" aria-label="{{item.title}}，{{item.status_label}}，{{item.progress}}，{{item.action}}">
           <image wx:if="{{item.cover_url && !item.cover_failed}}" class="conversation-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load data-id="{{item.conversation_id}}" data-url="{{item.cover_url}}" binderror="coverFailed" />
-          <view wx:else class="conversation-placeholder"><mini-icon name="{{item.icon}}" size="46rpx" aria-hidden="true" /></view>
+          <view wx:else class="conversation-placeholder"><view wx:if="{{item.icon === 'comment'}}" class="bubble-icon" aria-hidden="true"></view><mini-icon wx:else name="{{item.icon}}" size="46rpx" aria-hidden="true" /></view>
           <view class="conversation-copy">
             <view class="conversation-head">
               <text class="conversation-title">{{item.title}}</text>
@@ -41,4 +44,4 @@
     </view>
   </view>
 </block>
-<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" agent-theme="{{true}}" />

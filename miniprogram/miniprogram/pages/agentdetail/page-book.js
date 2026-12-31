@@ -30,10 +30,15 @@ function bookSource(book) {
         const url = drawing(page)?.thumbnail;
         return url && url.startsWith('https://') && url.length <= 8192 ? url : '';
     };
-    return { prompt: source?.prompt || '', drawing, thumbnail };
+    return { prompt: source?.prompt || '', drawing, thumbnail, fromChat: parent?.route === 'pages/agentdetail/agentdetail' };
 }
 function describeBook(book, selected) {
-    const { prompt, drawing, thumbnail } = bookSource(book);
+    const { prompt, drawing, thumbnail, fromChat } = bookSource(book);
+    const floorCount = (pages) => {
+        const floors = new Set(pages.map(page => drawing(page)?.floor));
+        return floors.size === pages.length && !floors.has(undefined) && !floors.has('') && floors.size <= 10
+            ? '一二三四五六七八九十'[floors.size - 1] + '层' : '';
+    };
     const groups = [];
     const pad = (n) => String(n).padStart(2, '0');
     for (const page of book.pages) {
@@ -56,14 +61,16 @@ function describeBook(book, selected) {
             hint = '开篇';
         }
         else if (kind === 'plan') {
-            title = '彩色平面图';
-            hint = pages.length + ' 张彩平';
+            title = (floorCount(pages) || pages.length + ' 张') + '彩平图';
+            hint = '平面布局';
         }
         else if (kind === 'room') {
             const parts = first.title.split('·');
             title = drawing(first)?.floor || (parts.length > 1 ? parts[0].trim() : first.title);
-            const names = pages.slice(0, 3).map(page => drawing(page)?.room || page.title.split('·').pop()?.trim());
-            hint = names.join('、') + (pages.length > 3 ? '等 ' + pages.length + ' 页' : '');
+            const spaces = new Map(pages.map(page => [page.target_id?.split('V')[0] || page.number,
+                drawing(page)?.room || page.title.split('·').pop()?.trim()]));
+            const names = Array.from(spaces.values()).slice(0, 3);
+            hint = names.join('、') + (spaces.size > 3 ? '等 ' + spaces.size + ' 个空间' : '');
         }
         else if (kind === 'materials') {
             title = '材料清单';
@@ -76,14 +83,25 @@ function describeBook(book, selected) {
         return { number, kind, title, hint, range, thumbnail: photo };
     });
     const cover = chapters.find(chapter => chapter.kind === 'room' && chapter.thumbnail) || chapters.find(chapter => chapter.thumbnail);
-    const plans = book.pages.filter(page => page.kind === 'plan').length;
-    const rooms = book.pages.filter(page => page.kind === 'room').length;
+    const layouts = book.pages.filter(page => page.kind === 'plan');
+    const plans = layouts.length;
+    const roomPages = book.pages.filter(page => page.kind === 'room');
+    const rooms = roomPages.length;
+    const spaces = new Set(roomPages.map(page => page.target_id?.split('V')[0] || page.number)).size;
     const parts = [plans && plans + ' 张彩平', rooms && rooms + ' 张空间效果图',
         book.pages.some(page => page.kind === 'materials') && '材料清单'].filter(Boolean);
     const gap = book.pages.find(page => page.status !== 'passed');
+    const contiguous = book.done > 0 && book.pages.slice(0, book.done).every(page => page.status === 'passed');
+    const summary = plans && rooms && book.pages.indexOf(layouts[plans - 1]) < book.pages.findIndex(page => page.kind === 'room')
+        ? '我会先放' + (floorCount(layouts) || ' ' + plans + ' 张') + '彩平，再按楼层排好 ' + spaces + ' 个空间的效果图'
+            + (book.pages[book.pages.length - 1].kind === 'materials' ? '，最后附上材料清单。' : '。')
+        : parts.length ? '方案册将收录 ' + parts.join('、') + '。' : '目录已整理好，确认后将按页生成方案册。';
     return {
-        chapters, prompt, coverThumbnail: cover?.thumbnail || '', selectedThumbnail: thumbnail(selected),
-        outlineSummary: parts.length ? '方案册将收录' + parts.join('、') + '。' : '目录已整理好，确认后将按页生成方案册。',
+        chapters, prompt, fromChat, coverThumbnail: cover?.thumbnail || '', selectedThumbnail: thumbnail(selected),
+        outlineSummary: summary, retainedLabel: '已暂停' + (book.done ? ' · 已保留' + (contiguous ? '前' : '') + ' ' + book.done + ' 页' : ''),
+        runningNote: contiguous && book.done > 1 && book.done <= 10
+            ? '前' + '一两三四五六七八九十'[book.done - 1] + '页已完成，离开后会继续生成。'
+            : (book.done ? '已完成 ' + book.done + ' 页，' : '') + '离开后会继续生成。',
         resumeLabel: gap && !book.pages.some(page => page.status === 'running') ? '从第 ' + gap.number + ' 页继续' : '从断点继续',
     };
 }
@@ -130,6 +148,9 @@ Page({
         coverThumbnail: '',
         selectedThumbnail: '',
         outlineSummary: '',
+        fromChat: false,
+        retainedLabel: '',
+        runningNote: '',
         resumeLabel: '',
         scrollTo: '',
         archived: false,
@@ -226,6 +247,27 @@ Page({
         const account = this._account, task = this._task;
         wx.navigateBack({ delta: 1, fail: () => { if (this.owns(account, task))
                 this.goHome(); } });
+    },
+    continueChat(event) {
+        const action = event.currentTarget.dataset.action;
+        if (!this._visible || !this.current() || this.data.busy || !this.data.fromChat || this.data.archived
+            || this.data.status !== 'outline' || !['focus', 'attach', 'voice'].includes(action))
+            return;
+        const stack = getCurrentPages();
+        const parent = stack[stack.length - 2];
+        if (parent?.route !== 'pages/agentdetail/agentdetail')
+            return;
+        const cancel = parent.queueBookComposer?.(this._task, action);
+        if (!cancel) {
+            this.setData({ error: '当前对话暂时无法继续，请稍后重试。' });
+            return;
+        }
+        const account = this._account, task = this._task;
+        wx.navigateBack({ delta: 1, fail: () => {
+                cancel();
+                if (this.owns(account, task))
+                    this.setData({ error: '暂时无法返回对话，请重试。' });
+            } });
     },
     goHome() {
         const account = this._account, task = this._task;
@@ -445,6 +487,7 @@ Page({
             return;
         this._editRevision = this.data.revision;
         this.setData({
+            scrollTo: 'bookTop',
             editorOpen: true,
             editSection: index,
             editTitle: section.title,
@@ -486,7 +529,7 @@ Page({
         }, true);
     },
     startBook() {
-        if (this.data.archived)
+        if (this.data.archived || this.data.status !== 'outline')
             return;
         return this.mutate({ action: 'start', revision: this.data.revision });
     },

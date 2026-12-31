@@ -34,6 +34,9 @@ test('the unified assistant replaces the old graphic and sits before the service
 });
 
 test('assistant controls and attachment state are represented in the page markup', () => {
+  assert.ok(wxml.includes('class="assistant-entry-sparkle" aria-hidden="true"'));
+  assert.ok(wxml.includes('class="assistant-camera" aria-hidden="true"'));
+  assert.ok(!wxml.includes('homeAssets.sparkles') && !wxml.includes('homeAssets.camera'));
   assert.match(wxml, /assistantAttachments\.length > 0/);
   assert.match(wxml, /onAssistantAttach/);
   assert.match(wxml, /onAssistantRemoveAttachment/);
@@ -43,6 +46,13 @@ test('assistant controls and attachment state are represented in the page markup
 
 test('assistant layout styles are present in editable SCSS and runtime WXSS', () => {
   for (const source of [scss, wxss]) {
+    const region=source.slice(source.indexOf('.assistant-section {'));
+    for (const name of ['.assistant-mic-recording', '.assistant-recent-action']) {
+      assert.ok(region.split(name+' {')[1].split('}')[0].includes('#744125'),name);
+    }
+    assert.ok(!region.includes('#2c6354'));
+    assert.ok(region.includes('.assistant-control-disabled .assistant-send-icon'));
+    assert.ok(region.includes('#e8ded1') && region.includes('#796754'));
     for (const selector of [
       '.assistant-entry {',
       '.assistant-composer {',

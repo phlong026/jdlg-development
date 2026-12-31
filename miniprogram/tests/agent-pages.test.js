@@ -141,12 +141,12 @@ function wholeDesign() {
     artifacts: [output(5)], design_progress: { items, completed: 5, total: 27 } });
 }
 
-test('detail navigation keeps back and moves home into the conversation history', () => {
+test('detail navigation keeps back and supports holding it to return home', () => {
   const markup = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
   const start = markup.indexOf('<view class="agent-page">');
   const nav = markup.slice(start, markup.indexOf('</navigation-bar>', start));
   assert.match(nav, /aria-label="返回上一页" bindtap="goBack"[^>]*><mini-icon name="chevron-left"/);
-  assert.match(markup.slice(markup.indexOf('wx:if="{{historyOpen}}"')), /aria-label="返回首页" bindtap="goHome"/);
+  assert.match(nav, /bindlongpress="goHome"/);
   assert.match(nav, /aria-label="会话记录" bindtap="openRunHistory"/);
   assert.doesNotMatch(nav, /new-chat|newConversation|回首页新建对话/);
 });
@@ -264,7 +264,7 @@ for (const extension of ['ts', 'js']) {
     const { designView: view } = h.page.data;
     assert.equal(view.total, 27);
     assert.equal(view.completed, 5);
-    assert.deepEqual(plain(view.stages.map(row => row.value)), ['4 层', '4/4', '1/23']);
+    assert.deepEqual(plain(view.stages.map(row => row.value)), ['4 层，23 个空间', '已生成 4 张', '已生成 1 张']);
     assert.match(view.summary, /餐厅/);
     assert.equal(view.feature.label, '1层 · 接待区');
     assert.equal(view.feature.planURL, 'https://example.invalid/full-1');
@@ -1305,7 +1305,7 @@ test('compiled assistant keeps content behind the profile gate and switches from
   assert.equal(guarded.children[0].attr.id, 'profileAccessGuard');
   for (const label of ['甲第 AI 助手', '出图清单', '全部 5 张', '平面定位', '取消任务', '正在生成1层餐厅', '继续提问']) assert.ok(screen().includes(label), label);
   h.page.toggleSteps();
-  assert.match(screen(), /生成空间效果图.*1\/23/);
+  assert.match(screen(), /生成效果图.*已生成 1 张/);
   h.page.openLocator(); assert.match(screen(), /rs-marker.*框内是该空间/);
   h.page.closeLocator();
   h.page.openDesignList();
@@ -1416,7 +1416,8 @@ for (const extension of ['ts', 'js']) {
     assert.equal(view.imageCount, view.completed + '/' + view.imageTotal + ' 张');
     assert.ok(view.summary.includes('还剩 ' + (items.length - 1 - view.completed) + ' 张'));
     assert.ok(view.summary.includes('另有 1 间待补资料'));
-    assert.ok(view.stages.find(stage => stage.label === '生成空间效果图').value.endsWith('/' + (items.filter(item => item.kind === 'room_render').length - 1)));
+    // 一间主卫有两个机位，另一间待补资料。计费仍按图片。
+    assert.equal(view.stages[0].value, '4 层，21 个空间');
     assert.equal(blocked.question, question);
     assert.equal(blocked.selectable, false);
     assert.ok(fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8').includes('{{item.question}}'));
@@ -1702,6 +1703,8 @@ test('whole approval and reminder controls stay in context, PDF completion needs
   assert.match(screen(), /自动出图已暂停/);
   assert.match(screen(), /安排出图/);
   h.deliver(q); h.page.openDesignList(); chooseFull(h.page);
+  assert.doesNotMatch(screen(), /分批确认/);
+  h.page.toggleBatchEditor();
   const sheet = screen();
   for (const label of ['分批确认', '整套授权', '176 灵石', '按清单顺序自动生成', '授权生成剩余 22 张', 'confirmDesignBatch']) assert.ok(sheet.includes(label), label);
   assert.doesNotMatch(sheet, /ffffff|仅执行本批/);
@@ -2151,7 +2154,10 @@ async function checkArchitecturalDelivery(check) {
 test('completed architectural PDFs follow the latest drawing, previous files open in history', { skip: !fs.existsSync(wcc) }, async () => {
   await checkArchitecturalDelivery(({ h, s, items, visible }) => {
     const text = visible();
-    assert.ok(text.includes('本次交付文件') && text.includes('文档记录'));
+    assert.ok(text.includes('本次交付文件'));
+    assert.doesNotMatch(text, /文档记录|打包下载成果/);
+    h.page.toggleMore();
+    assert.match(visible(), /文档记录/);
     assert.doesNotMatch(text, /过往版本/);
     assert.match(text, /design-hero.*本次交付文件/);
     h.page.openVersions();
@@ -2834,6 +2840,7 @@ test('native space review has distinct limits, checks, historical and republishe
   const render=context.$gwx(file), h=harness('agentdetail','js');
   const screen=()=>JSON.stringify(render({...h.page.data,__profileAccessMounted:true}));
   await ready(h, reviewedBook());
+  h.page.toggleMore();
   assert.match(screen(), /空间一致性/);
   h.page.openSpatialReview(); assert.match(screen(),/仅检查/);
   chooseLimit(h.page,2); assert.match(screen(),/40 灵石/);
@@ -3036,6 +3043,8 @@ test('native assistant detail keeps plain answers quiet and publishes the curren
   q.documents[0].current_run = false;
   q.documents.unshift({document_no:id('doc',2), parent_document_no:id('doc',1), title:'修订方案', version_no:2, current_run:true});
   h.deliver(q);
+  assert.doesNotMatch(screen(), /文档记录|打包下载成果/);
+  h.page.toggleMore();
   for (const label of ['修订方案','打开 PDF','全部图纸','文档记录','打包下载成果']) assert.ok(screen().includes(label), label);
   h.page.openVersions();
   assert.match(screen(), /对比封面|对比版本/);
@@ -3114,7 +3123,9 @@ test('native detail does not fill a missing PDF cover with an empty page or show
     sources:[{kind:'web',title:'公开材料',url:'https://www.public.example/doc',checked_at:'2026-12-19T03:04:05Z'}]}));
   assert.match(screen(), /1 条参考/);
   assert.doesNotMatch(screen(), /work-block|核对已选成果/);
-  h.page.toggleSources();h.page.toggleSteps();
+  h.page.toggleSources();
+  assert.doesNotMatch(screen(), /检索材料|work-block/);
+  h.page.toggleMore(); h.page.toggleCallDetails();
   assert.match(screen(), /检索材料/);
   assert.match(screen(), /公开材料/);
 
@@ -3154,17 +3165,21 @@ test('对话式运行详情先呈现结果，展开后只显示关键出图阶�
   assert.match(visible(), /接待区/);
   assert.doesNotMatch(visible(), /stage-list|1\/23|内部编排记录|绘图提示词|progress-track/);
   p.toggleSteps();
-  assert.match(visible(), /解析图纸.*生成彩平.*生成空间效果图.*1\/23/);
-  assert.doesNotMatch(visible(), /内部编排记录/);
+  assert.match(visible(), /识别户型.*23 个空间.*绘制彩平.*生成效果图.*已生成 1 张/);
+  assert.doesNotMatch(visible(), /内部编排记录|调用详情/);
+  p.toggleMore();
+  assert.match(visible(), /调用详情/);
   p.toggleCallDetails();
   assert.match(visible(),/内部编排记录/);
-  p.toggleSteps();
-  p.toggleSteps();
+  p.closeMore();
+  p.toggleMore();
+  assert.doesNotMatch(visible(),/内部编排记录/);
+  p.closeMore();
   assert.doesNotMatch(visible(),/内部编排记录/);
   p.openDesignGallery();
   assert.equal(p.data.galleryRows.length,5);
   assert.ok(p.data.galleryOpen);
-  assert.match(visible(), /toggleGallery.*出图清单/);
+  assert.match(visible(), /toggleGallery.*全部图片/);
   p.toggleGallery();
   assert.ok(p.data.designListOpen && !p.data.galleryOpen);
   p.closeDesignList();
@@ -3267,4 +3282,57 @@ test('核对已选成果只引用当前快照中仍匹配的图片，换图或�
   assert.deepEqual(covers(),[]);
   choose(0);
   assert.deepEqual(covers(),[]);
+});
+
+for (const ext of ['js','ts']) {
+  test(ext + ' 方案册返回对话时只在同账号同任务可继续时执行一次输入意图', async () => {
+    for (const mode of ['focus', 'voice', 'attach', 'cancel', 'changed', 'working', 'wrong']) {
+      const h = harness('agentdetail', ext), p = h.page, q = wholeDesign();
+      q.status = 'completed';
+      await ready(h, q);
+      p.setData({__profileAccessMounted:true, draft:'保留原内容'});
+      const resumed = [];
+      p.resumeComposer = action => resumed.push(action);
+      p.onHide();
+      const cancel = p.queueBookComposer(mode === 'wrong' ? run(3) : q.task_no, ['attach','voice'].includes(mode) ? mode : 'focus');
+      if (mode === 'cancel') cancel();
+      if (mode === 'changed') h.storage.set('token','different');
+      p.onShow();
+      assert.deepEqual(resumed, []);
+      if (mode === 'working') q.status = 'executing_tool';
+      h.deliver(q);
+      h.deliver(q);
+      assert.deepEqual(resumed, ['focus','voice','attach'].includes(mode) ? [mode] : [], mode);
+      if (mode !== 'changed') assert.equal(p.data.draft, '保留原内容');
+      assert.equal(h.calls.create.length, 0);
+    }
+  });
+}
+
+test('停止气泡只对应本机已成功提交的停止指令，换任务后清除', async () => {
+  const h = harness('agentdetail','js'), q = wholeDesign();
+  await ready(h,q);
+  const stopping = {...q, status:'cancel_requested', cancel_requested:true};
+  h.deliver(stopping);
+  assert.ok(!h.page.data.stoppedHere);
+  h.deliver(q);
+  await h.page.cancelRun();
+  h.deliver(stopping);
+  assert.equal(h.page.data.stoppedHere, true);
+  h.page.startRun(run(8));
+  assert.equal(h.page.data.stoppedHere, false);
+});
+
+test('连续对话保留上轮参考的标题和出处，展开摘要不携带之前的网页链接', async () => {
+  const h = harness('agentdetail','js');
+  await ready(h,snapshot(5, {attachments:[],artifacts:[],intent:intent({domain:'general',workflow:'general',expected_output:'text'},'answer'),
+    assistant_message:{content_text:'先定地面。'},steps:[{step_code:'search',step_name:'检索材料',status:'completed',tool_name:'web_search'}],
+    sources:[{kind:'web',title:'选材记录',url:'https://www.public.example/doc',checked_at:'2026-12-19T03:04:05Z'}]}));
+  h.page.archiveTurn();
+  const turn = h.page.data.turns[0];
+  assert.equal(turn.references[0].title, '选材记录');
+  assert.ok(turn.references[0].detail.includes('公开网页'));
+  assert.doesNotMatch(JSON.stringify(turn.references), /https:|复制链接/);
+  h.page.toggleTurnWork({currentTarget:{dataset:{turn:0}}});
+  assert.equal(h.page.data.turnWorkOpen[0], true);
 });

@@ -2,11 +2,10 @@
   <view class="package-page">
     <navigation-bar title="{{ready ? '甲第 AI 助手' : '下载成果'}}" back="{{false}}" background="#fbf9f5" color="#382619">
       <view slot="left" class="nav-tools">
-        <button class="nav-action" aria-label="返回上一页" bindtap="goBack"><mini-icon name="chevron-left" size="48rpx" color="#51381b" /></button>
-        <button class="nav-action" aria-label="返回首页" bindtap="goHome"><view class="home-icon"></view></button>
+        <button class="nav-action" aria-label="返回上一页" bindtap="goBack" bindlongpress="goHome" aria-description="长按返回首页"><mini-icon name="chevron-left" size="48rpx" color="#744125" /></button>
       </view>
     </navigation-bar>
-    <view wx:if="{{loading}}" class="center-note">正在读取成果清单…</view>
+    <view wx:if="{{loading}}" class="center-note"><view class="loader"></view>正在读取成果清单…</view>
     <view wx:elif="{{!floors.length}}" class="center-note">
       <text>{{error}}</text>
       <button class="secondary" bindtap="reload">重新读取</button>
@@ -27,7 +26,7 @@
           <view wx:if="{{documentLabel}}" class="folder">
             <view class="thumb">
               <image wx:if="{{documentCover}}" class="picture" src="{{documentCover}}" mode="aspectFit" />
-              <mini-icon wx:else name="file" size="44rpx" color="#97572c" />
+              <mini-icon wx:else name="file" size="44rpx" color="#744125" />
             </view>
             <view class="copy"><text class="label">{{documentTitle}}</text><text class="note">{{documentLabel}}</text></view>
             <mini-icon name="check" size="36rpx" color="#744125" />
@@ -35,7 +34,7 @@
           <button wx:for="{{floors}}" wx:key="page" class="folder" data-page="{{item.page}}" bindtap="selectFloor" disabled="{{busy || authOpen}}" aria-label="{{item.description}}">
             <view class="thumb">
               <image wx:if="{{item.thumbnail}}" class="picture" src="{{item.thumbnail}}" mode="{{item.planCover ? 'aspectFit' : 'aspectFill'}}" lazy-load />
-              <mini-icon wx:else name="folder" size="44rpx" color="#97572c" />
+              <mini-icon wx:else name="folder" size="44rpx" color="#744125" />
             </view>
             <view class="copy"><text class="label">{{item.caption}}</text><text class="note">{{item.summary}}</text></view>
             <view class="link">{{item.count}} 张<mini-icon name="chevron-right" size="30rpx" color="#744125" /></view>
@@ -47,7 +46,7 @@
             <view wx:for="{{rows}}" wx:key="id" class="tile">
               <view class="thumb">
                 <image wx:if="{{item.thumbnail}}" class="picture" src="{{item.thumbnail}}" mode="{{item.plan ? 'aspectFit' : 'aspectFill'}}" lazy-load />
-                <mini-icon wx:else name="image" size="44rpx" color="#97572c" />
+                <mini-icon wx:else name="image" size="44rpx" color="#744125" />
               </view>
               <view class="caption"><text class="tile-name" aria-label="{{item.label}}">{{item.label}}</text><text class="version">第 {{item.version}} 版</text></view>
             </view>
@@ -56,23 +55,22 @@
       </scroll-view>
       <scroll-view wx:else class="manifest" scroll-y enhanced show-scrollbar="{{false}}">
         <view class="contents result">
-          <view class="request">{{downloadLabel}}</view>
+          <button class="request" bindtap="toggleScope" aria-label="修改下载范围" disabled="{{busy}}">{{selectedPage ? '把' + scopeLabel + '的原图打包给我。' : '把整套成果打包给我。'}}</button>
           <view aria-live="polite">{{scopeLabel}}的 {{rows.length}} 张原图{{!selectedPage && documentLabel ? '和方案册' : ''}}已打包下载。{{canShare ? '你可以直接把压缩包转给微信好友。' : ''}}</view>
           <view wx:if="{{gallery.length}}" class="gallery gallery-{{gallery.length}}">
             <image wx:for="{{gallery}}" wx:key="index" class="picture" src="{{item}}" mode="aspectFill" />
           </view>
           <view class="archive">
-            <mini-icon name="file" size="52rpx" color="#744125" />
+            <view class="zip-icon" aria-hidden="true"></view>
             <view class="copy"><text class="label">{{packageName}}</text><text class="note">{{packageSummary}}</text></view>
           </view>
           <view class="handoff">
-            <button wx:if="{{canShare}}" class="link" bindtap="sharePackage" disabled="{{busy}}"><mini-icon name="forward" size="34rpx" color="#744125" />转发到微信</button>
+            <button wx:if="{{canShare}}" class="link" bindtap="sharePackage" disabled="{{busy}}"><view class="share-icon" aria-hidden="true"></view>转发到微信</button>
             <button wx:if="{{canSave}}" class="link" bindtap="savePackage" disabled="{{busy}}"><mini-icon name="download" size="34rpx" color="#744125" />保存到电脑</button>
           </view>
           <text wx:if="{{!canSave && !canShare}}" class="note">当前微信版本无法保存或转发文件，请更新微信后重试。</text>
           <text wx:else class="note">请在离开前保存或转发文件。</text>
           <text wx:if="{{error}}" class="error" aria-live="polite">{{error}}</text>
-          <button class="link scope-toggle" bindtap="toggleScope" disabled="{{busy}}">{{scopeOpen ? '收起下载范围' : '下载其他成果'}}<mini-icon name="chevron-down" size="28rpx" color="#77604e" /></button>
         </view>
       </scroll-view>
       <view wx:if="{{!ready}}" class="footer">
@@ -80,16 +78,21 @@
         <text wx:if="{{pendingPDF && !selectedPage}}" class="note">PDF 尚未就绪，请先选择单层下载原图。</text>
         <button class="primary" disabled="{{busy || authOpen || (pendingPDF && !selectedPage)}}" bindtap="preparePackage">{{busy ? '正在准备文件…' : downloadLabel}}</button>
       </view>
-      <view wx:elif="{{fromChat}}" class="footer">
-        <button class="continue" bindtap="goBack" disabled="{{busy}}"><mini-icon name="comment-dots" size="38rpx" color="#744125" /><text>回到对话继续提问</text><mini-icon name="chevron-right" size="35rpx" color="#744125" /></button>
+      <view wx:elif="{{fromChat}}" class="footer chat-footer">
+        <view class="composer">
+          <button class="add-button" data-action="attach" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话添加资料"><mini-icon name="plus" size="42rpx" color="#744125" /></button>
+          <button class="chat-input" data-action="focus" bindtap="continueChat" disabled="{{busy}}">继续提问</button>
+          <button class="mic" data-action="voice" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话使用语音"><view class="mic-head"></view></button>
+          <button class="send-button" disabled aria-label="暂无待发送内容">↑</button>
+        </view>
       </view>
       <block wx:if="{{authOpen}}">
         <view class="mask" bindtap="dismissAuth"></view>
-        <view class="sheet" role="dialog" aria-label="验证身份">
+        <view class="sheet" aria-role="dialog" aria-label="验证身份">
           <view class="handle"></view>
-          <view class="sheet-head"><text>验证身份</text><button class="close" aria-label="关闭验证" bindtap="dismissAuth" disabled="{{busy}}"><mini-icon name="close" size="38rpx" color="#382619" /></button></view>
+          <view class="sheet-head"><text>验证身份</text><button class="close" aria-label="关闭验证" bindtap="dismissAuth" disabled="{{busy}}"><mini-icon name="close" size="38rpx" color="#744125" /></button></view>
           <view class="archive">
-            <mini-icon name="file" size="52rpx" color="#744125" />
+            <view class="zip-icon" aria-hidden="true"></view>
             <view class="copy"><text class="label">{{packageName}}</text><text class="note">{{packageSummary}}</text></view>
           </view>
           <view class="reason">下载原图前，需要通过微信手机号验证身份。</view>
@@ -101,4 +104,4 @@
     </block>
   </view>
 </block>
-<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" agent-theme="{{true}}" />

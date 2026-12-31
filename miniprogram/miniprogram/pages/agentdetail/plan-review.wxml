@@ -2,13 +2,13 @@
   <view class="review-page">
     <navigation-bar title="{{tab === 2 ? '甲第 AI 助手' : (tab ? '整套设计风格' : '图纸与房间')}}" back="{{false}}" background="#fbf9f5" color="#382619">
       <view slot="left" class="nav-tools">
-        <button class="nav-action" aria-label="返回上一页" bindtap="backToEdit"><mini-icon name="chevron-left" size="48rpx" color="#382619" /></button>
-        <button class="nav-action" aria-label="返回首页" bindtap="goHome"><view class="home-icon"></view></button>
+        <button class="nav-action" aria-label="返回上一页" bindtap="backToEdit"><mini-icon name="chevron-left" size="48rpx" color="#744125" /></button>
       </view>
     </navigation-bar>
-    <view wx:if="{{loading || !form}}" class="empty">
+    <view wx:if="{{loading || !form}}" class="empty" aria-live="polite">
+      <view wx:if="{{loading}}" class="loader"></view>
       <text>{{loading ? '正在读取图纸清单…' : error}}</text>
-      <button wx:if="{{!loading}}" bindtap="reload">重新读取</button>
+      <button wx:if="{{!loading}}" class="retry-link" bindtap="reload">重新读取</button>
     </view>
     <block wx:else>
       <scroll-view wx:if="{{!tab}}" scroll-y class="content" scroll-into-view="{{scrollTarget}}">
@@ -25,18 +25,18 @@
             </view>
           </scroll-view>
           <button wx:if="{{previewError}}" class="retry" bindtap="loadPreview">{{previewError}}</button>
-          <view wx:elif="{{preview}}" class="page-image" bindtap="showOriginal" aria-label="查看原始平面图" aria-role="button">
+          <view wx:elif="{{preview}}" class="page-image" bindtap="showOriginal" aria-label="放大原图第 {{floor.page}} 页" aria-role="button">
             <image src="{{preview}}" mode="widthFix" binderror="previewFailed" />
             <view wx:if="{{marker}}" class="mark" style="{{marker}}"></view>
           </view>
-          <view wx:else class="retry">正在加载原页…</view>
+          <view wx:else class="retry" aria-live="polite"><view class="loader"></view>正在加载原页…</view>
           <view class="line room-heading">
             <text class="section-title">{{room ? (room.name || '新房间') : (floor.name || '楼层名称')}}</text>
             <button class="link" bindtap="toggleRoomEditor" aria-expanded="{{editingRoom}}">
-              <mini-icon name="edit" size="31rpx" />{{editingRoom ? '收起' : (room ? '编辑名称和范围' : '查看楼层名称')}}<mini-icon name="chevron-right" size="28rpx" />
+              <mini-icon name="edit" size="31rpx" />{{editingRoom ? '收起' : (room ? (room.locked ? '查看名称和范围' : '编辑名称和范围') : (floor.locked ? '查看楼层名称' : '编辑楼层名称'))}}<mini-icon name="chevron-right" size="28rpx" />
             </button>
           </view>
-          <view wx:if="{{form.can_add && floor.rooms.length}}" class="rooms">
+          <view wx:if="{{form.can_add && floor.rooms.length}}" class="rooms {{editingRoom ? 'rooms-editing' : ''}}">
             <button wx:for="{{floor.rooms}}" wx:for-index="ri" wx:key="ri" class="chip {{roomIndex === ri ? 'chosen' : ''}}" data-index="{{ri}}" aria-pressed="{{roomIndex === ri}}" bindtap="selectRoom">{{item.name || '新房间'}}</button>
           </view>
           <view wx:if="{{editingRoom}}" id="room-editor" class="editor">
@@ -53,6 +53,10 @@
               <text wx:if="{{room.locked}}" class="note">已有成图或已确认机位，当前空间已锁定。</text>
               <button wx:else class="remove" disabled="{{saving}}" data-index="{{roomIndex}}" bindtap="removeRoom">移除这个空间</button>
             </block>
+            <view class="line secondary">
+              <text class="note">原图第 {{floor.page}} 页</text>
+              <button class="link" bindtap="selectTab" data-index="1">整套设计风格<mini-icon name="chevron-right" size="28rpx" /></button>
+            </view>
           </view>
           <text wx:elif="{{marker && preview && !previewError}}" class="note">图框标出当前房间。切换楼层可查看其他空间。</text>
           <view wx:if="{{form.uncertain.length}}" class="editor" id="uncertain">
@@ -60,10 +64,6 @@
             <text class="note">需要的空间请先在对应楼层添加。以下候选不会自动出图。</text>
             <text wx:for="{{form.uncertain}}" wx:key="id" class="hint">{{item.label}}</text>
             <button class="check" aria-pressed="{{!!form.reviewed_uncertain}}" disabled="{{saving}}" bindtap="toggleUncertain">{{form.reviewed_uncertain ? '✓ 已核实' : '○ 确认已核实以上空间'}}</button>
-          </view>
-          <view class="line secondary">
-            <button class="link" bindtap="showOriginal" disabled="{{!preview || previewError}}">原图第 {{floor.page}} 页 · 放大</button>
-            <button class="link" bindtap="selectTab" data-index="1">整套设计风格<mini-icon name="chevron-right" size="28rpx" /></button>
           </view>
         </view>
       </scroll-view>
@@ -85,9 +85,9 @@
           <view wx:if="{{editingStyle}}" class="editor" id="style-editor">
             <view class="field"><text>风格名称</text><input maxlength="64" value="{{form.style.name}}" disabled="{{form.style_locked || saving}}" placeholder="例如新宋式" data-field="name" bindinput="editStyle" /></view>
             <text wx:if="{{materials}}" class="note">主要材质　{{materials}}</text>
-            <view class="field"><text>采光与照明</text><input value="{{form.style.lighting}}" disabled="{{form.style_locked || saving}}" placeholder="自然光、色温、明暗层次" data-field="lighting" bindinput="editStyle" maxlength="256" /></view>
-            <view class="field"><text>家具</text><input value="{{form.style.furniture_language}}" disabled="{{form.style_locked || saving}}" placeholder="造型与材质" data-field="furniture_language" bindinput="editStyle" maxlength="256" /></view>
-            <view class="field"><text>保留条件与设计要求</text><textarea value="{{form.style.description}}" disabled="{{form.style_locked || saving}}" data-field="description" maxlength="2048" bindinput="editStyle" cursor-spacing="100" placeholder="希望保留或调整的细节" /></view>
+            <view id="style-lighting" class="field"><text>采光与照明</text><input value="{{form.style.lighting}}" disabled="{{form.style_locked || saving}}" placeholder="自然光、色温、明暗层次" data-field="lighting" bindinput="editStyle" maxlength="256" /></view>
+            <view id="style-furniture_language" class="field"><text>家具</text><input value="{{form.style.furniture_language}}" disabled="{{form.style_locked || saving}}" placeholder="造型与材质" data-field="furniture_language" bindinput="editStyle" maxlength="256" /></view>
+            <view id="style-description" class="field"><text>保留条件与设计要求</text><textarea value="{{form.style.description}}" disabled="{{form.style_locked || saving}}" data-field="description" maxlength="2048" bindinput="editStyle" cursor-spacing="100" placeholder="希望保留或调整的细节" /></view>
           </view>
           <view wx:else class="style-details">
             <view wx:for="{{styleRows}}" wx:key="key" class="style-row" data-field="{{item.key}}" bindtap="showStyleField" aria-role="button">
@@ -95,10 +95,10 @@
               <view class="style-copy"><text class="section-title">{{item.label}}</text>
                 <text class="note">{{(item.key === 'materials' ? materials : form.style[item.key]) || '暂未指定'}}</text>
               </view>
-              <mini-icon name="chevron-right" size="30rpx" color="#77604e" />
+              <mini-icon name="chevron-right" size="30rpx" color="#744125" />
             </view>
           </view>
-          <view class="line secondary">
+          <view wx:if="{{form.style_locked || editingStyle}}" class="line secondary">
             <button class="link" bindtap="selectTab" data-index="0">图纸与房间<mini-icon name="chevron-right" size="28rpx" /></button>
             <button wx:if="{{form.sample}}" class="link" bindtap="selectTab" data-index="2">查看样图<mini-icon name="chevron-right" size="28rpx" /></button>
           </view>
@@ -107,12 +107,12 @@
       <scroll-view wx:else scroll-y class="content">
         <view class="wrap">
           <view wx:if="{{samplePrompt}}" class="request">{{samplePrompt}}</view>
-          <view class="sample-text">{{sampleIntro}}</view>
+          <view class="sample-text sample-intro">{{sampleIntro}}</view>
           <view wx:if="{{sampleURL}}" class="sample" bindtap="showOriginal" aria-role="button" aria-label="放大样图">
             <image src="{{sampleURL}}" mode="aspectFill" binderror="sampleFailed" />
             <view class="zoom"></view>
           </view>
-          <button wx:else class="retry" bindtap="backToEdit">返回对话重新核对样图</button>
+          <button wx:else class="retry" bindtap="leaveReview">返回对话重新核对样图</button>
           <view class="line sample-caption">
             <text class="section-title">{{sampleLabel}}</text>
             <button class="link" bindtap="showOriginal" disabled="{{!sampleURL}}"><mini-icon name="image" size="31rpx" />样图<mini-icon name="chevron-right" size="28rpx" /></button>
@@ -129,7 +129,7 @@
       <view class="footer {{tab === 2 && !form.accept_sample ? 'chat-footer' : ''}}">
         <text wx:if="{{error}}" class="error" aria-live="polite">{{error}}</text>
         <button wx:if="{{tab === 2 && !form.accept_sample}}" class="sample-chat" bindtap="editSample" aria-label="回到会话描述样图需要修改的地方">
-          <mini-icon name="plus" size="43rpx" color="#382619" /><text>说说想改的地方</text>
+          <mini-icon name="plus" size="43rpx" color="#744125" /><text>说说想改的地方</text>
           <view class="mic-icon"></view><view class="arrow-icon"></view>
         </button>
         <button wx:else class="primary" disabled="{{saving}}" loading="{{saving}}" bindtap="savePlan">{{tab === 2 ? '保存并核对报价' : (tab && !form.style_locked ? '保存风格' : '保存调整')}}</button>
@@ -137,4 +137,4 @@
     </block>
   </view>
 </block>
-<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" agent-theme="{{true}}" />

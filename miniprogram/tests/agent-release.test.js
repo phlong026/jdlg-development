@@ -96,13 +96,23 @@ test('详情按任务进入图纸核对、成果包，空间复核与版本按�
   const navigates = (target, param = 'task') => render().some(item => item.target
     && new URL(item.target, base).href === new URL('/' + target + '?' + param + '=' + taskNo, base).href);
   assert.ok(navigates(review), '核对图纸未携带当前任务');
+  page.toggleMore();
+  assert.ok(render().some(item => item.target && new URL(item.target, base).searchParams.get('tab') === 'style'), '可直接打开风格页签');
+  page.closeMore();
   assert.ok(!navigates(bundle), '未完成不可打包');
   assert.ok(!navigates(pageBook, 'task_no'), '没有大纲时不可逐页生成');
   page.setData({ designView: { total: 2, completed: 2 }, canExportDesign: true,
     spatialReview: { canStart: true, limits: [0, 1] }, documents: [{ document_no: 'doc_' + '1'.repeat(32) }] });
+  assert.ok(!navigates(bundle), '默认收起成果工具');
+  page.toggleMore();
   assert.ok(navigates(bundle), '成果打包未携带当前任务');
   page.setData({ pageBookStatus: 'outline' });
   assert.ok(navigates(pageBook, 'task_no'), '逐页方案册未携带当前任务');
+  for (const blocked of ['pendingSubmission','pendingBlocked']) {
+    const restricted = render({ [blocked]: true });
+    for (const action of ['toggleMore', 'openVersions', 'openSpatialReview']) assert.ok(restricted.some(item => item.bindtap === action), blocked + ' 可查已有成果 ' + action);
+    assert.ok(restricted.every(item => !['chooseFile','openMaterials','openReferences'].includes(item.bindtap)));
+  }
   assert.equal(typeof page.openMaterialVersions, 'function', '保留受控的素材历史版本组件');
   assert.equal(page.data.versionEnabled, false);
   assert.ok(!render().some(item => item.bindtap === 'openMaterialVersions'), '常规版本不应展示试验阶段的素材历史');
@@ -111,6 +121,7 @@ test('详情按任务进入图纸核对、成果包，空间复核与版本按�
     ['openSpatialReview', 'spatialOpen', 'confirmSpatialReview', 'closeSpatialReview'],
     ['openVersions', 'versionsOpen', 'openDocument', 'closeVersions'],
   ]) {
+    if (!page.data.moreOpen) page.toggleMore();
     const button = render().find(item => item.bindtap === open);
     assert.ok(button, '详情缺少可用按钮 ' + open);
     page[button.bindtap]();

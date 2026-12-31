@@ -11,6 +11,9 @@ const { isPublicBrowseRoute } = require('../../utils/profile-access');
 const { beginBusinessWechatLogin } = require('../../utils/tracking/index');
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 Component({
+    properties: {
+        agentTheme: { type: Boolean, value: false },
+    },
     data: {
         // 初始隐藏：公开浏览页乐观放行后不会调用 check()，组件必须默认不盖
         // 浮层（否则"正在核验登录资料"常驻首页，公开页等于没放开）。check()
@@ -192,7 +195,7 @@ Component({
             this.setData({ loggingIn: true, error: '' });
             try {
                 if (!this.data.agreedPrivacy) {
-                    const agreed = await (0, wechat_login_agreement_1.confirmWechatLoginAgreement)();
+                    const agreed = await (0, wechat_login_agreement_1.confirmWechatLoginAgreement)(this.data.agentTheme ? '#744125' : undefined);
                     if (!agreed || !current())
                         return;
                     this.setData({ agreedPrivacy: true });

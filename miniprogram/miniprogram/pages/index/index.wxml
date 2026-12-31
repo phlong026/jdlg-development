@@ -23,7 +23,7 @@
     <view class="assistant-entry" role="region" aria-label="甲第AI助手">
       <view class="assistant-entry-header">
         <view class="assistant-entry-brand" bindtap="onAssistantShortcutTap" data-url="/pages/aigenerate/aigenerate?source=index" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="AI设计">
-          <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
+          <text class="assistant-entry-sparkle" aria-hidden="true"></text>
           <text class="assistant-entry-title">甲第 AI 助手</text>
         </view>
         <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="我的任务和历史记录">
@@ -109,7 +109,7 @@
       </view>
       <view class="assistant-shortcuts">
         <view class="assistant-shortcut" bindtap="onAssistantShortcutTap" data-url="/pages/aigenerate/aigenerate?source=index" hover-class="assistant-shortcut-pressed" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="拍照出方案">
-          <image class="assistant-camera" src="{{homeAssets.camera}}" mode="aspectFit" aria-hidden="true" />
+          <text class="assistant-camera" aria-hidden="true"></text>
           <text>拍照出方案</text>
         </view>
         <view class="assistant-shortcut" bindtap="onAssistantShortcutTap" data-url="/pages/aitools/aitools" hover-class="assistant-shortcut-pressed" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="AI生图工具">

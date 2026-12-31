@@ -644,14 +644,36 @@ for (const extension of ['ts', 'js']) {
 }
 
 for (const extension of ['ts', 'js']) {
-  test(extension + ': select PDF page 2 explicitly, then submit exactly one image and no PDF', async () => {
-    const h = harness({ extension, token: 'account-a' }); await h.mount();
+  test(extension + ': 首页附件与联网原生选项统一棕色，取消不会提交', async t => {
+    const h = harness({ extension, token: 'account-a' });
+    t.after(() => h.dispose());
+    await h.mount();
+    let modal;
+    h.wx.showModal = options => { modal = options; options.success({ confirm: false }); };
+    const work = h.page.onAssistantAttach();
+    await drain();
+    const options = h.calls.actions.at(-1);
+    options.success({ tapIndex: 2 });
+    await work;
+    assert.equal(options.itemColor, '#744125');
+    assert.equal(modal.confirmColor, '#744125');
+    assert.equal(modal.cancelColor, '#744125');
+    assert.equal(h.page.data.assistantWebQuery, '');
+    assert.equal(h.createRequests().length, 0);
+  });
+  test(extension + ': select PDF page 2 explicitly, then submit exactly one image and no PDF', async t => {
+    const h = harness({ extension, token: 'account-a' });
+    t.after(() => h.dispose());
+    await h.mount();
     await h.pick([h.addFile('原始图纸.pdf')]); const original = h.uploadSuccess(); await drain();
     const event = { currentTarget: { dataset: { id: h.page.data.assistantAttachments[0].id } } };
     const action = () => h.page.onAssistantPDFPage(event);
     const requests = () => h.calls.requests.filter(r => r.options.method === 'POST' && r.path.startsWith(PREFIX + '/attachments/pdf-page'));
     assert.equal(requests().length, 0);
-    h.wx.showModal = opts => opts.success({ confirm: false }); await action();
+    let pdfOptions;
+    h.wx.showModal = opts => { pdfOptions = opts; opts.success({ confirm: false }); }; await action();
+    assert.equal(pdfOptions.confirmColor, '#744125');
+    assert.equal(pdfOptions.cancelColor, '#744125');
     h.wx.showModal = opts => opts.success({ confirm: true, content: '0' }); await action();
     assert.equal(requests().length, 0);
     h.wx.showModal = opts => opts.success({ confirm: true, content: '2' }); const work = action(); await drain();
@@ -674,7 +696,7 @@ for (const extension of ['ts', 'js']) {
     input(h, '请用这张参考图生图'); await submit(h);
     assert.deepEqual(clone(h.createRequests()[0].options.data.attachment_ids), [image.attachment_id]);
     assert.doesNotMatch(JSON.stringify(pendingEntries(h)), /test-preview/);
-    h.acceptCreate(h.createRequests()[0]); await drain(); await h.dispose();
+    h.acceptCreate(h.createRequests()[0]); await drain();
   });
 
   test(extension + ': PDF selection remains reversible after errors, cancellation and late replies', async () => {

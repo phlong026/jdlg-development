@@ -1072,7 +1072,7 @@ page {
 .assistant-entry-history {
   display: flex;
   align-items: center;
-  min-height: 87rpx;
+  min-height: 92rpx;
 }
 .assistant-entry-header {
   justify-content: space-between;
@@ -1085,7 +1085,14 @@ page {
   width: 35rpx;
   height: 35rpx;
   flex-shrink: 0;
-  filter: brightness(0) saturate(100%) invert(29%) sepia(21%) saturate(1434%) hue-rotate(338deg) brightness(91%);
+  display: block;
+  background: center / contain no-repeat;
+}
+.assistant-entry-sparkle {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m10 2 1.8 7.5L19 12l-7.2 1.8L10 22l-2-8.2L1 12l7-2.5ZM19 2v5m-2.5-2.5h5'/%3E%3Ccircle cx='4' cy='20' r='1.7'/%3E%3C/svg%3E");
+}
+.assistant-camera {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h2.5L9 4h6l2.5 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z'/%3E%3Ccircle cx='12' cy='13' r='3.8'/%3E%3C/svg%3E");
 }
 .assistant-entry-title {
   font-size: 33rpx;
@@ -1107,8 +1114,8 @@ page {
 .assistant-entry-chevron {
   width: 11rpx;
   height: 11rpx;
-  border-right: 2.5rpx solid currentColor;
-  border-bottom: 2.5rpx solid currentColor;
+  border-right: 3rpx solid currentColor;
+  border-bottom: 3rpx solid currentColor;
   box-sizing: border-box;
   transform: rotate(-45deg);
 }
@@ -1117,7 +1124,7 @@ page {
   align-items: center;
   gap: 18rpx;
   padding: 22rpx 18rpx 6rpx;
-  color: #6c431f;
+  color: #744125;
 }
 .assistant-recent-copy { min-width: 0; flex: 1; }
 .assistant-recent-title {
@@ -1140,8 +1147,6 @@ page {
 }
 .assistant-recent-dot { width: 11rpx; height: 11rpx; background: currentColor; border-radius: 50%; }
 .assistant-recent-count { margin-left: 6rpx; color: #695441; }
-.assistant-recent--completed, .assistant-recent--working { color: #2c6354; }
-.assistant-recent--failed, .assistant-recent--partial, .assistant-recent--unknown { color: #973e23; }
 .assistant-recent-action {
   display: flex;
   align-items: center;
@@ -1149,15 +1154,15 @@ page {
   flex-shrink: 0;
   padding: 15rpx 21rpx;
   border-radius: 32rpx;
-  color: #fffaf4;
-  background: #795435;
+  color: #fff;
+  background: #744125;
   font-size: 24rpx;
   font-weight: 500;
 }
 .assistant-composer {
   display: flex;
   flex-direction: column;
-  padding: 21rpx 0 12rpx;
+  padding: 24rpx 0 14rpx;
   border: 2rpx solid #e8dac9;
   border-radius: 33rpx;
   background: #fffdf9;
@@ -1223,19 +1228,19 @@ page {
   box-sizing: border-box;
 }
 .assistant-mic-button {
-  color: #77604e;
+  color: #744125;
   flex-direction: column;
 }
 
 .assistant-mic-recording {
-  color: #a14631;
-  background: #fff2ec;
+  color: #fff;
+  background: #744125;
   border-radius: 24rpx;
 }
 .assistant-mic-head {
   width: 17rpx;
   height: 27rpx;
-  border: 2.5rpx solid currentColor;
+  border: 3rpx solid currentColor;
   border-radius: 10rpx;
   box-sizing: border-box;
 }
@@ -1243,14 +1248,14 @@ page {
   width: 27rpx;
   height: 14rpx;
   margin-top: -7rpx;
-  border: 2.5rpx solid currentColor;
+  border: 3rpx solid currentColor;
   border-top: 0;
   border-radius: 0 0 14rpx 14rpx;
   box-sizing: border-box;
 }
 .assistant-mic-base::after {
   display: block;
-  width: 2.5rpx;
+  width: 3rpx;
   height: 8rpx;
   margin: 11rpx auto 0;
   border-radius: 2rpx;
@@ -1258,6 +1263,7 @@ page {
   content: '';
 }
 .assistant-send-icon {
+  color: #fff;
   position: relative;
   width: 65rpx;
   height: 65rpx;
@@ -1297,14 +1303,14 @@ page {
   align-items: center;
   justify-content: center;
   gap: 13rpx;
-  min-height: 94rpx;
+  min-height: 97rpx;
   color: #744125;
   font-size: 27rpx;
   line-height: 36rpx;
   border-radius: 22rpx;
 }
 .assistant-shortcut-pressed {
-  background: #efdecb;
+  background: #fbe8ce;
 }
 
 .assistant-attachments {
@@ -1346,7 +1352,7 @@ page {
   background: #e8e2d8;
 }
 .assistant-attachment-file-icon {
-  background: #e77958;
+  background: #744125;
   color: #fff;
   font-size: 15rpx;
   font-weight: 600;
@@ -1366,21 +1372,26 @@ page {
   justify-content: center;
   width: 32rpx;
   height: 32rpx;
-  color: #a69a8e;
+  color: #744125;
   font-size: 28rpx;
   flex-shrink: 0;
 }
 .assistant-attachment-copy { min-width: 0; max-width: 175rpx; }
 .assistant-attachment-status,
-.assistant-attachment-detail { display: block; color: #8c7964; font-size: 18rpx; line-height: 26rpx; }
+.assistant-attachment-detail { display: block; color: #8c7964; font-size: 21rpx; line-height: 30rpx; }
 .assistant-attachment-detail { white-space: normal; overflow-wrap: break-word; max-width: 170rpx; }
 .assistant-attachment-error { color: #a64d36; }
-.assistant-attachment-retry { flex-shrink: 0; color: #93632c; font-size: 20rpx; padding: 8rpx 2rpx; }
-.assistant-control-disabled { opacity: .45; }
+.assistant-attachment-retry { flex-shrink: 0; color: #744125; font-size: 23rpx; padding: 12rpx 6rpx; }
+.assistant-add-button { color: #744125; }
+.assistant-control-disabled { color: #796754; }
+.assistant-control-disabled .assistant-send-icon { background: #e8ded1; color: #796754; }
+.assistant-control-disabled .assistant-send-icon::before { background: #796754; }
+.assistant-control-disabled .assistant-send-icon::after { border-color: #796754; }
+.assistant-control-disabled .assistant-send-working { color: #796754; }
 .assistant-send-busy::before,
 .assistant-send-busy::after { display: none; }
 .assistant-send-working { display: block; text-align: center; color: #fff; line-height: 60rpx; font-size: 34rpx; }
 .assistant-feedback { padding: 0 25rpx 15rpx; color: #80664b; font-size: 22rpx; line-height: 33rpx; overflow-wrap: break-word; }
 .assistant-feedback-error { color: #9b5137; }
-.assistant-feedback-action { display: inline-block; padding-left: 14rpx; color: #81521e; text-decoration: underline; }
-.assistant-pending-action { margin: 0 24rpx 19rpx; padding: 17rpx; border-radius: 18rpx; background: #f4e8d6; color: #6c4419; text-align: center; font-size: 25rpx; font-weight: 600; }
+.assistant-feedback-action { display: inline-block; padding-left: 14rpx; color: #744125; text-decoration: underline; }
+.assistant-pending-action { margin: 0 24rpx 19rpx; padding: 17rpx; border-radius: 18rpx; background: #fbe8ce; color: #744125; text-align: center; font-size: 25rpx; font-weight: 600; }

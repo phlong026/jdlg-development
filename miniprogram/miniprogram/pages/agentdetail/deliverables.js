@@ -26,7 +26,7 @@ function scopedFiles(rows, floors, page, documentLabel) {
   return {
     selectedPage: page,
     scopeLabel: floor ? floor.caption : '整套',
-    packageName: '甲第设计成果-' + (page || '整套') + '.zip',
+    packageName: floor ? floor.filename : '整套设计成果.zip',
     packageSummary: floor ? floor.summary : selected.length + ' 张原图' + (documentLabel ? '和 1 份方案册' : ''),
     downloadLabel: floor ? '下载' + floor.caption + '原图' : '下载整套 ZIP',
     // The overview uses folder covers. Only send individual URLs for the open floor.
@@ -69,7 +69,8 @@ function manifest(snapshot, task) {
       folder.planCover = plan;
       folder.coverRank = rank;
     }
-    rows.push({ id: item.id, page, label, plan, thumbnail: photo, version: art.version_no });
+    const feature = rank === 2 || (!plan && ['次卧','儿童房'].includes(item.room));
+    rows.push({ id: item.id, page, label, plan, feature, thumbnail: photo, version: art.version_no });
   }
   for (const item of items) {
     if (!item.view_count) continue;
@@ -79,9 +80,16 @@ function manifest(snapshot, task) {
     }
   }
   const floors = [...pages.values()];
-  for (const entry of floors) {
-    entry.caption = floors.some(other => other !== entry && other.label === entry.label)
-      ? entry.label + ' · 图纸 ' + entry.page.slice(1).replace('P','-') : entry.label;
+  for (const [index, entry] of floors.entries()) {
+    // Keep source ids in requests only. Never use a raw floor name as a file path.
+    const label = String(entry.label).trim();
+    const valid = label && label !== '图纸' && label !== entry.page && label.length <= 36
+      && Array.from(label).every(c => c.charCodeAt(0) >= 32 && !'<>:"/\\|?*.'.includes(c));
+    const name = valid ? label : '第 ' + (index + 1) + ' 组';
+    const matching = floors.filter(other => other.label === entry.label);
+    const choice = valid && matching.length > 1 ? '方案 ' + (matching.indexOf(entry) + 1) : '';
+    entry.caption = choice ? name + ' · ' + choice : name;
+    entry.filename = name + '图纸' + (choice ? '（' + choice + '）' : '') + '.zip';
     const rooms = entry.count - entry.plans;
     entry.summary = [entry.plans && entry.plans + ' 张彩平', rooms && rooms + ' 张效果图'].filter(Boolean).join(' · ');
     entry.description = [entry.caption, entry.summary, ...entry.names].join('，');
@@ -89,7 +97,8 @@ function manifest(snapshot, task) {
     delete entry.coverRank;
   }
   const doc = Array.isArray(snapshot.documents) && snapshot.documents.find(item => item?.current_run === true);
-  const pdf = doc?.version_no ? 'PDF · 第 ' + doc.version_no + ' 版' : '设计 PDF';
+  const pageCount = Number.isSafeInteger(doc?.page_count) && doc.page_count > 0 ? ' · ' + doc.page_count + ' 页' : '';
+  const pdf = 'PDF' + pageCount + (doc?.version_no ? ' · 第 ' + doc.version_no + ' 版' : '');
   const documentLabel = progress.pdf_state === 'generated' ? pdf : '';
   const documentTitle = documentLabel ? String(doc?.title || '设计方案册').slice(0, 100) : '';
   const documentCover = documentLabel && !doc?.cover_unavailable ? thumbnail(doc?.cover_url) : '';
@@ -125,6 +134,19 @@ Page({
   goBack() {
     if (getCurrentPages().length <= 1) return this.goHome();
     wx.navigateBack({delta:1, fail:() => this.goHome()});
+  },
+  continueChat(event) {
+    const session = this._session, action = event.currentTarget.dataset.action;
+    if (!this.data.ready || !this.data.fromChat || this.data.busy || !this.current(session)
+        || !['focus','attach','voice'].includes(action)) return;
+    const stack = getCurrentPages(), parent = stack[stack.length - 2];
+    if (parent?.route !== 'pages/agentdetail/agentdetail') return;
+    const cancel = parent.queueBookComposer?.(this._task, action);
+    if (!cancel) { this.setData({error:'当前对话暂时无法继续，请稍后重试。'}); return; }
+    wx.navigateBack({ delta: 1, fail: () => {
+      cancel();
+      if (this.current(session)) this.setData({ error: '暂时无法返回对话，请重试。' });
+    } });
   },
   goHome() {
     wx.switchTab({ url:'/pages/index/index', fail:() => wx.showToast({title:'暂时无法返回首页，请重试',icon:'none'}) });
@@ -219,7 +241,7 @@ Page({
       if (!this.current(session)) { removeTemp(file); return; }
       this._file = file;
       const pictures = this._rows.filter(row => (!page || row.page === page) && row.thumbnail);
-      const gallery = pictures.filter(row => !row.plan).concat(pictures.filter(row => row.plan))
+      const gallery = pictures.filter(row => row.feature).concat(pictures.filter(row => !row.feature && !row.plan), pictures.filter(row => row.plan))
         .slice(0, 3).map(row => row.thumbnail);
       this.setData({ ready: true, gallery, message:'下载完成。请在离开页面前保存或转发。' });
     } catch (error) {
