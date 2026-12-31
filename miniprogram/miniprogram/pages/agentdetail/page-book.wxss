@@ -1,3 +1,4 @@
+@import "../../styles/agent-send.wxss";
 page { background: #fbf9f5; color: #382619; font-size: 31rpx; line-height: 1.65; }
 .page-book { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 button { font-size: 28rpx; font-weight: 500; line-height: 1.5; box-sizing: border-box; border-radius: 0; padding: 0; background: transparent; color: #744125; }
@@ -102,7 +103,6 @@ button::after { border: 0; }
 .mic-head::before, .mic-head::after { position: absolute; content: ""; left: 50%; transform: translateX(-50%); }
 .mic-head::before { width: 28rpx; height: 15rpx; border: 3rpx solid currentColor; border-radius: 0 0 18rpx 18rpx; border-top: 0; top: 14rpx; }
 .mic-head::after { height: 7rpx; width: 18rpx; top: 31rpx; background: linear-gradient(currentColor, currentColor) center / 3rpx 100% no-repeat; border-bottom: 3rpx solid currentColor; }
-.composer button.send-button { flex: 0 0 70rpx; height: 70rpx; border-radius: 50%; font-size: 43rpx; line-height: 1; }
 .page-book button:not([type]).button-hover { background: #fbe8ce; color: #744125; }
 .page-book button.primary:not([type]), .page-book button.primary:not([type]).button-hover { color: #fff; background: #744125; }
 .page-book button[disabled]:not([type]) { color: #796754; background: #e8ded1; opacity: 1; }

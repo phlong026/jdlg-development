@@ -88,7 +88,7 @@
               <view class="assistant-mic-base"></view>
             </view>
             <view class="assistant-send-button {{assistantSubmitting || assistantHasUploadWork || assistantVoiceStage !== 'idle' ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantSubmit" role="button" aria-label="{{assistantSubmitLabel}}" aria-disabled="{{assistantSubmitting || assistantVoiceStage !== 'idle'}}">
-              <view class="assistant-send-icon {{assistantSubmitting ? 'assistant-send-busy' : ''}}" aria-hidden="true"><text wx:if="{{assistantSubmitting}}" class="assistant-send-working">···</text></view>
+              <view class="assistant-send-icon {{assistantSubmitting ? '' : 'assistant-send-arrow'}}" aria-hidden="true">{{assistantSubmitting ? '···' : ''}}</view>
             </view>
           </view>
         </view>

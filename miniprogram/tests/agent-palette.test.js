@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { renderMarkdown } = require('../miniprogram/utils/agent-markdown');
-const css = ['agentdetail', 'review-sheets'].map(name => fs.readFileSync(path.join(__dirname, '../miniprogram/pages/agentdetail', name + '.wxss'), 'utf8')).join('\n');
+const css = ['pages/agentdetail/agentdetail', 'pages/agentdetail/review-sheets', 'styles/agent-send']
+  .map(name => fs.readFileSync(path.join(__dirname, '../miniprogram', name + '.wxss'), 'utf8')).join('\n');
 
 function color(selector, property = 'color') {
   const block = css.split('}').map(rule => rule.split('*/').pop().trim()).find(rule => rule.startsWith(selector + ' {'));
@@ -34,7 +35,7 @@ test('warm chat theme keeps both speakers distinct and actions readable', () => 
     ['answer', reply, darkestCanvas, 10],
     ['progress', color('.stage-value'), darkestCanvas, 7],
     ['input', color('.composer-placeholder'), '#fffcf7', 5],
-    ['voice or stop', '#ffffff', color('.send-button', 'background'), 4.5],
+    ['voice or stop', '#ffffff', color('.assistant-send-icon', 'background'), 4.5],
     ['PDF label', '#ffffff', color('.doc-icon', 'background'), 4.5],
     ['PDF action', color('.doc-open'), color('.doc-row', 'background'), 4.5],
     ['PDF phone verification', '#ffffff', color('.rs-sheet button.rs-primary', 'background'), 4.5],
@@ -57,7 +58,7 @@ test('Agent 操作统一品牌棕色，完成、录音、授权与删除均不�
   for (const selector of ['.saved-note', '.mic--recording', '.personal-actions button.remove-preference', '.text-button', '.review-link', '.design-caption button.gallery-link']) {
     assert.equal(color(selector), '#744125', selector);
   }
-  for (const selector of ['.send-button', '.rs-sheet button.rs-primary', '.check-button', 'button.retry-action:not([size])']) {
+  for (const selector of ['.assistant-send-icon', '.rs-sheet button.rs-primary', '.check-button', 'button.retry-action:not([size])']) {
     assert.equal(color(selector, 'background'), '#744125', selector);
   }
   const read = file => fs.readFileSync(path.join(__dirname, '../miniprogram', file), 'utf8');
@@ -78,4 +79,24 @@ test('Agent 操作统一品牌棕色，完成、录音、授权与删除均不�
     }
     for (const line of source.split('\n').filter(row => row.includes('showActionSheet'))) assert.ok(line.includes("itemColor: '#744125'"), file);
   }
+});
+
+test('首页、对话、评审页和成果页的发送按钮共用棕底白箭头，不受原生禁用色影响', () => {
+  const read = file => fs.readFileSync(path.join(__dirname, '../miniprogram', file), 'utf8');
+  for (const page of ['index/index', 'agentdetail/agentdetail', 'agentdetail/plan-review', 'agentdetail/page-book', 'agentdetail/deliverables']) {
+    const file = 'pages/' + page;
+    const markup = read(file + '.wxml');
+    assert.equal(markup.split('assistant-send-arrow').length - 1, page === 'agentdetail/agentdetail' ? 2 : 1, page);
+    assert.ok(!markup.includes('↑'), page);
+    for (const ext of ['scss', 'wxss']) {
+      const styles = read(file + '.' + ext);
+      assert.ok(styles.includes('../../styles/agent-send'), page);
+      assert.ok(!styles.includes('.assistant-control-disabled .assistant-send-icon'), page);
+    }
+  }
+  const shared = read('styles/agent-send.wxss');
+  assert.equal(shared, read('styles/agent-send.scss'));
+  assert.ok(shared.includes('.composer button.send-button[disabled]:not([type])'));
+  assert.ok(!shared.includes('#e8ded1') && !shared.includes('#796754'));
+  assert.ok(!read('pages/agentdetail/review-sheets.wxss').includes('button.send-button[disabled]'));
 });

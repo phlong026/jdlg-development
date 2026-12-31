@@ -1,3 +1,4 @@
+@import "../../styles/agent-send";
 page { background: #fbf9f5; color: #382619; font-family: "PingFang SC", sans-serif; }
 button { margin: 0; padding: 0; font-size: inherit; line-height: 1.4; border-radius: 0; background: transparent; color: #744125; }
 /* WeChat v2 gives regular buttons a 184px width and auto margins. Reset both
@@ -8,7 +9,7 @@ button[disabled] { color: #796754; opacity: .8; background: transparent; }
 .agent-page { height: 100vh; width: 100%; display: flex; flex-direction: column; overflow: hidden; background: #fbf9f5; }
 .chat-scroll { flex: 1; height: 0; min-height: 0; width: 100%; }
 .agent-body { padding: 48rpx 38rpx 34rpx; }
-.nav-tools, .nav-action, .tool-icon, .reply-tools, .stage, .design-caption, .add-button, .send-button, .mic { display: flex; align-items: center; }
+.nav-tools, .nav-action, .tool-icon, .reply-tools, .stage, .design-caption, .add-button, .mic { display: flex; align-items: center; }
 .nav-tools { flex-shrink: 0; width: 80rpx; height: 100%; display: flex; }
 .nav-tools button.nav-action { flex: 1 1 0; width: 0; height: 100%; padding: 0; justify-content: center; color: #744125; border-radius: 50%; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 18rpx; }
@@ -139,9 +140,8 @@ button.activity--done { color: #744125; }
 .composer-dock { flex-shrink: 0; padding: 14rpx 29rpx max(16rpx, env(safe-area-inset-bottom)); box-sizing: border-box; max-height: 46vh; overflow-y: auto; background: #fbf9f5; }
 .composer { display: flex; align-items: flex-end; padding: 14rpx 15rpx 14rpx 8rpx; gap: 6rpx; width: 100%; min-width: 0; box-sizing: border-box; border: 2rpx solid #e4d6c5; background: #fffefc; border-radius: 52rpx; box-shadow: 0 6rpx 29rpx rgba(87,56,23,.04); }
 .composer button.add-button { flex: 0 0 78rpx; width: 78rpx; padding: 0; }
-.composer button.send-button { flex: 0 0 70rpx; width: 70rpx; padding: 0; margin: 1rpx 0; }
 .composer button.mic { flex: 0 0 68rpx; width: 68rpx; padding: 0; }
-.add-button, .send-button, .mic { justify-content: center; flex-shrink: 0; }
+.add-button, .mic { justify-content: center; flex-shrink: 0; }
 .add-button { height: 72rpx; }
 .input-pill { flex: 1; display: flex; align-items: flex-end; min-height: 72rpx; min-width: 0; }
 .composer-input { box-sizing: border-box; font-size: 31rpx; display: block; width: 100%; min-height: 44rpx; max-height: 180rpx; line-height: 44rpx; color: #382619; }
@@ -153,8 +153,6 @@ button.activity--done { color: #744125; }
 .mic-head::before { width: 28rpx; height: 15rpx; border: 3rpx solid currentColor; border-radius: 0 0 18rpx 18rpx; border-top: 0; top: 14rpx; }
 .mic-head::after { height: 7rpx; width: 18rpx; top: 31rpx; background: linear-gradient(currentColor, currentColor) center / 3rpx 100% no-repeat; border-bottom: 3rpx solid currentColor; }
 .mic--recording { color: #744125; animation: workPulse 1.2s ease-in-out infinite; }
-.send-button { background: #744125; color: #fff; border-radius: 50%; height: 70rpx; font-size: 43rpx; line-height: 1; }
-.composer button.send-button[disabled]:not([type]) { color: #796754; background: #e8ded1; opacity: 1; }
 .selected-source { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; font-size: 23rpx; color: #714319; }
 .intent-files { white-space: nowrap; margin-bottom: 12rpx; }
 .intent-files-row { display: flex; gap: 10rpx; }

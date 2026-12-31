@@ -265,7 +265,7 @@ for (const file of ['deliverables','page-book']) {
     const base = path.join(root,'pages/agentdetail',file);
     const markup = fs.readFileSync(base+'.wxml','utf8');
     const styles = fs.readFileSync(base+'.wxss','utf8');
-    assert.equal(styles,fs.readFileSync(base+'.scss','utf8'));
+    assert.equal(styles.replace('agent-send.wxss"', 'agent-send"'), fs.readFileSync(base+'.scss','utf8'));
     assert.doesNotMatch(markup, /<button[^>]+\stype="primary"|home-icon/);
     assert.match(markup, /class="primary" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone"/);
     assert.match(markup, /class="nav-action"[^>]+bindtap="goBack" bindlongpress="goHome"/);

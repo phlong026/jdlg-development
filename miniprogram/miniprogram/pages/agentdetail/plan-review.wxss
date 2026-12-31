@@ -1,3 +1,4 @@
+@import "../../styles/agent-send.wxss";
 page { background: #fbf9f5; color: #382619; font-family: "PingFang SC", sans-serif; }
 .review-page { height: 100vh; display: flex; flex-direction: column; font-size: 29rpx; line-height: 1.65; }
 .review-page button { font-size: 27rpx; line-height: 1.5; border-radius: 0; padding: 0; background: transparent; color: #744125; font-weight: 400; }
@@ -58,7 +59,7 @@ textarea { height: 230rpx; line-height: 1.55; }
 .style-row + .style-row { border-top: 2rpx solid #e6dbcc; }
 .style-copy { flex: 1; min-width: 0; line-height: 1.45; }
 .style-copy .note { font-size: 25rpx; margin-top: 4rpx; line-height: 1.45; word-break: break-all; }
-.style-icon, .swatch-icon, .zoom, .mic-icon, .arrow-icon {
+.style-icon, .swatch-icon, .zoom, .mic-icon {
   flex-shrink: 0;
   width: 40rpx;
   height: 40rpx;
@@ -82,7 +83,6 @@ textarea { height: 230rpx; line-height: 1.55; }
 .chat-footer { padding-left: 29rpx; padding-right: 29rpx; }
 .review-page .sample-chat { width: 100%; height: 104rpx; padding: 0 15rpx 0 26rpx; gap: 24rpx; text-align: left; font-weight: 400; background: #fffefc; border: 2rpx solid #e4d6c5; border-radius: 58rpx; color: #744125; font-size: 31rpx; box-shadow: 0 6rpx 29rpx rgba(87,56,23,.04); }
 .review-page .sample-chat text { flex: 1; font-weight: 400; }
-.arrow-icon { width: 69rpx; height: 69rpx; background-size: 37rpx; background-color: #e8ded1; border-radius: 50%; }
 .style-description { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 10 12 2.5 21 10v10a1 1 0 0 1-1 1h-5.5v-7h-5v7H4a1 1 0 0 1-1-1Z'/%3E%3C/svg%3E"); }
 .style-materials { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m12 3 10 5-10 5L2 8l10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5'/%3E%3C/svg%3E"); }
 .style-lighting { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5'/%3E%3C/svg%3E"); }
@@ -90,5 +90,4 @@ textarea { height: 230rpx; line-height: 1.55; }
 .swatch-icon { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2a10 10 0 0 0 0 20c3 0 3-2 2-4s0-3 3-3c4 0 5-3 5-5 0-4-4-8-10-8ZM8 8h.5M13 6h.5M17 9h.5M6 13h.5'/%3E%3C/svg%3E"); }
 .zoom { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 4h12v12M20 4 4 20m0-7v7h7'/%3E%3C/svg%3E"); }
 .mic-icon { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1-6 0V5Zm-4 6v1a7 7 0 0 0 14 0v-1m-7 8v3'/%3E%3C/svg%3E"); }
-.arrow-icon { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23796754' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20V4m-7 7 7-7 7 7'/%3E%3C/svg%3E"); }
 .review-page button:not([size='mini'])[disabled] { background: #e8ded1; color: #796754; opacity: 1; }

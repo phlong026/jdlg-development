@@ -83,7 +83,7 @@
           <button class="add-button" data-action="attach" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话添加资料"><mini-icon name="plus" size="42rpx" color="#744125" /></button>
           <button class="chat-input" data-action="focus" bindtap="continueChat" disabled="{{busy}}">继续提问</button>
           <button class="mic" data-action="voice" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话使用语音"><view class="mic-head"></view></button>
-          <button class="send-button" disabled aria-label="暂无待发送内容">↑</button>
+          <button class="send-button" disabled aria-label="暂无待发送内容"><view class="assistant-send-icon assistant-send-arrow" aria-hidden="true"></view></button>
         </view>
       </view>
       <block wx:if="{{authOpen}}">

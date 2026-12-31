@@ -218,3 +218,31 @@ test('首页只保留我的任务入口，任何最近任务数据都不改变�
     assert.doesNotMatch(JSON.stringify(pending), /assistant-recent|onAssistantResumeTask/);
   }
 });
+
+test('对话发送键与首页使用同一箭头，输入、等待和停止仍按原状态响应', optional, () => {
+  const page = pageAt(detail);
+  const file = './' + detail + '.wxml';
+  const ctx = vm.createContext({ window: {}, console });
+  vm.runInContext(execFileSync(compiler, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), ctx);
+  const render = ctx.$gwx(file);
+  const state = { ...page.data, __profileAccessMounted: true, hasSnapshot: true, loading: false,
+    canContinue: true, models: [{}], draft: '继续', voiceStage: 'idle', status: 'completed' };
+  const find = node => node?.attr?.class === 'send-button' ? node : node?.children?.map(find).find(Boolean);
+  for (const [patch, disabled, symbol, action = 'submit'] of [
+    [{draft: ''}, true, 'assistant-send-arrow'],
+    [{}, false, 'assistant-send-arrow'],
+    [{uploading: true}, true, 'assistant-send-arrow'],
+    [{voiceStage: 'recording'}, true, 'assistant-send-arrow'],
+    [{submitting: true}, true, '···'],
+    [{pendingSubmission: true, draft: ''}, false, '↻'],
+    [{canContinue: false, canCancel: true, status: 'running'}, false, 'stop-square', 'cancelRun'],
+  ]) {
+    const button = find(render({ ...state, ...patch }));
+    assert.equal(button.attr.bindtap, action);
+    assert.equal(!!button.attr.disabled, disabled, JSON.stringify(patch));
+    const body = JSON.stringify(button.children);
+    assert.ok(body.includes('assistant-send-icon'), body);
+    assert.ok(body.includes(symbol), body);
+    assert.equal(body.includes('assistant-send-arrow'), symbol === 'assistant-send-arrow');
+  }
+});

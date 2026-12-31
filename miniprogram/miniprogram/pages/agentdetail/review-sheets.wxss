@@ -29,7 +29,6 @@
 .rs-screen .rs-chat { flex: none; margin: 22rpx 0 0; align-items: center; }
 .rs-chat button.rs-type { flex: 1 1 0; width: 0; text-align: left; font-size: 31rpx; line-height: 72rpx; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #744125; }
 .rs-chat button.mic, .rs-sheet button.close-sheet { color: #744125; }
-.rs-sheet .rs-chat button.send-button[disabled]:not([type]) { color: #796754; background: #e8ded1; opacity: 1; }
 .rs-foot { flex: none; }
 .rs-sheet button.rs-primary {
   display: flex;

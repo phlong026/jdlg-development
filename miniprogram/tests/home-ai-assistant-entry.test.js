@@ -52,8 +52,8 @@ test('assistant layout styles are present in editable SCSS and runtime WXSS', ()
     }
     assert.ok(!region.includes('#2c6354'));
     assert.ok(!region.includes('.assistant-recent'));
-    assert.ok(region.includes('.assistant-control-disabled .assistant-send-icon'));
-    assert.ok(region.includes('#e8ded1') && region.includes('#796754'));
+    assert.ok(!region.includes('.assistant-control-disabled .assistant-send-icon'));
+    assert.ok(region.includes('.assistant-control-disabled') && region.includes('#796754'));
     for (const selector of [
       '.assistant-entry {',
       '.assistant-composer {',
@@ -89,7 +89,7 @@ test('the input keeps add on the left and voice/send on the right', () => {
     assert.match(styleBlock(source, '.assistant-section'), /position:\s*relative;[\s\S]*z-index:\s*1;/);
     assert.match(styleBlock(source, '.assistant-entry'), /background:\s*#f6eee3;/);
     assert.match(styleBlock(source, '.assistant-composer'), /background:\s*#fffdf9;/);
-    assert.match(styleBlock(source, '.assistant-send-icon'), /background:\s*#744125;/);
+    assert.ok(source.includes('../../styles/agent-send'));
     assert.doesNotMatch(styleBlock(source, '.assistant-toolbar'), /border-top:/);
   }
 });

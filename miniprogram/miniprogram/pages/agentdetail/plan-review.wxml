@@ -130,7 +130,7 @@
         <text wx:if="{{error}}" class="error" aria-live="polite">{{error}}</text>
         <button wx:if="{{tab === 2 && !form.accept_sample}}" class="sample-chat" bindtap="editSample" aria-label="回到会话描述样图需要修改的地方">
           <mini-icon name="plus" size="43rpx" color="#744125" /><text>说说想改的地方</text>
-          <view class="mic-icon"></view><view class="arrow-icon"></view>
+          <view class="mic-icon"></view><view class="assistant-send-icon assistant-send-arrow" aria-hidden="true"></view>
         </button>
         <button wx:else class="primary" disabled="{{saving}}" loading="{{saving}}" bindtap="savePlan">{{tab === 2 ? '保存并核对报价' : (tab && !form.style_locked ? '保存风格' : '保存调整')}}</button>
       </view>

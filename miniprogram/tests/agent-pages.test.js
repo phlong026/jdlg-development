@@ -2069,9 +2069,9 @@ test('mobile PDF failure renders a single actionable explanation without a ratin
 test('mobile PDF detail explicitly overrides the native 184px button defaults', () => {
   const style = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxss'), 'utf8');
   assert.match(style, /button:not\(\[size=['"]mini['"]\]\)\s*\{[^}]*width:\s*auto;[^}]*margin-left:\s*0;/);
-  for (const [name, basis] of [['add-button', '78rpx'], ['send-button', '70rpx']]) {
-    assert.ok(style.includes('.composer button.' + name + ' { flex: 0 0 ' + basis + ';'));
-  }
+  assert.ok(style.includes('.composer button.add-button { flex: 0 0 78rpx;'));
+  const shared = fs.readFileSync(path.join(root, 'styles/agent-send.wxss'), 'utf8');
+  assert.ok(shared.split('.composer button.send-button {')[1].split('}')[0].includes('flex: 0 0 70rpx;'));
   assert.match(style, /\.nav-tools button\.nav-action\s*\{[^}]*flex:\s*1 1 0/);
   assert.match(style, /\.input-pill \.composer-input\s*\{[^}]*width:\s*0;/);
 });

@@ -280,7 +280,7 @@ test('核对页按需打开房间、风格编辑，保留场景专属操作和�
   }
   assert.doesNotMatch(markup,/src="https?:|\/screens\/|\.png"/);
   assert.equal(read('ts').replace(/^\/\/ @ts-nocheck\n/,'').replace(/\nexport \{\};\n?$/,'\n'),read('js'));
-  assert.equal(read('scss'),read('wxss'));
+  assert.equal(read('scss'),read('wxss').replace('agent-send.wxss"', 'agent-send"'));
 });
 
 const wcc = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';

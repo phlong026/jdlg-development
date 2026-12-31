@@ -124,7 +124,7 @@
           <button class="add-button" data-action="attach" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话添加资料"><mini-icon name="plus" size="42rpx" color="#744125" /></button>
           <button class="chat-input" data-action="focus" bindtap="continueChat" disabled="{{busy}}">继续提问</button>
           <button class="mic" data-action="voice" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话使用语音"><view class="mic-head"></view></button>
-          <button class="send-button" disabled aria-label="暂无待发送内容">↑</button>
+          <button class="send-button" disabled aria-label="暂无待发送内容"><view class="assistant-send-icon assistant-send-arrow" aria-hidden="true"></view></button>
         </view></block>
         <button wx:elif="{{status === 'failed' && done === total}}" id="pageBookFinish" class="primary" bindtap="finishBook" disabled="{{busy || authOpen}}">{{busy ? '正在重新合并…' : '保留已检页，重新合并 PDF'}}</button>
         <button wx:elif="{{status === 'paused' || status === 'failed'}}" id="pageBookResume" class="primary" bindtap="resumeBook" disabled="{{busy || authOpen}}">{{busy ? '正在继续…' : resumeLabel}}</button>

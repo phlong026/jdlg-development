@@ -1,3 +1,4 @@
+@import "../../styles/agent-send.wxss";
 /**index.scss**/
 page {
   overflow: visible;
@@ -1486,36 +1487,6 @@ page {
   content: "";
 }
 
-.assistant-send-icon {
-  color: #fff;
-  position: relative;
-  width: 65rpx;
-  height: 65rpx;
-  border-radius: 50%;
-  background: #744125;
-}
-.assistant-send-icon::before,
-.assistant-send-icon::after {
-  position: absolute;
-  left: 50%;
-  content: '';
-  top: 19rpx;
-}
-.assistant-send-icon::before {
-  width: 3rpx;
-  height: 27rpx;
-  border-radius: 3rpx;
-  background: #fff;
-  transform: translateX(-50%);
-}
-.assistant-send-icon::after {
-  width: 15rpx;
-  height: 15rpx;
-  border-top: 3rpx solid #fff;
-  border-left: 3rpx solid #fff;
-  border-radius: 2rpx;
-  transform: translate(-50%, 2rpx) rotate(45deg);
-}
 .assistant-shortcuts {
   display: flex;
   align-items: center;
@@ -1641,23 +1612,6 @@ page {
 
 .assistant-add-button { color: #744125; }
 .assistant-control-disabled { color: #796754; }
-.assistant-control-disabled .assistant-send-icon { background: #e8ded1; color: #796754; }
-.assistant-control-disabled .assistant-send-icon::before { background: #796754; }
-.assistant-control-disabled .assistant-send-icon::after { border-color: #796754; }
-.assistant-control-disabled .assistant-send-working { color: #796754; }
-.assistant-send-busy::before,
-.assistant-send-busy::after {
-  display: none;
-}
-
-.assistant-send-working {
-  display: block;
-  text-align: center;
-  color: #fff;
-  line-height: 60rpx;
-  font-size: 34rpx;
-}
-
 .assistant-feedback {
   padding: 0 25rpx 15rpx;
   color: #80664b;
