@@ -123,7 +123,7 @@
         <view class="msg-assistant {{compactReply ? 'msg-assistant--daily' : ''}}">
           <view wx:if="{{documents.length && documents[0].featured}}" class="book-result">
             <view class="section-heading">
-              <text class="saved-note">✓ {{delivery.title}} 已生成</text>
+              <text class="saved-note">✓ {{designView.referenceOnly ? '参考册 PDF' : delivery.title}} 已生成</text>
               <button wx:if="{{designView}}" class="text-button" bindtap="toggleSteps" aria-expanded="{{stepsOpen}}">{{stepsOpen ? '收起过程' : '查看编排过程'}} ›</button>
             </view>
             <view wx:if="{{documents[0].cover_url}}" class="book-cover" data-id="{{documents[0].document_no}}" bindtap="openDocument" aria-role="button" aria-label="打开 PDF 文件">
@@ -183,6 +183,10 @@
               <text class="progress-count">{{designView.imageCount}}</text>
             </view>
             <view wx:if="{{!documents[0].featured}}" class="progress-track"><view class="progress-done" style="width:{{designPercent}}%"></view></view>
+            <view wx:if="{{designView.roomWorkflow}}" class="room-check room-check--{{designView.roomWorkflow.status}}" aria-live="polite">
+              <text class="room-check-label">{{designView.roomWorkflow.label}}</text>
+              <text wx:if="{{designView.roomWorkflow.note}}" class="room-check-notes">{{designView.roomWorkflow.note}}</text>
+            </view>
             <view wx:if="{{!documents[0].featured || stepsOpen}}" class="stage-list {{canCancel ? 'stage-list--active' : ''}}" bindtap="toggleSteps" aria-label="查看执行步骤" aria-role="button">
               <view class="stage stage--{{item.status}}" wx:for="{{designView.stages}}" wx:key="label">
                 <view class="stage-icon">{{item.status === 'completed' ? '✓' : ''}}</view>
@@ -218,12 +222,13 @@
                 </view>
                 <text wx:elif="{{designView.feature.room}}" class="muted">同层平面暂不可用</text>
               </view>
-              <block wx:if="{{designView.feature.visual}}">
+              <block wx:if="{{designView.feature.roomCheck}}">
                 <view class="room-check room-check--{{designView.feature.roomCheck}}">
                   <text class="room-check-label">{{designView.feature.roomCheckText}}</text>
+                  <text wx:if="{{designView.feature.roomEvidence}}" class="room-check-notes">{{designView.feature.roomEvidence}}</text>
                   <text wx:if="{{designView.feature.roomNotesText}}" class="room-check-notes">{{designView.feature.roomNotesText}}</text>
                 </view>
-                <template is="room-visual" data="{{visual:designView.feature.visual}}" />
+                <template wx:if="{{designView.feature.visual}}" is="room-visual" data="{{visual:designView.feature.visual}}" />
               </block>
             </block>
             <view wx:if="{{designView.unknown && canContinue}}" class="batch-warning">{{designView.unknown}} 张结果待核实，请先查看原任务，避免重复扣费。</view>
@@ -486,7 +491,7 @@
             <button class="batch-mode {{!designBatch.whole ? 'is-active' : ''}}" data-mode="single" bindtap="selectBatchMode">分批确认</button>
             <button class="batch-mode {{designBatch.whole ? 'is-active' : ''}}" data-mode="whole" bindtap="selectBatchMode">整套授权</button>
           </view>
-          <view wx:if="{{designBatch.whole}}" class="batch-options">剩余 {{designBatch.full.count}} 张，按清单顺序自动分批出图。如需逐间识图和空间核对，模型用量另计。</view>
+          <view wx:if="{{designBatch.whole}}" class="batch-options">剩余 {{designBatch.full.count}} 张，按清单顺序自动分批出图。{{designBatch.fullReview ? '出图后将按镜头自动复核结构' : '如需逐间识图和空间核对'}}，模型用量另计。</view>
           <view wx:else class="batch-options">
             <text>本批最多选 3 张</text>
             <button class="batch-shortcut" bindtap="tryOneDesign">先试一张</button>
@@ -508,6 +513,7 @@
                 <image wx:if="{{item.url}}" src="{{item.url}}" class="gallery-photo" mode="{{item.plan ? 'aspectFit' : 'aspectFill'}}" data-task="{{item.task}}" data-id="{{item.artifact}}" data-kind="artifact" data-url="{{item.url}}" data-gallery="{{true}}" bindload="previewLoaded" binderror="previewFailed" />
                 <view wx:else class="gallery-photo">无预览，点此查看</view>
                 <text>{{item.label}}{{item.version > 1 ? ' · v' + item.version : ''}}</text>
+                <text wx:if="{{item.roomCheckText}}" class="spatial-detail">{{item.roomCheckText}}</text>
               </button>
             </view>
             <text class="hint" wx:if="{{!galleryRows.length}}">本层暂无已完成的图纸。</text>
@@ -524,6 +530,7 @@
               <view wx:if="{{item.question}}" class="room-check"><text class="room-check-notes">{{item.question}}</text></view>
               <view wx:if="{{item.roomCheck}}" class="room-check room-check--{{item.roomCheck}}">
                 <text class="room-check-label">{{item.roomCheckText}}</text>
+                <text wx:if="{{item.roomEvidence}}" class="room-check-notes">{{item.roomEvidence}}</text>
                 <text wx:if="{{item.roomNotesText}}" class="room-check-notes">{{item.roomNotesText}}</text>
               </view>
               <template wx:if="{{item.visual}}" is="room-visual" data="{{visual:item.visual}}" />

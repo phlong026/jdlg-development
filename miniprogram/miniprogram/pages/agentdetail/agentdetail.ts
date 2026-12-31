@@ -760,6 +760,7 @@ Page({
     const galleryRows = rows.slice(galleryPage * size, (galleryPage + 1) * size).map(row => {
       const art = this._design.feature(row.id).artifact;
       return { id: row.id, label: row.label, plan: row.kind === 'color_plan', version: art.version_no,
+        roomCheckText: row.acceptance ? row.roomCheckText : '',
         task: art.task_no, artifact: art.artifact_id, url: art.thumbnail_url || art.preview_url };
     });
     return { galleryRows, galleryPage, galleryPages };
