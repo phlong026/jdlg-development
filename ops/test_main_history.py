@@ -13,10 +13,33 @@ class MainHistoryTests(unittest.TestCase):
         catalog = main.catalog
         self.assertEqual(len(catalog.declarations(main.replay.ROOT, catalog.bindings(), False)), 364)
 
+    def test_agent_delivery_maps_both_historical_behaviors_to_distinct_current_checks(self):
+        originals = main.replay.origins()
+        path = 'miniprogram/tests/agent-pages.test.js'
+        old = next(row[4] for row in originals if row[1] == '11')
+        first = 'completed architectural PDFs follow the latest drawing, previous files open in history'
+        second = 'completed architectural PDFs follow selected drawings and older versions stay in history'
+        original_links = main.bindings(originals, base=True)
+        current_links = main.bindings(originals)
+        self.assertEqual([(a[0], a[1], b[4]) for a, b in zip(original_links, current_links) if a != b],
+                         [('11', path, first)])
+        self.assertEqual(main.catalog.agent_title(path, old, False), second)
+        self.assertEqual(main.catalog.agent_title(path, old, True), old)
+        self.assertEqual(main.catalog.agent_title('other.js', old, False), old)
+        self.assertEqual([r[-1] for r in main.catalog.bindings() if r[0] == '11'], [first])
+        self.assertEqual([r[-1] for r in main.catalog.bindings(base=True) if r[0] == '11'],
+                         [r[4] for r in original_links if r[0] == '11'])
+        selected = main.declarations(main.replay.ROOT, originals, current_links, False)
+        self.assertIn((path, first), selected)
+        self.assertIn((path, second), selected)
+
     def test_keep_original_bindings_and_only_remap_three_image_rules(self):
         originals = main.replay.origins()
-        rows = main.bindings(originals)
+        rows = main.bindings(originals, base=True)
         self.assertEqual(len(rows), 240)
+        current = main.bindings(originals)
+        self.assertEqual([r[:4] for r in current], [r[:4] for r in rows])
+        self.assertEqual({r[0] for r in current if r[2] != r[4]}, {'11', '106', '107', '108'})
         self.assertEqual(len({tuple(r[1:3]) for r in rows}), 187)
         self.assertEqual({r[0] for r in rows if r[2] != r[4]}, {'106', '107', '108'})
         self.assertEqual({r[4] for r in rows if r[0] == '106'}, {'TestLaoZhangWebUsesPreviousVIPAsFirstFallback'})
@@ -62,7 +85,12 @@ class MainCatalogTests(unittest.TestCase):
         self.assertEqual(len(rows), 364)
         self.assertEqual(len({tuple(r[-2:]) for r in rows}), 364)
         changed = {r[4]: r[-1] for r in rows if r[4] != r[-1]}
-        self.assertEqual(len(changed), 4)
+        self.assertEqual(len(changed), 5)
+        previous = catalog.bindings(base=True)
+        self.assertEqual(len({tuple(r[-2:]) for r in previous}), 364)
+        self.assertEqual(len([r for r in previous if r[4] != r[-1]]), 4)
+        self.assertEqual([(a[0], a[3]) for a, b in zip(previous, rows) if a != b],
+                         [('11', 'miniprogram/tests/agent-pages.test.js')])
         self.assertEqual(changed['TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt'],
                          'TestRechargeRefundUnknownKeepsSingleDebitUntilVerifiedMySQL')
         self.assertEqual({r[0] for r in rows if r[-1] in main.IMAGES.values()}, {'106', '107', '108'})

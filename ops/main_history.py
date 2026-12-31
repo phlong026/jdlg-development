@@ -24,9 +24,9 @@ EXPECTED_CHILDREN = {
 HEADER = ['旧名行', '路径', '旧线承接标题', '声明锚点', '主线承接标题', '基准', '基准竞态', '合入后', '合入后竞态']
 
 
-def bindings(originals):
+def bindings(originals, base=False):
     # Keep the original fixed digests, row order, and many-to-one associations.
-    return [[n, p, title, anchor, IMAGES.get(n, title)]
+    return [[n, p, title, anchor, catalog.agent_title(p, IMAGES.get(n, title), base)]
             for n, p, title, anchor, _ in legacy.bindings(legacy.DOCS, originals)]
 
 
@@ -45,12 +45,15 @@ def declarations(root, originals, links, base):
         require(count == 1 or base and not count, f'现行声明缺失或重复 {path} {title}')
         if count:
             selected.add((path, title))
-    # Old titles still present on main need their own successful runs.
+    # Retained cases need their own run, even when the page order changed.
     for _, number, _, path, title, *_ in originals:
-        count = hits(path, title, '静态')
+        current = catalog.agent_title(path, title, base)
+        if current != title:
+            require(not hits(path, title, '静态'), f'已替换用例仍有重复声明 {title}')
+        count = hits(path, current, '静态')
         require(count == int(number in RETAINED), f'旧名的处置有变 {number} {path} {title}')
         if count:
-            selected.add((path, title))
+            selected.add((path, current))
     require(len(selected) == (130 if base else 189), '主线承接用例数量漂移')
     return selected
 
@@ -221,26 +224,32 @@ def main():
     catalog_rows = catalog.bindings()
     declarations(replay.ROOT, originals, links, False)
     catalog.declarations(replay.ROOT, catalog_rows, False)
+    base_links = bindings(originals, base=True)
     with baseline() as tree:
-        before, before_runs, base_rows = measure(tree, originals, links, catalog_rows, args.proof/'base', True)
+        before, before_runs, base_rows = measure(tree, originals, base_links, catalog.bindings(base=True),
+                                                 args.proof/'base', True)
     after, after_runs, final_rows = measure(replay.ROOT, originals, links, catalog_rows, args.proof/'final', False)
 
-    def evidence(path, title):
-        return verified(before, before_runs, path, title) + verified(after, after_runs, path, title)
+    def evidence(path, previous, current):
+        return verified(before, before_runs, path, previous) + verified(after, after_runs, path, current)
 
     rows = [HEADER]
     by_number = defaultdict(list)
-    for row in links:
-        entries = evidence(row[1], row[4])
+    require(len(base_links) == len(links), '主线与基准关联数量不符')
+    for prior, row in zip(base_links, links):
+        require(prior[:4] == row[:4], '主线与基准关联错位')
+        entries = evidence(row[1], prior[4], row[4])
         require(entries[2] == 'pass', '当前测试未通过 ' + row[4])
         rows.append(row + entries)
         by_number[row[0]].append(str(len(rows)))
-    index = [replay.HEADER + ['原版回放', '主线同名基准', '主线同名合入后', '主线承接结果行', '承接检查']]
+    index = [replay.HEADER + ['原版回放', '主线同名基准', '主线保留用例合入后', '主线承接结果行', '承接检查', '保留用例现行标题']]
     for row in originals:
         _, number, _, path, title, *_ = row
-        old = evidence(path, title) if number in RETAINED else ['缺失'] * 4
+        current = catalog.agent_title(path, title, False) if number in RETAINED else ''
+        old = evidence(path, title, current) if current else ['缺失'] * 4
+        require(not current or old[2] == 'pass', '保留用例未通过 ' + current)
         require(by_number[number], '缺少承接 ' + number)
-        index.append(row + ['pass', old[0], old[2], ','.join(by_number[number]), 'pass'])
+        index.append(row + ['pass', old[0], old[2], ','.join(by_number[number]), 'pass', current])
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     require(all('pass' in row and '未引入' not in row for row in final_rows), '当前清单有未通过项')
     write_rows(args.output/'主线364项.tsv', [catalog.HEADER, *[
