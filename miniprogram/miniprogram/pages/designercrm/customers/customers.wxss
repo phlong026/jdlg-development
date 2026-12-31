@@ -1,0 +1,21 @@
+@import "../base.wxss";
+.head{margin:8rpx 0 30rpx}
+.search{border-radius:18rpx;padding:4rpx 26rpx;background:#fff;border:1rpx solid #e9e0d8}
+.search input{height:78rpx}
+.search .plain{padding:16rpx 4rpx 16rpx 24rpx}
+.queues{white-space:nowrap;margin-top:18rpx;border-bottom:1rpx solid #e5dcd4}
+.queue{display:inline-block;padding:20rpx 14rpx;color:#706050;border-bottom:5rpx solid transparent;font-size:27rpx}
+.queue.selected{color:#70451f;font-weight:600;border-bottom-color:#986532}
+.filters{min-height:100rpx;color:#675748;font-size:26rpx}
+.select{padding:22rpx 6rpx}
+.bottom{text-align:center;padding:16rpx 0 36rpx}
+.pressed{opacity:.75}
+
+.head,.head .row,.notice-actions,.notice-actions .row{flex-wrap:wrap}
+.head .row{gap:22rpx}
+.crm .inbox{padding:22rpx 24rpx}
+.inbox-list{max-height:48vh;overflow-y:auto}
+.notice{border-top:1rpx solid #efe8e2;padding-top:16rpx;margin-top:12rpx}
+.notice-actions{gap:4rpx 18rpx}
+.notice-actions .plain{font-size:26rpx}
+.crm .head button,.crm .notice-actions button{width:auto;flex-shrink:0}

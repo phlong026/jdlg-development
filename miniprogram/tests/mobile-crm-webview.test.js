@@ -17,15 +17,16 @@ function loadPage() {
   return page;
 }
 
-test('customer management web-view uses the existing production admin deep link without mini-program identity', () => {
+test('YJ111 旧客户链接展示迁移指引，不能加载管理网页或转发身份', () => {
   const page = loadPage();
-  page.onLoad({ target: 'customer-management', token: 'must-not-forward', user_id: '41' });
-  assert.equal(page.data.webUrl, 'https://api.jiadilingguang.com/admin/customer-management');
+  page.onLoad?.({ target: 'customer-management', token: 'must-not-forward', user_id: '41' });
+  assert.equal(page.data.webUrl, '');
+  assert.equal(page.data.moved, true);
   assert.doesNotMatch(page.data.webUrl, /token|user_id|must-not-forward/);
 });
 
 test('admin web-view rejects arbitrary targets and falls back to the existing admin home', () => {
   const page = loadPage();
-  page.onLoad({ target: 'https://evil.invalid/path' });
+  page.onLoad?.({ target: 'https://evil.invalid/path' });
   assert.equal(page.data.webUrl, 'https://api.jiadilingguang.com/admin/');
 });

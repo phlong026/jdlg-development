@@ -89,6 +89,13 @@ function loadMeasurementEditor(input) {
   return { component, events, toasts };
 }
 
+test('装修报价结果联系设计师只进入站内咨询', async () => {
+  const h = loadPage('result');
+  await h.page.onContactDesigner();
+  assert.deepEqual(h.navigations, ['/pages/customerservice/customerservice?source=renovation_budget']);
+  assert.equal(h.toasts.length, 0);
+});
+
 test('renovation form keeps price fields blank until the user supplies them', () => {
   const { page } = loadPage('index');
   assert.equal(page.data.area, '');

@@ -1,27 +1,39 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { FiArrowLeft, FiPlus } from 'react-icons/fi';
+import { FiArrowLeft, FiEdit, FiRefreshCw, FiUserCheck } from 'react-icons/fi';
 import {
-    getWorkbenchOrganization, setWorkbenchMemberEnabled, updateWorkbenchOrganization, updateWorkbenchPurchasedSeats,
-    type OrganizationDetail, type WorkbenchOrganization, type WorkbenchOrganizationMember,
-} from '../api/workbenchOrganizations';
-import { AuthorizationDrawer, AuthorizationGrantDrawer, OrganizationEditor, WorkbenchAuthorizationStatus } from '../component/WorkbenchAuthorization';
-import { formatUserName } from '../utils/displayName';
+    applyOrganizationMigration,
+    getOrganizationGovernanceDetail,
+    previewOrganizationMigration,
+    type OrganizationGovernanceDetail,
+    type OrganizationMigrationPreview,
+} from '../api/organizationGovernance';
+import { updateWorkbenchPurchasedSeats, type WorkbenchOrganization } from '../api/workbenchOrganizations';
+import CRMTeamAccess from '../component/CRMTeamAccess';
 import {
-    authorizationDateRange, organizationHasAvailableSeat, organizationSeatAvailabilityLabel,
-    organizationSeatCountLabel, ORGANIZATION_STATUS_LABELS,
-} from '../utils/workbenchAuthorization';
+    OrganizationAuthorizationDrawer,
+    OrganizationEventPanel,
+    OrganizationOwnerChangeDrawer,
+    OrganizationPolicyPanel,
+    OrganizationRosterPanel,
+    OrganizationStatusDrawer,
+} from '../component/OrganizationGovernancePanels';
+import { authorizationDateRange, ORGANIZATION_STATUS_LABELS } from '../utils/workbenchAuthorization';
 import '../component/workbenchAuthorization.scss';
 
-type StateChange = { enabled: boolean; member?: WorkbenchOrganizationMember };
 const BASE_SEATS = 10;
 const MAX_TOTAL_SEATS = 2_147_483_647;
-
-const formatDateTime = (value: string): string => {
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? '时间未知' : date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
+const permissionNames: Record<string, string> = {
+    view: '查看',
+    approve: '审批',
+    assign: '分配',
+    remind: '催办',
+    transfer: '转交',
+    handover: '离职交接',
+    organization_manage: '组织管理',
 };
 
+/** Legacy editor kept for other modules and old API compatibility. New detail page uses the unified preview flow. */
 export function PurchasedSeatsEditor({ organization, onClose, onSaved }: {
     organization: WorkbenchOrganization; onClose: () => void; onSaved: () => void;
 }) {
@@ -81,98 +93,164 @@ export function PurchasedSeatsEditor({ organization, onClose, onSaved }: {
 }
 
 export function OrganizationDetailContent({ id }: { id: number }) {
-    const [detail, setDetail] = useState<OrganizationDetail | null>(null);
+    const [detail, setDetail] = useState<OrganizationGovernanceDetail | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [reload, setReload] = useState(0);
-    const [edit, setEdit] = useState(false);
-    const [editSeats, setEditSeats] = useState(false);
-    const [grant, setGrant] = useState(false);
-    const [change, setChange] = useState<StateChange | null>(null);
-    const [changeError, setChangeError] = useState('');
-    const [busy, setBusy] = useState(false);
-    const inFlight = useRef(false);
-    const alive = useRef(true);
-    useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+    const [authorizationOpen, setAuthorizationOpen] = useState(false);
+    const [statusEnabled, setStatusEnabled] = useState<boolean | null>(null);
+    const [ownerOpen, setOwnerOpen] = useState(false);
+    const [migrationPreview, setMigrationPreview] = useState<OrganizationMigrationPreview | null>(null);
+    const [migrationBusy, setMigrationBusy] = useState(false);
+    const [migrationError, setMigrationError] = useState('');
+
     useEffect(() => {
         let current = true;
-        setLoading(true); setError(''); setDetail(null);
-        getWorkbenchOrganization(id)
+        setLoading(true);
+        setError('');
+        getOrganizationGovernanceDetail(id)
             .then(value => { if (current) setDetail(value); })
-            .catch(cause => { if (current) setError(cause.message || '机构详情加载失败'); })
+            .catch(cause => { if (current) { setDetail(null); setError(cause instanceof Error ? cause.message : '机构详情加载失败'); } })
             .finally(() => { if (current) setLoading(false); });
         return () => { current = false; };
     }, [id, reload]);
-    const openChange = (value: StateChange) => { if (inFlight.current) return; setChangeError(''); setChange(value); };
-    const closeChange = () => { if (!inFlight.current) setChange(null); };
-    const submitChange = async () => {
-        if (inFlight.current || !alive.current || !change || !detail) return;
-        inFlight.current = true; setBusy(true); setChangeError('');
+
+    const refresh = () => setReload(value => value + 1);
+    const previewMigration = async () => {
+        if (migrationBusy) return;
+        setMigrationBusy(true);
+        setMigrationError('');
         try {
-            if (change.member) await setWorkbenchMemberEnabled(id, change.member.user_id, change.enabled);
-            else await updateWorkbenchOrganization(id, { enabled: change.enabled });
-            if (alive.current) { setChange(null); setReload(value => value + 1); }
+            setMigrationPreview(await previewOrganizationMigration(id));
         } catch (cause) {
-            if (alive.current) setChangeError((cause as Error).message || '操作失败，请重试');
-        } finally { inFlight.current = false; if (alive.current) setBusy(false); }
+            setMigrationError(cause instanceof Error ? cause.message : '迁移预检失败');
+        } finally {
+            setMigrationBusy(false);
+        }
+    };
+    const applyMigration = async () => {
+        if (migrationBusy || !migrationPreview?.can_apply) return;
+        setMigrationBusy(true);
+        setMigrationError('');
+        try {
+            const result = await applyOrganizationMigration(id);
+            setMigrationPreview(result);
+            refresh();
+        } catch (cause) {
+            setMigrationError(cause instanceof Error ? cause.message : '迁移执行失败');
+        } finally {
+            setMigrationBusy(false);
+        }
     };
     const organization = detail?.organization;
-    const changeTitle = change ? `${change.enabled ? '启用' : '停用'}${change.member ? '成员账号' : '机构授权'}` : '';
-    return <div className="org-page">
-        <div><Link to="/organizations" className="org-link"><FiArrowLeft /> 返回机构列表</Link></div>
-        {error ? <section className="org-card"><div className="org-error" role="alert">{error}<button className="org-link" onClick={() => setReload(value => value + 1)}>重新加载</button></div></section>
-            : loading || !organization || !detail ? <section className="org-card org-empty" role="status">正在加载机构详情…</section>
-                : <>
+    return <div className="org-page org-governance-detail">
+        <div className="org-detail-top"><Link to="/organizations" className="org-link"><FiArrowLeft />返回机构列表</Link><button type="button" className="org-button" disabled={loading} onClick={refresh}><FiRefreshCw />刷新</button></div>
+        {error ? <section className="org-card"><div className="org-error" role="alert">{error}<button type="button" className="org-link" onClick={refresh}>重新加载</button></div></section>
+            : loading && !detail ? <section className="org-card org-empty" role="status">正在加载机构治理信息…</section>
+                : detail && organization ? <>
                     <section className="org-card">
-                        <div className="org-card-title"><div><h2>{organization.name}<span className={`org-status ${organization.status === 'active' ? 'active' : organization.status === 'not_started' ? 'pending' : 'neutral'}`}>{ORGANIZATION_STATUS_LABELS[organization.status]}</span></h2><p className="org-help">机构 ID {organization.id}</p></div><div className="org-actions"><button className="org-button" onClick={() => setEdit(true)}>编辑 / 续期</button><button className={`org-button ${organization.enabled ? 'danger' : ''}`} onClick={() => openChange({ enabled: !organization.enabled })}>{organization.enabled ? '停用机构' : '启用机构'}</button></div></div>
-                        <div className="org-card-meta">
+                        <div className="org-card-title">
                             <div>
-                                <span>启用账号</span>
-                                <div className="org-actions">
-                                    <strong>{organizationSeatCountLabel(organization)}，{organizationSeatAvailabilityLabel(organization)}</strong>
-                                    {!organization.unlimited_seats && !editSeats && <button type="button" className="org-link" onClick={() => setEditSeats(true)}>修改上限</button>}
-                                </div>
-                                {!organization.unlimited_seats && (editSeats
-                                    ? <PurchasedSeatsEditor organization={organization} onClose={() => setEditSeats(false)}
-                                        onSaved={() => { setEditSeats(false); setReload(value => value + 1); }} />
-                                    : <span>基础名额 {BASE_SEATS} 个 · 加购名额 {organization.purchased_seats} 个 · 总上限 {organization.seat_limit} 个</span>)}
+                                <h2>{organization.name}<span className={`org-status ${organization.status === 'active' ? 'active' : organization.status === 'not_started' ? 'pending' : 'neutral'}`}>{ORGANIZATION_STATUS_LABELS[organization.status] || organization.status}</span></h2>
+                                <p className="org-help">机构 ID {organization.id} · 治理版本 {organization.governance_version}</p>
                             </div>
-                            <div><span>有效期（北京时间）</span><strong>{authorizationDateRange(organization.starts_at, organization.expires_at)}</strong></div>
+                            <div className="org-actions">
+                                <button type="button" className="org-button" onClick={() => setAuthorizationOpen(true)}><FiEdit />续期与容量</button>
+                                <button type="button" className="org-button" onClick={() => setOwnerOpen(true)}><FiUserCheck />改任负责人</button>
+                                <button type="button" className={`org-button ${organization.enabled ? 'danger' : ''}`} onClick={() => setStatusEnabled(!organization.enabled)}>{organization.enabled ? '暂停机构' : '恢复机构'}</button>
+                            </div>
                         </div>
-                        {organization.note && <p className="org-help">备注：{organization.note}</p>}
+                        <div className="org-card-meta">
+                            <div><span>机构负责人</span>{detail.owner ? <><strong>{detail.owner.nickname || '未设置昵称'} · ID {detail.owner.user_id}</strong><small>{detail.owner.phone_masked || '未授权手机号'} · 展示职务 {detail.owner.title || '未填写'}</small></> : <strong>尚未指定负责人</strong>}<small>平台可直接指定；负责人不一定兼任设计师</small></div>
+                            <div><span>实际人数 / 工作台席位</span><strong>在职 {detail.roster_summary.active_people} 人 · {organization.unlimited_seats ? `已用 ${organization.used_seats} 个（不限）` : `${organization.used_seats} / ${organization.seat_limit}`}</strong><small>{organization.unlimited_seats ? '存量不限名额' : `基础 10 + 加购 ${organization.purchased_seats}，余 ${organization.remaining_seats} 个`}</small><small>纯管理不占席；可接单顾问 {detail.roster_summary.advisor_ready} 人</small></div>
+                            <div><span>授权有效期（北京时间）</span><strong>{authorizationDateRange(organization.starts_at, organization.expires_at)}</strong><small>包含截止日全天</small></div>
+                            <div><span>在途咨询</span><strong>{detail.inflight_consultations} 条</strong><small>暂停机构时平台仍可核对</small></div>
+                        </div>
+                        {organization.note && <p className="org-help">平台备注：{organization.note}</p>}
+                        <div className="org-notice">负责人当前可用：{detail.policy.owner_permissions.map(item => permissionNames[item] || item).join('、')}。可授予主管：{detail.policy.supervisor_permissions.map(item => permissionNames[item] || item).join('、') || '无'}。组织管理和离职交接不能下放。</div>
                     </section>
-                    <div className="org-notice">只有机构已启用、处于有效期内且成员账号已启用，才能使用工作台。{organization.unlimited_seats ? '本机构不限名额，' : '停用成员会释放名额，'}历史记录和个人资料仍保留。AI 视频独立计费。</div>
-                    <section className="org-card">
-                        <div className="org-card-title"><div><h3>授权账号</h3><p className="org-help">已启用 {organization.used_seats} 个 · {organizationSeatAvailabilityLabel(organization)} · 历史记录 {detail.members.length} 条</p></div><div className="org-actions"><button className="org-button" onClick={() => setReload(value => value + 1)}>刷新</button><button className="org-button primary" disabled={!organizationHasAvailableSeat(organization)} onClick={() => setGrant(true)}><FiPlus />添加账号</button></div></div>
-                        {!organizationHasAvailableSeat(organization) && <p className="org-help">{organization.seat_limit} 个名额已满。停用不再使用的账号，或修改账号上限后，可为其他用户授权。</p>}
-                        <div className="org-table-wrap"><table className="org-table"><thead><tr><th>微信用户</th><th>手机号</th><th>成员账号</th><th>工作台状态</th><th>操作</th></tr></thead><tbody>
-                            {detail.members.length === 0 ? <tr><td colSpan={5} className="org-empty">尚未添加账号。请从已注册的微信用户中选择。</td></tr> : detail.members.map(member => <tr key={member.user_id}>
-                                <td><strong>{formatUserName({ nickname: member.nickname, phone: member.phone_masked, username: member.username }, member.user_id)}</strong><small>ID {member.user_id}</small></td>
-                                <td>{member.phone_masked || '未授权手机号'}</td>
-                                <td><span className={`org-status ${member.enabled ? 'active' : 'neutral'}`}>{member.enabled ? '已启用' : '已停用'}</span><small>{organization.unlimited_seats ? member.enabled ? '计入已用账号，不限名额' : '未计入已用账号' : member.enabled ? '占用 1 个名额' : '不占用名额'}</small></td>
-                                <td><WorkbenchAuthorizationStatus value={member.authorization} /></td>
-                                <td><div className="org-actions"><Link className="org-link" to={`/user-workbench?userId=${member.user_id}`}>用户详情</Link><button className="org-link" disabled={!member.enabled && !organizationHasAvailableSeat(organization)} onClick={() => openChange({ member, enabled: !member.enabled })}>{member.enabled ? '停用账号' : '启用账号'}</button></div></td>
-                            </tr>)}
-                        </tbody></table></div>
-                    </section>
-                    {edit && <OrganizationEditor organization={organization} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); setReload(value => value + 1); }} />}
-                    {grant && <AuthorizationGrantDrawer organization={organization} onClose={() => setGrant(false)} onSaved={() => { setGrant(false); setReload(value => value + 1); }} />}
-                    {detail.seat_changes && detail.seat_changes.length > 0 && <section className="org-card"><div className="org-card-title"><div><h3>加购名额调整记录</h3><p className="org-help">最近 {detail.seat_changes.length} 条，按时间倒序</p></div></div><div className="org-table-wrap"><table className="org-table"><thead><tr><th>调整时间（北京时间）</th><th>加购名额</th><th>总上限</th><th>操作人</th></tr></thead><tbody>{detail.seat_changes.map((item, index) => <tr key={`${item.created_at}-${index}`}><td>{formatDateTime(item.created_at)}</td><td>{item.previous_purchased_seats} 个 → {item.purchased_seats} 个</td><td>{BASE_SEATS + item.purchased_seats} 个</td><td>管理员 ID {item.operator_user_id}</td></tr>)}</tbody></table></div></section>}
-                </>}
-        {change && detail && <AuthorizationDrawer title={changeTitle} busy={busy} onClose={closeChange}>
-            <div className="org-drawer-body"><div className="org-selection-summary"><strong>{detail.organization.name}</strong>{change.member && <span>{formatUserName({ nickname: change.member.nickname, username: change.member.username, phone: change.member.phone_masked }, change.member.user_id)} · ID {change.member.user_id}</span>}</div>
-                <p className="org-help">{change.member
-                    ? change.enabled ? `启用后${detail.organization.unlimited_seats ? '计入已用账号' : '占用 1 个名额'}。工作台访问还取决于机构有效期、机构启用状态及账号状态。` : `停用后该用户的工作台访问权限将被撤销，${detail.organization.unlimited_seats ? '启用账号数减少 1 个' : '释放 1 个名额'}。`
-                    : change.enabled ? '启用机构后，已启用成员可在有效期内使用工作台。' : '停用后，该机构所有成员将不能使用设计师工作台。成员名额和历史资料保留。'}</p>
-                {changeError && <p className="org-error" role="alert">{changeError}</p>}
-            </div><footer className="org-drawer-footer"><button className="org-button" disabled={busy} onClick={closeChange}>取消</button><button className={`org-button ${change.enabled ? 'primary' : 'danger'}`} disabled={busy} onClick={() => void submitChange()}>{busy ? '提交中…' : `确认${change.enabled ? '启用' : '停用'}`}</button></footer>
-        </AuthorizationDrawer>}
+                    <OrganizationPolicyPanel
+                        organizationId={id}
+                        initialPolicy={detail.policy}
+                        onSaved={policy => {
+                            setDetail(current => current ? { ...current, policy } : current);
+                            refresh();
+                        }}
+                    />
+                    <OrganizationRosterPanel
+                        key={`${id}-${organization.governance_version}-${detail.roster_summary.active_people}`}
+                        organizationId={id}
+                        initialGroups={detail.groups}
+                        initialSummary={detail.roster_summary}
+                        policy={detail.policy}
+                        organizationExpiresAt={organization.expires_at}
+                        expectedOrganizationVersion={organization.governance_version}
+                        onChanged={refresh}
+                    />
+                    {detail.migration.status !== 'ready' && <section className="org-card">
+                        <div className="org-card-title">
+                            <div>
+                                <h3>存量机构迁移</h3>
+                                <p className="org-help">先预检成员、小组、席位和冲突，再显式迁移到稳定组织与授权主数据。重复执行不会重复写入。</p>
+                            </div>
+                            <button type="button" className="org-button" disabled={migrationBusy} onClick={() => void previewMigration()}>{migrationBusy ? '正在核对…' : '迁移预检'}</button>
+                        </div>
+                        {migrationError && <div className="org-error" role="alert">{migrationError}</div>}
+                        {migrationPreview && <>
+                            <div className="org-card-meta">
+                                <div><span>在职人员</span><strong>{migrationPreview.active_people} 人</strong></div>
+                                <div><span>启用席位</span><strong>{migrationPreview.enabled_seats} 个</strong></div>
+                                <div><span>稳定小组</span><strong>{migrationPreview.groups.length} 个</strong></div>
+                                <div><span>冲突</span><strong>{migrationPreview.conflicts.length} 项</strong></div>
+                            </div>
+                            {migrationPreview.conflicts.length > 0 && <div className="org-error" role="alert">
+                                {migrationPreview.conflicts.map(item => <div key={`${item.type}-${item.message}`}>{item.message}{item.user_ids?.length ? `（用户 ${item.user_ids.join('、')}）` : ''}{item.group_names?.length ? `（小组 ${item.group_names.join('、')}）` : ''}</div>)}
+                            </div>}
+                            {migrationPreview.diff.length > 0 && <ul className="org-help">
+                                {migrationPreview.diff.map(item => <li key={item}>{item}</li>)}
+                            </ul>}
+                            <div className="org-actions">
+                                <button type="button" className="org-button primary" disabled={migrationBusy || !migrationPreview.can_apply || migrationPreview.from_state === 'canonical'} onClick={() => void applyMigration()}>{migrationBusy ? '正在迁移…' : migrationPreview.from_state === 'canonical' ? '已完成迁移' : '确认迁移'}</button>
+                            </div>
+                        </>}
+                    </section>}
+                    {detail.migration.status !== 'ready' && <details className="org-card org-legacy-tools">
+                        <summary>历史团队权限与客户归属核对工具</summary>
+                        <p className="org-help">保留原平台维护入口。机构策略与新角色仍统一由上方治理面板和 Go 服务校验。</p>
+                        <CRMTeamAccess organization={organization as unknown as WorkbenchOrganization} />
+                    </details>}
+                    <OrganizationEventPanel organizationId={id} />
+                    {detail.migration?.status && detail.migration.status !== 'ready' && <div className="org-notice">迁移状态：{detail.migration.status}。{detail.migration.conflicts?.join('；') || '存量组织需平台核对后再启用组织管理。'}</div>}
+                    {authorizationOpen && <OrganizationAuthorizationDrawer
+                        organization={organization}
+                        expectedOrganizationVersion={organization.governance_version}
+                        onClose={() => setAuthorizationOpen(false)}
+                        onSaved={() => { setAuthorizationOpen(false); refresh(); }}
+                    />}
+                    {statusEnabled !== null && <OrganizationStatusDrawer
+                        organizationId={id}
+                        expectedVersion={organization.governance_version}
+                        enabled={statusEnabled}
+                        organizationName={organization.name}
+                        onClose={() => setStatusEnabled(null)}
+                        onSaved={() => { setStatusEnabled(null); refresh(); }}
+                    />}
+                    {ownerOpen && <OrganizationOwnerChangeDrawer
+                        organizationId={id}
+                        expectedVersion={organization.governance_version}
+                        currentOwner={detail.owner}
+                        onClose={() => setOwnerOpen(false)}
+                        onSaved={() => { setOwnerOpen(false); refresh(); }}
+                    />}
+                </> : null}
     </div>;
 }
 
 export default function OrganizationDetailPage() {
     const { id: rawId } = useParams();
     const id = Number(rawId);
-    if (!rawId || !/^\d+$/.test(rawId) || !Number.isSafeInteger(id) || id <= 0) return <div className="org-card org-empty">机构编号无效。<Link to="/organizations" className="org-link">返回机构列表</Link></div>;
+    if (!rawId || !/^\d+$/.test(rawId) || !Number.isSafeInteger(id) || id <= 0) {
+        return <div className="org-card org-empty">机构编号无效。<Link to="/organizations" className="org-link">返回机构列表</Link></div>;
+    }
     return <OrganizationDetailContent key={id} id={id} />;
 }

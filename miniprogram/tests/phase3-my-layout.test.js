@@ -24,6 +24,7 @@ test('我的页按目标图组织账户、工作台、资料和服务', () => {
   assert.doesNotMatch(wxml, /待处理反馈|今日回访/);
   assert.doesNotMatch(wxml, /class="share-visits-entry"/);
   assert.match(scssForLayout(), /\.page \.workbench-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(scssForLayout(), /\.page \.workbench-grid-4\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s);
   assert.doesNotMatch(scssForLayout(), /\.workbench-grid-3\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*1fr\)/s);
 });
 
@@ -46,7 +47,8 @@ test('工作台入口由后端创作能力控制，普通功能移出设计师�
     assert.match(built, /hasContentWorkbenchAccess/);
     assert.match(built, /can_manage === true/);
     assert.match(built, /buildCommonMenuItems[\s\S]+action: 'project'/);
-    assert.match(built, /buildServiceMenuItems[\s\S]+action: 'customerManagement'/);
+    assert.doesNotMatch(built.split('function buildWorkbenchMenuItems')[0], /customerManagement/);
+    assert.match(built, /buildWorkbenchMenuItems[\s\S]+action: 'customerManagement'/);
   }
 });
 
@@ -104,7 +106,7 @@ test('项目笔记并入我的项目且保留登录门禁', () => {
   assert.doesNotMatch(source.match(/function buildWorkbenchMenuItems[\s\S]+?return items;/)[0], /action: 'projectNotes'/);
 });
 
-test('我的项目复用私人项目页，客户管理只打开既有后台深链', () => {
+test('我的项目复用私人项目页，账号与服务不再转到后台客户管理', () => {
   const vm = require('node:vm');
   let page;
   const navigations = [];
@@ -125,7 +127,12 @@ test('我的项目复用私人项目页，客户管理只打开既有后台深�
   assert.deepEqual(navigations, [
     '/pages/projectnotes/projectnotes',
     '/pages/contentworkbench/contentworkbench',
-    '/pages/adminhome/adminhome?target=customer-management',
   ]);
   assert.equal(navigations.some(url => /token|session|user_id/i.test(url)), false);
+});
+
+test('未绑定个人顾问的兼任负责人保留第一行三项设计业务和第二行四项机构管理', () => {
+ const style = scssForLayout();
+ assert.ok(style.includes('.workbench-grid-7 .workbench-item:nth-child(-n+3) { grid-column: span 4;'));
+ assert.ok(style.includes('.workbench-grid-7 .workbench-item { grid-column: span 3;'));
 });

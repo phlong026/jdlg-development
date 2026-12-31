@@ -717,29 +717,44 @@ function openConsultationForm(t, navigation) {
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/tracking/consultation.js'), 'utf8'), {module, require:() => t.adapter});
   const headers = module.exports;
   let definition;
-  const deps = new Proxy({generateRequestParams:() => ({}),paramsToHeaders:() => ({signed:'fixture'}),getCachedDeviceFingerprint:() => ''}, {
-    get: (target, name) => target[name] || (() => {})
-  });
+  const consultationRequests = {
+    BASE:'/api/v1/miniprogram/customer-service/requests',
+    consultationKey:prefix => prefix + '_test',
+  };
+  const dependencies = {
+    '../../utils/buildingEstimate': {estimateTotalCost:() => ({}),formatYuan:value => String(value)},
+    '../../utils/templateBudget': {
+      TemplateConsultation:function(){},isTemplateBudgetContext:() => false,receiveTemplateConsultation(){},referenceInput:() => ({}),
+    },
+    '../../utils/asset': {resolveAssetPath:value => value},
+    '../../utils/parameter': {generateRequestParams:() => ({}),paramsToHeaders:() => ({signed:'fixture'})},
+    '../../utils/deviceFingerprint': {getCachedDeviceFingerprint:() => ''},
+    '../../utils/promptReview': {blockUnsafeText:() => false},
+    '../../utils/ai-stream': {startAIStream:() => ({abort(){}})},
+    '../../utils/crypto-js/src/sha256.js': require('../miniprogram/utils/crypto-js/src/sha256.js'),
+    '../../utils/customer-service-requests': consultationRequests,
+  };
   const wx = {
     getStorageSync: key => t.storage[key], request(request) {
-      requests.push(request); request.success({statusCode:200,data:{code:0,data:{id:7}}});
+      requests.push(request); request.success({statusCode:200,data:{code:0,data:{id:7,consultation_no:'CS-READER-0007'}}});
     }
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/customerservice/customerservice.js'), 'utf8'), {
     Page: value => {definition = value;}, exports:{}, wx, Date, Math, Set, Promise, setTimeout, clearTimeout,
-    require: name => name.endsWith('tracking/consultation') ? headers : deps
+    require: name => name === '../../utils/tracking/consultation' ? headers
+      : dependencies[name] || (() => { throw new Error('Unexpected consultation dependency: ' + name); })
   });
   const form = {...definition, data:{...definition.data}, recordEvent() {}, resetSilenceTimers() {},
     getOpenerEventChannel:() => channel, setData(value) { Object.assign(this.data,value); }};
   const query = Object.fromEntries(new URLSearchParams(navigation.url.split('?')[1]));
   form.onLoad(query);
   navigation.success({eventChannel:channel});
-  return {sent, form, requests, header: (token,apiPath = headers.REQUEST_PATH) => headers.optionalConsultationHeaders(apiPath,{},token)['X-Tracking-Token'],
+  return {sent, form, requests, header: (token,apiPath = headers.UNIFIED_REQUEST_PATH) => headers.optionalConsultationHeaders(apiPath,{},token)['X-Tracking-Token'],
     async submit() {
       await form.createLead('handoff_human',{silent:true,contactMethod:'online'});
       const request = requests.at(-1);
       assert.equal(request.method, 'POST');
-      assert.ok(request.url.endsWith('/customer-service/consultation-requests/with-contact-method'));
+      assert.ok(request.url.endsWith('/customer-service/requests'));
       return request;
     }};
 }
@@ -846,7 +861,7 @@ test('declining visit analytics still submits the consultation and stable work w
   const consultation=openConsultationForm(t,t.navigationRequests.at(-1)),posted=await consultation.submit();
   assert.deepEqual(consultation.sent,[{contentId:'content_one',version:1}]);
   assert.equal(posted.header['X-Tracking-Token'],undefined);
-  assert.deepEqual({...posted.data.payload.consultation_plan.contentRef},{contentId:'content_one',version:1});
+  assert.deepEqual({...posted.data.context},{content_id:'content_one',content_version:1});
 });
 
 test('the same sender retries a failed card and sends the original cover with a tracking token', async () => {
@@ -1304,4 +1319,30 @@ test('confirmed foreground render and unload in one clock tick retain the origin
   assert.deepEqual(t.events.map(e => e.event_type), ['page_view']);
   assert.equal(t.events[0].page_view_id, opening.view);
   assert.equal(t.events[0].occurred_at, opening.wall);
+});
+
+test('YJ039 CRM 公开原版 V3 只读固定发布版本，登录用户也不产生客户访问或分享归因', async () => {
+  const t=runtime({accepted:true,profileGate:true,initialToken:'manager-fixture'});
+  await t.mount({content_id:'article-123',content_version:'3',untracked_share:'1'});
+  await untilReady(t.page);await settle();
+  assert.ok(t.page.data.contentReady);
+  assert.ok(t.directReads.length>0 && t.directReads.every(r=>r.contentID==='article-123' && r.version===3));
+  assert.equal(t.entries.length,0);assert.equal(t.views().length,0);
+  assert.equal(t.shares.length,0);
+});
+
+test('YJ039 CRM 实名 V3 原版仍校验本人并保留本人回执，无客户、分享人或转交参数',async()=>{
+  let status=200;
+  const t=runtime({accepted:true,profileGate:true,requiresLogin:true,initialToken:'manager-fixture',
+    readerConfirmation:confirmedRead,contentStatus:()=>status});
+  await t.mount({content_id:'article-123',content_version:'3'});
+  await untilReady(t.page);await settle();
+  assert.ok(t.page.data.contentReady);
+  assert.equal(t.entries.length,1);assert.equal(t.views().length,1);
+  assert.equal(t.entries[0].request_account,'manager-fixture');
+  assert.equal(t.entries[0].content_id,'article-123');assert.equal(t.entries[0].content_version,3);
+  assert.equal(t.entries[0].share_token,undefined);assert.equal(t.entries[0].handoff_token,undefined);
+  assert.equal(t.entries[0].customer_id,undefined);
+  status=403;t.hide();await t.show();await settle();
+  assert.equal(t.page.data.contentReady,false);assert.equal(t.page.data.content,null);
 });

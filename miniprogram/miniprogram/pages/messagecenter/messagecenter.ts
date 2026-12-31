@@ -3,11 +3,19 @@ const {request}=require('../../utils/phase3-api');
 const ROOT='/api/v1/miniprogram/notifications';
 const BINDING='/api/v1/miniprogram/official-account/binding';
 const INBOX_REFRESH_INTERVAL_MS=10000;
+function consultationRoute(item){
+ if(!item||item.kind!=='consultation_update')return '';
+ const match=/^pages\/customerservice\/requests(?:\/requests)?\?id=(\d{1,15})$/.exec(String(item.route_key||''));
+ if(!match)return '';
+ const id=Number(match[1]);
+ return Number.isSafeInteger(id)&&id>0?`/pages/customerservice/requests/requests?id=${id}`:'';
+}
 function privateProjectNoteRoute(item){const route=String(item&&item.route_key||'');if(item&&item.kind==='project_note_join_request')return /^pages\/projectnotes\/projectnotes\?project_id=[A-Za-z0-9_-]{8,128}&view=members$/.test(route)?'/'+route:'';if(item&&item.kind==='project_note_feedback'){const id=/^[A-Za-z0-9_-]{8,128}$/;const version=String(item.content_id||''),notice=String(item.notification_id||''),feedback=notice.startsWith('feedback:')?notice.slice(9):'';return /^pages\/projectnotes\/projectnotes\?project_id=[A-Za-z0-9_-]{8,128}$/.test(route)&&id.test(version)&&id.test(feedback)?'/'+route+'&version_id='+encodeURIComponent(version)+'&feedback_id='+encodeURIComponent(feedback):'';}return /^pages\/projectnotes\/projectnotes\?project_id=[A-Za-z0-9_-]{8,128}&version_id=[A-Za-z0-9_-]{8,128}$/.test(route)?'/'+route:'';}
 function safeFallbackRoute(item){const route=String(item&&item.route_key||'');if(item&&(item.kind==='collection_directory_browse'||item.kind==='collection_content_browse')&&/^pages\/collectionreader\/collectionreader\?collection_id=[A-Za-z0-9_-]{8,128}&collection_version=\d+$/.test(route))return '/'+route;return '';}
 function localDay(date){return new Date(date.getFullYear(),date.getMonth(),date.getDate()).getTime();}
 function presentMessages(rows){const today=localDay(new Date()),day=24*60*60*1000;let previous='';return rows.map(row=>{const created=new Date(row.created_at||''),valid=!Number.isNaN(created.getTime()),stamp=valid?localDay(created):0,diff=valid?Math.round((today-stamp)/day):-1;const group=diff===0?'今天':diff===1?'昨天':'更早';const pad=value=>String(value).padStart(2,'0');const clock=valid?pad(created.getHours())+':'+pad(created.getMinutes()):'';const timeLabel=valid&&diff>1?(created.getMonth()+1)+'月'+created.getDate()+'日 '+clock:clock;const groupLabel=group===previous?'':group;previous=group;return {...row,...messagePresentation(row.kind),groupLabel,timeLabel};});}
 function messagePresentation(kind){
+ if(kind==='consultation_update')return {categoryLabel:'咨询进度',actionLabel:'查看咨询'};
  if(kind==='project_note_join_request')return {categoryLabel:'项目申请',actionLabel:'处理申请'};
  if(kind==='collection_directory_browse')return {categoryLabel:'合集访问',actionLabel:'查看访问'};
  if(kind==='collection_content_browse')return {categoryLabel:'作品阅读',actionLabel:'查看访问'};
@@ -74,8 +82,10 @@ Page({
   let item;try{item=await request(ROOT+'/'+encodeURIComponent(id));if(!this.current(epoch))return;}catch(error){if(this.current(epoch))wx.showToast({title:'消息不可查看，请刷新后重试',icon:'none'});return;}
   try{await request(ROOT+'/'+encodeURIComponent(id)+'/read','PATCH');if(this.current(epoch)){this.setData({messages:this.data.messages.map(row=>row.notification_id===id?{...row,read_at:row.read_at||new Date().toISOString()}:row)});await this.loadUnread(epoch);}}catch(error){if(this.current(epoch))this.setData({unreadError:'已读状态暂时无法更新'});}
   if(!this.current(epoch))return;if(item.cancelled_at){wx.showToast({title:'这条提醒已失效',icon:'none'});return;}
-  const privateRoute=privateProjectNoteRoute(item),fallback=safeFallbackRoute(item);
-  if(item.kind==='project_note_open'||item.kind==='project_note_feedback'||item.kind==='project_package_receipt'||item.kind==='project_note_join_request'){if(privateRoute)wx.navigateTo({url:privateRoute});else wx.showToast({title:'私人项目提醒已失效',icon:'none'});}
+  const privateRoute=privateProjectNoteRoute(item),consultation=consultationRoute(item),fallback=safeFallbackRoute(item);
+  if(consultation)wx.navigateTo({url:consultation,fail:()=>wx.showToast({title:'咨询详情打开失败，请重试',icon:'none'})});
+  else if(item.kind==='consultation_update')wx.showToast({title:'咨询提醒已失效，请到我的咨询查看',icon:'none'});
+  else if(item.kind==='project_note_open'||item.kind==='project_note_feedback'||item.kind==='project_package_receipt'||item.kind==='project_note_join_request'){if(privateRoute)wx.navigateTo({url:privateRoute});else wx.showToast({title:'私人项目提醒已失效',icon:'none'});}
   else if(item.share_id)wx.navigateTo({url:'/pages/visitdetail/visitdetail?share_id='+encodeURIComponent(item.share_id)});
   else if(fallback)wx.navigateTo({url:fallback});
   else wx.showModal({title:item.title||'浏览提醒',content:item.body||'有人浏览了你分享的内容',showCancel:false});

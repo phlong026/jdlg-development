@@ -15,7 +15,7 @@ import './salesLeadsSkeleton.scss';
  */
 const CustomerLeadsPage: React.FC = () => {
     const session = useManagementSession();
-    const canReport = !session.crmLoading && !!session.crmContext;
+    const canReport = !session.user?.crmNative && !session.crmLoading && !!session.crmContext;
     const [reporting, setReporting] = useState(false);
     const [createdId, setCreatedId] = useState('');
 
@@ -25,14 +25,14 @@ const CustomerLeadsPage: React.FC = () => {
                 <span className="sx-page-head-gap" aria-hidden />
                 {canReport && <button type="button" className="sx-lead-add" onClick={() => { setCreatedId(''); setReporting(true); }}>＋ 新增线索</button>}
             </PageTitle>
-            {createdId && (
+            {canReport && createdId && (
                 <p className="sx-lead-created" role="status">
                     已新建客户档案（线索列表只显示小程序留资），可在客户档案里分配和跟进。
                     <Link to={`/customer-management?tab=customers&customer=${encodeURIComponent(createdId)}`}>打开客户档案 ›</Link>
                 </p>
             )}
             <CustomerLeads />
-            {reporting && (
+            {canReport && reporting && (
                 <div className="crm-page sx-lead-report">
                     <div className="crm-overlay">
                         <section className="crm-drawer" role="dialog" aria-modal="true" aria-label="新增线索">

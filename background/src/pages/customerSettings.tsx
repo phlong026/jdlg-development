@@ -4,6 +4,7 @@ import {useManagementSession} from '../component/ManagementSession';
 import {SyncPanel,AccessPanel,BindingCheck} from './customerAdminPanels';
 import {PushStatus} from './customerWorkflow';
 import PageTitle from '../component/PageTitle';
+import {OrganizationBindingLauncher} from '../component/OrganizationGovernancePanels';
 import './customerManagement.scss';
 import './customerResponsive.scss';
 import './salesModule.scss';
@@ -17,13 +18,20 @@ export default function CustomerSettings(){
  if(session.user?.scope!=='platform_admin')return <Navigate to="/" replace/>;
  const active=items.find(i=>i.key===params.get('item'))?.key||'sync';
  const choose=(key:string)=>setParams({item:key});
+ const designerId=Number(params.get('designerId')||0);
+ const organizationId=Number(params.get('organizationId')||0);
+ const rawReturn=params.get('returnTo')||'';
+ const returnTo=/^\/organizations\/\d+(?:\?[^\r\n]*)?$/.test(rawReturn)?rawReturn:(organizationId>0?`/organizations/${organizationId}`:undefined);
  return <div className="crm-page sx-settings">
   <PageTitle title="客户系统设置" className="sx-page-head" />
   <div className="sx-settings-layout">
    <nav className="sx-settings-nav" aria-label="客户系统设置">{items.map(i=><button key={i.key} className={active===i.key?'active':''} aria-current={active===i.key?'page':undefined} onClick={()=>choose(i.key)}>{i.label}</button>)}</nav>
    <div className="sx-settings-body">
     {active==='sync'&&<><SyncPanel/><PushStatus/></>}
-    {active==='access'&&<AccessPanel/>}
+    {active==='access'&&<>
+      {Number.isSafeInteger(designerId)&&designerId>0&&Number.isSafeInteger(organizationId)&&organizationId>0&&<OrganizationBindingLauncher key={`${organizationId}-${designerId}`} designerId={designerId} organizationId={organizationId} returnTo={returnTo}/>}
+      <AccessPanel/>
+    </>}
     {active==='binding'&&<BindingCheck goAccess={()=>choose('access')}/>}
    </div>
   </div>

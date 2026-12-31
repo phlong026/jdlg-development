@@ -24,7 +24,7 @@ import { useIsMobile } from '../component/useIsMobile';
 import CustomerLeadHub from './customerLeadHub';
 import { useManagementSession } from '../component/ManagementSession';
 import { CustomerLeadTrail } from './customerLeadTrail';
-import { customerArchiveHref } from './customerLeadLinks';
+import { customerArchiveHref, displayLeadQueues } from './customerLeadLinks';
 import { formatLeadSource } from '../utils/displayLabels';
 import { resubmitHint } from './salesFormat';
 import './customerLeads.scss';
@@ -207,7 +207,8 @@ const describeEvent = (item: CustomerServiceEventItem) => {
     }
 };
 
-const getNextActionText = (lead: CustomerLeadItem | null) => {
+const getNextActionText = (lead: CustomerLeadItem | null, snapshot: boolean) => {
+    if (snapshot) return '当前归属和跟进以客户档案为准';
     if (!lead) return '先查看线索详情';
     if (lead.status === 'converted') return '已成交，补充成交备注即可';
     if (lead.status === 'invalid') return '已标记无效，无需继续跟进';
@@ -226,16 +227,21 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
     // Missing/failed session checks must never reopen the legacy write endpoints.
     const sessionReady = !session.loading && !session.error && !!session.user;
     const canWrite = !readOnly && !session.crmLoading && sessionReady && session.user?.scope === 'platform_admin' && session.user.crmEnabled === false;
-    const canOpenCustomers = sessionReady && !session.crmLoading && !!session.crmContext;
+    const snapshot = session.user?.crmEnabled === true;
+    const governance = session.user?.crmNative === true;
+    const canOpenCustomers = sessionReady && !session.crmLoading && !!session.crmContext
+        && (!governance || (session.user?.scope === 'platform_admin' && session.crmContext.account.role === 'admin'));
+    const ownerLabel = (name?: string) => snapshot ? (name ? '原负责人 · ' + name : '原归属为空') : (name || '未分配');
+    const archiveLabel = governance ? '核对客户归属' : '去客户档案跟进';
     // 交接态：CRM 已接管且本账号能进客户档案。线索在这里只读，跟进统一去客户档案，
     // 所以不再摆永远点不了的「跟进」按钮和勾选框，而是每条都给出去处。
-    const handedOff = !canWrite && canOpenCustomers && session.user?.crmEnabled === true;
+    const handedOff = !canWrite && canOpenCustomers && snapshot;
     const writeAllowed = useRef(canWrite);
     writeAllowed.current = canWrite;
     const writeBlockedText = !sessionReady || session.user?.crmEnabled === undefined
         ? '会话或客户接入状态尚未确认，暂不能修改线索。请重新检查会话。'
         : session.user.crmEnabled
-            ? '小程序线索已由统一客户档案接管，旧线索仅供查看；跟进与归属请在客户档案中处理。'
+            ? '当前账号只可查看原线索，请联系有权限的人员核对客户档案。'
             : '当前页面仅可查看线索，暂不能修改跟进与归属。';
     const [params, setParams] = useSearchParams();
     const isMobile = useIsMobile();
@@ -544,6 +550,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
     return (
         <>
             <div className="customer-lead-page">
+                {snapshot && <p className="customer-lead-userfilter" role="status">线索历史快照 · 队列与数量按原线索记录统计，当前归属及跟进以客户档案为准。</p>}
                 {saveNotice && <section className="customer-lead-panel" role="status">{saveNotice}</section>}
                 {loadError && <section className="customer-lead-panel" role="alert">读取失败：{loadError}。{updatedAt ? '当前显示上次成功读取的数据。' : '统计与列表尚未确认。'}<button type="button" disabled={loading} onClick={resetToFirstPage}>重新读取</button></section>}
                 {!canWrite && !handedOff && <section className="customer-lead-panel" role="status">
@@ -568,7 +575,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                 {updatedAt ? <div className="customer-lead-stats">
                     <div className="customer-lead-stat">
                         <FiClockIcon />
-                        <span>待处理</span>
+                        <span>{snapshot ? '原待处理' : '待处理'}</span>
                         <strong>{overview.todo_count || 0}</strong>
                     </div>
                     <div className="customer-lead-stat">
@@ -578,18 +585,19 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                     </div>
                     <div className="customer-lead-stat">
                         <FiUserCheckIcon />
-                        <span>待跟进高意向</span>
+                        <span>{snapshot ? '原高意向待跟进' : '待跟进高意向'}</span>
                         <strong>{overview.high_todo_count ?? '待确认'}</strong>
                     </div>
-                    <div className="customer-lead-stat danger">
+                    <div className={snapshot ? "customer-lead-stat" : "customer-lead-stat danger"}>
                         <FiActivityIcon />
-                        <span>超时未跟进</span>
+                        <span>{snapshot ? '原计划逾期' : '超时未跟进'}</span>
                         <strong>{overview.overdue_count || 0}</strong>
                     </div>
                 </div> : <p>{loading ? '正在读取线索统计…' : '线索统计尚未确认'}</p>}
                 </>
                 ) : updatedAt ? (
                     <CustomerLeadHub
+                        snapshot={snapshot}
                         overview={overview}
                         loading={loading}
                         updatedAt={updatedAt}
@@ -612,7 +620,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                 {embedded && (
                 <section className="customer-lead-panel">
                     <div className="customer-lead-queues">
-                        {leadQueues.map((item) => (
+                        {displayLeadQueues(leadQueues, snapshot).map((item) => (
                             <button
                                 key={item.key}
                                 type="button"
@@ -647,7 +655,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                         </div>
                         <MobileFold label="筛选" activeCount={(statusFilter !== 'all' ? 1 : 0) + (intentFilter !== 'all' ? 1 : 0) + (assignedFilter !== 'all' ? 1 : 0) + (sourceFilter !== 'all' ? 1 : 0) + (leadTypeFilter !== 'all' ? 1 : 0)}>
                         <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}>
-                            <option value="all">全部状态</option>
+                            <option value="all">{snapshot ? '全部原状态' : '全部状态'}</option>
                             <option value="new">新线索</option>
                             <option value="contacted">已联系</option>
                             <option value="converted">已成交</option>
@@ -660,8 +668,8 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                             <option value="low">低意向</option>
                         </select>
                         <select value={assignedFilter} onChange={(event) => { setAssignedFilter(event.target.value); setPage(1); }}>
-                            <option value="all">全部负责人</option>
-                            <option value="unassigned">未分配</option>
+                            <option value="all">{snapshot ? '全部原负责人' : '全部负责人'}</option>
+                            <option value="unassigned">{snapshot ? '原归属为空' : '未分配'}</option>
                         </select>
                         <select aria-label="线索来源" value={sourceFilter} onChange={(event) => { setSourceFilter(event.target.value); setPage(1); }}>
                             <option value="all">全部来源</option>
@@ -710,19 +718,19 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                                         <span>{getContactText(item)}</span>
                                     </div>
                                     <div className="customer-lead-card-meta">
-                                        <span>{sourceLabel(item.source)} · {item.assigned_to || '未分配'}</span>
+                                        <span>{sourceLabel(item.source)} · {ownerLabel(item.assigned_to)}</span>
                                         <time>{formatDateTime(item.created_at)}</time>
                                     </div>
                                     {resubmitHint(item) && <div className="customer-lead-card-next">{resubmitHint(item)}</div>}
                                     {/* 下次跟进单独一行：与来源挤在一行会被省略号截掉，销售看不到该何时联系 */}
-                                    {item.next_followup_at && <div className="customer-lead-card-next">下次跟进 {formatDateTime(item.next_followup_at)}</div>}
+                                    {item.next_followup_at && <div className="customer-lead-card-next">{snapshot ? '原跟进计划' : '下次跟进'} {formatDateTime(item.next_followup_at)}</div>}
                                     <div className="customer-lead-card-actions">
                                         {item.user_id > 0
                                             ? <Link className="customer-lead-userlink" to={`/user-workbench?userId=${item.user_id}`}>用户账号 ›</Link>
                                             : <span>未关联账号</span>}
                                         <button type="button" className="customer-lead-cardbtn" onClick={() => void handleViewDetail(item)}>详情</button>
                                         {handedOff
-                                            ? <Link className="customer-lead-cardbtn primary" to={customerArchiveHref(item)}>去客户档案跟进</Link>
+                                            ? <Link className="customer-lead-cardbtn primary" to={customerArchiveHref(item)}>{archiveLabel}</Link>
                                             : <button type="button" className="customer-lead-cardbtn primary" disabled={!canWrite} title={!canWrite ? writeBlockedText : undefined} onClick={() => openAction(item)}>跟进</button>}
                                     </div>
                                 </article>
@@ -740,9 +748,9 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                                     <th>用户</th>
                                     <th>需求与联系方式</th>
                                     <th>来源</th>
-                                    <th>负责人 / 下次跟进</th>
+                                    <th>{snapshot ? '原负责人 / 原跟进计划' : '负责人 / 下次跟进'}</th>
                                     <th>意向</th>
-                                    <th>状态</th>
+                                    <th>{snapshot ? '原状态' : '状态'}</th>
                                     <th>操作</th>
                                 </tr>
                             </thead>
@@ -770,8 +778,8 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                                             <strong>{sourceLabel(item.source)}</strong>
                                         </td>
                                         <td>
-                                            <strong>{item.assigned_to || '未分配'}</strong>
-                                            <span>{item.next_followup_at ? formatDateTime(item.next_followup_at) : '未设置下次跟进'}</span>
+                                            <strong>{ownerLabel(item.assigned_to)}</strong>
+                                            <span>{item.next_followup_at ? formatDateTime(item.next_followup_at) : snapshot ? '原计划未记录' : '未设置下次跟进'}</span>
                                         </td>
                                         <td>
                                             <span className={`intent-tag intent-${item.intent_level}`}>
@@ -789,7 +797,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                                                     详情
                                                 </button>
                                                 {handedOff ? (
-                                                    <Link className="customer-lead-link" to={customerArchiveHref(item)}>去客户档案跟进</Link>
+                                                    <Link className="customer-lead-link" to={customerArchiveHref(item)}>{archiveLabel}</Link>
                                                 ) : (
                                                     <button type="button" className="customer-lead-link" disabled={!canWrite} title={!canWrite ? writeBlockedText : undefined} onClick={() => openAction(item)}>
                                                         跟进
@@ -824,7 +832,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                             <div className="customer-lead-modal-header">
                                 <div>
                                     <h3>线索详情</h3>
-                                    <p>{activeLead ? `${getDisplayName(activeLead)} · ${getNextActionText(activeLead)}` : '正在加载线索详情'}</p>
+                                    <p>{activeLead ? `${getDisplayName(activeLead)} · ${getNextActionText(activeLead, snapshot)}` : '正在加载线索详情'}</p>
                                 </div>
                                 <button type="button" className="customer-lead-modal-close" disabled={savingAction} aria-disabled={savingAction} onClick={handleCloseDetail}>
                                     <FiXIcon />
@@ -835,12 +843,12 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                             ) : activeLead ? (
                                 <div className="customer-lead-modal-body">
                                     <section className="customer-lead-detail-section priority">
-                                        <h4>下一步建议</h4>
+                                        <h4>{snapshot ? '线索历史快照' : '下一步建议'}</h4>
                                         <div className="customer-lead-next-action">
-                                            <strong>{getNextActionText(activeLead)}</strong>
+                                            <strong>{getNextActionText(activeLead, snapshot)}</strong>
                                             <span>{detail?.summary || '暂无客户摘要。'}</span>
                                             {handedOff
-                                                ? <Link className="customer-lead-btn" to={customerArchiveHref(activeLead)}>去客户档案跟进</Link>
+                                                ? <Link className="customer-lead-btn" to={customerArchiveHref(activeLead)}>{archiveLabel}</Link>
                                                 : <button type="button" className="customer-lead-btn" disabled={!canWrite} title={!canWrite ? writeBlockedText : undefined} onClick={() => openAction(activeLead)}>记录跟进</button>}
                                         </div>
                                         {renderTemplateConsultation(activeLead, activeEvents)}
@@ -870,8 +878,8 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                                             <div><span>身份分流</span><strong><IdentityTag item={activeLead} /></strong></div>
                                             <div><span>用户账号</span><strong>{activeLead.user_id > 0 ? <Link className="customer-lead-userlink" to={`/user-workbench?userId=${activeLead.user_id}`}>ID {activeLead.user_id} ›</Link> : '未关联'}</strong></div>
                                             <div><span>联系方式</span><strong>{getContactText(activeLead)}</strong></div>
-                                            <div><span>负责人</span><strong>{activeLead.assigned_to || '未分配'}</strong></div>
-                                            <div><span>下次跟进</span><strong>{formatDateTime(activeLead.next_followup_at)}</strong></div>
+                                            <div><span>{snapshot ? '原负责人' : '负责人'}</span><strong>{activeLead.assigned_to || (snapshot ? '原归属为空' : '未分配')}</strong></div>
+                                            <div><span>{snapshot ? '原跟进计划' : '下次跟进'}</span><strong>{formatDateTime(activeLead.next_followup_at)}</strong></div>
                                             <div><span>意向等级</span><strong>{intentLabelMap[activeLead.intent_level] || activeLead.intent_level || '-'}</strong></div>
                                         </div>
                                     </section>
@@ -915,7 +923,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                                     </section>
 
                                     <section className="customer-lead-detail-section">
-                                        <h4>跟进记录</h4>
+                                        <h4>{snapshot ? '原线索跟进记录' : '跟进记录'}</h4>
                                         <div className="customer-lead-followup-list">
                                             {activeFollowups.length > 0 ? activeFollowups.map((item: CustomerLeadFollowupItem) => (
                                                 <div className="customer-lead-followup-item" key={item.id}>
@@ -924,7 +932,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                                                         <span>{formatDateTime(item.created_at)}</span>
                                                     </div>
                                                     <p>{item.remark}</p>
-                                                    <small>{item.operator_name || '系统记录'}{item.assigned_to ? ` · 分配给 ${item.assigned_to}` : ''}{item.next_followup_at ? ` · 下次 ${formatDateTime(item.next_followup_at)}` : ''}</small>
+                                                    <small>{item.operator_name || '系统记录'}{item.assigned_to ? ` · ${snapshot ? '当时分配给' : '分配给'} ${item.assigned_to}` : ''}{item.next_followup_at ? ` · ${snapshot ? '原计划' : '下次'} ${formatDateTime(item.next_followup_at)}` : ''}</small>
                                                 </div>
                                             )) : (
                                                 <div className="customer-lead-modal-empty">暂无跟进记录</div>
@@ -1027,7 +1035,7 @@ const CustomerLeads: React.FC<{ readOnly?:boolean; embedded?:boolean }> = ({ rea
                                                         <span className={`status-tag status-${lead.status}`}>{statusLabelMap[lead.status] || lead.status || '-'}</span>
                                                     </div>
                                                     <p>{lead.demand_summary || '暂无需求摘要'}</p>
-                                                    <small>{getContactText(lead)} · {sourceLabel(lead.source)} · {lead.assigned_to || '未分配'}</small>
+                                                    <small>{getContactText(lead)} · {sourceLabel(lead.source)} · {ownerLabel(lead.assigned_to)}</small>
                                                 </article>
                                             ))}
                                         </div>

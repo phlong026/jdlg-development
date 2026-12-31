@@ -15,6 +15,7 @@ export interface LoginResponse {
     id: number;
     username: string;
     scope?: 'platform_admin' | 'crm_only';
+    crmNative?: boolean;
     crmEnabled?: boolean; // 预留：与 /me 同源；页面已有"接入未配置"兜底提示，登录跳转不依赖该字段
 }
 

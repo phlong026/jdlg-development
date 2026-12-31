@@ -31,6 +31,35 @@ function environment(overrides = {}) {
         setWorkbenchMemberEnabled: async (...args) => { env.calls.push({ kind: 'member', args }); },
         ...overrides,
     };
+    const governanceOrganization = item => ({ ...item, actual_people: item.used_seats, governance_version: 1, migration_status: 'ready', owner: null });
+    env.governanceApi = {
+        getOrganizationGovernanceList: async params => {
+            const result = await env.api.getWorkbenchOrganizations(params);
+            const list = result.list.map(governanceOrganization);
+            return { ...result, list, counts: {
+                all: list.length,
+                active: list.filter(item => item.status === 'active').length,
+                not_started: list.filter(item => item.status === 'not_started').length,
+                expired: list.filter(item => item.status === 'expired').length,
+                disabled: list.filter(item => item.status === 'disabled').length,
+                full: list.filter(item => !item.unlimited_seats && item.remaining_seats === 0).length,
+                unlimited: list.filter(item => item.unlimited_seats).length,
+            } };
+        },
+        getOrganizationGovernanceDetail: async id => {
+            const result = await env.api.getWorkbenchOrganization(id);
+            const organization = governanceOrganization(result.organization);
+            return {
+                organization,
+                owner: null,
+                policy: { version: 1, owner_permissions: ['view', 'approve', 'organization_manage'], supervisor_permissions: ['approve'], organization_management: true },
+                groups: [],
+                roster_summary: { active_people: organization.actual_people, enabled_seats: organization.used_seats, seat_limit: organization.seat_limit, remaining_seats: organization.remaining_seats, advisor_ready: 0, pending_binding: 0, disabled_people: 0 },
+                inflight_consultations: 0,
+                migration: { status: 'ready' },
+            };
+        },
+    };
     const react = {
         ...React,
         useState(initial) { const h = active, index = h.cursor++; if (!(index in h.slots)) h.slots[index] = typeof initial === 'function' ? initial() : initial; return [h.slots[index], value => { if (h.unmounted) env.afterUnmount++; h.slots[index] = typeof value === 'function' ? value(h.slots[index]) : value; }]; },
@@ -45,9 +74,13 @@ function environment(overrides = {}) {
         const module = { exports: {} };
         vm.runInNewContext(code, { module, exports: module.exports, console, require(name) {
             if (name === 'react') return react;
-            if (name === 'react-router-dom') return { Link: 'a', useNavigate: () => value => env.navigations.push(value), useParams: () => env.params };
+            if (name === 'react-router-dom') return { Link: 'a', useNavigate: () => value => env.navigations.push(value), useParams: () => env.params, useSearchParams: () => [new URLSearchParams(), () => {}] };
             if (name === 'react-icons/fi') return new Proxy({}, { get: () => 'icon' });
             if (name === '../api/users' || name === '../api/workbenchOrganizations') return env.api;
+            if (name === '../api/organizationGovernance') return env.governanceApi;
+            if (name === '../component/CRMTeamAccess') return {__esModule:true,default:'CRMTeamAccess'};
+            if (name === '../component/OrganizationOnboardingDrawer') return {__esModule:true,default:'OrganizationOnboardingDrawer'};
+            if (name === '../component/OrganizationGovernancePanels') return { OrganizationPolicyPanel: 'OrganizationPolicyPanel', OrganizationRosterPanel: 'OrganizationRosterPanel', OrganizationEventPanel: 'OrganizationEventPanel', OrganizationAuthorizationDrawer: 'OrganizationAuthorizationDrawer', OrganizationStatusDrawer: 'OrganizationStatusDrawer', OrganizationOwnerChangeDrawer: 'OrganizationOwnerChangeDrawer' };
             if (name === '../component/WorkbenchAuthorization') return env.load('component/WorkbenchAuthorization.tsx');
             if (name === '../utils/displayName') return env.load('utils/displayName.ts');
             if (name === '../utils/workbenchAuthorization') return env.load('utils/workbenchAuthorization.ts');
@@ -158,8 +191,7 @@ test('legacy unlimited institution stays selectable and grantable while every ca
 
     const detail = env.mount('pages/organizationDetail.tsx', 'OrganizationDetailContent', { id: 8 });
     await detail.flush();
-    assert.match(text(detail.tree), /已用 15 个，不限名额/);
-    assert.equal(detail.button('添加账号').props.disabled, false);
+    assert.match(text(detail.tree), /已用 15 个（不限）.*存量不限名额/);
     assert.doesNotMatch(text(detail.tree), /10 个名额已满/);
 });
 
@@ -176,13 +208,8 @@ test('purchased-seat editor submits total seats with optimistic version, preserv
     });
     const h = env.mount('pages/organizationDetail.tsx', 'OrganizationDetailContent', { id: 3 });
     await h.flush();
-    assert.match(text(h.tree), /基础名额 10 个.*加购名额 2 个.*总上限 12 个/);
-    assert.match(text(h.tree), /加购名额调整记录.*1 个.*2 个.*管理员 ID 9/);
-    assert.equal(h.button('修改上限').props.disabled, undefined);
-    h.button('修改上限').props.onClick();
-    h.render();
-    const accountCount = h.find(node => node.props.className === 'org-card-meta');
-    assert.ok(nodes(accountCount).some(node => node.type === env.load('pages/organizationDetail.tsx').PurchasedSeatsEditor));
+    assert.match(text(h.tree), /基础 10 \+ 加购 2，余 1 个/);
+    assert.equal(h.button('续期与容量').props.disabled, undefined);
     const editor = env.mount('pages/organizationDetail.tsx', 'PurchasedSeatsEditor', { organization: normal, onClose() {}, onSaved() {} });
     assert.equal(editor.tree.type, 'form');
     assert.equal(editor.field('总账号上限').props.value, '12');
@@ -210,7 +237,8 @@ test('purchased-seat editor submits total seats with optimistic version, preserv
     const unlimitedEnv = environment({ getWorkbenchOrganization: async () => ({ organization: organization(8, { unlimited_seats: true, seat_limit: 0, purchased_seats: 0, used_seats: 20, remaining_seats: 0 }), members: [] }) });
     const unlimited = unlimitedEnv.mount('pages/organizationDetail.tsx', 'OrganizationDetailContent', { id: 8 });
     await unlimited.flush();
-    assert.equal(nodes(unlimited.tree).some(node => node.type === 'button' && text(node) === '修改上限'), false);
+    assert.match(text(unlimited.tree), /已用 20 个（不限）.*存量不限名额/);
+    assert.doesNotMatch(text(unlimited.tree), /基础 10 \+ 加购/);
 });
 
 test('late institution selection cannot replace the current target; only one grant submits and unmount ignores its result', async () => {

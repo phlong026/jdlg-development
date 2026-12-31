@@ -1,4 +1,9 @@
 <block wx:if="{{__profileAccessMounted}}">
-<web-view src="{{webUrl}}"></web-view>
+  <view wx:if="{{moved}}" style="padding:100rpx 40rpx;text-align:center">
+    <view>客户管理已移至「我的」工作台</view>
+    <view style="font-size:26rpx;margin:24rpx 0 48rpx">请使用当前账号查看获授权的客户与团队。</view>
+    <button bindtap="goWorkbench">前往我的工作台</button>
+  </view>
+  <web-view wx:elif="{{webUrl}}" src="{{webUrl}}"></web-view>
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

@@ -1,0 +1,11 @@
+{
+  "navigationBarTitleText": "机构管理",
+  "navigationStyle": "default",
+  "navigationBarBackgroundColor": "#faf7f5",
+  "backgroundColor": "#faf7f5",
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "login-guard": "/components/login-guard/login-guard",
+    "mini-icon": "/components/mini-icon/mini-icon"
+  }
+}

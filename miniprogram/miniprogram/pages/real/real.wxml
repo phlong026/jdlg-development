@@ -36,7 +36,7 @@
     </view>
     <view class="continue-pay-box" wx:if="{{reviewNotice || pendingOrderStatus === 'payment_review' || status === 'verification_required' || status === 'payment_review'}}">
       <text class="continue-pay-desc" wx:if="{{reviewNotice}}">{{reviewNotice}}</text>
-      <button class="continue-pay-btn" open-type="contact">联系客服</button>
+      <button class="continue-pay-btn" bindtap="onContactService">联系客服</button>
     </view>
     <view class="continue-pay-box" wx:if="{{status === 'pending_payment' && canContinuePay}}">
       <text class="continue-pay-title">你有一笔未完成的认证支付</text>

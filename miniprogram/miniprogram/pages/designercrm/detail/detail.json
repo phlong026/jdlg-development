@@ -1,0 +1,10 @@
+{
+  "navigationBarTitleText": "客户档案",
+  "navigationStyle": "default",
+  "navigationBarBackgroundColor": "#faf7f5",
+  "backgroundColor": "#faf7f5",
+  "enablePullDownRefresh": false,
+  "usingComponents": {
+    "login-guard": "/components/login-guard/login-guard"
+  }
+}

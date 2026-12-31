@@ -63,7 +63,8 @@ export function shouldPoll(status: string): boolean {
     return ['preview_queued', 'preview_generating', 'full_queued', 'full_generating'].includes(status);
 }
 export function canOpenFull(report: any): boolean {
-    return report.paid === true && (isModernReport(report) || report.bound === true) && report.status === 'ready';
+    return report?.paid === true && report.can_download_full === true &&
+        report.download_channel === 'station' && report.status === 'ready';
 }
 export function isModernReport(report: any): boolean {
     return ['report-house-v1', 'report-decision-v5'].includes(report?.protocol_version);

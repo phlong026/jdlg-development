@@ -1,8 +1,9 @@
 // @ts-nocheck
 'use strict';
 const REQUEST_PATH = '/api/v1/miniprogram/customer-service/consultation-requests/with-contact-method';
+const UNIFIED_REQUEST_PATH = '/api/v1/miniprogram/customer-service/requests';
 function optionalConsultationHeaders(path, headers, readerEntryToken) {
-  if (path !== REQUEST_PATH) return headers;
+  if (path !== REQUEST_PATH && path !== UNIFIED_REQUEST_PATH) return headers;
   try {
     const tracking = require('./index');
     const sdk = tracking.consented() && tracking.getSDK();
@@ -15,5 +16,5 @@ function optionalConsultationHeaders(path, headers, readerEntryToken) {
   } catch (_) { /* Analytics failure must not block a consultation request. */ }
   return headers;
 }
-module.exports = { REQUEST_PATH, optionalConsultationHeaders };
+module.exports = { REQUEST_PATH, UNIFIED_REQUEST_PATH, optionalConsultationHeaders };
 export {};

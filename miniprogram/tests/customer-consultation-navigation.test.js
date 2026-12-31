@@ -44,6 +44,7 @@ function mount(name, wx, timers) {
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
     ...globals, Page: page => { definition = page; }, exports: {},
     require(id) {
+      if (id === '../../utils/crypto-js/src/sha256.js') return require('../miniprogram/utils/crypto-js/src/sha256.js');
       if (id !== '../../utils/consultation-navigation') return modules;
       const exports = {};
       vm.runInNewContext(fs.readFileSync(path.join(path.dirname(file), id + '.js'), 'utf8'), { ...globals, exports });

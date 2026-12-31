@@ -176,3 +176,73 @@ test('编辑客户资料：昵称框不显示占位名，意向下拉与列表�
   const options = Object.fromEntries(nodes(select).filter(n => n.type === 'option').map(n => [n.props.value, textOf(n)]));
   assert.deepEqual(options, { high: '高意向', medium: '中意向', low: '低意向', unknown: '未评级' });
 });
+
+const historicalQueues=[
+ {key:'todo',countKey:'todo_count',label:'待处理',help:'新线索和跟进中',alert:true},
+ {key:'overdue',countKey:'overdue_count',label:'超时未跟进',help:'该联系但还没推进',alert:true},
+ {key:'high',countKey:'high_todo_count',label:'高意向',help:'优先电话或微信承接',alert:true},
+ {key:'unassigned',countKey:'unassigned_count',label:'未分配',help:'还没有负责人',alert:true},
+];
+for(const [mobile,embedded] of [[true,false],[false,true],[false,false]])test('接管快照 · 名单详情和筛选不误报实时归属 '+[mobile,embedded],async()=>{
+ const env=takeover(environment());env.mobile=mobile;env.leadQueues=historicalQueues;env.session.user.crmNative=true;
+ const lead={id:1,user_id:5,customer_id:'mini-19',name:'线索客户',lead_type:'sales',status:'new',intent_level:'medium',assigned_to:'',submission_count:2,next_followup_at:'2026-12-30T02:00:00Z'};
+ env.leadApi.getCustomerLeadList=async()=>({list:[lead,{...lead,id:2,customer_id:null,assigned_to:'原顾问'}],total:2});
+ env.leadApi.getCustomerLeadDetail=async()=>({lead,events:[],followups:[]});
+ const h=await env.mount('customerLeads.tsx','default',{embedded});
+ assert.match(h.text(),/线索历史快照/);assert.match(h.text(),/归属.*以客户档案为准/);
+ assert.match(h.text(),/原归属为空/);assert.match(h.text(),/原顾问/);
+ assert.doesNotMatch(h.text(),/未分配|去客户档案跟进|已投递|已同步|优先电话|该联系但|还没有负责人/);
+ assert.equal(links(h,CUSTOMERS+'&customer=mini-19&from=customer-leads').length,1);
+ await h.button('详情').props.onClick();await h.flush();
+ assert.doesNotMatch(h.text(),/建议先分配|建议优先|下一步建议|建议直接|去客户档案跟进|已投递|已同步|未分配/);
+ assert.match(h.text(),/原负责人/);assert.match(h.text(),/原跟进计划/);
+ assert.equal(env.leadWrites.length,0);
+});
+test('接管快照 · 无客户权限时同样标记历史数据，未接管保留原线索处理',async()=>{
+ const env=environment();env.session.user.crmEnabled=true;
+ const h=await env.mount('customerLeads.tsx');await h.button('详情').props.onClick();await h.flush();
+ assert.match(h.text(),/线索历史快照/);assert.doesNotMatch(h.text(),/建议先分配|建议优先|未分配/);
+ assert.equal(links(h,CUSTOMERS).length,0);
+ const unchanged=environment();
+ unchanged.leadApi.getCustomerLeadDetail=async()=>({lead:{id:1,user_id:5,status:'new',lead_type:'sales',intent_level:'high'},events:[],followups:[]});
+ const old=await unchanged.mount('customerLeads.tsx');await old.button('详情').props.onClick();await old.flush();
+ assert.match(old.text(),/建议优先电话或微信联系/);assert.match(old.text(),/未分配/);assert.doesNotMatch(old.text(),/线索历史快照/);
+});
+test('接管快照 · 简报保留来源队列数字、取消待办警示和行动建议',async()=>{
+ const env=takeover(environment());env.leadQueues=historicalQueues;
+ const h=await env.mount('customerLeadHub.tsx','default',{...hubProps,snapshot:true,overview:{todo_count:5,overdue_count:3,high_todo_count:2,unassigned_count:7}});
+ assert.match(h.text(),/原归属为空7/);assert.match(h.text(),/历史/);
+ assert.equal(h.all(n=>n.type==='a'&&n.props.className?.includes('is-alert')).length,0);
+ assert.doesNotMatch(JSON.stringify(h.all(n=>n.type==='a').map(n=>n.props.title)),/还没有负责人|优先电话|该联系但/);
+});
+test('接管快照 · 治理态不得继续显示旧新增报备入口',async()=>{
+ const env=takeover(environment());env.session.user.crmNative=true;
+ const h=await env.mount('customerLeadsPage.tsx');
+ assert.doesNotMatch(h.text(),/新增线索/);
+});
+test('接管快照 · 线索链接只预填合法 ID，忽略单号参数，不自动查档',async()=>{
+ for(const [query,expect] of [['mini-19','mini-19'],['../bad',''],['',''],['x'.repeat(129),'']]){
+  const env=takeover(environment());env.session.user.crmNative=true;
+  env.params=new URLSearchParams({tab:'customers',customer:query,review:'CASE-1',from:'customer-leads'});
+  const page=await env.mount('customerManagement.tsx');
+  assert.equal(page.all(n=>n.type?.name==='CustomerDrawer').length,0);
+  const lookup=await env.mount('customerManagement.tsx','CRMExceptionLookup',page.find(n=>n.type?.name==='CRMExceptionLookup').props);
+  assert.equal(lookup.field('档案 ID').props.value,expect);assert.equal(lookup.field('核实单号').props.value,'');
+  assert.ok(lookup.button('按单核对').props.disabled);
+  if(expect){lookup.change('核实单号','REF-19');lookup.button('按单核对').props.onClick();await page.flush();
+   const d=page.find(n=>n.type?.name==='CustomerDrawer');assert.equal(d.props.id,expect);assert.equal(d.props.review,'REF-19');}
+ }
+});
+test('接管快照 · 同页换一条线索链接清除先前档案与核实单，不能沿用确认',async()=>{
+ const env=takeover(environment());env.session.user.crmNative=true;
+ env.params=new URLSearchParams('tab=workbench&customer=mini-18&from=customer-leads');
+ const page=await env.mount('customerManagement.tsx');
+ const lookup=()=>page.find(n=>n.type?.name==='CRMExceptionLookup');
+ const a=lookup();a.props.open('mini-18','REF-18');await page.flush();
+ assert.equal(page.find(n=>n.type?.name==='CustomerDrawer').props.id,'mini-18');
+ env.params=new URLSearchParams('tab=workbench&customer=mini-19&from=customer-leads&review=REF-18');
+ page.render();assert.equal(page.all(n=>n.type?.name==='CustomerDrawer').length,0);
+ assert.notEqual(lookup().key,a.key);
+ const b=await env.mount('customerManagement.tsx','CRMExceptionLookup',lookup().props);
+ assert.equal(b.field('档案 ID').props.value,'mini-19');assert.equal(b.field('核实单号').props.value,'');
+});

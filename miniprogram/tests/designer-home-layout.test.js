@@ -126,13 +126,17 @@ test('作品按原始点赞和时间稳定排序，风格筛选只匹配已登�
   assert.equal(requests, 1);
 });
 
-test('在线客服是可直接点击的原生按钮，返回后可继续选备用电话', () => {
+test('在线客服进入站内咨询，返回后仍可继续选备用电话', () => {
   const wxml = fs.readFileSync(stylePath.replace('.scss', '.wxml'), 'utf8');
+  const source = fs.readFileSync(stylePath.replace('.scss', '.ts'), 'utf8');
   const contactCard = wxml.match(/<view class="supplier-option supplier-option-contact">([\s\S]*?)<!-- 电话咨询 -->/);
   assert.ok(contactCard);
   assert.match(contactCard[1], /<text[^>]*>立即咨询<\/text>/);
-  assert.match(contactCard[1], /<button class="supplier-option-contact-btn" open-type="contact"[^>]*><\/button>/);
+  assert.match(contactCard[1], /<button class="supplier-option-contact-btn" bindtap="onSmartServiceTap"[^>]*><\/button>/);
   assert.doesNotMatch(contactCard[1], /bindcontact=/);
+  assert.doesNotMatch(contactCard[1], /open-type="contact"/);
+  assert.match(source, /source=designer_home&kind=design_consultation' \+ designer/);
+  assert.match(source, /'&designer_user_id=' \+ id/);
   const style = fs.readFileSync(stylePath, 'utf8');
   assert.match(style, /\.supplier-option-contact-btn\s*\{[^}]*position:\s*absolute[^}]*width:\s*100%[^}]*height:\s*100%[^}]*opacity:\s*0/);
   assert.match(wxml, /bindtap="onCallSupplier"/);

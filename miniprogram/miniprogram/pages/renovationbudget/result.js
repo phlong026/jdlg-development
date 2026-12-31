@@ -3,7 +3,7 @@ const { createMeasurementDraft, resolveRenovationGeometry } = require('../../uti
 const { readRenovationReport, writeRenovationReport } = require('../../utils/renovation-report');
 const { createCostEstimateShare } = require('../../utils/costEstimateShare');
 const { renovationInviteChatShare } = require('./invite-share');
-const { DEFAULT_CUSTOMER_SERVICE_CORP_ID, DEFAULT_CUSTOMER_SERVICE_URL, tryOpenCustomerServiceDirect } = require('../../utils/enterpriseWechat');
+const { DEFAULT_CUSTOMER_SERVICE_CORP_ID, DEFAULT_CUSTOMER_SERVICE_URL } = require('../../utils/enterpriseWechat');
 const roomFields = ['bedroom', 'living', 'kitchen', 'bathroom', 'balcony'];
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -196,7 +196,6 @@ Page({
   },
   onShareAppMessage: renovationInviteChatShare,
   async onContactDesigner() {
-    const opened = await tryOpenCustomerServiceDirect({ customerServiceCorpId: this.data.enterpriseWechatCustomerServiceCorpId, customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl });
-    if (!opened) wx.navigateTo({ url: '/pages/customerservice/customerservice?source=renovation_budget', fail: () => wx.showToast({ title: '联系设计师入口打开失败', icon: 'none' }) });
+    wx.navigateTo({ url: '/pages/customerservice/customerservice?source=renovation_budget', fail: () => wx.showToast({ title: '联系设计师入口打开失败', icon: 'none' }) });
   },
 });

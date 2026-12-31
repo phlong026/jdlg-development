@@ -629,10 +629,7 @@ Page({
         });
     },
     openEnterpriseContactPopup() {
-        this.setData({
-            enterpriseContactPopupVisible: true,
-        });
-        this.loadEnterpriseWechatServiceConfig();
+        this.openStationCustomerService();
     },
     closeEnterpriseContactPopup() {
         this.setData({
@@ -974,17 +971,6 @@ Page({
             }
             // 普通充值支付成功后也尝试拉起客服，失败时显示客服弹窗
             wx.showToast({ title: '支付成功', icon: 'success', duration: 1500 });
-            setTimeout(async () => {
-                const opened = await (0, enterpriseWechat_1.tryOpenCustomerServiceDirect)({
-                    customerServiceCorpId: this.data.enterpriseWechatCustomerServiceCorpId,
-                    customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl,
-                });
-                if (!opened) {
-                    // 企微客服拉起失败，显示弹窗（弹窗内有小程序原生客服按钮）
-                    this.setData({ enterpriseContactPopupVisible: true });
-                    this.loadEnterpriseWechatServiceConfig();
-                }
-            }, 1800);
         }
         catch (e) {
             wx.hideLoading();
@@ -1016,26 +1002,9 @@ Page({
             customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl,
         };
     },
-    async openEnterpriseCustomerServiceWithFallback(forceLoad = false) {
-        if (forceLoad) {
-            await this.loadEnterpriseWechatServiceConfig(true);
-        }
-        const serviceConfig = this.getEnterpriseWechatServiceConfig();
-        const openResult = await (0, enterpriseWechat_1.openEnterpriseCustomerServiceChat)(serviceConfig);
-        if (openResult.opened) {
-            this.closeEnterpriseContactPopup();
-            return true;
-        }
-        this.setData({
-            enterpriseContactPopupVisible: true,
-        });
-        if ((0, enterpriseWechat_1.canOpenEnterpriseCustomerService)(serviceConfig)) {
-            wx.showToast({
-                title: '未拉起微信客服，请使用二维码备用',
-                icon: 'none',
-            });
-        }
-        return false;
+    async openEnterpriseCustomerServiceWithFallback(_forceLoad = false) {
+        this.openStationCustomerService();
+        return true;
     },
     async onOpenEnterpriseCustomerService() {
         await this.openEnterpriseCustomerServiceWithFallback(true);
@@ -1056,24 +1025,15 @@ Page({
     onNativeContactSuccess() {
         this.setData({ enterpriseContactPopupVisible: false });
     },
-    // 智能客服：尝试拉起企微客服，失败弹二维码
+    // 智能客服统一进入站内咨询，企业微信延期接入。
     async onSmartServiceTap() {
-        const config = {
-            customerServiceCorpId: this.data.enterpriseWechatCustomerServiceCorpId,
-            customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl,
-        };
-        const result = await (0, enterpriseWechat_1.openEnterpriseCustomerServiceChat)(config);
-        if (!result.opened) {
-            this.setData({ enterpriseContactPopupVisible: false });
-            if (this.data.supplierWechatQrAvailable && this.data.supplierWechatQr) {
-                wx.previewImage({
-                    urls: [this.data.supplierWechatQr],
-                    current: this.data.supplierWechatQr,
-                });
-            }
-            else {
-                wx.showToast({ title: '暂未配置企业微信二维码', icon: 'none' });
-            }
-        }
+        this.openStationCustomerService();
+    },
+    openStationCustomerService() {
+        this.setData({ enterpriseContactPopupVisible: false });
+        wx.navigateTo({
+            url: '/pages/customerservice/customerservice?source=topup&kind=support',
+            fail: () => wx.showToast({ title: '站内客服打开失败', icon: 'none' }),
+        });
     },
 });

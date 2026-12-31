@@ -328,7 +328,7 @@
           <view class="customer-service-result-action" data-action="layout" bindtap="onOpenCustomerServiceForResult">调整户型布局</view>
           <view class="customer-service-result-action" data-action="facade" bindtap="onOpenCustomerServiceForResult">优化建筑外观</view>
           <view class="customer-service-result-action" data-action="cost" bindtap="onOpenCustomerServiceForResult">精准测算造价</view>
-          <view class="customer-service-result-action" data-action="wechat" bindtap="onOpenCustomerServiceForResult">添加微信获取完整方案</view>
+          <view class="customer-service-result-action" data-action="support" bindtap="onOpenCustomerServiceForResult">咨询完整方案</view>
         </view>
       </view>
       <view class="action-btn primary" bindtap="regenerate">

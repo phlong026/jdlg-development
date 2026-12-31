@@ -1,0 +1,57 @@
+<block wx:if="{{__profileAccessMounted}}">
+  <view class="crm">
+    <view wx:if="{{preview}}" class="proof">
+      <movable-area scale-area>
+        <movable-view direction="all" scale scale-min="1" scale-max="5">
+          <image src="{{preview}}" mode="aspectFit" show-menu-by-longpress="{{false}}" binderror="previewFailed" />
+        </movable-view>
+      </movable-area>
+      <button bindtap="closeProof">关闭凭证</button>
+    </view>
+    <view wx:elif="{{loading && !ready}}" class="state">正在核对权限…</view>
+    <view wx:elif="{{!ready}}" class="state">
+      <view>{{error || status}}</view>
+      <button wx:if="{{error}}" bindtap="reload">重新核对</button>
+      <button wx:elif="{{status}}" bindtap="myRequests">查看我的申请</button>
+    </view>
+    <block wx:else>
+      <view wx:if="{{error}}" class="error" role="alert">{{error}}<button wx:if="{{failed}}" class="plain" bindtap="reload">刷新核实</button></view>
+      <view class="note" wx:if="{{status}}">{{status}}</view>
+      <view class="card" wx:if="{{view === 'deal' || view === 'archive'}}">
+        <view class="section">{{customerName}} · {{view === 'deal' ? '申请成交' : '申请归档'}}</view>
+        <view class="note">提交后由获授权的人员审批，处理结果可在我的申请中查看。</view>
+        <textarea maxlength="1000" value="{{reason}}" placeholder="填写申请说明" bindinput="editReason" disabled="{{saving || busy || failed}}"/>
+        <view class="note">凭证{{view === 'deal' ? '必填' : '选填'}} · 2 MB 以内的 JPG、PNG 或 PDF</view>
+        <view class="wrap" wx:if="{{proofName}}">{{proofName}}</view>
+        <button class="plain" disabled="{{saving || busy || failed}}" bindtap="chooseProof">{{proofName ? '重新选择凭证' : '从微信会话选择凭证'}}</button>
+        <button class="primary" disabled="{{saving || busy || failed}}" loading="{{saving || busy}}" bindtap="submit">提交申请</button>
+        <button class="plain" bindtap="myRequests" disabled="{{saving || busy}}">查看我的申请 ›</button>
+      </view>
+      <view class="card" wx:elif="{{selected}}">
+        <view class="between"><text class="section">{{selected.label}} #{{selected.id}}</text><button class="plain" bindtap="cancelCase">返回列表</button></view>
+        <view class="note">客户 {{selected.number}} · {{selected.time}}</view>
+        <button wx:for="{{selected.files}}" wx:key="*this" class="plain" data-id="{{item}}" bindtap="openProof" disabled="{{busy || saving || failed}}">查看凭证 {{index + 1}}　›</button>
+        <view wx:if="{{!selected.files.length}}" class="note">未提交凭证</view>
+        <textarea maxlength="500" value="{{reason}}" placeholder="请说明审批依据" bindinput="editReason" disabled="{{saving || busy || failed}}"/>
+        <view class="between"><button disabled="{{saving || busy || failed}}" bindtap="decide" data-decision="reject">驳回申请</button><button class="primary" disabled="{{saving || busy || failed}}" data-decision="approve" bindtap="decide">批准申请</button></view>
+      </view>
+      <block wx:else>
+        <view class="summary">{{view === 'pool' ? '可认领客户' : (view === 'approvals' ? '待我审批' : '我的申请')}} · {{total}} {{view === 'pool' ? '位' : '项'}}</view>
+        <view class="card" wx:for="{{rows}}" wx:key="id">
+          <view class="between" wx:if="{{view === 'pool'}}">
+            <view class="grow"><view class="section">{{item.number || item.name}}</view><view class="note">{{item.stage}} · {{item.time}} 进入公海</view></view>
+            <button data-id="{{item.id}}" bindtap="claim" disabled="{{saving || busy || failed}}">认领</button>
+          </view>
+          <block wx:else>
+            <view class="between"><text class="section">{{item.label}} #{{item.id}}</text><text class="badge">{{item.statusText}}</text></view>
+            <view class="note">{{item.number ? '客户 ' + item.number + ' · ' : ''}}{{item.time}}</view>
+            <button wx:if="{{view === 'approvals'}}" class="plain" bindtap="selectCase" data-id="{{item.id}}">核对申请及凭证 ›</button>
+          </block>
+        </view>
+        <view class="state" wx:if="{{!rows.length}}">暂时没有记录</view>
+        <button wx:elif="{{more}}" disabled="{{loading}}" bindtap="onReachBottom">加载更多</button>
+      </block>
+    </block>
+  </view>
+</block>
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

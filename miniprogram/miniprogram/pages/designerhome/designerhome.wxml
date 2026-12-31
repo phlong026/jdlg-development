@@ -257,7 +257,7 @@
             <text class="supplier-option-badge green">立即咨询</text>
             <text class="supplier-option-arrow">›</text>
           </view>
-          <button class="supplier-option-contact-btn" open-type="contact" aria-label="在线客服，立即咨询"></button>
+          <button class="supplier-option-contact-btn" bindtap="onSmartServiceTap" aria-label="站内在线客服，立即咨询"></button>
         </view>
 
         <!-- 电话咨询 -->
@@ -273,7 +273,7 @@
           </view>
         </view>
 
-        <!-- 智能客服（企微客服，失败弹二维码） -->
+        <!-- 智能客服（站内咨询） -->
         <view class="supplier-option" bindtap="onSmartServiceTap">
           <view class="supplier-option-icon supplier-ai-icon">🤖</view>
           <view class="supplier-option-content">

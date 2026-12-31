@@ -12,7 +12,7 @@ function compile(file, globals) {
 function harness() {
  const requests = [], patches = [], navigations = [], timers = [], paymentCalls = [];
  let payment = { success: true, state: 'PENDING' };
- const wx = { navigateTo: options => navigations.push(options), showModal: options => options.success({ confirm: true }), previewImage: () => {} };
+ const wx = { navigateTo: options => navigations.push(options.url), showModal: options => options.success({ confirm: true }), previewImage: () => {} };
  const modules = {
   './api': { reportID: value => value, reportRequest: (...args) => new Promise((resolve, reject) => requests.push({ args, resolve, reject })) },
   './flow': compile('pages/report/flow.ts', {}),
@@ -68,11 +68,13 @@ test('failed refresh is visible and a subsequent refresh recovers', async () => 
  const next = h.instance.refresh(); h.requests[1].resolve(preview()); await next;
  assert.equal(h.instance.data.error, ''); assert.equal(h.instance.data.sections.length, 4);
 });
-test('verified existing contact response does not require a new QR code', async () => {
+test('report support uses the station consultation and never requests an enterprise QR code', async () => {
  const h = harness(); h.instance._visible = true; h.instance.data.report = { ...preview(), paid: true };
- const work = h.instance.contact(); h.requests[0].resolve({ bound: true }); await tick();
- assert.equal(h.requests.length, 2); h.requests[1].resolve({ ...preview(), paid: true, bound: true, status: 'ready' }); await work;
- assert.equal(h.instance.data.error, ''); assert.equal(h.instance.data.canDownload, true);
+ await h.instance.contact();
+ assert.equal(h.requests.length, 0);
+ assert.match(h.navigations[0], /source=report/);
+ assert.match(h.navigations[0], /report_id=r1/);
+ assert.doesNotMatch(h.navigations[0], /wecom|qr/);
 });
 
 test('delivery copy must not say a failed or unpaid PDF is still being produced', async () => {
@@ -114,8 +116,8 @@ test('uncertain image submissions expose support and cannot retry from the reade
  await h.instance.retry();assert.equal(h.requests.length,1);
 });
 
-test('paid-ready house PDF opens without enterprise binding and never promises fourteen pages', async () => {
- const h=harness();h.instance.onShow();h.requests[0].resolve(housePreview({status:'ready',paid:true,bound:false,confirmed:true,next_action:'download'}));await tick();
+test('paid-ready house PDF uses station download and never promises fourteen pages', async () => {
+ const h=harness();h.instance.onShow();h.requests[0].resolve(housePreview({status:'ready',paid:true,can_download_full:true,download_channel:'station',confirmed:true,next_action:'download'}));await tick();
  assert.equal(h.instance.data.canDownload,true);assert.equal(h.instance.data.modern,true);
  assert.doesNotMatch(h.instance.data.deliveryHint,/绑定/);
 });
@@ -139,7 +141,7 @@ test('modern generation continues polling beyond five minutes and stops when hid
   assert.equal(h.timers[index].delay,index<12?5000:15000);
   h.timers[index].callback();
  }
- h.requests[65].resolve(housePreview({status:'ready',paid:true,confirmed:true}));await tick();
+ h.requests[65].resolve(housePreview({status:'ready',paid:true,can_download_full:true,download_channel:'station',confirmed:true}));await tick();
  assert.equal(h.timers.length,65);assert.equal(h.instance.data.canDownload,true);
  h.instance.onHide();assert.equal(h.timers[64].cleared,true);
 });
@@ -166,7 +168,7 @@ test('transient polling errors recover and authorization errors stop requests',a
  const h=harness();h.instance.onShow();h.requests[0].resolve(housePreview({paid:true,status:'full_generating'}));await tick();
  h.timers[0].callback();h.requests[1].reject(new Error('网络中断'));await tick();
  assert.equal(h.instance.data.error,'网络中断');assert.equal(h.timers.length,2);assert.equal(h.timers[1].delay,15000);
- h.timers[1].callback();h.requests[2].resolve(housePreview({paid:true,status:'ready'}));await tick();
+ h.timers[1].callback();h.requests[2].resolve(housePreview({paid:true,status:'ready',can_download_full:true,download_channel:'station'}));await tick();
  assert.equal(h.instance.data.error,'');assert.equal(h.instance.data.canDownload,true);assert.equal(h.timers.length,2);
  const initial=harness();initial.instance.onShow();initial.requests[0].reject(new Error('暂时超时'));await tick();assert.equal(initial.timers.length,1);
  initial.timers[0].callback();initial.requests[1].reject({message:'请登录',statusCode:401});await tick();assert.equal(initial.timers.length,1);

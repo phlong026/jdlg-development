@@ -158,11 +158,17 @@ function arrayBufferToString(buffer) {
 function startAIStream(options) {
   const token = String(wx.getStorageSync('token') || '');
   const deviceID = getCachedDeviceFingerprint() || '';
-  return options.workbenchWriting ? startQuotedWriting(options, token, deviceID) : openAIStream(options, token, deviceID, STREAM_PATH);
+  return options.workbenchWriting
+    ? startQuotedWriting(options, token, deviceID)
+    : openAIStream(options, token, deviceID, options.path || STREAM_PATH);
 }
 
 function openAIStream(options, token, deviceID, path, expectedStones) {
-  const body = { messages: options.messages || [], system_prompt: '' };
+  const body = options.requestBody || {
+    messages: options.messages || [],
+    system_prompt: options.systemPrompt || '',
+    ...(options.sessionNo ? { session_no: options.sessionNo } : {}),
+  };
   if (expectedStones !== undefined) body.expected_stones = expectedStones;
   const params = generateRequestParams(token, JSON.stringify(body), path, deviceID);
   const headers = paramsToHeaders(params);
@@ -190,6 +196,11 @@ function openAIStream(options, token, deviceID, path, expectedStones) {
     }
     try {
       const data = JSON.parse(payload);
+      if (options.onEvent && options.onEvent(data) === false) {
+        completed = true;
+        finish(true);
+        return;
+      }
       if (data.type === 'content' && data.content) {
         fullContent += data.content;
         if (options.onChunk) options.onChunk(fullContent);

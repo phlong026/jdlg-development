@@ -37,7 +37,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed = false, mobile = false, mo
     ) : null;
 
     if (mode === 'old') {
-        const sections = visibleSections(scope, crmEnabled);
+        const sections = visibleSections(scope, crmEnabled, session.user?.crmNative);
         return (
             <aside {...asideProps}>
                 {logo}
@@ -64,7 +64,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed = false, mobile = false, mo
         );
     }
 
-    const groups = visibleGroups(scope, crmEnabled);
+    const groups = visibleGroups(scope, crmEnabled, session.user?.crmNative);
     const activeId = locate(pathname, groups)?.group.id;
     const renderItem = (group: (typeof groups)[number]) => {
         const Icon = group.icon;

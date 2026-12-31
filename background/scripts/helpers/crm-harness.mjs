@@ -58,13 +58,14 @@ function environment() {
     const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
     const module = { exports: {} };
     vm.runInNewContext(code, {
-      module, exports: module.exports, Error, AbortController, URL, URLSearchParams, console, window, setTimeout, setInterval:()=>0, clearInterval(){}, document:{activeElement:{focus(){}},visibilityState:'visible'}, Date:class extends Date {constructor(...args){super(...(args.length?args:[env.now??Date.now()]))}static now(){return env.now??Date.now()}},
+      module, exports: module.exports, Error, AbortController, URL, URLSearchParams, console, window, setTimeout, clearTimeout, setInterval:()=>0, clearInterval(){}, document:{activeElement:{focus(){}},visibilityState:'visible'}, Date:class extends Date {constructor(...args){super(...(args.length?args:[env.now??Date.now()]))}static now(){return env.now??Date.now()}},
       require(name) {
         if (name === 'react') return react;
         if (name === 'react/jsx-runtime') return require(name);
         if (name === 'react-router-dom') return { Link: 'a', Navigate: 'Navigate', useSearchParams: () => [env.params || new URLSearchParams(), (next, options) => { env.paramChanges ||= []; env.paramChanges.push({ params: new URLSearchParams(next).toString(), options }); env.params = new URLSearchParams(next); }] };
         if (name === 'react-icons/fi') return new Proxy({}, { get: () => 'icon' });
         if (name === '../component/ManagementSession') return { useManagementSession: () => env.session };
+        if (name === '../api/organizationGovernance') return env.organizationApi;
         if (name === '../api/customerLeads') return env.leadApi;
         if (name === '../api/wecomCustomers') return {crm:(...args)=>env.crm(...args),CRMError,dateTime:value=>value||'未安排',stages:{new:'新客户',following:'跟进中',won:'已成交',paused:'暂缓',invalid:'无效'},categories:['待确认','建房咨询'],intents:{high:'高',medium:'中',low:'低',unknown:'待判断'},lifecycleNames:{pending:'待完善报备',legacy:'历史客户',protected:'专属保护',pool:'客户公海',won:'成交已确认',archived:'已归档'},sourceNames:{manual:'手动报备'},activityNames:{followup:'跟进'}};
         if (name === '../api/auth') return {getMe:()=>env.getMe()};
@@ -79,10 +80,12 @@ function environment() {
         if (name === './salesFormat') return load('salesFormat.ts');
         if (name === './customerResource') return load('customerResource.tsx');
         if (name === './customerAdminPanels') return env.stubPanels ? { SyncPanel: 'SyncPanel', AccessPanel: 'AccessPanel', BindingCheck: 'BindingCheck' } : load('customerAdminPanels.tsx');
+        if (name === '../component/OrganizationGovernancePanels') return { OrganizationBindingLauncher: 'OrganizationBindingLauncher' };
+        if (name === './customerFirstAssignment') return load('customerFirstAssignment.tsx');
         if (name === './customerWorkflow') return load('customerWorkflow.tsx');
         if (name === './customerReportForm') return load('customerReportForm.tsx');
-        if (name === './customerLeadHub' || name === '../component/WecomIdentityBinding') return { __esModule: true, default: name };
-        if (name === '../component/useIsMobile' || name === './useIsMobile') return { useIsMobile: () => false };
+        if (name === './customerLeadHub' || name === '../component/WecomIdentityBinding' || name === '../component/DesignerCRMBinding') return { __esModule: true, default: name };
+        if (name === '../component/useIsMobile' || name === './useIsMobile') return { useIsMobile: () => !!env.mobile };
         if (name === '../component/MobileFold') return { __esModule: true, default: ({ children }) => children };
         if (name === './customerLeadLinks') return load('pages/customerLeadLinks.ts');
         if (name.endsWith('.scss')) return {};
@@ -103,7 +106,7 @@ function environment() {
     h.find = predicate => { const result = h.all(predicate)[0]; assert.ok(result, 'Expected rendered element'); return result; };
     h.button = label => h.find(n => n.type === 'button' && textOf(n).trim() === label);
     h.label = name => h.find(n => n.type === 'label' && textOf(n).startsWith(name));
-    h.field = name => nodes(h.label(name)).find(n => n.type === 'input' || n.type === 'select');
+    h.field = name => nodes(h.label(name)).find(n => n.type === 'input' || n.type === 'select' || n.type === 'textarea');
     h.change = (name, value) => { const field = h.field(name); field.props.onChange({ target: { value, checked: value } }); h.render(); };
     h.choose = id => { h.find(n => n.type === 'button' && n.key === String(id) && n.props.className.includes('crm-account-row')).props.onClick(); h.render(); };
     h.submit = () => h.find(n => n.type === 'form' && nodes(n).some(x => x.type === 'input' && x.props.readOnly)).props.onSubmit({ preventDefault() {} });

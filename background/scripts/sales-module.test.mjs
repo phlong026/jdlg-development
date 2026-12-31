@@ -205,7 +205,7 @@ test('总览：顾问没有团队切换，客户数字按本人 ownerId 统计�
 
 
 // 三种账号的导航与页面访问：用真实的 ProtectedRoute 与 navConfig 判定
-function routeDecision(scope, pathname) {
+function routeDecision(scope, pathname, crmNative=false) {
   const code = ts.transpileModule(read('src/component/ProtectedRoute.tsx'), { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
   const module = { exports: {} };
   const nodeRequire = createRequire(import.meta.url);
@@ -213,11 +213,12 @@ function routeDecision(scope, pathname) {
     if (name === 'react') return nodeRequire('react');
     if (name === 'react/jsx-runtime') return nodeRequire(name);
     if (name === 'react-router-dom') return { Navigate: 'Navigate', useLocation: () => ({ pathname }) };
-    if (name === './ManagementSession') return { useManagementSession: () => ({ loading: false, error: '', user: { id: 1, scope } }) };
+    if (name === '../api/auth') return {logout(){}};
+    if (name === './ManagementSession') return { useManagementSession: () => ({ loading: false, error: '', user: { id: 1, scope, crmNative } }) };
     throw new Error(name);
   } });
   const tree = module.exports.default({ children: 'page' });
-  return tree.type === 'Navigate' ? 'redirect:' + tree.props.to : 'allow';
+  return tree.type === 'main'?'mini':tree.type === 'Navigate' ? 'redirect:' + tree.props.to : 'allow';
 }
 
 test('三种账号的页面访问：platform_admin 全开，crm 主管/顾问只多一个总览', () => {
@@ -252,4 +253,16 @@ test('总览：crm 账号不请求线索接口，只显示客户数据；主管�
     assert.equal(h.text().includes('个人简报'), toggle, role);
     assert.ok(h.all(n => n.type === 'SalesFunnel').length === 0, role);
   }
+});
+
+test('YJ112/119 native pilot handles all saved links without a login loop',()=>{
+ for(const path of ['/customer-management','/sales-overview','/customer-leads','/share-tracking','/dashboard'])assert.equal(routeDecision('crm_only',path,true),'mini');
+ assert.equal(routeDecision('platform_admin','/sales-overview',true),'redirect:/customer-management');
+ assert.equal(routeDecision('platform_admin','/customer-settings',true),'allow');
+});
+
+test('接管快照 · 旧待处理数量不作为实时导航角标，未接管保持原有计数',()=>{
+ const nav=loadPure('src/component/navConfig.ts');
+ const badge=(enabled,native=false)=>nav.visibleGroups('platform_admin',enabled,native).flatMap(g=>g.pages).find(p=>p.path==='/customer-leads').badgeKey;
+ assert.equal(badge(false),'todo_count');assert.equal(badge(true),undefined);assert.equal(badge(true,true),undefined);
 });

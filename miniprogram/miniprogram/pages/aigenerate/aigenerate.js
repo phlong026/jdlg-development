@@ -184,11 +184,13 @@ function moveImageItem(list, fromIndex, toIndex) {
     nextList.splice(toIndex, 0, target);
     return nextList;
 }
-function templateDrawIntent(account, scene, payload, total, lowBalance) {
+function drawIntentKey(account, scene, payload) {
     if (!account)
         throw new Error('请重新登录后再提交');
     const { sm3 } = require('../../utils/miniprogram-sm-crypto/index.js');
-    const key = `draw_intent:${account}:${sm3(JSON.stringify({ scene, payload }))}`;
+    return `draw_intent:${account}:${sm3(JSON.stringify({ scene, payload }))}`;
+}
+function drawIntent(key, total, lowBalance, checkExisting) {
     const saved = wx.getStorageSync(key);
     if (saved) {
         if (typeof saved.idempotency_key !== 'string' || !saved.idempotency_key ||
@@ -202,7 +204,7 @@ function templateDrawIntent(account, scene, payload, total, lowBalance) {
             return { key, idempotency_key: saved.idempotency_key, expected_price: total, replay_only: false };
         }
         return { key, idempotency_key: saved.idempotency_key, expected_price: saved.expected_price,
-            replay_only: lowBalance || saved.expected_price !== total };
+            replay_only: checkExisting || lowBalance || saved.expected_price !== total };
     }
     if (lowBalance)
         return null;
@@ -212,7 +214,7 @@ function templateDrawIntent(account, scene, payload, total, lowBalance) {
         throw new Error('请检查本机存储后重试');
     return { key, idempotency_key, expected_price: total, replay_only: false };
 }
-function forgetTemplateDraw(intent) {
+function forgetDrawIntent(intent) {
     if (wx.getStorageSync(intent.key)?.idempotency_key === intent.idempotency_key) {
         wx.removeStorageSync(intent.key);
     }
@@ -291,13 +293,24 @@ Page({
     imageDragStartIndex: -1,
     imageGridRect: null,
     imageItemRect: null,
+    // EventChannel、生成历史草稿和生成详情重开都沿用原咨询账号。
+    // 同账号续签可继续，资料缺少令牌时也要核对草稿所属用户。
+    bindConsultationAccount(ownerKey) {
+        const { captureConsultationAccount } = require('../../utils/consultation-navigation');
+        const account = captureConsultationAccount();
+        this.consultationAccount = {
+            current: () => account.current() && ownerKey === this.getGenerateDraftStorageKey(),
+            leave: account.leave,
+        };
+        return this.consultationAccount;
+    },
     async onLoad(options) {
         this.drawHidden = false;
         this.cancelConsultationPrefill?.();
         this.consultationAccount = null;
         this.initNavLayout();
         this.loadAIPricing();
-        const source = String(options.source || '');
+        const source = options.from_consultation === '1' ? 'customer_style_reference' : String(options.source || '');
         const useFixedSlots = source === 'make_same';
         const referencePriorityMode = isReferencePrioritySource(source);
         const showSceneTabs = source === 'rural_villa'
@@ -319,9 +332,8 @@ Page({
         }, () => this.syncStyleOptions());
         const eventChannel = this.getOpenerEventChannel?.();
         if (options.from_consultation === '1') {
-            const { captureConsultationAccount, requestConsultationData } = require('../../utils/consultation-navigation');
-            const account = captureConsultationAccount();
-            this.consultationAccount = account;
+            const { requestConsultationData } = require('../../utils/consultation-navigation');
+            const account = this.bindConsultationAccount(this.getGenerateDraftStorageKey());
             this.cancelConsultationPrefill = requestConsultationData(eventChannel, 'requestConsultationPrefill', 'prefillGenerateData', (prefill) => {
                 if (prefill && account.current())
                     this.applyPrefillData(prefill);
@@ -330,9 +342,6 @@ Page({
             });
             return;
         }
-        eventChannel.on('prefillGenerateData', (prefill) => {
-            this.applyPrefillData(prefill);
-        });
         const token = String(wx.getStorageSync('token') || '');
         const templateId = Number(options.templateId || 0);
         const usesTemplate = Number.isSafeInteger(templateId) && templateId > 0;
@@ -342,6 +351,11 @@ Page({
         if (token && options.draft === '1' && this.restoreGenerateDraft()) {
             return;
         }
+        if (referencePriorityMode)
+            this.bindConsultationAccount(this.getGenerateDraftStorageKey());
+        eventChannel?.on?.('prefillGenerateData', (prefill) => {
+            this.applyPrefillData(prefill);
+        });
         if (options.prompt && !this.data.promptDirty) {
             this.setData({
                 promptText: pickPreferredPrompt(this.data.promptText, decodeURIComponent(options.prompt))
@@ -423,7 +437,7 @@ Page({
             promptText: String(this.data.promptText || '').trim(),
             useFixedSlots: !!this.data.useFixedSlots,
             originalImages: buildOriginalImageSlots(this.data.originalImages || []),
-            referenceImages: normalizeReferenceImageUrls(this.data.referenceImages || [], MAX_MAKE_SAME_REFERENCE_IMAGE_COUNT),
+            referenceImages: normalizeReferenceImageUrls(this.data.referenceImages || [], this.data.useFixedSlots ? MAX_MAKE_SAME_REFERENCE_IMAGE_COUNT : MAX_REFERENCE_IMAGE_COUNT),
             uploadedImages: normalizeReferenceImageUrls(this.data.uploadedImages || []),
             referenceOnlyImages: normalizeReferenceImageUrls(this.data.referenceOnlyImages || []),
             templateId: Number(this.data.templateId || 0),
@@ -474,11 +488,18 @@ Page({
         }
         const useFixedSlots = !!rawDraft.useFixedSlots;
         const originalImages = buildOriginalImageSlots(rawDraft.originalImages || []);
-        const referenceImages = normalizeReferenceImageUrls(rawDraft.referenceImages || [], MAX_MAKE_SAME_REFERENCE_IMAGE_COUNT);
+        const referenceImages = normalizeReferenceImageUrls(rawDraft.referenceImages || [], useFixedSlots ? MAX_MAKE_SAME_REFERENCE_IMAGE_COUNT : MAX_REFERENCE_IMAGE_COUNT);
         const uploadedImages = useFixedSlots
             ? buildOrderedImageUrls(originalImages, referenceImages)
             : normalizeReferenceImageUrls(rawDraft.uploadedImages || rawDraft.referenceImages || []);
         const source = String(rawDraft.source || '');
+        if (isReferencePrioritySource(source)) {
+            const account = this.bindConsultationAccount(storageKey);
+            if (!account.current()) {
+                account.leave();
+                return false;
+            }
+        }
         const legacyReferences = source === 'scene_template' || isReferencePrioritySource(source) ? uploadedImages : [];
         const referenceOnlyImages = normalizeReferenceImageUrls(rawDraft.referenceOnlyImages ?? legacyReferences);
         this.setData({
@@ -582,6 +603,8 @@ Page({
         });
     },
     applyPrefillData(prefill = {}, restoringTask = false) {
+        if (this.consultationAccount?.current() === false)
+            return;
         const nextData = {};
         const prompt = typeof prefill.prompt === 'string' ? sanitizeIncomingPrompt(prefill.prompt) : '';
         if (prompt && !this.data.promptDirty) {
@@ -925,6 +948,8 @@ Page({
             mediaType: ['image'],
             sourceType: ['camera', 'album'],
             success: async (res) => {
+                if (this.consultationAccount?.current() === false)
+                    return;
                 const tempFiles = res.tempFiles;
                 const pickedFiles = tempFiles.slice(0, target === 'original' ? 1 : maxCount);
                 this.setData({
@@ -936,6 +961,8 @@ Page({
                     try {
                         const localPath = pickedFiles[i].tempFilePath;
                         const url = await this.uploadReferenceImage(localPath);
+                        if (this.consultationAccount?.current() === false)
+                            break;
                         if (!this.localUploads)
                             this.localUploads = new Map();
                         this.localUploads.set(url, localPath);
@@ -948,6 +975,8 @@ Page({
                     }
                 }
                 wx.hideLoading();
+                if (this.consultationAccount?.current() === false)
+                    return;
                 if (urls.length > 0) {
                     if (target === 'original' && this.data.useFixedSlots) {
                         const nextOriginalImages = buildOriginalImageSlots(this.data.originalImages);
@@ -1208,6 +1237,10 @@ Page({
         if (promptText && (0, promptReview_1.blockUnsafeText)(promptText, { scene: 'prompt' })) {
             return;
         }
+        if (this.consultationAccount && Number(this.data.templateId || 0) !== 0) {
+            wx.showToast({ title: '生成来源异常，请从顾问重新进入', icon: 'none' });
+            return;
+        }
         if (!this.data.selectedService) {
             wx.showToast({ title: '生成服务异常', icon: 'none' });
             return;
@@ -1252,7 +1285,16 @@ Page({
         };
         const templateId = Number(this.data.templateId || 0);
         const quotedTotal = this.data.currentCost;
-        const account = templateId > 0 ? this.getGenerateDraftStorageKey() : '';
+        const quotedCount = this.getCurrentGenerateCount();
+        const advisor = !!this.consultationAccount;
+        // 换图、编辑文案等操作可能不改变报价，仍须按更新后的内容重新确认。
+        const quoteInput = () => JSON.stringify({ ...this.buildGenerateDraftData(), updated_at: '' });
+        const quotedInput = advisor ? quoteInput() : '';
+        const sameQuote = () => this.data.pricingLoaded && this.data.currentCost === quotedTotal
+            && this.getCurrentGenerateCount() === quotedCount && this.getCurrentSceneCost() === quotedTotal
+            && !this.data.uploadingRefs && quoteInput() === quotedInput
+            && this.consultationAccount?.current() !== false && !this.drawHidden;
+        const account = templateId > 0 || advisor ? this.getGenerateDraftStorageKey() : '';
         let lowBalance = false;
         const showLowBalance = (balance) => {
             this.drawAttempt = null;
@@ -1307,7 +1349,7 @@ Page({
             if (!Number.isFinite(balance) || balance < 0)
                 throw new Error('无效的余额');
             lowBalance = balance < (templateId > 0 ? quotedTotal : this.data.currentCost);
-            if (lowBalance && !templateId) {
+            if (lowBalance && !templateId && !advisor) {
                 showLowBalance(balance);
                 return;
             }
@@ -1321,8 +1363,10 @@ Page({
             this.setData({ generating: false });
             return;
         }
-        attempt.loading = true;
-        wx.showLoading({ title: '生成中...', mask: true });
+        if (!advisor) {
+            attempt.loading = true;
+            wx.showLoading({ title: '生成中...', mask: true });
+        }
         try {
             const mainImageUrl = this.data.mainImageUrl;
             const canvasChoice = this.data.selectedCanvas;
@@ -1332,13 +1376,15 @@ Page({
                 return;
             if (this.data.uploadingRefs || this.data.selectedCanvas !== canvasChoice
                 || this.data.mainImageUrl !== mainImageUrl) {
-                wx.hideLoading();
+                if (attempt.loading)
+                    wx.hideLoading();
                 this.setData({ generating: false }, () => this.saveGenerateDraft());
                 wx.showToast({ title: '图片或比例已变更，请重新生成', icon: 'none' });
                 return;
             }
             if (followsSource && !sourceDimensions) {
-                wx.hideLoading();
+                if (attempt.loading)
+                    wx.hideLoading();
                 this.setData({ generating: false });
                 wx.showToast({ title: '无法读取原图尺寸，请手动选择比例', icon: 'none' });
                 return;
@@ -1347,11 +1393,10 @@ Page({
                 ? normalizeOriginalImageUrls(this.data.originalImages || [])
                 : mainImageUrl ? [mainImageUrl] : [];
             const referencePriorityMode = isReferencePrioritySource(String(this.data.entrySource || ''));
-            const referenceImageUrls = this.data.useFixedSlots || referencePriorityMode
-                ? normalizeReferenceImageUrls(this.data.referenceImages || [], MAX_MAKE_SAME_REFERENCE_IMAGE_COUNT)
-                : normalizeReferenceImageUrls(this.data.uploadedImages || []);
+            const referenceImageUrls = normalizeReferenceImageUrls(this.data.useFixedSlots || referencePriorityMode ? this.data.referenceImages || [] : this.data.uploadedImages || [], this.data.useFixedSlots ? MAX_MAKE_SAME_REFERENCE_IMAGE_COUNT : MAX_REFERENCE_IMAGE_COUNT);
             if (this.data.useFixedSlots && !mainImageUrl) {
-                wx.hideLoading();
+                if (attempt.loading)
+                    wx.hideLoading();
                 this.setData({ generating: false });
                 wx.showToast({ title: '请先上传原1', icon: 'none' });
                 return;
@@ -1367,7 +1412,7 @@ Page({
             const isTemplateFlow = Number(this.data.templateId || 0) > 0;
             const userPrompt = isTemplateFlow
                 ? String(this.data.promptText || '').trim()
-                : (this.data.promptText || `生成${defaultServiceLabel}`);
+                : ((advisor ? promptText : this.data.promptText) || `生成${defaultServiceLabel}`);
             const referencePriorityInstruction = '以参考图的建筑风格、屋顶形式、立面比例、材质色彩、门窗关系为最高优先级；文字需求仅用于层数、尺寸、功能和居住需求补充。若文字与参考图冲突，以参考图为准。';
             const finalUserPrompt = referencePriorityMode && userPrompt
                 ? `${userPrompt}，${referencePriorityInstruction}`
@@ -1416,7 +1461,11 @@ Page({
                 payload.style_reference_priority = 'high';
                 payload.reference_priority_instruction = referencePriorityInstruction;
             }
-            if (!this.data.hasShownGenerateTip) {
+            if (this.consultationAccount && (!sameQuote() || quotedTotal !== generateCount *
+                (orderedImageUrls.length > 1 ? this.data.drawMultiCost : this.data.drawSingleCost))) {
+                throw new Error('账号或价格已更新，请重新确认');
+            }
+            if (!this.data.hasShownGenerateTip && !this.consultationAccount) {
                 this.setData({ hasShownGenerateTip: true });
                 wx.showModal({
                     title: '提示',
@@ -1429,7 +1478,43 @@ Page({
                 || (isTemplateFlow && (quotedTotal !== this.data.currentCost || account !== this.getGenerateDraftStorageKey()))) {
                 throw new Error('模板或价格已变更，请重新确认');
             }
-            const intent = isTemplateFlow ? templateDrawIntent(account, scene, payload, quotedTotal, lowBalance) : null;
+            if (advisor && !account)
+                throw new Error('请重新登录后再提交');
+            const key = isTemplateFlow || advisor ? drawIntentKey(advisor ? 'advisor:' + account : account, scene, payload) : '';
+            if (advisor) {
+                if (account !== this.getGenerateDraftStorageKey())
+                    throw new Error('请重新登录后再提交');
+                // 前一次没有确切回执时，只允许按原号查询。查不到也必须另行确认，禁止自动补发。
+                const saved = wx.getStorageSync(key);
+                const lookup = !!saved && !saved.price_rejected;
+                if (lowBalance && !lookup) {
+                    showLowBalance(balance);
+                    return;
+                }
+                const confirmed = await new Promise(resolve => {
+                    wx.showModal({
+                        title: lookup ? '核对上次生成' : '确认生成',
+                        content: lookup ? '上次提交结果未确认，本次只查询原任务，不会再次扣费。'
+                            : `本次生成 ${quotedCount} 张，预计消耗 ${quotedTotal} 灵石。确认后提交，取消不扣费。`,
+                        confirmText: lookup ? '核对原单' : '确认生成', cancelText: '取消',
+                        success: res => resolve(res.confirm === true), fail: () => resolve(false),
+                    });
+                });
+                if (!current())
+                    return;
+                const latest = wx.getStorageSync(key);
+                if (!confirmed || !sameQuote() || account !== this.getGenerateDraftStorageKey()
+                    || latest?.idempotency_key !== saved?.idempotency_key || latest?.price_rejected !== saved?.price_rejected
+                    || latest?.expected_price !== saved?.expected_price || Number(this.data.templateId || 0) !== 0) {
+                    this.setData({ generating: false });
+                    if (confirmed)
+                        wx.showToast({ title: '账号、价格或原单已更新，请重新确认', icon: 'none' });
+                    return;
+                }
+                attempt.loading = true;
+                wx.showLoading({ title: lookup ? '核对原单中...' : '生成中...', mask: true });
+            }
+            const intent = key ? drawIntent(key, quotedTotal, lowBalance, advisor) : null;
             if (lowBalance && !intent?.replay_only) {
                 wx.hideLoading();
                 showLowBalance(balance);
@@ -1437,6 +1522,7 @@ Page({
             }
             const requestBody = intent ? {
                 scene, payload, idempotency_key: intent.idempotency_key, expected_price: intent.expected_price,
+                ...(advisor ? { consultation_draw: true } : {}),
                 ...(intent.replay_only ? { replay_only: true } : {}),
             } : { scene, payload };
             const deviceID = (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '';
@@ -1458,6 +1544,10 @@ Page({
                     fail: reject,
                 });
             });
+            if (advisor && (response.statusCode >= 500 || !response.data
+                || (response.statusCode === 200 && response.data.code === 0 && (typeof response.data.data?.task_no !== 'string' || !response.data.data.task_no.trim())))) {
+                throw new Error('提交未确认，请核对生成记录');
+            }
             if (deferred(response.statusCode === 200 && response.data?.code === 0 && response.data?.data?.task_no
                 ? '任务已提交，请到生成记录查看' : '提交未确认，请核对生成记录'))
                 return;
@@ -1468,18 +1558,24 @@ Page({
                 return;
             }
             if (intent && response.statusCode === 409) {
+                attempt.sent = false;
                 const reason = response.data?.data?.reason;
                 const stored = wx.getStorageSync(intent.key);
                 const sameRequest = stored?.idempotency_key === intent.idempotency_key
                     && stored.expected_price === intent.expected_price;
                 if (reason === 'price_changed') {
+                    if (advisor)
+                        this.setData({ pricingLoaded: false });
                     if (sameRequest)
                         wx.setStorageSync(intent.key, { ...stored, price_rejected: true });
                     void this.loadAIPricing();
                     throw new Error('价格已更新，请重新确认');
                 }
                 if (reason === 'receipt_not_found' && intent.replay_only) {
-                    if (sameRequest && intent.expected_price !== quotedTotal) {
+                    if (sameRequest && advisor) {
+                        wx.setStorageSync(intent.key, { ...stored, price_rejected: true });
+                    }
+                    else if (sameRequest && intent.expected_price !== quotedTotal) {
                         wx.setStorageSync(intent.key, { idempotency_key: intent.idempotency_key, expected_price: quotedTotal });
                     }
                     throw new Error(lowBalance ? '未查到原单，请核对余额与任务记录' : '未查到原单，请重新确认价格');
@@ -1493,7 +1589,7 @@ Page({
             const res = response.data.data;
             if (typeof res?.task_no === 'string' && res.task_no.trim()) {
                 if (intent)
-                    forgetTemplateDraw(intent);
+                    forgetDrawIntent(intent);
                 wx.hideLoading();
                 this.clearGenerateDraft();
                 this.setData({ generating: false });
@@ -1542,10 +1638,13 @@ Page({
         catch (error) {
             if (deferred('提交未确认，请核对生成记录'))
                 return;
-            wx.hideLoading();
+            if (attempt.loading)
+                wx.hideLoading();
             console.warn('生成请求未完成');
             wx.showToast({
-                title: (0, aiError_1.sanitizeAIGenerationErrorMessage)(error.message || '生成失败'),
+                title: this.consultationAccount && attempt.sent
+                    ? '提交未确认，请核对生成记录，勿重复提交'
+                    : (0, aiError_1.sanitizeAIGenerationErrorMessage)(error.message || '生成失败'),
                 icon: 'none',
                 duration: 2000
             });

@@ -1932,7 +1932,7 @@ Page({
             layout: '调整户型布局',
             facade: '优化建筑外观',
             cost: '精准测算造价',
-            wechat: '添加微信获取完整方案',
+            support: '咨询完整方案',
         };
         const actionText = actionTextMap[action] || actionTextMap.consult;
         const resultImages = Array.isArray(taskData.resultImages) ? taskData.resultImages : [];
@@ -1946,6 +1946,7 @@ Page({
             taskNo ? `task_no=${encodeURIComponent(taskNo)}` : '',
             prompt ? `prompt=${encodeURIComponent(prompt)}` : '',
             imageUrl ? `image_url=${encodeURIComponent(imageUrl)}` : '',
+            imageUrl ? `image_index=${encodeURIComponent(this.data.currentResultImageIndex || 0)}` : '',
             action ? `action=${encodeURIComponent(action)}` : '',
             actionText ? `action_text=${encodeURIComponent(actionText)}` : '',
         ].filter(Boolean).join('&');

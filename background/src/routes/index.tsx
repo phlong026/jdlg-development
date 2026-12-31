@@ -29,6 +29,7 @@ const ShareTracking = lazy(() => import('../pages/shareTracking'));
 const ContentAnalytics = lazy(() => import('../pages/contentAnalytics'));
 const RiskControl = lazy(() => import('../pages/riskControl'));
 const SupportTickets = lazy(() => import('../pages/supportTickets'));
+const ConsultationRequests = lazy(() => import('../pages/consultationRequests'));
 const CustomerLeads = lazy(() => import('../pages/customerLeadsPage'));
 const SalesOverview = lazy(() => import('../pages/salesOverview'));
 const CustomerSettings = lazy(() => import('../pages/customerSettings'));
@@ -149,6 +150,12 @@ export const routes: AppRoute[] = [
         path: '/support-tickets',
         title: '异常工单中心',
         element: withSuspense(<SupportTickets />),
+        icon: FiFileText,
+    },
+    {
+        path: '/consultation-requests',
+        title: '咨询接待',
+        element: withSuspense(<ConsultationRequests />),
         icon: FiFileText,
     },
     {

@@ -6,12 +6,12 @@ import {
   DEFAULT_ENTERPRISE_WECHAT_QRCODE,
   DEFAULT_CUSTOMER_SERVICE_CORP_ID,
   DEFAULT_CUSTOMER_SERVICE_URL,
-  openEnterpriseCustomerServiceChat,
   resolveEnterpriseWechatServiceConfig,
 } from '../../utils/enterpriseWechat';
 import { fetchFavoriteStatus, toggleFavorite } from '../../utils/favoriteApi';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
+const consultationRequests = require('../../utils/customer-service-requests');
 const DEFAULT_CONSULT_WECHAT_TIP = '扫码添加企业微信，备注“设计咨询”，即可继续沟通服务内容、合作方式和报价。';
 const WORK_COLUMN_WIDTH_RPX = 347;
 const INITIAL_VISIBLE_WORK_COUNT = 24;
@@ -919,16 +919,41 @@ Page({
       success: async result => {
         try {
           if (!result.confirm || !current()) return;
-          // An older backend must never treat this as a generic enquiry.
-          const api = require('../../utils/phase3-api');
-          const receipt = await api.request('/api/v1/miniprogram/customer-service/consultation-requests/designer', 'POST', { designer_id: id });
+          const fingerprint = `${id}:${this.data.profile.name}:${token === this._consultationOwnerToken ? 'retry' : 'new'}`;
+          if (token !== this._consultationOwnerToken || fingerprint !== this._consultationFingerprint) {
+            this._consultationOwnerToken = token;
+            this._consultationFingerprint = fingerprint;
+            this._consultationKey = consultationRequests.consultationKey('designer');
+          }
+          const receipt = await consultationRequests.createConsultationRequest({
+            idempotency_key: this._consultationKey,
+            kind: 'design_consultation',
+            source: 'designer_home',
+            question: `请平台协助对接设计师“${this.data.profile.name}”`,
+            context: { designer_user_id: id },
+            contact_method: 'online',
+            session_no: `designer_home_${id}_${Date.now()}`,
+          });
           if (!current()) return;
-          if (!(receipt?.id > 0) || receipt.designer_id !== id) throw new Error('无法确认对接请求');
-          wx.showToast({ title: receipt.existed ? '该请求已提交过' : '已提交给平台', icon: 'none' });
-          this.showPlatformContact();
+          if (!(receipt?.id > 0) || Number(receipt.designer_user_id) !== id || !receipt.consultation_no) {
+            throw new Error('无法确认对接请求');
+          }
+          this._consultationFingerprint = '';
+          wx.showModal({
+            title: receipt.existed ? '该对接请求已提交' : '对接请求已提交',
+            content: `咨询编号 ${receipt.consultation_no}。平台协调结果和后续回复会保留在“我的咨询”。`,
+            confirmText: '查看咨询',
+            cancelText: '留在主页',
+            success: opened => {
+              if (opened.confirm && current()) {
+                wx.navigateTo({ url: '/pages/customerservice/requests/requests?id=' + receipt.id });
+              }
+            },
+          });
         } catch (error: any) {
           const title = error?.statusCode === 401 ? '请先登录后再提交' :
-            error?.statusCode === 404 ? '该设计师暂不可对接' : '提交未确认，请重试';
+            error?.statusCode === 404 ? '该设计师暂不可对接' :
+              error?.statusCode === 409 ? '请求可能已提交，请先到我的咨询核对' : '提交未确认，请重试';
           if (current()) wx.showToast({ title, icon: 'none' });
         } finally { finish(); }
       },
@@ -937,8 +962,17 @@ Page({
   },
 
   showPlatformContact() {
-    this.setData({ contactPopupVisible: true });
-    this.loadEnterpriseWechatServiceConfig();
+    this.openStationCustomerService();
+  },
+
+  openStationCustomerService() {
+    this.setData({ contactPopupVisible: false });
+    const id = Number(this.data.userId || 0);
+    const designer = Number.isSafeInteger(id) && id > 0 ? '&designer_user_id=' + id : '';
+    wx.navigateTo({
+      url: '/pages/customerservice/customerservice?source=designer_home&kind=design_consultation' + designer,
+      fail: () => wx.showToast({ title: '站内客服打开失败', icon: 'none' }),
+    });
   },
 
   onEditDesignerProfile() {
@@ -1142,16 +1176,7 @@ Page({
   },
 
   async onOpenEnterpriseCustomerService() {
-    await this.loadEnterpriseWechatServiceConfig(true);
-    const openResult = await openEnterpriseCustomerServiceChat(this.getEnterpriseWechatServiceConfig());
-    if (openResult.opened) {
-      this.closeContactPopup();
-      return;
-    }
-    wx.showToast({
-      title: '未拉起微信客服，请使用二维码备用',
-      icon: 'none',
-    });
+    this.openStationCustomerService();
   },
 
   onCallSupplier() {
@@ -1167,20 +1192,9 @@ Page({
     });
   },
 
-  // 智能客服：尝试拉起企微客服，失败弹二维码
+  // 智能客服统一进入站内咨询，企业微信延期接入。
   async onSmartServiceTap() {
-    const config = this.getEnterpriseWechatServiceConfig();
-    const result = await openEnterpriseCustomerServiceChat(config);
-    if (!result.opened) {
-      if (this.data.supplierWechatQrAvailable && this.data.supplierWechatQr) {
-        wx.previewImage({
-          urls: [this.data.supplierWechatQr],
-          current: this.data.supplierWechatQr,
-        });
-      } else {
-        wx.showToast({ title: '暂未配置企业微信二维码', icon: 'none' });
-      }
-    }
+    this.openStationCustomerService();
   },
 
   onTabSwitch() {

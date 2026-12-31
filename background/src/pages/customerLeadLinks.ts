@@ -9,3 +9,16 @@ export function customerArchiveHref(lead: { customer_id?: string | null } | null
     const id = typeof lead?.customer_id === 'string' ? lead.customer_id.trim() : '';
     return id ? `${CUSTOMER_ARCHIVE}&customer=${encodeURIComponent(id)}&from=customer-leads` : CUSTOMER_ARCHIVE;
 }
+
+// CRM 接管后仍按线索接口原字段筛选，不能把旧记录当作档案的实时待办。
+const snapshotLabels: Record<string,string> = {
+    todo: '原待处理', high: '原高意向待跟进', overdue: '原计划逾期', unassigned: '原归属为空',
+    partner: '原合作线索', identity_pending: '原身份待核实',
+};
+export function displayLeadQueues(queues: import('../component/navConfig').NavQueue[], snapshot: boolean) {
+    if (!snapshot) return queues;
+    return queues.map(item => ({
+        ...item, label: snapshotLabels[item.key] || item.label, alert: false,
+        help: '按原线索记录统计，当前归属及跟进以客户档案为准',
+    }));
+}

@@ -120,6 +120,14 @@ test('report loads the complete version 4 estimate snapshot', () => {
   assert.equal(h.toasts.length, 0);
 });
 
+test('非模板造价结果咨询直接进入站内客服，不再尝试拉起企微', async () => {
+  const h = createHarness(currentResult);
+  h.page.onLoad();
+  await h.page.onContactService();
+  assert.deepEqual(h.navigation, ['/pages/customerservice/customerservice?source=aicost']);
+  assert.equal(h.toasts.length, 0);
+});
+
 test('report explains explicit public snapshot creation and keeps the estimate disclaimer', () => {
   const source = fs.readFileSync(reportTemplatePath, 'utf8');
   assert.match(source, /公开后生成固定快照/);

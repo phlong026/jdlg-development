@@ -624,19 +624,7 @@ Page({
         });
     },
     async onContactService() {
-        // 优先直接拉起企微客服，失败时再弹出选择弹窗
-        const opened = await (0, enterpriseWechat_1.tryOpenCustomerServiceDirect)({
-            customerServiceCorpId: this.data.enterpriseWechatCustomerServiceCorpId,
-            customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl,
-        });
-        if (opened) {
-            return;
-        }
-        // 拉起失败，显示联系服务商弹窗（电话 + 二维码备用）
-        this.setData({
-            contactPopupVisible: true,
-        });
-        this.loadEnterpriseWechatServiceConfig();
+        this.openStationCustomerService();
     },
     closeContactPopup() {
         this.setData({
@@ -716,21 +704,7 @@ Page({
         }
     },
     async onOpenEnterpriseCustomerService() {
-        await this.loadEnterpriseWechatServiceConfig(true);
-        const serviceConfig = this.getEnterpriseWechatServiceConfig();
-        const openResult = await (0, enterpriseWechat_1.openEnterpriseCustomerServiceChat)(serviceConfig);
-        if (openResult.opened) {
-            this.setData({
-                contactPopupVisible: false,
-                wechatPopupVisible: false,
-            });
-            return;
-        }
-        this.openWechatQrcode(true);
-        wx.showToast({
-            title: this.getEnterpriseCustomerServiceFailureMessage(openResult.reason),
-            icon: 'none',
-        });
+        this.openStationCustomerService();
     },
     async loadEnterpriseWechatServiceConfig(force = false) {
         if (this.data.enterpriseWechatConfigLoading && !force) {
@@ -801,18 +775,16 @@ Page({
             wechatPopupVisible: false,
         });
     },
-    // 智能客服：尝试拉起企微客服，失败弹二维码
+    // 智能客服统一进入站内咨询，企业微信延期接入。
     async onSmartServiceTap() {
-        const { openEnterpriseCustomerServiceChat, getDefaultServiceConfig } = require('../../utils/enterpriseWechat');
-        const config = getDefaultServiceConfig({
-            customerServiceCorpId: this.data.enterpriseWechatCustomerServiceCorpId,
-            customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl,
+        this.openStationCustomerService();
+    },
+    openStationCustomerService() {
+        this.setData({ contactPopupVisible: false, wechatPopupVisible: false });
+        wx.navigateTo({
+            url: '/pages/customerservice/customerservice?source=home_contact&kind=support',
+            fail: () => wx.showToast({ title: '站内客服打开失败', icon: 'none' }),
         });
-        const result = await openEnterpriseCustomerServiceChat(config);
-        if (!result.opened) {
-            // 企微客服拉起失败，弹出二维码弹窗
-            this.setData({ contactPopupVisible: false, wechatPopupVisible: true });
-        }
     },
     // 智能客服吉祥物点击：弹跳动画后跳转客服页面
     onMascotTap() {

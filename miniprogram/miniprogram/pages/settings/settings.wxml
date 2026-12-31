@@ -96,9 +96,21 @@
             <text class="section-kicker">隐私</text>
             <text class="section-title">隐私管理</text>
           </view>
-          <text class="section-meta">16项</text>
+          <text class="section-meta">17项</text>
         </view>
         <view class="section-body">
+          <view class="setting-item" id="contact-settings">
+            <view class="item-left">
+              <view class="item-texts">
+                <text class="item-title">业务联系授权 · {{contactReady ? (contactGranted ? '已开启' : '已关闭') : (contactBusy ? '读取中' : '待核实')}}</text>
+                <text class="item-desc">允许使用账号绑定手机号登记线索并跟进。仅本次回电无需开启。全部撤回同时取消未完成的回电，包括自填号码。</text>
+                <view class="privacy-toolbar">
+                  <view wx:if="{{!contactReady || !contactGranted}}" class="privacy-toolbar-btn contact-grant" bindtap="changeContactChoice" data-action="grant">{{contactReady ? '同意长期联系' : '重新读取'}}</view>
+                  <view wx:if="{{contactReady}}" class="privacy-toolbar-btn contact-withdraw" bindtap="changeContactChoice" data-action="withdraw">全部撤回</view>
+                </view>
+              </view>
+            </view>
+          </view>
           <view class="privacy-toolbar">
             <text class="privacy-toolbar-title">权限管理</text>
             <view class="privacy-toolbar-btn" bindtap="onCloseAllPermissions">一键关闭</view>

@@ -43,6 +43,12 @@ const ROUTES = {
     "collect": false,
     "exclusionReason": "private-conversation"
   },
+  "pages/customerservice/requests/requests": {
+    "kind": "excluded",
+    "readiness": "excluded-private-conversation",
+    "collect": false,
+    "exclusionReason": "private-conversation"
+  },
   "pages/my/my": {
     "kind": "excluded",
     "readiness": "excluded-private-account",
@@ -417,6 +423,42 @@ const ROUTES = {
     "exclusionReason": "private-workbench"
   },
   "pages/contentwriting/contentwriting": {
+    "kind": "excluded",
+    "readiness": "excluded-private-workbench",
+    "collect": false,
+    "exclusionReason": "private-workbench"
+  },
+  "pages/designercrm/customers/customers": {
+    "kind": "excluded",
+    "readiness": "excluded-private-workbench",
+    "collect": false,
+    "exclusionReason": "private-workbench"
+  },
+  "pages/designercrm/detail/detail": {
+    "kind": "excluded",
+    "readiness": "excluded-private-workbench",
+    "collect": false,
+    "exclusionReason": "private-workbench"
+  },
+  "pages/designercrm/report/report": {
+    "kind": "excluded",
+    "readiness": "excluded-private-workbench",
+    "collect": false,
+    "exclusionReason": "private-workbench"
+  },
+  "pages/designercrm/team/team": {
+    "kind": "excluded",
+    "readiness": "excluded-private-workbench",
+    "collect": false,
+    "exclusionReason": "private-workbench"
+  },
+  "pages/designercrm/workflow/workflow": {
+    "kind": "excluded",
+    "readiness": "excluded-private-workbench",
+    "collect": false,
+    "exclusionReason": "private-workbench"
+  },
+  "pages/organization/manage": {
     "kind": "excluded",
     "readiness": "excluded-private-workbench",
     "collect": false,

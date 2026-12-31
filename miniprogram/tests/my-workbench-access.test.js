@@ -19,6 +19,9 @@ function loadPage({
   token = 'account-a',
   authorization = async () => ({ allowed: true, status: 'active', organization_name: '示例机构', expires_text: '2027.11.23' }),
   context = async () => ({ can_manage: true, owners: ['designer-7'] }),
+  crmAccess = async () => ({ allowed: false }),
+  teamAccess = async () => ({ allowed: false }),
+  organizationAccess,
   shareContext = async () => { throw Object.assign(new Error('forbidden'), { statusCode: 403 }); },
 } = {}) {
   let definition;
@@ -33,7 +36,14 @@ function loadPage({
     Page(value) { definition = value; },
     require(id) {
       if (id.endsWith('/avatar-review')) return require('../miniprogram/utils/avatar-review');
-      if (id.endsWith('/phase3-api')) return { workbenchAuthorization: authorization, workbenchContext: context, mySharesContext: shareContext };
+      if (id.endsWith('/phase3-api')) return {
+        workbenchAuthorization: authorization,
+        workbenchContext: context,
+        mySharesContext: shareContext,
+        getDesignerCRMAccess: crmAccess,
+        getTeamCRMAccess: teamAccess,
+        getOrganizationControlAccess: organizationAccess,
+      };
       if (id.endsWith('/asset')) return { resolveAssetPath: value => value };
       if (id.endsWith('/parameter')) return { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) };
       if (id.endsWith('/deviceFingerprint')) return { generateDeviceFingerprint: async () => '', getCachedDeviceFingerprint: () => '', cacheDeviceFingerprint() {} };
@@ -236,7 +246,7 @@ test('切换账号同步清空旧设计师认证，等待新账号认证结果',
   assert.equal(harness.page.data.isApprovedDesigner, false);
 });
 
-test('工作台区块按权限隐藏，普通生成记录与独立客户管理保留在其他分区', () => {
+test('工作台区块按权限隐藏，普通功能保留在其他分区', () => {
   const wxml = fs.readFileSync(path.join(pageRoot, 'my.wxml'), 'utf8');
   const source = fs.readFileSync(path.join(pageRoot, 'my.ts'), 'utf8');
   assert.match(wxml, /wx:if="\{\{showWorkbenchSection\}\}"/);
@@ -245,12 +255,12 @@ test('工作台区块按权限隐藏，普通生成记录与独立客户管理�
   assert.match(source, /action: 'customers'/);
   assert.doesNotMatch(wxml, /class="share-visit-entry"/);
   assert.match(source, /buildCommonMenuItems[\s\S]+action: 'project'/);
-  assert.match(source, /buildServiceMenuItems[\s\S]+action: 'customerManagement'/);
+  assert.doesNotMatch(source.split('function buildWorkbenchMenuItems')[0], /customerManagement/);
   assert.doesNotMatch(source, /action: 'contentWorkbench'[^\n]+available: hasLoginToken/);
 });
 
 
-test('设计师工作台使用确认的三项一行，普通视频笔记仍可从内容页到达', async () => {
+test('未获客户管理权限时工作台仍是三项一行，普通视频笔记仍可从内容页到达', async () => {
   const designer = loadPage();
   designer.page.setData({ certStatus: 'approved', certType: 'designer', certIdentityType: '设计师' });
   await designer.page.loadWorkbenchAccess();
@@ -323,7 +333,7 @@ test('首次权限核对超时可以重新核对，服务恢复后能打开客�
   assert.deepEqual(navigations, ['/pages/sharevisits/sharevisits']);
 });
 
-test('管理员登录在账号与服务网格的设置右侧并打开原登录入口', () => {
+test('管理员登录在账号与服务网格底部并打开原登录入口', () => {
   const { page, navigations } = loadPage();
   assert.deepEqual(Array.from(page.data.serviceMenuItems.slice(-2), item => item.action), ['settings', 'adminLogin']);
   page.onAccountMenuTap({ currentTarget: { dataset: { action: 'adminLogin' } } });
@@ -417,4 +427,331 @@ test('首次显示与同一前台期间合并授权查询，离开后旧授权�
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(contexts, 0);
   assert.equal(page.data.showWorkbenchSection, false);
+});
+
+const crmTap = { currentTarget: { dataset: { action: 'customerManagement' } } };
+const hasCRM = page => page.data.workbenchMenuItems.some(item => item.action === 'customerManagement');
+
+test('有效工作台和服务端设计师授权共同开放原生客户管理，原客户意向仍可用', async () => {
+  let calls = 0;
+  const { page, navigations } = loadPage({
+    crmAccess: async () => { calls++; return { allowed: true }; },
+    shareContext: async () => ({ can_view: true, owners: ['designer-7'] }),
+  });
+  await Promise.all([page.loadWorkbenchAccess(), page.loadShareVisitAccess()]);
+  assert.equal(calls, 1);
+  assert.deepEqual(Array.from(page.data.workbenchMenuItems, item => item.label), [
+    '我的项目', '内容创作', '客户意向', '客户管理',
+  ]);
+  assert.equal(page.data.serviceMenuItems.some(item => item.action === 'customerManagement'), false);
+  page.onAccountMenuTap(crmTap);
+  assert.deepEqual(navigations, []);
+  page.onWorkbenchMenuTap(crmTap);
+  page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'customers' } } });
+  assert.deepEqual(navigations, ['/pages/designercrm/customers/customers', '/pages/sharevisits/sharevisits']);
+});
+
+test('仅本地认证、服务端拒绝、无效授权和核验失败都不能打开客户管理，其他工作台功能保持可用', async () => {
+  for (const crmAccess of [
+    null, async () => ({ allowed: false }), async () => ({ allowed: 'true' }),
+    async () => { throw Object.assign(new Error('offline'), { statusCode: 503 }); },
+  ]) {
+    const { page, navigations } = loadPage({ crmAccess });
+    page.setData({ certStatus: 'approved', certType: 'designer', certIdentityType: '设计师' });
+    await page.loadWorkbenchAccess();
+    assert.equal(page.data.hasContentWorkbenchAccess, true);
+    assert.equal(hasCRM(page), false);
+    page.onWorkbenchMenuTap(crmTap);
+    assert.deepEqual(navigations, []);
+  }
+});
+
+test('换号和同账号复核期间收起客户管理，旧授权响应不能跨账号显示', async () => {
+  const delayed = deferred();
+  let calls = 0;
+  const harness = loadPage({ crmAccess: async () => {
+    if (++calls === 1) return { allowed: true };
+    if (calls === 2) return delayed.promise;
+    return { allowed: false };
+  } });
+  const { page, navigations } = harness;
+  await page.loadWorkbenchAccess();
+  assert.ok(hasCRM(page));
+  harness.switchStoredAccount('account-b');
+  page.onWorkbenchMenuTap(crmTap);
+  assert.deepEqual(navigations, []);
+  harness.setToken('account-a');
+  const refreshing = page.loadWorkbenchAccess();
+  assert.equal(hasCRM(page), false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 2);
+  harness.setToken('account-b');
+  await page.loadWorkbenchAccess();
+  delayed.resolve({ allowed: true });
+  await refreshing;
+  page.refreshWorkbenchMenuItems();
+  assert.equal(hasCRM(page), false);
+  page.onWorkbenchMenuTap(crmTap);
+  assert.deepEqual(navigations, []);
+});
+
+test('工作台未授权或已退出不发起设计师客户权限核验', async () => {
+  let calls = 0;
+  const harness = loadPage({
+    authorization: async () => ({ allowed: false, status: 'expired' }),
+    crmAccess: async () => { calls++; return { allowed: true }; },
+  });
+  await harness.page.loadWorkbenchAccess();
+  harness.page.onWorkbenchMenuTap(crmTap);
+  harness.setToken('');
+  await harness.page.loadWorkbenchAccess();
+  assert.equal(calls, 0);
+  assert.equal(hasCRM(harness.page), false);
+  assert.deepEqual(harness.navigations, []);
+});
+
+test('返回我的页时复核客户授权，撤销权限或退出后不再显示旧客户入口', async () => {
+  let allowed = true;
+  const harness = loadPage({ crmAccess: async () => ({ allowed }) });
+  const { page } = harness;
+  for (const method of ['loadTaskHistory', 'loadUserProfile', 'loadCertificationStatus', 'loadStones']) {
+    page[method] = () => {};
+  }
+  page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(hasCRM(page));
+  allowed = false;
+  page.onShow();
+  assert.equal(hasCRM(page), false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(hasCRM(page), false);
+  assert.equal(page.data.hasContentWorkbenchAccess, true);
+  allowed = true;
+  page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(hasCRM(page));
+  harness.switchStoredAccount('');
+  page.onShow();
+  assert.equal(page.data.hasDesignerCRMAccess, false);
+  assert.equal(hasCRM(page), false);
+  assert.equal(page.data.serviceMenuItems.some(item => item.action === 'customerManagement'), false);
+});
+
+const teamGrant = { allowed: true, organizationId: 8, organizationName: '南湖设计院', role: 'boss', version: 1, permissions: ['view'] };
+test('YJ005/013 机构负责人独立获权，不依赖顾问、认证与内容创作，四个入口直达管理视图', async () => {
+  const { page, navigations } = loadPage({ authorization: async () => ({ allowed: false }), teamAccess: async () => teamGrant });
+  await page.loadWorkbenchAccess();
+  assert.equal(page.data.showWorkbenchSection, true);
+  assert.equal(page.data.hasContentWorkbenchAccess, false);
+  assert.equal(page.data.workbenchSectionTitle, '机构工作台');
+  assert.deepEqual(Array.from(page.data.workbenchMenuItems, i => i.label), ['客户意向','客户管理','待分配','经营概览']);
+  for (const item of page.data.workbenchMenuItems) page.onWorkbenchMenuTap({ currentTarget: {dataset: item} });
+  assert.deepEqual(navigations.map(u => u.split('?')[1]), ['view=intents','view=customers','view=customers&queue=unassigned','view=overview']);
+  assert.ok(navigations.every(u => u.startsWith('/pages/designercrm/team/team?')));
+  page.onWorkbenchMenuTap({ currentTarget: {dataset: {action:'contentWorkbench'}} });
+  assert.equal(navigations.length,4);
+});
+test('YJ006/014 主管兼设计师保持原工作台，换号、撤权和旧请求均不能重开管理入口', async () => {
+  const pending = deferred(); let n=0;
+  const {page,navigations,setToken} = loadPage({crmAccess:async()=>({allowed:true}), teamAccess:async()=>++n===1?{...teamGrant,role:'supervisor',groupId:'1'}:n===2?pending.promise:{allowed:false}});
+  await page.loadWorkbenchAccess();
+  assert.equal(page.data.teamRole,'supervisor');
+  assert.deepEqual(Array.from(page.data.workbenchMenuItems, x=>x.label),['我的项目','内容创作','客户意向','客户管理','机构客户意向','机构客户管理','待分配','经营概览']);
+  page.onWorkbenchMenuTap(crmTap); assert.match(navigations[0],/customers\/customers/);
+  const res = page.loadWorkbenchAccess();
+  assert.equal(page.data.teamRole,'');
+  setToken('B'); await page.loadWorkbenchAccess(); pending.resolve(teamGrant);await res;
+  assert.equal(page.data.teamRole,'');
+  page.onWorkbenchMenuTap({currentTarget:{dataset:{action:'overview'}}});
+  assert.equal(navigations.length,1);
+});
+
+test('统一机构能力接口一次决定组织、团队、工作台和个人 CRM 四类入口', async () => {
+  let legacyTeamCalls = 0;
+  let legacyCRMCalls = 0;
+  const { page, navigations } = loadPage({
+    organizationAccess: async () => ({
+      allowed: true,
+      capabilities: {
+        organization: {
+          allowed: true,
+          organization_id: 8,
+          organization_name: '南湖设计院',
+          role: 'supervisor',
+          group_id: 3,
+          permissions: ['view', 'assign'],
+        },
+        team: true,
+        workbench: true,
+        designer_crm: true,
+      },
+    }),
+    teamAccess: async () => { legacyTeamCalls += 1; return { allowed: false }; },
+    crmAccess: async () => { legacyCRMCalls += 1; return { allowed: false }; },
+  });
+
+  await page.loadWorkbenchAccess();
+
+  assert.equal(legacyTeamCalls, 0);
+  assert.equal(legacyCRMCalls, 0);
+  assert.equal(page.data.teamRole, 'supervisor');
+  assert.equal(page.data.teamOrg, '南湖设计院');
+  assert.equal(page.data.hasContentWorkbenchAccess, true);
+  assert.equal(page.data.hasDesignerCRMAccess, true);
+  assert.deepEqual(Array.from(page.data.workbenchMenuItems, item => item.label), [
+    '我的项目', '内容创作', '客户意向', '客户管理',
+    '机构客户意向', '机构客户管理', '待分配', '经营概览',
+  ]);
+  page.onWorkbenchMenuTap(crmTap);
+  assert.deepEqual(navigations, ['/pages/designercrm/customers/customers']);
+});
+
+test('个人 CRM 独立获权时即使没有内容工作台和团队任命也显示客户管理', async () => {
+  const { page, navigations } = loadPage({
+    organizationAccess: async () => ({
+      allowed: false,
+      capabilities: {
+        organization: { allowed: false, organization_name: '南湖设计院', role: '', permissions: [] },
+        team: false,
+        workbench: false,
+        designer_crm: true,
+      },
+    }),
+  });
+
+  await page.loadWorkbenchAccess();
+
+  assert.equal(page.data.hasContentWorkbenchAccess, false);
+  assert.equal(page.data.teamRole, '');
+  assert.equal(page.data.hasDesignerCRMAccess, true);
+  assert.equal(page.data.showWorkbenchSection, true);
+  assert.deepEqual(Array.from(page.data.workbenchMenuItems, item => item.action), ['customerManagement']);
+  page.onWorkbenchMenuTap(crmTap);
+  assert.deepEqual(navigations, ['/pages/designercrm/customers/customers']);
+});
+
+test('统一机构能力加载失败时清空四类缓存入口并允许重新检查', async () => {
+  const harness = loadPage({
+    organizationAccess: async () => { throw Object.assign(new Error('offline'), { statusCode: 503 }); },
+  });
+  harness.page.setData({
+    teamRole: 'boss',
+    teamOrg: '旧机构',
+    hasContentWorkbenchAccess: true,
+    hasDesignerCRMAccess: true,
+    showWorkbenchSection: true,
+  });
+  harness.page.refreshWorkbenchMenuItems();
+  assert.ok(harness.page.data.workbenchMenuItems.some(item => item.action === 'customerManagement'));
+
+  await harness.page.loadWorkbenchAccess();
+
+  assert.equal(harness.page.data.teamRole, '');
+  assert.equal(harness.page.data.hasContentWorkbenchAccess, false);
+  assert.equal(harness.page.data.hasDesignerCRMAccess, false);
+  assert.equal(harness.page.data.showWorkbenchSection, false);
+  assert.equal(harness.page.data.workbenchMenuItems.length, 0);
+  assert.equal(harness.page.data.workbenchAccessLoading, false);
+  assert.match(harness.page.data.workbenchAuthorizationError, /offline/);
+});
+
+test('统一机构能力旧账号迟到响应不能恢复已切换账号的入口', async () => {
+  const first = deferred();
+  const second = deferred();
+  let calls = 0;
+  const harness = loadPage({ organizationAccess: () => (++calls === 1 ? first.promise : second.promise) });
+
+  const oldRequest = harness.page.loadWorkbenchAccess();
+  harness.setToken('account-b');
+  const newRequest = harness.page.loadWorkbenchAccess();
+  first.resolve({
+    allowed: true,
+    capabilities: {
+      organization: { allowed: true, organization_name: '旧机构', role: 'boss', permissions: ['view'] },
+      team: true,
+      workbench: true,
+      designer_crm: true,
+    },
+  });
+  await oldRequest;
+  second.resolve({
+    allowed: false,
+    capabilities: { organization: {}, team: false, workbench: false, designer_crm: false },
+  });
+  await newRequest;
+
+  assert.equal(harness.page.data.teamRole, '');
+  assert.equal(harness.page.data.hasContentWorkbenchAccess, false);
+  assert.equal(harness.page.data.hasDesignerCRMAccess, false);
+  assert.equal(harness.page.data.showWorkbenchSection, false);
+});
+
+test('机构管理称谓使用机构负责人和本组主管，内部 boss 编码保持不变', () => {
+  const wxml = fs.readFileSync(path.join(pageRoot, 'my.wxml'), 'utf8');
+  assert.match(wxml, /teamRole === 'boss' \? '机构负责人' : '本组主管'/);
+  assert.doesNotMatch(wxml, /设计主管/);
+  assert.match(wxml, /teamRole === 'boss' \? '全机构' : teamRole \? '本组'/);
+});
+
+test('V041 纯管理及兼任从更多进入机构管理，作品发布仍独立验证', async () => {
+  for (const dual of [false,true]) {
+    const h = loadPage({organizationAccess:async()=>({capabilities:{
+      organization:{allowed:true,organization_management:true,role:'boss',organization_id:7,permissions:['view','organization_manage']},
+      team:true,workbench:dual,designer_crm:dual,
+    }})});
+    if(dual) h.page.setData({certStatus:'approved',certType:'designer',certIdentityType:'设计师'});
+    await h.page.loadWorkbenchAccess();
+    assert.equal(h.page.data.canManageOrganization,true);
+    h.page.onWorkbenchMore();
+    assert.equal(h.page.data.orgMoreOpen,true);
+    assert.equal(h.page.data.hasContentWorkbenchAccess,dual);
+    await h.page.onOrganizationManage();
+    assert.deepEqual(h.navigations,['/pages/organization/manage?view=home']);
+    assert.equal(h.page.data.orgMoreOpen,false);
+  }
+});
+
+test('V042 主管、普通设计师、业主和已离任人员无法用旧菜单进入组织管理',async()=>{
+  for(const [role,allowed,manager] of [['supervisor',true,true],['member',false,false],['',false,false],['boss',false,true],['boss',true,false]]) {
+    const h=loadPage({organizationAccess:async()=>({capabilities:{team:allowed,organization:{allowed,role,organization_id:1,group_id:1,organization_management:manager,permissions:['view']}}})});
+    await h.page.loadWorkbenchAccess();
+    assert.equal(h.page.data.canManageOrganization,false);
+    h.page.onWorkbenchMore();
+    await h.page.onOrganizationManage();
+    assert.equal(h.page.data.orgMoreOpen,false);
+    assert.equal(h.navigations.length,0);
+  }
+});
+
+test('V061 点击机构入口重新核权，回包前换号不得跳转',async()=>{
+  const wait=deferred();let count=0;
+  const grant={capabilities:{team:true,organization:{allowed:true,role:'boss',organization_id:1,organization_management:true,permissions:['view']}}};
+  const h=loadPage({organizationAccess:async()=>++count===1?grant:wait.promise});
+  await h.page.loadWorkbenchAccess();
+  h.page.onWorkbenchMore();
+  const pending=h.page.onOrganizationManage();
+  h.switchStoredAccount('other');
+  wait.resolve(grant);
+  await pending;
+  assert.equal(h.navigations.length,0);
+});
+
+test('V041 团队 CRM 不可用时纯管理者保留四格布局，仅允许办理机构事务，底部取消键避开原导航',async()=>{
+  const h=loadPage({organizationAccess:async()=>({capabilities:{
+    organization:{allowed:true,organization_management:true,role:'boss',organization_id:7,permissions:['view','organization_manage']},
+    team:false,workbench:false,designer_crm:false,
+  }})});
+  await h.page.loadWorkbenchAccess();
+  assert.equal(h.page.data.teamRole,'');
+  assert.equal(h.page.data.workbenchSectionTitle,'机构工作台');
+  assert.deepEqual(Array.from(h.page.data.workbenchMenuItems,x=>x.label),['客户意向','客户管理','待分配','经营概览']);
+  for (const item of h.page.data.workbenchMenuItems) {
+    assert.equal(item.available,false);
+    h.page.onWorkbenchMenuTap({currentTarget:{dataset:item}});
+  }
+  assert.equal(h.navigations.length,0);
+  h.page.onWorkbenchMore();await h.page.onOrganizationManage();
+  assert.deepEqual(h.navigations,['/pages/organization/manage?view=home']);
+  const scss=fs.readFileSync(path.join(pageRoot,'my.scss'),'utf8');
+  assert.match(scss,/\.org-more-panel\s*\{[^}]*bottom:\s*calc\(106rpx \+ env\(safe-area-inset-bottom\)\)/);
 });

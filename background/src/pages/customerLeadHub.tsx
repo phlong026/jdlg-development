@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { FiChevronRight, FiRefreshCw } from 'react-icons/fi';
 import type { CustomerLeadOverview } from '../api/customerLeads';
 import { getCustomerLeadFunnel, CustomerFunnelMetric } from '../api/customerLeads';
+import { displayLeadQueues } from './customerLeadLinks';
 import { leadQueues } from '../component/navConfig';
 import { funnelStepLabel } from './salesFormat';
 import './customerLeadHub.scss';
@@ -50,6 +51,7 @@ export const ServiceFunnel: React.FC<{ refreshKey: number }> = ({ refreshKey }) 
 };
 
 interface HubProps {
+    snapshot?: boolean;
     overview: CustomerLeadOverview;
     loading: boolean;
     updatedAt: Date | null;
@@ -65,7 +67,7 @@ interface HubProps {
  * 简报里的数字格子就是队列入口（点击切换下方列表），不再另放一条队列胶囊——原来两处显示同样的四个数字。
  * 客户 · 线索 · 商机 的入口卡片在布局层（SubNavCards），三个页面共用。
  */
-const CustomerLeadHub: React.FC<HubProps> = ({ overview, loading, updatedAt, onRefresh, activeQueue, queueHref }) => {
+const CustomerLeadHub: React.FC<HubProps> = ({ overview, loading, updatedAt, onRefresh, activeQueue, queueHref, snapshot = false }) => {
     const total = STAGES.reduce((sum, stage) => sum + Number(overview[stage.key] || 0), 0);
     const partnerCount = overview.partner_count || 0;
     const pendingCount = overview.identity_pending_count || 0;
@@ -89,14 +91,14 @@ const CustomerLeadHub: React.FC<HubProps> = ({ overview, loading, updatedAt, onR
         <div className="lead-hub">
             <section className="lead-hub-card">
                 <header className="lead-hub-card-head">
-                    <h2>线索简报</h2>
+                    <h2>{snapshot ? '历史线索简报' : '线索简报'}</h2>
                     <button type="button" className="lead-hub-refresh" onClick={onRefresh} disabled={loading}>
                         <FiRefreshCw />
                         刷新
                     </button>
                 </header>
                 <nav className="lead-hub-queues" aria-label="线索队列">
-                    {leadQueues.map((item) => {
+                    {displayLeadQueues(leadQueues, snapshot).map((item) => {
                         const count = Number(overview[item.countKey as keyof CustomerLeadOverview] || 0);
                         const active = activeQueue === item.key;
                         return (
@@ -118,7 +120,7 @@ const CustomerLeadHub: React.FC<HubProps> = ({ overview, loading, updatedAt, onR
 
             <section className="lead-hub-card lead-hub-stage-wrap">
                 <header className="lead-hub-card-head">
-                    <h2>线索阶段</h2>
+                    <h2>{snapshot ? '线索历史阶段' : '线索阶段'}</h2>
                     <Link className="lead-hub-more" to="/customer-leads?queue=all">全部<FiChevronRight /></Link>
                 </header>
                 <div className="lead-hub-stage">

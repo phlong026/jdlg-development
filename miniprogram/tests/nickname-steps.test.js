@@ -1,6 +1,6 @@
 'use strict';
-// 留资/转人工（customerservice.createLead）与公开报告页（aicostshare 内容就绪）
-// 都要引导缺昵称的已登录用户补全资料；未登录与提交失败不触发。
+// 站内人工咨询提交成功与公开报告页（aicostshare 内容就绪）都要引导缺昵称的
+// 已登录用户补全资料；普通答疑、生成点击、未登录与提交失败不触发。
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -30,8 +30,10 @@ function loadCustomerService(extension, { token = 'tk', leadOk = true } = {}) {
   const wx = {
     getStorageSync: key => (key === 'token' ? token : undefined),
     setStorageSync() {}, removeStorageSync() {},
-    request(options) { options.success({ statusCode: 200, data: leadOk ? { code: 0, data: { id: 9 } } : { code: 1, msg: 'failed' } }); },
+    request(options) { options.success({ statusCode: 200, data: leadOk ? { code: 0, data: { id: 9, consultation_no: 'CS-TEST-0009' } } : { code: 1, msg: 'failed' } }); },
     showToast() {}, navigateTo() {},
+    showActionSheet(options) { options.success({ tapIndex: 0 }); },
+    showModal() {},
   };
   const dependencies = {
     '../../utils/templateBudget': require('../miniprogram/utils/templateBudget'),
@@ -45,6 +47,12 @@ function loadCustomerService(extension, { token = 'tk', leadOk = true } = {}) {
       openEnterpriseCustomerServiceChat: async () => ({ opened: false }),
     },
     '../../utils/tracking/consultation': { optionalConsultationHeaders: (_path, headers) => headers },
+    '../../utils/ai-stream': { startAIStream: () => ({ abort() {} }) },
+    '../../utils/crypto-js/src/sha256.js': require('../miniprogram/utils/crypto-js/src/sha256.js'),
+    '../../utils/customer-service-requests': {
+      BASE: '/api/v1/miniprogram/customer-service/requests',
+      consultationKey: prefix => prefix + '_test',
+    },
   };
   vm.runInNewContext(loadSource('miniprogram/pages/customerservice/customerservice', extension), {
     exports: {},
@@ -106,22 +114,26 @@ function loadCostShare(extension, { token = 'tk' } = {}) {
 }
 
 for (const extension of ['ts', 'js']) {
-  test(`${extension}: customerservice 留资/转人工线索提交成功后引导补昵称`, async () => {
+  test(`${extension}: customerservice 仅人工咨询提交成功后引导补昵称`, async () => {
     const { makePage, calls } = loadCustomerService(extension);
     const page = makePage();
     await page.createLead('structured_requirement', { silent: true });
-    assert.equal(page.data.submitting, false);
-    assert.equal(calls.length, 1, 'guard.checkAndShow runs once after a saved lead');
+    page.goGenerate();
+    assert.equal(calls.length, 0, 'ordinary demand and generate actions do not prompt');
+    await page.handoffHuman();
+    assert.equal(page.data.handoffBusy, false);
+    assert.match(page.data.lastConsultation.consultation_no, /^CS-/);
+    assert.equal(calls.length, 1, 'guard.checkAndShow runs once after a saved consultation');
   });
 
-  test(`${extension}: customerservice 未登录或提交失败不触发昵称引导`, async () => {
+  test(`${extension}: customerservice 未登录或人工咨询提交失败不触发昵称引导`, async () => {
     const anonymous = loadCustomerService(extension, { token: '' });
-    await anonymous.makePage().createLead('structured_requirement', { silent: true });
+    await anonymous.makePage().handoffHuman();
     assert.equal(anonymous.calls.length, 0, 'anonymous visitors are never prompted');
 
     const failed = loadCustomerService(extension, { leadOk: false });
-    await failed.makePage().createLead('structured_requirement', { silent: true }).catch(() => {});
-    assert.equal(failed.calls.length, 0, 'a failed lead save must not prompt');
+    await failed.makePage().handoffHuman();
+    assert.equal(failed.calls.length, 0, 'a failed consultation save must not prompt');
   });
 
   test(`${extension}: aicostshare 公开报告就绪后引导已登录访客补昵称`, async () => {

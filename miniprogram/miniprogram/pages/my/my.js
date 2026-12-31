@@ -12,6 +12,10 @@ const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修�
 const PAGE_BACKGROUND_TOP = '#e6daca';
 const PAGE_BACKGROUND_BOTTOM = '#ece4d9';
 const CERTIFICATION_REFRESH_INTERVAL = 10000;
+function admitsOrganizationManager(organization) {
+    return organization?.allowed === true && organization.role === 'boss'
+        && organization.organization_management === true && Number(organization.organization_id) > 0;
+}
 function hasCertifiedDesignerAccess(options) {
     return !!options.hasLoginToken
         && options.certStatus === 'approved'
@@ -89,20 +93,45 @@ function buildServiceMenuItems(options = {}) {
         { action: 'identity', label: '认证资料', icon: 'verified', meta: certificationMeta(!!options.hasLoginToken, String(options.certStatus || '')) },
         { action: 'bindPhone', label: '绑定手机', icon: 'mobile', meta: options.hasLoginToken ? '查看绑定状态' : '登录后查看' },
         { action: 'message', label: '消息中心', icon: 'notification', meta: '系统通知' },
-        { action: 'customerManagement', label: '客户管理', icon: 'usergroup', meta: '独立管理账号' },
+        { action: 'consultations', label: '我的咨询', icon: 'notification', meta: '提交与回复记录' },
         { action: 'settings', label: '设置', icon: 'setting', meta: '账号与隐私' },
         { action: 'adminLogin', label: '管理员登录', icon: 'user', meta: '进入管理后台' },
     ];
 }
 function buildWorkbenchMenuItems(options) {
     const hasContentAccess = !!options.hasContentWorkbenchAccess;
-    if (!hasContentAccess)
-        return [];
+    const hasPersonalCRM = options.hasDesignerCRMAccess === true;
+    const hasTeam = !!options.teamRole;
+    // A pure institution manager keeps the original four labels. When the same
+    // account also has a designer workbench or personal CRM, institution entries
+    // get their own actions so they never hijack personal intents or customers.
+    const combined = hasTeam && (hasContentAccess || hasPersonalCRM);
+    if (!hasContentAccess) {
+        if (hasTeam && !hasPersonalCRM)
+            return [
+                { action: 'customers', label: '客户意向', icon: 'user' },
+                { action: 'customerManagement', label: '客户管理', icon: 'usergroup' },
+                { action: 'unassigned', label: '待分配', icon: 'order-list' },
+                { action: 'overview', label: '经营概览', icon: 'calculator' },
+            ];
+        const personalItems = hasPersonalCRM
+            ? [{ action: 'customerManagement', label: '客户管理', icon: 'usergroup' }]
+            : [];
+        if (combined)
+            personalItems.push({ action: 'teamIntents', label: '机构客户意向', icon: 'user' }, { action: 'teamCustomers', label: '机构客户管理', icon: 'usergroup' }, { action: 'unassigned', label: '待分配', icon: 'order-list' }, { action: 'overview', label: '经营概览', icon: 'calculator' });
+        return personalItems;
+    }
     const items = [
         { action: 'myProjects', label: '我的项目', icon: 'folder', description: '项目与方案', available: true },
         { action: 'contentWorkbench', label: '内容创作', icon: 'video', description: '作品与资料', available: true },
         { action: 'customers', label: '客户意向', icon: 'user', description: '浏览 · 意向 · 追踪', available: true },
     ];
+    if (hasPersonalCRM) {
+        items.push({ action: 'customerManagement', label: '客户管理', icon: 'usergroup', description: '客户档案与跟进', available: true });
+    }
+    if (combined) {
+        items.push({ action: 'teamIntents', label: '机构客户意向', icon: 'user', description: '机构客户与分配', available: true }, { action: 'teamCustomers', label: '机构客户管理', icon: 'usergroup', description: '机构客户档案', available: true }, { action: 'unassigned', label: '待分配', icon: 'order-list', description: '等待分配的客户', available: true }, { action: 'overview', label: '经营概览', icon: 'calculator', description: '机构客户统计', available: true });
+    }
     return items;
 }
 Page({
@@ -127,6 +156,7 @@ Page({
         workbenchMenuItems: buildWorkbenchMenuItems({}),
         serviceMenuItems: buildServiceMenuItems(),
         hasContentWorkbenchAccess: false,
+        hasDesignerCRMAccess: false, teamRole: '', teamOrg: '', canManageOrganization: false, orgMoreOpen: false,
         showWorkbenchSection: false,
         workbenchAccessLoading: false,
         hasShareVisitAccess: false,
@@ -193,6 +223,7 @@ Page({
         this.__workbenchAccessRequestId = Number(this.__workbenchAccessRequestId || 0) + 1;
         this.__shareVisitAccessRequestId = Number(this.__shareVisitAccessRequestId || 0) + 1;
         this.__accessNeedsRefresh = true;
+        this.setData({ orgMoreOpen: false, canManageOrganization: false });
         this.hideShareMaterials();
     },
     onHide() { this.cancelVisibleQueries(); },
@@ -252,20 +283,31 @@ Page({
             certIdentityType: this.data.certIdentityType,
             certDesignerAccess: this.data.certDesignerAccess,
             hasContentWorkbenchAccess: this.data.hasContentWorkbenchAccess,
+            hasDesignerCRMAccess: this.data.hasDesignerCRMAccess,
+            teamRole: this.data.teamRole,
             hasShareVisitAccess: this.data.hasShareVisitAccess,
             workbenchAccessLoading: this.data.workbenchAccessLoading,
             ...overrides,
         };
         const isApprovedDesigner = hasCertifiedDesignerAccess(nextState);
         const hasContentWorkbenchAccess = !!nextState.hasContentWorkbenchAccess;
+        const hasDesignerCRMAccess = nextState.hasDesignerCRMAccess === true;
+        const hasTeamAccess = !!nextState.teamRole;
+        // Organization administration does not grant access to customer data.
+        // Retain the four slots if the team's CRM service is unavailable.
+        const managementOnly = this.data.canManageOrganization && !hasTeamAccess && !hasContentWorkbenchAccess && !hasDesignerCRMAccess;
+        const workbenchMenuItems = managementOnly
+            ? buildWorkbenchMenuItems({ teamRole: 'boss' }).map(item => ({ ...item, available: false }))
+            : buildWorkbenchMenuItems(nextState);
         this.setData({
-            workbenchMenuItems: buildWorkbenchMenuItems(nextState),
+            workbenchMenuItems,
             commonMenuItems: buildCommonMenuItems(),
             serviceMenuItems: buildServiceMenuItems(nextState),
             hasContentWorkbenchAccess,
             isApprovedDesigner,
-            showWorkbenchSection: hasContentWorkbenchAccess,
-            workbenchSectionTitle: '设计师工作台',
+            showWorkbenchSection: hasContentWorkbenchAccess || hasDesignerCRMAccess || hasTeamAccess || this.data.canManageOrganization,
+            workbenchSectionTitle: hasContentWorkbenchAccess || hasDesignerCRMAccess
+                ? '设计师工作台' : hasTeamAccess || managementOnly ? '机构工作台' : '设计师工作台',
         });
     },
     async loadWorkbenchAccess() {
@@ -274,7 +316,7 @@ Page({
         this.__workbenchAccessRequestId = requestId;
         // 每次复核都收起入口；认证结果或上一次授权不能代替当前服务端授权。
         this.setData({ showShareMaterialsPanel: false, workbenchAccessLoading: !!token,
-            hasContentWorkbenchAccess: false, workbenchAuthorization: null, workbenchAuthorizationError: '' });
+            hasContentWorkbenchAccess: false, hasDesignerCRMAccess: false, teamRole: '', teamOrg: '', canManageOrganization: false, orgMoreOpen: false, workbenchAuthorization: null, workbenchAuthorizationError: '' });
         this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess: false });
         if (!token || token !== String(wx.getStorageSync('token') || '')) {
             this.setData({ workbenchAccessLoading: false });
@@ -282,6 +324,86 @@ Page({
         }
         const current = () => requestId === this.__workbenchAccessRequestId
             && token === String(this.data.token || '') && token === String(wx.getStorageSync('token') || '');
+        if (typeof phase3API.getOrganizationControlAccess === 'function') {
+            await this.loadOrganizationControlAccess(current);
+            return;
+        }
+        await Promise.all([this.loadTeamAccess(current), this.loadContentAccess(current)]);
+    },
+    async loadOrganizationControlAccess(current) {
+        try {
+            const access = await phase3API.getOrganizationControlAccess();
+            if (!current())
+                return;
+            const capabilities = access?.capabilities || {};
+            const organization = capabilities.organization || {};
+            const validTeam = capabilities.team === true && organization?.allowed === true
+                && ['boss', 'supervisor'].includes(organization.role)
+                && !!organization.organization_id
+                && Array.isArray(organization.permissions) && organization.permissions.includes('view')
+                && (organization.role !== 'supervisor' || !!organization.group_id);
+            const hasWorkbenchCapability = capabilities.workbench === true;
+            const hasDesignerCRMAccess = capabilities.designer_crm === true;
+            this.setData({
+                teamRole: validTeam ? organization.role : '',
+                canManageOrganization: admitsOrganizationManager(organization),
+                teamOrg: String(organization.organization_name || ''),
+                hasContentWorkbenchAccess: false,
+                hasDesignerCRMAccess,
+                workbenchAccessLoading: hasWorkbenchCapability,
+                workbenchAuthorization: null,
+                workbenchAuthorizationError: '',
+            });
+            this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess: false });
+            if (!hasWorkbenchCapability) {
+                this.resetShareMaterials();
+                this.setData({
+                    workbenchAccessLoading: false,
+                    workbenchAuthorizationError: '工作台服务暂未开通，请联系管理员。',
+                });
+                return;
+            }
+            await this.loadContentAccess(current, { verifiedDesignerCRM: true });
+        }
+        catch (error) {
+            if (!current())
+                return;
+            console.warn('获取机构授权失败:', error);
+            this.resetShareMaterials();
+            this.setData({
+                teamRole: '',
+                teamOrg: '', canManageOrganization: false, orgMoreOpen: false,
+                hasContentWorkbenchAccess: false,
+                hasDesignerCRMAccess: false,
+                workbenchAccessLoading: false,
+                workbenchAuthorization: null,
+                workbenchAuthorizationError: error?.message || '暂时无法确认授权，请检查网络后重试。',
+            });
+            this.refreshWorkbenchMenuItems({
+                teamRole: '',
+                hasContentWorkbenchAccess: false,
+                hasDesignerCRMAccess: false,
+            });
+        }
+    },
+    async loadTeamAccess(current) {
+        if (!phase3API.getTeamCRMAccess)
+            return;
+        try {
+            const a = await phase3API.getTeamCRMAccess();
+            if (!current() || a?.allowed !== true || !['boss', 'supervisor'].includes(a.role)
+                || !a.organizationId || (a.role === 'supervisor' && !a.groupId)
+                || !Array.isArray(a.permissions) || !a.permissions.includes('view'))
+                return;
+            this.setData({ teamRole: a.role, teamOrg: a.organizationName || '' });
+            this.refreshWorkbenchMenuItems();
+        }
+        catch (e) {
+            if (current())
+                console.warn('机构客户权限暂不可用', e?.statusCode || 0);
+        }
+    },
+    async loadContentAccess(current, options = {}) {
         try {
             const authorization = await phase3API.workbenchAuthorization();
             if (!current())
@@ -299,10 +421,11 @@ Page({
             this.setData({ hasContentWorkbenchAccess, workbenchAccessLoading: false,
                 workbenchAuthorizationError: hasContentWorkbenchAccess ? '' : '工作台服务暂未开通，请联系管理员。' });
             this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess });
-            if (hasContentWorkbenchAccess)
-                this.refreshShareMaterials();
-            else
+            if (!hasContentWorkbenchAccess) {
                 this.resetShareMaterials();
+                return;
+            }
+            this.refreshShareMaterials();
         }
         catch (error) {
             if (!current())
@@ -312,13 +435,33 @@ Page({
             this.setData({ hasContentWorkbenchAccess: false, workbenchAccessLoading: false,
                 workbenchAuthorization: null, workbenchAuthorizationError: error?.message || '暂时无法确认授权，请检查网络后重试。' });
             this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess: false });
+            return;
+        }
+        if (options.verifiedDesignerCRM)
+            return;
+        // 机构成员可使用内容工作台，客户管理还需服务端单独核实设计师身份。
+        if (typeof phase3API.getDesignerCRMAccess !== 'function')
+            return;
+        try {
+            const access = await phase3API.getDesignerCRMAccess();
+            if (!current() || access?.allowed !== true)
+                return;
+            this.setData({ hasDesignerCRMAccess: true });
+            this.refreshWorkbenchMenuItems();
+        }
+        catch (error) {
+            if (current())
+                console.warn('客户管理权限核验未通过', error?.statusCode || 0);
         }
     },
     async loadShareVisitAccess() {
         const token = String(this.data.token || wx.getStorageSync('token') || '');
         const requestId = Number(this.__shareVisitAccessRequestId || 0) + 1;
         this.__shareVisitAccessRequestId = requestId;
-        this.setData({ shareVisitAccessLoading: !!token, shareVisitAccessError: false });
+        // Never keep a previously granted share-visit permission while a fresh
+        // check is in flight or after it fails. Only a current success may show it.
+        this.setData({ shareVisitAccessLoading: !!token, shareVisitAccessError: false, hasShareVisitAccess: false });
+        this.refreshWorkbenchMenuItems({ hasShareVisitAccess: false });
         if (!token || token !== String(wx.getStorageSync('token') || '')) {
             this.setData({ hasShareVisitAccess: false, shareVisitAccessLoading: false });
             this.refreshWorkbenchMenuItems({ hasShareVisitAccess: false });
@@ -343,9 +486,8 @@ Page({
                 return;
             console.warn('获取分享访问权限失败:', error);
             const revoked = error?.statusCode === 401 || error?.statusCode === 403;
-            const hasShareVisitAccess = revoked ? false : this.data.hasShareVisitAccess;
-            this.setData({ hasShareVisitAccess, shareVisitAccessLoading: false, shareVisitAccessError: !revoked });
-            this.refreshWorkbenchMenuItems({ hasShareVisitAccess });
+            this.setData({ hasShareVisitAccess: false, shareVisitAccessLoading: false, shareVisitAccessError: !revoked });
+            this.refreshWorkbenchMenuItems({ hasShareVisitAccess: false });
         }
     },
     /**
@@ -383,6 +525,7 @@ Page({
                 isApprovedDesigner: accountChanged ? false : this.data.isApprovedDesigner,
                 workbenchAuthorization: accountChanged ? null : this.data.workbenchAuthorization,
                 hasContentWorkbenchAccess: accountChanged ? false : this.data.hasContentWorkbenchAccess,
+                hasDesignerCRMAccess: false, teamRole: '', teamOrg: '', canManageOrganization: false, orgMoreOpen: false,
                 showWorkbenchSection: accountChanged ? false : this.data.showWorkbenchSection,
                 hasShareVisitAccess: accountChanged ? false : this.data.hasShareVisitAccess,
                 commonMenuItems: buildCommonMenuItems(),
@@ -446,6 +589,7 @@ Page({
                 lastCertificationRefreshTime: 0,
                 lastCertificationRefreshToken: '',
                 hasContentWorkbenchAccess: false,
+                hasDesignerCRMAccess: false, teamRole: '', teamOrg: '', canManageOrganization: false, orgMoreOpen: false,
                 workbenchAuthorization: null,
                 workbenchAuthorizationError: '',
                 showWorkbenchSection: false,
@@ -1093,7 +1237,44 @@ Page({
             return;
         }
     },
+    closeWorkbenchMore() {
+        this.setData({ orgMoreOpen: false });
+    },
+    async onOrganizationManage() {
+        const token = this.data.token;
+        if (!this.data.canManageOrganization || !this.data.orgMoreOpen || !token)
+            return;
+        this.closeWorkbenchMore();
+        const id = this.__workbenchAccessRequestId;
+        const current = () => this.__workbenchAccessRequestId === id
+            && this.data.token === token && token === wx.getStorageSync('token');
+        if (!current())
+            return;
+        try {
+            const access = await phase3API.getOrganizationControlAccess();
+            if (!current())
+                return;
+            if (admitsOrganizationManager(access?.capabilities?.organization)) {
+                wx.navigateTo({
+                    url: '/pages/organization/manage?view=home',
+                    fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }),
+                });
+                return;
+            }
+        }
+        catch {
+            if (!current())
+                return;
+        }
+        wx.showToast({ title: '请重新核对管理权限', icon: 'none' });
+        await this.loadWorkbenchAccess();
+    },
     onWorkbenchMore() {
+        if (this.data.canManageOrganization) {
+            if (this.data.token && this.data.token === wx.getStorageSync('token'))
+                this.setData({ orgMoreOpen: true });
+            return;
+        }
         if (!this.data.hasContentWorkbenchAccess)
             return;
         const choices = this.data.isApprovedDesigner
@@ -1109,6 +1290,8 @@ Page({
         });
     },
     onWorkbenchMenuTap(e) {
+        if (this.data.orgMoreOpen)
+            this.closeWorkbenchMore();
         const action = e.currentTarget.dataset.action;
         const selected = this.data.workbenchMenuItems.find((item) => item.action === action);
         if (!this.isLoggedIn()) {
@@ -1121,6 +1304,26 @@ Page({
         const storedToken = String(wx.getStorageSync('token') || '');
         if (!storedToken || storedToken !== String(this.data.token || '')) {
             wx.showToast({ title: '账号已切换，请重新加载', icon: 'none' });
+            return;
+        }
+        if (this.data.canManageOrganization && !this.data.teamRole && selected?.available === false) {
+            wx.showToast({ title: '团队客户服务暂不可用', icon: 'none' });
+            return;
+        }
+        const teamOnly = !!this.data.teamRole && !this.data.hasContentWorkbenchAccess && !this.data.hasDesignerCRMAccess;
+        if (teamOnly) {
+            const view = action === 'customers' ? 'intents' : action === 'unassigned' ? 'customers&queue=unassigned'
+                : action === 'overview' ? 'overview' : action === 'customerManagement' ? 'customers' : '';
+            if (view) {
+                wx.navigateTo({ url: '/pages/designercrm/team/team?view=' + view, fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }) });
+                return;
+            }
+        }
+        const teamViews = {
+            teamIntents: 'intents', teamCustomers: 'customers', unassigned: 'customers&queue=unassigned', overview: 'overview',
+        };
+        if (this.data.teamRole && teamViews[action]) {
+            wx.navigateTo({ url: '/pages/designercrm/team/team?view=' + teamViews[action], fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }) });
             return;
         }
         if (action === 'shareVisits' || action === 'customers') {
@@ -1182,6 +1385,14 @@ Page({
             wx.navigateTo({ url: '/pages/projectnotes/projectnotes', fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }) });
             return;
         }
+        if (action === 'customerManagement') {
+            if (!this.data.hasDesignerCRMAccess || !selected) {
+                wx.showToast({ title: '当前账号无客户管理权限', icon: 'none' });
+                return;
+            }
+            wx.navigateTo({ url: '/pages/designercrm/customers/customers', fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }) });
+            return;
+        }
         if (action === 'customers') {
             wx.navigateTo({ url: '/pages/sharevisits/sharevisits', fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }) });
             return;
@@ -1219,14 +1430,10 @@ Page({
     },
     onAccountMenuTap(e) {
         const action = e.currentTarget.dataset.action;
-        if (action === 'customerManagement') {
-            if (!this.isLoggedIn()) {
-                wx.showToast({ title: '请先登录', icon: 'none' });
-                return;
-            }
+        if (action === 'consultations') {
             wx.navigateTo({
-                url: '/pages/adminhome/adminhome?target=customer-management',
-                fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }),
+                url: '/pages/customerservice/requests/requests',
+                fail: () => wx.showToast({ title: '咨询记录打开失败', icon: 'none' }),
             });
             return;
         }

@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const b = require('../miniprogram/utils/templateBudget');
 const estimate = require('../miniprogram/utils/buildingEstimate');
 const tracking = require('../miniprogram/utils/tracking/consultation');
+const unifiedPath = '/api/v1/miniprogram/customer-service/requests';
 const detail = {
   id:987,name:'新中式合院',images:['https://test.local/main.jpg','https://test.local/second.jpg'],
   budget_reference:{version:2, rates:{},master:{id:'a',name:'三层',footprintArea:142,buildingArea:380,
@@ -15,7 +16,7 @@ function fixture(t,{noPrice=false,adjusted=false,orphan=false,cancel=false}={}) 
   let p, nav;
   const sent=[], timers=[], events={}, store={token:'one',userInfo:{id:7,token:'one'}};
   const wx=global.wx={
-    getStorageSync:k=>store[k],navigateTo:o=>{nav=o},hideShareMenu(){},showToast(){},
+    getStorageSync:k=>store[k],navigateTo:o=>{nav=o},hideShareMenu(){},showToast(){},showModal(){},
     showActionSheet(o){cancel?o.fail():o.success({tapIndex:0})},redirectTo(){},
   };
   t.after(()=>{ delete global.wx });
@@ -30,11 +31,14 @@ function fixture(t,{noPrice=false,adjusted=false,orphan=false,cancel=false}={}) 
       if (id.endsWith('/templateBudget')) return b;
       if (id.endsWith('/buildingEstimate')) return estimate;
       if (id.endsWith('/tracking/consultation')) return tracking;
-      return {resolveAssetPath:v=>v,blockUnsafeText:()=>false,openEnterpriseCustomerServiceChat:async()=>({opened:true})};
+      if (id.endsWith('/sha256.js')) return require('../miniprogram/utils/crypto-js/src/sha256.js');
+      if (id.endsWith('/customer-service-requests')) return {BASE:unifiedPath,consultationKey:()=> 'request_template_key'};
+      if (id.endsWith('/ai-stream')) return {startAIStream:()=>({abort(){}})};
+      return {resolveAssetPath:v=>v,blockUnsafeText:()=>false};
     },
   });
   Object.assign(p,{getOpenerEventChannel:()=>orphan?undefined:channel,setData(data){Object.assign(this.data,data)},
-    postCustomerService(url,payload){sent.push({url,payload});return Promise.resolve({id:83,contact_method:'online'})},
+    postCustomerService(url,payload){sent.push({url,payload});return Promise.resolve({id:83,consultation_no:'CS-000083'})},
     recordEvent(){throw Error('不得上报私人咨询内容')},promptNicknameIfMissing(){},
     loadBusinessContactConsent(){}});
   p.onLoad({source:'template_budget'});
@@ -54,33 +58,42 @@ test('确认前可核对图号、问题与金额，主动选择联系方式后�
   await p.handoffHuman();
   assert.equal(sent.length,1);
   const {url,payload}=sent[0];
-  assert.equal(url,tracking.REQUEST_PATH);
+  assert.equal(url,unifiedPath);
   assert.equal(payload.source,'template_budget');
   assert.equal(payload.contact_method,'online');
-  const info=payload.payload.template_budget;
-  assert.equal(info.template_id,987);
-  assert.equal(info.image_index,1);
-  assert.equal(info.question,'这种外墙能改吗？');
-  assert.equal(info.version,2);
-  assert.equal(info.input.buildingArea,400);
-  assert.equal(info.estimate_amount,undefined);
+  assert.equal(payload.question,'这种外墙能改吗？');
+  assert.equal(payload.context.template_id,987);
+  assert.equal(payload.context.image_index,1);
+  assert.equal(payload.context.source_url,detail.images[1]);
+  assert.equal(payload.context.budget_version,2);
+  assert.deepEqual({...payload.context.input},{footprintArea:150,buildingArea:400,floorCount:3,
+    foundationType:'桩基础',structureType:'框架结构',basementType:'全地下室',
+    roofType:'坡屋顶',facadeStyle:'真石漆',windowStandard:'品质型'});
+  assert.match(payload.context.title,/地上 400㎡/);
+  assert.equal(payload.context.estimate_amount,undefined);
   assert.equal(p.data.templateReceipt,83);
+  assert.equal(p.data.lastConsultation.consultation_no,'CS-000083');
 });
 for(const noPrice of [false,true]) test(noPrice?'无价格时仍可只带图咨询':'移除个人预算后仅发送图与问题',async t=>{
   const {p,sent}=fixture(t,{adjusted:!noPrice,noPrice});
   if(!noPrice)p.toggleTemplateBudget();
   await p.handoffHuman();
-  const info=sent[0].payload.payload.template_budget;
-  assert.deepEqual(Object.keys(info).sort(),['image_index','image_url','question','template_id']);
+  const {payload}=sent[0];
+  assert.equal(payload.context.template_id,987);
+    assert.equal(payload.context.image_index,1);
+  assert.equal(payload.context.source_url,detail.images[1]);
+  assert.equal(payload.context.budget_version,undefined);
+    assert.equal(payload.context.input,undefined);
   assert.equal(JSON.stringify(sent).includes('883575'),false);
-  assert.equal(sent[0].payload.demand_summary,info.question);
+  assert.equal(payload.question,'我喜欢这套外观，想请设计师看看我家的地块是否适合。');
 });
 test('从详情页仅带图进入后，可选附加参考预算',async t=>{
   const {p,sent}=fixture(t);
   assert.equal(p.data.includeBudget,false);
   p.toggleTemplateBudget();
   await p.handoffHuman();
-  assert.equal(sent[0].payload.payload.template_budget.input.buildingArea,380);
+  assert.equal(sent[0].payload.context.budget_version,2);
+  assert.match(sent[0].payload.context.title,/地上 380㎡/);
 });
 for(const mode of ['cancel','orphan','account','empty']) test('不提交 '+mode,async t=>{
   const {p,sent,store}=fixture(t,{[mode]:true,adjusted:true});
@@ -110,10 +123,9 @@ test('意向设计师从真实名录搜索及分页，发送编号，不由客�
   p.choosePreferredDesigner({currentTarget:{dataset:{id:51}}});
   assert.equal(p.data.preferredDesigner.name,'方工');
   await p.handoffHuman();
-  const {payload}=sent[0];
-  assert.equal(payload.payload.template_budget.preferred_designer_id,51);
-  assert.equal(payload.assigned_to,undefined);
-  assert.equal(payload.payload.template_budget.preferred_designer_name,undefined);
+  assert.equal(sent[0].payload.context.designer_user_id,51);
+  assert.equal(sent[0].payload.assigned_to,undefined);
+  assert.equal(sent[0].payload.context.designer_name,undefined);
 });
 test('名录读取失败仍可由平台安排，退出选择后不提交多余资料',async t=>{
   const {p,sent}=fixture(t);
@@ -122,5 +134,5 @@ test('名录读取失败仍可由平台安排，退出选择后不提交多余�
   assert.ok(p.data.designerError);
   p.closeDesignerPicker();
   await p.handoffHuman();
-  assert.equal(sent[0].payload.payload.template_budget.preferred_designer_id,undefined);
+  assert.equal(sent[0].payload.context.designer_user_id,undefined);
 });

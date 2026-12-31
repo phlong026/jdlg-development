@@ -1,0 +1,71 @@
+<block wx:if="{{__profileAccessMounted}}">
+  <view class="crm">
+    <view wx:if="{{teamRole}}" class="crm-tabs" role="tablist">
+      <view class="tab selected" role="tab">我的客户</view>
+      <view class="tab" data-view="customers" bindtap="team" role="tab">{{teamRole === 'supervisor' ? '本组客户' : '团队客户'}}</view>
+      <view class="tab" data-view="overview" bindtap="team" role="tab">{{teamRole === 'supervisor' ? '本组概览' : '经营概览'}}</view>
+    </view>
+    <view class="between head">
+      <view class="row"><button class="plain" disabled="{{!ready}}" bindtap="workflow" data-view="pool">机构公海</button><button class="plain" disabled="{{!ready}}" bindtap="workflow" data-view="requests">我的申请</button>
+        <button wx:if="{{ready && noticeAllowed}}" class="plain" bindtap="toggleNotices" aria-expanded="{{noticesOpen}}">{{noticesOpen ? '收起提醒' : '站内提醒'}}</button>
+      </view>
+      <button class="primary" disabled="{{!ready}}" bindtap="create">报备客户</button>
+    </view>
+    <view wx:if="{{ready && noticeAllowed && noticesOpen}}" class="card inbox">
+      <view class="note">最近 100 条中的本人可见提醒</view>
+      <view wx:if="{{noticeBusy}}" class="note">正在读取提醒…</view>
+      <view wx:elif="{{noticeError}}" class="error" role="alert">{{noticeError}}<button class="plain" bindtap="reloadNotices">重新读取</button></view>
+      <view wx:elif="{{!notices.length}}" class="note">暂无站内提醒</view>
+      <view class="inbox-list">
+        <view wx:for="{{notices}}" wx:key="id" class="notice">
+          <view class="wrap">{{item.content}}</view>
+          <view class="between notice-actions">
+            <text class="note">{{item.time}}</text>
+            <view class="row">
+              <button class="plain" data-id="{{item.id}}" bindtap="openNotice">查看档案</button>
+              <text wx:if="{{item.seen}}" class="note">已读</text>
+              <button wx:else class="plain" data-id="{{item.id}}" disabled="{{item.pending}}" bindtap="markSeen">{{item.pending ? '处理中' : '标为已读'}}</button>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+    <view class="row search">
+      <input class="grow" placeholder="姓名、客户编号或报备电话" maxlength="60" value="{{keyword}}" bindinput="searchInput" confirm-type="search" bindconfirm="search" />
+      <button class="plain" bindtap="search">搜索</button>
+    </view>
+    <scroll-view scroll-x enhanced show-scrollbar="{{false}}" class="queues">
+      <view wx:for="{{queues}}" wx:key="key" class="queue {{queue === item.key ? 'selected' : ''}}" bindtap="filterQueue" data-queue="{{item.key}}" role="button">{{item.text}}</view>
+    </scroll-view>
+    <view class="between filters">
+      <view class="row">
+        <picker range="{{stages}}" value="{{stageIndex}}" bindchange="stage"><view class="select">{{stages[stageIndex]}} ﹀</view></picker>
+        <picker range="{{intents}}" value="{{intentIndex}}" bindchange="intent"><view class="select">{{intents[intentIndex]}} ﹀</view></picker>
+      </view>
+      <button wx:if="{{keyword || queue !== 'all' || intentIndex || stageIndex}}" class="plain" bindtap="clear">重置</button>
+      <text wx:elif="{{ready}}" class="note">{{total}} 位</text>
+    </view>
+    <view wx:for="{{items}}" wx:key="id" class="card" bindtap="open" data-id="{{item.id}}" role="button" hover-class="pressed">
+      <view class="row">
+        <view class="avatar">{{item.initial}}</view>
+        <view class="grow">
+          <view class="between"><text class="name">{{item.name}}</text><text class="badge {{item.stage}}">{{item.stageText}}</text></view>
+          <view class="note">{{item.category || '待确认'}} · {{item.sourceText}}{{item.intentText ? ' · ' + item.intentText : ''}}</view>
+        </view>
+      </view>
+      <view wx:if="{{item.plan || item.last}}" class="divider">
+        <view wx:if="{{item.plan}}" class="{{item.overdue ? 'overdue' : ''}}">{{item.plan}}</view>
+        <view wx:if="{{item.last}}" class="note">最近跟进 · {{item.last}}</view>
+      </view>
+    </view>
+    <view wx:if="{{error}}" class="state"><view>{{error}}</view><button bindtap="retry">重新加载</button></view>
+    <view wx:elif="{{loading}}" class="state">正在读取客户…</view>
+    <view wx:elif="{{!items.length}}" class="state">
+      <view>{{keyword || queue !== 'all' || intentIndex || stageIndex ? '没有符合条件的客户' : '暂无由你负责的客户'}}</view>
+      <view class="note">可报备新客户，或等待已有客户分配。</view>
+    </view>
+    <button wx:elif="{{more}}" class="plain bottom" bindtap="onReachBottom">加载更多</button>
+    <view wx:else class="note bottom">共 {{total}} 位客户</view>
+  </view>
+</block>
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

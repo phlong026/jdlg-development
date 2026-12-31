@@ -45,7 +45,7 @@ test('compiled landing and delivery use content-driven pages only for modern rep
   assert.doesNotMatch(text(render('landing', { houseEnabled: true })), /14 页|10 页/);
   assert.match(text(render('landing', { houseEnabled: false })), /14 页/);
   const delivery = render('delivery', { modern: true, houseReport: true, canDownload: true, report: { paid: true, bound: false } });
-  assert.match(text(delivery), /完整 PDF/); assert.match(text(delivery), /可选/);
+  assert.match(text(delivery), /完整 PDF/); assert.match(text(delivery), /站内提交并保留回复/);
   assert.doesNotMatch(text(delivery), /14 页|10 页|待添加并确认身份/);
   assert.ok(nodes(delivery).some(node => node.attr?.bindtap === 'document'));
 });

@@ -40,7 +40,11 @@ function buildDefaultPersonalInfoItems() {
 }
 Page({
     __personalInfoRequestId: 0,
+    __contactEpoch: 0,
     data: {
+        contactGranted: false,
+        contactReady: false,
+        contactBusy: false,
         darkMode: false,
         cacheSize: '0MB',
         version: '1.0.0',
@@ -67,18 +71,89 @@ Page({
         this.loadProfileIdentity();
         this.loadPersonalInfo();
         const tab = String(options?.tab || '').trim();
+        if (tab === 'contact')
+            this.setData({ scrollIntoView: 'contact-settings' });
         if (tab === 'privacy') {
             this.setData({ scrollIntoView: 'privacy-section' });
         }
     },
     onShow() {
+        this.readContactChoice();
         this.loadProfileIdentity();
         this.loadPersonalInfo();
         this.syncPermissionSettings();
         this.syncTrackingEnabled();
     },
     onUnload() {
+        this.__contactEpoch++;
         this.__personalInfoRequestId++;
+    },
+    readContactChoice() {
+        this.setData({ contactReady: false, contactGranted: false, contactBusy: false });
+        this.contactChoiceRequest();
+    },
+    changeContactChoice(event) {
+        if (this.data.contactBusy || !this.ensureLoggedIn())
+            return;
+        const action = event.currentTarget.dataset.action;
+        if (!this.data.contactReady) {
+            this.readContactChoice();
+            return;
+        }
+        if (action !== 'grant' && action !== 'withdraw')
+            return;
+        const accepted = action === 'grant';
+        const token = wx.getStorageSync('token');
+        const epoch = this.__contactEpoch;
+        wx.showModal({
+            title: accepted ? '允许长期业务联系' : '撤回全部业务联系授权',
+            content: accepted
+                ? '允许平台在你主动咨询或访问分享内容后，使用账号绑定手机号进行业务跟进和线索登记。仅预约本次回电无需开启，可随时撤回。'
+                : '关闭长期授权并取消所有未完成回电，包括本次填写的号码。原咨询记录和在线服务不受影响。',
+            confirmText: accepted ? '同意授权' : '全部撤回',
+            success: result => {
+                if (result.confirm && epoch === this.__contactEpoch && token === wx.getStorageSync('token'))
+                    this.contactChoiceRequest(accepted);
+            },
+        });
+    },
+    contactChoiceRequest(accepted) {
+        const token = String(wx.getStorageSync('token') || '');
+        const epoch = ++this.__contactEpoch;
+        if (!token)
+            return;
+        const apiPath = '/api/v1/miniprogram/customer-service/contact-consent';
+        const purpose = 'use_bound_phone_for_business_contact';
+        const version = 'phone_contact_v2';
+        const write = accepted !== undefined;
+        const body = write ? { purpose, version, accepted } : {};
+        const params = (0, parameter_1.generateRequestParams)(token, body, apiPath, (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '');
+        const current = () => epoch === this.__contactEpoch && token === wx.getStorageSync('token');
+        this.setData({ contactBusy: true });
+        const failed = () => {
+            if (!current())
+                return;
+            this.setData({ contactBusy: false, contactReady: false, contactGranted: false });
+            if (write)
+                wx.showToast({ title: '结果未确认，请重新读取', icon: 'none' });
+        };
+        wx.request({
+            url: API_BASE_URL + apiPath, method: write ? 'PUT' : 'GET', data: body, timeout: 10000,
+            header: { ...(0, parameter_1.paramsToHeaders)(params), 'Content-Type': 'application/json' },
+            success: (res) => {
+                if (!current())
+                    return;
+                const data = res.data?.data;
+                if (res.statusCode !== 200 || res.data?.code !== 0 || data?.version !== version ||
+                    (!write && data?.purpose !== purpose) || typeof data?.accepted !== 'boolean' ||
+                    (write && data.accepted !== accepted))
+                    return failed();
+                this.setData({ contactBusy: false, contactReady: true, contactGranted: data.accepted });
+                if (write)
+                    wx.showToast({ title: accepted ? '已开启长期授权' : '已撤回全部授权', icon: 'none' });
+            },
+            fail: failed,
+        });
     },
     syncTrackingEnabled() {
         trackingConsent.refreshConfig().then(() => {

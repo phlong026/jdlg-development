@@ -626,9 +626,17 @@ test('rendered refunded and unverified records provide support without allowing 
     }));
     assert.match(review,/退款记录需联系客服/);
     assert.doesNotMatch(review,/继续支付|提交核验并确认费用|立即提现|提现资格已开通/);
-    if(name==='real')assert.match(review,/contact/);
+    if(name==='real') {
+      assert.match(review,/联系客服/);
+      assert.match(readWxml('miniprogram/pages/real/real.wxml'),/bindtap="onContactService"/);
+      assert.doesNotMatch(readWxml('miniprogram/pages/real/real.wxml'),/open-type="contact"/);
+    }
   }
 });
+
+function readWxml(relativePath) {
+  return fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8');
+}
 
 const unverified = {status:'verification_required',application_id:9,cert_type:'designer',can_withdraw:false};
 const resolved = {...frozen,status:'refund_resolved',stage:'退款复核已结案',has_refund_review:false};

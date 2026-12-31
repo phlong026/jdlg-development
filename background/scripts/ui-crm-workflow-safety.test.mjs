@@ -148,14 +148,32 @@ test('session cache: a pending A overview cannot populate B page data or navigat
  env.leadApi.getCustomerLeadOverview=async()=>({todo_count:2,total_count:2});await h.flush();assert.equal(env.store.useLeadOverviewCounts().todo_count,2);old.resolve({todo_count:99,total_count:99});await h.flush();assert.equal(env.store.useLeadOverviewCounts().todo_count,2);
 });
 
-test('push retry: same-frame duplicate clicks submit once; acknowledged retry stays removed after read failure',async()=>{
- const env=environment();const pending=deferred();let writes=0,reads=0;env.crm=async(url,o={})=>{if(o.method){writes++;return pending.promise}reads++;if(reads>1)throw new Error('read failed');return {configured:true,failures:[{id:'N1',pushError:'failed'}],uncertain:[]}};
- const h=await env.mount('customerWorkflow.tsx','PushStatus');const handler=h.button('核实后重试').props.onClick;const first=handler();await handler();assert.equal(writes,1);pending.resolve();await first;await h.flush();assert.match(h.text(),/重试已提交/);assert.match(h.text(),/read failed/);assert.equal(h.all(n=>n.type==='button'&&textOf(n)==='核实后重试').length,0);await handler();assert.equal(writes,1);
+test('通知只读：旧响应声称已配置，也只展示站内模式与脱敏历史数量',async()=>{
+ const env=environment(),calls=[];
+ env.crm=async(url,o={})=>{calls.push([url,o.method]);return {configured:true,failures:[{id:'private-ID',pushError:'private-error'}],uncertain:[{id:'private-unknown'}]}};
+ const h=await env.mount('customerWorkflow.tsx','PushStatus');
+ assert.match(h.text(),/仅站内/);assert.match(h.text(),/历史失败 1 条/);assert.match(h.text(),/待核实 1 条/);
+ assert.doesNotMatch(h.text(),/private|重试|启动|已配置启用|已发送|已送达/);
+ assert.deepEqual(h.all(n=>n.type==='button').map(textOf),['刷新提醒状态']);
+ await click(h,'刷新提醒状态');await h.flush();
+ assert.deepEqual(calls,[['/push-status',undefined],['/push-status',undefined]]);
 });
 
-test('push retry: failures release only their own lock and a successful refresh clears the old error',async()=>{
- const env=environment();let fail=true,writes=0;env.crm=async(url,o={})=>{if(o.method){writes++;if(fail)throw new CRMError(409,'只能重试失败通知');return;}return {configured:true,failures:[{id:'N1',pushError:'failed'}],uncertain:[{id:'N2'}]}};
- const h=await env.mount('customerWorkflow.tsx','PushStatus');await click(h,'核实后重试');h.render();assert.equal(h.button('核实后重试').props.disabled,false);await click(h,'刷新提醒状态');h.render();assert.doesNotMatch(h.text(),/只能重试失败通知/);fail=false;await click(h,'核实后重试');h.render();assert.equal(writes,2);assert.equal(h.all(n=>n.type==='button'&&textOf(n)==='核实后重试').length,0);
+test('通知只读：读取失败不回显原文或冒充零条，刷新恢复，不下发任何写入',async()=>{
+ const env=environment();let fail=true;env.crm=async(url,o={})=>{assert.equal(o.method,undefined);if(fail)throw Error('private-detail');return {configured:false,failures:[],uncertain:[]}};
+ const h=await env.mount('customerWorkflow.tsx','PushStatus');
+ assert.match(h.text(),/仅站内/);assert.doesNotMatch(h.text(),/private|历史失败 0 条|待核实 0 条/);assert.match(h.text(),/读取失败/);
+ fail=false;await click(h,'刷新提醒状态');await h.flush();
+ assert.match(h.text(),/历史失败 0 条/);assert.doesNotMatch(h.text(),/读取失败/);
+});
+
+test('站内提醒：失权空标识不提供查档，授权记录仍能查看，已读独立保留',async()=>{
+ const env=environment(),opened=[];
+ env.crm=async()=>[null,'','  ','../other','bad\\path','C8'].map((customerId,i)=>({id:String(i),customerId,content:'站内提醒',seen:false}));
+ const h=await env.mount('customerWorkflow.tsx','NoticePanel',{open:id=>opened.push(id)});
+ assert.equal(h.all(n=>n.type==='button'&&textOf(n)==='查看客户').length,1);
+ h.button('查看客户').props.onClick();assert.deepEqual(opened,['C8']);
+ assert.equal(h.all(n=>n.type==='button'&&textOf(n)==='已读').length,6);
 });
 
 test('notice seen and sync retry both reject same-frame duplicate handlers',async()=>{
@@ -320,4 +338,10 @@ test('drawer identity: cached claim cannot follow a canonical redirect or a new 
  returned=customer('B',{lifecycle:'pool',poolAt:'2026-10-01'});drawer.find(n=>typeof n.type==='function'&&n.type.name==='Feedback'&&n.props.retry).props.retry();await drawer.flush();await claim();assert.deepEqual(writes,[]);
  drawer.props={...drawer.props,id:'B'};drawer.render();await claim();assert.deepEqual(writes,[]);await drawer.flush();await claim();assert.deepEqual(writes,[]);
  await click(drawer,'重新报备并认领');assert.deepEqual(writes,['/customers/B/claim']);
+});
+test('通知只读：历史核对仅为本批次，失败与待核实最多各 20 条',async()=>{
+ const env=environment();env.crm=async()=>({configured:true,failures:Array(24).fill({}),uncertain:Array(29).fill({})});
+ const h=await env.mount('customerWorkflow.tsx','PushStatus');
+ assert.match(h.text(),/本批次/);assert.match(h.text(),/各 20 条/);
+ assert.match(h.text(),/历史失败 20 条/);assert.match(h.text(),/待核实 20 条/);
 });

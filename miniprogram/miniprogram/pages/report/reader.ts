@@ -19,7 +19,7 @@ function paymentBlockHint(reason: string): string {
 export function readerPage(delivery: boolean) {
     const definition: WechatMiniprogram.Page.Options<any, any> = {
         data: {
-            id: '', loading: true, error: '', report: null as any, sections: [] as any[], facts: null as any, missing: [] as string[], statusLabel: '', pdfStatusLabel: '正在核对', deliveryHint: '读取报告状态后显示制作与领取进度。', price: '', paying: false, qrURL: '', canDownload: false, documentURL: '', documentStatus: 'loading', documentMode: delivery ? 'full' : 'preview', showDocument: false,
+            id: '', loading: true, error: '', report: null as any, sections: [] as any[], facts: null as any, missing: [] as string[], statusLabel: '', pdfStatusLabel: '正在核对', deliveryHint: '读取报告状态后显示制作与领取进度。', price: '', paying: false, canDownload: false, documentURL: '', documentStatus: 'loading', documentMode: delivery ? 'full' : 'preview', showDocument: false,
             modern: false, houseReport: false, canRetry: false, contactSupport: false, needsConfirmation: false, confirmationChoice: '', confirmationOptions: [] as any[], confirming: false, canPurchase: false, prioritySummary: '', paymentBlockHint: '', houseInputs: [] as any[]
         },
         onLoad(options: any) {
@@ -78,7 +78,7 @@ export function readerPage(delivery: boolean) {
                             : '预计约 3–5 分钟，实际以生成进度为准。离开页面不会中断制作，可稍后返回查看。';
                 }
                 if (modern && report.paid) {
-                    if (report.status === 'ready') deliveryHint = '完整报告已保存在私有云存储，使用当前购买账号即可领取；企业微信可用于后续沟通。';
+                    if (report.status === 'ready') deliveryHint = '完整报告已保存在私有云存储，使用当前购买账号即可在本页领取。';
                     else if (report.status !== 'failed') deliveryHint = '正在按您家的需求分阶段生成文字与图片，完成后自动合成 PDF。离开页面不会中断，可稍后回来查看。';
                 }
                 if (contactSupport) {
@@ -135,7 +135,7 @@ export function readerPage(delivery: boolean) {
             const scope = this.data.report.protocol_version === 'report-house-v1'
                 ? '包含整屋概念方案、分层空间与图示、方案比较、预算边界、设计任务书及行动清单。页数随楼层和方案内容变化。'
                 : modern ? '包含需求分析、方向比较、预算口径、设计需求及行动清单。' : '包含三种概念方案及比较、预算建议，共 14 页 PDF。';
-            const receipt = modern ? '支付后异步制作，当前购买账号可直接领取，企业微信沟通可选。' : '支付后开始制作，需添加企业微信领取本人专属入口。';
+                const receipt = '支付后开始制作，完成后使用当前购买账号在本页领取，报告问题可在站内咨询。';
             const agreed = await new Promise<boolean>(resolve => wx.showModal({ title: '购买完整建房报告', content: '价格 ¥' + this.data.price + '。' + scope + receipt + '不含施工图、审批或人工定制设计。', confirmText: '确认购买', success: r => resolve(r.confirm), fail: () => resolve(false) }));
             if (!agreed)
                 return;
@@ -190,26 +190,11 @@ export function readerPage(delivery: boolean) {
         delivery() { wx.navigateTo({ url: '/pages/report/delivery?id=' + this.data.id, fail: () => this.setData({ error: '打开失败，请重试。' }) }); },
         preview() { wx.navigateTo({ url: '/pages/report/preview?id=' + this.data.id, fail: () => this.setData({ error: '打开失败，请重试。' }) }); },
         async contact() {
-            if (!this.data.report?.paid)
-                return;
             this.setData({ error: '' });
-            try {
-                const contact = await reportRequest('/' + this.data.id + '/wecom', 'POST');
-                if (contact.bound === true) {
-                    await this.refresh();
-                    return;
-                }
-                if (!/^https:\/\//.test(contact.qr_url || ''))
-                    throw new Error('企业微信领取入口暂时不可用，请稍后重试。');
-                this.setData({ qrURL: contact.qr_url });
-            }
-            catch (error: any) {
-                this.setData({ error: error.message });
-            }
-        },
-        showQR() {
-            if (this.data.qrURL)
-                wx.previewImage({ urls: [this.data.qrURL], fail: () => this.setData({ error: '二维码打开失败，请重试。' }) });
+            wx.navigateTo({
+                url: '/pages/customerservice/customerservice?source=report&kind=support&report_id=' + encodeURIComponent(this.data.id),
+                fail: () => this.setData({ error: '站内咨询打开失败，请重试。' }),
+            });
         },
         async document() {
             this.setData({ showDocument: true, documentStatus: 'loading', error: '' });

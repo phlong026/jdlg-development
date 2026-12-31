@@ -62,6 +62,12 @@ Page({
         if (!this.data.loading || this._sessionToken !== wx.getStorageSync('token'))
             this.loadStatus();
     },
+    onContactService() {
+        wx.navigateTo({
+            url: '/pages/customerservice/customerservice?source=certification&kind=support',
+            fail: () => wx.showToast({ title: '站内客服打开失败', icon: 'none' }),
+        });
+    },
     switchTab(e) {
         if (this.data.loading || this.data.status === 'pending_payment' || this.data.paymentBlocked)
             return;

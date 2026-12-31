@@ -46,6 +46,7 @@ export const platformSections: NavSection[] = [
             { path: '/ai-tasks', label: 'AI任务中心', icon: FiActivity },
             { path: '/ai-content-audits', label: 'AI内容抽检', icon: FiImage },
             { path: '/ai-video-studio', label: 'AI 视频工作区', icon: FiActivity },
+            { path: '/consultation-requests', label: '咨询接待', icon: FiFileText },
             { path: '/support-tickets', label: '异常工单中心', icon: FiFileText },
         ],
     },
@@ -96,7 +97,8 @@ export const customerSection: NavSection = {
  * 当前账号可见的导航分组。
  * fail-closed：仅 platform_admin 渲染平台菜单；scope 缺失或未知值时不暴露平台模块（与页内 tab 判定一致）。
  */
-export function visibleSections(scope: string | undefined, crmEnabled: boolean | undefined): NavSection[] {
+export function visibleSections(scope: string | undefined, crmEnabled: boolean | undefined, native=false): NavSection[] {
+    if(native) return scope==='platform_admin'?visibleSections(scope,crmEnabled).map(group=>({...group,items:group.items.filter(i=>i.path!=='/sales-overview').map(i=>i.path==='/customer-management'?{...i,label:'客户归属异常'}:i)})).filter(g=>g.items.length):[];
     if (scope !== 'platform_admin' && scope !== 'crm_only') return [customerSection];
     if (scope === 'crm_only') return [{ title: '销售', items: [{ path: '/sales-overview', label: '销售总览', icon: FiBarChart2 }, ...customerSection.items] }, { title: '访问记录', items: [{ path: '/share-tracking', label: '分享访问记录', icon: FiShare2 }] }];
     return crmEnabled ? [platformSections[0], customerSection, ...platformSections.slice(1)] : platformSections;
@@ -235,7 +237,13 @@ export const navGroups: NavGroup[] = [
             { path: '/report-center', label: '报表导出' },
         ],
     },
-    { id: 'support', label: '异常工单', icon: FiFileText, pages: [{ path: '/support-tickets', label: '异常工单中心' }] },
+    {
+        id: 'support', label: '咨询与异常', icon: FiFileText,
+        pages: [
+            { path: '/consultation-requests', label: '咨询接待' },
+            { path: '/support-tickets', label: '异常工单中心' },
+        ],
+    },
     {
         id: 'settings', label: '系统设置', icon: FiSettings, pinned: true,
         // AI 配置入口已迁至「AI 运营 → 定价与供应商」（/ai-config 路由保留可回滚）
@@ -253,7 +261,8 @@ export const navGroups: NavGroup[] = [
  * - platform_admin：不单列"客户管理"，它作为"销售"的第三张卡片「客户」（总览 · 线索 · 客户）始终可见；
  *   未启用 CRM 时卡片标注「未接入」。
  */
-export function visibleGroups(scope: string | undefined, crmEnabled: boolean | undefined): NavGroup[] {
+export function visibleGroups(scope: string | undefined, crmEnabled: boolean | undefined, native=false): NavGroup[] {
+    if(native) return scope==='platform_admin'?visibleGroups(scope,crmEnabled).map(group=>({...group,pages:group.pages.filter(i=>i.path!=='/sales-overview').map(i=>i.path==='/customer-management'?{...i,label:'客户归属异常'}:i)})).filter(g=>g.pages.length):[];
     const crm = navGroups.find((g) => g.id === 'crm')!;
     if (scope !== 'platform_admin' && scope !== 'crm_only') return [crm];
     // crm_only：销售总览（各看各的）+ 客户；线索与系统设置不开放
@@ -267,7 +276,7 @@ export function visibleGroups(scope: string | undefined, crmEnabled: boolean | u
     return navGroups
         .filter((g) => g.id !== 'crm')
         .map((g) => (g.id === 'sales' ? { ...g, pages: [
-            ...g.pages,
+            ...g.pages.map(page => crmEnabled && page.path === '/customer-leads' ? { ...page, badgeKey: undefined } : page),
             crmEnabled
                 ? { path: crm.pages[0].path, label: '客户', icon: FiUsers, tone: 'blue' as const }
                 : { path: crm.pages[0].path, label: '客户', icon: FiUsers, tone: 'gray' as const, note: '未接入' },

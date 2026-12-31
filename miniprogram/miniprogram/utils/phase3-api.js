@@ -34,10 +34,11 @@ function responseError(response, fallback) {
   return Object.assign(new Error(data.msg || fallback), { statusCode: response && response.statusCode || 0, code: data.code, authorization: data.data && data.data.authorization });
 }
 
-function request(path, method = 'GET', body = {}, query = {}, timeout = 10000, networkMessage = '网络不可用，请检查连接') {
+function request(path, method = 'GET', body = {}, query = {}, timeout = 10000, networkMessage = '网络不可用，请检查连接', crmGrant) {
   const fullPath = path + queryString(query);
   const layoutHeaders = path === WORKBENCH + '/contents' || path.startsWith(WORKBENCH + '/contents/')
     ? { 'X-JDLG-Article-Layout': 'backgrounds-v1' } : {};
+  if (crmGrant && path.startsWith('/api/v1/miniprogram/designer-crm/team/')) layoutHeaders['X-CRM-Grant-Version'] = String(crmGrant);
   return new Promise((resolve, reject) => wx.request({
     url: ORIGIN + fullPath, method, data: body, header: Object.assign(authHeaders(fullPath, body), layoutHeaders), timeout,
     success(response) {
@@ -383,7 +384,23 @@ async function writingPrompts() {
   return request(WORKBENCH + '/writing-prompts');
 }
 
+function getDesignerCRMAccess() {
+  return request('/api/v1/miniprogram/designer-crm/access');
+}
+function getTeamCRMAccess() {
+  return request('/api/v1/miniprogram/designer-crm/team/access');
+}
+function getOrganizationControlAccess() {
+  return request('/api/v1/miniprogram/organization-control/access');
+}
+function designerCRMTarget(visitor) {
+  // Use the numeric part only so client and server agree on the signed path.
+  if (!/^u:[1-9][0-9]*$/.test(visitor)) return Promise.reject(new Error('访客身份未确认'));
+  return request('/api/v1/miniprogram/designer-crm/visitors/' + visitor.slice(2));
+}
+
 module.exports = {
+  getDesignerCRMAccess, getTeamCRMAccess, getOrganizationControlAccess, designerCRMTarget,
   workbenchAuthorization, presentWorkbenchAuthorization, authorizationDate,
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, getDocumentFirstPage, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, deleteMyShare, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,

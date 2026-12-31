@@ -36,7 +36,7 @@ const AdminLayout: React.FC = () => {
     const session = useManagementSession();
     const [navMode, setNavMode] = useState<NavMode>(readNavMode);
     const [searchOpen, setSearchOpen] = useState(false);
-    const groups = visibleGroups(session.user?.scope, session.user?.crmEnabled);
+    const groups = visibleGroups(session.user?.scope, session.user?.crmEnabled, session.user?.crmNative);
     // 在当前账号可见的分组里定位：启用 CRM 时 /customer-management 属于「销售线索」的二级页
     const where = locate(pathname, groups);
     const current = routes.find((route) => route.path === pathname || route.path === where?.page.path);

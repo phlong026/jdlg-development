@@ -16,6 +16,20 @@
   ],
   "subPackages": [
     {
+      "root": "pages/organization",
+      "pages": ["manage"]
+    },
+    {
+      "root": "pages/designercrm",
+      "pages": [
+        "customers/customers",
+        "detail/detail",
+        "report/report",
+        "team/team",
+        "workflow/workflow"
+      ]
+    },
+    {
       "root": "pages/agentdetail",
       "pages": [
         "agentdetail",
@@ -295,7 +309,8 @@
     {
       "root": "pages/customerservice",
       "pages": [
-        "customerservice"
+        "customerservice",
+        "requests/requests"
       ]
     },
     {

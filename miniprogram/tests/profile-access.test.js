@@ -36,7 +36,7 @@ const anonymousBusinessRoutes = new Set([
 ]);
 
 test('every business route hides its content behind the shared profile guard', () => {
-  assert.equal(businessRoutes.length, 87);
+  assert.equal(businessRoutes.length, 94);
   const agentPages = new Set([
     'pages/agentdetail/agentdetail', 'pages/agentdetail/plan-review', 'pages/agentdetail/deliverables',
     'pages/agentdetail/page-book', 'pages/agenthistory/agenthistory',

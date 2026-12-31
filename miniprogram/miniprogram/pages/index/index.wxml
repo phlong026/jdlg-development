@@ -345,7 +345,7 @@
           <text class="supplier-option-badge green">立即咨询</text>
           <view class="supplier-option-arrow"><mini-icon name="chevron-right" size="30rpx" aria-hidden="true" /></view>
         </view>
-        <button class="supplier-option-contact-btn" open-type="contact" bindcontact="onNativeContactSuccess" aria-label="在线客服"></button>
+        <button class="supplier-option-contact-btn" bindtap="onSmartServiceTap" aria-label="站内在线客服"></button>
       </view>
 
       <!-- 电话咨询 -->
@@ -361,7 +361,7 @@
         </view>
       </view>
 
-      <!-- 智能客服（企微客服，失败弹二维码） -->
+      <!-- 智能客服（站内咨询） -->
       <view class="supplier-option" bindtap="onSmartServiceTap" role="button" aria-label="智能客服">
         <view class="supplier-option-icon supplier-ai-icon"><image class="supplier-ai-image" src="{{homeAssets.customerService}}" mode="aspectFit" aria-hidden="true" /></view>
         <view class="supplier-option-content">

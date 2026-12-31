@@ -39,12 +39,15 @@ test('a phone reading has four ordered sections, not fourteen squeezed PDF sheet
   assert.throws(() => f.previewSections({ ...snapshot, pages: [...snapshot.pages].reverse() }));
 });
 
-test('payment callback never grants PDF access: server paid, bound and ready all required', () => {
+test('payment callback never grants PDF access: paid, station channel and ready all required', () => {
   const f = flow();
-  assert.equal(f.canOpenFull({ paid: false, bound: true, status: 'ready' }), false);
-  assert.equal(f.canOpenFull({ paid: true, bound: false, status: 'ready' }), false);
-  assert.equal(f.canOpenFull({ paid: true, bound: true, status: 'full_generating' }), false);
-  assert.equal(f.canOpenFull({ paid: true, bound: true, status: 'ready' }), true);
+  const downloadable = { paid: true, can_download_full: true, download_channel: 'station', status: 'ready' };
+  assert.equal(f.canOpenFull({ ...downloadable, paid: false }), false);
+  assert.equal(f.canOpenFull({ ...downloadable, can_download_full: false }), false);
+  assert.equal(f.canOpenFull({ ...downloadable, download_channel: 'wecom' }), false);
+  assert.equal(f.canOpenFull({ ...downloadable, status: 'full_generating' }), false);
+  assert.equal(f.canOpenFull({ ...downloadable, download_channel: undefined }), false);
+  assert.equal(f.canOpenFull(downloadable), true);
   assert.equal(f.shouldPoll('preview_ready'), false);
   assert.equal(f.shouldPoll('failed'), false);
   assert.equal(f.shouldPoll('full_queued'), true);
@@ -70,15 +73,15 @@ test('house form builds server input without losing priorities, rooms or unknown
  house.rooms[0].preferred_floor = 3; assert.ok(f.validateHouseStep(input, house, 2));
 });
 
-test('modern reports have four matching preview blocks and optional enterprise binding', () => {
+test('modern reports have four matching preview blocks and use the same station download gate', () => {
  const f = flow();
  const snapshot = { meta: { protocol_version: 'report-house-v1' }, facts: {}, pages: ['house_profile','house_constraints','house_goals','house_confirmation'].map((kind,i)=>({number:i+1,kind})) };
  assert.equal(f.previewSections(snapshot).length, 4);
  for (const protocol_version of ['report-house-v1','report-decision-v5']) {
-  assert.equal(f.canOpenFull({ protocol_version, paid:true, bound:false, status:'ready' }), true);
-  assert.equal(f.canOpenFull({ protocol_version, paid:false, bound:false, status:'ready' }), false);
+  assert.equal(f.canOpenFull({ protocol_version, paid:true, can_download_full:true, download_channel:'station', status:'ready' }), true);
+  assert.equal(f.canOpenFull({ protocol_version, paid:false, can_download_full:true, download_channel:'station', status:'ready' }), false);
  }
- assert.equal(f.canOpenFull({ paid:true,bound:false,status:'ready' }),false);
+ assert.equal(f.canOpenFull({ paid:true,can_download_full:true,status:'ready' }),false);
 });
 
 test('house optional perspective text matches server minimum length without losing user input', () => {

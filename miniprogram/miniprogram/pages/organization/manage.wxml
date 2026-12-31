@@ -1,0 +1,422 @@
+<import src="./templates.wxml" />
+<block wx:if="{{__profileAccessMounted}}">
+  <view class="org-page">
+    <view wx:if="{{!ready}}" class="state">
+      <view class="heading">{{denied ? '当前无机构管理权限' : error ? '机构资料暂不可用' : '正在核对管理权限…'}}</view>
+      <view wx:if="{{error}}" class="meta">{{error}}</view>
+      <button wx:if="{{denied}}" class="primary" bindtap="myPage">返回我的</button>
+      <button wx:elif="{{error}}" class="primary" bindtap="reload">重新加载</button>
+    </view>
+    <block wx:elif="{{stale}}">
+      <view class="state"><view class="heading">请重新核对</view><view class="meta">{{message}}</view><button class="primary" bindtap="reload">刷新资料</button></view>
+    </block>
+    <block wx:elif="{{view === 'exit' && exit}}">
+      <view class="card outcome">
+        <view class="line"><text class="heading grow">{{exit.name}}</text><text class="tag {{exit.state === 'ready' || exit.state === 'reactivated' ? 'green-tag' : ''}}">{{exit.title}}</text></view>
+        <view class="meta">成员 ID {{exit.user_id}}{{exit.capacity ? '　·　名额已用 '+exit.capacity : ''}}</view>
+        <view class="line" wx:if="{{exit.operation_id}}"><text class="aside">原批次</text><text class="meta grow" user-select>{{exit.business_no || exit.operation_id}}</text></view>
+        <view class="line" wx:if="{{exit.to_name}}"><text class="aside">接收人</text><text class="name grow">{{exit.to_name}}</text></view>
+      </view>
+      <view class="note" wx:if="{{message}}" role="alert">{{message}}</view>
+      <view class="note" wx:if="{{exit.block_reason || exit.message}}">{{exit.block_reason || exit.message}}</view>
+      <block wx:if="{{exit.blocked}}">
+        <view class="hint">完成原任职或授权核对后，可重新盘点。</view>
+      </block>
+      <block wx:elif="{{exit.state === 'disabled'}}">
+        <view class="section">复启前核对</view>
+        <view class="card">
+          <view class="row">
+            <view class="grow"><view class="name">同时开通设计业务</view><view class="meta">{{exit.full ? '当前名额已满，可仅恢复在职关系。' : '重新核验设计师资格，开通后占用 1 席。'}}</view></view>
+            <switch color="#8b542e" data-key="seat" bindchange="exitField" checked="{{exitSeat}}" disabled="{{busy || exit.full}}"/>
+          </view>
+          <view class="row"><textarea placeholder="填写复启原因" data-key="reason" maxlength="160" auto-height value="{{exitReason}}" bindinput="exitField" disabled="{{busy}}"/></view>
+        </view>
+        <view class="note">复启后不转回原客户，不恢复旧管理权限。主管需另行任命。</view>
+      </block>
+      <block wx:elif="{{exit.state === 'reactivated'}}">
+        <view class="note">已恢复在职关系。{{exit.seat_enabled ? '设计业务已开通。' : '当前未占用设计名额。'}}请在成员详情核对实际业务资格。</view>
+      </block>
+      <block wx:elif="{{exit.state !== 'unknown' && exit.state !== 'rejected'}}">
+        <view class="section">{{exit.canPreview || exit.state === 'preview' ? '交接范围' : '办理进度'}}</view>
+        <view wx:if="{{exit.counts}}" class="card impact">
+          <view class="row"><text>名下客户</text><text class="value">{{exit.customers}} 位</text></view>
+          <view class="row"><text>未完成任务</text><text class="value">{{exit.tasks}} 项</text></view>
+          <view class="row"><text>待回复咨询</text><text class="value">{{exit.consultations}} 条</text></view>
+          <view class="row"><text>关联工单与回电</text><text class="value">工单 {{exit.tickets}} 张 · 回电 {{exit.callbacks}} 项</text></view>
+          <view class="row" wx:if="{{exit.state === 'preview' && exit.to_name && exit.receivingTotal !== null}}">
+            <text>接收后客户数</text><text class="value green">{{exit.target_customers}} → {{exit.receivingTotal}} 位</text>
+          </view>
+          <view class="row" wx:if="{{exit.state === 'preview' && exit.reason}}"><text>停用原因</text><text class="value">{{exit.reason}}</text></view>
+          <block wx:if="{{!exit.canPreview && exit.state !== 'preview'}}">
+            <view class="row"><text>客户与任务</text><text class="value {{exit.crm_done ? 'green' : ''}}">{{exit.crm_done ? '已核对' : '待核对'}}</text></view>
+            <view class="row"><text>咨询核对</text><text class="value">已核对 {{exit.consult_done}} / {{exit.consultations}} 条</text></view>
+          </block>
+        </view>
+        <view wx:else class="note">盘点信息暂不完整，请重新核对。</view>
+        <block wx:if="{{exit.canPreview}}">
+          <view class="section">{{exit.needsRecipient ? '选择接收人' : '确认停用原因'}}</view>
+          <view class="card">
+            <picker wx:if="{{exit.needsRecipient}}" range="{{exit.recipients}}" range-key="label" value="{{exitRecipient}}" data-key="recipient" bindchange="exitField" disabled="{{busy}}">
+              <view class="row"><view class="grow">{{exit.recipients[exitRecipient].label}}</view><text class="arrow">›</text></view>
+            </picker>
+            <view class="row"><textarea placeholder="填写停用原因" data-key="reason" maxlength="160" auto-height value="{{exitReason}}" bindinput="exitField" disabled="{{busy}}"/></view>
+          </view>
+          <view class="note" wx:if="{{exit.needsRecipient && exit.recipients.length === 1}}">暂无具备接收资格的在职顾问。请先核对名额、认证和顾问绑定。</view>
+          <view class="hint" wx:elif="{{exit.zero}}">已核实无待交接业务，无须选择接收人。</view>
+        </block>
+        <view class="note" wx:elif="{{exit.state === 'preview'}}">{{exit.zero ? '无需转交客户。' : '确认后立即停止新派单，保留当前名额。'}}完成全部核对后才能停用。已成交业绩和历史记录不变。</view>
+        <view class="note" wx:elif="{{exit.canFinish}}">已核对全部事项。完成停用将收回工作台及管理权限，{{exit.seat_enabled ? '释放 1 个设计名额' : '不影响设计名额'}}。</view>
+        <view class="note" wx:else>已暂停新派单，暂不释放名额。继续办理时仅处理未完成项。</view>
+        <block wx:if="{{exit.items.length}}">
+          <view class="section">逐项记录</view>
+          <view class="card impact">
+            <view class="row" wx:for="{{exit.items}}" wx:key="key">
+              <view class="grow"><view>{{item.number}}</view><view class="meta" wx:if="{{item.message}}">{{item.message}}</view></view>
+              <text class="aside {{item.status === 'failed' || item.status === 'review' ? 'danger' : ''}}">{{item.label}}</text>
+            </view>
+          </view>
+        </block>
+      </block>
+      <view class="actions">
+        <button class="outline" disabled="{{busy}}" wx:if="{{exit.state === 'preview'}}" bindtap="reload">重新盘点</button>
+        <button class="outline" disabled="{{busy}}" wx:else bindtap="back">返回</button>
+        <button class="primary" disabled="{{busy}}" loading="{{busy}}" wx:if="{{exit.blocked || exit.state === 'rejected'}}" bindtap="reload">重新核对</button>
+        <button class="primary" disabled="{{busy}}" loading="{{busy}}" wx:elif="{{exit.canPreview}}" bindtap="submitExit" data-action="preview">预览交接范围</button>
+        <button class="primary" disabled="{{busy}}" loading="{{busy}}" wx:elif="{{exit.state === 'preview'}}" bindtap="submitExit" data-action="start">{{exit.zero ? '确认零业务' : '确认开始交接'}}</button>
+        <button class="primary" disabled="{{busy}}" loading="{{busy}}" wx:elif="{{exit.canResume}}" bindtap="submitExit" data-action="resume">继续办理原批次</button>
+        <button class="primary" disabled="{{busy}}" loading="{{busy}}" wx:elif="{{exit.canFinish}}" bindtap="submitExit" data-action="finish">完成停用</button>
+        <button class="primary" disabled="{{busy}}" loading="{{busy}}" wx:elif="{{exit.state === 'disabled'}}" bindtap="submitExit" data-action="reactivate">确认复启成员</button>
+        <button class="primary" wx:elif="{{exit.state === 'reactivated'}}" bindtap="back">完成</button>
+        <button class="primary" disabled="{{busy}}" loading="{{busy}}" wx:else bindtap="reload">查询原批次</button>
+      </view>
+    </block>
+    <block wx:elif="{{result}}">
+      <view class="card outcome">
+        <view class="heading">{{result.title}}{{result.state === 'succeeded' ? '成功' : result.state === 'processing' ? '处理中' : result.state === 'failed' ? '未完成' : '待核对'}}</view>
+        <view class="meta">{{result.message || (result.state === 'succeeded' ? '返回后将重新读取最新资料。' : '请使用原批次查询办理进度，避免重复操作。')}}</view>
+        <view class="row"><text>业务编号</text><text class="value" user-select>{{result.business_no || result.operation_id}}</text></view>
+        <view class="row" wx:if="{{result.business_no}}" bindtap="go" data-view="events" data-business-no="{{result.business_no}}"><text class="grow">查看变更记录</text><text class="arrow">›</text></view>
+        <view wx:if="{{result.user_id && result.state === 'succeeded'}}" class="row" bindtap="go" data-view="member" data-user-id="{{result.user_id}}"><text class="grow">查看成员详情</text><text class="arrow">›</text></view>
+      </view>
+      <view wx:if="{{message}}" class="note">{{message}}</view>
+      <view class="actions" wx:if="{{result.state === 'succeeded' || result.state === 'failed'}}">
+        <button class="outline" bindtap="checkStatus" disabled="{{busy}}">查询原批次</button>
+        <button class="primary" bindtap="back">完成</button>
+      </view>
+      <view class="actions" wx:else><button class="outline" bindtap="checkStatus" disabled="{{busy}}">查询进度</button><button class="primary" bindtap="resume" loading="{{busy}}" disabled="{{busy}}">继续办理原批次</button></view>
+    </block>
+    <block wx:elif="{{reviewingPending}}">
+      <view class="card outcome"><view class="heading">继续办理调组</view>
+        <view class="meta">按原批次核对成员、客户和待办。已完成的变更不会重复执行。</view>
+        <view class="row"><text>业务编号</text><text class="value" user-select>{{pendingOperation.business_no || pendingOperation.operation_id}}</text></view>
+      </view>
+      <view class="actions"><button class="outline" bindtap="cancelPending">取消</button><button class="primary" bindtap="resumePending" disabled="{{busy}}">确认续办</button></view>
+    </block>
+    <block wx:else>
+      <view wx:if="{{view === 'add' && !member}}" class="steps"><text class="{{step === 1 ? 'strong' : ''}}">1 核对账号</text><text>›</text><text class="{{step === 2 ? 'strong' : ''}}">2 设置业务</text><text>›</text><text class="{{step === 3 ? 'strong' : ''}}">3 确认添加</text></view>
+      <view wx:if="{{message}}" class="note">{{message}}</view>
+      <block wx:if="{{previewData}}">
+        <view class="section">{{previewData.title}}</view>
+        <view class="card impact">
+          <view wx:for="{{previewData.impact}}" wx:key="label" class="row"><text>{{item.label}}</text><text class="value">{{item.value}}</text></view>
+          <view class="row"><text>变更原因</text><text class="value">{{previewData.reason}}</text></view>
+        </view>
+        <view class="note" wx:if="{{previewData.message}}">{{previewData.message}}</view>
+        <view class="hint" wx:if="{{previewData.action === 'replace'}}">新主管按本次选择生效。原主管不再管理全组，双方的个人业务及名额不变。</view>
+        <view class="hint" wx:if="{{previewData.action === 'regroup'}}">当前客户随成员调整可见范围，原负责人、首次归属、跟进和历史业绩不变。</view>
+        <view class="actions"><button class="outline" bindtap="previous" disabled="{{busy}}">返回修改</button>
+          <button wx:if="{{previewData.can_commit}}" class="primary" bindtap="commit" loading="{{busy}}" disabled="{{busy}}">{{previewData.action === 'group_remove' ? '确认移除' : '确认提交'}}</button>
+          <button wx:else class="primary" bindtap="reload">重新核对</button>
+        </view>
+      </block>
+      <block wx:elif="{{view === 'home'}}">
+        <view class="hero" data-view="mine" bindtap="go">
+          <view class="house"><view></view><view></view><view></view></view>
+          <view class="heading">{{overview.organization.name}}</view>
+          <view class="owner">{{overview.owner.nickname}} · 机构负责人</view>
+          <view class="stats"><text>在职 {{overview.summary.active_people}} 人</text><text>{{groups.length}} 个小组</text><text>有效至 {{expiry}}</text></view>
+        </view>
+        <view wx:if="{{pendingOperation}}" class="note" bindtap="reviewPending">有调组批次待办理 · {{pendingOperation.business_no}}　核对并续办 ›</view>
+        <view class="section">组织与人员</view>
+        <view class="card">
+          <view class="row main-link" data-view="tree" bindtap="go">
+            <view class="symbol"><mini-icon name="share" size="20px" /></view><view class="grow"><view class="name">组织架构</view><view class="meta cut">{{groupNames}}</view></view><text class="arrow">›</text>
+          </view>
+          <view class="row main-link" data-view="members" bindtap="go">
+            <view class="symbol green-tag"><mini-icon name="usergroup" size="20px" /></view><view class="grow"><view class="name">成员管理</view><view class="meta">{{overview.summary.active_people}} 人在职，{{supervisorCount}} 人兼任主管</view></view><text class="arrow">›</text>
+          </view>
+          <view class="row main-link" data-view="roles" bindtap="go">
+            <view class="symbol blue-tag"><mini-icon name="verified" size="20px" /></view><view class="grow"><view class="name">角色与权限</view><view class="meta">查看范围、分配、催办与审批</view></view><text class="arrow">›</text>
+          </view>
+        </view>
+        <view class="section line" data-view="info" bindtap="go"><text class="grow">机构资料与名额</text><text class="link">查看详情 ›</text></view>
+        <template is="capacity" data="{{org:overview.organization,capacity,percent}}" />
+        <view class="actions"><button class="outline" data-view="events" bindtap="go">变更记录</button><button class="primary" data-view="add" bindtap="go">＋ 添加成员</button></view>
+      </block>
+      <block wx:elif="{{view === 'info'}}">
+        <view class="section">{{overview.organization.name}}</view>
+        <view class="card">
+          <view class="row"><text>机构编号</text><text class="value">{{overview.organization.id}}</text></view>
+          <view class="row" data-view="mine" bindtap="go"><text>机构负责人</text><text class="value">{{overview.owner.nickname}} · 我的权限</text><text class="arrow">›</text></view>
+          <view class="row"><text>授权有效期</text><text class="value">{{starts}} 至 {{expiry}}</text></view>
+          <view class="row"><text>在职人员</text><text class="value">{{overview.summary.active_people}} 人 · {{groups.length}} 个小组</text></view>
+        </view>
+        <view class="section">名额构成</view>
+        <template is="capacity" data="{{org:overview.organization,capacity,percent}}" />
+        <view class="card separated">
+          <view class="row" wx:if="{{!overview.organization.unlimited_seats}}"><text>基础名额</text><text class="value">{{overview.organization.seat_limit - overview.organization.purchased_seats}} 席</text></view>
+          <view class="row"><text>增购名额</text><text class="value">{{overview.organization.purchased_seats}} 席</text></view>
+          <view class="row"><text>已绑定个人顾问</text><text class="value">{{overview.summary.advisor_ready}} 人</text></view>
+          <view class="row" bindtap="go" data-view="members" data-status="pending"><text>待核对</text><text class="value">{{overview.summary.pending_binding}} 人</text><text class="arrow">›</text></view>
+        </view>
+        <view class="note">更换机构负责人、续期或增加名额，请联系平台处理。</view>
+      </block>
+      <block wx:elif="{{view === 'tree'}}">
+        <view class="section line"><text class="grow">在职 {{overview.summary.active_people}} 人</text><text class="aside">{{groups.length}} 个小组</text></view>
+        <view class="root row" data-view="mine" bindtap="go"><view class="symbol"><mini-icon name="shop" size="22px" /></view><view class="grow"><view class="name">{{overview.organization.name}}</view><view class="meta">{{overview.owner.nickname}} · 机构负责人</view></view><text class="tag">全机构</text></view>
+        <view class="branches">
+          <view class="card branch" wx:for="{{groups}}" wx:key="id" wx:for-item="group">
+            <view class="line">
+              <view class="line grow" bindtap="toggleGroup" data-id="{{group.id}}"><text class="arrow">{{group.expanded ? '⌄' : '›'}}</text><text class="name grow">{{group.name}}</text><text class="aside">{{group.member_count}} 人</text></view>
+              <text class="link" bindtap="go" data-view="group" data-group-id="{{group.id}}">管理 ›</text>
+            </view>
+            <block wx:if="{{group.expanded}}">
+              <template wx:for="{{group.rows}}" wx:key="user_id" is="person" data="{{person:item}}" />
+              <view class="hint" wx:if="{{!group.member_count}}">空组，暂未添加成员</view>
+              <view class="hint link" wx:if="{{group.member_count > group.rows.length}}" bindtap="go" data-view="group" data-group-id="{{group.id}}">查看全部成员 ›</view>
+            </block>
+          </view>
+          <view class="card branch row" wx:if="{{overview.summary.unassigned}}" bindtap="go" data-view="members" data-group-id="0"><text class="grow">未分组</text><text class="aside">{{overview.summary.unassigned}} 人</text><text class="arrow">›</text></view>
+        </view>
+        <view class="hint">成员只计一次，主管兼任设计师也算 1 人。</view>
+        <view class="actions"><button class="outline" data-view="members" bindtap="go">成员管理</button><button class="primary" data-view="create" bindtap="go">新增小组</button></view>
+      </block>
+      <block wx:elif="{{view === 'group'}}">
+        <view class="section line"><text class="grow">{{group.name}}</text><text class="link" bindtap="go" data-view="rename" data-group-id="{{group.id}}">编辑小组 ›</text></view>
+        <view class="card">
+          <view class="row"><text>小组编号</text><text class="value">{{group.id}}</text></view>
+          <view class="row" bindtap="go" data-view="members" data-group-id="{{group.id}}"><text>本组主管</text><text class="value">{{group.supervisor_name || '未设置'}} · 选择接任人</text><text class="arrow">›</text></view>
+        </view>
+        <view class="section">本组成员 · {{total}} 人</view>
+        <view class="card">
+          <template wx:for="{{rows}}" wx:key="user_id" is="person" data="{{person:item}}" />
+          <view class="hint" wx:if="{{!total}}">暂无成员，可从成员详情调整小组</view>
+        </view>
+        <view class="hint" wx:if="{{more}}" bindtap="onReachBottom">查看更多成员</view>
+        <view class="actions"><button class="outline danger" bindtap="removeGroup" disabled="{{busy}}">移除小组</button><button class="primary" data-view="members" bindtap="go">选择成员调组</button></view>
+      </block>
+      <block wx:elif="{{view === 'create' || view === 'rename' || view === 'edit'}}">
+        <block wx:if="{{view === 'edit'}}">
+          <template is="identity" data="{{person:member}}" />
+          <view class="section">机构内资料</view>
+          <view class="card">
+            <label class="row"><text>机构内姓名</text><input maxlength="64" value="{{form.displayName}}" data-key="displayName" placeholder="输入姓名" bindinput="input" disabled="{{busy}}" /></label>
+            <label class="row"><text>职务</text><input maxlength="64" value="{{form.jobTitle}}" data-key="jobTitle" placeholder="输入职务" bindinput="input" disabled="{{busy}}" /></label>
+          </view>
+          <view class="note">仅修改本机构显示，不影响账号资料、角色权限、业务组或客户。</view>
+        </block>
+        <block wx:else>
+          <view class="section">小组名称</view>
+          <view class="card"><input maxlength="64" value="{{form.name}}" data-key="name" placeholder="请输入小组名称" bindinput="input" disabled="{{busy}}" /></view>
+          <view class="note">{{view === 'rename' ? '小组编号 ' + group.id + ' 保持不变，成员、主管、客户与历史记录不变。' : '同一机构内的小组不能重名。创建后可从成员详情调整小组。'}}</view>
+        </block>
+        <template is="reason" data="{{form,busy}}" />
+        <view class="actions"><button class="outline" bindtap="back">取消</button><button class="primary" bindtap="preview" loading="{{busy}}" disabled="{{busy}}">预览变更</button></view>
+      </block>
+      <block wx:elif="{{view === 'members' || view === 'events'}}">
+        <view class="card line search">
+          <mini-icon name="search" size="18px" color="#927e6b" />
+          <input wx:if="{{view === 'members'}}" class="grow" maxlength="64" value="{{keyword}}" data-key="keyword" bindinput="input" confirm-type="search" bindconfirm="search" placeholder="搜索姓名、手机号或用户 ID" disabled="{{busy}}" />
+          <input wx:else class="grow" maxlength="96" value="{{businessNo}}" data-key="businessNo" bindinput="input" confirm-type="search" bindconfirm="search" placeholder="按业务编号查询" disabled="{{busy}}" />
+          <text class="link" bindtap="search">查询</text>
+        </view>
+        <block wx:if="{{view === 'members'}}">
+          <view class="tabs">
+            <view class="{{item.key === status ? 'selected' : ''}}" wx:for="{{statuses}}" wx:key="key" bindtap="filter" data-status="{{item.key}}">{{item.name}} {{overview.summary[item.field]}}</view>
+          </view>
+          <view class="filters line">
+            <picker range="{{filterGroups}}" range-key="name" value="{{filterGroup}}" data-key="group" bindchange="filter" disabled="{{busy}}">{{filterGroups[filterGroup].name}} ﹀</picker>
+            <picker range="{{roleFilters}}" value="{{filterRole}}" data-key="role" bindchange="filter" disabled="{{busy}}">{{roleFilters[filterRole]}} ﹀</picker>
+            <view class="grow"></view><text class="aside">共 {{total}} 人</text>
+          </view>
+          <view class="card" wx:if="{{rows.length}}"><template wx:for="{{rows}}" wx:key="user_id" is="person" data="{{person:item}}" /></view>
+          <view class="actions"><button class="outline" data-view="tree" bindtap="go">查看架构</button><button class="primary" data-view="add" bindtap="go">添加成员</button></view>
+        </block>
+        <block wx:else>
+          <view class="section line"><text class="grow">{{targetUser ? '成员 ID ' + targetUser : '本机构记录'}} · {{total}} 条</text><text class="link" data-key="all" bindtap="filter">查看全部</text></view>
+          <view class="card">
+            <view wx:for="{{rows}}" wx:key="index" class="row log" data-index="{{index}}" bindtap="openEvent">
+              <view class="grow"><view class="name">{{item.title}}{{item.target_user_id ? ' · ID ' + item.target_user_id : ''}}</view>
+                <view class="meta">{{item.at}}　{{item.reason}}</view><view class="meta">{{item.business_no}}</view>
+              </view><text class="arrow">›</text>
+            </view>
+          </view>
+          <block wx:if="{{selectedEvent}}">
+            <view class="mask" bindtap="closeEvent"></view>
+            <view class="sheet">
+              <view class="section line"><text class="grow">{{selectedEvent.title}}</text><text class="close" bindtap="closeEvent">×</text></view>
+              <view class="row"><text>业务编号</text><text class="value" user-select>{{selectedEvent.business_no}}</text></view>
+              <view class="row"><text>变更时间</text><text class="value">{{selectedEvent.at}}</text></view>
+              <view class="row"><text>变更原因</text><text class="value">{{selectedEvent.reason}}</text></view>
+              <view class="row" wx:if="{{selectedEvent.target_user_id}}"><text>受影响成员</text><text class="value">{{selectedEvent.affected.nickname || ''}} · ID {{selectedEvent.target_user_id}}</text></view>
+              <view class="row" wx:if="{{selectedEvent.removed}}"><text>收回权限</text><text class="value danger">{{selectedEvent.removed}}</text></view>
+              <view class="row" wx:if="{{selectedEvent.before || selectedEvent.after}}"><text>变更后权限</text><text class="value green">{{selectedEvent.after || '无'}}</text></view>
+              <view wx:if="{{message}}" class="note">{{message}}</view>
+              <button wx:if="{{selectedEvent.affected}}" class="primary" bindtap="go" data-view="{{selectedEvent.affected.role === 'supervisor' ? 'permissions' : 'member'}}" data-user-id="{{selectedEvent.target_user_id}}">查看成员权限</button>
+              <button wx:else class="outline" bindtap="go" data-view="events" data-business-no="{{selectedEvent.business_no}}">查看同号记录</button>
+            </view>
+          </block>
+        </block>
+        <view class="hint" wx:if="{{busy}}">正在核对…</view>
+        <view class="hint" wx:elif="{{message}}" bindtap="search">重新查询</view>
+        <view class="hint" wx:elif="{{!total}}">暂无匹配结果，<text class="link" data-key="all" bindtap="filter">清除筛选</text></view>
+        <view class="hint" wx:elif="{{more}}" bindtap="onReachBottom">查看更多</view>
+      </block>
+      <block wx:elif="{{view === 'member' || view === 'mine'}}">
+        <template is="identity" data="{{person:member,showCRM:true}}" />
+        <view class="section line"><text class="grow">机构内资料</text><text wx:if="{{member.active}}" class="link" bindtap="go" data-view="edit" data-user-id="{{member.user_id}}">编辑资料 ›</text></view>
+        <view class="card">
+          <view class="row"><text>机构职务</text><text class="value">{{member.title || '未填写'}}</text></view>
+          <view class="row"><text>在职状态</text><text class="value">{{member.active ? '在职' : '已停用'}}</text></view>
+          <view class="row"><text>个人业务组</text><text class="value">{{member.groupName}}</text><text class="link" wx:if="{{member.active}}" bindtap="go" data-view="regroup" data-user-id="{{member.user_id}}">调整 ›</text></view>
+        </view>
+        <view class="section line"><text class="grow">实际管理权限</text><text wx:if="{{member.active && member.role !== 'boss'}}" class="link" bindtap="go" data-view="role" data-user-id="{{member.user_id}}">设置角色 ›</text></view>
+        <view class="card">
+          <view class="row"><text>管理范围</text><text class="value">{{member.scope}}</text></view>
+          <view class="row"><text>授权来源</text><text class="value">{{member.grant}}</text></view>
+          <view class="row" wx:if="{{member.management}}"><text>有效至</text><text class="value">{{member.expiry}}</text></view>
+          <view class="row"><text>可用操作</text><text class="value">{{member.permissionText}}</text><text class="link" wx:if="{{member.role === 'supervisor'}}" bindtap="go" data-view="permissions" data-user-id="{{member.user_id}}">调整 ›</text></view>
+        </view>
+        <view class="section">个人业务</view>
+        <view class="card">
+          <view class="row"><text>工作台名额</text><text class="value">{{member.seat_enabled ? '占用 1 席' : '不占名额'}}</text></view>
+          <view class="row"><text>设计师认证</text><text class="value">{{member.certified ? '已认证' : '未认证'}}</text></view>
+          <view class="row"><text>顾问绑定</text><text class="value">{{member.personal_crm.bound ? '已绑定' : '未绑定'}}</text></view>
+          <view class="row"><text>个人客户管理</text><text class="value">{{member.crmText}}</text></view>
+        </view>
+        <view class="note" wx:if="{{member.role === 'boss'}}">个人业务组与全机构管理权限独立。开通本人业务或更换机构负责人请联系平台。</view>
+        <view class="note" wx:elif="{{!canHandover}}">仅获离职交接权限的机构负责人可办理停用和复启。</view>
+        <view wx:if="{{canHandover && view === 'member'}}" class="card separated">
+          <view class="row" role="button" data-view="exit" data-user-id="{{member.user_id}}" bindtap="go">
+            <view class="grow">
+              <view class="name">{{member.active ? '离职交接与停用' : '复启成员'}}</view>
+              <view class="meta">{{member.active ? '盘点客户、任务与原咨询，或查询原批次' : '重新核对在职关系、业务资格和名额'}}</view>
+            </view><text class="arrow">›</text>
+          </view>
+        </view>
+        <view class="actions"><button class="outline" data-view="events" data-user-id="{{member.user_id}}" bindtap="go">变更记录</button>
+          <button class="primary" wx:if="{{member.canActivate}}" data-view="add" data-user-id="{{member.user_id}}" bindtap="go">开通业务</button>
+          <button class="primary" wx:else bindtap="reload">刷新权限</button>
+        </view>
+      </block>
+      <block wx:elif="{{view === 'add'}}">
+        <block wx:if="{{step === 1}}">
+          <view class="section">按用户 ID 核对账号</view>
+          <view class="card line search"><input class="grow" type="number" maxlength="16" placeholder="输入小程序用户 ID" value="{{form.account}}" data-key="account" bindinput="input" bindconfirm="lookup" disabled="{{busy}}" /><text class="link" bindtap="lookup">核对账号</text></view>
+          <view class="note" wx:if="{{!candidate}}">请向本人确认用户 ID。添加前请核对姓名和脱敏手机号，避免选中同名人员。</view>
+          <block wx:else>
+            <view wx:if="{{candidate.status !== 'conflict'}}" class="card separated">
+              <view class="row"><text>姓名</text><text class="value">{{candidate.nickname}}</text></view>
+              <view class="row"><text>用户 ID</text><text class="value">{{candidate.user_id}}</text></view>
+              <view class="row"><text>绑定手机</text><text class="value">{{candidate.phone_masked || '未绑定'}}</text></view>
+              <view class="row"><text>设计师认证</text><text class="value">{{candidate.certified ? '已认证' : '未认证'}}</text></view>
+            </view>
+            <view class="note">{{candidate.note}}</view>
+          </block>
+          <view class="actions"><button class="outline" bindtap="back">取消</button>
+            <button class="primary" wx:if="{{candidate.status === 'active' || candidate.status === 'disabled'}}" data-view="member" data-user-id="{{candidate.user_id}}" bindtap="go">{{candidate.status === 'active' ? '查看已有成员' : '查看停用记录'}}</button>
+            <button class="primary" wx:else disabled="{{candidate.status !== 'available' || busy}}" bindtap="nextStep">下一步，设置业务</button>
+          </view>
+        </block>
+        <block wx:else>
+          <view class="section">{{member.nickname || candidate.nickname}} · ID {{member.user_id || candidate.user_id}}</view>
+          <view class="card">
+            <template is="choose-group" data="{{form,groups:groupOptions,disabled:member || busy,label:'个人业务组'}}" />
+            <view class="row"><text>管理角色</text><text class="value">{{member.roleLabel || '普通成员'}}</text></view>
+          </view>
+          <view class="section">个人业务</view>
+          <view class="card">
+            <view class="row"><view class="grow"><view class="name">设计师工作台</view><view class="meta">{{capacity}}{{member.seat_enabled ? ' · 已占用 1 席' : ' · 开通占 1 席'}}</view></view>
+              <switch color="#236c51" checked="{{form.seat}}" data-key="seat" bindchange="toggle" disabled="{{busy || member.seat_enabled || !(member.certified || candidate.certified)}}" /></view>
+            <view class="row"><view class="grow"><view class="name">申请个人客户管理</view><view class="meta">需开通工作台、完成认证和顾问绑定</view></view>
+              <switch color="#236c51" checked="{{form.crm}}" data-key="crm" bindchange="toggle" disabled="{{busy || !form.seat || member.personal_crm.requested}}" /></view>
+          </view>
+          <view class="note" wx:if="{{!(member.certified || candidate.certified)}}">未通过设计师认证，暂不启用工作台。完成认证后可从成员详情开通。</view>
+          <view class="note" wx:elif="{{form.crm && !member.personal_crm.eligible}}">{{member.certified || candidate.certified ? '已认证，顾问绑定待平台核对。' : '请先完成设计师认证，并由平台核对顾问绑定。'}}满足条件后开放个人客户管理，工作台可先启用。</view>
+          <view class="hint">{{member ? '沿用原账号与业务组，已开通的业务保持不变。' : '管理角色需另行授权，新成员默认无团队权限。'}}</view>
+          <template is="reason" data="{{form,busy}}" />
+          <view class="actions"><button class="outline" bindtap="previous">{{member ? '取消' : '上一步'}}</button><button class="primary" bindtap="preview" disabled="{{busy}}" loading="{{busy}}">预览变更</button></view>
+        </block>
+      </block>
+      <block wx:elif="{{view === 'roles'}}">
+        <view class="section">管理角色</view>
+        <view class="card">
+          <view class="row" bindtap="go" data-view="mine"><view class="grow"><view class="name">机构负责人 · {{overview.owner.nickname}}</view><view class="meta">平台指定 · 全机构 · 有效至 {{ownerExpiry}}</view></view><text class="arrow">›</text></view>
+          <view class="row" bindtap="go" data-view="members" data-role="supervisor"><view class="grow"><view class="name">本组主管 · {{supervisorCount}} 人</view><view class="meta">管理本组，实际操作按逐项授权生效</view></view><text class="arrow">›</text></view>
+          <view class="row" bindtap="go" data-view="members" data-role="member"><view class="grow"><view class="name">普通成员</view><view class="meta">不管理团队，个人业务单独开通</view></view><text class="arrow">›</text></view>
+        </view>
+        <view class="section">各组主管</view>
+        <view class="card">
+          <view wx:for="{{groups}}" wx:key="id" class="row" bindtap="go" data-view="{{item.supervisor_user_id ? 'permissions' : 'members'}}" data-user-id="{{item.supervisor_user_id}}" data-group-id="{{item.id}}">
+            <text class="grow">{{item.name}}</text><text>{{item.supervisor_name || '待设置'}}</text><text class="arrow">›</text>
+          </view>
+          <view wx:if="{{!groups.length}}" class="hint" data-view="create" bindtap="go">暂无小组，先新增小组 ›</view>
+        </view>
+        <view class="note">主管可授权范围由平台设置。当前上限为{{supervisorPermissions || '暂无可授予的操作'}}。离职交接仅限获授权的机构负责人。</view>
+        <view class="actions"><button class="outline" bindtap="go" data-view="mine">我的权限</button><button class="primary" bindtap="go" data-view="members">选择成员设置角色</button></view>
+      </block>
+      <block wx:elif="{{view === 'role' || view === 'permissions'}}">
+        <template is="identity" data="{{person:member}}" />
+        <block wx:if="{{step === 1}}">
+          <view class="section">选择角色</view>
+          <view class="card">
+            <view class="row" bindtap="chooseRole" data-role="member"><view class="grow"><view class="name">普通成员</view><view class="meta">保留已开通的个人业务，不管理团队</view></view><radio color="#8a542d" checked="{{form.role === 'member'}}" /></view>
+            <view class="row" bindtap="chooseRole" data-role="supervisor"><view class="grow"><view class="name">本组主管</view><view class="meta">{{member.role === 'supervisor' ? '沿用原任命的管理组' : '只管理本人所在业务组'}}</view></view><radio color="#8a542d" checked="{{form.role === 'supervisor'}}" /></view>
+          </view>
+          <view class="card separated" wx:if="{{form.role === 'supervisor'}}">
+            <view class="row" wx:if="{{member.role === 'supervisor'}}"><text>管理组</text><text class="value">{{member.scope}}</text></view>
+            <view class="row"><text>个人业务组</text><text class="value">{{member.groupName}}</text><text class="link" wx:if="{{member.role === 'member'}}" bindtap="go" data-view="regroup" data-user-id="{{member.user_id}}">调整 ›</text></view>
+            <picker mode="date" value="{{form.expires || maxDay}}" start="{{today}}" end="{{maxDay}}" data-key="expires" bindchange="input" disabled="{{busy}}">
+              <view class="row"><text>授权截止日</text><text class="value">{{form.expires || '请选择'}}</text><text class="arrow">›</text></view>
+            </picker>
+          </view>
+          <view class="note" wx:if="{{form.role === 'supervisor' && member.role === 'member' && groupOptions[form.groupIndex].supervisor_user_id && groupOptions[form.groupIndex].supervisor_user_id !== member.user_id}}">本组现任主管为{{groupOptions[form.groupIndex].supervisor_name}}。确认后将更换主管，原主管权限不复制。</view>
+          <view class="hint">机构负责人仅由平台指定。主管截止日期按北京时间计算，不能晚于 {{maxDay}}。</view>
+        </block>
+        <block wx:else>
+          <view class="card separated row"><view class="grow"><view class="name">可查看{{member.role === 'supervisor' ? member.scope : member.groupName}}</view><view class="meta">有效至 {{form.expires}} · 查看范围随角色固定</view></view><mini-icon name="lock-on" size="18px" color="#986036" /></view>
+          <view class="section">客户管理操作</view>
+          <view class="card">
+            <view wx:for="{{permissionOptions}}" wx:key="key" class="row">
+              <view class="grow"><view class="name">{{item.name}}</view><view class="meta">{{item.description}}</view></view>
+              <mini-icon wx:if="{{item.locked}}" name="lock-on" size="16px" color="#958b81" />
+              <switch color="#236c51" checked="{{item.enabled}}" data-key="{{item.key}}" bindchange="toggle" disabled="{{busy || item.locked}}" />
+            </view>
+          </view>
+          <view class="hint">个人工作台与本人客户管理资格不变。</view>
+        </block>
+        <template is="reason" data="{{form,busy}}" />
+        <view class="actions"><button class="outline" bindtap="previous">{{step === 2 && view === 'role' ? '上一步' : '取消'}}</button>
+          <button wx:if="{{form.role === 'supervisor' && step === 1}}" class="primary" bindtap="nextStep">下一步，设置权限</button>
+          <button wx:else class="primary" bindtap="preview" loading="{{busy}}" disabled="{{busy}}">核对变更</button>
+        </view>
+      </block>
+      <block wx:elif="{{view === 'regroup'}}">
+        <template is="identity" data="{{person:member}}" />
+        <view class="section">调整个人业务组</view>
+        <view class="card">
+          <view class="row"><text>当前小组</text><text class="value">{{member.groupName}}</text></view>
+          <template is="choose-group" data="{{form,groups:groupOptions,disabled:busy || member.role === 'supervisor',label:'目标小组'}}" />
+        </view>
+        <view class="note" wx:if="{{member.role === 'supervisor'}}">请先完成主管接任，再调整小组。</view>
+        <view class="note" wx:else>客户仍由原成员跟进。调组将变更当前可见范围，确认前请核对待办及未结审批。</view>
+        <template is="reason" data="{{form,busy}}" />
+        <view class="actions"><button class="outline" bindtap="back">取消</button>
+          <button wx:if="{{member.role === 'supervisor'}}" class="primary" data-view="members" data-group-id="{{member.group.id}}" bindtap="go">选择接任人</button>
+          <button wx:else class="primary" bindtap="preview" disabled="{{busy}}" loading="{{busy}}">核对调组影响</button>
+        </view>
+      </block>
+    </block>
+  </view>
+</block>
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

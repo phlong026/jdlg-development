@@ -6,10 +6,13 @@ const asset_1 = require("../../utils/asset");
 const parameter_1 = require("../../utils/parameter");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const promptReview_1 = require("../../utils/promptReview");
-const enterpriseWechat_1 = require("../../utils/enterpriseWechat");
+const { startAIStream } = require('../../utils/ai-stream');
+const consultationRequests = require('../../utils/customer-service-requests');
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const BUSINESS_CONTACT_CONSENT_PURPOSE = 'use_bound_phone_for_business_contact';
-const BUSINESS_CONTACT_CONSENT_VERSION = 'phone_contact_v1';
+const BUSINESS_CONTACT_CONSENT_VERSION = 'phone_contact_v2';
+const CUSTOMER_SERVICE_CHAT_PATH = '/api/v1/miniprogram/ai/customer-service/chat/stream';
+const INTENT_STREAM_PATH = '/api/v1/miniprogram/ai/intent/stream';
 // 智能客服专用 system prompt，约束 AI 只回答建房相关问题
 const CUSTOMER_SERVICE_SYSTEM_PROMPT = `你是"甲第灵光"平台的 AI 建房顾问，专门帮助用户解决自建房设计相关问题。
 
@@ -64,9 +67,13 @@ const emptyDemandForm = {
     startTime: '',
 };
 const welcomeActions = [
-    { key: 'build', label: '近期准备建房', desc: '整理宅基地和风格需求' },
-    { key: 'browse', label: '先看看案例', desc: '进入模板广场参考' },
-    { key: 'fuzzy', label: '还没想清楚', desc: '先生成一套参考方案' },
+    { key: 'build', label: '近期准备建房', desc: '整理宅基地、层数和风格需求' },
+    { key: 'browse', label: '先看看案例', desc: '去模板广场找喜欢的房子' },
+    { key: 'fuzzy', label: '还没想清楚', desc: '先聊聊家里有几口人、怎么住' },
+];
+const supportActions = [
+    { key: 'human', label: '提交售后或账号问题', desc: '提交后由工作人员在站内回复' },
+    { key: 'consultations', label: '我的咨询', desc: '查看提交与回复记录' },
 ];
 const collectActions = [
     { key: 'cost', label: '了解造价', desc: '先做建房造价测算' },
@@ -85,6 +92,27 @@ const landStatusOptions = ['已有宅基地', '正在选址', '还未确定'];
 const startTimeOptions = ['3个月内', '半年内', '一年内', '先了解'];
 function buildSessionNo() {
     return `cs_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+}
+function normalizeConsultationSource(source) {
+    const value = String(source || '').trim();
+    return value && value !== 'home' ? value : 'home_mascot';
+}
+function callbackDateAfter(days, withTime = false) {
+    const china = new Date(Date.now() + 8 * 60 * 60 * 1000 + days * 24 * 60 * 60 * 1000 + (withTime ? 20 * 60 * 1000 : 0));
+    const pad = (number) => String(number).padStart(2, '0');
+    return {
+        date: `${china.getUTCFullYear()}-${pad(china.getUTCMonth() + 1)}-${pad(china.getUTCDate())}`,
+        time: `${pad(china.getUTCHours())}:${pad(china.getUTCMinutes())}`,
+    };
+}
+function callbackDueAt(date, time) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) || !/^\d{2}:\d{2}$/.test(String(time || '')))
+        return '';
+    const value = `${date}T${time}:00+08:00`;
+    const timestamp = Date.parse(value);
+    if (!Number.isFinite(timestamp) || timestamp < Date.now() + 5 * 60 * 1000 || timestamp > Date.now() + 30 * 24 * 60 * 60 * 1000)
+        return '';
+    return value;
 }
 function containsHighIntent(text) {
     if (/造价|报价|多少钱|预算|施工|落地|图纸|施工图|修改|优化|深化|怎么收费|能不能建/.test(text)) {
@@ -126,9 +154,6 @@ function buildDemandParts(form) {
 function buildDemandFormSummary(form) {
     return buildDemandParts(form).join('；');
 }
-function hasDemandFormValue(form) {
-    return buildDemandParts(form).length > 0;
-}
 function buildPromptFromText(text) {
     const cleanText = text.trim();
     if (!cleanText) {
@@ -137,11 +162,6 @@ function buildPromptFromText(text) {
     return cleanText.includes('自建房') || cleanText.includes('建房')
         ? cleanText
         : `${cleanText}，自建房方案，布局实用，外观适合乡村居住。`;
-}
-function buildLeadRemark(reason, form, actionText = '', contentRef) {
-    const summary = buildDemandFormSummary(form);
-    const content = contentRef ? `咨询内容：${contentRef.contentId} v${contentRef.version}` : '';
-    return [reason, actionText ? `结果页诉求：${actionText}` : '', content, summary].filter(Boolean).join('；');
 }
 function normalizeTemplateImageUrl(url) {
     const cleanUrl = String(url || '').trim();
@@ -241,6 +261,51 @@ function currentConsultationAccount() {
     const id = Number(profile?.id);
     return { token, id: token && profile?.token === token && Number.isSafeInteger(id) && id > 0 ? id : 0 };
 }
+function consultationDigest(value) {
+    return require('../../utils/crypto-js/src/sha256.js')(JSON.stringify(value)).toString();
+}
+function handoffStorageKey(kind, source, context) {
+    const { id, token } = currentConsultationAccount();
+    // A customer can retry a home consultation via "My service" after a lost receipt.
+    const entry = ['home_mascot', 'home_contact', 'my_service'].includes(source) ? 'general' : source;
+    return 'consultationHandoff:v2:' + consultationDigest([id ? ['user', id] : ['session', token], kind, entry, context]);
+}
+function readStoredHandoffAttempt(storageKey) {
+    try {
+        const saved = wx.getStorageSync(storageKey);
+        if (!saved || typeof saved.key !== 'string' || !saved.key || typeof saved.fingerprint !== 'string' ||
+            typeof saved.source !== 'string' || typeof saved.sessionNo !== 'string' ||
+            !Array.isArray(saved.attachmentIDs) || saved.attachmentIDs.length > 9 ||
+            saved.attachmentIDs.some((id) => !/^ca_[a-f0-9]{32}$/.test(id)))
+            return null;
+        if (!Number.isFinite(saved.expiresAt) || saved.expiresAt <= Date.now()) {
+            wx.removeStorageSync(storageKey);
+            return null;
+        }
+        return saved;
+    }
+    catch (_error) {
+        return null;
+    }
+}
+function saveStoredHandoffAttempt(storageKey, attempt) {
+    try {
+        wx.setStorageSync(storageKey, attempt);
+    }
+    catch (_error) {
+        // Keep the in-page retry key even if the host cannot persist a draft.
+        console.warn('咨询重试记录暂时无法保存，离开页面前请先核对我的咨询');
+    }
+}
+function clearStoredHandoffAttempt(storageKey, key) {
+    try {
+        if (wx.getStorageSync(storageKey)?.key === key)
+            wx.removeStorageSync(storageKey);
+    }
+    catch (_error) {
+        console.warn('咨询重试记录暂时无法清除');
+    }
+}
 function previewConsultation({ context, input }) {
     const { templateId, image, imageIndex, title } = context;
     const source = { templateId, image, title, number: imageIndex + 1, amount: '', summary: '', version: 0, adjusted: !!input };
@@ -266,8 +331,19 @@ Page({
     consultationAccount: null,
     handoffPending: false,
     consultationClosed: false,
+    handoffAttempt: null,
+    _attachmentSequence: 0,
+    silenceStage: 0,
+    generalEntry: false,
+    _aiRequestTask: null,
+    _callbackResolve: null,
     data: {
         consultationAccountChanged: false,
+        advisorWelcome: false,
+        advisorIcon: (0, asset_1.resolveAssetPath)('/assets/smart-service-icon.png'),
+        advisorFontSize: 16,
+        advisorHint: '',
+        receiptUncertain: false,
         templatePreview: null,
         templateExpired: false,
         templateReceipt: 0,
@@ -284,9 +360,16 @@ Page({
         designerError: '',
         sendIcon: (0, asset_1.resolveAssetPath)('/assets/icons/send-plane.svg'),
         sessionNo: '',
-        source: 'home',
+        source: 'home_mascot',
+        consultationKind: 'design_consultation',
         sourceTaskNo: '',
+        sourceImageIndex: 0,
+        designerUserID: 0,
+        reportID: '',
         inputText: '',
+        replyAttachments: [],
+        attachmentBusy: false,
+        attachmentError: '',
         demandText: '',
         demandForm: { ...emptyDemandForm },
         demandFormVisible: false,
@@ -326,16 +409,34 @@ Page({
         aiStreaming: false,
         aiStreamingMessageId: '',
         waitingFirstChunk: false,
+        callbackEditorVisible: false,
+        callbackDate: '',
+        callbackTime: '',
+        callbackMinDate: callbackDateAfter(0, true).date,
+        callbackMaxDate: callbackDateAfter(30).date,
+        lastConsultation: null,
+        handoffBusy: false,
+        handoffSubmitting: false,
     },
     onLoad(options) {
+        // 资料门禁换号时会在同一实例上先卸载再加载。旧请求仍持有该实例，
+        // 让它保持关闭，由新页面生成会话，避免重用旧方案或设计师参数。
+        if (this.consultationClosed) {
+            this.setData({ consultationAccountChanged: true });
+            this.reopenConsultation();
+            return;
+        }
         if (!this.ownsConsultation()) {
             this.resetChangedConsultation();
             return;
         }
         this.consultationAccount = currentConsultationAccount();
-        const source = String(options?.source || 'home');
+        const source = normalizeConsultationSource(options?.source);
+        const consultationKind = options?.kind === 'support' ? 'support' : 'design_consultation';
+        const designerUserID = Number(options?.designer_user_id);
+        const reportID = String(options?.report_id || '').trim();
         if (source === 'template_budget') {
-            this.setData({ source, sessionNo: buildSessionNo(), inputText: '我喜欢这套外观，想请设计师看看我家的地块是否适合。' });
+            this.setData({ source, consultationKind, sessionNo: buildSessionNo(), reportID, designerUserID: Number.isSafeInteger(designerUserID) && designerUserID > 0 ? designerUserID : 0, inputText: '我喜欢这套外观，想请设计师看看我家的地块是否适合。' });
             this.stopTemplateChannel = (0, templateBudget_1.receiveTemplateConsultation)(this, item => {
                 if (!this.ownsConsultation())
                     return;
@@ -345,6 +446,8 @@ Page({
             return;
         }
         const sourceTaskNo = String(options?.task_no || '');
+        const requestedImageIndex = Number(options?.image_index ?? 0);
+        const sourceImageIndex = Number.isSafeInteger(requestedImageIndex) && requestedImageIndex >= 0 && requestedImageIndex < 100 ? requestedImageIndex : 0;
         const consultationPlan = buildConsultationPlan(options || {});
         this.closeReaderEntry?.();
         this.closeReaderEntry = null;
@@ -370,22 +473,49 @@ Page({
         const prompt = consultationPlan.prompt;
         const actionText = consultationPlan.actionText;
         const sessionNo = buildSessionNo();
-        const messages = [{
+        // Only a new, context-free building consultation can start at A01.
+        const advisorWelcome = consultationKind !== 'support' &&
+            (source === 'home_mascot' || source === 'my_service') &&
+            !consultationPlan.visible && !consultationPlan.action && !actionText &&
+            !designerUserID && !reportID && !options?.content_id && !options?.content_version && !options?.image_index;
+        this.generalEntry = advisorWelcome;
+        const messages = advisorWelcome ? [] : [{
                 id: `${Date.now()}_welcome`,
                 role: 'ai',
-                content: sourceTaskNo
-                    ? `你的方案已经生成。${actionText ? `你刚选择了“${actionText}”，` : ''}我可以继续帮你优化户型、外观和造价思路，也可以为你对接设计老师。`
-                    : '你好，我是甲第灵光 AI 建房顾问。我可以用 1 分钟帮你生成户型参考、外观效果图和初步造价思路。请问你近期有自建房或翻建计划吗？',
+                content: consultationKind === 'support'
+                    ? '你好，我是甲第灵光平台客服。充值到账、账号、报告和下载问题可以在这里描述，明确提交后工作人员会在站内回复。'
+                    : sourceTaskNo
+                        ? `你的方案已经生成。${actionText ? `你刚选择了“${actionText}”，` : ''}我可以继续帮你优化户型、外观和造价思路，也可以为你对接设计老师。`
+                        : '你好，我是甲第灵光 AI 建房顾问。我可以用 1 分钟帮你生成户型参考、外观效果图和初步造价思路。请问你近期有自建房或翻建计划吗？',
             }];
         this.setData({
             sessionNo,
             source,
+            consultationKind,
+            replyAttachments: [],
             sourceTaskNo,
+            sourceImageIndex,
+            designerUserID: Number.isSafeInteger(designerUserID) && designerUserID > 0 ? designerUserID : 0,
+            reportID,
             demandText: prompt,
             messages,
-            quickActions: sourceTaskNo ? collectActions : welcomeActions,
+            advisorWelcome,
+            advisorFontSize: advisorWelcome ? Math.max(16, Number(wx.getAppBaseInfo?.().fontSizeSetting) || 16) : 16,
+            quickActions: consultationKind === 'support' ? supportActions : advisorWelcome ? welcomeActions : collectActions,
             consultationPlan,
         });
+        if (this.consultationAccount.token) {
+            const attempt = readStoredHandoffAttempt(handoffStorageKey(consultationKind, source, this.buildConsultationContext()));
+            if (attempt) {
+                this.leaveAdvisorWelcome();
+                this.setData({ receiptUncertain: true });
+            }
+            if (attempt?.attachmentIDs.length) {
+                this.setData({ replyAttachments: attempt.attachmentIDs.map(id => ({
+                        local_id: id, attachment_id: id, tempFilePath: '', name: '咨询图片', status: 'ready', error: '',
+                    })) });
+            }
+        }
         this.recordEvent('welcome_shown', {
             source,
             source_task_no: sourceTaskNo,
@@ -398,6 +528,11 @@ Page({
     },
     onUnload() {
         this.consultationClosed = true;
+        this._aiRequestTask?.abort?.();
+        this._aiRequestTask = null;
+        this.handoffAttempt = null;
+        this._callbackResolve?.('');
+        this._callbackResolve = null;
         this.cancelDesignerSearch();
         this.stopTemplateChannel?.();
         this.templateConsultation = null;
@@ -438,6 +573,11 @@ Page({
         if (this.consultationClosed)
             return;
         this.consultationClosed = true;
+        this._aiRequestTask?.abort?.();
+        this._aiRequestTask = null;
+        this._callbackResolve?.('');
+        this._callbackResolve = null;
+        this.handoffPending = false;
         this.cancelDesignerSearch();
         this.stopTemplateChannel?.();
         this.templateConsultation = null;
@@ -448,10 +588,19 @@ Page({
         this.setData({
             templatePreview: null, includeBudget: false, templateReceipt: 0,
             preferredDesigner: null, designerList: [], designerSearch: '', designerKeyword: '', designerPicker: false,
-            consultationAccountChanged: true, sessionNo: '', source: 'home', sourceTaskNo: '',
+            consultationAccountChanged: true, sessionNo: '', source: 'home_mascot', sourceTaskNo: '',
+            consultationKind: 'design_consultation', designerUserID: 0, reportID: '',
             messages: [], inputText: '', demandText: '', demandForm: { ...emptyDemandForm }, demandSummary: '',
             consultationPlan: buildConsultationPlan({}), contactPhoneConsent: false, selectedStyleReference: null,
+            callbackEditorVisible: false, lastConsultation: null, receiptUncertain: false,
+            aiStreaming: false, aiStreamingMessageId: '', waitingFirstChunk: false, keyboardHeight: 0,
+            handoffBusy: false, handoffSubmitting: false, templatePending: false,
+            advisorWelcome: false, advisorHint: '', quickActions: [],
+            liveIntentHint: '', liveIntentType: '', liveIntentLevel: '',
+            demandFormVisible: false, demandSummaryVisible: false, styleReferenceList: [],
+            replyAttachments: [], attachmentBusy: false, attachmentError: '',
         });
+        this.handoffAttempt = null;
         this.reopenConsultation();
     },
     reopenConsultation() {
@@ -468,24 +617,31 @@ Page({
         page._csSilence30Timer = null;
         page._csSilence60Timer = null;
     },
+    leaveAdvisorWelcome() {
+        if (!this.data.advisorWelcome)
+            return;
+        this.clearSilenceTimers();
+        this.setData({ advisorWelcome: false, advisorHint: '', quickActions: collectActions });
+    },
     resetSilenceTimers() {
         this.clearSilenceTimers();
-        if (this.data.source === 'template_budget')
+        if (!this.data.advisorWelcome || this.silenceStage >= 60)
             return;
         const page = this;
-        page._csSilence30Timer = setTimeout(() => {
-            if (!this.ownsConsultation())
+        const remind = (stage) => {
+            if (!this.ownsConsultation() || !this.data.advisorWelcome || this.silenceStage >= stage ||
+                this.data.inputText || this.data.keyboardHeight || this.data.replyAttachments.length ||
+                this.handoffPending || this.data.aiStreaming || this.data.lastConsultation)
                 return;
-            this.pushAIMessage('如果你近期准备建房，可以点“近期准备建房”，我会分几步帮你整理需求。');
-            this.recordEvent('silence_remind_30', { action: 'collect_requirement' });
-        }, 30000);
-        page._csSilence60Timer = setTimeout(() => {
-            if (!this.ownsConsultation())
-                return;
-            this.pushAIMessage('如果暂时不确定，也可以先点击一键生成，先看第一版方案再调整。');
-            this.setData({ quickActions: collectActions });
-            this.recordEvent('silence_remind_60', { action: 'guide_generate' });
-        }, 60000);
+            this.silenceStage = stage;
+            this.setData({ advisorHint: stage === 30
+                    ? '准备动工了？选“近期准备建房”，从层数和风格开始。'
+                    : '还没想好也可以先说说家里有几口人、平时怎么住。' });
+            this.recordEvent('silence_remind_' + stage, { action: stage === 30 ? 'collect_requirement' : 'fuzzy' });
+        };
+        if (this.silenceStage < 30)
+            page._csSilence30Timer = setTimeout(() => remind(30), 30000);
+        page._csSilence60Timer = setTimeout(() => remind(60), 60000);
     },
     touchFlow() {
         if (!this.ownsConsultation()) {
@@ -598,17 +754,14 @@ Page({
             demand_form: form,
             summary,
         });
-        this.createLead('structured_requirement', { silent: true }).catch((error) => {
-            if (getErrorStatusCode(error) !== 404) {
-                console.warn('创建结构化需求线索失败', error);
-            }
-        });
     },
     onInput(e) {
         if (this.touchFlow() === false)
             return;
         const inputText = String(e.detail.value || '');
-        const intent = detectLiveIntent(inputText);
+        const intent = this.data.consultationKind === 'support'
+            ? { hint: '', type: '', level: '' }
+            : detectLiveIntent(inputText);
         this.setData({
             inputText,
             liveIntentHint: intent.hint,
@@ -634,15 +787,143 @@ Page({
         }
         this.setData({ keyboardHeight: nextKeyboardHeight });
     },
+    async uploadConsultationDraftAt(index, batch = false) {
+        if (!this.ownsConsultation() || this.handoffPending)
+            return false;
+        const previous = this.data.replyAttachments[index];
+        if (!previous || previous.status === 'ready' || (this.data.attachmentBusy && !batch) ||
+            (previous.status === 'uploading' && !batch))
+            return false;
+        const token = String(wx.getStorageSync('token') || '');
+        const current = () => this.ownsConsultation() && token === String(wx.getStorageSync('token') || '');
+        const update = (value) => {
+            const next = this.data.replyAttachments.slice();
+            next[index] = { ...next[index], ...value };
+            this.setData({ replyAttachments: next });
+        };
+        this.setData({ attachmentBusy: true, attachmentError: '' });
+        update({ status: 'uploading', error: '' });
+        try {
+            const item = await consultationRequests.uploadConsultationAttachment(previous.tempFilePath);
+            if (!current())
+                return false;
+            update({
+                attachment_id: item.attachment_id, name: item.name || previous.name, mime_type: item.mime_type,
+                file_size: item.file_size, width: item.width, height: item.height, sha256: item.sha256,
+                status: 'ready', error: '',
+            });
+            return true;
+        }
+        catch (error) {
+            if (!current())
+                return false;
+            update({ status: 'failed', error: error instanceof Error ? error.message : '图片上传失败，可点击重试' });
+            this.setData({ attachmentError: error instanceof Error ? error.message : '图片上传失败，可点击重试' });
+            return false;
+        }
+        finally {
+            if (!batch && current())
+                this.setData({ attachmentBusy: false });
+        }
+    },
+    chooseConsultationAttachments() {
+        if (!this.ownsConsultation() || this.handoffPending || this.data.attachmentBusy)
+            return Promise.resolve();
+        const token = String(wx.getStorageSync('token') || '');
+        const current = () => this.ownsConsultation() && token === String(wx.getStorageSync('token') || '');
+        const remaining = 9 - this.data.replyAttachments.length;
+        if (remaining <= 0) {
+            wx.showToast({ title: '每张咨询最多添加 9 张图片', icon: 'none' });
+            return Promise.resolve();
+        }
+        return new Promise(resolve => {
+            let settled = false;
+            const finish = () => { if (!settled) {
+                settled = true;
+                resolve();
+            } };
+            try {
+                wx.chooseMedia({
+                    count: remaining,
+                    mediaType: ['image'],
+                    sizeType: ['original'],
+                    sourceType: ['album', 'camera'],
+                    success: async (result) => {
+                        if (!current()) {
+                            finish();
+                            return;
+                        }
+                        const files = (Array.isArray(result.tempFiles) ? result.tempFiles : []).slice(0, remaining);
+                        const next = this.data.replyAttachments.slice();
+                        const additions = files.map(file => ({
+                            local_id: `consultation_${Date.now()}_${++this._attachmentSequence}`,
+                            tempFilePath: String(file.tempFilePath || ''), name: String(file.name || `咨询图片${next.length + 1}.jpg`),
+                            status: 'uploading', error: '',
+                        }));
+                        this.setData({ replyAttachments: next.concat(additions), attachmentError: '', attachmentBusy: true });
+                        for (let index = next.length; index < this.data.replyAttachments.length; index += 1) {
+                            if (!current())
+                                break;
+                            const file = files[index - next.length];
+                            if (!Number.isFinite(Number(file.size)) || Number(file.size) <= 0 || Number(file.size) > 10 * 1024 * 1024) {
+                                const items = this.data.replyAttachments.slice();
+                                items[index] = { ...items[index], status: 'failed', error: '请使用 10 MiB 以内的 JPG 或 PNG 图片' };
+                                this.setData({ replyAttachments: items, attachmentError: items[index].error });
+                                continue;
+                            }
+                            await this.uploadConsultationDraftAt(index, true);
+                        }
+                        if (current()) {
+                            this.setData({ attachmentBusy: false });
+                        }
+                        finish();
+                    },
+                    fail: error => {
+                        if (current() && !/cancel/i.test(String(error?.errMsg || ''))) {
+                            this.setData({ attachmentError: '选图未完成，请重新选择图片' });
+                        }
+                        finish();
+                    },
+                });
+            }
+            catch (_error) {
+                if (current())
+                    this.setData({ attachmentError: '当前微信无法选图，请更新微信后重试' });
+                finish();
+            }
+        });
+    },
     onComposerAdd() {
         if (this.touchFlow() === false)
             return;
-        wx.showToast({ title: '资料补充功能规划中', icon: 'none' });
+        return this.chooseConsultationAttachments();
+    },
+    retryConsultationAttachment(event) {
+        const index = Number(event.currentTarget.dataset.index);
+        if (!Number.isSafeInteger(index) || index < 0 || index >= this.data.replyAttachments.length)
+            return Promise.resolve();
+        return this.uploadConsultationDraftAt(index);
+    },
+    removeConsultationAttachment(event) {
+        const index = Number(event.currentTarget.dataset.index);
+        if (!this.ownsConsultation() || this.handoffPending || !Number.isSafeInteger(index) || index < 0 || index >= this.data.replyAttachments.length || this.data.attachmentBusy)
+            return;
+        const next = this.data.replyAttachments.slice();
+        next.splice(index, 1);
+        this.setData({ replyAttachments: next, attachmentError: '' });
     },
     onQuickAction(e) {
         if (this.touchFlow() === false)
             return;
         const key = String(e.currentTarget.dataset.key || '');
+        if (e.currentTarget.dataset.welcome && !this.data.advisorWelcome)
+            return;
+        if (key === 'build' || key === 'browse' || key === 'fuzzy')
+            this.leaveAdvisorWelcome();
+        if (key === 'consultations') {
+            this.openConsultation();
+            return;
+        }
         if (key === 'build') {
             this.pushUserChoice('近期准备建房');
             this.pushAIMessage('太好了，我会分几步帮你整理建房需求，先从层数和风格开始。');
@@ -659,7 +940,7 @@ Page({
         }
         if (key === 'fuzzy') {
             this.pushUserChoice('还没想清楚');
-            this.pushAIMessage('很多业主一开始也不确定怎么建。可以先补充一两项基础信息，生成一套参考方案后再慢慢调整。');
+            this.pushAIMessage('家里平时住几口人？有没有老人或小孩？先说说日常怎么住，我来帮你梳理需求。');
             this.setData({ intentLevel: 'medium', quickActions: collectActions });
             this.recordEvent('intent_classified', { intent_type: 'fuzzy', intent_level: 'medium' });
             return;
@@ -700,12 +981,13 @@ Page({
         if (this.data.aiStreaming) {
             return;
         }
+        this.leaveAdvisorWelcome();
         const nextDemand = [this.data.demandText, text].filter(Boolean).join('；');
-        const inferredStyle = inferDemandStyle(text);
+        const inferredStyle = this.data.consultationKind === 'support' ? '' : inferDemandStyle(text);
         const nextData = {
             inputText: '',
             demandText: nextDemand,
-            quickActions: collectActions,
+            quickActions: this.data.consultationKind === 'support' ? supportActions : collectActions,
             liveIntentHint: '',
             liveIntentType: '',
             liveIntentLevel: '',
@@ -855,11 +1137,6 @@ Page({
             demand_form: this.data.demandForm,
             style_reference: selectedReference,
         });
-        this.createLead('generate_click', { silent: true }).catch((error) => {
-            if (getErrorStatusCode(error) !== 404) {
-                console.warn('创建生成点击线索失败', error);
-            }
-        });
         wx.navigateTo({
             url: '/pages/aigenerate/aigenerate?source=customer_style_reference&showSceneTabs=1&tab=exterior&from_consultation=1',
             success: ({ eventChannel }) => {
@@ -982,6 +1259,8 @@ Page({
             if ((0, promptReview_1.blockUnsafeText)(question, { scene: 'chat' }))
                 return;
         }
+        if (!this.consultationAttachmentsReady())
+            return;
         const account = wx.getStorageSync('token');
         if (!account) {
             wx.showToast({ title: '请先登录后咨询', icon: 'none' });
@@ -991,6 +1270,7 @@ Page({
         this.handoffPending = true;
         if (fromTemplate)
             this.setData({ templatePending: true });
+        this.setData({ handoffBusy: true });
         try {
             const method = await chooseConsultationMethod();
             if (!method || !current())
@@ -1000,146 +1280,295 @@ Page({
             const phone = method === 'provided_phone' ? await requestCallbackPhone() : undefined;
             if (!current() || (method === 'provided_phone' && !phone))
                 return;
+            const callbackDueAt = method === 'online' ? '' : await this.selectCallbackTime(current);
+            if (!current() || (method !== 'online' && !callbackDueAt))
+                return;
             if (this.touchFlow() === false)
                 return;
-            let leadSaved = false;
-            let onlineFallback = false;
-            let rejected = false;
             try {
-                const saved = await this.createLead('handoff_human', { contactMethod: method, phone });
-                leadSaved = !!saved?.id;
-                if (fromTemplate && saved?.id && current())
-                    this.setData({ templateReceipt: saved.id });
-                onlineFallback = method === 'account_phone' && saved?.contact_method === 'online';
+                this.setData({ handoffSubmitting: true });
+                const saved = await this.createLead('handoff_human', {
+                    contactMethod: method,
+                    phone,
+                    callbackDueAt,
+                });
+                if (!saved?.id || !saved?.consultation_no)
+                    throw new Error('提交回执缺少咨询编号');
+                if (!current())
+                    return;
+                const lastConsultation = { id: Number(saved.id), consultation_no: String(saved.consultation_no) };
+                this.handoffAttempt = null;
+                this.leaveAdvisorWelcome();
+                this.setData({
+                    lastConsultation, receiptUncertain: false,
+                    ...(fromTemplate ? { templateReceipt: lastConsultation.id } : {}),
+                });
+                this.recordEvent('human_handoff_submitted', {
+                    consultation_id: lastConsultation.id,
+                    consultation_no: lastConsultation.consultation_no,
+                    source_task_no: this.data.sourceTaskNo,
+                });
+                this.promptNicknameIfMissing();
+                wx.showToast({ title: `咨询已提交，编号 ${lastConsultation.consultation_no}`, icon: 'none' });
+                wx.showModal({
+                    title: '咨询已提交',
+                    content: `编号 ${lastConsultation.consultation_no}。工作人员会在“我的咨询”中回复，你可以随时查看处理进度。`,
+                    confirmText: '查看我的咨询',
+                    cancelText: '继续留在此页',
+                    success: result => {
+                        if (result.confirm && this.ownsConsultation())
+                            this.openConsultation(lastConsultation.id);
+                    },
+                });
             }
             catch (error) {
                 const status = getErrorStatusCode(error);
-                rejected = [400, 401, 403, 404, 409, 422].includes(status);
-                if (status !== 404)
-                    console.warn('创建客服线索失败', status);
-                if (fromTemplate && rejected && current()) {
-                    wx.showModal({
-                        title: '咨询未提交', showCancel: false,
-                        content: status === 401 ? '请重新登录后再提交。'
-                            : status === 409 ? '此咨询可能已保存。请先联系平台顾问核实，避免重复提交。'
-                                : status === 400 && error instanceof Error && error.message.includes('意向设计师')
-                                    ? '意向设计师已不可选，请重新选择或由平台安排。' : '请返回核对效果图和预算是否仍可用，再重新选择联系方式。',
-                    });
+                if (!current())
                     return;
+                console.warn('提交站内咨询失败', status);
+                const uncertain = status === 0 || status === 409 || status >= 500;
+                if (uncertain && !fromTemplate) {
+                    this.leaveAdvisorWelcome();
+                    this.setData({ receiptUncertain: true });
                 }
-            }
-            if (!current())
-                return;
-            if (!leadSaved) {
-                const title = rejected ? (method === 'online' ? '请求暂未保存' : '回电请求未保存') : '暂未收到提交确认';
                 if (typeof wx.showModal !== 'function') {
-                    wx.showToast({ title: title + '，请重试', icon: 'none' });
+                    wx.showToast({ title: uncertain ? '提交结果待核对' : '咨询未提交，请重试', icon: 'none' });
                     return;
                 }
-                const continueChat = await new Promise(resolve => wx.showModal({
-                    title, content: '可返回重试，也可以先通过企业微信在线沟通。',
-                    confirmText: '在线沟通', cancelText: '返回重试',
-                    success: result => resolve(result.confirm), fail: () => resolve(false),
-                }));
-                if (!continueChat || !current())
-                    return;
-            }
-            if (leadSaved && !fromTemplate) {
-                this.recordEvent('human_handoff_triggered', {
-                    source_task_no: this.data.sourceTaskNo,
-                    demand_form: this.data.demandForm,
+                wx.showModal({
+                    title: uncertain ? '提交结果待核对' : (method === 'online' ? '咨询未提交' : '回电请求未提交'),
+                    content: status === 401 ? '登录已失效，请重新登录后再提交。'
+                        : status === 409 ? '此咨询可能已经保存。请先到“我的咨询”核对，避免重复提交。'
+                            : status === 400 && error instanceof Error && error.message.includes('手机号')
+                                ? error.message + '。可以改填本次号码或选择仅在线咨询。'
+                                : error instanceof Error && error.message
+                                    ? error.message + '。本次没有显示提交成功，可返回重试。'
+                                    : '本次没有显示提交成功，可返回重试。',
+                    confirmText: uncertain ? '查看我的咨询' : '知道了',
+                    cancelText: uncertain ? '稍后核对' : '返回重试',
+                    success: result => {
+                        if (uncertain && result.confirm && this.ownsConsultation())
+                            this.openConsultation(0);
+                    },
                 });
-            }
-            if (onlineFallback) {
-                const continueOnline = await new Promise(resolve => wx.showModal({
-                    title: '已提交在线咨询',
-                    content: '当前没有可用于回电的账号手机号。你可以在线沟通，也可返回后选择填写本次回电号码。',
-                    confirmText: '在线沟通',
-                    cancelText: '返回',
-                    success: result => resolve(result.confirm),
-                    fail: () => resolve(false),
-                }));
-                if (!continueOnline || !current())
-                    return;
-            }
-            const result = await (0, enterpriseWechat_1.openEnterpriseCustomerServiceChat)({
-                customerServiceCorpId: enterpriseWechat_1.DEFAULT_CUSTOMER_SERVICE_CORP_ID,
-                customerServiceUrl: enterpriseWechat_1.DEFAULT_CUSTOMER_SERVICE_URL,
-            });
-            if (!result.opened && current()) {
-                wx.showToast({ title: leadSaved ? '已为你记录需求，可在首页联系服务商继续沟通' : '会话打开失败，可返回重试', icon: 'none' });
             }
         }
         finally {
             this.handoffPending = false;
+            if (this.ownsConsultation())
+                this.setData({ handoffBusy: false });
             if (fromTemplate && this.ownsConsultation())
                 this.setData({ templatePending: false });
+            if (this._callbackResolve) {
+                this._callbackResolve('');
+                this._callbackResolve = null;
+            }
+            if (this.ownsConsultation())
+                this.setData({ handoffSubmitting: false });
+            if (this.ownsConsultation())
+                this.setData({ callbackEditorVisible: false });
         }
+    },
+    selectCallbackTime(current) {
+        const next = callbackDateAfter(0, true);
+        this.setData({
+            callbackEditorVisible: true,
+            callbackDate: this.data.callbackDate || next.date,
+            callbackTime: this.data.callbackTime || next.time,
+        });
+        return new Promise(resolve => {
+            this._callbackResolve = value => {
+                this._callbackResolve = null;
+                if (!current()) {
+                    resolve('');
+                    return;
+                }
+                this.setData({ callbackEditorVisible: false });
+                resolve(value);
+            };
+        });
+    },
+    onCallbackDateChange(event) {
+        this.setData({ callbackDate: String(event.detail.value || '') });
+    },
+    onCallbackTimeChange(event) {
+        this.setData({ callbackTime: String(event.detail.value || '') });
+    },
+    confirmCallbackTime() {
+        const dueAt = callbackDueAt(this.data.callbackDate, this.data.callbackTime);
+        if (!dueAt) {
+            wx.showToast({ title: '请选择 5 分钟后、30 天内的回电时间', icon: 'none' });
+            return;
+        }
+        this._callbackResolve?.(dueAt);
+    },
+    cancelCallbackTime() {
+        this._callbackResolve?.('');
+    },
+    openConsultationList() {
+        this.openConsultation(0);
+    },
+    openConsultation(id) {
+        if (!this.ownsConsultation())
+            return;
+        const consultationID = typeof id === 'number' ? id : Number(this.data.lastConsultation?.id || 0);
+        const url = consultationID > 0
+            ? `/pages/customerservice/requests/requests?id=${consultationID}`
+            : '/pages/customerservice/requests/requests';
+        wx.navigateTo({ url, fail: () => wx.showToast({ title: '咨询记录打开失败', icon: 'none' }) });
+    },
+    buildConsultationQuestion() {
+        const demand = this.buildCompleteDemandText();
+        if (this.data.source === 'template_budget')
+            return String(this.data.inputText || '').trim();
+        if (this.data.source === 'content_reader') {
+            return String(this.data.inputText || demand || '咨询此版本').trim();
+        }
+        const input = String(this.data.inputText || '').trim();
+        if (this.data.replyAttachments.length && input && demand && input !== demand)
+            return [demand, input].join('；');
+        return String(demand || input || '请求平台顾问协助').trim();
+    },
+    buildConsultationContext() {
+        const plan = (this.data.consultationPlan || {});
+        const context = {};
+        if (plan.contentRef) {
+            context.content_id = plan.contentRef.contentId;
+            context.content_version = plan.contentRef.version;
+        }
+        if (this.data.sourceTaskNo)
+            context.source_task_no = this.data.sourceTaskNo;
+        if (this.data.designerUserID > 0)
+            context.designer_user_id = this.data.designerUserID;
+        if (this.data.reportID)
+            context.report_id = this.data.reportID;
+        if (this.data.source === 'generated_details') {
+            context.source_url = this.data.consultationPlan?.imageUrl || '';
+            context.image_index = this.data.sourceImageIndex;
+            context.title = this.data.consultationPlan?.actionText || '生成方案咨询';
+        }
+        if (this.data.source === 'template_budget' && this.templateConsultation) {
+            const { context: template, input } = this.templateConsultation;
+            context.template_id = template.templateId;
+            context.image_index = template.imageIndex;
+            context.source_url = template.image;
+            context.title = `第 ${template.imageIndex + 1} 张公开效果图`;
+            if (this.data.includeBudget && (0, templateBudget_1.isTemplateBudgetContext)(template)) {
+                context.budget_version = template.reference.version;
+                const form = input || (0, templateBudget_1.referenceInput)(template);
+                context.input = {
+                    footprintArea: form.footprintArea, buildingArea: form.buildingArea, floorCount: form.floorCount,
+                    foundationType: form.foundationType, structureType: form.structureType, basementType: form.basementType,
+                    roofType: form.roofType, facadeStyle: form.facadeStyle, windowStandard: form.windowStandard,
+                    ...(form.province ? { province: form.province } : {}), ...(form.city ? { city: form.city } : {}),
+                };
+                const budgetParts = [
+                    `地区 ${[form.province, form.city].filter(Boolean).join(' ') || '未填写'}`,
+                    `占地 ${form.footprintArea}㎡`, `地上 ${form.buildingArea}㎡`, `${form.floorCount} 层`,
+                    form.basementType, form.roofType, form.facadeStyle, form.windowStandard,
+                ].filter(Boolean);
+                context.title += '；客户确认的预算条件：' + budgetParts.join('，');
+            }
+            if (this.data.preferredDesigner)
+                context.designer_user_id = this.data.preferredDesigner.id;
+        }
+        return context;
+    },
+    consultationAttachmentsReady() {
+        const attachments = this.data.replyAttachments;
+        if (this.data.attachmentBusy || attachments.some(item => item.status === 'uploading')) {
+            wx.showToast({ title: '图片还在上传，请稍候', icon: 'none' });
+            return false;
+        }
+        if (attachments.some(item => item.status === 'failed')) {
+            wx.showToast({ title: '请先重试或移除上传失败的图片', icon: 'none' });
+            return false;
+        }
+        return true;
     },
     async createLead(reason, options = {}) {
         if (!this.ownsConsultation())
             return;
-        const demandForm = this.data.demandForm;
-        const completeDemand = this.buildCompleteDemandText();
-        const demandSummary = reason === 'handoff_human'
-            ? (completeDemand || this.data.inputText || (this.data.source === 'content_reader' ? '咨询当前作品' : '请求平台顾问协助'))
-            : buildPromptFromText(completeDemand || this.data.inputText);
-        const consultationPlan = this.data.consultationPlan || {};
-        const selectedStyleReference = this.data.selectedStyleReference;
+        if (reason !== 'handoff_human')
+            return;
         const token = wx.getStorageSync('token');
         if (!token) {
             if (!options.silent) {
-                wx.showToast({ title: '请先登录后留资', icon: 'none' });
+                wx.showToast({ title: '请先登录后提交咨询', icon: 'none' });
             }
             return;
         }
-        const apiPath = reason === 'handoff_human' ? require('../../utils/tracking/consultation').REQUEST_PATH : '/api/v1/miniprogram/customer-service/leads';
-        if (this.data.source === 'template_budget') {
-            const item = this.templateConsultation;
-            if (!item || reason !== 'handoff_human' || !options.contactMethod || this.data.templateReceipt)
-                return;
-            const { context, input } = item;
-            const question = this.data.inputText.trim();
-            if (!question || (this.data.includeBudget && !(0, templateBudget_1.isTemplateBudgetContext)(context)))
-                return;
-            const budget = this.data.includeBudget && (0, templateBudget_1.isTemplateBudgetContext)(context)
-                ? { version: context.reference.version, input: input || (0, templateBudget_1.referenceInput)(context) } : {};
-            return this.postCustomerService(apiPath, {
-                session_no: this.data.sessionNo, source: 'template_budget', demand_summary: question,
-                contact_method: options.contactMethod,
-                ...(options.contactMethod === 'provided_phone' ? { phone: options.phone } : {}),
-                payload: { template_budget: {
-                        template_id: context.templateId, image_index: context.imageIndex, image_url: context.image, question, ...budget,
-                        ...(this.data.preferredDesigner ? { preferred_designer_id: this.data.preferredDesigner.id } : {}),
-                    } },
-            });
+        const contactMethod = options.contactMethod || 'online';
+        if (contactMethod !== 'online' && !options.callbackDueAt) {
+            throw Object.assign(new Error('请先确认回电时间'), { statusCode: 400 });
         }
+        if (this.data.source === 'template_budget' && (!this.templateConsultation || this.data.templateReceipt))
+            return;
+        const attachmentIDs = this.data.replyAttachments.map(item => item.attachment_id || '');
+        if (this.data.attachmentBusy || this.data.replyAttachments.some(item => item.status !== 'ready' || !item.attachment_id)) {
+            throw Object.assign(new Error('请先完成或移除未上传成功的咨询图片'), { statusCode: 400 });
+        }
+        const question = this.buildConsultationQuestion();
+        if (!question || question.length > 4000) {
+            throw Object.assign(new Error('请填写 1 至 4000 字的咨询内容'), { statusCode: 400 });
+        }
+        const context = this.buildConsultationContext();
         const body = {
-            ...(reason === 'handoff_human' ? { contact_method: options.contactMethod || 'online' } : {}),
-            ...(reason === 'handoff_human' && options.contactMethod === 'provided_phone' ? { phone: options.phone } : {}),
-            session_no: this.data.sessionNo,
+            idempotency_key: '',
+            kind: this.data.consultationKind || 'design_consultation',
             source: this.data.source,
-            source_task_no: this.data.sourceTaskNo,
-            demand_summary: demandSummary,
-            house_floors: demandForm.floors,
-            house_style: demandForm.style,
-            land_width: demandForm.landWidth,
-            land_depth: demandForm.landDepth,
-            room_requirement: demandForm.rooms,
-            intent_level: this.data.intentLevel || (hasDemandFormValue(demandForm) ? 'medium' : 'low'),
-            status: 'new',
-            remark: buildLeadRemark(reason, demandForm, String(consultationPlan.actionText || ''), consultationPlan.contentRef),
-            payload: {
-                reason,
-                demand_form: demandForm,
-                consultation_plan: consultationPlan,
-                style_reference: selectedStyleReference,
-            },
+            question,
+            context,
+            session_no: this.data.sessionNo,
+            ...(attachmentIDs.length ? { attachments: attachmentIDs } : {}),
+            contact_method: contactMethod,
+            ...(contactMethod === 'provided_phone' ? { phone: String(options.phone || '').trim() } : {}),
+            contact_consent: contactMethod !== 'online',
+            ...(contactMethod !== 'online' ? { callback_due_at: options.callbackDueAt } : {}),
         };
-        const result = await this.postCustomerService(apiPath, body);
-        // 留资与转人工都汇聚到 createLead：提交成功即以强制模式引导补昵称（登录即完善，未登录自动跳过）。
-        if (!this.consultationClosed && token === wx.getStorageSync('token'))
-            this.promptNicknameIfMissing();
+        const { source: _source, session_no: _sessionNo, ...semanticBody } = body;
+        const fingerprint = consultationDigest(semanticBody);
+        const storageKey = handoffStorageKey(body.kind, body.source, context);
+        const current = this.handoffAttempt;
+        const saved = current?.storageKey === storageKey && current.fingerprint === fingerprint ? current : readStoredHandoffAttempt(storageKey);
+        const attempt = saved?.fingerprint === fingerprint && saved.expiresAt > Date.now() ? saved : {
+            fingerprint, key: consultationRequests.consultationKey('request'),
+            source: body.source, sessionNo: body.session_no || '', attachmentIDs,
+            expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+        };
+        this.handoffAttempt = { ...attempt, storageKey };
+        saveStoredHandoffAttempt(storageKey, attempt);
+        body.source = attempt.source;
+        body.session_no = attempt.sessionNo;
+        body.idempotency_key = attempt.key;
+        let result;
+        try {
+            result = await this.postCustomerService(consultationRequests.BASE, body);
+        }
+        catch (error) {
+            // A rejected new request cannot prove the outcome of an earlier attempt.
+            const status = getErrorStatusCode(error);
+            if ([400, 401, 403, 404, 413, 422].includes(status) && saved?.key !== attempt.key) {
+                if (readStoredHandoffAttempt(storageKey)?.key === attempt.key) {
+                    if (saved)
+                        saveStoredHandoffAttempt(storageKey, saved);
+                    else
+                        clearStoredHandoffAttempt(storageKey, attempt.key);
+                }
+                if (this.handoffAttempt?.key === attempt.key)
+                    this.handoffAttempt = null;
+            }
+            throw error;
+        }
+        if (!result?.id || !result?.consultation_no) {
+            throw Object.assign(new Error('提交回执缺少咨询编号'), { statusCode: 503 });
+        }
+        clearStoredHandoffAttempt(storageKey, attempt.key);
+        if (this.handoffAttempt?.key === attempt.key) {
+            this.handoffAttempt = null;
+            if (this.ownsConsultation())
+                this.setData({ replyAttachments: [], attachmentError: '' });
+        }
         return result;
     },
     async loadBusinessContactConsent() {
@@ -1163,49 +1592,23 @@ Page({
         }
     },
     async ensureBusinessContactConsent(current) {
-        if (this.data.contactPhoneConsent)
-            return true;
         if (typeof wx.showModal !== 'function')
             return false;
         const accepted = await new Promise((resolve) => {
             wx.showModal({
-                title: '开启账号手机号联系授权',
-                content: '开启后，平台顾问可使用账号绑定的手机号跟进本次及后续需求，直到你在个人设置撤回。只需本次回电，可返回后选择“填写本次回电号码”。',
-                confirmText: '开启授权',
-                cancelText: '取消',
+                title: '确认本次使用账号手机号',
+                content: '平台工作人员仅可就本次咨询使用账号绑定手机号回电。本次确认不会开启长期业务联系授权。选好时间并成功提交后才会生效，可在“我的咨询”撤回。',
+                confirmText: '确认本次回电',
+                cancelText: '返回重选',
                 success: result => resolve(result.confirm === true),
                 fail: () => resolve(false),
             });
         });
-        if (!accepted || !current())
-            return false;
-        try {
-            await this.postCustomerService('/api/v1/miniprogram/customer-service/contact-consent', { accepted: true, purpose: BUSINESS_CONTACT_CONSENT_PURPOSE, version: BUSINESS_CONTACT_CONSENT_VERSION }, 'PUT');
-            if (!current())
-                return false;
-            this.setData({ contactPhoneConsent: true });
-            return true;
-        }
-        catch (_error) {
-            if (current())
-                wx.showToast({ title: '授权未保存，请重试或选择仅在线咨询', icon: 'none' });
-            return false;
-        }
+        return accepted && current();
     },
-    async withdrawBusinessContactConsent() {
-        if (!this.ownsConsultation())
-            return;
-        try {
-            await this.postCustomerService('/api/v1/miniprogram/customer-service/contact-consent', { accepted: false, purpose: BUSINESS_CONTACT_CONSENT_PURPOSE, version: BUSINESS_CONTACT_CONSENT_VERSION }, 'PUT');
-            if (!this.ownsConsultation())
-                return;
-            this.setData({ contactPhoneConsent: false });
-            wx.showToast({ title: '已撤回手机号业务联系授权', icon: 'none' });
-        }
-        catch (_error) {
-            if (this.ownsConsultation())
-                wx.showToast({ title: '撤回失败，请稍后重试', icon: 'none' });
-        }
+    openContactSettings() {
+        if (this.ownsConsultation())
+            wx.navigateTo({ url: '/pages/settings/settings?tab=contact' });
     },
     promptNicknameIfMissing() {
         const select = this.selectComponent;
@@ -1333,14 +1736,14 @@ Page({
         return parts.length > 0 ? parts.join('\n') : '用户尚未填写具体建房需求';
     },
     /**
-     * 调用后端意图识别流式接口，根据返回的意图类型执行对应路由
+     * 调用后端意图识别流式接口，根据返回的意图类型执行对应路由。
+     * SSE 的 UTF-8 与跨块 JSON 统一由 ai-stream 处理。
      */
     async sendIntentStream(text) {
-        if (!this.ownsConsultation())
+        if (!this.ownsConsultation() || this.data.aiStreaming)
             return;
-        if ((0, promptReview_1.blockUnsafeText)(text, { scene: 'chat' })) {
+        if ((0, promptReview_1.blockUnsafeText)(text, { scene: 'chat' }))
             return;
-        }
         const token = wx.getStorageSync('token');
         if (!token) {
             this.pushAIMessage('请先登录后再继续咨询，登录后我可以更好地为你服务。');
@@ -1351,17 +1754,8 @@ Page({
             session_no: this.data.sessionNo || '',
             demand_context: this.buildCompleteDemandText(),
         };
-        const deviceID = (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '';
-        const apiPath = '/api/v1/miniprogram/ai/intent/stream';
-        const params = (0, parameter_1.generateRequestParams)(token, JSON.stringify(requestBody), apiPath, deviceID);
-        const headers = (0, parameter_1.paramsToHeaders)(params);
-        // 先添加一个空的 AI 消息占位，用于流式更新
         const aiMessageId = `${Date.now()}_intent_stream`;
-        const aiMessage = {
-            id: aiMessageId,
-            role: 'ai',
-            content: '',
-        };
+        const aiMessage = { id: aiMessageId, role: 'ai', content: '' };
         this.setData({
             messages: this.data.messages.concat([aiMessage]),
             aiStreaming: true,
@@ -1371,126 +1765,109 @@ Page({
         this.scrollToBottom();
         let fullContent = '';
         let intentHandled = false;
+        let streamAction = false;
         let lastGuideAction = '';
-        const that = this;
-        const requestTask = wx.request({
-            url: `${API_BASE_URL}${apiPath}`,
-            method: 'POST',
-            header: {
-                ...headers,
-                'Content-Type': 'application/json',
-                'Accept': 'text/event-stream',
-            },
-            data: requestBody,
-            enableChunked: true,
-            success: (res) => {
-                if (!that.ownsConsultation())
-                    return;
-                that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                if (res.statusCode !== 200 && !intentHandled) {
-                    that.updateStreamingMessage(aiMessageId, '抱歉，暂时无法回复。你可以点击"找设计老师"获取人工帮助。');
-                }
-            },
-            fail: (_err) => {
-                if (!that.ownsConsultation())
-                    return;
-                that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                if (!intentHandled) {
-                    // 接口失败，兜底走 AI 大模型
-                    that.removeStreamingMessage(aiMessageId);
-                    that.sendAIChatMessage(text);
-                }
-            },
-        });
-        requestTask.onChunkReceived((res) => {
-            if (!that.ownsConsultation())
+        const finish = () => {
+            if (!this.ownsConsultation())
                 return;
-            try {
-                const chunkText = that.arrayBufferToString(res.data);
-                const lines = chunkText.split('\n');
-                for (const line of lines) {
-                    if (!line.startsWith('data: '))
-                        continue;
-                    const jsonStr = line.substring(6).trim();
-                    if (!jsonStr || jsonStr === '[DONE]')
-                        continue;
-                    try {
-                        const data = JSON.parse(jsonStr);
-                        if (data.type === 'intent') {
-                            intentHandled = true;
-                            that.recordEvent('intent_classified', {
-                                intent_type: data.intent_type,
-                                intent_level: data.intent_level,
-                                guide_action: data.guide_action,
-                                user_text: text,
-                            });
-                            that.setData({ intentLevel: data.intent_level || that.data.intentLevel });
-                            // 根据意图类型执行路由（非 knowledge_hit 和 chat 的直接动作）
-                            if (data.intent_type === 'handoff_human') {
-                                that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                                that.updateStreamingMessage(aiMessageId, '这个问题已经涉及造价、施工落地或方案深化。我马上为你对接专业设计老师一对一沟通。');
-                                that.setData({ demandFormVisible: false });
-                                that.handoffHuman();
-                                return;
-                            }
-                            if (data.intent_type === 'guide_generate') {
-                                that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                                that.updateStreamingMessage(aiMessageId, '收到你的建房需求，我来帮你整理一下具体信息，生成贴合你需求的方案。');
-                                that.showDemandCollector(1);
-                                return;
-                            }
-                            if (data.intent_type === 'guide_template') {
-                                that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                                that.updateStreamingMessage(aiMessageId, '帮你跳转到模板广场，里面有大量真实建房案例可以参考。');
-                                openTemplateSquare();
-                                return;
-                            }
-                            if (data.intent_type === 'chat') {
-                                // AI 兜底：移除占位消息，走正常 AI 聊天流
-                                that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                                that.removeStreamingMessage(aiMessageId);
-                                that.sendAIChatMessage(text);
-                                return;
-                            }
-                            // knowledge_hit：继续接收流式内容
+            this.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
+        };
+        this._aiRequestTask = startAIStream({
+            path: INTENT_STREAM_PATH,
+            requestBody,
+            onEvent: (data) => {
+                if (!this.ownsConsultation())
+                    return false;
+                if (data.type === 'intent') {
+                    intentHandled = true;
+                    this.recordEvent('intent_classified', {
+                        intent_type: data.intent_type,
+                        intent_level: data.intent_level,
+                        guide_action: data.guide_action,
+                        user_text: text,
+                    });
+                    this.setData({ intentLevel: data.intent_level || this.data.intentLevel });
+                    if (data.guide_action)
+                        lastGuideAction = data.guide_action;
+                    if (data.intent_type === 'handoff_human') {
+                        streamAction = true;
+                        if (this.generalEntry && data.service_kind === 'support') {
+                            this.setData({ consultationKind: 'support', quickActions: supportActions });
                         }
-                        else if (data.type === 'content' && data.content) {
-                            if (that.data.waitingFirstChunk) {
-                                that.setData({ waitingFirstChunk: false });
-                            }
-                            fullContent += data.content;
-                            that.updateStreamingMessage(aiMessageId, fullContent);
-                        }
-                        else if (data.type === 'done') {
-                            that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                            // 知识库命中后执行引导动作
-                            if (intentHandled) {
-                                that.executeGuideAction(lastGuideAction || '');
-                            }
-                        }
-                        else if (data.type === 'error') {
-                            that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                            that.updateStreamingMessage(aiMessageId, `抱歉，${data.error || '发生错误'}。你可以换个方式描述你的需求。`);
-                        }
-                        // 记录 guide_action 供 done 时使用
-                        if (data.type === 'intent' && data.guide_action) {
-                            lastGuideAction = data.guide_action;
-                        }
+                        this.updateStreamingMessage(aiMessageId, this.data.consultationKind === 'support'
+                            ? '请确认联系方式，提交后工作人员会在“我的咨询”中回复。'
+                            : '这个问题涉及造价、施工落地或方案深化。确认联系方式后，我会为你提交给平台设计老师。');
+                        this.setData({ demandFormVisible: false });
+                        finish();
+                        void this.handoffHuman();
+                        return false;
                     }
-                    catch (_parseErr) {
-                        // 忽略单行解析错误
+                    if (this.data.consultationKind === 'support' &&
+                        (data.intent_type === 'guide_generate' || data.intent_type === 'guide_template')) {
+                        streamAction = true;
+                        this.updateStreamingMessage(aiMessageId, '请补充遇到的问题，也可以选择“提交售后或账号问题”联系工作人员。');
+                        finish();
+                        return false;
                     }
+                    if (data.intent_type === 'guide_generate') {
+                        streamAction = true;
+                        this.updateStreamingMessage(aiMessageId, '收到你的建房需求，我来帮你整理具体信息，生成贴合你需求的方案。');
+                        finish();
+                        this.showDemandCollector(1);
+                        return false;
+                    }
+                    if (data.intent_type === 'guide_template') {
+                        streamAction = true;
+                        this.updateStreamingMessage(aiMessageId, '帮你跳转到模板广场，里面有真实建房案例可以参考。');
+                        finish();
+                        openTemplateSquare();
+                        return false;
+                    }
+                    if (data.intent_type === 'chat') {
+                        streamAction = true;
+                        finish();
+                        this.removeStreamingMessage(aiMessageId);
+                        void this.sendAIChatMessage(text);
+                        return false;
+                    }
+                    return true;
                 }
-            }
-            catch (_err) {
-                // 忽略 chunk 解析错误
-            }
+                if (data.type === 'content' && data.content) {
+                    fullContent += data.content;
+                    if (this.data.waitingFirstChunk)
+                        this.setData({ waitingFirstChunk: false });
+                    this.updateStreamingMessage(aiMessageId, fullContent);
+                }
+                return true;
+            },
+            onDone: () => {
+                if (!this.ownsConsultation())
+                    return;
+                finish();
+                if (!streamAction && intentHandled)
+                    this.executeGuideAction(lastGuideAction);
+            },
+            onError: (message, status) => {
+                if (!this.ownsConsultation())
+                    return;
+                finish();
+                if (!intentHandled && !streamAction) {
+                    this.removeStreamingMessage(aiMessageId);
+                    void this.sendAIChatMessage(text);
+                    return;
+                }
+                if (!streamAction) {
+                    this.updateStreamingMessage(aiMessageId, status === 401 ? '登录已失效，请重新登录后再咨询。' : message || '暂时无法回复，请稍后重试。');
+                }
+            },
         });
     },
     /**
      * 根据引导动作执行对应操作
      */
     executeGuideAction(action) {
+        if (this.data.consultationKind === 'support')
+            return;
         switch (action) {
             case 'collect':
                 this.showDemandCollector(1);
@@ -1519,43 +1896,25 @@ Page({
         this.setData({ messages });
     },
     /**
-     * 调用 AI 聊天接口获取流式回复（作为知识库未命中时的兜底）
+     * 客服专用免费 AI 回复。人工咨询已经接手时停止自动回答。
      */
     async sendAIChatMessage(text) {
-        if (!this.ownsConsultation())
+        if (!this.ownsConsultation() || this.data.aiStreaming)
             return;
         const token = wx.getStorageSync('token');
         if (!token) {
-            this.pushAIMessage('请先登录后再继续咨询，登录后我可以更好地为你服务。');
+            this.pushAIMessage('请先登录后再继续咨询。');
             return;
         }
-        // 构建聊天历史（最近 8 轮）
         const history = this.data.messages
             .filter((msg) => msg.role === 'user' || msg.role === 'ai')
-            .map((msg) => ({
-            role: msg.role === 'user' ? 'user' : 'assistant',
-            content: msg.content,
-        }));
+            .map((msg) => ({ role: msg.role === 'user' ? 'user' : 'assistant', content: msg.content }));
         const last = history[history.length - 1];
         const dedupedHistory = last?.role === 'user' && last.content === text ? history.slice(0, -1) : history;
         const messages = [...dedupedHistory.slice(-15), { role: 'user', content: text }];
-        // 注入用户上下文到 system prompt
         const systemPrompt = CUSTOMER_SERVICE_SYSTEM_PROMPT.replace('{user_context}', this.buildUserContext());
-        const requestBody = {
-            messages,
-            system_prompt: systemPrompt,
-        };
-        const deviceID = (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '';
-        const apiPath = '/api/v1/miniprogram/ai/chat/stream';
-        const params = (0, parameter_1.generateRequestParams)(token, JSON.stringify(requestBody), apiPath, deviceID);
-        const headers = (0, parameter_1.paramsToHeaders)(params);
-        // 先添加一个空的 AI 消息占位，用于流式更新
         const aiMessageId = `${Date.now()}_ai_stream`;
-        const aiMessage = {
-            id: aiMessageId,
-            role: 'ai',
-            content: '',
-        };
+        const aiMessage = { id: aiMessageId, role: 'ai', content: '' };
         this.setData({
             messages: this.data.messages.concat([aiMessage]),
             aiStreaming: true,
@@ -1563,100 +1922,66 @@ Page({
             waitingFirstChunk: true,
         });
         this.scrollToBottom();
-        // 记录 AI 兜底回复事件
         this.recordEvent('ai_chat_fallback', { user_text: text });
         let fullContent = '';
-        const requestTask = wx.request({
-            url: `${API_BASE_URL}${apiPath}`,
-            method: 'POST',
-            header: {
-                ...headers,
-                'Content-Type': 'application/json',
-                'Accept': 'text/event-stream',
-            },
-            data: requestBody,
-            enableChunked: true,
-            success: (res) => {
-                if (!this.ownsConsultation())
-                    return;
-                this.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                if (res.statusCode === 402) {
-                    this.updateStreamingMessage(aiMessageId, '当前咨询服务暂时不可用，你可以直接点击下方"找设计老师"按钮联系人工客服。');
-                    return;
-                }
-                // 非流式 fallback 响应
-                if (res.statusCode === 200 && res.data) {
-                    if (typeof res.data === 'object' && res.data.code !== undefined && res.data.code !== 0) {
-                        this.updateStreamingMessage(aiMessageId, `抱歉，${res.data.msg || '请求失败'}。你可以点击下方按钮继续操作。`);
-                    }
-                }
-                else if (res.statusCode !== 200) {
-                    this.updateStreamingMessage(aiMessageId, '抱歉，暂时无法回复。你可以点击"找设计老师"获取人工帮助。');
-                }
-            },
-            fail: (err) => {
-                if (!this.ownsConsultation())
-                    return;
-                this.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                console.error('[智能客服] AI 流式请求失败:', err);
-                this.updateStreamingMessage(aiMessageId, '网络不太稳定，暂时无法回复。你可以稍后再试，或直接点击"找设计老师"联系人工客服。');
-            },
-        });
-        // 监听分块数据（SSE 格式）
-        requestTask.onChunkReceived((res) => {
+        let activeHandoff = false;
+        const finish = () => {
             if (!this.ownsConsultation())
                 return;
-            try {
-                const chunkText = this.arrayBufferToString(res.data);
-                const lines = chunkText.split('\n');
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        const jsonStr = line.substring(6).trim();
-                        if (jsonStr && jsonStr !== '[DONE]') {
-                            try {
-                                const data = JSON.parse(jsonStr);
-                                if (data.type === 'content' && data.content) {
-                                    if (this.data.waitingFirstChunk) {
-                                        this.setData({ waitingFirstChunk: false });
-                                    }
-                                    fullContent += data.content;
-                                    this.updateStreamingMessage(aiMessageId, fullContent);
-                                }
-                                else if (data.type === 'done') {
-                                    this.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                                }
-                                else if (data.type === 'error') {
-                                    this.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
-                                    this.updateStreamingMessage(aiMessageId, `抱歉，${data.error || '发生错误'}。你可以换个方式描述你的需求。`);
-                                }
-                            }
-                            catch (_parseErr) {
-                                // 忽略单行解析错误
-                            }
-                        }
+            this.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' });
+        };
+        this._aiRequestTask = startAIStream({
+            path: CUSTOMER_SERVICE_CHAT_PATH,
+            messages,
+            systemPrompt,
+            sessionNo: this.data.sessionNo || '',
+            onEvent: (data) => {
+                if (!this.ownsConsultation())
+                    return false;
+                if (data.type === 'handoff_active') {
+                    activeHandoff = true;
+                    const consultationID = Number(data.consultation_id);
+                    this.updateStreamingMessage(aiMessageId, data.content || '你已提交人工咨询，请前往“我的咨询”查看工作人员回复。');
+                    finish();
+                    if (Number.isSafeInteger(consultationID) && consultationID > 0) {
+                        wx.showModal({
+                            title: '人工咨询正在处理',
+                            content: '自动回答已停止。工作人员会在原咨询中回复，请前往“我的咨询”查看进度。',
+                            confirmText: '查看咨询',
+                            cancelText: '稍后查看',
+                            success: result => {
+                                if (result.confirm && this.ownsConsultation())
+                                    this.openConsultation(consultationID);
+                            },
+                        });
                     }
+                    return false;
                 }
-            }
-            catch (e) {
-                console.error('[智能客服] 解析分块数据失败:', e);
-            }
+                if (data.type === 'content' && data.content) {
+                    fullContent += data.content;
+                    if (this.data.waitingFirstChunk)
+                        this.setData({ waitingFirstChunk: false });
+                    this.updateStreamingMessage(aiMessageId, fullContent);
+                }
+                return true;
+            },
+            onDone: () => {
+                if (!this.ownsConsultation())
+                    return;
+                finish();
+                if (!activeHandoff && !fullContent) {
+                    this.updateStreamingMessage(aiMessageId, '暂时没有收到完整回复，请稍后重试。');
+                }
+            },
+            onError: (message, status) => {
+                if (!this.ownsConsultation())
+                    return;
+                finish();
+                this.updateStreamingMessage(aiMessageId, status === 401
+                    ? '登录已失效，请重新登录后再咨询。'
+                    : message || '网络不太稳定，暂时无法回复，请稍后重试。');
+            },
         });
-    },
-    /**
-     * ArrayBuffer 转字符串（处理 UTF-8）
-     */
-    arrayBufferToString(buffer) {
-        const uint8Array = new Uint8Array(buffer);
-        let result = '';
-        for (let i = 0; i < uint8Array.length; i++) {
-            result += String.fromCharCode(uint8Array[i]);
-        }
-        try {
-            return decodeURIComponent(escape(result));
-        }
-        catch (_e) {
-            return result;
-        }
     },
     /**
      * 更新流式消息内容（按 messageId 定位）
@@ -1694,6 +2019,7 @@ Page({
             this.setData({ scrollIntoView: scrollAnchorId });
         }, 50);
     },
+    noop() { },
 });
 function messagesLength(messages) {
     return Array.isArray(messages) ? messages.length : 0;

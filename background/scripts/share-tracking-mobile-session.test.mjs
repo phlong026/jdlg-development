@@ -167,15 +167,37 @@ test('failed login creates no session marker or successful-login event', async (
   assert.equal(env.localStorage.getItem('admin_token'), null); assert.ok(!env.events.includes('management-session-changed'));
 });
 
-test('a local marker cannot authenticate; expired /me sends every protected revisit to login', async () => {
+test('a local marker cannot authenticate; expired /me still sends other protected routes to login', async () => {
   const env = environment(); env.localStorage.setItem('admin_token', 'session_active'); env.fetch = async () => response(401, undefined, '未登录');
   const provider = env.provider(); await provider.flush();
   assert.equal(env.session.user, null); assert.equal(env.session.error, ''); assert.equal(env.localStorage.getItem('admin_token'), null);
   const guard = env.guard();
-  for (const pathname of ['/share-tracking', '/customer-management', '/share-tracking']) {
+  for (const pathname of ['/share-tracking', '/dashboard', '/sales-overview', '/customer-settings']) {
     env.location = { pathname }; guard.render(); assert.equal(guard.tree.type, 'SyntheticNavigate');
     assert.equal(guard.tree.props.to, '/login'); assert.equal(guard.tree.props.replace, true);
   }
+  guard.unmount(); provider.unmount();
+});
+
+test('YJ111 old customer WebView and bookmarks show upgrade help after 401 without forwarding their parameters', async () => {
+  const env = environment();
+  env.fetch = async () => response(401, undefined, '未登录');
+  env.location = { pathname: '/customer-management' };
+  const provider = env.provider();
+  const guard = env.guard();
+  assert.match(guard.text(), /正在核对账号权限/);
+  await provider.flush();
+  for (const search of ['', '?tab=customers&customer=fixture-C1&from=share-tracking', '?tab=tasks&queue=unassigned']) {
+    env.location = { pathname: '/customer-management', search, hash: '#fixture-fragment' };
+    guard.render();
+    assert.equal(guard.tree.type, 'main');
+    assert.match(guard.text(), /更新小程序/);
+    assert.match(guard.text(), /我的.*工作台.*客户管理/);
+    assert.equal(guard.find('a', '管理人员登录').props.href, '/admin/login');
+    assert.doesNotMatch(JSON.stringify(guard.tree), /protected-content|fixture-C1|fixture-fragment|share-tracking|unassigned/);
+  }
+  assert.equal(env.calls.length, 1);
+  assert.match(env.calls[0].url, /\/management\/me$/);
   guard.unmount(); provider.unmount();
 });
 
@@ -184,6 +206,8 @@ test('current management 403 and unavailable /me fail closed with an explicit re
     const env = environment(); env.fetch = async () => response(status, undefined, status === 403 ? '账号未授权或已停用' : '管理授权服务不可用');
     const provider = env.provider(); await provider.flush(); const guard = env.guard();
     assert.equal(env.session.user, null); assert.ok(env.session.error); assert.ok(guard.find('button', '重新检查'));
+    env.location = { pathname: '/customer-management' }; guard.render();
+    assert.ok(guard.find('button', '重新检查'));
     assert.equal(guard.tree.type, 'div'); assert.doesNotMatch(guard.text(), /protected-content/);
     env.fetch = async () => response(200, user); guard.find('button', '重新检查').props.onClick(); await provider.flush(); guard.render();
     assert.equal(env.session.user.id, user.id); assert.match(guard.text(), /protected-content/);

@@ -16,7 +16,7 @@ export function ManagementSessionProvider({children}:{children:React.ReactNode})
    if(seq.current!==id)return;
    tokenUtils.setToken('session_active');resetLeadOverviewSession(user.id);
    setState({user,crmContext:null,crmError:'',crmLoading:!!user.crmEnabled,loading:false,error:''});
-   if(user.crmEnabled){try{crmContext=await crm<Context>('/context')}catch(e){crmError=e instanceof Error?e.message:'客户账号不可用'}}
+   if(user.crmEnabled&&!(user.crmNative&&user.scope==='crm_only')){try{crmContext=await crm<Context>('/context')}catch(e){crmError=e instanceof Error?e.message:'客户账号不可用'}}
    if(seq.current===id)setState({user,crmContext,crmError,loading:false,error:''});
   }catch(e){if(seq.current===id){resetLeadOverviewSession();tokenUtils.removeToken();setState({user:null,crmContext:null,crmError:'',loading:false,error:(e as {status?:number})?.status===401?'':e instanceof Error?e.message:'会话检查失败'})}}
  };

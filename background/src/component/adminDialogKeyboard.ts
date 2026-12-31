@@ -6,12 +6,13 @@ const managedPages = new Set([
     '/recharge-config', '/membership-plans', '/ai-overview', '/ai-tasks',
     '/ai-content-audits', '/ai-tools', '/ai-pricing', '/ai-config',
     '/templates', '/inspirations', '/support-tickets', '/utility-tools', '/oss',
+    '/consultation-requests',
     '/customer-leads', '/customer-management',
     '/organizations', '/organizations/:id',
 ]);
 
-const panelSelector = '.modal-content, .cert-drawer, .order-drawer, .aip-modal, .aca-modal, .aca-preview, .customer-lead-modal, .customer-lead-action-modal, .org-drawer';
-const closeSelector = '.modal-close, .cert-drawer-close, .drawer-close, .aip-modal-close, .aca-modal-close, .customer-lead-modal-close, .org-drawer-close';
+const panelSelector = '.modal-content, .cert-drawer, .order-drawer, .aip-modal, .aca-modal, .aca-preview, .customer-lead-modal, .customer-lead-action-modal, .org-drawer, .consultation-modal';
+const closeSelector = '.modal-close, .cert-drawer-close, .drawer-close, .aip-modal-close, .aca-modal-close, .customer-lead-modal-close, .org-drawer-close, .consultation-modal-close';
 const focusSelector = 'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]';
 
 type SavedAttribute = { element: HTMLElement; name: string; value: string | null };

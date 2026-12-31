@@ -34,6 +34,9 @@ function loadCustomerServicePage() {
       openEnterpriseCustomerServiceChat: async () => ({ opened: false }),
     },
     '../../utils/tracking/consultation': { optionalConsultationHeaders: (_path, headers) => headers },
+    '../../utils/ai-stream': { startAIStream: () => ({ abort() {} }) },
+    '../../utils/crypto-js/src/sha256.js': require('../miniprogram/utils/crypto-js/src/sha256.js'),
+    '../../utils/customer-service-requests': { BASE: '/api/v1/miniprogram/customer-service/requests', consultationKey: prefix => prefix + '_test' },
   };
 
   vm.runInNewContext(read('miniprogram/pages/customerservice/customerservice.js'), {
@@ -107,15 +110,27 @@ test('需求采集后快捷操作能进入造价页并交给设计老师', () =>
   assert.equal(handoffs.length, 1);
 });
 
-test('底部快捷操作和输入区保持在同一操作面板', () => {
+test('聊天态保留快捷操作和输入，首次建房使用 A01 独立引导', () => {
   assert.match(serviceWxml, /bottom-panel[\s\S]*quick-actions[\s\S]*input-panel/);
   assert.match(serviceWxml, /wx:for="\{\{quickActions\}\}"[\s\S]*bindtap="onQuickAction"[\s\S]*data-key="\{\{item\.key\}\}"/);
   assert.match(serviceWxml, /class="composer-shell"/);
   assert.match(serviceWxml, /class="composer-add" bindtap="onComposerAdd"/);
-  assert.match(serviceWxml, /placeholder="\{\{aiStreaming \? 'AI 正在回复中\.\.\.' : '继续补充一句需求'\}\}"/);
+  assert.match(serviceWxml, /placeholder="\{\{aiStreaming \? 'AI 正在回复中\.\.\.' : advisorWelcome \? '说说你的建房需求' : '继续补充一句需求'\}\}"/);
   assert.match(serviceWxml, /<textarea[\s\S]*?\sauto-height\s/);
   assert.match(serviceWxml, /class="composer-action send \{\{inputText && !aiStreaming \? 'active' : 'disabled'\}\}" bindtap="onSend"/);
-  assert.match(serviceWxml, /src="\{\{sendIcon\}\}"/);
+  assert.match(serviceWxml, /src="\{\{advisorWelcome \? '.\/art\/arrow.svg' : sendIcon\}\}"/);
   assert.doesNotMatch(serviceWxml, /onVoicePlaceholder|\)\)\)|class="composer-action voice"/);
   assert.match(sendIcon, /<svg[\s\S]*viewBox=/);
+});
+
+test('V078 A01 与原聊天互斥，三意图只在引导区出现，找人工和我的咨询仍在输入区上方', () => {
+  const start=serviceWxml.indexOf('class="advisor-welcome"');
+  const chat=serviceWxml.indexOf('class="message-item');
+  const footer=serviceWxml.indexOf('class="bottom-panel');
+  assert.ok(start>0 && start<chat && chat<footer);
+  const intro=serviceWxml.slice(start,chat);
+  assert.match(intro,/你好，想怎么建房？[\s\S]*从户型、外观或造价聊起/);
+  assert.match(intro,/wx:for="\{\{quickActions\}\}"[\s\S]*data-welcome/);
+  assert.match(serviceWxml.slice(footer),/advisor-human[\s\S]*找人工[\s\S]*我的咨询[\s\S]*wx:else class="quick-actions"/);
+  assert.doesNotMatch(serviceWxml,/极简版|A02/);
 });

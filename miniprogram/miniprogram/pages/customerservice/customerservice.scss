@@ -29,12 +29,12 @@ page {
 
 .message-list {
   margin-top: 34rpx;
-  height: calc(100vh - 440rpx);
-  padding-bottom: calc(150rpx + env(safe-area-inset-bottom));
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 12rpx;
   box-sizing: border-box;
 
   &.collecting {
-    height: calc(100vh - 220rpx);
     padding-bottom: calc(36rpx + env(safe-area-inset-bottom));
   }
 }
@@ -497,11 +497,10 @@ page {
 }
 
 .bottom-panel {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 12;
+  flex: none;
+  margin: 0 -28rpx;
+  max-height: 100%;
+  overflow-y: auto;
   padding: 16rpx 28rpx calc(18rpx + env(safe-area-inset-bottom));
   box-sizing: border-box;
   background: linear-gradient(180deg, rgba(245, 238, 230, 0), #f5eee6 28%);
@@ -564,6 +563,92 @@ page {
   justify-content: space-between;
 }
 
+.consult-attachment-grid {
+  height: 132rpx;
+  flex-shrink: 0;
+  display: flex;
+  gap: 10rpx;
+  width: 100%;
+  white-space: nowrap;
+  margin-top: 4rpx;
+}
+
+.consult-attachment-tile,
+.consult-attachment-add {
+  position: relative;
+  width: 132rpx;
+  height: 132rpx;
+  flex: 0 0 132rpx;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 14rpx;
+  background: #f3ede5;
+}
+
+.consult-attachment-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.consult-attachment-placeholder,
+.consult-attachment-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #77634e;
+  font-size: 21rpx;
+}
+
+.consult-attachment-placeholder {
+  width: 100%;
+  height: 100%;
+}
+
+.consult-attachment-add {
+  flex-direction: column;
+}
+
+.consult-attachment-state {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 7rpx 4rpx;
+  background: rgba(54, 45, 35, .72);
+  color: #fff;
+  font-size: 18rpx;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.consult-attachment-state.failed { background: rgba(142, 57, 43, .88); }
+.consult-attachment-state.ready { background: rgba(52, 92, 68, .82); }
+
+.consult-attachment-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 44rpx;
+  height: 44rpx;
+  border-radius: 0 14rpx 0 14rpx;
+  background: rgba(44, 37, 30, .66);
+  color: #fff;
+  font-size: 28rpx;
+  line-height: 42rpx;
+  text-align: center;
+}
+
+.consult-attachment-note,
+.consult-attachment-error {
+  display: block;
+  font-size: 21rpx;
+  line-height: 1.5;
+}
+
+.consult-attachment-note { color: #8b7b68; }
+.consult-attachment-error { color: #964b3e; }
+
 .composer-add {
   width: 60rpx;
   height: 60rpx;
@@ -589,6 +674,16 @@ page {
   line-height: 1.5;
   color: #5f4f3e;
   overflow-y: auto;
+}
+
+.composer-toolbar .consult-attachment-submit {
+  margin: 0;
+  padding: 0 26rpx;
+  border-radius: 30rpx;
+  background: #6f5135;
+  color: #fffaf3;
+  font-size: 25rpx;
+  line-height: 60rpx;
 }
 
 .composer-action {
@@ -730,3 +825,206 @@ page {
 }
 .designer-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .designer-choice .consult-toggle[disabled] { color: #998e81; }
+.station-receipt-card {
+  border-color: rgba(66, 109, 85, .18);
+}
+
+.callback-mask {
+  position: fixed;
+  z-index: 1200;
+ inset: 0;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(36, 30, 24, .42);
+}
+
+.callback-sheet {
+  width: 100%;
+  padding: 36rpx 28rpx calc(28rpx + env(safe-area-inset-bottom));
+  border-radius: 32rpx 32rpx 0 0;
+  background: #fffdf9;
+  box-sizing: border-box;
+}
+
+.callback-title,
+.callback-desc,
+.callback-label {
+  display: block;
+}
+
+.callback-title {
+  color: #2d2924;
+  font-size: 34rpx;
+  font-weight: 650;
+}
+
+.callback-desc {
+  margin-top: 12rpx;
+  color: #827568;
+  font-size: 24rpx;
+  line-height: 1.65;
+}
+
+.callback-pickers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16rpx;
+  margin-top: 24rpx;
+}
+
+.callback-picker {
+  padding: 20rpx 12rpx;
+  border-radius: 16rpx;
+  background: #f4eee5;
+  color: #493d31;
+  font-size: 26rpx;
+  text-align: center;
+}
+
+.callback-label {
+  margin-bottom: 6rpx;
+  color: #8a7b6b;
+  font-size: 22rpx;
+}
+
+.callback-confirm,
+.callback-cancel {
+  margin: 20rpx 0 0;
+  border-radius: 18rpx;
+  font-size: 27rpx;
+  line-height: 82rpx;
+}
+
+.callback-confirm {
+  background: #426d55;
+  color: #fff;
+}
+
+.callback-cancel {
+  background: transparent;
+  color: #756553;
+}
+
+.callback-confirm::after,
+.callback-cancel::after {
+  border: 0;
+}
+
+@media (max-width: 340px) {
+  .callback-pickers {
+    grid-template-columns: 1fr;
+  }
+}
+
+// Keep the composer in the layout. Uploads, text wrapping and keyboard height
+// change the space available for scrolling, never the position of the actions.
+.advisor-page {
+  display: flex;
+  flex-direction: column;
+  .message-list { height: 0; }
+  .bottom-panel { flex-shrink: 1; min-height: 0; }
+  &.keyboard-open {
+    .bottom-panel { padding-top: 4px; padding-bottom: 4px; }
+    .service-input { min-height: 30px; max-height: 64px; }
+    .composer-shell { min-height: 0; padding-top: 6px; padding-bottom: 6px; }
+    .advisor-links { margin-bottom: 5px; }
+    .intent-hint { display: none; }
+    // The attachment toolbar already offers manual submission. Reserve space
+    // for the long text, images and submit action while the keyboard is up.
+    .has-photos {
+      .advisor-links, .quick-actions { display: none; }
+    }
+    .advisor-link { min-height: 36px; }
+  }
+}
+.advisor-start {
+  padding: 0 16px;
+  background: #faf8f5;
+  color: #312720;
+  .uni-nav { margin: 0 -16px; padding: 0; box-shadow: none; border: 0; }
+  .uni-nav-title-main { font-size: 17px; color: #312720 !important; }
+  .uni-nav-back { background: transparent; box-shadow: none; }
+  .uni-nav-chevron { border-color: #312720; }
+  .message-list { margin-top: 9px; }
+  .bottom-panel { margin: 0; padding: 8px 0 calc(18px + env(safe-area-inset-bottom)); background: transparent; }
+  .composer-shell { min-height: 102px; padding: 12px 12px 10px 16px; border-radius: 19px; box-shadow: none; background: #fff; border: 1px solid #eadacc; }
+  .service-input { min-height: 32px; padding: 1px 0; font-size: .94em; color: #312720; }
+  .composer-toolbar { margin-top: auto; }
+  .consult-attachment-submit { line-height: 36px; font-size: .8em; border-radius: 18px; }
+  .composer-add { width: 32px; height: 32px; background: #f6eee3; color: #925329; font-size: 25px; }
+  .composer-action.send { width: 38px; height: 38px; background: #905329; opacity: 1; }
+  .composer-send-icon { width: 22px; height: 22px; }
+}
+.advisor-card {
+  display: flex;
+  align-items: center;
+  min-height: 96px;
+  box-sizing: border-box;
+  padding: 12px 10px 12px 12px;
+  border-radius: 16px;
+  background: linear-gradient(110deg,#faf0da,#f3e3c9);
+}
+.advisor-avatar { flex: none; width: 40px; height: 43px; margin-right: 8px; }
+.advisor-greeting { flex: auto; min-width: 0; }
+.advisor-headline { font-weight: 700; font-size: 1.0625em; line-height: 1.35; }
+.advisor-caption { font-size: .75em; color: #766658; margin-top: 4px; line-height: 1.45; }
+.advisor-greeting .advisor-caption { margin-top: 7px; color: #4d3d30; }
+.advisor-villa { width: 35%; height: 58px; flex: none; }
+.advisor-heading { margin: 24px 2px 14px; font-size: 1.0625em; font-weight: 700; line-height: 1.4; }
+.advisor-choices { border: 1px solid #eee4da; border-radius: 16px; background: #fff; overflow: hidden; }
+.advisor-choice {
+  display: flex;
+  align-items: center;
+  min-height: 70px;
+  padding: 0 21px 0 14px;
+  position: relative;
+  & + &::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 65px;
+    right: 18px;
+    border-top: 1px solid #f1e8df;
+  }
+}
+.advisor-symbol {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: #f8eddd;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  image { width: 21px; height: 21px; }
+}
+.advisor-browse .advisor-symbol { background: #e6f3ec; }
+.advisor-fuzzy .advisor-symbol { background: #e8f0f6; }
+.advisor-copy { flex: 1; padding: 10px 13px; }
+.advisor-label { font-size: .92em; font-weight: 600; line-height: 1.35; }
+.advisor-chevron { flex: none; width: 7px; height: 7px; border: solid #9a866e; border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.advisor-links { display: flex; gap: 10px; margin-bottom: 13px; }
+.advisor-link {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  color: #905329;
+  font-size: .875em;
+  font-weight: 600;
+  background: #fff;
+  border-radius: 13px;
+  border: 1px solid #e4c8b0;
+  image { width: 17px; height: 17px; margin-right: 7px; flex: none; }
+}
+.advisor-pressed { background: #f9efe4; }
+.advisor-hint { margin: 14px 3px; color: #766658; font-size: .8em; line-height: 1.6; }
+@media (max-width: 375px) {
+  .advisor-villa { width: 25%; }
+  .advisor-heading { margin: 16px 2px 10px; }
+  .advisor-choice { min-height: 62px; }
+  .advisor-start .composer-shell { min-height: 88px; padding: 8px 11px; }
+}

@@ -3,7 +3,6 @@ import {
   DEFAULT_CUSTOMER_SERVICE_CORP_ID,
   DEFAULT_CUSTOMER_SERVICE_URL,
   resolveEnterpriseWechatServiceConfig,
-  tryOpenCustomerServiceDirect,
 } from '../../utils/enterpriseWechat';
 import {
   CostEstimateBasicInfo as BasicInfoItem,
@@ -273,11 +272,6 @@ Page({
       consultTemplate(context, input, [input.province, input.city].filter(Boolean).join(' · '));
       return;
     }
-    const opened = await tryOpenCustomerServiceDirect({
-      customerServiceCorpId: this.data.enterpriseWechatCustomerServiceCorpId,
-      customerServiceUrl: this.data.enterpriseWechatCustomerServiceUrl,
-    });
-    if (opened) return;
     wx.navigateTo({
       url: '/pages/customerservice/customerservice?source=aicost',
       fail: () => wx.showToast({ title: '联系设计师入口打开失败', icon: 'none' }),
