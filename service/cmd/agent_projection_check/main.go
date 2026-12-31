@@ -1,5 +1,5 @@
 // Command agent_projection_check measures alignment with a whitebox projection.
-// It never sends a file or writes an image.
+// Only the explicit -align mode can write a new local candidate.
 package main
 
 import (
@@ -262,8 +262,27 @@ func main() {
 	white := flag.String("white", "", "whitebox projection")
 	old := flag.String("old", "", "previous view")
 	rendered := flag.String("new", "", "current view")
+	correct := flag.Bool("align", false, "attempt a bounded local correction")
+	ids := flag.String("ids", "", "registered 16-bit instance image")
+	allowed := flag.String("allow", "", "comma-separated approved object IDs")
+	out := flag.String("out", "", "fresh output path for an improved local candidate")
 	flag.Parse()
-	if *white == "" || *old == "" || *rendered == "" || flag.NArg() != 0 {
+	if *correct {
+		if *white == "" || *old != "" || *rendered == "" || *ids == "" || *out == "" || flag.NArg() != 0 {
+			flag.Usage()
+			os.Exit(2)
+		}
+		r, err := align(*white, *rendered, *ids, *allowed, *out)
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(r)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *white == "" || *old == "" || *rendered == "" || *ids != "" || *out != "" || *allowed != "" || flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}

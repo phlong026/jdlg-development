@@ -69,6 +69,43 @@ STUDIO_SHA=$(python3 -B -m finish_studio prepare "$SOURCE" "$PREPARED" "$PREPARE
 2. 每镜最多 64 个候选，先检查所有主体、画幅和空白比例。在过线候选中优先保住原先不足主体的可见像素，再比较最弱主体的余量、位移与视角变化。原面积是否保住另记为 `preserves_target_pixels`。单纯缩小投影也能提高比例，须同时看两项。
 3. 依次重验排名前三的候选，找到合格项即停。重新渲染、检查遮挡归因、验证原楼层投影，并重新检查隔断推断、门窗及软装。出现反证即排除。仅另存 `-alternative` 文件及原镜头下的 `reframe` 记录。尚有未验候选时报告 `review_budget_exhausted`。通过重验只代表找到备选机位，未决边界和上游待核状态仍保留，不进入生图队列。
 
+### 整层选型与复验
+
+使用前述 `SOURCE`、`PREPARED` 和匹配的工具路径。以下离线命令不会调用图像模型，输出目录必须尚不存在。
+
+```sh
+python3 -B -m finish_scene "$SOURCE" "$REVIEW_SHA" "$SEMANTICS" "$MATERIAL" "$ARCHIVE_OUT" --palette oak_mist
+STUDIO_SHA=$(python3 -B -m finish_studio prepare "$SOURCE" "$PREPARED" "$PREPARED_SHA" "$MATERIAL" "$STUDIO" \
+  --scene-semantic-tool "$SEMANTICS" --palette auto)
+```
+
+可用 `oak_mist`（白橡、米石、雾蓝）和 `walnut_sage`（胡桃、暖灰石、鼠尾草）。`auto` 需要冻结风格含一个明确的正向色板选择。无法识别、多种选择或识别出被排除的色板时拒绝准备。完整档案不带已冻结风格，请显式指定。色板模式下原文仅作选色依据，单件描述来自实际几何、色板和可见清单，避免把先前固定的圆桌或木色套到每个房间。其他自由文本意图尚须复查，不宜当作任意风格都能自动转换。省略色板沿用旧版。
+
+选型按楼层和物理编号完成。`scene.json` 的 `floors[].collection` 记录资产、来源和色板。冻结镜头先测原主体，额外补测家具和柜体，单镜总计最多 64 个独立投影。入画不到 88%、可见不足 60%、柜门正面不足已见面积 10%、缺少独立投影或发生近裁剪时，提示词只保留局部表面。仅 `visible_assets` 内的程序造型可描述具体细节。
+
+两条命令都支持追加 `--catalog "$PRODUCTS" --catalog-sha "$PRODUCTS_SHA"`。外部目录替代内置参考表。一个最小的本地目录可采用以下形式，摘要需换成实际文件的 SHA-256。
+
+```json
+[
+  {"brand":"示例厂商","sku":"sample-1","profile":"dining_chair","dimensions_mm":[520,590,880],
+   "source_url":"urn:studio:sample-1","mesh":"chair.obj","sha256":"<mesh sha256>","rights":"local-use"}
+]
+```
+
+1. 目录最多 1 MiB、256 个条目，品牌与货号组合唯一。款式支持 `dining_chair`、`lounge_chair`、`ottoman`、`round_table`、`rectangular_table`、`desk`、`fridge`、`sofa`、`bench`、`bed`。无网格条目同时省略后三个字段。内置商品只有公开尺寸和来源链接，宽深偏差各不超过 10% 时提供占地参考。程序造型标记为 `procedural`，不能用作采购确认。
+2. 网格限目录下单个普通文件，最大 2 MiB。支持[归一化 JSON 三角面](../agent_material_render/README.md)或三角化 OBJ。OBJ 以毫米存储，宽 X、深 Y、高 Z，背面在 Y 最小端。使用正索引和 `usemtl` 材质标识，在建模软件中先把每个面指定到对应角色。忽略纹理、法线引用和外部材质库，绝不加载外部文件。三维尺寸相符的实物网格优先。没有相符网格时保留程序资产，核实台账后决定是否继续。
+3. 导入件为 `declared_mesh`，只记录操作者的授权声明。需先核对真实许可。`local-use` 仅供本地渲染，整批禁止派发。`imagegen-reference` 表示有权提交渲染参考，仍需单镜生成授权。不把货号、目录文件、原网格或来源网址附到生图请求。
+
+完成单镜授权、生成和原件核验后，在原本机执行离线复核。没有旧批次时省略全部可选参数。旧批次必须匹配同一冻结镜头。第三套独立校准白模配合旧批次使用。
+
+```sh
+python3 -B -m finish_delivery "$SOURCE" "$PREPARED" "$PREPARED_SHA" "$STUDIO" "$STUDIO_SHA" \
+  "$PROJECTION" "$DELIVERY_OUT" --before "$OLD_STUDIO" --before-sha "$OLD_STUDIO_SHA" \
+  --prior-scene "$PRIOR_SCENE" --prior-scene-sha "$PRIOR_SCENE_SHA"
+```
+
+输出 `report.json` 的 `native_review` 提醒原生图整幅走势、下降主体及不可测主体。可选的 `comparison/report.json` 保留原始对照。纠偏另取冻结主体、同编号原掩膜、完整入画且独立可见的家具交集。只允许试调单件家具内部构造线，具体阈值见[实例内纠偏](../agent_projection_check/README.md)。无明确证据保留原图。新候选还须在原工程图与所有必需掩膜上逐一不降。通过时只新增 `-aligned.png` 和复核记录，保留原生回执，不覆盖审批。未发生局部改动也可能存在明显偏差，所有候选均需独立目视复核。
+
 ### 单镜授权与核验
 
 仅对获得生成授权的单个镜号执行下行命令。输入为该镜白模、同机位三维光照图和从可见构件与装修台账派生的提示词。使用本机 Codex 内置 ImageGen，需要可用的 Codex 登录环境。每镜只允许发起一次。超时或中断保留原始尝试，先核对事件与本机原件，不自动重发或切换供应商。
