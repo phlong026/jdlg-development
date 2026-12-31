@@ -13,12 +13,35 @@ import finish_surface
 from harness import parse, require, write
 from order_review import read_file
 import scene_layout
+import scene_reframe
 import whitebox as wb
 
 VERSION = "floor-scene-v1"
-DECOR = {"diffuser": "透明浅琥珀色藤枝香薰", "soap": "浅色皂碟", "books": "叠放书本",
-         "vase": "陶瓷花器", "lamp": "布罩台灯", "pencils": "原木笔筒", "fruit": "浅色陶盘与水果", "toy": "米色绒偶"}
+DECOR = {"diffuser": "浅琥珀玻璃小圆瓶香薰，黑色瓶颈、五根浅色藤枝",
+         "soap": "白瓷椭圆皂碟上放一块米色香皂", "books": "叠放两本书，下方雾蓝、上方米色",
+         "vase": "一只收口圆腹暖白瓷花瓶，细金边，三支短茎奶白色干花",
+         "lamp": "米白亚麻锥形灯罩、细香槟金灯杆与圆木底座的台灯",
+         "pencils": "米灰圆柱笔筒与三支深灰铅笔", "fruit": "浅橡木圆果盘与三颗金黄色水果"}
 ASSETS = {"lounge_chair": "浅木骨架米色软包弧背休闲椅，带扶手", "ottoman": "同款米色布艺软包脚凳"}
+
+
+def material_prompt(visible):
+    """Only add finish cues for identifiable instances in this projection."""
+    counts = Counter(c["kind"] for c in visible if c["scope"] == "identifiable" and c["box"])
+    lines = ["以第二张彩图为待精修底片，第一张灰阶图核对轮廓。保持满幅原图，门窗边线和家具接地点逐一对应。"
+             "只深化已有表面。光线柔和通透，局部有明暗层次，阴影随接触距离自然变软。"]
+    if counts["fridge"]:
+        lines.append(f"保持可辨认的 {counts['fridge']} 台独立嵌入式冰箱，分别有通高面板与纤细竖向暗拉手，"
+                     "按已有轮廓区分各台，保留踢脚收口，不能合为一面墙。")
+    if counts["chair"]:
+        lines.append("座椅的弧面织物保留柔软厚度和细密包边，靠背弯曲方向和斜向摆放忠于投影，保留局部露出的椅腿。")
+    if counts["desk"] or counts["table"]:
+        lines.append("木桌面有真实的端面木纹、抛光倒角与下缘细阴缝，保留原有桌腿截面、支撑方式与桌上物摆位。")
+    if counts["basin"] or counts["sink"]:
+        lines.append("洁具与龙头按图表现清晰薄壁、真实内腔、细微釉面反射和金属拉丝方向，出水口有精细收边。")
+    if counts["bed"]:
+        lines.append("床品按投影搭配同色系床单、压线与密实织物，枕头和盖毯有自然重力褶皱。床头灯按图中实际数量保留。")
+    return lines
 
 
 def decor_prompt(items, basin=False):
@@ -140,6 +163,11 @@ def _shot_contract(old, surfaces, req, poses, image, decorations):
     return dict(old, components=visible, decorations=decorations)
 
 
+def panel_conflict(projection, visible):
+    expected = projection["front_without_blocker"]
+    return projection["front_before"] > 0 or (expected >= 100 and visible < max(100, .8*expected))
+
+
 def unresolved_screen(screens, before, after):
     visible = before | after
     return any(item["action"] == "review" and (item["blocker"] in visible or
@@ -176,6 +204,8 @@ def _stage_view(tmp, stage, request, selection, original, framed, ledger):
     require(all(sum(surfaces.get(i, {}).get("parts", {}).values()) == after[i] for i in indices),
             "final surface does not match instance channel")
     assess_subjects(evidence, surfaces, baseline, indices, ids.width*ids.height)
+    for i in required:
+        scene_reframe.check_blockers(surfaces[i], i)
     metrics = studio.geometry_check(image("instance"), image("depth"), ids, image("studio_depth"),
                                     indices, required, decor_ids, diagnostic=True)
     require(all(metrics[k] == framed["studio"][k] for k in ("changed_instance_pixels", "changed_depth_pixels")),
@@ -185,12 +215,13 @@ def _stage_view(tmp, stage, request, selection, original, framed, ledger):
     front = {parts[i]: s["parts"].get("front", 0) for i, s in surfaces.items()
              if indices[i] in finish_surface.PANELS | {"appliance"}}
     review = upstream_review(entry)
+    if framed["scene"]["background_pixels"] > .30*ids.width*ids.height:
+        review.append("background")
     for hit in ledger["probes"]:
         if hit["blocker"] in ledger["suppressed"]:
             projection = next(p for p in hit["projections"] if p["shot"] == key)
-            expected = projection["front_without_blocker"]
             # Edge bevels reduce front area. Never accept a vanishing panel.
-            if expected >= 100 and front.get(hit["fixture"], 0) < max(100, .8*expected):
+            if panel_conflict(projection, front.get(hit["fixture"], 0)):
                 review.append("panel_obscured")
     if (evidence["insufficient"] or not evidence["primary"] or evidence["obscured"] or
             any(not item["overlap"] for item in metrics["subjects"].values())):
@@ -213,7 +244,8 @@ def _stage_view(tmp, stage, request, selection, original, framed, ledger):
     passes = {s: _record(stage/(key+s+".png")) for s in studio.CHANNELS}
     entry.update(whitebox_sha256=wb.sha(read_file(stage/(key+".png"))), passes=passes,
                  support=_record(stage/(key+"__scene_support.png")), geometry=dict(framed["studio"], **metrics),
-                 front_pixels=front, surfaces=surfaces, review=review, **evidence)
+                 front_pixels=front, surfaces=surfaces, review=review,
+                 background=framed["scene"]["background_pixels"]/(ids.width*ids.height), **evidence)
     if pair is None:
         entry["ready"] = False
         return
@@ -287,6 +319,9 @@ def _floor(source, floor, req, manifest, selection, rows, semantic, renderer, st
             row = _stage_view(tmp, stage, request, selection, original[key], frame, ledger)
             if row:
                 jobs[key] = row
+            view = selection[key][0]
+            if scene_reframe.needs_reframe(view, frozen=row is not None):
+                view["reframe"] = scene_reframe.propose(view, floor, request, ledger, renderer, stage, req, semantic)
     require(wb.sha(read_file(path)) == manifest[page] and wb.sha(read_file(Path(req["obj"]))) == source_sha,
             "source changed during reconstruction")
     return ledger, jobs
@@ -344,6 +379,7 @@ def build(source, review_sha, semantic, renderer, out, prepared=None, prepared_s
                     studio.validate_view(frozen[key], shot, contract, manifest)
                     pair = (frozen[key], contract)
                 view = dict(shot, room=rid, floor=f["id"], planned=planned, joint_ok=joint_ok,
+                            source=camera.get("source",rid), portal=camera.get("portal"),
                             unresolved_edges=row["unresolved_edges"],
                             source_whitebox_sha256=manifest[name])
                 selections[key] = (view, camera["quality"]["targets"], pair)
@@ -374,6 +410,8 @@ def build(source, review_sha, semantic, renderer, out, prepared=None, prepared_s
                        insufficient=sum(len(v["insufficient"]) for v in views),
                        needs_review=sum(bool(v["review"]) for v in views),
                        rooms_needing_review=len({v["room"] for v in views if v["review"]}),
+                       verified_alternatives=sum(v.get("reframe", {}).get("status") == "verified_alternative"
+                                                 for v in views),
                        ready=sum(v["ready"] for v in views))
         write(stage/"scene.json", dict(version=VERSION, review_sha256=review_sha, prepared_sha256=prepared_sha,
               semantic_tool_sha256=tools[0], tool_sha256=tools[1], floors=ledgers, views=views, summary=summary,

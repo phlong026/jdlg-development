@@ -143,7 +143,8 @@ def prompt(contract):
             name += "局部"
         lines.append(f"{name} [{box}] {desc}")
     if "decorations" in contract:
-        from finish_scene import decor_prompt
+        from finish_scene import decor_prompt, material_prompt
+        lines.extend(material_prompt(visible))
         lines.extend(decor_prompt(contract["decorations"], any(c["kind"] == "basin" for c in visible)))
     else:
         lines.append("工艺与软装精致克制，只允许少量不遮挡的小件陈设。禁止新增门扇、玻璃隔断、家具、"

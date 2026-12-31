@@ -11,18 +11,21 @@ import (
 )
 
 type sceneOptions struct {
-	Poses    []whitebox.FurniturePose `json:"poses"`
-	Decorate bool                     `json:"decorate"`
+	ProbeOnly bool                     `json:"probe_only"`
+	Poses     []whitebox.FurniturePose `json:"poses"`
+	Decorate  bool                     `json:"decorate"`
 }
 
 type sceneSummary struct {
+	Background  int                   `json:"background_pixels"`
 	Decorations []whitebox.Decoration `json:"decorations"`
 	Surfaces    map[int]*sceneSurface `json:"surfaces"`
 }
 
 type sceneSurface struct {
 	whitebox.SurfaceEvidence
-	Isolated int `json:"isolated_pixels,omitempty"`
+	Isolated int         `json:"isolated_pixels,omitempty"`
+	Blockers map[int]int `json:"blockers,omitempty"`
 }
 
 type furnishedFloor struct {
@@ -93,6 +96,9 @@ func (s *furnishedFloor) measure(req *request, view whitebox.SurfaceFrame, camer
 		out.Surfaces[c.Index] = row
 	}
 	for p, id := range view.IDs {
+		if id == 0 {
+			out.Background++
+		}
 		if row := out.Surfaces[id]; row != nil {
 			row.Parts[labels[view.Triangles[p]]]++
 		}
@@ -108,9 +114,16 @@ func (s *furnishedFloor) measure(req *request, view whitebox.SurfaceFrame, camer
 		if err != nil {
 			return nil, err
 		}
-		for _, hit := range alone.IDs {
+		row.Blockers = make(map[int]int)
+		for p, hit := range alone.IDs {
 			if hit == id {
 				row.Isolated++
+				if front := view.IDs[p]; front != id {
+					if front == 0 {
+						return nil, errors.New("isolated silhouette absent in full scene")
+					}
+					row.Blockers[front]++
+				}
 			}
 		}
 	}

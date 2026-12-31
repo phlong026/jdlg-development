@@ -180,6 +180,20 @@ func run(in io.Reader, out io.Writer, dir string) (err error) {
 	}
 	for _, s := range req.Shots {
 		spec.FloorFinish = s.FloorFinish
+		// Evaluate camera candidates against the final mesh without emitting
+		// reference images or spending time on secondary lighting rays.
+		if scene != nil && req.Scene.ProbeOnly {
+			measured, err := whitebox.RenderSurfaces(context.Background(), detailed, s.Camera, width, height)
+			if err != nil {
+				return fmt.Errorf("probe %s: %w", s.ID, err)
+			}
+			stats, err := scene.measure(&req, measured, s.Camera, s.Subjects)
+			if err != nil {
+				return fmt.Errorf("probe surfaces %s: %w", s.ID, err)
+			}
+			results = append(results, result{ID: s.ID, Width: width, Height: height, Background: stats.Background, Scene: stats})
+			continue
+		}
 		frame, err := whitebox.RenderMaterials(context.Background(), faces, s.Camera, width, height, spec)
 		if err != nil {
 			return fmt.Errorf("shot %s: %w", s.ID, err)
