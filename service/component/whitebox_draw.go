@@ -95,7 +95,7 @@ func (d *WhiteboxDraw) Send(ctx context.Context, key string) (out WhiteboxResult
 	req.Headers["Authorization"] = "Bearer " + key
 	recordImageSize(ctx, req.size)
 	status, body, err := d.pool.agentDo(ctx, req.HTTPRequest, agentDrawResponseLimit)
-	if err = agentDrawHTTPFailure(status, err); err != nil {
+	if err = agentDrawHTTPFailure(ctx, status, body, err); err != nil {
 		return out, err
 	}
 	images, err := d.pool.agentResponseImages(ctx, body, 1)
