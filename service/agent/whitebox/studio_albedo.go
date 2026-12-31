@@ -15,15 +15,11 @@ var studioSwatches = [...]Vec{
 // studioAlbedo samples the finish in metres on the dominant surface plane.
 // Reduce grain finer than the pixel footprint, preserving broad variations.
 func studioAlbedo(code uint16, p, n Vec, footprint float64) Vec {
-	u, v := p[0], p[1]
-	if math.Abs(n[2]) < .7 {
-		v = p[2]
-		if math.Abs(n[0]) > math.Abs(n[1]) {
-			u = p[1]
-		}
-	}
+	i, j := studioFinishAxes(n)
+	u, v := p[i], p[j]
 	fp := max(footprint, .0001)
-	fine := min(1, .0025/fp)
+	fine := studioBand(fp, .005)
+	medium := studioBand(fp, .019)
 	value := 1.0
 	switch code {
 	case oak, flutedOak, floorOak:
@@ -41,7 +37,7 @@ func studioAlbedo(code uint16, p, n Vec, footprint float64) Vec {
 		}
 		// Wavy annual rings and longitudinal fibres in the same world frame.
 		g := v + .018*grain(u*1.2, v*6) + .005*grain(u*4, v*17)
-		value += .16*grain(1.8*u, g*38) + .092*grain(u*5, g*135)
+		value += .16*grain(1.8*u, g*38) + medium*(.115*grain(u*5, g*135)+.048*grain(u*13, g*91))
 		value += fine * (.12*grain(u*15, g*540) + .031*math.Sin(g*950+4*grain(7*u, 73*g)))
 	case stone, quartz:
 		vein := v + .22*u + .11*grain(3*u, 3*v) + .025*grain(11*u, 11*v)
@@ -49,13 +45,15 @@ func studioAlbedo(code uint16, p, n Vec, footprint float64) Vec {
 		if code == stone {
 			value -= .19 * (jointShade(u, .9, fp) + jointShade(v, .6, fp))
 			value -= .07 * math.Exp(-math.Abs(math.Remainder(vein, .41))*110)
-			value += .038 * grain(u*17, vein*133)
+			value += .05 * medium * grain(u*17, vein*133)
 		}
+	case ceramic:
+		value += .018*grain(u*14, v*14) + .014*medium*grain(u*84, v*84)
 	case linen, blueLinen:
-		value += .058*grain(u*12, v*12) + fine*(.175*grain(u*455, v*455)+
-			.03*math.Sin(u*2900)*math.Sin(v*2900))
+		value += .058*grain(u*12, v*12) + medium*(.088*grain(u*103, v*19)+.08*grain(u*23, v*92))
+		value += fine*.175*grain(u*455, v*455) + studioBand(fp, .00216)*.03*math.Sin(u*2900)*math.Sin(v*2900)
 	case champagne:
-		value += .09 * fine * grain(u*13, v*460)
+		value += .069*medium*grain(u*7, v*78) + .09*fine*grain(u*13, v*460)
 	case ivory:
 		value += .027*grain(u*24, v*24) + .034*fine*grain(u*447, v*447)
 	}

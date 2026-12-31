@@ -92,6 +92,7 @@ func refineInstance(ff []Face, c Finish, budget int) []Face {
 		return nil
 	}
 	m := furnitureMesh{id: ff[0].ID}
+	var seat furnitureBlock
 	done := false
 	for i := 0; i < len(ff); {
 		b, ok := readFurnitureBlock(ff[i:], 12)
@@ -111,7 +112,12 @@ func refineInstance(ff []Face, c Finish, budget int) []Face {
 		}
 		code, _ := faceFinish(Face{A: b.lo, B: b.hi, C: b.hi}, c, "")
 		m.tone = studioFinishTag + uint8(code)
-		if (c.Kind == "sink" || c.Kind == "basin") && !b.oval && math.Abs(b.span(2)-.015) < 1e-6 && m.vessel(b, ff[i:]) {
+		if c.Kind == "chair" && b.lo[2] > 0 && b.hi[2] <= .46 && min(b.span(0), b.span(1)) > .20 {
+			seat = b
+		}
+		if c.Kind == "chair" && b.lo[2] >= .68 && seat.span(0) > 0 && !b.oval {
+			m.paddedRail(b, seat)
+		} else if (c.Kind == "sink" || c.Kind == "basin") && !b.oval && math.Abs(b.span(2)-.015) < 1e-6 && m.vessel(b, ff[i:]) {
 			n = 60
 		} else {
 			m.detailBlock(c, b)
@@ -136,7 +142,7 @@ func (m *furnitureMesh) detailBlock(c Finish, b furnitureBlock) {
 		case z >= .49:
 			m.duvet(b)
 		case z >= .28:
-			m.rounded(b, .07, .034, 5)
+			m.mattress(b)
 		case h > 1:
 			m.rounded(b, .043, .022, 5)
 		default:
@@ -157,11 +163,7 @@ func (m *furnitureMesh) detailBlock(c Finish, b furnitureBlock) {
 			return
 		}
 		if c.Kind == "table" || c.Kind == "desk" {
-			if b.oval {
-				m.rounded(b, .045, .014, 15)
-			} else {
-				m.rounded(b, .036, .009, 4)
-			}
+			m.tableEdge(b)
 			return
 		}
 		if z >= .46 && short < .075 && h > .20 && c.Kind == "chair" && z < .68 {
@@ -175,9 +177,9 @@ func (m *furnitureMesh) detailBlock(c Finish, b furnitureBlock) {
 		m.cushion(b, false)
 		return
 	case "basin", "sink":
-		if z > .95 && !b.oval && short < .12 {
-			b.oval = h > .12
-			m.rounded(b, .017, .006, 6)
+		// Match the three tap blocks relative to either supported deck.
+		if !b.oval && short < .12 && tapBlock(z, h) {
+			m.tapPart(b)
 			return
 		}
 		if !b.oval && z > .15 && h > .4 {

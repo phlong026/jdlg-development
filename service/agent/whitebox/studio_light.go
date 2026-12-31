@@ -163,13 +163,14 @@ func studioGloss(n, view, light Vec, roughness, f0 float64) float64 {
 // Diffuse RGB, specular intensity and short-range visibility loss.
 type studioIrradiance [5]float32
 
-func (s *studioLighting) lighting(p, view Vec, m studioCoat, seed studioSeed) studioIrradiance {
+func (s *studioLighting) lighting(p, view Vec, size float64, m studioCoat, seed studioSeed) studioIrradiance {
 	n := m.n
 	if m.code == glazing {
 		return studioIrradiance{}
 	}
+	surface, rough := studioMicrofinish(m.code, p, n, studioFootprint(size, n, view))
 	p = studioPoint(p, n, .00025)
-	rough, f0 := studioRoughness(m.code), .038
+	f0 := .038
 	if m.code == champagne {
 		f0 = .68
 	}
@@ -185,7 +186,7 @@ func (s *studioLighting) lighting(p, view Vec, m studioCoat, seed studioSeed) st
 			d, w := s.window(p, n, (float64(j)+offset)/count, u, v)
 			if w > 0 {
 				direct += min(9, w) / count
-				specular += min(6, w*studioGloss(n, view, d, rough, f0)) / count
+				specular += min(6, w*studioGloss(surface, view, d, rough, f0)) / count
 			}
 		}
 	}
@@ -281,8 +282,8 @@ func (s *studioLighting) render(ctx context.Context) (*image.RGBA, error) {
 			if h.triangle == 0 {
 				continue
 			}
-			p, view, _ := s.position(float64(x)+.5, float64(y)+.5, h)
-			light[i] = s.lighting(p, view, s.coating(int(h.triangle)-1, p), studioSeed(i))
+			p, view, size := s.position(float64(x)+.5, float64(y)+.5, h)
+			light[i] = s.lighting(p, view, size, s.coating(int(h.triangle)-1, p), studioSeed(i))
 		}
 	})
 	if err != nil {

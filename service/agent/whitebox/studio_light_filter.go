@@ -96,17 +96,22 @@ func (s *studioLighting) shade(x, y float64, h hit, light studioIrradiance) Vec 
 		}
 		return result
 	}
-	albedo := studioAlbedo(m.code, p, m.n, size)
+	fp := studioFootprint(size, m.n, view)
+	albedo := studioAlbedo(m.code, p, m.n, fp)
 	result := Vec{}
 	for k := range result {
 		result[k] = albedo[k]*float64(light[k]) + float64(light[3])
 	}
 	// Polished finishes also reflect actual room surfaces. Direct emitter
 	// highlights are integrated over the pane by the GGX samples above.
-	rough := studioRoughness(m.code)
-	if rough < .55 {
-		cos := max(0, dot(view, m.n))
-		d := studioPoint(times(view, -1), m.n, 2*cos)
+	if studioRoughness(m.code) < .55 {
+		surface, rough := studioMicrofinish(m.code, p, m.n, fp)
+		cos := max(0, dot(view, surface))
+		d := studioPoint(times(view, -1), surface, 2*cos)
+		if dot(d, m.n) <= 0 {
+			cos = max(0, dot(view, m.n))
+			d = studioPoint(times(view, -1), m.n, 2*cos)
+		}
 		o := studioPoint(p, m.n, .00025)
 		reflection := Vec{.47, .46, .45}
 		if j, t := s.bvh.trace(o, d, 12, false); j >= 0 {
@@ -148,8 +153,8 @@ func (s *studioLighting) edgeColor(x, y int, h hit, dx, dy int, light []studioIr
 			}
 		}
 	}
-	p, view, _ := s.position(px, py, h)
-	sample := s.lighting(p, view, s.coating(int(h.triangle)-1, p), studioSeed(y*s.width+x))
+	p, view, size := s.position(px, py, h)
+	sample := s.lighting(p, view, size, s.coating(int(h.triangle)-1, p), studioSeed(y*s.width+x))
 	return s.shade(px, py, h, sample)
 }
 
