@@ -419,7 +419,7 @@
       <view class="sheet more-sheet" catchtap="noop">
         <view class="sheet-heading"><text class="section-title">{{designView || canRetry || (showRunReminder && canCancel && !compactReply) ? '任务选项' : '添加资料'}}</text><button class="close-sheet" bindtap="closeMore" aria-label="关闭添加资料">×</button></view>
         <view wx:if="{{showRunReminder && canCancel && !compactReply}}" class="run-reminder" aria-live="polite">
-          <text class="reminder-hint">{{reminderHint || (reminderSubscribed ? (designView.automatic ? '整套完成或暂停时通过微信提醒你' : '本轮结束时将通过微信提醒你') : '离开后可在首页查看进度')}}</text>
+          <text class="reminder-hint">{{reminderHint || (reminderSubscribed ? (designView.automatic ? '整套完成或暂停时通过微信提醒你' : '本轮结束时将通过微信提醒你') : '离开后可在「我的任务」查看进度')}}</text>
           <button class="reminder-button" bindtap="subscribeReminder" disabled="{{reminderBusy || reminderSubscribed}}">{{reminderSubscribed ? '已订阅 ✓' : reminderBusy ? '设置中…' : designView.automatic ? '结束时提醒我' : '本轮结束提醒我'}}</button>
         </view>
         <view wx:if="{{designView || canRetry}}" class="task-options">

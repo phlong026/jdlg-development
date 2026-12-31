@@ -1692,6 +1692,7 @@ test('whole approval and reminder controls stay in context, PDF completion needs
   assert.doesNotMatch(screen(), /subscribeReminder/);
   h.page.setData({ showRunReminder: true });
   assert.match(screen(), /subscribeReminder/);
+  assert.match(screen(), /在「我的任务」查看进度/);
   h.page.closeMore();
   assert.doesNotMatch(screen(), /subscribeReminder/);
   h.calls.watchers.at(-1).options.onConnection('reconnecting');
@@ -1838,6 +1839,7 @@ for (const extension of ['ts', 'js']) {
     prompts[0].success({ [template]: 'reject' }); await tick();
     assert.equal(posted.length, 0);
     assert.equal(h.page.data.reminderSubscribed, false);
+    assert.match(h.page.data.reminderHint, /在「我的任务」查看进度/);
     h.page.subscribeReminder(); prompts[1].success({ [template]: 'accept' }); await tick();
     assert.deepEqual(posted, [[run(5), template]]);
     assert.equal(h.page.data.reminderSubscribed, true);

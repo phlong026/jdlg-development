@@ -192,3 +192,29 @@ test('原生逐页方案册按授权和进度启用操作，归档不能改稿',
     assert.ok(!archived.includes(action), action + ' archived');
   }
 });
+
+test('首页只保留我的任务入口，任何最近任务数据都不改变首页，待确认请求仍可处理', optional, () => {
+  const page = pageAt(home);
+  const file = './' + home + '.wxml';
+  const ctx = vm.createContext({ window: {}, console });
+  vm.runInContext(execFileSync(compiler, [file], { cwd: root, encoding: 'utf8', timeout: 10000 }), ctx);
+  const render = ctx.$gwx(file);
+  const state = { ...page.data, __profileAccessMounted: true, assistantPendingState: 'none', assistantVoiceStage: 'idle' };
+  const show = patch => JSON.stringify(render({ ...state, ...patch }));
+  const baseline = show({});
+  assert.match(baseline, /onAssistantHistoryTap.*我的任务/);
+  assert.doesNotMatch(baseline, /assistant-recent|onAssistantResumeTask/);
+  for (const task_state of ['working', 'waiting', 'partial', 'completed', 'failed', 'cancelled', 'unknown']) {
+    const assistantRecentTask = { task_state, title: '最近任务', status_label: '私有任务', progress: '3/12 张', action: '查看进度' };
+    assert.ok(show({ assistantRecentTask }) === baseline, task_state + ' 仍影响首页');
+    assert.ok(show({ assistantRecentTask: {...assistantRecentTask, stale:true} }) === baseline, task_state + ' 过期任务仍影响首页');
+  }
+  for (const [assistantPendingState, assistantSubmitLabel] of [['unknown', '确认原请求'], ['created', '查看任务']]) {
+    const pending = render({ ...state, assistantPendingState, assistantSubmitLabel });
+    const find = node => node?.attr?.class === 'assistant-pending-action' ? node : node?.children?.map(find).find(Boolean);
+    const action = find(pending);
+    assert.equal(action.attr.bindtap, 'onAssistantSubmit');
+    assert.equal(action.children[0], assistantSubmitLabel);
+    assert.doesNotMatch(JSON.stringify(pending), /assistant-recent|onAssistantResumeTask/);
+  }
+});

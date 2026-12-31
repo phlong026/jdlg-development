@@ -117,17 +117,6 @@
           <text>AI 生图工具</text>
         </view>
       </view>
-      <view wx:if="{{assistantRecentTask && assistantPendingState === 'none'}}" class="assistant-recent assistant-recent--{{assistantRecentTask.task_state}}" bindtap="onAssistantResumeTask" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-live="polite" aria-label="{{assistantRecentTask.title}}，{{assistantRecentTask.status_label}}，{{assistantRecentTask.progress}}，{{assistantRecentTask.action}}">
-        <view class="assistant-recent-copy">
-          <text class="assistant-recent-title">{{assistantRecentTask.title}}</text>
-          <view class="assistant-recent-state">
-            <text class="assistant-recent-dot"></text>
-            <text>{{assistantRecentTask.stale ? '进度待更新' : assistantRecentTask.status_label}}</text>
-            <text wx:if="{{assistantRecentTask.progress}}" class="assistant-recent-count">{{assistantRecentTask.progress}}</text>
-          </view>
-        </view>
-        <view class="assistant-recent-action"><text>{{assistantRecentTask.action}}</text><view class="assistant-entry-chevron" aria-hidden="true"></view></view>
-      </view>
     </view>
   </view>
   <view class="service-cards">

@@ -330,7 +330,6 @@ Page({
             this.onOpenPage(e);
     },
     onAssistantHistoryTap() { return this.canLeaveAssistant() ? this._agentHome?.history() : undefined; },
-    onAssistantResumeTask() { return this.canLeaveAssistant() ? this._agentHome?.resumeTask() : undefined; },
     onAssistantRetryService() { return this._agentHome?.retryService(); },
     onAssistantVoiceTap() { return this._agentHome?.voice(); },
     onAssistantVoiceCancel() { this._agentHome?.cancelVoice(); },

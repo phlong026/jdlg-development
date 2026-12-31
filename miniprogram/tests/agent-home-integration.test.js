@@ -268,7 +268,6 @@ for (const extension of ['ts', 'js']) {
         assert.equal(h.page.data.assistantVoiceStage, stage);
         for (const link of links) tap(link);
         h.page.onAssistantHistoryTap();
-        h.page.onAssistantResumeTask();
         await drain();
         assert.equal(h.calls.navigation.length, 0);
         assert.equal(h.calls.gates.length, 0);
@@ -623,23 +622,19 @@ for (const extension of ['ts', 'js']) {
 }
 
 for (const extension of ['ts', 'js']) {
-  test(extension + ': signed recent-task lookup resumes its original run after verification without waiting for a model', async t => {
+  test(extension + ': 首页不预取任务，点击我的任务才核验身份，模型加载不阻塞也不会重复导航', async t => {
     const h = harness({ extension, token: 'account-a' });
     t.after(() => h.dispose());
     h.holdModels(); await h.mount();
-    const [request] = h.requests('GET', '/conversations?limit=8');
-    assert.equal(request.options.header.token, 'account-a');
-    const item = { conversation_id: identifier('conv', 88), last_run_task_no: identifier('run', 89),
-      title: 'PRIVATE_CUSTOMER_NAME', last_run_status: 'completed', task_state: 'waiting', design_completed: 5, design_total: 27 };
-    h.reply(request, { items: [item], has_more: false, next_cursor: '' }); await drain();
-    assert.equal(h.page.data.assistantRecentTask.status_label, '待确认');
-    assert.doesNotMatch(JSON.stringify(h.page.data), /PRIVATE_CUSTOMER_NAME/);
+    const lookups = () => h.calls.requests.filter(call => call.path.startsWith(PREFIX + '/conversations'));
+    assert.equal(lookups().length, 0);
     assert.equal(h.calls.gates.length, 0);
-    void h.page.onAssistantResumeTask(); void h.page.onAssistantResumeTask(); await drain();
+    void h.page.onAssistantHistoryTap(); void h.page.onAssistantHistoryTap(); await drain();
+    assert.ok(h.calls.gates.some(call => call.name === 'check'));
     assert.equal(h.calls.navigation.length, 1);
-    assert.equal(h.calls.navigation[0].options.url, '/pages/agentdetail/agentdetail?conversation_id=' + item.conversation_id + '&task_no=' + item.last_run_task_no);
+    assert.equal(h.calls.navigation[0].options.url, '/pages/agenthistory/agenthistory');
     assert.equal(h.createRequests().length, 0);
-    assert.equal(h.requests('GET', '/conversations?limit=8').length, 1);
+    assert.equal(lookups().length, 0);
   });
 }
 

@@ -1,6 +1,5 @@
 'use strict';
 const api = require('./agent-api');
-const taskView = require('./agent-task-state');
 const { getSpeechRecorder, speechRecorderInUse, holdSpeechRecorder, releaseSpeechRecorder } = require('./wechat-voice');
 
 // A new homepage conversation leaves room for the prompt and file directory in
@@ -64,7 +63,7 @@ function initialAgentHomeData() {
   return { assistantPrompt: '', assistantProjectName: '', assistantWebQuery: '', assistantAttachments: [],
     assistantServiceError: '', assistantError: '', assistantSubmitting: false,
     assistantLocked: false, assistantPendingState: 'none', assistantSubmitLabel: '发送', assistantHasUploadWork: false,
-    assistantVoiceStage: 'idle', assistantVoiceNeedsSettings: false, assistantRecentTask: null };
+    assistantVoiceStage: 'idle', assistantVoiceNeedsSettings: false };
 }
 
 function createAgentHomeController(page) {
@@ -279,76 +278,10 @@ function createAgentHomeController(page) {
     }
     entries = new Map();
   }
-  let recentOwner = null, recentTask = null, recentTimer, seenResult = '';
-  function stopRecent() {
-    if (recentTimer !== undefined) clearTimeout(recentTimer);
-    recentTimer = undefined;
-    recentOwner = null;
-    recentTask = null;
-    if (state.assistantRecentTask) update({ assistantRecentTask: null });
-  }
-  function renderRecent(stale = false) {
-    if (!recentTask) { update({ assistantRecentTask: null }); return; }
-    // The public home may only be optimistically mounted. Show anonymous
-    // progress from the signed response, and keep titles behind the account gate.
-    const { status_label, progress, action, task_state } = recentTask;
-    update({ assistantRecentTask: { status_label, progress, action, task_state, stale,
-      title: owned() ? recentTask.title : '最近任务' } });
-  }
-  function watchRecent() {
-    if (recentOwner && sameSession(recentOwner)) {
-      if (recentTask) renderRecent(state.assistantRecentTask?.stale);
-      return;
-    }
-    stopRecent();
-    const owner = session();
-    if (!owner || typeof api.listConversations !== 'function') return;
-    recentOwner = owner;
-    async function refresh() {
-      if (!alive() || !visible || owner !== recentOwner) return;
-      if (!sameSession(owner)) { stopRecent(); return; }
-      let working = false, stale = false;
-      try {
-        const page = await api.listConversations({ limit: 8 });
-        if (!alive() || !visible || owner !== recentOwner) return;
-        if (!sameSession(owner)) { stopRecent(); return; }
-        if (!Array.isArray(page.items) || page.items.length > 8) throw new Error('任务列表暂不可读取');
-        const rows = page.items.map(taskView.taskSummary);
-        if (rows.some(row => !row)) throw new Error('任务列表暂不可读取');
-        working = rows.some(row => row.task_state === 'working');
-        const active = rows.find(row => row.task_state === 'working');
-        const next = rows.find((row, index) => {
-          if (!row.remind) return false;
-          if (row.task_state !== 'completed') return true;
-          const item = page.items[index], at = Date.parse(item.last_message_at || item.created_at);
-          // Old deliveries remain available in the task center, not pinned to the composer.
-          return row.task_no !== seenResult && (!Number.isFinite(at) || Date.now() - at < 48 * 60 * 60 * 1000);
-        });
-        // A fresh completion should be visible even if another job is still running.
-        const finished = recentTask?.task_state === 'working' && rows.find(row => row.task_no === recentTask.task_no && row.remind && row.task_state !== 'working');
-        recentTask = finished || active || next || null;
-        renderRecent();
-      } catch (failure) {
-        if (!alive() || !visible || owner !== recentOwner) return;
-        if (!sameSession(owner) || [401, 403, 428].includes(failure.statusCode)) { stopRecent(); return; }
-        if (recentTask) renderRecent(true);
-        working = recentTask?.task_state === 'working';
-        stale = true;
-      }
-      if (working && owner === recentOwner && visible) {
-        recentTimer = setTimeout(refresh, stale ? 30000 : 15000);
-        recentTimer?.unref?.();
-      }
-    }
-    void refresh();
-  }
-  async function openTasks(resume) {
+  async function openTasks() {
     if (navigating || submitting) return;
-    const target = resume ? recentTask : null, holder = recentOwner;
-    if (resume && (!target || !sameSession(holder))) { stopRecent(); return; }
     const activated = await activate({ requireModels: false });
     if (!activated || !activeOwner(activated.account) || navigating || submitting) return;
-    if (resume && (!sameSession(holder) || holder !== recentOwner || activated.restored)) return;
     cancelVoice();
     const owner = activated.account, generation = ++navigationGeneration;
     navigating = true; refreshLock();
@@ -357,18 +290,14 @@ function createAgentHomeController(page) {
       navigating = false; refreshLock();
       return activeOwner(owner);
     };
-    const fail = () => { if (settle()) error(resume ? '任务打开失败，请重试' : '历史记录打开失败，请重试'); };
-    try { wx.navigateTo({ url: target ? taskView.taskURL(target) : '/pages/agenthistory/agenthistory',
-      success() {
-        if (target?.task_state === 'completed' && sameSession(owner)) seenResult = target.task_no;
-        settle();
-      }, fail,
-    }); } catch (_) { fail(); }
+    const fail = () => { if (settle()) error('历史记录打开失败，请重试'); };
+    try {
+      wx.navigateTo({ url: '/pages/agenthistory/agenthistory', success: settle, fail });
+    } catch (_) { fail(); }
   }
   function reconcile() {
     const latest = token();
     if (latest === seenToken && (!account || sameSession(account))) return false;
-    stopRecent(); seenResult = '';
     cancelVoice();
     seenToken = latest; selectionGeneration++; modelGeneration++; navigationGeneration++; choosing = false;
     discardLocal(false); requestedProjectID = ''; account = null; catalog = []; modelsLoading = false; defaultModel = ''; pending = null; blocked = false; submitting = false; navigating = false;
@@ -675,7 +604,6 @@ function createAgentHomeController(page) {
       visible = true; navigating = false; reconcile();
       const verified = verifiedPageSession(page);
       if (verified) adopt(verified);
-      watchRecent();
       refreshLock(); page.setData(copy(state));
       if (owned()) {
         // Never attach a newly selected project to an older retry receipt.
@@ -686,9 +614,9 @@ function createAgentHomeController(page) {
         restorePending(); if (!catalog.length && !modelsLoading) void loadModels();
       }
     },
-    hide() { stopRecent(); visible = false; cancelVoice(); navigationGeneration++; },
+    hide() { visible = false; cancelVoice(); navigationGeneration++; },
     destroy() {
-      visible = false; destroyed = true; stopRecent(); cancelVoice(); selectionGeneration++; modelGeneration++; navigationGeneration++;
+      visible = false; destroyed = true; cancelVoice(); selectionGeneration++; modelGeneration++; navigationGeneration++;
       discardLocal(false);
       if (page.__accessDestroyed === true) delete page._agentHomeAnonymousHandoff;
     },
@@ -754,8 +682,7 @@ function createAgentHomeController(page) {
       const activated = await activate();
       if (activated && activeOwner(activated.account) && !locked()) await loadModels();
     },
-    history() { return openTasks(false); },
-    resumeTask() { return openTasks(true); },
+    history: openTasks,
     submit,
     voice, cancelVoice, openVoiceSettings,
   };

@@ -69,61 +69,35 @@ for (const extension of ['ts','js']) {
     assert.deepEqual(h.page.data.items.map(i=>[i.day,i.showDay]), [['今天',true]]);
     assert.equal(h.history.length,1);
   });
-  test(extension + ' home restores one actionable run, watches only while visible, and navigates without creating work', async () => {
+  test(extension + ' 首页首次打开、切换账号及前后台切换均不读取或轮询最近任务', async () => {
     const h = fixture(extension);
     h.ctrl.show(); h.ctrl.show();
-    assert.equal(h.history.length, 1);
-    assert.ok(h.history[0].limit <= 10);
-    await h.deliver([row(1, { task_state: 'completed' }), row(2, { last_run_status: 'waiting_child_task', task_state: 'working', design_completed: 5, design_total: 27 })]);
-    assert.equal(h.page.data.assistantRecentTask.title, '私有项目2');
-    assert.match(h.page.data.assistantRecentTask.progress, /5.*27/);
-    assert.equal(h.timers.size, 1);
-    h.fire();
-    assert.equal(h.timers.size, 0);
-    await h.deliver([row(2, { task_state: 'waiting', design_completed: 6, design_total: 27 })]);
-    assert.equal(h.page.data.assistantRecentTask.status_label, '待确认');
-    assert.equal(h.timers.size, 0);
-    await h.ctrl.resumeTask();
-    assert.equal(h.routes.length, 1);
-    assert.match(h.routes[0].url, new RegExp(id('conv', 2)));
-    assert.match(h.routes[0].url, new RegExp(id('run', 2)));
     h.ctrl.hide(); h.ctrl.show();
-    await h.deliver([row(2, { task_state: 'completed', has_deliverable: true })]);
-    assert.equal(h.page.data.assistantRecentTask.action, '查看成果');
-    h.ctrl.hide(); h.ctrl.show();
-    await h.deliver([row(1, { task_state: 'completed' }), row(2), row(3, { task_state: 'cancelled', last_run_status: 'cancelled' })]);
-    assert.equal(h.page.data.assistantRecentTask, null);
-  });
-  test(extension + ' no private home title from stale account, optimistic cache, hidden page or signed-out visitor', async () => {
-    const h = fixture(extension);
     h.page.__accessOptimistic = true;
-    h.ctrl.show();
-    await h.deliver([row(5, { task_state: 'unknown', last_run_status: 'failed' })]);
-    assert.equal(h.page.data.assistantRecentTask.status_label, '结果待核实');
-    assert.doesNotMatch(JSON.stringify(h.page.data), /私有项目|conv_|run_|重试|补做/);
-    h.ctrl.hide(); h.ctrl.show(); h.change(); h.ctrl.hide(); h.ctrl.show();
-    await h.deliver([row(6, { task_state: 'waiting' })], '', h.history[1]);
-    assert.equal(h.page.data.assistantRecentTask, null);
-    h.ctrl.hide();
-    await h.deliver([row(7, { task_state: 'waiting' })]);
-    assert.equal(h.page.data.assistantRecentTask, null);
+    h.change(); h.ctrl.hide(); h.ctrl.show();
     h.storage.token = '';
     h.ctrl.show();
-    assert.equal(h.history.length, 3);
-    assert.equal(h.routes.length, 0);
-  });
-  test(extension + ' failed progress refresh is recoverable, never leaks a raw failure and never schedules while hidden', async () => {
-    const h = fixture(extension);
-    h.ctrl.show();
-    await h.deliver([row(1, { last_run_status: 'queued' })]);
-    h.fire(); h.history.at(-1).reject(new Error('PRIVATE_PROVIDER_ERROR')); await tick();
-    assert.ok(h.page.data.assistantRecentTask.stale);
-    assert.doesNotMatch(JSON.stringify(h.page.data), /PRIVATE_PROVIDER_ERROR/);
-    assert.equal(h.timers.size, 1);
-    h.ctrl.hide(); assert.equal(h.timers.size, 0);
-    h.ctrl.show(); h.history.at(-1).reject(Object.assign(new Error('failed'), { statusCode: 403 })); await tick();
-    assert.equal(h.page.data.assistantRecentTask, null);
+    await tick();
+    assert.equal(h.history.length, 0);
     assert.equal(h.timers.size, 0);
+    assert.equal(h.routes.length, 0);
+    assert.ok(!('assistantRecentTask' in h.page.data));
+    assert.doesNotMatch(JSON.stringify(h.page.data), /私有项目|conv_|run_/);
+    h.ctrl.destroy();
+  });
+  test(extension + ' 在我的任务中查看进度和待确认记录，仍能进入原任务', async () => {
+    const h = fixture(extension, false);
+    h.page.onLoad();
+    await h.deliver([row(2, { last_run_status: 'waiting_child_task', task_state: 'working', design_completed: 5, design_total: 27 })]);
+    assert.match(h.page.data.items[0].progress, /5.*27/);
+    assert.equal(h.timers.size, 1);
+    h.fire();
+    await h.deliver([row(2, { task_state: 'waiting', design_completed: 6, design_total: 27 })]);
+    assert.equal(h.page.data.items[0].status_label, '待确认');
+    assert.equal(h.timers.size, 0);
+    h.page.openConversation({ currentTarget: { dataset: { id: id('conv', 2) } } });
+    assert.equal(h.routes.length, 1);
+    assert.equal(h.routes[0].url, '/pages/agentdetail/agentdetail?conversation_id=' + id('conv', 2) + '&task_no=' + id('run', 2));
   });
   test(extension + ' task center filters loaded and later pages by action and opens only a visible conversation', async () => {
     const h = fixture(extension, false);
@@ -153,9 +127,10 @@ for (const extension of ['ts','js']) {
   });
 }
 
-test('runtime and editable sources keep recent tasks, main action and active filter connected', () => {
+test('runtime and editable sources keep task history and active filters connected', () => {
   const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-  assert.match(read('pages/index/index.wxml'), /bindtap="onAssistantResumeTask"/);
+  assert.match(read('pages/index/index.wxml'), /bindtap="onAssistantHistoryTap"/);
+  assert.doesNotMatch(read('pages/index/index.wxml'), /assistantRecentTask|assistant-recent|onAssistantResumeTask/);
   assert.match(read('pages/agenthistory/agenthistory.wxml'), /bindtap="filterTasks"/);
   const list = read('pages/agenthistory/agenthistory.wxml');
   assert.match(list, /<navigation-bar title="我的任务"[^>]*variant="note"/);
@@ -168,7 +143,10 @@ test('runtime and editable sources keep recent tasks, main action and active fil
   assert.ok(list.indexOf('bindtap="filterTasks"') < list.indexOf('bindtap="refresh"'));
   assert.match(list, /class="conversation-title"[^>]*>\{\{item.title\}\}<\/text>\s*<text class="conversation-time"/);
   assert.match(list, /wx:if="\{\{item.showDay\}\}"[\s\S]*?\{\{item.day\}\}[\s\S]*?bindtap="refresh"/);
-  for (const ext of ['js', 'ts']) assert.match(read('pages/index/index.' + ext), /onAssistantResumeTask\(\).*resumeTask\(\)/);
+  for (const ext of ['js', 'ts']) {
+    assert.match(read('pages/index/index.' + ext), /onAssistantHistoryTap.*history/);
+    assert.doesNotMatch(read('pages/index/index.' + ext), /onAssistantResumeTask/);
+  }
   for (const file of ['utils/agent-task-state', 'utils/agent-home', 'pages/agenthistory/agenthistory']) {
     assert.equal(read(file + '.ts').replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n'), read(file + '.js'));
   }
@@ -205,11 +183,11 @@ test('task center refreshes only visible latest work, preserves pagination and r
   h.page.onUnload(); assert.equal(h.timers.size, 0);
 });
 
-test('a months-old completed file does not pin a permanent home reminder', async () => {
-  const h = fixture('js');
-  h.ctrl.show();
+test('已交付的历史文件仍可在我的任务查看', async () => {
+  const h = fixture('js', false);
+  h.page.onLoad();
   await h.deliver([row(1, { has_deliverable:true, task_state:'completed', last_message_at:'2000-01-01T01:01:01Z' })]);
-  assert.equal(h.page.data.assistantRecentTask, null);
+  assert.equal(h.page.data.items[0].action, '查看成果');
 });
 
 test('a session replaced during a task-center refresh removes already rendered private rows before a new onShow', async () => {

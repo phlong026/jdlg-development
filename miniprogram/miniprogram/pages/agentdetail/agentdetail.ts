@@ -610,7 +610,7 @@ Page({
     if (!active() || !template || !this.data.showRunReminder || this.data.reminderBusy || this.data.reminderSubscribed) return;
     this.setData({ reminderBusy: true, reminderHint: '' });
     const fallback = message => {
-      if (active()) this.setData({ reminderBusy: false, reminderHint: message + '，可在首页查看任务进度。' });
+      if (active()) this.setData({ reminderBusy: false, reminderHint: message + '，可在「我的任务」查看进度。' });
     };
     // WeChat requires a direct gesture. Only register this run after an
     // explicit 'accept' for its own template, never on page initialization.

@@ -47,10 +47,11 @@ test('assistant controls and attachment state are represented in the page markup
 test('assistant layout styles are present in editable SCSS and runtime WXSS', () => {
   for (const source of [scss, wxss]) {
     const region=source.slice(source.indexOf('.assistant-section {'));
-    for (const name of ['.assistant-mic-recording', '.assistant-recent-action']) {
-      assert.ok(region.split(name+' {')[1].split('}')[0].includes('#744125'),name);
+    for (const name of ['.assistant-mic-recording', '.assistant-entry-history']) {
+      assert.ok(region.split(name+' {').slice(1).some(rule => rule.split('}')[0].includes('#744125')),name);
     }
     assert.ok(!region.includes('#2c6354'));
+    assert.ok(!region.includes('.assistant-recent'));
     assert.ok(region.includes('.assistant-control-disabled .assistant-send-icon'));
     assert.ok(region.includes('#e8ded1') && region.includes('#796754'));
     for (const selector of [
