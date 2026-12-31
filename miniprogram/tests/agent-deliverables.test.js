@@ -69,7 +69,10 @@ for (const ext of ['ts','js']) {
     assert.doesNotMatch(JSON.stringify(p.data), /private-ticket|fixture-token|tmp\/package|private.invalid/);
     p.sharePackage();assert.equal(calls.shares.length,1);
     p.savePackage();assert.equal(calls.saves.length,1);
+    assert.equal(p.data.packageName,calls.shares[0].fileName);
+    assert.equal(p.data.packageName,calls.saves[0].fileName);
     p.selectFloor(event('D1P2'));assert.equal(p.data.rows.length,2);assert.equal(p.data.ready,false);
+    assert.equal(p.data.packageName,'甲第设计成果-D1P2.zip');
     p.selectFloor(event('D1P2&task=other'));assert.equal(p.data.selectedPage,'D1P2');
     await p.preparePackage();await tick();
     assert.equal(calls.downloads[1].header.fullPath, url+'?page=D1P2');
@@ -151,3 +154,72 @@ for (const ext of ['ts','js']) {
     assert.equal(partial.p.data.rows.length, 0);
   });
 }
+
+for (const ext of ['ts','js']) {
+  test(ext + ': folder, grid and verified ZIP use only the selected source page and eligible thumbnails', async () => {
+    const snap = fixture();
+    snap.documents[0].cover_url = 'https://example.invalid/cover';
+    snap.design_progress.items.forEach((item, i) => {item.artifact.thumbnail_url = 'https://example.invalid/thumb' + i;});
+    snap.design_progress.items[0].artifact.preview_unavailable = true;
+    snap.design_progress.items[2].artifact.thumbnail_url = 'http://example.invalid/unsafe';
+    const h = harness(ext,snap,{manual:true}), {p, calls} = h;
+    await h.start();
+    assert.equal(p.data.documentCover, 'https://example.invalid/cover');
+    assert.equal(p.data.floors[0].thumbnail, 'https://example.invalid/thumb1');
+    assert.equal(p.data.floors[1].thumbnail, 'https://example.invalid/thumb3');
+    assert.equal(p.data.floors[1].summary, '1 张彩平 · 1 张效果图');
+    assert.doesNotMatch(JSON.stringify(p.data), /thumb0|unsafe|private.invalid/);
+    p.selectFloor(event('D1P3'));
+    assert.equal(p.data.rows[1].thumbnail, 'https://example.invalid/thumb3');
+    assert.equal(p.data.packageSummary, '1 张彩平 · 1 张效果图');
+    await p.preparePackage();
+    p.selectFloor(event('D1P2'));
+    assert.equal(p.data.selectedPage, 'D1P3');
+    assert.equal(calls.downloads.length, 0);
+    p.dismissAuth();
+    await p.preparePackage();
+    await p.authorizePhone({detail:{code:'granted'}});
+    assert.deepEqual(Array.from(p.data.gallery), ['https://example.invalid/thumb3']);
+    assert.equal(calls.shares.length, 0);
+    p.selectFloor(event(''));
+    assert.equal(p.data.gallery.length, 0);
+    p.onHide();
+    assert.doesNotMatch(JSON.stringify(p.data), /example.invalid|二层/);
+  });
+}
+
+test('native download view moves from floor folders to a version grid, explicit authorization and verified file handoff',
+  {skip:!fs.existsSync(compiler)}, async () => {
+    const file='./pages/agentdetail/deliverables.wxml', ctx=vm.createContext({window:{},console});
+    vm.runInContext(require('node:child_process').execFileSync(compiler,[file],{cwd:root,encoding:'utf8',timeout:10000}),ctx);
+    const render=ctx.$gwx(file), h=harness('js',fixture(),{manual:true});
+    await h.start();
+    const view=()=>JSON.stringify(render({...h.p.data,__profileAccessMounted:true}));
+    assert.match(view(),/4 张原图和 1 份方案册/);
+    assert.doesNotMatch(view(),/getPhoneNumber|sharePackage/);
+    h.p.selectFloor(event('D1P3'));
+    assert.match(view(),/单层下载不含方案册/);
+    assert.match(view(),/第 4 版/);
+    assert.doesNotMatch(view(),/第 2 版/);
+    await h.p.preparePackage();
+    assert.match(view(),/验证身份/);
+    assert.match(view(),/getPhoneNumber/);
+    await h.p.authorizePhone({detail:{code:'granted'}});
+    assert.match(view(),/转发到微信/);
+    assert.doesNotMatch(view(),/getPhoneNumber|preparePackage/);
+  });
+
+test('folder covers prefer living spaces without borrowing a photo from a namesake alternative', async () => {
+  const snap = fixture(), items = snap.design_progress.items;
+  Object.assign(items[1],{room:'储物间',label:'二层 · 储物间'});
+  items[1].artifact.thumbnail_url='https://example.invalid/storage';
+  items.push({...items[1],id:'D1P2R2',room:'会客厅',label:'二层 · 会客厅',
+    artifact:{...items[1].artifact,artifact_id:'art_'+'4'.repeat(32),thumbnail_url:'https://example.invalid/lounge'}});
+  snap.design_progress.total=snap.design_progress.completed=5;
+  const h=harness('js',snap);
+  await h.start();
+  assert.equal(h.p.data.floors[0].thumbnail,'https://example.invalid/lounge');
+  assert.equal(h.p.data.floors[1].thumbnail,'');
+  h.p.selectFloor(event('D1P2'));
+  assert.equal(h.p.data.rows[1].thumbnail,'https://example.invalid/storage');
+});

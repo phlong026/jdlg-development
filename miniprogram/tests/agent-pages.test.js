@@ -104,8 +104,8 @@ function row(n) { return { conversation_id: id('conv', n), last_run_task_no: run
 test('detail markup keeps intent as plain text and allows clarification in the existing composer', () => {
   const source = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
   assert.match(source, /<text wx:if="\{\{intentSummary\}\}" class="hint">\{\{intentSummary\}\}<\/text>/);
-  assert.match(source, /placeholder="给甲第AI助手发消息"/);
-  assert.match(source, /slot="center"[^>]*bindtap="openRunHistory">甲第AI助手/);
+  assert.match(source, /placeholder="继续提问"/);
+  assert.match(source, /slot="center"[^>]*bindtap="openRunHistory">甲第 AI 助手/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.json'))).navigationBarTitleText, '甲第AI助手');
   assert.doesNotMatch(source, /甲地AI|日常模式|建筑模式/);
   assert.match(source, /打开 PDF 文件/);
@@ -141,11 +141,12 @@ function wholeDesign() {
     artifacts: [output(5)], design_progress: { items, completed: 5, total: 27 } });
 }
 
-test('detail navigation shows back, home and conversation history without a compose icon', () => {
+test('detail navigation keeps back and moves home into the conversation history', () => {
   const markup = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
-  const nav = markup.slice(markup.indexOf('<navigation-bar'), markup.indexOf('</navigation-bar>'));
+  const start = markup.indexOf('<view class="agent-page">');
+  const nav = markup.slice(start, markup.indexOf('</navigation-bar>', start));
   assert.match(nav, /aria-label="返回上一页" bindtap="goBack"[^>]*><mini-icon name="chevron-left"/);
-  assert.match(nav, /aria-label="返回首页" bindtap="goHome"[^>]*><view class="home-icon"/);
+  assert.match(markup.slice(markup.indexOf('wx:if="{{historyOpen}}"')), /aria-label="返回首页" bindtap="goHome"/);
   assert.match(nav, /aria-label="会话记录" bindtap="openRunHistory"/);
   assert.doesNotMatch(nav, /new-chat|newConversation|回首页新建对话/);
 });
@@ -1302,8 +1303,11 @@ test('compiled assistant keeps content behind the profile gate and switches from
   const guarded = render({ ...h.page.data, __profileAccessMounted: false });
   assert.equal(guarded.children.length, 1);
   assert.equal(guarded.children[0].attr.id, 'profileAccessGuard');
-  for (const label of ['甲第AI助手', '整套出图', '5/27', '1/23', '平面定位', '取消任务', '生成空间效果图', '给甲第AI助手发消息']) assert.ok(screen().includes(label), label);
-  h.page.openLocator(); assert.match(screen(), /红框标出/);
+  for (const label of ['甲第 AI 助手', '出图清单', '全部 5 张', '平面定位', '取消任务', '正在生成1层餐厅', '继续提问']) assert.ok(screen().includes(label), label);
+  h.page.toggleSteps();
+  assert.match(screen(), /生成空间效果图.*1\/23/);
+  h.page.openLocator(); assert.match(screen(), /rs-marker.*框内是该空间/);
+  h.page.closeLocator();
   h.page.openDesignList();
   assert.match(screen(), /出图清单/);
   assert.match(screen(), /空间待核实/);
@@ -1326,7 +1330,7 @@ test('compiled assistant keeps content behind the profile gate and switches from
   assert.match(screen(), /openDocument/);
   assert.doesNotMatch(screen(), /方案册|平面图|生成空间效果图|整套出图|项目偏好/);
   h.page.setData({ documentAuthOpen: true });
-  assert.match(screen(), /授权微信手机号后即可查看原文件/);
+  assert.match(screen(), /需要通过微信手机号验证身份/);
 });
 
 test('compiled detail shows text without a ledger and keeps recovery actions outside collapsed steps', { skip: !fs.existsSync(wcc) }, async () => {
@@ -1355,7 +1359,7 @@ test('compiled detail shows text without a ledger and keeps recovery actions out
   for (const steps of [[], snapshot().steps]) {
     h.deliver(snapshot(1, { ...reply, status: 'failed', retryable: true, error_message: '资料读取失败', steps }));
     assert.match(screen(), /资料读取失败/);
-    assert.match(screen(), /重试此任务/);
+    assert.match(screen(), /重试原任务/);
     assert.doesNotMatch(screen(), /0\/0 步/);
   }
   h.deliver(snapshot(1, { status: 'cancelled', steps: [] }));
@@ -1683,10 +1687,12 @@ test('whole approval and reminder controls stay in context, PDF completion needs
   const render = context.$gwx(file), h = harness('agentdetail', 'js');
   const screen = () => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: true }));
   await ready(h, wholeDesign());
-  assert.match(screen(), /我的任务/);
-  assert.doesNotMatch(screen(), /微信提醒/);
+  h.page.toggleMore();
+  assert.doesNotMatch(screen(), /subscribeReminder/);
   h.page.setData({ showRunReminder: true });
-  assert.match(screen(), /微信提醒/);
+  assert.match(screen(), /subscribeReminder/);
+  h.page.closeMore();
+  assert.doesNotMatch(screen(), /subscribeReminder/);
   h.calls.watchers.at(-1).options.onConnection('reconnecting');
   assert.equal((screen().match(/进度同步较慢/g) || []).length, 1);
   assert.doesNotMatch(screen(), /在「我的任务」查看进度/);
@@ -1697,14 +1703,14 @@ test('whole approval and reminder controls stay in context, PDF completion needs
   assert.match(screen(), /安排出图/);
   h.deliver(q); h.page.openDesignList(); chooseFull(h.page);
   const sheet = screen();
-  for (const label of ['分批确认', '整套授权', '176 灵石', '自动分批', '确认整套']) assert.ok(sheet.includes(label), label);
+  for (const label of ['分批确认', '整套授权', '176 灵石', '按清单顺序自动生成', '授权生成剩余 22 张', 'confirmDesignBatch']) assert.ok(sheet.includes(label), label);
   assert.doesNotMatch(sheet, /ffffff|仅执行本批/);
   h.page.closeDesignList();
   q.design_progress.items = q.design_progress.items.slice(0,5);
   q.design_progress.total = 5;
   q.design_progress.pdf_state = 'pending';
   h.deliver({ ...q, status: 'executing_tool' });
-  assert.match(screen(), /编排 PDF/);
+  assert.match(screen(), /正在整理 PDF/);
   assert.doesNotMatch(screen(), /PDF 待生成/);
   h.deliver(q);
   assert.match(screen(), /PDF 待生成/);
@@ -1860,8 +1866,8 @@ test('compiled drawing checklist shows chosen order and fee without the batch co
   await ready(h, editableDesign());
   assert.match(screen(), /安排出图/);
   h.page.openDesignList(); h.page.selectDesignFailures();
-  for (const visible of ['只补失败', '试一张', '待核实', '上移', '16 灵石', '确认出图', '下一批']) assert.ok(screen().includes(visible), visible);
-  assert.doesNotMatch(screen(), /aaaaaa|重试此任务/);
+  for (const visible of ['只补失败', '试一张', '待核实', '上移', '生成这 2 张 · 16 灵石', 'confirmDesignBatch', '下一批']) assert.ok(screen().includes(visible), visible);
+  assert.doesNotMatch(screen(), /aaaaaa|重试原任务/);
 });
 
 test('lost subscription receipt is reconciled before asking for another permission', async () => {
@@ -2048,7 +2054,7 @@ test('mobile PDF failure renders a single actionable explanation without a ratin
   assert.match(screen(), /核对状态/);
   assert.match(screen(), /refreshChat/);
   assert.match(screen(), /展开需求/);
-  assert.doesNotMatch(screen(), /我先核对|有帮助|朗读回复|复制回复|重试此任务|任务处理暂不可用|INTERNAL_METADATA|work-step--running/);
+  assert.doesNotMatch(screen(), /我先核对|有帮助|朗读回复|复制回复|重试原任务|任务处理暂不可用|INTERNAL_METADATA|work-step--running/);
   h.page.toggleSteps();
   assert.doesNotMatch(screen(), /work-step--running/);
   h.page.togglePrompt({ currentTarget: { dataset: { task: run(1) } } });
@@ -2058,7 +2064,7 @@ test('mobile PDF failure renders a single actionable explanation without a ratin
 test('mobile PDF detail explicitly overrides the native 184px button defaults', () => {
   const style = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxss'), 'utf8');
   assert.match(style, /button:not\(\[size=['"]mini['"]\]\)\s*\{[^}]*width:\s*auto;[^}]*margin-left:\s*0;/);
-  for (const [name, basis] of [['add-button', '70rpx'], ['send-button', '78rpx']]) {
+  for (const [name, basis] of [['add-button', '78rpx'], ['send-button', '70rpx']]) {
     assert.ok(style.includes('.composer button.' + name + ' { flex: 0 0 ' + basis + ';'));
   }
   assert.match(style, /\.nav-tools button\.nav-action\s*\{[^}]*flex:\s*1 1 0/);
@@ -2112,7 +2118,7 @@ test('approved mobile design prioritizes the feature image and keeps reminder ac
   await ready(h, wholeDesign());
   h.page.setData({ showRunReminder: true });
   assert.doesNotMatch(screen(), /建筑设计方案册 PDF|本轮结束提醒我/);
-  for (const label of ['mic-head', 'stop-square', '整套出图', '5/27']) assert.ok(screen().includes(label), label);
+  for (const label of ['mic-head', 'stop-square', '出图清单', '全部 5 张']) assert.ok(screen().includes(label), label);
   h.page.toggleMore();
   assert.match(screen(), /本轮结束提醒我/);
   h.page.closeMore();
@@ -2142,35 +2148,36 @@ async function checkArchitecturalDelivery(check) {
   }
 }
 
-test('completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible', { skip: !fs.existsSync(wcc) }, async () => {
+test('completed architectural PDFs follow the latest drawing, previous files open in history', { skip: !fs.existsSync(wcc) }, async () => {
   await checkArchitecturalDelivery(({ h, s, items, visible }) => {
     const text = visible();
     assert.ok(text.includes('本次交付文件') && text.includes('文档记录'));
-    assert.doesNotMatch(text, /过往版本|design-hero/, 'only the new PDF is featured by default');
+    assert.doesNotMatch(text, /过往版本/);
+    assert.match(text, /design-hero.*本次交付文件/);
     h.page.openVersions();
     assert.match(visible(), /过往版本/);
     h.page.closeVersions();
     h.page.openDesignList();
     h.page.chooseDesignItem({currentTarget:{dataset:{id:items[0].id}}});
-    assert.ok(visible().indexOf('本次交付文件') < visible().indexOf('design-hero'));
+    assert.match(visible(), /design-hero.*本次交付文件/);
     h.deliver({ ...s, documents: s.documents.slice(1) });
     assert.ok(visible().indexOf('过往版本') > visible().indexOf('design-hero'));
   });
 });
 
-test('completed architectural PDFs are visible above large renderings and older versions stay below', { skip: !fs.existsSync(wcc) }, async () => {
+test('completed architectural PDFs follow selected drawings and older versions stay in history', { skip: !fs.existsSync(wcc) }, async () => {
   await checkArchitecturalDelivery(({ h, items, visible }) => {
     h.page.openDesignList();
     h.page.chooseDesignItem({ currentTarget: { dataset: { id: items[0].id } } });
     const selected = visible();
     assert.ok(selected.includes('本次交付文件') && selected.includes('design-hero'));
-    assert.ok(selected.lastIndexOf('本次交付文件') < selected.indexOf('design-hero'));
+    assert.ok(selected.indexOf('本次交付文件') > selected.indexOf('design-hero'));
     assert.doesNotMatch(selected, /过往版本/);
 
     h.page.openVersions();
     const history = visible();
     assert.ok(history.includes('本次交付文件') && history.includes('design-hero'));
-    assert.ok(history.indexOf('本次交付文件') < history.indexOf('design-hero'));
+    assert.ok(history.indexOf('本次交付文件') > history.indexOf('design-hero'));
     assert.ok(history.indexOf('过往版本') > history.indexOf('design-hero'));
     h.page.closeVersions();
     assert.equal(visible(), selected);
@@ -2314,7 +2321,7 @@ test('the compiled quote stays behind the profile gate and outside the whole-des
   assert.match(screen(true), /confirmImages/);
   h.page.startRun(run(5));
   h.deliver(wholeDesign());
-  assert.match(screen(true), /整套出图/);
+  assert.match(screen(true), /出图清单/);
   assert.doesNotMatch(screen(true), /确认费用并绘图|confirmImages/);
 });
 
@@ -2558,8 +2565,11 @@ test('compiled material review preserves the profile gate, chat composer and exi
     slots: slots.map(row => ({ slot_id: row.slot_id, status: 'ready' })) }) });
   const screen = mounted => JSON.stringify(render({ ...h.page.data, __profileAccessMounted: mounted }));
   await ready(h, wholeDesign());
+  h.page.toggleMore();
   assert.doesNotMatch(screen(true), /openMaterials/);
+  h.page.closeMore();
   h.deliver({ ...wholeDesign(), status: 'completed' });
+  h.page.toggleMore();
   assert.match(screen(true), /openMaterials/);
   h.page.openMaterials();
   assert.doesNotMatch(screen(false), /核对已选成果|materialSelect|previewMaterials/);
@@ -2587,12 +2597,12 @@ test('compiled material review preserves the profile gate, chat composer and exi
   assert.doesNotMatch(panel(false), /openMaterialVersions|saveReviewedMaterialVersion/);
   staged.page.closeMaterials();
   staged.page.openMaterialVersions();
-  assert.match(panel(true), /方案版本 · 仅本人可见/);
-  assert.doesNotMatch(panel(false), /方案版本 · 仅本人可见/);
+  assert.match(panel(true), /个人方案版本.*仅本人可见/);
+  assert.doesNotMatch(panel(false), /个人方案版本|仅本人可见/);
   h.page.closeMaterials();
   h.page.openDesignList();
   assert.match(screen(true), /出图清单/);
-  assert.match(screen(true), /给甲第AI助手发消息/);
+  assert.match(screen(true), /继续提问/);
   assert.doesNotMatch(screen(true), /materialSelect|previewMaterials/);
 });
 
@@ -2805,6 +2815,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(p.data.documents[0].featured, false);
     assert.equal(p.data.spatialReview.issues.length, 1);
     assert.equal(p.data.spatialReview.issues[0].label, '1层 · 接待区');
+    assert.equal(p.data.spatialReview.issues[0].imageIndex,0);
     p.openSpatialReview(); p.chooseDesignItem({ currentTarget: { dataset: { id: 'D1P1R1' } } });
     assert.equal(p.data.spatialOpen, false);
     assert.equal(p.data.designView.feature.artifact.artifact_id, art(5));
@@ -3033,6 +3044,13 @@ test('native assistant detail keeps plain answers quiet and publishes the curren
   assert.match(screen(), /第 2 版/);
   h.page.openDocument(refEvent('id', id('doc', 1)));
   assert.equal(h.calls.documents[0].document_no, id('doc',1));
+  assert.equal(h.page.data.authDocument.document_no,id('doc',1));
+  h.page.updatePreview(q.task_no,'document',id('doc',1),'https://example.invalid/new-cover');
+  assert.equal(h.page.data.authDocument.cover_url,'https://example.invalid/new-cover');
+  h.page.updatePreview(q.task_no,'document',id('doc',2),'https://example.invalid/other');
+  assert.equal(h.page.data.authDocument.cover_url,'https://example.invalid/new-cover');
+  h.page.closeDocumentAuth();
+  assert.equal(h.page.data.authDocument,null);
   h.deliver({...q, documents:[q.documents[0]]});
   assert.doesNotMatch(screen(), /对比封面|对比版本|第 1 版/);
 });
@@ -3094,7 +3112,7 @@ test('native detail does not fill a missing PDF cover with an empty page or show
   h.deliver(snapshot(5, {attachments:[],artifacts:[],intent:intent({domain:'general',workflow:'general',expected_output:'text'},'answer'),
     assistant_message:{content_text:'先选地板。'},steps:[{step_code:'search',step_name:'检索材料',status:'completed',tool_name:'web_search'}],
     sources:[{kind:'web',title:'公开材料',url:'https://www.public.example/doc',checked_at:'2026-12-19T03:04:05Z'}]}));
-  assert.match(screen(), /参考了 1 条资料/);
+  assert.match(screen(), /1 条参考/);
   assert.doesNotMatch(screen(), /work-block|核对已选成果/);
   h.page.toggleSources();h.page.toggleSteps();
   assert.match(screen(), /检索材料/);
@@ -3119,3 +3137,134 @@ for (const ext of ['ts','js']) {
     assert.equal(h.calls.create.length,0);
   });
 }
+
+test('对话式运行详情先呈现结果，展开后只显示关键出图阶段，查图不触发提交', {skip: !fs.existsSync(wcc)}, async () => {
+  const file = './pages/agentdetail/agentdetail.wxml', context = vm.createContext({window:{}, console});
+  vm.runInContext(require('node:child_process').execFileSync(wcc,[file],{cwd:root, encoding:'utf8',timeout:10000}), context);
+  const render = context.$gwx(file), h = harness('agentdetail','js'), p = h.page;
+  const visible = () => JSON.stringify(render({...p.data, __profileAccessMounted:true}));
+  const q = wholeDesign();
+  q.steps.push({step_name:'内部编排记录', step_code:'internal',status:'completed'});
+  q.design_progress.items[4].artifact.description = '不应作为空间说明的绘图提示词';
+  await ready(h,q);
+  assert.match(visible(), /正在生成1层餐厅/);
+  assert.match(visible(), /全部 5 张/);
+  assert.match(visible(), /design-caption.*openLocator.*openDesignGallery/);
+  assert.doesNotMatch(visible(), /openDesignList/);
+  assert.match(visible(), /接待区/);
+  assert.doesNotMatch(visible(), /stage-list|1\/23|内部编排记录|绘图提示词|progress-track/);
+  p.toggleSteps();
+  assert.match(visible(), /解析图纸.*生成彩平.*生成空间效果图.*1\/23/);
+  assert.doesNotMatch(visible(), /内部编排记录/);
+  p.toggleCallDetails();
+  assert.match(visible(),/内部编排记录/);
+  p.toggleSteps();
+  p.toggleSteps();
+  assert.doesNotMatch(visible(),/内部编排记录/);
+  p.openDesignGallery();
+  assert.equal(p.data.galleryRows.length,5);
+  assert.ok(p.data.galleryOpen);
+  assert.match(visible(), /toggleGallery.*出图清单/);
+  p.toggleGallery();
+  assert.ok(p.data.designListOpen && !p.data.galleryOpen);
+  p.closeDesignList();
+  h.deliver({...q,status:'cancel_requested',cancel_requested:true});
+  assert.match(visible(),/正在停止/);
+  assert.doesNotMatch(visible(), /正在生成1层餐厅/);
+  assert.deepEqual(h.calls.create,[]);
+});
+
+test('图册直达、页面隐藏和账号切换时只允许复用同一任务的可用缩略图', async () => {
+  const h = harness('agentdetail','ts'), p = h.page, q = wholeDesign();
+  await ready(h,q);
+  assert.equal(p.getBookPresentation(q.task_no),null);
+  p.setData({__profileAccessMounted:true});
+  p.onHide();
+  assert.equal(p.getBookPresentation(run(2)),null);
+  const view = p.getBookPresentation(q.task_no);
+  assert.equal(view.rows.length,5);
+  assert.equal(view.rows[4].room,'接待区');
+  assert.equal(view.rows[4].thumbnail,q.design_progress.items[4].artifact.thumbnail_url);
+  assert.doesNotMatch(JSON.stringify(view),/preview_url|full-5|child_task_no/);
+  h.storage.set('token','another-account');
+  assert.equal(p.getBookPresentation(q.task_no),null);
+});
+
+for (const ext of ['ts','js']) {
+  test(ext + ': 样图返回后等同任务快照再选图，只处理一次，并保留原草稿', async () => {
+    const h=harness('agentdetail',ext), p=h.page, q=wholeDesign();
+    q.status='completed';
+    await ready(h,q);
+    p.setData({__profileAccessMounted:true, draft:'木色浅一点'});
+    p.onHide();
+    p.queueSampleEdit(q.task_no,art(5));
+    assert.equal(p.data.selectedSource,null);
+    p.onShow();
+    assert.equal(p.data.selectedSource,null);
+    h.deliver(q);
+    assert.equal(p.data.selectedSource.artifact_id,art(5));
+    assert.equal(p.data.draft,'木色浅一点');
+    p.clearSource();
+    h.deliver(q);
+    assert.equal(p.data.selectedSource,null);
+    assert.deepEqual(h.calls.create,[]);
+  });
+  test(ext + ': 样图来源变更、已有引用、取消返回或换号都不能误选图', async () => {
+    for (const mode of ['removed','selected','cancel','account','task','blocked','busy']) {
+      const h=harness('agentdetail',ext),p=h.page,q=wholeDesign();
+      q.status='completed';
+      await ready(h,q);
+      p.setData({__profileAccessMounted:true});
+      if (mode==='selected') p.selectSource(refEvent('id',art(1)));
+      p.onHide();
+      if (mode==='blocked') p.setData({pendingBlocked:true});
+      const cancel=p.queueSampleEdit(mode==='task'?run(3):q.task_no,art(5));
+      if (mode==='cancel') cancel();
+      if (mode==='account') {h.storage.set('token','changed'); h.storage.set('userInfo',{token:'changed',id:2});}
+      p.onShow();
+      if (mode==='removed') {q.design_progress.items.splice(4,1); q.design_progress.total--;q.design_progress.completed--;}
+      if (mode==='busy') p.setData({uploading:true});
+      h.deliver(q);
+      assert.equal(p.data.selectedSource?.artifact_id,mode==='selected'?art(1):undefined,mode);
+      assert.deepEqual(h.calls.create,[]);
+    }
+  });
+}
+
+test('清理文档授权卡，单层方案按交付类型显示准确的标题和操作',async()=>{
+  for (const workflow of ['design_document','floorplan_color']) {
+    const h=harness('agentdetail','js'), q=wholeDesign(), p=h.page;
+    q.status='completed'; q.intent=intent({domain:'architecture',workflow,expected_output:'pdf'});
+    q.design_progress={items:q.design_progress.items.slice(0,1),total:1,completed:1};
+    q.documents=[{document_no:id('doc',5),title:'本次交付文件',current_run:true}];
+    await ready(h,q);
+    assert.match(p.data.designIntro,workflow==='design_document'?/设计方案册/:/对照册/);
+    assert.doesNotMatch(p.data.designIntro,/切换楼层/);
+    p.setData({authDocument:p.data.documents[0]});
+    p.onHide();
+    assert.equal(p.data.authDocument,null);
+    assert.equal(p.data.designIntro,'');
+  }
+});
+
+test('核对已选成果只引用当前快照中仍匹配的图片，换图或列表换序不串图', {skip:!fs.existsSync(wcc)},async()=>{
+  const file='./pages/agentdetail/agentdetail.wxml', context=vm.createContext({window:{}, console});
+  vm.runInContext(require('node:child_process').execFileSync(wcc,[file],{cwd:root,encoding:'utf8',timeout:10000}),context);
+  const render=context.$gwx(file), h=harness('agentdetail','js'), p=h.page;
+  const covers = () => {
+    const descend=n=>[n,...(n.children||[]).flatMap(descend)];
+    const nodes=descend(render({...p.data,__profileAccessMounted:true}));
+    return descend(nodes.find(n=>n.attr?.catchtap==='closeMaterials')).filter(n=>n.tag==='wx-image').map(n=>n.attr.src);
+  };
+  await ready(h);p.openMaterials();
+  const choose=value=>p.materialSelect({currentTarget:{dataset:{id:p.data.materialSlots[0].id}},detail:{value}});
+  choose(1);
+  assert.deepEqual(covers(),['https://example.invalid/input1']);
+  choose(3);
+  assert.deepEqual(covers(),['https://example.invalid/thumb']);
+  assert.doesNotMatch(JSON.stringify(p.data.materialSlots),/https:/);
+  h.deliver(snapshot(1,{artifacts:[snapshot(2).artifacts[0]]}));
+  assert.deepEqual(covers(),[]);
+  choose(0);
+  assert.deepEqual(covers(),[]);
+});

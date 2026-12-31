@@ -18,7 +18,7 @@ test('the unified assistant replaces the old graphic and sits before the service
   for (const source of [wxml, ts, js]) assert.doesNotMatch(source, /coreEntryImage|核心输入区\.png/);
   for (const source of [wxml, scss, wxss]) assert.doesNotMatch(source, /core-entry|ai-hotspot|photo-hotspot|voice-hotspot/);
   assert.match(wxml, /aria-label="甲第AI助手"/);
-  assert.match(wxml, /class="assistant-entry-title">甲第AI助手</);
+  assert.match(wxml, /class="assistant-entry-title">甲第 AI 助手</);
   for (const source of [wxml, ts, js]) assert.doesNotMatch(source, /甲地AI助手/);
   for (const source of [ts, js]) assert.match(source, /onAssistantSubmit\(\) \{ return this\._agentHome\?\.submit\(\); \}/);
   assert.match(wxml, /历史记录/);
@@ -67,7 +67,7 @@ test('the homepage has no model control, placeholder, hidden picker or separator
 });
 
 test('the input keeps add on the left and voice/send on the right', () => {
-  assert.match(wxml, /class="assistant-input-placeholder" wx:if="\{\{!assistantPrompt\}\}" aria-hidden="true">\s*<text>想设计什么？<\/text>\s*<text>一键生成设计文案<\/text>/);
+  assert.match(wxml, /class="assistant-input-placeholder" wx:if="\{\{!assistantPrompt\}\}" aria-hidden="true">\s*<text>想设计什么？<\/text>\s*<text>上传一张图纸，或直接说出你的想法<\/text>/);
   assert.doesNotMatch(wxml, /[1一]分钟|问问甲第AI助手/);
   assert.match(wxml, /class="assistant-toolbar-left">\s*<view class="assistant-add-button[\s\S]+?class="assistant-toolbar-right">\s*<view class="assistant-mic-button[\s\S]+?class="assistant-send-button/);
   assert.ok(!wxml.split('class="assistant-toolbar"')[1].split('class="assistant-toolbar-right"')[0].includes('<picker'));
@@ -76,9 +76,9 @@ test('the input keeps add on the left and voice/send on the right', () => {
   const styleBlock = (source, selector) => source.split(selector + ' {')[1]?.split('}')[0];
   for (const source of [scss, wxss]) {
     assert.match(styleBlock(source, '.assistant-section'), /position:\s*relative;[\s\S]*z-index:\s*1;/);
-    assert.match(styleBlock(source, '.assistant-entry'), /background:\s*linear-gradient/);
-    assert.match(styleBlock(source, '.assistant-composer'), /background:\s*#fffaf5;/);
-    assert.match(styleBlock(source, '.assistant-send-icon'), /background:\s*linear-gradient/);
+    assert.match(styleBlock(source, '.assistant-entry'), /background:\s*#f6eee3;/);
+    assert.match(styleBlock(source, '.assistant-composer'), /background:\s*#fffdf9;/);
+    assert.match(styleBlock(source, '.assistant-send-icon'), /background:\s*#744125;/);
     assert.doesNotMatch(styleBlock(source, '.assistant-toolbar'), /border-top:/);
   }
 });

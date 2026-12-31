@@ -31,6 +31,9 @@ type PageBook = {
   error?: string;
 };
 type ListedPage = OutlinePage & { kind_label: string; state_label: string };
+type Drawing = { id: string; kind: string; floor: string; room: string; thumbnail: string };
+type BookSource = { prompt: string; rows: Drawing[] };
+type Chapter = { number: number; kind: string; title: string; hint: string; range: string; thumbnail: string };
 type BookAction = { revision: number } & (
   | { action: 'start' | 'pause' | 'resume' | 'finish' }
   | { action: 'retry' | 'lock' | 'unlock'; page: number }
@@ -59,6 +62,78 @@ const labels = {
   materials: '材料表',
   comparison: '对照页',
 };
+const coverRooms = ['客厅', '会客厅', '接待区', '客餐厅', '起居室', '会客与学习区', '书房', '主人房', '主卧'];
+
+// A book opened from history may not have a live source. Never borrow images
+// from a different task, a similarly named floor, or a newer live project.
+function bookSource(book: PageBook) {
+  const stack = getCurrentPages();
+  const parent = stack[stack.length - 2] as { route: string; getBookPresentation?(task: string): BookSource | null };
+  const source = !book.archived && parent?.route === 'pages/agentdetail/agentdetail'
+    ? parent.getBookPresentation?.(book.task_no) : null;
+  const rows = new Map(source?.rows.map(row => [row.id, row]));
+  const drawing = (page: OutlinePage) => {
+    const item = rows.get(page.target_id || '');
+    return item && (page.kind === 'room' ? item.kind === 'room_render'
+      : (page.kind === 'plan' || page.kind === 'comparison') && item.kind === 'color_plan') ? item : undefined;
+  };
+  const thumbnail = (page: OutlinePage) => {
+    const url = drawing(page)?.thumbnail;
+    return url && url.startsWith('https://') && url.length <= 8192 ? url : '';
+  };
+  return { prompt: source?.prompt || '', drawing, thumbnail };
+}
+
+function describeBook(book: PageBook, selected: OutlinePage) {
+  const { prompt, drawing, thumbnail } = bookSource(book);
+  const groups: { key: string; pages: OutlinePage[] }[] = [];
+  const pad = (n: number) => String(n).padStart(2, '0');
+  for (const page of book.pages) {
+    const key = page.kind === 'room' ? 'room-' + (page.target_id?.split('R')[0] || page.number)
+      : page.kind === 'intro' ? 'cover' : page.kind;
+    const last = groups[groups.length - 1];
+    if (last?.key === key) last.pages.push(page);
+    else groups.push({ key, pages: [page] });
+  }
+  // Bound the additional thumbnail data sent across the mini program bridge.
+  let remaining = 192000;
+  const chapters = groups.map(({pages}): Chapter => {
+    const first = pages[0], last = pages[pages.length - 1], number = first.number;
+    const kind = first.kind, range = pad(number) + (first === last ? '' : ' – ' + pad(last.number));
+    let title = labels[kind], hint = first.title;
+    if (kind === 'cover') {
+      title = pages.length > 1 ? '封面与设计说明' : '封面';
+      hint = '开篇';
+    } else if (kind === 'plan') {
+      title = '彩色平面图';
+      hint = pages.length + ' 张彩平';
+    } else if (kind === 'room') {
+      const parts = first.title.split('·');
+      title = drawing(first)?.floor || (parts.length > 1 ? parts[0].trim() : first.title);
+      const names = pages.slice(0, 3).map(page => drawing(page)?.room || page.title.split('·').pop()?.trim());
+      hint = names.join('、') + (pages.length > 3 ? '等 ' + pages.length + ' 页' : '');
+    } else if (kind === 'materials') {
+      title = '材料清单';
+      hint = first.title === title ? '全屋用材' : first.title;
+    }
+    const feature = pages.find(page => coverRooms.includes(drawing(page)?.room || '') && thumbnail(page));
+    const image = feature ? thumbnail(feature) : pages.map(thumbnail).find(Boolean) || '';
+    const photo = image.length <= remaining ? image : '';
+    remaining -= photo.length;
+    return { number, kind, title, hint, range, thumbnail: photo };
+  });
+  const cover = chapters.find(chapter => chapter.kind === 'room' && chapter.thumbnail) || chapters.find(chapter => chapter.thumbnail);
+  const plans = book.pages.filter(page => page.kind === 'plan').length;
+  const rooms = book.pages.filter(page => page.kind === 'room').length;
+  const parts = [plans && plans + ' 张彩平', rooms && rooms + ' 张空间效果图',
+    book.pages.some(page => page.kind === 'materials') && '材料清单'].filter(Boolean);
+  const gap = book.pages.find(page => page.status !== 'passed');
+  return {
+    chapters, prompt, coverThumbnail: cover?.thumbnail || '', selectedThumbnail: thumbnail(selected),
+    outlineSummary: parts.length ? '方案册将收录' + parts.join('、') + '。' : '目录已整理好，确认后将按页生成方案册。',
+    resumeLabel: gap && !book.pages.some(page => page.status === 'running') ? '从第 ' + gap.number + ' 页继续' : '从断点继续',
+  };
+}
 
 function identity(): Session | null {
   const token = String(wx.getStorageSync('token') || ''),
@@ -97,6 +172,15 @@ Page({
     busy: false,
     authOpen: false,
     outlineOpen: false,
+    outlineDetailed: false,
+    outlineReading: false,
+    chapters: [] as Chapter[],
+    prompt: '',
+    coverThumbnail: '',
+    selectedThumbnail: '',
+    outlineSummary: '',
+    resumeLabel: '',
+    scrollTo: '',
     archived: false,
     reviewNote: '',
     error: '',
@@ -238,7 +322,9 @@ Page({
     const old = this.data.selectedNumber;
     const wanted =
       value.pages.find((page) => page.number === old) ||
+      (value.status === 'running' && value.pages.find((page) => page.status === 'passed')) ||
       value.pages.find((page) => page.number === value.current) ||
+      (value.status === 'paused' && value.pages.slice().reverse().find((page) => page.status === 'passed')) ||
       value.pages[0];
     const pages = value.pages.map((page) => ({
       ...page,
@@ -254,6 +340,7 @@ Page({
     }));
     const selected = pages[wanted.number - 1];
     this.setData({
+      ...describeBook(value, selected),
       book: value,
       title: value.title,
       revision: value.revision,
@@ -276,10 +363,15 @@ Page({
   selectPage(event: Selection) {
     const number = Number(event.currentTarget.dataset.page),
       selected = this.data.pages.find((page) => page.number === number);
-    if (!selected || this.data.busy || selected.number === this.data.selectedNumber) return;
+    if (!selected || this.data.busy || !this.data.book || !this.current()) return;
+    if (this.data.outlineOpen) {
+      this.setData({ outlineOpen: false, outlineReading: this.data.status === 'outline', scrollTo: 'bookTop' });
+    }
+    if (selected.number === this.data.selectedNumber) return;
     this.closeEditor();
     this.setData({
       selected,
+      selectedThumbnail: bookSource(this.data.book).thumbnail(selected),
       selectedNumber: number,
       kindLabel: labels[selected.kind] || '内页',
       previewError: '',
@@ -293,13 +385,27 @@ Page({
     this.selectPage({ currentTarget: { dataset: { page: this.data.selectedNumber + 1 } } });
   },
   openOutline() {
-    this.setData({ outlineOpen: true });
+    this.setData({ outlineOpen: true, outlineDetailed: false });
+  },
+  openPageList() {
+    this.setData({ outlineOpen: true, outlineDetailed: true });
+  },
+  showOverview() {
+    this.setData({ outlineReading: false });
+  },
+  showDetails() {
+    this.setData({ scrollTo: 'bookDetails' });
+  },
+  showReader() {
+    this.setData({ scrollTo: 'bookTop' });
+  },
+  resetScrollTarget() {
+    if (this.data.scrollTo) this.setData({ scrollTo: '' });
   },
   closeOutline() {
     this.setData({ outlineOpen: false });
   },
   selectOutline(event: Selection) {
-    this.setData({ outlineOpen: false });
     this.selectPage(event);
   },
   abortDownload() {

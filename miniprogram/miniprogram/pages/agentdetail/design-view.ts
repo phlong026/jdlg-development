@@ -136,6 +136,18 @@ function prepareBatch(snapshot, rows, itemsByID) {
     && rows.every(row => row.status === 'completed' || allowed.has(row.id))
     && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown'
     ? { token: fullToken, count, cost } : null;
+  // Summaries are for display only. Authorization still uses the original ordered targets.
+  const groups = new Map();
+  if (full) for (const row of eligible) {
+    const floor = row.floor || '其他';
+    if (!groups.has(floor)) groups.set(floor, { floor, count: 0, examples: [] });
+    const group = groups.get(floor);
+    group.count++;
+    if (group.examples.length < 3) group.examples.push(row.room || row.label);
+  }
+  const byFloor = Array.from(groups.values(), ({ floor, count, examples }) => ({
+    floor, count, label: examples.join('、') + (count > examples.length ? '等' : ''),
+  }));
   function selection(ids, whole = false) {
     const picks = [];
     for (const id of ids) {
@@ -143,7 +155,7 @@ function prepareBatch(snapshot, rows, itemsByID) {
       if (row && !picks.some(pick => pick.id === id) && picks.length < 3) picks.push({ id, label: row.label });
     }
     const batch = { picks, unit, cost: picks.length * unit, failedCount: failures.length,
-      whole: !!(full && whole), full: full ? { count, cost } : null };
+      whole: !!(full && whole), full: full ? { count, cost, groups: byFloor } : null };
     batch.estimate = batchEstimate(snapshot.design_progress.estimate,
       batch.whole ? full.count : picks.length, batch.whole ? full.cost : batch.cost);
     const display = rows.map(row => ({ ...row, selectable: allowed.has(row.id), order: picks.findIndex(pick => pick.id === row.id) + 1 }));
@@ -248,17 +260,22 @@ function prepareDesign(snapshot, artifactView) {
     const pairedURL = pair && (pair.preview_url || pair.thumbnail_url);
     const planURL = pairedURL || source || '';
     const check = rows.find(row => row.id === id);
-    return { id, label: title(item), room: item.room || '', artifact: art, planURL,
+    return { id, label: title(item), room: item.room || '', floor: check.floor, kind: item.kind, artifact: art, planURL,
       visual: check.visual, roomCheck: check.roomCheck, roomCheckText: check.roomCheckText, roomNotesText: check.roomNotesText,
       planID: pairedURL ? pair.artifact_id : '', planTask: pairedURL ? pair.task_no : '',
       boxStyle: planURL ? marker(item.box) : '' };
   }
+  const planTabs = request.workflow === 'floorplan_color'
+    ? rows.filter(row => row.kind === 'color_plan' && row.available).map(row => ({id: row.id, label: row.floor || row.label}))
+    : [];
+  const available = rows.filter(row => row.available).length;
+  const questionId = rows.find(row => row.question)?.id || '';
   function view(selectedID) {
     const current = feature(selectedID) || (revising && feature(revising.id)) || (latest && feature(latest.id));
     let hint = '';
     if (revising && current && revising.id === current.id) hint = '下方为修改前的原图。';
     else if (active && current && current.room && !selectedID) hint = '先看看' + current.room + '的效果。';
-    return { total: items.length, imageTotal, imageCount, completed, stages, summary, hint, unknown, feature: current || null,
+    return { total: items.length, imageTotal, imageCount, completed, available, planTabs, questionId, stages, summary, hint, unknown, feature: current || null,
       canReviewPlan: progress.can_review_plan === true && snapshot.status === 'completed' && !unknown
         && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown' && validToken(progress.batch_token),
       planConfirmed: progress.plan_confirmed === true, samplePending: progress.sample_pending === true,

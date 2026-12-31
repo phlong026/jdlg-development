@@ -70,7 +70,7 @@ test('page-book API rejects gaps, unknown state and misplaced sections', async (
   }
 });
 
-function harness(ext, initial = book(), manual = false) {
+function harness(ext, initial = book(), manual = false, previous = {}) {
   const calls = { actions:[], requests:[], downloads:[], previews:[], documents:[], navigation:[], removed:[], timers:[] };
   let definition;
   const storage = { token:'token-a', userInfo:{id:7,token:'token-a'} };
@@ -86,7 +86,7 @@ function harness(ext, initial = book(), manual = false) {
   };
   let source = fs.readFileSync(path.join(root, 'pages/agentdetail/page-book.' + ext), 'utf8');
   if (ext === 'ts') source = require('../scripts/compile-content-reader').compileReader(source.replace(/\nexport \{\};\n?$/, '\n'), 'page-book.ts');
-  vm.runInNewContext(source, { wx, console, Page:value=>{definition=value;}, getCurrentPages:()=>[{},{}], setTimeout:(fn,delay)=>{calls.timers.push(delay);return calls.timers.length;}, clearTimeout(){}, Uint8Array,
+  vm.runInNewContext(source, { wx, console, Page:value=>{definition=value;}, getCurrentPages:()=>[previous,{}], setTimeout:(fn,delay)=>{calls.timers.push(delay);return calls.timers.length;}, clearTimeout(){}, Uint8Array,
     require(id) {
       if (id.endsWith('/agent-api')) return api;
       if (id.endsWith('/parameter')) return {generateRequestParams:(token,body,fullPath)=>({token,fullPath}),paramsToHeaders:value=>value};
@@ -545,3 +545,98 @@ for (const ext of ['ts', 'js']) {
       /<image\b[^>]*data-request="{{previewGeneration}}"[^>]*binderror="previewFailed"/);
   });
 }
+
+for (const ext of ['ts', 'js']) {
+  test(ext + ': the reader opens a finished page, keeps the chosen page during polling and resumes at the actual gap', async () => {
+    const h = harness(ext);
+    await h.page.onLoad({ task_no: task });
+    assert.equal(h.page.data.current, 2);
+    assert.equal(h.page.data.selectedNumber, 1);
+    assert.equal(h.calls.downloads.length, 1);
+    h.page.nextPage();
+    await h.page.reload(false);
+    assert.equal(h.page.data.selectedNumber, 2);
+    const paused = book({ status: 'paused', done: 2, current: 0 });
+    paused.pages[1].status = 'pending';
+    Object.assign(paused.pages[2], { status: 'passed', version: 2 });
+    h.page.applyBook(paused);
+    assert.equal(h.page.data.resumeLabel, '从第 2 页继续');
+    assert.equal(h.calls.actions.length, 0);
+  });
+
+  test(ext + ': the table of contents keeps same-name alternatives separate and binds thumbnails by exact target', async () => {
+    const outline = book({status:'outline', done:0, current:0, total:5});
+    const base = outline.pages[2];
+    outline.pages.push({...base, number:4, target_id:'D1P1R2', title:'一层·书房'},
+      {...base, number:5, target_id:'D1P2R1'});
+    for (const page of outline.pages) Object.assign(page, {status:'pending', version:0});
+    const detail = {route:'pages/agentdetail/agentdetail', getBookPresentation(no) {
+      assert.equal(no, task);
+      return {prompt:'请整理成册', rows:[
+        {id:'D2P1R1', floor:'一层', room:'接待区', kind:'room_render', thumbnail:'https://example.invalid/foreign'},
+        {id:'D1P1R1', floor:'一层', room:'接待区', kind:'room_render', thumbnail:'https://example.invalid/right'},
+        {id:'D1P1R2', floor:'一层', room:'书房', kind:'room_render', thumbnail:'http://example.invalid/unsafe'},
+      ]};
+    }};
+    const {page, calls} = harness(ext, outline, false, detail);
+    await page.onLoad({task_no:task});
+    assert.deepEqual(clone(page.data.chapters.map(c => c.range)), ['01 – 02','03 – 04','05']);
+    assert.equal(page.data.coverThumbnail, 'https://example.invalid/right');
+    assert.equal(page.data.chapters[2].thumbnail, '');
+    assert.doesNotMatch(JSON.stringify(page.data), /foreign|unsafe/);
+    page.openOutline();
+    page.selectOutline({currentTarget:{dataset:{page:3}}});
+    assert.equal(page.data.selectedThumbnail, 'https://example.invalid/right');
+    assert.equal(page.data.outlineOpen, false);
+    page.nextPage();
+    assert.equal(page.data.selectedThumbnail, '');
+    assert.equal(calls.actions.length, 0, 'reading a chapter may not start the job');
+    page.applyBook({...outline, archived:true});
+    assert.doesNotMatch(JSON.stringify(page.data), /example.invalid|请整理成册/);
+  });
+}
+
+const readerCompiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+test('native reader separates preview navigation from progress, preserves page editing and hides mutations on archives',
+  {skip:!fs.existsSync(readerCompiler)}, async () => {
+    const file = './pages/agentdetail/page-book.wxml', ctx = vm.createContext({window:{},console});
+    vm.runInContext(require('node:child_process').execFileSync(readerCompiler,[file],{cwd:root,encoding:'utf8',timeout:10000}), ctx);
+    const render = ctx.$gwx(file), {page, calls} = harness('js');
+    const view = () => JSON.stringify(render({...page.data,__profileAccessMounted:true}));
+    await page.onLoad({task_no:task});
+    calls.downloads[0].success({statusCode:200,tempFilePath:'/tmp/cover.png'});
+    assert.match(view(), /正在生成第 2 页/);
+    assert.match(view(), /pageBookPreview/);
+    page.openOutline();
+    assert.match(view(), /方案册目录/);
+    assert.doesNotMatch(view(), /D1P1R1/);
+    page.selectOutline({currentTarget:{dataset:{page:3}}});
+    page.applyBook(book({status:'paused'}));
+    page.openEditor({currentTarget:{dataset:{section:1}}});
+    assert.match(view(), /修改本页文字/);
+    assert.match(view(), /保存本页/);
+    page.closeEditor();
+    page.applyBook(book({status:'completed',archived:true}));
+    assert.match(view(), /下载归档 PDF/);
+    assert.doesNotMatch(view(), /retryPage|toggleLock|openEditor/);
+  });
+
+test('a matching reception room may illustrate the outline, but editing still shows only the selected room', async () => {
+  const value = book({status:'outline', current:0, done:0, total:4});
+  value.pages[2].title = '一层·储物间';
+  value.pages.push({...value.pages[2], number:4, target_id:'D1P1R2', title:'一层·接待区'});
+  const detail = { route:'pages/agentdetail/agentdetail', getBookPresentation() {
+    return {prompt:'整理成册', rows:[
+      {id:'D1P1R1',floor:'一层',room:'储物间',kind:'room_render',thumbnail:'https://example.invalid/store'},
+      {id:'D1P1R2',floor:'一层',room:'接待区',kind:'room_render',thumbnail:'https://example.invalid/reception'},
+    ]};
+  }};
+  const {page} = harness('js', value, false, detail);
+  await page.onLoad({task_no:task});
+  assert.equal(page.data.coverThumbnail,'https://example.invalid/reception');
+  page.selectPage({currentTarget:{dataset:{page:3}}});
+  assert.equal(page.data.selectedThumbnail,'https://example.invalid/store');
+  const direct = harness('js', value, false, {...detail,route:'pages/agentdetail/other'});
+  await direct.page.onLoad({task_no:task});
+  assert.equal(direct.page.data.coverThumbnail,'');
+});

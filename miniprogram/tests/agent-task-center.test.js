@@ -30,7 +30,7 @@ function fixture(extension, home = true) {
       require(name) {
         if (name.endsWith('/agent-api')) return api;
         if (name.endsWith('/agent-task-state')) return load('utils/agent-task-state');
-        if (name.endsWith('/note-time')) return { formatNoteTime: () => '刚刚' };
+        if (name.endsWith('/note-time')) return require('../miniprogram/utils/note-time.js');
         if (name.endsWith('/wechat-voice')) return {};
         throw Error(name);
       },
@@ -51,6 +51,24 @@ function fixture(extension, home = true) {
   };
 }
 for (const extension of ['ts','js']) {
+  test(extension + ' task list groups recent rows by day, retaining dates on older rows and regrouping filters', async () => {
+    const h = fixture(extension, false);
+    const at = days => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      d.setHours(9, 8, 0, 0);
+      return d.toISOString();
+    };
+    h.page.onLoad();
+    await h.deliver([row(1, { last_message_at: at(0) }), row(2, { last_message_at: at(0), task_state:'waiting' }),
+      row(3, { last_message_at: at(1) }), row(4, { last_message_at: at(8) })]);
+    assert.deepEqual(h.page.data.items.map(i=>[i.day, i.showDay]), [['今天',true],['今天',false],['昨天',true],['更早',true]]);
+    assert.deepEqual(h.page.data.items.slice(0,3).map(i=>i.time), ['09:08','09:08','09:08']);
+    assert.equal(h.page.data.items[3].time, require('../miniprogram/utils/note-time.js').formatNoteTime(at(8)));
+    h.page.filterTasks({currentTarget:{dataset:{key:'waiting'}}});
+    assert.deepEqual(h.page.data.items.map(i=>[i.day,i.showDay]), [['今天',true]]);
+    assert.equal(h.history.length,1);
+  });
   test(extension + ' home restores one actionable run, watches only while visible, and navigates without creating work', async () => {
     const h = fixture(extension);
     h.ctrl.show(); h.ctrl.show();
@@ -139,6 +157,11 @@ test('runtime and editable sources keep recent tasks, main action and active fil
   const read = file => fs.readFileSync(path.join(root, file), 'utf8');
   assert.match(read('pages/index/index.wxml'), /bindtap="onAssistantResumeTask"/);
   assert.match(read('pages/agenthistory/agenthistory.wxml'), /bindtap="filterTasks"/);
+  const list = read('pages/agenthistory/agenthistory.wxml');
+  assert.match(list, /<navigation-bar title="我的任务"[^>]*variant="note"/);
+  assert.ok(list.indexOf('bindtap="filterTasks"') < list.indexOf('bindtap="refresh"'));
+  assert.match(list, /class="conversation-title"[^>]*>\{\{item.title\}\}<\/text>\s*<text class="conversation-time"/);
+  assert.match(list, /wx:if="\{\{item.showDay\}\}"[\s\S]*?\{\{item.day\}\}[\s\S]*?bindtap="refresh"/);
   for (const ext of ['js', 'ts']) assert.match(read('pages/index/index.' + ext), /onAssistantResumeTask\(\).*resumeTask\(\)/);
   for (const file of ['utils/agent-task-state', 'utils/agent-home', 'pages/agenthistory/agenthistory']) {
     assert.equal(read(file + '.ts').replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n'), read(file + '.js'));
@@ -195,4 +218,38 @@ test('a session replaced during a task-center refresh removes already rendered p
   h.page.onShow();
   await h.deliver([row(3)]);
   assert.equal(h.page.data.items[0].conversation_id, id('conv', 3));
+});
+
+const wcc = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+test('我的任务原生页面只在第一组显示刷新，封面失效时仍能打开记录', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agenthistory/agenthistory.wxml', ctx = vm.createContext({window:{},console});
+  vm.runInContext(require('node:child_process').execFileSync(wcc,[file],{cwd:root,encoding:'utf8',timeout:10000}),ctx);
+  const render = ctx.$gwx(file), h = fixture('js', false);
+  const cover = 'https://example.invalid/preview';
+  function screen() {
+    const nodes = [];
+    function visit(node) { nodes.push(node); for (const child of node.children || []) visit(child); }
+    visit(render({...h.page.data,__profileAccessMounted:true}));
+    return {
+      text:nodes.filter(n=>typeof n==='string').join(''),
+      actions:name=>nodes.filter(n=>n.attr?.bindtap===name),
+      images:nodes.filter(n=>n.tag==='wx-image').map(n=>n.attr.src),
+    };
+  }
+  h.page.onLoad();
+  await h.deliver([row(1,{task_state:'waiting', cover_artifact:{thumbnail_url:cover}}),
+    row(2,{task_state:'unknown',last_message_at:'2000-01-01T01:01:01Z'})]);
+  const initial = screen();
+  assert.equal(initial.actions('refresh').length,1);
+  assert.equal(initial.actions('filterTasks').length,5);
+  assert.equal(initial.actions('openConversation').length,2);
+  for (const label of ['今天','更早','待确认','核对结果']) assert.ok(initial.text.includes(label),label);
+  assert.deepEqual(initial.images,[cover]);
+  h.page.coverFailed({currentTarget:{dataset:{id:id('conv',1),url:cover}}});
+  assert.deepEqual(screen().images,[]);
+  assert.equal(screen().actions('openConversation').length,2);
+  h.page.filterTasks({currentTarget:{dataset:{key:'attention'}}});
+  assert.equal(screen().actions('refresh').length,1);
+  assert.equal(screen().actions('openConversation').length,1);
+  assert.ok(!screen().text.includes('今天'));
 });

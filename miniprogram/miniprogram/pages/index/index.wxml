@@ -21,15 +21,15 @@
   </view>
   <view class="assistant-section">
     <view class="assistant-entry" role="region" aria-label="甲第AI助手">
-      <view class="assistant-orb" bindtap="onAssistantShortcutTap" data-url="/pages/aigenerate/aigenerate?source=index" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="AI设计">AI</view>
       <view class="assistant-entry-header">
-        <view class="assistant-entry-brand">
+        <view class="assistant-entry-brand" bindtap="onAssistantShortcutTap" data-url="/pages/aigenerate/aigenerate?source=index" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="AI设计">
           <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
-          <text class="assistant-entry-title">甲第AI助手</text>
+          <text class="assistant-entry-title">甲第 AI 助手</text>
         </view>
         <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="我的任务和历史记录">
+          <view class="assistant-history-icon" aria-hidden="true"></view>
           <text>我的任务</text>
-          <view class="assistant-entry-chevron" aria-hidden="true"></view>
+          <mini-icon name="chevron-right" size="28rpx" aria-hidden="true" />
         </view>
       </view>
       <view class="assistant-composer">
@@ -60,7 +60,7 @@
         <view class="assistant-input-wrap">
           <view class="assistant-input-placeholder" wx:if="{{!assistantPrompt}}" aria-hidden="true">
             <text>想设计什么？</text>
-            <text>一键生成设计文案</text>
+            <text>上传一张图纸，或直接说出你的想法</text>
           </view>
           <textarea
             class="assistant-input"
@@ -79,7 +79,7 @@
         <view class="assistant-toolbar">
           <view class="assistant-toolbar-left">
             <view class="assistant-add-button {{assistantLocked || assistantVoiceStage !== 'idle' ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件" aria-disabled="{{assistantLocked || assistantVoiceStage !== 'idle'}}">
-              <mini-icon name="plus" size="50rpx" aria-hidden="true" />
+              <mini-icon name="plus" size="44rpx" aria-hidden="true" />
             </view>
           </view>
           <view class="assistant-toolbar-right">
@@ -113,8 +113,8 @@
           <text>拍照出方案</text>
         </view>
         <view class="assistant-shortcut" bindtap="onAssistantShortcutTap" data-url="/pages/aitools/aitools" hover-class="assistant-shortcut-pressed" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-label="AI生图工具">
-          <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
-          <text>AI生图工具</text>
+          <mini-icon name="image" size="35rpx" aria-hidden="true" />
+          <text>AI 生图工具</text>
         </view>
       </view>
       <view wx:if="{{assistantRecentTask && assistantPendingState === 'none'}}" class="assistant-recent assistant-recent--{{assistantRecentTask.task_state}}" bindtap="onAssistantResumeTask" role="button" aria-disabled="{{assistantVoiceStage !== 'idle'}}" aria-live="polite" aria-label="{{assistantRecentTask.title}}，{{assistantRecentTask.status_label}}，{{assistantRecentTask.progress}}，{{assistantRecentTask.action}}">

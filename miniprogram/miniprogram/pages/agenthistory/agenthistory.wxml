@@ -1,11 +1,7 @@
 <block wx:if="{{__profileAccessMounted}}">
   <view class="history-page">
-    <navigation-bar title="甲第AI助手" background="#eee4d8" color="#51381b" />
+    <navigation-bar title="我的任务" variant="note" background="#fbf9f5" color="#382619" />
     <view class="history-body">
-      <view class="history-heading">
-        <view><text class="heading-title">我的任务</text><text class="heading-description">查看进度、确认计划或取回成果</text></view>
-        <button class="text-button" bindtap="refresh" disabled="{{loading || refreshing}}">{{refreshing ? '刷新中' : '刷新'}}</button>
-      </view>
       <view class="task-filters" role="group" aria-label="筛选已加载的任务">
         <button wx:for="{{filters}}" wx:key="key" class="task-filter {{filter === item.key ? 'task-filter--active' : ''}}" bindtap="filterTasks" data-key="{{item.key}}" aria-pressed="{{filter === item.key}}">{{item.label}}</button>
       </view>
@@ -18,21 +14,30 @@
       </view>
       <text wx:if="{{windowed}}" class="window-note">正在查看更早记录，下拉刷新可返回最近任务。</text>
       <text wx:if="{{filter !== 'all' && loaded && (hasMore || windowed)}}" class="window-note">已筛选当前 {{loaded}} 条记录，加载更多可继续查找。</text>
-      <view wx:if="{{loaded && !items.length && !error}}" class="filter-empty">当前记录中没有符合条件的任务</view>
+      <view wx:if="{{loaded && !items.length && !error}}" class="filter-empty">当前记录中没有符合条件的任务<button class="text-button" bindtap="refresh" disabled="{{refreshing}}">{{refreshing ? '刷新中' : '刷新'}}</button></view>
       <block wx:for="{{items}}" wx:key="conversation_id">
-        <text wx:if="{{item.showDay}}" class="day-label">{{item.day}}</text>
+        <view wx:if="{{item.showDay}}" class="history-heading">
+          <text class="day-label">{{item.day}}</text>
+          <button wx:if="{{index === 0}}" class="text-button" bindtap="refresh" disabled="{{loading || refreshing}}">
+            <view class="refresh-icon" aria-hidden="true"></view>{{refreshing ? '刷新中' : '刷新'}}
+          </button>
+        </view>
         <view class="conversation-card" data-id="{{item.conversation_id}}" bindtap="openConversation" role="button" aria-label="{{item.title}}，{{item.status_label}}，{{item.progress}}，{{item.action}}">
           <image wx:if="{{item.cover_url && !item.cover_failed}}" class="conversation-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load data-id="{{item.conversation_id}}" data-url="{{item.cover_url}}" binderror="coverFailed" />
-          <view wx:else class="conversation-placeholder"><mini-icon name="{{item.icon}}" size="58rpx" aria-hidden="true" /></view>
+          <view wx:else class="conversation-placeholder"><mini-icon name="{{item.icon}}" size="46rpx" aria-hidden="true" /></view>
           <view class="conversation-copy">
-            <text class="conversation-title">{{item.title}}</text>
-            <view class="conversation-status"><text class="status status--{{item.task_state}}">{{item.status_label}}</text><text wx:if="{{item.progress}}" class="task-progress">{{item.progress}}</text></view>
-            <view class="conversation-foot"><text class="conversation-time">{{item.time}}</text><text class="task-action">{{item.action}} ›</text></view>
+            <view class="conversation-head">
+              <text class="conversation-title">{{item.title}}</text>
+              <text class="conversation-time">{{item.time}}</text>
+            </view>
+            <view class="conversation-foot">
+              <text class="conversation-status">{{item.status_label}}{{item.progress ? ' · ' + item.progress : ''}}</text>
+              <view class="task-action">{{item.action}}<mini-icon name="chevron-right" size="28rpx" aria-hidden="true" /></view>
+            </view>
           </view>
         </view>
       </block>
       <button wx:if="{{hasMore}}" class="more-button" bindtap="more" disabled="{{loadingMore || refreshing}}">{{loadingMore ? '正在加载…' : '加载更多记录'}}</button>
-      <text wx:elif="{{items.length && !loading}}" class="end-note">没有更早的记录了</text>
     </view>
   </view>
 </block>

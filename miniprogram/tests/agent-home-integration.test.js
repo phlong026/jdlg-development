@@ -256,8 +256,9 @@ for (const extension of ['ts', 'js']) {
     await h.mount();
     try {
       const markup = fs.readFileSync(path.join(root, 'pages/index/index.wxml'), 'utf8');
-      const links = [...markup.matchAll(/<view class="assistant-(?:orb|shortcut)"[^>]*bindtap="(\w+)"[^>]*data-url="([^"]+)"/g)];
+      const links = [...markup.matchAll(/<view class="assistant-(?:entry-brand|shortcut)"[^>]*bindtap="(\w+)"[^>]*data-url="([^"]+)"/g)];
       assert.equal(links.length, 3);
+      assert.deepEqual(links.map(link => link[2]), ['/pages/aigenerate/aigenerate?source=index', '/pages/aigenerate/aigenerate?source=index', '/pages/aitools/aitools']);
       const tap = ([, handler, url]) => h.page[handler]({ currentTarget: { dataset: { url } } });
       input(h, '两层别墅');
       await h.page.onAssistantVoiceTap();

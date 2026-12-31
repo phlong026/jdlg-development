@@ -78,13 +78,36 @@ function intentView(value, status) {
   }
   return { summary: workflows[plan.workflow] ? parts.join(report ? ' ' : ' · ') : '', isArchitecture,
     showDesign: isArchitecture && value.decision === 'execute' && (multiTurn || plan.workflow === 'image'),
-    delivery, report: report && value.decision === 'execute',
+    delivery, comparison, report: report && value.decision === 'execute',
     hideDocuments: (!report && !comparison && plan.workflow !== 'design_document') || value.decision !== 'execute',
     generalImage: plan.workflow === 'image' && plan.domain === 'general',
     textReply: value.decision === 'answer' && plan.workflow === 'general' && plan.expected_output === 'text',
     notice: value.decision === 'clarify' ? '需要补充信息，请查看助手回复。' : value.decision === 'unsupported' ? '当前暂不支持自动完成这类任务，请查看助手回复。' : '',
     statusLabel: status === 'completed' || (status === 'failed' && value.decision === 'unsupported') ? outcomes[value.decision] : '' };
 }
+// Keep the plan separate from the live step and the last completed drawing.
+// Use counted deliveries only, never an image prompt or a model-suggested file.
+function designIntro(view, rows, featured, intent, review, status) {
+  if (!view || view.paused || view.unknown || status === 'cancel_requested' || status === 'cancelled' || status === 'failed') return '';
+  if (review && review.status !== 'ready') return review.title + '，已核对 ' + review.checked + ' / ' + review.total + ' 处空间。';
+  const plans = rows.filter(item => item.kind === 'color_plan');
+  const rooms = rows.filter(item => item.kind === 'room_render' && !item.question);
+  if (featured) {
+    const counts = [plans, rooms].map(group => group.filter(row => row.status === 'completed').length);
+    const images = [counts[0] && counts[0] + ' 张彩平图', counts[1] && counts[1] + ' 张效果图'].filter(Boolean).join('和');
+    const book = intent.comparison ? '平面对照册' : '设计方案册';
+    const action = view.planTabs.length > 1 ? '可以切换楼层看图。' : '可以查看或下载。';
+    return (images ? images + '已完成。' : '') + book + '已生成，' + action;
+  }
+  if (status === 'completed') return view.summary;
+  if (!view.imageTotal || !intent.delivery) return '';
+  if (view.completed === view.total) return '图纸已完成，正在整理 PDF。';
+  if (!rooms.length && !intent.comparison) return '我会先核对户型，绘制彩平图，再整理成 PDF 方案册。';
+  if (intent.comparison) return '我会先核对户型，按楼层绘制彩平，再把原图和彩平排进同一份对照册。';
+  return plans.length ? '我会先读户型图，按楼层绘制彩平图和各个房间的效果图，最后排成 PDF 方案册。'
+    : '我会按房间生成效果图，再整理成 PDF 方案册。';
+}
+
 function pendingQuote(snapshot) {
   if (!snapshot || snapshot.status !== 'retry_waiting' || snapshot.cancel_requested || snapshot.error_code !== 'image_confirmation_required') return null;
   const intent = snapshot.intent;
@@ -193,7 +216,7 @@ Page({
     meeting: null, delivery: null, issue: null, promptLong: false, promptExpanded: false,
     createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], artifactsTruncated: false, documents: [], sourceArtifact: null, intentSummary: '', intentNotice: '',
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, answerHtml: '', answerPlain: '', usageText: '', taskError: '',
-    turns: [], turnWorkOpen: {}, stepsOpen: false, expandedSteps: {}, stepsDone: 0, progressPercent: 0, currentStepLabel: '',
+    turns: [], turnWorkOpen: {}, designIntro: '', roomReviewOpen: true, stepsOpen: false, showCallDetails: false, expandedSteps: {}, stepsDone: 0, progressPercent: 0, currentStepLabel: '',
     taskNo: '', scrollAnchor: '', rating: '', readingTask: '', moreOpen: false, preferencesOpen: false, refreshing: false, reusableFiles: [],
     spatialReview: null, spatialOpen: false, repairLimit: 0, designView: null, designRows: [], designBatch: null, pageBookStatus: '', designListOpen: false, locatorOpen: false, planWidth: 200, extraArtifacts: [],
     voiceStage: 'idle', voiceNeedsSettings: false, uploading: false, inputError: '',
@@ -208,7 +231,7 @@ Page({
     materialOpen: false, materialWindowed: false, materialBusy: false, materialCanPreview: false, materialPreviewing: false, materialLoading: false, materialHasMore: false, materialNames: [], materialSlots: [], materialSummary: '', materialNotice: '',
     historyOpen: false, historyLoading: false, historyError: '', historyRuns: [], historyHasMore: false, historyWindowed: false,
     downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false, downloadError: '',
-    documentBusy: false, documentAuthOpen: false, documentError: '',
+    documentBusy: false, documentAuthOpen: false, documentError: '', authDocument: null,
     projectMemoryLoading: false, projectMemoryError: '', projectMemory: null, projectPreferences: [], preferenceDraft: '', preferenceEditingKey: '', preferenceSaving: false,
   },
   onLoad(options) {
@@ -248,15 +271,16 @@ Page({
   onHide() {
     // Opening a native PDF can hide this page before its success callback.
     if (!this.sameAccount(this._identity)) this.releasePreview();
-    this._visible = false; this.stopWork(); this.resetProjectMemory();
+    this._sampleEdit = null; this._visible = false; this.stopWork(); this.resetProjectMemory();
   },
   onUnload() { this.releasePreview(); this._destroyed = true; this.onHide(); },
   sameAccount(account) { const now = identity(); return !!account && !!now && account.token === now.token && account.userID === now.userID; },
   current(epoch) { return !this._destroyed && this._visible && this.sameAccount(this._identity) && (epoch === undefined || epoch === this._epoch); },
   clearConversation() {
+    this._sampleEdit = null;
     this._design = null; this._rejectedBatchToken = ''; this._selectedDesignID = ''; this._addedFiles = []; this._catalog = null;
     this.setData({ ...closedPersonal, ...closedReferences, ...referenceState([], ''), referenceSources: [], webNotice: '', projectNotes: [],
-      turns: [], turnWorkOpen: {}, answerPlain: '', answerHtml: '', hasAnswer: false,
+      turns: [], turnWorkOpen: {}, authDocument: null, designIntro: '', answerPlain: '', answerHtml: '', hasAnswer: false,
       meeting: null, delivery: null, issue: null, promptLong: false, promptExpanded: false, usageText: '',
       rating: '', spatialReview: null, spatialOpen: false, repairLimit: 0, designView: null, designRows: [], designBatch: null, pageBookStatus: '', extraArtifacts: [], taskNo: '', readingTask: '',
       historyOpen: false, preferencesOpen: false, designListOpen: false, locatorOpen: false, moreOpen: false, reusableFiles: [], models: [], modelLabels: [] });
@@ -289,7 +313,7 @@ Page({
     this.setData({ ...closedGallery, ...closedVersions, revised: [], designFloors: [], selectedDrawing: false, canCheckMaterials: false, canExportDesign: false, pageBookStatus: '',
       ...closedPersonal, ...closedReferences, referenceSources: [], sourcesOpen: false, webNotice: '',
       showRunReminder: false, reminderBusy: continuation && this.data.reminderBusy, reminderSubscribed: false, reminderHint: '',
-      documentAuthOpen: false, documentBusy: false, documentError: '',
+      documentAuthOpen: false, documentBusy: false, documentError: '', authDocument: null, designIntro: '', showCallDetails: false,
       submitting: false, cancelling: continuation && this.data.cancelling, imageQuote: null, approving: false, historyLoading: false, downloadBusy: false, downloadAuthOpen: false, downloadVerifying: false,
       voiceStage: 'idle', uploading: false, voiceNeedsSettings: false, inputError: '', readingTask: '', moreOpen: false, preferencesOpen: false, refreshing: false });
   },
@@ -310,6 +334,7 @@ Page({
   },
   startRun(taskNo, continuation = false) {
     if (!RUN.test(taskNo) || !this.current()) return;
+    if (this._sampleEdit?.taskNo !== taskNo) this._sampleEdit = null;
     if (!continuation) this._batchRuns = new Set();
     this._batchRuns.add(taskNo);
     const preserveIntent = continuation || this._intentTaskNo === taskNo;
@@ -452,6 +477,10 @@ Page({
     const canStart = !!(offer && offer.token !== this._rejectedBatchToken && documents.length && snapshot.error_code !== 'design_plan_changed');
     const spatialReview = review && (canStart || review.view.status !== 'ready') ? {
       ...review.view,
+      issues: review.view.issues.map(issue => {
+        const art = issue.available && this._design.feature(issue.id)?.artifact;
+        return { ...issue, imageIndex: art ? artifacts.findIndex(item => item.artifact_id === art.artifact_id && item.task_no === art.task_no) : -1 };
+      }),
       zeroAction: review.view.status === 'stopped' ? '恢复复核' : '仅检查',
       zeroHint: review.view.status === 'stopped'
         ? '恢复复核时不重绘。系统可能将通过复核的修订图编入新版方案册，旧版会保留。'
@@ -492,6 +521,8 @@ Page({
     this.setData({ loading: false, error: '', hasSnapshot: true, title: displayPrompt(snapshot.title), status: snapshot.status, imageQuote, statusLabel: imageQuote ? '待确认绘图' : missingReport ? '文件暂不可用' : intent.statusLabel || runLabel(snapshot.status, snapshot.current_stage), createdAt: formatNoteTime(snapshot.created_at),
       ...sourceList(snapshot, {attachments, projectMemory:this.data.projectMemory, projectNotes:this.data.projectNotes}, formatNoteTime),
       designView, extraArtifacts, ...selection, spatialReview, designFloors, designFloor, pageBookStatus, galleryOpen,
+      designIntro: unknown || taskError ? '' : designIntro(designView, selection.designRows, documents[0]?.featured, intent, spatialReview, snapshot.status),
+      roomReviewOpen: sameFeature ? this.data.roomReviewOpen : true,
       ...this.galleryWindow(galleryOpen, designFloor, this.data.galleryPage),
       selectedDrawing: !!(after && after.id === this._selectedDesignID),
       versionsOpen: !!documents.length && this.data.versionsOpen, compareNo: compare?.document_no || '', compareParent: compare?.parentNo || '',
@@ -535,6 +566,9 @@ Page({
       if (fresh) this.setData({ selectedSource: fresh });
     }
     this.restorePending(); this.renderIntentAttachments();
+    const edit = this._sampleEdit;
+    this._sampleEdit = null;
+    if (edit && this.canEditSample(edit.taskNo, edit.id)) this.selectSource({ currentTarget: { dataset: { id: edit.id } } });
     if (!compactReply && this.data.canCancel && !this._reminderChecked) {
       this._reminderChecked = true;
       this.loadReminder(this._epoch);
@@ -764,6 +798,39 @@ Page({
     });
     return { galleryRows, galleryPage, galleryPages };
   },
+  // Child pages cover this page. onHide suspends polling but keeps the mounted
+  // snapshot. Share only already delivered thumbnails from the same task.
+  getBookPresentation(taskNo) {
+    if (this._destroyed || !this.data.__profileAccessMounted || !this.sameAccount(this._identity)
+      || !this._design || !this.data.hasSnapshot || this._taskNo !== taskNo || this._snapshot?.task_no !== taskNo) return null;
+    const rows = [];
+    for (const item of this._design.rows) {
+      if (!item.available || item.status !== 'completed') continue;
+      const art = this._design.feature(item.id)?.artifact;
+      if (art) rows.push({ id: item.id, floor: item.floor, room: item.room, label: item.label,
+        kind: item.kind, artifactId: art.artifact_id, thumbnail: art.preview_unavailable ? '' : art.thumbnail_url || '' });
+    }
+    return { prompt: this.data.userPrompt, rows };
+  },
+  canEditSample(taskNo, id) {
+    const state = this.data;
+    return !!id && state.canContinue && !state.pendingBlocked && !state.pendingSubmission && !state.submitting && !state.uploading
+      && state.voiceStage === 'idle' && (!state.selectedSource || state.selectedSource.artifact_id === id)
+      && this.getBookPresentation(taskNo)?.rows.some(row => row.artifactId === id);
+  },
+  // The previous page is hidden during review. Wait for its fresh snapshot
+  // and restored draft, independently of the navigateBack callback order.
+  queueSampleEdit(taskNo, id) {
+    if (!this.canEditSample(taskNo, id)) return;
+    const edit = { taskNo, id };
+    this._sampleEdit = edit;
+    return () => { if (this._sampleEdit === edit) this._sampleEdit = null; };
+  },
+  openDesignGallery() {
+    if (!this.current() || !this._design || !this.data.designView?.feature) return;
+    this.setData({ ...closedGallery, ...this.galleryWindow(true, '', 0), galleryOpen: true,
+      designListOpen: true, locatorOpen: false, versionsOpen: false });
+  },
   openDesignList() {
     if (!this.current() || !this._design) return;
     const galleryOpen = !!this.data.designView.feature && this.data.designView.completed === this.data.designView.total;
@@ -906,7 +973,20 @@ Page({
     }
     if (!this._design.feature(id)) { this.previewUnavailable(); return; }
     this._selectedDesignID = id;
-    this.setData({ ...closedGallery, selectedDrawing: true, designView: this._design.view(id), designListOpen: false, locatorOpen: false, spatialOpen: false, planWidth: 200 });
+    this.setData({ ...closedGallery, roomReviewOpen: true, selectedDrawing: true, designView: this._design.view(id), designListOpen: false, locatorOpen: false, spatialOpen: false, planWidth: 200 });
+  },
+  toggleRoomReview() { this.setData({ roomReviewOpen: !this.data.roomReviewOpen }); },
+  focusMissingRoom(event) {
+    const id = event.currentTarget.dataset.id;
+    if (!this.current() || !this.data.designListOpen || !this._design?.rows.some(row => row.id === id && row.question)) return;
+    this.closeDesignList();
+    this.setData({ draftFocus: true });
+  },
+  previewLocatorPlan() {
+    const item = this.data.designView?.feature;
+    if (!this.current() || !this.data.locatorOpen || !item?.planURL) return;
+    if (item.planID) return this.previewArtifactURL(item.planTask, item.planID, item.planURL);
+    wx.previewImage({ current: item.planURL, urls: [item.planURL] });
   },
   openLocator() {
     const feature = this.data.designView && this.data.designView.feature;
@@ -948,7 +1028,8 @@ Page({
       else if (label === '基于此图修改') this.selectSource({ currentTarget: { dataset: { id } } });
     } });
   },
-  toggleSteps() { this.setData({ stepsOpen: !this.data.stepsOpen }); },
+  toggleSteps() { this.setData({ stepsOpen: !this.data.stepsOpen, showCallDetails: false }); },
+  toggleCallDetails() { this.setData({ showCallDetails: !this.data.showCallDetails }); },
   toggleStep(event) {
     const code = event.currentTarget.dataset.code;
     if (!code) return;
@@ -1247,7 +1328,10 @@ Page({
   },
   toggleMore() { this.setData({ moreOpen: !this.data.moreOpen }); },
   closeMore() { this.setData({ moreOpen: false }); },
-  togglePreferences() { this.setData({ preferencesOpen: !this.data.preferencesOpen }); },
+  togglePreferences() {
+    const preferencesOpen = !this.data.preferencesOpen;
+    this.setData({ preferencesOpen, scrollAnchor: preferencesOpen ? 'project-preferences' : '' });
+  },
   goBack() {
     if (getCurrentPages().length <= 1) return this.goHome();
     wx.navigateBack({ delta: 1, fail: () => this.goHome() });
@@ -1533,6 +1617,9 @@ Page({
       patch[field] = update(this.data[field]);
       if (kind === 'artifact') patch.extraArtifacts = update(this.data.extraArtifacts);
     }
+    if (kind === 'document' && this.data.authDocument?.task_no === taskNo && this.data.authDocument.document_no === id) {
+      patch.authDocument = { ...this.data.authDocument, ...urls };
+    }
     const designArt = kind === 'artifact' && this._design && this._design.artifacts.get(id);
     if (designArt && designArt.task_no === taskNo) {
       this._design.artifacts.set(id, { ...designArt, ...urls });
@@ -1664,17 +1751,22 @@ Page({
   saveOriginal(event) { const item = this.findArtifact(event.currentTarget.dataset.id); if (item && this._download) return this._download.save(item); },
   authorizeDownload(event) { if (this._download) return this._download.authorizePhone(event.detail && event.detail.code || ''); },
   closeDownloadAuth() { if (this._download) this._download.close(); },
-  openDocument(event) { const item = this.data.documents.find(value => value.document_no === event.currentTarget.dataset.id); if (item && this._document) return this._document.open(item); },
+  viewDocument(item) {
+    if (!item || !this._document || !this.current() || this.data.documentBusy || this.data.documentAuthOpen) return;
+    this.setData({ authDocument: item });
+    return this._document.open(item);
+  },
+  openDocument(event) { return this.viewDocument(this.data.documents.find(value => value.document_no === event.currentTarget.dataset.id)); },
   openTurnDocument(event) {
     const taskNo = String(event.currentTarget.dataset.task || ''), documentNo = String(event.currentTarget.dataset.id || '');
     const turn = this.data.turns.find(value => value.taskNo === taskNo);
     const item = turn && turn.documents.find(value => value.document_no === documentNo);
-    if (item && this._document) return this._document.open(item);
+    return this.viewDocument(item);
   },
   authorizeDocument(event) { if (this._document) return this._document.authorizePhone(event.detail && event.detail.code || ''); },
   closeDocumentAuth() {
     if (this._document) this._document.close();
-    if (this.data.documentAuthOpen) this.setData({ documentAuthOpen: false, documentBusy: false, documentError: '' });
+    if (this.data.authDocument || this.data.documentAuthOpen) this.setData({ authDocument: null, documentAuthOpen: false, documentBusy: false, documentError: '' });
   },
   goHistory() {
     if (!this.current()) return;
@@ -1789,7 +1881,13 @@ Page({
   materialSelect(e) {
     const selected = Number(e.detail.value);
     if (!Number.isInteger(selected) || selected < 0 || selected >= this.data.materialNames.length) return;
-    this.setMaterials(this.data.materialSlots.map(row => row.id === e.currentTarget.dataset.id ? { ...row, selected } : row));
+    // Reuse the current list without copying signed URLs into the checklist.
+    // The template also checks the ID in case a snapshot reordered the list.
+    const source = this._materialSources[selected]?.ref || '';
+    const imageIndex = this.data.artifacts.findIndex(item => item.artifact_id === source);
+    const fileIndex = this.data.attachments.findIndex(item => item.attachment_id === source && item.file_kind === 'image');
+    this.setMaterials(this.data.materialSlots.map(row => row.id === e.currentTarget.dataset.id
+      ? { ...row, selected, source, imageIndex, fileIndex } : row));
   },
   changeMaterialNotes(e) {
     if (!this.current() || !this._materialReview || this.data.materialBusy) return;

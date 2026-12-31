@@ -1,110 +1,173 @@
 <block wx:if="{{__profileAccessMounted}}">
   <view class="page-book">
-    <navigation-bar title="逐页方案册" back="{{false}}" background="#f5ede2" color="#352317">
+    <navigation-bar title="{{status === 'outline' && !outlineReading && !archived ? '甲第 AI 助手' : '方案册预览'}}" back="{{false}}" background="#fbf9f5" color="#382619">
       <view slot="left" class="nav-tools">
         <button class="nav-action" aria-label="返回上一页" bindtap="goBack"><mini-icon name="chevron-left" size="48rpx" color="#51381b" /></button>
         <button class="nav-action" aria-label="返回首页" bindtap="goHome"><view class="home-icon"></view></button>
       </view>
     </navigation-bar>
-
     <view wx:if="{{loading}}" class="empty"><view class="loader"></view><text>正在读取方案册…</text></view>
     <view wx:elif="{{!book}}" class="empty"><text>{{error || '方案册暂不可用。'}}</text><button class="secondary" bindtap="reload">重新读取</button></view>
     <block wx:else>
-      <view class="summary">
-        <view class="summary-main"><text class="book-title">{{title}}</text></view>
-        <view class="progress-ring"><text>{{done}}</text><text class="progress-total">/{{total}}</text></view>
-      </view>
-      <view class="progress-track"><view class="progress-value" style="width: {{total ? done * 100 / total : 0}}%"></view></view>
-      <view class="status-line">
-        <view class="status-copy"><text wx:if="{{status === 'outline'}}">大纲已冻结，确认后将按页生成。</text>
-        <text wx:elif="{{status === 'running'}}">{{current ? '正在生成第 ' + current + ' 页，可离开。' : '正在核对图文资料…'}}</text>
-        <text wx:elif="{{status === 'paused'}}">已暂停，已通过的页面会保留。</text>
-        <text wx:elif="{{status === 'failed' && done === total}}">各页已保留，可直接重新合并 PDF。</text>
-        <text wx:elif="{{status === 'failed'}}">有页面未通过自检，可仅重做该页。</text>
-        <text wx:elif="{{status === 'ready'}}">全部页面已通过，可合并完整 PDF。</text>
-        <text wx:elif="{{status === 'merging'}}">正在合并并检查完整 PDF…</text>
-        <text wx:else>完整 PDF 已生成。</text></view>
-        <button id="pageBookOutline" class="outline-open" bindtap="openOutline">查看大纲 · {{total}} 页</button>
-      </view>
-      <view wx:if="{{reviewNote || archived}}" class="review-note"><text>{{archived ? '已从长期归档恢复 · 仅供预览与下载' : reviewNote}}</text></view>
-
-      <scroll-view class="page-strip" scroll-x enhanced show-scrollbar="{{false}}" scroll-into-view="page-{{selectedNumber}}">
-        <button wx:for="{{pages}}" wx:key="number" id="page-{{item.number}}" class="page-chip {{selectedNumber === item.number ? 'chosen' : ''}} {{item.status}}" data-page="{{item.number}}" bindtap="selectPage" aria-pressed="{{selectedNumber === item.number}}">
-          <text class="page-number">{{item.number < 10 ? '0' + item.number : item.number}}</text>
-          <text class="page-dot">{{item.status === 'passed' ? '✓' : item.status === 'failed' ? '!' : item.status === 'running' ? '·' : ''}}</text>
-        </button>
+      <scroll-view wx:if="{{status === 'outline' && !outlineReading && !archived}}" class="content" scroll-y enhanced show-scrollbar="{{false}}">
+        <view class="overview">
+          <view wx:if="{{prompt}}" class="request">{{prompt}}</view>
+          <view>{{outlineSummary}}</view>
+          <button class="link activity" bindtap="openOutline"><mini-icon name="order-list" size="32rpx" color="#97572c" />目录已整理好<mini-icon name="chevron-right" size="28rpx" color="#97572c" /></button>
+          <view class="proof">
+            <view class="hero">
+              <image wx:if="{{coverThumbnail}}" src="{{coverThumbnail}}" mode="aspectFill" class="picture" />
+              <mini-icon wx:else name="file" size="100rpx" color="#97572c" />
+            </view>
+            <view class="proof-copy">
+              <text class="book-title">{{title}}</text>
+              <view class="between"><text>共 {{total}} 页</text><button id="pageBookOutline" class="link" bindtap="openOutline">查看目录<mini-icon name="chevron-right" size="31rpx" color="#744125" /></button></view>
+            </view>
+          </view>
+          <text class="hint">{{reviewNote || '确认后开始逐页生成，离开页面后会继续。'}}</text>
+        </view>
       </scroll-view>
-
-      <scroll-view class="content" scroll-y>
-        <view class="page-heading">
-          <view><text class="eyebrow">第 {{selected.number}} 页 · {{kindLabel}}</text><text class="page-title">{{selected.title}}</text></view>
-          <text class="state {{selected.status}}">{{selected.state_label}}</text>
+      <scroll-view wx:else class="content" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{scrollTo}}" bindscroll="resetScrollTarget">
+        <view class="reader" id="bookTop">
+          <view class="between toolbar">
+            <block wx:if="{{archived}}">
+              <view class="lead"><mini-icon name="folder" size="32rpx" color="#382619" />已归档 · 只读</view>
+              <text class="short muted">{{selected.title}}</text>
+            </block>
+            <block wx:elif="{{status === 'running'}}">
+              <view class="lead"><view class="loader"></view>{{current ? '正在生成第 ' + current + ' 页' : '正在核对图文资料'}}</view>
+              <button id="pageBookPause" class="link" bindtap="pauseBook" disabled="{{busy}}">暂停<view class="pause-mark"></view></button>
+            </block>
+            <block wx:elif="{{status === 'merging'}}">
+              <view class="lead"><view class="loader"></view>正在合并 PDF</view>
+              <button class="link" bindtap="showDetails">检查记录<mini-icon name="chevron-right" size="30rpx" color="#744125" /></button>
+            </block>
+            <block wx:elif="{{status === 'outline'}}">
+              <text class="lead short">{{selected.title}}</text>
+              <button class="link" bindtap="showOverview">返回概览<mini-icon name="chevron-right" size="30rpx" color="#744125" /></button>
+            </block>
+            <block wx:else>
+              <view class="lead short">{{status === 'paused' ? '已暂停 · 已保留 ' + done + ' 页' : status === 'ready' ? '全部页面已通过检查' : status === 'failed' ? (done === total ? 'PDF 合并失败' : '有页面需处理') : '方案册已完成'}}</view>
+              <button class="link" bindtap="showDetails">页面选项<mini-icon name="more" size="32rpx" color="#744125" /></button>
+            </block>
+          </view>
+          <button wx:if="{{previewError}}" class="paper placeholder" bindtap="loadPreview">{{previewError}}</button>
+          <view wx:elif="{{previewLoading}}" class="paper placeholder"><view class="loader"></view><text>正在读取本页…</text></view>
+          <button wx:elif="{{preview}}" id="pageBookPreview" class="paper" bindtap="showPreview" aria-label="放大查看第 {{selected.number}} 页">
+            <image class="picture" src="{{preview}}" mode="aspectFit" data-request="{{previewGeneration}}" binderror="previewFailed" />
+            <view class="zoom"><view class="zoom-arrow"></view></view>
+          </button>
+          <view wx:else class="paper placeholder">
+            <image wx:if="{{selectedThumbnail}}" class="unpublished" src="{{selectedThumbnail}}" mode="aspectFit" />
+            <text wx:else class="preview-page">{{selected.number < 10 ? '0' + selected.number : selected.number}}</text>
+            <text class="label">{{selected.title}}</text>
+            <text>{{selected.status === 'failed' ? '本页未通过自检' : selected.status === 'running' ? '本页正在生成' : archived ? '归档中没有本页预览' : '生成后可在此逐页预览'}}</text>
+            <button wx:if="{{!archived && selected.sections.length}}" class="link" bindtap="showDetails">查看本页文字<mini-icon name="chevron-down" size="29rpx" color="#744125" /></button>
+          </view>
+          <view class="pagebar">
+            <button class="link directory" bindtap="openOutline"><mini-icon name="order-list" size="35rpx" color="#744125" />目录</button>
+            <button class="counter" aria-label="查看逐页目录" bindtap="openPageList">{{selectedNumber}} / {{total}}</button>
+            <view class="arrows">
+              <button aria-label="上一页" bindtap="previousPage" disabled="{{busy || selectedNumber <= 1}}"><mini-icon name="chevron-left" size="38rpx" color="#744125" /></button>
+              <button aria-label="下一页" bindtap="nextPage" disabled="{{busy || selectedNumber >= total}}"><mini-icon name="chevron-right" size="38rpx" color="#744125" /></button>
+            </view>
+          </view>
+          <text wx:if="{{status === 'running' && !archived}}" class="caption">已完成 {{done}} 页，离开后会继续生成。</text>
+          <text wx:elif="{{status === 'merging' && !archived}}" class="caption">{{done}} 页已通过检查，合并后会自动核对整册。</text>
+          <text wx:elif="{{reviewNote}}" class="caption">{{reviewNote}}</text>
         </view>
-
-        <button wx:if="{{previewError}}" class="preview retry-preview" bindtap="loadPreview">{{previewError}}</button>
-        <view wx:elif="{{previewLoading}}" class="preview preview-empty"><view class="loader"></view><text>正在读取本页…</text></view>
-        <button wx:elif="{{preview}}" id="pageBookPreview" class="preview preview-ready" bindtap="showPreview" aria-label="放大查看第 {{selected.number}} 页"><image src="{{preview}}" mode="aspectFit" data-request="{{previewGeneration}}" binderror="previewFailed" /></button>
-        <view wx:else class="preview preview-empty">
-          <text class="preview-page">{{selected.number < 10 ? '0' + selected.number : selected.number}}</text>
-          <text>{{selected.status === 'failed' ? '本页未通过自检' : selected.status === 'running' ? '本页正在生成' : '生成后可在此逐页预览'}}</text>
-        </view>
-
-        <view wx:if="{{selected.sections.length}}" class="sections">
-          <view wx:for="{{selected.sections}}" wx:key="index" class="section-card">
-            <view class="section-head"><text>{{item.title}}</text><button wx:if="{{!archived && !selected.locked && status !== 'running' && status !== 'merging'}}" id="pageBookEdit-{{item.index}}" data-section="{{item.index}}" bindtap="openEditor">修改原文 ›</button></view>
+        <view class="details" id="bookDetails">
+          <view class="between"><text class="label">{{selected.title}}</text><button class="link" bindtap="showReader">返回预览</button></view>
+          <view class="muted">第 {{selectedNumber}} 页 · {{kindLabel}} · {{selected.state_label}}{{selected.locked ? ' · 已锁定' : ''}}</view>
+          <view wx:if="{{!archived}}" class="page-actions">
+            <button id="pageBookRetry" class="secondary" bindtap="retryPage" disabled="{{busy || selected.locked || status === 'running' || status === 'merging' || (selected.status !== 'passed' && selected.status !== 'failed')}}">{{selected.status === 'passed' ? '重新排版本页' : '仅重试本页'}}</button>
+            <button id="pageBookLock" class="secondary" bindtap="toggleLock" disabled="{{busy || status === 'merging' || selected.status !== 'passed'}}">{{selected.locked ? '解锁本页' : '锁定本页'}}</button>
+          </view>
+          <view class="checks">
+            <view class="between"><text class="label">本页自检</text><text class="muted">{{selected.attempts ? '第 ' + selected.attempts + ' 次' : '尚未执行'}}</text></view>
+            <text wx:if="{{selected.error}}" class="error">{{selected.error}}</text>
+            <view wx:for="{{selected.checks}}" wx:key="*this" class="check-row"><mini-icon name="check" size="30rpx" color="#744125" /><text>{{item}}</text></view>
+            <text wx:if="{{!selected.checks.length && !selected.error}}" class="muted">生成后自动检查文本完整、图片可读和页面排版。</text>
+          </view>
+          <view wx:for="{{selected.sections}}" wx:key="index" class="section">
+            <view class="between">
+              <text class="label">{{item.title}}</text>
+              <button wx:if="{{!archived && !selected.locked && status !== 'running' && status !== 'merging'}}" class="link" id="pageBookEdit-{{item.index}}" data-section="{{item.index}}" bindtap="openEditor" disabled="{{busy}}">修改文字<mini-icon name="edit" size="32rpx" color="#744125" /></button>
+            </view>
             <text class="section-content" selectable>{{item.content}}</text>
           </view>
+          <button class="link" bindtap="showReader">返回第 {{selectedNumber}} 页</button>
         </view>
-
-        <view class="checks">
-          <view class="section-head"><text>本页自检</text><text class="attempts">{{selected.attempts ? '第 ' + selected.attempts + ' 次' : '尚未执行'}}</text></view>
-          <text wx:if="{{selected.error}}" class="check-error">{{selected.error}}</text>
-          <view wx:for="{{selected.checks}}" wx:key="*this" class="check-row"><text class="check-mark">✓</text><text>{{item}}</text></view>
-          <text wx:if="{{!selected.checks.length && !selected.error}}" class="muted">生成后自动检查文本完整、图片可读和页面排版。</text>
-        </view>
-        <view wx:if="{{!archived}}" class="page-actions">
-          <button id="pageBookRetry" class="secondary" bindtap="retryPage" disabled="{{busy || selected.locked || status === 'running' || status === 'merging' || (selected.status !== 'passed' && selected.status !== 'failed')}}">{{selected.status === 'passed' ? '重新排版本页' : '仅重试本页'}}</button>
-          <button id="pageBookLock" class="secondary" bindtap="toggleLock" disabled="{{busy || status === 'merging' || selected.status !== 'passed'}}">{{selected.locked ? '解锁本页' : '锁定本页'}}</button>
-        </view>
-        <view class="page-nav"><button bindtap="previousPage" disabled="{{selectedNumber <= 1}}">‹ 上一页</button><text>{{selectedNumber}} / {{total}}</text><button bindtap="nextPage" disabled="{{selectedNumber >= total}}">下一页 ›</button></view>
-        <view class="content-spacer"></view>
       </scroll-view>
-
       <view class="footer">
-        <text wx:if="{{error}}" class="error" aria-live="polite">{{error}}</text>
+        <text wx:if="{{error && !editorOpen && !authOpen}}" class="error" aria-live="polite">{{error}}</text>
         <text wx:elif="{{message}}" class="message" aria-live="polite">{{message}}</text>
-        <button wx:if="{{!authOpen && status === 'failed' && book.previous_revision}}" class="secondary footer-action" bindtap="openPDF" disabled="{{busy}}">打开上次通过校验的 PDF</button>
-        <block wx:if="{{authOpen}}"><button class="primary" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone" disabled="{{busy}}">授权手机号并打开 PDF</button><button class="secondary auth-cancel" bindtap="dismissAuth" disabled="{{busy}}">暂不打开</button></block>
-        <button wx:elif="{{archived && status === 'completed'}}" class="primary" bindtap="openPDF" disabled="{{busy}}">{{busy ? '正在打开…' : '打开归档 PDF'}}</button>
-        <view wx:elif="{{archived}}" class="archive-foot">归档副本仅保留已生成的页面</view>
-        <button wx:elif="{{status === 'outline'}}" id="pageBookStart" class="primary" bindtap="startBook" disabled="{{busy}}">{{busy ? '正在启动…' : '确认大纲，开始逐页生成'}}</button>
-        <button wx:elif="{{status === 'running'}}" id="pageBookPause" class="secondary footer-action" bindtap="pauseBook" disabled="{{busy}}">暂停生成</button>
-        <button wx:elif="{{status === 'failed' && done === total}}" id="pageBookFinish" class="primary" bindtap="finishBook" disabled="{{busy}}">{{busy ? '正在重新合并…' : '保留已检页，重新合并 PDF'}}</button>
-        <button wx:elif="{{status === 'paused' || status === 'failed'}}" id="pageBookResume" class="primary" bindtap="resumeBook" disabled="{{busy}}">{{busy ? '正在继续…' : '从断点继续'}}</button>
+        <button wx:if="{{!authOpen && status === 'failed' && book.previous_revision}}" class="secondary previous-pdf" bindtap="openPDF" disabled="{{busy}}">打开上次通过校验的 PDF</button>
+        <button wx:if="{{archived && status === 'completed'}}" class="primary" bindtap="openPDF" disabled="{{busy || authOpen}}">{{busy ? '正在打开…' : '下载归档 PDF'}}</button>
+        <view wx:elif="{{archived}}" class="caption">归档副本仅保留已生成的页面</view>
+        <button wx:elif="{{status === 'outline'}}" id="pageBookStart" class="primary" bindtap="startBook" disabled="{{busy}}">{{busy ? '正在启动…' : '确认目录并开始生成'}}</button>
+        <button wx:elif="{{status === 'failed' && done === total}}" id="pageBookFinish" class="primary" bindtap="finishBook" disabled="{{busy || authOpen}}">{{busy ? '正在重新合并…' : '保留已检页，重新合并 PDF'}}</button>
+        <button wx:elif="{{status === 'paused' || status === 'failed'}}" id="pageBookResume" class="primary" bindtap="resumeBook" disabled="{{busy || authOpen}}">{{busy ? '正在继续…' : resumeLabel}}</button>
         <button wx:elif="{{status === 'ready'}}" id="pageBookFinish" class="primary" bindtap="finishBook" disabled="{{busy}}">{{busy ? '正在合并…' : '合并并检查完整 PDF'}}</button>
-        <button wx:elif="{{status === 'completed'}}" class="primary" bindtap="openPDF" disabled="{{busy}}">{{busy ? '正在打开…' : '打开完整 PDF'}}</button>
-        <view wx:else class="merging"><view class="loader light"></view><text>正在完成最后校验</text></view>
+        <button wx:elif="{{status === 'completed'}}" class="primary" bindtap="openPDF" disabled="{{busy || authOpen}}">{{busy ? '正在打开…' : '下载完整 PDF'}}</button>
       </view>
     </block>
 
-    <view wx:if="{{editorOpen}}" class="editor-mask" bindtap="closeEditor"></view>
-    <view wx:if="{{editorOpen}}" class="editor-sheet">
-      <view class="editor-head"><view><text class="eyebrow">第 {{selectedNumber}} 页</text><text class="editor-title">{{editTitle}}</text></view><button bindtap="closeEditor" aria-label="关闭编辑">×</button></view>
-      <textarea class="editor-text" value="{{editText}}" maxlength="10000" cursor-spacing="160" auto-height="{{false}}" bindinput="editText" placeholder="输入本页要保留的完整文字" />
-      <text class="editor-hint">保存后仅重新排版本页，其他已通过页保持不变。</text>
-      <text wx:if="{{error}}" class="error" aria-live="polite">{{error}}</text>
-      <button id="pageBookSaveEdit" class="primary" bindtap="saveEdit" disabled="{{busy}}">{{busy ? '正在保存…' : '保存并重新排版本页'}}</button>
-    </view>
-    <view wx:if="{{outlineOpen}}" class="outline-mask" bindtap="closeOutline"></view>
-    <view wx:if="{{outlineOpen}}" class="outline-sheet">
-      <view class="outline-head"><view><text class="eyebrow">固定页序</text><text class="editor-title">完整大纲 · {{total}} 页</text><text wx:if="{{reviewNote}}" class="outline-note">{{reviewNote}}</text></view><button bindtap="closeOutline" aria-label="关闭大纲">×</button></view>
-      <scroll-view scroll-y class="outline-list" scroll-into-view="outline-{{selectedNumber}}">
-        <button wx:for="{{pages}}" wx:key="number" id="outline-{{item.number}}" class="outline-row {{item.number === selectedNumber ? 'current' : ''}}" data-page="{{item.number}}" bindtap="selectOutline">
-          <text class="outline-number">{{item.number < 10 ? '0' + item.number : item.number}}</text><view class="outline-copy"><text class="outline-title">{{item.title}}</text><text>{{item.kind_label}}{{item.target_id ? ' · ' + item.target_id : ''}}</text></view><text class="outline-state {{item.status}}">{{item.state_label}}</text>
-        </button>
-        <view class="outline-safe"></view>
-      </scroll-view>
-    </view>
+    <block wx:if="{{editorOpen}}">
+      <view class="mask" bindtap="closeEditor"></view>
+      <view class="sheet" aria-role="dialog" aria-label="修改本页文字">
+        <view class="handle"></view>
+        <view class="sheet-head"><text>修改本页文字</text><button class="close" bindtap="closeEditor" aria-label="关闭编辑" disabled="{{busy}}"><mini-icon name="close" size="38rpx" color="#382619" /></button></view>
+        <view class="miniroom">
+          <image wx:if="{{selectedThumbnail}}" class="miniroom-image" src="{{selectedThumbnail}}" mode="aspectFill" />
+          <view class="copy"><text class="label">{{selected.title}}</text><text class="muted">第 {{selectedNumber}} 页 · {{editTitle === selected.title && selected.kind === 'room' ? '空间说明' : editTitle}}</text></view>
+        </view>
+        <textarea class="editor-text" value="{{editText}}" maxlength="10000" cursor-spacing="160" auto-height="{{false}}" bindinput="editText" placeholder="输入本页要保留的完整文字" />
+        <text class="hint">保存后只重排这一页。</text>
+        <text wx:if="{{error}}" class="error" aria-live="polite">{{error}}</text>
+        <button wx:if="{{!archived}}" id="pageBookSaveEdit" class="primary" bindtap="saveEdit" disabled="{{busy}}">{{busy ? '正在保存…' : '保存本页'}}</button>
+      </view>
+    </block>
+    <block wx:if="{{outlineOpen}}">
+      <view class="mask" bindtap="closeOutline"></view>
+      <view class="sheet" aria-role="dialog" aria-label="方案册目录">
+        <view class="handle"></view>
+        <view class="sheet-head"><text>方案册目录 · {{total}} 页</text><button class="close" bindtap="closeOutline" aria-label="关闭目录"><mini-icon name="close" size="38rpx" color="#382619" /></button></view>
+        <scroll-view class="outline-list" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{outlineDetailed ? 'outline-' + selectedNumber : ''}}">
+          <block wx:if="{{!outlineDetailed}}">
+            <button wx:for="{{chapters}}" wx:key="number" class="chapter" data-page="{{item.number}}" bindtap="selectOutline" disabled="{{busy}}">
+              <view class="chapter-cover">
+                <image wx:if="{{item.thumbnail}}" class="picture" src="{{item.thumbnail}}" mode="{{item.kind === 'room' ? 'aspectFill' : 'aspectFit'}}" lazy-load />
+                <mini-icon wx:else name="file" size="38rpx" color="#97572c" />
+              </view>
+              <view class="copy"><text class="label">{{item.title}}</text><text class="muted">{{item.hint}}</text></view>
+              <text class="range">{{item.range}}</text><mini-icon name="chevron-right" size="27rpx" color="#77604e" />
+            </button>
+            <button class="link detailed" bindtap="openPageList">查看逐页状态<mini-icon name="chevron-right" size="28rpx" color="#744125" /></button>
+          </block>
+          <block wx:else>
+            <button wx:for="{{pages}}" wx:key="number" id="outline-{{item.number}}" class="chapter {{item.number === selectedNumber ? 'current' : ''}}" data-page="{{item.number}}" bindtap="selectPage" disabled="{{busy}}">
+              <text class="range">{{item.number < 10 ? '0' + item.number : item.number}}</text>
+              <view class="copy"><text class="label">{{item.title}}</text><text class="muted">{{item.kind_label}}{{item.locked ? ' · 已锁定' : ''}}</text></view>
+              <text class="range">{{item.state_label}}</text>
+            </button>
+            <view class="muted">固定页序 · {{total}} 页</view>
+          </block>
+        </scroll-view>
+      </view>
+    </block>
+    <block wx:if="{{authOpen}}">
+      <view class="mask" bindtap="dismissAuth"></view>
+      <view class="sheet" aria-role="dialog" aria-label="验证身份">
+        <view class="handle"></view>
+        <view class="sheet-head"><text>验证身份</text><button class="close" aria-label="关闭验证" bindtap="dismissAuth" disabled="{{busy}}"><mini-icon name="close" size="38rpx" color="#382619" /></button></view>
+        <text class="label">{{title}}</text>
+        <text class="hint">打开 PDF 前，需要通过微信手机号验证身份。</text>
+        <text wx:if="{{error}}" class="error" aria-live="polite">{{error}}</text>
+        <button class="primary" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone" disabled="{{busy}}">授权手机号并打开 PDF</button>
+        <button class="secondary auth-cancel" bindtap="dismissAuth" disabled="{{busy}}">暂不打开</button>
+      </view>
+    </block>
   </view>
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

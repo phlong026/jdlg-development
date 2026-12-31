@@ -4,10 +4,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { renderMarkdown } = require('../miniprogram/utils/agent-markdown');
-const css = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/agentdetail/agentdetail.wxss'), 'utf8');
+const css = ['agentdetail', 'review-sheets'].map(name => fs.readFileSync(path.join(__dirname, '../miniprogram/pages/agentdetail', name + '.wxss'), 'utf8')).join('\n');
 
 function color(selector, property = 'color') {
-  const block = css.split('\n').find(line => line.startsWith(selector + ' {'));
+  const block = css.split('}').map(rule => rule.split('*/').pop().trim()).find(rule => rule.startsWith(selector + ' {'));
   assert.ok(block, selector);
   return block.split(' ' + property + ': ')[1].slice(0, 7);
 }
@@ -26,7 +26,7 @@ test('warm chat theme keeps both speakers distinct and actions readable', () => 
   const darkestCanvas = '#eee4d8';
   const bubble = color('.msg-text', 'background');
   assert.equal(bubble, '#fbe8ce', 'use the approved light apricot message surface');
-  assert.equal(color('.msg-text'), '#2d190e');
+  assert.equal(color('.msg-text'), '#382619');
   const reply = renderMarkdown('示例').split('color:')[1].slice(0, 7);
   const checks = [
     ['user bubble on the warmest background', color('.msg-text'), darkestCanvas, 7],
@@ -37,7 +37,7 @@ test('warm chat theme keeps both speakers distinct and actions readable', () => 
     ['voice or stop', '#ffffff', color('.send-button', 'background'), 4.5],
     ['PDF label', '#ffffff', color('.doc-icon', 'background'), 4.5],
     ['PDF action', color('.doc-open'), color('.doc-row', 'background'), 4.5],
-    ['PDF phone verification', '#ffffff', color('.doc-auth .auth-button', 'background'), 4.5],
+    ['PDF phone verification', '#ffffff', color('.rs-sheet button.rs-primary', 'background'), 4.5],
   ];
   for (const [name, foreground, background, minimum] of checks) {
     const ratio = contrast(foreground, background);
@@ -45,9 +45,9 @@ test('warm chat theme keeps both speakers distinct and actions readable', () => 
   }
 });
 
-test('short daily replies use the reference measure and relative heading size in native rich-text', () => {
-  assert.match(css, /\.msg-assistant--daily \.msg-body\s*\{[^}]*max-width:\s*16\.5em/);
-  assert.match(css, /\.msg-user--daily \.msg-text\s*\{[^}]*font-size:\s*33rpx/);
+test('daily and design replies use the same conversation measure and relative heading size', () => {
+  assert.match(css, /\.msg-body\s*\{[^}]*font-size:\s*31rpx/);
+  assert.match(css, /\.msg-text\s*\{[^}]*max-width:\s*87%[^}]*font-size:\s*31rpx/);
   const heading = renderMarkdown('# 邻里交流会').split('>')[0];
   assert.match(heading, /font-size:1\.1875em/);
   assert.match(heading, /margin:0 0 0\.6em/);

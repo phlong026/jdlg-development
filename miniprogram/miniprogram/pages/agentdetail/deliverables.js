@@ -4,7 +4,10 @@ const api = require('../../utils/agent-api');
 const { generateRequestParams, paramsToHeaders } = require('../../utils/parameter');
 const ORIGIN = 'https://api.jiadilingguang.com';
 const PREFIX = '/api/v1/miniprogram';
+const coverRooms = ['客厅', '会客厅', '接待区', '客餐厅', '起居室', '会客与学习区', '书房', '主人房', '主卧'];
 const empty = { floors: [], rows: [], selectedPage: '', documentLabel: '', pendingPDF: false,
+  documentTitle: '', documentCover: '', packageName: '', packageSummary: '', downloadLabel: '', gallery: [],
+  scopeLabel: '', scopeOpen: false, manifestTop: '',
   ready: false, loading: false, busy: false, authOpen: false, error: '', message: '' };
 
 function identity() {
@@ -13,11 +16,31 @@ function identity() {
   return token && Number.isSafeInteger(id) && id > 0 && (!profile.token || token === profile.token) ? { token, id } : null;
 }
 
+function thumbnail(url) {
+  return typeof url === 'string' && url.startsWith('https://') && url.length <= 8192 ? url : '';
+}
+
+function scopedFiles(rows, floors, page, documentLabel) {
+  const floor = floors.find(item => item.page === page);
+  const selected = floor ? rows.filter(row => row.page === page) : rows;
+  return {
+    selectedPage: page,
+    scopeLabel: floor ? floor.caption : '整套',
+    packageName: '甲第设计成果-' + (page || '整套') + '.zip',
+    packageSummary: floor ? floor.summary : selected.length + ' 张原图' + (documentLabel ? '和 1 份方案册' : ''),
+    downloadLabel: floor ? '下载' + floor.caption + '原图' : '下载整套 ZIP',
+    // The overview uses folder covers. Only send individual URLs for the open floor.
+    rows: floor ? selected : selected.map(({id, label, version, page}) => ({id, label, version, page})),
+    gallery: [], scopeOpen: false, manifestTop: page ? 'floorTop-' + page : 'packageTop',
+  };
+}
+
 function manifest(snapshot, task) {
   const progress = snapshot?.design_progress, items = progress?.items;
   if (snapshot?.task_no !== task || snapshot.status !== 'completed' || !Array.isArray(items)
       || !items.length || items.length > 256 || items.length !== progress.total || items.length !== progress.completed) return null;
   const pages = new Map(), seen = new Set(), rows = [];
+  let thumbnailBudget = 320000;
   for (const item of items) {
     const art = item?.artifact;
     if (item?.status !== 'completed' || typeof item.id !== 'string' || !validDelivery(item)
@@ -26,9 +49,27 @@ function manifest(snapshot, task) {
     seen.add(item.id); seen.add(art.artifact_id);
     // A floor can have multiple alternatives. The source-page key is authoritative.
     const page = item.id.split('R')[0];
-    if (!pages.has(page)) pages.set(page, { page, label: item.floor || '图纸', count: 0 });
-    pages.get(page).count++;
-    rows.push({ id: item.id, page, label: String(item.label || item.room || '图纸').slice(0, 100), version: art.version_no });
+    if (!pages.has(page)) pages.set(page, { page, label: item.floor || '图纸', count: 0, plans: 0, thumbnail: '', names: [] });
+    const folder = pages.get(page);
+    const plan = item.kind === 'color_plan';
+    let label = String(item.room || item.label || '图纸').slice(0, 100);
+    if (item.view_index) {
+      const lens = '镜头 ' + item.view_index + '/' + item.view_count;
+      if (!label.includes(lens)) label = lens + ' · ' + label;
+    }
+    const url = art.preview_unavailable ? '' : thumbnail(art.thumbnail_url);
+    const photo = url.length <= thumbnailBudget ? url : '';
+    thumbnailBudget -= photo.length;
+    folder.count++;
+    if (plan) folder.plans++;
+    else if (folder.names.length < 3) folder.names.push(label);
+    const rank = plan ? 0 : coverRooms.includes(item.room) ? 2 : 1;
+    if (photo && (!folder.thumbnail || rank > folder.coverRank)) {
+      folder.thumbnail = photo;
+      folder.planCover = plan;
+      folder.coverRank = rank;
+    }
+    rows.push({ id: item.id, page, label, plan, thumbnail: photo, version: art.version_no });
   }
   for (const item of items) {
     if (!item.view_count) continue;
@@ -41,11 +82,18 @@ function manifest(snapshot, task) {
   for (const entry of floors) {
     entry.caption = floors.some(other => other !== entry && other.label === entry.label)
       ? entry.label + ' · 图纸 ' + entry.page.slice(1).replace('P','-') : entry.label;
+    const rooms = entry.count - entry.plans;
+    entry.summary = [entry.plans && entry.plans + ' 张彩平', rooms && rooms + ' 张效果图'].filter(Boolean).join(' · ');
+    entry.description = [entry.caption, entry.summary, ...entry.names].join('，');
+    delete entry.names;
+    delete entry.coverRank;
   }
   const doc = Array.isArray(snapshot.documents) && snapshot.documents.find(item => item?.current_run === true);
   const pdf = doc?.version_no ? 'PDF · 第 ' + doc.version_no + ' 版' : '设计 PDF';
   const documentLabel = progress.pdf_state === 'generated' ? pdf : '';
-  return { rows, floors, documentLabel, pendingPDF: progress.pdf_state === 'pending' };
+  const documentTitle = documentLabel ? String(doc?.title || '设计方案册').slice(0, 100) : '';
+  const documentCover = documentLabel && !doc?.cover_unavailable ? thumbnail(doc?.cover_url) : '';
+  return { rows, floors, documentLabel, documentTitle, documentCover, pendingPDF: progress.pdf_state === 'pending' };
 }
 
 const failure = status => new Error(({
@@ -65,11 +113,13 @@ function removeTemp(path) {
 }
 
 Page({
-  data: { ...empty, canSave: false, canShare: false },
+  data: { ...empty, canSave: false, canShare: false, fromChat: false },
   onLoad(options) {
     this._task = String(options?.task || '');
     const platform = wx.getDeviceInfo?.().platform;
-    this.setData({ canSave: ['windows', 'mac'].includes(platform) && typeof wx.saveFileToDisk === 'function',
+    const stack = typeof getCurrentPages === 'function' ? getCurrentPages() : [];
+    this.setData({ fromChat: stack[stack.length - 2]?.route === 'pages/agentdetail/agentdetail',
+      canSave: ['windows', 'mac'].includes(platform) && typeof wx.saveFileToDisk === 'function',
       canShare: typeof wx.shareFileMessage === 'function' });
   },
   goBack() {
@@ -115,7 +165,7 @@ Page({
       const result = manifest(snapshot, this._task);
       if (!result) { this.setData({error: '图纸尚未全部就绪，请返回任务核对。'}); return; }
       this._rows = result.rows;
-      this.setData(result);
+      this.setData({ ...result, ...scopedFiles(result.rows, result.floors, '', result.documentLabel) });
     } catch (_) {
       if (this.current(session)) this.setData({ error: '暂时无法读取成果，请稍后重试。' });
     } finally { if (this.current(session)) this.setData({ loading: false }); }
@@ -125,7 +175,10 @@ Page({
     if (!this.current(this._session) || this.data.busy || this.data.authOpen || this.data.selectedPage === page
         || (page !== '' && !this.data.floors.some(row => row.page === page))) return;
     this.releaseFile();
-    this.setData({ selectedPage: page, rows: this._rows.filter(row => !page || row.page === page), ready: false, error: '', message: '' });
+    this.setData({ ...scopedFiles(this._rows, this.data.floors, page, this.data.documentLabel), ready: false, error: '', message: '' });
+  },
+  toggleScope() {
+    if (!this.data.busy && this.current(this._session)) this.setData({scopeOpen:!this.data.scopeOpen});
   },
   preparePackage() {
     if (this.data.authOpen || this.data.ready) return;
@@ -165,7 +218,10 @@ Page({
       const file = await this.download(session, page);
       if (!this.current(session)) { removeTemp(file); return; }
       this._file = file;
-      this.setData({ ready: true, message:'下载完成。请在离开页面前保存或转发。' });
+      const pictures = this._rows.filter(row => (!page || row.page === page) && row.thumbnail);
+      const gallery = pictures.filter(row => !row.plan).concat(pictures.filter(row => row.plan))
+        .slice(0, 3).map(row => row.thumbnail);
+      this.setData({ ready: true, gallery, message:'下载完成。请在离开页面前保存或转发。' });
     } catch (error) {
       if (this.current(session)) this.setData({ error: error instanceof Error ? error.message : failure(0).message });
     } finally {
@@ -205,7 +261,7 @@ Page({
     };
     this.setData({busy:true,error:''});
     try {
-      wx[action]({ filePath:file, fileName:'甲第设计成果-' + (this.data.selectedPage || '整套') + '.zip',
+      wx[action]({ filePath:file, fileName:this.data.packageName,
         success: () => finish(''), fail: err => finish(String(err?.errMsg || '').includes('cancel') ? '' : '文件操作未完成，请稍后重试。') });
     } catch (_) { finish('当前微信版本暂不支持此操作。'); }
   },
