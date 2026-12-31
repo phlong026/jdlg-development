@@ -16,7 +16,7 @@ AREA = wb.POLICY["width"] * wb.POLICY["height"]
 MAX_SUBJECTS = 8
 
 
-def _entry(floor,room,p,regions,obstacles):
+def _entry(floor,room,p,regions,obstacles,offset=0):
     """Require a connected portal and a supported 60 cm approach, including the reveal."""
     scale = floor["scale"]
     rooms = p["rooms"]
@@ -58,7 +58,9 @@ def _entry(floor,room,p,regions,obstacles):
         outside -= sign*(p.get("depth_m") or .12)
     if (hi-lo)*scale < .68:
         return None
-    center = (lo+hi)*scale/2
+    # Wide openings can have furniture in the middle. Try only lanes
+    # whose full 60 cm width remains inside the paired jambs with margin.
+    center = (lo+hi)*scale/2 + offset*((hi-lo)*scale-.68)/2
 
     def point(u,v):
         return (u,v) if k==0 else (v,u)
@@ -82,7 +84,7 @@ def _entry(floor,room,p,regions,obstacles):
     return point(center,threshold+.25*sign)
 
 
-def stations(floor, ledger, room):
+def stations(floor, ledger, room, wide=False):
     """Seed the search inside a recorded doorway. Never step over a divider."""
     regions = scene_reframe._standing_area(floor, room)
     if not regions:
@@ -102,7 +104,10 @@ def stations(floor, ledger, room):
     def clear(a,b):
         return scene_reframe._clear(a,b,regions,footprints)
 
-    seeds = [d for p in doors if (d:=_entry(floor,room,p,regions,obstacles)) and clear(d,d)]
+    offsets = (0,-1,1,-.5,.5) if wide else (0,)
+    seeds = [d for p in doors for shift in offsets
+             if (not shift or math.dist(p["a"],p["b"])*scale >= 1.10)
+             and (d:=_entry(floor,room,p,regions,obstacles,shift)) and clear(d,d)]
     if not seeds:
         return []
     xs,ys,xmax,ymax = zip(*regions)

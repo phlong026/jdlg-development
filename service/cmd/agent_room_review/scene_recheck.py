@@ -238,10 +238,37 @@ def _questions(row,edges,attempts,blockers,parts):
 
 
 def _room(row,floor,ledger,mesh,views,folder,source,manifest,scene_sha,tool):
+    def read_view(key,shot,planned,valid,targets,requested):
+        rid = row["id"]
+        view = views[key]
+        require((view["room"],view["floor"],view["joint_ok"],view["planned"],view["camera"],
+                 view["source"],view["portal"],view["unresolved_edges"])==
+                (rid,floor["id"],valid,planned,shot["camera"],shot.get("source",rid),shot.get("portal"),
+                 row["unresolved_edges"]),"changed camera or room")
+        require(view["source_whitebox_sha256"]==manifest[key+".png"],"wrong source camera")
+        wb.page_data(source/(key+".png"),view["source_whitebox_sha256"])
+        record = _archive(folder,view,floor,ledger,targets)
+        improved = None
+        proposal = view.get("reframe",{})
+        if proposal.get("status")=="verified_alternative":
+            alt = proposal["view"]
+            require(alt["id"]==key+"-alternative" and not alt["ready"] and proposal["diagnostic_only"] and
+                    all(alt[k]==view[k] for k in ("floor","room","planned","joint_ok","source","portal",
+                                                  "unresolved_edges")) and
+                    alt["camera"] in scene_reframe.candidates(view,floor,ledger) and
+                    recovery.allowed(alt["camera"],requested),
+                    "unbound alternate")
+            improved = _archive(folder,alt,floor,ledger,targets)
+            require(not set(alt["review"])-{"upstream_view","unresolved_edges"},"invalid archived alternative")
+        return record,improved
+
+    return assess_room(row,floor,ledger,mesh,scene_sha,tool,boundaries(row,floor),read_view)
+
+
+def assess_room(row,floor,ledger,mesh,scene_sha,tool,edges,read_view):
     rid = row["id"]
     valid = finish_route.valid_room(row)
     zone = recheck_zone(row)
-    edges = boundaries(row,floor)
     parts = {p["index"]:p for p in floor["components"] if p["index"]>0}
     records, alternatives, attempts, blockers = [],[],[],[]
     options = []
@@ -264,16 +291,9 @@ def _room(row,floor,ledger,mesh,views,folder,source,manifest,scene_sha,tool):
     for i,group in enumerate(row["joint"],1):
         for j in range(max(1,len(group["shots"]))):
             key = f"{rid}-V{i}-"+("J"+str(j+1) if group["shots"] else "photo")
-            view = views[key]
             shot,planned = metadata[key]
             if planned:
                 joint.check_source(floor,rid,shot)
-            require((view["room"],view["floor"],view["joint_ok"],view["planned"],view["camera"],
-                     view["source"],view["portal"],view["unresolved_edges"])==
-                    (rid,floor["id"],valid,planned,shot["camera"],shot.get("source",rid),shot.get("portal"),
-                     row["unresolved_edges"]),"changed camera or room")
-            require(view["source_whitebox_sha256"]==manifest[key+".png"],"wrong source camera")
-            wb.page_data(source/(key+".png"),view["source_whitebox_sha256"])
             targets = [t["index"] for t in shot["quality"]["targets"]]
             if group["reason"]=="unbound":
                 require(not group["shots"] and not group["expected"] and not targets and
@@ -282,32 +302,23 @@ def _room(row,floor,ledger,mesh,views,folder,source,manifest,scene_sha,tool):
             else:
                 require(targets and all(t in group["expected"] and rid in parts[t]["rooms"] for t in targets),
                         "subject outside original group")
-            record = _archive(folder,view,floor,ledger,targets)
-            record.update(standing=shot["quality"]["standing"],planned=planned,
+            record,improved = read_view(key,shot,planned,valid,targets,row["frames"][i-1]["extrinsics"])
+            record.setdefault("standing",shot["quality"]["standing"])
+            record.update(planned=planned,
                           component_ids=[parts[i]["id"] for i in targets])
             records.append(record)
             if not targets:
                 blockers.append("unbound_subject")
                 options.append([])
                 continue
-            flagged = set(view["review"])-{"upstream_view","unresolved_edges"}
-            acceptable = planned and shot["quality"]["standing"] and not flagged
+            flagged = set(record["review"])-{"upstream_view","unresolved_edges"}
+            acceptable = planned and record["standing"] and not flagged
             choices = [[record]] if acceptable else []
-            proposal = view.get("reframe",{})
-            if proposal.get("status")=="verified_alternative":
-                alt = proposal["view"]
-                require(alt["id"]==key+"-alternative" and not alt["ready"] and proposal["diagnostic_only"] and
-                        all(alt[k]==view[k] for k in ("floor","room","planned","joint_ok","source","portal",
-                                                      "unresolved_edges")) and
-                        alt["camera"] in scene_reframe.candidates(view,floor,ledger) and
-                        recovery.allowed(alt["camera"],row["frames"][i-1]["extrinsics"]),
-                        "unbound alternate")
-                improved = _archive(folder,alt,floor,ledger,targets)
-                require(not set(alt["review"])-{"upstream_view","unresolved_edges"},"invalid archived alternative")
+            if improved is not None:
                 alternatives.append(improved)
                 if planned:
                     choices.append([improved])
-            if not choices and not flagged-{"background","subject_visibility"} and view["source"]==rid:
+            if not choices and not flagged-{"background","subject_visibility","standing"} and record["source"]==rid:
                 if len(targets)>recovery.MAX_SUBJECTS:
                     blockers.append("search_limit")
                     options.append([])

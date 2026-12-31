@@ -283,7 +283,22 @@ func run(ctx context.Context, in io.Reader, out io.Writer) error {
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	if err := run(ctx, os.Stdin, os.Stdout); err != nil {
+	task := run
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "--survey":
+			task = runSurvey
+		case "--survey-probes":
+			task = surveyProbes
+		default:
+			fmt.Fprintln(os.Stderr, "invalid survey option")
+			os.Exit(2)
+		}
+	} else if len(os.Args) > 2 {
+		fmt.Fprintln(os.Stderr, "invalid survey options")
+		os.Exit(2)
+	}
+	if err := task(ctx, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
