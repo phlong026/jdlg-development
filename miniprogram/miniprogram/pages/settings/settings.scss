@@ -150,8 +150,8 @@ page {
       }
 
       &.danger {
-        background: linear-gradient(180deg, rgba(251, 236, 233, 0.96) 0%, rgba(246, 224, 220, 0.92) 100%);
-        border-color: rgba(214, 137, 126, 0.32);
+        background: #f3efe9;
+        border-color: #dfd4c7;
       }
 
       &.light-danger {
@@ -168,7 +168,7 @@ page {
       font-weight: 600;
 
       &.danger {
-        color: #cc7c72;
+        color: #744125;
       }
     }
 
@@ -186,7 +186,7 @@ page {
         font-weight: 600;
 
         &.danger {
-          color: #b06158;
+          color: #744125;
         }
       }
 
@@ -223,7 +223,7 @@ page {
     }
 
     &.empty {
-      color: #b06158;
+      color: #744125;
       font-weight: 500;
     }
   }
@@ -233,6 +233,45 @@ page {
     line-height: 1;
     color: #a08666;
   }
+}
+
+.contact-choice {
+  margin: 10px;
+  padding: 14px;
+  border: 1px solid #dfd4c7;
+  border-radius: 14px;
+  background: #fff;
+  color: #5f564e;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.contact-heading, .contact-actions { display: flex; gap: 10px; align-items: center; }
+.contact-heading { justify-content: space-between; flex-wrap: wrap; margin-bottom: 8px; font-weight: 650; font-size: 16px; color: #282420; }
+.contact-status {
+  color: #5f564e;
+  font-size: 12px;
+  &.pending { color: #744125; }
+  &.granted { color: #744125; }
+}
+.contact-actions { margin-top: 12px; }
+.contact-actions > view {
+  flex: 1;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.contact-grant { color: #fff; background: #744125; }
+.contact-withdraw { color: #744125; background: #f3efe9; }
+.withdraw-note { margin-top: 10px; }
+.page.dark-mode .contact-choice {
+  background: #302a25;
+  color: #dfd4c7;
+  border-color: #5f554d;
+  .contact-heading, .contact-status { color: #f3efe9; }
 }
 
 .privacy-toolbar {
@@ -446,8 +485,8 @@ page {
 
         &.danger,
         &.light-danger {
-          background: rgba(69, 26, 34, 0.44);
-          border-color: rgba(127, 29, 29, 0.52);
+          background: #352e28;
+          border-color: #5f564e;
         }
       }
 
@@ -455,7 +494,7 @@ page {
         color: #c8d2e6;
 
         &.danger {
-          color: #f59e9a;
+          color: #dfd4c7;
         }
       }
 
@@ -464,7 +503,7 @@ page {
           color: #f9fafb;
 
           &.danger {
-            color: #fecaca;
+            color: #dfd4c7;
           }
         }
 

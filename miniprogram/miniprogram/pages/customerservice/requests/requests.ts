@@ -7,6 +7,14 @@ const STATUS_LABELS = {
   pending: '待分配', accepted: '已接单', processing: '处理中', awaiting_customer: '待你补充',
   resolved: '处理结果待确认', cancelled: '已取消', manual_review: '待人工核对',
 };
+const STATUS_NOTES = {
+  pending: '正在安排接待人，你可以继续补充问题。',
+  accepted: '工作人员已接单，请等待回复。',
+  processing: '工作人员正在处理，有新情况可以继续补充。',
+  awaiting_customer: '请查看最新回复，补充所需信息。',
+  manual_review: '工作人员正在核对，请等待回复。',
+  cancelled: '咨询已取消，仍可查看沟通记录。',
+};
 const KIND_LABELS = { design_consultation: '建房设计咨询', support: '售后与账号支持' };
 const SOURCE_LABELS = {
   home_mascot: '首页顾问', home_contact: '帮助与客服', my_service: '我的咨询',
@@ -22,10 +30,14 @@ const CALLBACK_LABELS = {
   no_answer: '未接通，可改约', cancelled: '回电已取消',
 };
 
-function formatTime(value) {
+function formatTime(value, beijing = false) {
   if (!value) return '暂无';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
+  if (beijing) {
+    const local = chinaDate(new Date(date.getTime() + 8 * 60 * 60 * 1000));
+    return `${local.date} ${local.time}`;
+  }
   const pad = number => String(number).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
@@ -40,7 +52,7 @@ function publicMessages(item) {
     .filter(message => message?.visibility === 'public')
     .map(message => ({
       ...message,
-      created_text: formatTime(message.created_at),
+      created_text: message.created_at ? formatTime(message.created_at) : '',
       attachments: (Array.isArray(message.attachments) ? message.attachments : [])
         .filter(attachment => attachment?.attachment_id)
         .map(attachment => ({ ...attachment, local_url: '', load_error: '' })),
@@ -49,21 +61,28 @@ function publicMessages(item) {
 
 function presentConsultation(item) {
   const active = ACTIVE_STATUSES.includes(item.status);
+  const messages = publicMessages(item);
+  const confirmed = item.status === 'resolved' && item.resolution_confirmed_at;
   const callbackCanReschedule = item.contact_method !== 'online' && !item.contact_revoked_at && active &&
     ['scheduled', 'in_progress', 'no_answer'].includes(item.callback_status);
   return {
     ...item,
-    messages: publicMessages(item),
-    status_label: item.status === 'resolved' && item.resolution_confirmed_at ? '已确认解决' : STATUS_LABELS[item.status] || '状态待核对',
+    messages,
+    source_version: [item.source_version, item.context?.content_version, item.context?.budget_version]
+      .find(value => Number.isSafeInteger(value) && value > 0) || 0,
+    question_in_thread: messages[0]?.sender_type === 'customer' && messages[0].body === item.question,
+    status_label: confirmed ? '已确认解决' : STATUS_LABELS[item.status] || '状态待核对',
+    status_note: confirmed ? '如有新情况，可以重新打开本次咨询。'
+      : item.status === 'resolved' ? '请核对处理结果，确认已解决或重新打开。' : STATUS_NOTES[item.status] || '',
     kind_label: KIND_LABELS[item.kind] || '服务咨询',
     source_label: SOURCE_LABELS[item.source] || item.source || '其他入口',
     contact_label: contactLabel(item),
     callback_label: CALLBACK_LABELS[item.callback_status] || '未安排',
-    created_text: formatTime(item.created_at),
-    callback_due_text: formatTime(item.callback_due_at),
-    first_response_text: formatTime(item.first_response_at),
+    created_text: item.created_at ? formatTime(item.created_at) : '',
+    callback_due_text: formatTime(item.callback_due_at, true),
+    first_response_text: item.first_response_at ? formatTime(item.first_response_at) : '',
     resolved_text: formatTime(item.resolved_at),
-    owner_text: item.owner_name || '等待平台分配',
+    owner_text: item.owner_name || (item.status === 'pending' ? '等待平台分配' : ''),
     can_reply: active,
     can_cancel: active,
     can_reopen: item.status === 'resolved',
@@ -100,6 +119,8 @@ Page({
     error: '',
     consultationId: 0,
     consultation: null,
+    infoOpen: false,
+    keyboardHeight: 0,
     requests: [],
     total: 0,
     page: 1,
@@ -130,6 +151,7 @@ Page({
     const maxCallback = chinaDate(maxDate);
     this.setData({
       consultationId: Number.isSafeInteger(id) && id > 0 ? id : 0,
+      infoOpen: false,
       callbackMinDate: nextCallbackDate().date,
       callbackMaxDate: maxCallback.date,
     });
@@ -143,7 +165,7 @@ Page({
       this._actionKeys = Object.create(null);
       this.discardAttachmentTempFiles();
       this.setData({
-        consultation: null, requests: [], replyText: '', replyAttachments: [], attachmentBusy: false,
+        consultation: null, requests: [], replyText: '', replyAttachments: [], attachmentBusy: false, infoOpen: false, keyboardHeight: 0,
         attachmentError: '', openingAttachment: '', consultationId: this.data.consultationId,
       });
     }
@@ -165,7 +187,7 @@ Page({
     const token = String(wx.getStorageSync('token') || '');
     const epoch = this._epoch || 0;
     if (!token) {
-      this.setData({ loginRequired: true, loading: false, error: '', consultation: null, requests: [] });
+      this.setData({ loginRequired: true, loading: false, error: '', consultation: null, requests: [], infoOpen: false });
       return;
     }
     this.setData({ loginRequired: false, loading: true, error: '' });
@@ -199,7 +221,7 @@ Page({
       this.setData({
         error: error.statusCode === 401 ? '登录已失效，请重新登录' : error.statusCode === 404 ? '咨询不存在或不属于当前账号' : error.message || '咨询暂时无法加载',
         loginRequired: error.statusCode === 401,
-        ...(this.data.consultationId ? { consultation: null } : {}),
+        ...(this.data.consultationId ? { consultation: null, infoOpen: false } : {}),
       });
     } finally {
       if (this.current(token) && epoch === (this._epoch || 0)) this.setData({ loading: false });
@@ -208,8 +230,20 @@ Page({
 
   applyConsultation(item) {
     const presented = presentConsultation(item);
-    this.setData({ consultation: presented, canConfirmResolved: presented.can_confirm_resolved, error: '' });
+    const infoOpen = this.data.infoOpen && this.data.consultation?.id === presented.id;
+    this.setData({ consultation: presented, infoOpen, canConfirmResolved: presented.can_confirm_resolved, error: '' });
     void this.loadAttachmentThumbnails();
+  },
+
+  toggleInfo() {
+    if (this.current(this._token) && Number(this.data.consultation?.id) === this.data.consultationId)
+      this.setData({ infoOpen: !this.data.infoOpen });
+  },
+
+  copyNumber() {
+    const item = this.data.consultation;
+    if (this.data.infoOpen && this.current(this._token) && Number(item?.id) === this.data.consultationId && item.consultation_no)
+      wx.setClipboardData({ data: item.consultation_no });
   },
 
   rememberAttachmentTempFile(filePath) {
@@ -295,6 +329,15 @@ Page({
     } finally {
       if (this.current(token)) this.setData({ actionBusy: false });
     }
+  },
+
+  onKeyboardChange(event) {
+    const height = Math.max(0, Number(event.detail?.height) || 0);
+    if (this.data.keyboardHeight !== height) this.setData({ keyboardHeight: height });
+  },
+
+  onReplyBlur() {
+    if (this.data.keyboardHeight) this.setData({ keyboardHeight: 0 });
   },
 
   onReplyInput(event) {
@@ -472,13 +515,23 @@ Page({
   },
 
   cancelConsultation() {
-    if (this.data.actionBusy || !this.data.consultation?.can_cancel) return;
+    const token = this._token;
+    const target = this.data.consultation;
+    if (this.data.actionBusy || !target?.can_cancel || !this.current(token)) return;
+    const question = Array.from(String(target.question || '').trim().replace(/\s+/g, ' '));
+    const summary = question.slice(0, 36).join('') + (question.length > 36 ? '…' : '');
+    const reference = [target.consultation_no, target.status_label].filter(Boolean).join(' · ');
     wx.showModal({
-      title: '取消这张咨询',
-      content: '取消后不能再追问。已经发生的处理记录会保留。',
-      confirmText: '确认取消',
+      cancelColor: '#5f564e',
+      title: '要撤销这条咨询吗？',
+      content: [summary, reference && reference + '。',
+        '撤销后本单停止处理，不能再追问。已有记录会保留。'].filter(Boolean).join('\n'),
+      cancelText: '保留咨询',
+      confirmText: '确认撤销',
+      confirmColor: '#963729',
       success: result => {
-        if (result.confirm) void this.runAction('cancel', input => api.cancelConsultation(this.data.consultation.id,
+        if (!result.confirm || !this.current(token) || this.data.consultation !== target || !target.can_cancel) return;
+        void this.runAction('cancel', input => api.cancelConsultation(target.id,
           { ...input, reason: '客户主动取消' }), '咨询已取消');
       },
     });
@@ -487,6 +540,8 @@ Page({
   confirmResolution() {
     if (this.data.actionBusy || !this.data.consultation?.can_confirm_resolved) return;
     wx.showModal({
+      confirmColor: '#744125',
+      cancelColor: '#5f564e',
       title: '确认问题已经解决',
       content: '确认后会记录你的解决回执。若仍有问题，可以重新打开原咨询。',
       confirmText: '确认解决',
@@ -508,11 +563,14 @@ Page({
     const target = this.data.consultation;
     if (this.data.actionBusy || !this.data.consultation?.can_revoke) return;
     wx.showModal({
+      cancelColor: '#5f564e',
       title: normalized === 'all' ? '撤回全部业务联系授权' : '撤回本单联系授权',
       content: normalized === 'all'
         ? '关闭长期授权，取消你所有未完成的回电预约，包括自填号码。各单仍可在线沟通。'
         : '仅取消本单回电，不影响其他预约和长期授权。本单仍可在线沟通。',
       confirmText: '确认撤回',
+      cancelText: '保留授权',
+      confirmColor: '#963729',
       success: result => {
         if (result.confirm && this.current(token) && this.data.consultation === target) void this.runAction('revoke_' + normalized,
           input => api.revokeConsultationContact(this.data.consultation.id, { ...input, scope: normalized }), '联系授权已撤回');
@@ -553,6 +611,7 @@ Page({
 
   openNewConsultation() {
     wx.showActionSheet({
+      itemColor: '#744125',
       itemList: ['建房设计咨询', '售后与账号支持'],
       success: result => {
         const kind = result.tapIndex === 1 ? 'support' : 'design_consultation';

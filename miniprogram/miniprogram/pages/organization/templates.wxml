@@ -1,28 +1,28 @@
 <template name="person">
   <view class="person row" bindtap="go" data-view="member" data-user-id="{{person.user_id}}">
-    <view class="avatar tone-{{person.user_id % 4}}">{{person.initial}}</view>
+    <view class="avatar">{{person.initial}}</view>
     <view class="grow">
       <view class="line"><text class="name">{{person.nickname}}</text><text wx:if="{{person.role !== 'member'}}" class="tag">{{person.roleLabel}}</text></view>
       <view class="meta">{{person.groupName}}{{person.title ? ' · ' + person.title : ''}} · ID {{person.user_id}}</view>
       <view wx:if="{{person.crmText}}" class="meta crm-summary">{{person.crmText}}</view>
     </view>
-    <text class="aside {{person.seatText === '已启用' ? 'green' : ''}}">{{person.seatText}}</text><text class="arrow">›</text>
+    <text class="aside {{person.seatText === '已启用' ? 'done' : ''}}">{{person.seatText}}</text><text class="arrow">›</text>
   </view>
 </template>
 <template name="identity">
   <view class="card identity row">
-    <view class="avatar large tone-{{person.user_id % 4}}">{{person.initial}}</view>
+    <view class="avatar large">{{person.initial}}</view>
     <view class="grow">
       <view class="line"><text class="name">{{person.nickname}}</text><text class="tag">{{person.active ? person.roleLabel : '已停用'}}</text></view>
       <view class="meta">ID {{person.user_id}}{{person.phone_masked ? ' · ' + person.phone_masked : ''}}</view>
     </view>
-    <text wx:if="{{person.seat_enabled}}" class="tag green-tag">设计师席位</text>
-    <view wx:if="{{showCRM}}" class="quick-status {{person.personal_crm.eligible ? 'green' : ''}}">个人客户管理 · {{person.crmText}}</view>
+    <text wx:if="{{person.seat_enabled}}" class="tag done-tag">设计师席位</text>
+    <view wx:if="{{showCRM}}" class="quick-status {{person.personal_crm.eligible ? 'done' : ''}}">个人客户管理 · {{person.crmText}}</view>
   </view>
 </template>
 <template name="capacity">
   <view class="card meter">
-    <view class="line"><text class="grow name">设计师名额</text><text class="green name">{{capacity}}</text></view>
+    <view class="line"><text class="grow name">设计师名额</text><text class="name">{{capacity}}</text></view>
     <view wx:if="{{!org.unlimited_seats}}" class="track"><view class="fill" style="width:{{percent}}%"></view></view>
     <view class="meta">{{org.unlimited_seats ? '不限名额' : '还可开通 ' + org.remaining_seats + ' 人'}}，纯管理账号不占名额</view>
   </view>
@@ -35,4 +35,10 @@
   <picker mode="selector" range="{{groups}}" range-key="name" value="{{form.groupIndex}}" bindchange="pickGroup" disabled="{{disabled}}">
     <view class="row"><text class="grow">{{label}}</text><text>{{groups[form.groupIndex].name}}</text><text wx:if="{{!disabled}}" class="arrow">›</text></view>
   </picker>
+</template>
+<template name="exit-record">
+  <view class="row record">
+    <view class="grow"><view class="name">{{entry.number}}</view><view class="meta" wx:if="{{entry.message}}">{{entry.message}}</view></view>
+    <text class="tag {{entry.status === 'failed' || entry.status === 'review' ? 'danger-tag' : entry.status === 'verified' || entry.status === 'transferred' || entry.status === 'completed' || entry.status === 'success' || entry.status === 'checked' || entry.status === 'succeeded' ? 'done-tag' : 'neutral-tag'}}">{{entry.label}}</text>
+  </view>
 </template>

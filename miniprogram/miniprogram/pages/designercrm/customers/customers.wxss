@@ -1,21 +1,76 @@
 @import "../base.wxss";
-.head{margin:8rpx 0 30rpx}
-.search{border-radius:18rpx;padding:4rpx 26rpx;background:#fff;border:1rpx solid #e9e0d8}
-.search input{height:78rpx}
-.search .plain{padding:16rpx 4rpx 16rpx 24rpx}
-.queues{white-space:nowrap;margin-top:18rpx;border-bottom:1rpx solid #e5dcd4}
-.queue{display:inline-block;padding:20rpx 14rpx;color:#706050;border-bottom:5rpx solid transparent;font-size:27rpx}
-.queue.selected{color:#70451f;font-weight:600;border-bottom-color:#986532}
-.filters{min-height:100rpx;color:#675748;font-size:26rpx}
-.select{padding:22rpx 6rpx}
-.bottom{text-align:center;padding:16rpx 0 36rpx}
+.crm.customers{padding:0 16px calc(26px + env(safe-area-inset-bottom))}
+.customers .crm-tabs{margin:0 -16px;padding:0 16px;background:#fff;border-bottom-color:#eeeae5}
+.head{display:flex;flex-wrap:nowrap;align-items:center;margin:0 -16px 9px;padding:0 16px 0 6px;background:#fff}
+.crm .head button,.crm .notice-actions button{width:auto;min-height:44px;flex-shrink:0;padding:0;margin:0}
+.crm .head .plain{position:relative;display:flex;align-items:center;justify-content:center;flex:1 1 0;min-width:0;color:#41382f;font-size:14px;line-height:1.3;overflow:visible}
+.head .plain+.plain::before{content:"";position:absolute;left:0;top:50%;height:14px;transform:translateY(-50%);border-left:1px solid #e7e3de}
+.crm .head .notice-entry{flex-grow:1.28}
+.unread{min-width:16px;box-sizing:border-box;border-radius:15px;padding:0 4px;margin-left:4px;background:#744125;color:#fff;font-size:11px;line-height:16px}
+.crm .head .primary{display:flex;align-items:center;flex:0 0 96px;background:transparent;font-size:14px}
+.head .primary text{box-sizing:border-box;display:block;width:100%;padding:7px 0;background:#744125;border-radius:9px;line-height:19px}
+.search-bar{gap:8px}
+.crm .search-bar .reset{padding:0;line-height:44px;font-size:13px;width:44px;flex-shrink:0}
+.search,.crm .filter-toggle{background:#fff;border-radius:12px;border:1px solid #e9e5df;min-height:44px;box-sizing:border-box}
+.search{gap:0;padding-left:13px}
+.search input{height:42px;font-size:14px;color:#312c26}
+.crm .search .plain{font-size:14px;padding:0 12px;line-height:42px;width:auto;flex-shrink:0}
+.crm .filter-toggle{display:flex;align-items:center;justify-content:center;gap:5px;padding:0 12px;font-size:14px;width:auto;color:#5f564e}
+.crm .filter-toggle.active{color:#744125;border-color:#af907c}
+.filter-icon{width:14px;height:9px;position:relative;border-top:1.5px solid currentColor;border-bottom:1.5px solid currentColor}
+.filter-icon::before,.filter-icon::after{position:absolute;content:"";width:2px;height:6px;background:currentColor;border-radius:4px}
+.filter-icon::before{top:-4px;left:3px}
+.filter-icon::after{bottom:-4px;right:3px}
+.filters,.conditions{font-size:13px;color:#5b544c;min-height:44px;justify-content:space-between}
+.select{line-height:44px}
+.crm .filters button,.crm .conditions button{padding:0 4px;line-height:44px;width:auto;font-size:13px}
+.queues{white-space:nowrap;display:block;margin:1px 0 7px}
+.queue-line{display:flex;min-width:100%;align-items:center;justify-content:space-between}
+.queue{box-sizing:border-box;position:relative;text-align:center;min-width:44px;flex-shrink:0;padding:0 4px;color:#5f564e;line-height:44px;font-size:14px}
+.queue.selected{color:#744125;font-weight:600}
+.queue.selected::after{content:"";position:absolute;bottom:2px;left:50%;width:22px;transform:translateX(-50%);height:2px;border-radius:2px;background:#744125}
+.count{font-size:12px;margin-left:4px}
+.crm .customer-card{padding:10px 13px 2px;margin-bottom:8px;border-radius:13px;border:1px solid #eeeae6}
+.customer-card .row{gap:10px}
+.customer-card .name{display:block;font-size:16px}
+.customer-card .avatar{width:38px;height:38px;border-radius:12px;font-size:17px;color:#744125;background:#f3efe9}
+.customer-card .note{font-size:12px;color:#766e66}
+.customer-card .badge{font-size:12px;font-weight:550;border-radius:7px;padding:3px 8px}
+.customer-card .late{background:#f3efe9;color:#963729}
+.action-row{min-height:44px;border-top:1px solid #f0ede9;margin-top:7px;gap:5px}
+.plan{display:flex;align-items:center;color:#744125;font-size:14px;font-weight:600;line-height:1.5;font-variant-numeric:tabular-nums}
+.plan.overdue{color:#963729}
+.clock{flex-shrink:0;width:12px;height:12px;border:1.4px solid currentColor;border-radius:50%;margin-right:6px;position:relative}
+.clock::before{content:"";position:absolute;top:2px;left:5px;width:3px;height:4px;border-left:1px solid currentColor;border-bottom:1px solid currentColor}
+.customer-card .recent{font-size:11.5px;line-height:1.45}
+.crm .follow{font-size:14px;font-weight:600;display:flex;align-items:center;gap:4px;min-height:44px;padding:0;width:auto;flex-shrink:0}
+.follow text{font-size:19px;font-weight:400}
 .pressed{opacity:.75}
-
-.head,.head .row,.notice-actions,.notice-actions .row{flex-wrap:wrap}
-.head .row{gap:22rpx}
-.crm .inbox{padding:22rpx 24rpx}
+.crm .bottom{width:100%;min-height:44px}
+.inbox-mask{position:fixed;left:0;top:0;bottom:0;right:0;background:rgba(32,26,20,.36);z-index:11}
+.inbox{position:fixed;z-index:12;bottom:0;left:0;right:0;padding:12px 20px calc(15px + env(safe-area-inset-bottom));background:#fff;border-radius:23px 23px 0 0;box-sizing:border-box;max-height:86vh;overflow-y:auto}
+.inbox .section{font-size:17px}
+.inbox .plain{width:auto;min-height:44px;padding:0;font-size:14px}
 .inbox-list{max-height:48vh;overflow-y:auto}
-.notice{border-top:1rpx solid #efe8e2;padding-top:16rpx;margin-top:12rpx}
-.notice-actions{gap:4rpx 18rpx}
-.notice-actions .plain{font-size:26rpx}
-.crm .head button,.crm .notice-actions button{width:auto;flex-shrink:0}
+.notice{border-top:1px solid #edeae5;padding-top:14px;margin-top:6px}
+.new-dot{color:#963729;font-weight:550;margin-right:8px}
+.notice .wrap{font-weight:560;font-size:15px;line-height:1.5;margin:8px 0 3px}
+.notice-actions{gap:2px 14px;flex-wrap:wrap}
+.inbox .read,.inbox .close{color:#5f564e}
+.inbox .inspect{font-weight:600}
+.limit{font-size:12px;text-align:center;margin-top:8px}
+@media(max-width:369px){
+  .crm.customers{padding-left:12px;padding-right:12px}
+  .customers .crm-tabs,.head{margin-left:-12px;margin-right:-12px}
+  .head{padding:0 12px 0 4px}
+  .crm .head .plain{font-size:13px}
+  .crm .head .primary{flex-basis:80px;font-size:13px}
+  .head .primary text{line-height:18px}
+  .crm .head .notice-entry{flex-grow:1.3}
+  .unread{font-size:10px;margin-left:3px;padding:0 3px;min-width:15px;line-height:15px}
+  .queue{padding:0 2px;font-size:13px}
+  .crm .customer-card{padding:10px 11px 2px}
+  .crm .filter-toggle{padding:0 9px}
+  .plan{font-size:13px}
+  .customer-card .name{font-size:15px}
+}

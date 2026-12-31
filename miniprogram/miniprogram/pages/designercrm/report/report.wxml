@@ -1,56 +1,73 @@
 <block wx:if="{{__profileAccessMounted}}">
   <view class="report-page">
     <view wx:if="{{state === 'loading'}}" class="notice" role="status">正在核对客户管理权限…</view>
-    <form wx:elif="{{state === 'ready' || state === 'saving'}}" bindsubmit="submit">
-      <view class="card">
-        <view class="heading">客户资料</view>
-        <label class="field">
-          <text>客户姓名</text>
-          <input value="{{form.name}}" data-field="name" bindinput="input" maxlength="200" disabled="{{state === 'saving'}}" placeholder="请输入客户姓名" />
-        </label>
-        <label class="field">
-          <text>联系电话</text>
-          <input value="{{form.phone}}" data-field="phone" bindinput="input" maxlength="80" disabled="{{state === 'saving'}}" placeholder="手机号或带区号的固定电话" />
-        </label>
-        <label class="field">
-          <text>微信号</text>
-          <input value="{{form.wechat}}" data-field="wechat" bindinput="input" maxlength="80" disabled="{{state === 'saving'}}" placeholder="选填" />
-        </label>
-      </view>
-      <view class="card">
-        <view class="heading">建房需求</view>
-        <view class="choices">
-          <button wx:for="{{buildingTypes}}" wx:key="*this" data-type="{{item}}" bindtap="chooseType"
-            class="choice {{form.buildingType === item ? 'selected' : ''}}" disabled="{{state === 'saving'}}"
-            aria-label="{{item}}{{form.buildingType === item ? '，已选中' : ''}}">{{item}}</button>
+    <block wx:elif="{{state === 'ready' || state === 'saving'}}">
+      <block wx:if="{{review}}">
+        <view class="card review-title" role="alert">
+          <view class="kicker">暂未建档</view>
+          <view class="title">联系电话可能重复</view>
+          <view class="note">请确认本次号码，或向平台说明共用号码的情况。</view>
         </view>
-        <label class="field">
-          <text>建房面积</text>
-          <input type="digit" value="{{form.buildingArea}}" data-field="buildingArea" bindinput="input" maxlength="24" disabled="{{state === 'saving'}}" placeholder="最多两位小数" />
-          <text class="unit">㎡</text>
-        </label>
-        <label class="field">
-          <text>建房时间</text>
-          <input value="{{form.expectedBuildTime}}" data-field="expectedBuildTime" bindinput="input" maxlength="100" disabled="{{state === 'saving'}}" placeholder="例如明年春天" />
-        </label>
-        <label class="field stacked">
-          <text>建房地址</text>
-          <textarea value="{{form.address}}" data-field="address" bindinput="input" maxlength="500" disabled="{{state === 'saving'}}" placeholder="请填写详细地址，具体到镇村" auto-height cursor-spacing="28" />
-        </label>
-        <label class="field stacked">
-          <text>备注</text>
-          <textarea value="{{form.remark}}" data-field="remark" bindinput="input" maxlength="2000" disabled="{{state === 'saving'}}" placeholder="选填，可补充户型、预算或沟通情况" cursor-spacing="28" />
-        </label>
-      </view>
-      <text class="hint">请确认客户同意提供以上资料，用于本次建房服务和后续跟进。</text>
-      <view wx:if="{{error}}" class="warning" role="alert">{{error}}</view>
-      <view wx:if="{{review}}" class="card">
-        <text class="heading">申请平台核实</text>
-        <textarea placeholder="说明共用联系电话等需要核实的情况" bindinput="reasonInput" value="{{reason}}" maxlength="500" disabled="{{state === 'saving'}}"/>
-        <button class="secondary" bindtap="submitReview" disabled="{{state === 'saving'}}">提交核实申请</button>
-      </view>
-      <button form-type="submit" class="primary" loading="{{state === 'saving'}}" disabled="{{state === 'saving'}}">{{state === 'saving' ? '正在提交' : (editing ? '保存修改' : '提交报备')}}</button>
-    </form>
+        <view class="card">
+          <view class="field"><text>本次姓名</text><text class="value">{{form.name}}</text></view>
+          <view class="field"><text>联系电话</text><text class="value">{{reviewPhone}}</text></view>
+          <view class="field"><text>建房地址</text><text class="value">{{form.address}}</text></view>
+        </view>
+        <view class="heading">申请平台核实</view>
+        <textarea class="reason" placeholder="说明是否为家庭共用电话，或补充区分依据" bindinput="reasonInput" value="{{reason}}" maxlength="500" disabled="{{state === 'saving'}}" cursor-spacing="64" />
+        <view class="hint"><mini-icon name="lock-on" color="#5f564e" size="17px"/>这里只展示本次填写的资料。</view>
+        <view wx:if="{{reviewChecked && error}}" class="warning" role="alert">{{error}}</view>
+        <button class="primary" bindtap="submitReview" loading="{{state === 'saving'}}" disabled="{{state === 'saving'}}">提交核实申请</button>
+        <button class="secondary" bindtap="cancelReview" disabled="{{state === 'saving'}}">返回修改资料</button>
+      </block>
+      <form wx:else bindsubmit="submit">
+        <view class="note required-note">标 * 的项目需要填写</view>
+        <view class="heading">联系资料</view>
+        <view class="card">
+          <label class="field">
+            <text>客户姓名 *</text>
+            <input value="{{form.name}}" data-field="name" bindinput="input" maxlength="200" disabled="{{state === 'saving'}}" placeholder="请输入客户姓名" />
+          </label>
+          <label class="field">
+            <text>联系电话 *</text>
+            <input value="{{form.phone}}" data-field="phone" bindinput="input" maxlength="80" disabled="{{state === 'saving'}}" placeholder="手机或带区号的固话" />
+          </label>
+          <label class="field">
+            <text>微信号</text>
+            <input value="{{form.wechat}}" data-field="wechat" bindinput="input" maxlength="80" disabled="{{state === 'saving'}}" placeholder="选填" />
+          </label>
+        </view>
+        <view class="heading">建房需求</view>
+        <view class="card">
+          <view class="type-title"><text>建房类型 *</text><text class="note">单选</text></view>
+          <view class="choices">
+            <button wx:for="{{buildingTypes}}" wx:key="*this" data-type="{{item}}" bindtap="chooseType"
+              class="choice {{form.buildingType === item ? 'selected' : ''}}" disabled="{{state === 'saving'}}"
+              aria-label="{{item}}{{form.buildingType === item ? '，已选中' : ''}}">{{item}}</button>
+          </view>
+          <label class="field">
+            <text>建房面积 *</text>
+            <input type="digit" value="{{form.buildingArea}}" data-field="buildingArea" bindinput="input" maxlength="24" disabled="{{state === 'saving'}}" placeholder="最多两位小数" />
+            <text class="unit">㎡</text>
+          </label>
+          <label class="field">
+            <text>建房时间 *</text>
+            <input value="{{form.expectedBuildTime}}" data-field="expectedBuildTime" bindinput="input" maxlength="100" disabled="{{state === 'saving'}}" placeholder="例如明年春天" />
+          </label>
+          <label class="field">
+            <text>建房地址 *</text>
+            <textarea value="{{form.address}}" data-field="address" bindinput="input" maxlength="500" disabled="{{state === 'saving'}}" placeholder="请具体到镇村" auto-height cursor-spacing="46" />
+          </label>
+          <button class="remark-toggle" bindtap="toggleRemark" disabled="{{state === 'saving'}}" aria-expanded="{{remarkOpen}}">
+            备注<text class="note">{{remarkOpen ? '收起' : form.remark ? '已填写' : '选填'}} {{remarkOpen ? '⌃' : '⌄'}}</text>
+          </button>
+          <textarea wx:if="{{remarkOpen}}" class="remark" value="{{form.remark}}" data-field="remark" bindinput="input" maxlength="2000" disabled="{{state === 'saving'}}" placeholder="可补充户型、预算或沟通情况" cursor-spacing="46" />
+        </view>
+        <view class="hint"><mini-icon name="verified" color="#744125" size="17px"/>请确认客户同意提供资料，用于本次建房服务和跟进。</view>
+        <view wx:if="{{error}}" class="warning" role="alert">{{error}}</view>
+        <button form-type="submit" class="primary" loading="{{state === 'saving'}}" disabled="{{state === 'saving'}}">{{state === 'saving' ? '正在提交' : (editing ? '保存修改' : '核对并提交报备')}}</button>
+      </form>
+    </block>
     <view wx:else class="notice" role="status">
       <text>{{error}}</text>
       <button wx:if="{{state === 'failed'}}" class="primary" bindtap="reload">重新加载</button>

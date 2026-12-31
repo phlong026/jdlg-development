@@ -680,7 +680,7 @@ Page({
     const warmMode = this.data.customerViewMode === 'people' ? 'customers-visits' : 'customers-people';
     const prefetched = this.startDashboardPrefetch(warmMode);
     wx.showActionSheet({
-      itemList: ['查看记录', '按客户汇总'],
+      itemColor: '#744125', itemList: ['查看记录', '按客户汇总'],
       success: result => {
         const mode = ['visits', 'people'][Number(result.tapIndex)];
         if (!mode) return;
@@ -720,6 +720,7 @@ Page({
       if (!this.tokenAlive(epoch, 'customers')) return;
       this.acceptShareWindow(page);
       const rows = (page.items || []).map(item => {
+        const level = !page.intent_truncated && item.intent && item.intent.level ? item.intent.level : '';
         const projectActivityCount = Number(item.project_activity_count || 0);
         const publicViews = Number(item.page_views || 0), projectViews = Number(item.project_views || 0);
         const views = publicViews + projectViews;
@@ -730,7 +731,7 @@ Page({
           ...visitorPresentation(item),
           project_activity_count: projectActivityCount, views,
           activity_summary_text: projectViews ? (partial ? '已统计 ' : '') + [publicViews ? '公开内容' + publicViews + '次' : '', '项目查看' + projectViews + '次'].filter(Boolean).join(' · ') : views > 0 ? `${partial ? '已统计' : '累计'}${views}次 · 停留${durationText}` : projectActivityCount > 0 ? `${projectActivityCount}条项目动态` : '暂无访问记录',
-          intent_level: !page.intent_truncated && item.intent && item.intent.level ? item.intent.level : '',
+          intent_level: level, intent_text: visitIntentText(level),
           last_visit_text: displayTime(item.last_visit), last_visit_short_text: compactTime(item.last_visit),
           duration_text: durationText,
         };
@@ -956,7 +957,7 @@ Page({
     wx.showModal({
       title: '为什么有这条记录',
       content: evidence + '\n核查编号 ' + reference + '\n如记录有误，请向客服提供日期和编号，无需发送客户资料或私密链接。',
-      confirmText: '复制编号', cancelText: '关闭',
+      confirmText: '复制编号', confirmColor: '#744125', cancelText: '关闭',
       success: result => {
         if (result.confirm && this.current(epoch) && this.data.authorization?.allowed) wx.setClipboardData({ data: reference });
       },
@@ -1137,7 +1138,7 @@ Page({
       title: '删除分享记录',
       content: '这条记录将从你的分享列表移除。原分享链接和客户访问记录仍会保留。',
       confirmText: '删除',
-      confirmColor: '#a7362f',
+      confirmColor: '#963729',
       success: result => {
         if (this._shareDeleteDialog !== dialog) return;
         this._shareDeleteDialog = null;

@@ -1,25 +1,53 @@
 @import "../base.wxss";
-.identity{margin-top:8rpx}
-.plan{font-weight:600;line-height:1.7}
-.action{margin-top:26rpx!important;width:100%}
-.field{display:flex;gap:24rpx;margin-top:22rpx}
+.identity{margin:6rpx 4rpx 26rpx}
+.identity .name{font-size:38rpx}
+.identity .note{margin-top:5rpx}
+.identity .badge{flex:none}
+.file-page .plan-card{background:#fff;border-color:#dfd4c7;word-break:break-all}
+.plan-card .section{color:#744125;font-size:28rpx;margin-bottom:6rpx}
+.plan{font-weight:600;font-size:34rpx;line-height:1.45}
+.plan-card .note{margin-top:6rpx}
+.late .plan,.late .section{color:#963729}
+.crm .action{margin-top:20rpx;width:100%;min-height:46px;white-space:normal;word-break:break-all}
+.public{color:#744125;background:#fff;border:1rpx solid #dfd4c7;font-weight:600}
+.internal{color:#5f564e;background:#f3efe9}
+.pending{color:#744125;background:#f3efe9}
+.visibility mini-icon{flex:none}
+.visibility{padding:17rpx 20rpx;border-radius:18rpx;margin:20rpx 0;font-size:26rpx;font-weight:500;word-break:break-all}
+.crm .internal-entry{display:block;width:100%;text-align:left;color:#744125;border-color:#dfd4c7}
+.lock-icon{display:flex;align-items:center;justify-content:center;width:72rpx;height:72rpx;border-radius:20rpx}
+.paired,.pickers{display:flex;align-items:center;gap:16rpx}
+.consultation-card .paired{margin-top:8px}
+.paired button,.pickers picker{flex:1;min-width:0;width:0}
+.file-page .plain{min-height:44px;width:auto;flex-shrink:0;font-size:27rpx}
+.file-page .paired button{width:0;flex:1;white-space:normal;background:#fff;border:1rpx solid #dfd4c7}
+.form-title{margin:20rpx 4rpx 14rpx}
+.file-page .follow-entry{padding:14rpx 26rpx}
+.choice{display:flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:44px;font-weight:550;color:#744125;padding:8rpx 0}
+.pickers picker+picker{border-left:1rpx solid #eeeae4}
+.plan-pickers{border-top:1rpx solid #eeeae4;padding:16rpx 0 8rpx;margin-top:8rpx}
+.plan-pickers .choice{font-size:29rpx}
+textarea{box-sizing:border-box;background:#f7f6f3;border-radius:18rpx;padding:20rpx;width:100%;height:192rpx;margin:14rpx 0;font-size:29rpx;line-height:1.55}
+.field{display:flex;gap:24rpx;margin-top:19rpx}
 .field>text:first-child{flex:0 0 120rpx;color:#75685c}
 .field>text:last-child{min-width:0;flex:1;word-break:break-all}
-.pickers{display:flex;align-items:center;gap:18rpx;margin:12rpx 0}
-.pickers picker{flex:1;min-width:0}
-.choice{background:#f8f4ef;border-radius:14rpx;text-align:center;padding:18rpx 8rpx;color:#72491f}
-textarea{box-sizing:border-box;border:1rpx solid #e6dcd2;border-radius:16rpx;padding:20rpx;width:100%;height:220rpx;margin:22rpx 0}
-.schedule{margin-top:20rpx}
-.history{margin:16rpx 0;font-size:29rpx}
-.consultation-card{margin-top:4rpx}
-.consultation-picker{background:#f8f4ef;border-radius:14rpx;padding:18rpx 12rpx;text-align:center;color:#72491f;margin-top:18rpx}
-.consultation-meta{margin-top:20rpx}
-.consultation-question{margin:18rpx 0;font-weight:500}
-.consultation-messages{margin-top:10rpx}
+.schedule{margin-top:16rpx}
+.history{margin:14rpx 0;font-size:29rpx}
+.file-page .consultation-card{border-color:#dfd4c7}
+.consultation-picker{background:#fff;border:1rpx solid #dfd4c7;border-radius:14rpx;padding:18rpx 12rpx;text-align:center;color:#744125;margin-top:18rpx;word-break:break-all}
+.consultation-meta{margin:14rpx 0 8rpx}
+.consultation-question{margin:16rpx 0;font-size:32rpx;font-weight:600}
+.consultation-messages .message{margin:20rpx 0 6rpx}
+.bubble{box-sizing:border-box;display:inline-block;text-align:left;max-width:94%;border-radius:6rpx 20rpx 20rpx 20rpx;background:#f3efe9;margin-top:8rpx;padding:16rpx 20rpx;font-size:29rpx}
+.outgoing{text-align:right}
+.outgoing .bubble{background:#fff;color:#744125;border:1rpx solid #dfd4c7;border-radius:20rpx 6rpx 20rpx 20rpx}
+.read{color:#5f564e}
+.read::before{content:"✓ ";font-weight:600}
+.read-note{margin-top:12rpx}
+.crm .public-send{background:#744125}
+.crm .cancel-reply{width:100%}
 .consultation-attachments{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10rpx;margin-top:14rpx}
-.consultation-attachment{position:relative;aspect-ratio:1;overflow:hidden;border-radius:14rpx;background:#eee6db}
+.consultation-attachment{position:relative;aspect-ratio:1;overflow:hidden;border-radius:14rpx;background:#f3efe9}
 .consultation-attachment image{display:block;width:100%;height:100%}
 .consultation-attachment-placeholder{height:100%;min-height:140rpx;display:flex;align-items:center;justify-content:center;padding:10rpx;box-sizing:border-box;color:#6f604f;font-size:22rpx;text-align:center}
 .consultation-attachment-error{position:absolute;left:0;right:0;bottom:0;padding:8rpx;background:rgba(67,45,31,.76);color:#fff;font-size:19rpx;line-height:1.4;text-align:center}
-.consultation-card .note{line-height:1.65}
-.consultation-card textarea{margin-top:18rpx}

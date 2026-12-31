@@ -1,8 +1,8 @@
 {
   "navigationBarTitleText": "机构管理",
   "navigationStyle": "default",
-  "navigationBarBackgroundColor": "#faf7f5",
-  "backgroundColor": "#faf7f5",
+  "navigationBarBackgroundColor": "#f7f6f3",
+  "backgroundColor": "#f7f6f3",
   "enablePullDownRefresh": true,
   "usingComponents": {
     "login-guard": "/components/login-guard/login-guard",

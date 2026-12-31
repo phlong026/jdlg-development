@@ -1,11 +1,62 @@
 <block wx:if="{{__profileAccessMounted}}">
 <view wx:if="{{consultationAccountChanged}}" class="page">
-  <navigation-bar title="AI建房顾问" background="#dcc7ad" />
+  <navigation-bar title="AI建房顾问" variant="note" background="#fff" />
   <text>账号已切换，请重新进入咨询。</text>
   <button bindtap="reopenConsultation">重新进入咨询</button>
 </view>
+<view wx:elif="{{callbackEditorVisible || (receiptUncertain && receiptSummary)}}" class="care-step {{callbackEditorVisible ? 'callback-sheet' : 'pending-receipt'}}">
+  <navigation-bar title="{{callbackEditorVisible ? '预约回电' : '提交结果'}}" variant="note" background="#fff" custom-back="{{true}}" bind:back="backToAdvisor" />
+  <scroll-view scroll-y class="consult-scroll">
+    <view class="step-content" wx:if="{{callbackEditorVisible}}">
+      <view wx:if="{{consultationPlan.visible || templatePreview}}" class="step-card step-plan">
+        <image wx:if="{{consultationPlan.imageUrl || templatePreview.image}}" mode="aspectFill" src="{{consultationPlan.imageUrl || templatePreview.image}}" />
+        <view class="step-question">{{consultationPlan.summary || templatePreview.title}}</view>
+      </view>
+      <view class="step-title">预约安排</view>
+      <view class="step-card">
+        <view class="step-row"><text>回电号码</text><text>{{callbackPhoneLabel}}</text></view>
+        <picker mode="date" value="{{callbackDate}}" start="{{callbackMinDate}}" end="{{callbackMaxDate}}" bindchange="onCallbackDateChange">
+          <view class="step-row"><text>预约日期</text><text>{{callbackDate}}</text><view class="advisor-chevron"></view></view>
+        </picker>
+        <picker mode="time" value="{{callbackTime}}" bindchange="onCallbackTimeChange">
+          <view class="step-row"><text>回电时间</text><text>{{callbackTime}}　北京时间</text><view class="advisor-chevron"></view></view>
+        </picker>
+      </view>
+      <view class="step-notice">仅授权本单回电，不改变长期业务联系授权。</view>
+      <view class="step-title">仅本次有效</view>
+      <view class="step-card">
+        <view>提交即同意平台顾问在预约时段就本单回电。</view>
+        <view class="step-note">可选 5 分钟后至 30 天内的时间。提交后可在“我的咨询”改约或撤回。</view>
+      </view>
+    </view>
+    <view wx:else class="step-content">
+      <view class="receipt-status">
+        <image src="./art/pending.svg" mode="aspectFit" aria-hidden="true" />
+        <view>还没核对到结果</view>
+        <view class="step-note">暂时无法确认这次咨询是否已提交。</view>
+      </view>
+      <view class="step-card">
+        <view class="step-question">{{receiptSummary.question}}</view>
+        <view class="step-row"><text>咨询类型</text><text>{{consultationKind === 'support' ? '售后与账号支持' : '建房设计咨询'}}</text></view>
+        <view class="step-row"><text>联系方式</text><text>{{receiptSummary.contact}}</text></view>
+        <view class="step-row"><text>提交内容</text><text>{{receiptSummary.images ? '文字和 ' + receiptSummary.images + ' 张图片' : '文字'}}</text></view>
+      </view>
+      <view class="step-notice">请先查原单，暂时不要再次提交。</view>
+    </view>
+  </scroll-view>
+  <view class="step-footer">
+    <block wx:if="{{callbackEditorVisible}}">
+      <button class="callback-confirm" loading="{{handoffSubmitting}}" disabled="{{handoffSubmitting}}" bindtap="confirmCallbackTime">同意本次回电并提交</button>
+      <button class="callback-cancel" bindtap="cancelCallbackTime">返回重选，不提交</button>
+    </block>
+    <block wx:else>
+      <button class="demand-summary-btn" bindtap="openConsultationList">去我的咨询核对</button>
+      <button class="callback-cancel" bindtap="backToAdvisor">返回顾问</button>
+    </block>
+  </view>
+</view>
 <view wx:elif="{{source === 'template_budget'}}" class="consult-page">
-  <navigation-bar title="{{designerPicker ? '选择意向设计师' : '咨询设计师'}}" background="#e6daca" style="flex-shrink:0" />
+  <navigation-bar title="{{designerPicker ? '选择意向设计师' : '咨询设计师'}}" variant="note" background="#fff" style="flex-shrink:0" />
   <scroll-view wx:if="{{designerPicker}}" scroll-y class="consult-scroll">
     <view class="consult-section">
       <view class="consult-row">
@@ -81,7 +132,7 @@
   <intercept-modal />
 </view>
 <view wx:else class="page advisor-page {{advisorWelcome ? 'advisor-start' : ''}} {{keyboardHeight ? 'keyboard-open' : ''}}" style="height: calc(100vh - {{keyboardHeight}}px); font-size: {{advisorFontSize}}px">
-  <navigation-bar title="{{advisorWelcome ? 'AI 建房顾问' : 'AI建房顾问'}}" background="{{advisorWelcome ? '#faf8f5' : '#dcc7ad'}}" style="flex-shrink:0" />
+  <navigation-bar title="{{advisorWelcome ? 'AI 建房顾问' : 'AI建房顾问'}}" variant="note" background="#fff" style="flex-shrink:0" />
 
   <scroll-view
     class="message-list {{demandFormVisible ? 'collecting' : ''}}"
@@ -296,7 +347,12 @@
     <view id="{{scrollAnchorId}}" class="message-bottom-anchor"></view>
   </scroll-view>
 
-  <view wx:if="{{!demandFormVisible}}" class="bottom-panel {{replyAttachments.length ? 'has-photos' : ''}} {{demandSummaryVisible ? 'summary-mode' : ''}}">
+  <view wx:if="{{!demandFormVisible}}" class="bottom-panel {{replyAttachments.length ? 'has-photos' : ''}} {{demandSummaryVisible ? 'summary-mode' : ''}} {{advisorWelcome && !keyboardHeight && !inputText && !replyAttachments.length && !attachmentError ? 'compact' : ''}}">
+    <view class="contact-consent-row" bindtap="openContactSettings" aria-role="button">
+      <text>长期业务联系{{contactPhoneConsent ? '已授权' : '未授权'}}，回电需单独确认</text>
+      <text class="contact-consent-withdraw">管理</text>
+    </view>
+
     <view wx:if="{{advisorWelcome}}" class="advisor-links">
       <view class="advisor-link advisor-human" bindtap="onQuickAction" data-key="human" hover-class="advisor-pressed" aria-role="button"><image src="./art/human.svg" />找人工</view>
       <view class="advisor-link advisor-records" bindtap="onQuickAction" data-key="consultations" hover-class="advisor-pressed" aria-role="button"><image src="./art/records.svg" />我的咨询</view>
@@ -306,11 +362,6 @@
         <text class="quick-action-title">{{item.label}}</text>
       </view>
     </view>
-    <view class="contact-consent-row" bindtap="openContactSettings">
-      <text>长期业务联系{{contactPhoneConsent ? '已授权' : '未授权'}}，回电需单独确认</text>
-      <text class="contact-consent-withdraw">管理</text>
-    </view>
-
     <view class="input-panel">
       <view class="composer-shell">
         <textarea
@@ -347,34 +398,17 @@
         <text wx:if="{{replyAttachments.length}}" class="consult-attachment-note">图片仅随人工咨询交给工作人员，不用于 AI 生成。</text>
         <text wx:if="{{attachmentError}}" class="consult-attachment-error">{{attachmentError}}</text>
         <view class="composer-toolbar">
-          <view class="composer-add" bindtap="onComposerAdd">
+          <view class="composer-add" bindtap="onComposerAdd" aria-role="button" aria-label="添加咨询图片">
             <text>+</text>
           </view>
           <button wx:if="{{replyAttachments.length}}" class="consult-attachment-submit" bindtap="handoffHuman"
             disabled="{{aiStreaming || handoffBusy || attachmentBusy}}" loading="{{handoffSubmitting}}">提交人工咨询</button>
-          <view wx:else class="composer-action send {{inputText && !aiStreaming ? 'active' : 'disabled'}}" bindtap="onSend">
+          <view wx:else class="composer-action send {{inputText && !aiStreaming ? 'active' : 'disabled'}}" bindtap="onSend" aria-role="button" aria-label="发送消息">
             <image class="composer-send-icon" src="{{advisorWelcome ? './art/arrow.svg' : sendIcon}}" mode="aspectFit" />
           </view>
         </view>
       </view>
       <text wx:if="{{liveIntentHint}}" class="intent-hint">{{liveIntentHint}}</text>
-    </view>
-  </view>
-
-  <view wx:if="{{callbackEditorVisible}}" class="callback-mask" catchtouchmove="noop">
-    <view class="callback-sheet">
-      <text class="callback-title">选择本次回电时间</text>
-      <text class="callback-desc">工作人员只在预约时段内联系。时间范围为 5 分钟后至 30 天内，提交前仍可返回重选联系方式。</text>
-      <view class="callback-pickers">
-        <picker mode="date" value="{{callbackDate}}" start="{{callbackMinDate}}" end="{{callbackMaxDate}}" bindchange="onCallbackDateChange">
-          <view class="callback-picker"><text class="callback-label">日期</text><text>{{callbackDate}}</text></view>
-        </picker>
-        <picker mode="time" value="{{callbackTime}}" bindchange="onCallbackTimeChange">
-          <view class="callback-picker"><text class="callback-label">时间</text><text>{{callbackTime}}</text></view>
-        </picker>
-      </view>
-      <button class="callback-confirm" loading="{{handoffSubmitting}}" disabled="{{handoffSubmitting}}" bindtap="confirmCallbackTime">确认时间并提交</button>
-      <button class="callback-cancel" bindtap="cancelCallbackTime">返回重选，不提交</button>
     </view>
   </view>
 

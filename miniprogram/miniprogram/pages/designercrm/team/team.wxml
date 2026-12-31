@@ -1,5 +1,5 @@
 <block wx:if="{{__profileAccessMounted}}">
-  <view class="crm">
+  <view class="crm team {{customer && !operation && (canAssign || canRemind || canTransfer) ? 'has-dock' : ''}}">
     <view wx:if="{{error}}" class="state" role="alert">
       <view>{{error}}</view><button wx:if="{{accessDenied}}" bindtap="returnHome">返回我的</button><button wx:else bindtap="retry">重新加载</button>
       <button wx:if="{{owner || group}}" class="plain" bindtap="resetFilters">重置筛选</button>
@@ -15,54 +15,67 @@
         <view class="tab {{view === 'customers' ? 'selected' : ''}}" role="tab" data-view="customers" bindtap="changeTab">{{role === 'supervisor' ? '本组客户' : '团队客户'}}</view>
         <view class="tab {{view === 'overview' ? 'selected' : ''}}" role="tab" data-view="overview" bindtap="changeTab">{{role === 'supervisor' ? '本组概览' : '经营概览'}}</view>
       </view>
-      <view class="between title" wx:if="{{overview || view === 'members'}}">
-        <view class="grow"><text class="section">{{scope}}</text><text class="note">　{{overview ? overview.memberCount : total}} 名设计师</text></view>
+      <view class="between scope" wx:if="{{overview || view === 'members'}}">
+        <view class="grow">
+          <view class="name">{{scope}}</view>
+          <view class="note">{{role === 'supervisor' ? '本组' : '全机构'}} · {{overview ? overview.memberCount : total}} 名设计师</view>
+        </view>
         <picker mode="date" fields="month" value="{{month}}" bindchange="monthChanged"><view class="month">{{month}} ﹀</view></picker>
       </view>
       <block wx:if="{{overview}}">
-        <view class="gold">
-          <view class="house" data-queue="all" bindtap="showQueue" role="button">
-            <view>客户总数</view><text class="number">{{overview.customers}}</text> 位
+        <view class="between title"><text class="section">需要关注</text><button wx:if="{{canApprove}}" class="plain" bindtap="openApprovals">业务审批 ›</button></view>
+        <view class="card metrics alerts">
+          <view wx:for="{{overview.alerts}}" wx:key="key" role="button" data-queue="{{item.key}}" bindtap="showQueue">
+            <view class="count {{item.value && item.key === 'overdue' ? 'overdue' : item.value && item.key === 'unassigned' ? 'waiting' : ''}}">{{item.value}} 位</view>
+            <view>{{item.key === 'uncontacted' ? '高意向未联' : item.label}} ›</view>
           </view>
-          <view class="metrics"><view wx:for="{{overview.metrics}}" wx:key="key" bindtap="showQueue" data-queue="{{item.key}}" role="button"><view class="count">{{item.value}}</view>{{item.label}}</view></view>
+        </view>
+        <view class="note overlap">同一客户可能出现在多项中。</view>
+        <view class="between title">
+          <text class="section">客户概况</text>
+          <view class="total" data-queue="all" bindtap="showQueue" role="button">共 {{overview.customers}} 位 ›</view>
+        </view>
+        <view class="card metrics">
+          <view wx:for="{{overview.metrics}}" wx:key="key" bindtap="showQueue" data-queue="{{item.key}}" role="button"><view class="count">{{item.value}}</view>{{item.label}}</view>
         </view>
         <view class="note" wx:if="{{overview.unknownWon || overview.unknownAdded}}">历史时间待核 · 新增 {{overview.unknownAdded}} 位，成交 {{overview.unknownWon}} 位</view>
-        <view class="between title"><text class="section">需要关注</text><button wx:if="{{canApprove}}" class="plain" bindtap="openApprovals">业务审批 ›</button></view>
-        <view class="card tight">
-          <view wx:for="{{overview.alerts}}" wx:key="key" class="between line" role="button" data-queue="{{item.key}}" bindtap="showQueue">
-            <view><text class="marker {{item.key}}"></text>{{item.label}}</view>
-            <text class="{{item.key === 'overdue' && item.value ? 'overdue' : ''}}">{{item.value}} 位　›</text>
-          </view>
-        </view>
-        <view class="between title"><text class="section">设计师客户情况</text><button bindtap="allMembers" class="plain">全部 {{overview.memberCount}} 人　›</button></view>
+        <view class="between title"><text class="section">{{role === 'supervisor' ? '本组设计师' : '设计师客户情况'}}</text><button bindtap="allMembers" class="plain">全部 {{overview.memberCount}} 人 ›</button></view>
       </block>
       <block wx:if="{{view === 'members'}}">
-        <view class="between filters">
-          <picker wx:if="{{role === 'boss' && groups.length > 1}}" range="{{groups}}" value="{{group}}" data-key="group" bindchange="choose"><view>{{groups[group]}} ﹀</view></picker>
-          <picker range="{{sorts}}" value="{{sort}}" data-key="sort" bindchange="choose"><view>按{{sorts[sort]}}排序 ﹀</view></picker>
+        <view class="between filters staff-filters">
+          <picker wx:if="{{role === 'boss' && groups.length > 1}}" range="{{groups}}" value="{{group}}" data-key="group" bindchange="choose"><view class="select"><text class="short">{{groups[group]}}</text>﹀</view></picker>
+          <picker range="{{sorts}}" value="{{sort}}" data-key="sort" bindchange="choose"><view class="select order">按{{sorts[sort]}}排序 ﹀</view></picker>
         </view>
       </block>
       <block wx:if="{{overview || view === 'members'}}">
         <view class="card roster">
-          <view class="team-row caption"><text>设计师</text><text>客户</text><text>今日</text><text>逾期</text><text>成交</text><text></text></view>
+          <view class="team-row caption {{canHandover ? 'handover-row' : ''}}"><text>设计师</text><text>客户</text><text>今日</text><text>逾期</text><text>成交</text><text>{{canHandover ? '操作' : ''}}</text></view>
           <view class="team-row {{canHandover ? 'handover-row' : ''}}" wx:for="{{overview ? overview.members : rows}}" wx:key="username" bindtap="openMember" data-owner="{{item.username}}" role="button">
-            <view class="row"><view class="avatar">{{item.initial}}</view><view class="grow">{{item.name}}<view class="note" wx:if="{{item.groupName && role === 'boss'}}">{{item.groupName}}</view><view class="note overdue" wx:if="{{item.active === false}}">待交接</view></view></view>
+            <view class="row"><view class="avatar" wx:if="{{overview}}">{{item.initial}}</view><view class="grow">{{item.name}}<view class="note" wx:if="{{item.groupName && role === 'boss'}}">{{item.groupName}}</view><view class="note overdue" wx:if="{{item.active === false}}">待交接</view></view></view>
             <text>{{item.customers}}</text><text>{{item.today}}</text><text class="{{item.overdue ? 'overdue' : ''}}">{{item.overdue}}</text><text>{{item.won}}</text><text wx:if="{{!canHandover}}">›</text>
             <button wx:if="{{canHandover}}" class="plain operation-link" catchtap="startHandover" data-from="{{item.username}}">交接</button>
           </view>
           <view class="foot" wx:if="{{overview && !overview.memberCount}}">暂无设计师</view>
         </view>
-        <view class="foot" wx:if="{{overview}}">已分配 {{overview.assigned}} 位 · 待分配 {{overview.unassigned}} 位</view>
+        <view class="foot" wx:if="{{overview}}">已分配 {{overview.assigned}} 位</view>
       </block>
       <block wx:if="{{member}}">
-        <view class="row title"><view class="avatar">{{member.initial}}</view><view class="grow"><view class="name">{{member.name}}　<text class="badge">{{member.active ? '在职' : '待交接'}}</text></view><view class="note">{{scope}}{{member.groupName && role === 'boss' ? ' · ' + member.groupName : ''}} · {{month}}</view></view></view>
-        <view class="metrics gold"><view wx:for="{{member.metrics}}" wx:key="key" data-queue="{{item.key}}" role="button" bindtap="showQueue"><view class="count">{{item.value}}</view>{{item.label}}</view></view>
-        <button wx:if="{{canHandover}}" class="plain operation-link" catchtap="startHandover" data-from="{{member.username}}">为 {{member.name}} 办理离职交接</button>
-        <view class="card tight">
-          <view class="between line" data-queue="today" bindtap="showQueue" role="button"><text>今日跟进</text><text>{{member.today}} 位　›</text></view>
-          <view class="between line" data-queue="overdue" bindtap="showQueue" role="button"><text>跟进已逾期</text><text class="overdue">{{member.overdue}} 位　›</text></view>
+        <view class="row member-head">
+          <view class="avatar">{{member.initial}}</view>
+          <view class="grow">
+            <view class="name">{{member.name}} <text class="badge {{member.active ? 'following' : ''}}">{{member.active ? '在职' : '待交接'}}</text></view>
+            <view class="note">{{scope}}{{member.groupName && role === 'boss' ? ' · ' + member.groupName : ''}} · {{month}}</view>
+          </view>
+          <button wx:if="{{canHandover}}" class="plain operation-link" catchtap="startHandover" data-from="{{member.username}}">离职交接 ›</button>
         </view>
-        <view class="crm-tabs">
+        <view class="card member-summary">
+          <view class="metrics"><view wx:for="{{member.metrics}}" wx:key="key" data-queue="{{item.key}}" role="button" bindtap="showQueue"><view class="count">{{item.value}}</view>{{item.label}}</view></view>
+          <view class="metrics follow-counts">
+            <view data-queue="today" bindtap="showQueue" role="button">今日跟进 {{member.today}} 位 ›</view>
+            <view data-queue="overdue" bindtap="showQueue" role="button" class="{{member.overdue ? 'overdue' : ''}}">已逾期 {{member.overdue}} 位 ›</view>
+          </view>
+        </view>
+        <view class="crm-tabs" role="tablist">
           <view role="tab" class="tab {{section === 'intents' ? 'selected' : ''}}" data-section="intents" bindtap="changeSection">客户意向</view>
           <view role="tab" class="tab {{section === 'customers' ? 'selected' : ''}}" data-section="customers" bindtap="changeSection">名下客户</view>
           <view role="tab" class="tab {{section === 'followups' ? 'selected' : ''}}" data-section="followups" bindtap="changeSection">跟进记录</view>
@@ -70,80 +83,139 @@
       </block>
       <block wx:if="{{intents}}">
         <view wx:if="{{!member && personal}}" class="crm-tabs"><view class="tab" role="tab" bindtap="myIntents">我的意向</view><view class="tab selected" role="tab">团队获客</view></view>
-        <view class="between title"><text class="section">{{member ? member.name : scope}}</text><text class="note">近 30 天</text></view>
-        <view class="gold">
-          <view class="house"><view>高意向转化率</view><text class="number">{{intents.rateText}}</text></view>
-          <view class="metrics"><view><view class="count">{{intents.visitors}}</view>访客</view><view><view class="count">{{intents.high}}</view>高意向</view><view><view class="count">{{intents.converted}}</view>已转客户</view><view><view class="count">{{intents.unconverted}}</view>未转客户</view></view>
-        </view>
-        <view class="note">按可识别访客去重，已转客户以建档回执为准。跨设计师的分享分别记录。</view>
-        <block wx:if="{{!member}}">
-          <view class="title section">设计师获客情况</view>
-          <view class="card roster"><view class="team-row caption"><text>分享人</text><text>访客</text><text>意向</text><text>已转</text><text>未转</text><text></text></view>
-            <view wx:for="{{intents.members}}" wx:key="username" class="team-row" data-owner="{{item.username}}" bindtap="openMember" role="button"><text>{{item.name}}</text><text>{{item.visitors}}</text><text>{{item.high}}</text><text>{{item.converted}}</text><text>{{item.unconverted}}</text><text>›</text></view>
-            <view wx:if="{{!intents.members.length}}" class="foot">暂时没有分享记录</view>
+        <view class="between title"><text class="section grow">{{member ? '高意向访客转化' : scope}}</text><text class="note">近 30 天</text></view>
+        <view class="card conversion">
+          <view wx:if="{{member}}" class="between"><text class="section">高意向转化率</text><text class="number">{{intents.rateText}}</text></view>
+          <view wx:else class="between">
+            <view><view class="section">高意向未转客户</view><view class="number waiting">{{intents.unconverted}} 位</view></view>
+            <view class="conversion-counts">高意向 {{intents.high}} 位<view class="converted">已转客户 {{intents.converted}} 位</view></view>
           </view>
-        </block>
-        <view class="section title">高意向访客</view>
-        <view class="card tight"><view wx:for="{{intents.items}}" wx:key="index" class="between line" bindtap="openIntent" data-index="{{index}}" role="{{item.canOpen ? 'button' : ''}}"><view>{{item.label}}<view class="note" wx:if="{{item.shares}}">关联 {{item.shares}} 次分享</view></view><text class="badge {{item.converted ? 'won' : ''}}">{{item.stateLabel ? (item.canOpen ? item.stateLabel + ' ›' : item.stateLabel) : (item.converted ? (item.canOpen ? '已转客户 ›' : '已转客户') : '未转客户')}}</text></view>
-          <view wx:if="{{!intents.items.length}}" class="foot">暂无可展示的高意向访客</view>
+          <view class="track" wx:if="{{intents.high > 0 && intents.rateText !== '暂无数据'}}"><view style="width:{{intents.rateText}}"></view></view>
+          <view class="metrics" wx:if="{{member}}">
+            <view><view class="count">{{intents.visitors}}</view>访客</view>
+            <view><view class="count">{{intents.high}}</view>高意向</view>
+            <view><view class="count">{{intents.converted}}</view>已转客户</view>
+            <view><view class="count">{{intents.unconverted}}</view>未转客户</view>
+          </view>
+          <view class="between conversion-base note" wx:else><text>可识别访客 {{intents.visitors}} 位</text><text>高意向转化率 {{intents.rateText}}</text></view>
+        </view>
+        <view class="note">可识别访客按人去重，转为客户以建档回执为准。跨设计师的分享分别记录。</view>
+        <view class="intent-flow">
+          <view class="intent-members" wx:if="{{!member}}">
+            <view class="title section">设计师获客情况</view>
+            <view class="card roster">
+              <view class="team-row caption"><text>分享人</text><text>访客</text><text>意向</text><text>已转</text><text>未转</text><text></text></view>
+              <view wx:for="{{intents.members}}" wx:key="username" class="team-row" data-owner="{{item.username}}" bindtap="openMember" role="button">
+                <text>{{item.name}}</text><text>{{item.visitors}}</text><text>{{item.high}}</text><text>{{item.converted}}</text><text>{{item.unconverted}}</text><text>›</text>
+              </view>
+              <view wx:if="{{!intents.members.length}}" class="foot">暂时没有分享记录</view>
+            </view>
+          </view>
+          <view class="intent-list">
+            <view class="section title">高意向访客</view>
+            <view class="card tight">
+              <view wx:for="{{intents.items}}" wx:key="index" class="between line visitor" bindtap="openIntent" data-index="{{index}}" role="{{item.canOpen ? 'button' : ''}}" hover-class="{{item.canOpen ? 'pressed' : 'none'}}">
+                <view class="avatar {{item.converted ? 'converted' : ''}}" aria-hidden="true">{{item.label[0] || '访'}}</view>
+                <view class="grow">
+                  <view class="event-name">{{item.label}}</view>
+                  <view class="note" wx:if="{{item.shares}}">关联 {{item.shares}} 次分享</view>
+                </view>
+                <text class="badge {{item.converted ? 'won' : ''}}">{{item.stateLabel || (item.converted ? '已转客户' : '未转客户')}}{{item.canOpen ? ' ›' : ''}}</text>
+              </view>
+              <view wx:if="{{!intents.items.length}}" class="foot">暂无可展示的高意向访客</view>
+            </view>
+          </view>
         </view>
       </block>
       <block wx:if="{{view === 'customers' || (member && section === 'customers')}}">
         <view class="between search" wx:if="{{!member}}"><input class="grow" placeholder="搜索姓名、编号或项目" maxlength="50" value="{{keyword}}" bindinput="searchInput" bindconfirm="search" confirm-type="search"/><button class="plain" bindtap="search">搜索</button></view>
-        <view class="between filters">
-          <picker wx:if="{{!member}}" range="{{owners}}" range-key="label" value="{{owner}}" data-key="owner" bindchange="choose"><view class="short">{{owners[owner].label}} ﹀</view></picker>
-          <picker range="{{stages}}" value="{{stage}}" data-key="stage" bindchange="choose"><view>{{stages[stage]}} ﹀</view></picker>
-          <picker wx:if="{{!member}}" range="{{sources}}" value="{{source}}" data-key="source" bindchange="choose"><view>{{sources[source]}} ﹀</view></picker>
-          <button class="plain" wx:if="{{member && (queue !== 'all' || stage)}}" bindtap="resetFilters">重置</button>
+        <view class="between filters {{member ? 'member-filters' : ''}}">
+          <picker wx:if="{{!member}}" range="{{owners}}" range-key="label" value="{{owner}}" data-key="owner" bindchange="choose"><view class="select"><text class="short">{{owner ? owners[owner].label : '设计师'}}</text>﹀</view></picker>
+          <picker range="{{stages}}" value="{{stage}}" data-key="stage" bindchange="choose"><view class="select"><text class="short">{{stage || member ? stages[stage] : '阶段'}}</text>﹀</view></picker>
+          <picker wx:if="{{!member}}" range="{{sources}}" value="{{source}}" data-key="source" bindchange="choose"><view class="select"><text class="short">{{source ? sources[source] : '来源'}}</text>﹀</view></picker>
+          <picker wx:if="{{!member}}" range="{{intentNames}}" value="{{intent}}" data-key="intent" bindchange="choose"><view class="select"><text class="short">{{intent ? intentNames[intent] : '意向'}}</text>﹀</view></picker>
+          <block wx:if="{{member}}">
+            <text class="note">{{total}} 位客户</text>
+            <button class="plain" wx:if="{{queue !== 'all' || stage}}" bindtap="resetFilters">重置</button>
+            <text class="note" wx:else>最近更新 ↓</text>
+          </block>
         </view>
-        <scroll-view wx:if="{{!member}}" scroll-x enhanced show-scrollbar="{{false}}" class="queues">
-          <view class="queue {{queue === item.key ? 'active' : ''}}" wx:for="{{queues}}" wx:key="key" role="button" data-queue="{{item.key}}" bindtap="showQueue">{{item.text}}</view>
+        <scroll-view wx:if="{{!member}}" scroll-x enhanced show-scrollbar="{{false}}" class="queues" scroll-into-view="queue-{{queue}}">
+          <view id="queue-{{item.key}}" class="queue {{queue === item.key ? 'active' : ''}}" wx:for="{{queues}}" wx:key="key" role="button" data-queue="{{item.key}}" bindtap="showQueue">{{item.text}}</view>
         </scroll-view>
         <view wx:if="{{queue === 'added' || queue === 'won'}}" class="note">{{month}} {{queue === 'won' ? '成交按批准' : '新增按建档'}}当时的负责人统计。这里只列出当前可查看的档案。</view>
-        <view class="between note summary"><view class="grow"><view>{{member ? member.name : scope}}</view><view>{{total}} 位客户</view></view>
-          <picker wx:if="{{!member}}" range="{{intentNames}}" value="{{intent}}" data-key="intent" bindchange="choose"><view>{{intentNames[intent]}} ﹀</view></picker>
-          <button class="plain" wx:if="{{!member && (keyword || owner || stage || source || intent || queue !== 'all')}}" bindtap="resetFilters">重置</button><text wx:else>最近更新 ↓</text>
+        <view class="between note summary" wx:if="{{!member}}">
+          <view class="grow">{{scope}} · {{total}} 位客户</view>
+          <button class="plain" wx:if="{{keyword || owner || stage || source || intent || queue !== 'all'}}" bindtap="resetFilters">重置筛选</button>
+          <text wx:else>最近更新 ↓</text>
         </view>
-        <view wx:for="{{rows}}" wx:key="id" class="card" role="button" bindtap="openDetail" data-id="{{item.id}}">
-          <view class="row"><view class="avatar">{{item.initial}}</view><view class="grow"><view class="name">{{item.name}}　<text class="badge {{item.overdue ? 'late' : item.stage}}">{{item.overdue ? '已逾期' : item.stageText}}</text></view><view class="note">{{member ? item.intent : item.ownerName}}{{item.groupName && role === 'boss' ? ' · ' + item.groupName : ''}} · {{item.source}}</view></view><text>›</text></view>
-          <view class="reason" wx:if="{{item.category || item.buildingArea}}">{{item.category || '建房需求'}}{{item.buildingArea ? ' · ' + item.buildingArea + ' ㎡' : ''}}</view>
+        <view wx:for="{{rows}}" wx:key="id" class="card customer-card {{operation === 'assign' && operationCustomer.id === item.id ? 'selected-card' : ''}}" role="button" bindtap="openDetail" data-id="{{item.id}}">
+          <view class="between">
+            <view class="name grow">{{item.name}}</view>
+            <text class="badge {{item.overdue ? 'late' : item.assignable ? 'waiting' : item.stage}}">{{item.overdue ? '已逾期' : item.assignable ? '待分配' : item.stageText}}</text>
+          </view>
+          <view class="note">{{item.source}}{{member && item.intent ? ' · ' + item.intent : ''}}{{!member && !item.assignable ? ' · ' + item.ownerName : ''}}{{item.groupName && role === 'boss' ? ' · ' + item.groupName : ''}}{{item.category ? ' · ' + item.category : ''}}{{item.buildingArea ? ' · ' + item.buildingArea + ' ㎡' : ''}}</view>
+          <view class="note" wx:if="{{item.consultationNo || (item.contactPreference === 'online' || item.contactPreference === '仅在线' || item.contactPreference === '仅在线沟通') || item.assignable && item.number}}">
+            <text wx:if="{{item.consultationNo}}">咨询 {{item.consultationNo}}</text><text wx:elif="{{item.assignable && item.number}}">{{item.number}}</text>
+            <text wx:if="{{(item.contactPreference === 'online' || item.contactPreference === '仅在线' || item.contactPreference === '仅在线沟通')}}" class="online">仅在线</text>
+          </view>
           <view class="reason" wx:if="{{item.uncontacted}}">高意向 · 尚无有效联系记录</view>
-          <view class="between divider"><text class="{{item.overdue ? 'overdue' : ''}}">{{item.next ? (item.overdue ? '已逾期 · ' : '计划 · ') + item.next : '暂无下次计划'}}</text><text class="link">查看档案</text></view>
-          <view class="between operation-actions" wx:if="{{item.assignable || item.ownerUsername}}">
-            <text class="note">{{item.consultationNo ? '咨询 ' + item.consultationNo : '机构客户'}}{{item.contactPreference === 'online' ? ' · 仅在线' : ''}}</text>
-            <button wx:if="{{canAssign && item.assignable}}" class="plain operation-link" catchtap="startAssign" data-id="{{item.id}}">首次分配</button>
+          <view class="schedule {{item.overdue ? 'overdue' : ''}}" wx:if="{{item.next}}">{{item.overdue ? '原定 ' : ''}}{{item.next}}</view>
+          <view class="note" wx:else>暂无下次计划</view>
+          <view class="between card-end">
+            <text class="link">查看档案 ›</text>
+            <button wx:if="{{canAssign && item.assignable}}" class="primary row-action" catchtap="startAssign" data-id="{{item.id}}">{{queue === 'unassigned' ? '为' + item.name + '首次分配' : '首次分配'}}</button>
             <text wx:elif="{{item.assignable}}" class="note">未获分配权限</text>
-            <button wx:elif="{{canRemind && item.canRemind}}" class="plain operation-link" catchtap="startRemind" data-id="{{item.id}}">站内催办</button>
+            <button wx:elif="{{canRemind && item.canRemind}}" class="outline row-action" catchtap="startRemind" data-id="{{item.id}}">站内催办</button>
             <text wx:elif="{{item.canRemind}}" class="note">未获站内提醒权限</text>
           </view>
         </view>
       </block>
-      <view wx:if="{{member && section === 'followups'}}">
-        <view class="card" wx:for="{{rows}}" wx:key="id" role="button" bindtap="openDetail" data-id="{{item.customerId}}"><view class="between"><text class="section">{{item.customerName}}</text><text class="link">查看档案 ›</text></view><view>{{item.kind}}　{{item.outcome}}</view><view class="note">{{item.date}}</view></view>
+      <view wx:if="{{member && section === 'followups' && rows.length}}" class="card history">
+        <block wx:for="{{rows}}" wx:key="id">
+          <view wx:if="{{item.customerId}}" class="between event" role="button" bindtap="openDetail" data-id="{{item.customerId}}">
+            <view class="grow"><view class="event-name">{{item.customerName}}</view><view>{{item.kind}} {{item.outcome}}</view><view class="note">{{item.date}}</view></view>
+            <text class="link">查看档案 ›</text>
+          </view>
+          <view wx:else class="between event">
+            <view class="grow"><view class="event-name" wx:if="{{item.customerName}}">{{item.customerName}}</view><view>{{item.kind}} {{item.outcome}}</view><view class="note">{{item.date}}</view></view>
+            <text class="note">未关联档案</text>
+          </view>
+        </block>
       </view>
       <block wx:if="{{customer}}">
         <view wx:if="{{transferNotice}}" class="card receipt" role="alert">
           <view>{{transferNotice}}</view>
           <view class="note">当前负责人　{{customer.ownerName}}</view>
         </view>
-        <view class="card">
-          <view class="row"><view class="avatar">{{customer.initial}}</view><view class="grow"><view class="name">{{customer.name}}　<text class="badge {{customer.stage}}">{{customer.stageText}}</text></view>
-            <view class="note">{{customer.number}} · {{customer.source}}　{{customer.intent}}</view></view></view>
-          <view class="divider">负责人　{{customer.ownerName}}<view class="note">{{scope}}{{customer.groupName && role === 'boss' ? ' · '+customer.groupName : ''}}{{customer.origin ? ' · 最初获客 ' + customer.origin : ''}}</view></view>
-          <view class="reason" wx:if="{{customer.category || customer.buildingArea}}">{{customer.category || '建房需求'}}{{customer.buildingArea ? ' · ' + customer.buildingArea + ' ㎡' : ''}}</view>
-          <view class="reason" wx:if="{{customer.uncontacted}}">高意向 · 尚无有效联系记录</view>
-          <view class="divider {{customer.overdue ? 'overdue' : ''}}">下次计划　{{customer.next || '暂未安排'}}</view>
-          <view wx:if="{{customer.consultationNo}}" class="note">咨询 {{customer.consultationNo}}</view>
-          <view wx:if="{{customer.demandSummary}}" class="wrap">{{customer.demandSummary}}</view>
-          <view class="operation-actions between" wx:if="{{canAssign || canRemind || canTransfer}}">
-            <button wx:if="{{canAssign}}" class="primary operation-button" catchtap="startAssign" data-id="{{customer.id}}">首次分配</button>
-            <button wx:if="{{canRemind}}" class="plain operation-link" catchtap="startRemind" data-id="{{customer.id}}">站内催办</button>
-            <button wx:if="{{canTransfer}}" class="plain operation-link" catchtap="startTransfer" data-id="{{customer.id}}">转交客户</button>
+        <view class="card row identity">
+          <view class="avatar">{{customer.initial}}</view>
+          <view class="grow">
+            <view class="name">{{customer.name}}</view>
+            <view class="note">{{customer.category || customer.source}}{{customer.buildingArea ? ' · ' + customer.buildingArea + ' ㎡' : ''}}{{customer.intent ? ' · ' + customer.intent : ''}}</view>
           </view>
-          <view class="note" wx:if="{{customer.assignable && !canAssign}}">未获分配权限，请联系机构负责人。</view>
-          <view class="note" wx:if="{{customer.ownerUsername && !canTransfer && !transferPending}}">未获转交权限</view>
-          <view class="note" wx:if="{{customer.canRemind && !canRemind}}">未获站内提醒权限</view>
-          <view class="note" wx:if="{{customer.contactPreference}}">联系偏好 · {{customer.contactPreference === 'online' ? '仅在线' : customer.contactPreference === 'account_phone' ? '账号绑定号码回电' : '本次号码回电'}}</view>
+          <text class="badge following">管理视角</text>
+        </view>
+        <view class="card owner-plan {{customer.overdue ? 'late' : ''}}">
+          <view class="owner">负责人　{{customer.ownerName}}{{customer.groupName && role === 'boss' ? ' · ' + customer.groupName : ''}}</view>
+          <view class="note">{{scope}}{{customer.origin ? ' · 最初获客 ' + customer.origin : ''}}</view>
+          <view class="schedule-title">{{customer.overdue ? '已逾期' : '下次计划'}} · {{customer.next || '暂未安排'}}</view>
+          <view class="reason" wx:if="{{customer.uncontacted}}">高意向 · 尚无有效联系记录</view>
+          <view wx:if="{{customer.demandSummary}}" class="wrap">{{customer.demandSummary}}</view>
+        </view>
+        <view class="card facts">
+          <view class="between line"><text class="note">客户编号</text><text class="fact">{{customer.number || '暂未提供'}}</text></view>
+          <view class="between line"><text class="note">客户来源</text><text class="fact">{{customer.source}} · {{customer.stageText}}</text></view>
+          <view class="between line" wx:if="{{customer.contactPreference}}"><text class="note">联系偏好</text><text class="fact">{{customer.contactPreference === 'online' || customer.contactPreference === '仅在线' || customer.contactPreference === '仅在线沟通' ? '仅在线' : customer.contactPreference === 'account_phone' ? '账号绑定号码回电' : customer.contactPreference === 'provided_phone' ? '本次号码回电' : '待核对'}}</text></view>
+          <view class="between line" wx:if="{{customer.consultationNo}}"><text class="note">咨询编号</text><text class="fact">咨询 {{customer.consultationNo}}</text></view>
+          <view class="line note" wx:if="{{customer.assignable && !canAssign}}">未获分配权限，请联系机构负责人。</view>
+          <view class="line note" wx:if="{{customer.ownerUsername && !canTransfer && !transferPending}}">未获转交权限</view>
+          <view class="line note" wx:if="{{customer.canRemind && !canRemind}}">未获站内提醒权限</view>
+        </view>
+        <view class="operation-actions between {{operation ? '' : 'dock'}}" wx:if="{{canAssign || canRemind || canTransfer}}">
+          <button wx:if="{{canTransfer}}" class="outline operation-link" catchtap="startTransfer" data-id="{{customer.id}}">转交客户</button>
+          <button wx:if="{{canAssign}}" class="primary operation-button" catchtap="startAssign" data-id="{{customer.id}}">首次分配</button>
+          <button wx:if="{{canRemind}}" class="{{canAssign ? 'outline' : 'primary'}} operation-link" catchtap="startRemind" data-id="{{customer.id}}">站内催办</button>
         </view>
         <view wx:if="{{plan}}" class="card">
           <view class="section">咨询时的方案</view>
@@ -152,7 +224,7 @@
           <text wx:if="{{planText}}" class="wrap">{{planText}}</text><view wx:if="{{planError}}" class="error">{{planError}}</view>
         </view>
         <view class="card"><view class="section">跟进记录</view>
-          <view class="divider" wx:for="{{timeline}}" wx:key="id">
+          <view class="event" wx:for="{{timeline}}" wx:key="id">
             <view class="between">{{item.kind}}{{item.outcome ? ' · ' + item.outcome : ''}}<text class="note">{{item.date}}</text></view>
             <view class="note">{{item.operator}}　{{item.stage}}</view><view wx:if="{{item.next}}" class="note">下次跟进 · {{item.next}}</view>
           </view>
@@ -174,25 +246,38 @@
       </block>
       <view id="crm-operation" class="card" wx:if="{{operation}}">
         <view class="between"><text class="section">{{operationTitle}}</text><button class="plain" disabled="{{operationSaving}}" bindtap="closeOperation">取消</button></view>
-        <view class="note" wx:if="{{operationCustomer.name}}">{{operationCustomer.name}}{{operationCustomer.number ? ' · '+operationCustomer.number : ''}}{{operation === 'transfer' ? ' · 原负责人 '+operationCustomer.ownerName : ''}}</view>
-        <view class="overdue" wx:if="{{operation === 'remind' && operationCustomer.overdue}}">{{operationCustomer.overdueDays ? '已逾期 ' + operationCustomer.overdueDays + ' 天' : '已逾期，不足 1 天'}}</view>
+        <view wx:if="{{operationCustomer.name}}" class="operation-subject {{operationCustomer.overdue && operation === 'remind' ? 'late' : ''}}">
+          <view class="name">{{operationCustomer.name}} <text class="note">{{operationCustomer.number}}</text></view>
+          <view wx:if="{{operation === 'transfer'}}">原负责人 {{operationCustomer.ownerName}}</view>
+          <view wx:if="{{operation === 'remind' && operationCustomer.overdue}}" class="overdue">{{operationCustomer.overdueDays ? '已逾期 ' + operationCustomer.overdueDays + ' 天' : '已逾期，不足 1 天'}}</view>
+          <view wx:if="{{operation === 'remind' && operationCustomer.next}}" class="note">原计划 {{operationCustomer.next}}</view>
+        </view>
         <view class="error" wx:if="{{operationError}}" role="alert">{{operationError}}</view>
         <block wx:if="{{operation !== 'handover_result'}}">
-          <view wx:if="{{operation === 'remind'}}" class="note">收件人　{{operationCustomer.ownerName}} · 仅发送站内提醒</view>
+          <view wx:if="{{operation === 'remind'}}" class="internal"><mini-icon name="lock-on" size="17px" color="#5f564e"/><text class="grow">收件人　{{operationCustomer.ownerName}} · 仅发送站内提醒</text></view>
           <picker wx:else range="{{operationReceivers}}" range-key="label" value="{{operationTarget}}" data-key="target" bindchange="operationInput" disabled="{{operationSaving || operationStale || operationUncertain}}">
-            <view class="operation-picker">{{operationReceivers[operationTarget].label || '请选择接收人'}} ﹀</view>
+            <view class="operation-picker between"><text class="note">接收人</text><text class="fact">{{operationReceivers[operationTarget].label || '请选择接收人'}} ﹀</text></view>
           </picker>
+          <view class="field-label">{{operation === 'remind' ? '催办内容' : operation === 'transfer' ? '转交原因' : operation === 'assign' ? '分配原因' : '交接原因'}}</view>
           <textarea wx:if="{{operation !== 'remind'}}" maxlength="500" value="{{operationReason}}" data-key="reason" bindinput="operationInput" disabled="{{operationSaving || operationStale || operationUncertain}}" placeholder="{{operation === 'handover' ? '填写交接原因' : '填写操作原因'}}"/>
           <textarea wx:if="{{operation === 'remind'}}" maxlength="500" value="{{operationContent}}" data-key="content" bindinput="operationInput" disabled="{{operationSaving || operationStale || operationUncertain}}" placeholder="填写发给当前负责人的站内催办"/>
-          <view class="between operation-date" wx:if="{{operation === 'assign' || operation === 'remind'}}"><text>截止时间（北京时间）</text></view>
+          <view class="between operation-date" wx:if="{{operation === 'assign' || operation === 'remind'}}"><text>{{operation === 'assign' ? '首次联系截止' : '截止时间'}}</text><text class="note">北京时间</text></view>
           <view class="pickers" wx:if="{{operation === 'assign' || operation === 'remind'}}">
             <picker mode="date" value="{{operationDate}}" data-key="date" bindchange="operationInput" disabled="{{operationSaving || operationStale || operationUncertain}}"><view class="operation-picker">{{operationDate}}</view></picker>
             <picker mode="time" value="{{operationTime}}" data-key="time" bindchange="operationInput" disabled="{{operationSaving || operationStale || operationUncertain}}"><view class="operation-picker">{{operationTime}}</view></picker>
           </view>
+          <view wx:if="{{operation === 'transfer'}}" class="note transfer-note">确认后转交当前客户及未完成任务，保留历史记录。</view>
           <block wx:if="{{operationPreview}}">
             <view class="operation-preview">
               <view class="section">操作预览</view>
-              <block wx:if="{{operation === 'assign'}}"><view class="note">接收人 {{operationReceivers[operationTarget].label}}</view><view class="note">名下 {{operationPreview.target.customers}} 位 · 今日 {{operationPreview.target.today}} 位 · 逾期 {{operationPreview.target.overdue}} 位</view></block>
+              <block wx:if="{{operation === 'assign'}}">
+                <view class="note">接收人 {{operationReceivers[operationTarget].label}}</view>
+                <view class="metrics">
+                  <view><view class="count">{{operationPreview.target.customers}}</view>名下客户</view>
+                  <view><view class="count">{{operationPreview.target.today}}</view>今日跟进</view>
+                  <view><view class="count {{operationPreview.target.overdue ? 'overdue' : ''}}">{{operationPreview.target.overdue}}</view>已逾期</view>
+                </view>
+              </block>
               <block wx:else><view class="note">共 {{operationPreview.counts.total}} 位客户 · {{operationPreview.counts.taskCount}} 项未完成任务</view><view class="note">企业微信关系 {{operationPreview.wecom.total}} 项，接替继续延期</view>
                 <view class="operation-items"><view class="divider" wx:for="{{operationPreview.items}}" wx:key="customerId"><view class="between"><text>{{item.customerNumber || item.customerId}}</text><text>{{item.transferable ? '可交接' : '将跳过'}}</text></view><view class="note" wx:if="{{item.reason}}">{{item.reason}}</view><view class="note">版本 V{{item.version}} · 待办 {{item.taskCount}}</view></view></view>
               </block>
@@ -200,22 +285,21 @@
           </block>
           <button wx:if="{{operationStale}}" class="primary operation-button" bindtap="closeOperation" data-reload="{{true}}">关闭并刷新</button>
           <block wx:elif="{{operation === 'assign' || operation === 'handover'}}">
-            <button wx:if="{{!operationPreviewHash || operationPreviewing && operationUncertain}}" class="plain operation-button" disabled="{{operationSaving || operationUncertain && !operationPreviewing}}" loading="{{operationSaving}}" bindtap="previewOperation">{{operationUncertain ? '按原编号重试预览' : '生成操作预览'}}</button>
-            <button wx:else class="primary operation-button" disabled="{{operationSaving}}" loading="{{operationSaving}}" bindtap="confirmOperation">{{operationUncertain ? '按原编号重试' : '确认执行'}}</button>
+            <button wx:if="{{!operationPreviewHash || operationPreviewing && operationUncertain}}" class="primary operation-button" disabled="{{operationSaving || operationUncertain && !operationPreviewing}}" loading="{{operationSaving}}" bindtap="previewOperation">{{operationUncertain ? '按原编号重试预览' : '生成操作预览'}}</button>
+            <button wx:else class="primary operation-button" disabled="{{operationSaving}}" loading="{{operationSaving}}" bindtap="confirmOperation">{{operationUncertain ? '按原编号重试' : operation === 'assign' ? '确认分配给' + operationReceivers[operationTarget].label : '确认交接'}}</button>
           </block>
-          <button wx:else class="primary operation-button" disabled="{{operationSaving}}" loading="{{operationSaving}}" bindtap="confirmOperation">{{operationUncertain ? '按原编号重试' : operation === 'remind' ? '确认发送催办' : '确认转交'}}</button>
+          <button wx:else class="primary operation-button" disabled="{{operationSaving}}" loading="{{operationSaving}}" bindtap="confirmOperation">{{operationUncertain ? '按原编号重试' : operation === 'remind' ? '发送催办给' + operationCustomer.ownerName : operationTarget ? '确认转给' + operationReceivers[operationTarget].label : '确认转交'}}</button>
         </block>
       </view>
       <view class="card" wx:if="{{operation === 'handover_result'}}">
-        <view class="section">离职交接结果 · {{operationResult.batchId}}</view>
-        <view class="badge">{{operationResult.statusText}}</view>
-        <view class="error" wx:if="{{operationError}}" role="alert">{{operationError}}</view>
+        <view class="between"><view class="section">离职交接结果</view><view class="badge {{operationResult.status === 'failed' ? 'late' : operationResult.status === 'completed' ? 'won' : ''}}">{{operationResult.statusText}}</view></view>
+        <view class="note" user-select>原批次 {{operationResult.batchId}}</view>
         <view class="note">共 {{operationResult.totalCount}} 位 · 成功 {{operationResult.successCount}} · 失败 {{operationResult.failedCount}} · 跳过 {{operationResult.skippedCount}}</view>
         <view class="note">迁移待办 {{operationResult.taskCount}} 项</view>
         <view class="operation-preview"><view class="note">{{operationResult.wecomText}}</view><view class="note" wx:if="{{operationResult.wecomPending}}">待后期核对 {{operationResult.wecomPending}} 项</view></view>
         <view class="operation-items"><view class="divider" wx:for="{{operationResult.items}}" wx:key="customerId"><view class="between"><text>{{item.customerNumber || item.customerId}}</text><text class="{{item.status === 'failed' ? 'overdue' : ''}}">{{item.statusText}}</text></view><view class="note" wx:if="{{item.reason}}">{{item.reason}}</view><view class="note" wx:if="{{item.taskCount}}">迁移待办 {{item.taskCount}} 项</view></view></view>
         <button wx:if="{{operationResult.hasRetryable && !operationStale}}" class="plain operation-button" disabled="{{operationSaving}}" loading="{{operationSaving}}" bindtap="retryHandover">按原批次重试可重试失败项</button>
-        <view class="between operation-actions"><button class="plain operation-link" disabled="{{operationSaving}}" bindtap="refreshOperationResult">刷新批次状态</button><button class="primary operation-button" bindtap="closeOperation" data-reload="{{true}}">完成并刷新名单</button></view>
+        <view class="between operation-actions"><button class="outline operation-link" disabled="{{operationSaving}}" bindtap="refreshOperationResult">刷新批次状态</button><button class="primary operation-button" bindtap="closeOperation" data-reload="{{true}}">完成并刷新名单</button></view>
       </view>
       <view wx:if="{{more || loading}}" class="foot"><button class="plain" disabled="{{loading}}" bindtap="onReachBottom">{{loading ? '加载中…' : '加载更多'}}</button></view>
       <view class="foot" wx:elif="{{!overview && !customer && !intents && !rows.length}}">暂无符合条件的记录</view>

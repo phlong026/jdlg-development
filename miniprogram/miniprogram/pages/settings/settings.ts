@@ -130,6 +130,8 @@ Page({
     const token = wx.getStorageSync('token')
     const epoch = this.__contactEpoch
     wx.showModal({
+      confirmColor: accepted ? '#744125' : '#963729',
+      cancelColor: '#5f564e',
       title: accepted ? '允许长期业务联系' : '撤回全部业务联系授权',
       content: accepted
         ? '允许平台在你主动咨询或访问分享内容后，使用账号绑定手机号进行业务跟进和线索登记。仅预约本次回电无需开启，可随时撤回。'

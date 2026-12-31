@@ -1,7 +1,7 @@
 'use strict';
 const api = require('../api');
-const { present, stages, intents, localTime } = require('../presentation');
-const initial = { keyword: '', queue: 'all', stageIndex: 0, intentIndex: 0 };
+const { present, stages, intents, localTime, planTime } = require('../presentation');
+const initial = { filtersOpen: false, keyword: '', queue: 'all', stageIndex: 0, intentIndex: 0 };
 const closedInbox = { noticesOpen:false, notices:[], noticeBusy:false, noticeError:'' };
 function noticeItems(items) {
   if(!Array.isArray(items)) throw Error('提醒数据不完整');
@@ -17,10 +17,24 @@ function noticeItems(items) {
   }
   return Array.from(result.values());
 }
+// Count only validated records already returned by the on-demand inbox.
+function unreadCount(rows) {
+  return rows.filter(row => !row.seen).length;
+}
+function customerCard(customer, today, tomorrow) {
+  const card = present(customer);
+  const time = card.canFollow && card.stage !== 'paused' && planTime(customer);
+  if (customer.canFollow === false) card.canFollow = false;
+  if (!time) return card;
+  const date = time.slice(0, 10);
+  const label = date === today ? '今天' : date === tomorrow ? '明天' : date.slice(0, 4) === today.slice(0, 4)
+    ? date.slice(5).replace('-', '/') : date;
+  return { ...card, nextLabel: label + time.slice(10) };
+}
 const stageKeys = ['', ...Object.keys(stages)];
 const intentKeys = ['', ...Object.keys(intents), 'unknown'];
 Page({
-  data: { ...initial, ...closedInbox, noticeAllowed:false,
+  data: { ...initial, ...closedInbox, unread:0, noticeAllowed:false,
     queues: [{ key: 'all', text: '全部' }, { key: 'today', text: '今日跟进' }, { key: 'overdue', text: '已逾期' },
       { key: 'unplanned', text: '未安排' }, { key: 'pending', text: '待核实' }],
     stages: ['全部阶段', ...Object.values(stages)], intents: ['全部意向', ...Object.values(intents), '待判断'],
@@ -31,7 +45,7 @@ Page({
     if (this._token !== token) { this._scrollTop=0; this._page=0; this.setData({ ...initial }); this._search = ''; }
     this._token = token;
     this._visible = true;
-    this.setData({teamRole:'',noticeAllowed:false});
+    this.setData({teamRole:'',noticeAllowed:false,unread:0,filtersOpen:false});
     const epoch=this._accountEpoch=(this._accountEpoch || 0)+1;
     if (this.current() && api.access) {
       api.access().then(a=>{
@@ -68,13 +82,15 @@ Page({
   clearVisibleState() {
     this._visible = false; this._epoch++;this._accountEpoch++;
     this.clearNotices(true);
-    this.setData({ teamRole:'', items: [], total: 0, ready: false, error: '', loading: false, more: false });
+    this.setData({ teamRole:'', filtersOpen:false, items: [], total: 0, ready: false, error: '', loading: false, more: false });
   },
   onUnload() { this.clearVisibleState(); },
   current() { return this._visible && this._token && this._token === String(wx.getStorageSync('token') || ''); },
   clearNotices(revoke=false) {
     this._noticeEpoch=(this._noticeEpoch||0)+1;
-    this.setData({...closedInbox,...(revoke?{noticeAllowed:false}:{})});
+    const uncertain = this.data.noticeError || this.data.notices.some(row => row.pending);
+    this.setData({ ...closedInbox, unread: revoke || uncertain ? 0 : this.data.unread,
+      ...(revoke ? { noticeAllowed:false } : {}) });
   },
   noticesCurrent(epoch=this._noticeEpoch) {
     if(!this._visible || epoch!==this._noticeEpoch) return false;
@@ -90,11 +106,12 @@ Page({
   async reloadNotices() {
     if(!this.noticesCurrent() || !this.data.noticesOpen || this.data.noticeBusy) return;
     const epoch=++this._noticeEpoch;
-    this.setData({noticeBusy:true,noticeError:'',notices:[]});
+    this.setData({noticeBusy:true,noticeError:'',notices:[],unread:0});
     try {
       const result=await api.notices();
       if(!this.noticesCurrent(epoch)) return;
-      this.setData({noticeBusy:false,notices:noticeItems(result?.items)});
+      const notices = noticeItems(result?.items);
+      this.setData({noticeBusy:false,notices,unread:unreadCount(notices)});
     } catch(e) {
       if(!this.noticesCurrent(epoch)) return;
       if([401,403,404].includes(e.statusCode)) return this.clearNotices(true);
@@ -118,7 +135,8 @@ Page({
       const result=await api.markSeen(row.id);
       if(!this.noticesCurrent(epoch)) return;
       if(result?.id!==row.id || result.seen!==true) throw Error('回执不匹配');
-      this.setData({notices:update({pending:false,seen:true})});
+      const notices = update({pending:false,seen:true});
+      this.setData({notices,unread:unreadCount(notices)});
     } catch(e) {
       if(!this.noticesCurrent(epoch)) return;
       if([401,403,404].includes(e.statusCode)) return this.clearNotices(true);
@@ -140,7 +158,10 @@ Page({
         const result = await api.list({ queue:this.data.queue, keyword:this._search,
           stage:stageKeys[this.data.stageIndex], intent:intentKeys[this.data.intentIndex], page, page_size:20 });
         if (!this.current() || epoch !== this._epoch) return;
-        result.list.forEach(item => rows.set(item.id,present(item)));
+        const now = Date.now();
+        const today = localTime(new Date(now).toISOString()).slice(0,10);
+        const tomorrow = localTime(new Date(now + 86400000).toISOString()).slice(0,10);
+        result.list.forEach(item => rows.set(item.id,customerCard(item,today,tomorrow)));
         const more=result.list.length>0 && (result.page_size ? page*result.page_size : rows.size)<result.total;
         if (more && page<restoreTo) { page++; continue; }
         this._page=page;
@@ -160,6 +181,13 @@ Page({
   onPullDownRefresh() { return this.load(true).finally(() => wx.stopPullDownRefresh()); },
   onReachBottom() { if (!this.data.error) return this.load(false); },
   retry() { return this.load(!this.data.ready); },
+  toggleFilters() { this.setData({filtersOpen:!this.data.filtersOpen}); },
+  quickFollow(e) {
+    const id = e.currentTarget.dataset.id;
+    if (this.current() && this.data.ready && this.data.items.some(c => c.id === id && c.canFollow)) {
+      wx.navigateTo({url:'/pages/designercrm/detail/detail?id='+encodeURIComponent(id)+'&action=follow'});
+    }
+  },
   searchInput(e) { this.setData({ keyword: e.detail.value }); },
   search() { this._search = this.data.keyword.trim(); return this.load(true); },
   clear() { this.setData({ ...initial }); this._search = ''; return this.load(true); },

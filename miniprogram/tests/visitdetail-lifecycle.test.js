@@ -16,6 +16,7 @@ test('客户详情只按本次本人账号的联系条件显示，不能用转�
   const page=loadPage({visitor:detail.visitor_key,name:'路由中的旧称呼'},{listMyVisitorEntries:async()=>({...detail,items:[]})});
   page.onShow();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(page.data.contactLabel,expected[i]);
+  assert.equal(page.data.contactReady,i===0);
   assert.equal(page.data.canLinkProject,i < 3);
   assert.doesNotMatch(page.data.visitor_name,/旧称呼|历史昵称|旧昵称/);
   if (i===0) assert.equal(page.data.visitor_name,'用户 #77 · 未设置昵称');
@@ -29,6 +30,7 @@ test('详情重新核实及网络失败后不会沿用先前的联系许可',asy
  page.onShow();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(page.data.contactLabel,'已授权使用账号手机号联系');
  page.onHide();page.onShow();assert.equal(page.data.contactLabel,'');
+ assert.equal(page.data.contactReady,false);
  await new Promise(resolve=>setImmediate(resolve));
  const failed=loadPage({visitor:'u:77'},{listMyVisitorEntries:()=>new Promise((_resolve,reject)=>{rejectRead=reject})});
  failed.setData({contactLabel:'已授权使用账号手机号联系'});failed.onShow();

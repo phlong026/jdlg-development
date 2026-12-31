@@ -38,7 +38,7 @@ function projectActivityPresentation(item) {
 }
 
 Page({
-  data: { visitEnvironmentNote: visitEnvironmentNote(wx), mode: 'share', visitor: '', id: '', title: '分享访问详情', loading: true, loadingMore: false, error: '', denied: false, loginRequired: false, items: [], entries: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, intent_level: '', visitor_name: '', customerViews: 0, customerContents: 0, forwarding: null, forwardingExpanded: false, customerDuration: '未采集', customerHasPublicViews: false, customerMetricsText: '', canConvertLead: false, leadBusy: false, leadID: 0, crmID: '', leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], visibleProjectActivities: [], projectActivitiesExpanded: false, projectActivityCount: 0, contentTitle: '', customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [] },
+  data: { visitEnvironmentNote: visitEnvironmentNote(wx), mode: 'share', visitor: '', id: '', title: '分享访问详情', loading: true, loadingMore: false, error: '', denied: false, loginRequired: false, items: [], entries: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, intent_level: '', visitor_name: '', customerViews: 0, customerContents: 0, forwarding: null, forwardingExpanded: false, customerDuration: '未采集', customerHasPublicViews: false, customerMetricsText: '', canConvertLead: false, leadBusy: false, leadID: 0, crmID: '', leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], visibleProjectActivities: [], projectActivitiesExpanded: false, projectActivityCount: 0, contentTitle: '', customerAvatar: '', customerIdentityLabel: '', contactLabel: '', contactReady: false, visibleEntries: [], entriesExpanded: false, relatedProjects: [] },
   onLoad(options) {
     const visitorKey = routeValue(options.visitor);
     const id = routeValue(options.id || options.share_id);
@@ -82,7 +82,7 @@ Page({
       delete this._entryFilters.as_of;
     }
     this._token = token; this._epoch = (this._epoch || 0) + 1; this._morePending = false;
-    this.setData({ entries: [], visibleProjectActivities: [], eventsTruncated: false, projectActivitiesTruncated: false, intentTruncated: false, intentWindowDays: 0, intent_level: '', canLinkProject: false, forwarding: null, forwardingExpanded: false, visitor_name: '', canConvertLead: false, leadBusy: false, customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [], crmID: '', leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], projectActivityCount: 0, customerHasPublicViews: false, customerMetricsText: '', items: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, error: '', denied: false, loginRequired: !token, loading: !!token, loadingMore: false });
+    this.setData({ entries: [], visibleProjectActivities: [], eventsTruncated: false, projectActivitiesTruncated: false, intentTruncated: false, intentWindowDays: 0, intent_level: '', canLinkProject: false, forwarding: null, forwardingExpanded: false, visitor_name: '', canConvertLead: false, leadBusy: false, customerAvatar: '', customerIdentityLabel: '', contactLabel: '', contactReady: false, visibleEntries: [], entriesExpanded: false, relatedProjects: [], crmID: '', leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], projectActivityCount: 0, customerHasPublicViews: false, customerMetricsText: '', items: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, error: '', denied: false, loginRequired: !token, loading: !!token, loadingMore: false });
     if (this._mode === 'customer' && !this._visitor) { this.setData({ loading: false, error: '缺少访客标识' }); return; }
     if (this._mode === 'share' && !this.data.id) { this.setData({ loading: false, error: '缺少分享记录标识' }); return; }
     if (token) this.load(true, this._epoch);
@@ -140,7 +140,7 @@ Page({
     if (!reset && (this._morePending || !this.data.next_cursor)) return;
     const epoch = suppliedEpoch || (this._epoch = (this._epoch || 0) + 1);
     this._morePending = !reset;
-    if (reset) this.setData({ crmID: '', loading: true, error: '', denied: false, contactLabel: '', forwarding: null, canConvertLead: false, entries: [], next_cursor: '', as_of: '' });
+    if (reset) this.setData({ crmID: '', loading: true, error: '', denied: false, contactLabel: '', contactReady: false, forwarding: null, canConvertLead: false, entries: [], next_cursor: '', as_of: '' });
     else this.setData({ loadingMore: true });
     try {
       const query = { limit: 50, ...(this._entryFilters || {}), as_of: this.data.as_of || (this._entryFilters || {}).as_of };
@@ -168,10 +168,11 @@ Page({
       const info = detail.visitor || detail;
       if (info.visitor_key && info.visitor_key !== this._visitor) throw new Error('访客已变更，请重新加载');
       const identity = visitorPresentation({ ...info, visitor_key: this._visitor });
-      let contactLabel = '';
+      let contactLabel = '', contactReady = false;
       if (identity.identity_state === 'identified') {
         const ready = info.visitor_key === this._visitor && info.identity_state === 'identified' ? detail.customer_handoff?.contact_ready : undefined;
-        contactLabel = ready === true ? '已授权使用账号手机号联系' : ready === false ? '尚不能用账号手机号联系' : '联系资格未核实';
+        contactReady = ready === true;
+        contactLabel = contactReady ? '已授权使用账号手机号联系' : ready === false ? '尚不能用账号手机号联系' : '联系资格未核实';
       }
       const entries = reset ? rows : this.data.entries.concat(rows);
       const projects = new Map();
@@ -185,7 +186,7 @@ Page({
         forwarding: info.visitor_key === this._visitor && info.identity_state === 'identified' && identity.identity_state === 'identified'
           ? forwardingSummary(detail.forwarding, detail.events_truncated === true) : null,
         forwardingExpanded: reset ? this._focusForwarding : this.data.forwardingExpanded,
-        customerAvatar: identity.avatar, customerIdentityLabel: identity.identity_label, contactLabel, canLinkProject: identity.identity_state === 'identified', relatedProjects: Array.from(projects.values()),
+        customerAvatar: identity.avatar, customerIdentityLabel: identity.identity_label, contactLabel, contactReady, canLinkProject: identity.identity_state === 'identified', relatedProjects: Array.from(projects.values()),
         next_cursor: detail.next_cursor || '',
         as_of: detail.as_of || this.data.as_of,
         visitor_name: identity.nickname,
@@ -211,7 +212,7 @@ Page({
       if (this.data.leadConverted && info.visitor_key === this._visitor && info.identity_state === 'identified') void this.loadCRMTarget(epoch);
       void this.loadEntryCovers(rows, epoch);
     } catch (error) {
-      if (this.current(epoch)) this.setData({ error: error.statusCode === 404 ? '当前可见范围内尚无可核实的打开记录' : error.message || '客户浏览明细加载失败', forwarding: null, contactLabel: '', canConvertLead: false, denied: error.statusCode === 403, loginRequired: error.statusCode === 401, loading: false, loadingMore: false });
+      if (this.current(epoch)) this.setData({ error: error.statusCode === 404 ? '当前可见范围内尚无可核实的打开记录' : error.message || '客户浏览明细加载失败', forwarding: null, contactLabel: '', contactReady: false, canConvertLead: false, denied: error.statusCode === 403, loginRequired: error.statusCode === 401, loading: false, loadingMore: false });
     } finally { if (this.current(epoch)) { this._morePending = false; this.setData({ loading: false, loadingMore: false }); } }
   },
   async loadEntryCovers(rows, epoch) {
@@ -251,7 +252,7 @@ Page({
   },
   showCustomerIdentity() {
     const intent = ({ high: '高意向', medium: '中意向', low: '低意向', unknown: '待判断' })[this.data.intent_level] || '待判断';
-    wx.showModal({ title: this.data.customerIdentityLabel, content: this.data.intentTruncated ? '意向依据不全，暂不判断。' : '系统意向为' + intent + (this.data.intentWindowDays ? '，依据近' + this.data.intentWindowDays + '天的公开内容互动' : '') + '。请结合实际沟通判断。', showCancel: false });
+    wx.showModal({ confirmColor: '#744125', title: this.data.customerIdentityLabel, content: this.data.intentTruncated ? '意向依据不全，暂不判断。' : '系统意向为' + intent + (this.data.intentWindowDays ? '，依据近' + this.data.intentWindowDays + '天的公开内容互动' : '') + '。请结合实际沟通判断。', showCancel: false });
   },
   toggleForwarding() {
     if (this.data.forwarding && this.current(this._epoch)) this.setData({ forwardingExpanded: !this.data.forwardingExpanded });
@@ -312,7 +313,7 @@ Page({
     const label = labels[state.status] || '已提交，承接状态待更新';
     return label + (state.next_followup_at ? ' · 下次跟进 ' + displayTime(state.next_followup_at) : '');
   },
-  explainConversion() { wx.showModal({ title: '业务联系授权', content: (this.data.conversionReason || '请客户本人核实授权。') + '\n客户操作路径为「我的 → 个人设置 → 业务联系授权」。', confirmText: '查看设置', success: res => {
+  explainConversion() { wx.showModal({ confirmColor: '#744125', title: '业务联系授权', content: (this.data.conversionReason || '请客户本人核实授权。') + '\n客户操作路径为「我的 → 个人设置 → 业务联系授权」。', confirmText: '查看设置', success: res => {
     if (res.confirm && this._contextAlive && this.current(this._epoch)) wx.navigateTo({ url: '/pages/settings/settings?tab=contact' });
   } }); },
   openCustomerProject(event) {

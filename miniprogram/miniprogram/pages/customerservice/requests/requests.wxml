@@ -1,6 +1,8 @@
 <block wx:if="{{__profileAccessMounted}}">
 <view class="consultations-page">
-  <navigation-bar title="{{consultationId ? '咨询详情' : '我的咨询'}}" background="#e6daca" />
+  <view class="consultation-nav">
+    <navigation-bar title="{{consultationId ? '咨询详情' : '我的咨询'}}" variant="note" color="#282420" background="#ffffff" />
+  </view>
   <view class="consultations-content">
     <view wx:if="{{loginRequired}}" class="empty-card">
       <text class="empty-title">登录后查看咨询</text>
@@ -9,115 +11,134 @@
     </view>
     <block wx:else>
       <view wx:if="{{consultationId}}" class="detail-head">
-        <button class="text-action" bindtap="backToList">‹ 我的咨询</button>
-        <button class="text-action" bindtap="onRetry" disabled="{{loading}}">刷新</button>
+        <view wx:if="{{consultation}}" class="status-line {{consultation.resolution_confirmed_at ? 'confirmed' : consultation.status}}">
+          <image wx:if="{{consultation.status === 'pending' || consultation.status === 'manual_review'}}" class="pending-icon" src="../art/pending.svg" aria-hidden="true"/>
+          <text wx:elif="{{consultation.resolution_confirmed_at}}" class="status-check">✓</text>
+          <view wx:else class="status-dot"></view><text>{{consultation.status_label}}</text>
+        </view>
+        <view class="detail-tools">
+          <button class="text-action" bindtap="backToList">我的咨询</button>
+          <view class="tool-divider"></view>
+          <button class="text-action" bindtap="onRetry" disabled="{{loading}}">刷新</button>
+        </view>
       </view>
       <view wx:else class="list-head">
-        <view><text class="page-title">我的咨询</text><text class="page-desc">查看真实提交、接待回复与处理结果</text></view>
-        <button class="new-action" bindtap="openNewConsultation">新建咨询</button>
+        <text class="list-total">{{total ? '全部咨询 · ' + total : '咨询记录'}}</text>
+        <button class="new-action" bindtap="openNewConsultation">＋ 新建咨询</button>
       </view>
 
       <view wx:if="{{error}}" class="error-card">
         <text>{{error}}</text>
         <button wx:if="{{!consultationId || consultation}}" class="text-action" bindtap="onRetry">重新加载</button>
       </view>
-      <view wx:if="{{loading}}" class="empty-card"><text class="empty-desc">正在读取咨询…</text></view>
+      <view wx:if="{{loading && !consultation && !requests.length}}" class="empty-card"><text class="empty-desc">正在读取咨询…</text></view>
 
       <block wx:if="{{consultationId && consultation}}">
-        <view class="summary-card">
-          <view class="summary-top"><text class="consultation-no">{{consultation.consultation_no}}</text><text class="status-badge">{{consultation.status_label}}</text></view>
-          <text class="question">{{consultation.question}}</text>
-          <text wx:if="{{consultation.can_confirm_resolved}}" class="section-note">阅读不会自动结案。请确认已解决，或重新打开继续追问。</text>
-          <text wx:elif="{{consultation.resolution_confirmed_at}}" class="section-note">你已确认解决。有新情况可在本单继续沟通。</text>
-          <view class="meta-grid">
-            <view><text class="meta-label">咨询类型</text><text class="meta-value">{{consultation.kind_label}}</text></view>
-            <view><text class="meta-label">提交入口</text><text class="meta-value">{{consultation.source_label}}</text></view>
-            <view><text class="meta-label">当前接待</text><text class="meta-value">{{consultation.owner_text}}</text></view>
-            <view><text class="meta-label">提交时间</text><text class="meta-value">{{consultation.created_text}}</text></view>
-            <view><text class="meta-label">联系偏好</text><text class="meta-value">{{consultation.contact_label}}</text></view>
-            <view><text class="meta-label">首条公开回复</text><text class="meta-value">{{consultation.first_response_text}}</text></view>
+        <view class="status-note" wx:if="{{consultation.status_note || consultation.can_cancel}}">
+          <text>{{consultation.status_note}}</text>
+          <button wx:if="{{consultation.can_cancel}}" class="cancel-request" bindtap="cancelConsultation" disabled="{{actionBusy}}">取消咨询</button>
+        </view>
+        <view class="section-heading thread-heading">
+          <text class="section-title">沟通记录</text>
+          <button class="text-action info-toggle" aria-expanded="{{infoOpen}}" bindtap="toggleInfo">咨询资料<view class="chevron {{infoOpen ? 'up' : ''}}"></view></button>
+        </view>
+        <view wx:if="{{infoOpen}}" class="meta-grid">
+          <view wx:if="{{consultation.consultation_no}}" class="number-row">
+            <text>咨询编号</text><text user-select>{{consultation.consultation_no}}</text>
+            <button class="text-action copy-number" bindtap="copyNumber">复制</button>
           </view>
+          <view><text>咨询类型</text><text>{{consultation.kind_label}}</text></view>
+          <view><text>提交入口</text><text>{{consultation.source_label}}</text></view>
+          <view wx:if="{{consultation.source_version}}"><text>来源版本</text><text>V{{consultation.source_version}}</text></view>
+          <view wx:if="{{consultation.owner_text}}"><text>当前接待</text><text>{{consultation.owner_text}}</text></view>
+          <view wx:if="{{consultation.created_text}}"><text>提交时间</text><text>{{consultation.created_text}}</text></view>
+          <view><text>联系偏好</text><text>{{consultation.contact_label}}</text></view>
+          <view wx:if="{{consultation.first_response_text}}"><text>首条公开回复</text><text>{{consultation.first_response_text}}</text></view>
         </view>
 
         <view class="message-section">
-          <view class="section-heading"><text class="section-title">沟通记录</text><text class="section-note">只展示客户可见消息</text></view>
+          <view wx:if="{{consultation.question && !consultation.question_in_thread}}" class="message-row customer">
+            <view class="message-sender">我<text wx:if="{{consultation.created_text}}">{{consultation.created_text}}</text></view>
+            <text class="message-body" user-select>{{consultation.question}}</text>
+          </view>
           <view wx:for="{{consultation.messages}}" wx:key="id" class="message-row {{item.sender_type}}">
-            <view class="message-card">
-              <text class="message-sender">{{item.sender_type === 'customer' ? '我' : (item.sender_name || '工作人员')}}</text>
-              <text wx:if="{{item.body}}" class="message-body">{{item.body}}</text>
-              <view wx:if="{{item.attachments.length}}" class="message-attachments">
-                <view wx:for="{{item.attachments}}" wx:for-item="attachment" wx:key="attachment_id"
-                  class="message-attachment" data-attachment-id="{{attachment.attachment_id}}" bindtap="openAttachment">
-                  <image wx:if="{{attachment.local_url}}" class="message-attachment-image" src="{{attachment.local_url}}" mode="aspectFill" lazy-load="{{true}}" />
-                  <view wx:else class="attachment-placeholder">
-                    <text>{{openingAttachment === attachment.attachment_id ? '正在打开…' : '查看原图'}}</text>
-                  </view>
-                  <text wx:if="{{attachment.load_error}}" class="attachment-error-text">{{attachment.load_error}}</text>
+            <view class="message-sender"><text>{{item.sender_type === 'customer' ? '我' : (item.sender_name || '工作人员')}}</text>
+              <text wx:if="{{item.created_text}}">{{item.created_text}}</text>
+              <text wx:if="{{item.source_version && item.source_version !== consultation.source_version}}">来源 V{{item.source_version}}</text>
+            </view>
+            <text wx:if="{{item.body}}" class="message-body" user-select>{{item.body}}</text>
+            <view wx:if="{{item.attachments.length}}" class="message-attachments">
+              <view wx:for="{{item.attachments}}" wx:for-item="attachment" wx:key="attachment_id"
+                class="message-attachment" data-attachment-id="{{attachment.attachment_id}}" bindtap="openAttachment">
+                <image wx:if="{{attachment.local_url}}" class="message-attachment-image" src="{{attachment.local_url}}" mode="aspectFill" lazy-load="{{true}}" />
+                <view wx:else class="attachment-placeholder">
+                  <text>{{openingAttachment === attachment.attachment_id ? '正在打开…' : '查看原图'}}</text>
                 </view>
+                <text wx:if="{{attachment.load_error}}" class="attachment-error-text">{{attachment.load_error}}</text>
               </view>
-              <text class="message-time" wx:if="{{item.created_text}}">{{item.created_text}}</text>
             </view>
           </view>
-          <view wx:if="{{!consultation.messages.length}}" class="empty-card"><text class="empty-desc">暂无客户可见消息</text></view>
         </view>
-
-        <view wx:if="{{consultation.can_reply}}" class="composer-card">
-          <view class="composer-attachments-head">
-            <text class="section-title">补充图片</text>
-            <text class="section-note">最多 9 张，JPG 或 PNG，每张不超过 10 MiB</text>
-          </view>
-          <view class="reply-attachment-grid">
-            <view wx:for="{{replyAttachments}}" wx:key="local_id" class="reply-attachment-tile {{item.status}}"
-              data-index="{{index}}" bindtap="retryReplyAttachment">
-              <image class="reply-attachment-image" src="{{item.tempFilePath}}" mode="aspectFill" />
-              <view wx:if="{{item.status === 'uploading'}}" class="attachment-state">上传中</view>
-              <view wx:elif="{{item.status === 'failed'}}" class="attachment-state failed">上传失败，点击重试</view>
-              <view wx:elif="{{item.status === 'ready'}}" class="attachment-state ready">已上传</view>
-              <view wx:if="{{!actionBusy && !attachmentBusy && item.status !== 'uploading'}}" class="attachment-remove" data-index="{{index}}" catchtap="removeReplyAttachment">×</view>
+        <text wx:if="{{attachmentError && !consultation.can_reply}}" class="attachment-error">{{attachmentError}}</text>
+        <block wx:if="{{consultation.can_reschedule}}">
+          <view class="action-card appointment">
+            <view class="section-heading"><text>当前预约 · 北京时间</text><text>{{consultation.callback_label}}</text></view>
+            <view class="section-heading">
+              <view class="appointment-time">{{consultation.callback_due_text}}</view>
+              <button wx:if="{{!callbackEditorVisible}}" class="text-action" bindtap="toggleCallbackEditor" disabled="{{actionBusy}}">修改回电时间</button>
             </view>
-            <view wx:if="{{replyAttachments.length < 9}}" class="reply-attachment-add" bindtap="chooseReplyAttachments">
-              <text class="attachment-add-sign">＋</text>
-              <text>添加图片</text>
-            </view>
+            <view class="section-note">{{consultation.contact_label}} · 仅在预约时段取号</view>
           </view>
-          <text wx:if="{{attachmentError}}" class="attachment-error">{{attachmentError}}</text>
-          <textarea class="reply-input" value="{{replyText}}" maxlength="4000" placeholder="补充问题或说明工作人员需要的信息…" bindinput="onReplyInput" disabled="{{actionBusy}}" />
-          <button class="primary-action" bindtap="sendFollowUp" loading="{{actionBusy}}" disabled="{{actionBusy || attachmentBusy || (!replyText && !replyAttachments.length)}}">提交追问</button>
-        </view>
-
-        <view wx:if="{{consultation.can_reschedule}}" class="action-card">
-          <view class="section-heading"><text class="section-title">回电安排</text><text class="status-text">{{consultation.callback_label}}</text></view>
-          <text class="action-desc">当前计划 {{consultation.callback_due_text}}。改约需要你再次确认，工作人员只在预约时段内取号。</text>
           <block wx:if="{{callbackEditorVisible}}">
-            <view class="callback-pickers">
-              <picker mode="date" value="{{callbackDate}}" start="{{callbackMinDate}}" end="{{callbackMaxDate}}" bindchange="onCallbackDate"><view class="picker-value">日期 {{callbackDate}}</view></picker>
-              <picker mode="time" value="{{callbackTime}}" bindchange="onCallbackTime"><view class="picker-value">时间 {{callbackTime}}</view></picker>
+            <view class="section-heading action-heading">
+              <text class="section-title">修改预约</text>
+              <button class="text-action" bindtap="toggleCallbackEditor" disabled="{{actionBusy}}">取消修改</button>
             </view>
-            <button class="primary-action" bindtap="saveCallbackReschedule" loading="{{actionBusy}}" disabled="{{actionBusy}}">确认改约</button>
+            <view class="action-card callback-pickers">
+              <picker mode="date" value="{{callbackDate}}" start="{{callbackMinDate}}" end="{{callbackMaxDate}}" bindchange="onCallbackDate" disabled="{{actionBusy}}">
+                <view class="picker-value"><text>新日期</text><text>{{callbackDate}}</text></view>
+              </picker>
+              <picker mode="time" value="{{callbackTime}}" bindchange="onCallbackTime" disabled="{{actionBusy}}">
+                <view class="picker-value"><text>新时间</text><text>{{callbackTime}}</text></view>
+              </picker>
+              <button class="primary-action" bindtap="saveCallbackReschedule" loading="{{actionBusy}}" disabled="{{actionBusy}}">确认改到 {{callbackDate}} {{callbackTime}}</button>
+            </view>
           </block>
-          <button wx:else class="secondary-action" bindtap="toggleCallbackEditor">修改回电时间</button>
-        </view>
+        </block>
 
-        <view wx:if="{{consultation.can_cancel || consultation.can_reopen || consultation.can_confirm_resolved || consultation.can_revoke}}" class="action-card">
-          <text class="section-title">咨询操作</text>
-          <text class="action-desc">已读只表示你看过回复。问题是否解决，以你的确认回执为准。</text>
-          <view class="action-grid">
-            <button wx:if="{{consultation.can_confirm_resolved}}" class="primary-action" bindtap="confirmResolution" disabled="{{actionBusy}}">确认已经解决</button>
-            <button wx:if="{{consultation.can_reopen}}" class="secondary-action" bindtap="reopenConsultation" disabled="{{actionBusy}}">仍有问题，重新打开</button>
-            <button wx:if="{{consultation.can_cancel}}" class="secondary-action" bindtap="cancelConsultation" disabled="{{actionBusy}}">取消咨询</button>
-            <button wx:if="{{consultation.can_revoke}}" class="secondary-action" bindtap="revokeContact" data-scope="request" disabled="{{actionBusy}}">撤回本单联系授权</button>
-            <button wx:if="{{consultation.can_revoke}}" class="secondary-action revoke-all" bindtap="revokeContact" data-scope="all" disabled="{{actionBusy}}">撤回全部业务联系授权</button>
+        <block wx:if="{{consultation.can_revoke}}">
+          <view class="section-title action-heading">联系授权</view>
+          <view class="action-card action-grid">
+            <button class="secondary-action" bindtap="revokeContact" data-scope="request" disabled="{{actionBusy}}">
+              <image src="../art/stop-call.svg" mode="aspectFit" aria-hidden="true" />
+              <view>撤回本单回电<view class="section-note">不影响其他预约和长期授权</view></view>
+            </button>
+            <button class="secondary-action revoke-all" bindtap="revokeContact" data-scope="all" disabled="{{actionBusy}}">
+              <image src="../art/shield.svg" mode="aspectFit" aria-hidden="true" />
+              <view>撤回全部业务联系授权<view class="section-note">关闭长期授权，取消所有未完成的回电</view></view>
+            </button>
           </view>
+          <view class="authorization-note">撤回后仍可在线咨询。</view>
+        </block>
+        <view wx:if="{{consultation.can_reopen || consultation.can_confirm_resolved}}" class="action-card result">
+          <button wx:if="{{consultation.can_confirm_resolved}}" class="primary-action" bindtap="confirmResolution" disabled="{{actionBusy}}">确认已经解决</button>
+          <button wx:if="{{consultation.can_reopen}}" class="secondary-action" bindtap="reopenConsultation" disabled="{{actionBusy}}">仍有问题，重新打开</button>
         </view>
-        <text class="footnote">咨询编号 {{consultation.consultation_no}} · 请勿向他人转发带有账号凭据的页面</text>
       </block>
 
       <block wx:if="{{!consultationId}}">
-        <view wx:for="{{requests}}" wx:key="id" class="list-card" bindtap="openDetail" data-id="{{item.id}}">
-          <view class="summary-top"><text class="consultation-no">{{item.consultation_no}}</text><text class="status-badge">{{item.status_label}}</text></view>
-          <text class="list-question">{{item.question}}</text>
+        <view wx:for="{{requests}}" wx:key="id" class="list-card" bindtap="openDetail" data-id="{{item.id}}" aria-role="button" hover-class="list-pressed">
+          <view class="summary-top">
+            <view class="status-line {{item.resolution_confirmed_at ? 'confirmed' : item.status}}"><text wx:if="{{item.resolution_confirmed_at}}" class="status-check">✓</text><view wx:else class="status-dot"></view>{{item.status_label}}</view>
+            <text>{{item.created_text}}</text>
+          </view>
+          <text class="list-question">{{item.question || item.kind_label}}</text>
           <text wx:if="{{item.latest_public_reply}}" class="list-latest-reply">最近回复：{{item.latest_public_reply}}</text>
-          <view class="list-meta"><text>{{item.kind_label}}</text><text>{{item.created_text}}</text><text class="list-owner">{{item.owner_text}}</text></view>
+          <view class="list-meta"><text wx:if="{{item.question}}">{{item.kind_label}}</text><text wx:if="{{item.owner_name}}">{{item.owner_name}}</text></view>
+          <view class="list-footer">
+            <text class="consultation-no" user-select>{{item.consultation_no}}</text>
+            <text class="detail-link">查看详情 ›</text>
+          </view>
         </view>
         <view wx:if="{{!loading && !error && !requests.length}}" class="empty-card">
           <text class="empty-title">暂时没有咨询记录</text>
@@ -127,6 +148,33 @@
         <button wx:if="{{hasMore}}" class="secondary-action load-more" bindtap="onLoadMore" disabled="{{loading}}">{{loading ? '正在加载…' : '加载更多'}}</button>
       </block>
     </block>
+  </view>
+  <view wx:if="{{!loginRequired && consultationId && consultation && consultation.can_reply}}" class="composer-card {{keyboardHeight ? 'typing' : ''}}" style="bottom: {{keyboardHeight || 0}}px; margin-bottom: {{keyboardHeight || 0}}px;">
+    <text wx:if="{{attachmentError}}" class="attachment-error">{{attachmentError}}</text>
+    <block wx:if="{{replyAttachments.length}}">
+      <text class="section-note">最多 9 张，JPG 或 PNG，每张不超过 10 MiB</text>
+      <scroll-view class="reply-attachment-grid" scroll-x enhanced show-scrollbar="{{false}}">
+        <view wx:for="{{replyAttachments}}" wx:key="local_id" class="reply-attachment-tile {{item.status}}"
+          data-index="{{index}}" bindtap="retryReplyAttachment">
+          <image class="reply-attachment-image" src="{{item.tempFilePath}}" mode="aspectFill" />
+          <view wx:if="{{item.status === 'uploading'}}" class="attachment-state">上传中</view>
+          <view wx:elif="{{item.status === 'failed'}}" class="attachment-state failed">上传失败，点击重试</view>
+          <view wx:elif="{{item.status === 'ready'}}" class="attachment-state ready">已上传</view>
+          <view wx:if="{{!actionBusy && !attachmentBusy && item.status !== 'uploading'}}" class="attachment-remove" data-index="{{index}}" catchtap="removeReplyAttachment">×</view>
+        </view>
+        <button wx:if="{{replyAttachments.length < 9}}" class="reply-attachment-add more-photos" bindtap="chooseReplyAttachments" disabled="{{actionBusy || attachmentBusy}}" aria-label="继续添加图片">
+          <view class="photo-icon"></view><text>补图</text>
+        </button>
+      </scroll-view>
+    </block>
+    <view class="composer-row">
+      <button wx:if="{{!replyAttachments.length}}" class="reply-attachment-add" bindtap="chooseReplyAttachments" disabled="{{actionBusy || attachmentBusy}}" aria-label="添加图片">
+        <view class="photo-icon"></view>
+      </button>
+      <textarea class="reply-input" value="{{replyText}}" maxlength="4000" placeholder="补充问题或说明…" bindinput="onReplyInput" disabled="{{actionBusy}}" auto-height disable-default-padding adjust-position="{{false}}"
+        show-confirm-bar="{{false}}" bindkeyboardheightchange="onKeyboardChange" bindblur="onReplyBlur" />
+      <button class="send-reply primary-action" aria-label="提交追问" bindtap="sendFollowUp" loading="{{actionBusy}}" disabled="{{actionBusy || attachmentBusy || (!replyText && !replyAttachments.length)}}">发送</button>
+    </view>
   </view>
 </view>
 </block>

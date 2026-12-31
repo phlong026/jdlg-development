@@ -3,7 +3,7 @@
 <view class="page {{darkMode ? 'dark-mode' : 'light-mode'}}">
   <view class="page-glow page-glow-left"></view>
   <view class="page-glow page-glow-right"></view>
-  <navigation-bar title="设置" subtitle="账号 · 隐私 · 关于" background="#e6daca" />
+  <navigation-bar title="设置" subtitle="账号 · 隐私 · 关于" variant="note" background="#fff" />
 
   <scroll-view
     class="content-scroll"
@@ -99,17 +99,17 @@
           <text class="section-meta">17项</text>
         </view>
         <view class="section-body">
-          <view class="setting-item" id="contact-settings">
-            <view class="item-left">
-              <view class="item-texts">
-                <text class="item-title">业务联系授权 · {{contactReady ? (contactGranted ? '已开启' : '已关闭') : (contactBusy ? '读取中' : '待核实')}}</text>
-                <text class="item-desc">允许使用账号绑定手机号登记线索并跟进。仅本次回电无需开启。全部撤回同时取消未完成的回电，包括自填号码。</text>
-                <view class="privacy-toolbar">
-                  <view wx:if="{{!contactReady || !contactGranted}}" class="privacy-toolbar-btn contact-grant" bindtap="changeContactChoice" data-action="grant">{{contactReady ? '同意长期联系' : '重新读取'}}</view>
-                  <view wx:if="{{contactReady}}" class="privacy-toolbar-btn contact-withdraw" bindtap="changeContactChoice" data-action="withdraw">全部撤回</view>
-                </view>
-              </view>
+          <view class="contact-choice" id="contact-settings">
+            <view class="contact-heading">
+              <text>业务联系授权</text>
+              <text class="contact-status {{!contactReady ? 'pending' : contactGranted ? 'granted' : ''}}">{{contactBusy ? (contactReady ? '处理中' : '读取中') : !contactReady ? '待核实' : contactGranted ? '长期联系已开启' : '长期联系已关闭'}}</text>
             </view>
+            <view>开启后，平台可使用账号绑定手机号登记线索并跟进。仅本次回电无需开启。</view>
+            <view class="contact-actions">
+              <view wx:if="{{!contactReady || !contactGranted}}" class="contact-grant" bindtap="changeContactChoice" data-action="grant" aria-role="button" aria-disabled="{{contactBusy}}">{{contactReady ? '同意长期联系' : contactBusy ? '正在读取…' : '重新读取'}}</view>
+              <view wx:if="{{contactReady}}" class="contact-withdraw" bindtap="changeContactChoice" data-action="withdraw" aria-role="button" aria-disabled="{{contactBusy}}">全部撤回</view>
+            </view>
+            <view wx:if="{{contactReady}}" class="withdraw-note">全部撤回会取消所有未完成的回电，包括自填号码。在线咨询不受影响。</view>
           </view>
           <view class="privacy-toolbar">
             <text class="privacy-toolbar-title">权限管理</text>
@@ -135,7 +135,7 @@
               <switch
                 class="item-switch"
                 checked="{{item.enabled}}"
-                color="#a9855b"
+                color="#744125"
                 disabled="{{true}}"
               />
             </view>
@@ -155,7 +155,7 @@
               <switch
                 class="item-switch"
                 checked="{{dataSharingEnabled}}"
-                color="#a9855b"
+                color="#744125"
                 bindchange="onToggleDataSharing"
               />
             </view>
@@ -175,7 +175,7 @@
               <switch
                 class="item-switch"
                 checked="{{recommendationEnabled}}"
-                color="#a9855b"
+                color="#744125"
                 bindchange="onToggleRecommendation"
               />
             </view>
@@ -195,7 +195,7 @@
               <switch
                 class="item-switch"
                 checked="{{trackingEnabled}}"
-                color="#a9855b"
+                color="#744125"
                 bindchange="onToggleTracking"
               />
             </view>

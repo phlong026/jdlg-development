@@ -1,6 +1,6 @@
 <block wx:if="{{__profileAccessMounted}}">
 <view class="page">
-  <navigation-bar title="消息中心" background="#e6daca" />
+  <navigation-bar title="消息中心" variant="note" background="#fff" />
   <view class="content">
     <view wx:if="{{loginRequired}}" class="empty-card"><text class="empty-title">登录后查看消息</text><text class="empty-desc">访问提醒和项目反馈会保留在这里</text><button class="primary-action" bindtap="onLogin">登录</button></view>
     <block wx:else>
@@ -13,18 +13,27 @@
         <image wx:if="{{bindingQR}}" class="binding-qr" src="{{bindingQR}}" mode="widthFix" show-menu-by-longpress></image>
         <view wx:if="{{settingsError}}" class="panel-error">{{settingsError}}</view>
         <view wx:if="{{prefsVisible}}" class="pref-card">
-          <view class="pref-row"><view class="pref-texts"><text class="pref-title">浏览类提醒</text><text class="pref-desc">内容或合集被访问时推送</text></view><switch checked="{{browseDelivery}}" disabled="{{prefsBusy || !prefsLoaded}}" color="#a87943" bindchange="onToggleBrowse" aria-label="浏览类提醒推送开关" /></view>
-          <view class="pref-row"><view class="pref-texts"><text class="pref-title">项目动态提醒</text><text class="pref-desc">反馈、回执与加入申请</text></view><switch checked="{{projectDelivery}}" disabled="{{prefsBusy || !prefsLoaded}}" color="#a87943" bindchange="onToggleProject" aria-label="项目动态提醒推送开关" /></view>
+          <view class="pref-row"><view class="pref-texts"><text class="pref-title">浏览类提醒</text><text class="pref-desc">内容或合集被访问时推送</text></view><switch checked="{{browseDelivery}}" disabled="{{prefsBusy || !prefsLoaded}}" color="#744125" bindchange="onToggleBrowse" aria-label="浏览类提醒推送开关" /></view>
+          <view class="pref-row"><view class="pref-texts"><text class="pref-title">项目动态提醒</text><text class="pref-desc">反馈、回执与加入申请</text></view><switch checked="{{projectDelivery}}" disabled="{{prefsBusy || !prefsLoaded}}" color="#744125" bindchange="onToggleProject" aria-label="项目动态提醒推送开关" /></view>
         </view>
       </view>
       <view wx:if="{{unreadError}}" class="inline-warning">{{unreadError}}</view>
       <view wx:if="{{error}}" class="status-card"><text>{{error}}</text><button bindtap="onRetry" size="mini">重试</button></view>
-      <block wx:for="{{messages}}" wx:key="notification_id"><text wx:if="{{item.groupLabel}}" class="date-group">{{item.groupLabel}}</text><view class="message-card {{item.read_at ? 'read' : ''}}" bindtap="onOpenMessage" data-id="{{item.notification_id}}">
-        <view class="message-heading"><text class="message-kind">{{item.categoryLabel}}</text><text wx:if="{{!item.read_at}}" class="unread-dot"></text></view>
-        <text class="message-title">{{item.title}}</text>
-        <text class="message-body">{{item.body}}</text><text class="message-time">{{item.timeLabel}}</text>
-        <text class="message-action">{{item.cancelled_at ? '提醒已失效' : item.actionLabel + ' ›'}}</text>
-      </view></block>
+      <block wx:for="{{messages}}" wx:key="notification_id">
+        <text wx:if="{{item.groupLabel}}" class="date-group">{{item.groupLabel}}</text>
+        <view class="message-card {{item.read_at ? 'read' : ''}} {{item.kind === 'consultation_update' ? 'care-notice' : ''}} {{item.kind === 'consultation_update' && !item.read_at && !item.cancelled_at && (item.title === '你的咨询有新回复' || item.title === '请确认咨询是否解决') ? 'care-priority' : ''}}"
+          bindtap="onOpenMessage" data-id="{{item.notification_id}}" aria-role="button">
+          <view class="message-heading">
+            <text class="message-kind">{{item.categoryLabel}}<text wx:if="{{item.kind === 'consultation_update' && !item.cancelled_at}}">{{item.read_at ? ' · 已读' : ' · 未读'}}</text></text>
+            <text wx:if="{{item.kind === 'consultation_update'}}" class="message-time">{{item.timeLabel}}</text>
+            <text wx:elif="{{!item.read_at}}" class="unread-dot"></text>
+          </view>
+          <text class="message-title">{{item.title}}</text>
+          <text class="message-body">{{item.body}}</text>
+          <text wx:if="{{item.kind !== 'consultation_update'}}" class="message-time">{{item.timeLabel}}</text>
+          <text class="message-action">{{item.cancelled_at ? '提醒已失效' : item.kind === 'consultation_update' ? '查看原咨询 ›' : item.actionLabel + ' ›'}}</text>
+        </view>
+      </block>
       <view wx:if="{{loading}}" class="status-card">正在加载…</view>
       <view wx:elif="{{!error && !messages.length}}" class="empty-card"><text class="empty-title">暂时没有消息</text><text class="empty-desc">新的访问和项目反馈会显示在这里</text></view>
       <button wx:if="{{cursor}}" class="load-more" bindtap="onLoadMore" loading="{{loading}}">加载更多</button>

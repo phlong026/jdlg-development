@@ -1,6 +1,6 @@
 .page {
   min-height: 100vh;
-  background: #f8f5f0;
+  background: #f3efe9;
   color: #34291f;
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
 }
@@ -23,7 +23,7 @@ button::after {
 .notice-strip {
   min-height: 72rpx;
   padding: 16rpx 20rpx;
-  border: 1rpx solid #e8dfd3;
+  border: 1rpx solid #dfd4c7;
   border-radius: 14rpx;
   background: #fff;
   display: flex;
@@ -42,13 +42,13 @@ button::after {
 .notice-name {
   flex-shrink: 0;
   font-size: 25rpx;
-  color: #574534;
+  color: #5f564e;
 }
 
 .notice-text {
   min-width: 0;
   font-size: 23rpx;
-  color: #8d7d6d;
+  color: #5f564e;
 }
 
 .strip-action {
@@ -56,16 +56,16 @@ button::after {
   min-height: 54rpx;
   padding: 0 18rpx;
   border-radius: 10rpx;
-  background: #a87943;
+  background: #744125;
   color: #fff;
   font-size: 23rpx;
   line-height: 54rpx;
 }
 
 .strip-action.quiet {
-  border: 1rpx solid #ded3c5;
+  border: 1rpx solid #dfd4c7;
   background: #fff;
-  color: #79624b;
+  color: #5f564e;
 }
 
 .toolbar,
@@ -77,13 +77,13 @@ button::after {
 
 .toolbar {
   min-height: 88rpx;
-  color: #665544;
+  color: #5f564e;
   font-size: 25rpx;
 }
 
 .toolbar button {
   font-size: 24rpx;
-  color: #8a673f;
+  color: #744125;
   background: transparent;
 }
 
@@ -91,7 +91,7 @@ button::after {
 .status-card {
   margin-bottom: 16rpx;
   padding: 26rpx 28rpx;
-  border: 1rpx solid #e8dfd3;
+  border: 1rpx solid #dfd4c7;
   border-radius: 16rpx;
   background: #fff;
   display: flex;
@@ -100,14 +100,14 @@ button::after {
 }
 
 .message-card.read {
-  background: #fcfbf9;
+  background: #f3efe9;
 }
 
 .message-kind {
   padding: 6rpx 12rpx;
   border-radius: 999rpx;
-  background: #f3ece3;
-  color: #87643f;
+  background: #f3efe9;
+  color: #744125;
   font-size: 21rpx;
 }
 
@@ -115,7 +115,7 @@ button::after {
   width: 12rpx;
   height: 12rpx;
   border-radius: 50%;
-  background: #b05e3d;
+  background: #744125;
 }
 
 .message-title,
@@ -128,26 +128,43 @@ button::after {
 .message-body {
   font-size: 27rpx;
   line-height: 1.55;
-  color: #625345;
+  color: #5f564e;
 }
 
 .message-time,
 .empty-desc {
   font-size: 23rpx;
   line-height: 1.55;
-  color: #938474;
+  color: #5f564e;
 }
 
 .message-action {
   padding-top: 2rpx;
   font-size: 25rpx;
-  color: #8a6238;
+  color: #744125;
+}
+
+.care-notice {
+  gap: 6px;
+  padding: 12px 14px;
+  word-break: break-word;
+  .message-kind, .message-time { color: #5f564e; font-size: 12px; }
+  .message-action { align-self: flex-end; font-size: 14px; font-weight: 600; }
+  .message-body { font-size: 14px; }
+}
+.care-priority {
+  border-color: #dfd4c7;
+  background: #fff;
+  .message-kind { color: #744125; background: #f3efe9; font-weight: 600; }
+  .message-title { font-size: 16px; }
+  .message-body { color: #5f564e; }
+  .message-action { background: #744125; color: #fff; padding: 7px 12px; border-radius: 10px; }
 }
 
 .empty-card {
   min-height: 420rpx;
   padding: 48rpx;
-  border: 1rpx solid #e8dfd3;
+  border: 1rpx solid #dfd4c7;
   border-radius: 16rpx;
   background: #fff;
   display: flex;
@@ -163,7 +180,7 @@ button::after {
   min-height: 76rpx;
   margin-top: 8rpx;
   border-radius: 12rpx;
-  background: #a87943;
+  background: #744125;
   color: #fff;
   font-size: 27rpx;
 }
@@ -171,10 +188,10 @@ button::after {
 .load-more {
   width: 100%;
   min-height: 78rpx;
-  border: 1rpx solid #e0d4c6;
+  border: 1rpx solid #dfd4c7;
   border-radius: 12rpx;
   background: #fff;
-  color: #76593a;
+  color: #744125;
   font-size: 25rpx;
 }
 
@@ -184,7 +201,7 @@ button::after {
   gap: 20rpx;
   margin: 16rpx 0;
   padding: 24rpx;
-  border: 1rpx solid #eee8e1;
+  border: 1rpx solid #dfd4c7;
   border-radius: 16rpx;
   background: #fff;
 }
@@ -211,7 +228,7 @@ button::after {
 
 .pref-desc {
   font-size: 23rpx;
-  color: #817568;
+  color: #5f564e;
   line-height: 1.5;
 }
 
@@ -227,7 +244,7 @@ button::after {
 .settings-panel {
   margin-bottom: 20rpx;
   padding: 24rpx;
-  border: 1rpx solid #e8dfd3;
+  border: 1rpx solid #dfd4c7;
   border-radius: 16rpx;
   background: #fff;
 }
@@ -235,16 +252,16 @@ button::after {
 .settings-head,
 .binding-row { justify-content: space-between; gap: 20rpx; }
 .settings-title { font-size: 29rpx; font-weight: 600; }
-.panel-close { width: 72rpx; max-width: 72rpx; min-width: 0; flex: none; padding: 6rpx 0; background: transparent; color: #8a673f; font-size: 24rpx; }
-.binding-row { padding: 20rpx 0; border-bottom: 1rpx solid #eee8e1; }
+.panel-close { width: 72rpx; max-width: 72rpx; min-width: 0; flex: none; padding: 6rpx 0; background: transparent; color: #744125; font-size: 24rpx; }
+.binding-row { padding: 20rpx 0; border-bottom: 1rpx solid #dfd4c7; }
 .binding-row > view { min-width: 0; flex: 1; }
-.panel-action { width: 112rpx; max-width: 112rpx; height: 54rpx; line-height: 54rpx; flex: none; min-width: 88rpx; min-height: 54rpx; padding: 0 18rpx; border-radius: 10rpx; background: #a87943; color: #fff; font-size: 23rpx; }
-.panel-action.quiet { border: 1rpx solid #ded3c5; background: #fff; color: #79624b; }
-.panel-state,.panel-error,.inline-warning { color: #8b6540; font-size: 23rpx; line-height: 1.5; }
+.panel-action { width: 112rpx; max-width: 112rpx; height: 54rpx; line-height: 54rpx; flex: none; min-width: 88rpx; min-height: 54rpx; padding: 0 18rpx; border-radius: 10rpx; background: #744125; color: #fff; font-size: 23rpx; }
+.panel-action.quiet { border: 1rpx solid #dfd4c7; background: #fff; color: #5f564e; }
+.panel-state,.panel-error,.inline-warning { color: #744125; font-size: 23rpx; line-height: 1.5; }
 .panel-state,.panel-error { padding: 14rpx 0; }
 .inline-warning { margin: -4rpx 0 18rpx; }
 .settings-panel .pref-card { margin: 18rpx 0 0; padding: 0; border: 0; }
-.date-group { display: block; margin: 26rpx 4rpx 12rpx; color: #766656; font-size: 25rpx; font-weight: 600; }
+.date-group { display: block; margin: 26rpx 4rpx 12rpx; color: #5f564e; font-size: 25rpx; font-weight: 600; }
 
 .binding-row + .binding-qr { margin-bottom: 16rpx; }
-.binding-qr { display: block; width: 320rpx; margin: 8rpx auto 16rpx; border: 1rpx solid #eee8e1; border-radius: 12rpx; }
+.binding-qr { display: block; width: 320rpx; margin: 8rpx auto 16rpx; border: 1rpx solid #dfd4c7; border-radius: 12rpx; }

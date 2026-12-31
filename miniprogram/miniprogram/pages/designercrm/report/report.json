@@ -1,10 +1,11 @@
 {
   "navigationStyle": "default",
   "navigationBarTitleText": "报备客户",
-  "navigationBarBackgroundColor": "#faf7f5",
+  "navigationBarBackgroundColor": "#f7f6f3",
   "navigationBarTextStyle": "black",
-  "backgroundColor": "#faf7f5",
+  "backgroundColor": "#f7f6f3",
   "usingComponents": {
-    "login-guard": "/components/login-guard/login-guard"
+    "login-guard": "/components/login-guard/login-guard",
+    "mini-icon": "/components/mini-icon/mini-icon"
   }
 }

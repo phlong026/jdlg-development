@@ -93,7 +93,7 @@ function buildServiceMenuItems(options = {}) {
         { action: 'identity', label: '认证资料', icon: 'verified', meta: certificationMeta(!!options.hasLoginToken, String(options.certStatus || '')) },
         { action: 'bindPhone', label: '绑定手机', icon: 'mobile', meta: options.hasLoginToken ? '查看绑定状态' : '登录后查看' },
         { action: 'message', label: '消息中心', icon: 'notification', meta: '系统通知' },
-        { action: 'consultations', label: '我的咨询', icon: 'notification', meta: '提交与回复记录' },
+        { action: 'consultations', label: '我的咨询', icon: 'comment-dots', meta: '客服回复与进度' },
         { action: 'settings', label: '设置', icon: 'setting', meta: '账号与隐私' },
         { action: 'adminLogin', label: '管理员登录', icon: 'user', meta: '进入管理后台' },
     ];
@@ -1281,6 +1281,7 @@ Page({
             ? [{ label: '作品发布', action: 'publish' }, { label: '可分享素材', action: 'shareMaterials' }]
             : [{ label: '可分享素材', action: 'shareMaterials' }];
         wx.showActionSheet({
+            itemColor: '#744125',
             itemList: choices.map(item => item.label),
             success: result => {
                 const choice = choices[result.tapIndex];
@@ -1550,6 +1551,8 @@ Page({
             return;
         }
         wx.showModal({
+            confirmColor: '#744125',
+            cancelColor: '#5f564e',
             title: '提示',
             content: '确认退出当前账号吗？',
             success: (res) => {

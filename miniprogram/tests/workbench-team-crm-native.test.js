@@ -109,7 +109,7 @@ function client() {
           state.rows[0]={...state.rows[0],nextAction:r.data.nextAction,nextFollowupAt:r.data.nextFollowupAt,
             stage:r.data.stage,version:r.data.version+1};
           return respond(state.rows[0]);
-        case 'customers':return respond({list:[{...wang,name:'本人客户'}],total:1,page_size:20});
+        case 'customers':return respond({list:[{...wang,name:'本人客户',...state.myCustomer}],total:1,page_size:20});
         default:throw Error('未预期的请求 '+route);
       }
     },
@@ -411,6 +411,7 @@ native('站内提醒 · 晚到的已读回执和旧账号不能修改重新展�
  await ui.act('toggleNotices');state.pause='notices/'+notice.id+'/seen';
  const sending=ui.act('markSeen',{id:notice.id});
  await ui.act('toggleNotices');assert.doesNotMatch(JSON.stringify(ui.page.data),/新分配|mini-41/);
+ assert.equal(ui.page.data.unread,0);
  await ui.act('toggleNotices');state.finish({id:notice.id,seen:true});await sending;
  assert.equal(ui.page.data.notices[0].seen,false);
  switchUser();await ui.act('openNotice',{id:notice.id});assert.equal(nav.length,0);
@@ -431,11 +432,15 @@ native('站内提醒 · 非法档案与空标识不可见，已读与未读分�
  assert.equal(ui.page.data.notices.length,100);assert.equal(ui.find('bindtap','markSeen').length,99);
  assert.equal(ui.find('bindtap','openNotice').length,100);
 });
-native('站内提醒 · 窄屏下覆盖固定按钮宽度，允许放大字体换行，长列表独立滚动',()=>{
+native('站内提醒 · 窄屏入口单排且按钮有独立点击区，长列表独立滚动',()=>{
   const wcsc=path.join(path.dirname(compiler),'wcsc');
   const css=execFileSync(wcsc,[file('customers')+'.wxss','./pages/designercrm/base.wxss'],{cwd:root,encoding:'utf8'}).replaceAll('%%HERESUFFIX%%','');
   assert.match(css,/\.head wx-button[^{}]*\.notice-actions wx-button\{[^}]*width:auto/);
-  assert.match(css,/\.head[^{}]*\{flex-wrap:wrap/);assert.match(css,/\.inbox-list\{max-height:48vh;overflow-y:auto/);
+  assert.match(css,/\.head\{[^}]*flex-wrap:nowrap/);
+  assert.match(css,/\.head wx-button[^{}]*\{[^}]*min-height:44px/);
+  assert.match(css,/\.head \.primary\{[^}]*flex-basis:80px/);
+  assert.match(css,/\.inbox\{[^}]*position:fixed/);
+  assert.match(css,/\.inbox-list\{max-height:48vh;overflow-y:auto/);
 });
 
 test('V011 已挂载 CRM 页面换号时内部卸载只清理数据，不把资料门禁的当前页面再次隐藏',()=>{
@@ -453,5 +458,74 @@ test('V011 已挂载 CRM 页面换号时内部卸载只清理数据，不把资�
     page.onUnload();
     assert.equal(page._visible,false,name);
     assert.equal(page._epoch,8,name);
+  }
+});
+native('客户名单 · 收起提醒仅保留本次可见未读数量，已读后和退出后消除角标', async()=>{
+  const {ui,requests}=await inbox({notices:[notice,{...notice,id:'b'.repeat(64),seen:true}]});
+  assert.equal(ui.page.data.unread,0);
+  assert.equal(requests.some(r=>r.route==='notices'),false);
+  await ui.act('toggleNotices');
+  assert.equal(ui.page.data.unread,1);
+  await ui.act('toggleNotices');
+  assert.match(ui.screen(),/站内提醒\s*1/);
+  assert.equal(ui.page.data.notices.length,0);
+  await ui.act('toggleNotices');
+  await ui.act('markSeen',{id:notice.id});
+  assert.equal(ui.page.data.unread,0);
+  ui.page.onHide();
+  assert.equal(ui.page.data.unread,0);
+});
+
+native('客户名单 · 筛选入口只展开选项，选中后沿用原服务端条件并保留重置',async()=>{
+  const {ui,requests}=await inbox();
+  const count=requests.length;
+  assert.equal(ui.find('bindchange','stage').length,0);
+  await ui.act('toggleFilters');
+  assert.equal(requests.length,count);
+  await ui.act('stage',{},'1');
+  assert.equal(requests.at(-1).q.stage,'new');
+  assert.equal(ui.page.data.stageIndex,1);
+  assert.match(ui.screen(),/待跟进/);
+  await ui.act('intent',{},'1');
+  assert.equal(requests.at(-1).q.intent,'high');
+  await ui.act('toggleFilters');
+  assert.equal(ui.find('bindchange','intent').length,0);
+  await ui.act('clear');
+  assert.equal(ui.page.data.stageIndex+ui.page.data.intentIndex,0);
+  assert.equal(ui.page.data.queue,'all');
+});
+
+native('客户名单 · 快捷写跟进只打开本人档案表单，不发起写请求',async()=>{
+  const {ui,nav,requests}=await inbox();
+  assert.equal(ui.find('catchtap','quickFollow').length,1);
+  const before=requests.length;
+  ui.page.quickFollow({currentTarget:{dataset:{id:'missing'}}});
+  assert.equal(nav.length,0);
+  ui.page.quickFollow({currentTarget:{dataset:{id:'c100'}}});
+  assert.deepEqual(nav,['/pages/designercrm/detail/detail?id=c100&action=follow']);
+  assert.equal(requests.length,before);
+  ui.page.onHide();
+  ui.page.quickFollow({currentTarget:{dataset:{id:'c100'}}});
+  assert.equal(nav.length,1);
+});
+
+native('客户名单 · 无跟进权保留计划和档案，隐藏快捷入口',async()=>{
+  const {ui,nav}=await inbox({myCustomer:{canFollow:false}});
+  assert.equal(ui.find('catchtap','quickFollow').length,0);
+  ui.page.quickFollow({currentTarget:{dataset:{id:'c100'}}});
+  assert.equal(nav.length,0);
+  assert.ok(ui.page.data.items[0].plan);
+  ui.page.open({currentTarget:{dataset:{id:'c100'}}});
+  assert.deepEqual(nav,['/pages/designercrm/detail/detail?id=c100']);
+});
+
+test('客户跟进和访客页使用同一套棕色操作按钮，状态不用蓝色或粉色底',()=>{
+  const styles = ['designercrm/base', 'designercrm/customers/customers', 'designercrm/detail/detail',
+    'designercrm/team/team','designercrm/workflow/workflow','designercrm/report/report',
+    'organization/manage','sharevisits/sharevisits','visitdetail/visitdetail'];
+  for (const page of styles) {
+    const text=fs.readFileSync(path.join(root,'pages',page+'.wxss'),'utf8');
+    assert.match(text,/#744125/i,page);
+    assert.doesNotMatch(text,/#(?:255e85|e1f0fa|fbe7e3|fce9e5|e4f2ed|def0e8|e8f0f6|f7e2df|fae2ce|ede5f6)\b/i,page);
   }
 });

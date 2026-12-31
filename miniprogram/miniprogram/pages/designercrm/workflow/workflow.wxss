@@ -1,10 +1,37 @@
 @import "../base.wxss";
-.summary{padding:12rpx 0 26rpx;font-size:29rpx}
-textarea{background:#faf6f1;box-sizing:border-box;padding:20rpx;height:220rpx;border-radius:15rpx;width:100%;margin:25rpx 0}
-.note{margin-top:12rpx}
-.plain{display:inline-block}
-.crm .primary{margin-top:10rpx}
-.between button{flex-shrink:0}
+.workflow .summary{background:#fff;border-color:#dfd4c7;padding:28rpx 32rpx}
+.workflow .plain{min-height:44px;width:auto;flex:none;font-size:27rpx}
+.workflow .section,.kicker,.subject{word-break:break-all}
+.kicker{color:#744125;font-weight:600;font-size:27rpx}
+.subject{font-size:41rpx;line-height:1.4;font-weight:650;margin-top:6rpx}
+.workflow .approval-summary{padding:4px 15px 14px}
+.approval-summary .kicker{font-size:17px;font-weight:600;color:#27231f}
+.approval-summary .subject{font-size:14px;font-weight:500;line-height:1.5;margin-top:2px;font-variant-numeric:tabular-nums}
+.note{margin-top:6rpx}
+.heading{font-size:32rpx;font-weight:600;margin:24rpx 2rpx 16rpx}
+.hint{background:#f3efe9;color:#744125;margin:20rpx 0;border-radius:20rpx;font-size:26rpx;line-height:1.6;padding:18rpx 22rpx;word-break:break-all}
+.workflow .outline{border:1px solid #dfd4c7;background:#fff;color:#744125;min-height:44px}
+.workflow .submit,.workflow .attach,.workflow .my-requests,.workflow .more{width:100%;min-height:46px}
+.workflow .submit,.workflow .attach{margin-top:20rpx}
+.workflow .pool-list,.workflow .files{padding:6rpx 26rpx}
+.pool-row{padding:24rpx 0}
+.pool-row+.pool-row,.proof-row+.proof-row{border-top:1rpx solid #eee8e2}
+.workflow .claim{width:auto;flex:none;padding:14rpx 24rpx}
+.file-icon,.pool-icon,.status-icon{display:flex;align-items:center;justify-content:center;flex:none;width:72rpx;height:72rpx;border-radius:20rpx}
+.file-icon,.pool-icon,.status-icon,.workflow .badge{color:#744125;background:#f3efe9}
+.workflow .badge.approved{color:#5f564e}
+.workflow .badge.rejected{color:#963729}
+.workflow .neutral,.workflow .badge.cancelled,.workflow .badge.revoked{color:#5f564e;background:#f3efe9}
+.submitted{margin-top:20rpx;padding-top:18rpx;border-top:1rpx solid #eee8e2}
+.workflow .proof-row,.workflow .review-link{display:block;width:100%;text-align:left;padding:24rpx 0}
+.workflow .review-link{color:#744125;padding:18rpx 0 0;text-align:right}
+.workflow .proof-row .grow{font-weight:600}
+.workflow .proof-row .note{color:#744125}
+.empty-proof{padding:20rpx 0;font-size:27rpx}
+.danger{color:#963729}
+textarea{background:#fff;box-sizing:border-box;padding:22rpx;height:212rpx;border-radius:18rpx;width:100%;margin:16rpx 0;font-size:29rpx}
+.decisions{display:flex;align-items:stretch;box-sizing:border-box;width:100%;gap:20rpx;margin:28rpx 0 0}
+.workflow .decisions button{flex:1;width:0;min-width:0;min-height:46px;padding:20rpx 8rpx;box-sizing:border-box;font-size:30rpx}
 .proof{display:flex;align-items:center;flex-direction:column;gap:30rpx}
 .proof movable-area{width:100%;height:70vh;overflow:hidden;background:#30261b}
 .proof movable-view,.proof image{height:100%;width:100%}

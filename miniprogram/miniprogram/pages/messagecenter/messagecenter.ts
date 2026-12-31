@@ -88,7 +88,7 @@ Page({
   else if(item.kind==='project_note_open'||item.kind==='project_note_feedback'||item.kind==='project_package_receipt'||item.kind==='project_note_join_request'){if(privateRoute)wx.navigateTo({url:privateRoute});else wx.showToast({title:'私人项目提醒已失效',icon:'none'});}
   else if(item.share_id)wx.navigateTo({url:'/pages/visitdetail/visitdetail?share_id='+encodeURIComponent(item.share_id)});
   else if(fallback)wx.navigateTo({url:fallback});
-  else wx.showModal({title:item.title||'浏览提醒',content:item.body||'有人浏览了你分享的内容',showCancel:false});
+  else wx.showModal({confirmColor:'#744125',title:item.title||'浏览提醒',content:item.body||'有人浏览了你分享的内容',showCancel:false});
  },
  async onReadAll(){if(!this._token||this.data.loading)return;const epoch=this._epoch;
   try{await request(ROOT+'/read-all','PATCH');if(!this.current(epoch))return;this.setData({unread:0,messages:this.data.messages.map(row=>({...row,read_at:row.read_at||new Date().toISOString()}))});}
@@ -97,7 +97,7 @@ Page({
  async onBind(){if(!this.data.canBind||this.data.bindingBusy)return;const epoch=this._epoch;this.setData({bindingBusy:true});
   try{const result=await request(BINDING,'POST');if(!this.current(epoch))return;const url=String(result.authorization_url||'');
    if(!url.startsWith('https://open.weixin.qq.com/connect/oauth2/authorize?'))throw Error('invalid authorization');
-   wx.setClipboardData({data:url,success:()=>{if(this.current(epoch))wx.showModal({title:'连接浏览提醒',content:'授权链接已复制，请在微信中打开并完成连接，然后返回这里刷新状态。',showCancel:false});}});
+   wx.setClipboardData({data:url,success:()=>{if(this.current(epoch))wx.showModal({confirmColor:'#744125',title:'连接浏览提醒',content:'授权链接已复制，请在微信中打开并完成连接，然后返回这里刷新状态。',showCancel:false});}});
   }catch(error){if(this.current(epoch))wx.showToast({title:'暂时无法连接提醒，请稍后重试',icon:'none'});}
   finally{if(this.current(epoch))this.setData({bindingBusy:false});}
  },

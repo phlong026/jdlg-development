@@ -1035,3 +1035,17 @@ test('栏目切换把新标题和加载状态同步提交，不让原栏目闪�
  switchTab(page,'shares');await settlePage();
  assert.deepEqual(blank,[]);
 });
+
+test('按人汇总只突出已核实的意向，依据不全时不显示旧意向',async()=>{
+ let truncated=false;
+ const {page}=runtime([], {listMyVisitors:async()=>({items:[{...feed[0].visitor,intent:{level:'high'}}],intent_truncated:truncated})});
+ page._token='login-token';
+ await page.loadCustomers(true);
+ assert.equal(page.data.customers[0].intent_text,'高意向');
+ truncated=true;
+ await page.loadCustomers(true);
+ assert.equal(page.data.customers[0].intent_text,'');
+ const wxml=fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8');
+ assert.match(wxml,/class="customer-head"[\s\S]*?item.intent_text/);
+ assert.match(wxml,/class="customer-view-menu"[\s\S]*?'按人' : '按次'/);
+});

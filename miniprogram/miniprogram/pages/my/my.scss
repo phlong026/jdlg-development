@@ -1008,6 +1008,11 @@ page {
 .page .section-grid-label { color: #352014; font-size: 25rpx; font-weight: 400; white-space: nowrap; }
 .page .section-grid-meta { color: #90857a; font-size: 19rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page .menu-list-arrow { color: #9b6736; font-size: 34rpx; }
+.page .care-entry { background: #f3efe9; }
+.page .care-entry .section-grid-icon, .page .care-entry .workbench-icon, .page .care-entry .menu-list-arrow { color: #744125; }
+.page .care-entry .workbench-label, .page .care-entry .section-grid-label { color: #744125; font-weight: 600; }
+.page .section-grid-service .care-entry { min-height: max(44px, 94rpx); }
+.page .care-entry .section-grid-meta { font-size: 21rpx; color: #5f564e; }
 .page .logout-btn { height: 76rpx; margin-top: 18rpx; border: 0; background: linear-gradient(90deg, #f7e8d4 0%, #f2dcc0 100%); color: #9a622e; box-shadow: none; gap: 12rpx; }
 .page .logout-icon { font-size: 32rpx; }
 .page .share-materials-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20rpx; }

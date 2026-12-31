@@ -1,7 +1,17 @@
 'use strict';
 const api = require('../api');
-const { present, sources, localTime, stages, nextActions } = require('../presentation');
+const { present, sources, localTime, stages, nextActions, planTime } = require('../presentation');
 const outcomes = { contacted: '已联系', no_answer: '未接听', no_reply: '未回复', internal: '内部记录' };
+const contactMethods = {online:'仅在线', '仅在线沟通':'仅在线', '仅在线':'仅在线', account_phone:'账号号码回电', provided_phone:'本次号码回电'};
+function profile(c) {
+  const customer = present(c);
+  if (c.canFollow === false) customer.canFollow = false;
+  customer.contactText = contactMethods[c.contactPreference] || (c.contactPreference ? '联系偏好待核对' : '');
+  customer.scheduledTime = customer.plan && planTime(c);
+  customer.firstContactTime = customer.scheduledTime && c.nextAction === 'contact' && c.firstFollowupAt &&
+    Date.parse(c.firstFollowupAt) === Date.parse(c.nextFollowupAt) ? localTime(c.firstFollowupAt) : '';
+  return customer;
+}
 const activities = { followup: '跟进', communication: '沟通', drawing: '图纸', quotation: '报价' };
 const consultationStatus = { pending:'待分配', accepted:'待首答', processing:'处理中', awaiting_customer:'待客户补充', resolved:'处理结果待确认', cancelled:'已取消', manual_review:'待人工核对' };
 const decisions = {
@@ -45,7 +55,8 @@ function consultationView(item) {
   return { id:item.id, consultationNo:item.consultation_no || '', kind:item.kind, status:item.status,
     role:item.designer_action || '', pendingCallback:['scheduled','in_progress'].includes(item.callback_status),
     statusText, question:item.question || '', version:item.version,
-    sourceVersion:item.source_version || 1, ownerId:Number(item.owner_id || 0), ownerName:item.owner_name || (waiting ? '平台待接单' : item.owner_id ? '当前接待人' : '尚未接待'), createdAt:localTime(item.created_at),
+    sourceVersion:item.source_version || 0, hasOwnerName:!!item.owner_name,
+    ownerId:Number(item.owner_id || 0), ownerName:item.owner_name || (waiting ? '平台待接单' : item.owner_id ? '当前接待人' : '尚未接待'), createdAt:localTime(item.created_at),
     firstResponseAt:localTime(item.first_response_at), resolvedAt:localTime(item.resolved_at),
     messages:listMessages(item.messages) };
 }
@@ -72,6 +83,7 @@ Page({
     nextActionLabels: ['暂不指定', ...Object.values(nextActions)],
     kindLabels: ['日常跟进','需求沟通'], kind: 0, stage: 0, outcome: 0 },
   onLoad(opts) {
+    this._focusFollow = opts.action === 'follow';
     const id = String(opts.id || '');
     this._id = id && id.length <= 128 && id !== '.' && id !== '..' && !/[/\\%;\r\n]/.test(id) ? id : '';
     this._consultationAttachmentTempFiles = new Set();
@@ -87,6 +99,7 @@ Page({
   onHide() { this.clearVisibleState(); },
   clearVisibleState() {
     this._visible = false; this._epoch++;
+    this._focusFollow = false;
     this._consultationKey=null;
     this.discardConsultationAttachmentTempFiles();
     this.setData({ ...initial, loading: false });
@@ -140,10 +153,14 @@ Page({
       const consultationMessages = consultations.length === 1
         ? (Array.isArray(thread.messages) && thread.messages.length ? listMessages(thread.messages) : selected.messages) : [];
       const canReply = consultations.length === 1 && thread.canReply === true && openConsultation(selected);
-      this.setData({ customer: present(c), history, origins: [...new Set(sourceNames)].join(' · '), loading: false,
+      this.setData({ customer: profile(c), history, origins: [...new Set(sourceNames)].join(' · '), loading: false,
         consultations, consultationIndex, consultationMessages, consultationAvailable:thread.available === true,
         consultationReason:thread.reason || (consultations.length ? '' : '该档案没有关联站内咨询'), canReply,
         consultationLabels:consultations.map(item=>item.consultationNo+' · '+item.statusText), consultationError });
+      if (this._focusFollow) {
+        this._focusFollow = false;
+        if (this.data.customer.canFollow) this.startFollow();
+      }
       void this.loadConsultationThumbnails();
     } catch (e) {
       if (this.current(epoch)) this.setData({ loading: false, error: e.message || '档案读取失败' });
@@ -167,7 +184,7 @@ Page({
     const planned = Date.parse(c.nextFollowupAt);
     const next = localTime(new Date(planned > now ? planned : now + 86400000).toISOString());
     this.setData({ form: true, content: '', outcome: 0, kind: 0, stage: 0, nextAction: 0, feedback: '',
-      today: localTime(new Date(now).toISOString()).slice(0,10), date: next.slice(0,10), time: next.slice(11) });
+      today: localTime(new Date(now).toISOString()).slice(0,10), date: next.slice(0,10), time: next.slice(11) }, () => wx.pageScrollTo?.({scrollTop:0, duration:0}));
   },
   chooseConsultation(e) {
     const index=Number(e.detail.value);
@@ -255,7 +272,8 @@ Page({
     const d=this.data;
     if (!this.current(this._epoch) || !mayDecide(d.consultations[d.consultationIndex],decision,d.canReply) || this.data.consultationSaving || this.data.consultationNeedsRefresh || this.data.consultationUncertain) return;
     this._consultationKey=null;
-    this.setData({decision,decisionInfo:decisions[decision],consultationForm:true,consultationText:'',consultationFeedback:''});
+    this.setData({decision,decisionInfo:decisions[decision],consultationForm:true,consultationText:'',consultationFeedback:''},
+      () => wx.pageScrollTo?.({selector:'#consultation-editor', duration:0}));
   },
   consultationInput(e) {
     if (!this.current(this._epoch) || this.data.consultationSaving || this.data.consultationNeedsRefresh || this.data.consultationUncertain) return;
@@ -308,7 +326,7 @@ Page({
   },
   async submit() {
     const d = this.data, epoch = this._epoch;
-    if (!this.current(epoch) || !d.form || !d.customer || d.saving || d.needsRefresh) return;
+    if (!this.current(epoch) || !d.form || !d.customer?.canFollow || d.saving || d.needsRefresh) return;
     const content = d.content.trim();
     const stage = options[d.stage];
     if (!content || content.length > 2000) { this.setData({ feedback: '请填写本次沟通情况，最多 2000 字' }); return; }

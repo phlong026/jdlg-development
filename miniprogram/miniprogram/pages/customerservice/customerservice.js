@@ -34,17 +34,21 @@ const CUSTOMER_SERVICE_SYSTEM_PROMPT = `你是"甲第灵光"平台的 AI 建房�
 function chooseConsultationMethod() {
     const methods = ['online', 'account_phone', 'provided_phone'];
     return new Promise(resolve => wx.showActionSheet({
-        itemList: ['提交需求，仅在线咨询', '使用账号手机号，请平台顾问回电', '填写本次回电号码'],
+        alertText: '希望我们怎么联系你？',
+        itemList: ['提交在线咨询，不打电话', '用账号手机号回电，下一步选时间', '填写回电号码，仅本单使用'],
+        itemColor: '#744125',
         success: result => resolve(methods[result.tapIndex]),
         fail: () => resolve(undefined),
     }));
 }
 function requestCallbackPhone() {
     return new Promise(resolve => wx.showModal({
-        title: '留给平台顾问的回电号码',
+        cancelColor: '#5f564e',
+        title: '填写本次回电号码',
         editable: true,
         placeholderText: '输入手机号，供顾问就这次需求回电',
-        confirmText: '提交',
+        confirmText: '选时间',
+        confirmColor: '#744125',
         success: result => {
             const phone = String(result.content || '').trim();
             if (result.confirm && /^1\d{10}$/.test(phone))
@@ -67,9 +71,9 @@ const emptyDemandForm = {
     startTime: '',
 };
 const welcomeActions = [
-    { key: 'build', label: '近期准备建房', desc: '整理宅基地、层数和风格需求' },
-    { key: 'browse', label: '先看看案例', desc: '去模板广场找喜欢的房子' },
-    { key: 'fuzzy', label: '还没想清楚', desc: '先聊聊家里有几口人、怎么住' },
+    { key: 'build', label: '近期准备建房', desc: '选层数、户型和风格' },
+    { key: 'browse', label: '先看看案例', desc: '浏览模板广场' },
+    { key: 'fuzzy', label: '还没想清楚', desc: '从家里几口人聊起' },
 ];
 const supportActions = [
     { key: 'human', label: '提交售后或账号问题', desc: '提交后由工作人员在站内回复' },
@@ -344,6 +348,7 @@ Page({
         advisorFontSize: 16,
         advisorHint: '',
         receiptUncertain: false,
+        receiptSummary: null,
         templatePreview: null,
         templateExpired: false,
         templateReceipt: 0,
@@ -410,6 +415,7 @@ Page({
         aiStreamingMessageId: '',
         waitingFirstChunk: false,
         callbackEditorVisible: false,
+        callbackPhoneLabel: '',
         callbackDate: '',
         callbackTime: '',
         callbackMinDate: callbackDateAfter(0, true).date,
@@ -592,7 +598,7 @@ Page({
             consultationKind: 'design_consultation', designerUserID: 0, reportID: '',
             messages: [], inputText: '', demandText: '', demandForm: { ...emptyDemandForm }, demandSummary: '',
             consultationPlan: buildConsultationPlan({}), contactPhoneConsent: false, selectedStyleReference: null,
-            callbackEditorVisible: false, lastConsultation: null, receiptUncertain: false,
+            callbackEditorVisible: false, callbackPhoneLabel: '', lastConsultation: null, receiptUncertain: false, receiptSummary: null,
             aiStreaming: false, aiStreamingMessageId: '', waitingFirstChunk: false, keyboardHeight: 0,
             handoffBusy: false, handoffSubmitting: false, templatePending: false,
             advisorWelcome: false, advisorHint: '', quickActions: [],
@@ -1280,11 +1286,17 @@ Page({
             const phone = method === 'provided_phone' ? await requestCallbackPhone() : undefined;
             if (!current() || (method === 'provided_phone' && !phone))
                 return;
-            const callbackDueAt = method === 'online' ? '' : await this.selectCallbackTime(current);
+            const callbackDueAt = method === 'online' ? '' : await this.selectCallbackTime(current, phone);
             if (!current() || (method !== 'online' && !callbackDueAt))
                 return;
             if (this.touchFlow() === false)
                 return;
+            // 只在本次页面内回显提交时的内容，不把原文、号码写进恢复记录。
+            const summary = {
+                question: this.buildConsultationQuestion(),
+                contact: method === 'online' ? '仅在线咨询' : method === 'account_phone' ? '账号手机号回电' : '本次号码回电',
+                images: this.data.replyAttachments.length,
+            };
             try {
                 this.setData({ handoffSubmitting: true });
                 const saved = await this.createLead('handoff_human', {
@@ -1300,7 +1312,7 @@ Page({
                 this.handoffAttempt = null;
                 this.leaveAdvisorWelcome();
                 this.setData({
-                    lastConsultation, receiptUncertain: false,
+                    lastConsultation, receiptUncertain: false, receiptSummary: null,
                     ...(fromTemplate ? { templateReceipt: lastConsultation.id } : {}),
                 });
                 this.recordEvent('human_handoff_submitted', {
@@ -1311,10 +1323,12 @@ Page({
                 this.promptNicknameIfMissing();
                 wx.showToast({ title: `咨询已提交，编号 ${lastConsultation.consultation_no}`, icon: 'none' });
                 wx.showModal({
+                    confirmColor: '#744125',
+                    cancelColor: '#5f564e',
                     title: '咨询已提交',
                     content: `编号 ${lastConsultation.consultation_no}。工作人员会在“我的咨询”中回复，你可以随时查看处理进度。`,
-                    confirmText: '查看我的咨询',
-                    cancelText: '继续留在此页',
+                    confirmText: '我的咨询',
+                    cancelText: '留在此页',
                     success: result => {
                         if (result.confirm && this.ownsConsultation())
                             this.openConsultation(lastConsultation.id);
@@ -1329,22 +1343,24 @@ Page({
                 const uncertain = status === 0 || status === 409 || status >= 500;
                 if (uncertain && !fromTemplate) {
                     this.leaveAdvisorWelcome();
-                    this.setData({ receiptUncertain: true });
+                    this.setData({ receiptUncertain: true, receiptSummary: summary });
                 }
                 if (typeof wx.showModal !== 'function') {
                     wx.showToast({ title: uncertain ? '提交结果待核对' : '咨询未提交，请重试', icon: 'none' });
                     return;
                 }
                 wx.showModal({
+                    confirmColor: '#744125',
+                    cancelColor: '#5f564e',
                     title: uncertain ? '提交结果待核对' : (method === 'online' ? '咨询未提交' : '回电请求未提交'),
                     content: status === 401 ? '登录已失效，请重新登录后再提交。'
-                        : status === 409 ? '此咨询可能已经保存。请先到“我的咨询”核对，避免重复提交。'
+                        : uncertain ? '此咨询可能已经保存。请先到“我的咨询”核对，避免重复提交。'
                             : status === 400 && error instanceof Error && error.message.includes('手机号')
                                 ? error.message + '。可以改填本次号码或选择仅在线咨询。'
                                 : error instanceof Error && error.message
                                     ? error.message + '。本次没有显示提交成功，可返回重试。'
                                     : '本次没有显示提交成功，可返回重试。',
-                    confirmText: uncertain ? '查看我的咨询' : '知道了',
+                    confirmText: uncertain ? '核对原单' : '知道了',
                     cancelText: uncertain ? '稍后核对' : '返回重试',
                     success: result => {
                         if (uncertain && result.confirm && this.ownsConsultation())
@@ -1366,13 +1382,14 @@ Page({
             if (this.ownsConsultation())
                 this.setData({ handoffSubmitting: false });
             if (this.ownsConsultation())
-                this.setData({ callbackEditorVisible: false });
+                this.setData({ callbackEditorVisible: false, callbackPhoneLabel: '' });
         }
     },
-    selectCallbackTime(current) {
+    selectCallbackTime(current, phone) {
         const next = callbackDateAfter(0, true);
         this.setData({
             callbackEditorVisible: true,
+            callbackPhoneLabel: phone ? `本次填写 · ${phone.slice(0, 3)} **** ${phone.slice(-4)}` : '账号绑定手机号',
             callbackDate: this.data.callbackDate || next.date,
             callbackTime: this.data.callbackTime || next.time,
         });
@@ -1383,7 +1400,7 @@ Page({
                     resolve('');
                     return;
                 }
-                this.setData({ callbackEditorVisible: false });
+                this.setData({ callbackEditorVisible: false, callbackPhoneLabel: '' });
                 resolve(value);
             };
         });
@@ -1404,6 +1421,12 @@ Page({
     },
     cancelCallbackTime() {
         this._callbackResolve?.('');
+    },
+    backToAdvisor() {
+        if (this.data.callbackEditorVisible)
+            this.cancelCallbackTime();
+        else
+            this.setData({ receiptSummary: null });
     },
     openConsultationList() {
         this.openConsultation(0);
@@ -1596,9 +1619,11 @@ Page({
             return false;
         const accepted = await new Promise((resolve) => {
             wx.showModal({
+                cancelColor: '#5f564e',
                 title: '确认本次使用账号手机号',
                 content: '平台工作人员仅可就本次咨询使用账号绑定手机号回电。本次确认不会开启长期业务联系授权。选好时间并成功提交后才会生效，可在“我的咨询”撤回。',
-                confirmText: '确认本次回电',
+                confirmText: '确认回电',
+                confirmColor: '#744125',
                 cancelText: '返回重选',
                 success: result => resolve(result.confirm === true),
                 fail: () => resolve(false),
@@ -1945,6 +1970,8 @@ Page({
                     finish();
                     if (Number.isSafeInteger(consultationID) && consultationID > 0) {
                         wx.showModal({
+                            confirmColor: '#744125',
+                            cancelColor: '#5f564e',
                             title: '人工咨询正在处理',
                             content: '自动回答已停止。工作人员会在原咨询中回复，请前往“我的咨询”查看进度。',
                             confirmText: '查看咨询',

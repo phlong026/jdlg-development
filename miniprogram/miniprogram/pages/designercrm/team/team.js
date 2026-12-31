@@ -84,7 +84,7 @@ function confirmNamedRead() {
   return new Promise(resolve=>wx.showModal({
     title:'实名阅读',
     content:'该方案需要实名阅读，打开后会按原规则记录本人阅读。是否继续？',
-    confirmText:'继续阅读',cancelText:'取消',
+    confirmText:'继续阅读',cancelText:'取消',confirmColor:'#744125',cancelColor:'#5f564e',
     success:result=>resolve(result.confirm===true),fail:()=>resolve(false),
   }));
 }

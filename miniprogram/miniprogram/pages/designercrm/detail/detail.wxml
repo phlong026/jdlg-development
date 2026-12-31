@@ -1,123 +1,158 @@
 <block wx:if="{{__profileAccessMounted}}">
-  <view class="crm">
+  <view class="crm file-page">
     <view wx:if="{{loading}}" class="state">正在读取客户档案…</view>
     <view wx:elif="{{error}}" class="state"><view>{{error}}</view><button bindtap="reload">重新加载</button></view>
     <block wx:elif="{{customer}}">
-      <view class="card identity">
-        <view class="row">
-          <view class="avatar">{{customer.initial}}</view>
-          <view class="grow">
-            <view class="between"><text class="name">{{customer.name}}</text><text class="badge {{customer.stage}}">{{customer.stageText}}</text></view>
-            <view class="note">{{customer.category || '待确认'}}{{customer.intentText ? ' · ' + customer.intentText : ''}}</view>
-          </view>
+      <view class="row identity">
+        <view class="avatar">{{customer.initial}}</view>
+        <view class="grow">
+          <view class="name">{{customer.name}}</view>
+          <view class="note">{{customer.category || customer.buildingType || '需求待确认'}}{{customer.buildingArea ? ' · ' + customer.buildingArea + ' ㎡' : ''}}{{customer.intentText ? ' · ' + customer.intentText : ''}}</view>
         </view>
-        <view class="divider">
-          <view wx:if="{{customer.plan}}" class="plan {{customer.overdue ? 'overdue' : ''}}">{{customer.plan}}</view>
+        <text wx:if="{{form && customer.canFollow}}" class="badge internal">仅内部</text>
+        <text wx:elif="{{customer.contactText}}" class="badge public">{{customer.contactText}}</text>
+        <text wx:else class="badge {{customer.stage}}">{{customer.stageText}}</text>
+      </view>
+      <block wx:if="{{form && customer.canFollow}}">
+        <view class="row visibility internal"><mini-icon name="lock-on" color="#5f564e" size="17px"/>客户不可见，不计公开首答。</view>
+        <view class="between form-title"><text class="section">本次跟进</text><button class="plain" wx:if="{{!needsRefresh}}" disabled="{{saving}}" bindtap="cancel">取消</button></view>
+        <view class="card follow-entry">
+          <view class="pickers">
+            <picker range="{{kindLabels}}" value="{{kind}}" bindchange="change" data-key="kind" disabled="{{saving || needsRefresh}}"><view class="choice">{{kindLabels[kind]}} ﹀</view></picker>
+            <picker range="{{outcomeLabels}}" value="{{outcome}}" bindchange="change" data-key="outcome" disabled="{{saving || needsRefresh}}"><view class="choice">{{outcomeLabels[outcome]}} ﹀</view></picker>
+          </view>
+          <textarea value="{{content}}" bindinput="change" data-key="content" disabled="{{saving || needsRefresh}}" maxlength="2000" placeholder="记录需求、沟通结果和下一步，不填写敏感信息" auto-height="{{false}}" cursor-spacing="80" />
+          <view class="between"><text class="note">客户阶段</text><picker range="{{stageLabels}}" value="{{stage}}" bindchange="change" data-key="stage" disabled="{{saving || needsRefresh}}"><view class="choice">{{stageLabels[stage]}} ﹀</view></picker></view>
+        </view>
+        <block wx:if="{{stage !== 2}}">
+          <view class="between form-title"><text class="section">下次计划</text><text class="note">北京时间</text></view>
+          <view class="card follow-entry">
+            <view class="between"><text class="note">跟进动作</text><picker range="{{nextActionLabels}}" value="{{nextAction}}" bindchange="change" data-key="nextAction" disabled="{{saving || needsRefresh}}"><view class="choice">{{nextActionLabels[nextAction]}} ﹀</view></picker></view>
+            <view class="pickers plan-pickers">
+              <picker mode="date" value="{{date}}" start="{{today}}" data-key="date" bindchange="change" disabled="{{saving || needsRefresh}}"><view class="choice">{{date}} ﹀</view></picker>
+              <picker mode="time" value="{{time}}" data-key="time" bindchange="change" disabled="{{saving || needsRefresh}}"><view class="choice">{{time}} ﹀</view></picker>
+            </view>
+          </view>
+        </block>
+        <view wx:else class="visibility pending">暂停跟进后，将取消下次跟进安排。</view>
+        <view class="error" role="alert" wx:if="{{feedback}}">{{feedback}}</view>
+        <button class="primary action" wx:if="{{needsRefresh}}" bindtap="reload">刷新档案核对</button>
+        <button class="primary action" wx:else disabled="{{saving}}" loading="{{saving}}" bindtap="submit">保存内部跟进</button>
+      </block>
+      <block wx:else>
+        <view wx:if="{{!consultationForm && (customer.plan || customer.last || customer.expires || customer.contactText)}}" class="card plan-card {{customer.overdue ? 'late' : ''}}">
+          <block wx:if="{{customer.firstContactTime}}">
+            <view class="section">首次联系{{customer.name}}</view>
+            <view class="plan">{{customer.overdue ? '已逾期 · ' : ''}}{{customer.firstContactTime}} 前</view>
+          </block>
+          <block wx:elif="{{customer.scheduledTime}}">
+            <view class="section">{{customer.overdue ? '跟进已逾期' : '下次计划'}} · 北京时间</view>
+            <view class="plan">{{customer.scheduledTime}}</view>
+          </block>
+          <view wx:elif="{{customer.plan}}" class="plan">{{customer.plan}}</view>
+          <view wx:if="{{customer.contactText || customer.ownerName}}" class="note">{{customer.contactText ? customer.stageText : ''}}{{customer.ownerName ? (customer.contactText ? ' · ' : '') + '负责人 ' + customer.ownerName : ''}}</view>
           <view class="note" wx:if="{{customer.last}}">最近跟进 · {{customer.last}}</view>
           <view class="note" wx:if="{{customer.expires}}">保护至 {{customer.expires}}</view>
         </view>
-        <block wx:if="{{customer.canFollow && !form}}">
-          <button class="primary action" bindtap="startFollow">记录跟进</button>
-          <view class="between"><button class="plain" bindtap="apply" data-view="deal">申请成交</button><button class="plain" bindtap="apply" data-view="archive">申请归档</button></view>
-        </block>
-      </view>
-      <view class="card" wx:if="{{form}}">
-        <view class="between"><text class="section">本次跟进</text><button class="plain" wx:if="{{!needsRefresh}}" disabled="{{saving}}" bindtap="cancel">取消</button></view>
-        <view class="pickers">
-          <picker range="{{kindLabels}}" value="{{kind}}" bindchange="change" data-key="kind"><view class="choice">{{kindLabels[kind]}} ﹀</view></picker>
-          <picker range="{{outcomeLabels}}" value="{{outcome}}" bindchange="change" data-key="outcome"><view class="choice">{{outcomeLabels[outcome]}} ﹀</view></picker>
-        </view>
-        <textarea value="{{content}}" bindinput="change" data-key="content" disabled="{{saving || needsRefresh}}" maxlength="2000" placeholder="记录需求、沟通结果和下一步，不填写敏感信息" auto-height="{{false}}" cursor-spacing="80" />
-        <view class="between"><text>客户阶段</text><picker range="{{stageLabels}}" value="{{stage}}" bindchange="change" data-key="stage"><view class="choice">{{stageLabels[stage]}} ﹀</view></picker></view>
-        <block wx:if="{{stage !== 2}}">
-          <view class="between schedule"><text>下次计划</text><picker range="{{nextActionLabels}}" value="{{nextAction}}" bindchange="change" data-key="nextAction" disabled="{{saving || needsRefresh}}"><view class="choice">{{nextActionLabels[nextAction]}} ﹀</view></picker></view>
-          <view class="schedule">下次跟进 <text class="note">北京时间</text></view>
-          <view class="pickers">
-            <picker mode="date" value="{{date}}" start="{{today}}" data-key="date" bindchange="change"><view class="choice">{{date}} ﹀</view></picker>
-            <picker mode="time" value="{{time}}" data-key="time" bindchange="change"><view class="choice">{{time}} ﹀</view></picker>
+        <view class="card consultation-card" wx:if="{{consultationError || consultations.length}}">
+          <view class="between">
+            <text class="section">原咨询与回复</text>
+            <text class="badge public">客户可见</text>
           </view>
-        </block>
-        <view wx:else class="note">暂停跟进后，将取消下次跟进安排。</view>
-        <view class="error" wx:if="{{feedback}}">{{feedback}}</view>
-        <button class="primary action" wx:if="{{needsRefresh}}" bindtap="reload">刷新档案核对</button>
-        <button class="primary action" wx:else disabled="{{saving}}" loading="{{saving}}" bindtap="submit">保存跟进</button>
-      </view>
-      <view class="card">
-        <view class="between"><text class="section">客户资料</text><button wx:if="{{customer.addedTimeSource === 'manual' && !form}}" class="plain" bindtap="edit">修改报备</button></view>
-        <view wx:if="{{customer.customerNumber}}" class="field"><text>客户编号</text><text selectable>{{customer.customerNumber}}</text></view>
-        <view class="field"><text>客户来源</text><text>{{origins || customer.sourceText}}</text></view>
-        <view wx:if="{{customer.phone}}" class="field"><text>报备电话</text><text selectable>{{customer.phone}}</text></view>
-        <view wx:if="{{customer.wechat}}" class="field"><text>微信号</text><text selectable>{{customer.wechat}}</text></view>
-        <view wx:if="{{customer.address}}" class="field"><text>建房地址</text><text>{{customer.address}}</text></view>
-        <view wx:if="{{customer.buildingType || customer.buildingArea}}" class="field"><text>建房需求</text><text>{{customer.buildingType}} {{customer.buildingArea ? customer.buildingArea + ' ㎡' : ''}}</text></view>
-        <view wx:if="{{customer.expectedBuildTime}}" class="field"><text>计划时间</text><text>{{customer.expectedBuildTime}}</text></view>
-        <view wx:if="{{customer.remark}}" class="field"><text>备注</text><text class="wrap">{{customer.remark}}</text></view>
-      </view>
-      <view class="card">
-        <view class="section">跟进记录</view>
-        <view wx:if="{{!history.length}}" class="note schedule">还没有跟进记录</view>
-        <view wx:for="{{history}}" wx:key="index" class="divider">
-          <view class="between"><text>{{item.kind}}{{item.outcome ? ' · ' + item.outcome : ''}}</text><text class="note">{{item.date}}</text></view>
-          <view class="wrap history">{{item.content}}</view>
-          <view wx:if="{{item.next}}" class="note">下次跟进 · {{item.next}}</view>
-        </view>
-      </view>
-      <view class="card consultation-card">
-        <view class="between"><text class="section">原咨询与回复</text><text class="note">公开回复</text></view>
-        <view wx:if="{{consultationError}}" class="error">{{consultationError}}<button class="plain" bindtap="reload">刷新原咨询</button></view>
-        <view wx:elif="{{!consultations.length}}" class="note schedule">{{consultationReason || '该档案没有关联站内咨询'}}</view>
-        <block wx:else>
-          <picker wx:if="{{consultations.length > 1}}" range="{{consultationLabels}}" value="{{consultationIndex}}" bindchange="chooseConsultation" disabled="{{consultationSaving || consultationNeedsRefresh || consultationUncertain}}">
-            <view class="consultation-picker">{{consultationIndex >= 0 ? consultationLabels[consultationIndex] : '请选择要回复的原咨询'}} ﹀</view>
-          </picker>
-          <view wx:if="{{consultationIndex < 0 && consultations.length > 1}}" class="note schedule">{{consultationReason}}</view>
-          <block wx:elif="{{consultationIndex >= 0}}">
-            <view class="between consultation-meta"><text>{{consultations[consultationIndex].consultationNo}}</text><text class="badge">{{consultations[consultationIndex].statusText}}</text></view>
-            <view class="consultation-question wrap">{{consultations[consultationIndex].question}}</view>
-            <view class="note">来源方案 V{{consultations[consultationIndex].sourceVersion}} · 接待人 {{consultations[consultationIndex].ownerName}}</view>
-            <view class="note" wx:if="{{consultations[consultationIndex].firstResponseAt}}">首条公开回复 · {{consultations[consultationIndex].firstResponseAt}}</view>
-            <view class="consultation-messages">
-              <view class="divider" wx:for="{{consultationMessages}}" wx:key="id">
-                <view class="between"><text>{{item.senderName}}</text><text class="note">{{item.createdAt}}</text></view>
-                <view class="wrap history">{{item.body}}</view>
-                <view wx:if="{{item.attachments.length}}" class="consultation-attachments">
-                  <view wx:for="{{item.attachments}}" wx:for-item="attachment" wx:key="attachment_id"
-                    class="consultation-attachment" data-attachment-id="{{attachment.attachment_id}}" bindtap="openConsultationAttachment">
-                    <image wx:if="{{attachment.local_url}}" src="{{attachment.local_url}}" mode="aspectFill" lazy-load="{{true}}" />
-                    <view wx:else class="consultation-attachment-placeholder">
-                      <text>{{openingConsultationAttachment === attachment.attachment_id ? '正在打开…' : '查看原图'}}</text>
+          <view wx:if="{{consultationError}}" class="error">{{consultationError}}<button class="plain" bindtap="reload">刷新原咨询</button></view>
+          <block wx:else>
+            <picker wx:if="{{consultations.length > 1}}" range="{{consultationLabels}}" value="{{consultationIndex}}" bindchange="chooseConsultation" disabled="{{consultationSaving || consultationNeedsRefresh || consultationUncertain}}">
+              <view class="consultation-picker">{{consultationIndex >= 0 ? consultationLabels[consultationIndex] : '请选择要回复的原咨询'}} ﹀</view>
+            </picker>
+            <view wx:if="{{consultationIndex < 0}}" class="note schedule">{{consultationReason}}</view>
+            <block wx:else>
+              <view class="between consultation-meta"><text class="note grow">{{consultations[consultationIndex].consultationNo}}</text><text class="badge">{{consultations[consultationIndex].statusText}}</text></view>
+              <view wx:if="{{consultations[consultationIndex].question && !(consultationMessages[0].senderType === 'customer' && consultationMessages[0].body === consultations[consultationIndex].question)}}" class="consultation-question wrap">{{consultations[consultationIndex].question}}</view>
+              <view class="note" wx:if="{{consultations[consultationIndex].sourceVersion || consultations[consultationIndex].hasOwnerName}}">
+                <text wx:if="{{consultations[consultationIndex].sourceVersion}}">来源方案 V{{consultations[consultationIndex].sourceVersion}}</text>
+                <text wx:if="{{consultations[consultationIndex].hasOwnerName}}">{{consultations[consultationIndex].sourceVersion ? ' · ' : ''}}接待人 {{consultations[consultationIndex].ownerName}}</text>
+              </view>
+              <view class="note" wx:if="{{consultations[consultationIndex].firstResponseAt}}">首条公开回复 · {{consultations[consultationIndex].firstResponseAt}}</view>
+              <view class="consultation-messages">
+                <view class="message {{item.senderType === 'customer' ? '' : 'outgoing'}}" wx:for="{{consultationMessages}}" wx:key="id">
+                  <view class="note">{{item.senderName}} · {{item.createdAt}}</view>
+                  <view wx:if="{{item.body}}" class="wrap bubble">{{item.body}}</view>
+                  <view wx:if="{{item.attachments.length}}" class="consultation-attachments">
+                    <view wx:for="{{item.attachments}}" wx:for-item="attachment" wx:key="attachment_id"
+                      class="consultation-attachment" data-attachment-id="{{attachment.attachment_id}}" bindtap="openConsultationAttachment">
+                      <image wx:if="{{attachment.local_url}}" src="{{attachment.local_url}}" mode="aspectFill" lazy-load="{{true}}" />
+                      <view wx:else class="consultation-attachment-placeholder">
+                        <text>{{openingConsultationAttachment === attachment.attachment_id ? '正在打开…' : '查看原图'}}</text>
+                      </view>
+                      <text wx:if="{{attachment.load_error}}" class="consultation-attachment-error">{{attachment.load_error}}</text>
                     </view>
-                    <text wx:if="{{attachment.load_error}}" class="consultation-attachment-error">{{attachment.load_error}}</text>
                   </view>
+                  <view class="note read" wx:if="{{item.readAt && item.senderType !== 'customer'}}">客户已读 · {{item.readAt}}</view>
                 </view>
-                <view class="note" wx:if="{{item.readAt}}">客户已读 · {{item.readAt}}</view>
               </view>
-              <view wx:if="{{!consultationMessages.length}}" class="note schedule">暂无公开消息</view>
-            </view>
-            <view wx:if="{{consultationAttachmentError}}" class="error">{{consultationAttachmentError}}</view>
-            <view class="note">客户已读只表示看过回复，仍需继续处理并提交结果。内部记录不会在这里展示。</view>
-            <button wx:if="{{!consultationForm && canReply}}" class="primary action" bindtap="startConsultationReply" disabled="{{consultationSaving || consultationNeedsRefresh || consultationUncertain}}">回复这张原咨询</button>
-            <block wx:if="{{!consultationForm && canReply && consultations[consultationIndex].role === 'professional'}}">
-              <view wx:if="{{consultations[consultationIndex].pendingCallback}}" class="note schedule">平台尚有回电待处理，登记后再提交结果。</view>
-              <view class="between">
-                <button class="plain decision-resolve" data-action="resolve" bindtap="startConsultationReply" disabled="{{consultations[consultationIndex].pendingCallback || consultationSaving || consultationNeedsRefresh}}">提交处理结果</button>
-                <button class="plain decision-return_platform" data-action="return_platform" bindtap="startConsultationReply" disabled="{{consultationSaving || consultationNeedsRefresh}}">交回平台</button>
-              </view>
-            </block>
-            <button wx:if="{{!consultationForm && consultations[consultationIndex].role === 'platform'}}" class="plain decision-suggest" data-action="suggest" bindtap="startConsultationReply" disabled="{{consultationSaving || consultationNeedsRefresh}}">提交内部建议</button>
-            <view wx:if="{{!canReply && consultationReason}}" class="note schedule">{{consultationReason}}</view>
-            <block wx:if="{{consultationForm}}">
-              <textarea value="{{consultationText}}" bindinput="consultationInput" maxlength="{{decisionInfo.limit}}" disabled="{{consultationSaving || consultationNeedsRefresh || consultationUncertain}}" placeholder="{{decisionInfo.prompt}}" auto-height="{{false}}" cursor-spacing="80" />
-              <view class="error" wx:if="{{consultationFeedback}}">{{consultationFeedback}}</view>
-              <button wx:if="{{consultationNeedsRefresh}}" class="primary action" bindtap="reload">刷新原咨询后重新回复</button>
-              <block wx:else>
-                <button class="plain" bindtap="cancelConsultationReply" disabled="{{consultationSaving || consultationUncertain}}">取消</button>
-                <button class="primary action decision-send" loading="{{consultationSaving}}" disabled="{{consultationSaving || consultationUncertain && consultationReplyDisabled && !consultationText}}" bindtap="submitConsultationReply">{{consultationUncertain ? '按原编号重试' : decisionInfo.label}}</button>
+              <view class="note read-note" wx:if="{{canReply && consultations[consultationIndex].role === 'professional' && consultationMessages[consultationMessages.length - 1].readAt && consultationMessages[consultationMessages.length - 1].senderType !== 'customer'}}">已读仅表示看过回复，仍需提交处理结果。</view>
+              <view wx:if="{{consultationAttachmentError}}" class="error">{{consultationAttachmentError}}</view>
+              <button wx:if="{{!consultationForm && canReply}}" class="primary action public-send" bindtap="startConsultationReply" disabled="{{consultationSaving || consultationNeedsRefresh || consultationUncertain}}">回复{{customer.name}}</button>
+              <block wx:if="{{!consultationForm && canReply && consultations[consultationIndex].role === 'professional'}}">
+                <view wx:if="{{consultations[consultationIndex].pendingCallback}}" class="note schedule">平台尚有回电待处理，登记后再提交结果。</view>
+                <view class="paired">
+                  <button class="plain decision-resolve" data-action="resolve" bindtap="startConsultationReply" disabled="{{consultations[consultationIndex].pendingCallback || consultationSaving || consultationNeedsRefresh}}">提交处理结果</button>
+                  <button class="plain decision-return_platform" data-action="return_platform" bindtap="startConsultationReply" disabled="{{consultationSaving || consultationNeedsRefresh}}">交回平台</button>
+                </view>
               </block>
+              <view wx:if="{{!canReply && consultationReason}}" class="visibility pending">{{consultationReason}}</view>
+              <button wx:if="{{!consultationForm && consultations[consultationIndex].role === 'platform'}}" class="plain decision-suggest" data-action="suggest" bindtap="startConsultationReply" disabled="{{consultationSaving || consultationNeedsRefresh}}">提交内部建议</button>
+              <view wx:if="{{consultationForm}}" id="consultation-editor">
+                <view class="row visibility {{decision === 'reply' || decision === 'resolve' ? 'public' : 'internal'}}">
+                  <mini-icon wx:if="{{decision !== 'reply' && decision !== 'resolve'}}" name="lock-on" color="#5f564e" size="17px"/>
+                  {{decision === 'reply' || decision === 'resolve' ? '客户可见 · 发送给' + customer.name : '仅平台可见 · 不会发送给客户'}}
+                </view>
+                <textarea value="{{consultationText}}" bindinput="consultationInput" maxlength="{{decisionInfo.limit}}" disabled="{{consultationSaving || consultationNeedsRefresh || consultationUncertain}}" placeholder="{{decisionInfo.prompt}}" auto-height="{{false}}" cursor-spacing="80" />
+                <view class="error" role="alert" wx:if="{{consultationFeedback}}">{{consultationFeedback}}</view>
+                <button wx:if="{{consultationNeedsRefresh}}" class="primary action" bindtap="reload">刷新原咨询后重新回复</button>
+                <block wx:else>
+                  <button class="primary action decision-send {{decision === 'reply' || decision === 'resolve' ? 'public-send' : ''}}" loading="{{consultationSaving}}" disabled="{{consultationSaving || consultationUncertain && consultationReplyDisabled && !consultationText}}" bindtap="submitConsultationReply">{{consultationUncertain ? '按原编号重试' : decision === 'reply' ? '发送给' + customer.name : decisionInfo.label}}</button>
+                  <button class="plain cancel-reply" bindtap="cancelConsultationReply" disabled="{{consultationSaving || consultationUncertain}}">取消</button>
+                </block>
+              </view>
             </block>
           </block>
+        </view>
+        <block wx:if="{{!consultationForm}}">
+          <button wx:if="{{customer.canFollow}}" class="card internal-entry" bindtap="startFollow">
+            <view class="row">
+              <view class="lock-icon internal"><mini-icon name="lock-on" color="#5f564e" size="19px"/></view>
+              <view class="grow"><view class="section">记录内部跟进</view><view class="note">客户不可见</view></view>
+              <mini-icon name="chevron-right" size="17px" color="#744125"/>
+            </view>
+          </button>
+          <view class="card">
+            <view class="between"><text class="section">客户资料</text><button wx:if="{{customer.addedTimeSource === 'manual' && !form}}" class="plain" bindtap="edit">修改报备</button></view>
+            <view wx:if="{{customer.customerNumber}}" class="field"><text>客户编号</text><text selectable>{{customer.customerNumber}}</text></view>
+            <view class="field"><text>客户来源</text><text>{{origins || customer.sourceText}}</text></view>
+            <view wx:if="{{customer.phone}}" class="field"><text>报备电话</text><text selectable>{{customer.phone}}</text></view>
+            <view wx:if="{{customer.wechat}}" class="field"><text>微信号</text><text selectable>{{customer.wechat}}</text></view>
+            <view wx:if="{{customer.address}}" class="field"><text>建房地址</text><text>{{customer.address}}</text></view>
+            <view wx:if="{{customer.buildingType || customer.buildingArea}}" class="field"><text>建房需求</text><text>{{customer.buildingType}} {{customer.buildingArea ? customer.buildingArea + ' ㎡' : ''}}</text></view>
+            <view wx:if="{{customer.expectedBuildTime}}" class="field"><text>计划时间</text><text>{{customer.expectedBuildTime}}</text></view>
+            <view wx:if="{{customer.remark}}" class="field"><text>备注</text><text class="wrap">{{customer.remark}}</text></view>
+          </view>
+          <view class="card">
+            <view class="section">跟进记录</view>
+            <view wx:if="{{!history.length}}" class="note schedule">还没有跟进记录</view>
+            <view wx:for="{{history}}" wx:key="index" class="divider">
+              <view class="between"><text>{{item.kind}}{{item.outcome ? ' · ' + item.outcome : ''}}</text><text class="note">{{item.date}}</text></view>
+              <view class="wrap history">{{item.content}}</view>
+              <view wx:if="{{item.next}}" class="note">下次跟进 · {{item.next}}</view>
+            </view>
+          </view>
+          <view wx:if="{{!consultations.length && !consultationError}}" class="note">{{consultationReason || '该档案没有关联站内咨询'}}</view>
+          <view wx:if="{{customer.canFollow}}" class="paired">
+            <button class="plain" bindtap="apply" data-view="deal">申请成交</button>
+            <button class="plain" bindtap="apply" data-view="archive">申请归档</button>
+          </view>
         </block>
-      </view>
+      </block>
     </block>
   </view>
 </block>

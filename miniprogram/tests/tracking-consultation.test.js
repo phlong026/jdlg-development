@@ -346,7 +346,10 @@ test('提交结果不确定时引导先核对，不自动转在线咨询或企�
   h.wx.request = options => options.fail({ errMsg: 'request:fail timeout' });
   await h.page.handoffHuman();
   assert.match(h.modals.at(-1).title, /待核对/);
-  assert.equal(h.modals.at(-1).confirmText, '查看我的咨询');
+  assert.equal(h.modals.at(-1).confirmText, '核对原单');
+  assert.equal(h.modals.at(-1).cancelText, '稍后核对');
+  assert.deepEqual(h.navigations, ['/pages/customerservice/requests/requests']);
+  assert.equal(h.page.data.receiptUncertain, true);
   assert.doesNotMatch(h.modals.at(-1).content, /企业微信|在线沟通/);
 });
 

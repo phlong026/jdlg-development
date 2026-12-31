@@ -32,7 +32,7 @@ function validID(id) {
 }
 
 Page({
-  data: { editing: false, review:false, reason:'', form: formValues(), buildingTypes, state: 'loading', error: '' },
+  data: { editing: false, review:false, reviewPhone:'', reason:'', remarkOpen:false, form: formValues(), buildingTypes, state: 'loading', error: '' },
 
   onLoad(options = {}) {
     this.revision = 0;
@@ -44,7 +44,7 @@ Page({
 
   stop(state, error) {
     this.version = undefined;
-    this.setData({ state, error, form: formValues(), review:false, reason:'' });
+    this.setData({ state, error, form: formValues(), review:false, reviewPhone:'', reason:'', remarkOpen:false });
   },
 
   current(revision) {
@@ -80,7 +80,7 @@ Page({
         if (this.version === undefined || this.version !== customer.version) {
           const updated = this.version !== undefined;
           this.version = customer.version;
-          this.setData({ form: formValues(customer), error: updated ? '资料已有更新，请核对最新内容后重新填写' : '' });
+          this.setData({ form: formValues(customer), remarkOpen:!!customer.remark, error: updated ? '资料已有更新，请核对最新内容后重新填写' : '' });
         }
       }
       this.setData({ state: 'ready' });
@@ -117,7 +117,7 @@ Page({
   },
 
   async submit() {
-    if (this.data.state !== 'ready' || !this.current(this.revision)) return;
+    if (this.data.state !== 'ready' || this.data.review || !this.current(this.revision)) return;
     const report = formValues(this.data.form);
     const message = validate(report);
     if (message) return this.setData({ error: message });
@@ -137,21 +137,33 @@ Page({
       if ([401, 403, 404].includes(status)) return this.stop('blocked', error.message || '请返回列表核对访问权限');
       if (status === 409 && editing) return this.stop('failed', error.message || '资料可能已更新，请刷新核对');
       if (status === 400 || status === 409 || status === 422) {
-        this.setData({ state: 'ready', review:!editing && status===409, error: error.message || '请核对报备资料后再提交' });
+        const review = !editing && status === 409;
+        this.setData({ state: 'ready', review, reviewChecked:false,
+          reviewPhone: review ? report.phone.slice(0,3) + ' **** ' + report.phone.slice(-4) : '',
+          error: error.message || '请核对报备资料后再提交' });
+        if (review) wx.pageScrollTo?.({scrollTop:0, duration:0});
         return;
       }
       this.unconfirmed();
     }
   },
 
-  reasonInput(e) { if(this.data.state==='ready') this.setData({reason:e.detail.value}); },
+  toggleRemark() {
+    if (this.data.state === 'ready') this.setData({ remarkOpen: !this.data.remarkOpen });
+  },
+  cancelReview() {
+    if (!this.data.review || this.data.state !== 'ready' || !this.current(this.revision)) return;
+    this.setData({ review:false, reviewPhone:'', reason:'', error:'' });
+    wx.pageScrollTo?.({scrollTop:0, duration:0});
+  },
+  reasonInput(e) { if(this.data.state==='ready') this.setData({reason:e.detail.value,error:''}); },
   async submitReview() {
     if(!this.data.review || this.data.editing || this.data.state!=='ready' || !this.current(this.revision)) return;
     const report=formValues(this.data.form), reason=this.data.reason.trim();
     const message=validate(report);
-    if(message || !reason) return this.setData({error:message || '请说明需要核实的原因'});
+    if(message || !reason) return this.setData({reviewChecked:true,error:message || '请说明需要核实的原因'});
     const revision=++this.revision;
-    this.setData({state:'saving',error:''});
+    this.setData({state:'saving',reviewChecked:true,error:''});
     try {
       const result=await api.requestReview(report,reason);
       if(!this.current(revision)) return;

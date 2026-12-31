@@ -1,8 +1,8 @@
-page{background:#faf7f5;color:#302316;font-size:28rpx}
+page{background:#f7f6f3;color:#27231f;font-size:28rpx}
 .crm{padding:20rpx 28rpx calc(60rpx + env(safe-area-inset-bottom));line-height:1.55}
-.crm button{font:inherit;line-height:1.45;min-width:0;padding:20rpx 26rpx;margin:0;background:#f3ece4;color:#74491e;border-radius:16rpx;font-weight:600}
+.crm button{font:inherit;line-height:1.45;min-width:0;padding:20rpx 26rpx;margin:0;background:#f3efe9;color:#744125;border-radius:16rpx;font-weight:600}
 .crm button::after{border:none}
-.crm .primary{color:#fff;background:#825528}
+.crm .primary{color:#fff;background:#744125}
 .crm button[disabled]{opacity:.5}
 .crm .card{box-sizing:border-box;background:#fff;border:1rpx solid #eee5de;border-radius:24rpx;margin-bottom:20rpx;padding:28rpx}
 .row{display:flex;align-items:center;gap:16rpx}
@@ -10,19 +10,20 @@ page{background:#faf7f5;color:#302316;font-size:28rpx}
 .grow{flex:1;min-width:0}
 .name{font-size:34rpx;font-weight:600;word-break:break-all;line-height:1.4}
 .note{font-size:25rpx;color:#75685c;word-break:break-all}
-.badge{display:inline-block;font-size:24rpx;color:#754916;background:#f8eee1;padding:6rpx 16rpx;border-radius:10rpx;white-space:nowrap}
-.badge.following,.badge.won{color:#256047;background:#e6f4ed}
-.badge.invalid,.badge.paused{color:#62594e;background:#f1efec}
-.avatar{height:80rpx;width:80rpx;border-radius:50%;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:34rpx;font-weight:600;color:#784d1e;background:#f5ebdf}
+.badge{display:inline-block;font-size:24rpx;color:#744125;background:#f3efe9;padding:6rpx 16rpx;border-radius:10rpx;white-space:nowrap}
+.badge.following{color:#5f564e;background:#f3efe9}
+.badge.won{color:#5f564e;background:#f3efe9}
+.badge.invalid,.badge.paused{color:#5f564e;background:#f3efe9}
+.avatar{height:80rpx;width:80rpx;border-radius:50%;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:34rpx;font-weight:600;color:#744125;background:#f3efe9}
 .state{padding:90rpx 30rpx;text-align:center;color:#6d5c4b}
 .state button{margin:28rpx auto;display:inline-block}
 .section{font-size:31rpx;font-weight:600;line-height:1.5}
-.overdue{color:#ab4029}
+.overdue{color:#963729}
 .crm .plain{background:transparent;padding:16rpx 2rpx;font-weight:500}
-.crm .error{color:#a33725;font-size:27rpx;margin:18rpx 0}
+.crm .error{color:#963729;font-size:27rpx;margin:18rpx 0}
 .crm .wrap{word-break:break-all;white-space:pre-wrap}
 .crm .divider{border-top:1rpx solid #efe8e2;padding-top:22rpx;margin-top:22rpx}
-.crm-tabs{display:flex;align-items:center;justify-content:space-evenly;border-bottom:2rpx solid #e4d9cd;margin-bottom:24rpx}
-.crm-tabs .tab{flex:1;text-align:center;padding:16rpx 0 20rpx;font-size:30rpx;color:#786858;position:relative}
-.crm-tabs .selected{color:#8b5225;font-weight:600}
-.crm-tabs .selected::after{content:"";position:absolute;bottom:-2rpx;left:26%;width:48%;height:5rpx;background:#9c5e29;border-radius:5rpx}
+.crm-tabs{display:flex;align-items:center;justify-content:space-evenly;border-bottom:2rpx solid #dfd4c7;margin-bottom:24rpx}
+.crm-tabs .tab{box-sizing:border-box;flex:1;text-align:center;padding:10px 0;min-height:44px;font-size:15px;color:#5f564e;position:relative}
+.crm-tabs .selected{color:#744125;font-weight:600}
+.crm-tabs .selected::after{content:"";position:absolute;bottom:-2rpx;left:50%;transform:translateX(-50%);width:28px;height:3px;background:#744125;border-radius:5rpx}

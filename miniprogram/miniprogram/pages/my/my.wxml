@@ -56,7 +56,7 @@
       <view class="workbench-card">
         <view class="workbench-license"><text class="workbench-company">{{hasContentWorkbenchAccess ? workbenchAuthorization.organization_name || teamOrg : teamOrg}}</text><text class="workbench-expiry">{{hasContentWorkbenchAccess ? '有效期至 ' + workbenchAuthorization.expires_text : teamRole === 'boss' ? '全机构' : teamRole ? '本组' : canManageOrganization ? '机构管理' : '个人客户'}}</text></view>
         <view class="workbench-grid workbench-grid-{{workbenchMenuItems.length}}">
-          <view wx:for="{{workbenchMenuItems}}" wx:key="action" class="workbench-item {{item.available === false ? 'workbench-item-disabled' : ''}}" bindtap="onWorkbenchMenuTap" data-action="{{item.action}}">
+          <view wx:for="{{workbenchMenuItems}}" wx:key="action" class="workbench-item {{item.available === false ? 'workbench-item-disabled' : (item.action === 'customerManagement' || item.action === 'teamCustomers' ? 'care-entry' : '')}}" bindtap="onWorkbenchMenuTap" data-action="{{item.action}}">
             <mini-icon class="workbench-icon" name="{{item.icon}}" size="25px" />
             <text class="workbench-label">{{item.label}}</text>
           </view>
@@ -107,7 +107,7 @@
 
       <view class="menu-section-title">账号与服务</view>
       <view class="section-grid section-grid-service">
-        <view wx:for="{{serviceMenuItems}}" wx:key="action" class="section-grid-item" bindtap="onAccountMenuTap" data-action="{{item.action}}">
+        <view wx:for="{{serviceMenuItems}}" wx:key="action" class="section-grid-item {{item.action === 'consultations' ? 'care-entry' : ''}}" bindtap="onAccountMenuTap" data-action="{{item.action}}">
           <mini-icon class="section-grid-icon" name="{{item.icon}}" size="22px" />
           <view class="section-grid-copy"><text class="section-grid-label">{{item.label}}</text><text class="section-grid-meta">{{item.meta}}</text></view>
           <text class="menu-list-arrow">›</text>

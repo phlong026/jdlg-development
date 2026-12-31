@@ -1,5 +1,5 @@
 <block wx:if="{{__profileAccessMounted}}">
-  <view class="crm">
+  <view class="crm workflow">
     <view wx:if="{{preview}}" class="proof">
       <movable-area scale-area>
         <movable-view direction="all" scale scale-min="1" scale-max="5">
@@ -16,40 +16,93 @@
     </view>
     <block wx:else>
       <view wx:if="{{error}}" class="error" role="alert">{{error}}<button wx:if="{{failed}}" class="plain" bindtap="reload">刷新核实</button></view>
-      <view class="note" wx:if="{{status}}">{{status}}</view>
-      <view class="card" wx:if="{{view === 'deal' || view === 'archive'}}">
-        <view class="section">{{customerName}} · {{view === 'deal' ? '申请成交' : '申请归档'}}</view>
-        <view class="note">提交后由获授权的人员审批，处理结果可在我的申请中查看。</view>
-        <textarea maxlength="1000" value="{{reason}}" placeholder="填写申请说明" bindinput="editReason" disabled="{{saving || busy || failed}}"/>
-        <view class="note">凭证{{view === 'deal' ? '必填' : '选填'}} · 2 MB 以内的 JPG、PNG 或 PDF</view>
-        <view class="wrap" wx:if="{{proofName}}">{{proofName}}</view>
-        <button class="plain" disabled="{{saving || busy || failed}}" bindtap="chooseProof">{{proofName ? '重新选择凭证' : '从微信会话选择凭证'}}</button>
-        <button class="primary" disabled="{{saving || busy || failed}}" loading="{{saving || busy}}" bindtap="submit">提交申请</button>
-        <button class="plain" bindtap="myRequests" disabled="{{saving || busy}}">查看我的申请 ›</button>
-      </view>
-      <view class="card" wx:elif="{{selected}}">
-        <view class="between"><text class="section">{{selected.label}} #{{selected.id}}</text><button class="plain" bindtap="cancelCase">返回列表</button></view>
-        <view class="note">客户 {{selected.number}} · {{selected.time}}</view>
-        <button wx:for="{{selected.files}}" wx:key="*this" class="plain" data-id="{{item}}" bindtap="openProof" disabled="{{busy || saving || failed}}">查看凭证 {{index + 1}}　›</button>
-        <view wx:if="{{!selected.files.length}}" class="note">未提交凭证</view>
-        <textarea maxlength="500" value="{{reason}}" placeholder="请说明审批依据" bindinput="editReason" disabled="{{saving || busy || failed}}"/>
-        <view class="between"><button disabled="{{saving || busy || failed}}" bindtap="decide" data-decision="reject">驳回申请</button><button class="primary" disabled="{{saving || busy || failed}}" data-decision="approve" bindtap="decide">批准申请</button></view>
-      </view>
-      <block wx:else>
-        <view class="summary">{{view === 'pool' ? '可认领客户' : (view === 'approvals' ? '待我审批' : '我的申请')}} · {{total}} {{view === 'pool' ? '位' : '项'}}</view>
-        <view class="card" wx:for="{{rows}}" wx:key="id">
-          <view class="between" wx:if="{{view === 'pool'}}">
-            <view class="grow"><view class="section">{{item.number || item.name}}</view><view class="note">{{item.stage}} · {{item.time}} 进入公海</view></view>
-            <button data-id="{{item.id}}" bindtap="claim" disabled="{{saving || busy || failed}}">认领</button>
-          </view>
-          <block wx:else>
-            <view class="between"><text class="section">{{item.label}} #{{item.id}}</text><text class="badge">{{item.statusText}}</text></view>
-            <view class="note">{{item.number ? '客户 ' + item.number + ' · ' : ''}}{{item.time}}</view>
-            <button wx:if="{{view === 'approvals'}}" class="plain" bindtap="selectCase" data-id="{{item.id}}">核对申请及凭证 ›</button>
-          </block>
+      <view class="hint" wx:if="{{status}}">{{status}}</view>
+      <block wx:if="{{view === 'deal' || view === 'archive'}}">
+        <view class="card summary">
+          <view class="kicker">{{view === 'deal' ? '成交申请' : '归档申请'}} · 需审批</view>
+          <view class="subject">{{customerName}}</view>
         </view>
+        <view class="card">
+          <view class="between">
+            <text class="section">{{view === 'deal' ? '成交凭证' : '归档凭证'}}</text>
+            <text class="badge {{view === 'deal' ? 'pending' : 'neutral'}}">{{view === 'deal' ? '必填' : '选填'}}</text>
+          </view>
+          <view class="note">JPG、PNG 或 PDF · 不超过 2 MB</view>
+          <view class="wrap" wx:if="{{proofName}}">{{proofName}}</view>
+          <button class="outline attach" disabled="{{saving || busy || failed}}" bindtap="chooseProof">{{proofName ? '重新选择凭证' : '从微信会话选择凭证'}}</button>
+        </view>
+        <view class="heading">申请说明</view>
+        <textarea maxlength="1000" value="{{reason}}" placeholder="{{view === 'deal' ? '请说明本次成交情况' : '请说明不再继续跟进的原因'}}" bindinput="editReason" disabled="{{saving || busy || failed}}" cursor-spacing="70"/>
+        <view class="note">提交后由获授权的人员审批，处理结果可在我的申请中查看。</view>
+        <button class="primary submit" disabled="{{saving || busy || failed}}" loading="{{saving || busy}}" bindtap="submit">{{view === 'deal' ? '提交成交申请' : '提交归档申请'}}</button>
+        <button class="plain my-requests" bindtap="myRequests" disabled="{{saving || busy}}">查看我的申请 ›</button>
+      </block>
+      <block wx:elif="{{selected}}">
+        <view class="card summary approval-summary">
+          <view class="between"><text class="grow kicker">{{selected.label}} #{{selected.id}}</text><button class="plain" bindtap="cancelCase">返回列表</button></view>
+          <view class="subject">客户编号 {{selected.number || '待核对'}}</view>
+          <view class="note" wx:if="{{selected.time}}">提交于 {{selected.time}}</view>
+        </view>
+        <view class="heading">{{selected.kind === 'deal' ? '成交凭证' : '申请凭证'}}</view>
+        <view class="card files">
+          <button wx:for="{{selected.files}}" wx:key="*this" class="plain proof-row" data-id="{{item}}" bindtap="openProof" disabled="{{busy || saving || failed}}">
+            <view class="row">
+              <view class="file-icon"><mini-icon color="#744125" name="file" size="20px"/></view>
+              <view class="grow">凭证 {{index + 1}}</view>
+              <text class="note">打开预览 ›</text>
+            </view>
+          </button>
+          <view wx:if="{{!selected.files.length}}" class="empty-proof {{selected.kind === 'deal' ? 'danger' : ''}}">{{selected.kind === 'deal' ? '缺少成交凭证，无法批准' : '未提交凭证'}}</view>
+        </view>
+        <view class="heading">审批依据</view>
+        <textarea maxlength="500" value="{{reason}}" placeholder="请说明本次审批的依据" bindinput="editReason" disabled="{{saving || busy || failed}}" cursor-spacing="70"/>
+        <view class="hint" wx:if="{{selected.kind === 'deal' || selected.kind === 'archive'}}">批准后，客户阶段变为{{selected.kind === 'deal' ? '已成交' : '已归档'}}。</view>
+        <view class="decisions">
+          <button class="outline" disabled="{{saving || busy || failed}}" bindtap="decide" data-decision="reject">驳回申请</button>
+          <button class="primary" disabled="{{saving || busy || failed || (selected.kind === 'deal' && !selected.files.length)}}" data-decision="approve" bindtap="decide">{{selected.kind === 'deal' ? '批准成交' : selected.kind === 'archive' ? '批准归档' : '批准申请'}}</button>
+        </view>
+      </block>
+      <block wx:else>
+        <block wx:if="{{view === 'pool'}}">
+          <view class="card summary">
+            <view class="kicker">本机构 · 可认领</view>
+            <view class="subject">{{total}} 位客户</view>
+            <view class="note">认领前仅查看编号、阶段及进入时间。</view>
+          </view>
+          <view wx:if="{{rows.length}}" class="card pool-list">
+            <view class="row pool-row" wx:for="{{rows}}" wx:key="id">
+              <view class="pool-icon"><mini-icon color="#744125" name="user" size="18px"/></view>
+              <view class="grow">
+                <view class="section">{{item.number || '待认领客户'}}</view>
+                <view class="note">{{item.stage || '阶段待核对'}}{{item.time ? ' · ' + item.time + ' 进入' : ''}}</view>
+              </view>
+              <button class="outline claim" data-id="{{item.id}}" bindtap="claim" disabled="{{saving || busy || failed}}">认领</button>
+            </view>
+          </view>
+          <view wx:if="{{rows.length}}" class="hint neutral">确认后才会转入“我的客户”。</view>
+        </block>
+        <block wx:else>
+          <view class="heading" wx:if="{{view === 'approvals'}}">待我审批 · {{total}} 项</view>
+          <block wx:for="{{rows}}" wx:key="id">
+            <view wx:if="{{item.groupTitle}}" class="heading">{{item.groupTitle}}</view>
+            <view class="card">
+              <view class="row">
+                <view class="status-icon {{item.status}}">
+                  <mini-icon color="#744125" name="{{item.status === 'approved' ? 'check' : item.status === 'rejected' ? 'close' : 'order-list'}}" size="19px"/>
+                </view>
+                <view class="grow">
+                  <view class="section">{{item.label || '申请'}} #{{item.id}}</view>
+                  <view class="note" wx:if="{{item.number}}">客户 {{item.number}}</view>
+                </view>
+                <text class="badge {{item.status}}">{{item.statusText}}</text>
+              </view>
+              <view wx:if="{{item.time}}" class="note submitted">提交于 {{item.time}}</view>
+              <button wx:if="{{view === 'approvals' && item.status === 'pending'}}" class="plain review-link" bindtap="selectCase" data-id="{{item.id}}">核对申请及凭证 ›</button>
+            </view>
+          </block>
+        </block>
         <view class="state" wx:if="{{!rows.length}}">暂时没有记录</view>
-        <button wx:elif="{{more}}" disabled="{{loading}}" bindtap="onReachBottom">加载更多</button>
+        <button wx:elif="{{more}}" class="plain more" disabled="{{loading}}" bindtap="onReachBottom">{{loading ? '正在加载…' : '加载更多'}}</button>
       </block>
     </block>
   </view>

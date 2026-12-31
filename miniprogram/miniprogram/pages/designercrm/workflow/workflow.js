@@ -8,8 +8,8 @@ const initial={ready:false,rows:[],selected:null,more:false,total:0,error:'',sav
   reason:'',proofName:'',preview:'',customerName:'',status:'',busy:false};
 const idOK=id=>typeof id==='string' && id && id.length<=128 && !/[/\\%;?#\r\n]/.test(id) && id!=='.' && id!=='..';
 const data=e=>e.currentTarget.dataset;
-const sheet = (title,content) => new Promise(resolve=>wx.showModal({
-  title,content,confirmText:'确认',success:r=>resolve(r.confirm),fail:()=>resolve(false)
+const sheet = (title,content,confirmColor) => new Promise(resolve=>wx.showModal({
+  title,content,confirmText:'确认',confirmColor,cancelColor:'#5f564e',success:r=>resolve(r.confirm),fail:()=>resolve(false)
 }));
 const MAX_FILE=2*1024*1024;
 // 只保留本模块已释放的路径。删除中不重复发起，失败的路径在下一次清理时仍可重试。
@@ -30,10 +30,22 @@ function discardProof(filePath, retry=true) {
   try { wx.getFileSystemManager().unlink({filePath,success:done,fail:failed}); }
   catch(err) { failed(err); }
 }
-function item(row) {
-  return {id:String(row.id),kind:row.kind,label:kinds[row.kind],name:row.name,stage:stages[row.stage],status:row.status,
-    statusText:statuses[row.status] || '待核对',time:localTime(row.createdAt || row.poolAt),
-    files:Array.isArray(row.attachmentIds)?row.attachmentIds.filter(idOK):[],version:row.version,number:row.customerNumber};
+function item(row, view) {
+  return {id:String(row.id),kind:row.kind,label:kinds[row.kind],stage:stages[row.stage],status:row.status,
+    statusText:statuses[row.status] || '待核对',time:localTime(view==='pool' ? row.poolAt : row.createdAt),
+    files:Array.isArray(row.attachmentIds)?row.attachmentIds.filter(idOK):[],version:row.version,number:row.kind==='report' ? '' : row.customerNumber};
+}
+
+// 分组只反映当前已读回的页面，去重后再计数，保留组内原顺序。
+function requestRows(rows, more) {
+  const open=[], closed=[];
+  for (const row of rows) {
+    const done=['approved','rejected','cancelled','revoked'].includes(row.status);
+    (done ? closed : open).push(row);
+  }
+  const group=(items,label)=>items.map((row,i)=>({...row,
+    groupTitle:i===0 ? label + ' · ' + (more?'已加载 ':'') + items.length + ' 项' : ''}));
+  return group(open,'进行中').concat(group(closed,'已处理'));
 }
 
 Page({
@@ -99,10 +111,12 @@ Page({
       const result=await api[view]({page,size:20},this._grant);
       if(!this.current(epoch)) return;
       if (!Array.isArray(result.content) || !Number.isSafeInteger(result.totalElements)) throw Error('没有取得完整数据，请刷新');
-      const rows=(reset?[]:this.data.rows).concat(result.content.map(item));
+      const rows=(reset?[]:this.data.rows).concat(result.content.map(row=>item(row,view)));
+      const unique=Array.from(new Map(rows.map(x=>[x.id,x])).values());
+      const more=result.content.length>0 && page*20<result.totalElements;
       this._page=page;
-      this.setData({loading:false,ready:true,rows:Array.from(new Map(rows.map(x=>[x.id,x])).values()),
-        more:result.content.length>0 && page*20<result.totalElements,total:result.totalElements,
+      this.setData({loading:false,ready:true,rows:view==='requests'?requestRows(unique,more):unique,
+        more,total:result.totalElements,
         status:this._uncertain?'上次操作结果未确认，请核对最新记录':''});
       this._uncertain=false;
     } catch(e) {
@@ -113,11 +127,11 @@ Page({
   },
   editReason(e) { if(this.available()) this.setData({reason:e.detail.value}); },
   available() { return this.current() && this.data.ready && !this.data.saving && !this.data.busy && !this.data.failed && !this.data.loading; },
-  async send(title,body,action) {
+  async send(title,body,action,confirmColor='#744125') {
     if(!this.available()) return;
     const epoch=this._epoch;
     this.setData({busy:true,error:''});
-    const confirmed=await sheet(title,body);
+    const confirmed=await sheet(title,body,confirmColor);
     if(!this.current(epoch)) return;
     this.setData({busy:false});
     if (!confirmed || !this.available()) return;
@@ -168,7 +182,8 @@ Page({
     const approve=decision==='approve';
     if(approve && r.kind==='deal' && !r.files.length) return this.setData({error:'缺少成交凭证，请驳回后补齐'});
     if(!reason.trim()) return this.setData({error:'请填写审批意见'});
-    return this.send('确认'+(approve?'批准':'驳回'),r.label+' #'+r.id,()=>api.decision(r.id,{version:r.version,approve,reason:reason.trim()},this._grant));
+    return this.send('确认'+(approve?'批准':'驳回'),r.label+' #'+r.id,()=>api.decision(r.id,{version:r.version,approve,reason:reason.trim()},this._grant),
+      approve?'#744125':'#963729');
   },
   submit() {
     const {view,reason}=this.data;
