@@ -209,6 +209,25 @@ for (const ext of ['ts', 'js']) {
     assert.equal(f.requests.length, 0);
     assert.equal(f.instance.data.agreedPrivacy, false);
   });
+  test(`${ext}: 首页仅本次助手登录和重试沿用主题，其他入口恢复默认协议颜色`, async () => {
+    const f = load(ext);
+    await f.instance.check({ accountOnly: true, soft: true, agentTheme: true });
+    assert.equal(f.instance.data.agentEntry, true);
+    await f.instance.onRetry();
+    assert.equal(f.instance.data.agentEntry, true);
+    for (const expected of ['#744125', undefined]) {
+      const pending = f.instance.onWxLogin();
+      const modal = f.modals.pop();
+      assert.equal(modal.confirmColor, expected);
+      assert.equal(modal.cancelColor, expected);
+      modal.success({ confirm: false, cancel: true });
+      await pending;
+      f.instance.onDismiss();
+      if (expected) await f.instance.check({ accountOnly: true, soft: true });
+      assert.equal(f.requests.length, 0);
+    }
+    assert.equal(f.instance.data.agentEntry, false);
+  });
   test(`${ext}: privacy agreement remains necessary for wx login`, async () => {
     const f = load(ext);
     await f.instance.check();

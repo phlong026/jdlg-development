@@ -253,3 +253,17 @@ test('我的任务原生页面只在第一组显示刷新，封面失效时仍�
   assert.equal(screen().actions('openConversation').length,1);
   assert.ok(!screen().text.includes('今天'));
 });
+
+test('34 uses the shared refresh icon, tab typography and centered start button', () => {
+  const base = path.join(root,'pages/agenthistory/agenthistory');
+  const view=fs.readFileSync(base+'.wxml','utf8'), css=fs.readFileSync(base+'.scss','utf8');
+  assert.ok(view.includes('name="refresh" size="32rpx"'));
+  assert.ok(css.includes('@import "../../styles/agent-controls";'));
+  assert.equal(css,fs.readFileSync(base+'.wxss','utf8').replace('agent-controls.wxss"','agent-controls"'));
+  const tab=css.split('.history-page .task-filter {')[1].split('}')[0];
+  for(const spec of ['height: 84rpx','font-size: 29rpx','font-weight: 400']) assert.ok(tab.includes(spec),spec);
+  assert.match(css,/\.task-filter--active::before \{[^}]*height: 4rpx/);
+  assert.match(css,/\.history-page \.text-button, \.task-action \{[^}]*font-size: 27rpx; font-weight: 500/);
+  const main=css.split('.history-page .gold-button {')[1].split('}')[0];
+  for(const spec of ['min-height: 92rpx','font-size: 31rpx','font-weight: 550','border-radius: 52rpx','align-items: center']) assert.ok(main.includes(spec),spec);
+});

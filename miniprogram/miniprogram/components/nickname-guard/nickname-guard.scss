@@ -200,9 +200,15 @@
 
 .ng-agent {
   .nickname-guard .ng-confirm {
+    height: 92rpx;
+    border-radius: 52rpx;
+    font-size: 31rpx;
+    font-weight: 550;
     background: #744125;
     color: #fff;
   }
+  .ng-input-placeholder,
+  .ng-avatar-tip-sub { color: #796754; }
   .nickname-guard .ng-avatar-btn {
     border-color: #744125;
     background: rgba(116, 65, 37, 0.08);

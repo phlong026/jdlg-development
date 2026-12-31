@@ -235,9 +235,18 @@
   text-decoration: underline;
 }
 
-// 仅独立助手页传入主题，首页和其他业务入口沿用欢迎页样式。
+// 仅助手页与首页助手发起的登录使用此主题。
 .lg-agent {
+  &.profile-loading-shell { background: #fbf9f5; }
+  .lg-spinner {
+    border-color: rgba(116, 65, 37, 0.22);
+    border-top-color: #744125;
+  }
   .login-guard .lg-login {
+    height: 92rpx;
+    border-radius: 52rpx;
+    font-size: 31rpx;
+    font-weight: 550;
     background: #744125;
     color: #fff;
     box-shadow: none;
@@ -247,13 +256,24 @@
     border-color: #744125;
     color: #744125;
   }
-  .lg-check { border-color: #744125; }
+  .lg-check {
+    position: relative;
+    border-color: #744125;
+    &::before {
+      content: '';
+      position: absolute;
+      inset: -20rpx -10rpx -20rpx -20rpx;
+    }
+  }
   .lg-check-on { background: #744125; }
   .lg-link,
-  .login-guard .lg-close-icon,
   .login-guard .lg-skip .lg-skip-text,
   .lg-profile-card .lg-later .lg-later-text { color: #744125; }
-  .login-guard .lg-close { background: rgba(116, 65, 37, 0.08); }
+  .login-guard .lg-close {
+    width: 85rpx;
+    height: 85rpx;
+    background: transparent;
+  }
   .login-guard .lg-close-active { background: rgba(116, 65, 37, 0.16); }
   .lg-agent-pressed { opacity: 0.8; }
   .login-guard .lg-login-disabled {

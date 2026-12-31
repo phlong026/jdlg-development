@@ -317,6 +317,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.guard.data.visible, true);
     const check = h.calls.gates.find(call => call.name === 'check');
     assert.equal(check.detail.accountOnly, true); assert.equal(check.detail.soft, true);
+    assert.equal(h.guard.data.agentEntry, true, '首页助手登录使用本次专属主题');
     h.guard.onDismiss(); await drain();
     assert.equal(h.page.data.assistantPrompt, '根据设计资料生成两层别墅效果图');
     assert.equal(h.createRequests().length, 0); assert.equal(h.calls.uploads.length, 0);

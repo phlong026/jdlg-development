@@ -27,26 +27,8 @@
 .rs-screen .rs-scroll { flex: 1; height: 0; max-height: none; }
 .rs-screen .rs-prompt { margin: 12rpx 0 36rpx; }
 .rs-screen .rs-chat { flex: none; margin: 22rpx 0 0; align-items: center; }
-.rs-chat button.rs-type { flex: 1 1 0; width: 0; text-align: left; font-size: 31rpx; line-height: 72rpx; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #744125; }
-.rs-chat button.mic, .rs-sheet button.close-sheet { color: #744125; }
 .rs-foot { flex: none; }
-.rs-sheet button.rs-primary {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 100%;
-  min-height: 92rpx;
-  margin: 28rpx 0 0;
-  padding: 16rpx 24rpx;
-  border-radius: 52rpx;
-  background: #744125;
-  color: #fff;
-  font-size: 31rpx;
-  font-weight: 600;
-  line-height: 1.35;
-}
-.rs-sheet button.rs-primary[disabled] { background: #e8ded1; color: #796754; opacity: 1; }
+.rs-sheet button.rs-primary { flex: none; margin: 28rpx 0 0; }
 .rs-sheet .rs-line, .rs-sheet .rs-row, .rs-sheet .rs-link, .rs-tools, .rs-counts, .rs-state {
   display: flex;
   align-items: center;
@@ -72,7 +54,7 @@
 .rs-sheet .rs-note { display: block; font-size: 25rpx; font-weight: 400; color: #77604e; line-height: 1.6; overflow-wrap: anywhere; }
 .rs-label + .rs-note { margin-top: 5rpx; }
 .rs-sheet .rs-link, .rs-state { justify-content: flex-start; flex: none; gap: 5rpx; white-space: nowrap; font-size: 27rpx; font-weight: 500; color: #744125; }
-.rs-sheet button.rs-link, .rs-sheet .rs-wide { min-height: 78rpx; text-align: left; }
+.rs-sheet button.rs-link, .rs-sheet .rs-wide { min-height: 84rpx; text-align: left; }
 .rs-sheet button.rs-link[disabled], .rs-sheet button.rs-delete[disabled] { color: #796754; background: #e8ded1; border-radius: 20rpx; opacity: 1; }
 .rs-sheet .rs-prose { display: block; margin: 0 0 26rpx; line-height: 1.65; font-size: 30rpx; }
 .rs-sheet .rs-disclaimer { margin: 18rpx 0 4rpx; }
@@ -80,7 +62,7 @@
 .rs-cover { display: block; flex: none; box-sizing: border-box; width: 146rpx; height: 106rpx; background: #fff; border: 1rpx solid #e6dbcc; border-radius: 17rpx; }
 .rs-sheet .rs-placeholder { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4rpx; color: #77604e; font-size: 23rpx; }
 .rs-sheet .rs-check { display: flex; justify-content: center; align-items: center; flex: none; box-sizing: border-box; width: 38rpx; height: 38rpx; border-radius: 50%; border: 2rpx solid #b7a691; font-size: 23rpx; }
-.rs-sheet .rs-checked { border-color: #744125; }
+.rs-sheet .rs-checked { color: #744125; border-color: #744125; }
 .rs-sheet .rs-subhead { margin-bottom: 18rpx; }
 .rs-sheet .rs-hero { display: block; width: 100%; height: 442rpx; border-radius: 29rpx; background: #f2ece4; }
 .rs-sheet .rs-caption { display: block; margin: 14rpx 0 22rpx; font-size: 28rpx; font-weight: 600; }
@@ -91,11 +73,13 @@
 .rs-sheet button.rs-mode, .rs-sheet button.rs-tab {
   display: block;
   box-sizing: border-box;
-  padding: 15rpx 8rpx 18rpx;
+  padding: 0 8rpx;
+  height: 84rpx;
+  font-weight: 400;
   border-bottom: 4rpx solid transparent;
   color: #744125;
   font-size: 29rpx;
-  line-height: 1.45;
+  line-height: 80rpx;
   white-space: nowrap;
 }
 .rs-sheet button.rs-mode { flex: 1; }
@@ -104,7 +88,7 @@
 .rs-sheet .rs-tabs { width: 100%; white-space: nowrap; }
 .rs-tab-line { min-width: 100%; gap: 24rpx; }
 .rs-progress { min-height: 69rpx; font-size: 29rpx; }
-.rs-sheet .rs-progress .rs-link { font-size: 25rpx; }
+.rs-sheet .rs-progress .rs-link { font-size: 27rpx; }
 .rs-question { margin: 18rpx 0 24rpx; padding: 24rpx 29rpx; background: #f4eadd; border-radius: 29rpx; line-height: 1.65; overflow-wrap: anywhere; }
 .rs-question .rs-label { margin-bottom: 6rpx; }
 .rs-sheet .rs-pick { min-height: 134rpx; padding: 18rpx 0; }
@@ -145,7 +129,7 @@
 .rs-docs { display: flex; flex-direction: column; }
 .rs-auth .rs-prose { margin: 22rpx 0 6rpx; font-size: 29rpx; }
 .rs-auth-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.rs-sheet button.rs-cancel { margin-top: 12rpx; padding: 18rpx 0; color: #744125; font-size: 29rpx; }
+.rs-sheet button.rs-cancel { margin-top: 12rpx; min-height: 85rpx; padding: 18rpx 0; font-size: 27rpx; font-weight: 500; }
 
 /* 图 16–17 */
 .rs-sheet .rs-input { width: 100%; height: 68rpx; font-weight: 600; font-size: 30rpx; line-height: 1.45; color: #382619; }

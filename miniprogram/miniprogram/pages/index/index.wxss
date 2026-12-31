@@ -1459,34 +1459,6 @@ page {
   border-radius: 24rpx;
 }
 
-.assistant-mic-head {
-  width: 17rpx;
-  height: 27rpx;
-  border: 3rpx solid currentColor;
-  border-radius: 10rpx;
-  box-sizing: border-box;
-}
-
-.assistant-mic-base {
-  width: 27rpx;
-  height: 14rpx;
-  margin-top: -7rpx;
-  border: 3rpx solid currentColor;
-  border-top: 0;
-  border-radius: 0 0 14rpx 14rpx;
-  box-sizing: border-box;
-}
-
-.assistant-mic-base::after {
-  display: block;
-  width: 3rpx;
-  height: 8rpx;
-  margin: 11rpx auto 0;
-  border-radius: 2rpx;
-  background: currentColor;
-  content: "";
-}
-
 .assistant-shortcuts {
   display: flex;
   align-items: center;
@@ -1573,8 +1545,8 @@ page {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32rpx;
-  height: 32rpx;
+  width: 48rpx;
+  height: 48rpx;
   color: #744125;
   font-size: 28rpx;
   flex-shrink: 0;

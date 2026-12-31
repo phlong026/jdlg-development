@@ -6,7 +6,7 @@
       </view>
     </navigation-bar>
     <view wx:if="{{loading}}" class="empty"><view class="loader"></view><text>正在读取方案册…</text></view>
-    <view wx:elif="{{!book}}" class="empty"><text>{{error || '方案册暂不可用。'}}</text><button class="secondary" bindtap="reload">重新读取</button></view>
+    <view wx:elif="{{!book}}" class="empty"><text>{{error || '方案册暂不可用。'}}</text><button class="reload-button" bindtap="reload">重新读取</button></view>
     <block wx:else>
       <scroll-view wx:if="{{status === 'outline' && !outlineReading && !archived}}" class="content" scroll-y enhanced show-scrollbar="{{false}}">
         <view class="overview">
@@ -23,7 +23,7 @@
             </view>
             <view class="proof-copy">
               <text class="book-title">{{title}}</text>
-              <view class="between"><text>共 {{total}} 页</text><button id="pageBookOutline" class="link" bindtap="openOutline">查看目录<mini-icon name="chevron-right" size="31rpx" color="#744125" /></button></view>
+              <view class="between"><text>共 {{total}} 页</text><button id="pageBookOutline" class="link" bindtap="openOutline">查看目录<mini-icon name="chevron-right" size="28rpx" color="#744125" /></button></view>
             </view>
           </view>
           <text class="hint">{{reviewNote || '开始后可以先离开，完成后在对话里打开。'}}</text>
@@ -33,7 +33,7 @@
         <view class="reader" id="bookTop">
           <view class="between toolbar">
             <block wx:if="{{archived}}">
-              <view class="lead"><mini-icon name="folder" size="32rpx" color="#744125" />已归档 · 只读</view>
+              <view class="lead"><mini-icon name="archive" size="32rpx" color="#744125" />已归档 · 只读</view>
               <text class="short muted">{{selected.title}}</text>
             </block>
             <block wx:elif="{{editorOpen}}">
@@ -45,8 +45,8 @@
               <button class="link paused-options" aria-label="已暂停，查看页面选项" bindtap="showDetails"><view class="pause-mark"></view></button>
             </block>
             <block wx:elif="{{status === 'ready'}}">
-              <button id="pageBookFinish" class="link activity" bindtap="finishBook" disabled="{{busy}}"><mini-icon name="check" size="32rpx" color="#744125" />{{busy ? '正在提交…' : '合并并检查 PDF'}}</button>
-              <button class="link" bindtap="showDetails">检查记录<mini-icon name="chevron-right" size="30rpx" color="#744125" /></button>
+              <button id="pageBookFinish" class="link activity" bindtap="finishBook" disabled="{{busy}}"><mini-icon name="check" size="26rpx" color="#744125" />{{busy ? '正在提交…' : '合并并检查 PDF'}}</button>
+              <button class="link" bindtap="showDetails">检查记录<mini-icon name="chevron-right" size="28rpx" color="#744125" /></button>
             </block>
             <block wx:elif="{{status === 'running'}}">
               <view class="lead"><view class="loader"></view>{{current ? '正在生成第 ' + current + ' 页' : '正在核对图文资料'}}</view>
@@ -54,11 +54,11 @@
             </block>
             <block wx:elif="{{status === 'merging'}}">
               <view class="lead"><view class="loader"></view>正在合并 PDF</view>
-              <button class="link" bindtap="showDetails">检查记录<mini-icon name="chevron-right" size="30rpx" color="#744125" /></button>
+              <button class="link" bindtap="showDetails">检查记录<mini-icon name="chevron-right" size="28rpx" color="#744125" /></button>
             </block>
             <block wx:elif="{{status === 'outline'}}">
               <text class="lead short">{{selected.title}}</text>
-              <button class="link" bindtap="showOverview">返回概览<mini-icon name="chevron-right" size="30rpx" color="#744125" /></button>
+              <button class="link" bindtap="showOverview">返回概览<mini-icon name="chevron-right" size="28rpx" color="#744125" /></button>
             </block>
             <block wx:else>
               <view class="lead short">{{status === 'failed' ? (done === total ? 'PDF 合并失败' : '有页面需处理') : '方案册已完成'}}</view>
@@ -76,10 +76,10 @@
             <mini-icon wx:else name="file" size="72rpx" color="#744125" />
             <text class="label">{{selected.title}}</text>
             <text>{{selected.status === 'failed' ? '本页未通过自检' : selected.status === 'running' ? '本页正在生成' : archived ? '归档中没有本页预览' : '生成后可在此逐页预览'}}</text>
-            <button wx:if="{{!archived && selected.sections.length}}" class="link" bindtap="showDetails">查看本页文字<mini-icon name="chevron-down" size="29rpx" color="#744125" /></button>
+            <button wx:if="{{!archived && selected.sections.length}}" class="link" bindtap="showDetails">查看本页文字<mini-icon name="chevron-down" size="28rpx" color="#744125" /></button>
           </view>
           <view class="pagebar">
-            <button class="link directory" bindtap="openOutline"><mini-icon name="order-list" size="35rpx" color="#744125" />目录</button>
+            <button class="link directory" bindtap="openOutline"><mini-icon name="order-list" size="32rpx" color="#744125" />目录</button>
             <button class="counter" aria-label="查看逐页目录" bindtap="openPageList">{{selectedNumber}} / {{total}}</button>
             <view class="arrows">
               <button aria-label="上一页" bindtap="previousPage" disabled="{{busy || selectedNumber <= 1}}"><mini-icon name="chevron-left" size="38rpx" color="#744125" /></button>
@@ -101,7 +101,7 @@
           <view class="checks">
             <view class="between"><text class="label">本页自检</text><text class="muted">{{selected.attempts ? '第 ' + selected.attempts + ' 次' : '尚未执行'}}</text></view>
             <text wx:if="{{selected.error}}" class="error">{{selected.error}}</text>
-            <view wx:for="{{selected.checks}}" wx:key="*this" class="check-row"><mini-icon name="check" size="30rpx" color="#744125" /><text>{{item}}</text></view>
+            <view wx:for="{{selected.checks}}" wx:key="*this" class="check-row"><mini-icon name="check" size="26rpx" color="#744125" /><text>{{item}}</text></view>
             <text wx:if="{{!selected.checks.length && !selected.error}}" class="muted">生成后自动检查文本完整、图片可读和页面排版。</text>
           </view>
           <view wx:for="{{selected.sections}}" wx:key="index" class="section">
@@ -123,7 +123,7 @@
         <block wx:elif="{{status === 'outline' && fromChat}}"><view class="composer">
           <button class="add-button" data-action="attach" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话添加资料"><mini-icon name="plus" size="42rpx" color="#744125" /></button>
           <button class="chat-input" data-action="focus" bindtap="continueChat" disabled="{{busy}}">继续提问</button>
-          <button class="mic" data-action="voice" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话使用语音"><view class="mic-head"></view></button>
+          <button class="mic" data-action="voice" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话使用语音"><mini-icon name="mic" size="40rpx" aria-hidden="true" /></button>
           <button class="send-button" disabled aria-label="暂无待发送内容"><view class="assistant-send-icon assistant-send-arrow" aria-hidden="true"></view></button>
         </view></block>
         <button wx:elif="{{status === 'failed' && done === total}}" id="pageBookFinish" class="primary" bindtap="finishBook" disabled="{{busy || authOpen}}">{{busy ? '正在重新合并…' : '保留已检页，重新合并 PDF'}}</button>
@@ -161,7 +161,7 @@
                 <mini-icon wx:else name="file" size="38rpx" color="#744125" />
               </view>
               <view class="copy"><text class="label">{{item.title}}</text><text class="muted">{{item.hint}}</text></view>
-              <text class="range">{{item.range}}</text><mini-icon name="chevron-right" size="27rpx" color="#744125" />
+              <text class="range">{{item.range}}</text><mini-icon name="chevron-right" size="28rpx" color="#744125" />
             </button>
           </block>
           <block wx:else>

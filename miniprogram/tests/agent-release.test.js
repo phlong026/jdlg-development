@@ -234,7 +234,7 @@ test('对话发送键与首页使用同一箭头，输入、等待和停止仍�
     [{uploading: true}, true, 'assistant-send-arrow'],
     [{voiceStage: 'recording'}, true, 'assistant-send-arrow'],
     [{submitting: true}, true, '···'],
-    [{pendingSubmission: true, draft: ''}, false, '↻'],
+    [{pendingSubmission: true, draft: ''}, false, 'refresh'],
     [{canContinue: false, canCancel: true, status: 'running'}, false, 'stop-square', 'cancelRun'],
   ]) {
     const button = find(render({ ...state, ...patch }));

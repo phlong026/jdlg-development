@@ -4,11 +4,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { renderMarkdown } = require('../miniprogram/utils/agent-markdown');
-const css = ['pages/agentdetail/agentdetail', 'pages/agentdetail/review-sheets', 'styles/agent-send']
+const css = ['styles/agent-controls', 'pages/agentdetail/agentdetail', 'pages/agentdetail/review-sheets', 'styles/agent-send']
   .map(name => fs.readFileSync(path.join(__dirname, '../miniprogram', name + '.wxss'), 'utf8')).join('\n');
 
 function color(selector, property = 'color') {
-  const block = css.split('}').map(rule => rule.split('*/').pop().trim()).find(rule => rule.startsWith(selector + ' {'));
+  const block = css.split('}').map(rule => rule.split('*/').pop().trim()).find(rule => rule.split('{')[0].split(',').some(part => part.trim() === selector));
   assert.ok(block, selector);
   return block.split(' ' + property + ': ')[1].slice(0, 7);
 }

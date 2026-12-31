@@ -368,7 +368,7 @@ function createAgentHomeController(page) {
     // before that event so a first click only reveals the recovered request.
     const before = pending && pending.body.client_request_id, checkedToken = token();
     activating = (async () => {
-      const granted = await guard.check({ accountOnly: true, soft: true });
+      const granted = await guard.check({ accountOnly: true, soft: true, agentTheme: true });
       if (!granted || !alive() || !visible) return null;
       // The authenticated event precedes this Promise continuation. A later
       // cached login must not replace the identity that this action verified.

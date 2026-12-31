@@ -39,15 +39,30 @@ test('仅 Agent 登录与内嵌资料表单启用品牌色，头像授权、提�
   const login = context.$gwx(files[0]);
   const nickname = context.$gwx(files[1]);
   const themed = (nodes, name) => nodes.some(node => node.attr?.class?.split(' ').includes(name));
-  for (const agentTheme of [true, false]) {
-    const nodes = visibleNodes(login({ visible: true, needsLogin: true, agentTheme, loggingIn: true }));
-    assert.equal(themed(nodes, 'lg-agent'), agentTheme);
+  const config = JSON.parse(fs.readFileSync(path.join(root, 'components/login-guard/login-guard.json'), 'utf8'));
+  assert.equal(config.usingComponents['mini-icon'], '/components/mini-icon/mini-icon');
+  for (const [agentTheme, agentEntry] of [[true, false], [false, true], [false, false]]) {
+    const active = agentTheme || agentEntry;
+    const data = { visible: true, needsLogin: true, agentTheme, agentEntry };
+    const nodes = visibleNodes(login({ ...data, loggingIn: true }));
+    assert.equal(themed(nodes, 'lg-agent'), active);
     assert.equal(nodes.find(node => node.attr?.bindtap === 'onWxLogin').attr.disabled, true);
-    const profile = visibleNodes(login({ visible: true, completingProfile: true, agentTheme }));
+    const icon = (tree, name) => tree.find(node => node.tag === 'wx-mini-icon' && node.attr?.name === name)?.attr;
+    assert.equal(icon(nodes, 'check'), undefined);
+    const agreed = visibleNodes(login({ ...data, agreedPrivacy: true }));
+    assert.equal(agreed.includes('✕'), !active);
+    assert.equal(agreed.includes('✓'), !active);
+    assert.equal(icon(agreed, 'close')?.size, active ? '38rpx' : undefined);
+    assert.equal(icon(agreed, 'close')?.color, active ? '#744125' : undefined);
+    assert.equal(icon(agreed, 'check')?.size, active ? '26rpx' : undefined);
+    assert.equal(icon(agreed, 'check')?.color, active ? '#fff' : undefined);
+    assert.ok(agreed.some(node => node.attr?.catchtap === 'onTogglePrivacy'));
+    assert.ok(agreed.some(node => node.attr?.catchtap === 'onDismiss'));
+    const profile = visibleNodes(login({ visible: true, completingProfile: true, agentTheme, agentEntry }));
     const guard = profile.find(node => node.tag === 'wx-nickname-guard');
-    assert.equal(guard.attr.agentTheme, agentTheme);
+    assert.equal(guard.attr.agentTheme, active);
     const form = visibleNodes(nickname({ ...guard.attr, visible: true, saving: true, required: true }));
-    assert.equal(themed(form, 'ng-agent'), agentTheme);
+    assert.equal(themed(form, 'ng-agent'), active);
     assert.equal(form.find(node => node.attr?.openType === 'chooseAvatar').attr.disabled, true);
     assert.equal(form.find(node => node.attr?.formType === 'submit').attr.disabled, true);
     assert.ok(!form.some(node => node.attr?.bindtap === 'onSkip'));

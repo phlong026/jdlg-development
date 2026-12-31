@@ -1,32 +1,34 @@
 <import src="/templates/auth-welcome.wxml" />
 <!-- 资料核验沿用业务页底色与导航尺寸，避免先闪现完整登录品牌画面。 -->
-<view wx:if="{{checking}}" class="profile-loading-shell">
-  <navigation-bar background="#fbfaf7" back="{{false}}" />
+<view wx:if="{{checking}}" class="profile-loading-shell {{agentTheme || agentEntry ? 'lg-agent' : ''}}">
+  <navigation-bar background="{{agentTheme || agentEntry ? '#fbf9f5' : '#fbfaf7'}}" back="{{false}}" />
   <view class="profile-loading-body" role="status"><view class="lg-spinner"></view><text>正在加载…</text></view>
 </view>
 <scroll-view hidden="{{!visible && !loggingIn && !completingProfile}}" class="login-guard-panel" scroll-y="{{true}}">
   <template is="auth-backdrop" />
-  <view class="{{agentTheme ? 'aw-content lg-agent' : 'aw-content'}}">
+  <view class="{{agentTheme || agentEntry ? 'aw-content lg-agent' : 'aw-content'}}">
     <template is="auth-intro" data="{{motto: '乡村住宅AI设计与协作平台', headline: '建别墅'}}" />
     <view wx:if="{{!completingProfile}}" class="login-guard aw-card" catchtap="stopPropagation">
       <!-- 审核要求：登录环节提供显著的可取消/拒绝按钮 -->
-      <view class="lg-close" catchtap="onDismiss" hover-class="lg-close-active">
-        <text class="lg-close-icon">✕</text>
+      <view class="lg-close" catchtap="onDismiss" hover-class="lg-close-active" aria-role="button" aria-label="关闭登录">
+        <mini-icon wx:if="{{agentTheme || agentEntry}}" name="close" size="38rpx" color="#744125" />
+        <text wx:else class="lg-close-icon">✕</text>
       </view>
       <text class="lg-title">{{needsLogin ? '免费开启您的理想家' : '重新连接，继续发现好设计'}}</text>
       <text class="lg-sub">海量乡墅案例 · AI设计体验 · 建房造价测算</text>
       <text wx:if="{{error}}" class="lg-error">{{error}}</text>
-      <button wx:if="{{!checking && needsLogin}}" class="lg-login {{loggingIn ? 'lg-login-disabled' : ''}}" hover-class="{{agentTheme ? 'lg-agent-pressed' : 'button-hover'}}" loading="{{loggingIn}}" disabled="{{loggingIn}}" bindtap="onWxLogin">
+      <button wx:if="{{!checking && needsLogin}}" class="lg-login {{loggingIn ? 'lg-login-disabled' : ''}}" hover-class="{{agentTheme || agentEntry ? 'lg-agent-pressed' : 'button-hover'}}" loading="{{loggingIn}}" disabled="{{loggingIn}}" bindtap="onWxLogin">
         <view class="lg-login-inner">
           <image class="lg-wx-icon" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCAzNiI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xNiAzQzguMyAzIDIgOCAyIDE0LjJjMCAzLjYgMi4yIDYuOCA1LjcgOC45bC0xLjQgNC4zIDUtMi41YzEuNS40IDMuMS42IDQuNy42aDEuMWExMC42IDEwLjYgMCAwIDEtMS42LTUuNWMwLTYgNS42LTEwLjggMTIuNS0xMC44aC41QzI2LjIgNS41IDIxLjUgMyAxNiAzWiIvPjxwYXRoIGZpbGw9IndoaXRlIiBkPSJNMzggMjBjMC01LTQuNi05LTEwLjMtOXMtMTAuMyA0LTEwLjMgOSA0LjYgOSAxMC4zIDljMS4yIDAgMi40LS4yIDMuNS0uNWw0IDItMS0zLjRDMzYuNSAyNS41IDM4IDIyLjkgMzggMjBaIi8+PGcgZmlsbD0iI2FkODY0ZiI+PGNpcmNsZSBjeD0iMTEiIGN5PSIxMiIgcj0iMS41Ii8+PGNpcmNsZSBjeD0iMjAiIGN5PSIxMiIgcj0iMS41Ii8+PGNpcmNsZSBjeD0iMjQiIGN5PSIxOCIgcj0iMS4zIi8+PGNpcmNsZSBjeD0iMzIiIGN5PSIxOCIgcj0iMS4zIi8+PC9nPjwvc3ZnPg==" mode="aspectFit" />
           <text>{{loggingIn ? '登录中...' : '微信一键登录'}}</text>
         </view>
       </button>
-      <button wx:if="{{!checking && !needsLogin}}" class="lg-login lg-login-plain" hover-class="{{agentTheme ? 'lg-agent-pressed' : 'button-hover'}}" bindtap="onRetry">重新检查资料</button>
+      <button wx:if="{{!checking && !needsLogin}}" class="lg-login lg-login-plain" hover-class="{{agentTheme || agentEntry ? 'lg-agent-pressed' : 'button-hover'}}" bindtap="onRetry">重新检查资料</button>
       <template is="auth-avatars" data="{{communityCopy: '一起开启理想家的设计之旅'}}" />
       <view wx:if="{{needsLogin && !checking}}" class="lg-agreement">
-        <view class="lg-check {{agreedPrivacy ? 'lg-check-on' : ''}}" catchtap="onTogglePrivacy" catchtouchmove="true">
-          <text wx:if="{{agreedPrivacy}}" class="lg-check-mark">✓</text>
+        <view class="lg-check {{agreedPrivacy ? 'lg-check-on' : ''}}" catchtap="onTogglePrivacy" catchtouchmove="true" aria-role="checkbox" aria-label="同意用户协议与隐私政策" aria-checked="{{agreedPrivacy}}">
+          <mini-icon wx:if="{{agreedPrivacy && (agentTheme || agentEntry)}}" name="check" size="26rpx" color="#fff" />
+          <text wx:elif="{{agreedPrivacy}}" class="lg-check-mark">✓</text>
         </view>
         <text class="lg-agreement-text">我已阅读并同意</text>
         <text class="lg-link" catchtap="onOpenPrivacy">《用户协议与隐私政策》</text>
@@ -44,7 +46,7 @@
       <view class="lg-later" catchtap="onDismiss" hover-class="lg-skip-active">
         <text class="lg-later-text">稍后补充，继续浏览</text>
       </view>
-      <nickname-guard id="nicknameGuard" embedded="{{true}}" agent-theme="{{agentTheme}}" bind:completed="onProfileCompleted" bind:authrequired="onProfileAuthRequired" />
+      <nickname-guard id="nicknameGuard" embedded="{{true}}" agent-theme="{{agentTheme || agentEntry}}" bind:completed="onProfileCompleted" bind:authrequired="onProfileAuthRequired" />
     </view>
   </view>
 </scroll-view>

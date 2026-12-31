@@ -680,3 +680,16 @@ test('leaving an outline for the composer never starts the book and cannot retur
   assert.equal(queued.length,1);
   assert.deepEqual(calls.actions,[]);
 });
+
+test('21–28 use archive and shared microphone artwork and distinguish paging arrows from row links', () => {
+  const base = path.join(root,'pages/agentdetail/page-book');
+  const view = fs.readFileSync(base+'.wxml','utf8'), style=fs.readFileSync(base+'.scss','utf8');
+  assert.ok(style.includes('@import "../../styles/agent-controls";'));
+  for (const [icon,size] of [['archive',32],['mic',40],['plus',42],['close',38],['order-list',32]]) {
+    assert.ok(view.includes('name="'+icon+'" size="'+size+'rpx"'),icon);
+  }
+  const arrows = [...view.matchAll(/name="chevron-right" size="(\d+)rpx"/g)].map(match=>match[1]);
+  assert.equal(arrows.filter(size=>size==='38').length,1);
+  assert.ok(arrows.length > 1 && arrows.every(size=>size==='28'||size==='38'));
+  assert.doesNotMatch(style, /\.mic-head|\.nav-tools|\.sheet-head button\.close/);
+});

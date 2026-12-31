@@ -70,12 +70,18 @@ test('Agent 登录与资料表单编译后覆盖默认渐变、复选和禁用�
     assert.ok(rule(base).background.startsWith('linear-gradient('));
     assert.equal(rule(themed)?.background, '#744125');
     assert.equal(rule(themed).color, '#fff');
+    const primary = { ...rule(themed.slice(themed.indexOf(' ') + 1)), ...rule(base), ...rule(themed) };
+    assert.equal(primary.width, '100%');
+    assert.equal(primary['font-size'], '31rpx');
+    assert.equal(primary['border-radius'], '52rpx');
+    assert.ok(parseFloat(primary['min-height'] || primary.height) >= 92, themed);
     assert.equal(rule(disabled).background, '#e8ded1');
     assert.equal(rule(disabled).color, '#796754');
   }
   assert.equal(login('.lg-agent .lg-check-on').background, '#744125');
   assert.equal(login('.lg-agent .login-guard .lg-login-plain').color, '#744125');
   assert.equal(nickname('.ng-agent .ng-avatar-placeholder-icon').color, '#744125');
+  assert.equal(nickname('.ng-agent .ng-input-placeholder').color, '#796754');
 });
 
 test('busy and unavailable buttons mirror native disabled conditions without removing the native guard', () => {

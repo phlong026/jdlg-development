@@ -8,7 +8,7 @@
     <view wx:if="{{loading}}" class="center-note"><view class="loader"></view>正在读取成果清单…</view>
     <view wx:elif="{{!floors.length}}" class="center-note">
       <text>{{error}}</text>
-      <button class="secondary" bindtap="reload">重新读取</button>
+      <button class="reload-button" bindtap="reload">重新读取</button>
     </view>
     <block wx:else>
       <scroll-view wx:if="{{!ready || scopeOpen}}" class="scope" scroll-x enhanced show-scrollbar="{{false}}" scroll-into-view="tab-{{selectedPage || 'all'}}">
@@ -29,7 +29,7 @@
               <mini-icon wx:else name="file" size="44rpx" color="#744125" />
             </view>
             <view class="copy"><text class="label">{{documentTitle}}</text><text class="note">{{documentLabel}}</text></view>
-            <mini-icon name="check" size="36rpx" color="#744125" />
+            <mini-icon name="check" size="26rpx" color="#744125" />
           </view>
           <button wx:for="{{floors}}" wx:key="page" class="folder" data-page="{{item.page}}" bindtap="selectFloor" disabled="{{busy || authOpen}}" aria-label="{{item.description}}">
             <view class="thumb">
@@ -37,7 +37,7 @@
               <mini-icon wx:else name="folder" size="44rpx" color="#744125" />
             </view>
             <view class="copy"><text class="label">{{item.caption}}</text><text class="note">{{item.summary}}</text></view>
-            <view class="link">{{item.count}} 张<mini-icon name="chevron-right" size="30rpx" color="#744125" /></view>
+            <view class="link">{{item.count}} 张<mini-icon name="chevron-right" size="28rpx" color="#744125" /></view>
           </button>
         </view>
         <view wx:else class="contents" id="floorTop-{{selectedPage}}">
@@ -66,7 +66,7 @@
           </view>
           <view class="handoff">
             <button wx:if="{{canShare}}" class="link" bindtap="sharePackage" disabled="{{busy}}"><view class="share-icon" aria-hidden="true"></view>转发到微信</button>
-            <button wx:if="{{canSave}}" class="link" bindtap="savePackage" disabled="{{busy}}"><mini-icon name="download" size="34rpx" color="#744125" />保存到电脑</button>
+            <button wx:if="{{canSave}}" class="link" bindtap="savePackage" disabled="{{busy}}"><mini-icon name="download" size="32rpx" color="#744125" />保存到电脑</button>
           </view>
           <text wx:if="{{!canSave && !canShare}}" class="note">当前微信版本无法保存或转发文件，请更新微信后重试。</text>
           <text wx:else class="note">请在离开前保存或转发文件。</text>
@@ -82,7 +82,7 @@
         <view class="composer">
           <button class="add-button" data-action="attach" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话添加资料"><mini-icon name="plus" size="42rpx" color="#744125" /></button>
           <button class="chat-input" data-action="focus" bindtap="continueChat" disabled="{{busy}}">继续提问</button>
-          <button class="mic" data-action="voice" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话使用语音"><view class="mic-head"></view></button>
+          <button class="mic" data-action="voice" bindtap="continueChat" disabled="{{busy}}" aria-label="回到对话使用语音"><mini-icon name="mic" size="40rpx" aria-hidden="true" /></button>
           <button class="send-button" disabled aria-label="暂无待发送内容"><view class="assistant-send-icon assistant-send-arrow" aria-hidden="true"></view></button>
         </view>
       </view>

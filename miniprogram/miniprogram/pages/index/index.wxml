@@ -45,7 +45,7 @@
               </view>
               <view wx:if="{{item.pdfAction && !assistantLocked}}" class="assistant-attachment-retry" catchtap="onAssistantPDFPage" data-id="{{item.id}}" role="button" aria-label="{{item.pdfAction}}">{{item.pdfAction}}</view>
               <view wx:if="{{item.retryable && !assistantLocked}}" class="assistant-attachment-retry" catchtap="onAssistantRetryAttachment" data-id="{{item.id}}" role="button" aria-label="重试附件操作">重试</view>
-              <view wx:if="{{!assistantLocked}}" class="assistant-attachment-remove" catchtap="onAssistantRemoveAttachment" data-id="{{item.id}}" role="button" aria-label="移除附件">×</view>
+              <view wx:if="{{!assistantLocked}}" class="assistant-attachment-remove" catchtap="onAssistantRemoveAttachment" data-id="{{item.id}}" role="button" aria-label="移除附件"><mini-icon name="close" size="26rpx" aria-hidden="true" /></view>
             </view>
           </view>
         </scroll-view>
@@ -55,7 +55,7 @@
         </view>
         <view wx:if="{{assistantWebQuery}}" class="assistant-feedback" bindtap="onAssistantAttach" role="button" aria-label="修改或移除本次联网查证">
           <text>本次联网查证 · {{assistantWebQuery}}</text>
-          <text class="assistant-feedback-action" wx:if="{{!assistantLocked}}">修改 ›</text>
+          <view class="assistant-feedback-action" wx:if="{{!assistantLocked}}">修改<mini-icon name="chevron-right" size="28rpx" aria-hidden="true" /></view>
         </view>
         <view class="assistant-input-wrap">
           <view class="assistant-input-placeholder" wx:if="{{!assistantPrompt}}" aria-hidden="true">
@@ -79,13 +79,12 @@
         <view class="assistant-toolbar">
           <view class="assistant-toolbar-left">
             <view class="assistant-add-button {{assistantLocked || assistantVoiceStage !== 'idle' ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件" aria-disabled="{{assistantLocked || assistantVoiceStage !== 'idle'}}">
-              <mini-icon name="plus" size="44rpx" aria-hidden="true" />
+              <mini-icon name="plus" size="42rpx" aria-hidden="true" />
             </view>
           </view>
           <view class="assistant-toolbar-right">
             <view class="assistant-mic-button {{assistantVoiceStage === 'recording' ? 'assistant-mic-recording' : ''}} {{assistantLocked || (assistantVoiceStage !== 'idle' && assistantVoiceStage !== 'recording') ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantVoiceTap" role="button" aria-label="{{assistantVoiceStage === 'recording' ? '结束录音' : '语音输入'}}" aria-pressed="{{assistantVoiceStage === 'recording'}}" aria-disabled="{{assistantLocked || (assistantVoiceStage !== 'idle' && assistantVoiceStage !== 'recording')}}">
-              <view class="assistant-mic-head"></view>
-              <view class="assistant-mic-base"></view>
+              <mini-icon name="mic" size="40rpx" aria-hidden="true" />
             </view>
             <view class="assistant-send-button {{assistantSubmitting || assistantHasUploadWork || assistantVoiceStage !== 'idle' ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantSubmit" role="button" aria-label="{{assistantSubmitLabel}}" aria-disabled="{{assistantSubmitting || assistantVoiceStage !== 'idle'}}">
               <view class="assistant-send-icon {{assistantSubmitting ? '' : 'assistant-send-arrow'}}" aria-hidden="true">{{assistantSubmitting ? '···' : ''}}</view>

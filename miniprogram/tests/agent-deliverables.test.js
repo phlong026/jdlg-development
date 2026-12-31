@@ -265,11 +265,22 @@ for (const file of ['deliverables','page-book']) {
     const base = path.join(root,'pages/agentdetail',file);
     const markup = fs.readFileSync(base+'.wxml','utf8');
     const styles = fs.readFileSync(base+'.wxss','utf8');
-    assert.equal(styles.replace('agent-send.wxss"', 'agent-send"'), fs.readFileSync(base+'.scss','utf8'));
+    assert.equal(styles.replace('agent-send.wxss"', 'agent-send"').replace('agent-controls.wxss"', 'agent-controls"'), fs.readFileSync(base+'.scss','utf8'));
     assert.doesNotMatch(markup, /<button[^>]+\stype="primary"|home-icon/);
     assert.match(markup, /class="primary" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone"/);
     assert.match(markup, /class="nav-action"[^>]+bindtap="goBack" bindlongpress="goHome"/);
-    assert.match(styles, /button\.primary[^{}]*\.button-hover\s*\{[^}]*color: #fff; background: #744125;/);
+    const shared = fs.readFileSync(path.join(root, 'styles/agent-controls.wxss'),'utf8');
+    const prefix = file === 'deliverables' ? '.package-page' : '.page-book';
+    const main = shared.split('}').find(rule=>rule.split('{')[0].split(',').some(selector=>selector.trim()===prefix+' button.primary'));
+    for (const spec of ['display: flex','align-items: center','justify-content: center','min-height: 92rpx','font-size: 31rpx','font-weight: 550','border-radius: 52rpx']) {
+      assert.ok(main.includes(spec),spec);
+    }
+    const secondary = styles.split(prefix+' button.secondary {')[1].split('}')[0];
+    for (const spec of ['align-items: center','justify-content: center','font-size: 27rpx','font-weight: 500']) assert.ok(secondary.includes(spec),spec);
+    const hover = shared.split('}').find(rule=>rule.includes(prefix+' button.primary.button-hover'));
+    const disabled = shared.split('}').find(rule=>rule.includes(prefix+' button.primary[disabled]'));
+    assert.match(hover, /color: #fff; background: #744125;/);
+    assert.match(disabled, /color: #796754; background: #e8ded1;/);
     assert.match(styles, /button\[disabled\][^{]*\{ color: #796754; background: #e8ded1;/);
     assert.doesNotMatch(styles, /button[^{}]*\{[^}]*\bcolor: #(?:77604e|51381b|07c160|1aad19)\b/i);
     assert.doesNotMatch(markup, /<mini-icon[^>]*color="(?!#744125)/);
@@ -295,4 +306,20 @@ test('a declined composer handoff keeps the ZIP open and the result gallery star
   assert.equal(navigated,false);
   assert.equal(p.data.ready,true);
   assert.ok(p.data.error);
+});
+
+test('29–32 keep locked download tabs flat behind verification and center the download and auth actions', () => {
+  const base = path.join(root,'pages/agentdetail/deliverables');
+  const view=fs.readFileSync(base+'.wxml','utf8'), css=fs.readFileSync(base+'.scss','utf8');
+  assert.match(view,/class="tab [^"]+"[^>]*disabled="{{busy \|\| authOpen}}"/);
+  assert.match(view,/class="folder"[^>]*bindtap="selectFloor"[^>]*disabled="{{busy \|\| authOpen}}"/);
+  assert.match(css,/\.scope button\.tab\[disabled\][^{}]*\{[^}]*background: transparent;/);
+  assert.match(css,/\.folder\[disabled\][^{}]*\{[^}]*background: transparent;/);
+  const tab = css.split('.scope button.tab {')[1].split('}')[0];
+  for (const spec of ['height: 84rpx','font-size: 29rpx','font-weight: 400','border-bottom: 4rpx']) assert.ok(tab.includes(spec),spec);
+  for (const [icon,size] of [['check',26],['chevron-right',28],['download',32],['close',38],['mic',40],['plus',42]]) {
+    assert.ok(view.includes('name="'+icon+'" size="'+size+'rpx"'),icon);
+  }
+  assert.match(css,/\.share-icon \{[^}]*width: 32rpx; height: 32rpx/);
+  assert.ok(css.includes('@import "../../styles/agent-controls";'));
 });

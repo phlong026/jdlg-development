@@ -280,7 +280,7 @@ test('核对页按需打开房间、风格编辑，保留场景专属操作和�
   }
   assert.doesNotMatch(markup,/src="https?:|\/screens\/|\.png"/);
   assert.equal(read('ts').replace(/^\/\/ @ts-nocheck\n/,'').replace(/\nexport \{\};\n?$/,'\n'),read('js'));
-  assert.equal(read('scss'),read('wxss').replace('agent-send.wxss"', 'agent-send"'));
+  assert.equal(read('scss'),read('wxss').replace('agent-send.wxss"', 'agent-send"').replace('agent-controls.wxss"', 'agent-controls"'));
 });
 
 const wcc = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
@@ -330,4 +330,23 @@ test('18–20 原生核对页按真实楼层、样图和风格锁定切换可用
   a.page.selectTab(event(1));
   assert.equal(screen(a.page).actions('toggleStyleEditor').length,0);
   assert.ok(screen(a.page).text.includes('风格已锁定'));
+});
+
+test('18–20 use aligned floor tabs, edit and sample controls without splitting the sample action', () => {
+  const base = path.resolve(__dirname, '../miniprogram/pages/agentdetail/plan-review');
+  const view = fs.readFileSync(base+'.wxml','utf8'), css = fs.readFileSync(base+'.scss','utf8');
+  assert.ok(css.includes('@import "../../styles/agent-controls";'));
+  const tab = css.split('.review-page .floor {')[1].split('}')[0];
+  for (const spec of ['height: 84rpx','font-size: 29rpx','font-weight: 400','border-bottom: 4rpx']) assert.ok(tab.includes(spec),spec);
+  const shared = fs.readFileSync(path.resolve(__dirname, '../miniprogram/styles/agent-controls.scss'),'utf8');
+  assert.match(shared,/\.review-page button\.primary(?:\s*,[^{}]*)?\s*\{[^}]*min-height: 92rpx;[^}]*border-radius: 52rpx/);
+  assert.match(css,/\.review-page \.link \{[^}]*font-size: 27rpx; font-weight: 500/);
+  assert.ok(view.includes('name="check" size="26rpx"'));
+  assert.ok(view.includes('name="edit" size="32rpx"'));
+  assert.ok(view.includes('name="plus" size="32rpx"'));
+  assert.doesNotMatch(view, /name="chevron-right" size="(?!28rpx)/);
+  const chat = view.split('class="sample-chat"')[1].split('</button>')[0];
+  assert.ok(chat.includes('name="mic" size="40rpx"'));
+  assert.ok(chat.includes('name="plus" size="42rpx"'));
+  assert.deepEqual(chat.match(/bindtap="[^"]+"/g),['bindtap="editSample"']);
 });

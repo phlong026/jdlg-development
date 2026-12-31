@@ -2069,10 +2069,12 @@ test('mobile PDF failure renders a single actionable explanation without a ratin
 test('mobile PDF detail explicitly overrides the native 184px button defaults', () => {
   const style = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxss'), 'utf8');
   assert.match(style, /button:not\(\[size=['"]mini['"]\]\)\s*\{[^}]*width:\s*auto;[^}]*margin-left:\s*0;/);
-  assert.ok(style.includes('.composer button.add-button { flex: 0 0 78rpx;'));
+  const controls = fs.readFileSync(path.join(root, 'styles/agent-controls.wxss'), 'utf8');
+  assert.ok(style.includes('styles/agent-controls.wxss'));
+  assert.ok(controls.includes('.composer button.add-button { flex: 0 0 78rpx;'));
   const shared = fs.readFileSync(path.join(root, 'styles/agent-send.wxss'), 'utf8');
   assert.ok(shared.split('.composer button.send-button {')[1].split('}')[0].includes('flex: 0 0 70rpx;'));
-  assert.match(style, /\.nav-tools button\.nav-action\s*\{[^}]*flex:\s*1 1 0/);
+  assert.ok(controls.split('.nav-tools button.nav-action {')[1].split('}')[0].includes('width: 100%;'));
   assert.match(style, /\.input-pill \.composer-input\s*\{[^}]*width:\s*0;/);
 });
 
@@ -2123,13 +2125,13 @@ test('approved mobile design prioritizes the feature image and keeps reminder ac
   await ready(h, wholeDesign());
   h.page.setData({ showRunReminder: true });
   assert.doesNotMatch(screen(), /建筑设计方案册 PDF|本轮结束提醒我/);
-  for (const label of ['mic-head', 'stop-square', '出图清单', '全部 5 张']) assert.ok(screen().includes(label), label);
+  for (const label of ['"name":"mic"', 'stop-square', '出图清单', '全部 5 张']) assert.ok(screen().includes(label), label);
   h.page.toggleMore();
   assert.match(screen(), /本轮结束提醒我/);
   h.page.closeMore();
   h.deliver(snapshot(5, { intent: intent({ domain: 'general', workflow: 'general', expected_output: 'text' }, 'answer'),
     attachments: [], artifacts: [], assistant_message: { content_text: '周日下午 2 点\n新城咖啡馆' } }));
-  for (const label of ['meeting-clock', 'meeting-pin', 'mic-head', '新城咖啡馆']) assert.ok(screen().includes(label), label);
+  for (const label of ['meeting-clock', 'meeting-pin', '"name":"mic"', '新城咖啡馆']) assert.ok(screen().includes(label), label);
   assert.doesNotMatch(screen(), /建筑设计方案册|工作流|整套出图|stop-square/);
 });
 

@@ -8,7 +8,7 @@
     <view wx:if="{{loading || !form}}" class="empty" aria-live="polite">
       <view wx:if="{{loading}}" class="loader"></view>
       <text>{{loading ? '正在读取图纸清单…' : error}}</text>
-      <button wx:if="{{!loading}}" class="retry-link" bindtap="reload">重新读取</button>
+      <button wx:if="{{!loading}}" class="reload-button" bindtap="reload">重新读取</button>
     </view>
     <block wx:else>
       <scroll-view wx:if="{{!tab}}" scroll-y class="content" scroll-into-view="{{scrollTarget}}">
@@ -16,7 +16,7 @@
           <view class="line">
             <text class="title">{{floor.name || '未命名楼层'}}{{form.can_add ? ' · ' + floor.rooms.length + ' 个空间' : ''}}</text>
             <button wx:if="{{form.can_add}}" class="link" disabled="{{saving}}" bindtap="addRoom">
-              <mini-icon name="plus" size="31rpx" />添加房间<mini-icon name="chevron-right" size="28rpx" />
+              <mini-icon name="plus" size="32rpx" />添加房间<mini-icon name="chevron-right" size="28rpx" />
             </button>
           </view>
           <scroll-view class="floor-tabs" scroll-x enhanced show-scrollbar="{{false}}" scroll-into-view="floor-{{index}}">
@@ -33,7 +33,7 @@
           <view class="line room-heading">
             <text class="section-title">{{room ? (room.name || '新房间') : (floor.name || '楼层名称')}}</text>
             <button class="link" bindtap="toggleRoomEditor" aria-expanded="{{editingRoom}}">
-              <mini-icon name="edit" size="31rpx" />{{editingRoom ? '收起' : (room ? (room.locked ? '查看名称和范围' : '编辑名称和范围') : (floor.locked ? '查看楼层名称' : '编辑楼层名称'))}}<mini-icon name="chevron-right" size="28rpx" />
+              <mini-icon name="edit" size="32rpx" />{{editingRoom ? '收起' : (room ? (room.locked ? '查看名称和范围' : '编辑名称和范围') : (floor.locked ? '查看楼层名称' : '编辑楼层名称'))}}<mini-icon name="chevron-right" size="28rpx" />
             </button>
           </view>
           <view wx:if="{{form.can_add && floor.rooms.length}}" class="rooms {{editingRoom ? 'rooms-editing' : ''}}">
@@ -73,7 +73,7 @@
             <text class="title">{{form.style.name || '设计风格'}}</text>
             <text wx:if="{{form.style_locked}}" class="note">已出图 · 风格已锁定</text>
             <button wx:else class="link" aria-expanded="{{editingStyle}}" bindtap="toggleStyleEditor">
-              <mini-icon name="edit" size="31rpx" />{{editingStyle ? '收起' : '编辑风格'}}<mini-icon name="chevron-right" size="28rpx" />
+              <mini-icon name="edit" size="32rpx" />{{editingStyle ? '收起' : '编辑风格'}}<mini-icon name="chevron-right" size="28rpx" />
             </button>
           </view>
           <image wx:if="{{styleImage}}" class="style-image" src="{{styleImage}}" mode="aspectFill" bindtap="showOriginal" binderror="styleImageFailed" aria-label="预览本套效果图" />
@@ -95,7 +95,7 @@
               <view class="style-copy"><text class="section-title">{{item.label}}</text>
                 <text class="note">{{(item.key === 'materials' ? materials : form.style[item.key]) || '暂未指定'}}</text>
               </view>
-              <mini-icon name="chevron-right" size="30rpx" color="#744125" />
+              <mini-icon name="chevron-right" size="28rpx" color="#744125" />
             </view>
           </view>
           <view wx:if="{{form.style_locked || editingStyle}}" class="line secondary">
@@ -115,12 +115,12 @@
           <button wx:else class="retry" bindtap="leaveReview">返回对话重新核对样图</button>
           <view class="line sample-caption">
             <text class="section-title">{{sampleLabel}}</text>
-            <button class="link" bindtap="showOriginal" disabled="{{!sampleURL}}"><mini-icon name="image" size="31rpx" />样图<mini-icon name="chevron-right" size="28rpx" /></button>
+            <button class="link" bindtap="showOriginal" disabled="{{!sampleURL}}"><mini-icon name="image" size="32rpx" />样图<mini-icon name="chevron-right" size="28rpx" /></button>
           </view>
           <view class="sample-text">其余房间也可以沿用这套风格。想换材质或调整灯光，直接告诉我就好。</view>
           <view class="line sample-actions">
             <button class="link" disabled="{{!sampleURL || saving}}" bindtap="toggleSample" aria-pressed="{{!!form.accept_sample}}">
-              <mini-icon wx:if="{{form.accept_sample}}" name="check" size="31rpx" /><view wx:else class="swatch-icon"></view>{{form.accept_sample ? '已认可这张样图' : '沿用这套风格'}}<mini-icon name="chevron-right" size="28rpx" />
+              <mini-icon wx:if="{{form.accept_sample}}" name="check" size="26rpx" /><view wx:else class="swatch-icon"></view>{{form.accept_sample ? '已认可这张样图' : '沿用这套风格'}}<mini-icon name="chevron-right" size="28rpx" />
             </button>
             <button class="link" bindtap="selectTab" data-index="1">{{form.style_locked ? '查看风格' : '编辑风格'}}<mini-icon name="chevron-right" size="28rpx" /></button>
           </view>
@@ -129,8 +129,8 @@
       <view class="footer {{tab === 2 && !form.accept_sample ? 'chat-footer' : ''}}">
         <text wx:if="{{error}}" class="error" aria-live="polite">{{error}}</text>
         <button wx:if="{{tab === 2 && !form.accept_sample}}" class="sample-chat" bindtap="editSample" aria-label="回到会话描述样图需要修改的地方">
-          <mini-icon name="plus" size="43rpx" color="#744125" /><text>说说想改的地方</text>
-          <view class="mic-icon"></view><view class="assistant-send-icon assistant-send-arrow" aria-hidden="true"></view>
+          <mini-icon name="plus" size="42rpx" color="#744125" /><text>说说想改的地方</text>
+          <mini-icon name="mic" size="40rpx" aria-hidden="true" /><view class="assistant-send-icon assistant-send-arrow" aria-hidden="true"></view>
         </button>
         <button wx:else class="primary" disabled="{{saving}}" loading="{{saving}}" bindtap="savePlan">{{tab === 2 ? '保存并核对报价' : (tab && !form.style_locked ? '保存风格' : '保存调整')}}</button>
       </view>
