@@ -76,6 +76,9 @@ jobs:
           AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
         run: |
           set -euo pipefail
+          # Spatial booklet tests launch the same PDF worker as the page-book suite.
+          export PYTHONPATH="$RUNNER_TEMP/reader"
+          export PATH="$RUNNER_TEMP/page-tools:$PATH"
           go test -mod=readonly -race -count=1 ./agent/whitebox ./cmd/agent_whitebox_semantics \
             ./cmd/agent_material_render ./cmd/agent_whitebox_capture ./cmd/agent_room_review \
             ./cmd/agent_projection_check ./cmd/agent_evidence_crop ./cmd/agent_whitebox_draw
