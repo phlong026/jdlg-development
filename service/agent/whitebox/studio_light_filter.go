@@ -90,14 +90,14 @@ func (s *studioLighting) shade(x, y float64, h hit, light studioIrradiance) Vec 
 			reflected := s.coating(j, studioPoint(o, d, t))
 			f := 1 - min(1, cosine)
 			weight := .12 + .72*f*f*f*f*f
-			for k, a := range studioSwatches[reflected.code] {
+			for k, a := range s.colors[reflected.role] {
 				result[k] = result[k]*(1-weight) + a*weight
 			}
 		}
 		return result
 	}
 	fp := studioFootprint(size, m.n, view)
-	albedo := studioAlbedo(m.code, p, m.n, fp)
+	albedo := studioTintedAlbedo(m.code, p, m.n, fp, s.colors[m.role])
 	result := Vec{}
 	for k := range result {
 		result[k] = albedo[k]*float64(light[k]) + float64(light[3])
@@ -115,8 +115,8 @@ func (s *studioLighting) shade(x, y float64, h hit, light studioIrradiance) Vec 
 		o := studioPoint(p, m.n, .00025)
 		reflection := Vec{.47, .46, .45}
 		if j, t := s.bvh.trace(o, d, 12, false); j >= 0 {
-			code := s.coating(j, studioPoint(o, d, t)).code
-			reflection = times(studioSwatches[code], .62)
+			reflected := s.coating(j, studioPoint(o, d, t))
+			reflection = times(s.colors[reflected.role], .62)
 		}
 		f := 1 - min(1, cos)
 		fresnel := (.04 + .96*f*f*f*f*f) * (1 - rough)

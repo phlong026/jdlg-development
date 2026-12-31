@@ -15,6 +15,10 @@ var studioSwatches = [...]Vec{
 // studioAlbedo samples the finish in metres on the dominant surface plane.
 // Reduce grain finer than the pixel footprint, preserving broad variations.
 func studioAlbedo(code uint16, p, n Vec, footprint float64) Vec {
+	return studioTintedAlbedo(code, p, n, footprint, studioSwatches[code])
+}
+
+func studioTintedAlbedo(code uint16, p, n Vec, footprint float64, a Vec) Vec {
 	i, j := studioFinishAxes(n)
 	u, v := p[i], p[j]
 	fp := max(footprint, .0001)
@@ -57,7 +61,6 @@ func studioAlbedo(code uint16, p, n Vec, footprint float64) Vec {
 	case ivory:
 		value += .027*grain(u*24, v*24) + .034*fine*grain(u*447, v*447)
 	}
-	a := studioSwatches[code]
 	for i := range a {
 		a[i] = max(.002, min(.98, a[i]*value))
 	}

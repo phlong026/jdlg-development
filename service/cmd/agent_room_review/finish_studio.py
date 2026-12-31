@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 import codex_image
+import finish_collection as collection
 import finish_control as control
 import finish_material as material
 import finish_surface as surfaces
@@ -117,14 +118,20 @@ def inspect(source, review_sha, semantic_tool=None):
 def prompt(contract):
     cam = contract["camera"]
     visible = contract["components"]
+    design = contract.get("collection")
+    assets = wb.index(design["assets"]) if design and design["assets"] else {}
+    # In collection mode the frozen free-text brief selected the palette.
+    # Shape cues now come only from the per-instance projected schedule.
+    style = collection.TITLES[design["palette"]] if design else contract["style"]
+    contrast = "木作与墙面" if design else "浅木与暖白材质"
     windows = any(v["kind"] == "window" and v["scope"] != "unobservable" for v in visible)
     lines = [
         "横幅 4:3，满幅单张写实建筑摄影。两张输入属于同一机位。第一张白模锁定几何和视线，"
         "第二张是该镜头的三维光照材质图，沿用其色板、真实受光关系、家具轮廓和遮挡。"
         "保持原有目平线、俯仰、画边裁切、消失点及视野宽度，切勿重新取景、后退或增广视角。",
         f"空间为{contract['label']}，镜头高 {cam['Eye'][2]:.2f} 米，水平视角 {cam['FOV']:g} 度。",
-        "统一装修语言，仅对实际入镜的品类应用以下要求。" + contract["style"],
-        "高端住宅实景摄影，白平衡自然，保留浅木与暖白材质的明度差。用多次漫反射、窗边柔光衰减、"
+        "统一装修语言，仅对实际入镜的品类应用以下要求。" + style,
+        f"高端住宅实景摄影，白平衡自然，保留{contrast}的明度差。用多次漫反射、窗边柔光衰减、"
         "细腻接触阴影、真实粗糙度与低调反光表现质感。木材要有连续木纹、细收口和真实板厚。"
         "织物有软包圆角、自然褶皱及缝线，金属有细微拉丝。避免过黄、暗角、过曝、塑料感和锐化光晕。",
         "只在下列投影位置已有的外窗内保留柔焦自然景色，窗框分格与原图一致。" if windows else
@@ -138,14 +145,19 @@ def prompt(contract):
             continue
         box = ",".join(str(round(n, 1)) for n in v["box"])
         name = v.get("display_name") or NAMES.get(v["kind"], v["kind"])
-        desc = surfaces.visible_finish(v)
+        desc = (collection.finish(v, assets.get(v["id"])) if design and v["scope"] == "identifiable"
+                else surfaces.visible_finish(v))
         if v["scope"] == "fragment":
             name += "局部"
         lines.append(f"{name} [{box}] {desc}")
     if "decorations" in contract:
         from finish_scene import decor_prompt, material_prompt
-        lines.extend(material_prompt(visible))
-        lines.extend(decor_prompt(contract["decorations"], any(c["kind"] == "basin" for c in visible)))
+        if design:
+            lines.extend(collection.cues(design))
+        else:
+            lines.extend(material_prompt(visible))
+        lines.extend(decor_prompt(contract["decorations"], any(c["kind"] == "basin" for c in visible),
+                                  design["palette"] if design else None))
     else:
         lines.append("工艺与软装精致克制，只允许少量不遮挡的小件陈设。禁止新增门扇、玻璃隔断、家具、"
                      "灯具和大面积装饰，禁止凭房间名称改变用途。输出单张照片，无人、无字、无边框、无拼图、无水印。")
@@ -226,15 +238,17 @@ def check_meshes(requests, batch, manifest):
                 "indirect lighting requires the original floor")
 
 
-def prepare(source, prepared, prepared_sha, tool, out, scene_semantic_tool=None):
+def prepare(source, prepared, prepared_sha, tool, out, scene_semantic_tool=None,
+            palette=None, catalog=None, catalog_sha=None):
     """Render from the original source and require the immutable control passes."""
     source, prepared, tool, out = map(Path, (source, prepared, tool, out))
+    require(scene_semantic_tool or not any((palette, catalog, catalog_sha)), "collection needs derived scene")
     if scene_semantic_tool:
         from finish_scene import build
         batch = read_file(prepared/"batch.json")
         require(wb.sha(batch) == prepared_sha, "batch changed")
         return build(source, parse(batch)["review_sha256"], scene_semantic_tool, tool, out,
-                     prepared, prepared_sha)
+                     prepared, prepared_sha, palette, catalog, catalog_sha)
     require(not out.exists() and not out.is_symlink() and out.parent.is_dir() and
             not any(p.resolve() in out.resolve().parents for p in (source, prepared)), "new separate output required")
     frozen = {row["id"]: (row, job) for row, job in control.jobs(prepared, prepared_sha)}
@@ -288,7 +302,7 @@ def prepare(source, prepared, prepared_sha, tool, out, scene_semantic_tool=None)
     return sha
 
 
-def jobs(folder, sha):
+def jobs(folder, sha, for_dispatch=False):
     data = read_file(folder/"studio.json")
     require(wb.sha(data) == sha, "studio batch changed")
     batch = parse(data)
@@ -311,13 +325,16 @@ def jobs(folder, sha):
         result[key] = row, job
     if "scene_sha256" in batch:
         from finish_scene import check_schedule
-        check_schedule(folder, batch, result)
+        scene = check_schedule(folder, batch, result)
+        if for_dispatch:
+            require(all(collection.can_send(f["collection"]["assets"]) for f in scene["floors"]
+                        if "collection" in f), "local asset not cleared for ImageGen reference")
     return result
 
 
 def dispatch(folder, sha, shot):
     """Only the explicitly selected shot. No correction, retry or fallback."""
-    current = jobs(folder, sha)
+    current = jobs(folder, sha, for_dispatch=True)
     require(shot in current, "shot outside trial")
     row, job = current[shot]
     # Receipts and comparisons are verified as a complete frozen batch.
@@ -371,6 +388,7 @@ if __name__ == "__main__":
     for name in ("source", "prepared", "prepared_sha", "tool", "out"):
         prep.add_argument(name)
     prep.add_argument("--scene-semantic-tool")
+    collection.arguments(prep)
     for action in ("codex", "verify"):
         execute = cmds.add_parser(action)
         execute.add_argument("folder", type=Path)

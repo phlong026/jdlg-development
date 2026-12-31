@@ -14,6 +14,7 @@ from harness import parse, require, write
 from order_review import read_file
 import scene_layout
 import scene_reframe
+import finish_collection as collection
 import whitebox as wb
 
 VERSION = "floor-scene-v1"
@@ -44,13 +45,16 @@ def material_prompt(visible):
     return lines
 
 
-def decor_prompt(items, basin=False):
+def decor_prompt(items, basin=False, palette=None):
+    labels = DECOR
+    if palette:
+        labels = dict(DECOR, books="两本叠放的书，沿用图中织物点色与暖白", fruit="原木果盘与三颗金黄色水果")
     lines = ["本镜只保留以下三维投影可见的软装。按白模固定数量、朝向和落点，其他镜头出现的物品不可移入。"]
     if basin:
         lines.append("台盆及龙头如入镜，沿用同一款方形短嘴香槟金龙头。台面小件与龙头的左右关系以投影为准。")
     for item in items:
         box = ",".join(str(round(x, 1)) for x in item["box"])
-        lines.append(f"{DECOR.get(item['kind'], item['kind'])} [{box}] 保持画边裁切与遮挡")
+        lines.append(f"{labels.get(item['kind'], item['kind'])} [{box}] 保持画边裁切与遮挡")
     lines.append("禁止新增或移动任何陈设、灯具、门扇、玻璃隔断和家具。输出单张照片，无人、无字、无边框、无拼图、无水印。")
     return lines
 
@@ -131,6 +135,7 @@ def check_schedule(folder, batch, jobs):
                 and view["passes"] == row["passes"]
                 and view["job_sha256"] == row["job_sha256"]
                 and view["support"] == _record(folder/(key+"__scene_support.png")), "changed scene view")
+    return data
 
 
 def _shot_contract(old, surfaces, req, poses, image, decorations):
@@ -252,6 +257,17 @@ def _stage_view(tmp, stage, request, selection, original, framed, ledger):
     row, old = pair
     poses = {p["index"]: p for p in ledger["poses"] if p["status"] == "apply"}
     contract = _shot_contract(old, surfaces, request, poses, ids, entry["decorations"])
+    if "collection" in ledger:
+        design = ledger["collection"]
+        by_id = {a["id"]: a["index"] for a in design["assets"]}
+        by_id.update({a["id"]: a["index"] for a in request["components"] if a["kind"] in finish_surface.PANELS})
+        for item in contract["components"]:
+            index = by_id.get(item["id"])
+            if index and collection.partial_asset(surfaces[index], item["kind"]):
+                item["scope"] = "fragment"
+        projected = collection.for_view(contract["components"], design["assets"])
+        contract["collection"] = dict(design, assets=projected)
+        entry["visible_assets"] = [a["index"] for a in projected]
     shown = {x["id"] for x in contract["components"] if x["scope"] == "identifiable"}
     if not set(old["required_ids"]) <= shown:
         review.append("required_surface")
@@ -266,7 +282,7 @@ def _stage_view(tmp, stage, request, selection, original, framed, ledger):
                 frozen_job_sha256=row["job_sha256"], geometry=entry["geometry"])
 
 
-def _floor(source, floor, req, manifest, selection, rows, semantic, renderer, stage):
+def _floor(source, floor, req, manifest, selection, rows, semantic, renderer, stage, design=None):
     from scene_orientation import orientations
     fid = floor["id"]
     page = floor["page"]
@@ -305,6 +321,20 @@ def _floor(source, floor, req, manifest, selection, rows, semantic, renderer, st
         for shot in request["shots"]:
             shot["subjects"] = [t["index"] for t in selection[shot["id"]][1]]
         request.update(studio=True, scene=dict(poses=transforms, decorate=True))
+        if design:
+            records, bindings = collection.schedule(floor, rows, transforms, design["products"])
+            assets = {a["index"] for a in records}
+            projections = [c["index"] for c in floor["components"] if c["index"] > 0
+                           and (c["index"] in assets or c["kind"] in finish_surface.PANELS)]
+            # In a frozen selection also measure non-target assets before
+            # describing them. Unmeasured instances stay fragments.
+            for shot in request["shots"]:
+                if selection[shot["id"]][2] is not None:
+                    extra = [index for index in projections if index not in shot["subjects"]]
+                    shot["subjects"].extend(extra[:max(0, 64-len(shot["subjects"]))])
+            request["scene"].update(assets=bindings, palette=design["palette"])
+            ledger["collection"] = dict(assets=records, palette=design["palette"],
+                                        catalog_sha256=design["catalog_sha256"])
         tmp = Path(root)/"channels"
         tmp.mkdir()
         run = subprocess.run([str(renderer), "-out-dir", str(tmp)], input=wb.encode(request),
@@ -313,6 +343,11 @@ def _floor(source, floor, req, manifest, selection, rows, semantic, renderer, st
         frames = parse(run.stdout)
         require([r["id"] for r in frames] == [s["id"] for s in task["shots"]], "scene coverage changed")
         ledger["decorations"] = frames[0]["scene"]["decorations"] or []
+        if design:
+            colors = frames[0]["scene"]["colors"]
+            require(colors.keys() == collection.ROLES.keys() and
+                    all(f["scene"]["colors"] == colors for f in frames), "inconsistent studio palette")
+            ledger["collection"]["colors"] = colors
         for frame in frames:
             key = frame["id"]
             require((frame["scene"]["decorations"] or []) == ledger["decorations"], "different floor dressing")
@@ -327,7 +362,8 @@ def _floor(source, floor, req, manifest, selection, rows, semantic, renderer, st
     return ledger, jobs
 
 
-def build(source, review_sha, semantic, renderer, out, prepared=None, prepared_sha=None):
+def build(source, review_sha, semantic, renderer, out, prepared=None, prepared_sha=None,
+          palette=None, catalog=None, catalog_sha=None):
     """Reconstruct every stored view for diagnosis or a previously frozen selection."""
     source, semantic, renderer, out = map(Path, (source, semantic, renderer, out))
     semantic, renderer = semantic.resolve(), renderer.resolve()
@@ -346,12 +382,20 @@ def build(source, review_sha, semantic, renderer, out, prepared=None, prepared_s
     requests, mapping, manifest = control._semantic_rows(source, report, [k for k in rows if k in selected])
     require(manifest["report.json"] == review_sha, "unbound joint report")
     binding = "diagnostic_manifest"
+    style = ""
     if prepared:
         batch = parse(read_file(prepared/"batch.json"))
+        style = batch["style"]
         binding = sheet_binding(requests, batch, manifest)
         require(batch["review_sha256"] == review_sha and mapping.keys() == frozen.keys()
                 and batch.get("material_tool_sha256"), "incompatible selection")
         studio.check_meshes(requests, batch, manifest)
+    require(palette or not (catalog or catalog_sha), "catalog requires a palette")
+    design = None
+    if palette:
+        products = collection.load(catalog, catalog_sha)
+        design = dict(palette=collection.choose(palette, style), products=products,
+                      catalog_sha256=catalog_sha or wb.sha(wb.encode(products)))
     selections = {}
     for f in report["floors"]:
         if f["id"] not in requests:
@@ -392,7 +436,7 @@ def build(source, review_sha, semantic, renderer, out, prepared=None, prepared_s
         for floor in report["floors"]:
             if floor["id"] in requests:
                 ledger, generated = _floor(source, floor, requests[floor["id"]], manifest,
-                                           selections, rows, semantic, renderer, stage)
+                                           selections, rows, semantic, renderer, stage, design)
                 ledgers.append(ledger)
                 jobs.update(generated)
         require(jobs.keys() == frozen.keys() and tools == [wb.sha(read_file(p)) for p in (semantic, renderer)]
@@ -431,4 +475,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("source", "review_sha", "semantic", "renderer", "out"):
         parser.add_argument(arg)
+    collection.arguments(parser)
     print(build(**vars(parser.parse_args())))

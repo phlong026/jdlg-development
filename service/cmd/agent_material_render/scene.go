@@ -11,12 +11,15 @@ import (
 )
 
 type sceneOptions struct {
-	ProbeOnly bool                     `json:"probe_only"`
-	Poses     []whitebox.FurniturePose `json:"poses"`
-	Decorate  bool                     `json:"decorate"`
+	Palette   string                    `json:"palette,omitempty"`
+	Assets    []whitebox.CatalogBinding `json:"assets,omitempty"`
+	ProbeOnly bool                      `json:"probe_only"`
+	Poses     []whitebox.FurniturePose  `json:"poses"`
+	Decorate  bool                      `json:"decorate"`
 }
 
 type sceneSummary struct {
+	Colors      map[string]string     `json:"colors,omitempty"`
 	Background  int                   `json:"background_pixels"`
 	Decorations []whitebox.Decoration `json:"decorations"`
 	Surfaces    map[int]*sceneSurface `json:"surfaces"`
@@ -37,11 +40,20 @@ type furnishedFloor struct {
 // Build once per floor. All cameras see the same physical accessories and
 // use the same refined, posed mesh for the geometry and light references.
 func prepareScene(detailed []whitebox.Face, spec whitebox.MaterialSpec, opts *sceneOptions) (*furnishedFloor, error) {
+	if !whitebox.StudioPaletteValid(opts.Palette) {
+		return nil, errors.New("unsupported studio palette")
+	}
+	spec.StudioPalette = opts.Palette
 	posed, err := whitebox.PoseFurniture(detailed, spec, opts.Poses)
 	if err != nil {
 		return nil, err
 	}
+	posed, err = whitebox.ApplyCatalog(posed, spec, opts.Assets)
+	if err != nil {
+		return nil, err
+	}
 	scene := &furnishedFloor{faces: posed, support: posed, spec: spec}
+	scene.info.Colors = whitebox.StudioPaletteColors(opts.Palette)
 	if opts.Decorate {
 		scene.faces, scene.spec, scene.info.Decorations, err = whitebox.FurnishScene(posed, spec)
 		if err != nil {
@@ -73,7 +85,7 @@ func (s *furnishedFloor) measure(req *request, view whitebox.SurfaceFrame, camer
 	if len(subjects) > 64 {
 		return nil, errors.New("too many scene subjects")
 	}
-	out := sceneSummary{Decorations: s.info.Decorations, Surfaces: make(map[int]*sceneSurface)}
+	out := sceneSummary{Colors: s.info.Colors, Decorations: s.info.Decorations, Surfaces: make(map[int]*sceneSurface)}
 	group := map[int][]whitebox.Face{}
 	indices := map[int][]int{}
 	for t, f := range s.faces {

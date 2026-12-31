@@ -2,6 +2,7 @@ package whitebox
 
 import (
 	"context"
+	"errors"
 	"image"
 	"math"
 	"runtime"
@@ -12,6 +13,9 @@ import (
 // Primary visibility stays with the camera rasterizer. Secondary rays see
 // the whole floor. Values are relative radiance, not a lux calculation.
 func StudioLight(ctx context.Context, faces []Face, camera Camera, width, height int, spec MaterialSpec) (*image.RGBA, error) {
+	if !StudioPaletteValid(spec.StudioPalette) {
+		return nil, errors.New("unsupported studio palette")
+	}
 	if err := spec.validate(); err != nil {
 		return nil, err
 	}
@@ -31,6 +35,7 @@ func StudioLight(ctx context.Context, faces []Face, camera Camera, width, height
 type studioCoat struct {
 	n     Vec
 	code  uint16
+	role  uint16
 	floor bool
 }
 
@@ -44,18 +49,21 @@ type studioLighting struct {
 	bvh    *studioBVH
 	spec   MaterialSpec
 	coats  []studioCoat
+	colors [studioColorCount]Vec
 	lights []studioEmitter
 }
 
 // Only actual glazed triangles emit daylight. Area and camera distance guide
 // importance sampling. Even an unseen window can illuminate a visible wall.
 func (s *studioLighting) prepare(faces []Face) {
+	s.colors = studioColors(s.spec.StudioPalette)
 	s.coats = make([]studioCoat, len(faces))
 	total := 0.
 	for i, f := range faces {
-		code, floor := studioFurnitureFinish(f, s.spec.Components[f.ID], s.spec.FloorFinish)
+		part := s.spec.Components[f.ID]
+		code, floor := studioFurnitureFinish(f, part, s.spec.FloorFinish)
 		n := s.fromView(s.materials[i+1].normal)
-		s.coats[i] = studioCoat{n, code, floor}
+		s.coats[i] = studioCoat{n: n, code: code, role: studioColorRole(code, part.Kind), floor: floor}
 		if code != glazing || n == (Vec{}) {
 			continue
 		}
@@ -84,6 +92,7 @@ func (s *studioLighting) coating(index int, p Vec) studioCoat {
 	m := s.coats[index]
 	if m.floor {
 		m.code = s.spec.floorAt(p, m.code)
+		m.role = m.code
 	}
 	return m
 }
@@ -227,7 +236,7 @@ func (s *studioLighting) lighting(p, view Vec, size float64, m studioCoat, seed 
 		if dot(bn, d) > 0 {
 			bn = times(bn, -1)
 		}
-		reflectance := studioSwatches[bounce.code]
+		reflectance := s.colors[bounce.role]
 		reach := dist / (dist + .24)
 		fill := (.45 + .095*bn[2] + .05*bn[0] - .03*bn[1]) * (.22 + .78*reach)
 		for k := range ambient {

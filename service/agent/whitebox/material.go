@@ -22,10 +22,11 @@ type FloorRegion struct {
 }
 
 type MaterialSpec struct {
-	Components   map[int]Finish
-	Scale        float64
-	FloorFinish  string
-	FloorRegions []FloorRegion
+	StudioPalette string // Optional color scheme used only by StudioLight.
+	Components    map[int]Finish
+	Scale         float64
+	FloorFinish   string
+	FloorRegions  []FloorRegion
 }
 
 // MaterialFrame is an engineering preview of the schematic mesh. All passes

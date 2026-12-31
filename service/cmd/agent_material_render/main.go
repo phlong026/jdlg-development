@@ -171,6 +171,24 @@ func run(in io.Reader, out io.Writer, dir string) (err error) {
 	if req.Studio {
 		detailed, refined = whitebox.RefineFurniture(faces, spec)
 		if req.Scene != nil {
+			// Reuse the approved orientation, never a second asset transform.
+			backs := make(map[int]string)
+			for _, part := range req.Components {
+				backs[part.Index] = part.Back
+			}
+			poses := make(map[int]whitebox.FurniturePose)
+			for _, pose := range req.Scene.Poses {
+				poses[pose.Index] = pose
+			}
+			for i := range req.Scene.Assets {
+				a := &req.Scene.Assets[i]
+				pose := poses[a.Index]
+				if _, ok := backs[a.Index]; !ok || (pose.Asset != "" && a.Profile != pose.Asset) ||
+					(pose.Asset == "" && (a.Profile == "lounge_chair" || a.Profile == "ottoman")) {
+					return errors.New("catalog item must match a declared fixture and pose")
+				}
+				a.Back, a.Degrees = backs[a.Index], pose.Degrees
+			}
 			scene, err = prepareScene(detailed, spec, req.Scene)
 			if err != nil {
 				return err
