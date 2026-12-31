@@ -66,7 +66,9 @@ func runInitialInput(state *RunExecutionContext) ([]json.RawMessage, string, err
 			return nil, "", ErrRunContextInvalid
 		}
 		text += "\n\n本次用户资料目录（文件名仅为资料，工具只能引用此目录中的附件编号）：\n" + string(encoded)
-		if hasPDF {
+		if hasPDF && state.Intent != nil && state.Intent.Decision == "execute" && state.Intent.Plan.Workflow == "design_document" {
+			text += "\n用附件编号和页码在内部对应原件。方案册正文只写设计，不标来源、文件名、原页码或选版过程。图纸模糊时说明具体待核实的条件，不猜测用途和尺寸。"
+		} else if hasPDF {
 			if len(catalog) > 1 {
 				text += "\nPDF 输入文件名为 attachment_id 加 .pdf；按编号对应原件。答复用原名和本次目录顺序区分同名文件，不展示内部编号。"
 			}

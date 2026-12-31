@@ -104,7 +104,7 @@ func (s *PageBookService) statusFor(ctx context.Context, r model.AgentQueryRun) 
 			return ""
 		}
 	}
-	snap, _, e := s.source(ctx, r)
+	snap, _, e := s.editionSource(ctx, r, "")
 	if e != nil {
 		return ""
 	}
@@ -215,7 +215,7 @@ func (s *PageBookService) access(ctx context.Context, uid int64, task string, cm
 				return PageBook{}, err
 			}
 		}
-		b.Snapshot, b.Source, e = s.source(ctx, r)
+		b.Snapshot, b.Source, e = s.editionSource(ctx, r, "")
 		if e != nil {
 			return PageBook{}, e
 		}
