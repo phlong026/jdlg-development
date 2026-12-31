@@ -44,3 +44,24 @@ npm run check                                                   # tsc + 路由�
 - **启动顺序**：必须先 `migrate` 再首次 `start`——白名单自动迁移 `management_crm_link_intent_up.sql` 依赖 `management_crm_link` 表，顺序反了首次启动会报错（仅日志，不影响运行）。`bootstrap` 已处理。
 - **排序规则**：不要给 MySQL 加 `--collation-server`，否则建库与建表的排序规则混用，触发 `Illegal mix of collations`。
 - **重置**：`./localdev/dev.sh reset` 删除本地数据卷。
+
+## 甲第 Agent 离线核验
+
+从 `service` 目录执行。使用本机 Docker 的 Unix 套接字和已缓存的 Go 依赖。先准备本机的 `mysql:8.4.7`、`debian:bookworm-slim` 镜像。构建步骤会下载 CI 所用的系统依赖和固定摘要的 pypdf，只把 Dockerfile 送入构建器。重复验证时可复用已构建的镜像。
+
+```sh
+docker build --pull=false -t jdlg-agent-offline:local - < localdev/agent-runtime.Dockerfile
+bash localdev/agent-offline.sh "$FONT_DIR" "$CHECKED/packets"
+```
+
+- `FONT_DIR` 是私有静态字体目录，包含 `NotoSansSC-Regular.ttf`、`NotoSerifSC-Regular.ttf`、`NotoSerifSC-SemiBold.ttf`。两项参数都用绝对路径。使用[受信编译器](../cmd/agent_room_review/DELIVERY.md#离线准备可信资料)准备单个项目的 `packets`。不要把用户文件、字体或运行快照放进仓库或镜像。
+- 脚本仅把测试二进制、选定的迁移和 PDF 脚本、三份字体与一个证据包复制到一次性容器。测试与临时数据库共用无外网接口的回环网络。环境取自 [agent-offline.env.example](agent-offline.env.example)，签名和执行上下文的测试密钥仅在内存中生成。没有实际 COS、外部模型、真实扣费或生产写入。结束后停止自建容器。
+- 运行检查覆盖真实的 Ghostscript 拆页、报告与方案册自检、预览、归档表、回滚保护、房间索引和错误页拒绝。这里的房间检查验证约束包可以载入，不能证明新用户的原图与包一致。需要从原始 PDF、对话、清单到续跑和下载的完整验证时，按[双工作流回放说明](../../docs/agent/甲第助手-双工作流离线回放.md#同时核对新会话的空间入口)运行 `bash localdev/agent-replay.sh "$NEW_OUTPUT"`。
+
+### 服务环境与离线环境的差别
+
+服务配置项见 [env.example](../env.example)。实际服务由运维注入专用密钥、可读图的模型、定价和存储，不能把离线配置当作服务配置。额外工具按名称授权。开启 `build_document` 并通过依赖检查后，服务同时注册 `review_space`。受控室内任务需要当前用户和原页完全匹配的只读资料包，纯彩平可独立执行。
+
+逐页编辑依赖两个已审核的数据表、私有对象存储和旧稿迁移。只有核实所有节点完成迁移后才能将 `AGENT_PAGE_BOOK_MIGRATION_COMPLETE` 置为 1。材料预览使用独立密钥、受限 Linux 渲染器和中文字体。材料历史另需专用私有桶、独立游标密钥和单独核准的 [历史表](../schema-review/agent_material_history_v1.sql)。默认不开启写入。此目录脚本不会向已有环境执行迁移、投放证据包或更改服务开关。
+
+回退时保留原图、资料包及在途任务的版本和账目。先停止新派发并完成对账，再按原版本切回。已产生数据的逐页或历史表不能随意删除。
