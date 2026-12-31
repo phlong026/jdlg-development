@@ -65,6 +65,14 @@ def _shot(prepared, row, previous, old_dir, original, new_dir, tool):
             "previous report does not match shot or historical output: " + shot)
     old = old_dir/history["image"]
     new = new_dir/(shot+"-result.png")
+    measured = measure_pair(prepared, row, contract, masks, old, new, tool)
+    require(measured["old_sha256"] == history["image_sha256"], "historical output changed: " + shot)
+    return dict(measured, historical_audit_sha256=history_sha)
+
+
+def measure_pair(prepared, row, contract, masks, old, new, tool):
+    """Project both images against identical frozen engineering references."""
+    shot = row["id"]
     new_sha = wb.sha(read_file(new))
     white = prepared/(shot+".png")
     frame = dict(white_size=_size(white), old_size=_size(old), new_size=_size(new))
@@ -85,7 +93,7 @@ def _shot(prepared, row, previous, old_dir, original, new_dir, tool):
         components.append(dict(item, mask_sha256=masks.get(cid), projection=score, reason=reason))
     return dict(shot=shot, room=row["room"], label=row["label"], camera=row["camera"],
                 whitebox_sha256=row["whitebox_sha256"], contract_sha256=row["contract_sha256"],
-                historical_audit_sha256=history_sha, old_image=old.name, old_sha256=history["image_sha256"],
+                old_image=old.name, old_sha256=wb.sha(read_file(old)),
                 new_image=new.name, new_sha256=new_sha, projection=projection,
                 old_aspect_error_pct=old_error, new_aspect_error_pct=new_error, components=components,
                 reason=None if projection else "insufficient_contours", **frame)
@@ -102,6 +110,11 @@ def _aggregate(rows):
     return dict(result, delta_pp=None, chance_delta_pp=None, lift_delta_pp=None)
 
 
+def by_kind(items):
+    return {key: _aggregate([c for c in items if c["kind"] == key])
+            for key in sorted({c["kind"] for c in items})}
+
+
 def _summary(shots):
     items = [c for s in shots for c in s["components"]]
     same = [s for s in shots if not s["aspect_changed"]]
@@ -110,8 +123,7 @@ def _summary(shots):
                 required=_aggregate([c for c in items if c["required"]]),
                 by_scope={key: _aggregate([c for c in items if c["scope"] == key])
                           for key in sorted({c["scope"] for c in items})},
-                by_kind={key: _aggregate([c for c in items if c["kind"] == key])
-                         for key in sorted({c["kind"] for c in items})})
+                by_kind=by_kind(items))
 
 
 def compare(prepared, prepared_sha, previous_report, old_dir, new_dir, projection_tool, out,
