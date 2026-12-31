@@ -10,8 +10,15 @@ import (
 // band. Imported OBJ tones are 200 and the whitebox uses values above 150.
 const studioFinishTag uint8 = 32
 
+// IsWindowPane uses the material policy even when an OBJ round trip erased
+// the original grayscale tone. Frame strips must remain opaque.
+func IsWindowPane(f Face, c Finish) bool {
+	code, _ := faceFinish(f, c, "")
+	return c.Kind == "window" && code == glazing
+}
+
 func studioFurnitureFinish(f Face, c Finish, floor string) (uint16, bool) {
-	if furniturePriority(c.Kind) > 0 && f.Tone > studioFinishTag && int(f.Tone-studioFinishTag) < len(palette) {
+	if (furniturePriority(c.Kind) > 0 || c.Kind == "decoration") && f.Tone > studioFinishTag && int(f.Tone-studioFinishTag) < len(palette) {
 		return uint16(f.Tone - studioFinishTag), false
 	}
 	return faceFinish(f, c, floor)

@@ -19,11 +19,7 @@ type studioSummary struct {
 
 // Keep the schematic and detailed passes separate. A rounded corner can expose
 // the next object. That is a change in the render, never a new plan measurement.
-func renderStudio(ctx context.Context, faces []whitebox.Face, camera whitebox.Camera, spec whitebox.MaterialSpec, original whitebox.MaterialFrame, source, refined int) ([]imagePass, *studioSummary, error) {
-	measured, err := whitebox.RenderSurfaces(ctx, faces, camera, width, height)
-	if err != nil {
-		return nil, nil, err
-	}
+func renderStudio(ctx context.Context, faces []whitebox.Face, camera whitebox.Camera, spec whitebox.MaterialSpec, original whitebox.MaterialFrame, measured whitebox.SurfaceFrame, source, refined int) ([]imagePass, *studioSummary, error) {
 	meta := &studioSummary{SourceTriangles: source, Triangles: len(faces), RefinedObjects: refined}
 	rect := image.Rect(0, 0, width, height)
 	ids, depth := image.NewGray16(rect), image.NewGray16(rect)

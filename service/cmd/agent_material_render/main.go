@@ -26,11 +26,15 @@ const (
 )
 
 type request struct {
-	Studio     bool    `json:"studio"`
-	OBJ        string  `json:"obj"`
-	Scale      float64 `json:"scale"`
+	Studio     bool          `json:"studio"`
+	Scene      *sceneOptions `json:"scene"`
+	OBJ        string        `json:"obj"`
+	Scale      float64       `json:"scale"`
 	Components []struct {
-		Index int `json:"index"`
+		Index int            `json:"index"`
+		Back  string         `json:"back"`
+		A     whitebox.Point `json:"a"`
+		B     whitebox.Point `json:"b"`
 		whitebox.Finish
 	} `json:"components"`
 	FloorRegions []whitebox.FloorRegion `json:"floor_regions"`
@@ -38,6 +42,7 @@ type request struct {
 		ID          string          `json:"id"`
 		Camera      whitebox.Camera `json:"camera"`
 		FloorFinish string          `json:"floor_finish"`
+		Subjects    []int           `json:"subjects"`
 	} `json:"shots"`
 }
 
@@ -50,6 +55,7 @@ type result struct {
 	Materials   map[uint16]string `json:"materials"`
 	Background  int               `json:"background_pixels"`
 	Studio      *studioSummary    `json:"studio,omitempty"`
+	Scene       *sceneSummary     `json:"scene,omitempty"`
 }
 
 type imagePass struct {
@@ -157,9 +163,20 @@ func run(in io.Reader, out io.Writer, dir string) (err error) {
 	}()
 	var results []result
 	var detailed []whitebox.Face
+	var scene *furnishedFloor
 	refined := 0
+	if req.Scene != nil && !req.Studio {
+		return errors.New("scene requires studio rendering")
+	}
 	if req.Studio {
 		detailed, refined = whitebox.RefineFurniture(faces, spec)
+		if req.Scene != nil {
+			scene, err = prepareScene(detailed, spec, req.Scene)
+			if err != nil {
+				return err
+			}
+			detailed = scene.faces
+		}
 	}
 	for _, s := range req.Shots {
 		spec.FloorFinish = s.FloorFinish
@@ -171,9 +188,27 @@ func run(in io.Reader, out io.Writer, dir string) (err error) {
 			{"base", frame.Base}, {"depth", frame.Depth}, {"normal", frame.Normal},
 			{"material", frame.Material}, {"instance", frame.Instance},
 		}
-		meta := result{s.ID, width, height, "mm", "world_xyz_viewer_facing", frame.Materials, frame.Background, nil}
+		meta := result{ID: s.ID, Width: width, Height: height, DepthUnit: "mm", NormalSpace: "world_xyz_viewer_facing", Materials: frame.Materials, Background: frame.Background}
 		if req.Studio {
-			additional, studio, err := renderStudio(context.Background(), detailed, s.Camera, spec, frame, len(faces), refined)
+			studioSpec := spec
+			measured, err := whitebox.RenderSurfaces(context.Background(), detailed, s.Camera, width, height)
+			if err != nil {
+				return fmt.Errorf("measure %s: %w", s.ID, err)
+			}
+			if scene != nil {
+				studioSpec = scene.spec
+				studioSpec.FloorFinish = s.FloorFinish
+				geometry, err := scene.controls(s.Camera)
+				if err != nil {
+					return fmt.Errorf("scene %s: %w", s.ID, err)
+				}
+				passes = append(passes, geometry...)
+				meta.Scene, err = scene.measure(&req, measured, s.Camera, s.Subjects)
+				if err != nil {
+					return fmt.Errorf("surface evidence %s: %w", s.ID, err)
+				}
+			}
+			additional, studio, err := renderStudio(context.Background(), detailed, s.Camera, studioSpec, frame, measured, len(faces), refined)
 			if err != nil {
 				return fmt.Errorf("studio %s: %w", s.ID, err)
 			}
