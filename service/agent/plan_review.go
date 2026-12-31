@@ -294,7 +294,9 @@ func (g designGoal) applyPlanReview(s *model.AgentTaskState, f PlanReview) error
 	g.StyleHash = fmt.Sprintf("%x", sha256.Sum256(s.Style))[:16]
 	g.refreshQuote(g.Quote.Unit, g.StyleHash, g.LastRun)
 	for i, t := range g.Items {
-		if t.ViewKey != "" && t.ArtifactID == "" {
+		// A newly added room has no view key yet. Invalidate the whole
+		// offer before even a floor-only first batch can be authorized.
+		if t.ArtifactID == "" && (t.ViewKey != "" || g.RoomWorkflowRequired && t.Kind == "room_render") {
 			g.Items[i].Question = ""
 			g.Note = "房间结构资料需要按新版本重新核对。请在核对完成后回复「继续」获取新报价。"
 		}

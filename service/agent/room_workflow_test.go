@@ -690,3 +690,30 @@ func TestRoomWorkflowHeldSceneNeverRequiresAnInventedImage(t *testing.T) {
 		t.Fatal("a dispatchable view requires its real image")
 	}
 }
+
+func TestRoomWorkflowReplacedSinglesNeedNewEvidenceBeforeAnyOffer(t *testing.T) {
+	s, g := reviewFixture(t)
+	g.RoomWorkflowRequired = true
+	for i := range g.Items {
+		if g.Items[i].Kind == "room_render" {
+			g.Items[i].ViewKey = bookHash([]byte(g.Items[i].ID))
+		}
+	}
+	g.refreshQuote(20, "style", g.LastRun)
+	form, err := g.reviewForm(s)
+	if err != nil || !form.CanAdd {
+		t.Fatal(err)
+	}
+	form.Floors[0].Rooms = []PlanRoom{{Name: "茶室", Box: &analyzePlanBox{X: 10, Y: 20, Width: 14, Height: 11}}}
+	if err := g.applyPlanReview(s, form); err != nil {
+		t.Fatal(err)
+	}
+	edited, err := loadDesignGoal(s)
+	if err != nil || len(edited.Items) != 2 || edited.Items[1].ID != "D1P2R3" {
+		t.Fatal("room replacement was not saved", err)
+	}
+	token, ids, cost := edited.fullBatchOffer()
+	if edited.batchToken() != "" || token != "" || edited.Quote.Code != "" || edited.FullBatch != nil || !strings.HasPrefix(edited.Note, "房间结构") {
+		t.Fatalf("unmeasured room produced an offer for %v at cost %d", ids, cost)
+	}
+}
