@@ -9,6 +9,10 @@ import (
 )
 
 func designSections(state *model.AgentTaskState, g *designGoal) ([]savedSection, []string, error) {
+	return selectDesignSections(state, g, false)
+}
+
+func selectDesignSections(state *model.AgentTaskState, g *designGoal, original bool) ([]savedSection, []string, error) {
 	if floorComparison(g.Intent) {
 		return []savedSection{}, nil, nil
 	}
@@ -27,6 +31,9 @@ func designSections(state *model.AgentTaskState, g *designGoal) ([]savedSection,
 	required := map[string]bool{"design_note": true, "concept": true, "material_table": true}
 	selected := make([]savedSection, 0, len(doc.Sections))
 	for _, s := range doc.Sections {
+		if !original {
+			s.Content = bookletProse(s.Kind, s.Content)
+		}
 		if strings.TrimSpace(s.Content) == "" {
 			continue
 		}
@@ -102,6 +109,10 @@ func invalidateEditedSections(state *model.AgentTaskState, t *DesignTarget) erro
 // A managed booklet is assembled exclusively from the current deliverable
 // versions. Previously published PDFs and their image objects remain immutable.
 func filterDesignDocumentState(state *model.AgentTaskState) (*model.AgentTaskState, error) {
+	return selectDesignDocumentState(state, false)
+}
+
+func selectDesignDocumentState(state *model.AgentTaskState, original bool) (*model.AgentTaskState, error) {
 	g, err := loadDesignGoal(state)
 	if err != nil || g.Version == 0 {
 		return state, err
@@ -142,7 +153,7 @@ func filterDesignDocumentState(state *model.AgentTaskState) (*model.AgentTaskSta
 			delete(targets, id)
 		}
 	}
-	sections, missing, err := designSections(state, &g)
+	sections, missing, err := selectDesignSections(state, &g, original)
 	if err != nil {
 		return nil, err
 	}

@@ -25,12 +25,13 @@ type RoomDeliveryPlan struct {
 }
 
 type roomDeliveryRequest struct {
-	UserID         int64           `json:"user_id"`
-	ConversationID int64           `json:"conversation_id"`
-	DesignVersion  int64           `json:"design_version"`
-	Sources        []string        `json:"sources"`
-	Payload        json.RawMessage `json:"payload"`
-	Evidence       []RoomEvidence  `json:"evidence,omitempty"`
+	Scene          *roomSceneEvidence `json:"scene,omitempty"`
+	UserID         int64              `json:"user_id"`
+	ConversationID int64              `json:"conversation_id"`
+	DesignVersion  int64              `json:"design_version"`
+	Sources        []string           `json:"sources"`
+	Payload        json.RawMessage    `json:"payload"`
+	Evidence       []RoomEvidence     `json:"evidence,omitempty"`
 }
 
 // ReviewRoomDelivery replays the original batch and ordered supplemental
@@ -40,6 +41,9 @@ func ReviewRoomDelivery(ctx context.Context, input []byte) ([]RoomDeliveryPlan, 
 	if err != nil {
 		return nil, err
 	}
+	return gate.deliveryPlans(), nil
+}
+func (gate *RoomPreflightGate) deliveryPlans() []RoomDeliveryPlan {
 	var result []RoomDeliveryPlan
 	for _, id := range slices.Sorted(maps.Keys(gate.reports)) {
 		r := gate.reports[id]
@@ -54,7 +58,7 @@ func ReviewRoomDelivery(ctx context.Context, input []byte) ([]RoomDeliveryPlan, 
 		}
 		result = append(result, row)
 	}
-	return result, nil
+	return result
 }
 
 func loadDelivery(ctx context.Context, input []byte) (*RoomPreflightGate, error) {
@@ -89,6 +93,11 @@ func loadDelivery(ctx context.Context, input []byte) (*RoomPreflightGate, error)
 	for _, r := range gate.reports {
 		if r.Control == nil {
 			return nil, ErrToolResultInvalid
+		}
+	}
+	if req.Scene != nil {
+		if err := gate.bindScene(*req.Scene); err != nil {
+			return nil, err
 		}
 	}
 	return gate, nil
@@ -129,6 +138,7 @@ func (p *RunProcessor) withDelivery(ctx context.Context, run model.AgentRun) *Ru
 	defer cancel()
 	gate, err := loadDelivery(ctx, b)
 	if err == nil && gate.userID == run.UserID && gate.conversationID == run.ConversationID {
+		gate.fromFile = true
 		scoped.RoomPreflight = gate
 	}
 	return &scoped

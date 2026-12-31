@@ -73,7 +73,7 @@ function sourceList(snapshot, data, formatTime) {
     const target = sourceTarget(row, data);
     if (!target) return;
     const detail = [labels[row.kind], target.host, typeof row.version === 'string' && row.version ? '版本 ' + row.version.slice(0,8) : '', formatTime(row.checked_at)].filter(Boolean).join(' · ');
-    rows.push({ index, title: String(row.title || target.host || labels[row.kind]).slice(0,120), detail, action: target.copy ? '复制链接' : '查看 ›' });
+    rows.push({ index, kind: row.kind, title: String(row.title || target.host || labels[row.kind]).slice(0,120), detail, action: target.copy ? '复制链接' : '查看 ›' });
   });
   const webNotice = snapshot?.web_status === 'unavailable' ? '联网查证暂不可用，本次未核实公开网页。'
     : snapshot?.web_status === 'empty' ? '本次没有找到可引用的公开网页。' : '';

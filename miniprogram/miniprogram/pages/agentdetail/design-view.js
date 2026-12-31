@@ -7,6 +7,43 @@ const facingLabels = { a: '面向图上', b: '面向图右', c: '面向图下', 
 const frameLabels = { match: '镜头符合规划', different: '镜头与规划不同', uncertain: '镜头待核' };
 const dimensionLabels = { checked: '原图尺寸链已核对', unverified: '原图尺寸链未核实', conflict: '原图尺寸链冲突' };
 const jointLabels = { pass: '联合通过', review: '联合待核', conflict: '联合冲突' };
+const acceptanceLabels = { pass: '空间验收通过', review: '证据不足，需补充', conflict: '空间冲突', pending: '空间验收待核实' };
+
+function displayNote(note, limit) {
+  if (typeof note !== 'string') return '';
+  const value = note.trim();
+  return value && Array.from(value).length <= limit && !/[\u0000-\u001f\u007f]/.test(value) ? value : '';
+}
+
+// A camera's visual score and the PDF's availability cannot sign off a room.
+function acceptanceDisplay(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { status, required, covered, views, verified } = raw;
+  if (!['pass', 'review', 'conflict'].includes(status)
+    || ![required, covered, views, verified].every(n => Number.isSafeInteger(n) && n >= 0)
+    || covered > required || verified > views
+    || (status === 'pass' && (!required || !views || required !== covered || views !== verified))) return null;
+  const metrics = [];
+  if (required) metrics.push('构件覆盖 ' + covered + '/' + required);
+  if (views) metrics.push('镜头通过 ' + verified + '/' + views);
+  return { status, evidence: metrics.join(' · '), notes: raw.notes };
+}
+
+function workflowDisplay(progress, rows) {
+  const waiting = progress.room_workflow === 'awaiting_evidence', controlled = progress.room_workflow === 'controlled';
+  const rooms = rows.filter(row => row.kind === 'room_render');
+  if (!waiting && !controlled && !rooms.some(row => row.acceptance)) return null;
+  const labels = [];
+  const conflict = rooms.some(row => row.acceptance === 'conflict');
+  const passed = !waiting && rooms.length > 0 && rooms.every(row => row.acceptance === 'pass');
+  if (conflict) labels.push(acceptanceLabels.conflict);
+  if (waiting) labels.push('待补资料');
+  else if (rooms.some(row => row.acceptance === 'review')) labels.push(acceptanceLabels.review);
+  if (!labels.length) labels.push(passed ? acceptanceLabels.pass :
+    rooms.some(row => row.status !== 'completed') ? '空间自动预检' : acceptanceLabels.pending);
+  return { label: labels.join(' · '), status: conflict ? 'repair' : passed ? 'pass' : 'review',
+    note: waiting || controlled ? displayNote(progress.room_workflow_note, 512) : '' };
+}
 
 function visualDisplay(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -135,6 +172,18 @@ function prepareBatch(snapshot, rows, itemsByID) {
     && rows.every(row => row.status === 'completed' || allowed.has(row.id))
     && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown'
     ? { token: fullToken, count, cost } : null;
+  // Summaries are for display only. Authorization still uses the original ordered targets.
+  const groups = new Map();
+  if (full) for (const row of eligible) {
+    const floor = row.floor || '其他';
+    if (!groups.has(floor)) groups.set(floor, { floor, count: 0, examples: [] });
+    const group = groups.get(floor);
+    group.count++;
+    if (group.examples.length < 3) group.examples.push(row.room || row.label);
+  }
+  const byFloor = Array.from(groups.values(), ({ floor, count, examples }) => ({
+    floor, count, label: examples.join('、') + (count > examples.length ? '等' : ''),
+  }));
   function selection(ids, whole = false) {
     const picks = [];
     for (const id of ids) {
@@ -142,7 +191,8 @@ function prepareBatch(snapshot, rows, itemsByID) {
       if (row && !picks.some(pick => pick.id === id) && picks.length < 3) picks.push({ id, label: row.label });
     }
     const batch = { picks, unit, cost: picks.length * unit, failedCount: failures.length,
-      whole: !!(full && whole), full: full ? { count, cost } : null };
+      fullReview: !!full && eligible.some(row => row.requiresStructureReview),
+      whole: !!(full && whole), full: full ? { count, cost, groups: byFloor } : null };
     batch.estimate = batchEstimate(snapshot.design_progress.estimate,
       batch.whole ? full.count : picks.length, batch.whole ? full.cost : batch.cost);
     const display = rows.map(row => ({ ...row, selectable: allowed.has(row.id), order: picks.findIndex(pick => pick.id === row.id) + 1 }));
@@ -184,36 +234,49 @@ function prepareDesign(snapshot, artifactView) {
   const rows = items.map(item => {
     const question = item.kind === 'room_render' && item.status === 'unavailable' && typeof item.question === 'string'
       ? item.question.trim().slice(0, 512) : '';
-    let checked = item.kind === 'room_render' && item.status === 'completed' && item !== revising
+    const completedRoom = item.kind === 'room_render' && item.status === 'completed' && item !== revising;
+    let checked = completedRoom
       && typeof item.room_check === 'string' && Object.prototype.hasOwnProperty.call(roomChecks, item.room_check) ? item.room_check : '';
+    const result = completedRoom && acceptanceDisplay(item.room_acceptance);
     const raw = item.room_visual;
-    const visual = checked ? visualDisplay(raw) : null;
+    const visual = checked || result ? visualDisplay(raw) : null;
+    const legacyNotes = checked && item.room_notes;
     // Never infer delivery approval from an individual rendering's score.
-    if (checked === 'pass' && raw != null && (!visual || raw.grade !== 'A' || raw.framing !== 'match'
-      || raw.dimensions === 'conflict' || raw.facing === 'unknown' || (raw.joint && raw.joint !== 'pass'))) checked = 'review';
-    const notes = checked ? [visual && raw.notes, item.room_notes].flatMap(list => Array.isArray(list) ? list.slice(0, 8) : []).filter(note => {
-      if (typeof note !== 'string') return false;
-      const value = note.trim();
-      return value && Array.from(value).length <= 60 && !/[\u0000-\u001f\u007f]/.test(value);
-    }).map(note => note.trim()) : [];
+    const uncertain = raw != null && (!visual || raw.grade !== 'A' || raw.framing !== 'match'
+      || raw.dimensions === 'conflict' || raw.facing === 'unknown' || (raw.joint && raw.joint !== 'pass'));
+    if (checked === 'pass' && uncertain) checked = 'review';
+    let acceptance = '';
+    if (completedRoom && (item.room_acceptance != null || progress.room_workflow === 'controlled')) {
+      acceptance = result?.status || 'pending';
+      if (checked === 'repair' || visual && (raw.grade === 'D' || raw.joint === 'conflict' || raw.dimensions === 'conflict')) acceptance = 'conflict';
+      else if (acceptance === 'pass' && (checked === 'review' || uncertain)) acceptance = 'pending';
+      checked = acceptance === 'conflict' ? 'repair' : acceptance === 'pass' ? 'pass' : 'review';
+    }
+    const notes = checked ? [result?.notes, visual && raw.notes, legacyNotes]
+      .flatMap(list => Array.isArray(list) ? list.slice(0, 8) : []).map(note => displayNote(note, 60)).filter(Boolean) : [];
     return {
       floor: item.floor || '', room: item.room || '', kind: item.kind,
       id: item.id, label: title(item), status: item === revising ? 'running' : item.status,
       available: !!(item.status === 'completed' && item.artifact && artifacts.has(item.artifact.artifact_id)),
       requiresStructureReview: item.requires_structure_review === true,
       question, state: question ? '待补资料' : item === revising ? '修改中' : terminal && item.status === 'running' ? '未完成' : statuses[item.status],
-      visual, roomCheck: checked, roomCheckText: checked ? roomChecks[checked] : '',
+      acceptance, roomEvidence: result?.evidence || '',
+      visual, roomCheck: checked, roomCheckText: acceptanceLabels[acceptance] || roomChecks[checked] || '',
       roomNotesText: [...new Set(notes)].slice(0, 3).join(' · '),
     };
   });
-  const stages = [{ label: '解析图纸', value: floors.size + ' 层', status: 'completed' }];
-  for (const [kind, label] of [['color_plan', '生成彩平'], ['room_render', '生成空间效果图']]) {
+  const roomWorkflow = workflowDisplay(progress, rows);
+  // Each camera is billed as one drawing, but its room is counted only once.
+  const rooms = new Set(items.filter((item, i) => item.kind === 'room_render' && !rows[i].question)
+    .map(item => item.view_index && validDelivery(item) ? item.id.slice(0, -2) : item.id)).size;
+  const stages = [{ label: '识别户型', value: floors.size + ' 层' + (rooms ? '，' + rooms + ' 个空间' : ''), status: 'completed' }];
+  for (const [kind, label] of [['color_plan', '绘制彩平'], ['room_render', '生成效果图']]) {
     const group = items.filter((item, i) => item.kind === kind && !rows[i].question);
     if (!group.length) continue;
     const done = group.filter(item => item.status === 'completed').length;
     const running = !terminal && group.some(item => item === revising || item.status === 'running');
     const status = running ? 'running' : done === group.length ? 'completed' : 'pending';
-    stages.push({ label, value: done + '/' + group.length, status });
+    stages.push({ label, value: '已生成 ' + done + ' 张', status });
   }
   const waiting = rows.filter(row => row.question).length;
   // Keep held rooms in the delivery checklist, outside image counts and fees.
@@ -247,17 +310,24 @@ function prepareDesign(snapshot, artifactView) {
     const pairedURL = pair && (pair.preview_url || pair.thumbnail_url);
     const planURL = pairedURL || source || '';
     const check = rows.find(row => row.id === id);
-    return { id, label: title(item), room: item.room || '', artifact: art, planURL,
+    return { id, label: title(item), room: item.room || '', floor: check.floor, kind: item.kind, artifact: art, planURL,
       visual: check.visual, roomCheck: check.roomCheck, roomCheckText: check.roomCheckText, roomNotesText: check.roomNotesText,
+      roomEvidence: check.roomEvidence,
       planID: pairedURL ? pair.artifact_id : '', planTask: pairedURL ? pair.task_no : '',
       boxStyle: planURL ? marker(item.box) : '' };
   }
+  const planTabs = request.workflow === 'floorplan_color'
+    ? rows.filter(row => row.kind === 'color_plan' && row.available).map(row => ({id: row.id, label: row.floor || row.label}))
+    : [];
+  const available = rows.filter(row => row.available).length;
+  const questionId = rows.find(row => row.question)?.id || '';
   function view(selectedID) {
     const current = feature(selectedID) || (revising && feature(revising.id)) || (latest && feature(latest.id));
     let hint = '';
     if (revising && current && revising.id === current.id) hint = '下方为修改前的原图。';
     else if (active && current && current.room && !selectedID) hint = '先看看' + current.room + '的效果。';
-    return { total: items.length, imageTotal, imageCount, completed, stages, summary, hint, unknown, feature: current || null,
+    return { total: items.length, imageTotal, imageCount, completed, available, planTabs, questionId, stages, summary, hint, unknown, feature: current || null,
+      roomWorkflow, referenceOnly: !!roomWorkflow && roomWorkflow.status !== 'pass',
       canReviewPlan: progress.can_review_plan === true && snapshot.status === 'completed' && !unknown
         && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown' && validToken(progress.batch_token),
       planConfirmed: progress.plan_confirmed === true, samplePending: progress.sample_pending === true,

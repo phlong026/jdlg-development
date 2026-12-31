@@ -21,6 +21,7 @@ function harness(ext, q = fixture(), opts = {}) {
   const verified = {enterprise_wechat_verified:true,enterprise_wechat_contact:'contact'};
   const wx = {
     getStorageSync: key => storage[key],
+    navigateBack: opts.navigateBack,
     getDeviceInfo: () => ({platform:'windows'}),
     request(o) {
       calls.requests.push(o);
@@ -42,7 +43,7 @@ function harness(ext, q = fixture(), opts = {}) {
   };
   let src = fs.readFileSync(path.join(root,'pages/agentdetail/deliverables.'+ext),'utf8');
   src = src.replace(/^\/\/ @ts-nocheck\n/,'').replace(/\nexport \{\};\n?$/,'\n');
-  vm.runInNewContext(src, {wx, Page:x=>{def=x;}, console, setTimeout, clearTimeout,
+  vm.runInNewContext(src, {wx, getCurrentPages:()=>[opts.previous || {},{}], Page:x=>{def=x;}, console, setTimeout, clearTimeout,
     require(name) {
       if (name === './design-view') return require(path.join(root,'pages/agentdetail', name));
       if (name.endsWith('/agent-api')) return {getRun:async id=>{assert.equal(id,task);return q;}};
@@ -69,7 +70,10 @@ for (const ext of ['ts','js']) {
     assert.doesNotMatch(JSON.stringify(p.data), /private-ticket|fixture-token|tmp\/package|private.invalid/);
     p.sharePackage();assert.equal(calls.shares.length,1);
     p.savePackage();assert.equal(calls.saves.length,1);
+    assert.equal(p.data.packageName,calls.shares[0].fileName);
+    assert.equal(p.data.packageName,calls.saves[0].fileName);
     p.selectFloor(event('D1P2'));assert.equal(p.data.rows.length,2);assert.equal(p.data.ready,false);
+    assert.equal(p.data.packageName,'二层图纸（方案 1）.zip');
     p.selectFloor(event('D1P2&task=other'));assert.equal(p.data.selectedPage,'D1P2');
     await p.preparePackage();await tick();
     assert.equal(calls.downloads[1].header.fullPath, url+'?page=D1P2');
@@ -151,3 +155,171 @@ for (const ext of ['ts','js']) {
     assert.equal(partial.p.data.rows.length, 0);
   });
 }
+
+for (const ext of ['ts','js']) {
+  test(ext + ': folder, grid and verified ZIP use only the selected source page and eligible thumbnails', async () => {
+    const snap = fixture();
+    snap.documents[0].cover_url = 'https://example.invalid/cover';
+    snap.design_progress.items.forEach((item, i) => {item.artifact.thumbnail_url = 'https://example.invalid/thumb' + i;});
+    snap.design_progress.items[0].artifact.preview_unavailable = true;
+    snap.design_progress.items[2].artifact.thumbnail_url = 'http://example.invalid/unsafe';
+    const h = harness(ext,snap,{manual:true}), {p, calls} = h;
+    await h.start();
+    assert.equal(p.data.documentCover, 'https://example.invalid/cover');
+    assert.equal(p.data.floors[0].thumbnail, 'https://example.invalid/thumb1');
+    assert.equal(p.data.floors[1].thumbnail, 'https://example.invalid/thumb3');
+    assert.equal(p.data.floors[1].summary, '1 张彩平 · 1 张效果图');
+    assert.doesNotMatch(JSON.stringify(p.data), /thumb0|unsafe|private.invalid/);
+    p.selectFloor(event('D1P3'));
+    assert.equal(p.data.rows[1].thumbnail, 'https://example.invalid/thumb3');
+    assert.equal(p.data.packageSummary, '1 张彩平 · 1 张效果图');
+    await p.preparePackage();
+    p.selectFloor(event('D1P2'));
+    assert.equal(p.data.selectedPage, 'D1P3');
+    assert.equal(calls.downloads.length, 0);
+    p.dismissAuth();
+    await p.preparePackage();
+    await p.authorizePhone({detail:{code:'granted'}});
+    assert.deepEqual(Array.from(p.data.gallery), ['https://example.invalid/thumb3']);
+    assert.equal(calls.shares.length, 0);
+    p.selectFloor(event(''));
+    assert.equal(p.data.gallery.length, 0);
+    p.onHide();
+    assert.doesNotMatch(JSON.stringify(p.data), /example.invalid|二层/);
+  });
+}
+
+test('native download view moves from floor folders to a version grid, explicit authorization and verified file handoff',
+  {skip:!fs.existsSync(compiler)}, async () => {
+    const file='./pages/agentdetail/deliverables.wxml', ctx=vm.createContext({window:{},console});
+    vm.runInContext(require('node:child_process').execFileSync(compiler,[file],{cwd:root,encoding:'utf8',timeout:10000}),ctx);
+    const render=ctx.$gwx(file), h=harness('js',fixture(),{manual:true});
+    await h.start();
+    const view=()=>JSON.stringify(render({...h.p.data,__profileAccessMounted:true}));
+    assert.match(view(),/4 张原图和 1 份方案册/);
+    assert.doesNotMatch(view(),/getPhoneNumber|sharePackage/);
+    h.p.selectFloor(event('D1P3'));
+    assert.match(view(),/单层下载不含方案册/);
+    assert.match(view(),/第 4 版/);
+    assert.doesNotMatch(view(),/第 2 版/);
+    await h.p.preparePackage();
+    assert.match(view(),/验证身份/);
+    assert.match(view(),/getPhoneNumber/);
+    await h.p.authorizePhone({detail:{code:'granted'}});
+    assert.match(view(),/转发到微信/);
+    assert.doesNotMatch(view(),/getPhoneNumber|preparePackage/);
+  });
+
+test('folder covers prefer living spaces without borrowing a photo from a namesake alternative', async () => {
+  const snap = fixture(), items = snap.design_progress.items;
+  Object.assign(items[1],{room:'储物间',label:'二层 · 储物间'});
+  items[1].artifact.thumbnail_url='https://example.invalid/storage';
+  items.push({...items[1],id:'D1P2R2',room:'会客厅',label:'二层 · 会客厅',
+    artifact:{...items[1].artifact,artifact_id:'art_'+'4'.repeat(32),thumbnail_url:'https://example.invalid/lounge'}});
+  snap.design_progress.total=snap.design_progress.completed=5;
+  const h=harness('js',snap);
+  await h.start();
+  assert.equal(h.p.data.floors[0].thumbnail,'https://example.invalid/lounge');
+  assert.equal(h.p.data.floors[1].thumbnail,'');
+  h.p.selectFloor(event('D1P2'));
+  assert.equal(h.p.data.rows[1].thumbnail,'https://example.invalid/storage');
+});
+
+for (const ext of ['ts','js']) {
+  test(ext + ': use a readable safe archive name for both the verification sheet and the actual handoff', async () => {
+    const snap=fixture();
+    snap.design_progress.items.slice(2).forEach(item=>{item.floor='../bad/name';});
+    const {p,start,calls}=harness(ext,snap);
+    await start();
+    p.selectFloor(event('D1P2'));
+    assert.equal(p.data.packageName,'二层图纸.zip');
+    await p.preparePackage();
+    p.sharePackage();
+    assert.equal(calls.shares[0].fileName,'二层图纸.zip');
+    p.selectFloor(event('D1P3'));
+    assert.equal(p.data.packageName,'第 2 组图纸.zip');
+    assert.doesNotMatch(p.data.packageName,/D1P|\.\.|\//);
+  });
+}
+
+test('the composer returns only to this job after a valid ZIP and releases its pending focus if navigation fails', async () => {
+  const record = [];
+  const previous={route:'pages/agentdetail/agentdetail',queueBookComposer(id,action) {
+    record.push([id,action]); return () => record.push('cleared');
+  }};
+  const {p,start}=harness('js',fixture(),{previous,navigateBack:o=>{record.push(o.delta);o.fail();}});
+  await start();
+  const tap=action=>p.continueChat({currentTarget:{dataset:{action}}});
+  tap('focus');
+  assert.deepEqual(record,[]);
+  await p.preparePackage();
+  tap('focus');
+  assert.deepEqual(record,[[task,'focus'],1,'cleared']);
+  assert.equal(p.data.ready,true);
+  tap('submit');
+  assert.equal(record.length,3);
+});
+
+for (const file of ['deliverables','page-book']) {
+  test(file + ': native actions, including phone approval, use the brand theme for normal, pressed and disabled states', () => {
+    const base = path.join(root,'pages/agentdetail',file);
+    const markup = fs.readFileSync(base+'.wxml','utf8');
+    const styles = fs.readFileSync(base+'.wxss','utf8');
+    assert.equal(styles.replace('agent-send.wxss"', 'agent-send"').replace('agent-controls.wxss"', 'agent-controls"'), fs.readFileSync(base+'.scss','utf8'));
+    assert.doesNotMatch(markup, /<button[^>]+\stype="primary"|home-icon/);
+    assert.match(markup, /class="primary" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone"/);
+    assert.match(markup, /class="nav-action"[^>]+bindtap="goBack" bindlongpress="goHome"/);
+    const shared = fs.readFileSync(path.join(root, 'styles/agent-controls.wxss'),'utf8');
+    const prefix = file === 'deliverables' ? '.package-page' : '.page-book';
+    const main = shared.split('}').find(rule=>rule.split('{')[0].split(',').some(selector=>selector.trim()===prefix+' button.primary'));
+    for (const spec of ['display: flex','align-items: center','justify-content: center','min-height: 92rpx','font-size: 31rpx','font-weight: 550','border-radius: 52rpx']) {
+      assert.ok(main.includes(spec),spec);
+    }
+    const secondary = styles.split(prefix+' button.secondary {')[1].split('}')[0];
+    for (const spec of ['align-items: center','justify-content: center','font-size: 27rpx','font-weight: 500']) assert.ok(secondary.includes(spec),spec);
+    const hover = shared.split('}').find(rule=>rule.includes(prefix+' button.primary.button-hover'));
+    const disabled = shared.split('}').find(rule=>rule.includes(prefix+' button.primary[disabled]'));
+    assert.match(hover, /color: #fff; background: #744125;/);
+    assert.match(disabled, /color: #796754; background: #e8ded1;/);
+    assert.match(styles, /button\[disabled\][^{]*\{ color: #796754; background: #e8ded1;/);
+    assert.doesNotMatch(styles, /button[^{}]*\{[^}]*\bcolor: #(?:77604e|51381b|07c160|1aad19)\b/i);
+    assert.doesNotMatch(markup, /<mini-icon[^>]*color="(?!#744125)/);
+  });
+}
+
+test('a declined composer handoff keeps the ZIP open and the result gallery starts with the same floor’s living spaces', async () => {
+  const snap=fixture(), progress=snap.design_progress;
+  const first=progress.items[1];
+  first.room='公卫';
+  first.artifact.thumbnail_url='https://example.invalid/bath';
+  progress.items.push({...first,id:'D1P2R2',room:'书房',
+    artifact:{...first.artifact,artifact_id:'art_'+'c'.repeat(32),thumbnail_url:'https://example.invalid/study'}});
+  progress.total=progress.completed=5;
+  let navigated=false;
+  const previous={route:'pages/agentdetail/agentdetail',queueBookComposer(){return undefined;}};
+  const {p,start}=harness('js',snap,{previous,navigateBack(){navigated=true;}});
+  await start();
+  p.selectFloor(event('D1P2'));
+  await p.preparePackage();
+  assert.deepEqual(Array.from(p.data.gallery),['https://example.invalid/study','https://example.invalid/bath']);
+  p.continueChat({currentTarget:{dataset:{action:'voice'}}});
+  assert.equal(navigated,false);
+  assert.equal(p.data.ready,true);
+  assert.ok(p.data.error);
+});
+
+test('29–32 keep locked download tabs flat behind verification and center the download and auth actions', () => {
+  const base = path.join(root,'pages/agentdetail/deliverables');
+  const view=fs.readFileSync(base+'.wxml','utf8'), css=fs.readFileSync(base+'.scss','utf8');
+  assert.match(view,/class="tab [^"]+"[^>]*disabled="{{busy \|\| authOpen}}"/);
+  assert.match(view,/class="folder"[^>]*bindtap="selectFloor"[^>]*disabled="{{busy \|\| authOpen}}"/);
+  assert.match(css,/\.scope button\.tab\[disabled\][^{}]*\{[^}]*background: transparent;/);
+  assert.match(css,/\.folder\[disabled\][^{}]*\{[^}]*background: transparent;/);
+  const tab = css.split('.scope button.tab {')[1].split('}')[0];
+  for (const spec of ['height: 84rpx','font-size: 29rpx','font-weight: 400','border-bottom: 4rpx']) assert.ok(tab.includes(spec),spec);
+  for (const [icon,size] of [['check',26],['chevron-right',28],['download',32],['close',38],['mic',40],['plus',42]]) {
+    assert.ok(view.includes('name="'+icon+'" size="'+size+'rpx"'),icon);
+  }
+  assert.match(css,/\.share-icon \{[^}]*width: 32rpx; height: 32rpx/);
+  assert.ok(css.includes('@import "../../styles/agent-controls";'));
+});

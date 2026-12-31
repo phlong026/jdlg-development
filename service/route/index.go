@@ -396,6 +396,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentPDFs)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
 		agentWorker.Sources = runSources
+		agentWorker.RequireRoomWorkflow = true
 		agentWorker.RoomDeliveryDir = os.Getenv("AGENT_ROOM_DELIVERY_DIR")
 		if enabledTools["search_project_notes"] {
 			agentWorker.ProjectContext = projectContexts.ModelContext

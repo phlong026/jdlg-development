@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"service/component"
@@ -29,7 +30,8 @@ func (t *BuildDocumentTool) bookSource(ctx context.Context, run model.AgentQuery
 	if e != nil {
 		return proposalSnapshot{}, nil, invalid
 	}
-	filtered, e := filterDesignDocumentState(state)
+	// Reconstruct the original input before choosing the edition's wording.
+	filtered, e := selectDesignDocumentState(state, true)
 	if e != nil {
 		return proposalSnapshot{}, nil, invalid
 	}
@@ -63,6 +65,21 @@ func (t *BuildDocumentTool) bookSource(ctx context.Context, run model.AgentQuery
 	snap.Assets = nil
 	filtered.Document, filtered.Counters, filtered.Style = nil, nil, nil
 	return snap, filtered, nil
+}
+
+// An existing outline may be bound to the exact text from before source
+// citations were removed. Only new editions get the new wording. An edited
+// snapshot is never used as an input to this projection.
+func (s *PageBookService) editionSource(ctx context.Context, r model.AgentQueryRun, binding string) (proposalSnapshot, *model.AgentTaskState, error) {
+	snap, src, err := s.source(ctx, r)
+	if err != nil || binding != "" && bookBinding(snap) == binding {
+		return snap, src, err
+	}
+	snap.Sections = slices.Clone(snap.Sections)
+	for i, section := range snap.Sections {
+		snap.Sections[i].Content = bookletProse(section.Kind, section.Content)
+	}
+	return snap, src, nil
 }
 
 func bookReviewNote(plan, rooms bool) string {

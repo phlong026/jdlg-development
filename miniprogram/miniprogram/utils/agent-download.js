@@ -58,7 +58,7 @@ function createAgentDownload(options) {
       success() { resolve(); },
       fail(error) {
         if (current(attempt) && /auth deny|auth denied|authorize/i.test(String(error && error.errMsg || ''))) {
-          wx.showModal({ title: '相册权限未开启', content: '开启相册权限后可以保存原图。', confirmText: '去设置',
+          wx.showModal({ title: '相册权限未开启', content: '开启相册权限后可以保存原图。', confirmText: '去设置', confirmColor: '#744125', cancelColor: '#744125',
             success(result) { if (result.confirm && current(attempt)) wx.openSetting({}); } });
         }
         reject(Object.assign(new Error('图片未保存，可重新点击保存原图'), { album: true }));

@@ -37,12 +37,17 @@ const anonymousBusinessRoutes = new Set([
 
 test('every business route hides its content behind the shared profile guard', () => {
   assert.equal(businessRoutes.length, 87);
+  const agentPages = new Set([
+    'pages/agentdetail/agentdetail', 'pages/agentdetail/plan-review', 'pages/agentdetail/deliverables',
+    'pages/agentdetail/page-book', 'pages/agenthistory/agenthistory',
+  ]);
   for (const route of businessRoutes) {
     const template = fs.readFileSync(path.join(root, route + '.wxml'), 'utf8');
     const config = JSON.parse(fs.readFileSync(path.join(root, route + '.json'), 'utf8'));
     assert.equal(config.usingComponents && config.usingComponents['login-guard'], '/components/login-guard/login-guard', route);
     assert.match(template, /^(?:<import src="[^"\n]+"\s*\/>\s*)*<block wx:if="\{\{__profileAccessMounted\}\}">/, route);
-    assert.match(template, /<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked"\s*\/>\s*$/, route);
+    const theme = agentPages.has(route) ? ' agent-theme="{{true}}"' : '';
+    assert.ok(template.trimEnd().endsWith(`<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked"${theme} />`), route);
   }
 });
 

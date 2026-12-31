@@ -11,11 +11,15 @@ const { isPublicBrowseRoute } = require('../../utils/profile-access');
 const { beginBusinessWechatLogin } = require('../../utils/tracking/index');
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 Component({
+    properties: {
+        agentTheme: { type: Boolean, value: false },
+    },
     data: {
         // 初始隐藏：公开浏览页乐观放行后不会调用 check()，组件必须默认不盖
         // 浮层（否则"正在核验登录资料"常驻首页，公开页等于没放开）。check()
         // 的每个需要展示的分支（未登录/过期/资料不全/失败）都显式设置 visible。
         visible: false,
+        agentEntry: false,
         checking: false,
         needsLogin: false,
         completingProfile: false,
@@ -77,7 +81,8 @@ Component({
             };
             // 缓存只用于预填资料，不能替代服务器确认；否则旧包或换号缓存会先加载内容并写入访问记录。
             // silent 供已放行页面的后台重验使用：不弹核验面板、不提前上锁，仅在真正失败时 gated。
-            this.setData({ visible: false, checking: !silent && !!token, needsLogin: !token, completingProfile: false, error: '' });
+            // 首页多个入口共用一个守卫，助手配色只随本次核验和重试保留。
+            this.setData({ visible: false, checking: !silent && !!token, needsLogin: !token, completingProfile: false, error: '', agentEntry: options?.agentTheme === true });
             const editor = this.selectComponent('#nicknameGuard');
             if (!token) {
                 editor?.setData({ visible: false });
@@ -163,6 +168,7 @@ Component({
             return this.check({
                 ...(this._accountOnly ? { accountOnly: true } : {}),
                 ...(this._soft ? { soft: true } : {}),
+                ...(this.data.agentEntry ? { agentTheme: true } : {}),
             });
         },
         onRetry() { return this.repeatCheck(); },
@@ -192,7 +198,7 @@ Component({
             this.setData({ loggingIn: true, error: '' });
             try {
                 if (!this.data.agreedPrivacy) {
-                    const agreed = await (0, wechat_login_agreement_1.confirmWechatLoginAgreement)();
+                    const agreed = await (0, wechat_login_agreement_1.confirmWechatLoginAgreement)(this.data.agentTheme || this.data.agentEntry ? '#744125' : undefined);
                     if (!agreed || !current())
                         return;
                     this.setData({ agreedPrivacy: true });

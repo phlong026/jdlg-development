@@ -1,5 +1,5 @@
-// Command agent_room_review reads only validated observations from stdin.
-// It does not open the original files or run any generation adapters.
+// Command agent_room_review reads observations or one PDF from stdin.
+// It never opens user paths or runs generation adapters.
 package main
 
 import (
@@ -9,6 +9,9 @@ import (
 	"io"
 	"os"
 	"service/agent"
+	"service/component"
+	"strconv"
+	"time"
 )
 
 func evaluate[T any](in io.Reader, out io.Writer, check func(context.Context, []byte) ([]T, error)) error {
@@ -53,12 +56,60 @@ func runFloorbox(in io.Reader, out io.Writer) error {
 	return stream(in, out, agent.ReviewFloorWhiteboxes)
 }
 
+func runWorkflow(in io.Reader, out io.Writer) error {
+	data, err := io.ReadAll(io.LimitReader(in, (1<<20)+1))
+	if err != nil {
+		return err
+	}
+	b, err := agent.PrepareRoomWorkflow(context.Background(), data)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(append(b, '\n'))
+	return err
+}
+
+// The offline importer asks the same local renderer as read_document for
+// one specific page. Binary output is compared byte for byte with the worker.
+func runSourcePage(in io.Reader, out io.Writer, key string, r component.PDFPageRenderer) error {
+	n, err := strconv.Atoi(key)
+	if err != nil || n < 1 || n > 500 || strconv.Itoa(n) != key {
+		return component.ErrPDFRenderInvalid
+	}
+	const limit = 20 << 20
+	data, err := io.ReadAll(io.LimitReader(in, limit+1))
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 || len(data) > limit {
+		return component.ErrPDFRenderInvalid
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	sizes, err := r.PageSizes(ctx, data)
+	if err != nil {
+		return err
+	}
+	page, _, _, err := agent.RenderDocumentPage(ctx, r, data, sizes, n)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(page)
+	return err
+}
+
 func main() {
 	execute := run
-	if len(os.Args) == 2 && os.Args[1] == "--preflight" {
+	if len(os.Args) == 3 && os.Args[1] == "--source-page" {
+		execute = func(in io.Reader, out io.Writer) error {
+			return runSourcePage(in, out, os.Args[2], component.NewConstrainedPDFRenderer())
+		}
+	} else if len(os.Args) == 2 && os.Args[1] == "--preflight" {
 		execute = runPreflight
 	} else if len(os.Args) == 2 && os.Args[1] == "--delivery" {
 		execute = runDelivery
+	} else if len(os.Args) == 2 && os.Args[1] == "--workflow" {
+		execute = runWorkflow
 	} else if len(os.Args) == 2 && os.Args[1] == "--visual" {
 		execute = runVisual
 	} else if len(os.Args) == 2 && os.Args[1] == "--whitebox" {
@@ -72,7 +123,7 @@ func main() {
 	} else if len(os.Args) == 2 && os.Args[1] == "--profiles" {
 		execute = runProfiles
 	} else if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--preflight|--delivery|--visual|--whitebox|--floorbox|--studio|--joint|--profiles]")
+		fmt.Fprintln(os.Stderr, "usage: agent_room_review [--source-page N|--preflight|--delivery|--workflow|--visual|--whitebox|--floorbox|--studio|--joint|--profiles]")
 		os.Exit(2)
 	}
 	if err := execute(os.Stdin, os.Stdout); err != nil {

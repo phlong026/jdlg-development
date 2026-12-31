@@ -113,6 +113,7 @@ func (x *runProcessorExecution) inspectRoom(ctx context.Context, in ToolInvocati
 	// longer has matching facts, leave it unverified rather than billing
 	// a review against a different room layout.
 	if t.roomGuidanceRequired {
+		x.resolveWorkflow(ctx, &g)
 		guide, required := x.p.RoomPreflight.guidance(in.Claim.Run, s, &g, target)
 		if !required || guide == "" || savedRoomBrief(s, target, t.Reference) == nil {
 			return nil
@@ -224,7 +225,7 @@ func (g *designGoal) roomWritingGuide(s *model.AgentTaskState, title string) str
 			return "该房间原图约束待核，不得按房名推断家具与设备。"
 		}
 		guide := b.guidance()
-		if v := t.currentInspection(); v == nil || v.Verdict != SpatialPass || jointRoomReviews(g.Items)[t.roomID()].blocked() {
+		if v := t.currentInspection(); v == nil || v.Verdict != SpatialPass || jointRoomReviews(g.Items)[t.roomID()].blocked() || roomAcceptances(g.Items)[t.roomID()].blocked() {
 			return "仅按原图说明设计意图，布局与尺寸待核，不承诺图中已实现。" + guide
 		}
 		return guide

@@ -120,12 +120,39 @@ for (const source of sources) {
     failed = true;
   }
 }
-// These native Agent styles intentionally use standard CSS in editable SCSS.
-// Keep checked-in WXSS deterministic without depending on an IDE compiler.
-for (const page of ['agentdetail/agentdetail', 'agentdetail/plan-review', 'agentdetail/deliverables', 'agentdetail/page-book', 'agenthistory/agenthistory']) {
-  const source = path.join(root, 'pages', page + '.scss');
-  const output = source.replace(/\.scss$/, '.wxss');
-  const content = fs.readFileSync(source, 'utf8');
+// Native WXSS loads these shared styles in place. Keep imports external
+// (including those after page rules) and check the shared outputs too.
+const sharedStyles = ['styles/agent-send', 'styles/agent-controls', 'pages/agentdetail/review-sheets'];
+const styles = [
+  ...sharedStyles,
+  'pages/agentdetail/agentdetail', 'pages/agentdetail/plan-review',
+  'pages/agentdetail/deliverables', 'pages/agentdetail/page-book',
+  'pages/agenthistory/agenthistory', 'pages/index/index',
+];
+function buildStyle(name, source) {
+  const lines = fs.readFileSync(source, 'utf8').split('\n');
+  const compiled = lines.map(line => {
+    if (!line.startsWith('@import "') || !line.endsWith('";')) return line;
+    const spec = line.slice('@import "'.length, -2);
+    const target = path.posix.join(path.posix.dirname(name), spec);
+    if (!sharedStyles.includes(target)) throw new Error('Unregistered Agent style import: ' + line);
+    return '@import "' + spec + '.wxss";';
+  });
+  if (name !== 'pages/index/index') return compiled.join('\n');
+
+  // The homepage alone uses nested Sass. Keep its leading WXSS imports
+  // out of the Sass compiler so their content is not inlined or reordered.
+  const header = [];
+  while (compiled[0]?.startsWith('@import "')) header.push(compiled.shift());
+  const css = require('../tests/report-runtime')('sass').compileString(compiled.join('\n'), {
+    url: require('node:url').pathToFileURL(source), style: 'expanded', charset: false,
+  }).css.trimEnd();
+  return [...header, css, ''].join('\n');
+}
+for (const name of styles) {
+  const source = path.join(root, name + '.scss');
+  const output = path.join(root, name + '.wxss');
+  const content = buildStyle(name, source);
   if (process.argv.includes('--check')) {
     if (!fs.existsSync(output) || fs.readFileSync(output, 'utf8') !== content) {
       console.error('Source/build mismatch: ' + path.relative(root, source));
@@ -133,17 +160,4 @@ for (const page of ['agentdetail/agentdetail', 'agentdetail/plan-review', 'agent
     }
   } else fs.writeFileSync(output, content);
 }
-// The existing homepage uses nested SCSS. Its Agent integration must ship the
-// same runtime styles as the editable source, compiled by the locked Sass.
-const homeStyles = path.join(root, 'pages/index/index.scss');
-const homeRuntimeStyles = homeStyles.replace(/\.scss$/, '.wxss');
-const homeCSS = require('../tests/report-runtime')('sass').compile(homeStyles, {
-  style: 'expanded', charset: false,
-}).css.trimEnd() + '\n';
-if (process.argv.includes('--check')) {
-  if (fs.readFileSync(homeRuntimeStyles, 'utf8') !== homeCSS) {
-    console.error('Source/build mismatch: pages/index/index.scss');
-    failed = true;
-  }
-} else fs.writeFileSync(homeRuntimeStyles, homeCSS);
 if(failed)process.exitCode=1;

@@ -18,6 +18,7 @@ type RoomVisualResult struct {
 	Mode        string           `json:"mode"`
 	Grade       string           `json:"grade"`
 	MatchesPlan bool             `json:"matches_plan"`
+	Acceptance  *RoomAcceptance  `json:"acceptance,omitempty"`
 	Joint       *roomJointResult `json:"joint,omitempty"`
 	Frames      []SpatialReview  `json:"frames"`
 }
@@ -47,7 +48,7 @@ func ReviewRoomVisuals(ctx context.Context, input []byte) ([]RoomVisualResult, e
 	}
 	nodes := 0
 	raw, err := responsesJSONValue(json.NewDecoder(bytes.NewReader(input)), 0, &nodes)
-	if err != nil || json.Unmarshal(input, &req) != nil || len(req.Frames) == 0 || len(req.Frames) > 384 {
+	if err != nil || json.Unmarshal(input, &req) != nil || req.Frames == nil || len(req.Frames) > 384 {
 		return nil, ErrToolResultInvalid
 	}
 	encoded, err := json.Marshal(req)
@@ -58,6 +59,9 @@ func ReviewRoomVisuals(ctx context.Context, input []byte) ([]RoomVisualResult, e
 	gate, err := loadDelivery(ctx, req.Delivery)
 	if err != nil {
 		return nil, err
+	}
+	if gate.scene == nil && len(req.Frames) == 0 {
+		return nil, ErrToolResultInvalid
 	}
 	images := map[string]replayImage{}
 	owners := map[string]string{}
@@ -83,8 +87,17 @@ func ReviewRoomVisuals(ctx context.Context, input []byte) ([]RoomVisualResult, e
 			row.Grade = "C"
 			row.MatchesPlan = false
 		}
+		q, asked := gate.clarification(id)
+		// No image exists for an unquoted room. Legacy visual replays may
+		// still include historic observations of unapproved proposals.
+		if gate.scene != nil && asked {
+			row.Grade, row.MatchesPlan = "C", false
+			out = append(out, row)
+			continue
+		}
 		for i, view := range r.Control.Views {
 			t := DesignTarget{ID: r.targetID(i), Source: gate.sources[doc-1], Label: id, Kind: "room_render", Room: number, Page: page, ViewKey: gate.viewKey(r), Structure: view.snapshot(), RoomBox: &r.Box}
+			t.Question = q.Question
 			if row.Mode == "joint" {
 				t.ViewCount, t.ViewIndex = len(r.Control.Views), i+1
 				t.Label += t.viewLabel()
@@ -104,6 +117,7 @@ func ReviewRoomVisuals(ctx context.Context, input []byte) ([]RoomVisualResult, e
 			if !review.assessBoundStructure(f.Answer, t, false, frame) {
 				return nil, ErrToolResultInvalid
 			}
+			review.bindRoomImage(t, f.SHA)
 			t.Inspection = &review
 			items = append(items, t)
 			row.Frames = append(row.Frames, review)
@@ -121,7 +135,19 @@ func ReviewRoomVisuals(ctx context.Context, input []byte) ([]RoomVisualResult, e
 		return nil, ErrToolResultInvalid
 	}
 	joint := jointRoomReviews(items)
+	acceptance := roomAcceptances(items)
 	for i, row := range out {
+		a, ok := acceptance[row.ID]
+		if !ok || !oneOf(row.Mode, "joint", "single") {
+			q, _ := gate.clarification(row.ID)
+			status := "review"
+			if q.Kind == "conflict" {
+				status = "conflict"
+			}
+			a.flag(status, "房间构造资料或镜头方案尚待核对")
+		}
+		out[i].Acceptance = &a
+		out[i].MatchesPlan = row.MatchesPlan && a.Status == "pass"
 		if result, ok := joint[row.ID]; ok {
 			out[i].Joint = &result
 			if result.blocked() {

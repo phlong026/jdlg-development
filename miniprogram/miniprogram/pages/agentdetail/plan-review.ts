@@ -16,11 +16,28 @@ function release(filePath) {
   if (filePath) wx.getFileSystemManager().unlink({filePath, fail: () => console.warn('图纸预览临时文件清理失败')});
 }
 function confirm(title, content, confirmText) {
-  return new Promise(resolve => wx.showModal({ title, content, confirmText, confirmColor: '#8b532e',
+  return new Promise(resolve => wx.showModal({ title, content, confirmText, confirmColor: '#744125', cancelColor: '#744125',
     success: result => resolve(result.confirm), fail: () => resolve(false) }));
 }
+function detailPage() {
+  const pages = typeof getCurrentPages === 'function' ? getCurrentPages() : [];
+  const previous = pages[pages.length-2];
+  return previous?.route === 'pages/agentdetail/agentdetail' ? previous : null;
+}
+// Palette text and colors come from the style card. Never interpolate a raw
+// model value as WXSS or write the presentation fields back to the review.
+function colorChip(entry,index) {
+  const hex = typeof entry?.hex === 'string' ? entry.hex.trim() : '';
+  const valid = hex.startsWith('#') && [4,7].includes(hex.length) &&
+    [...hex.slice(1)].every(c => '0123456789abcdef'.includes(c.toLowerCase()));
+  return { index, name:entry?.name || '', color:valid ? hex : '' };
+}
+const emptyPresentation = { styleImage:'', swatches:[], materials:'', sampleLabel:'', samplePrompt:'', sampleIntro:'' };
 Page({
   data: { loading: true, error: '', tab: 0, index: 0, roomIndex: 0, preview: '', previewError: '',
+    ...emptyPresentation, editingRoom:false, editingStyle:false, scrollTarget:'',
+    styleRows:[{key:'materials',label:'主要材质'},{key:'lighting',label:'采光与照明'},
+      {key:'furniture_language',label:'家具'},{key:'description',label:'保留条件'}],
     form: null, sampleURL: '', saving: false, fields: [{key:'x',label:'左侧'},{key:'y',label:'顶部'},{key:'width',label:'宽度'},{key:'height',label:'高度'}] },
   current() {
     const now = account();
@@ -30,13 +47,15 @@ Page({
     this._gone = false;
     this._account = account();
     this._task = options.task;
+    this._entryTab = options.tab === 'style' ? 1 : 0;
+    this._tabStack = [];
     this._serial = 0;
     return this.reload();
   },
   onShow() {
     if (this._account && !this.current()) {
       this.onUnload();
-      this.setData({ form:null, floor:null, room:null, sampleURL:'', preview:'', error:'账号已变化，请返回任务重新打开。' });
+      this.setData({ ...emptyPresentation, form:null, floor:null, room:null, sampleURL:'', preview:'', error:'账号已变化，请返回任务重新打开。' });
     }
   },
   onUnload() {
@@ -51,6 +70,14 @@ Page({
     try {
       const form = await api.reviewPlan(this._task);
       if (!this.current()) return;
+      if (!form?.floors?.length) {
+        this.setData({loading:false, form:null, error:'暂时没有可核对的图纸。'});
+        return;
+      }
+      const overview = detailPage()?.getBookPresentation?.(this._task);
+      const example = overview?.rows.find(r=>r.kind === 'room_render' && r.thumbnail?.startsWith('https://'));
+      const presentation = { ...emptyPresentation, styleImage:example?.thumbnail || '',
+        materials:(form.style.materials || []).join('、'), swatches:(form.style.palette || []).map(colorChip) };
       let sampleURL = '';
       if (form.sample) {
         const snap = await api.getRun(this._task);
@@ -60,12 +87,18 @@ Page({
           throw new Error('样图暂不可用，请刷新后再确认。');
         }
         sampleURL = item.artifact.preview_url;
+        if (item.kind === 'room_render') presentation.styleImage = sampleURL;
+        presentation.sampleLabel = item.floor && item.room ? item.floor+' · '+item.room : item.label || '设计样图';
+        if (overview?.rows.some(r=>r.artifactId === form.sample)) presentation.samplePrompt = overview.prompt || '';
+        const finishes = (form.style.materials || []).slice(0, 3).join('、');
+        presentation.sampleIntro = (item.room || '这张样图') + (form.style.name ? '采用'+form.style.name+'设计' : '已完成') +
+          (finishes ? '，主要材质有'+finishes : '') + '。';
       }
       this._planToken = form.token;
       delete form.token;
       this._requiredRooms = form.floors.map(f => f.rooms.length > 0);
-      this.setData({ loading:false, form, sampleURL, index:0, roomIndex:0, tab:sampleURL ? 1 : 0,
-        materials:(form.style.materials || []).join('、'), palette:(form.style.palette || []).map(c=>c.name).join('、') });
+      this.setData({ ...presentation, loading:false, form, sampleURL, index:0, roomIndex:0, tab:this._entryTab || (sampleURL ? 2 : 0),
+        editingRoom:false, editingStyle:false, scrollTarget:'' });
       this.refresh();
       this.loadPreview();
     } catch (e) {
@@ -97,17 +130,48 @@ Page({
   },
   previewFailed() { this.setData({previewError:'图纸预览失效，点此重试'}); },
   showOriginal() {
-    const url = this.data.tab === 1 ? this.data.sampleURL : this.data.preview;
+    const url = [this.data.preview,this.data.styleImage,this.data.sampleURL][this.data.tab];
     if (this.current() && url) wx.previewImage({current:url,urls:[url]});
   },
-  selectTab(e) { this.setData({tab:Number(e.currentTarget.dataset.index)}); },
+  styleImageFailed() { this.setData({styleImage:''}); },
+  selectTab(e) {
+    const tab = Number(e.currentTarget.dataset.index);
+    if (this.data.saving || this.data.tab === tab || ![0,1,2].includes(tab) || tab === 2 && !this.data.form.sample) return;
+    if (this._tabStack[this._tabStack.length-1] === tab) this._tabStack.pop();
+    else this._tabStack.push(this.data.tab);
+    this.setData({tab, editingRoom:false, editingStyle:false, scrollTarget:''});
+  },
+  toggleRoomEditor() {
+    if (this.data.saving) return;
+    const editingRoom = !this.data.editingRoom;
+    this.setData({editingRoom, scrollTarget:editingRoom ? 'room-editor' : ''});
+  },
+  toggleStyleEditor() {
+    if (this.data.saving || this.data.form.style_locked) return;
+    const editingStyle = !this.data.editingStyle;
+    this.setData({editingStyle, scrollTarget:editingStyle ? 'style-editor' : ''});
+  },
+  showStyleField(e) {
+    if (!this.current() || this.data.saving) return;
+    const row = this.data.styleRows.find(r=>r.key===e.currentTarget.dataset.field);
+    if (!row) return;
+    if (row.key !== 'materials' && !this.data.form.style_locked) {
+      this.setData({editingStyle:true, scrollTarget:'style-'+row.key});
+      return;
+    }
+    const value = row.key === 'materials' ? this.data.materials : this.data.form.style[row.key];
+    wx.showModal({title:row.label, content:value || '暂未指定', showCancel:false, confirmColor:'#744125'});
+  },
   selectFloor(e) {
     const index = Number(e.currentTarget.dataset.index);
     if (this.data.index === index || !this.data.form.floors[index]) return;
-    this.setData({index, roomIndex:0});
+    this.setData({index, roomIndex:0, editingRoom:false, scrollTarget:''});
     this.refresh(); this.loadPreview();
   },
-  selectRoom(e) { this.setData({roomIndex:Number(e.currentTarget.dataset.index)}); this.refresh(); },
+  selectRoom(e) {
+    this.setData({roomIndex:Number(e.currentTarget.dataset.index),editingRoom:false,scrollTarget:''});
+    this.refresh();
+  },
   editFloor(e) {
     const floor = this.data.form.floors[this.data.index];
     if (!floor.locked) { floor.name=e.detail.value; this.refresh(); }
@@ -134,7 +198,7 @@ Page({
     if (!form.can_add || this.data.saving) return;
     const rooms=form.floors[index].rooms;
     rooms.push({id:'',name:'',box:{x:40,y:40,width:20,height:20},locked:false});
-    this.setData({roomIndex:rooms.length-1});
+    this.setData({roomIndex:rooms.length-1, editingRoom:true, scrollTarget:'room-editor'});
     this.refresh();
   },
   async removeRoom(e) {
@@ -148,11 +212,12 @@ Page({
     if (rooms[index].name && !await confirm('移除这个空间？','只从本次清单移除，原图纸保留。','移除')) return;
     if (!this.current()) return;
     rooms.splice(index,1);
-    this.setData({roomIndex:Math.max(0,index-1)});
+    this.setData({roomIndex:Math.max(0,index-1),editingRoom:false,scrollTarget:''});
     this.refresh();
   },
   toggleSample() {
     const f=this.data.form;
+    if (!f?.sample || !this.data.sampleURL || this.data.saving || !this.current()) return;
     f.accept_sample=f.accept_sample ? '' : f.sample;
     this.setData({form:f,error:''});
   },
@@ -162,29 +227,53 @@ Page({
     this.setData({form:f,error:''});
   },
   sampleFailed() {
-    if (this.data.form.sample) this.setData({sampleURL:'', error:'样图加载失败，请返回详情后重试。'});
+    const form = this.data.form;
+    if (!form?.sample || !this.current()) return;
+    form.accept_sample = '';
+    this.setData({form, sampleURL:'', styleImage:'', error:'样图加载失败，请返回详情后重试。'});
+  },
+  editSample() {
+    if (!this.current() || this.data.saving) return;
+    const detail = detailPage(), task = this._task, id = this.data.form.sample;
+    const cancel = id && detail?.getBookPresentation?.(task)?.rows.some(row=>row.artifactId===id)
+      ? detail.queueSampleEdit?.(task,id) : null;
+    wx.navigateBack({fail:()=>{cancel?.();this.goHome();}});
   },
   goHome() { wx.switchTab({url:'/pages/index/index'}); },
-  backToEdit() { wx.navigateBack({fail:()=>this.goHome()}); },
+  leaveReview() { wx.navigateBack({fail:()=>this.goHome()}); },
+  backToEdit() {
+    if (this._tabStack.length) {
+      this.setData({tab:this._tabStack.pop(), editingRoom:false, editingStyle:false, scrollTarget:''});
+      return;
+    }
+    this.leaveReview();
+  },
   async savePlan() {
     if (this.data.saving || !this.current()) return;
     const form=this.data.form;
-    const warn=(error,tab)=>this.setData({error,tab});
-    if (form.sample && (!this.data.sampleURL || form.accept_sample!==form.sample)) return warn('请先查看并确认样图，也可以返回详情修改。',1);
-    if (form.uncertain?.length && !form.reviewed_uncertain) return warn('请核对待确认空间，并确认哪些需要出图。',0);
+    const warn=(error,tab)=>{
+      if (this.data.tab !== tab) this._tabStack = [this.data.tab];
+      this.setData({error,tab});
+    };
+    if (form.sample && (!this.data.sampleURL || form.accept_sample!==form.sample)) return warn('请先查看并确认样图，也可以返回详情修改。',2);
+    if (form.uncertain?.length && !form.reviewed_uncertain) {
+      this.setData({scrollTarget:'uncertain'});
+      return warn('请核对待确认空间，并确认哪些需要出图。',0);
+    }
     for (const [i,floor] of form.floors.entries()) {
       const ri=floor.rooms.findIndex(r=>!r.name.trim() || !validBox(r.box)
         || r.box.width * (floor.width || 1024) < 1200 || r.box.height * (floor.height || 1024) < 1200);
       if (!floor.name.trim() || ri>=0) {
         this.selectFloor({currentTarget:{dataset:{index:i}}});
-        this.setData({roomIndex:Math.max(0,ri)}); this.refresh();
+        this.setData({roomIndex:Math.max(0,ri), editingRoom:true, scrollTarget:'room-editor'}); this.refresh();
         return warn('请补全名称，定位框需在原页内，宽高至少 12 像素。',0);
       }
     }
     this.setData({saving:true,error:''});
     try {
       const ok=await confirm('保存核对结果？','将按新清单重新报价。已完成的图片保留，本次保存不出图、不扣费。','确认保存');
-      if (!ok || !this.current()) return;
+      if (!ok || !this.current() || this.data.form !== form) return;
+      if (form.sample && (!this.data.sampleURL || form.accept_sample !== form.sample)) return warn(this.data.error || '请重新查看并确认样图。',2);
       await api.reviewPlan(this._task,{ ...form, token:this._planToken });
       if (!this.current()) return;
       wx.showToast({title:'已核对，请确认费用',icon:'none'});

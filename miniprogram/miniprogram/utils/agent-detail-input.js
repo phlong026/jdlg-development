@@ -52,7 +52,7 @@ function createDetailInput({ conversationId, isCurrent, selectedFiles, onAttachm
       if (!conversationId) throw new Error('暂时无法识别会话，请刷新后再上传');
       const count = checkLimits(0);
       if (!kind) {
-        const choice = await native('showActionSheet', { itemList: ['选择图片', '选择文件（PDF / TXT / MD）'] }, '文件选择未完成，请重试');
+        const choice = await native('showActionSheet', { itemColor: '#744125', itemList: ['选择图片', '选择文件（PDF / TXT / MD）'] }, '文件选择未完成，请重试');
         if (!active()) return;
         kind = choice.tapIndex === 0 ? 'image' : 'file';
       }

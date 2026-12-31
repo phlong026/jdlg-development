@@ -1,0 +1,112 @@
+/* 仅在助手页面引入。不同流程共用外观，按钮仍使用各页自己的事件和禁用条件。 */
+.nav-tools, .history-page button.nav-back {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 104rpx;
+  height: 100%;
+  box-sizing: border-box;
+}
+.nav-tools button.nav-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  color: #744125;
+}
+.sheet-head button.close, .sheet button.close-sheet {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 85rpx;
+  height: 85rpx;
+  padding: 0;
+  margin-right: -23rpx;
+  color: #744125;
+  background: transparent;
+}
+.composer button.add-button, .composer button.mic {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 72rpx;
+  padding: 0;
+  color: #744125;
+}
+.composer button.add-button { flex: 0 0 78rpx; width: 78rpx; }
+.composer button.mic { flex: 0 0 68rpx; width: 68rpx; }
+.composer button.add-button[disabled]:not([type]), .composer button.mic[disabled]:not([type]),
+.composer button.chat-input[disabled]:not([type]), .sheet-head button.close[disabled]:not([type]),
+.sheet button.close-sheet[disabled]:not([type]), .history-page button.text-button[disabled]:not([type]) {
+  color: #796754;
+  background: transparent;
+  opacity: .7;
+}
+.composer button.chat-input, .rs-chat button.rs-type {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 1 1 0;
+  min-width: 0;
+  width: 0;
+  height: 72rpx;
+  text-align: left;
+  font-size: 31rpx;
+  font-weight: 400;
+  color: #744125;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 评审稿的 48px 为最小高度，长文案允许换行。 */
+.sheet button.primary-action, button.chat-primary, .rs-sheet button.rs-primary,
+.page-book button.primary, .package-page button.primary, .review-page button.primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 92rpx;
+  padding: 18rpx 24rpx;
+  border-radius: 52rpx;
+  background: #744125;
+  color: #fff;
+  font-size: 31rpx;
+  font-weight: 550;
+  line-height: 1.35;
+}
+.sheet button.primary-action.button-hover, button.chat-primary.button-hover, .rs-sheet button.rs-primary.button-hover,
+.page-book button.primary.button-hover, .package-page button.primary.button-hover, .review-page button.primary.button-hover {
+  color: #fff; background: #744125; opacity: .76;
+}
+.sheet button.primary-action[disabled]:not([type]), button.chat-primary[disabled]:not([type]),
+.rs-sheet button.rs-primary[disabled]:not([type]), .page-book button.primary[disabled]:not([type]),
+.package-page button.primary[disabled]:not([type]), .review-page button.primary[disabled]:not([type]) {
+  color: #796754; background: #e8ded1; opacity: 1;
+}
+
+/* 读取失败只重新拉取数据，和重新执行任务的主按钮区分。 */
+button.reload-button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  box-sizing: border-box;
+  width: 220rpx;
+  max-width: 100%;
+  min-height: 85rpx;
+  padding: 18rpx 24rpx;
+  border: 2rpx solid #e6dbcc;
+  border-radius: 52rpx;
+  color: #744125;
+  background: #fffdfa;
+  font-size: 27rpx;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.notice--error button.reload-button, .personal-sheet button.reload-button, .review-page button.reload-button { margin: 28rpx auto 0; }
+.history-page button.reload-button { margin-top: 14rpx; }

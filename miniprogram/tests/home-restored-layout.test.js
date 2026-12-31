@@ -16,7 +16,8 @@ test('原山水首页保留四大金刚，并把可交互的估算表单放在�
     ['综合设计', 'design'],
   ]);
   assert.match(hero, /src="\{\{heroBgImage\}\}"/);
-  assert.match(hero, /class="assistant-orb"[^>]*>AI<\/view>/);
+  assert.doesNotMatch(hero, /class="assistant-orb"/);
+  assert.match(hero, /class="assistant-entry-brand"[^>]*bindtap="onAssistantShortcutTap"[^>]*data-url="\/pages\/aigenerate\/aigenerate\?source=index"[^>]*aria-label="AI设计"/);
   assert.match(hero, /aria-label="每日签到"/);
   assert.match(hero, /aria-label="邀请好友"/);
   const formStart = markup.indexOf('<view class="cost-estimator"');
@@ -36,8 +37,9 @@ test('原山水首页保留四大金刚，并把可交互的估算表单放在�
 test('助手两个快捷入口只保留图标及居中主标题', () => {
   const buttons = [...markup.matchAll(/<view class="assistant-shortcut"[^>]*>([\s\S]*?)<\/view>/g)];
   assert.equal(buttons.length, 2);
-  assert.deepEqual(buttons.map(([, content]) => content.replace(/<[^>]+>/g, '').trim()), ['拍照出方案', 'AI生图工具']);
-  for (const [, content] of buttons) assert.match(content, /<image /);
+  assert.deepEqual(buttons.map(([, content]) => content.replace(/<[^>]+>/g, '').trim()), ['拍照出方案', 'AI 生图工具']);
+  assert.ok(buttons[0][1].includes('class="assistant-camera" aria-hidden="true"'));
+  assert.match(buttons[1][1], /<mini-icon name="image"/);
   for (const ext of ['scss', 'wxss']) {
     const styles = fs.readFileSync(path.join(root, 'pages/index/index.' + ext), 'utf8');
     assert.match(styles, /\.assistant-shortcut\s*\{[^}]*justify-content:\s*center;/);

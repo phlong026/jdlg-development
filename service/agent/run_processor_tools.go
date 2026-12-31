@@ -414,7 +414,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 			if x.state.Spatial {
 				failure = outcome.ErrorCode
 			}
-		case "image_confirmation_expired", "insufficient_stones", "image_limit_exceeded", "room_plan_unclear", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "drawing_price_changed", "document_unavailable", "report_arguments_invalid", "section_too_large", "project_not_bound":
+		case "image_confirmation_expired", "insufficient_stones", "image_limit_exceeded", "room_plan_unclear", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "drawing_price_changed", "document_unavailable", "report_arguments_invalid", "section_too_large", "section_text_missing", "project_not_bound":
 			failure = outcome.ErrorCode
 		}
 	case "cancelled":
@@ -528,7 +528,7 @@ func (x *runProcessorExecution) completeReport(raw json.RawMessage, step *model.
 // buildToolFailureOutput hands a failed tool back to the model with fixed
 // business wording only; upstream messages never enter the context.
 func buildToolFailureOutput(callID, code string) (json.RawMessage, error) {
-	retryable := code == "image_arguments_invalid" || code == "drawing_unavailable" || code == "image_generation_failed" || code == "section_too_large" || code == "report_arguments_invalid"
+	retryable := code == "image_arguments_invalid" || code == "drawing_unavailable" || code == "image_generation_failed" || code == "section_too_large" || code == "section_text_missing" || code == "report_arguments_invalid"
 	payload, err := json.Marshal(struct {
 		Status    string `json:"status"`
 		ErrorCode string `json:"error_code"`

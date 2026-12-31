@@ -11,6 +11,14 @@ IMAGES = {
     '107': 'TestImageAttemptsDoNotReplayUnknownOutcome',
     '108': 'TestImageFallbackDoesNotReplayUncertainOrCompletedSlot',
 }
+# The 8.0.146 conversation shows the current drawing before the PDF.
+# Keep both independent tests and the original, digest-locked catalogue.
+AGENT_DELIVERY = {
+    'completed architectural PDFs take priority, previous files open in history and the selected drawing is accessible':
+        'completed architectural PDFs follow the latest drawing, previous files open in history',
+    'completed architectural PDFs are visible above large renderings and older versions stay below':
+        'completed architectural PDFs follow selected drawings and older versions stay in history',
+}
 REFUND = 'TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt'
 FULL = 'TestFullBatchMySQLFourFloorReplay'
 COMPARISON = 'TestComparisonReplayFourFloors'
@@ -19,7 +27,13 @@ HEADER = ['旧名核对行', '无标记提交', '线索', '原路径', '原标�
           '基准普通', '基准竞态', '基准专项', '当前普通', '当前竞态', '当前专项', '当前全量扩展 Go']
 
 
-def bindings():
+def agent_title(path, title, base):
+    if base or path != 'miniprogram/tests/agent-pages.test.js':
+        return title
+    return AGENT_DELIVERY.get(title, title)
+
+
+def bindings(base=False):
     _, rows = coverage.catalog(replay.ROOT / 'docs')
     require(coverage.binding_digest(rows) == coverage.CATALOG_DIGEST, '历史 364 项绑定漂移')
     out = []
@@ -29,7 +43,7 @@ def bindings():
             # Main has a single frozen refund number, no released-attempt handoff.
             path = 'service/route/virtualpay_refund_history_mysql_test.go'
             title = 'TestRechargeRefundUnknownKeepsSingleDebitUntilVerifiedMySQL'
-        out.append(row + [path, IMAGES.get(number, title)])
+        out.append(row + [path, agent_title(path, IMAGES.get(number, title), base)])
     require(len(set(tuple(r[-2:]) for r in out)) == len(rows), '主线映射丢失独立用例')
     return out
 

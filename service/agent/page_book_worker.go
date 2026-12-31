@@ -131,7 +131,7 @@ func (s *PageBookService) journal(ctx context.Context, r model.AgentQueryRun, di
 
 func (s *PageBookService) stage(ctx context.Context, r model.AgentQueryRun, dir string, b bookState) error {
 	if s.source != nil && b.Binding != "" {
-		now, _, e := s.source(ctx, r)
+		now, _, e := s.editionSource(ctx, r, b.Binding)
 
 		if e != nil {
 			return e

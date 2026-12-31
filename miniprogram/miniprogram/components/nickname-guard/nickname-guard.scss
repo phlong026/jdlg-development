@@ -198,6 +198,37 @@
   }
 }
 
+.ng-agent {
+  .nickname-guard .ng-confirm {
+    height: 92rpx;
+    border-radius: 52rpx;
+    font-size: 31rpx;
+    font-weight: 550;
+    background: #744125;
+    color: #fff;
+  }
+  .ng-input-placeholder,
+  .ng-avatar-tip-sub { color: #796754; }
+  .nickname-guard .ng-avatar-btn {
+    border-color: #744125;
+    background: rgba(116, 65, 37, 0.08);
+  }
+  .ng-avatar-placeholder-icon,
+  .ng-avatar-placeholder-text,
+  .ng-avatar-tip-main,
+  .ng-skip { color: #744125; }
+  .ng-agent-pressed { opacity: 0.8; }
+  .nickname-guard .ng-confirm-disabled,
+  .nickname-guard .ng-skip-disabled,
+  .ng-avatar-busy .ng-avatar-btn {
+    opacity: 1;
+    background: #e8ded1;
+    color: #796754;
+  }
+  .ng-avatar-busy .ng-avatar-placeholder-icon,
+  .ng-avatar-busy .ng-avatar-placeholder-text { color: #796754; }
+}
+
 // 分享笔记的资料卡直接覆在作品封面下沿，其他登录入口仍使用原欢迎页。
 .ng-note-card {
   display: block;

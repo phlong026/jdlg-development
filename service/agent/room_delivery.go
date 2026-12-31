@@ -75,6 +75,12 @@ func (g *designGoal) validViews() bool {
 
 func (gate *RoomPreflightGate) viewKey(r RoomPreflightReport) string {
 	binding := []any{r.ID, r.LabelSHA256, r.PlanID, r.PageSHA256, r.Box, r.Control}
+	if gate.scene != nil {
+		binding = append(binding, gate.scene.Digest, gate.scene.PayloadHash, gate.holds[r.ID])
+		if gate.scene.Documents != nil {
+			binding = append(binding, gate.scene.Documents)
+		}
+	}
 	for _, record := range gate.evidence {
 		if record.ID == r.ID {
 			binding = append(binding, record)
@@ -98,24 +104,43 @@ func (v structureView) snapshot() *structureView {
 
 func (gate *RoomPreflightGate) sourceReport(run model.AgentRun, s *model.AgentTaskState, g *designGoal, t DesignTarget) (RoomPreflightReport, bool) {
 	r, ok := gate.reports[t.roomID()]
+	document := ""
+	if gate.scene != nil && gate.scene.Documents != nil {
+		key, _, _ := strings.Cut(r.PlanID, "P")
+		document = gate.scene.Documents[key]
+		if !evidenceDigest(document) {
+			return r, false
+		}
+	}
 	ref := g.PageAssets[t.pageKey()]
 	item, valid := designQueryItem(g, t)
 	return r, ok && run.UserID == gate.userID && run.ConversationID == gate.conversationID && r.PlanRevision == g.PlanRevision &&
 		r.LabelSHA256 == bookHash([]byte(t.baseLabel())) && g.Version == gate.designVersion && slices.Equal(g.Sources, gate.sources) &&
 		valid && item.Box != nil && r.PlanID == item.PlanID && r.PageSHA256 == ref.SHA256 && samePreflightBox(r.Box, *item.Box) &&
-		model.ValidateAgentInternalObject(ref, run.UserID, run.ConversationID) == nil && s != nil && len(s.Plan) > 0 && spatialSourceMatches(g, s, t, ref)
+		model.ValidateAgentInternalObject(ref, run.UserID, run.ConversationID) == nil && s != nil && len(s.Plan) > 0 && spatialSourceDocumentMatches(g, s, t, ref, document)
 }
 
 // A legacy single-image grant must never expand into two paid requests.
 // Already claimed items retain their exact evidence, even on a later turn.
 func (gate *RoomPreflightGate) prepareDelivery(run model.AgentRun, s *model.AgentTaskState, g *designGoal) string {
-	if g.Intent.Workflow != "design_document" || g.Document != "" || g.BatchRun == run.ID && g.Quote.ApprovedRun != 0 {
+	if !g.usesRoomGate() || g.Document != "" || g.BatchRun == run.ID && g.Quote.ApprovedRun != 0 {
 		return ""
 	}
 	if !g.validViews() {
 		return "分镜清单不完整，请重新核对房间与图纸版本。"
 	}
 	const outdated = "房间结构资料与当前方案不一致，请重新核对图纸版本和房间范围。"
+	if g.RoomWorkflowRequired {
+		if len(g.roomPages()) == 0 {
+			return ""
+		}
+		if gate == nil {
+			return missingRoomWorkflow
+		}
+		if gate.scene == nil || gate.conversationID != run.ConversationID {
+			return outdated
+		}
+	}
 	if gate == nil || gate.conversationID != run.ConversationID {
 		for _, t := range g.Items {
 			if t.ViewKey != "" && t.ExecutionID == "" && t.ArtifactID == "" {
@@ -137,14 +162,18 @@ func (gate *RoomPreflightGate) prepareDelivery(run model.AgentRun, s *model.Agen
 	}
 	var items []DesignTarget
 	changed := false
-	for _, t := range g.Items {
+	next := 0
+	for i, t := range g.Items {
+		if i < next {
+			continue
+		}
 		if t.Kind != "room_render" || t.ExecutionID != "" || t.ArtifactID != "" {
 			items = append(items, t)
 			continue
 		}
 		r, ok := gate.sourceReport(run, s, g, t)
 		if !ok {
-			if t.ViewKey != "" || r.Control != nil {
+			if g.RoomWorkflowRequired || t.ViewKey != "" || r.Control != nil {
 				return outdated
 			}
 			for _, known := range gate.reports {
@@ -154,7 +183,17 @@ func (gate *RoomPreflightGate) prepareDelivery(run model.AgentRun, s *model.Agen
 			}
 		}
 		if t.ViewCount != 0 && (r.Control == nil || gate.viewKey(r) != t.ViewKey) {
-			return outdated
+			// A new packet can re-plan only a completely untouched set. The
+			// physical room, its label and original crop remain the selection.
+			if !g.RoomWorkflowRequired || r.Control == nil || t.ViewIndex != 1 ||
+				slices.ContainsFunc(g.Items[i:i+t.ViewCount], func(v DesignTarget) bool {
+					return v.ExecutionID != "" || v.ArtifactID != "" || v.RunID != 0 || v.Revision != 0
+				}) {
+				return outdated
+			}
+			next = i + t.ViewCount
+			t.ID, t.Label = t.roomID(), t.baseLabel()
+			t.ViewCount, t.ViewIndex = 0, 0
 		}
 		if r.Control == nil {
 			items = append(items, t)
@@ -183,6 +222,17 @@ func (gate *RoomPreflightGate) prepareDelivery(run model.AgentRun, s *model.Agen
 			items = append(items, frame)
 		}
 	}
+	if limit := g.Intent.ExpectedCount; g.RoomWorkflowRequired && !designPDF(g.Intent) && limit != nil {
+		var billable int64
+		for _, item := range items {
+			if item.Question == "" {
+				billable++
+			}
+		}
+		if billable > *limit {
+			return fmt.Sprintf("房间结构需要分镜，核实后共需 %d 张，超出本次指定的 %d 张。请调整镜头范围并重新确认。", billable, *limit)
+		}
+	}
 	if !changed {
 		return ""
 	}
@@ -198,7 +248,7 @@ func (gate *RoomPreflightGate) prepareDelivery(run model.AgentRun, s *model.Agen
 func (gate *RoomPreflightGate) forTarget(r RoomPreflightReport, t DesignTarget) (RoomPreflightReport, bool) {
 	// New controls require a new quote, even if the original room still
 	// needs only one picture. Old accepted children retain their receipt.
-	if r.Control != nil && (t.ViewKey == "" || t.Structure == nil) {
+	if gate.holds[r.ID] != "" || r.Control != nil && (t.ViewKey == "" || t.Structure == nil) {
 		return r, false
 	}
 	if !t.validView() || t.Question != "" || t.ViewKey != "" && t.ViewKey != gate.viewKey(r) {

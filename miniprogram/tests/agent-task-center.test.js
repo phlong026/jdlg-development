@@ -30,7 +30,7 @@ function fixture(extension, home = true) {
       require(name) {
         if (name.endsWith('/agent-api')) return api;
         if (name.endsWith('/agent-task-state')) return load('utils/agent-task-state');
-        if (name.endsWith('/note-time')) return { formatNoteTime: () => '刚刚' };
+        if (name.endsWith('/note-time')) return require('../miniprogram/utils/note-time.js');
         if (name.endsWith('/wechat-voice')) return {};
         throw Error(name);
       },
@@ -51,61 +51,53 @@ function fixture(extension, home = true) {
   };
 }
 for (const extension of ['ts','js']) {
-  test(extension + ' home restores one actionable run, watches only while visible, and navigates without creating work', async () => {
+  test(extension + ' task list groups recent rows by day, retaining dates on older rows and regrouping filters', async () => {
+    const h = fixture(extension, false);
+    const at = days => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      d.setHours(9, 8, 0, 0);
+      return d.toISOString();
+    };
+    h.page.onLoad();
+    await h.deliver([row(1, { last_message_at: at(0) }), row(2, { last_message_at: at(0), task_state:'waiting' }),
+      row(3, { last_message_at: at(1) }), row(4, { last_message_at: at(8) })]);
+    assert.deepEqual(h.page.data.items.map(i=>[i.day, i.showDay]), [['今天',true],['今天',false],['昨天',true],['更早',true]]);
+    assert.deepEqual(h.page.data.items.slice(0,3).map(i=>i.time), ['09:08','09:08','09:08']);
+    assert.equal(h.page.data.items[3].time, require('../miniprogram/utils/note-time.js').formatNoteTime(at(8)));
+    h.page.filterTasks({currentTarget:{dataset:{key:'waiting'}}});
+    assert.deepEqual(h.page.data.items.map(i=>[i.day,i.showDay]), [['今天',true]]);
+    assert.equal(h.history.length,1);
+  });
+  test(extension + ' 首页首次打开、切换账号及前后台切换均不读取或轮询最近任务', async () => {
     const h = fixture(extension);
     h.ctrl.show(); h.ctrl.show();
-    assert.equal(h.history.length, 1);
-    assert.ok(h.history[0].limit <= 10);
-    await h.deliver([row(1, { task_state: 'completed' }), row(2, { last_run_status: 'waiting_child_task', task_state: 'working', design_completed: 5, design_total: 27 })]);
-    assert.equal(h.page.data.assistantRecentTask.title, '私有项目2');
-    assert.match(h.page.data.assistantRecentTask.progress, /5.*27/);
-    assert.equal(h.timers.size, 1);
-    h.fire();
-    assert.equal(h.timers.size, 0);
-    await h.deliver([row(2, { task_state: 'waiting', design_completed: 6, design_total: 27 })]);
-    assert.equal(h.page.data.assistantRecentTask.status_label, '待确认');
-    assert.equal(h.timers.size, 0);
-    await h.ctrl.resumeTask();
-    assert.equal(h.routes.length, 1);
-    assert.match(h.routes[0].url, new RegExp(id('conv', 2)));
-    assert.match(h.routes[0].url, new RegExp(id('run', 2)));
     h.ctrl.hide(); h.ctrl.show();
-    await h.deliver([row(2, { task_state: 'completed', has_deliverable: true })]);
-    assert.equal(h.page.data.assistantRecentTask.action, '查看成果');
-    h.ctrl.hide(); h.ctrl.show();
-    await h.deliver([row(1, { task_state: 'completed' }), row(2), row(3, { task_state: 'cancelled', last_run_status: 'cancelled' })]);
-    assert.equal(h.page.data.assistantRecentTask, null);
-  });
-  test(extension + ' no private home title from stale account, optimistic cache, hidden page or signed-out visitor', async () => {
-    const h = fixture(extension);
     h.page.__accessOptimistic = true;
-    h.ctrl.show();
-    await h.deliver([row(5, { task_state: 'unknown', last_run_status: 'failed' })]);
-    assert.equal(h.page.data.assistantRecentTask.status_label, '结果待核实');
-    assert.doesNotMatch(JSON.stringify(h.page.data), /私有项目|conv_|run_|重试|补做/);
-    h.ctrl.hide(); h.ctrl.show(); h.change(); h.ctrl.hide(); h.ctrl.show();
-    await h.deliver([row(6, { task_state: 'waiting' })], '', h.history[1]);
-    assert.equal(h.page.data.assistantRecentTask, null);
-    h.ctrl.hide();
-    await h.deliver([row(7, { task_state: 'waiting' })]);
-    assert.equal(h.page.data.assistantRecentTask, null);
+    h.change(); h.ctrl.hide(); h.ctrl.show();
     h.storage.token = '';
     h.ctrl.show();
-    assert.equal(h.history.length, 3);
-    assert.equal(h.routes.length, 0);
-  });
-  test(extension + ' failed progress refresh is recoverable, never leaks a raw failure and never schedules while hidden', async () => {
-    const h = fixture(extension);
-    h.ctrl.show();
-    await h.deliver([row(1, { last_run_status: 'queued' })]);
-    h.fire(); h.history.at(-1).reject(new Error('PRIVATE_PROVIDER_ERROR')); await tick();
-    assert.ok(h.page.data.assistantRecentTask.stale);
-    assert.doesNotMatch(JSON.stringify(h.page.data), /PRIVATE_PROVIDER_ERROR/);
-    assert.equal(h.timers.size, 1);
-    h.ctrl.hide(); assert.equal(h.timers.size, 0);
-    h.ctrl.show(); h.history.at(-1).reject(Object.assign(new Error('failed'), { statusCode: 403 })); await tick();
-    assert.equal(h.page.data.assistantRecentTask, null);
+    await tick();
+    assert.equal(h.history.length, 0);
     assert.equal(h.timers.size, 0);
+    assert.equal(h.routes.length, 0);
+    assert.ok(!('assistantRecentTask' in h.page.data));
+    assert.doesNotMatch(JSON.stringify(h.page.data), /私有项目|conv_|run_/);
+    h.ctrl.destroy();
+  });
+  test(extension + ' 在我的任务中查看进度和待确认记录，仍能进入原任务', async () => {
+    const h = fixture(extension, false);
+    h.page.onLoad();
+    await h.deliver([row(2, { last_run_status: 'waiting_child_task', task_state: 'working', design_completed: 5, design_total: 27 })]);
+    assert.match(h.page.data.items[0].progress, /5.*27/);
+    assert.equal(h.timers.size, 1);
+    h.fire();
+    await h.deliver([row(2, { task_state: 'waiting', design_completed: 6, design_total: 27 })]);
+    assert.equal(h.page.data.items[0].status_label, '待确认');
+    assert.equal(h.timers.size, 0);
+    h.page.openConversation({ currentTarget: { dataset: { id: id('conv', 2) } } });
+    assert.equal(h.routes.length, 1);
+    assert.equal(h.routes[0].url, '/pages/agentdetail/agentdetail?conversation_id=' + id('conv', 2) + '&task_no=' + id('run', 2));
   });
   test(extension + ' task center filters loaded and later pages by action and opens only a visible conversation', async () => {
     const h = fixture(extension, false);
@@ -135,11 +127,26 @@ for (const extension of ['ts','js']) {
   });
 }
 
-test('runtime and editable sources keep recent tasks, main action and active filter connected', () => {
+test('runtime and editable sources keep task history and active filters connected', () => {
   const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-  assert.match(read('pages/index/index.wxml'), /bindtap="onAssistantResumeTask"/);
+  assert.match(read('pages/index/index.wxml'), /bindtap="onAssistantHistoryTap"/);
+  assert.doesNotMatch(read('pages/index/index.wxml'), /assistantRecentTask|assistant-recent|onAssistantResumeTask/);
   assert.match(read('pages/agenthistory/agenthistory.wxml'), /bindtap="filterTasks"/);
-  for (const ext of ['js', 'ts']) assert.match(read('pages/index/index.' + ext), /onAssistantResumeTask\(\).*resumeTask\(\)/);
+  const list = read('pages/agenthistory/agenthistory.wxml');
+  assert.match(list, /<navigation-bar title="我的任务"[^>]*variant="note"/);
+  assert.ok(list.includes('name="chevron-left" size="48rpx" color="#744125"'));
+  for(const ext of ['scss','wxss']) {
+    const css=read('pages/agenthistory/agenthistory.'+ext);
+    assert.ok(css.includes('background: #e8ded1; color: #796754;'));
+    assert.ok(css.includes('button.button-hover'));
+  }
+  assert.ok(list.indexOf('bindtap="filterTasks"') < list.indexOf('bindtap="refresh"'));
+  assert.match(list, /class="conversation-title"[^>]*>\{\{item.title\}\}<\/text>\s*<text class="conversation-time"/);
+  assert.match(list, /wx:if="\{\{item.showDay\}\}"[\s\S]*?\{\{item.day\}\}[\s\S]*?bindtap="refresh"/);
+  for (const ext of ['js', 'ts']) {
+    assert.match(read('pages/index/index.' + ext), /onAssistantHistoryTap.*history/);
+    assert.doesNotMatch(read('pages/index/index.' + ext), /onAssistantResumeTask/);
+  }
   for (const file of ['utils/agent-task-state', 'utils/agent-home', 'pages/agenthistory/agenthistory']) {
     assert.equal(read(file + '.ts').replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n'), read(file + '.js'));
   }
@@ -176,11 +183,11 @@ test('task center refreshes only visible latest work, preserves pagination and r
   h.page.onUnload(); assert.equal(h.timers.size, 0);
 });
 
-test('a months-old completed file does not pin a permanent home reminder', async () => {
-  const h = fixture('js');
-  h.ctrl.show();
+test('已交付的历史文件仍可在我的任务查看', async () => {
+  const h = fixture('js', false);
+  h.page.onLoad();
   await h.deliver([row(1, { has_deliverable:true, task_state:'completed', last_message_at:'2000-01-01T01:01:01Z' })]);
-  assert.equal(h.page.data.assistantRecentTask, null);
+  assert.equal(h.page.data.items[0].action, '查看成果');
 });
 
 test('a session replaced during a task-center refresh removes already rendered private rows before a new onShow', async () => {
@@ -195,4 +202,68 @@ test('a session replaced during a task-center refresh removes already rendered p
   h.page.onShow();
   await h.deliver([row(3)]);
   assert.equal(h.page.data.items[0].conversation_id, id('conv', 3));
+});
+
+const wcc = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+test('我的任务原生页面只在第一组显示刷新，封面失效时仍能打开记录', { skip: !fs.existsSync(wcc) }, async () => {
+  const file = './pages/agenthistory/agenthistory.wxml', ctx = vm.createContext({window:{},console});
+  vm.runInContext(require('node:child_process').execFileSync(wcc,[file],{cwd:root,encoding:'utf8',timeout:10000}),ctx);
+  const render = ctx.$gwx(file), h = fixture('js', false);
+  const cover = 'https://example.invalid/preview';
+  function screen() {
+    const nodes = [];
+    function visit(node) { nodes.push(node); for (const child of node.children || []) visit(child); }
+    visit(render({...h.page.data,__profileAccessMounted:true}));
+    return {
+      text:nodes.filter(n=>typeof n==='string').join(''),
+      actions:name=>nodes.filter(n=>n.attr?.bindtap===name),
+      images:nodes.filter(n=>n.tag==='wx-image').map(n=>n.attr.src),
+    };
+  }
+  h.page.onLoad();
+  assert.ok(screen().text.includes('正在读取任务'));
+  await h.deliver([]);
+  assert.equal(screen().actions('goHome').length,1);
+  assert.equal(screen().actions('openConversation').length,0);
+  h.page.refresh();
+  h.history.at(-1).reject(Error('PRIVATE_PROVIDER_ERROR'));
+  await tick();
+  assert.equal(screen().actions('refresh').length,1);
+  assert.equal(screen().actions('goHome').length,0);
+  assert.ok(!screen().text.includes('PRIVATE_PROVIDER_ERROR'));
+  h.page.refresh();
+  await h.deliver([row(1,{task_state:'waiting', cover_artifact:{thumbnail_url:cover}}),
+    row(2,{task_state:'unknown',last_message_at:'2000-01-01T01:01:01Z'})]);
+  const initial = screen();
+  assert.equal(initial.actions('refresh').length,1);
+  assert.equal(initial.actions('filterTasks').length,5);
+  assert.equal(initial.actions('openConversation').length,2);
+  h.page.refresh();
+  h.history.at(-1).reject(Error('PRIVATE_PROVIDER_ERROR'));
+  await tick();
+  assert.equal(screen().actions('refresh').length,1);
+  assert.equal(screen().actions('openConversation').length,2);
+  for (const label of ['今天','更早','待确认','核对结果']) assert.ok(initial.text.includes(label),label);
+  assert.deepEqual(initial.images,[cover]);
+  h.page.coverFailed({currentTarget:{dataset:{id:id('conv',1),url:cover}}});
+  assert.deepEqual(screen().images,[]);
+  assert.equal(screen().actions('openConversation').length,2);
+  h.page.filterTasks({currentTarget:{dataset:{key:'attention'}}});
+  assert.equal(screen().actions('refresh').length,1);
+  assert.equal(screen().actions('openConversation').length,1);
+  assert.ok(!screen().text.includes('今天'));
+});
+
+test('34 uses the shared refresh icon, tab typography and centered start button', () => {
+  const base = path.join(root,'pages/agenthistory/agenthistory');
+  const view=fs.readFileSync(base+'.wxml','utf8'), css=fs.readFileSync(base+'.scss','utf8');
+  assert.ok(view.includes('name="refresh" size="32rpx"'));
+  assert.ok(css.includes('@import "../../styles/agent-controls";'));
+  assert.equal(css,fs.readFileSync(base+'.wxss','utf8').replace('agent-controls.wxss"','agent-controls"'));
+  const tab=css.split('.history-page .task-filter {')[1].split('}')[0];
+  for(const spec of ['height: 84rpx','font-size: 29rpx','font-weight: 400']) assert.ok(tab.includes(spec),spec);
+  assert.match(css,/\.task-filter--active::before \{[^}]*height: 4rpx/);
+  assert.match(css,/\.history-page \.text-button, \.task-action \{[^}]*font-size: 27rpx; font-weight: 500/);
+  const main=css.split('.history-page .gold-button {')[1].split('}')[0];
+  for(const spec of ['min-height: 92rpx','font-size: 31rpx','font-weight: 550','border-radius: 52rpx','align-items: center']) assert.ok(main.includes(spec),spec);
 });

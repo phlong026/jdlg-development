@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,9 @@ func replayLockedPlan(t *testing.T, source, provider, want []byte) []byte {
 // recognition responses do not depend on a PDF text layer or a live model.
 type replayPlanPages struct {
 	readDocumentFake
-	dir string
+	dir         string
+	surveyEdge  int
+	workerPages map[int][]byte
 }
 
 func (p *replayPlanPages) PageSizes(ctx context.Context, pdf []byte) ([]component.PDFPageSize, error) {
@@ -59,6 +62,9 @@ func (p *replayPlanPages) PageSizes(ctx context.Context, pdf []byte) ([]componen
 	edge := "1024"
 	if os.Getenv("JDLG_GEOMETRY_REPLAY") == "1" {
 		edge = fmt.Sprint(readDocumentPageEdge)
+	}
+	if p.surveyEdge > 0 {
+		edge = strconv.Itoa(p.surveyEdge)
 	}
 	cmd := exec.CommandContext(ctx, "pdftoppm", "-l", "6", "-scale-to", edge, "-png", "-", prefix)
 	cmd.Stdin = bytes.NewReader(pdf)
@@ -75,6 +81,9 @@ func (p *replayPlanPages) PageSizes(ctx context.Context, pdf []byte) ([]componen
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
+		}
+		if frozen, ok := p.workerPages[i+1]; ok {
+			data = frozen
 		}
 		size, err := png.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
@@ -109,7 +118,7 @@ func (p *replayPlanPages) RenderPage(_ context.Context, _ []byte, page int, size
 
 func TestFullBatchMySQLFourFloorReplay(t *testing.T) {
 	for _, scenario := range []string{"continuous", "resume"} {
-		t.Run(scenario, func(t *testing.T) { replayFourFloors(t, scenario, false) })
+		t.Run(scenario, func(t *testing.T) { replayFourFloors(t, scenario, false, nil) })
 	}
 }
 
@@ -121,11 +130,11 @@ func TestFullBatchMySQLFloorComparisonReplay(t *testing.T) {
 	}
 	t.Setenv("JDLG_GEOMETRY_REPLAY", "1")
 	for _, scenario := range []string{"continuous", "resume"} {
-		t.Run(scenario, func(t *testing.T) { replayFourFloors(t, scenario, true) })
+		t.Run(scenario, func(t *testing.T) { replayFourFloors(t, scenario, true, nil) })
 	}
 }
 
-func replayFourFloors(t *testing.T, scenario string, comparison bool) {
+func replayFourFloors(t *testing.T, scenario string, comparison bool, gate *roomGateReplay) {
 	root, out := os.Getenv("JDLG_REPLAY_FIXTURE"), os.Getenv("JDLG_REPLAY_OUTPUT")
 	if root == "" {
 		t.Skip("requires a private four-floor fixture")
@@ -135,6 +144,14 @@ func replayFourFloors(t *testing.T, scenario string, comparison bool) {
 	}
 	if comparison {
 		out = filepath.Join(out, "workflow-one")
+	}
+	if gate != nil {
+		if err := os.MkdirAll(out, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(out, scenario), 0700); err != nil {
+			t.Fatal("use a new directory for the page replay", err)
+		}
 	}
 	out = filepath.Join(out, scenario)
 	if err := os.MkdirAll(out, 0700); err != nil {
@@ -195,11 +212,27 @@ func replayFourFloors(t *testing.T, scenario string, comparison bool) {
 			t.Fatal("missing immutable replay inputs")
 		}
 	}
-	uploaded, err := files.Upload(ctx, 1, "", "私宅平面图.pdf", pdf)
+	uid := int64(1)
+	if gate != nil {
+		uid = gate.owner
+		if uid > 2 {
+			if _, err := db.ExecContext(ctx, "INSERT INTO users(id) VALUES(?)", uid); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	uploaded, err := files.Upload(ctx, uid, "", "私宅平面图.pdf", pdf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	split := &replayPlanPages{dir: t.TempDir()}
+	if gate != nil {
+		split.surveyEdge = gate.edge
+		if gate.execute && (len(gate.documents) != 1 || gate.documents["D1"] != hashOf(pdf)) {
+			t.Fatal("worker packet not bound to uploaded PDF")
+		}
+		split.workerPages = gate.workerPages
+	}
 	doc := NewReadDocumentTool(split)
 	doc.PDF = files.Read
 	registry, assets := NewToolRegistry(), newInternalAssetsFake()
@@ -300,6 +333,12 @@ func replayFourFloors(t *testing.T, scenario string, comparison bool) {
 	if rooms != nil {
 		registry.Enable("read_document", "analyze_plan", "generate_image", "save_section", "build_document", "review_space")
 	}
+	// Ordinary full-book cases replay legacy approvals. New conversations
+	// exercise the gate first, then simulate only explicitly selected views.
+	worker.RequireRoomWorkflow = comparison || gate != nil
+	if gate != nil {
+		worker.RoomDeliveryDir = gate.dir
+	}
 	worker.Tasks, worker.Assets = model.NewAgentTaskModel(db), assets
 	worker.DesignPrice = func(ctx context.Context, scene string) (int64, error) {
 		var price int64
@@ -308,18 +347,18 @@ func replayFourFloors(t *testing.T, scenario string, comparison bool) {
 	}
 	svc := NewRunService(repo, catalog, cipher, registry)
 	in := CreateRunInput{ClientRequestID: "replay_start", ModelCode: "design_pro", Prompt: fixture.Prompt, AttachmentIDs: []string{uploaded.AttachmentID}}
-	initial, err := svc.Create(ctx, 1, in)
+	initial, err := svc.Create(ctx, uid, in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, err := repo.Find(ctx, 1, initial.TaskNo)
+	start, err := repo.Find(ctx, uid, initial.TaskNo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cid := start.Run.ConversationID
 	load := func() *model.AgentTaskState {
 		t.Helper()
-		state, err := worker.Tasks.Load(ctx, 1, cid)
+		state, err := worker.Tasks.Load(ctx, uid, cid)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,7 +404,7 @@ func replayFourFloors(t *testing.T, scenario string, comparison bool) {
 	once := func(task, status string) *model.AgentRunRecord {
 		t.Helper()
 		claimed, runErr := worker.RunOnce(ctx)
-		r, err := repo.Find(ctx, 1, task)
+		r, err := repo.Find(ctx, uid, task)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -376,6 +415,31 @@ func replayFourFloors(t *testing.T, scenario string, comparison bool) {
 	}
 	once(initial.TaskNo, "completed")
 	g, err := loadDesignGoal(load())
+	if gate != nil {
+		var balance int
+		if err != nil || len(draws) != 0 || split.renderN != 5 || !bytes.Equal(split.pdf, pdf) || !slices.Equal(g.ExcludedPages, []int{3}) ||
+			db.QueryRowContext(ctx, "SELECT stones FROM users WHERE id=?", start.Run.UserID).Scan(&balance) != nil || balance != 1000 {
+			t.Fatal("unexpected strict replay input, dispatch or charge")
+		}
+		// Preserve the exact worker bytes for offline intake. Never infer
+		// their hash from a new rasterization or from the survey packet.
+		for key, sha := range g.roomPages() {
+			data, err := assets.GetOwned(ctx, uid, cid, g.PageAssets[key])
+			if err != nil || g.PageAssets[key].MIMEType != "image/png" || hashOf(data) != sha || filepath.Base(key) != key {
+				t.Fatal("invalid frozen worker page")
+			}
+			if err := os.WriteFile(filepath.Join(out, key+".png"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gate.verify(t, g, split)
+		if gate.execute {
+			d := replayRoomDispatch{store: store, worker: worker, service: svc, images: images,
+				reader: reader, rooms: rooms, read: read, load: load, once: once}
+			d.run(t, uid, initial.ConversationID, out, fixture, g)
+		}
+		return
+	}
 	if err != nil || floorComparison(g.Intent) != comparison || len(g.Items) != total || len(draws) != 0 || split.renderN != 5 || !bytes.Equal(split.pdf, pdf) || !slices.Equal(g.ExcludedPages, []int{3}) {
 		t.Fatalf("wrong quote: %v, items=%d, excluded=%v, pages=%d, requests=%d", err, len(g.Items), g.ExcludedPages, split.renderN, n)
 	}

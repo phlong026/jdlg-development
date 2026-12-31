@@ -51,6 +51,17 @@ func (g *designGoal) spatialCall() (string, json.RawMessage, error) {
 	return "", nil, errDesignNotAllowed
 }
 
+// Interrupt publication before any PDF build or commit. Keep candidate
+// identities private for reconciliation, and leave the active book intact.
+func (g *designGoal) holdStalePublication() bool {
+	s := g.Spatial
+	if s == nil || s.Status != "publishing" || !g.staleRoomRepair() {
+		return false
+	}
+	s.Status, s.PendingDocument, s.Limit = "needs_review", "", 0
+	return true
+}
+
 func (x *runProcessorExecution) planSpatial() (bool, error) {
 	ctx, cancel := x.lease.operation(true, runTaskStateTimeout)
 	defer cancel()
@@ -61,6 +72,19 @@ func (x *runProcessorExecution) planSpatial() (bool, error) {
 	s := g.Spatial
 	if s == nil || g.LastRun != x.lease.claim.Run.ID || !model.IsAgentDocumentNo(g.Document) || x.state.Intent == nil || !x.state.Selection.Supports("image_input") {
 		return true, x.finish(model.AgentRunStatusFailed, "design_incomplete", nil)
+	}
+	if s.Status == "publishing" && g.staleRoomRepair() {
+		err = x.updateDesign(ctx, func(saved *model.AgentTaskState, current *designGoal) error {
+			if saved.Version != state.Version || current.LastRun != g.LastRun || !current.holdStalePublication() {
+				return model.ErrAgentTaskConflict
+			}
+			g = *current
+			return nil
+		})
+		if err != nil {
+			return true, x.park("task_state_unavailable", runTaskStateTimeout, false)
+		}
+		return true, x.finishSpatial(g, nil, state.Version)
 	}
 	if s.PendingDocument != "" || s.Status == "completed" || s.Status == "needs_review" {
 		return true, x.finishSpatial(g, nil, state.Version)
@@ -123,6 +147,8 @@ func (x *runProcessorExecution) finishSpatial(g designGoal, next *model.AgentNex
 	switch {
 	case next != nil:
 		text += "本批进度已保存。"
+	case s.Status == "needs_review" && g.staleRoomRepair():
+		text = "已有修正记录与本版空间证据不一致，已保留原版 PDF。请重新发起空间核验。"
 	case s.Status == "needs_review":
 		text += fmt.Sprintf("复核通过 %d 处修正，仍有 %d 处待处理，已保留原版 PDF。", s.Repaired, len(s.Issues)-s.Repaired)
 	case s.Repaired > 0:
@@ -170,7 +196,16 @@ func (x *runProcessorExecution) bindSpatial(ctx context.Context, in *ToolInvocat
 		in.SpatialParent = g.Document
 		t.Reference, t.Box, t.Previous, t.UnitStones, t.Style = g.PageAssets[t.pageKey()], *t.RoomBox, t.ArtifactID, s.Unit, state.Style
 		t.roomGuidanceRequired = g.RoomChecks
-		if brief := savedRoomBrief(state, t, t.Reference); brief != nil {
+		if g.staleRoomRepair() {
+			t.roomGuidanceRequired = true
+			t.roomGuidance = ""
+		} else if g.RoomWorkflowRequired {
+			// Empty required guidance blocks a new charge in the image tool.
+			// Lookup of a child with an unknown outcome must still happen first.
+			x.resolveWorkflow(ctx, &g)
+			t.roomGuidanceRequired = true
+			t.roomGuidance, _ = x.p.RoomPreflight.guidance(in.Claim.Run, state, &g, t)
+		} else if brief := savedRoomBrief(state, t, t.Reference); brief != nil {
 			t.roomGuidance = brief.guidance()
 		}
 		if issue.Box != nil {

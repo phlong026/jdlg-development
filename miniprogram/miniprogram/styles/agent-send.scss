@@ -1,0 +1,53 @@
+/* 让原生按钮负责点击与禁用，内部图标与首页共用尺寸和颜色。 */
+.composer button.send-button {
+  flex: 0 0 70rpx;
+  width: 70rpx;
+  height: 72rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.composer button.send-button[disabled]:not([type]) {
+  background: transparent;
+  opacity: 1;
+}
+.assistant-send-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  flex: none;
+  width: 65rpx;
+  height: 65rpx;
+  border-radius: 50%;
+  background: #744125;
+  color: #fff;
+  font-size: 34rpx;
+  line-height: 1;
+}
+.assistant-send-arrow::before,
+.assistant-send-arrow::after {
+  position: absolute;
+  left: 50%;
+  content: '';
+  top: 19rpx;
+}
+.assistant-send-arrow::before {
+  width: 3rpx;
+  height: 27rpx;
+  border-radius: 3rpx;
+  background: #fff;
+  transform: translateX(-50%);
+}
+.assistant-send-arrow::after {
+  width: 15rpx;
+  height: 15rpx;
+  border-top: 3rpx solid #fff;
+  border-left: 3rpx solid #fff;
+  border-radius: 2rpx;
+  transform: translate(-50%, 2rpx) rotate(45deg);
+}

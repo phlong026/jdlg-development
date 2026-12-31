@@ -15,6 +15,15 @@ import (
 // from the same reference later.
 const readDocumentPageEdge = 2560
 
+// RenderDocumentPage keeps measurement imports and read_document on the
+// same crop, resolution and page selection. It never transcodes the PNG.
+func RenderDocumentPage(ctx context.Context, renderer component.PDFPageRenderer, pdf []byte, sizes []component.PDFPageSize, page int) ([]byte, int, int, error) {
+	if page < 1 || page > len(sizes) {
+		return nil, 0, 0, component.ErrPDFRenderInvalid
+	}
+	return renderer.RenderPage(ctx, pdf, page, sizes[page-1], readDocumentPageEdge)
+}
+
 // Strict function-calling schemas reject oneOf/anyOf/allOf, so the page
 // selector is three nullable fields instead of a union: pages lists explicit
 // pages, page_from/page_to give an inclusive range, and leaving all of them
@@ -69,9 +78,10 @@ type readDocumentOutput struct {
 }
 
 type readDocumentSource struct {
-	AttachmentID string                   `json:"attachment_id"`
-	TotalPages   int                      `json:"total_pages"`
-	Pages        []readDocumentSourcePage `json:"pages"`
+	DocumentSHA256 string                   `json:"document_sha256,omitempty"`
+	AttachmentID   string                   `json:"attachment_id"`
+	TotalPages     int                      `json:"total_pages"`
+	Pages          []readDocumentSourcePage `json:"pages"`
 }
 
 type readDocumentSourcePage struct {
@@ -247,7 +257,7 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 	out := readDocumentOutput{AttachmentID: input.attachmentID, TotalPages: len(sizes), Pages: make([]readDocumentPage, 0, len(input.pages))}
 	images := make([]model.AgentInternalObject, 0, len(input.pages))
 	for _, page := range input.pages {
-		data, width, height, err := t.Renderer.RenderPage(ctx, attachment.Data, page, sizes[page-1], readDocumentPageEdge)
+		data, width, height, err := RenderDocumentPage(ctx, t.Renderer, attachment.Data, sizes, page)
 		if err != nil {
 			return readDocumentFailure("pdf_unavailable"), nil
 		}
@@ -298,7 +308,7 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 		out.Pages = append(out.Pages, record)
 	}
 	if in.Tasks != nil {
-		source := readDocumentSource{AttachmentID: out.AttachmentID, TotalPages: out.TotalPages, Pages: make([]readDocumentSourcePage, 0, len(out.Pages))}
+		source := readDocumentSource{DocumentSHA256: bookHash(attachment.Data), AttachmentID: out.AttachmentID, TotalPages: out.TotalPages, Pages: make([]readDocumentSourcePage, 0, len(out.Pages))}
 		for _, page := range out.Pages {
 			chains, conflict := checkPlanDimensions(page.Layer)
 			source.Pages = append(source.Pages, readDocumentSourcePage{Page: page.Page, Reference: page.Reference, Width: page.Width, Height: page.Height, DimensionChains: chains, DimensionConflict: conflict})
@@ -345,7 +355,7 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 // existing page replaces only that page's opaque reference; it never removes
 // pages produced by an earlier call for the same PDF.
 func mergeReadDocumentSource(existing, added readDocumentSource) readDocumentSource {
-	if existing.AttachmentID != added.AttachmentID {
+	if existing.AttachmentID != added.AttachmentID || existing.DocumentSHA256 != added.DocumentSHA256 {
 		return added
 	}
 	merged := existing
