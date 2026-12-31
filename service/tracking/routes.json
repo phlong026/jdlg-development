@@ -41,6 +41,12 @@
     "Public": false,
     "Audience": "neutral"
   },
+  "pages/customerservice/requests/requests": {
+    "Title": "我的咨询",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
   "pages/my/my": {
     "Title": "pages/my/my",
     "Type": "excluded",
@@ -429,6 +435,42 @@
   },
   "pages/contentedit/contentedit": {
     "Title": "pages/contentedit/contentedit",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
+  "pages/designercrm/customers/customers": {
+    "Title": "pages/designercrm/customers/customers",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
+  "pages/designercrm/detail/detail": {
+    "Title": "pages/designercrm/detail/detail",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
+  "pages/designercrm/report/report": {
+    "Title": "pages/designercrm/report/report",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
+  "pages/designercrm/team/team": {
+    "Title": "pages/designercrm/team/team",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
+  "pages/designercrm/workflow/workflow": {
+    "Title": "pages/designercrm/workflow/workflow",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
+  "pages/organization/manage": {
+    "Title": "pages/organization/manage",
     "Type": "excluded",
     "Public": false,
     "Audience": "neutral"
