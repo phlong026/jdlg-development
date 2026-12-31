@@ -11,6 +11,14 @@ out=$1
 cd "$(dirname "$0")/.."
 inputs=(JDLG_REPLAY_FIXTURE JDLG_GEOMETRY_ORIGINAL JDLG_GEOMETRY_ORIGINAL_ZIP JDLG_COMPARISON_ZIP
         JDLG_COMPARISON_FONTS JDLG_REPLAY_FONTS JDLG_REPLAY_WORKFLOW)
+for key in JDLG_REPLAY_CURRENT_WORKFLOW JDLG_REPLAY_WORKER_WORKFLOW JDLG_REPLAY_WORKER_PAGES; do
+  if [[ -n ${!key-} ]]; then inputs+=("$key"); fi
+done
+if [[ -n ${JDLG_REPLAY_WORKER_WORKFLOW-} && -z ${JDLG_REPLAY_WORKER_PAGES-} ||
+      -z ${JDLG_REPLAY_WORKER_WORKFLOW-} && -n ${JDLG_REPLAY_WORKER_PAGES-} ]]; then
+  echo 'Provide both worker workflow and worker pages.' >&2
+  exit 2
+fi
 args=()
 for key in "${inputs[@]}"; do
   path=${!key-}

@@ -50,8 +50,9 @@ func replayLockedPlan(t *testing.T, source, provider, want []byte) []byte {
 // recognition responses do not depend on a PDF text layer or a live model.
 type replayPlanPages struct {
 	readDocumentFake
-	dir        string
-	surveyEdge int
+	dir         string
+	surveyEdge  int
+	workerPages map[int][]byte
 }
 
 func (p *replayPlanPages) PageSizes(ctx context.Context, pdf []byte) ([]component.PDFPageSize, error) {
@@ -80,6 +81,9 @@ func (p *replayPlanPages) PageSizes(ctx context.Context, pdf []byte) ([]componen
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
+		}
+		if frozen, ok := p.workerPages[i+1]; ok {
+			data = frozen
 		}
 		size, err := png.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
@@ -224,6 +228,10 @@ func replayFourFloors(t *testing.T, scenario string, comparison bool, gate *room
 	split := &replayPlanPages{dir: t.TempDir()}
 	if gate != nil {
 		split.surveyEdge = gate.edge
+		if gate.execute && (len(gate.documents) != 1 || gate.documents["D1"] != hashOf(pdf)) {
+			t.Fatal("worker packet not bound to uploaded PDF")
+		}
+		split.workerPages = gate.workerPages
 	}
 	doc := NewReadDocumentTool(split)
 	doc.PDF = files.Read
@@ -326,7 +334,7 @@ func replayFourFloors(t *testing.T, scenario string, comparison bool, gate *room
 		registry.Enable("read_document", "analyze_plan", "generate_image", "save_section", "build_document", "review_space")
 	}
 	// Ordinary full-book cases replay legacy approvals. New conversations
-	// exercise the real gate separately, before any payment or generation.
+	// exercise the gate first, then simulate only explicitly selected views.
 	worker.RequireRoomWorkflow = comparison || gate != nil
 	if gate != nil {
 		worker.RoomDeliveryDir = gate.dir
@@ -424,7 +432,12 @@ func replayFourFloors(t *testing.T, scenario string, comparison bool, gate *room
 				t.Fatal(err)
 			}
 		}
-		gate.verify(t, g)
+		gate.verify(t, g, split)
+		if gate.execute {
+			d := replayRoomDispatch{store: store, worker: worker, service: svc, images: images,
+				reader: reader, rooms: rooms, read: read, load: load, once: once}
+			d.run(t, uid, initial.ConversationID, out, fixture, g)
+		}
 		return
 	}
 	if err != nil || floorComparison(g.Intent) != comparison || len(g.Items) != total || len(draws) != 0 || split.renderN != 5 || !bytes.Equal(split.pdf, pdf) || !slices.Equal(g.ExcludedPages, []int{3}) {

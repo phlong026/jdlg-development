@@ -56,7 +56,7 @@ bash localdev/agent-offline.sh "$FONT_DIR" "$CHECKED/packets"
 
 - `FONT_DIR` 是私有静态字体目录，包含 `NotoSansSC-Regular.ttf`、`NotoSerifSC-Regular.ttf`、`NotoSerifSC-SemiBold.ttf`。两项参数都用绝对路径。使用[受信编译器](../cmd/agent_room_review/DELIVERY.md#离线准备可信资料)准备单个项目的 `packets`。不要把用户文件、字体或运行快照放进仓库或镜像。
 - 脚本仅把测试二进制、选定的迁移和 PDF 脚本、三份字体与一个证据包复制到一次性容器。测试与临时数据库共用无外网接口的回环网络。环境取自 [agent-offline.env.example](agent-offline.env.example)，签名和执行上下文的测试密钥仅在内存中生成。没有实际 COS、外部模型、真实扣费或生产写入。结束后停止自建容器。
-- 运行检查覆盖真实的 Ghostscript 拆页、报告与方案册自检、预览、归档表、回滚保护、房间索引和错误页拒绝。这里的房间检查验证约束包可以载入，不能证明新用户的原图与包一致。需要从原始 PDF、对话、清单到续跑和下载的完整验证时，按[双工作流回放说明](../../docs/agent/甲第助手-双工作流离线回放.md#同时核对新会话的空间入口)运行 `bash localdev/agent-replay.sh "$NEW_OUTPUT"`。
+- 运行检查覆盖真实的 Ghostscript 拆页、报告与方案册自检、预览、归档表、回滚保护、房间索引和错误页拒绝。这里的房间检查验证约束包可以载入，不能证明新用户的原图与包一致。需要从原始 PDF、对话、清单到续跑和下载的完整验证时，按[双工作流回放说明](../../docs/agent/甲第助手-双工作流离线回放.md#同时核对新会话的空间入口)运行 `bash localdev/agent-replay.sh "$NEW_OUTPUT"`。新任务的原件核验和逐镜恢复测试需先按[测绘与构造补证说明](../cmd/agent_room_review/SURVEY_EVIDENCE.md)为回放页和服务页分别构建资料包。
 
 ### 服务环境与离线环境的差别
 
