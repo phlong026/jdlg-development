@@ -1327,15 +1327,17 @@ page {
   z-index: 1;
   margin: -88rpx 19rpx 0;
 }
+
 .assistant-entry {
   padding: 13rpx 25rpx 16rpx;
   border: 2rpx solid #fff9f0;
   border-radius: 46rpx;
   background: #f6eee3;
-  box-shadow: 0 8rpx 38rpx rgba(116, 65, 37, .09);
+  box-shadow: 0 8rpx 38rpx rgba(116, 65, 37, 0.09);
   box-sizing: border-box;
   color: #382619;
 }
+
 .assistant-entry-header,
 .assistant-entry-brand,
 .assistant-entry-history {
@@ -1343,41 +1345,49 @@ page {
   align-items: center;
   min-height: 92rpx;
 }
+
 .assistant-entry-header {
   justify-content: space-between;
 }
+
 .assistant-entry-brand {
   gap: 13rpx;
 }
+
 .assistant-entry-sparkle,
 .assistant-camera {
   width: 35rpx;
   height: 35rpx;
   flex-shrink: 0;
   display: block;
-  background: center / contain no-repeat;
+  background: center/contain no-repeat;
 }
+
 .assistant-entry-sparkle {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m10 2 1.8 7.5L19 12l-7.2 1.8L10 22l-2-8.2L1 12l7-2.5ZM19 2v5m-2.5-2.5h5'/%3E%3Ccircle cx='4' cy='20' r='1.7'/%3E%3C/svg%3E");
 }
+
 .assistant-camera {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h2.5L9 4h6l2.5 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z'/%3E%3Ccircle cx='12' cy='13' r='3.8'/%3E%3C/svg%3E");
 }
+
 .assistant-entry-title {
   font-size: 33rpx;
   line-height: 1.25;
   font-weight: 600;
 }
+
 .assistant-entry-history {
   gap: 8rpx;
   color: #744125;
   font-size: 26rpx;
   font-weight: 500;
 }
+
 .assistant-history-icon {
   width: 31rpx;
   height: 31rpx;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 1 0 2-5.7L3 9m0-6v6h6m3-2v5l4 2'/%3E%3C/svg%3E") center / contain no-repeat;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23744125' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 1 0 2-5.7L3 9m0-6v6h6m3-2v5l4 2'/%3E%3C/svg%3E") center/contain no-repeat;
 }
 
 .assistant-composer {
@@ -1388,11 +1398,13 @@ page {
   border-radius: 33rpx;
   background: #fffdf9;
 }
+
 .assistant-input-wrap {
   position: relative;
   margin: 0 27rpx;
   min-height: 92rpx;
 }
+
 .assistant-input {
   display: block;
   width: 100%;
@@ -1404,6 +1416,7 @@ page {
   font-size: 31rpx;
   line-height: 46rpx;
 }
+
 .assistant-input-placeholder {
   position: absolute;
   left: 0;
@@ -1413,29 +1426,35 @@ page {
   line-height: 39rpx;
   pointer-events: none;
 }
+
 .assistant-input-placeholder text {
   display: block;
 }
+
 .assistant-input-placeholder text:first-child {
   color: #382619;
   font-size: 33rpx;
   line-height: 50rpx;
   font-weight: 500;
 }
+
 .assistant-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 17rpx 0 5rpx;
 }
+
 .assistant-toolbar-left,
 .assistant-toolbar-right {
   display: flex;
   align-items: center;
 }
+
 .assistant-toolbar-right {
   gap: 8rpx;
 }
+
 .assistant-add-button,
 .assistant-mic-button,
 .assistant-send-button {
@@ -1448,6 +1467,7 @@ page {
   min-width: 40px;
   box-sizing: border-box;
 }
+
 .assistant-mic-button {
   color: #744125;
   flex-direction: column;
@@ -1463,6 +1483,7 @@ page {
   display: flex;
   align-items: center;
 }
+
 .assistant-shortcut {
   display: flex;
   flex: 1;
@@ -1476,6 +1497,7 @@ page {
   line-height: 36rpx;
   border-radius: 22rpx;
 }
+
 .assistant-shortcut-pressed {
   background: #fbe8ce;
 }
@@ -1582,8 +1604,14 @@ page {
   padding: 12rpx 6rpx;
 }
 
-.assistant-add-button { color: #744125; }
-.assistant-control-disabled { color: #796754; }
+.assistant-add-button {
+  color: #744125;
+}
+
+.assistant-control-disabled {
+  color: #796754;
+}
+
 .assistant-feedback {
   padding: 0 25rpx 15rpx;
   color: #80664b;
