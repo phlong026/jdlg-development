@@ -3,8 +3,36 @@
 
 const statuses = { completed: '已出图', running: '生成中', pending: '待生成', unavailable: '暂不可用', failed: '可补做', unknown: '待核实' };
 const roomChecks = { pass: '空间已核对', review: '空间待核实', repair: '发现空间问题' };
+const visualGrades = { A: '视觉通过', B: '基本符合，需复核', C: '视觉待核', D: '结构冲突' };
+const facingLabels = { a: '面向图上', b: '面向图右', c: '面向图下', d: '面向图左', unknown: '朝向待核' };
+const frameLabels = { match: '镜头符合规划', different: '镜头与规划不同', uncertain: '镜头待核' };
+const dimensionLabels = { checked: '原图尺寸链已核对', unverified: '原图尺寸链未核实', conflict: '原图尺寸链冲突' };
+const jointLabels = { pass: '联合通过', review: '联合待核', conflict: '联合冲突' };
+
+function visualDisplay(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { grade, score, coverage, facing, framing, dimensions, joint } = raw;
+  const known = (options, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(options, key);
+  if (![score, coverage].every(n => Number.isInteger(n) && n >= 0 && n <= 100)
+    || !known(visualGrades, grade) || !known(facingLabels, facing) || !known(frameLabels, framing)
+    || !known(dimensionLabels, dimensions) || (joint !== undefined && !known(jointLabels, joint))) return null;
+  return {
+    grade: grade + ' · ' + visualGrades[grade],
+    metrics: '一致性 ' + score + ' 分 · 证据覆盖 ' + coverage + '%',
+    camera: facingLabels[facing] + ' · ' + frameLabels[framing],
+    checks: dimensionLabels[dimensions] + (joint ? ' · ' + jointLabels[joint] : ''),
+  };
+}
+
 const secure = url => typeof url === 'string' && url.startsWith('https://') && url.length <= 8192 ? url : '';
-const title = item => item.room && item.floor ? item.floor + ' · ' + item.room : item.label;
+function title(item) {
+  const name = item.room && item.floor ? item.floor + ' · ' + item.room : item.label;
+  if (!item.view_index || !validDelivery(item)) return name;
+  // Keep the camera number visible even when a long room name is truncated.
+  const lens = '镜头 ' + item.view_index + '/' + item.view_count;
+  const suffix = '（' + lens + '）';
+  return lens + ' · ' + (name.endsWith(suffix) ? name.slice(0, -suffix.length) : name);
+}
 
 function marker(box) {
   if (!box) return '';
@@ -17,6 +45,14 @@ function marker(box) {
 
 const validTarget = id => /^D[1-9][0-9]{0,2}P[1-9][0-9]{0,2}(R[1-9][0-9]{0,2})?$/.test(id);
 const validToken = token => typeof token === 'string' && /^[0-9a-f]{32}$/.test(token);
+
+function validDelivery({ id, kind, view_index: index, view_count: count }) {
+  if (!index && !count) return validTarget(id);
+  const base = id.slice(0, -2);
+  return kind === 'room_render' && (count === 2 || count === 3)
+    && Number.isInteger(index) && index >= 1 && index <= count && id.endsWith('V' + index)
+    && base.includes('R') && validTarget(base);
+}
 
 function isBatchCommand(prompt) {
   const [command, token] = String(prompt || '').trim().split(/\s+/, 2);
@@ -86,13 +122,13 @@ function batchEstimate(info, count, price) {
   return balance + '。' + remaining + need + '。' + duration + '，不含排队和成册。模型用量另计。';
 }
 
-function prepareBatch(snapshot, rows) {
+function prepareBatch(snapshot, rows, itemsByID) {
   if (snapshot.design_progress.sample_pending === true) return null;
   const { batch_token: token, unit_stones: unit } = snapshot.design_progress;
   if (!['completed', 'failed', 'cancelled'].includes(snapshot.status) || !validToken(token)
     || !Number.isSafeInteger(unit) || unit < 0 || !Number.isSafeInteger(unit * 3)) return null;
   const eligible = rows.filter(row => row.status === 'pending' || row.status === 'failed');
-  if (!eligible.length || !eligible.every(row => validTarget(row.id))) return null;
+  if (!eligible.length || !eligible.every(row => validDelivery(itemsByID.get(row.id)))) return null;
   const failures = eligible.filter(row => row.status === 'failed');
   const allowed = new Set(eligible.map(row => row.id));
   const { full_batch_token: fullToken, full_batch_count: count, full_batch_max_stones: cost } = snapshot.design_progress;
@@ -147,30 +183,44 @@ function prepareDesign(snapshot, artifactView) {
   const revising = !terminal && request.action === 'revise' && request.workflow === 'image' && snapshot.source_artifact
     && items.find(item => item.artifact && item.artifact.artifact_id === snapshot.source_artifact.artifact_id);
   const rows = items.map(item => {
-    const checked = item.kind === 'room_render' && item.status === 'completed'
-      && Object.prototype.hasOwnProperty.call(roomChecks, item.room_check) ? item.room_check : '';
-    const notes = checked && Array.isArray(item.room_notes) ? item.room_notes.slice(0, 8).filter(note => {
+    const question = item.kind === 'room_render' && item.status === 'unavailable' && typeof item.question === 'string'
+      ? item.question.trim().slice(0, 512) : '';
+    let checked = item.kind === 'room_render' && item.status === 'completed' && item !== revising
+      && typeof item.room_check === 'string' && Object.prototype.hasOwnProperty.call(roomChecks, item.room_check) ? item.room_check : '';
+    const raw = item.room_visual;
+    const visual = checked ? visualDisplay(raw) : null;
+    // Never infer delivery approval from an individual rendering's score.
+    if (checked === 'pass' && raw != null && (!visual || raw.grade !== 'A' || raw.framing !== 'match'
+      || raw.dimensions === 'conflict' || raw.facing === 'unknown' || (raw.joint && raw.joint !== 'pass'))) checked = 'review';
+    const notes = checked ? [visual && raw.notes, item.room_notes].flatMap(list => Array.isArray(list) ? list.slice(0, 8) : []).filter(note => {
       if (typeof note !== 'string') return false;
       const value = note.trim();
       return value && Array.from(value).length <= 60 && !/[\u0000-\u001f\u007f]/.test(value);
-    }).slice(0, 3).map(note => note.trim()) : [];
+    }).map(note => note.trim()) : [];
     return {
       floor: item.floor || '', room: item.room || '', kind: item.kind,
       id: item.id, label: title(item), status: item === revising ? 'running' : item.status,
       available: !!(item.status === 'completed' && item.artifact && artifacts.has(item.artifact.artifact_id)),
-      state: item === revising ? '修改中' : terminal && item.status === 'running' ? '未完成' : statuses[item.status],
-      roomCheck: checked, roomCheckText: checked ? roomChecks[checked] : '', roomNotesText: notes.join(' · '),
+      requiresStructureReview: item.requires_structure_review === true,
+      question, state: question ? '待补资料' : item === revising ? '修改中' : terminal && item.status === 'running' ? '未完成' : statuses[item.status],
+      visual, roomCheck: checked, roomCheckText: checked ? roomChecks[checked] : '',
+      roomNotesText: [...new Set(notes)].slice(0, 3).join(' · '),
     };
   });
   const stages = [{ label: '解析图纸', value: floors.size + ' 层', status: 'completed' }];
   for (const [kind, label] of [['color_plan', '生成彩平'], ['room_render', '生成空间效果图']]) {
-    const group = items.filter(item => item.kind === kind);
+    const group = items.filter((item, i) => item.kind === kind && !rows[i].question);
     if (!group.length) continue;
     const done = group.filter(item => item.status === 'completed').length;
     const running = !terminal && group.some(item => item === revising || item.status === 'running');
     const status = running ? 'running' : done === group.length ? 'completed' : 'pending';
     stages.push({ label, value: done + '/' + group.length, status });
   }
+  const waiting = rows.filter(row => row.question).length;
+  // Keep held rooms in the delivery checklist, outside image counts and fees.
+  const imageTotal = items.length - waiting;
+  const imageCount = imageTotal ? completed + '/' + imageTotal + ' 张' : '待补资料';
+  if (waiting) stages.push({ label: '待补资料', value: waiting + ' 间', status: 'pending' });
   const unknown = items.filter(item => item.status === 'unknown').length;
   const active = !terminal && items.find(item => item.status === 'running');
   const plans = items.filter(item => item.kind === 'color_plan');
@@ -181,8 +231,11 @@ function prepareDesign(snapshot, artifactView) {
     const current = active.room ? (active.floor || '') + active.room : active.label;
     summary = (drawn ? floors.size + ' 层彩平已完成，' : '') + '正在生成' + current + '。';
   } else if (completed === items.length) summary = '整套 ' + completed + ' 张图已生成。';
-  else if (completed) summary = '已出 ' + completed + ' 张图，还剩 ' + (items.length - completed) + ' 张。';
-  else summary = '已整理出 ' + items.length + ' 项出图需求。';
+  else if (completed === imageTotal) summary = completed ? '已出 ' + completed + ' 张图。' : '当前房间需要补充资料。';
+  else if (completed) summary = '已出 ' + completed + ' 张图，还剩 ' + (imageTotal - completed) + ' 张。';
+  else summary = '已整理出 ' + imageTotal + ' 项出图需求。';
+
+  if (waiting) summary += (imageTotal ? '另有 ' : '共 ') + waiting + ' 间待补资料，详情见出图清单。';
 
   function feature(id) {
     const item = ids.get(id), art = item && item.artifact && artifacts.get(item.artifact.artifact_id);
@@ -194,7 +247,9 @@ function prepareDesign(snapshot, artifactView) {
     const source = samePage && secure(progress.plans && progress.plans[item.plan_id]);
     const pairedURL = pair && (pair.preview_url || pair.thumbnail_url);
     const planURL = pairedURL || source || '';
+    const check = rows.find(row => row.id === id);
     return { id, label: title(item), room: item.room || '', artifact: art, planURL,
+      visual: check.visual, roomCheck: check.roomCheck, roomCheckText: check.roomCheckText, roomNotesText: check.roomNotesText,
       planID: pairedURL ? pair.artifact_id : '', planTask: pairedURL ? pair.task_no : '',
       boxStyle: planURL ? marker(item.box) : '' };
   }
@@ -203,7 +258,7 @@ function prepareDesign(snapshot, artifactView) {
     let hint = '';
     if (revising && current && revising.id === current.id) hint = '下方为修改前的原图。';
     else if (active && current && current.room && !selectedID) hint = '先看看' + current.room + '的效果。';
-    return { total: items.length, completed, stages, summary, hint, unknown, feature: current || null,
+    return { total: items.length, imageTotal, imageCount, completed, stages, summary, hint, unknown, feature: current || null,
       canReviewPlan: progress.can_review_plan === true && snapshot.status === 'completed' && !unknown
         && !snapshot.usage?.unknown && snapshot.error_code !== 'provider_outcome_unknown' && validToken(progress.batch_token),
       planConfirmed: progress.plan_confirmed === true, samplePending: progress.sample_pending === true,
@@ -211,8 +266,8 @@ function prepareDesign(snapshot, artifactView) {
       paused: snapshot.status === 'completed' && progress.full_batch_paused === true && completed < items.length
         && !unknown && !snapshot.usage?.unknown };
   }
-  return { rows, artifacts, view, feature, batch: prepareBatch(snapshot, rows), review: prepareReview(snapshot, rows) };
+  return { rows, artifacts, view, feature, batch: prepareBatch(snapshot, rows, ids), review: prepareReview(snapshot, rows) };
 }
 
-module.exports = { prepareDesign, displayPrompt, isBatchCommand };
+module.exports = { prepareDesign, displayPrompt, isBatchCommand, validDelivery };
 export {};

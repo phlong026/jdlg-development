@@ -44,6 +44,7 @@ function harness(ext, q = fixture(), opts = {}) {
   src = src.replace(/^\/\/ @ts-nocheck\n/,'').replace(/\nexport \{\};\n?$/,'\n');
   vm.runInNewContext(src, {wx, Page:x=>{def=x;}, console, setTimeout, clearTimeout,
     require(name) {
+      if (name === './design-view') return require(path.join(root,'pages/agentdetail', name));
       if (name.endsWith('/agent-api')) return {getRun:async id=>{assert.equal(id,task);return q;}};
       if (name.endsWith('/parameter')) return {generateRequestParams:(token,body,fullPath)=>({token,fullPath}),paramsToHeaders:x=>x};
       throw new Error(name);
@@ -126,3 +127,27 @@ test('native package page requires access and a user gesture for each file hando
   assert.match(screen(true),/preparePackage/);assert.match(screen(true),/主卧/);assert.doesNotMatch(screen(true),/sharePackage/);
   await h.p.preparePackage();await tick();assert.match(screen(true),/sharePackage/);assert.match(screen(true),/savePackage/);
 });
+
+for (const ext of ['ts','js']) {
+  test(ext + ': full and floor packages retain both views and reject an incomplete room', async () => {
+    const snap = fixture(), progress = snap.design_progress;
+    const first = progress.items[1];
+    Object.assign(first, {id:'D1P2R1V1', view_index:1, view_count:2});
+    progress.items.splice(2, 0, {...first, id:'D1P2R1V2', view_index:2, artifact:{...first.artifact,artifact_id:'art_'+'a'.repeat(32)}});
+    progress.completed = progress.total = 5;
+    const h = harness(ext, snap);
+    await h.start();
+    assert.equal(h.p.data.rows.length, 5);
+    await h.p.preparePackage(); await tick();
+    h.p.selectFloor(event('D1P2'));
+    assert.equal(h.p.data.rows.length, 3);
+    assert.equal(h.p.data.rows[2].id, 'D1P2R1V2');
+    await h.p.preparePackage(); await tick();
+    assert.equal(h.calls.downloads.length, 2);
+    progress.items.splice(2,1);
+    progress.total = progress.completed = 4;
+    const partial = harness(ext,snap);
+    await partial.start();
+    assert.equal(partial.p.data.rows.length, 0);
+  });
+}

@@ -252,7 +252,7 @@ func (x *runProcessorExecution) startDesign(ctx context.Context, record *model.A
 			}
 			if note == "" && g.selectionCommand(x.state.Prompt, pages) {
 				next, msg := g.selectTargets(pages)
-				if msg == "" && !sameDesignSelection(g.Items, next) {
+				if msg == "" && !sameDesignSelection(g.Items, g.keepViews(next)) {
 					g.Version = c.RunID
 					g.Document = ""
 				}
@@ -283,6 +283,10 @@ func (x *runProcessorExecution) currentDesign(ctx context.Context) (*model.Agent
 }
 
 func (x *runProcessorExecution) refreshDesign(ctx context.Context) error {
+	return x.refreshDesignWithPreflight(ctx, nil)
+}
+
+func (x *runProcessorExecution) refreshDesignWithPreflight(ctx context.Context, gate *RoomPreflightGate) error {
 	if x.state.DesignVersion == 0 {
 		return nil
 	}
@@ -302,6 +306,9 @@ func (x *runProcessorExecution) refreshDesign(ctx context.Context) error {
 			return err
 		}
 		g.SelectionPending = note != ""
+	}
+	if note == "" && x.state.RevisionTarget == "" {
+		note = x.p.RoomPreflight.prepareDelivery(x.lease.claim.Run, s, &g)
 	}
 	if note == "" && g.needsStyleName(s) {
 		note = "当前会话还没有可沿用的风格卡。请回复「风格 新宋式」，把新宋式换成您需要的风格。"
@@ -362,6 +369,10 @@ func (x *runProcessorExecution) refreshDesign(ctx context.Context) error {
 		}
 		g.sectionsReady = len(missing) == 0
 	}
+	if x.state.RevisionTarget == "" && g.allowsDrawing(run) &&
+		(g.requiresStructureReview() && !x.canInspectStructure() || (gate != nil || x.p.RoomPreflight == nil) && !gate.permitsBatch(x.lease.claim.Run, s, &g)) {
+		return errRoomPlanUnclear
+	}
 	x.design = &g
 	return nil
 }
@@ -407,7 +418,7 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 					}
 					rows = append(rows, fmt.Sprintf("kind=%s title=%s", kind, title))
 					if kind == "room_note" {
-						if guide := g.roomWritingGuide(state, title); guide != "" {
+						if guide := x.roomWritingGuide(state, title); guide != "" {
 							rows = append(rows, guide)
 						}
 					}
@@ -432,7 +443,7 @@ func (x *runProcessorExecution) designReadout(state *model.AgentTaskState) strin
 			if t.ID != x.state.RevisionTarget || t.ArtifactID != x.state.SourceArtifactID {
 				continue
 			}
-		} else if t.ArtifactID != "" || t.ExecutionID != "" || len(g.BatchTargets) > 0 && !containsDesignID(g.BatchTargets, t.ID) {
+		} else if t.Question != "" || t.ArtifactID != "" || t.ExecutionID != "" || len(g.BatchTargets) > 0 && !containsDesignID(g.BatchTargets, t.ID) {
 			continue
 		}
 		if page, ok := g.PageAssets[t.pageKey()]; ok {
@@ -574,6 +585,9 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 				return errDesignNotAllowed
 			}
 			if !own {
+				if t.Structure != nil && !x.canInspectStructure() {
+					return errRoomPlanUnclear
+				}
 				if x.state.FullBatch && !g.validFullBatch(run) {
 					return errDesignNotAllowed
 				}
@@ -581,8 +595,18 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 					if t.Editing || t.ArtifactID != in.SourceArtifactID {
 						return errDesignNotAllowed
 					}
-				} else if t.ArtifactID != "" || t.ExecutionID != "" || !g.allowsDrawing(run) || !containsDesignID(g.BatchTargets, t.ID) || (g.OrderedBatch && g.nextOrderedTarget() != t.ID) {
+				} else if t.Question != "" || t.ArtifactID != "" || t.ExecutionID != "" || !g.allowsDrawing(run) || !containsDesignID(g.BatchTargets, t.ID) || (g.OrderedBatch && g.nextOrderedTarget() != t.ID) {
 					return errDesignNotAllowed
+				}
+			}
+			// Recheck the locked snapshot even on a restored pending tool.
+			// A lost Create response can leave an owned claim without a child number.
+			var guide string
+			var required bool
+			if !revision {
+				guide, required = x.p.RoomPreflight.checkRoom(in.Claim.Run, s, &g, *t, !own)
+				if !own && required && guide == "" {
+					return errRoomPlanUnclear
 				}
 			}
 			page, ok := g.PageAssets[t.pageKey()]
@@ -602,10 +626,18 @@ func (x *runProcessorExecution) claimDesignTarget(ctx context.Context, in *ToolI
 				}
 			}
 			bound := *t
+			bound.roomGuidance, bound.roomGuidanceRequired = guide, required
 			bound.Reference, bound.Previous, bound.Style, bound.UnitStones = page, in.SourceArtifactID, s.Style, t.ClaimUnit
 			if t.RoomBox != nil {
 				bound.Box = *t.RoomBox
 				bound.previewPage = g.needsPlanPreview(*t)
+			}
+			x.p.RoomPreflight.bindStructure(&bound)
+			if !own && !revision && bound.Structure != nil {
+				t.Structure = bound.Structure
+			}
+			if !own && required && bound.roomGuidance == "" {
+				return errRoomPlanUnclear
 			}
 			result = &bound
 			if own {

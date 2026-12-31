@@ -1,0 +1,14 @@
+{
+  "version": "whitebox-v1",
+  "outline_iou": 0.90,
+  "scale_relative_error": 0.015,
+  "anchor_error_m": 0.25,
+  "opening_endpoint_error_m": 0.20,
+  "min_frame_fraction": 0.0005,
+  "width": 960,
+  "height": 720,
+  "wall_height_m": 2.9,
+  "eye_height_m": 1.5,
+  "scope": "plan geometry and recorded cameras only",
+  "pass_requires": ["independent_scale", "outline", "all_anchors", "all_door_window_spans", "all_expected_targets_visible", "clear_eye", "full_room"]
+}

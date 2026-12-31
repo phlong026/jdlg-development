@@ -282,7 +282,7 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 			}
 		}
 		if spec.PrepareDesignBatch != nil {
-			if (spatialToken != "" && !state.Spatial) || approved == nil || !selection.Supports("function_call") || !designCapabilities(approved.Plan, state.Tools) {
+			if batch.requiresStructureReview() && !state.RoomChecks || (spatialToken != "" && !state.Spatial) || approved == nil || !selection.Supports("function_call") || !designCapabilities(approved.Plan, state.Tools) {
 				return "", ErrModelCapability
 			}
 			state.Intent, state.DesignVersion, state.RequestPurpose = approved, batch.Version, runPurposeExecution

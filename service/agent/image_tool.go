@@ -155,7 +155,18 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		"agent_purpose": args.Purpose, "agent_step_name": resultLabel,
 	}
 	if in.DesignTarget != nil {
+		if !exists && in.DesignTarget.planControl != nil {
+			t := in.DesignTarget
+			if !t.roomGuidanceRequired || t.roomGuidance == "" || t.Kind != "room_render" || !args.DesignBrief.PreserveStructure ||
+				!t.planControl.Valid(model.AgentImageRegion(t.Box)) {
+				return imageToolFailure("room_plan_unclear"), nil
+			}
+			guard.PlanControl = t.planControl
+		}
 		prompt = args.promptWithStyle(in.DesignTarget.Style)
+		if guard.PlanControl != nil {
+			prompt += "\n" + planMarkerGuide
+		}
 		if guide := in.DesignTarget.roomGuidance; guide != "" && in.DesignTarget.Kind == "room_render" {
 			prompt += "\n" + guide
 		}

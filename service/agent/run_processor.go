@@ -30,6 +30,9 @@ type RunProcessor struct {
 	ProjectContext func(context.Context, int64, int64) (json.RawMessage, error)
 	Tasks          TaskStore
 	DesignPrice    func(context.Context, string) (int64, error)
+	// Optional per-conversation gate. Leave nil for the established workflow.
+	RoomPreflight   *RoomPreflightGate
+	RoomDeliveryDir string
 	// Assets, when set, lets tools store files and show them to the model.
 	Assets        InternalAssetStore
 	Workers       int
@@ -143,6 +146,9 @@ func (p *RunProcessor) RunOnce(ctx context.Context) (bool, error) {
 		return true, x.park(code, time.Minute, false)
 	}
 	x.state, x.budget = state, runBudgetFor(state.Tools)
+	if state.DesignPolicy {
+		x.p = p.withDelivery(lease.ctx, claim.Run)
+	}
 	for {
 		if lease.lost.Load() {
 			return true, model.ErrAgentRunLeaseLost

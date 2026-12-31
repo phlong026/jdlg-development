@@ -107,7 +107,7 @@ func filterDesignDocumentState(state *model.AgentTaskState) (*model.AgentTaskSta
 		return state, err
 	}
 	comparison := floorComparison(g.Intent)
-	if len(g.Items) == 0 || g.Note != "" || g.SelectionPending || comparison && len(g.Items) > maxComparisonFloors {
+	if !g.validViews() || len(g.Items) == 0 || g.Note != "" || g.SelectionPending || comparison && len(g.Items) > maxComparisonFloors {
 		return nil, ErrToolResultInvalid
 	}
 	// Old unmanaged snapshots lack source ordinals. New floor comparisons
@@ -119,7 +119,7 @@ func filterDesignDocumentState(state *model.AgentTaskState) (*model.AgentTaskSta
 		if checkSource && !item.matchesSource(g.Sources) || comparison && item.Kind != "color_plan" {
 			return nil, ErrToolResultInvalid
 		}
-		if item.ID == "" || targets[item.ID] || artifacts[item.ArtifactID] || !runArtifactID.MatchString(item.ArtifactID) {
+		if item.Question != "" || item.ID == "" || targets[item.ID] || artifacts[item.ArtifactID] || !runArtifactID.MatchString(item.ArtifactID) {
 			return nil, fmt.Errorf("%w: %s", ErrToolResultInvalid, item.ID)
 		}
 		targets[item.ID], artifacts[item.ArtifactID] = true, true
@@ -127,6 +127,11 @@ func filterDesignDocumentState(state *model.AgentTaskState) (*model.AgentTaskSta
 			TargetID: item.ID, PageKey: item.pageKey(), Source: item.Source, Page: item.Page, RoomBox: validProposalRoomBox(item.RoomBox)})
 	}
 	if len(g.Selection) > 0 {
+		// A user's selection contains room IDs, not the individual view IDs.
+		targets = map[string]bool{}
+		for _, t := range g.Items {
+			targets[t.roomID()] = true
+		}
 		if len(g.Selection) != len(targets) {
 			return nil, ErrToolResultInvalid
 		}

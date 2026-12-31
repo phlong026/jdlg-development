@@ -60,7 +60,7 @@ func (g designGoal) fullBatchOfferForRevision(revision string) (string, []string
 	var targets []string
 	seen := make(map[string]bool, len(g.Items))
 	for _, t := range g.Items {
-		if !t.matchesSource(g.Sources) || seen[t.ID] || t.Editing || (t.ArtifactID == "" && t.ExecutionID != "") {
+		if t.Question != "" || !t.matchesSource(g.Sources) || seen[t.ID] || t.Editing || (t.ArtifactID == "" && t.ExecutionID != "") {
 			return "", nil, 0
 		}
 		seen[t.ID] = true
@@ -106,7 +106,7 @@ func (g *designGoal) validFullBatch(run int64) bool {
 	// cannot disappear and later items cannot be claimed early.
 	next := 0
 	for _, t := range g.Items {
-		if t.Editing {
+		if t.Editing || t.Question != "" {
 			return false
 		}
 		if next == len(f.Targets) || t.ID != f.Targets[next] {

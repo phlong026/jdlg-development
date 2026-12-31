@@ -284,7 +284,12 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	}
 	inline := call.RoomPhase != "" && invocation.DesignTarget != nil && invocation.DesignTarget.Kind == "room_render" && !x.state.Spatial && !invocation.CancelRequested
 	var checkFailure string
-	if err == nil && inline {
+	if errors.Is(err, errRoomPlanUnclear) {
+		checkFailure, err = "room_plan_unclear", nil
+	}
+	// For a previously claimed room with stale evidence the image runtime
+	// must check for a committed child before deciding whether to reject.
+	if err == nil && inline && (!invocation.DesignTarget.roomGuidanceRequired || invocation.DesignTarget.roomGuidance != "") {
 		err = bindRoomGuidance(ctx, invocation, call)
 		if code := roomModelFailure(err); code != "" {
 			// The validated extraction failed before a new child was submitted.
@@ -314,6 +319,9 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		}
 	} else if err == nil && x.state.DesignVersion != 0 && checkFailure == "" {
 		err = x.settleDesign(ctx, invocation, outcome)
+		if outcome.ErrorCode == "room_plan_unclear" {
+			checkFailure = outcome.ErrorCode
+		}
 		if err == nil && inline && outcome.Status == "completed" && !x.lease.userCancel.Load() {
 			err = x.inspectRoom(ctx, invocation, call)
 			if err == nil {

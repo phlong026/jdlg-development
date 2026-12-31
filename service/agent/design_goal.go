@@ -15,6 +15,12 @@ import (
 // DesignTarget identifies one deliverable independently of model call IDs and
 // the display name. The quoted page and room geometry stay fixed across turns.
 type DesignTarget struct {
+	ViewIndex            int            `json:"view_index,omitempty"`
+	ViewCount            int            `json:"view_count,omitempty"`
+	Question             string         `json:"question,omitempty"`
+	ViewKey              string         `json:"view_key,omitempty"`
+	Structure            *structureView `json:"structure,omitempty"`
+	planControl          *model.AgentPlanControl
 	roomGuidance         string
 	roomGuidanceRequired bool
 	Inspection           *SpatialReview            `json:"inspection,omitempty"`
@@ -49,7 +55,7 @@ func (t DesignTarget) pageKey() string {
 // Page numbers repeat across PDFs. Both display and publication must bind
 // the target to the same source, page and (for a rendering) room ordinal.
 func (t DesignTarget) matchesSource(sources []string) bool {
-	if t.Page < 1 || t.Page > 500 || !runAttachmentID.MatchString(t.Source) {
+	if !t.validView() || t.Page < 1 || t.Page > 500 || !runAttachmentID.MatchString(t.Source) {
 		return false
 	}
 	for i, id := range sources {
@@ -65,7 +71,7 @@ func (t DesignTarget) matchesSource(sources []string) bool {
 			return t.Room == 0 && t.ID == string(key)
 		case "room_render":
 			key = strconv.AppendInt(append(key, 'R'), int64(t.Room), 10)
-			return t.Room > 0 && t.ID == string(key)
+			return t.Room > 0 && t.roomID() == string(key)
 		}
 	}
 	return false
@@ -404,6 +410,7 @@ func (g *designGoal) refreshSelection(s *model.AgentTaskState, prompt string) (s
 		return note, nil
 	}
 
+	items = g.keepViews(items)
 	pageAssets := make(map[string]model.AgentInternalObject)
 	for _, item := range items {
 		pageAssets[item.pageKey()] = model.AgentInternalObject{}
@@ -484,6 +491,9 @@ func (g *designGoal) refreshQuote(unit int64, style string, run int64) {
 	}
 	for _, t := range g.Items {
 		fmt.Fprintf(h, "/%s:%d:%s:%s", t.ID, t.Revision, t.Label, t.InputHash)
+		if t.ViewKey != "" {
+			fmt.Fprintf(h, "/frame:%s", t.ViewKey)
+		}
 	}
 	for _, candidate := range g.Review {
 		fmt.Fprintf(h, "/review:%s:%s", candidate.ID, candidate.Label)
@@ -494,7 +504,7 @@ func (g *designGoal) refreshQuote(unit int64, style string, run int64) {
 		g.Quote = designQuote{Code: code, Unit: unit, IssuedRun: run}
 		g.FullBatch = nil
 		g.BatchRun, g.Attempts, g.BatchTargets, g.OrderedBatch = 0, 0, nil, false
-		if len(g.Items) == 1 && !changed && len(g.Review) == 0 {
+		if len(g.Items) == 1 && g.Items[0].Question == "" && g.Items[0].ViewKey == "" && g.Items[0].Structure == nil && !changed && len(g.Review) == 0 {
 			g.Quote.ApprovedRun = run
 			g.startBatch(run)
 		}
@@ -534,7 +544,7 @@ func (g *designGoal) startBatch(run int64) {
 	}
 	g.BatchRun, g.Attempts, g.BatchTargets, g.OrderedBatch = run, 0, nil, false
 	for _, t := range g.Items {
-		if t.ArtifactID == "" && t.ExecutionID == "" {
+		if t.Question == "" && t.ArtifactID == "" && t.ExecutionID == "" {
 			g.BatchTargets = append(g.BatchTargets, t.ID)
 		}
 		if len(g.BatchTargets) == 3 {
@@ -594,12 +604,17 @@ func (g *designGoal) allowsDrawing(run int64) bool {
 // enough task storage for charged results and the remaining run metadata.
 func (g *designGoal) capacityNote(items []DesignTarget) string {
 	rooms := 0
+	reserve := 0
 	planned := *g
 	planned.Items = append([]DesignTarget(nil), items...)
 	for i := range planned.Items {
 		t := &planned.Items[i]
 		if t.Kind == "room_render" {
 			rooms++
+		}
+		if t.Structure != nil {
+			reserve += t.receiptBudget() + len(t.Label)
+			t.Inspection = nil
 		}
 		t.ArtifactID = "art_" + strings.Repeat("a", 32)
 		t.Previous = t.ArtifactID
@@ -613,7 +628,7 @@ func (g *designGoal) capacityNote(items []DesignTarget) string {
 		return "单册可容纳 120 张图、37 份房间说明。请指定本册范围，回复「选择」加交付项编号。"
 	}
 	encoded, err := json.Marshal(planned)
-	if err != nil || len(encoded) > model.AgentTaskSectionMaxBytes-4096 {
+	if err != nil || len(encoded)+reserve > model.AgentTaskSectionMaxBytes-4096 {
 		return "交付清单超过可保存的范围，请按楼层选择本次交付项。"
 	}
 	return ""
@@ -624,11 +639,11 @@ func (g *designGoal) needsStyleName(state *model.AgentTaskState) bool {
 }
 
 func (g *designGoal) imagesReady() bool {
-	if len(g.Items) == 0 {
+	if len(g.Items) == 0 || !g.validViews() {
 		return false
 	}
 	for _, t := range g.Items {
-		if t.ArtifactID == "" {
+		if t.Question != "" || t.ArtifactID == "" {
 			return false
 		}
 	}
@@ -636,6 +651,10 @@ func (g *designGoal) imagesReady() bool {
 }
 
 func (g *designGoal) statusText() string {
+	return g.deliveryStatus() + g.deliveryNotes()
+}
+
+func (g *designGoal) deliveryStatus() string {
 	if g.Note != "" {
 		return g.Note
 	}
@@ -644,8 +663,12 @@ func (g *designGoal) statusText() string {
 	}
 	complete, floors, floorDone, rooms, roomDone := 0, 0, 0, 0, 0
 	var missing []string
-	unresolved := 0
+	unresolved, held := 0, 0
 	for _, t := range g.Items {
+		if t.Question != "" {
+			held++
+			continue
+		}
 		if t.Kind == "color_plan" {
 			floors++
 			if t.ArtifactID != "" {
@@ -666,11 +689,14 @@ func (g *designGoal) statusText() string {
 			missing = append(missing, t.Label+"（"+t.ID+"）")
 		}
 	}
+	if held > 0 && len(missing) == 0 && unresolved == 0 {
+		return fmt.Sprintf("已完成 %d 张，另有 %d 间需要补充资料，暂未计价。", complete, held)
+	}
 	if g.PlanRevision > 0 && g.samplePending() {
 		return "样图已完成。请先核对这张图和风格，满意后再确认剩余费用。"
 	}
 	if unresolved > 0 || g.OrderedBatch && len(missing) > 0 {
-		text := fmt.Sprintf("已完成 %d/%d 张。", complete, len(g.Items))
+		text := fmt.Sprintf("已完成 %d/%d 张。", complete, len(g.Items)-held)
 		if g.FullBatch != nil && unresolved == 0 && !g.incompleteBatch(g.LastRun) {
 			return text + "已保留全部成果，可在出图清单查看剩余项目。"
 		}
@@ -686,6 +712,9 @@ func (g *designGoal) statusText() string {
 		var order []string
 		groups := map[string][]string{}
 		for _, t := range g.Items {
+			if t.Question != "" {
+				continue
+			}
 			page, _, _ := strings.Cut(t.ID, "R")
 			if _, ok := groups[page]; !ok {
 				order = append(order, page)
@@ -696,7 +725,7 @@ func (g *designGoal) statusText() string {
 		for _, page := range order {
 			lines = append(lines, strings.Join(groups[page], "、"))
 		}
-		return fmt.Sprintf("本方案共 %d 张图，已完成 %d 张。剩余 %d 张，每张 %d 灵石，预计还需 %d 灵石。每轮最多 3 张，至少 %d 个出图轮次。\n%s\n本轮先做：%s。报价 %s。确认后请回复「确认报价 %s」。", len(g.Items), complete, len(missing), g.Quote.Unit, int64(len(missing))*g.Quote.Unit, (len(missing)+2)/3, strings.Join(lines, "\n"), strings.Join(missing[:min(3, len(missing))], "、"), g.Quote.Code, g.Quote.Code) + g.reviewText()
+		return fmt.Sprintf("本方案共 %d 张图，已完成 %d 张。剩余 %d 张，每张 %d 灵石，预计还需 %d 灵石。每轮最多 3 张，至少 %d 个出图轮次。\n%s\n本轮先做：%s。报价 %s。确认后请回复「确认报价 %s」。", len(g.Items)-held, complete, len(missing), g.Quote.Unit, int64(len(missing))*g.Quote.Unit, (len(missing)+2)/3, strings.Join(lines, "\n"), strings.Join(missing[:min(3, len(missing))], "、"), g.Quote.Code, g.Quote.Code) + g.reviewText()
 	}
 	if len(missing) > 0 {
 		var counts []string
@@ -704,9 +733,9 @@ func (g *designGoal) statusText() string {
 			counts = append(counts, fmt.Sprintf("彩平 %d/%d", floorDone, floors))
 		}
 		if rooms > 0 {
-			counts = append(counts, fmt.Sprintf("房间 %d/%d", roomDone, rooms))
+			counts = append(counts, fmt.Sprintf("房间效果图 %d/%d", roomDone, rooms))
 		}
-		return fmt.Sprintf("已完成 %d/%d 张（%s）。剩余 %d 张，从%s接着做。回复「继续」可处理下一批。", complete, len(g.Items), strings.Join(counts, "，"), len(missing), strings.Join(missing[:min(3, len(missing))], "、"))
+		return fmt.Sprintf("已完成 %d/%d 张（%s）。剩余 %d 张，从%s接着做。回复「继续」可处理下一批。", complete, len(g.Items)-held, strings.Join(counts, "，"), len(missing), strings.Join(missing[:min(3, len(missing))], "、"))
 	}
 	if floorComparison(g.Intent) && g.Document == "" {
 		return fmt.Sprintf("已完成 %d 张彩平，逐层对比 PDF 仍待生成。回复「继续」可接着排版。", complete)

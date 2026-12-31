@@ -35,6 +35,10 @@ func (g *AIDrawAgentGuard) designReferenceIndex() (int, error) {
 
 // Restore only typed, server-owned geometry after stripping agent_* payload fields.
 func (g *AIDrawAgentGuard) freezeDesignGeometry(fields map[string]json.RawMessage) error {
+	delete(fields, "agent_plan_control")
+	if g.PlanControl != nil && !g.acceptsPlanControl(*g.PlanControl) {
+		return ErrAIDrawInvalid
+	}
 	if g.RepairBox != nil && (g.ManagedColorPlan || g.RoomCrop == nil || g.SourceArtifactID == "" || !g.RepairBox.Valid() || g.RepairBox.Width*g.RepairBox.Height > 5000) {
 		return ErrAIDrawInvalid
 	}
@@ -57,6 +61,12 @@ func (g *AIDrawAgentGuard) freezeDesignGeometry(fields map[string]json.RawMessag
 			return ErrAIDrawInvalid
 		}
 		fields["agent_crop_box"] = crop
+		if g.PlanControl != nil {
+			fields["agent_plan_control"], err = json.Marshal(g.PlanControl)
+			if err != nil {
+				return ErrAIDrawInvalid
+			}
+		}
 		if g.RepairBox != nil {
 			fields["agent_repair_box"], err = json.Marshal(g.RepairBox)
 			if err != nil {
@@ -85,6 +95,10 @@ func (g *AIDrawAgentGuard) checkDesignReplay(fields map[string]json.RawMessage) 
 	ref, indexed := fields["agent_target_reference_index"]
 	kind, hasKind := fields["agent_target_kind"]
 	purpose, hasPurpose := fields["agent_purpose"]
+	control, hasControl := fields["agent_plan_control"]
+	if g.checkPlanControlReplay(control, hasControl) != nil || hasControl && !hasCrop {
+		return ErrAIDrawConflict
+	}
 	if !hasCrop && !indexed && !hasKind && !hasPurpose && !hasPatch {
 		return nil
 	}

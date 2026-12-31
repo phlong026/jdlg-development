@@ -17,6 +17,14 @@ func bindRoomGuidance(ctx context.Context, in ToolInvocation, call *RunToolCall)
 	if t == nil || t.Kind != "room_render" || in.CancelRequested {
 		return nil
 	}
+	// A gated claim checked or stored its matching brief in the claim
+	// transaction. Never ask a model for a second version of this layout.
+	if t.roomGuidanceRequired {
+		if call.RoomPhase != "review" {
+			call.roomReady()
+		}
+		return nil
+	}
 	var b *roomBrief
 	if (call.RoomPhase == "brief" && len(call.RoomReply) == 0) || call.RoomPhase == "ready" || call.RoomPhase == "review" || in.ChildTaskNo != "" {
 		s, err := in.Tasks.Load(ctx, in.Claim.Run.UserID, in.Claim.Run.ConversationID)
@@ -86,7 +94,7 @@ func (g *designGoal) collectRoomChecks() {
 // The successful image was committed first. Reopening this step polls the
 // same child, never a new draw. All reads remain scoped to its conversation.
 func (x *runProcessorExecution) inspectRoom(ctx context.Context, in ToolInvocation, call *RunToolCall) error {
-	_, g, err := x.currentDesign(ctx)
+	s, g, err := x.currentDesign(ctx)
 	if err != nil {
 		return err
 	}
@@ -100,6 +108,15 @@ func (x *runProcessorExecution) inspectRoom(ctx context.Context, in ToolInvocati
 	}
 	if target.ArtifactID == "" || g.PageAssets[target.pageKey()] != t.Reference {
 		return ErrImageToolInvalid
+	}
+	// Settlement already retained this image. If a recovered claim no
+	// longer has matching facts, leave it unverified rather than billing
+	// a review against a different room layout.
+	if t.roomGuidanceRequired {
+		guide, required := x.p.RoomPreflight.guidance(in.Claim.Run, s, &g, target)
+		if !required || guide == "" || savedRoomBrief(s, target, t.Reference) == nil {
+			return nil
+		}
 	}
 	if target.currentInspection() != nil {
 		return nil
@@ -163,7 +180,18 @@ func roomModelFailure(err error) string {
 // A document may be complete in length but still be a private review copy.
 // The paged edition and the single-pass renderer must label it alike.
 func (g *designGoal) editionReviewNote(unmeasured bool) string {
+	for _, t := range g.Items {
+		if t.Structure != nil && t.Structure.DimensionStatus == "unverified" {
+			unmeasured = true
+		}
+	}
 	rooms := g.Intent.Workflow == "design_document" && g.pendingSpatialReview()
+	if rooms && blockedJointReview(g.Items) {
+		if unmeasured {
+			return "设计参考 · 原图尺寸与空间布局待核"
+		}
+		return "设计参考 · 空间布局及尺寸待核"
+	}
 	if rooms && g.RoomChecks {
 		for _, t := range g.Items {
 			if t.Kind != "room_render" {
@@ -196,7 +224,7 @@ func (g *designGoal) roomWritingGuide(s *model.AgentTaskState, title string) str
 			return "该房间原图约束待核，不得按房名推断家具与设备。"
 		}
 		guide := b.guidance()
-		if v := t.currentInspection(); v == nil || v.Verdict != SpatialPass {
+		if v := t.currentInspection(); v == nil || v.Verdict != SpatialPass || jointRoomReviews(g.Items)[t.roomID()].blocked() {
 			return "仅按原图说明设计意图，布局与尺寸待核，不承诺图中已实现。" + guide
 		}
 		return guide

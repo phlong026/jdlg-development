@@ -1,0 +1,4 @@
+interface:
+  display_name: "甲第工作流二空间复核"
+  short_description: "分别核对原户型和已有室内效果图，定位门窗、相邻边界和空间错位"
+  default_prompt: "用 $jdlg-room-review 复核工作流二已有成图，逐间列证据和待核项。"

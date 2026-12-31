@@ -274,6 +274,10 @@ func agentReferenceCount(payload map[string]interface{}) int {
 
 func (p *RequestPool) materializeAgentReferences(task *AITaskContext) error {
 	expected := agentReferenceCount(task.Payload)
+	control, err := agentPlanControl(task.Payload, expected)
+	if err != nil {
+		return err
+	}
 	if expected > 5 {
 		return &agentDrawError{code: "reference_invalid"}
 	}
@@ -313,7 +317,11 @@ func (p *RequestPool) materializeAgentReferences(task *AITaskContext) error {
 		if err != nil || targetReferenceIndex < 0 || targetReferenceIndex >= len(task.agentImages) {
 			return &agentDrawError{code: "reference_invalid"}
 		}
-		cropped, err := CropImagePercent(task.agentImages[targetReferenceIndex].Data, x, y, w, h)
+		source := task.agentImages[targetReferenceIndex].Data
+		cropped, err := CropImagePercent(source, x, y, w, h)
+		if err == nil && control != nil {
+			cropped, err = markAgentPlanCrop(source, cropped, model.AgentImageRegion{X: x, Y: y, Width: w, Height: h}, *control)
+		}
 		if err != nil {
 			return &agentDrawError{code: "reference_invalid"}
 		}

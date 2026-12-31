@@ -347,13 +347,15 @@ func roomBriefObject(value string) bool {
 	return oneOf(value, "sink", "cooktop", "toilet", "shower", "basin", "bathtub", "wardrobe", "bed", "desk", "table", "chair", "sofa", "bench", "treadmill", "elliptical", "washer", "dryer", "stair", "elevator", "island", "cabinet", "appliance", "door", "window")
 }
 
+var roomObjectLabels = map[string]string{"sink": "水槽", "cooktop": "灶台", "toilet": "坐便器", "shower": "淋浴区", "basin": "台盆", "bathtub": "浴缸", "wardrobe": "衣柜", "bed": "床", "desk": "书桌", "table": "桌", "chair": "椅子", "sofa": "沙发", "bench": "长凳", "treadmill": "跑步机", "elliptical": "椭圆机", "washer": "洗衣机", "dryer": "烘干机", "stair": "楼梯", "elevator": "电梯", "island": "中岛", "cabinet": "柜体", "appliance": "设备", "door": "门", "window": "窗", "opening": "洞口"}
+
 func (b roomBrief) guidance() string {
 	const (
 		prefix = "按原图可见布局绘制，不得增删或换墙。墙号以图纸上方的A墙为基准，沿顺时针编号，同一墙面也按该方向区分起点和末端。"
 		suffix = "。未达高置信的内容仅待核，尺寸、关系和遮挡区域不得推断。"
 		limit  = 900
 	)
-	labels := map[string]string{"sink": "水槽", "cooktop": "灶台", "toilet": "坐便器", "shower": "淋浴区", "basin": "台盆", "bathtub": "浴缸", "wardrobe": "衣柜", "bed": "床", "desk": "书桌", "table": "桌", "chair": "椅子", "sofa": "沙发", "bench": "长凳", "treadmill": "跑步机", "elliptical": "椭圆机", "washer": "洗衣机", "dryer": "烘干机", "stair": "楼梯", "elevator": "电梯", "island": "中岛", "cabinet": "柜体", "appliance": "设备", "door": "门", "window": "窗", "opening": "洞口"}
+	labels := roomObjectLabels
 	walls := map[string]string{"a": "A墙", "b": "B墙", "c": "C墙", "d": "D墙", "e": "E墙", "f": "F墙", "g": "G墙", "h": "H墙", "center": "空间中部"}
 	positions := map[string]string{"start": "起点", "middle": "中段", "end": "末端", "corner": "转角", "center": "中部"}
 	var parts []string
