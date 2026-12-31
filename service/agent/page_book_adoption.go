@@ -18,7 +18,7 @@ func (s *PageBookService) verifyLegacy(ctx context.Context, r model.AgentQueryRu
 	if s.source == nil || !bookDigest(b.Binding) || b.Shared || b.View.Archived || b.Owner != r.UserID || b.View.TaskNo != r.TaskNo || s.directory(r) != dir {
 		return ErrProposalPDFInvalid
 	}
-	now, source, err := s.source(ctx, r)
+	now, source, err := s.editionSource(ctx, r, b.Binding)
 	if err != nil {
 		return err
 	}

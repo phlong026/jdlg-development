@@ -418,6 +418,8 @@ func runProcessorMessage(code string) string {
 		return "未能生成 PDF，请检查资料是否齐全，或稍后重试"
 	case "report_arguments_invalid":
 		return "报告结构有误。请检查标题、首节摘要、正文和表格列数，表头下需有分隔行"
+	case "section_text_missing":
+		return "章节缺少设计内容，请结合本项目的空间条件和日常使用重新撰写，不要只列文件名和页码。"
 	case "section_too_large":
 		return "方案章节超出可保存范围，请缩短说明或材料表后重试"
 	case "project_not_bound":

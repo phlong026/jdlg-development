@@ -24,9 +24,8 @@ const saveSectionParameters = `{
 }`
 
 // SaveSectionTool stores model-written text in the conversation's document
-// section. The tool never writes prose itself: the model writes, the tool
-// only persists, so the user can read the text in the reply even if the PDF
-// cannot be opened.
+// section. The reply and the booklet use the same saved copy, without
+// file and page annotations from the input documents.
 type SaveSectionTool struct{}
 
 var errSaveSectionDocumentTooLarge = errors.New("saved document exceeds task section limit")
@@ -111,6 +110,10 @@ func (t *SaveSectionTool) Advance(ctx context.Context, in ToolInvocation) (ToolO
 	input, err := t.parse(in.Call.Arguments)
 	if err != nil {
 		return ToolOutcome{Status: "failed", ErrorCode: "tool_result_invalid", ErrorMessage: runProcessorMessage("tool_result_invalid")}, nil
+	}
+	input.content = bookletProse(input.kind, input.content)
+	if strings.TrimSpace(input.content) == "" {
+		return ToolOutcome{Status: "failed", ErrorCode: "section_text_missing", ErrorMessage: runProcessorMessage("section_text_missing")}, nil
 	}
 	state, err := in.Tasks.Update(ctx, in.TaskClaim, func(s *model.AgentTaskState) error {
 		doc := struct {
